@@ -136,18 +136,24 @@ pub trait ConnectionCreditReservation: SplitTo {
 /// The counters `L`, `R` and `C`, shared by a controller and all of its
 /// reservations so that dropping a reservation can return its credit.
 ///
-/// Every access is sequentially consistent. A commit raises `C` before it
-/// lowers `R`, and a reservation reads `R` before `C`: a reader that sees the
-/// lowered `R` also sees the raised `C`, so a racing reader may see too
-/// little credit but never too much. The compare-and-swap on `R` that takes
-/// the credit fails if another reservation or release changed `R` since it
-/// was read.
+/// The ledger keeps `R + C` as one counter, `used`, beside `C`: a
+/// reservation takes credit with one compare-and-swap on `used` against
+/// `L`, a commit moves credit from `R` to `C` by raising `C` alone, and a
+/// release lowers `used`. Whether credit can be taken depends on `used` and
+/// `L` only, and `L` only grows, so a compare-and-swap that finds `used`
+/// unchanged never takes too much, even if `used` changed and came back in
+/// between. (Keeping `R` and `C` apart and swapping on `R` alone let a
+/// commit and a reservation of the same amount restore `R` while `C` grew,
+/// and a racing reservation took credit already committed.) Every access is
+/// sequentially consistent; `R` is read as `C` first, then `used`, so a
+/// racing reader may see too much reserved but never a negative amount.
 ///
 /// The wakers of the writes waiting for credit are under a lock of their
 /// own, which takes no other lock; they are woken after it is let go.
 struct Ledger {
     limit: AtomicU64,
-    reserved: AtomicU64,
+    /// `R + C`.
+    used: AtomicU64,
     committed: AtomicU64,
     credit_wakers: Mutex<Vec<Waker>>,
 }
@@ -159,26 +165,25 @@ impl Ledger {
     }
 
     fn reserved(&self) -> VarInt {
-        // invariant: the amount is the sum of live reservations, each taken
-        // within `L − R − C` of a `VarInt` limit, so it never exceeds the
-        // limit. The fallback only keeps a stale read conservative.
-        VarInt::new(self.reserved.load(Ordering::SeqCst)).unwrap_or(VarInt::MAX)
+        // `C` only grows and stays within `used` (a commit moves credit that
+        // `used` already counts), so `used` read after `C` is at least `C`.
+        let committed = self.committed.load(Ordering::SeqCst);
+        let used = self.used.load(Ordering::SeqCst);
+        // invariant: `used <= L`, a `VarInt`, so the difference is one too.
+        VarInt::new(used.saturating_sub(committed)).unwrap_or(VarInt::MAX)
     }
 
     fn committed(&self) -> VarInt {
-        // invariant: committed credit was part of `R`, so `R + C <= L`.
+        // invariant: committed credit is counted in `used`, and `used <= L`.
         VarInt::new(self.committed.load(Ordering::SeqCst)).unwrap_or(VarInt::MAX)
     }
 
     fn available(&self) -> VarInt {
-        // `R + C <= L` holds because reserving checks it and the limit only
-        // grows; the saturation guards nothing but stale reads of `R`, which
-        // can only be too high.
-        let reserved = self.reserved();
-        let committed = self.committed();
-        self.limit()
-            .saturating_sub(reserved)
-            .saturating_sub(committed)
+        // `used <= L` holds because reserving checks it and the limit only
+        // grows, so `L` read after `used` is at least `used`.
+        let used = self.used.load(Ordering::SeqCst);
+        // invariant: the difference is at most `L`, a `VarInt`.
+        VarInt::new(self.limit.load(Ordering::SeqCst).saturating_sub(used)).unwrap_or(VarInt::MAX)
     }
 
     /// Reserves `min(max_amount, available)`, which is zero if nothing can
@@ -211,22 +216,16 @@ impl Ledger {
     /// back. `choose` returning `Err` reserves nothing.
     fn reserve_with(&self, choose: impl Fn(u64) -> Result<u64, u64>) -> Result<u64, u64> {
         loop {
-            let reserved = self.reserved.load(Ordering::SeqCst);
-            let committed = self.committed.load(Ordering::SeqCst);
+            let used = self.used.load(Ordering::SeqCst);
             let limit = self.limit.load(Ordering::SeqCst);
-            let available = limit.saturating_sub(reserved).saturating_sub(committed);
+            let available = limit.saturating_sub(used);
             let amount = choose(available)?;
             if amount == 0 {
                 return Ok(0);
             }
             if self
-                .reserved
-                .compare_exchange(
-                    reserved,
-                    reserved + amount,
-                    Ordering::SeqCst,
-                    Ordering::SeqCst,
-                )
+                .used
+                .compare_exchange(used, used + amount, Ordering::SeqCst, Ordering::SeqCst)
                 .is_ok()
             {
                 return Ok(amount);
@@ -234,13 +233,13 @@ impl Ledger {
         }
     }
 
+    /// Moves `amount` from `R` to `C`; `used` stays.
     fn commit(&self, amount: VarInt) {
         self.committed.fetch_add(amount.get(), Ordering::SeqCst);
-        self.remove_reserved(amount);
     }
 
     fn remove_reserved(&self, amount: VarInt) {
-        let previous = self.reserved.fetch_sub(amount.get(), Ordering::SeqCst);
+        let previous = self.used.fetch_sub(amount.get(), Ordering::SeqCst);
         debug_assert!(previous >= amount.get(), "reserved credit underflow");
     }
 
@@ -295,7 +294,7 @@ impl AtomicConnectionSendFlowController {
         Self {
             ledger: Arc::new(Ledger {
                 limit: AtomicU64::new(initial_limit.get()),
-                reserved: AtomicU64::new(0),
+                used: AtomicU64::new(0),
                 committed: AtomicU64::new(0),
                 credit_wakers: Mutex::new(Vec::new()),
             }),
