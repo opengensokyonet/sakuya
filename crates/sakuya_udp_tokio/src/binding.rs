@@ -8,7 +8,7 @@ use core::{
 use std::{mem, sync::Arc};
 
 use futures_util::future::{Either, select};
-use sakuya_clock::MonotonicClock;
+use nitori_clock::MonotonicClock;
 use sakuya_link::{AcceptingLinkBinding, BindingId, ConnectingLinkBinding, LinkBinding};
 use snafu::{ResultExt, Snafu};
 

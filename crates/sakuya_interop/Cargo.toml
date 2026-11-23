@@ -25,7 +25,7 @@ nitori_sync = { workspace = true, features = ["std"] }
 kasen_handshake = { workspace = true, features = ["std"] }
 rustls-pki-types.workspace = true
 rustls-webpki.workspace = true
-sakuya_clock_tokio.workspace = true
+nitori_clock_tokio.workspace = true
 sakuya_connection.workspace = true
 sakuya_connection_datagram.workspace = true
 sakuya_connection_reset_stream_at.workspace = true

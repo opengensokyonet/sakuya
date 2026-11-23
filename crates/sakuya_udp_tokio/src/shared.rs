@@ -18,8 +18,8 @@ use std::{
 };
 
 use bytes::BytesMut;
+use nitori_clock::MonotonicClock;
 use nix::errno::Errno;
-use sakuya_clock::MonotonicClock;
 use sakuya_link::{BindingId, EcnCodepoint, LinkId};
 use tokio::{io::Interest, sync::Notify, sync::Semaphore};
 

@@ -54,7 +54,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, PoisonError},
 };
 
-use sakuya_clock::MonotonicClock;
+use nitori_clock::MonotonicClock;
 use sakuya_connection::v1::{
     events::{
         CloseTrigger, ConnectionClosed, ConnectionEvents, ConnectionState, DataLocation,

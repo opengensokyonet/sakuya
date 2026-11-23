@@ -12,8 +12,8 @@ use std::{io, io::IoSlice, os::fd::AsFd, sync::Arc};
 
 use bytes::BytesMut;
 use futures_util::future::{Either, select};
+use nitori_clock::MonotonicClock;
 use nix::errno::Errno;
-use sakuya_clock::MonotonicClock;
 use sakuya_link::{
     ArrivalFacts, BindingId, EcnMarking, Link, LinkId, MIN_DATAGRAM_SIZE, OutgoingDatagram,
     ReceivedDatagram, SendAcceptance,

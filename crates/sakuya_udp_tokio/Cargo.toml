@@ -11,11 +11,11 @@ bytes.workspace = true
 futures-util.workspace = true
 nix.workspace = true
 rustix.workspace = true
-sakuya_clock.workspace = true
+nitori_clock.workspace = true
 sakuya_link.workspace = true
 snafu.workspace = true
 tokio = { workspace = true, features = ["net", "sync"] }
 
 [dev-dependencies]
-sakuya_clock_tokio.workspace = true
+nitori_clock_tokio.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "sync", "time"] }

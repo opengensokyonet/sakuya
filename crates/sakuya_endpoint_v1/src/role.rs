@@ -596,6 +596,6 @@ fn checked_thresholds<E: EndpointChoices>(
     domain: &Domain<E>,
     role: crate::config::EndpointRole,
 ) -> Result<LossThresholds, InvalidEndpointConfigError> {
-    use sakuya_clock::MonotonicClock as _;
+    use nitori_clock::MonotonicClock as _;
     crate::config::check_loss_thresholds(thresholds, domain.clock.timer_granularity(), role)
 }

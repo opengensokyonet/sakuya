@@ -48,10 +48,10 @@ use kasen_handshake::{
         ticket::ZeroRttOnceTicketTable,
     },
 };
+use nitori_clock_tokio::TokioClock;
 use nitori_crypto::{NamedGroup, Random as _, SignatureScheme, SigningKey};
 use nitori_crypto_aws_lc::{AwsLcBackend, EcdsaSigningKey};
 use rustls_pki_types::{PrivateKeyDer, pem::PemObject as _};
-use sakuya_clock_tokio::TokioClock;
 use sakuya_connection::v1;
 use sakuya_connection::v1::aead_usage::KeyUpdateThreshold;
 use sakuya_connection::v1::retry::ContinueOnRetry;

@@ -93,6 +93,9 @@ impl MonotonicClock for TestClock {
     fn now(&self) -> Duration {
         now()
     }
+    fn checked_add(&self, at: Duration, by: Duration) -> Option<Duration> {
+        at.checked_add(by)
+    }
     fn sleep_until(&self, at: Duration) -> TestSleep {
         TestSleep(at)
     }

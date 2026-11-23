@@ -11,8 +11,8 @@ use alloc::sync::Arc;
 use core::fmt;
 use sakuya_connection::share::LineageLists;
 
+use nitori_clock::MonotonicClock as _;
 use nitori_crypto::{Random as _, RandomError};
-use sakuya_clock::MonotonicClock as _;
 use sakuya_connection::{
     driver::LendNode,
     error::ConnectionErrorsOf,

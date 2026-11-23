@@ -4,4 +4,4 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 license.workspace = true
-description = "The monotonic clock and timer sakuya's connections and links read"
+description = "Transitional: checked addition for instants, until the connection moves to the nitori driver"

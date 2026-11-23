@@ -51,7 +51,7 @@ use std::{
 };
 
 use bytes::{Bytes, BytesMut};
-use sakuya_clock::MonotonicClock;
+use nitori_clock::MonotonicClock;
 use sakuya_link::{
     AcceptingLinkBinding, ArrivalFacts, BindingId, ConnectingLinkBinding, Link, LinkBinding,
     LinkId, MIN_DATAGRAM_SIZE, OutgoingDatagram, ReceivedDatagram, SendAcceptance,

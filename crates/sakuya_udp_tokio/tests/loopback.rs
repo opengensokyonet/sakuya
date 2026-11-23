@@ -11,7 +11,7 @@ use core::{
 };
 
 use bytes::Bytes;
-use sakuya_clock_tokio::TokioClock;
+use nitori_clock_tokio::TokioClock;
 use sakuya_link::{
     AcceptingLinkBinding, ConnectingLinkBinding, EcnCodepoint, EcnMarking, Link, LinkBinding,
     OutgoingDatagram,

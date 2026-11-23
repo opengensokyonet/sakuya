@@ -21,7 +21,7 @@ use std::sync::{
 use bytes::Bytes;
 use frunk_core::Coprod;
 use futures_util::task::AtomicWaker;
-use sakuya_clock_tokio::TokioClock;
+use nitori_clock_tokio::TokioClock;
 use sakuya_link::{ConnectingLinkBinding, EcnMarking, Link, LinkBinding, OutgoingDatagram};
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
 use tokio::sync::mpsc;
