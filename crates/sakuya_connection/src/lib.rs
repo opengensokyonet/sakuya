@@ -102,6 +102,7 @@ pub mod driver;
 pub mod error;
 pub mod feedback;
 pub mod frame_source;
+pub mod kind;
 pub mod layer;
 pub mod others;
 pub mod prelude;
