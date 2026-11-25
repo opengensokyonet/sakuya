@@ -14,10 +14,10 @@ use core::{convert::Infallible, fmt, marker::PhantomData, ops::Add};
 use bytes::Bytes;
 use kasen_handshake::extension::alpn::ProtocolName;
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{CNil, CoprodInjector, Coproduct, HCons, HNil, PartsError, Selector};
+use sakuya_wire::parts::{CNil, Coproduct, HCons, HNil, PartsError, Selector};
 use sakuya_wire_v1::transport_parameters::{
     TransportParameterSlots, TransportParameterSpace,
-    codec::{ReadTransportParametersError, read_remembered_transport_parameters},
+    codec::read_remembered_transport_parameters,
     connection_id::{
         InitialSourceConnectionId, OriginalDestinationConnectionId, RetrySourceConnectionId,
     },
@@ -29,21 +29,15 @@ use sakuya_wire_v1::transport_parameters::{
 };
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
-    parameters::{ParameterList, ParametersOf, ParametersPart, codec::ReadParametersError},
+    parameters::{ParameterList, ParametersOf, ParametersPart},
+    transport_error::TransportErrorCode,
 };
 use snafu::{Snafu, ensure};
 
-use super::{
-    component_events::{LocalTransportParametersSent, PeerTransportParametersKnown},
-    error::{ConnectionError, V1ConnectionErrorOf},
-    receive::v1_error,
-};
+use super::component_events::{LocalTransportParametersSent, PeerTransportParametersKnown};
 use crate::{
     component_event::Happened,
-    error::{
-        ConnectionErrorOf, ConnectionErrorPart, ConnectionErrorsIn, ConnectionErrorsOf,
-        TransportParameterValueErrorsOf,
-    },
+    error::{ConnectionErrorOf, ConnectionErrorPart, ConnectionErrorsIn, ConnectionErrorsOf},
     layer,
     share::LayerShare,
     take::{GetAt, Lineage},
@@ -865,21 +859,6 @@ where
     }
 }
 
-/// Version 1 checks the seven limits 0-RTT relies on ([`ZeroRttLimit`]);
-/// one lowered is [`ConnectionError::ZeroRttLimitLowered`].
-impl<L, S, Is> AcceptedZeroRttParametersPart<L, S, (Is,)> for super::Part
-where
-    L: StreamResetsOf,
-    S: ZeroRttLimitSlots<Is>,
-{
-    fn check_accepted(remembered: &S, received: &S) -> Result<(), V1ConnectionErrorOf<L>> {
-        match S::lowered_limit(remembered, received) {
-            None => Ok(()),
-            Some(lowered) => Err(ConnectionError::ZeroRttLimitLowered { lowered }),
-        }
-    }
-}
-
 /// The checks of a list of parts in the composition of the whole list
 /// `Full` ([`AcceptedZeroRttParametersPart`]), in the order of the parts;
 /// the first part that fails gives the error, at its position. `Is` holds
@@ -957,7 +936,7 @@ where
 ///
 /// Failures of reading them are not here: one of the encoding, or of the
 /// value of a parameter of version 1, is
-/// [`ConnectionError::ReadTransportParameters`], and one of the value of a
+/// a failure to read the transport parameters, and one of the value of a
 /// parameter of another part is that part's error
 /// ([`TransportParameterValueErrorPart`](crate::error::TransportParameterValueErrorPart)).
 #[derive(Debug, Snafu)]
@@ -1003,29 +982,11 @@ pub enum PeerTransportParametersError {
     },
 }
 
-/// The connection's error for the peer's transport parameters that could
-/// not be read into the slots of the parts `L`: version 1's for a failure
-/// of the encoding as a whole, the error of the part whose type claims the
-/// parameter for a value that breaks a rule of the type.
-pub(super) fn read_transport_parameters_error<L, Iv>(
-    error: ReadTransportParametersError<L>,
-) -> ConnectionErrorOf<L>
-where
-    L: TransportParameterValueErrorsOf,
-    L::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Iv>,
-{
-    let source = match error {
-        ReadParametersError::Id { source } => ReadParametersError::Id { source },
-        ReadParametersError::Length { id, source } => ReadParametersError::Length { id, source },
-        ReadParametersError::Value { id, source } => ReadParametersError::Value { id, source },
-        ReadParametersError::Duplicate { source } => ReadParametersError::Duplicate { source },
-        ReadParametersError::NotAdmitted { source } => ReadParametersError::NotAdmitted { source },
-        ReadParametersError::InvalidValue {
-            id,
-            source: PartsError(source),
-        } => return PartsError(L::value_error(id, source)),
-    };
-    v1_error::<L, Iv>(ConnectionError::ReadTransportParameters { source })
+impl PeerTransportParametersError {
+    /// The QUIC transport error code for this violation.
+    pub const fn transport_error_code(&self) -> TransportErrorCode {
+        TransportErrorCode::TRANSPORT_PARAMETER_ERROR
+    }
 }
 
 /// Check that the peer's `initial_source_connection_id` among `slots`
@@ -1180,16 +1141,18 @@ mod tests {
 
     use bytes::{Buf, BufMut};
     use sakuya_var_int::VarInt;
-    use sakuya_wire::parts::{Coprod, Coproduct, HList};
+    use sakuya_wire::parts::{Coprod, CoprodInjector, Coproduct, HList};
     use sakuya_wire_v1::parameters::{
-        KeyedParameter, ParametersPart, TrailingBytesError, ValueSource,
+        KeyedParameter, ParametersPart, TrailingBytesError, ValueSource, codec::ReadParametersError,
     };
     use sakuya_wire_v1::{
         role::Role,
         transport_error::TransportErrorCode,
         transport_parameters::{
             RememberedForZeroRtt, SentBy, TransportParameterAttributes, TransportParameterSpace,
-            TransportParameters, codec::read_transport_parameters, integer::AckDelayExponent,
+            TransportParameters,
+            codec::{ReadTransportParametersError, read_transport_parameters},
+            integer::AckDelayExponent,
         },
     };
 
@@ -1197,8 +1160,15 @@ mod tests {
 
     use super::*;
     use crate::{
-        error::{ConnectionErrorPart, TransportParameterValueErrorPart},
-        v1::{Part, close::TransportClose},
+        error::{
+            ConnectionErrorPart, TransportParameterValueErrorPart, TransportParameterValueErrorsOf,
+        },
+        v1::{
+            Part,
+            advancing::parameters::read_transport_parameters_error,
+            close::TransportClose,
+            error::{ConnectionError, V1ConnectionErrorOf},
+        },
     };
 
     fn id(byte: u8) -> ConnectionId {

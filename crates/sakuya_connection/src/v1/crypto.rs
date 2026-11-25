@@ -59,6 +59,7 @@ use nitori_io::{Read, ReadSegment};
 use sakuya_stream_receive_buffer_fragmented::FragmentedStreamReceiveBuffer;
 use sakuya_stream_v1::receive_buffer::{StreamDataInput, StreamReceiveBuffer};
 use sakuya_var_int::VarInt;
+use sakuya_wire_v1::transport_error::TransportErrorCode;
 use snafu::{Snafu, ensure};
 
 pub mod send;
@@ -380,6 +381,20 @@ pub enum CryptoFrameError {
     Refused,
 }
 
+impl CryptoFrameError {
+    /// The QUIC transport error code for this violation.
+    pub fn transport_error_code(&self) -> TransportErrorCode {
+        /// The TLS alert unexpected_message (RFC 9846 §6.2).
+        const UNEXPECTED_MESSAGE: u8 = 10;
+
+        match self {
+            Self::BufferExceeded { .. } => TransportErrorCode::CRYPTO_BUFFER_EXCEEDED,
+            Self::BeyondReceivedEnd { .. } => TransportErrorCode::PROTOCOL_VIOLATION,
+            Self::Refused => TransportErrorCode::crypto_error(UNEXPECTED_MESSAGE),
+        }
+    }
+}
+
 /// A move to a level that cannot be made.
 ///
 /// Each variant says which transport error code ends the connection.
@@ -401,6 +416,16 @@ pub enum CryptoLevelMoveError {
         /// The level asked for.
         to: CryptoLevel,
     },
+}
+
+impl CryptoLevelMoveError {
+    /// The QUIC transport error code for this failure.
+    pub const fn transport_error_code(&self) -> TransportErrorCode {
+        match self {
+            Self::UnreadBytes { .. } => TransportErrorCode::PROTOCOL_VIOLATION,
+            Self::NotForward { .. } => TransportErrorCode::INTERNAL_ERROR,
+        }
+    }
 }
 
 /// The state of the input at one encryption level.

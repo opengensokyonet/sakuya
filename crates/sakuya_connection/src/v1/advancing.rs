@@ -145,7 +145,7 @@ use super::{
     parameters::{
         AcceptedZeroRttParameters, LocalTransportParameters, PeerTransportParameters,
         ResumeLocalTransportParameters, SendLocalTransportParameters, check_initial_source,
-        check_server_destination, read_transport_parameters_error,
+        check_server_destination,
     },
     receive::v1_error,
     retry::ClientRetryPolicy,
@@ -168,6 +168,9 @@ use crate::{
     share::{ConnectionArgsOf, FlatMut, LineageLists, LineagePartList, NodeData},
     take::GetAt,
 };
+
+pub(super) mod parameters;
+use parameters::read_transport_parameters_error;
 
 // ---- what the call starts from ----
 

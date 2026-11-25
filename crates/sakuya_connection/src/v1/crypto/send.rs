@@ -42,7 +42,7 @@ use kasen_handshake::engine::{CryptoLevel, CryptoOutput};
 use nitori_call::{BorrowedReceiver, family_receiver};
 use nitori_io::{Write, WriteSegment};
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
-use sakuya_wire_v1::frame::crypto::CryptoFrame;
+use sakuya_wire_v1::{frame::crypto::CryptoFrame, transport_error::TransportErrorCode};
 use smallvec::SmallVec;
 use snafu::{Snafu, ensure};
 
@@ -340,6 +340,13 @@ impl RangeSet {
 pub struct CryptoDataEndError {
     /// The level written.
     pub level: CryptoLevel,
+}
+
+impl CryptoDataEndError {
+    /// The QUIC transport error code for this failure.
+    pub const fn transport_error_code(&self) -> TransportErrorCode {
+        TransportErrorCode::INTERNAL_ERROR
+    }
 }
 
 /// What is kept of one encryption level of the output.

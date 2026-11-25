@@ -1,6 +1,5 @@
 //! The error QUIC version 1 finds in a connection.
 use bytes::Bytes;
-use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_sets::resets::OnResetStreamErrorOf;
 use sakuya_stream_v1::receive::violation::OnResetStreamError;
 use sakuya_stream_v1::receive::violation::ResetStreamViolation;
@@ -14,7 +13,6 @@ use sakuya_wire_v1::{
         codec::ReadFieldsError,
         set::{FrameFieldsError, codec::ReadFrameError},
     },
-    packet_number::PacketNumber,
     transport_error::TransportErrorCode,
     transport_parameters::{TransportParameterSpace, codec::ReadTransportParametersError},
 };
@@ -25,11 +23,12 @@ use crate::connection_id::{
 };
 
 use super::{
+    ack::AckError,
     aead_usage::AeadLimitReachedError,
     close::TransportClose,
     crypto::{CryptoFrameError, CryptoLevelMoveError, send::CryptoDataEndError},
     dispatch::FrameNotPermittedError,
-    key_update::KeyUpdateError,
+    key_update::ConsecutiveKeyUpdatesError,
     parameters::{LoweredLimit, PeerTransportParametersError, ZeroRttLimit},
     streams::StreamSetFrameError,
 };
@@ -140,21 +139,6 @@ pub enum ConnectionError<R = OnResetStreamError> {
         /// The limit, and its two values.
         lowered: LoweredLimit<ZeroRttLimit>,
     },
-    /// After the server rejected this client's 0-RTT, an ACK frame
-    /// acknowledges one of its 0-RTT packets, which the server must not
-    /// have processed (RFC 9001 §4.6.2).
-    #[snafu(display(
-        "an ACK frame acknowledges packet {acknowledged}, a 0-RTT packet, \
-         and the server rejected 0-RTT"
-    ))]
-    RejectedZeroRttPacketAcknowledged {
-        /// The smallest packet number the frame acknowledges below the
-        /// first packet sent after the rejection.
-        acknowledged: PacketNumber,
-        /// Whether the frame carries ECN counts: its type is `0x03` rather
-        /// than `0x02`.
-        ecn_counts: bool,
-    },
     /// The connection reached a limit on the use of its AEAD (RFC 9001
     /// §6.6): it closes at once and processes no more packets.
     #[snafu(display("AEAD limit reached"))]
@@ -166,24 +150,13 @@ pub enum ConnectionError<R = OnResetStreamError> {
     #[snafu(display("key update rule broken"))]
     KeyUpdate {
         /// The broken rule.
-        source: KeyUpdateError,
+        source: ConsecutiveKeyUpdatesError,
     },
-    /// An ACK frame acknowledges a packet number its packet number space
-    /// has not sent yet (RFC 9000 §13.1).
-    #[snafu(display(
-        "an ACK frame of the {space:?} space acknowledges packet {largest}, \
-         and the next packet sent there is {next}"
-    ))]
-    UnsentPacketAcknowledged {
-        /// The packet number space of the frame.
-        space: PacketNumberSpaceKind,
-        /// The frame's Largest Acknowledged.
-        largest: PacketNumber,
-        /// The packet number the next packet sent in the space gets.
-        next: PacketNumber,
-        /// Whether the frame carries ECN counts: its type is `0x03` rather
-        /// than `0x02`.
-        ecn_counts: bool,
+    /// An ACK frame could not be accepted.
+    #[snafu(display("{source}"))]
+    Ack {
+        /// Why the frame was rejected.
+        source: AckError,
     },
     /// A NEW_CONNECTION_ID frame broke a rule the destination connection ID
     /// strategy checks.
@@ -237,8 +210,6 @@ impl<R: ResetStreamViolation> TransportClose for ConnectionError<R> {
         match self {
             Self::EmptyPacket { .. }
             | Self::ReservedBitsSet { .. }
-            | Self::UnsentPacketAcknowledged { .. }
-            | Self::RejectedZeroRttPacketAcknowledged { .. }
             | Self::ZeroRttLimitLowered { .. } => TransportErrorCode::PROTOCOL_VIOLATION,
             Self::NoViablePath => TransportErrorCode::NO_VIABLE_PATH,
             Self::OneRttSendKeysMissing
@@ -248,26 +219,16 @@ impl<R: ResetStreamViolation> TransportClose for ConnectionError<R> {
             Self::ReadFrame { source } => source.transport_error_code(),
             Self::ReadFrameFields { source } => source.transport_error_code(),
             Self::FrameNotPermitted { .. } => TransportErrorCode::PROTOCOL_VIOLATION,
-            Self::AeadLimitReached { .. } => TransportErrorCode::AEAD_LIMIT_REACHED,
-            Self::KeyUpdate { .. } => TransportErrorCode::KEY_UPDATE_ERROR,
+            Self::AeadLimitReached { source } => source.transport_error_code(),
+            Self::KeyUpdate { source } => source.transport_error_code(),
+            Self::Ack { source } => source.transport_error_code(),
             Self::NewConnectionId { source } => source.transport_error_code(),
             Self::RetireConnectionId { source } => source.transport_error_code(),
-            Self::CryptoLevelMove { source } => match source {
-                CryptoLevelMoveError::UnreadBytes { .. } => TransportErrorCode::PROTOCOL_VIOLATION,
-                CryptoLevelMoveError::NotForward { .. } => TransportErrorCode::INTERNAL_ERROR,
-            },
-            Self::CryptoDataEnd { .. } => TransportErrorCode::INTERNAL_ERROR,
+            Self::CryptoLevelMove { source } => source.transport_error_code(),
+            Self::CryptoDataEnd { source } => source.transport_error_code(),
             Self::ReadTransportParameters { .. } => TransportParameterSpace::ERROR_CODE,
-            Self::PeerTransportParameters { .. } => TransportErrorCode::TRANSPORT_PARAMETER_ERROR,
-            Self::Crypto { source } => match source {
-                CryptoFrameError::BufferExceeded { .. } => {
-                    TransportErrorCode::CRYPTO_BUFFER_EXCEEDED
-                }
-                CryptoFrameError::BeyondReceivedEnd { .. } => {
-                    TransportErrorCode::PROTOCOL_VIOLATION
-                }
-                CryptoFrameError::Refused => TransportErrorCode::crypto_error(UNEXPECTED_MESSAGE),
-            },
+            Self::PeerTransportParameters { source } => source.transport_error_code(),
+            Self::Crypto { source } => source.transport_error_code(),
         }
     }
 
@@ -283,14 +244,17 @@ impl<R: ResetStreamViolation> TransportClose for ConnectionError<R> {
             Self::RetireConnectionId { .. } => {
                 Some(VarInt::from_u32(RETIRE_CONNECTION_ID_FRAME_TYPE))
             }
-            Self::UnsentPacketAcknowledged { ecn_counts, .. }
-            | Self::RejectedZeroRttPacketAcknowledged { ecn_counts, .. } => {
-                Some(VarInt::from_u32(if *ecn_counts {
-                    ACK_ECN_FRAME_TYPE
-                } else {
-                    ACK_FRAME_TYPE
-                }))
-            }
+            Self::Ack { source } => match source {
+                AckError::UnsentPacketAcknowledged { ecn_counts, .. }
+                | AckError::RejectedZeroRttPacketAcknowledged { ecn_counts, .. } => {
+                    Some(VarInt::from_u32(if *ecn_counts {
+                        ACK_ECN_FRAME_TYPE
+                    } else {
+                        ACK_FRAME_TYPE
+                    }))
+                }
+                AckError::AckWithOldKeys { .. } => None,
+            },
             Self::EmptyPacket { .. }
             | Self::ReservedBitsSet { .. }
             | Self::NoViablePath
@@ -327,18 +291,17 @@ const ACK_FRAME_TYPE: u32 = 0x02;
 /// The Frame Type of ACK with ECN counts (RFC 9000 §19.3).
 const ACK_ECN_FRAME_TYPE: u32 = 0x03;
 
-/// The TLS alert unexpected_message (RFC 9846 §6.2): a server receives no
-/// handshake messages at 1-RTT (RFC 9001 §6).
-const UNEXPECTED_MESSAGE: u8 = 10;
-
 #[cfg(test)]
 mod tests {
     use nitori_crypto::AeadAlgorithm;
+    use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
     use sakuya_stream_v1::{
         connection_receive_flow::RecordUsageError, receive::violation::OnStreamFrameError,
     };
 
-    use super::*;
+    use sakuya_wire_v1::packet_number::PacketNumber;
+
+    use super::{super::key_update::AckWithOldKeysError, *};
 
     #[test]
     fn the_reason_phrase_describes_the_violation() {
@@ -354,11 +317,13 @@ mod tests {
     #[test]
     fn an_ack_of_a_packet_not_sent_is_a_protocol_violation_of_its_frame_type() {
         let error = |ecn_counts| -> ConnectionError {
-            ConnectionError::UnsentPacketAcknowledged {
-                space: PacketNumberSpaceKind::Handshake,
-                largest: PacketNumber::new(7).unwrap(),
-                next: PacketNumber::new(5).unwrap(),
-                ecn_counts,
+            ConnectionError::Ack {
+                source: AckError::UnsentPacketAcknowledged {
+                    space: PacketNumberSpaceKind::Handshake,
+                    largest: PacketNumber::new(7).unwrap(),
+                    next: PacketNumber::new(5).unwrap(),
+                    ecn_counts,
+                },
             }
         };
         assert_eq!(error(false).code(), TransportErrorCode::PROTOCOL_VIOLATION);
@@ -369,9 +334,11 @@ mod tests {
     #[test]
     fn an_ack_of_a_rejected_zero_rtt_packet_is_a_protocol_violation_of_its_frame_type() {
         let error = |ecn_counts| -> ConnectionError {
-            ConnectionError::RejectedZeroRttPacketAcknowledged {
-                acknowledged: PacketNumber::new(2).unwrap(),
-                ecn_counts,
+            ConnectionError::Ack {
+                source: AckError::RejectedZeroRttPacketAcknowledged {
+                    acknowledged: PacketNumber::new(2).unwrap(),
+                    ecn_counts,
+                },
             }
         };
         assert_eq!(error(false).code(), TransportErrorCode::PROTOCOL_VIOLATION);
@@ -430,9 +397,27 @@ mod tests {
     #[test]
     fn a_broken_key_update_rule_closes_with_key_update_error() {
         let error: ConnectionError = ConnectionError::KeyUpdate {
-            source: KeyUpdateError::ConsecutiveUpdates {
+            source: ConsecutiveKeyUpdatesError {
                 trigger: PacketNumber::new(4).unwrap(),
                 number: PacketNumber::new(9).unwrap(),
+            },
+        };
+        assert_eq!(error.code(), TransportErrorCode::KEY_UPDATE_ERROR);
+        assert_eq!(error.frame_type(), None);
+        assert_eq!(
+            error.immediate_close().reason_phrase,
+            Bytes::from_static(b"key update rule broken")
+        );
+    }
+
+    #[test]
+    fn an_ack_with_old_keys_closes_with_key_update_error() {
+        let error: ConnectionError = ConnectionError::Ack {
+            source: AckError::AckWithOldKeys {
+                source: AckWithOldKeysError {
+                    largest: PacketNumber::new(9).unwrap(),
+                    lowest_newer: PacketNumber::new(4).unwrap(),
+                },
             },
         };
         assert_eq!(error.code(), TransportErrorCode::KEY_UPDATE_ERROR);

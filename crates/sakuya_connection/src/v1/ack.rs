@@ -82,15 +82,17 @@ use sakuya_wire_v1::{
 };
 use snafu::{ResultExt as _, ensure};
 
+mod error;
+pub use error::AckError;
+use error::{
+    AckWithOldKeysSnafu, RejectedZeroRttPacketAcknowledgedSnafu, UnsentPacketAcknowledgedSnafu,
+};
+
 use super::{
     Choices, EventsOf,
     component_events::{AckReceived, CongestionChanged, PmtuConcluded, RttSampled},
     confirmation::HandshakeConfirmation,
     ecn::{EcnAck, LinkPathEcnState, ack_counts},
-    error::{
-        KeyUpdateSnafu, RejectedZeroRttPacketAcknowledgedSnafu, UnsentPacketAcknowledgedSnafu,
-        V1ConnectionErrorOf,
-    },
     events::{ConnectionEventSink, ConnectionEvents, LostPacket, RecoveryMetrics},
     feedback::LineageFeedback,
     key_phase::KeyPhaseNumbers,
@@ -169,18 +171,14 @@ pub type AckRecoveryTakes<T, L, S, Ls> = HList![
 ///
 /// # Errors
 ///
-/// - [`ConnectionError::UnsentPacketAcknowledged`]: the frame acknowledges
+/// - [`AckError::UnsentPacketAcknowledged`]: the frame acknowledges
 ///   a packet not sent yet.
-/// - [`ConnectionError::RejectedZeroRttPacketAcknowledged`]: after the
+/// - [`AckError::RejectedZeroRttPacketAcknowledged`]: after the
 ///   server rejected 0-RTT, the frame acknowledges a 0-RTT packet.
-/// - [`ConnectionError::KeyUpdate`]: a frame in a packet protected with
+/// - [`AckError::AckWithOldKeys`]: a frame in a packet protected with
 ///   older 1-RTT keys acknowledges a packet sealed with newer ones.
 ///
 /// Nothing is settled then.
-///
-/// [`ConnectionError::UnsentPacketAcknowledged`]: super::error::ConnectionError::UnsentPacketAcknowledged
-/// [`ConnectionError::KeyUpdate`]: super::error::ConnectionError::KeyUpdate
-/// [`ConnectionError::RejectedZeroRttPacketAcknowledged`]: super::error::ConnectionError::RejectedZeroRttPacketAcknowledged
 pub fn receive_ack<
     'v,
     T,
@@ -209,7 +207,7 @@ pub fn receive_ack<
     others: &mut OtherNodes<'v, T, L, B>,
     frame: &AckFrame,
     packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
-) -> Result<(), V1ConnectionErrorOf<L>>
+) -> Result<(), AckError>
 where
     T: Choices,
     L: LineagePartList<T> + FeedbackSummariesOf + ParametersOf<TransportParameterSpace>,
@@ -294,7 +292,7 @@ where
     // a 0-RTT packet carries no ACK frame (RFC 9000 §12.4)
     if let Some(opened_with) = packet.key_generation() {
         ack_received::<T::Crypto, _, _, Io, Ikp>(lineage, opened_with, largest, at)
-            .context(KeyUpdateSnafu)?;
+            .context(AckWithOldKeysSnafu)?;
     }
     // Out of the lineage while the frame is handled, so that the summaries
     // of the packets declared lost can be lent to the frame sources beside

@@ -3,6 +3,7 @@
 use core::num::NonZeroU64;
 
 use nitori_crypto::AeadAlgorithm;
+use sakuya_wire_v1::transport_error::TransportErrorCode;
 use snafu::Snafu;
 
 /// When this side initiates a 1-RTT key update (RFC 9001 §6.1), as far as
@@ -168,6 +169,13 @@ pub enum AeadLimitReachedError {
          and no key update may be initiated"
     ))]
     ConfidentialityLimitReached,
+}
+
+impl AeadLimitReachedError {
+    /// The QUIC transport error code for reaching either limit.
+    pub const fn transport_error_code(&self) -> TransportErrorCode {
+        TransportErrorCode::AEAD_LIMIT_REACHED
+    }
 }
 
 #[cfg(test)]

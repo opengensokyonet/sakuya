@@ -4137,8 +4137,8 @@ fn a_second_update_of_the_peer_before_its_first_was_acknowledged_closes_the_conn
         run(&mut connection, 5..=7),
         [
             "processed: highest numbered true, non-probing true",
-            "error: KeyUpdate { source: ConsecutiveUpdates { trigger: PacketNumber(VarInt(0)), \
-             number: PacketNumber(VarInt(1)) } }",
+            "error: KeyUpdate { source: ConsecutiveKeyUpdatesError { \
+             trigger: PacketNumber(VarInt(0)), number: PacketNumber(VarInt(1)) } }",
         ]
     );
 }
@@ -4280,8 +4280,8 @@ fn an_ack_under_older_keys_of_a_packet_with_newer_ones_closes_the_connection() {
         lines_of(log, &["processed", "error"]),
         [
             "processed: highest numbered true, non-probing true",
-            "error: KeyUpdate { source: AckWithOldKeys { largest: PacketNumber(VarInt(1)), \
-             lowest_newer: PacketNumber(VarInt(1)) } }",
+            "error: Ack { source: AckWithOldKeys { source: AckWithOldKeysError { \
+             largest: PacketNumber(VarInt(1)), lowest_newer: PacketNumber(VarInt(1)) } } }",
         ]
     );
 }
@@ -4331,8 +4331,8 @@ fn an_ack_of_a_rejected_0rtt_packet_closes_the_connection() {
         lines_of(log, &["processed", "error"]),
         [
             "processed: highest numbered true, non-probing true",
-            "error: RejectedZeroRttPacketAcknowledged { acknowledged: PacketNumber(VarInt(1)), \
-             ecn_counts: true }",
+            "error: Ack { source: RejectedZeroRttPacketAcknowledged { \
+             acknowledged: PacketNumber(VarInt(1)), ecn_counts: true } }",
         ]
     );
 }

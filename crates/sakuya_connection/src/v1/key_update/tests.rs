@@ -99,7 +99,12 @@ impl Sending {
 
     /// An ACK frame up to `largest` arrived at `at` in a packet opened with
     /// `opened_with`.
-    fn ack(&mut self, opened_with: u64, largest: u64, at: Duration) -> Result<(), KeyUpdateError> {
+    fn ack(
+        &mut self,
+        opened_with: u64,
+        largest: u64,
+        at: Duration,
+    ) -> Result<(), AckWithOldKeysError> {
         let taken = TakenPositions::default();
         let mut lineage = Lineage::new(hlist![&mut self.keys, &mut self.numbers], &taken);
         ack_received::<RingBackend, _, _, _, _>(&mut lineage, opened_with, pn(largest), at)
@@ -316,7 +321,7 @@ fn an_ack_under_older_keys_of_a_newer_packet_is_a_key_update_error() {
     let error = sending.ack(0, 3, ms(21)).unwrap_err();
     assert!(matches!(
         error,
-        KeyUpdateError::AckWithOldKeys { largest, lowest_newer }
+        AckWithOldKeysError { largest, lowest_newer }
             if largest == pn(3) && lowest_newer == pn(3)
     ));
     assert_eq!(sending.confirmed_at(), None);
@@ -336,7 +341,7 @@ fn a_second_update_of_the_peer_before_its_first_was_acknowledged_is_a_key_update
     let promotion = keys.promote_next().unwrap().0;
     assert!(matches!(
         check_peer_update(&numbers, promotion, pn(6)),
-        Err(KeyUpdateError::ConsecutiveUpdates { trigger, number })
+        Err(ConsecutiveKeyUpdatesError { trigger, number })
             if trigger == pn(5) && number == pn(6)
     ));
     // once an ACK frame for the trigger was sent, the peer may update again

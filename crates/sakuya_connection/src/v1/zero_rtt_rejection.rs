@@ -34,10 +34,10 @@
 //! without a signal, as a packet of a retired space.
 //!
 //! Afterwards an ACK frame that acknowledges a packet below the noted
-//! number is [`ConnectionError::RejectedZeroRttPacketAcknowledged`], a
+//! number is [`AckError::RejectedZeroRttPacketAcknowledged`], a
 //! PROTOCOL_VIOLATION (RFC 9001 §4.6.2, SHOULD).
 //!
-//! [`ConnectionError::RejectedZeroRttPacketAcknowledged`]: super::error::ConnectionError::RejectedZeroRttPacketAcknowledged
+//! [`AckError::RejectedZeroRttPacketAcknowledged`]: super::ack::AckError::RejectedZeroRttPacketAcknowledged
 use crate::v1::state_choices::StateChoices;
 use core::ops::RangeInclusive;
 

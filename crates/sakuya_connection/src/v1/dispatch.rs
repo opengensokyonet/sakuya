@@ -334,7 +334,8 @@ where
                 Jr,
                 Hf,
                 Ies,
-            >(lineage, others, &frame, packet),
+            >(lineage, others, &frame, packet)
+            .context(error::AckSnafu),
             FrameRun::Padding(_) | FrameRun::Ping(_) => Ok(()),
             FrameRun::PathResponse(frame) => {
                 receive_path_response::<T, L, B, Ipv, Ian>(others, frame.data(), packet);

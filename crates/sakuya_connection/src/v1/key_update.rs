@@ -28,17 +28,18 @@
 //! generation confirms that generation (`ack_received`).
 //!
 //! Two rules of §6.2 that an endpoint may enforce close the connection with
-//! KEY_UPDATE_ERROR ([`KeyUpdateError`]): the peer updates a second time
+//! KEY_UPDATE_ERROR: the peer updates a second time
 //! before this side has sent, with the keys of the first update, an ACK
-//! frame for the packet that made them current; and an ACK frame in a
-//! packet protected with older keys acknowledges a packet sealed with newer
-//! ones. The rule of §6.4 is never met, as the
+//! frame for the packet that made them current
+//! ([`ConsecutiveKeyUpdatesError`]); and an ACK frame in a packet protected
+//! with older keys acknowledges a packet sealed with newer ones
+//! ([`AckWithOldKeysError`]). The rule of §6.4 is never met, as the
 //! [`key_phase`](super::key_phase) module says.
 
 use core::time::Duration;
 
 use sakuya_packet_protection_v1::backend::CryptoBackend;
-use sakuya_wire_v1::packet_number::PacketNumber;
+use sakuya_wire_v1::{packet_number::PacketNumber, transport_error::TransportErrorCode};
 use snafu::Snafu;
 
 use super::{
@@ -52,38 +53,49 @@ use crate::{
     take::{GetAt, Lineage},
 };
 
-/// The peer broke a rule of 1-RTT key updates that RFC 9001 §6.2 lets an
-/// endpoint enforce.
+/// The peer updated its keys again before this side acknowledged the
+/// first update with the keys it made current (RFC 9001 §6.2).
 #[derive(Debug, Snafu)]
 #[snafu(visibility(pub(crate)))]
-pub enum KeyUpdateError {
-    /// The peer updated its keys a second time before this side sent, with
-    /// the keys of the first update, an ACK frame for the packet that made
-    /// them current: it did not wait for its update to be confirmed.
-    #[snafu(display(
-        "packet {number} updates the keys again before packet {trigger}, \
-         which updated them, was acknowledged"
-    ))]
-    ConsecutiveUpdates {
-        /// The packet that made the current receiving generation current.
-        trigger: PacketNumber,
-        /// The packet that updated the keys again.
-        number: PacketNumber,
-    },
-    /// An ACK frame in a packet protected with older keys acknowledges a
-    /// packet this side sealed with newer ones: the peer received a packet
-    /// of a key update and did not update its own keys.
-    #[snafu(display(
-        "an ACK frame under older keys acknowledges packet {largest}, \
-         and the newer keys seal every packet from {lowest_newer} on"
-    ))]
-    AckWithOldKeys {
-        /// The frame's Largest Acknowledged.
-        largest: PacketNumber,
-        /// The lowest packet number the logical path sent with newer keys
-        /// than those of the packet that carried the frame.
-        lowest_newer: PacketNumber,
-    },
+#[snafu(display(
+    "packet {number} updates the keys again before packet {trigger}, \
+     which updated them, was acknowledged"
+))]
+pub struct ConsecutiveKeyUpdatesError {
+    /// The packet that made the current receiving generation current.
+    pub trigger: PacketNumber,
+    /// The packet that updated the keys again.
+    pub number: PacketNumber,
+}
+
+impl ConsecutiveKeyUpdatesError {
+    /// The QUIC transport error code for this violation.
+    pub const fn transport_error_code(&self) -> TransportErrorCode {
+        TransportErrorCode::KEY_UPDATE_ERROR
+    }
+}
+
+/// An ACK frame in a packet protected with older keys acknowledges a
+/// packet this side sealed with newer ones (RFC 9001 §6.2).
+#[derive(Debug, Snafu)]
+#[snafu(visibility(pub(crate)))]
+#[snafu(display(
+    "an ACK frame under older keys acknowledges packet {largest}, \
+     and the newer keys seal every packet from {lowest_newer} on"
+))]
+pub struct AckWithOldKeysError {
+    /// The frame's Largest Acknowledged.
+    pub largest: PacketNumber,
+    /// The lowest packet number the logical path sent with newer keys
+    /// than those of the packet that carried the frame.
+    pub lowest_newer: PacketNumber,
+}
+
+impl AckWithOldKeysError {
+    /// The QUIC transport error code for this violation.
+    pub const fn transport_error_code(&self) -> TransportErrorCode {
+        TransportErrorCode::KEY_UPDATE_ERROR
+    }
 }
 
 /// Before 1-RTT packets numbered from `number` on are started on a logical
@@ -231,14 +243,14 @@ where
 ///
 /// # Errors
 ///
-/// [`KeyUpdateError::AckWithOldKeys`]: the frame acknowledges a packet
+/// [`AckWithOldKeysError`]: the frame acknowledges a packet
 /// sealed with newer keys than `opened_with`. Nothing is confirmed then.
 pub(crate) fn ack_received<B, I, V, Io, Ikp>(
     lineage: &mut Lineage<'_, V>,
     opened_with: u64,
     largest: PacketNumber,
     at: I,
-) -> Result<(), KeyUpdateError>
+) -> Result<(), AckWithOldKeysError>
 where
     B: CryptoBackend,
     I: Copy,
@@ -278,21 +290,21 @@ where
 ///
 /// # Errors
 ///
-/// [`KeyUpdateError::ConsecutiveUpdates`]: this side has sent no ACK frame
+/// [`ConsecutiveKeyUpdatesError`]: this side has sent no ACK frame
 /// for the packet that made the previous generation current on the
 /// logical path.
 pub(crate) fn check_peer_update(
     numbers: &KeyPhaseNumbers,
     promotion: Promotion,
     number: PacketNumber,
-) -> Result<(), KeyUpdateError> {
+) -> Result<(), ConsecutiveKeyUpdatesError> {
     if !promotion.send_updated {
         return Ok(());
     }
     // invariant: a promoted generation follows the one it replaced
     let replaced = promotion.generation - 1;
     match numbers.trigger(replaced) {
-        Some((trigger, false)) => ConsecutiveUpdatesSnafu { trigger, number }.fail(),
+        Some((trigger, false)) => ConsecutiveKeyUpdatesSnafu { trigger, number }.fail(),
         Some((_, true)) | None => Ok(()),
     }
 }
