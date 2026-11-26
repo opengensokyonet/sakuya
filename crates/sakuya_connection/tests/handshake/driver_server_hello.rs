@@ -144,12 +144,13 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         Ref<LocalTransportParameters<v1::Part>>,
         Ref<PeerTransportParameters<TransportParameterSlots<ProtocolParts>>>,
         Ref<CloseReasonRecord<CloseCauseOf<ServerChoices, ProtocolParts>>>,
+        Ref<v1::keys::HandshakeKeys<RingBackend>>,
     ];
     let observe = |driver: &mut Driver<ServerHelloChoices>| {
         driver
             .operate::<Root, Needs, _, _, _>(
                 &KeyAddress::here(),
-                |hlist_pat![sender, local, peer, closed]| {
+                |hlist_pat![sender, local, peer, closed, keys]| {
                     assert!(!closed.is_written(), "server closed: {:?}", closed.reason());
                     let local_id = local
                         .sent()
@@ -163,16 +164,22 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
                             *Selector::<Option<InitialSourceConnectionId>, _>::get(slots)
                         })
                         .map(InitialSourceConnectionId::get);
-                    (sender.has_unsent(CryptoLevel::Initial), local_id, peer_id)
+                    (
+                        sender.has_unsent(CryptoLevel::Initial),
+                        local_id,
+                        peer_id,
+                        keys.send().is_some(),
+                        keys.receive().is_some(),
+                    )
                 },
             )
             .unwrap()
             .expect("the root exists")
     };
-    assert_eq!(observe(&mut driver), (false, None, None));
+    assert_eq!(observe(&mut driver), (false, None, None, false, false));
     assert!(Outer::new().poll(&mut driver).is_pending());
     assert_eq!(
         observe(&mut driver),
-        (true, Some(server_id), Some(client_id))
+        (true, Some(server_id), Some(client_id), true, true)
     );
 }

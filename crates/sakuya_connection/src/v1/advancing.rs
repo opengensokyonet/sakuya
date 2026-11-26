@@ -174,6 +174,8 @@ use crate::{
 pub mod client_driver;
 #[cfg(feature = "test-util")]
 mod crypto_driver;
+#[cfg(feature = "test-util")]
+mod keys_driver;
 pub(super) mod parameters;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]

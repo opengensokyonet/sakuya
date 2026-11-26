@@ -4,6 +4,7 @@ use nitori_driver::{
     component::{ArgsOf, Component, PartList},
     id::Numbered,
     need::{Pos, View},
+    react::ReactionPoint,
 };
 use sakuya_packet_protection_v1::backend::CryptoBackend;
 
@@ -13,7 +14,12 @@ use crate::{
     part::DriverPart,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
-    v1::{Choices, DriverConnectionArgs, Part, aead_usage::AeadUsage, key_phase::KeyPhaseNumbers},
+    v1::{
+        Choices, DriverConnectionArgs, Part,
+        aead_usage::AeadUsage,
+        component_events::{KeysInstalled, level::Handshake},
+        key_phase::KeyPhaseNumbers,
+    },
 };
 
 use super::{HandshakeKeys, OneRttKeys, PacketProtectionBackend};
@@ -24,9 +30,19 @@ mod numbers {
     #[derive(Numbered)]
     pub struct HandshakeKeys;
     #[derive(Numbered)]
+    pub struct HandshakeKeysInstalled;
+    #[derive(Numbered)]
     pub struct OneRttKeys;
     #[derive(Numbered)]
     pub struct PacketProtectionBackend;
+}
+
+impl Numbered for KeysInstalled<Handshake> {
+    type Number = <numbers::HandshakeKeysInstalled as Numbered>::Number;
+}
+
+impl ReactionPoint for KeysInstalled<Handshake> {
+    type Payload<'a> = ();
 }
 
 // The composition's choices determine the backend and clock instant.

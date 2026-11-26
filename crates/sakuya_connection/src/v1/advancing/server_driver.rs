@@ -57,6 +57,7 @@ use crate::{
 };
 
 use super::crypto_driver::{HandshakeCrypto, HandshakeNeeds};
+use super::keys_driver::{InstallHandshake, install_handshake};
 use super::{encode, read_peer, send_local, server_parameters};
 
 type Tls<T> = <<T as V1Choices>::Side as Side>::Tls;
@@ -85,6 +86,7 @@ type Rest<T, P, Q> = HList![
     Events<T, P>,
     Record<T, P>,
     Cap<CloseReasonWritten>,
+    InstallHandshake<T, P>,
 ];
 
 impl<W, T, P, Q, I, Ja, Target> ServerTransport<Target>
@@ -207,15 +209,24 @@ pub async fn write_server_hello<W, T, P, I, Ja>(
         }
         .await
     };
-    if let Err(error) = hello {
-        host.with(|mut driver| {
-            let needs = driver.needs();
-            let reason = CloseReason::Local(Arc::new(LocalCloseCause::Handshake(error)));
-            if needs.take::<Record<T, P>, _>().record(reason).is_some() {
-                needs.take::<Cap<CloseReasonWritten>, _>().fire(());
+    host.with(|mut driver| {
+        let needs = driver.needs();
+        match hello {
+            Ok((written, _)) => {
+                install_handshake::<T, P, _>(
+                    needs.take::<InstallHandshake<T, P>, _>(),
+                    written.aead,
+                    &written.secrets,
+                );
             }
-        });
-    }
+            Err(error) => {
+                let reason = CloseReason::Local(Arc::new(LocalCloseCause::Handshake(error)));
+                if needs.take::<Record<T, P>, _>().record(reason).is_some() {
+                    needs.take::<Cap<CloseReasonWritten>, _>().fire(());
+                }
+            }
+        }
+    });
 }
 
 impl<Q, T, P, I, Ja> CallKind<Q, kind::Connection<T, P>> for WriteServerHello<T, P, I, Ja>
