@@ -18,7 +18,10 @@ use crate::{
     part::{ConnectionPart, DriverPart},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
-    v1::{Choices, DriverConnectionArgs, Part, component_events::PeerTransportParametersKnown},
+    v1::{
+        Choices, DriverConnectionArgs, Part,
+        component_events::{LocalTransportParametersSent, PeerTransportParametersKnown},
+    },
 };
 
 use super::{
@@ -48,6 +51,9 @@ mod number {
     pub struct PeerTransportParametersKnown;
 
     #[derive(Numbered)]
+    pub struct LocalTransportParametersSent;
+
+    #[derive(Numbered)]
     pub struct PartResumedParametersPolicy<P>(PhantomData<fn() -> P>);
 }
 
@@ -56,6 +62,14 @@ impl Numbered for PeerTransportParametersKnown {
 }
 
 impl ReactionPoint for PeerTransportParametersKnown {
+    type Payload<'a> = ();
+}
+
+impl Numbered for LocalTransportParametersSent {
+    type Number = <number::LocalTransportParametersSent as Numbered>::Number;
+}
+
+impl ReactionPoint for LocalTransportParametersSent {
     type Payload<'a> = ();
 }
 

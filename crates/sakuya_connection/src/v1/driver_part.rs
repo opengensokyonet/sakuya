@@ -2,6 +2,7 @@
 
 use frunk_core::{HList, hlist::HNil};
 use nitori_driver::{
+    capability::Contribution,
     component::{ArgsOf, Component, Constructors, Group, One, PartList},
     need::{Pos, View},
     react::{NodeEnding, NodeStarted, ReactsTo},
@@ -80,8 +81,8 @@ use super::{
         rules::{ConnectionMigrationOf, LinkPathMigrationOf},
     },
     parameters::{
-        LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
-        PartSlots, PeerTransportParameters,
+        LocalParameterWriters, LocalTransportParameters, LocalTransportParametersArgs,
+        PartResumedParametersPolicy, PartSlots, PeerTransportParameters, WritePartParameters,
     },
     path_response::PendingPathResponse,
     path_validation::{
@@ -148,6 +149,7 @@ where
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
     type Args = DriverConnectionArgs<T, P>;
+    type Contributions = HList![Contribution<LocalParameterWriters, WritePartParameters<Part>>];
     type Shares = HList![
         Share<
             kind::Connection<T, P>,

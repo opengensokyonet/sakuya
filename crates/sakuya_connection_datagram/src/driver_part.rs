@@ -19,8 +19,8 @@ use sakuya_connection::{
         Choices,
         component_events::PeerTransportParametersKnown,
         parameters::{
-            LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
-            PartSlots,
+            LocalParameterWriters, LocalTransportParameters, LocalTransportParametersArgs,
+            PartResumedParametersPolicy, PartSlots, WritePartParameters,
         },
     },
 };
@@ -53,7 +53,10 @@ where
 {
     type Args =
         DatagramConnectionArgs<DatagramQueuesConfigOf<T>, DatagramResumedParametersPolicyOf<T>>;
-    type Contributions = HList![Contribution<FrameFeedback, DatagramFrameFeedback<T, P>>];
+    type Contributions = HList![
+        Contribution<FrameFeedback, DatagramFrameFeedback<T, P>>,
+        Contribution<LocalParameterWriters, WritePartParameters<Part>>,
+    ];
     type Shares = HList![
         Share<
             kind::Connection<T, P>,

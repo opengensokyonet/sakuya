@@ -1,7 +1,7 @@
 //! Reliable stream reset's shares in the connection's driver.
 
 use frunk_core::HList;
-use nitori_driver::structure::Share;
+use nitori_driver::{capability::Contribution, structure::Share};
 use sakuya_connection::{
     kind,
     part::ConnectionPart,
@@ -10,8 +10,8 @@ use sakuya_connection::{
     v1::{
         Choices,
         parameters::{
-            LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
-            PartSlots,
+            LocalParameterWriters, LocalTransportParameters, LocalTransportParametersArgs,
+            PartResumedParametersPolicy, PartSlots, WritePartParameters,
         },
     },
 };
@@ -40,6 +40,7 @@ where
     P: LogicalPathKeys + 'static,
 {
     type Args = ResetStreamAtConnectionArgs<ResetStreamAtResumedParametersPolicyOf<T>>;
+    type Contributions = HList![Contribution<LocalParameterWriters, WritePartParameters<Part>>];
     type Shares = HList![
         Share<
             kind::Connection<T, P>,

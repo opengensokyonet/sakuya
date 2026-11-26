@@ -166,3 +166,50 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
         .expect("the replacement queues exist");
     assert!(fresh.is_pending());
 }
+
+#[test]
+fn the_native_driver_writes_each_parts_local_parameters_once() {
+    use nitori_driver::capability::Contributed;
+    use sakuya_connection::{
+        part::ProtocolContributions,
+        v1::parameters::{LocalParameterWriters, WriteLocalParameters},
+    };
+    use sakuya_wire_v1::transport_parameters::integer::InitialMaxData;
+
+    let _: fn() -> Binding = queue_binding;
+    let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
+    let mut datagram = datagram_args();
+    let maximum = MaxDatagramFrameSize::new(VarInt::from_u32(4096));
+    datagram.transport_parameters = hlist![Some(maximum)];
+    let mut driver = Driver::<NativeChoices>::new(
+        TestClock,
+        hlist![start, ()],
+        hlist![v1, datagram, ()],
+        ConnectionPriority::Normal,
+    );
+
+    type Writers = HList![Contributed<LocalParameterWriters, NativeChoices>];
+    let write = |driver: &mut Driver<NativeChoices>| {
+        driver
+            .operate::<Root, Writers, _, _, _>(&KeyAddress::here(), |hlist_pat![writers]| {
+                let writers = <_ as ProtocolContributions<ProtocolParts>>::into_protocol(writers);
+                WriteLocalParameters::<ProtocolParts>::write_parameters(writers)
+            })
+            .unwrap()
+            .expect("the root exists")
+    };
+
+    let (first, sent) = write(&mut driver);
+    assert!(sent.is_some());
+    assert_eq!(
+        *Selector::<Option<MaxDatagramFrameSize>, _>::get(&first),
+        Some(maximum)
+    );
+    assert_eq!(
+        *Selector::<Option<InitialMaxData>, _>::get(&first),
+        Some(InitialMaxData::new(VarInt::from_u32(65_536)))
+    );
+    let (again, sent) = write(&mut driver);
+    assert_eq!(again, first);
+    assert!(sent.is_none());
+}

@@ -10,7 +10,11 @@
 //! 0-RTT relies on.
 
 mod driver;
+mod local_driver;
 pub use driver::LocalTransportParametersArgs;
+pub use local_driver::{
+    LocalParameterWriters, PartParameterWriter, WriteLocalParameters, WritePartParameters,
+};
 
 use core::{convert::Infallible, fmt, marker::PhantomData, ops::Add};
 
@@ -308,6 +312,22 @@ pub type PartSlots<P> =
         TransportParameterSpace,
     >>::Slots;
 
+fn send_configured_parameters<P>(
+    local: &mut LocalTransportParameters<P>,
+) -> (PartSlots<P>, Option<Happened<LocalTransportParametersSent>>)
+where
+    P: ParametersPart<TransportParameterSpace>,
+    PartSlots<P>: Clone,
+{
+    let sent = if local.sent().is_none() {
+        local.send_with(Clone::clone)
+    } else {
+        None
+    };
+    let slots = local.sent().expect("the parameters are sent").clone();
+    (slots, sent)
+}
+
 /// A part that defines parameters sends those it keeps, as configured the
 /// first time.
 impl<P, V, I> SendLocalTransportParametersPart<V, InNode<I>> for P
@@ -317,14 +337,8 @@ where
     V: GetAt<LocalTransportParameters<P>, I>,
 {
     fn send_local(lineage: &mut Lineage<'_, V>) -> PartSlots<P> {
-        let mut local = lineage.get_mut::<LocalTransportParameters<P>, I>();
-        let sent = if local.sent().is_none() {
-            local.send_with(Clone::clone)
-        } else {
-            None
-        };
-        // invariant: sent just above when it was not
-        let slots = local.sent().expect("the parameters are sent").clone();
+        let (slots, sent) =
+            send_configured_parameters(&mut lineage.get_mut::<LocalTransportParameters<P>, I>());
         if let Some(sent) = sent {
             lineage.publish(sent);
         }
