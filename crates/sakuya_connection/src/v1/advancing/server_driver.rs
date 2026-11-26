@@ -19,7 +19,9 @@ use nitori_call::{LentAccess, call};
 use nitori_driver::{
     call::{CallFamily, CallKind, Composition, LoanNeeds},
     capability::{Contributed, EachPiece, PieceList, PiecesOf},
-    need::{Cap, Clock, Mut, Ref},
+    need::{Cap, Clock, Mut, Ref, Requests},
+    request::NodeRequest,
+    structure::KeyAddress,
 };
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire::parts::{CoprodInjector, Selector};
@@ -37,6 +39,7 @@ use crate::{
     start::{ConnectionStartOf, FindPartStart, part_start},
     v1::{
         Choices, CloseCauseOf, EventsOf, Part, Side,
+        application_handles::connection::ConnectionHandleStateOf,
         close::{CloseReasonRecord, LocalCloseCause},
         common_choices::{CommonSide, V1Choices},
         component_events::{
@@ -57,7 +60,9 @@ use crate::{
 };
 
 use super::crypto_driver::{HandshakeCrypto, HandshakeNeeds};
-use super::keys_driver::{InstallHandshake, install_handshake};
+use super::keys_driver::{
+    InstallHandshake, InstallZeroRttReceive, install_handshake, install_zero_rtt_receive,
+};
 use super::{encode, read_peer, send_local, server_parameters};
 
 type Tls<T> = <<T as V1Choices>::Side as Side>::Tls;
@@ -74,6 +79,8 @@ type Events<T, P> = HList![
     Mut<ConnectionEventSink<EventsOf<T, P>>>
 ];
 type Record<T, P> = Mut<CloseReasonRecord<CloseCauseOf<T, P>>>;
+type Root<T, P> = kind::Connection<T, P>;
+type Establish<T, P> = Requests<NodeRequest<Root<T, P>, Root<T, P>>>;
 
 type Rest<T, P, Q> = HList![
     Local,
@@ -87,6 +94,9 @@ type Rest<T, P, Q> = HList![
     Record<T, P>,
     Cap<CloseReasonWritten>,
     InstallHandshake<T, P>,
+    InstallZeroRttReceive<T, P>,
+    Mut<ConnectionHandleStateOf<T, P>>,
+    Establish<T, P>,
 ];
 
 impl<W, T, P, Q, I, Ja, Target> ServerTransport<Target>
@@ -96,7 +106,7 @@ where
     W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<T, Rest<T, P, Q>>>,
     Q: Composition + PieceList<LocalParameterWriters> + PieceList<LocalParameterResumers>,
     T: Choices,
-    P: TransportParameterValueErrorsOf + 'static,
+    P: LogicalPathKeys + FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
     ConnectionErrorOf<P>: 'static,
     P::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, I>,
     TransportParameterSlots<P>: Selector<Option<InitialSourceConnectionId>, Ja> + 'static,
@@ -182,6 +192,7 @@ pub async fn write_server_hello<W, T, P, I, Ja>(
     <W as CallFamily>::Q: PieceList<LocalParameterWriters> + PieceList<LocalParameterResumers>,
     T: Choices,
     Tls<T>: ServerHandshakeSteps<AlertError = <T::Side as CommonSide>::AlertError> + 'static,
+    T::Side: CommonSide<LayerSelection = SelectedTarget<<Tls<T> as ServerHandshakeSteps>::Target>>,
     <T::Side as CommonSide>::AlertError: From<ReadFirstClientHelloError>,
     P: LogicalPathKeys + FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
     I: 'static,
@@ -213,11 +224,23 @@ pub async fn write_server_hello<W, T, P, I, Ja>(
         let needs = driver.needs();
         match hello {
             Ok((written, _)) => {
+                needs
+                    .take::<Mut<ConnectionHandleStateOf<T, P>>, _>()
+                    .keep_selection(written.selected);
                 install_handshake::<T, P, _>(
                     needs.take::<InstallHandshake<T, P>, _>(),
                     written.aead,
                     &written.secrets,
                 );
+                install_zero_rtt_receive::<T, P, _>(
+                    needs.take::<InstallZeroRttReceive<T, P>, _>(),
+                    written.aead,
+                    written.zero_rtt,
+                );
+                needs.take::<Establish<T, P>, _>().push(NodeRequest::new(
+                    KeyAddress::here(),
+                    kind::ConnectionRequest::AddEstablished,
+                ));
             }
             Err(error) => {
                 let reason = CloseReason::Local(Arc::new(LocalCloseCause::Handshake(error)));
@@ -234,6 +257,7 @@ where
     Q: Composition + PieceList<LocalParameterWriters> + PieceList<LocalParameterResumers>,
     T: Choices,
     Tls<T>: ServerHandshakeSteps<AlertError = <T::Side as CommonSide>::AlertError> + 'static,
+    T::Side: CommonSide<LayerSelection = SelectedTarget<<Tls<T> as ServerHandshakeSteps>::Target>>,
     <T::Side as CommonSide>::AlertError: From<ReadFirstClientHelloError>,
     P: LogicalPathKeys + FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
     I: 'static,

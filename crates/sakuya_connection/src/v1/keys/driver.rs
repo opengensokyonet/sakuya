@@ -17,7 +17,10 @@ use crate::{
     v1::{
         Choices, DriverConnectionArgs, Part,
         aead_usage::AeadUsage,
-        component_events::{KeysInstalled, level::Handshake},
+        component_events::{
+            KeysDiscarded, KeysInstalled,
+            level::{Handshake, ZeroRtt},
+        },
         key_phase::KeyPhaseNumbers,
     },
 };
@@ -32,6 +35,10 @@ mod numbers {
     #[derive(Numbered)]
     pub struct HandshakeKeysInstalled;
     #[derive(Numbered)]
+    pub struct ZeroRttKeysInstalled;
+    #[derive(Numbered)]
+    pub struct ZeroRttKeysDiscarded;
+    #[derive(Numbered)]
     pub struct OneRttKeys;
     #[derive(Numbered)]
     pub struct PacketProtectionBackend;
@@ -42,6 +49,22 @@ impl Numbered for KeysInstalled<Handshake> {
 }
 
 impl ReactionPoint for KeysInstalled<Handshake> {
+    type Payload<'a> = ();
+}
+
+impl Numbered for KeysInstalled<ZeroRtt> {
+    type Number = <numbers::ZeroRttKeysInstalled as Numbered>::Number;
+}
+
+impl ReactionPoint for KeysInstalled<ZeroRtt> {
+    type Payload<'a> = ();
+}
+
+impl Numbered for KeysDiscarded<ZeroRtt> {
+    type Number = <numbers::ZeroRttKeysDiscarded as Numbered>::Number;
+}
+
+impl ReactionPoint for KeysDiscarded<ZeroRtt> {
     type Payload<'a> = ();
 }
 

@@ -145,12 +145,13 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         Ref<PeerTransportParameters<TransportParameterSlots<ProtocolParts>>>,
         Ref<CloseReasonRecord<CloseCauseOf<ServerChoices, ProtocolParts>>>,
         Ref<v1::keys::HandshakeKeys<RingBackend>>,
+        Ref<v1::keys::ZeroRttReceiving<RingBackend, Duration>>,
     ];
     let observe = |driver: &mut Driver<ServerHelloChoices>| {
         driver
             .operate::<Root, Needs, _, _, _>(
                 &KeyAddress::here(),
-                |hlist_pat![sender, local, peer, closed, keys]| {
+                |hlist_pat![sender, local, peer, closed, keys, early]| {
                     assert!(!closed.is_written(), "server closed: {:?}", closed.reason());
                     let local_id = local
                         .sent()
@@ -170,16 +171,26 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
                         peer_id,
                         keys.send().is_some(),
                         keys.receive().is_some(),
+                        matches!(early, v1::keys::ZeroRttReceiving::None),
                     )
                 },
             )
             .unwrap()
             .expect("the root exists")
     };
-    assert_eq!(observe(&mut driver), (false, None, None, false, false));
+    assert_eq!(
+        observe(&mut driver),
+        (false, None, None, false, false, false)
+    );
     assert!(Outer::new().poll(&mut driver).is_pending());
     assert_eq!(
         observe(&mut driver),
-        (true, Some(server_id), Some(client_id), true, true)
+        (true, Some(server_id), Some(client_id), true, true, true)
+    );
+    type Layer = sakuya_connection::kind::Established<ServerChoices, ProtocolParts>;
+    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    assert_eq!(
+        driver.operate::<Layer, HNil, _, _, _>(&layer, |_| ()),
+        Ok(Some(()))
     );
 }
