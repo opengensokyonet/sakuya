@@ -56,6 +56,11 @@
 use crate::v1::state_choices::StateChoices;
 use core::time::Duration;
 
+use nitori_driver::{
+    component as driver_component,
+    id::Numbered,
+    need::{Pos, View},
+};
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
     congestion::{CongestionContext, CongestionController},
@@ -67,10 +72,10 @@ use sakuya_recovery_v1::{
 use sakuya_wire_v1::packet_number::PacketNumber;
 
 use crate::{
-    clock::InstantOf,
+    clock::{ConnectionChoices, InstantOf},
     component::{ArgsOf, Build, ParentsOf, PassiveDataComponent},
-    layer,
-    share::LineagePartList,
+    kind, layer,
+    share::{LineagePartList, LogicalPathKeys},
 };
 
 /// What the protocol defines for ECN on a link path: where its validation
@@ -431,6 +436,35 @@ where
     }
 }
 impl<I> PassiveDataComponent for LinkPathEcnState<I> {}
+
+mod number {
+    use super::Numbered;
+
+    #[derive(Numbered)]
+    pub struct LinkPathEcnState;
+}
+
+impl<I> Numbered for LinkPathEcnState<I> {
+    type Number = <number::LinkPathEcnState as Numbered>::Number;
+}
+
+impl<O, L, T, Parts> driver_component::Component<O, L, kind::Recovery<T, Parts>>
+    for LinkPathEcnState<InstantOf<T>>
+where
+    O: driver_component::Part<L>,
+    L: driver_component::PartList<L>,
+    T: ConnectionChoices,
+    Parts: LogicalPathKeys + 'static,
+{
+    fn build<P: Pos>(
+        _: &mut kind::RecoveryStart,
+        _: &O::Args,
+        _: &driver_component::ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, P>,
+    ) -> Self {
+        Self::new()
+    }
+}
 
 #[cfg(test)]
 mod tests;

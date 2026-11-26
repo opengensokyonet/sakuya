@@ -19,8 +19,8 @@
 //! its link paths and moves a recovery layer
 //! between them; a link path adds and ends its recovery layer. A request
 //! that does not fit the structure, such as one for a link path whose
-//! logical path is gone, is dropped. New calls are first woken at the
-//! composition priority's default value.
+//! logical path is gone, is dropped. A new logical path starts its calls
+//! at receive priority; other children start at normal priority.
 //!
 //! This module is the structure of the nitori driver; it stands beside
 //! [`layer`](crate::layer) and [`request`](crate::request), the old
@@ -36,6 +36,7 @@ use nitori_driver::{
     request::{HandleRequest, NodeRequest},
     structure::{AtMostOne, Child, KeyAddress, NodeKind, SlotVec},
 };
+use nitori_driver_timer::TimerCallPriority;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
@@ -44,6 +45,21 @@ use crate::{
     share::{LogicalPathKeys, PathKey},
     v1::confirmation::HandshakeConfirmation,
 };
+
+/// The order in which a connection's driver handles ready work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ConnectionPriority {
+    /// Sending, advancing the handshake, and other ordinary work.
+    Normal,
+    /// The root's timer call and components woken for their deadlines.
+    Timer,
+    /// Processing received datagrams, which can move a deadline.
+    Receive,
+}
+
+impl TimerCallPriority for ConnectionPriority {
+    const TIMER_CALL: Self = Self::Timer;
+}
 
 /// The connection: the root.
 pub struct Connection<T, L>(PhantomData<fn() -> (T, L)>);
@@ -186,8 +202,8 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
     /// End the connection: every node, from the bottom up, at once.
     EndConnection,
 }
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static, Pr: Default>
-    HandleRequest<Connection<T, L>, Pr> for Connection<T, L>
+impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, ConnectionPriority>
+    for Connection<T, L>
 {
     // The confirmation anchors the scan at the root. The roles select the
     // link paths, whose own keys identify the entries they use.
@@ -196,13 +212,13 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static, Pr: Default>
         HList![Ref<LinkPathRole<InstantOf<T>>>, OwnKey<LinkIdOf<T>>],
     >];
 
-    fn handle<P: HandlerFor<Self, Self, Pr>>(
+    fn handle<P: HandlerFor<Self, Self, ConnectionPriority>>(
         mut edit: Edit<'_, Self, P>,
         request: <Self as NodeKind>::Request,
     ) {
         match request {
             ConnectionRequest::AddLogicalPath(key) => {
-                let _ = edit.add::<LogicalPath<T, L>, _>(key, (), Pr::default());
+                let _ = edit.add::<LogicalPath<T, L>, _>(key, (), ConnectionPriority::Receive);
             }
             ConnectionRequest::EndLogicalPath(key) => {
                 let _ = edit.end::<LogicalPath<T, L>, _>(&key, ());
@@ -219,7 +235,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static, Pr: Default>
                 }
             }
             ConnectionRequest::AddEstablished => {
-                let _ = edit.add::<Established<T, L>, _>((), (), Pr::default());
+                let _ = edit.add::<Established<T, L>, _>((), (), ConnectionPriority::Normal);
             }
             ConnectionRequest::EndEstablished => {
                 let _ = edit.end::<Established<T, L>, _>(&(), EstablishedEnd::ConnectionClosed);
@@ -229,7 +245,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static, Pr: Default>
                     (),
                     (),
                     EstablishedEnd::ZeroRttRejected,
-                    Pr::default(),
+                    ConnectionPriority::Normal,
                 );
             }
             ConnectionRequest::EndConnection => edit.end_self(()),
@@ -237,7 +253,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static, Pr: Default>
     }
 }
 
-fn add_link_path<T, L, Pr, P>(
+fn add_link_path<T, L, P>(
     edit: &mut Edit<'_, Connection<T, L>, P>,
     path: PathKey<L>,
     link: LinkIdOf<T>,
@@ -245,8 +261,7 @@ fn add_link_path<T, L, Pr, P>(
 ) where
     T: ConnectionChoices,
     L: LogicalPathKeys + 'static,
-    Pr: Default,
-    P: HandlerFor<Connection<T, L>, Connection<T, L>, Pr>,
+    P: HandlerFor<Connection<T, L>, Connection<T, L>, ConnectionPriority>,
 {
     let Some(mut parent) = edit.child::<LogicalPath<T, L>, _>(&path) else {
         return;
@@ -261,14 +276,14 @@ fn add_link_path<T, L, Pr, P>(
             return;
         };
         if edit
-            .add::<LinkEntry<T, L>, _>(link.clone(), logical_link, Pr::default())
+            .add::<LinkEntry<T, L>, _>(link.clone(), logical_link, ConnectionPriority::Normal)
             .is_err()
         {
             return;
         }
     }
     if let Some(mut parent) = edit.child::<LogicalPath<T, L>, _>(&path) {
-        let _ = parent.add::<LinkPath<T, L>, _>(link, start, Pr::default());
+        let _ = parent.add::<LinkPath<T, L>, _>(link, start, ConnectionPriority::Normal);
     }
 }
 
@@ -308,12 +323,12 @@ pub enum LogicalPathRequest<Id> {
         to: Id,
     },
 }
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static, Pr> HandleRequest<LogicalPath<T, L>, Pr>
+impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, ConnectionPriority>
     for LogicalPath<T, L>
 {
     type Needs = HNil;
 
-    fn handle<P: HandlerFor<Self, Self, Pr>>(
+    fn handle<P: HandlerFor<Self, Self, ConnectionPriority>>(
         mut edit: Edit<'_, Self, P>,
         request: LogicalPathRequest<LinkIdOf<T>>,
     ) {
@@ -337,18 +352,18 @@ pub enum LinkPathRequest {
     /// End the recovery layer.
     EndRecovery,
 }
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static, Pr: Default>
-    HandleRequest<LinkPath<T, L>, Pr> for LinkPath<T, L>
+impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, ConnectionPriority>
+    for LinkPath<T, L>
 {
     type Needs = HNil;
 
-    fn handle<P: HandlerFor<Self, Self, Pr>>(
+    fn handle<P: HandlerFor<Self, Self, ConnectionPriority>>(
         mut edit: Edit<'_, Self, P>,
         request: LinkPathRequest,
     ) {
         match request {
             LinkPathRequest::AddRecovery(start) => {
-                let _ = edit.add::<Recovery<T, L>, _>((), start, Pr::default());
+                let _ = edit.add::<Recovery<T, L>, _>((), start, ConnectionPriority::Normal);
             }
             LinkPathRequest::EndRecovery => {
                 let _ = edit.end::<Recovery<T, L>, _>(&(), ());

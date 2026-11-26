@@ -32,12 +32,15 @@ use nitori_driver::{
 use sakuya_connection::{
     clock::{ConnectionChoices, LinkIdOf},
     kind::{
-        self, ConnectionRequest, LinkPathRequest, LinkPathStart, LogicalPathRequest, RecoveryStart,
-        ReleaseLinkEntry,
+        self, ConnectionPriority, ConnectionRequest, LinkPathRequest, LinkPathStart,
+        LogicalPathRequest, RecoveryStart, ReleaseLinkEntry,
     },
     role::LinkPathRole,
     share::{LogicalPathKeyShare, PathKey},
-    v1::confirmation::HandshakeConfirmation,
+    v1::{
+        confirmation::HandshakeConfirmation, ecn::LinkPathEcnState,
+        recovery::LinkPathCongestionState,
+    },
 };
 use sakuya_link::{BindingId, Link, LinkId, OutgoingDatagram, ReceivedDatagram, SendAcceptance};
 
@@ -336,17 +339,6 @@ impl<L: PartList<L>> Component<Base, L, Recovery> for RecoveryStartNote {
     }
 }
 
-impl Component<Base, Parts, Conn> for HandshakeConfirmation {
-    fn build<P: Pos>(
-        _: &mut <Conn as NodeKind>::Start,
-        _: &(),
-        _: &ArgsOf<Parts>,
-        _: View<'_, Self::BuildNeeds, P>,
-    ) -> Self {
-        Self::NotConfirmed
-    }
-}
-
 impl Component<Base, Parts, LinkPath> for LinkPathRole<Duration> {
     fn build<P: Pos>(
         start: &mut Start,
@@ -375,7 +367,10 @@ impl<L> Part<L> for Base {
         Share<Path, HList![Logged<Path>]>,
         Share<LinkPath, HList![Logged<LinkPath>, PathStartNote, LinkPathRole<Duration>]>,
         Share<Established, HList![Logged<Established>]>,
-        Share<Recovery, HList![Logged<Recovery>, RecoveryStartNote]>,
+        Share<
+            Recovery,
+            HList![Logged<Recovery>, RecoveryStartNote, LinkPathCongestionState<Duration>, LinkPathEcnState<Duration>],
+        >,
     ];
 }
 /// The key of a logical path is one number.
@@ -384,11 +379,11 @@ impl LogicalPathKeyShare for Base {
 }
 
 pub struct Q;
-composition!(impl for Q: Conn, Parts, Clock, ());
+composition!(impl for Q: Conn, Parts, Clock, ConnectionPriority);
 
 fn driver() -> Driver<Q> {
     log();
-    let d = Driver::<Q>::new(Clock, (), hlist![()], ());
+    let d = Driver::<Q>::new(Clock, (), hlist![()], ConnectionPriority::Normal);
     assert_eq!(log(), ["build Connection"], "the connection is the root");
     d
 }

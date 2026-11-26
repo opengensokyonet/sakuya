@@ -527,6 +527,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "nitori_driver_timer"
+version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=a1abcab33e1a94791e76cd891a87309798d267ac#a1abcab33e1a94791e76cd891a87309798d267ac"
+dependencies = [
+ "nitori_call",
+ "nitori_clock",
+ "nitori_driver",
+]
+
+[[package]]
 name = "nitori_id"
 version = "0.0.0"
 source = "git+https://github.com/opengensokyonet/nitori?rev=a1abcab33e1a94791e76cd891a87309798d267ac#a1abcab33e1a94791e76cd891a87309798d267ac"
@@ -813,6 +823,7 @@ dependencies = [
  "nitori_crypto",
  "nitori_crypto_aws_lc",
  "nitori_driver",
+ "nitori_driver_timer",
  "nitori_io",
  "nitori_sync",
  "sakuya_clock",

@@ -24,6 +24,11 @@ use crate::v1::state_args::{StateConnectionArgs, state_args};
 use crate::v1::state_choices::{StateChoices, StateHostChoices};
 use core::{fmt, marker::PhantomData};
 
+use nitori_driver::{
+    component as driver_component,
+    id::Numbered,
+    need::{Pos, View},
+};
 use sakuya_link::Link;
 use sakuya_recovery_v1::{
     congestion::{CongestionContext, CongestionController},
@@ -46,6 +51,7 @@ use crate::{
         ArgsOf, Build, DataComponent, LineageOf, ParentsOf, PassiveDataComponent, RequestOf,
     },
     component_event::Happened,
+    kind,
     layer::{self, NodeKey},
     others::OtherNodes,
     share::{
@@ -264,6 +270,35 @@ where
     }
 }
 impl<I> PassiveDataComponent for LinkPathCongestionState<I> {}
+
+mod number {
+    use super::Numbered;
+
+    #[derive(Numbered)]
+    pub struct LinkPathCongestionState;
+}
+
+impl<I> Numbered for LinkPathCongestionState<I> {
+    type Number = <number::LinkPathCongestionState as Numbered>::Number;
+}
+
+impl<O, L, T, Parts> driver_component::Component<O, L, kind::Recovery<T, Parts>>
+    for LinkPathCongestionState<InstantOf<T>>
+where
+    O: driver_component::Part<L>,
+    L: driver_component::PartList<L>,
+    T: ConnectionChoices,
+    Parts: LogicalPathKeys + 'static,
+{
+    fn build<P: Pos>(
+        _: &mut kind::RecoveryStart,
+        _: &O::Args,
+        _: &driver_component::ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, P>,
+    ) -> Self {
+        Self::new()
+    }
+}
 
 // ---- lending ----
 

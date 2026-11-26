@@ -1,9 +1,13 @@
 //! Whether the handshake is confirmed.
 
-use nitori_driver::id::Numbered;
+use nitori_driver::{
+    component::{ArgsOf, Component, Part, PartList},
+    id::Numbered,
+    need::{Pos, View},
+};
 
 use super::component_events::HandshakeConfirmed;
-use crate::component_event::Happened;
+use crate::{clock::ConnectionChoices, component_event::Happened, kind, share::LogicalPathKeys};
 
 /// Whether the handshake is confirmed (RFC 9001 §4.1.2), as this side
 /// knows it.
@@ -32,5 +36,22 @@ impl HandshakeConfirmation {
         }
         *self = Self::Confirmed;
         Some(Happened::new())
+    }
+}
+
+impl<O, L, T, Parts> Component<O, L, kind::Connection<T, Parts>> for HandshakeConfirmation
+where
+    O: Part<L>,
+    L: PartList<L>,
+    T: ConnectionChoices,
+    Parts: LogicalPathKeys + 'static,
+{
+    fn build<P: Pos>(
+        _: &mut (),
+        _: &O::Args,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, P>,
+    ) -> Self {
+        Self::NotConfirmed
     }
 }
