@@ -15,6 +15,7 @@ use sakuya_connection::{
         Connection, ConnectionPriority, ConnectionRequest, LinkPath, LinkPathRequest,
         LinkPathStart, LogicalPath, Recovery, RecoveryStart,
     },
+    layer::NodeKey,
     part::DriverPartsOf,
     role::{LinkPathRole, LinkPathRoleChanged},
     share::SoleLogicalPath,
@@ -25,15 +26,19 @@ use sakuya_connection::{
         common_choices::{CommonHostChoices, V1Choices},
         first_flight::FirstFlight,
         new_token::ServerOnlyStart,
+        recovery::OtherCongestionParts,
         state_choices::{StateHostChoices, StateMakerChoices},
     },
 };
 use sakuya_link::Link;
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{
+    congestion::CongestionController,
     factory::{
-        LendCongestion, NewRenoRecoveryFactory, NewRenoRecoveryFactoryConfig, RecoveryFactory,
+        LendCongestion, NewRenoRecoveryFactory, NewRenoRecoveryFactoryConfig, PacedNewReno,
+        RecoveryFactory,
     },
+    pacing::{Pacer, PacingInput},
     pmtu::{PmtuPolicy, PmtuProbeFailure},
 };
 
@@ -50,6 +55,10 @@ enum FactoryEvent {
     Created {
         link: TestLinkId,
         initial_rtt: Option<Duration>,
+    },
+    CongestionLent {
+        at: Duration,
+        peers: Vec<TestLinkId>,
     },
     PmtuDeadline {
         link: TestLinkId,
@@ -143,7 +152,19 @@ impl<V> RecoveryFactory<TestLink> for RecordingFactory<V> {
             link: link.id().clone(),
             initial_rtt,
         });
-        let (rtt, congestion, _) = self.inner.create(link, initial_rtt);
+        let (rtt, mut congestion, _) = self.inner.create(link, initial_rtt);
+        if let Some(smoothed_rtt) = initial_rtt {
+            let window = congestion.window();
+            congestion.refill(
+                Duration::ZERO,
+                PacingInput {
+                    window,
+                    smoothed_rtt,
+                    max_datagram_size: 1200,
+                },
+            );
+            congestion.on_charged(congestion.allowance());
+        }
         let pmtu = RecordingPmtu {
             link: link.id().clone(),
             deadline: Some(ms(40)),
@@ -153,20 +174,39 @@ impl<V> RecoveryFactory<TestLink> for RecordingFactory<V> {
     }
 }
 
-impl<V, Others> LendCongestion<Duration, Others> for RecordingFactory<V>
+type TestPeers<'a> = OtherCongestionParts<'a, SoleLogicalPath, TestLinkId, PacedNewReno<Duration>>;
+
+impl<'p, V> LendCongestion<Duration, TestPeers<'p>> for RecordingFactory<V>
 where
-    NewRenoRecoveryFactory<V>: LendCongestion<Duration, Others>,
+    NewRenoRecoveryFactory<V>: LendCongestion<Duration, TestPeers<'p>>,
 {
-    type Part = <NewRenoRecoveryFactory<V> as LendCongestion<Duration, Others>>::Part;
-    type SentState = <NewRenoRecoveryFactory<V> as LendCongestion<Duration, Others>>::SentState;
-    type LossState = <NewRenoRecoveryFactory<V> as LendCongestion<Duration, Others>>::LossState;
+    type Part = <NewRenoRecoveryFactory<V> as LendCongestion<Duration, TestPeers<'p>>>::Part;
+    type SentState =
+        <NewRenoRecoveryFactory<V> as LendCongestion<Duration, TestPeers<'p>>>::SentState;
+    type LossState =
+        <NewRenoRecoveryFactory<V> as LendCongestion<Duration, TestPeers<'p>>>::LossState;
     type Access<'a>
-        = <NewRenoRecoveryFactory<V> as LendCongestion<Duration, Others>>::Access<'a>
+        = <NewRenoRecoveryFactory<V> as LendCongestion<Duration, TestPeers<'p>>>::Access<'a>
     where
         Self: 'a,
-        Others: 'a;
+        TestPeers<'p>: 'a;
 
-    fn lend<'a>(&'a mut self, this: &'a mut Self::Part, others: &'a Others) -> Self::Access<'a> {
+    fn lend<'a>(
+        &'a mut self,
+        this: &'a mut Self::Part,
+        others: &'a TestPeers<'p>,
+    ) -> Self::Access<'a> {
+        let mut peers = Vec::new();
+        others.each(|key, _, _| {
+            let NodeKey::Recovery(SoleLogicalPath, peer) = key else {
+                panic!("congestion peers are recovery nodes");
+            };
+            peers.push(peer.clone());
+        });
+        self.events.borrow_mut().push(FactoryEvent::CongestionLent {
+            at: common::now(),
+            peers,
+        });
         self.inner.lend(this, others)
     }
 
@@ -322,6 +362,18 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
     }
     let outer = Outer::new();
     assert!(outer.poll(&mut driver).is_pending());
+
+    advance_to(ms(10));
+    assert!(outer.poll(&mut driver).is_pending());
+    let recorded = events.borrow();
+    assert_eq!(
+        recorded.last(),
+        Some(&FactoryEvent::CongestionLent {
+            at: ms(10),
+            peers: vec![first.clone()]
+        }),
+    );
+    drop(recorded);
 
     let first_path = KeyAddress::<Root, Root>::below::<Path, _, _>(
         SoleLogicalPath,

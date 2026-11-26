@@ -6,7 +6,7 @@ use frunk_core::{HList, hlist, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
-    need::{At, Members, Mut, OwnKey, Pos, Ref, Under, View},
+    need::{At, AtTarget, ExactlyOne, Members, Mut, OwnKey, Pos, Ref, Under, View},
 };
 use sakuya_recovery_v1::factory::RecoveryFactory;
 
@@ -24,9 +24,9 @@ use super::{
     CongestionPartOf, LinkClone, PmtuOf, RecoveryFactoryOf, RttOf, pmtu_driver::RecoveryPmtu,
 };
 
-pub struct ConnectionRecoveryFactory<F>(F);
+pub struct ConnectionRecoveryFactory<F>(pub(super) F);
 pub struct RecoveryRtt<R>(pub(in crate::v1) R);
-pub struct RecoveryCongestion<C>(C);
+pub struct RecoveryCongestion<C>(pub(super) C);
 
 mod number {
     use super::Numbered;
@@ -47,6 +47,10 @@ impl<R> Numbered for RecoveryRtt<R> {
 }
 impl<C> Numbered for RecoveryCongestion<C> {
     type Number = <number::RecoveryCongestion as Numbered>::Number;
+}
+
+impl<C> AtTarget for RecoveryCongestion<C> {
+    type Count = ExactlyOne;
 }
 
 impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>

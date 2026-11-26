@@ -33,6 +33,7 @@
 //! when it ends.
 
 pub(super) mod driver;
+pub(super) mod timer;
 
 use crate::share::{FindArgs, LogicalPathKeys};
 use crate::v1::common_args::{CommonConnectionArgs, common_args};

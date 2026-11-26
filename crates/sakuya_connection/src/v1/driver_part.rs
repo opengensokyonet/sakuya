@@ -37,7 +37,9 @@ use super::{
     connection_ids::{
         ConnectionIdsOf, DestinationConnectionIdConfig, DestinationConnectionIdConfigOf,
         FirstLocalConnectionId, InitialDestinationConnectionIds, LocalConnectionIdIssuer,
-        PeerHandshakeConnectionId, driver::ConfigurePreferredAddress,
+        PeerHandshakeConnectionId,
+        driver::ConfigurePreferredAddress,
+        timer::{ConnectionIdDeadlinesChanged, ConnectionIdTimer, RefreshConnectionIdTimer},
     },
     crypto::CryptoReceiver,
     ecn::LinkPathEcnState,
@@ -62,6 +64,7 @@ use super::{
     recovery::{
         CongestionPartOf, LinkPathCongestionState, OthersOf, RecoveryFactoryOf,
         driver::{BuildRecovery, ConnectionRecoveryFactory},
+        pacing_driver::{CongestionDeadlineChanged, CongestionTimer, RefreshCongestionTimer},
         pmtu_driver::StartPmtuTimer,
     },
     spaces::{
@@ -124,9 +127,14 @@ where
                 KeyPhaseNumbers,
                 PacketNumbers,
                 PathAckObligationsOf<T>,
+                ConnectionIdTimer<InstantOf<T>>,
             ],
             HNil,
-            HList![ReactsTo<NodeStarted<kind::LogicalPath<T, P>>, StartAckTimer<T>>],
+            HList![
+                ReactsTo<NodeStarted<kind::LogicalPath<T, P>>, StartAckTimer<T>>,
+                ReactsTo<NodeStarted<kind::LogicalPath<T, P>>, RefreshConnectionIdTimer<T>>,
+                ReactsTo<ConnectionIdDeadlinesChanged, RefreshConnectionIdTimer<T>>,
+            ],
         >,
         Share<
             kind::LinkPath<T, P>,
@@ -149,12 +157,15 @@ where
                     One<LinkPathEcnState<InstantOf<T>>>,
                     One<RecoveryLossDetection<T, P>>,
                     One<ProbeTimeout<InstantOf<T>>>,
+                    One<CongestionTimer<InstantOf<T>>>,
                 ],
             >,
             HNil,
             HList![
                 ReactsTo<NodeStarted<kind::Recovery<T, P>>, RefreshProbeTimeout<T, P>>,
                 ReactsTo<NodeStarted<kind::Recovery<T, P>>, StartPmtuTimer<T, P>>,
+                ReactsTo<NodeStarted<kind::Recovery<T, P>>, RefreshCongestionTimer<T, P>>,
+                ReactsTo<CongestionDeadlineChanged, RefreshCongestionTimer<T, P>>,
                 ReactsTo<ProbeTimeoutInputsChanged, RefreshProbeTimeout<T, P>>,
             ],
         >,
