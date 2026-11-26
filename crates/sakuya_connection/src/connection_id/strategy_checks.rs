@@ -48,7 +48,7 @@ use super::{
 use crate::{
     frame_source::FrameSource,
     v1::send::RetireConnectionIdSummary,
-    write::{NotLast, OpenPacket, PacketWriting, Supplied, sealed},
+    write::{NotLast, OpenPacket, PacketWriting, Supplied},
 };
 
 // ---- writing the retirements ----
@@ -65,10 +65,9 @@ struct CheckWriter {
     written: Rc<RefCell<Vec<u64>>>,
 }
 
-impl sealed::Writing for CheckWriter {}
-
 impl PacketWriting for CheckWriter {
     type Attempt = NoAttempt;
+    type FillToken = ();
 
     fn room(&self, _: FlightClass) -> usize {
         usize::MAX
@@ -130,10 +129,13 @@ where
         .map(|retirement| retirement.sequence())
         .collect();
     let written = Rc::default();
-    let mut packet = OpenPacket::<CheckWriter, S::Class, NotLast>::new(CheckWriter {
-        buffer: BytesMut::new(),
-        written: Rc::clone(&written),
-    });
+    let mut packet = OpenPacket::<CheckWriter, S::Class, NotLast>::new(
+        CheckWriter {
+            buffer: BytesMut::new(),
+            written: Rc::clone(&written),
+        },
+        &(),
+    );
     for sequence in waiting {
         packet = match strategy.supply(sequence, packet) {
             Supplied::Open(packet) => packet,

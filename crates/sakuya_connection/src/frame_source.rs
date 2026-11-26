@@ -260,6 +260,7 @@ pub trait SupplyFrameSources<T: ConnectionChoices, L, V, S, Hs>: FrameSourceKind
         now: InstantOf<T>,
         item: Self::Items<'_>,
         packet: OpenPacket<W, ClassOfSource, P>,
+        fill: &W::FillToken,
     ) -> Supplied<W, ClassOfSource, P>
     where
         W: PacketWriting,
@@ -273,6 +274,7 @@ impl<T: ConnectionChoices, L, V, S> SupplyFrameSources<T, L, V, S, HNil> for HNi
         _: InstantOf<T>,
         item: CNil,
         _: OpenPacket<W, ClassOfSource, P>,
+        _: &W::FillToken,
     ) -> Supplied<W, ClassOfSource, P>
     where
         W: PacketWriting,
@@ -296,6 +298,7 @@ where
         now: InstantOf<T>,
         item: Self::Items<'_>,
         packet: OpenPacket<W, ClassOfSource, P>,
+        fill: &W::FillToken,
     ) -> Supplied<W, ClassOfSource, P>
     where
         W: PacketWriting,
@@ -304,9 +307,9 @@ where
     {
         match item {
             Coproduct::Inl(item) => K::find(lineage, now)
-                .supply::<_, _, Ix>(item, packet.into_source_class())
-                .into_class_of_source(),
-            Coproduct::Inr(rest) => Ks::supply(lineage, now, rest, packet),
+                .supply::<_, _, Ix>(item, packet.into_source_class(fill))
+                .into_class_of_source(fill),
+            Coproduct::Inr(rest) => Ks::supply(lineage, now, rest, packet, fill),
         }
     }
 }
@@ -652,6 +655,7 @@ where
         now: InstantOf<T>,
         item: <PartsFrameSources<K, Self> as FrameSourceSet>::Item<'_>,
         packet: OpenPacket<W, ClassOfSource, P>,
+        fill: &W::FillToken,
     ) -> Supplied<W, ClassOfSource, P>
     where
         W: PacketWriting,
@@ -667,6 +671,7 @@ impl<T: ConnectionChoices, L, K: PacketKind, V, S> PartsFrameSourceDispatch<T, L
         _: InstantOf<T>,
         item: CNil,
         _: OpenPacket<W, ClassOfSource, P>,
+        _: &W::FillToken,
     ) -> Supplied<W, ClassOfSource, P>
     where
         W: PacketWriting,
@@ -690,6 +695,7 @@ where
         now: InstantOf<T>,
         item: <PartsFrameSources<K, Self> as FrameSourceSet>::Item<'_>,
         packet: OpenPacket<W, ClassOfSource, Q>,
+        fill: &W::FillToken,
     ) -> Supplied<W, ClassOfSource, Q>
     where
         W: PacketWriting,
@@ -698,9 +704,9 @@ where
     {
         match item {
             Coproduct::Inl(item) => <P::FrameSources as SupplyFrameSources<T, L, V, S, H>>::supply(
-                lineage, now, item, packet,
+                lineage, now, item, packet, fill,
             ),
-            Coproduct::Inr(rest) => Ps::supply(lineage, now, rest, packet),
+            Coproduct::Inr(rest) => Ps::supply(lineage, now, rest, packet, fill),
         }
     }
 }

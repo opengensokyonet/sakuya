@@ -832,6 +832,7 @@ where
         aead_usage::AeadUsage,
         datagram_batch::tests::{Accounts, Batch, one_rtt_keys},
         feedback::FeedbackSummary,
+        packet_writer::FILL_TOKEN,
         receive::open_one_rtt,
     };
 
@@ -855,7 +856,7 @@ where
         let open = packet.open::<InFlightClass>();
         assert_eq!(open.remaining(), room);
         if last {
-            let _ = supply_key(set, publish, key, open.make_last());
+            let _ = supply_key(set, publish, key, open.make_last(&FILL_TOKEN));
         } else {
             let _ = supply_key(set, publish, key, open);
         }

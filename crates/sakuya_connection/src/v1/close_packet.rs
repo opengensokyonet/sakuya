@@ -83,7 +83,7 @@ use super::{
     datagram_batch::{DatagramState, SealedInDatagram},
     events::{ConnectionEventSink, ConnectionEvents, PacketEvents, PlainPacket, SealObserver},
     keys::{DirectionKeys, HandshakeKeys, InitialKeys, OneRttKeys, OneRttSendKeys},
-    packet_writer::{PacketStart, PacketWriter},
+    packet_writer::{FILL_TOKEN, PacketStart, PacketWriter},
     recovery::peer_max_udp_payload_size,
     send::SendTypes,
     send_planning::{
@@ -518,7 +518,7 @@ fn write_close_datagram<B: CryptoBackend, O: SealObserver>(
         // a frame that does not fit at all leaves the packet empty, and
         // its header is taken back
         let _ = open.write_frame(close_frame(&level.close, room), PaddingSummary);
-        open.conclude(at + 1 < count);
+        open.conclude(&FILL_TOKEN, at + 1 < count);
         if let Some(sealed) = slot {
             packet_numbers[space_index(space)] = Some(sealed.sealed);
         }

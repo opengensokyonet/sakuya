@@ -37,6 +37,7 @@ use crate::{
     v1::{
         amplification::{AddressValidation, AntiAmplificationFactor},
         keys::OneRttKeys,
+        packet_writer::FILL_TOKEN,
         receive::{Opened, ReceiveGeneration, open, open_one_rtt, packet_number_offset},
     },
     write::{Last, NotLast, Supplied},
@@ -286,7 +287,7 @@ fn a_client_initial_and_a_handshake_packet_are_coalesced_and_padded_to_1200() {
             let mut open = packet.open::<InFlightClass>();
             open.write_frame(crypto(b"hello"), Summary::Frame("crypto"))
                 .unwrap();
-            open.conclude(true);
+            open.conclude(&FILL_TOKEN, true);
         }
         assert_eq!(datagram.floor(), 1200, "a client's Initial packet");
         {
@@ -295,7 +296,7 @@ fn a_client_initial_and_a_handshake_packet_are_coalesced_and_padded_to_1200() {
                 .unwrap();
             let mut open = packet.open::<InFlightClass>();
             open.write_frame(PingFrame, Summary::Frame("ping")).unwrap();
-            open.conclude(false);
+            open.conclude(&FILL_TOKEN, false);
         }
         datagram.finish()
     };
@@ -391,7 +392,7 @@ fn a_datagram_goes_to_the_link_with_its_marking_and_each_packet_records_it() {
             let mut open = packet.open::<InFlightClass>();
             open.write_frame(crypto(b"hello"), Summary::Frame("crypto"))
                 .unwrap();
-            open.conclude(true);
+            open.conclude(&FILL_TOKEN, true);
         }
         {
             let packet = datagram
@@ -399,7 +400,7 @@ fn a_datagram_goes_to_the_link_with_its_marking_and_each_packet_records_it() {
                 .unwrap();
             let mut open = packet.open::<InFlightClass>();
             open.write_frame(PingFrame, Summary::Frame("ping")).unwrap();
-            open.conclude(false);
+            open.conclude(&FILL_TOKEN, false);
         }
         datagram.finish()
     };
@@ -437,7 +438,7 @@ fn an_uncharged_datagram_is_not_ect() {
             .unwrap();
         let mut open = packet.open::<InFlightClass>();
         open.write_frame(PingFrame, Summary::Frame("ping")).unwrap();
-        open.conclude(false);
+        open.conclude(&FILL_TOKEN, false);
     }
     assert_eq!(batch.outgoing()[0].ecn, EcnMarking::NotEct);
     let entry = batch.take_accepted(1).next().unwrap();
@@ -512,7 +513,7 @@ fn a_stale_probe_size_writes_nothing_even_with_the_probe_floor_and_mark() {
         let before = open.buffer_len();
         let supplied = pending.supply(1389, open);
         assert_eq!(supplied.buffer_len(), before);
-        supplied.conclude(false);
+        supplied.conclude(&FILL_TOKEN, false);
     }
     assert_eq!(pending.size(), Some(1326));
     assert!(batch.is_empty());
@@ -606,9 +607,9 @@ fn padding_goes_before_the_frames_of_a_closed_packet() {
         open.write_frame(response, Summary::Frame("path response"))
             .unwrap();
         // not the last position: it cannot close the packet
-        let open = open.into_last().unwrap_err().make_last();
+        let open = open.into_last().unwrap_err().make_last(&FILL_TOKEN);
         let closed = open.write_last(stream, Summary::Frame("stream")).unwrap();
-        Supplied::<_, _, Last>::Closed(closed).conclude(false);
+        Supplied::<_, _, Last>::Closed(closed).conclude(&FILL_TOKEN, false);
     }
     let bytes = batch.datagrams().next().unwrap().to_vec();
     // PATH_RESPONSE expands the datagram (RFC 9000 §8.2.2)
@@ -692,7 +693,7 @@ fn a_frame_that_does_not_fit_comes_back_unwritten() {
     assert_eq!(open.remaining(), 34);
 
     let rejected = open
-        .make_last()
+        .make_last(&FILL_TOKEN)
         .write_last(stream_to_end(&[2; 40]), Summary::Frame("stream"))
         .unwrap_err();
     assert_eq!(rejected.error().remaining(), 34);
@@ -717,7 +718,7 @@ fn ack_only_content_is_not_limited_by_what_may_go_in_flight() {
             .unwrap();
         let open = packet.open::<InFlightClass>();
         assert_eq!(open.remaining(), 0);
-        let mut open = open.into_class::<AckOnlyClass>();
+        let mut open = open.into_class::<AckOnlyClass>(&FILL_TOKEN);
         assert!(open.remaining() > 1000);
         let ack = AckFrame::from_packet_ranges(
             [PacketNumber::ZERO..=PacketNumber::new(3).unwrap()],
@@ -776,7 +777,7 @@ fn a_packet_of_padding_alone_brings_the_datagram_to_its_floor() {
             let mut open = packet.open::<InFlightClass>();
             open.write_frame(crypto(b"hello"), Summary::Frame("crypto"))
                 .unwrap();
-            open.conclude(true);
+            open.conclude(&FILL_TOKEN, true);
         }
         // what was planned for the Handshake packet is gone
         let packet = datagram
@@ -826,7 +827,7 @@ fn a_server_pads_only_an_ack_eliciting_initial_packet() {
             .unwrap();
         let mut open = packet.open::<AckOnlyClass>();
         open.write_frame(ack(), Summary::Frame("ack")).unwrap();
-        let mut open = open.into_class::<InFlightClass>();
+        let mut open = open.into_class::<InFlightClass>(&FILL_TOKEN);
         open.write_frame(crypto(b"hello"), Summary::Frame("crypto"))
             .unwrap();
     }
@@ -857,7 +858,7 @@ fn a_second_packet_of_a_space_is_a_mistake() {
             .unwrap();
         let mut open = packet.open::<InFlightClass>();
         open.write_frame(PingFrame, Summary::Frame("ping")).unwrap();
-        open.conclude(true);
+        open.conclude(&FILL_TOKEN, true);
     }
     let mut other = Journals::new();
     let _ = datagram.start_handshake_packet(other.start_attempt(()), &hk, None, scid());

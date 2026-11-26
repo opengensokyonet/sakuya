@@ -14,7 +14,7 @@ use sakuya_connection::{
         FrameSourceSet, InHead, IntentState, SendStrategyTypes, ranked::RankedSendStrategy,
     },
     v1::send_planning::HostSendStrategyTypes,
-    write::{Last, NotLast, sealed},
+    write::{Last, NotLast},
 };
 use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
 
@@ -134,10 +134,9 @@ impl Drop for SummaryWriter {
     }
 }
 
-impl sealed::Writing for SummaryWriter {}
-
 impl PacketWriting for SummaryWriter {
     type Attempt = NoAttempt;
+    type FillToken = ();
 
     fn room(&self, _: sakuya_wire_v1::frame::write::FlightClass) -> usize {
         self.room - self.buffer.len()
@@ -202,7 +201,7 @@ fn write<P: PacketPosition>(
     start: bool,
 ) -> (Written, bool, bool) {
     let out = Rc::default();
-    let packet = OpenPacket::<_, InFlightClass, P>::new(SummaryWriter::new(room, &out));
+    let packet = OpenPacket::<_, InFlightClass, P>::new(SummaryWriter::new(room, &out), &());
     let (supplied, written) = write_datagram::<_, _, InHead<Here>>(
         Bytes::from_static(payload),
         packet,

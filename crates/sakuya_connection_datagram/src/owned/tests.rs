@@ -132,7 +132,7 @@ fn supply<P: PacketPosition>(
     room: usize,
 ) -> (Written, bool) {
     let out = Rc::new(RefCell::new(Written::default()));
-    let packet = OpenPacket::<_, InFlightClass, P>::new(SummaryWriter::new(room, &out));
+    let packet = OpenPacket::<_, InFlightClass, P>::new(SummaryWriter::new(room, &out), &());
     let closed = matches!(
         lent(queues).supply_datagram::<_, _, _, _, InHead<Here>>(publisher, key, packet),
         Supplied::Closed(_)
@@ -802,7 +802,8 @@ fn the_frame_source_in_a_lineage_goes_through_the_queues() {
             &DatagramIntent::new(again, 5, Urgency::default()),
             Unfulfilled::Ended,
         );
-        let packet = OpenPacket::<_, InFlightClass, NotLast>::new(SummaryWriter::new(100, &out));
+        let packet =
+            OpenPacket::<_, InFlightClass, NotLast>::new(SummaryWriter::new(100, &out), &());
         let _ = source.supply::<_, _, InHead<Here>>(
             &DatagramIntent::new(written_key, 7, Urgency::default()),
             packet,
@@ -832,7 +833,8 @@ fn the_frame_source_in_a_lineage_goes_through_the_queues() {
         );
         let mut source =
             LineageDatagramFrameSource::<_, Queues, (), TestTypes, _, _, _>::new(&mut lineage);
-        let packet = OpenPacket::<_, InFlightClass, NotLast>::new(SummaryWriter::new(100, &out));
+        let packet =
+            OpenPacket::<_, InFlightClass, NotLast>::new(SummaryWriter::new(100, &out), &());
         let _ = source.supply::<_, _, InHead<Here>>(
             &DatagramIntent::new(again, 5, Urgency::default()),
             packet,

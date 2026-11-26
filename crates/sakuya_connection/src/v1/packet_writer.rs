@@ -53,7 +53,14 @@ use super::{
     datagram_batch::{DatagramState, SealedInDatagram},
     keys::{DirectionKeys, OneRttSendKeys},
 };
-use crate::write::{NotLast, OpenPacket, PacketWriting, SummaryOf, sealed};
+use crate::write::{NotLast, OpenPacket, PacketWriting, SummaryOf};
+
+/// Permission to fill and conclude one of version 1's packets.
+pub struct FillToken {
+    _private: (),
+}
+
+pub(super) const FILL_TOKEN: FillToken = FillToken { _private: () };
 
 /// The spin bit of every short header: nothing measures the RTT with it,
 /// and an endpoint that does not may set it to any value (RFC 9000
@@ -322,7 +329,7 @@ where
     /// The open packet frame sources write into, for sources of class `C`,
     /// in the position [`NotLast`].
     pub fn open<C>(self) -> OpenPacket<Self, C, NotLast> {
-        OpenPacket::new(self)
+        OpenPacket::new(self, &FILL_TOKEN)
     }
 
     /// The length of the payload written so far.
@@ -453,14 +460,6 @@ where
     }
 }
 
-impl<A, B, O> sealed::Writing for PacketWriter<'_, A, B, O>
-where
-    A: PacketSendAttempt,
-    B: CryptoBackend,
-    O: SealObserver,
-{
-}
-
 impl<A, B, O> PacketWriting for PacketWriter<'_, A, B, O>
 where
     A: PacketSendAttempt,
@@ -468,6 +467,7 @@ where
     O: SealObserver,
 {
     type Attempt = A;
+    type FillToken = FillToken;
 
     fn room(&self, class: FlightClass) -> usize {
         let datagram_len = self.buffer.len() - self.datagram.start;

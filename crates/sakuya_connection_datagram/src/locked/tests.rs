@@ -443,7 +443,8 @@ fn supply_next(
         return None;
     };
     let out = Rc::new(RefCell::new(Written::default()));
-    let mut packet = OpenPacket::<_, ClassOfSource, NotLast>::new(SummaryWriter::new(1500, &out));
+    let mut packet =
+        OpenPacket::<_, ClassOfSource, NotLast>::new(SummaryWriter::new(1500, &out), &());
     while let Some(planned) = plan.next_packet() {
         let PlannedPacket::OneRtt(mut cursor) = planned else {
             panic!("only 1-RTT packets are planned")
@@ -455,9 +456,9 @@ fn supply_next(
                     .supply_datagram::<_, _, _, _, InHead<Here>>(
                         &mut Publisher::default(),
                         intent.key(),
-                        open.into_source_class::<InFlightClass>(),
+                        open.into_source_class::<InFlightClass>(&()),
                     )
-                    .into_class_of_source()
+                    .into_class_of_source(&())
             });
             let Supplied::Open(open) = supplied else {
                 panic!("a packet in a position other than the last stays open")
@@ -607,7 +608,7 @@ fn an_unfulfilled_datagram_is_published_again_at_once() {
     };
     let item = FrameSourceCursor::<TestSources>::next(&mut cursor).expect("the datagram's item");
     let out = Rc::new(RefCell::new(Written::default()));
-    let packet = OpenPacket::<_, ClassOfSource, NotLast>::new(SummaryWriter::new(1500, &out));
+    let packet = OpenPacket::<_, ClassOfSource, NotLast>::new(SummaryWriter::new(1500, &out), &());
     let taken = sakuya_connection::take::TakenPositions::default();
     let mut lineage = sakuya_connection::take::Lineage::new(
         frunk_core::hlist![

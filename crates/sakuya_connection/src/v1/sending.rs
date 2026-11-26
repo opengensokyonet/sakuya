@@ -123,6 +123,7 @@
 
 use crate::role::LinkPathRoleChanged;
 use crate::v1::common_choices::{CommonSide, V1Choices};
+use crate::v1::packet_writer::FILL_TOKEN;
 use crate::v1::state_choices::{StateHostChoices, StateMakerChoices, StateSide};
 use core::{
     future::poll_fn,
@@ -1682,6 +1683,7 @@ where
                 }
                 fill_packet::<T, L, $kind, V, Hs, _, _>(
                     writer.open(),
+                    &FILL_TOKEN,
                     &mut $cursor,
                     self.rest,
                     self.now,
@@ -1721,6 +1723,7 @@ where
                         };
                         fill_packet::<T, L, InitialPacket, V, Hs, _, _>(
                             writer.open(),
+                            &FILL_TOKEN,
                             &mut cursor,
                             self.rest,
                             self.now,
@@ -1746,6 +1749,7 @@ where
                         };
                         fill_packet::<T, L, HandshakePacket, V, Hs, _, _>(
                             writer.open(),
+                            &FILL_TOKEN,
                             &mut cursor,
                             self.rest,
                             self.now,
@@ -1774,6 +1778,7 @@ where
                         };
                         fill_packet::<T, L, ZeroRttPacket, V, Hs, _, _>(
                             writer.open(),
+                            &FILL_TOKEN,
                             &mut cursor,
                             self.rest,
                             self.now,
@@ -1798,8 +1803,8 @@ where
             let more = !items.held_place
                 && plan
                     .peek_next_packet()
-                    .is_some_and(|next| next_fits(&next, &supplied, &overheads));
-            supplied.conclude(more);
+                    .is_some_and(|next| next_fits(&next, &supplied, &overheads, &FILL_TOKEN));
+            supplied.conclude(&FILL_TOKEN, more);
             if kind == PlannedPacketKind::Handshake
                 && role == Role::Client
                 && datagram.carries(PacketNumberSpaceKind::Handshake)
@@ -2023,10 +2028,11 @@ fn next_fits<Id, W: PacketWriting, P>(
     next: &LeadingContent<Id>,
     current: &Supplied<W, ClassOfSource, P>,
     overheads: &PacketOverheads,
+    fill: &W::FillToken,
 ) -> bool {
     overheads
         .of(next.packet)
-        .is_some_and(|overhead| current.room(next.class) >= overhead + next.min.as_last)
+        .is_some_and(|overhead| current.room(fill, next.class) >= overhead + next.min.as_last)
 }
 
 /// How the items of one packet went ([`fill_packet`]).
@@ -2054,6 +2060,7 @@ struct PacketItems {
 /// would have, the last position included.
 fn fill_packet<T, L, K, V, Hs, C, W>(
     mut open: OpenPacket<W, ClassOfSource, NotLast>,
+    fill: &W::FillToken,
     cursor: &mut C,
     rest: &mut Lineage<'_, V>,
     now: InstantOf<T>,
@@ -2075,14 +2082,14 @@ where
     let mut items = PacketItems::default();
     loop {
         let Some(item) = cursor.next() else {
-            return (Supplied::Open(open.make_last()), items);
+            return (Supplied::Open(open.make_last(fill)), items);
         };
         // If the leading probe writes nothing, neither later content nor
         // padding may be mistaken for a probe of this size.
         let mut probe = requires_leading_probe(&PartsFrameSources::<K, L>::source(item.item()));
         let min = item.min();
         let holds_place = probe || item.holds_place();
-        let room = open.room(item.class());
+        let room = open.room(fill, item.class());
         let last = item.last_in_packet() || (room < min.with_length && room >= min.as_last);
         if !last {
             if room < min.with_length {
@@ -2090,14 +2097,14 @@ where
                 items.unfit = true;
                 if holds_place {
                     items.held_place = true;
-                    return (Supplied::Open(open.make_last()), items);
+                    return (Supplied::Open(open.make_last(fill)), items);
                 }
                 continue;
             }
             let before = open.buffer_len();
             let supplied = item.supply(open, |item, packet| {
                 <L as PartsFrameSourceDispatch<T, L, K, V, FeedbackSummaryOf<T, L>, Hs>>::supply(
-                    rest, now, item, packet,
+                    rest, now, item, packet, fill,
                 )
             });
             match supplied {
@@ -2106,7 +2113,7 @@ where
                     open = packet;
                     if !wrote && holds_place {
                         items.held_place = true;
-                        return (Supplied::Open(open.make_last()), items);
+                        return (Supplied::Open(open.make_last(fill)), items);
                     }
                 }
                 // only a packet in the last position can be closed, so this
@@ -2118,16 +2125,16 @@ where
         }
         // the last position: this item, and after it each next one while
         // the one before wrote nothing and did not hold its place
-        let mut open = open.make_last();
+        let mut open = open.make_last(fill);
         let mut item = item;
         loop {
             let min = item.min();
             let holds_place = probe || item.holds_place();
-            if open.room(item.class()) >= min.as_last {
+            if open.room(fill, item.class()) >= min.as_last {
                 let before = open.buffer_len();
                 let supplied = item.supply(open, |item, packet| {
                     <L as PartsFrameSourceDispatch<T, L, K, V, FeedbackSummaryOf<T, L>, Hs>>::supply(
-                        rest, now, item, packet,
+                        rest, now, item, packet, fill,
                     )
                 });
                 if supplied.buffer_len() > before {

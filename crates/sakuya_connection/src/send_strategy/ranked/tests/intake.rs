@@ -22,7 +22,7 @@ use crate::{
     send_strategy::{
         InHead, IntentTicketResize, IntentTicketWithdraw, SendIntentHandle, SendIntentIntake,
     },
-    write::{ClassOfSource, NotLast, OpenPacket, PacketWriting, Supplied, sealed},
+    write::{ClassOfSource, NotLast, OpenPacket, PacketWriting, Supplied},
 };
 
 /// An intent of the test part: `id` names it, and it needs `min` bytes.
@@ -500,10 +500,9 @@ struct BufferWriter {
     out: Rc<RefCell<Vec<u8>>>,
 }
 
-impl sealed::Writing for BufferWriter {}
-
 impl PacketWriting for BufferWriter {
     type Attempt = NoAttempt;
+    type FillToken = ();
 
     fn room(&self, _: FlightClass) -> usize {
         usize::MAX
@@ -596,10 +595,13 @@ fn supply_next(
         return None;
     };
     let out = Rc::default();
-    let mut packet = OpenPacket::<_, ClassOfSource, NotLast>::new(BufferWriter {
-        buffer: BytesMut::new(),
-        out: Rc::clone(&out),
-    });
+    let mut packet = OpenPacket::<_, ClassOfSource, NotLast>::new(
+        BufferWriter {
+            buffer: BytesMut::new(),
+            out: Rc::clone(&out),
+        },
+        &(),
+    );
     let mut given = Vec::new();
     while let Some(planned) = plan.next_packet() {
         let PlannedPacket::OneRtt(mut cursor) = planned else {
@@ -610,12 +612,12 @@ fn supply_next(
             before(id);
             let supplied = item.supply(packet, |intent, open| {
                 given.push(intent.id);
-                let mut open = open.into_source_class::<InFlightClass>();
+                let mut open = open.into_source_class::<InFlightClass>(&());
                 if writes(intent.id) {
                     open.write_frame(IdFrame(u8::try_from(intent.id).unwrap()), ())
                         .unwrap();
                 }
-                Supplied::Open(open).into_class_of_source()
+                Supplied::Open(open).into_class_of_source(&())
             });
             let Supplied::Open(open) = supplied else {
                 panic!("a packet in a position other than the last stays open")
@@ -625,7 +627,7 @@ fn supply_next(
         }
     }
     drop(plan);
-    packet.conclude(false);
+    packet.conclude(&(), false);
     let packet = out.take();
     Some(Filled { given, packet })
 }

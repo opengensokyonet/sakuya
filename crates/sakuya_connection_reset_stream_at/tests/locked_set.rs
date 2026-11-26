@@ -33,7 +33,7 @@ use sakuya_connection::{
             },
         },
     },
-    write::{NotLast, OpenPacket, PacketWriting, sealed},
+    write::{NotLast, OpenPacket, PacketWriting},
 };
 use sakuya_connection_reset_stream_at::{ReliableStreamResets, ResetStreamAtRequest};
 use sakuya_stream_reset_stream_at::{receive::OnResetStreamError, send::PeerResetStreamAtSupport};
@@ -293,10 +293,9 @@ impl Drop for SummaryWriter {
     }
 }
 
-impl sealed::Writing for SummaryWriter {}
-
 impl PacketWriting for SummaryWriter {
     type Attempt = NoAttempt;
+    type FillToken = ();
 
     fn room(&self, _: FlightClass) -> usize {
         self.room - self.buffer.len()
@@ -362,11 +361,14 @@ enum Read {
 fn written(set: &mut ReliableSet, key: StreamIntentKey, room: usize) -> Vec<Read> {
     let out = Rc::default();
     {
-        let packet = OpenPacket::<_, InFlightClass, NotLast>::new(SummaryWriter {
-            buffer: BytesMut::new(),
-            room,
-            out: Rc::clone(&out),
-        });
+        let packet = OpenPacket::<_, InFlightClass, NotLast>::new(
+            SummaryWriter {
+                buffer: BytesMut::new(),
+                room,
+                out: Rc::clone(&out),
+            },
+            &(),
+        );
         let supplied = match key {
             StreamIntentKey::Stream(stream) => {
                 lent(set).supply_stream(&mut publisher(), stream, Urgency::default(), packet)

@@ -112,26 +112,29 @@ pub enum ClassOfSource {}
 
 // ---- the packet writer an open packet holds ----
 
-test_util_pub! {
-    /// What only this crate implements: the packet writers and the
-    /// positions of a packet.
-    ///
-    /// Public only for tests, which write packets with packet writers of
-    /// their own: with the feature `test-util`.
-    pub mod sealed {
-        /// Only the packet writers of this crate write packets.
-        pub trait Writing {}
-        /// Only [`Last`](super::Last) and [`NotLast`](super::NotLast) are
-        /// positions.
-        pub trait Position {}
-    }
+mod sealed {
+    /// Only [`Last`](super::Last) and [`NotLast`](super::NotLast) are
+    /// positions.
+    pub trait Position {}
 }
 
 /// What an open packet writes through: the packet writer of the version
-/// the packet belongs to. Only this crate's packet writers are one.
-pub trait PacketWriting: sealed::Writing {
+/// the packet belongs to.
+///
+/// A writer reports room for the requested flight class, including the
+/// packet's protection overhead and required padding. It appends frame
+/// bytes to the packet, records each frame's summary and flight properties
+/// once, and seals the packet with the padding required by its position in
+/// the datagram. The writer gives its filling code the token for choosing
+/// flight classes, positions and when to seal. Frame sources receive the
+/// resulting packet and can write through its typed methods.
+pub trait PacketWriting {
     /// The send attempt of the packet.
     type Attempt: PacketSendAttempt;
+
+    /// The writer's permission to set up, fill and finish a packet. The
+    /// writer's implementation controls who can construct this value.
+    type FillToken;
 
     /// The bytes a frame of `class` may take now: what is left of the
     /// datagram after the packet's AEAD tag and the PADDING header
@@ -304,57 +307,68 @@ impl<W: fmt::Debug, C, P> fmt::Debug for OpenPacket<W, C, P> {
 }
 
 impl<W, C, P> OpenPacket<W, C, P> {
-    test_util_pub! {
-        /// The open packet of `writer`.
-        ///
-        /// Public only for tests: with the feature `test-util`.
-        pub fn new(writer: W) -> Self {
-            Self {
-                writer,
-                class_and_position: PhantomData,
-            }
+    fn from_writer(writer: W) -> Self {
+        Self {
+            writer,
+            class_and_position: PhantomData,
         }
+    }
+}
+
+impl<W: PacketWriting, C, P> OpenPacket<W, C, P> {
+    /// Open the packet of the filling code's `writer`.
+    pub fn new(writer: W, _: &W::FillToken) -> Self {
+        Self::from_writer(writer)
     }
 
     /// The same packet in the last position: what the filling gives the
     /// last content of the packet, and content that fits only as the last
     /// frame.
-    pub(crate) fn make_last(self) -> OpenPacket<W, C, Last> {
-        OpenPacket::new(self.writer)
+    ///
+    /// A frame source can only use the position it was given.
+    ///
+    /// ```compile_fail
+    /// use sakuya_connection::write::{NotLast, OpenPacket, PacketWriting};
+    ///
+    /// fn supply<W: PacketWriting, C>(packet: OpenPacket<W, C, NotLast>) {
+    ///     let _ = packet.make_last();
+    /// }
+    /// ```
+    pub fn make_last(self, _: &W::FillToken) -> OpenPacket<W, C, Last> {
+        OpenPacket::from_writer(self.writer)
     }
 
     /// The same packet for a frame source of class `D`: the filling sets
     /// it before each supply.
-    #[cfg_attr(not(test), expect(dead_code, reason = "the filling loop uses it"))]
-    pub(crate) fn into_class<D>(self) -> OpenPacket<W, D, P> {
-        OpenPacket::new(self.writer)
+    pub fn into_class<D>(self, _: &W::FillToken) -> OpenPacket<W, D, P> {
+        OpenPacket::from_writer(self.writer)
     }
 }
 
-impl<W, P> OpenPacket<W, ClassOfSource, P> {
+impl<W: PacketWriting, P> OpenPacket<W, ClassOfSource, P> {
     /// The same packet for a frame source of class `C`: what a part's
     /// dispatch does before it gives the packet to the frame source the
     /// planned item belongs to, with that source's class.
-    pub fn into_source_class<C: FlightClassType>(self) -> OpenPacket<W, C, P> {
-        OpenPacket::new(self.writer)
+    pub fn into_source_class<C: FlightClassType>(self, fill: &W::FillToken) -> OpenPacket<W, C, P> {
+        self.into_class(fill)
     }
 }
 
 impl<W: PacketWriting, C, P> OpenPacket<W, C, P> {
     /// The bytes in the packet's buffer so far.
-    pub(crate) fn buffer_len(&self) -> usize {
+    pub fn buffer_len(&self) -> usize {
         self.writer.buffer_len()
     }
 
     /// The bytes a frame of `class` may take now: what the filling compares
     /// an item's least room with before it hands the packet on.
-    pub(crate) fn room(&self, class: FlightClass) -> usize {
+    pub fn room(&self, _: &W::FillToken, class: FlightClass) -> usize {
         self.writer.room(class)
     }
 
     /// Whether more packets follow in the datagram; the packet is sealed
     /// now.
-    pub(crate) fn conclude(mut self, more: bool) {
+    pub fn conclude(mut self, _: &W::FillToken, more: bool) {
         self.writer.conclude(more);
     }
 }
@@ -406,7 +420,7 @@ impl<W, C, P: PacketPosition> OpenPacket<W, C, P> {
     /// The position is [`NotLast`]: the packet comes back unchanged.
     pub fn into_last(self) -> Result<OpenPacket<W, C, Last>, Self> {
         if P::LAST {
-            Ok(OpenPacket::new(self.writer))
+            Ok(OpenPacket::from_writer(self.writer))
         } else {
             Err(self)
         }
@@ -418,7 +432,7 @@ impl<W, C> OpenPacket<W, C, Last> {
     /// position and did not close the packet hands it back in the position
     /// it was given. Only the ability to close is lost.
     pub fn into_position<P: PacketPosition>(self) -> OpenPacket<W, C, P> {
-        OpenPacket::new(self.writer)
+        OpenPacket::from_writer(self.writer)
     }
 }
 
@@ -537,19 +551,19 @@ impl<W: fmt::Debug, C> fmt::Debug for ClosedPacket<W, C> {
 
 impl<W: PacketWriting, C> ClosedPacket<W, C> {
     /// The bytes in the packet's buffer so far.
-    pub(crate) fn buffer_len(&self) -> usize {
+    pub fn buffer_len(&self) -> usize {
         self.writer.buffer_len()
     }
 
     /// The bytes a frame of `class` would have after this packet: what a
     /// packet after it in the datagram is measured against.
-    pub(crate) fn room(&self, class: FlightClass) -> usize {
+    pub fn room(&self, _: &W::FillToken, class: FlightClass) -> usize {
         self.writer.room(class)
     }
 
     /// Whether more packets follow in the datagram; the packet is sealed
     /// now.
-    pub(crate) fn conclude(mut self, more: bool) {
+    pub fn conclude(mut self, _: &W::FillToken, more: bool) {
         self.writer.conclude(more);
     }
 }
@@ -565,12 +579,12 @@ pub enum Supplied<W, C, P> {
     Closed(ClosedPacket<W, C>),
 }
 
-impl<W, C, P> Supplied<W, C, P> {
+impl<W: PacketWriting, C, P> Supplied<W, C, P> {
     /// The same packet back with [`ClassOfSource`]: what a part's dispatch
     /// does with what the frame source handed back.
-    pub fn into_class_of_source(self) -> Supplied<W, ClassOfSource, P> {
+    pub fn into_class_of_source(self, _: &W::FillToken) -> Supplied<W, ClassOfSource, P> {
         match self {
-            Self::Open(packet) => Supplied::Open(OpenPacket::new(packet.writer)),
+            Self::Open(packet) => Supplied::Open(OpenPacket::from_writer(packet.writer)),
             Self::Closed(packet) => Supplied::Closed(ClosedPacket {
                 writer: packet.writer,
                 class: PhantomData,
@@ -581,7 +595,7 @@ impl<W, C, P> Supplied<W, C, P> {
 
 impl<W: PacketWriting, C, P> Supplied<W, C, P> {
     /// The bytes in the packet's buffer so far.
-    pub(crate) fn buffer_len(&self) -> usize {
+    pub fn buffer_len(&self) -> usize {
         match self {
             Self::Open(packet) => packet.buffer_len(),
             Self::Closed(packet) => packet.buffer_len(),
@@ -590,19 +604,19 @@ impl<W: PacketWriting, C, P> Supplied<W, C, P> {
 
     /// The bytes a frame of `class` may take now in the packet, or, once
     /// it is closed, would have after it.
-    pub(crate) fn room(&self, class: FlightClass) -> usize {
+    pub fn room(&self, fill: &W::FillToken, class: FlightClass) -> usize {
         match self {
-            Self::Open(packet) => packet.room(class),
-            Self::Closed(packet) => packet.room(class),
+            Self::Open(packet) => packet.room(fill, class),
+            Self::Closed(packet) => packet.room(fill, class),
         }
     }
 
     /// Whether more packets follow in the datagram; the packet is sealed
     /// now.
-    pub(crate) fn conclude(self, more: bool) {
+    pub fn conclude(self, fill: &W::FillToken, more: bool) {
         match self {
-            Self::Open(packet) => packet.conclude(more),
-            Self::Closed(packet) => packet.conclude(more),
+            Self::Open(packet) => packet.conclude(fill, more),
+            Self::Closed(packet) => packet.conclude(fill, more),
         }
     }
 }
