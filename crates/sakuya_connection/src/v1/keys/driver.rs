@@ -86,16 +86,6 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
-    for OneRttKeys<T::Crypto, InstantOf<T>>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-    L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-{
-}
-
 impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for PacketProtectionBackend<T::Crypto>
 where

@@ -41,6 +41,8 @@
 //!
 //! [`MigrationRules`]: super::migration::rules::MigrationRules
 
+pub(super) mod driver;
+
 use crate::share::PathKey;
 use crate::v1::state_choices::StateChoices;
 use alloc::collections::VecDeque;
@@ -228,6 +230,7 @@ pub struct PathValidation<I> {
     resend_after: Duration,
     resend_at: Option<I>,
     abandon_at: Option<I>,
+    armed: Option<I>,
     progress: Progress,
     /// What it concluded, oldest first, until the rules of connection
     /// migration act on it.
@@ -247,6 +250,7 @@ impl<I> Default for PathValidation<I> {
             resend_after: Duration::ZERO,
             resend_at: None,
             abandon_at: None,
+            armed: None,
             progress: Progress::Nothing,
             conclusions: VecDeque::new(),
         }
@@ -370,6 +374,16 @@ impl<I: Copy + Ord + CheckedAdd<Duration> + core::ops::Sub<Output = Duration>> P
     /// accepted the challenge if that is later than `now`. `None` past what the
     /// instant type represents: no deadline then.
     pub(crate) fn timed(&mut self, now: I, resend_after: Duration, abandon_after: Duration) {
+        self.timed_with(now, resend_after, abandon_after, CheckedAdd::checked_add);
+    }
+
+    fn timed_with(
+        &mut self,
+        now: I,
+        resend_after: Duration,
+        abandon_after: Duration,
+        checked_add: impl Fn(I, Duration) -> Option<I>,
+    ) {
         // from when the link accepted the challenge, when that is later
         let from = match self.challenges.back().map(|challenge| &challenge.datagram) {
             Some(&ChallengeDatagram::Sent { at, .. }) if at > now => at,
@@ -377,9 +391,9 @@ impl<I: Copy + Ord + CheckedAdd<Duration> + core::ops::Sub<Output = Duration>> P
         };
         self.untimed = false;
         self.resend_after = resend_after;
-        self.resend_at = from.checked_add(resend_after);
+        self.resend_at = checked_add(from, resend_after);
         if self.abandon_at.is_none() {
-            self.abandon_at = from.checked_add(abandon_after);
+            self.abandon_at = checked_add(from, abandon_after);
         }
     }
 

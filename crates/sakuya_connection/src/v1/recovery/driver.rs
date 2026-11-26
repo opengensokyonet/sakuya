@@ -49,6 +49,10 @@ impl<C> Numbered for RecoveryCongestion<C> {
     type Number = <number::RecoveryCongestion as Numbered>::Number;
 }
 
+impl<R> AtTarget for RecoveryRtt<R> {
+    type Count = ExactlyOne;
+}
+
 impl<C> AtTarget for RecoveryCongestion<C> {
     type Count = ExactlyOne;
 }

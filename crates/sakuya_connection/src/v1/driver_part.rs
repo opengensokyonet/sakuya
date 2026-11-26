@@ -51,15 +51,23 @@ use super::{
     },
     input::{InitialPathReceiver, LogicalPathInput, LogicalPathReceivingLimits},
     key_phase::KeyPhaseNumbers,
-    keys::{HandshakeKeys, InitialKeys, OneRttKeys, PacketProtectionBackend},
+    keys::{
+        HandshakeKeys, InitialKeys, OneRttKeys, PacketProtectionBackend,
+        timer::{OneRttGenerationChanged, UpdateKeyRetirement},
+    },
     link::{FirstLinkStart, LinkClone, LinkFacts},
     loss_detection::{
         driver::RecoveryLossDetection,
         timer::{LossTimeChanged, LossTimer, RefreshLossTimer},
     },
+    migration::rules::ConnectionMigrationOf,
     parameters::{
         LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
         PartSlots, PeerTransportParameters,
+    },
+    path_validation::{
+        PathValidationOf,
+        driver::{UpdateValidationTiming, ValidationTimingChanged},
     },
     pto::{
         ProbeTimeout,
@@ -132,6 +140,7 @@ where
                 ReactsTo<NodeStarted<kind::Connection<T, P>>, ConfigurePreferredAddress<T, P>>,
                 ReactsTo<NodeEnding<kind::LinkPath<T, P>>, kind::ReleaseLinkEntry<T, P>>,
                 ReactsTo<IdleDeadlineChanged, RefreshIdleTimeout<T>>,
+                ReactsTo<OneRttGenerationChanged, UpdateKeyRetirement<T, P>>,
             ],
         >,
         Share<kind::LinkEntry<T, P>, HList![LinkClone<T::Link>, LinkFacts, AntiAmplification]>,
@@ -144,6 +153,7 @@ where
                 PacketNumbers,
                 PathAckObligationsOf<T>,
                 ConnectionIdTimer<InstantOf<T>>,
+                ConnectionMigrationOf<T>,
                 PathSendJournalsOf<T, P>,
             ],
             HNil,
@@ -159,11 +169,13 @@ where
                 LinkPathRole<InstantOf<T>>,
                 LinkPathExpiry<InstantOf<T>, PacketNumbers>,
                 PendingProbePings,
+                PathValidationOf<T>,
             ],
             HNil,
             HList![
                 ReactsTo<NodeStarted<kind::LinkPath<T, P>>, UpdateLinkPathExpiry<T, PacketNumbers>>,
                 ReactsTo<LinkPathRoleChanged, UpdateLinkPathExpiry<T, PacketNumbers>>,
+                ReactsTo<ValidationTimingChanged, UpdateValidationTiming<T, P>>,
             ],
         >,
         Share<
