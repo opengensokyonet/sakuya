@@ -24,7 +24,7 @@ pub enum AddressValidation {
 ///
 /// RFC 9000 §8 and §8.1 cap it at three; a smaller factor is only more
 /// cautious. It applies during the handshake and during migration alike.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, nitori_driver::id::Numbered)]
 pub struct AntiAmplificationFactor(NonZeroU8);
 
 impl AntiAmplificationFactor {

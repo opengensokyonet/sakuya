@@ -46,6 +46,8 @@
 #![feature(associated_type_defaults)]
 #![warn(missing_docs)]
 
+mod driver_part;
+
 use bytes::{Buf, Bytes};
 use frunk_core::hlist_pat;
 use kasen_handshake::extension::alpn::ProtocolName;
@@ -149,7 +151,7 @@ use sakuya_connection::{
 /// What the part is given when the connection is made, its `Args`, is a
 /// [`ResetStreamAtConnectionArgs`]: the slots of its transport parameter,
 /// as it sends them, and the policy of the parameter on resumption.
-#[derive(Debug)]
+#[derive(Debug, nitori_driver::id::Numbered)]
 pub struct Part;
 
 /// What the host chooses for the extension, on its own type: the type

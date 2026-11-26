@@ -1,0 +1,54 @@
+//! How a composition turns its protocol parts into driver parts.
+
+use core::marker::PhantomData;
+
+use frunk_core::hlist::{HCons, HNil};
+use nitori_driver::{component::Part, id::Numbered};
+
+/// The driver shares and construction arguments of a protocol part for
+/// the connection choices `T`, protocol parts `P`, and driver parts `L`.
+pub trait ConnectionPart<T, P, L> {
+    /// The arguments used to construct this part's components.
+    type Args;
+    /// The shares at the kinds of node this part extends, as an HList
+    /// of [`Share`](nitori_driver::structure::Share).
+    type Shares = HNil;
+    /// The part's [contributions](nitori_driver::capability::Contribution)
+    /// to families of capabilities, as an HList.
+    type Contributions = HNil;
+}
+
+/// The driver part for protocol part `O`, choices `T`, and protocol parts `P`.
+///
+/// Its number is that of `O`. A driver composition uses one set of choices
+/// and one protocol list, and contains each protocol part at most once.
+#[allow(clippy::type_complexity)]
+pub struct DriverPart<O, T, P>(PhantomData<fn() -> (O, T, P)>);
+
+impl<O: Numbered, T, P> Numbered for DriverPart<O, T, P> {
+    type Number = O::Number;
+}
+
+impl<O: ConnectionPart<T, P, L>, T, P, L> Part<L> for DriverPart<O, T, P> {
+    type Args = O::Args;
+    type Shares = O::Shares;
+    type Contributions = O::Contributions;
+}
+
+/// The driver parts for the choices `T` and protocol parts `P`,
+/// in protocol order, followed by the timer part for composition `Q`.
+pub type DriverPartsOf<T, P, Q> = <P as ToDriverParts<T, P, Q>>::Parts;
+
+/// Converts a protocol list, keeping the complete list `P` in each part.
+#[doc(hidden)]
+pub trait ToDriverParts<T, P, Q> {
+    type Parts;
+}
+
+impl<T, P, Q> ToDriverParts<T, P, Q> for HNil {
+    type Parts = HCons<nitori_driver_timer::Part<Q>, HNil>;
+}
+
+impl<O, Ps: ToDriverParts<T, P, Q>, T, P, Q> ToDriverParts<T, P, Q> for HCons<O, Ps> {
+    type Parts = HCons<DriverPart<O, T, P>, Ps::Parts>;
+}

@@ -65,6 +65,7 @@ pub mod connection_ids;
 pub mod crypto;
 pub mod datagram_batch;
 pub mod dispatch;
+mod driver_part;
 pub mod ecn;
 pub mod error;
 pub mod events;
@@ -243,7 +244,7 @@ use sakuya_recovery_v1::{
 use sakuya_stream_v1::connection::{AbortCause, CloseReason};
 
 /// QUIC version 1, one part of a composition.
-#[derive(Debug)]
+#[derive(Debug, nitori_driver::id::Numbered)]
 pub struct Part;
 
 /// Version 1 has one logical path and adds nothing to its key.
@@ -2088,47 +2089,27 @@ type IdleTimeoutReads<L> = HList![
     LossThresholds
 ];
 
-/// This side's transport parameters start as configured.
-impl<T: V1Choices, L, I> Build<T, L, layer::Connection, (I,)> for LocalTransportParameters<Part>
-where
-    L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: FindArgs<CommonConnectionArgs<T, L>, I>,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::Connection>,
-        args: &mut ArgsOf<T, L, layer::Connection>,
-    ) -> Self {
-        LocalTransportParameters::Configured(
-            common_args::common_args::<T, L, I>(args).transport_parameters,
-        )
-    }
-}
 impl<P: ParametersPart<TransportParameterSpace>> PassiveDataComponent
     for LocalTransportParameters<P>
 {
 }
 
-/// The policy of version 1's transport parameters on resumption is the one
-/// the connection was made with.
-impl<T: V1Choices, L, I> Build<T, L, layer::Connection, (I,)>
-    for PartResumedParametersPolicy<Part, ResumedParametersPolicyOf<T>>
+impl<T: Choices, L: LogicalPathKeys> ConfigureLocalTransportParametersPart<T, L> for Part
 where
-    L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: FindArgs<CommonConnectionArgs<T, L>, I>,
+    Part: LayerShare<T, L, layer::Connection, Args = ConnectionArgs<T, L>>,
 {
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::Connection>,
-        args: &mut ArgsOf<T, L, layer::Connection>,
-    ) -> Self {
-        PartResumedParametersPolicy::new(
-            common_args::common_args::<T, L, I>(args)
-                .resumed_parameters_policy
-                .clone(),
-        )
+    type ResumedParametersPolicy = ResumedParametersPolicyOf<T>;
+
+    fn configured(args: &ConnectionArgs<T, L>) -> parameters::PartSlots<Self> {
+        args.common.transport_parameters
+    }
+
+    fn resumed_parameters_policy(args: &ConnectionArgs<T, L>) -> Self::ResumedParametersPolicy {
+        args.common.resumed_parameters_policy.clone()
     }
 }
 
-/// The transport parameters of another part start as configured in its
+/// The transport parameters of a part start as configured in its
 /// `Args` ([`ConfigureLocalTransportParametersPart`]); `I` is where its
 /// `Args` are.
 impl<T: V1Choices, L, P, I> Build<T, L, layer::Connection, (P, I)> for LocalTransportParameters<P>
@@ -2146,7 +2127,7 @@ where
     }
 }
 
-/// The policy of another part on resumption is the one configured in its
+/// The policy of a part on resumption is the one configured in its
 /// `Args`.
 impl<T: V1Choices, L, P, Pol, I> Build<T, L, layer::Connection, (P, I)>
     for PartResumedParametersPolicy<P, Pol>

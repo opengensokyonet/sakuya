@@ -28,7 +28,6 @@ use fixtures::*;
 use kasen_handshake::{clock::ManualClock, message::MessageLimits};
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use sakuya_connection::prelude::*;
-use sakuya_connection::v1::HostOf;
 use sakuya_connection::{
     clock::ConnectionChoices,
     driver::LendNode,
@@ -173,6 +172,51 @@ mod locked_datagram {
     }
 
     harness!(server: [datagram_args(), HNil], client: [datagram_args(), HNil]);
+
+    #[test]
+    fn the_driver_builds_datagram_before_version_1_in_protocol_order() {
+        use frunk_core::{hlist, hlist_pat};
+        use nitori_driver::{driver::Driver, need::Ref, structure::KeyAddress};
+        use sakuya_connection::{
+            kind::{Connection, ConnectionPriority},
+            part::DriverPartsOf,
+            v1::parameters::LocalTransportParameters,
+        };
+
+        type ProtocolParts = HList![datagram::Part, v1::Part];
+        type Root = Connection<ServerChoices, ProtocolParts>;
+        type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
+        struct DriverChoices;
+        nitori_driver::composition!(impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority);
+
+        let mut datagram = datagram_args();
+        datagram.queues.receive.bytes = 1234;
+        let datagram_parameters = datagram.transport_parameters;
+        let v1 = server_driver_args!(ProtocolParts);
+        let v1_parameters = v1.common.transport_parameters;
+        let mut driver = Driver::<DriverChoices>::new(
+            TestClock,
+            (),
+            hlist![datagram, v1, ()],
+            ConnectionPriority::Normal,
+        );
+        type Needs = HList![
+            Ref<LocalTransportParameters<datagram::Part>>,
+            Ref<LocalTransportParameters<v1::Part>>,
+            Ref<datagram::DatagramQueuesConfig<LockedDatagramQueuesConfig>>,
+        ];
+        driver
+            .operate::<Root, Needs, _, _, _>(
+                &KeyAddress::here(),
+                |hlist_pat![datagram, v1, config]| {
+                    assert_eq!(datagram.configured(), Some(&datagram_parameters));
+                    assert_eq!(v1.configured(), Some(&v1_parameters));
+                    assert_eq!(config.0.receive.bytes, 1234);
+                },
+            )
+            .unwrap()
+            .unwrap();
+    }
 
     /// The client's strategy ends a datagram's intent when the client's
     /// link path changes role: the queues let its destination decide at

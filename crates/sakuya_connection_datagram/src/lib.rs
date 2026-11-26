@@ -48,6 +48,7 @@
 extern crate alloc;
 
 pub mod application;
+mod driver_part;
 pub mod locked;
 pub mod owned;
 pub mod send;
@@ -162,7 +163,7 @@ pub const RECOMMENDED_MAX_DATAGRAM_FRAME_SIZE: u16 = 65535;
 /// [`DatagramConnectionArgs`]: the slots of its transport parameter, as it
 /// sends them, and the configuration of the queues of the established
 /// layer.
-#[derive(Debug)]
+#[derive(Debug, nitori_driver::id::Numbered)]
 pub struct Part;
 
 // ---- the choices ----

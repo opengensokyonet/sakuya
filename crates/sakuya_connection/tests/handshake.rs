@@ -43,7 +43,6 @@ use fixtures::*;
 use kasen_handshake::{clock::ManualClock, message::MessageLimits};
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use sakuya_connection::prelude::*;
-use sakuya_connection::v1::HostOf;
 use sakuya_connection::v1::events::{CloseTrigger, ConnectionState, EventInitiator, KeyChange};
 use sakuya_connection::v1::streams::{StreamReaderCredential, StreamWriterCredential};
 use sakuya_connection::{
@@ -123,6 +122,9 @@ sakuya_connection::composition!(impl for ClientChoices: ClientChoices, Parts);
 harness!(server: [HNil], client: [HNil]);
 
 // ---- the tests ----
+
+#[path = "handshake/driver_part.rs"]
+mod driver_part;
 
 #[test]
 fn a_client_and_a_server_complete_and_confirm_the_handshake() {
@@ -588,7 +590,7 @@ fn a_connection_dropped_before_its_first_poll_records_nothing() {
     common::reset_links();
     advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let args = args::<ClientChoices>(
+    let args = args::<ClientChoices, Parts>(
         HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
         AddressValidation::Validated,

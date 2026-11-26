@@ -1,11 +1,18 @@
 //! What a link path does: the role of a link path.
 
-use nitori_driver::id::Numbered;
+use nitori_driver::{
+    component::{ArgsOf, Component, Part, PartList},
+    id::Numbered,
+    need::{Pos, View},
+};
 
 use crate::{
+    clock::{ConnectionChoices, InstantOf},
     component_event::{ComponentEvent, Happened},
+    kind::{self, LinkPathStart},
     layer::LinkPath,
     send_strategy::LinkPathRoleKind,
+    share::LogicalPathKeys,
 };
 
 /// The link path's role changed: it entered `Closing` or `Draining`,
@@ -51,6 +58,23 @@ mod number {
 impl<I> Numbered for LinkPathRole<I> {
     // All link paths of a composition use its one clock's instant type.
     type Number = <number::LinkPathRole as Numbered>::Number;
+}
+
+impl<O, L, T, P> Component<O, L, kind::LinkPath<T, P>> for LinkPathRole<InstantOf<T>>
+where
+    O: Part<L>,
+    L: PartList<L>,
+    T: ConnectionChoices,
+    P: LogicalPathKeys + 'static,
+{
+    fn build<I: Pos>(
+        start: &mut LinkPathStart<T::Link, InstantOf<T>>,
+        _: &O::Args,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        start.role
+    }
 }
 
 impl<I: Copy> LinkPathRole<I> {

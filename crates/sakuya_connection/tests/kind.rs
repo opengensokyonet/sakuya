@@ -20,7 +20,7 @@ use std::{
 use frunk_core::{HList, hlist, hlist::HNil, hlist_pat};
 use nitori_clock::MonotonicClock;
 use nitori_driver::{
-    component::{ArgsOf, Component, ComponentView, EndCause, Part, PartList},
+    component::{ArgsOf, Component, ComponentView, EndCause, PartList},
     composition,
     driver::{Driver, OperateError},
     id::Numbered,
@@ -35,6 +35,7 @@ use sakuya_connection::{
         self, ConnectionPriority, ConnectionRequest, LinkPathRequest, LinkPathStart,
         LogicalPathRequest, RecoveryStart, ReleaseLinkEntry,
     },
+    part::{ConnectionPart, DriverPart, DriverPartsOf},
     role::LinkPathRole,
     share::{LogicalPathKeyShare, PathKey},
     v1::{
@@ -118,6 +119,8 @@ impl ConnectionChoices for Choices {
 
 /// The parts' list, and the kinds of node it makes.
 type Parts = HList![Base];
+type DriverParts = DriverPartsOf<Choices, Parts, Q>;
+type BasePart = DriverPart<Base, Choices, Parts>;
 type Conn = kind::Connection<Choices, Parts>;
 type Entry = kind::LinkEntry<Choices, Parts>;
 type Path = kind::LogicalPath<Choices, Parts>;
@@ -270,7 +273,7 @@ impl Name for Recovery {
 /// Logs its node's build and end, with the reason.
 #[derive(Numbered)]
 pub struct Logged<K>(PhantomData<fn() -> K>);
-impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>> Component<Base, L, K> for Logged<K> {
+impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>> Component<BasePart, L, K> for Logged<K> {
     fn build<P: Pos>(
         _: &mut K::Start,
         _: &(),
@@ -294,7 +297,7 @@ impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>> Component<Base, L, K>
 /// its tag.
 #[derive(Numbered)]
 pub struct EntryLink(#[expect(dead_code, reason = "kept to be counted")] TestLink);
-impl<L: PartList<L>> Component<Base, L, Entry> for EntryLink {
+impl<L: PartList<L>> Component<BasePart, L, Entry> for EntryLink {
     fn build<P: Pos>(
         start: &mut TestLink,
         _: &(),
@@ -309,7 +312,7 @@ impl<L: PartList<L>> Component<Base, L, Entry> for EntryLink {
 /// On a link path: notes the role and the flag of its start.
 #[derive(Numbered)]
 pub struct PathStartNote;
-impl<L: PartList<L>> Component<Base, L, LinkPath> for PathStartNote {
+impl<L: PartList<L>> Component<BasePart, L, LinkPath> for PathStartNote {
     fn build<P: Pos>(
         start: &mut Start,
         _: &(),
@@ -327,7 +330,7 @@ impl<L: PartList<L>> Component<Base, L, LinkPath> for PathStartNote {
 /// On a recovery layer: notes the RTT of its start.
 #[derive(Numbered)]
 pub struct RecoveryStartNote;
-impl<L: PartList<L>> Component<Base, L, Recovery> for RecoveryStartNote {
+impl<L: PartList<L>> Component<BasePart, L, Recovery> for RecoveryStartNote {
     fn build<P: Pos>(
         start: &mut RecoveryStart,
         _: &(),
@@ -339,22 +342,11 @@ impl<L: PartList<L>> Component<Base, L, Recovery> for RecoveryStartNote {
     }
 }
 
-impl Component<Base, Parts, LinkPath> for LinkPathRole<Duration> {
-    fn build<P: Pos>(
-        start: &mut Start,
-        _: &(),
-        _: &ArgsOf<Parts>,
-        _: View<'_, Self::BuildNeeds, P>,
-    ) -> Self {
-        start.role
-    }
-}
-
 // ---------------------------------------------------------------- the part
 
 #[derive(Numbered)]
 pub struct Base;
-impl<L> Part<L> for Base {
+impl<L> ConnectionPart<Choices, Parts, L> for Base {
     type Args = ();
     type Shares = HList![
         Share<
@@ -379,11 +371,11 @@ impl LogicalPathKeyShare for Base {
 }
 
 pub struct Q;
-composition!(impl for Q: Conn, Parts, Clock, ConnectionPriority);
+composition!(impl for Q: Conn, DriverParts, Clock, ConnectionPriority);
 
 fn driver() -> Driver<Q> {
     log();
-    let d = Driver::<Q>::new(Clock, (), hlist![()], ConnectionPriority::Normal);
+    let d = Driver::<Q>::new(Clock, (), hlist![(), ()], ConnectionPriority::Normal);
     assert_eq!(log(), ["build Connection"], "the connection is the root");
     d
 }

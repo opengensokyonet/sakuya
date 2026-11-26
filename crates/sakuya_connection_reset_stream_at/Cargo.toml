@@ -9,6 +9,7 @@ description = "The reliable stream reset extension of QUIC (RESET_STREAM_AT) as 
 [dependencies]
 bytes.workspace = true
 frunk_core.workspace = true
+nitori_driver.workspace = true
 nitori_io.workspace = true
 kasen_handshake.workspace = true
 sakuya_connection.workspace = true

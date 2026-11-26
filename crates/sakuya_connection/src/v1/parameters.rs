@@ -9,6 +9,8 @@
 //! §7.4.1 allows, and the part holds to the rules of its parameters that
 //! 0-RTT relies on.
 
+mod driver;
+
 use core::{convert::Infallible, fmt, marker::PhantomData, ops::Add};
 
 use bytes::Bytes;
@@ -168,6 +170,7 @@ impl<S> PeerTransportParameters<S> {
 /// holds the slots of the part's transport parameters ([`PartSlots`]).
 /// They are given when the connection is made and stay as they were sent
 /// for the rest of the connection.
+#[derive(nitori_driver::id::Numbered)]
 pub enum LocalTransportParameters<P: ParametersPart<TransportParameterSpace>> {
     /// As configured; the handshake has not sent them yet, and a server
     /// may still settle them by the application protocol it selects and by
@@ -469,7 +472,7 @@ impl<P, Pol: fmt::Debug> fmt::Debug for PartResumedParametersPolicy<P, Pol> {
     }
 }
 
-/// A part `Self` besides version 1 that defines transport parameters and
+/// A part `Self` that defines transport parameters and
 /// configures them in its `Args`, the connection layer's
 /// ([`LayerShare::Args`]): the connection node keeps the part's
 /// [`LocalTransportParameters`] and [`PartResumedParametersPolicy`], made

@@ -21,7 +21,6 @@ use fixtures::*;
 use kasen_handshake::{clock::ManualClock, message::MessageLimits};
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use sakuya_connection::prelude::*;
-use sakuya_connection::v1::HostOf;
 use sakuya_connection::{
     clock::ConnectionChoices,
     driver::LendNode,
@@ -114,6 +113,44 @@ mod reliable {
     }
 
     harness!(server: [HNil, slots(Role::Server)], client: [HNil, slots(Role::Client)]);
+
+    #[test]
+    fn the_driver_builds_reliable_reset_from_its_part_arguments() {
+        use frunk_core::{hlist, hlist_pat};
+        use nitori_driver::{driver::Driver, need::Ref, structure::KeyAddress};
+        use sakuya_connection::{
+            kind::{Connection, ConnectionPriority},
+            part::DriverPartsOf,
+            v1::parameters::LocalTransportParameters,
+        };
+
+        type ProtocolParts = HList![v1::Part, reset_stream_at::Part];
+        type Root = Connection<ServerChoices, ProtocolParts>;
+        type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
+        struct DriverChoices;
+        nitori_driver::composition!(impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority);
+
+        for parameter in [None, Some(ResetStreamAt)] {
+            let args = ResetStreamAtConnectionArgs {
+                transport_parameters: hlist![parameter],
+                resumed_parameters_policy: UseConfiguredParameters,
+            };
+            let v1 = server_driver_args!(ProtocolParts);
+            let mut driver = Driver::<DriverChoices>::new(
+                TestClock,
+                (),
+                hlist![v1, args, ()],
+                ConnectionPriority::Normal,
+            );
+            type Needs = HList![Ref<LocalTransportParameters<reset_stream_at::Part>>];
+            driver
+                .operate::<Root, Needs, _, _, _>(&KeyAddress::here(), |hlist_pat![local]| {
+                    assert_eq!(local.configured(), Some(&hlist![parameter]))
+                })
+                .unwrap()
+                .unwrap();
+        }
+    }
 
     /// Run a handshake with the server announcing `reset_stream_at` if
     /// `server` and the client if `client`, as [`handshake`] does.

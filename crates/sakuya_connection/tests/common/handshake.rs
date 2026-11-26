@@ -1169,6 +1169,24 @@ pub(crate) fn starts_with_initial(datagram: &[u8]) -> bool {
         .is_some_and(|&byte| byte & 0x80 != 0 && (byte >> 4) & 0b11 == 0)
 }
 
+/// Version 1's server arguments for a test of the driver shares.
+#[allow(unused_macros, reason = "some targets use only the handshake harness")]
+macro_rules! server_driver_args {
+    ($parts:ty) => {{
+        let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+        args::<ServerChoices, $parts>(
+            HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
+            v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
+            AddressValidation::NotValidated,
+            server_capacities(),
+            FirstFlight::Datagrams(Vec::new()),
+            receiver,
+            &routing,
+            first_local(&SERVER_CID, 0x5e),
+        )
+    }};
+}
+
 /// The harness of the runs for the parts `Parts` in scope: version 1's
 /// facts ([`args`]), what a run left ([`Run`]) and the run of a handshake
 /// ([`handshake`]); `$server` and `$client` are what each side's parts
@@ -1183,7 +1201,7 @@ macro_rules! harness {
     ) => {
 /// Version 1's facts for a connection of the choices `T`.
 #[allow(clippy::too_many_arguments)]
-fn args<T>(
+fn args<T, P: sakuya_connection::share::LogicalPathKeys>(
     handshake: HandshakeStart<<T::Side as Side>::Tls>,
     side: <T::Side as Side>::Start,
     validation: AddressValidation,
@@ -1192,7 +1210,7 @@ fn args<T>(
     receiver: TestReceiver,
     routing: &Routing,
     first_local_connection_id: FirstLocalConnectionId,
-) -> v1::ConnectionArgs<T, Parts>
+) -> v1::ConnectionArgs<T, P>
 where
     T: v1::Choices<
             Crypto = RingBackend,
@@ -1208,8 +1226,7 @@ where
                 ApplicationError = common::AppClose,
             >,
         >,
-    <HostOf<T> as sakuya_connection::v1::state_choices::StateHostChoices<T>>::Recovery<LinkId<(), ()>>:
-        sakuya_recovery_v1::factory::RecoveryFactory<TestLink, Config: Default>,
+    v1::recovery::RecoveryConfigOf<T, P>: Default,
 {
     let mut parameters = TransportParameters::<Vec<u8>>::new();
     parameters.set(MaxIdleTimeout::new(VarInt::from_u32(30_000)));
@@ -1334,7 +1351,7 @@ fn handshake(
     advance_to(ms(0));
     let (client_link, server_link) = (link(), link());
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let client_args = args::<ClientChoices>(
+    let client_args = args::<ClientChoices, Parts>(
         HandshakeStart::new(client, MessageLimits::default()),
         ClientOnlyStart::new(
             CLIENT_TOKEN.with(|token| token.take()),
@@ -1364,7 +1381,7 @@ fn handshake(
     // first flight, or, when the link loses it, what the client sends
     // later
     let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let server_args = args::<ServerChoices>(
+    let server_args = args::<ServerChoices, Parts>(
         HandshakeStart::new(server_engine(clock), MessageLimits::default()),
         v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
         if SERVER_ADDRESS_VALIDATED.with(Cell::get) {
