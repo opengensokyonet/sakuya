@@ -20,6 +20,7 @@ use sakuya_connection::{
         crypto::CryptoReceiver,
         first_flight::{FirstFlightReadState, FirstFlightStart, read_first_flight},
         input::LogicalPathInput,
+        key_phase::KeyPhaseNumbers,
         link::LinkFacts,
         state_choices::CryptoReceiveBufferOf,
     },
@@ -165,10 +166,12 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
 
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     driver
-        .operate::<Path, HList![Ref<LogicalPathInput<TestLink, TestReceiver>>], _, _, _>(
-            &path,
-            |_| (),
-        )
+        .operate::<Path, HList![
+            Ref<LogicalPathInput<TestLink, TestReceiver>>,
+            Ref<KeyPhaseNumbers>
+        ], _, _, _>(&path, |hlist_pat![_, key_phase]| {
+            assert_eq!(*key_phase, KeyPhaseNumbers::new())
+        })
         .unwrap()
         .expect("the first logical path kept its input");
     assert!(!receiver_poster.is_closed());

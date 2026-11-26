@@ -18,6 +18,8 @@
 //! [`component_events`](super::component_events), which the caller
 //! publishes.
 
+mod driver;
+
 use core::fmt;
 
 use kasen_handshake::schedule::TrafficSecret;

@@ -19,6 +19,7 @@ use crate::{
 
 use super::{
     Choices, DriverConnectionArgs, Part,
+    aead_usage::AeadUsage,
     amplification::{AntiAmplification, AntiAmplificationFactor},
     common_choices::ResumedParametersPolicyOf,
     confirmation::HandshakeConfirmation,
@@ -31,7 +32,8 @@ use super::{
     ecn::LinkPathEcnState,
     first_flight::FirstFlightStart,
     input::{InitialPathReceiver, LogicalPathInput, LogicalPathReceivingLimits},
-    keys::InitialKeys,
+    key_phase::KeyPhaseNumbers,
+    keys::{HandshakeKeys, InitialKeys, OneRttKeys, PacketProtectionBackend},
     link::{FirstLinkStart, LinkClone, LinkFacts},
     parameters::{
         LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
@@ -52,6 +54,10 @@ impl<T: Choices, P: LogicalPathKeys + 'static, L> ConnectionPart<T, P, L> for Pa
                 LocalTransportParameters<Part>,
                 PartResumedParametersPolicy<Part, ResumedParametersPolicyOf<T>>,
                 InitialKeys<T::Crypto>,
+                HandshakeKeys<T::Crypto>,
+                OneRttKeys<T::Crypto, InstantOf<T>>,
+                PacketProtectionBackend<T::Crypto>,
+                AeadUsage,
                 CryptoReceiver<CryptoReceiveBufferOf<T>>,
                 InitialPathReceiver<T::Receiver>,
                 FirstFlightStart<T>,
@@ -72,7 +78,7 @@ impl<T: Choices, P: LogicalPathKeys + 'static, L> ConnectionPart<T, P, L> for Pa
         Share<kind::LinkEntry<T, P>, HList![LinkClone<T::Link>, LinkFacts, AntiAmplification]>,
         Share<
             kind::LogicalPath<T, P>,
-            HList![LogicalPathInput<T::Link, T::Receiver>, ConnectionIdsOf<T>],
+            HList![LogicalPathInput<T::Link, T::Receiver>, ConnectionIdsOf<T>, KeyPhaseNumbers],
         >,
         Share<kind::LinkPath<T, P>, HList![LinkPathRole<InstantOf<T>>]>,
         Share<

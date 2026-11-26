@@ -3,6 +3,7 @@
 use core::num::NonZeroU64;
 
 use nitori_crypto::AeadAlgorithm;
+use nitori_driver::id::Numbered;
 use sakuya_wire_v1::transport_error::TransportErrorCode;
 use snafu::Snafu;
 
@@ -31,7 +32,7 @@ pub struct KeyUpdateThreshold {
 ///
 /// Both change with almost every packet, so they are a component of their
 /// own: no event is published for them.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Numbered)]
 pub struct AeadUsage {
     sealed_with_current: u64,
     failed_authentication: u64,

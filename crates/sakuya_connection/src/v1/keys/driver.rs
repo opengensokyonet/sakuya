@@ -1,0 +1,124 @@
+//! Build the packet protection state for the connection and its logical paths.
+
+use nitori_driver::{
+    component::{ArgsOf, Component, PartList},
+    id::Numbered,
+    need::{Pos, View},
+};
+use sakuya_packet_protection_v1::backend::CryptoBackend;
+
+use crate::{
+    clock::InstantOf,
+    kind,
+    part::DriverPart,
+    share::LogicalPathKeys,
+    start::{ConnectionStartOf, PartStarts},
+    v1::{Choices, DriverConnectionArgs, Part, aead_usage::AeadUsage, key_phase::KeyPhaseNumbers},
+};
+
+use super::{HandshakeKeys, OneRttKeys, PacketProtectionBackend};
+
+mod numbers {
+    use super::Numbered;
+
+    #[derive(Numbered)]
+    pub struct HandshakeKeys;
+    #[derive(Numbered)]
+    pub struct OneRttKeys;
+    #[derive(Numbered)]
+    pub struct PacketProtectionBackend;
+}
+
+// The composition's choices determine the backend and clock instant.
+impl<B: CryptoBackend> Numbered for HandshakeKeys<B> {
+    type Number = <numbers::HandshakeKeys as Numbered>::Number;
+}
+impl<B: CryptoBackend, I> Numbered for OneRttKeys<B, I> {
+    type Number = <numbers::OneRttKeys as Numbered>::Number;
+}
+impl<B> Numbered for PacketProtectionBackend<B> {
+    type Number = <numbers::PacketProtectionBackend as Numbered>::Number;
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for HandshakeKeys<T::Crypto>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
+    fn build<I: Pos>(
+        _: &mut ConnectionStartOf<T, P>,
+        _: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        Self::NotYet
+    }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for OneRttKeys<T::Crypto, InstantOf<T>>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
+    fn build<I: Pos>(
+        _: &mut ConnectionStartOf<T, P>,
+        _: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        Self::NotYet
+    }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for PacketProtectionBackend<T::Crypto>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
+    fn build<I: Pos>(
+        _: &mut ConnectionStartOf<T, P>,
+        own: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        Self(own.state.crypto.clone())
+    }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for AeadUsage
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
+    fn build<I: Pos>(
+        _: &mut ConnectionStartOf<T, P>,
+        own: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        Self::with_threshold(own.state.key_update)
+    }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>> for KeyPhaseNumbers
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    L: PartList<L>,
+{
+    fn build<I: Pos>(
+        _: &mut (),
+        _: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        Self::new()
+    }
+}

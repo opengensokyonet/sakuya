@@ -27,6 +27,7 @@
 //! has older keys (§6.4), every number from the lowest one of a generation
 //! up was sealed with that generation or a later one.
 
+use nitori_driver::id::Numbered;
 use sakuya_wire_v1::packet_number::PacketNumber;
 
 /// The packet numbers of the Application Data space of one logical path
@@ -41,7 +42,7 @@ use sakuya_wire_v1::packet_number::PacketNumber;
 /// only learns of it when it next reads the generation. Each method takes
 /// the generation it asks about; a write for another receiving generation
 /// starts the received numbers afresh, and leaves the sent ones.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Numbered)]
 pub struct KeyPhaseNumbers {
     generation: u64,
     lowest_received: Option<PacketNumber>,
