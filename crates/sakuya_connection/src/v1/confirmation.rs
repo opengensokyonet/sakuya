@@ -1,5 +1,7 @@
 //! Whether the handshake is confirmed.
 
+use nitori_driver::id::Numbered;
+
 use super::component_events::HandshakeConfirmed;
 use crate::component_event::Happened;
 
@@ -12,7 +14,7 @@ use crate::component_event::Happened;
 /// confirming it, which RFC 9001 §4.1.2 allows. Until then a client arms the
 /// probe timeout even with nothing in flight (RFC 9002 §6.2.2.1), and the
 /// probe timeout does not cover the Application Data space (§6.2.1).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Numbered)]
 pub enum HandshakeConfirmation {
     /// Not confirmed yet.
     NotConfirmed,

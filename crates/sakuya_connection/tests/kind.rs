@@ -3,44 +3,41 @@
 //! link path's.
 //!
 //! One part, `Base`, keeps a log component on every kind of node, which
-//! notes the node's build and end with the reason, and a call on the
-//! connection yields the requests a test scripts, one for each poll. The
-//! key of a logical path is a number the part adds, so that a connection
-//! has more than one logical path.
-#![feature(impl_trait_in_assoc_type, yield_expr)]
+//! notes the node's build and end with the reason. Requests go through
+//! the driver's request boxes. The test part adds one field to a logical
+//! path's key so that a connection can have more than one logical path.
+#![feature(impl_trait_in_assoc_type)]
 
-use core::{fmt::Debug, future::poll_fn, marker::PhantomData, pin::Pin, task::Poll};
+use core::{fmt::Debug, marker::PhantomData, pin::Pin, task::Poll};
 use std::{
     cell::RefCell,
-    collections::VecDeque,
     future::Pending,
     rc::Rc,
     task::{Context, Waker},
     time::Duration,
 };
 
-use frunk_core::{Coprod, HList, coproduct::Coproduct, hlist::HNil};
-use nitori_call::{LentAccess, call};
+use frunk_core::{HList, hlist, hlist::HNil, hlist_pat};
 use nitori_clock::MonotonicClock;
 use nitori_driver::{
-    call::{CallFamily, CallKind, Composition, ShareCalls},
+    component::{ArgsOf, Component, ComponentView, EndCause, Part, PartList},
     composition,
-    driver::Driver,
-    hooks::{
-        ArgsOf, BuildKeyed, BuildView, EndCause, EndReasonOf, HookKeys, HookView, Hooks, Part,
-        PartList, StartOf,
-    },
-    lend::KeyedList,
+    driver::{Driver, OperateError},
+    id::Numbered,
+    need::{At, OwnKey, Pos, Requests, Under, View},
+    react::{NodeEnding, ReactsTo},
     request::NodeRequest,
-    structure::{KeyAddress, NodeKind, Share, Store},
+    structure::{KeyAddress, NodeKind, Share},
 };
 use sakuya_connection::{
     clock::{ConnectionChoices, LinkIdOf},
     kind::{
         self, ConnectionRequest, LinkPathRequest, LinkPathStart, LogicalPathRequest, RecoveryStart,
+        ReleaseLinkEntry,
     },
     role::LinkPathRole,
     share::{LogicalPathKeyShare, PathKey},
+    v1::confirmation::HandshakeConfirmation,
 };
 use sakuya_link::{BindingId, Link, LinkId, OutgoingDatagram, ReceivedDatagram, SendAcceptance};
 
@@ -131,7 +128,7 @@ type Start = LinkPathStart<TestLink, Duration>;
 
 /// The key of the logical path numbered `n`.
 fn key(n: u32) -> Key {
-    frunk_core::hlist![n]
+    hlist![n]
 }
 
 /// A new link identity.
@@ -156,12 +153,10 @@ fn start(id: &Id, tag: u32) -> (Start, Rc<()>) {
     (start, guard)
 }
 
-// ---------------------------------------------------------------- a log and a script
+// ---------------------------------------------------------------- requests
 
 thread_local! {
     static LOG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-    static SCRIPT: RefCell<VecDeque<Sent>> = const { RefCell::new(VecDeque::new()) };
-    static SCRIPT_WAKER: RefCell<Option<Waker>> = const { RefCell::new(None) };
 }
 fn put(what: impl Into<String>) {
     LOG.with(|l| l.borrow_mut().push(what.into()));
@@ -169,60 +164,57 @@ fn put(what: impl Into<String>) {
 fn log() -> Vec<String> {
     LOG.with(|l| core::mem::take(&mut *l.borrow_mut()))
 }
-/// Have the script call yield `requests`, in order.
-fn script(requests: impl IntoIterator<Item = Sent>) {
-    SCRIPT.with(|s| s.borrow_mut().extend(requests));
-    if let Some(w) = SCRIPT_WAKER.with(|w| w.borrow_mut().take()) {
-        w.wake();
-    }
-}
-fn reset() {
-    log();
-    SCRIPT.with(|s| s.borrow_mut().clear());
-    SCRIPT_WAKER.with(|w| w.borrow_mut().take());
-}
-/// Poll the driver until it is ready or a few polls went by: the script
-/// call yields one request a poll.
-fn run(d: &mut Driver<Q>) -> Poll<()> {
-    for _ in 0..32 {
-        if Pin::new(&mut *d)
-            .poll(&mut Context::from_waker(Waker::noop()))
-            .is_ready()
-        {
-            return Poll::Ready(());
-        }
-    }
-    Poll::Pending
+
+enum Sent {
+    Connection(NodeRequest<Conn, Conn>),
+    LogicalPath(NodeRequest<Conn, Path>),
+    LinkPath(NodeRequest<Conn, LinkPath>),
 }
 
-// ---------------------------------------------------------------- the requests, addressed
-
-/// What the script call yields: requests for three kinds of node.
-type Sent = Coprod!(
-    NodeRequest<Conn, Conn>,
-    NodeRequest<Conn, Path>,
-    NodeRequest<Conn, LinkPath>,
-);
-fn to_conn(r: ConnectionRequest<Key>) -> Sent {
-    Coproduct::Inl(NodeRequest::new(KeyAddress::here(), r))
+/// Submit the batch in one lending. The driver handles it and the requests
+/// its reactions add before returning.
+fn ask(d: &mut Driver<Q>, requests: impl IntoIterator<Item = Sent>) {
+    type Boxes = HList![
+        Requests<NodeRequest<Conn, Conn>>,
+        Requests<NodeRequest<Conn, Path>>,
+        Requests<NodeRequest<Conn, LinkPath>>,
+    ];
+    let out = d.operate::<Conn, Boxes, _, _, _>(
+        &KeyAddress::here(),
+        |hlist_pat![connection, paths, links]| {
+            for request in requests {
+                match request {
+                    Sent::Connection(request) => connection.push(request),
+                    Sent::LogicalPath(request) => paths.push(request),
+                    Sent::LinkPath(request) => links.push(request),
+                }
+            }
+        },
+    );
+    assert_eq!(out, Ok(Some(())), "the requests are submitted at the root");
 }
-fn to_path(k: u32, r: LogicalPathRequest<Id, TestLink, Duration>) -> Sent {
-    Coproduct::Inr(Coproduct::Inl(NodeRequest::new(
-        KeyAddress::child::<Path, _>(key(k)),
-        r,
-    )))
+
+fn to_conn(r: ConnectionRequest<Key, Id, TestLink, Duration>) -> Sent {
+    Sent::Connection(NodeRequest::new(KeyAddress::here(), r))
+}
+fn to_path(k: u32, r: LogicalPathRequest<Id>) -> Sent {
+    Sent::LogicalPath(NodeRequest::new(KeyAddress::child::<Path, _>(key(k)), r))
+}
+fn link_path_at(k: u32, link: &Id) -> KeyAddress<Conn, LinkPath> {
+    KeyAddress::below::<Path, _, _>(key(k), KeyAddress::child::<LinkPath, _>(link.clone()))
 }
 fn to_link(k: u32, link: &Id, r: LinkPathRequest) -> Sent {
-    Coproduct::Inr(Coproduct::Inr(Coproduct::Inl(NodeRequest::new(
-        KeyAddress::below::<Path, _, _>(key(k), KeyAddress::child::<LinkPath, _>(link.clone())),
-        r,
-    ))))
+    Sent::LinkPath(NodeRequest::new(link_path_at(k, link), r))
 }
 fn add_path(k: u32) -> Sent {
     to_conn(ConnectionRequest::AddLogicalPath(key(k)))
 }
 fn add_link_path(k: u32, link: &Id, start: Start) -> Sent {
-    to_path(k, LogicalPathRequest::AddLinkPath(link.clone(), start))
+    to_conn(ConnectionRequest::AddLinkPath {
+        path: key(k),
+        link: link.clone(),
+        start,
+    })
 }
 fn end_link_path(k: u32, link: &Id) -> Sent {
     to_path(k, LogicalPathRequest::EndLinkPath(link.clone()))
@@ -273,29 +265,22 @@ impl Name for Recovery {
 }
 
 /// Logs its node's build and end, with the reason.
+#[derive(Numbered)]
 pub struct Logged<K>(PhantomData<fn() -> K>);
-impl<L: PartList<L> + 'static, K: Name + NodeKind<EndReason: Debug>> Hooks<Base, L, K>
-    for Logged<K>
-{
-    fn build<KP: KeyedList<L, BuildKeyed<Self, Base, L, K>>>(
-        _: BuildView<'_, Self, Base, L, K, KP>,
+impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>> Component<Base, L, K> for Logged<K> {
+    fn build<P: Pos>(
+        _: &mut K::Start,
+        _: &(),
         _: &ArgsOf<L>,
-        _: &mut StartOf<K>,
-    ) -> Self
-    where
-        K: NodeKind,
-    {
+        _: View<'_, Self::BuildNeeds, P>,
+    ) -> Self {
         put(format!("build {}", K::NAME));
-        Logged(PhantomData)
+        Self(PhantomData)
     }
-    fn end<KP: HookKeys<Self, Base, L, K>>(
-        _: HookView<'_, Self, Base, L, K, KP>,
-        cause: EndCause<'_, EndReasonOf<K>>,
-    ) {
+    fn end<P: Pos>(_: ComponentView<'_, Self, Self::Needs, P>, cause: EndCause<'_, K::EndReason>) {
         let cause = match cause {
-            EndCause::Reason(r) => format!("{r:?}"),
+            EndCause::Reason(reason) => format!("{reason:?}"),
             EndCause::Above => "above".into(),
-            EndCause::Unlinked => "unlinked".into(),
             EndCause::Dropped => "dropped".into(),
         };
         put(format!("end {} {cause}", K::NAME));
@@ -304,126 +289,106 @@ impl<L: PartList<L> + 'static, K: Name + NodeKind<EndReason: Debug>> Hooks<Base,
 
 /// On an entry: keeps the clone of the link it is built with, and notes
 /// its tag.
+#[derive(Numbered)]
 pub struct EntryLink(#[expect(dead_code, reason = "kept to be counted")] TestLink);
-impl<L: PartList<L> + 'static> Hooks<Base, L, Entry> for EntryLink {
-    fn build<KP: KeyedList<L, BuildKeyed<Self, Base, L, Entry>>>(
-        _: BuildView<'_, Self, Base, L, Entry, KP>,
-        _: &ArgsOf<L>,
+impl<L: PartList<L>> Component<Base, L, Entry> for EntryLink {
+    fn build<P: Pos>(
         start: &mut TestLink,
+        _: &(),
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, P>,
     ) -> Self {
         put(format!("entry link {}", start.tag));
-        EntryLink(start.clone())
+        Self(start.clone())
     }
 }
 
 /// On a link path: notes the role and the flag of its start.
+#[derive(Numbered)]
 pub struct PathStartNote;
-impl<L: PartList<L> + 'static> Hooks<Base, L, LinkPath> for PathStartNote {
-    fn build<KP: KeyedList<L, BuildKeyed<Self, Base, L, LinkPath>>>(
-        _: BuildView<'_, Self, Base, L, LinkPath, KP>,
-        _: &ArgsOf<L>,
+impl<L: PartList<L>> Component<Base, L, LinkPath> for PathStartNote {
+    fn build<P: Pos>(
         start: &mut Start,
+        _: &(),
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, P>,
     ) -> Self {
         put(format!(
             "link path starts {:?} {}",
             start.role, start.peer_switched_local_id
         ));
-        PathStartNote
+        Self
     }
 }
 
 /// On a recovery layer: notes the RTT of its start.
+#[derive(Numbered)]
 pub struct RecoveryStartNote;
-impl<L: PartList<L> + 'static> Hooks<Base, L, Recovery> for RecoveryStartNote {
-    fn build<KP: KeyedList<L, BuildKeyed<Self, Base, L, Recovery>>>(
-        _: BuildView<'_, Self, Base, L, Recovery, KP>,
-        _: &ArgsOf<L>,
+impl<L: PartList<L>> Component<Base, L, Recovery> for RecoveryStartNote {
+    fn build<P: Pos>(
         start: &mut RecoveryStart,
+        _: &(),
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, P>,
     ) -> Self {
         put(format!("recovery starts {:?}", start.initial_rtt));
-        RecoveryStartNote
+        Self
+    }
+}
+
+impl Component<Base, Parts, Conn> for HandshakeConfirmation {
+    fn build<P: Pos>(
+        _: &mut <Conn as NodeKind>::Start,
+        _: &(),
+        _: &ArgsOf<Parts>,
+        _: View<'_, Self::BuildNeeds, P>,
+    ) -> Self {
+        Self::NotConfirmed
+    }
+}
+
+impl Component<Base, Parts, LinkPath> for LinkPathRole<Duration> {
+    fn build<P: Pos>(
+        start: &mut Start,
+        _: &(),
+        _: &ArgsOf<Parts>,
+        _: View<'_, Self::BuildNeeds, P>,
+    ) -> Self {
+        start.role
     }
 }
 
 // ---------------------------------------------------------------- the part
 
+#[derive(Numbered)]
 pub struct Base;
 impl<L> Part<L> for Base {
     type Args = ();
+    type Shares = HList![
+        Share<
+            Conn,
+            HList![Logged<Conn>, HandshakeConfirmation],
+            HNil,
+            HList![ReactsTo<NodeEnding<LinkPath>, ReleaseLinkEntry<Choices, Parts>>],
+        >,
+        Share<Entry, HList![Logged<Entry>, EntryLink]>,
+        Share<Path, HList![Logged<Path>]>,
+        Share<LinkPath, HList![Logged<LinkPath>, PathStartNote, LinkPathRole<Duration>]>,
+        Share<Established, HList![Logged<Established>]>,
+        Share<Recovery, HList![Logged<Recovery>, RecoveryStartNote]>,
+    ];
 }
 /// The key of a logical path is one number.
 impl LogicalPathKeyShare for Base {
     type Fields = HList![u32];
 }
-impl Share<Conn> for Base {
-    type Data = HList![Logged<Conn>];
-}
-impl Share<Entry> for Base {
-    type Data = HList![Logged<Entry>, EntryLink];
-}
-impl Share<Path> for Base {
-    type Data = HList![Logged<Path>];
-}
-impl Share<LinkPath> for Base {
-    type Data = HList![Logged<LinkPath>, PathStartNote];
-}
-impl Share<Established> for Base {
-    type Data = HList![Logged<Established>];
-}
-impl Share<Recovery> for Base {
-    type Data = HList![Logged<Recovery>, RecoveryStartNote];
-}
-impl ShareCalls<Conn> for Base {
-    type Calls = HList![Script];
-}
-impl ShareCalls<Entry> for Base {
-    type Calls = HNil;
-}
-impl ShareCalls<Path> for Base {
-    type Calls = HNil;
-}
-impl ShareCalls<LinkPath> for Base {
-    type Calls = HNil;
-}
-impl ShareCalls<Established> for Base {
-    type Calls = HNil;
-}
-impl ShareCalls<Recovery> for Base {
-    type Calls = HNil;
-}
-
-/// On the connection: yields what the test scripts, one at a time.
-pub struct Script;
-impl<Q: Composition> CallKind<Q> for Script {
-    type Needs = HNil;
-    type Op = Scripting;
-    type Yield = Sent;
-    fn start() -> Scripting {
-        Scripting::new()
-    }
-}
-#[call(yields = Sent)]
-pub async fn scripting<W: CallFamily<C = Script>>(host: &mut impl LentAccess<Family = W>) {
-    let _ = host;
-    loop {
-        let next = poll_fn(|cx| match SCRIPT.with(|s| s.borrow_mut().pop_front()) {
-            Some(r) => Poll::Ready(r),
-            None => {
-                SCRIPT_WAKER.with(|w| *w.borrow_mut() = Some(cx.waker().clone()));
-                Poll::Pending
-            }
-        })
-        .await;
-        yield next;
-    }
-}
 
 pub struct Q;
-composition!(impl driver for Q: Conn, Parts, Clock);
+composition!(impl for Q: Conn, Parts, Clock, ());
 
 fn driver() -> Driver<Q> {
-    reset();
-    let d = Driver::<Q>::new(Clock, frunk_core::hlist![()], ()).unwrap();
+    log();
+    let d = Driver::<Q>::new(Clock, (), hlist![()], ());
     assert_eq!(log(), ["build Connection"], "the connection is the root");
     d
 }
@@ -431,56 +396,73 @@ fn driver() -> Driver<Q> {
 // ---------------------------------------------------------------- what the tree holds
 
 /// The links of the connection's entries, in order.
-fn entries(d: &Driver<Q>) -> Vec<Id> {
-    let entries = &d.root().unwrap().children.tail.head;
-    let mut out: Vec<Id> = entries
-        .handles()
-        .map(|h| entries.key(h).unwrap().clone())
-        .collect();
+fn entries(d: &mut Driver<Q>) -> Vec<Id> {
+    type Entries = HList![Under<Logged<Conn>, At<Logged<Entry>, OwnKey<Id>>>];
+    let mut out = d
+        .operate::<Conn, Entries, _, _, _>(&KeyAddress::here(), |hlist_pat![entries]| {
+            entries.iter().map(|(_, id)| id.clone()).collect::<Vec<_>>()
+        })
+        .unwrap()
+        .unwrap();
     out.sort();
     out
 }
 
 /// Whether the connection has its established layer.
-fn has_established(d: &Driver<Q>) -> bool {
-    d.root().unwrap().children.head.is_some()
+fn has_established(d: &mut Driver<Q>) -> bool {
+    let at = KeyAddress::<Conn, Conn>::child::<Established, _>(());
+    d.operate::<Established, HNil, _, _, _>(&at, |_| ())
+        .unwrap()
+        .is_some()
 }
 
 /// The numbers of the connection's logical paths, in order.
-fn paths(d: &Driver<Q>) -> Vec<u32> {
-    let paths = &d.root().unwrap().children.tail.tail.head;
-    let mut out: Vec<u32> = paths
-        .handles()
-        .map(|h| paths.key(h).unwrap().head)
-        .collect();
+fn paths(d: &mut Driver<Q>) -> Vec<u32> {
+    type Paths = HList![Under<Logged<Conn>, At<Logged<Path>, OwnKey<Key>>>];
+    let mut out = d
+        .operate::<Conn, Paths, _, _, _>(&KeyAddress::here(), |hlist_pat![paths]| {
+            paths.iter().map(|(_, key)| key.head).collect::<Vec<_>>()
+        })
+        .unwrap()
+        .unwrap();
     out.sort();
     out
 }
 
 /// The link paths of the logical path `k` as `(link, has a recovery
 /// layer)`, in order of the links.
-fn link_paths(d: &Driver<Q>, k: u32) -> Vec<(Id, bool)> {
-    let root = d.root().unwrap();
-    let paths = &root.children.tail.tail.head;
-    let Some(h) = paths.find(&key(k)) else {
-        return Vec::new();
-    };
-    let links = &paths.get(h).unwrap().children.head;
-    let mut out: Vec<(Id, bool)> = links
-        .handles()
-        .map(|h| {
-            (
-                links.key(h).unwrap().clone(),
-                links.get(h).unwrap().children.head.is_some(),
-            )
+fn link_paths(d: &mut Driver<Q>, k: u32) -> Vec<(Id, bool)> {
+    type Links = HList![Under<Logged<Path>, At<Logged<LinkPath>, OwnKey<Id>>>];
+    let at = KeyAddress::<Conn, Conn>::child::<Path, _>(key(k));
+    let links = d
+        .operate::<Path, Links, _, _, _>(&at, |hlist_pat![links]| {
+            links.iter().map(|(_, id)| id.clone()).collect::<Vec<_>>()
         })
-        .collect();
+        .unwrap()
+        .unwrap_or_default();
+    let mut out = links
+        .into_iter()
+        .map(|id| {
+            let at = KeyAddress::<Conn, Conn>::below::<Path, _, _>(
+                key(k),
+                KeyAddress::<Path, Path>::below::<LinkPath, _, _>(
+                    id.clone(),
+                    KeyAddress::child::<Recovery, _>(()),
+                ),
+            );
+            let recovery = d
+                .operate::<Recovery, HNil, _, _, _>(&at, |_| ())
+                .unwrap()
+                .is_some();
+            (id, recovery)
+        })
+        .collect::<Vec<_>>();
     out.sort();
     out
 }
 
 /// What the link paths of `k` hold, with the links in the order `order`.
-fn recoveries(d: &Driver<Q>, k: u32, order: &[&Id]) -> Vec<bool> {
+fn recoveries(d: &mut Driver<Q>, k: u32, order: &[&Id]) -> Vec<bool> {
     let held = link_paths(d, k);
     order
         .iter()
@@ -493,22 +475,20 @@ fn recoveries(d: &Driver<Q>, k: u32, order: &[&Id]) -> Vec<bool> {
 #[test]
 fn a_logical_path_is_added_and_ended_by_key() {
     let mut d = driver();
-    script([add_path(1), add_path(2)]);
-    let _ = run(&mut d);
+    ask(&mut d, [add_path(1), add_path(2)]);
     assert_eq!(
         log(),
         ["build LogicalPath", "build LogicalPath"],
         "each key adds one logical path"
     );
-    assert_eq!(paths(&d), [1, 2]);
-    script([to_conn(ConnectionRequest::EndLogicalPath(key(1)))]);
-    let _ = run(&mut d);
+    assert_eq!(paths(&mut d), [1, 2]);
+    ask(&mut d, [to_conn(ConnectionRequest::EndLogicalPath(key(1)))]);
     assert_eq!(
         log(),
         ["end LogicalPath ()"],
         "ending a logical path ends it, with no reason of its own"
     );
-    assert_eq!(paths(&d), [2], "only the one under the key ended");
+    assert_eq!(paths(&mut d), [2], "only the one under the key ended");
 }
 
 #[test]
@@ -516,8 +496,7 @@ fn an_entry_is_built_with_the_first_link_path_over_its_link_and_takes_the_clone(
     let mut d = driver();
     let a = link_id();
     let (first, guard) = start(&a, 1);
-    script([add_path(1), add_link_path(1, &a, first)]);
-    let _ = run(&mut d);
+    ask(&mut d, [add_path(1), add_link_path(1, &a, first)]);
     assert_eq!(
         log(),
         [
@@ -529,15 +508,15 @@ fn an_entry_is_built_with_the_first_link_path_over_its_link_and_takes_the_clone(
             "build LinkPath",
             "link path starts Active false",
         ],
-        "the entry is built before the link path that links to it, and from the clone the start carries"
+        "the entry is built before the link path, from the clone the start carries"
     );
     assert_eq!(
-        entries(&d),
+        entries(&mut d),
         std::slice::from_ref(&a),
         "one entry, kept under its link"
     );
     assert_eq!(
-        link_paths(&d, 1),
+        link_paths(&mut d, 1),
         [(a.clone(), false)],
         "the link path is under its logical path, with no recovery layer"
     );
@@ -554,13 +533,15 @@ fn a_second_link_path_over_the_same_link_builds_no_entry_and_drops_its_clone() {
     let a = link_id();
     let (first, _) = start(&a, 1);
     let (second, second_guard) = start(&a, 2);
-    script([
-        add_path(1),
-        add_path(2),
-        add_link_path(1, &a, first),
-        add_link_path(2, &a, second),
-    ]);
-    let _ = run(&mut d);
+    ask(
+        &mut d,
+        [
+            add_path(1),
+            add_path(2),
+            add_link_path(1, &a, first),
+            add_link_path(2, &a, second),
+        ],
+    );
     assert_eq!(
         log(),
         [
@@ -577,12 +558,12 @@ fn a_second_link_path_over_the_same_link_builds_no_entry_and_drops_its_clone() {
         "the entry is built once, with the first link path's clone"
     );
     assert_eq!(
-        entries(&d),
+        entries(&mut d),
         std::slice::from_ref(&a),
         "one entry for the two link paths"
     );
-    assert_eq!(link_paths(&d, 1), [(a.clone(), false)]);
-    assert_eq!(link_paths(&d, 2), [(a.clone(), false)]);
+    assert_eq!(link_paths(&mut d, 1), [(a.clone(), false)]);
+    assert_eq!(link_paths(&mut d, 2), [(a.clone(), false)]);
     assert_eq!(
         Rc::strong_count(&second_guard),
         1,
@@ -596,12 +577,14 @@ fn a_link_path_over_a_new_link_of_the_same_logical_path_builds_another_entry() {
     let (a, b) = (link_id(), link_id());
     let (first, _) = start(&a, 1);
     let (second, _) = start(&b, 2);
-    script([
-        add_path(1),
-        add_link_path(1, &a, first),
-        add_link_path(1, &b, second),
-    ]);
-    let _ = run(&mut d);
+    ask(
+        &mut d,
+        [
+            add_path(1),
+            add_link_path(1, &a, first),
+            add_link_path(1, &b, second),
+        ],
+    );
     assert_eq!(
         log(),
         [
@@ -619,51 +602,79 @@ fn a_link_path_over_a_new_link_of_the_same_logical_path_builds_another_entry() {
     );
     let mut both = vec![a, b];
     both.sort();
-    assert_eq!(entries(&d), both);
+    assert_eq!(entries(&mut d), both);
 }
 
 #[test]
-fn the_entry_ends_as_unlinked_after_the_last_link_path_over_it() {
+fn the_entry_is_released_after_the_last_link_path_over_it() {
     let mut d = driver();
     let a = link_id();
     let (first, _) = start(&a, 1);
     let (second, _) = start(&a, 2);
-    script([
-        add_path(1),
-        add_path(2),
-        add_link_path(1, &a, first),
-        add_link_path(2, &a, second),
-    ]);
-    let _ = run(&mut d);
+    ask(
+        &mut d,
+        [
+            add_path(1),
+            add_path(2),
+            add_link_path(1, &a, first),
+            add_link_path(2, &a, second),
+        ],
+    );
     log();
-    script([end_link_path(1, &a)]);
-    let _ = run(&mut d);
+    ask(&mut d, [end_link_path(1, &a)]);
     assert_eq!(
         log(),
         ["end LinkPath ()"],
         "a link path that is not the last over its link ends alone"
     );
     assert_eq!(
-        entries(&d),
+        entries(&mut d),
         std::slice::from_ref(&a),
-        "the entry stays while a link path links to it"
+        "the entry stays while a link path uses it"
     );
-    assert!(link_paths(&d, 1).is_empty());
-    script([end_link_path(2, &a)]);
-    let _ = run(&mut d);
+    assert!(link_paths(&mut d, 1).is_empty());
+    ask(&mut d, [end_link_path(2, &a)]);
     assert_eq!(
         log(),
-        ["end LinkPath ()", "end LinkEntry unlinked"],
-        "the last link path ends first, then the entry, told it was unlinked"
+        ["end LinkPath ()", "end LinkEntry ()"],
+        "the last link path ends first, then its entry is released"
     );
     assert!(
-        entries(&d).is_empty(),
+        entries(&mut d).is_empty(),
         "no entry once no link path has the link"
     );
     assert_eq!(
-        paths(&d),
+        paths(&mut d),
         [1, 2],
         "ending link paths does not end their logical paths"
+    );
+}
+
+#[test]
+fn a_queued_release_keeps_the_entry_if_a_link_path_is_added_again() {
+    let mut d = driver();
+    let a = link_id();
+    let (first, guard) = start(&a, 1);
+    ask(&mut d, [add_path(1), add_link_path(1, &a, first)]);
+    log();
+
+    let (mut replacement, _) = start(&a, 2);
+    replacement.link = None;
+    ask(
+        &mut d,
+        [end_link_path(1, &a), add_link_path(1, &a, replacement)],
+    );
+
+    assert_eq!(entries(&mut d), std::slice::from_ref(&a));
+    assert_eq!(link_paths(&mut d, 1), [(a, false)]);
+    assert_eq!(Rc::strong_count(&guard), 2, "the original entry stays");
+    assert_eq!(
+        log(),
+        [
+            "end LinkPath ()",
+            "build LinkPath",
+            "link path starts Active false"
+        ],
     );
 }
 
@@ -673,20 +684,21 @@ fn ending_a_logical_path_ends_its_link_paths_and_a_last_entry_after_them() {
     let (a, b) = (link_id(), link_id());
     let (on_a, _) = start(&a, 1);
     let (on_b, _) = start(&b, 2);
-    script([
-        add_path(1),
-        add_link_path(1, &a, on_a),
-        add_link_path(1, &b, on_b),
-        add_recovery(1, &a),
-    ]);
-    let _ = run(&mut d);
+    ask(
+        &mut d,
+        [
+            add_path(1),
+            add_link_path(1, &a, on_a),
+            add_link_path(1, &b, on_b),
+            add_recovery(1, &a),
+        ],
+    );
     log();
-    script([to_conn(ConnectionRequest::EndLogicalPath(key(1)))]);
-    let _ = run(&mut d);
+    ask(&mut d, [to_conn(ConnectionRequest::EndLogicalPath(key(1)))]);
     let ended = log();
     assert_eq!(ended.len(), 6, "the log is {ended:?}");
-    // the order between the two link paths is the driver's; each goes
-    // under its parent and ahead of the entry it linked to
+    // The driver orders the link paths. Each ends before its parent and
+    // before the entry it uses.
     let position = |what: &str| {
         ended
             .iter()
@@ -702,34 +714,27 @@ fn ending_a_logical_path_ends_its_link_paths_and_a_last_entry_after_them() {
     );
     assert_eq!(
         ended[3..],
-        [
-            "end LogicalPath ()",
-            "end LinkEntry unlinked",
-            "end LinkEntry unlinked"
-        ][..],
-        "the logical path ends after its link paths, each entry after the last link path to it"
+        ["end LogicalPath ()", "end LinkEntry ()", "end LinkEntry ()"][..],
+        "the logical path ends after its link paths, each entry is released after its last link path"
     );
-    assert!(entries(&d).is_empty());
-    assert!(paths(&d).is_empty());
+    assert!(entries(&mut d).is_empty());
+    assert!(paths(&mut d).is_empty());
 }
 
 #[test]
 fn the_established_layer_is_added_and_ended_as_closed() {
     let mut d = driver();
-    script([to_conn(ConnectionRequest::AddEstablished)]);
-    let _ = run(&mut d);
+    ask(&mut d, [to_conn(ConnectionRequest::AddEstablished)]);
     assert_eq!(log(), ["build Established"]);
-    assert!(has_established(&d));
-    script([to_conn(ConnectionRequest::EndEstablished)]);
-    let _ = run(&mut d);
+    assert!(has_established(&mut d));
+    ask(&mut d, [to_conn(ConnectionRequest::EndEstablished)]);
     assert_eq!(
         log(),
         ["end Established ConnectionClosed"],
         "the layer ends with the reason that the connection closed"
     );
-    assert!(!has_established(&d));
-    script([to_conn(ConnectionRequest::EndEstablished)]);
-    let _ = run(&mut d);
+    assert!(!has_established(&mut d));
+    ask(&mut d, [to_conn(ConnectionRequest::EndEstablished)]);
     assert!(
         log().is_empty(),
         "ending a layer that is not there ends nothing"
@@ -739,44 +744,46 @@ fn the_established_layer_is_added_and_ended_as_closed() {
 #[test]
 fn an_established_layer_is_not_added_twice() {
     let mut d = driver();
-    script([
-        to_conn(ConnectionRequest::AddEstablished),
-        to_conn(ConnectionRequest::AddEstablished),
-    ]);
-    let _ = run(&mut d);
+    ask(
+        &mut d,
+        [
+            to_conn(ConnectionRequest::AddEstablished),
+            to_conn(ConnectionRequest::AddEstablished),
+        ],
+    );
     assert_eq!(
         log(),
         ["build Established"],
         "the connection has at most one established layer: the second add is dropped"
     );
-    assert!(has_established(&d));
+    assert!(has_established(&mut d));
 }
 
 #[test]
 fn the_established_layer_is_rebuilt_ending_the_old_as_rejected() {
     let mut d = driver();
-    script([to_conn(ConnectionRequest::AddEstablished)]);
-    let _ = run(&mut d);
+    ask(&mut d, [to_conn(ConnectionRequest::AddEstablished)]);
     log();
-    script([to_conn(ConnectionRequest::RebuildEstablished)]);
-    let _ = run(&mut d);
+    ask(&mut d, [to_conn(ConnectionRequest::RebuildEstablished)]);
     assert_eq!(
         log(),
         ["end Established ZeroRttRejected", "build Established"],
         "the old layer ends as rejected, then the new one is built in its place"
     );
-    assert!(has_established(&d));
-    script([
-        to_conn(ConnectionRequest::EndEstablished),
-        to_conn(ConnectionRequest::RebuildEstablished),
-    ]);
-    let _ = run(&mut d);
+    assert!(has_established(&mut d));
+    ask(
+        &mut d,
+        [
+            to_conn(ConnectionRequest::EndEstablished),
+            to_conn(ConnectionRequest::RebuildEstablished),
+        ],
+    );
     assert_eq!(
         log(),
         ["end Established ConnectionClosed"],
         "without a layer, rebuilding builds none"
     );
-    assert!(!has_established(&d));
+    assert!(!has_established(&mut d));
 }
 
 #[test]
@@ -784,33 +791,33 @@ fn a_link_path_adds_and_ends_its_recovery_layer() {
     let mut d = driver();
     let a = link_id();
     let (first, _) = start(&a, 1);
-    script([add_path(1), add_link_path(1, &a, first)]);
-    let _ = run(&mut d);
+    ask(&mut d, [add_path(1), add_link_path(1, &a, first)]);
     log();
-    script([to_link(
-        1,
-        &a,
-        LinkPathRequest::AddRecovery(RecoveryStart {
-            initial_rtt: Some(Duration::from_millis(30)),
-        }),
-    )]);
-    let _ = run(&mut d);
+    ask(
+        &mut d,
+        [to_link(
+            1,
+            &a,
+            LinkPathRequest::AddRecovery(RecoveryStart {
+                initial_rtt: Some(Duration::from_millis(30)),
+            }),
+        )],
+    );
     assert_eq!(
         log(),
         ["build Recovery", "recovery starts Some(30ms)"],
         "the recovery layer is built from the start the request carries"
     );
-    assert_eq!(recoveries(&d, 1, &[&a]), [true]);
-    script([end_recovery(1, &a)]);
-    let _ = run(&mut d);
+    assert_eq!(recoveries(&mut d, 1, &[&a]), [true]);
+    ask(&mut d, [end_recovery(1, &a)]);
     assert_eq!(
         log(),
         ["end Recovery ()"],
         "the recovery layer ends with no reason of its own"
     );
-    assert_eq!(recoveries(&d, 1, &[&a]), [false]);
+    assert_eq!(recoveries(&mut d, 1, &[&a]), [false]);
     assert_eq!(
-        link_paths(&d, 1).len(),
+        link_paths(&mut d, 1).len(),
         1,
         "the link path stays after its recovery layer ends"
     );
@@ -821,20 +828,21 @@ fn a_link_path_has_at_most_one_recovery_layer() {
     let mut d = driver();
     let a = link_id();
     let (first, _) = start(&a, 1);
-    script([
-        add_path(1),
-        add_link_path(1, &a, first),
-        add_recovery(1, &a),
-        add_recovery(1, &a),
-    ]);
-    let _ = run(&mut d);
+    ask(
+        &mut d,
+        [
+            add_path(1),
+            add_link_path(1, &a, first),
+            add_recovery(1, &a),
+            add_recovery(1, &a),
+        ],
+    );
     assert_eq!(
         log().iter().filter(|e| *e == "build Recovery").count(),
         1,
         "the second add is dropped"
     );
-    script([end_recovery(1, &a), end_recovery(1, &a)]);
-    let _ = run(&mut d);
+    ask(&mut d, [end_recovery(1, &a), end_recovery(1, &a)]);
     assert_eq!(
         log(),
         ["end Recovery ()"],
@@ -849,53 +857,54 @@ fn a_recovery_layer_moves_between_the_link_paths_of_one_logical_path() {
     let (on_a, _) = start(&a, 1);
     let (on_b, _) = start(&b, 2);
     let (on_c, _) = start(&c, 3);
-    script([
-        add_path(1),
-        add_path(2),
-        add_link_path(1, &a, on_a),
-        add_link_path(1, &b, on_b),
-        add_link_path(2, &c, on_c),
-        add_recovery(1, &a),
-    ]);
-    let _ = run(&mut d);
+    ask(
+        &mut d,
+        [
+            add_path(1),
+            add_path(2),
+            add_link_path(1, &a, on_a),
+            add_link_path(1, &b, on_b),
+            add_link_path(2, &c, on_c),
+            add_recovery(1, &a),
+        ],
+    );
     log();
-    assert_eq!(recoveries(&d, 1, &[&a, &b]), [true, false]);
-    script([move_recovery(1, &a, &b)]);
-    let _ = run(&mut d);
+    assert_eq!(recoveries(&mut d, 1, &[&a, &b]), [true, false]);
+    ask(&mut d, [move_recovery(1, &a, &b)]);
     assert_eq!(
         log(),
         Vec::<String>::new(),
         "the layer moves by value: it is neither ended nor built again"
     );
     assert_eq!(
-        recoveries(&d, 1, &[&a, &b]),
+        recoveries(&mut d, 1, &[&a, &b]),
         [false, true],
         "the layer is under the link path it went to"
     );
     // two that do not fit leave everything where it is
-    script([
-        // the source has none now
-        move_recovery(1, &a, &b),
-        // the target is of another logical path
-        move_recovery(1, &b, &c),
-    ]);
-    let _ = run(&mut d);
+    ask(
+        &mut d,
+        [
+            // the source has none now
+            move_recovery(1, &a, &b),
+            // the target is of another logical path
+            move_recovery(1, &b, &c),
+        ],
+    );
     assert!(log().is_empty(), "a move that does not fit changes no node");
-    assert_eq!(recoveries(&d, 1, &[&a, &b]), [false, true]);
+    assert_eq!(recoveries(&mut d, 1, &[&a, &b]), [false, true]);
     assert_eq!(
-        recoveries(&d, 2, &[&c]),
+        recoveries(&mut d, 2, &[&c]),
         [false],
         "a link path of another logical path gets nothing"
     );
     // a target that has one already
-    script([add_recovery(1, &a)]);
-    let _ = run(&mut d);
+    ask(&mut d, [add_recovery(1, &a)]);
     log();
-    script([move_recovery(1, &a, &b)]);
-    let _ = run(&mut d);
+    ask(&mut d, [move_recovery(1, &a, &b)]);
     assert!(log().is_empty());
     assert_eq!(
-        recoveries(&d, 1, &[&a, &b]),
+        recoveries(&mut d, 1, &[&a, &b]),
         [true, true],
         "a target that has a recovery layer already keeps it, and the source keeps its own"
     );
@@ -908,22 +917,24 @@ fn requests_that_do_not_fit_the_structure_are_dropped() {
     let (no_path, no_path_guard) = start(&a, 1);
     let (first, _) = start(&a, 2);
     let (again, again_guard) = start(&a, 3);
-    script([
-        // a link path under a logical path that is not there
-        add_link_path(9, &a, no_path),
-        // a recovery layer on a link path that is not there
-        add_recovery(1, &a),
-        add_path(1),
-        // a logical path whose key is kept
-        add_path(1),
-        add_link_path(1, &a, first),
-        // a link path over a link that has one under this logical path
-        add_link_path(1, &a, again),
-        // ending what is not there
-        end_link_path(1, &link_id()),
-        to_conn(ConnectionRequest::EndLogicalPath(key(7))),
-    ]);
-    let _ = run(&mut d);
+    ask(
+        &mut d,
+        [
+            // a link path under a logical path that is not there
+            add_link_path(9, &a, no_path),
+            // a recovery layer on a link path that is not there
+            add_recovery(1, &a),
+            add_path(1),
+            // a logical path whose key is kept
+            add_path(1),
+            add_link_path(1, &a, first),
+            // a link path over a link that has one under this logical path
+            add_link_path(1, &a, again),
+            // ending what is not there
+            end_link_path(1, &link_id()),
+            to_conn(ConnectionRequest::EndLogicalPath(key(7))),
+        ],
+    );
     assert_eq!(
         log(),
         [
@@ -935,9 +946,9 @@ fn requests_that_do_not_fit_the_structure_are_dropped() {
         ],
         "only the first of each fitting request builds a node"
     );
-    assert_eq!(paths(&d), [1]);
-    assert_eq!(entries(&d), std::slice::from_ref(&a));
-    assert_eq!(link_paths(&d, 1), [(a, false)]);
+    assert_eq!(paths(&mut d), [1]);
+    assert_eq!(entries(&mut d), std::slice::from_ref(&a));
+    assert_eq!(link_paths(&mut d, 1), [(a, false)]);
     assert_eq!(
         Rc::strong_count(&no_path_guard),
         1,
@@ -951,20 +962,30 @@ fn ending_the_connection_ends_every_node_from_the_bottom_up_and_the_driver() {
     let mut d = driver();
     let a = link_id();
     let (first, _) = start(&a, 1);
-    script([
-        to_conn(ConnectionRequest::AddEstablished),
-        add_path(1),
-        add_link_path(1, &a, first),
-        add_recovery(1, &a),
-    ]);
-    let _ = run(&mut d);
+    ask(
+        &mut d,
+        [
+            to_conn(ConnectionRequest::AddEstablished),
+            add_path(1),
+            add_link_path(1, &a, first),
+            add_recovery(1, &a),
+        ],
+    );
     log();
-    script([
-        to_conn(ConnectionRequest::EndConnection),
-        to_conn(ConnectionRequest::AddEstablished),
-    ]);
-    assert_eq!(run(&mut d), Poll::Ready(()), "the driver is done");
-    assert!(d.ended());
+    ask(
+        &mut d,
+        [
+            to_conn(ConnectionRequest::EndConnection),
+            to_conn(ConnectionRequest::AddEstablished),
+        ],
+    );
+    assert_eq!(
+        Pin::new(&mut d).poll(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(()),
+        "the driver is done"
+    );
+    let ended = d.operate::<Conn, HNil, _, _, _>(&KeyAddress::here(), |_| ());
+    assert_eq!(ended, Err(OperateError::Ended));
     assert_eq!(
         log(),
         [

@@ -1,5 +1,7 @@
 //! What a link path does: the role of a link path.
 
+use nitori_driver::id::Numbered;
+
 use crate::{
     component_event::{ComponentEvent, Happened},
     layer::LinkPath,
@@ -37,6 +39,18 @@ pub enum LinkPathRole<I> {
     /// The connection is draining: nothing is sent; the link path ends at
     /// the instant.
     Draining(I),
+}
+
+mod number {
+    use super::Numbered;
+
+    #[derive(Numbered)]
+    pub struct LinkPathRole;
+}
+
+impl<I> Numbered for LinkPathRole<I> {
+    // All link paths of a composition use its one clock's instant type.
+    type Number = <number::LinkPathRole as Numbered>::Number;
 }
 
 impl<I: Copy> LinkPathRole<I> {

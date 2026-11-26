@@ -3,33 +3,38 @@
 //!
 //! The connection is the root. Under it are the established layer (at most
 //! one), the entries of the logical links by link and the logical paths by
-//! key; under a logical path are its link paths by link, each linked to
-//! the connection's entry of its own link; under a link path is its
-//! recovery layer (at most one). The entry of a logical link is built with
-//! the first link path over it and ends after the last
-//! ([`ByOwnKey`]).
+//! key. A logical path keeps its link paths by link, and a link path keeps
+//! at most one recovery layer. The connection creates a logical link's
+//! entry before the first path over that link and releases the entry when
+//! no path uses it.
 //!
 //! Every kind is generic over the choices `T` and the list of parts `L`:
 //! the key of a logical path follows from the parts
-//! ([`PathKey`](crate::share::PathKey)), the identity of a link and the
+//! ([`PathKey`]), the identity of a link and the
 //! instants of a link path's role from the choices.
 //!
 //! A kind handles the requests for its own subtree: the connection adds
-//! and ends the established layer and the logical paths, and ends itself;
-//! a logical path adds and ends its link paths and moves a recovery layer
+//! and ends the established layer and logical paths, adds link paths,
+//! releases unused link entries, and ends itself. A logical path ends
+//! its link paths and moves a recovery layer
 //! between them; a link path adds and ends its recovery layer. A request
 //! that does not fit the structure, such as one for a link path whose
-//! logical path is gone, is dropped.
+//! logical path is gone, is dropped. New calls are first woken at the
+//! composition priority's default value.
 //!
 //! This module is the structure of the nitori driver; it stands beside
 //! [`layer`](crate::layer) and [`request`](crate::request), the old
 //! driver's, until the connection moves.
 use core::{marker::PhantomData, time::Duration};
 
-use frunk_core::{HList, hlist::HNil};
+use frunk_core::{HList, hlist::HNil, hlist_pat};
 use nitori_driver::{
-    request::{Edit, Editor, Request},
-    structure::{AtMostOne, ByOwnKey, Child, LinkedStart, NodeKind, SlotVec},
+    driver::{Edit, HandlerFor},
+    id::Numbered,
+    need::{Members, OwnKey, Pos, Ref, Requests, Under, View},
+    react::{NodeEnding, Reaction},
+    request::{HandleRequest, NodeRequest},
+    structure::{AtMostOne, Child, KeyAddress, NodeKind, SlotVec},
 };
 
 use crate::{
@@ -37,6 +42,7 @@ use crate::{
     layer::EstablishedEnd,
     role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
+    v1::confirmation::HandshakeConfirmation,
 };
 
 /// The connection: the root.
@@ -56,53 +62,64 @@ pub struct Established<T, L>(PhantomData<fn() -> (T, L)>);
 /// path's loss recovery while the link path is in use.
 pub struct Recovery<T, L>(PhantomData<fn() -> (T, L)>);
 
+mod numbers {
+    use super::Numbered;
+
+    // A composition uses the same choices and parts for all six kinds.
+    // Each of its kinds has a number independent of those parameters.
+    macro_rules! number_kinds {
+        ($($kind:ident),* $(,)?) => {$(
+            #[derive(Numbered)]
+            pub struct $kind;
+
+            impl<T, L> Numbered for super::$kind<T, L> {
+                type Number = <$kind as Numbered>::Number;
+            }
+        )*};
+    }
+
+    number_kinds!(
+        Connection,
+        LinkEntry,
+        LogicalPath,
+        LinkPath,
+        Established,
+        Recovery
+    );
+}
+
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Connection<T, L> {
     type Children = HList![
         Child<Established<T, L>, AtMostOne>,
         Child<LinkEntry<T, L>, SlotVec<LinkIdOf<T>>>,
         Child<LogicalPath<T, L>, SlotVec<PathKey<L>>>,
     ];
-    type Linked = HNil;
-    type Request = ConnectionRequest<PathKey<L>>;
+    type Request = ConnectionRequest<PathKey<L>, LinkIdOf<T>, T::Link, InstantOf<T>>;
+    type Handler = Self;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkEntry<T, L> {
     type Children = HNil;
-    type Linked = HNil;
     /// The connection's clone of the logical link, from the first link
     /// path over it.
     type Start = T::Link;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LogicalPath<T, L> {
     type Children = HList![Child<LinkPath<T, L>, SlotVec<LinkIdOf<T>>>];
-    type Linked = HNil;
-    type Request = LogicalPathRequest<LinkIdOf<T>, T::Link, InstantOf<T>>;
+    type Request = LogicalPathRequest<LinkIdOf<T>>;
+    type Handler = Self;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkPath<T, L> {
     type Children = HList![Child<Recovery<T, L>, AtMostOne>];
-    type Linked = HList![ByOwnKey<LinkEntry<T, L>>];
     type Start = LinkPathStart<T::Link, InstantOf<T>>;
     type Request = LinkPathRequest;
-}
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> LinkedStart<LinkEntry<T, L>>
-    for LinkPath<T, L>
-{
-    fn linked_start(start: &mut LinkPathStart<T::Link, InstantOf<T>>) -> T::Link {
-        // Invariant: the entry is built once, with the first link path over
-        // its link, from that link path's start, which carries the clone.
-        start
-            .link
-            .take()
-            .expect("the first link path over a link carries the link's clone")
-    }
+    type Handler = Self;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Established<T, L> {
     type Children = HNil;
-    type Linked = HNil;
     type EndReason = EstablishedEnd;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Recovery<T, L> {
     type Children = HNil;
-    type Linked = HNil;
     type Start = RecoveryStart;
 }
 
@@ -136,15 +153,26 @@ pub struct RecoveryStart {
     pub initial_rtt: Option<Duration>,
 }
 
-/// What the connection is asked: its logical paths and its established
-/// layer added and ended, or itself ended. `K` is the key of a logical
-/// path.
+/// Structural changes handled by the connection. `K` is the key of a
+/// logical path, `Id` identifies a logical link, `Lk` is the type of the
+/// link and `I` is an instant of the connection's clock.
 #[derive(Clone, Debug)]
-pub enum ConnectionRequest<K> {
+pub enum ConnectionRequest<K, Id, Lk, I> {
     /// Build the logical path kept under the key.
     AddLogicalPath(K),
     /// End the logical path kept under the key, and its link paths.
     EndLogicalPath(K),
+    /// Build a link path, creating its logical link entry first if needed.
+    AddLinkPath {
+        /// The logical path under which to build the link path.
+        path: K,
+        /// The logical link that carries the path.
+        link: Id,
+        /// The link clone, if needed, and the link path's initial state.
+        start: LinkPathStart<Lk, I>,
+    },
+    /// End the link's entry if no remaining link path uses it.
+    ReleaseEntryIfUnused(Id),
     /// Build the established layer.
     AddEstablished,
     /// End the established layer: the connection closes, drains or ends.
@@ -158,36 +186,116 @@ pub enum ConnectionRequest<K> {
     /// End the connection: every node, from the bottom up, at once.
     EndConnection,
 }
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> Request<Connection<T, L>>
-    for ConnectionRequest<PathKey<L>>
+impl<T: ConnectionChoices, L: LogicalPathKeys + 'static, Pr: Default>
+    HandleRequest<Connection<T, L>, Pr> for Connection<T, L>
 {
-    fn apply<E: Editor<Connection<T, L>>>(self, mut edit: Edit<'_, E, Connection<T, L>>) {
-        // A request that does not fit the structure is dropped.
-        let _ = match self {
-            Self::AddLogicalPath(key) => edit.add::<LogicalPath<T, L>, _>(key, ()).is_ok(),
-            Self::EndLogicalPath(key) => edit.end::<LogicalPath<T, L>, _>(&key, ()).is_ok(),
-            Self::AddEstablished => edit.add::<Established<T, L>, _>((), ()).is_ok(),
-            Self::EndEstablished => edit
-                .end::<Established<T, L>, _>(&(), EstablishedEnd::ConnectionClosed)
-                .is_ok(),
-            Self::RebuildEstablished => edit
-                .replace::<Established<T, L>, _>((), (), EstablishedEnd::ZeroRttRejected)
-                .is_ok(),
-            Self::EndConnection => edit.end_self(()).is_ok(),
-        };
+    // The confirmation anchors the scan at the root. The roles select the
+    // link paths, whose own keys identify the entries they use.
+    type Needs = HList![Under<
+        HandshakeConfirmation,
+        HList![Ref<LinkPathRole<InstantOf<T>>>, OwnKey<LinkIdOf<T>>],
+    >];
+
+    fn handle<P: HandlerFor<Self, Self, Pr>>(
+        mut edit: Edit<'_, Self, P>,
+        request: <Self as NodeKind>::Request,
+    ) {
+        match request {
+            ConnectionRequest::AddLogicalPath(key) => {
+                let _ = edit.add::<LogicalPath<T, L>, _>(key, (), Pr::default());
+            }
+            ConnectionRequest::EndLogicalPath(key) => {
+                let _ = edit.end::<LogicalPath<T, L>, _>(&key, ());
+            }
+            ConnectionRequest::AddLinkPath { path, link, start } => {
+                add_link_path(&mut edit, path, link, start);
+            }
+            ConnectionRequest::ReleaseEntryIfUnused(link) => {
+                let in_use = edit.lend(|hlist_pat![paths]| {
+                    paths.iter().any(|(_, hlist_pat![_, key])| key == &link)
+                });
+                if !in_use {
+                    let _ = edit.end::<LinkEntry<T, L>, _>(&link, ());
+                }
+            }
+            ConnectionRequest::AddEstablished => {
+                let _ = edit.add::<Established<T, L>, _>((), (), Pr::default());
+            }
+            ConnectionRequest::EndEstablished => {
+                let _ = edit.end::<Established<T, L>, _>(&(), EstablishedEnd::ConnectionClosed);
+            }
+            ConnectionRequest::RebuildEstablished => {
+                let _ = edit.replace::<Established<T, L>, _>(
+                    (),
+                    (),
+                    EstablishedEnd::ZeroRttRejected,
+                    Pr::default(),
+                );
+            }
+            ConnectionRequest::EndConnection => edit.end_self(()),
+        }
     }
 }
 
-/// What a logical path is asked: its link paths added and ended, and a
-/// recovery layer moved between them. `Id` is the identity of a link
-/// ([`LinkIdOf`]), `Lk` the link type, `I` an instant of the connection's
-/// clock.
+fn add_link_path<T, L, Pr, P>(
+    edit: &mut Edit<'_, Connection<T, L>, P>,
+    path: PathKey<L>,
+    link: LinkIdOf<T>,
+    mut start: LinkPathStart<T::Link, InstantOf<T>>,
+) where
+    T: ConnectionChoices,
+    L: LogicalPathKeys + 'static,
+    Pr: Default,
+    P: HandlerFor<Connection<T, L>, Connection<T, L>, Pr>,
+{
+    let Some(mut parent) = edit.child::<LogicalPath<T, L>, _>(&path) else {
+        return;
+    };
+    if parent.child::<LinkPath<T, L>, _>(&link).is_some() {
+        return;
+    }
+
+    let logical_link = start.link.take();
+    if edit.child::<LinkEntry<T, L>, _>(&link).is_none() {
+        let Some(logical_link) = logical_link else {
+            return;
+        };
+        if edit
+            .add::<LinkEntry<T, L>, _>(link.clone(), logical_link, Pr::default())
+            .is_err()
+        {
+            return;
+        }
+    }
+    if let Some(mut parent) = edit.child::<LogicalPath<T, L>, _>(&path) {
+        let _ = parent.add::<LinkPath<T, L>, _>(link, start, Pr::default());
+    }
+}
+
+/// The connection's reaction to a link path ending. The release request
+/// runs after the edit, when the connection can check which paths remain.
+pub struct ReleaseLinkEntry<T, L>(PhantomData<fn() -> (T, L)>);
+
+impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> Reaction<NodeEnding<LinkPath<T, L>>>
+    for ReleaseLinkEntry<T, L>
+{
+    type Needs = HList![
+        OwnKey<LinkIdOf<T>>,
+        Requests<NodeRequest<Connection<T, L>, Connection<T, L>>>
+    ];
+
+    fn run<P: Pos>(hlist_pat![link, requests]: View<'_, Self::Needs, P>, _: ()) {
+        requests.push(NodeRequest::new(
+            KeyAddress::here(),
+            ConnectionRequest::ReleaseEntryIfUnused(link),
+        ));
+    }
+}
+
+/// What a logical path is asked: its link paths ended, and a recovery
+/// layer moved between them. `Id` identifies a logical link.
 #[derive(Clone, Debug)]
-pub enum LogicalPathRequest<Id, Lk, I> {
-    /// Build the link path over the link, starting from the start; the
-    /// entry of its logical link is built with the first link path over
-    /// it, and takes the clone of the link from the start.
-    AddLinkPath(Id, LinkPathStart<Lk, I>),
+pub enum LogicalPathRequest<Id> {
     /// End the link path over the link; the entry of its logical link ends
     /// after the last link path over it.
     EndLinkPath(Id),
@@ -200,18 +308,24 @@ pub enum LogicalPathRequest<Id, Lk, I> {
         to: Id,
     },
 }
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> Request<LogicalPath<T, L>>
-    for LogicalPathRequest<LinkIdOf<T>, T::Link, InstantOf<T>>
+impl<T: ConnectionChoices, L: LogicalPathKeys + 'static, Pr> HandleRequest<LogicalPath<T, L>, Pr>
+    for LogicalPath<T, L>
 {
-    fn apply<E: Editor<LogicalPath<T, L>>>(self, mut edit: Edit<'_, E, LogicalPath<T, L>>) {
-        // A request that does not fit the structure is dropped.
-        let _ = match self {
-            Self::AddLinkPath(link, start) => edit.add::<LinkPath<T, L>, _>(link, start).is_ok(),
-            Self::EndLinkPath(link) => edit.end::<LinkPath<T, L>, _>(&link, ()).is_ok(),
-            Self::MoveRecovery { from, to } => edit
-                .move_grandchild::<LinkPath<T, L>, _, Recovery<T, L>, _>(&from, &(), &to)
-                .is_ok(),
-        };
+    type Needs = HNil;
+
+    fn handle<P: HandlerFor<Self, Self, Pr>>(
+        mut edit: Edit<'_, Self, P>,
+        request: LogicalPathRequest<LinkIdOf<T>>,
+    ) {
+        match request {
+            LogicalPathRequest::EndLinkPath(link) => {
+                let _ = edit.end::<LinkPath<T, L>, _>(&link, ());
+            }
+            LogicalPathRequest::MoveRecovery { from, to } => {
+                let _ =
+                    edit.move_grandchild::<LinkPath<T, L>, _, Recovery<T, L>, _>(&from, &(), &to);
+            }
+        }
     }
 }
 
@@ -223,14 +337,22 @@ pub enum LinkPathRequest {
     /// End the recovery layer.
     EndRecovery,
 }
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> Request<LinkPath<T, L>>
-    for LinkPathRequest
+impl<T: ConnectionChoices, L: LogicalPathKeys + 'static, Pr: Default>
+    HandleRequest<LinkPath<T, L>, Pr> for LinkPath<T, L>
 {
-    fn apply<E: Editor<LinkPath<T, L>>>(self, mut edit: Edit<'_, E, LinkPath<T, L>>) {
-        // A request that does not fit the structure is dropped.
-        let _ = match self {
-            Self::AddRecovery(start) => edit.add::<Recovery<T, L>, _>((), start).is_ok(),
-            Self::EndRecovery => edit.end::<Recovery<T, L>, _>(&(), ()).is_ok(),
-        };
+    type Needs = HNil;
+
+    fn handle<P: HandlerFor<Self, Self, Pr>>(
+        mut edit: Edit<'_, Self, P>,
+        request: LinkPathRequest,
+    ) {
+        match request {
+            LinkPathRequest::AddRecovery(start) => {
+                let _ = edit.add::<Recovery<T, L>, _>((), start, Pr::default());
+            }
+            LinkPathRequest::EndRecovery => {
+                let _ = edit.end::<Recovery<T, L>, _>(&(), ());
+            }
+        }
     }
 }
