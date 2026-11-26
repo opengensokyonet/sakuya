@@ -74,7 +74,7 @@ pub struct AntiAmplificationFactorError {
 /// datagram whose packets are all dropped counts too (RFC 9000 §8.1). A
 /// link path whose datagrams the limit holds back waits on it, and is woken
 /// when the credit grows.
-#[derive(Debug)]
+#[derive(Debug, nitori_driver::id::Numbered)]
 pub struct AntiAmplification {
     factor: AntiAmplificationFactor,
     received: u64,
@@ -83,6 +83,12 @@ pub struct AntiAmplification {
 }
 
 impl AntiAmplification {
+    pub(super) fn with_received(factor: AntiAmplificationFactor, received: usize) -> Self {
+        let mut limit = Self::new(factor);
+        limit.received(received);
+        limit
+    }
+
     /// No bytes received or sent yet.
     pub fn new(factor: AntiAmplificationFactor) -> Self {
         Self {

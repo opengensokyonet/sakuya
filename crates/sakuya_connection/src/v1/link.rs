@@ -13,7 +13,7 @@ pub struct LinkClone<Lk>(pub Lk);
 /// It belongs to the connection, not to the link: whether an address is
 /// validated depends on what this connection has seen, such as a token
 /// that the endpoint checked before making it (RFC 9000 §8.1.2, §8.1.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, nitori_driver::id::Numbered)]
 pub struct LinkFacts {
     /// Whether the address of the logical link is validated.
     pub validation: AddressValidation,
@@ -22,7 +22,7 @@ pub struct LinkFacts {
 /// What the connection was made with for its first logical link, kept in
 /// the connection node until the entry of that link is built, which takes
 /// the facts.
-#[derive(Debug)]
+#[derive(Debug, nitori_driver::id::Numbered)]
 pub struct FirstLinkStart {
     facts: Option<LinkFacts>,
 }

@@ -20,8 +20,13 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
     let factor = AntiAmplificationFactor::new(1).unwrap();
     args.common.anti_amplification = factor;
     let parameters = args.common.transport_parameters;
-    let mut driver =
-        Driver::<DriverChoices>::new(TestClock, (), hlist![args, ()], ConnectionPriority::Normal);
+    let (start, args) = args.into_driver_inputs();
+    let mut driver = Driver::<DriverChoices>::new(
+        TestClock,
+        hlist![start],
+        hlist![args, ()],
+        ConnectionPriority::Normal,
+    );
     type Needs = HList![
         Ref<HandshakeConfirmation>,
         Ref<AntiAmplificationFactor>,

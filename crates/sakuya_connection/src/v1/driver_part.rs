@@ -14,20 +14,30 @@ use crate::{
     part::{ConnectionPart, DriverPart},
     role::LinkPathRole,
     share::LogicalPathKeys,
+    start::{ConnectionStartOf, PartStarts},
 };
 
 use super::{
-    Choices, ConnectionArgs, Part,
-    amplification::AntiAmplificationFactor,
+    Choices, DriverConnectionArgs, Part,
+    amplification::{AntiAmplification, AntiAmplificationFactor},
     common_choices::ResumedParametersPolicyOf,
     confirmation::HandshakeConfirmation,
+    crypto::CryptoReceiver,
     ecn::LinkPathEcnState,
-    parameters::{LocalTransportParameters, PartResumedParametersPolicy},
+    first_flight::FirstFlightStart,
+    input::{InitialPathReceiver, LogicalPathInput, LogicalPathReceivingLimits},
+    keys::InitialKeys,
+    link::{FirstLinkStart, LinkFacts},
+    parameters::{
+        LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
+        PartSlots,
+    },
     recovery::LinkPathCongestionState,
+    state_choices::CryptoReceiveBufferOf,
 };
 
 impl<T: Choices, P: LogicalPathKeys + 'static, L> ConnectionPart<T, P, L> for Part {
-    type Args = ConnectionArgs<T, P>;
+    type Args = DriverConnectionArgs<T, P>;
     type Shares = HList![
         Share<
             kind::Connection<T, P>,
@@ -36,10 +46,18 @@ impl<T: Choices, P: LogicalPathKeys + 'static, L> ConnectionPart<T, P, L> for Pa
                 AntiAmplificationFactor,
                 LocalTransportParameters<Part>,
                 PartResumedParametersPolicy<Part, ResumedParametersPolicyOf<T>>,
+                InitialKeys<T::Crypto>,
+                CryptoReceiver<CryptoReceiveBufferOf<T>>,
+                InitialPathReceiver<T::Receiver>,
+                FirstFlightStart<T>,
+                LogicalPathReceivingLimits,
+                FirstLinkStart,
             ],
             HNil,
             HList![ReactsTo<NodeEnding<kind::LinkPath<T, P>>, kind::ReleaseLinkEntry<T, P>>],
         >,
+        Share<kind::LinkEntry<T, P>, HList![LinkFacts, AntiAmplification]>,
+        Share<kind::LogicalPath<T, P>, HList![LogicalPathInput<T::Link, T::Receiver>]>,
         Share<kind::LinkPath<T, P>, HList![LinkPathRole<InstantOf<T>>]>,
         Share<
             kind::Recovery<T, P>,
@@ -55,15 +73,29 @@ impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for AntiAmplificationFactor
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
 {
     fn build<I: Pos>(
-        _: &mut (),
-        own: &ConnectionArgs<T, P>,
+        _: &mut ConnectionStartOf<T, P>,
+        own: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
         own.common.anti_amplification
+    }
+}
+
+impl<T: Choices, P: LogicalPathKeys> LocalTransportParametersArgs<Part>
+    for DriverConnectionArgs<T, P>
+{
+    type ResumedParametersPolicy = ResumedParametersPolicyOf<T>;
+
+    fn configured(&self) -> PartSlots<Part> {
+        self.common.transport_parameters
+    }
+
+    fn resumed_parameters_policy(&self) -> Self::ResumedParametersPolicy {
+        self.common.resumed_parameters_policy.clone()
     }
 }

@@ -62,6 +62,7 @@ pub mod common_choices;
 pub mod component_events;
 pub mod confirmation;
 pub mod connection_ids;
+mod connection_start;
 pub mod crypto;
 pub mod datagram_batch;
 pub mod dispatch;
@@ -116,10 +117,10 @@ use self::state_args::StateConnectionArgs;
 use self::state_choices::{StateChoices, StateHostChoices, StateMakerChoices, StateSide};
 use crate::role::LinkPathRoleChanged;
 use crate::share::{ContainsArgs, FindArgs};
+pub use connection_start::{ConnectionStart, DriverConnectionArgs};
 use core::{fmt::Debug, num::NonZeroUsize, time::Duration};
 use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsPart};
 
-use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{Coproduct, HList, HNil, PartsError, Selector};
 use sakuya_wire_v1::{
@@ -198,8 +199,8 @@ use self::{
     },
     key_phase::KeyPhaseNumbers,
     keys::{
-        DirectionKeys, HandshakeKeys, InitialKeys, LevelKeys, OneRttKeys, PacketProtectionBackend,
-        ZeroRttReceiving, ZeroRttSending,
+        HandshakeKeys, InitialKeys, OneRttKeys, PacketProtectionBackend, ZeroRttReceiving,
+        ZeroRttSending,
     },
     link::{FirstLinkStart, LinkClone, LinkFacts},
     link_ceiling::LinkCeilingWatchingKind,
@@ -823,12 +824,7 @@ where
         if let Some(keys) = args.first_flight.take_initial_keys() {
             return keys;
         }
-        let secrets = InitialSecrets::derive(&args.state.crypto, &args.common.client_dcid);
-        let (send, receive) = T::Side::split_initial_secrets(secrets);
-        InitialKeys::Live(Box::new(LevelKeys {
-            send: DirectionKeys::derive(&args.state.crypto, INITIAL_AEAD, &send),
-            receive: DirectionKeys::derive(&args.state.crypto, INITIAL_AEAD, &receive),
-        }))
+        keys::initial_keys::<T>(&args.state.crypto, &args.common.client_dcid)
     }
 }
 
@@ -2188,14 +2184,7 @@ where
             .get_mut::<InitialPathReceiver<T::Receiver>, I>()
             .take();
         let mut start = parents.get_mut::<FirstFlightStart<T>, Ik>();
-        let mut input = LogicalPathInput::new(receiver, limits);
-        input.start_with(
-            start.take_datagrams(),
-            start.dcid_len(),
-            start.take_held(),
-            start.take_received(),
-        );
-        input
+        input::initial_path_input::<T>(receiver, limits, &mut start)
     }
 }
 impl<Lk: sakuya_link::Link, R: LogicalPathDatagramReceiver<Lk>> PassiveDataComponent
@@ -2277,14 +2266,11 @@ where
         parents: &mut ParentsOf<'v, T, L, layer::LinkEntry>,
         _: &mut ArgsOf<T, L, layer::LinkEntry>,
     ) -> Self {
-        let mut limit = AntiAmplification::new(*parents.get::<AntiAmplificationFactor, I>());
+        let factor = *parents.get::<AntiAmplificationFactor, I>();
         let received = parents
             .get_mut::<FirstFlightStart<T>, J>()
             .take_received_bytes();
-        if received > 0 {
-            limit.received(received);
-        }
-        limit
+        AntiAmplification::with_received(factor, received)
     }
 }
 impl PassiveDataComponent for AntiAmplification {}

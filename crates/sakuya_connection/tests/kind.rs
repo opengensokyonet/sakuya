@@ -38,6 +38,7 @@ use sakuya_connection::{
     part::{ConnectionPart, DriverPart, DriverPartsOf},
     role::LinkPathRole,
     share::{LogicalPathKeyShare, PathKey},
+    start::PartStart,
     v1::{
         confirmation::HandshakeConfirmation, ecn::LinkPathEcnState,
         recovery::LinkPathCongestionState,
@@ -346,6 +347,7 @@ impl<L: PartList<L>> Component<BasePart, L, Recovery> for RecoveryStartNote {
 
 #[derive(Numbered)]
 pub struct Base;
+impl PartStart<Choices, Parts> for Base {}
 impl<L> ConnectionPart<Choices, Parts, L> for Base {
     type Args = ();
     type Shares = HList![
@@ -375,7 +377,12 @@ composition!(impl for Q: Conn, DriverParts, Clock, ConnectionPriority);
 
 fn driver() -> Driver<Q> {
     log();
-    let d = Driver::<Q>::new(Clock, (), hlist![(), ()], ConnectionPriority::Normal);
+    let d = Driver::<Q>::new(
+        Clock,
+        hlist![()],
+        hlist![(), ()],
+        ConnectionPriority::Normal,
+    );
     assert_eq!(log(), ["build Connection"], "the connection is the root");
     d
 }

@@ -33,6 +33,8 @@
 //! as well: the Initial packets are opened in place, so what was read is
 //! what it takes to build them again, not the datagrams as they arrived.
 
+mod driver;
+
 use crate::v1::state_choices::StateSide;
 use core::{
     convert::Infallible,

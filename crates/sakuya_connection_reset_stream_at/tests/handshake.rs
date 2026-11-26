@@ -136,9 +136,10 @@ mod reliable {
                 resumed_parameters_policy: UseConfiguredParameters,
             };
             let v1 = server_driver_args!(ProtocolParts);
+            let (start, v1) = v1.into_driver_inputs();
             let mut driver = Driver::<DriverChoices>::new(
                 TestClock,
-                (),
+                hlist![start, ()],
                 hlist![v1, args, ()],
                 ConnectionPriority::Normal,
             );

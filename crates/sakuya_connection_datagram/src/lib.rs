@@ -129,9 +129,9 @@ use sakuya_connection::{
         },
         parameters::{
             AcceptedZeroRttParametersPart, ConfigureLocalTransportParametersPart, InNode,
-            LocalTransportParameters, PartResumedParametersPolicy, PartSlots,
-            PeerTransportParameters, ResumeLocalTransportParametersPart, ResumedParametersPolicy,
-            UseConfiguredParameters, resume_part,
+            LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
+            PartSlots, PeerTransportParameters, ResumeLocalTransportParametersPart,
+            ResumedParametersPolicy, UseConfiguredParameters, resume_part,
         },
         send::SendTypes,
         send_planning::{
@@ -988,13 +988,13 @@ impl<T: Choices<Side: DatagramSide, Host: DatagramChoices>, L>
     fn configured(
         args: &DatagramConnectionArgs<DatagramQueuesConfigOf<T>, Self::ResumedParametersPolicy>,
     ) -> PartSlots<Self> {
-        args.transport_parameters
+        args.configured()
     }
 
     fn resumed_parameters_policy(
         args: &DatagramConnectionArgs<DatagramQueuesConfigOf<T>, Self::ResumedParametersPolicy>,
     ) -> Self::ResumedParametersPolicy {
-        args.resumed_parameters_policy.clone()
+        args.resumed_parameters_policy()
     }
 }
 

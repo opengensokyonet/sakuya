@@ -5,17 +5,29 @@ use nitori_driver::{
     id::Numbered,
     need::{Pos, View},
 };
+use sakuya_wire_v1::{parameters::ParametersPart, transport_parameters::TransportParameterSpace};
 
 use crate::{
     clock::ConnectionChoices,
-    kind, layer,
+    kind,
     part::{ConnectionPart, DriverPart},
-    share::{LayerShare, LogicalPathKeys},
+    share::LogicalPathKeys,
+    start::{ConnectionStartOf, PartStarts},
 };
 
-use super::{
-    ConfigureLocalTransportParametersPart, LocalTransportParameters, PartResumedParametersPolicy,
-};
+use super::{LocalTransportParameters, PartResumedParametersPolicy, PartSlots};
+
+/// The settings a part's construction arguments give its parameter components.
+pub trait LocalTransportParametersArgs<O: ParametersPart<TransportParameterSpace>> {
+    /// What settles this part's transport parameters when a server resumes.
+    type ResumedParametersPolicy: 'static;
+
+    /// The slots of this side's transport parameters as configured.
+    fn configured(&self) -> PartSlots<O>;
+
+    /// The policy the part's component holds when the connection is made.
+    fn resumed_parameters_policy(&self) -> Self::ResumedParametersPolicy;
+}
 
 mod number {
     use core::marker::PhantomData;
@@ -37,38 +49,39 @@ impl<O, T, P, L> Component<DriverPart<O, T, P>, L, kind::Connection<T, P>>
     for LocalTransportParameters<O>
 where
     T: ConnectionChoices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    O: ConfigureLocalTransportParametersPart<T, P>
-        + 'static
-        + ConnectionPart<T, P, L, Args = <O as LayerShare<T, P, layer::Connection>>::Args>,
+    O: ConnectionPart<T, P, L> + ParametersPart<TransportParameterSpace> + 'static,
+    O::Args: LocalTransportParametersArgs<O>,
 {
     fn build<I: Pos>(
-        _: &mut (),
-        own: &<O as LayerShare<T, P, layer::Connection>>::Args,
+        _: &mut ConnectionStartOf<T, P>,
+        own: &O::Args,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        Self::Configured(O::configured(own))
+        Self::Configured(own.configured())
     }
 }
 
 impl<O, T, P, L> Component<DriverPart<O, T, P>, L, kind::Connection<T, P>>
-    for PartResumedParametersPolicy<O, O::ResumedParametersPolicy>
+    for PartResumedParametersPolicy<
+        O,
+        <O::Args as LocalTransportParametersArgs<O>>::ResumedParametersPolicy,
+    >
 where
     T: ConnectionChoices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    O: ConfigureLocalTransportParametersPart<T, P, ResumedParametersPolicy: 'static>
-        + 'static
-        + ConnectionPart<T, P, L, Args = <O as LayerShare<T, P, layer::Connection>>::Args>,
+    O: ConnectionPart<T, P, L> + ParametersPart<TransportParameterSpace> + 'static,
+    O::Args: LocalTransportParametersArgs<O>,
 {
     fn build<I: Pos>(
-        _: &mut (),
-        own: &<O as LayerShare<T, P, layer::Connection>>::Args,
+        _: &mut ConnectionStartOf<T, P>,
+        own: &O::Args,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        Self::new(O::resumed_parameters_policy(own))
+        Self::new(own.resumed_parameters_policy())
     }
 }

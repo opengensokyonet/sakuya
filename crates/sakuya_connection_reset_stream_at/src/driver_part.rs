@@ -6,11 +6,29 @@ use sakuya_connection::{
     kind,
     part::ConnectionPart,
     share::LogicalPathKeys,
+    start::PartStart,
     v1::{
         Choices,
-        parameters::{LocalTransportParameters, PartResumedParametersPolicy},
+        parameters::{
+            LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
+            PartSlots,
+        },
     },
 };
+
+impl<T, P> PartStart<T, P> for Part {}
+
+impl<R: Clone + 'static> LocalTransportParametersArgs<Part> for ResetStreamAtConnectionArgs<R> {
+    type ResumedParametersPolicy = R;
+
+    fn configured(&self) -> PartSlots<Part> {
+        self.transport_parameters
+    }
+
+    fn resumed_parameters_policy(&self) -> R {
+        self.resumed_parameters_policy.clone()
+    }
+}
 
 use super::{
     Part, ResetStreamAtChoices, ResetStreamAtConnectionArgs, ResetStreamAtResumedParametersPolicyOf,

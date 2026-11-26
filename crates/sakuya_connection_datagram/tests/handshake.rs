@@ -194,9 +194,10 @@ mod locked_datagram {
         let datagram_parameters = datagram.transport_parameters;
         let v1 = server_driver_args!(ProtocolParts);
         let v1_parameters = v1.common.transport_parameters;
+        let (start, v1) = v1.into_driver_inputs();
         let mut driver = Driver::<DriverChoices>::new(
             TestClock,
-            (),
+            hlist![(), start],
             hlist![datagram, v1, ()],
             ConnectionPriority::Normal,
         );

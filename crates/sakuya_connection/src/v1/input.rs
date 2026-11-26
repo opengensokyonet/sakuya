@@ -161,7 +161,7 @@ use super::{
     error::{ConnectionError, V1ConnectionErrorOf},
     events::{ConnectionEventSink, ConnectionEvents, PacketEvents, PlainPacket},
     feedback::LineageFeedback,
-    first_flight::FirstFlightPacket,
+    first_flight::{FirstFlightPacket, FirstFlightStart},
     idle::IdleTimeout,
     key_phase::KeyPhaseNumbers,
     keys::{HandshakeKeys, InitialKeys, OneRttKeys, OneRttReceiveKeys, PacketProtectionBackend},
@@ -377,7 +377,7 @@ impl<R> fmt::Debug for InitialPathReceiver<R> {
 }
 
 /// The limits of the receiving call of every logical path of a connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, nitori_driver::id::Numbered)]
 pub struct LogicalPathReceivingLimits {
     /// How many inputs, datagrams and held inputs released, one poll of the
     /// call handles at most before it yields.
@@ -425,6 +425,21 @@ enum ReceiveRequest<Lk: Link> {
     },
     /// What connection migration asks for.
     Migration(MigrationRequest<LinkId<Lk::Local, Lk::Peer>>),
+}
+
+pub(super) fn initial_path_input<T: Choices>(
+    receiver: Option<T::Receiver>,
+    limits: LogicalPathReceivingLimits,
+    start: &mut FirstFlightStart<T>,
+) -> LogicalPathInput<T::Link, T::Receiver> {
+    let mut input = LogicalPathInput::new(receiver, limits);
+    input.start_with(
+        start.take_datagrams(),
+        start.dcid_len(),
+        start.take_held(),
+        start.take_received(),
+    );
+    input
 }
 
 impl<Lk: Link> ReceiveRequest<Lk> {

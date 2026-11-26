@@ -12,9 +12,10 @@ use super::{
     connection_ids::{
         DestinationConnectionIdConfigOf, FirstLocalConnectionId, LocalConnectionIdIssuer,
     },
-    crypto::CryptoReceiveCapacities,
+    crypto::{CryptoReceiveCapacities, CryptoReceiver},
+    keys::InitialKeys,
     recovery::RecoveryConfigOf,
-    state_choices::StateChoices,
+    state_choices::{CryptoReceiveBufferOf, StateChoices},
 };
 use crate::{
     component::ArgsOf,
@@ -53,6 +54,38 @@ pub struct StateConnectionArgs<T: StateChoices, L: LogicalPathKeys> {
     /// What issues this side's connection IDs after the first, with the
     /// registration of the first with routing, which the first logical
     /// path's local connection ID strategy keeps.
+    pub local_connection_id_issuer: LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
+}
+
+/// What the connection state reads from its construction arguments.
+pub struct StateConnectionConfig<T: StateChoices, L: LogicalPathKeys> {
+    /// The backend the packet protection keys are derived with.
+    pub crypto: T::Crypto,
+    /// The configuration of the recovery factory.
+    pub recovery: RecoveryConfigOf<T, L>,
+    /// The thresholds of loss detection.
+    pub loss_thresholds: LossThresholds,
+    /// How many ranges this side reports in an ACK.
+    pub max_ack_ranges: MaxAckRanges,
+    /// When this side initiates a key update.
+    pub key_update: KeyUpdateThreshold,
+    /// How much CRYPTO data each encryption level holds.
+    pub crypto_receive: CryptoReceiveCapacities,
+    /// The configuration of each logical path's destination ID strategy.
+    pub destination_connection_ids: DestinationConnectionIdConfigOf<T>,
+    /// The peer reset token registry shared with the router.
+    pub reset_token_registry: T::ResetTokenRegistry,
+    /// The first local connection ID and its stateless reset token, if any.
+    pub first_local_connection_id: FirstLocalConnectionId,
+}
+
+/// What the state components take once when the connection is built.
+pub struct StateConnectionStart<T: StateChoices> {
+    /// The Initial keys, when the first flight was read before accepting.
+    pub initial_keys: Option<InitialKeys<T::Crypto>>,
+    /// The CRYPTO receiver with what was read before accepting.
+    pub crypto_receiver: Option<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
+    /// The local ID issuer with the first connection ID's routing registration.
     pub local_connection_id_issuer: LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
 }
 

@@ -125,6 +125,8 @@ harness!(server: [HNil], client: [HNil]);
 
 #[path = "handshake/driver_part.rs"]
 mod driver_part;
+#[path = "handshake/driver_start.rs"]
+mod driver_start;
 
 #[test]
 fn a_client_and_a_server_complete_and_confirm_the_handshake() {

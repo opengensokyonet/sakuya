@@ -23,16 +23,35 @@ use core::fmt;
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::AeadAlgorithm;
 use sakuya_packet_protection_v1::{
-    backend::CryptoBackend, header_protection::HeaderProtectionKey, packet_key::PacketKey,
+    backend::CryptoBackend,
+    header_protection::HeaderProtectionKey,
+    initial::{INITIAL_AEAD, InitialSecrets},
+    packet_key::PacketKey,
     secret::next_traffic_secret,
 };
+use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::header::KeyPhase;
 
-use super::component_events::{
-    KeyPhaseChanged, KeysDiscarded, KeysInstalled, KeysRetiring,
-    level::{Handshake, Initial, OneRtt, ZeroRtt},
+use super::{
+    component_events::{
+        KeyPhaseChanged, KeysDiscarded, KeysInstalled, KeysRetiring,
+        level::{Handshake, Initial, OneRtt, ZeroRtt},
+    },
+    state_choices::{StateChoices, StateSide},
 };
 use crate::component_event::Happened;
+
+/// Derive the keys for the first Initial space of a new connection.
+pub(super) fn initial_keys<T: StateChoices>(
+    crypto: &T::Crypto,
+    dcid: &ConnectionId,
+) -> InitialKeys<T::Crypto> {
+    let (send, receive) = T::Side::split_initial_secrets(InitialSecrets::derive(crypto, dcid));
+    InitialKeys::Live(Box::new(LevelKeys {
+        send: DirectionKeys::derive(crypto, INITIAL_AEAD, &send),
+        receive: DirectionKeys::derive(crypto, INITIAL_AEAD, &receive),
+    }))
+}
 
 /// The backend the packet protection keys of the levels after Initial are
 /// derived with, kept in the connection node: a clone of the one the

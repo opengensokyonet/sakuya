@@ -7,7 +7,13 @@ use nitori_driver::{
 };
 
 use super::component_events::HandshakeConfirmed;
-use crate::{clock::ConnectionChoices, component_event::Happened, kind, share::LogicalPathKeys};
+use crate::{
+    clock::ConnectionChoices,
+    component_event::Happened,
+    kind,
+    share::LogicalPathKeys,
+    start::{ConnectionStartOf, PartStarts},
+};
 
 /// Whether the handshake is confirmed (RFC 9001 §4.1.2), as this side
 /// knows it.
@@ -44,10 +50,10 @@ where
     O: Part<L>,
     L: PartList<L>,
     T: ConnectionChoices,
-    Parts: LogicalPathKeys + 'static,
+    Parts: LogicalPathKeys + PartStarts<T, Parts> + 'static,
 {
     fn build<P: Pos>(
-        _: &mut (),
+        _: &mut ConnectionStartOf<T, Parts>,
         _: &O::Args,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, P>,

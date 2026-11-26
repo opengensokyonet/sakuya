@@ -11,11 +11,29 @@ use sakuya_connection::{
     kind,
     part::{ConnectionPart, DriverPart},
     share::LogicalPathKeys,
+    start::{ConnectionStartOf, PartStart, PartStarts},
     v1::{
         Choices,
-        parameters::{LocalTransportParameters, PartResumedParametersPolicy},
+        parameters::{
+            LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
+            PartSlots,
+        },
     },
 };
+
+impl<T, P> PartStart<T, P> for Part {}
+
+impl<C, R: Clone + 'static> LocalTransportParametersArgs<Part> for DatagramConnectionArgs<C, R> {
+    type ResumedParametersPolicy = R;
+
+    fn configured(&self) -> PartSlots<Part> {
+        self.transport_parameters
+    }
+
+    fn resumed_parameters_policy(&self) -> R {
+        self.resumed_parameters_policy.clone()
+    }
+}
 
 use super::{
     DatagramChoices, DatagramConnectionArgs, DatagramQueuesConfig, DatagramQueuesConfigOf,
@@ -64,11 +82,11 @@ impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for DatagramQueuesConfig<DatagramQueuesConfigOf<T>>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
 {
     fn build<I: Pos>(
-        _: &mut (),
+        _: &mut ConnectionStartOf<T, P>,
         own: &<Part as ConnectionPart<T, P, L>>::Args,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
@@ -81,11 +99,11 @@ impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for DatagramQueuesRemainsOf<T>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
 {
     fn build<I: Pos>(
-        _: &mut (),
+        _: &mut ConnectionStartOf<T, P>,
         _: &<Part as ConnectionPart<T, P, L>>::Args,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,

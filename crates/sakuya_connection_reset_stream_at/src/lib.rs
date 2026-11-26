@@ -130,9 +130,9 @@ use sakuya_connection::{
         events::SharedEvents,
         parameters::{
             AcceptedZeroRttParametersPart, ConfigureLocalTransportParametersPart, InNode,
-            LocalTransportParameters, PartResumedParametersPolicy, PartSlots,
-            ResumeLocalTransportParametersPart, ResumedParametersPolicy, UseConfiguredParameters,
-            resume_part,
+            LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
+            PartSlots, ResumeLocalTransportParametersPart, ResumedParametersPolicy,
+            UseConfiguredParameters, resume_part,
         },
         send::SendTypes,
         send_planning::{
@@ -642,13 +642,13 @@ impl<T: Choices<Host: ResetStreamAtChoices>, L> ConfigureLocalTransportParameter
     fn configured(
         args: &ResetStreamAtConnectionArgs<Self::ResumedParametersPolicy>,
     ) -> PartSlots<Self> {
-        args.transport_parameters
+        args.configured()
     }
 
     fn resumed_parameters_policy(
         args: &ResetStreamAtConnectionArgs<Self::ResumedParametersPolicy>,
     ) -> Self::ResumedParametersPolicy {
-        args.resumed_parameters_policy.clone()
+        args.resumed_parameters_policy()
     }
 }
 

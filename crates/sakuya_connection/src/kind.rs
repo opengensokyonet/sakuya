@@ -43,6 +43,7 @@ use crate::{
     layer::EstablishedEnd,
     role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
+    start::{ConnectionStartOf, PartStarts},
     v1::confirmation::HandshakeConfirmation,
 };
 
@@ -104,12 +105,15 @@ mod numbers {
     );
 }
 
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Connection<T, L> {
+impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static> NodeKind
+    for Connection<T, L>
+{
     type Children = HList![
         Child<Established<T, L>, AtMostOne>,
         Child<LinkEntry<T, L>, SlotVec<LinkIdOf<T>>>,
         Child<LogicalPath<T, L>, SlotVec<PathKey<L>>>,
     ];
+    type Start = ConnectionStartOf<T, L>;
     type Request = ConnectionRequest<PathKey<L>, LinkIdOf<T>, T::Link, InstantOf<T>>;
     type Handler = Self;
 }
@@ -202,8 +206,8 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
     /// End the connection: every node, from the bottom up, at once.
     EndConnection,
 }
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, ConnectionPriority>
-    for Connection<T, L>
+impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
+    HandleRequest<Self, ConnectionPriority> for Connection<T, L>
 {
     // The confirmation anchors the scan at the root. The roles select the
     // link paths, whose own keys identify the entries they use.
@@ -260,7 +264,7 @@ fn add_link_path<T, L, P>(
     mut start: LinkPathStart<T::Link, InstantOf<T>>,
 ) where
     T: ConnectionChoices,
-    L: LogicalPathKeys + 'static,
+    L: LogicalPathKeys + PartStarts<T, L> + 'static,
     P: HandlerFor<Connection<T, L>, Connection<T, L>, ConnectionPriority>,
 {
     let Some(mut parent) = edit.child::<LogicalPath<T, L>, _>(&path) else {
@@ -291,8 +295,8 @@ fn add_link_path<T, L, P>(
 /// runs after the edit, when the connection can check which paths remain.
 pub struct ReleaseLinkEntry<T, L>(PhantomData<fn() -> (T, L)>);
 
-impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> Reaction<NodeEnding<LinkPath<T, L>>>
-    for ReleaseLinkEntry<T, L>
+impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
+    Reaction<NodeEnding<LinkPath<T, L>>> for ReleaseLinkEntry<T, L>
 {
     type Needs = HList![
         OwnKey<LinkIdOf<T>>,

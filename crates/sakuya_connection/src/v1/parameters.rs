@@ -10,6 +10,7 @@
 //! 0-RTT relies on.
 
 mod driver;
+pub use driver::LocalTransportParametersArgs;
 
 use core::{convert::Infallible, fmt, marker::PhantomData, ops::Add};
 
