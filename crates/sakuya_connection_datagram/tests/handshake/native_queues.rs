@@ -213,3 +213,43 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
     assert_eq!(again, first);
     assert!(sent.is_none());
 }
+
+#[test]
+fn the_native_server_rejects_early_data_if_its_datagram_limit_fell() {
+    use nitori_driver::capability::{Contributed, EachPiece};
+    use sakuya_connection::v1::parameters::{LocalParameterResumers, ResumingParameters};
+    use sakuya_wire_v1::transport_parameters::{
+        TransportParameters, codec::write_transport_parameters,
+    };
+
+    let _: fn() -> Binding = queue_binding;
+    let configured = MaxDatagramFrameSize::new(VarInt::from_u32(1200));
+    for (remembered_limit, expected) in [(1000, true), (1400, false)] {
+        let mut parameters = TransportParameters::<Bytes, ProtocolParts>::new();
+        parameters.known = slots_with_datagram_limit(remembered_limit);
+        let mut encoded = Vec::new();
+        write_transport_parameters(&mut encoded, parameters, Role::Server).unwrap();
+        let remembered = Bytes::from(encoded);
+
+        let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
+        let mut datagram = datagram_args();
+        datagram.transport_parameters = hlist![Some(configured)];
+        let mut driver = Driver::<NativeChoices>::new(
+            TestClock,
+            hlist![start, ()],
+            hlist![v1, datagram, ()],
+            ConnectionPriority::Normal,
+        );
+
+        type Resumers = HList![Contributed<LocalParameterResumers, NativeChoices>];
+        let accepted = driver
+            .operate::<Root, Resumers, _, _, _>(&KeyAddress::here(), |hlist_pat![mut resumers]| {
+                let mut resuming = ResumingParameters::new(&remembered, None);
+                resumers.each_piece(&mut resuming);
+                resuming.accepted()
+            })
+            .unwrap()
+            .expect("the root exists");
+        assert_eq!(accepted, expected, "remembered limit {remembered_limit}");
+    }
+}
