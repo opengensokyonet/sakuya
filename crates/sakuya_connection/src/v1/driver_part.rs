@@ -9,9 +9,14 @@ use nitori_driver::{
 };
 
 use sakuya_recovery_v1::factory::LendCongestion;
+use sakuya_wire_v1::{
+    parameters::ParametersOf,
+    transport_parameters::{TransportParameterSlots, TransportParameterSpace},
+};
 
 use crate::{
     clock::InstantOf,
+    error::ConnectionErrorsOf,
     kind,
     part::{ConnectionPart, DriverPart},
     role::{
@@ -23,9 +28,10 @@ use crate::{
 };
 
 use super::{
-    Choices, DriverConnectionArgs, Part,
+    Choices, CloseCauseOf, DriverConnectionArgs, Part,
     aead_usage::AeadUsage,
     amplification::{AntiAmplification, AntiAmplificationFactor},
+    close::CloseReasonRecord,
     common_choices::ResumedParametersPolicyOf,
     confirmation::HandshakeConfirmation,
     connection_ids::{
@@ -36,6 +42,10 @@ use super::{
     crypto::CryptoReceiver,
     ecn::LinkPathEcnState,
     first_flight::FirstFlightStart,
+    idle::{
+        IdleTimeout,
+        driver::{IdleDeadlineChanged, RefreshIdleTimeout},
+    },
     input::{InitialPathReceiver, LogicalPathInput, LogicalPathReceivingLimits},
     key_phase::KeyPhaseNumbers,
     keys::{HandshakeKeys, InitialKeys, OneRttKeys, PacketProtectionBackend},
@@ -43,7 +53,7 @@ use super::{
     loss_detection::driver::RecoveryLossDetection,
     parameters::{
         LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
-        PartSlots,
+        PartSlots, PeerTransportParameters,
     },
     pto::{
         ProbeTimeout,
@@ -54,14 +64,17 @@ use super::{
         driver::{BuildRecovery, ConnectionRecoveryFactory},
         pmtu_driver::StartPmtuTimer,
     },
-    spaces::driver::PacketNumbers,
+    spaces::{
+        ack_driver::{PathAckObligationsOf, StartAckTimer},
+        driver::PacketNumbers,
+    },
     state_choices::CryptoReceiveBufferOf,
 };
 
 impl<T, P, L> ConnectionPart<T, P, L> for Part
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ConnectionErrorsOf + ParametersOf<TransportParameterSpace> + 'static,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
@@ -73,6 +86,7 @@ where
                 HandshakeConfirmation,
                 AntiAmplificationFactor,
                 LocalTransportParameters<Part>,
+                PeerTransportParameters<TransportParameterSlots<P>>,
                 PartResumedParametersPolicy<Part, ResumedParametersPolicyOf<T>>,
                 InitialKeys<T::Crypto>,
                 HandshakeKeys<T::Crypto>,
@@ -91,17 +105,28 @@ where
                 PeerHandshakeConnectionId,
                 ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>,
                 RecoveryThresholds,
+                CloseReasonRecord<CloseCauseOf<T, P>>,
+                IdleTimeout<InstantOf<T>>,
             ],
             HNil,
             HList![
                 ReactsTo<NodeStarted<kind::Connection<T, P>>, ConfigurePreferredAddress<T, P>>,
                 ReactsTo<NodeEnding<kind::LinkPath<T, P>>, kind::ReleaseLinkEntry<T, P>>,
+                ReactsTo<IdleDeadlineChanged, RefreshIdleTimeout<T>>,
             ],
         >,
         Share<kind::LinkEntry<T, P>, HList![LinkClone<T::Link>, LinkFacts, AntiAmplification]>,
         Share<
             kind::LogicalPath<T, P>,
-            HList![LogicalPathInput<T::Link, T::Receiver>, ConnectionIdsOf<T>, KeyPhaseNumbers, PacketNumbers],
+            HList![
+                LogicalPathInput<T::Link, T::Receiver>,
+                ConnectionIdsOf<T>,
+                KeyPhaseNumbers,
+                PacketNumbers,
+                PathAckObligationsOf<T>,
+            ],
+            HNil,
+            HList![ReactsTo<NodeStarted<kind::LogicalPath<T, P>>, StartAckTimer<T>>],
         >,
         Share<
             kind::LinkPath<T, P>,

@@ -11,6 +11,7 @@
 //! of its frames, until it is acknowledged, or declared lost and its
 //! retention ended.
 
+pub(super) mod ack_driver;
 pub(super) mod driver;
 
 use crate::v1::common_choices::V1Choices;

@@ -50,6 +50,7 @@ where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
@@ -73,6 +74,7 @@ where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {

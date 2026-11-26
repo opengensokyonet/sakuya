@@ -123,6 +123,8 @@ harness!(server: [HNil], client: [HNil]);
 
 // ---- the tests ----
 
+#[path = "handshake/driver_ack_timer.rs"]
+mod driver_ack_timer;
 #[path = "handshake/driver_connection_ids.rs"]
 mod driver_connection_ids;
 #[path = "handshake/driver_part.rs"]

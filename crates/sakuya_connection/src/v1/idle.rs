@@ -1,5 +1,7 @@
 //! The idle timeout of a connection (RFC 9000 §10.1).
 
+pub(super) mod driver;
+
 use core::{ops::Add, time::Duration};
 
 /// When the connection ends silently for having been idle.
@@ -22,6 +24,7 @@ pub struct IdleTimeout<I> {
     probe_timeout: Duration,
     restarted_at: Option<I>,
     sent_since_received: bool,
+    armed: Option<I>,
 }
 
 impl<I: Ord + Copy + Add<Duration, Output = I>> IdleTimeout<I> {
@@ -34,6 +37,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I>> IdleTimeout<I> {
             probe_timeout: Duration::ZERO,
             restarted_at: None,
             sent_since_received: false,
+            armed: None,
         }
     }
 

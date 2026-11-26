@@ -1,11 +1,15 @@
 //! Construct each part's local transport parameters and resumption policy.
 
+use frunk_core::hlist::HNil;
 use nitori_driver::{
     component::{ArgsOf, Component, PartList},
     id::Numbered,
     need::{Pos, View},
 };
-use sakuya_wire_v1::{parameters::ParametersPart, transport_parameters::TransportParameterSpace};
+use sakuya_wire_v1::{
+    parameters::{ParametersOf, ParametersPart},
+    transport_parameters::{TransportParameterSlots, TransportParameterSpace},
+};
 
 use crate::{
     clock::ConnectionChoices,
@@ -13,9 +17,12 @@ use crate::{
     part::{ConnectionPart, DriverPart},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
+    v1::{Choices, DriverConnectionArgs, Part},
 };
 
-use super::{LocalTransportParameters, PartResumedParametersPolicy, PartSlots};
+use super::{
+    LocalTransportParameters, PartResumedParametersPolicy, PartSlots, PeerTransportParameters,
+};
 
 /// The settings a part's construction arguments give its parameter components.
 pub trait LocalTransportParametersArgs<O: ParametersPart<TransportParameterSpace>> {
@@ -32,6 +39,9 @@ pub trait LocalTransportParametersArgs<O: ParametersPart<TransportParameterSpace
 mod number {
     use core::marker::PhantomData;
     use nitori_driver::id::Numbered;
+
+    #[derive(Numbered)]
+    pub struct PeerTransportParameters;
 
     #[derive(Numbered)]
     pub struct PartResumedParametersPolicy<P>(PhantomData<fn() -> P>);
@@ -108,5 +118,39 @@ where
     L: PartList<L>,
     O: ConnectionPart<T, P, L> + ParametersPart<TransportParameterSpace> + 'static,
     O::Args: LocalTransportParametersArgs<O>,
+{
+}
+
+impl<S> Numbered for PeerTransportParameters<S> {
+    type Number = <number::PeerTransportParameters as Numbered>::Number;
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for PeerTransportParameters<TransportParameterSlots<P>>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + ParametersOf<TransportParameterSpace> + 'static,
+    TransportParameterSlots<P>: 'static,
+    L: PartList<L>,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+    fn build<I: Pos>(
+        _: &mut ConnectionStartOf<T, P>,
+        _: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, HNil, I>,
+    ) -> Self {
+        Self::NotYet
+    }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for PeerTransportParameters<TransportParameterSlots<P>>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + ParametersOf<TransportParameterSpace> + 'static,
+    TransportParameterSlots<P>: 'static,
+    L: PartList<L>,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }

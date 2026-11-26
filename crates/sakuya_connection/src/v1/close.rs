@@ -12,6 +12,8 @@
 //! reason, not the frames. The end of a link that leaves the connection no
 //! link path is this endpoint's reason too, and becomes no close: the
 //! connection ends at once, with nothing sent.
+mod driver;
+
 use bytes::Bytes;
 use core::{error::Error, fmt};
 use kasen_handshake::{alert::CallsForAlert, engine::HandshakeError};
