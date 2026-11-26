@@ -45,7 +45,7 @@ where
     type Number = <number::PartResumedParametersPolicy<P> as Numbered>::Number;
 }
 
-impl<O, T, P, L> Component<DriverPart<O, T, P>, L, kind::Connection<T, P>>
+impl<O, T, P, L> nitori_driver::component::Build<DriverPart<O, T, P>, L, kind::Connection<T, P>>
     for LocalTransportParameters<O>
 where
     T: ConnectionChoices,
@@ -65,6 +65,17 @@ where
 }
 
 impl<O, T, P, L> Component<DriverPart<O, T, P>, L, kind::Connection<T, P>>
+    for LocalTransportParameters<O>
+where
+    T: ConnectionChoices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    O: ConnectionPart<T, P, L> + ParametersPart<TransportParameterSpace> + 'static,
+    O::Args: LocalTransportParametersArgs<O>,
+{
+}
+
+impl<O, T, P, L> nitori_driver::component::Build<DriverPart<O, T, P>, L, kind::Connection<T, P>>
     for PartResumedParametersPolicy<
         O,
         <O::Args as LocalTransportParametersArgs<O>>::ResumedParametersPolicy,
@@ -84,4 +95,18 @@ where
     ) -> Self {
         Self::new(own.resumed_parameters_policy())
     }
+}
+
+impl<O, T, P, L> Component<DriverPart<O, T, P>, L, kind::Connection<T, P>>
+    for PartResumedParametersPolicy<
+        O,
+        <O::Args as LocalTransportParametersArgs<O>>::ResumedParametersPolicy,
+    >
+where
+    T: ConnectionChoices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    O: ConnectionPart<T, P, L> + ParametersPart<TransportParameterSpace> + 'static,
+    O::Args: LocalTransportParametersArgs<O>,
+{
 }

@@ -107,7 +107,7 @@ struct Work {
     reset_to: Option<Duration>,
 }
 
-impl<L: PartList<L>> Component<TestPart, L, Root> for Work {
+impl<L: PartList<L>> nitori_driver::component::Build<TestPart, L, Root> for Work {
     fn build<P: Pos>(
         _: &mut (),
         reset_to: &Option<Duration>,
@@ -120,7 +120,9 @@ impl<L: PartList<L>> Component<TestPart, L, Root> for Work {
             reset_to: *reset_to,
         }
     }
+}
 
+impl<L: PartList<L>> Component<TestPart, L, Root> for Work {
     fn wake<P: Pos>(view: ComponentView<'_, Self, HNil, P>) {
         let hlist_pat![work] = view;
         work.events.push(Event::Ordinary);
@@ -131,7 +133,7 @@ type Table = TimerTable<TestClock, ConnectionPriority>;
 
 #[derive(Numbered)]
 struct ReceivePacket;
-impl<L: PartList<L>> Component<TestPart, L, Root> for ReceivePacket {
+impl<L: PartList<L>> nitori_driver::component::Build<TestPart, L, Root> for ReceivePacket {
     fn build<P: Pos>(
         _: &mut (),
         _: &Option<Duration>,
@@ -140,7 +142,9 @@ impl<L: PartList<L>> Component<TestPart, L, Root> for ReceivePacket {
     ) -> Self {
         Self
     }
+}
 
+impl<L: PartList<L>> Component<TestPart, L, Root> for ReceivePacket {
     type Needs = HList![Mut<Work>, Mut<Table>, WakerOf<Alarm>];
 
     fn wake<P: Pos>(view: ComponentView<'_, Self, Self::Needs, P>) {
@@ -156,7 +160,7 @@ impl<L: PartList<L>> Component<TestPart, L, Root> for ReceivePacket {
 
 #[derive(Numbered)]
 struct Alarm;
-impl<L: PartList<L>> Component<TestPart, L, Root> for Alarm {
+impl<L: PartList<L>> nitori_driver::component::Build<TestPart, L, Root> for Alarm {
     fn build<P: Pos>(
         _: &mut (),
         _: &Option<Duration>,
@@ -165,7 +169,9 @@ impl<L: PartList<L>> Component<TestPart, L, Root> for Alarm {
     ) -> Self {
         Self
     }
+}
 
+impl<L: PartList<L>> Component<TestPart, L, Root> for Alarm {
     type Needs = HList![Mut<Work>, Clock<TestClock>];
 
     fn wake<P: Pos>(view: ComponentView<'_, Self, Self::Needs, P>) {

@@ -274,7 +274,9 @@ impl Name for Recovery {
 /// Logs its node's build and end, with the reason.
 #[derive(Numbered)]
 pub struct Logged<K>(PhantomData<fn() -> K>);
-impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>> Component<BasePart, L, K> for Logged<K> {
+impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>>
+    nitori_driver::component::Build<BasePart, L, K> for Logged<K>
+{
     fn build<P: Pos>(
         _: &mut K::Start,
         _: &(),
@@ -284,6 +286,9 @@ impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>> Component<BasePart, L
         put(format!("build {}", K::NAME));
         Self(PhantomData)
     }
+}
+
+impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>> Component<BasePart, L, K> for Logged<K> {
     fn end<P: Pos>(_: ComponentView<'_, Self, Self::Needs, P>, cause: EndCause<'_, K::EndReason>) {
         let cause = match cause {
             EndCause::Reason(reason) => format!("{reason:?}"),
@@ -297,7 +302,7 @@ impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>> Component<BasePart, L
 /// On an entry: notes the tag of the link the entry takes.
 #[derive(Numbered)]
 pub struct EntryStartNote;
-impl<L: PartList<L>> Component<BasePart, L, Entry> for EntryStartNote {
+impl<L: PartList<L>> nitori_driver::component::Build<BasePart, L, Entry> for EntryStartNote {
     fn build<P: Pos>(
         start: &mut Option<TestLink>,
         _: &(),
@@ -309,10 +314,12 @@ impl<L: PartList<L>> Component<BasePart, L, Entry> for EntryStartNote {
     }
 }
 
+impl<L: PartList<L>> Component<BasePart, L, Entry> for EntryStartNote {}
+
 /// On a link path: notes the role and the flag of its start.
 #[derive(Numbered)]
 pub struct PathStartNote;
-impl<L: PartList<L>> Component<BasePart, L, LinkPath> for PathStartNote {
+impl<L: PartList<L>> nitori_driver::component::Build<BasePart, L, LinkPath> for PathStartNote {
     fn build<P: Pos>(
         start: &mut Start,
         _: &(),
@@ -327,10 +334,12 @@ impl<L: PartList<L>> Component<BasePart, L, LinkPath> for PathStartNote {
     }
 }
 
+impl<L: PartList<L>> Component<BasePart, L, LinkPath> for PathStartNote {}
+
 /// On a recovery layer: notes its starting RTT and the link from its entry.
 #[derive(Numbered)]
 pub struct RecoveryStartNote;
-impl<L: PartList<L>> Component<BasePart, L, Recovery> for RecoveryStartNote {
+impl<L: PartList<L>> nitori_driver::component::Build<BasePart, L, Recovery> for RecoveryStartNote {
     type BuildNeeds = HList![
         At<LinkPathRole<Duration>, HList![OwnKey<Id>]>,
         At<
@@ -338,7 +347,6 @@ impl<L: PartList<L>> Component<BasePart, L, Recovery> for RecoveryStartNote {
             HList![Under<HandshakeConfirmation, HList![OwnKey<Id>, Ref<LinkClone<TestLink>>]>],
         >,
     ];
-
     fn build<P: Pos>(
         start: &mut RecoveryStart,
         _: &(),
@@ -356,6 +364,8 @@ impl<L: PartList<L>> Component<BasePart, L, Recovery> for RecoveryStartNote {
         Self
     }
 }
+
+impl<L: PartList<L>> Component<BasePart, L, Recovery> for RecoveryStartNote {}
 
 // ---------------------------------------------------------------- the part
 

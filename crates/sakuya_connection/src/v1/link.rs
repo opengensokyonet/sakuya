@@ -27,7 +27,7 @@ impl<Lk> Numbered for LinkClone<Lk> {
     type Number = <number::LinkClone as Numbered>::Number;
 }
 
-impl<O, L, T, P> Component<O, L, kind::LinkEntry<T, P>> for LinkClone<T::Link>
+impl<O, L, T, P> nitori_driver::component::Build<O, L, kind::LinkEntry<T, P>> for LinkClone<T::Link>
 where
     O: Part<L>,
     L: PartList<L>,
@@ -42,6 +42,15 @@ where
     ) -> Self {
         Self(link.take().expect("the entry takes its link clone once"))
     }
+}
+
+impl<O, L, T, P> Component<O, L, kind::LinkEntry<T, P>> for LinkClone<T::Link>
+where
+    O: Part<L>,
+    L: PartList<L>,
+    T: ConnectionChoices,
+    P: LogicalPathKeys + 'static,
+{
 }
 
 /// What the connection knows about a logical link.

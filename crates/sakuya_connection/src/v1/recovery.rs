@@ -17,6 +17,8 @@
 //! [`LendCongestion`]: the fixed code takes the factory and this link
 //! path's part, gives the other link paths read only as
 //! [`OtherCongestionParts`], and uses what is lent.
+pub(super) mod driver;
+
 use crate::send_strategy::DatagramLimits;
 use crate::share::{FindArgs, LogicalPathKeys, PartList};
 use crate::v1::common_choices::V1Choices;
@@ -282,7 +284,7 @@ impl<I> Numbered for LinkPathCongestionState<I> {
     type Number = <number::LinkPathCongestionState as Numbered>::Number;
 }
 
-impl<O, L, T, Parts> driver_component::Component<O, L, kind::Recovery<T, Parts>>
+impl<O, L, T, Parts> driver_component::Build<O, L, kind::Recovery<T, Parts>>
     for LinkPathCongestionState<InstantOf<T>>
 where
     O: driver_component::Part<L>,
@@ -298,6 +300,16 @@ where
     ) -> Self {
         Self::new()
     }
+}
+
+impl<O, L, T, Parts> driver_component::Component<O, L, kind::Recovery<T, Parts>>
+    for LinkPathCongestionState<InstantOf<T>>
+where
+    O: driver_component::Part<L>,
+    L: driver_component::PartList<L>,
+    T: ConnectionChoices,
+    Parts: LogicalPathKeys + 'static,
+{
 }
 
 // ---- lending ----

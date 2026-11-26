@@ -78,7 +78,7 @@ impl<X> Numbered for DatagramQueuesRemains<X> {
     type Number = <number::DatagramQueuesRemains as Numbered>::Number;
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for DatagramQueuesConfig<DatagramQueuesConfigOf<T>>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
@@ -96,6 +96,15 @@ where
 }
 
 impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for DatagramQueuesConfig<DatagramQueuesConfigOf<T>>
+where
+    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for DatagramQueuesRemainsOf<T>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
@@ -110,4 +119,13 @@ where
     ) -> Self {
         Self::default()
     }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for DatagramQueuesRemainsOf<T>
+where
+    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
 }

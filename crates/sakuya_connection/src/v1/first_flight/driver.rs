@@ -62,7 +62,7 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> Numbered for LogicalPathInput
     type Number = <number::LogicalPathInput as Numbered>::Number;
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for InitialKeys<T::Crypto>
 where
     T: Choices,
@@ -84,6 +84,15 @@ where
 }
 
 impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for InitialKeys<T::Crypto>
+where
+    T: Choices,
+    P: LogicalPathKeys + FindPartStart<Part, T, P> + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for CryptoReceiver<CryptoReceiveBufferOf<T>>
 where
     T: Choices,
@@ -105,6 +114,15 @@ where
 }
 
 impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for CryptoReceiver<CryptoReceiveBufferOf<T>>
+where
+    T: Choices,
+    P: LogicalPathKeys + FindPartStart<Part, T, P> + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for InitialPathReceiver<T::Receiver>
 where
     T: Choices,
@@ -121,7 +139,17 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for FirstFlightStart<T>
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for InitialPathReceiver<T::Receiver>
+where
+    T: Choices,
+    P: LogicalPathKeys + FindPartStart<Part, T, P> + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for FirstFlightStart<T>
 where
     T: Choices,
     P: LogicalPathKeys + FindPartStart<Part, T, P> + 'static,
@@ -140,7 +168,15 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for FirstFlightStart<T>
+where
+    T: Choices,
+    P: LogicalPathKeys + FindPartStart<Part, T, P> + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for LogicalPathReceivingLimits
 where
     T: Choices,
@@ -160,7 +196,16 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>>
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for LogicalPathReceivingLimits
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>>
     for LogicalPathInput<T::Link, T::Receiver>
 where
     T: Choices,
@@ -172,7 +217,6 @@ where
         Ref<LogicalPathReceivingLimits>,
         Mut<FirstFlightStart<T>>
     ];
-
     fn build<I: Pos>(
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
@@ -183,7 +227,17 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for FirstLinkStart
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>>
+    for LogicalPathInput<T::Link, T::Receiver>
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for FirstLinkStart
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -199,14 +253,22 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LinkEntry<T, P>> for LinkFacts
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for FirstLinkStart
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::LinkEntry<T, P>>
+    for LinkFacts
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
 {
     type BuildNeeds = HList![Mut<FirstLinkStart>];
-
     fn build<I: Pos>(
         _: &mut Option<T::Link>,
         _: &DriverConnectionArgs<T, P>,
@@ -219,14 +281,22 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LinkEntry<T, P>> for AntiAmplification
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LinkEntry<T, P>> for LinkFacts
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::LinkEntry<T, P>>
+    for AntiAmplification
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
 {
     type BuildNeeds = HList![Ref<AntiAmplificationFactor>, Mut<FirstFlightStart<T>>];
-
     fn build<I: Pos>(
         _: &mut Option<T::Link>,
         _: &DriverConnectionArgs<T, P>,
@@ -235,4 +305,12 @@ where
     ) -> Self {
         Self::with_received(*factor, first_flight.take_received_bytes())
     }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LinkEntry<T, P>> for AntiAmplification
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    L: PartList<L>,
+{
 }

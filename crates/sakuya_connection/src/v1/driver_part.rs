@@ -2,7 +2,7 @@
 
 use frunk_core::{HList, hlist::HNil};
 use nitori_driver::{
-    component::{ArgsOf, Component, PartList},
+    component::{ArgsOf, Component, Constructors, Group, One, PartList},
     need::{Pos, View},
     react::{NodeEnding, NodeStarted, ReactsTo},
     structure::Share,
@@ -39,7 +39,10 @@ use super::{
         LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
         PartSlots,
     },
-    recovery::LinkPathCongestionState,
+    recovery::{
+        LinkPathCongestionState, RecoveryFactoryOf,
+        driver::{BuildRecovery, ConnectionRecoveryFactory},
+    },
     state_choices::CryptoReceiveBufferOf,
 };
 
@@ -68,6 +71,7 @@ impl<T: Choices, P: LogicalPathKeys + 'static, L> ConnectionPart<T, P, L> for Pa
                 DestinationConnectionIdConfig<DestinationConnectionIdConfigOf<T>>,
                 InitialDestinationConnectionIds,
                 PeerHandshakeConnectionId,
+                ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>,
             ],
             HNil,
             HList![
@@ -83,15 +87,18 @@ impl<T: Choices, P: LogicalPathKeys + 'static, L> ConnectionPart<T, P, L> for Pa
         Share<kind::LinkPath<T, P>, HList![LinkPathRole<InstantOf<T>>]>,
         Share<
             kind::Recovery<T, P>,
-            HList![
-                LinkPathCongestionState<InstantOf<T>>,
-                LinkPathEcnState<InstantOf<T>>
-            ],
+            Constructors<
+                HList![
+                    Group<BuildRecovery<T, P>>,
+                    One<LinkPathCongestionState<InstantOf<T>>>,
+                    One<LinkPathEcnState<InstantOf<T>>>,
+                ],
+            >,
         >,
     ];
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for AntiAmplificationFactor
 where
     T: Choices,
@@ -106,6 +113,15 @@ where
     ) -> Self {
         own.common.anti_amplification
     }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for AntiAmplificationFactor
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
 }
 
 impl<T: Choices, P: LogicalPathKeys> LocalTransportParametersArgs<Part>

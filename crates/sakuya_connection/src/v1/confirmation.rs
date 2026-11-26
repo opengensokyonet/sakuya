@@ -45,7 +45,8 @@ impl HandshakeConfirmation {
     }
 }
 
-impl<O, L, T, Parts> Component<O, L, kind::Connection<T, Parts>> for HandshakeConfirmation
+impl<O, L, T, Parts> nitori_driver::component::Build<O, L, kind::Connection<T, Parts>>
+    for HandshakeConfirmation
 where
     O: Part<L>,
     L: PartList<L>,
@@ -60,4 +61,13 @@ where
     ) -> Self {
         Self::NotConfirmed
     }
+}
+
+impl<O, L, T, Parts> Component<O, L, kind::Connection<T, Parts>> for HandshakeConfirmation
+where
+    O: Part<L>,
+    L: PartList<L>,
+    T: ConnectionChoices,
+    Parts: LogicalPathKeys + PartStarts<T, Parts> + 'static,
+{
 }

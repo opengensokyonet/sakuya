@@ -40,8 +40,34 @@ impl<B> Numbered for PacketProtectionBackend<B> {
     type Number = <numbers::PacketProtectionBackend as Numbered>::Number;
 }
 
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for HandshakeKeys<T::Crypto>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
+    fn build<I: Pos>(
+        _: &mut ConnectionStartOf<T, P>,
+        _: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        Self::NotYet
+    }
+}
+
 impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for HandshakeKeys<T::Crypto>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for OneRttKeys<T::Crypto, InstantOf<T>>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -64,17 +90,9 @@ where
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
 {
-    fn build<I: Pos>(
-        _: &mut ConnectionStartOf<T, P>,
-        _: &DriverConnectionArgs<T, P>,
-        _: &ArgsOf<L>,
-        _: View<'_, Self::BuildNeeds, I>,
-    ) -> Self {
-        Self::NotYet
-    }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for PacketProtectionBackend<T::Crypto>
 where
     T: Choices,
@@ -91,7 +109,17 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for AeadUsage
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for PacketProtectionBackend<T::Crypto>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for AeadUsage
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -107,7 +135,16 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>> for KeyPhaseNumbers
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for AeadUsage
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>>
+    for KeyPhaseNumbers
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
@@ -121,4 +158,12 @@ where
     ) -> Self {
         Self::new()
     }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>> for KeyPhaseNumbers
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    L: PartList<L>,
+{
 }

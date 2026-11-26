@@ -64,7 +64,8 @@ impl<I> AtTarget for LinkPathRole<I> {
     type Count = ExactlyOne;
 }
 
-impl<O, L, T, P> Component<O, L, kind::LinkPath<T, P>> for LinkPathRole<InstantOf<T>>
+impl<O, L, T, P> nitori_driver::component::Build<O, L, kind::LinkPath<T, P>>
+    for LinkPathRole<InstantOf<T>>
 where
     O: Part<L>,
     L: PartList<L>,
@@ -79,6 +80,15 @@ where
     ) -> Self {
         start.role
     }
+}
+
+impl<O, L, T, P> Component<O, L, kind::LinkPath<T, P>> for LinkPathRole<InstantOf<T>>
+where
+    O: Part<L>,
+    L: PartList<L>,
+    T: ConnectionChoices,
+    P: LogicalPathKeys + 'static,
+{
 }
 
 impl<I: Copy> LinkPathRole<I> {

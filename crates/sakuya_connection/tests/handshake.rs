@@ -127,6 +127,8 @@ harness!(server: [HNil], client: [HNil]);
 mod driver_connection_ids;
 #[path = "handshake/driver_part.rs"]
 mod driver_part;
+#[path = "handshake/driver_recovery.rs"]
+mod driver_recovery;
 #[path = "handshake/driver_start.rs"]
 mod driver_start;
 

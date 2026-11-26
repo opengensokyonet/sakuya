@@ -53,7 +53,7 @@ impl<D, Lo> Numbered for ConnectionIds<D, Lo> {
     type Number = <number::ConnectionIds as Numbered>::Number;
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for FirstLocalConnectionId
 where
     T: Choices,
@@ -71,6 +71,15 @@ where
 }
 
 impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for FirstLocalConnectionId
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for LocalConnectionIdIssuer<T::ConnectionIdIssuer>
 where
     T: Choices,
@@ -88,6 +97,15 @@ where
             .local_connection_id_issuer
             .moved()
     }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for LocalConnectionIdIssuer<T::ConnectionIdIssuer>
+where
+    T: Choices,
+    P: LogicalPathKeys + FindPartStart<Part, T, P> + 'static,
+    L: PartList<L>,
+{
 }
 
 /// Settle the preferred address once the root's parameters and issuer exist.
@@ -112,7 +130,7 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for DestinationConnectionIdConfig<DestinationConnectionIdConfigOf<T>>
 where
     T: Choices,
@@ -130,6 +148,15 @@ where
 }
 
 impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for DestinationConnectionIdConfig<DestinationConnectionIdConfigOf<T>>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for InitialDestinationConnectionIds
 where
     T: Choices,
@@ -150,6 +177,15 @@ where
 }
 
 impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for InitialDestinationConnectionIds
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for PeerHandshakeConnectionId
 where
     T: Choices,
@@ -166,7 +202,17 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>> for ConnectionIdsOf<T>
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for PeerHandshakeConnectionId
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>>
+    for ConnectionIdsOf<T>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
@@ -181,7 +227,6 @@ where
         Mut<FirstFlightStart<T>>,
         Mut<PeerHandshakeConnectionId>,
     ];
-
     fn build<I: Pos>(
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
@@ -208,4 +253,12 @@ where
         }
         ids
     }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>> for ConnectionIdsOf<T>
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    L: PartList<L>,
+{
 }

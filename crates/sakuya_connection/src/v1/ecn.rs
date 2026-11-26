@@ -448,7 +448,7 @@ impl<I> Numbered for LinkPathEcnState<I> {
     type Number = <number::LinkPathEcnState as Numbered>::Number;
 }
 
-impl<O, L, T, Parts> driver_component::Component<O, L, kind::Recovery<T, Parts>>
+impl<O, L, T, Parts> driver_component::Build<O, L, kind::Recovery<T, Parts>>
     for LinkPathEcnState<InstantOf<T>>
 where
     O: driver_component::Part<L>,
@@ -464,6 +464,16 @@ where
     ) -> Self {
         Self::new()
     }
+}
+
+impl<O, L, T, Parts> driver_component::Component<O, L, kind::Recovery<T, Parts>>
+    for LinkPathEcnState<InstantOf<T>>
+where
+    O: driver_component::Part<L>,
+    L: driver_component::PartList<L>,
+    T: ConnectionChoices,
+    Parts: LogicalPathKeys + 'static,
+{
 }
 
 #[cfg(test)]
