@@ -5,6 +5,7 @@ use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{Pos, View},
+    react::ReactionPoint,
 };
 
 use crate::{
@@ -12,7 +13,10 @@ use crate::{
     part::DriverPart,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, FindPartStart, PartStarts, part_start},
-    v1::{Choices, Client, DriverConnectionArgs, Part, Side},
+    v1::{
+        Choices, Client, DriverConnectionArgs, Part, Side,
+        component_events::HandshakeDonePendingChanged,
+    },
 };
 
 use super::{ClientOnlyStart, ClientOnlyState, HandshakeDoneSource};
@@ -22,6 +26,16 @@ mod number {
     pub struct ClientOnlyState;
     #[derive(nitori_driver::id::Numbered)]
     pub struct HandshakeDoneSource;
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct HandshakeDonePendingChanged;
+}
+
+impl Numbered for HandshakeDonePendingChanged {
+    type Number = <number::HandshakeDonePendingChanged as Numbered>::Number;
+}
+
+impl ReactionPoint for HandshakeDonePendingChanged {
+    type Payload<'a> = ();
 }
 
 impl<Tk, Rp, Lc> Numbered for ClientOnlyState<Tk, Rp, Lc> {

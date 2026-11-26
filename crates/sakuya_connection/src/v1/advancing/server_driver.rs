@@ -6,6 +6,7 @@ use std::sync::Arc;
 use frunk_core::{HList, hlist_pat};
 use kasen_handshake::{
     message::MessageLimits,
+    schedule::Exporter,
     server::{
         engine::{
             FirstClientHello, Negotiated, ReadFirstClientHelloError, ServerHandshakeSteps,
@@ -17,7 +18,7 @@ use kasen_handshake::{
 };
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
-    call::{CallFamily, CallKind, Composition, LoanNeeds},
+    call::{CallFamily, CallKind, Composition, LoanHost, LoanNeeds},
     capability::{Contributed, EachPiece, PieceList, PiecesOf},
     need::{Cap, Clock, Mut, Ref, Requests},
     request::NodeRequest,
@@ -39,7 +40,8 @@ use crate::{
     start::{ConnectionStartOf, FindPartStart, part_start},
     v1::{
         Choices, CloseCauseOf, EventsOf, Part, Side,
-        application_handles::connection::ConnectionHandleStateOf,
+        address_token::ConnectionNewTokenIssuer,
+        application_handles::connection::{ConnectionHandleStateOf, ServerHandshakeFacts},
         close::{CloseReasonRecord, LocalCloseCause},
         common_choices::{CommonSide, V1Choices},
         component_events::{
@@ -47,15 +49,19 @@ use crate::{
         },
         connection_ids::{
             FirstLocalConnectionId, InitialDestinationConnectionIds, PeerHandshakeConnectionId,
+            PeerOf,
         },
         error::{ConnectionError, V1ConnectionErrorOf},
         events::{ConnectionEventSink, EventInitiator, PacketEvents},
+        handshake_done::HandshakeDoneSource,
+        new_token::NewTokenSource,
         parameters::{
             LocalParameterResumers, LocalParameterWriters, LocalTransportParameters,
             PeerTransportParameters, ResumingParameters, WriteLocalParameters,
             check_initial_source,
         },
         receive::v1_error,
+        state_choices::StateSide,
     },
 };
 
@@ -63,6 +69,8 @@ use super::crypto_driver::{HandshakeCrypto, HandshakeNeeds};
 use super::keys_driver::{
     InstallHandshake, InstallZeroRttReceive, install_handshake, install_zero_rtt_receive,
 };
+use super::one_rtt_driver::{InstallOneRttSend, install_one_rtt_send};
+use super::server_finish_driver::{CompleteServer, complete_server};
 use super::{encode, read_peer, send_local, server_parameters};
 
 type Tls<T> = <<T as V1Choices>::Side as Side>::Tls;
@@ -82,7 +90,7 @@ type Record<T, P> = Mut<CloseReasonRecord<CloseCauseOf<T, P>>>;
 type Root<T, P> = kind::Connection<T, P>;
 type Establish<T, P> = Requests<NodeRequest<Root<T, P>, Root<T, P>>>;
 
-type Rest<T, P, Q> = HList![
+type Rest<T, P, Q, Ti> = HList![
     Local,
     Writers<Q>,
     Resumers<Q>,
@@ -97,15 +105,18 @@ type Rest<T, P, Q> = HList![
     InstallZeroRttReceive<T, P>,
     Mut<ConnectionHandleStateOf<T, P>>,
     Establish<T, P>,
+    InstallOneRttSend<T, P>,
+    CompleteServer<T, P, Ti>,
 ];
 
-impl<W, T, P, Q, I, Ja, Target> ServerTransport<Target>
-    for HandshakeCrypto<W, T, P, Rest<T, P, Q>, I, (Ja,)>
+impl<W, T, P, Q, I, Ja, Ti, Target> ServerTransport<Target>
+    for HandshakeCrypto<W, T, P, Rest<T, P, Q, Ti>, I, (Ja,)>
 where
     W: CallFamily<Q = Q>,
-    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<T, Rest<T, P, Q>>>,
+    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<T, Rest<T, P, Q, Ti>>>,
     Q: Composition + PieceList<LocalParameterWriters> + PieceList<LocalParameterResumers>,
     T: Choices,
+    Ti: 'static,
     P: LogicalPathKeys + FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
     ConnectionErrorOf<P>: 'static,
     P::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, I>,
@@ -179,24 +190,36 @@ where
     }
 }
 
-/// Read the ClientHello if needed and write the ServerHello in an integration fixture.
+/// Advance the server's handshake through the connection driver.
 #[call]
 #[allow(clippy::type_complexity)]
-pub async fn write_server_hello<W, T, P, I, Ja>(
+pub async fn run_server_handshake<W, T, P, I, Ja, Ti>(
     host: &mut impl LentAccess<Family = W>,
     tls: Tls<T>,
     first: Option<FirstClientHello>,
     limits: MessageLimits,
 ) where
-    W: CallFamily<C = WriteServerHello<T, P, I, Ja>, K = kind::Connection<T, P>>,
-    <W as CallFamily>::Q: PieceList<LocalParameterWriters> + PieceList<LocalParameterResumers>,
+    W: CallFamily<C = RunServerHandshake<T, P, I, Ja, Ti>, K = kind::Connection<T, P>>,
+    <W as CallFamily>::Q: Composition<Priority = kind::ConnectionPriority>
+        + PieceList<LocalParameterWriters>
+        + PieceList<LocalParameterResumers>,
     T: Choices,
-    Tls<T>: ServerHandshakeSteps<AlertError = <T::Side as CommonSide>::AlertError> + 'static,
-    T::Side: CommonSide<LayerSelection = SelectedTarget<<Tls<T> as ServerHandshakeSteps>::Target>>,
+    Tls<T>: ServerHandshakeSteps<
+            AlertError = <T::Side as CommonSide>::AlertError,
+            Crypto: 'static,
+            Target: 'static,
+        > + 'static,
+    T::Side: CommonSide<
+            LayerSelection = SelectedTarget<<Tls<T> as ServerHandshakeSteps>::Target>,
+            HandshakeFacts = ServerHandshakeFacts<<Tls<T> as ServerHandshakeSteps>::Target>,
+            Exporter = Exporter<<Tls<T> as ServerHandshakeSteps>::Crypto>,
+        > + Side<Own = HandshakeDoneSource>
+        + StateSide<NewTokens = NewTokenSource<Ti>>,
     <T::Side as CommonSide>::AlertError: From<ReadFirstClientHelloError>,
     P: LogicalPathKeys + FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
     I: 'static,
     Ja: 'static,
+    Ti: ConnectionNewTokenIssuer<PeerOf<T>> + 'static,
     ConnectionErrorOf<P>: 'static,
     P::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, I>,
     TransportParameterSlots<P>: Selector<Option<InitialSourceConnectionId>, Ja> + 'static,
@@ -206,68 +229,113 @@ pub async fn write_server_hello<W, T, P, I, Ja>(
         EachPiece<LocalParameterResumers, ResumingParameters<'s>>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {
-    let hello = {
-        let mut engine =
-            host.compose(HandshakeCrypto::<W, T, P, Rest<T, P, W::Q>, I, (Ja,)>::new());
-        async {
+    type Engine<W, T, P, I, Ja, Ti> =
+        HandshakeCrypto<W, T, P, Rest<T, P, <W as CallFamily>::Q, Ti>, I, (Ja,)>;
+    let result = async {
+        let (written, state) = {
+            let mut engine = host.compose(Engine::<W, T, P, I, Ja, Ti>::new());
             let first = match first {
                 Some(first) => first,
                 None => read_first_client_hello(&mut engine, limits)
                     .await
                     .map_err(|error| error.map(Into::into, core::convert::identity))?,
             };
-            tls.write_server_hello(first, &mut engine).await
-        }
+            tls.write_server_hello(first, &mut engine).await?
+        };
+        let aead = written.aead;
+        let established = host.with(|mut driver| {
+            let needs = driver.needs();
+            needs
+                .take::<Mut<ConnectionHandleStateOf<T, P>>, _>()
+                .keep_selection(written.selected);
+            install_handshake::<T, P, _>(
+                needs.take::<InstallHandshake<T, P>, _>(),
+                aead,
+                &written.secrets,
+            );
+            install_zero_rtt_receive::<T, P, _>(
+                needs.take::<InstallZeroRttReceive<T, P>, _>(),
+                aead,
+                written.zero_rtt,
+            );
+            needs.take::<Establish<T, P>, _>().push(NodeRequest::new(
+                KeyAddress::here(),
+                kind::ConnectionRequest::AddEstablished,
+            ));
+            driver.settle(kind::ConnectionPriority::Normal)
+        });
+        established.await;
+
+        let (send, state) = Tls::<T>::write_server_finished(
+            state,
+            &mut host.compose(Engine::<W, T, P, I, Ja, Ti>::new()),
+        )
+        .await?;
+        host.with(|mut driver| {
+            install_one_rtt_send::<T, P, _>(
+                driver.needs().take::<InstallOneRttSend<T, P>, _>(),
+                aead,
+                send,
+            );
+        });
+        let (completed, state) = Tls::<T>::read_client_finished(
+            state,
+            &mut host.compose(Engine::<W, T, P, I, Ja, Ti>::new()),
+        )
+        .await?;
+        host.with(|mut driver| {
+            complete_server::<T, P, Ti, Tls<T>, _>(
+                driver.needs().take::<CompleteServer<T, P, Ti>, _>(),
+                completed,
+            );
+        });
+        Tls::<T>::write_tickets(
+            state,
+            &mut host.compose(Engine::<W, T, P, I, Ja, Ti>::new()),
+        )
         .await
-    };
-    host.with(|mut driver| {
-        let needs = driver.needs();
-        match hello {
-            Ok((written, _)) => {
-                needs
-                    .take::<Mut<ConnectionHandleStateOf<T, P>>, _>()
-                    .keep_selection(written.selected);
-                install_handshake::<T, P, _>(
-                    needs.take::<InstallHandshake<T, P>, _>(),
-                    written.aead,
-                    &written.secrets,
-                );
-                install_zero_rtt_receive::<T, P, _>(
-                    needs.take::<InstallZeroRttReceive<T, P>, _>(),
-                    written.aead,
-                    written.zero_rtt,
-                );
-                needs.take::<Establish<T, P>, _>().push(NodeRequest::new(
-                    KeyAddress::here(),
-                    kind::ConnectionRequest::AddEstablished,
-                ));
+    }
+    .await;
+
+    if let Err(error) = result {
+        host.with(|mut driver| {
+            let needs = driver.needs();
+            let reason = CloseReason::Local(Arc::new(LocalCloseCause::Handshake(error)));
+            if needs.take::<Record<T, P>, _>().record(reason).is_some() {
+                needs.take::<Cap<CloseReasonWritten>, _>().fire(());
             }
-            Err(error) => {
-                let reason = CloseReason::Local(Arc::new(LocalCloseCause::Handshake(error)));
-                if needs.take::<Record<T, P>, _>().record(reason).is_some() {
-                    needs.take::<Cap<CloseReasonWritten>, _>().fire(());
-                }
-            }
-        }
-    });
+        });
+    }
 }
 
-impl<Q, T, P, I, Ja> CallKind<Q, kind::Connection<T, P>> for WriteServerHello<T, P, I, Ja>
+impl<Q, T, P, I, Ja, Ti> CallKind<Q, kind::Connection<T, P>> for RunServerHandshake<T, P, I, Ja, Ti>
 where
-    Q: Composition + PieceList<LocalParameterWriters> + PieceList<LocalParameterResumers>,
+    Q: Composition<Priority = kind::ConnectionPriority>
+        + PieceList<LocalParameterWriters>
+        + PieceList<LocalParameterResumers>,
     T: Choices,
-    Tls<T>: ServerHandshakeSteps<AlertError = <T::Side as CommonSide>::AlertError> + 'static,
-    T::Side: CommonSide<LayerSelection = SelectedTarget<<Tls<T> as ServerHandshakeSteps>::Target>>,
+    Tls<T>: ServerHandshakeSteps<
+            AlertError = <T::Side as CommonSide>::AlertError,
+            Crypto: 'static,
+            Target: 'static,
+        > + 'static,
+    T::Side: CommonSide<
+            LayerSelection = SelectedTarget<<Tls<T> as ServerHandshakeSteps>::Target>,
+            HandshakeFacts = ServerHandshakeFacts<<Tls<T> as ServerHandshakeSteps>::Target>,
+            Exporter = Exporter<<Tls<T> as ServerHandshakeSteps>::Crypto>,
+        > + Side<Own = HandshakeDoneSource>
+        + StateSide<NewTokens = NewTokenSource<Ti>>,
     <T::Side as CommonSide>::AlertError: From<ReadFirstClientHelloError>,
     P: LogicalPathKeys + FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
     I: 'static,
     Ja: 'static,
+    Ti: ConnectionNewTokenIssuer<PeerOf<T>> + 'static,
     ConnectionErrorOf<P>: 'static,
     P::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, I>,
     TransportParameterSlots<P>: Selector<Option<InitialSourceConnectionId>, Ja> + 'static,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {
-    type Needs = HandshakeNeeds<T, Rest<T, P, Q>>;
+    type Needs = HandshakeNeeds<T, Rest<T, P, Q, Ti>>;
     type Op = Self;
 
     fn start(start: &mut ConnectionStartOf<T, P>) -> Self {

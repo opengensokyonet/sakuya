@@ -20,7 +20,7 @@ use sakuya_connection::{
     start::PartStart,
     v1::{
         CloseCauseOf,
-        advancing::server_driver::WriteServerHello,
+        advancing::server_driver::RunServerHandshake,
         close::CloseReasonRecord,
         crypto::send::CryptoSender,
         first_flight::{FirstFlightReadState, read_first_flight},
@@ -45,7 +45,13 @@ type Next4<I> = Next2<Next2<I>>;
 type Next8<I> = Next4<Next4<I>>;
 // Only v1 supplies parameters; the initial source CID is slot 15.
 type InitialSource = Next8<Next4<Next2<There<Here>>>>;
-type ServerHello = WriteServerHello<ServerChoices, ProtocolParts, Here, InitialSource>;
+type ServerHello = RunServerHandshake<
+    ServerChoices,
+    ProtocolParts,
+    Here,
+    InitialSource,
+    common::TestNewTokenIssuer,
+>;
 
 impl<L> ConnectionPart<ServerChoices, ProtocolParts, L> for watch::Part {
     type Args = ();
@@ -182,7 +188,8 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         observe(&mut driver),
         (false, None, None, false, false, false)
     );
-    assert!(Outer::new().poll(&mut driver).is_pending());
+    let task = Outer::new();
+    assert!(task.poll(&mut driver).is_pending());
     assert_eq!(
         observe(&mut driver),
         (true, Some(server_id), Some(client_id), true, true, true)
@@ -193,4 +200,20 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         driver.operate::<Layer, HNil, _, _, _>(&layer, |_| ()),
         Ok(Some(()))
     );
+    assert!(task.poll(&mut driver).is_pending());
+    type ServerFinished = HList![
+        Ref<CryptoSender<CryptoSendBufferOf<ServerChoices>>>,
+        Ref<v1::keys::OneRttKeys<RingBackend, Duration>>,
+    ];
+    driver
+        .operate::<Root, ServerFinished, _, _, _>(
+            &KeyAddress::here(),
+            |hlist_pat![sender, keys]| {
+                assert!(sender.has_unsent(CryptoLevel::Handshake));
+                assert!(keys.send().is_some());
+                assert!(keys.receive().is_none());
+            },
+        )
+        .unwrap()
+        .unwrap();
 }

@@ -5,6 +5,7 @@ use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{Pos, View},
+    react::ReactionPoint,
 };
 
 use crate::{
@@ -12,7 +13,9 @@ use crate::{
     part::DriverPart,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, FindPartStart, PartStarts, part_start},
-    v1::{Choices, DriverConnectionArgs, Part, Server, Side},
+    v1::{
+        Choices, DriverConnectionArgs, Part, Server, Side, component_events::NewTokenPendingChanged,
+    },
 };
 
 use super::{NewTokenSource, NoNewTokens, ServerOnlyStart};
@@ -22,6 +25,16 @@ mod number {
     pub struct NewTokenSource;
     #[derive(nitori_driver::id::Numbered)]
     pub struct NoNewTokens;
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct NewTokenPendingChanged;
+}
+
+impl Numbered for NewTokenPendingChanged {
+    type Number = <number::NewTokenPendingChanged as Numbered>::Number;
+}
+
+impl ReactionPoint for NewTokenPendingChanged {
+    type Payload<'a> = ();
 }
 
 impl<Ti> Numbered for NewTokenSource<Ti> {

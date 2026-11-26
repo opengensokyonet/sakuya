@@ -19,7 +19,7 @@ use crate::{
         aead_usage::AeadUsage,
         component_events::{
             KeysDiscarded, KeysInstalled,
-            level::{Handshake, ZeroRtt},
+            level::{Handshake, OneRtt, ZeroRtt},
         },
         key_phase::KeyPhaseNumbers,
     },
@@ -38,6 +38,8 @@ mod numbers {
     pub struct ZeroRttKeysInstalled;
     #[derive(Numbered)]
     pub struct ZeroRttKeysDiscarded;
+    #[derive(Numbered)]
+    pub struct OneRttKeysInstalled;
     #[derive(Numbered)]
     pub struct OneRttKeys;
     #[derive(Numbered)]
@@ -65,6 +67,14 @@ impl Numbered for KeysDiscarded<ZeroRtt> {
 }
 
 impl ReactionPoint for KeysDiscarded<ZeroRtt> {
+    type Payload<'a> = ();
+}
+
+impl Numbered for KeysInstalled<OneRtt> {
+    type Number = <numbers::OneRttKeysInstalled as Numbered>::Number;
+}
+
+impl ReactionPoint for KeysInstalled<OneRtt> {
     type Payload<'a> = ();
 }
 
