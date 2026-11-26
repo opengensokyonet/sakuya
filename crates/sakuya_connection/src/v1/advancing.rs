@@ -173,6 +173,10 @@ use crate::{
 #[doc(hidden)]
 pub mod client_driver;
 #[cfg(feature = "test-util")]
+mod client_early_driver;
+#[cfg(feature = "test-util")]
+mod client_finish_driver;
+#[cfg(feature = "test-util")]
 mod crypto_driver;
 #[cfg(feature = "test-util")]
 mod keys_driver;

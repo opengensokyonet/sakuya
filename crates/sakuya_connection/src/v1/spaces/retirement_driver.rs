@@ -5,6 +5,7 @@ use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{Pos, View},
+    react::ReactionPoint,
 };
 
 use crate::{
@@ -12,8 +13,8 @@ use crate::{
     part::DriverPart,
     share::LogicalPathKeys,
     v1::{
-        Choices, DriverConnectionArgs, Part, space_retirement::PacketNumberSpaceRetirement,
-        zero_rtt_rejection::ZeroRttRejection,
+        Choices, DriverConnectionArgs, Part, component_events::ZeroRttRejected,
+        space_retirement::PacketNumberSpaceRetirement, zero_rtt_rejection::ZeroRttRejection,
     },
 };
 
@@ -22,6 +23,16 @@ mod number {
     pub struct PacketNumberSpaceRetirement;
     #[derive(nitori_driver::id::Numbered)]
     pub struct ZeroRttRejection;
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct ZeroRttRejected;
+}
+
+impl Numbered for ZeroRttRejected {
+    type Number = <number::ZeroRttRejected as Numbered>::Number;
+}
+
+impl ReactionPoint for ZeroRttRejected {
+    type Payload<'a> = ();
 }
 
 impl Numbered for PacketNumberSpaceRetirement {

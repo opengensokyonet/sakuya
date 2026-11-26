@@ -7,11 +7,13 @@ use bytes::Bytes;
 use frunk_core::{HList, hlist_pat};
 use kasen_handshake::{
     client::engine::{ClientHandshakeSteps, ClientTransport},
-    extension::OpaqueData,
+    engine::HandshakeError,
+    extension::{OpaqueData, alpn::ProtocolName},
+    schedule::Exporter,
 };
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
-    call::{CallFamily, CallKind, Composition, LoanNeeds},
+    call::{CallFamily, CallKind, Composition, LoanHost, LoanNeeds},
     capability::{Contributed, PieceList, PiecesOf},
     need::{Cap, Clock, Mut, Ref},
 };
@@ -36,6 +38,7 @@ use crate::{
     start::{ConnectionStartOf, FindPartStart, part_start},
     v1::{
         Choices, CloseCauseOf, EventsOf, Part, Side,
+        application_handles::connection::ClientHandshakeFacts,
         close::{CloseReasonRecord, LocalCloseCause},
         common_choices::{CommonSide, V1Choices},
         component_events::{
@@ -47,14 +50,18 @@ use crate::{
         error::{ConnectionError, V1ConnectionErrorOf},
         events::{ConnectionEventSink, EventInitiator, PacketEvents},
         parameters::{
-            LocalParameterWriters, LocalTransportParameters, PeerTransportParameters,
-            WriteLocalParameters, check_initial_source, check_server_destination,
+            AcceptedZeroRttParameters, LocalParameterWriters, LocalTransportParameters,
+            PeerTransportParameters, WriteLocalParameters, check_initial_source,
+            check_server_destination,
         },
         receive::v1_error,
     },
 };
 
+use super::client_early_driver::{StartClientEarly, start_client_early};
+use super::client_finish_driver::{CompleteClient, complete_client};
 use super::crypto_driver::{HandshakeCrypto, HandshakeNeeds};
+use super::keys_driver::{InstallHandshake, install_handshake};
 use super::{client_parameters, encode, read_peer, send_local};
 
 type Tls<T> = <<T as V1Choices>::Side as Side>::Tls;
@@ -84,6 +91,9 @@ type Rest<T, P, Q> = HList![
     Events<T, P>,
     Record<T, P>,
     Cap<CloseReasonWritten>,
+    StartClientEarly<T, P>,
+    InstallHandshake<T, P>,
+    CompleteClient<T, P>,
 ];
 
 impl<W, T, P, Q, I, Ja, Jo, Jr> ClientTransport
@@ -93,7 +103,7 @@ where
     W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<T, Rest<T, P, Q>>>,
     Q: Composition + PieceList<LocalParameterWriters>,
     T: Choices,
-    P: TransportParameterValueErrorsOf + 'static,
+    P: LogicalPathKeys + FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
     ConnectionErrorOf<P>: 'static,
     P::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, I>,
     TransportParameterSlots<P>: Selector<Option<InitialSourceConnectionId>, Ja>
@@ -167,22 +177,34 @@ where
     }
 }
 
-/// Write the first ClientHello in an integration fixture for the driver.
+/// Advance the client's handshake through the connection driver.
 #[call]
 #[allow(clippy::type_complexity)]
-pub async fn write_client_hello<W, T, P, I, Ja, Jo, Jr>(
+pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Check>(
     host: &mut impl LentAccess<Family = W>,
     tls: Tls<T>,
 ) where
-    W: CallFamily<C = WriteClientHello<T, P, I, Ja, Jo, Jr>, K = kind::Connection<T, P>>,
-    <W as CallFamily>::Q: PieceList<LocalParameterWriters>,
+    W: CallFamily<C = RunClientHandshake<T, P, I, Ja, Jo, Jr, Check>, K = kind::Connection<T, P>>,
+    <W as CallFamily>::Q:
+        Composition<Priority = kind::ConnectionPriority> + PieceList<LocalParameterWriters>,
     T: Choices,
-    Tls<T>: ClientHandshakeSteps<AlertError = <T::Side as CommonSide>::AlertError> + 'static,
-    P: LogicalPathKeys + FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
+    Tls<T>: ClientHandshakeSteps<AlertError = <T::Side as CommonSide>::AlertError, Crypto: 'static>
+        + 'static,
+    T::Side: CommonSide<
+            LayerSelection = Option<ProtocolName<Bytes>>,
+            HandshakeFacts = ClientHandshakeFacts,
+            Exporter = Exporter<<Tls<T> as ClientHandshakeSteps>::Crypto>,
+        >,
+    P: LogicalPathKeys
+        + FindPartStart<Part, T, P>
+        + TransportParameterValueErrorsOf
+        + AcceptedZeroRttParameters<Check>
+        + 'static,
     I: 'static,
     Ja: 'static,
     Jo: 'static,
     Jr: 'static,
+    Check: 'static,
     ConnectionErrorOf<P>: 'static,
     P::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, I>,
     TransportParameterSlots<P>: Selector<Option<InitialSourceConnectionId>, Ja>
@@ -193,38 +215,101 @@ pub async fn write_client_hello<W, T, P, I, Ja, Jo, Jr>(
         ProtocolContributions<P, Protocol: WriteLocalParameters<P>>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {
-    let hello = tls
-        .write_client_hello(&mut host.compose(HandshakeCrypto::<
-            W,
-            T,
-            P,
-            Rest<T, P, W::Q>,
-            I,
-            (Ja, Jo, Jr),
-        >::new()))
-        .await;
-    if let Err(error) = hello {
-        host.with(|mut driver| {
-            let needs = driver.needs();
-            let reason = CloseReason::Local(Arc::new(LocalCloseCause::Handshake(error)));
-            if needs.take::<Record<T, P>, _>().record(reason).is_some() {
-                needs.take::<Cap<CloseReasonWritten>, _>().fire(());
-            }
+    type Engine<W, T, P, I, Ja, Jo, Jr> =
+        HandshakeCrypto<W, T, P, Rest<T, P, <W as CallFamily>::Q>, I, (Ja, Jo, Jr)>;
+
+    let result = async {
+        let (offered, state) =
+            Box::pin(
+                tls.write_client_hello(&mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr>::new())),
+            )
+            .await?;
+        let established = host.with(|mut driver| {
+            start_client_early::<T, P, _>(
+                driver.needs().take::<StartClientEarly<T, P>, _>(),
+                offered,
+            )
+            .then(|| driver.settle(kind::ConnectionPriority::Normal))
         });
+        if let Some(established) = established {
+            established.await;
+        }
+
+        let (read, state) = Box::pin(Tls::<T>::read_server_hello(
+            state,
+            &mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr>::new()),
+        ))
+        .await?;
+        let aead = read.aead;
+        host.with(|mut driver| {
+            install_handshake::<T, P, _>(
+                driver.needs().take::<InstallHandshake<T, P>, _>(),
+                aead,
+                &read.secrets,
+            );
+        });
+
+        let (completed, state) = Box::pin(Tls::<T>::read_server_finished(
+            state,
+            &mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr>::new()),
+        ))
+        .await?;
+        let established = host
+            .with(|mut driver| {
+                complete_client::<T, P, Tls<T>, Check, _>(
+                    driver.needs().take::<CompleteClient<T, P>, _>(),
+                    aead,
+                    completed,
+                )
+                .map(|changed| changed.then(|| driver.settle(kind::ConnectionPriority::Normal)))
+            })
+            .map_err(|source| HandshakeError::Transport { source })?;
+        if let Some(established) = established {
+            established.await;
+        }
+        Tls::<T>::read_tickets(
+            state,
+            &mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr>::new()),
+        )
+        .await
     }
+    .await;
+
+    let error = match result {
+        Result::Err(error) => error,
+        Result::Ok(never) => match never {},
+    };
+    host.with(|mut driver| {
+        let needs = driver.needs();
+        let reason = CloseReason::Local(Arc::new(LocalCloseCause::Handshake(error)));
+        if needs.take::<Record<T, P>, _>().record(reason).is_some() {
+            needs.take::<Cap<CloseReasonWritten>, _>().fire(());
+        }
+    });
 }
 
-impl<Q, T, P, I, Ja, Jo, Jr> CallKind<Q, kind::Connection<T, P>>
-    for WriteClientHello<T, P, I, Ja, Jo, Jr>
+impl<Q, T, P, I, Ja, Jo, Jr, Check> CallKind<Q, kind::Connection<T, P>>
+    for RunClientHandshake<T, P, I, Ja, Jo, Jr, Check>
 where
-    Q: Composition + PieceList<LocalParameterWriters>,
+    Q: Composition<Priority = kind::ConnectionPriority> + PieceList<LocalParameterWriters>,
     T: Choices,
-    Tls<T>: ClientHandshakeSteps<AlertError = <T::Side as CommonSide>::AlertError> + 'static,
-    P: LogicalPathKeys + FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
+    Tls<T>: ClientHandshakeSteps<AlertError = <T::Side as CommonSide>::AlertError, Crypto: 'static>
+        + 'static,
+    T::Side: CommonSide<
+            LayerSelection = Option<ProtocolName<Bytes>>,
+            HandshakeFacts = ClientHandshakeFacts,
+            Exporter = Exporter<<Tls<T> as ClientHandshakeSteps>::Crypto>,
+        >,
+    P: LogicalPathKeys
+        + FindPartStart<Part, T, P>
+        + TransportParameterValueErrorsOf
+        + AcceptedZeroRttParameters<Check>
+        + 'static,
     I: 'static,
     Ja: 'static,
     Jo: 'static,
     Jr: 'static,
+    Check: 'static,
     ConnectionErrorOf<P>: 'static,
     P::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, I>,
     TransportParameterSlots<P>: Selector<Option<InitialSourceConnectionId>, Ja>
