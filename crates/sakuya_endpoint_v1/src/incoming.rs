@@ -38,10 +38,9 @@ use nitori_io::SplitTo;
 use nitori_sync::{SharedState as _, Synchronization as _};
 use sakuya_connection::v1::input::LogicalPathDatagramReceiver as _;
 use sakuya_connection::{
-    dispatch::FrameSetDispatch,
+    dispatch::FrameFieldsErrors,
     driver::LendNode,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    share::LineagePartList,
     shared::DrivenFromOutside,
     v1::{
         CryptoReceiveBufferOf,
@@ -511,7 +510,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     /// the first flight are read as the connection would receive them, under
     /// the message limits of the handshake and the limits of the
     /// configuration of version 1 (`Ic` is its position among the
-    /// configurations of the parts; `Ie`, `Hd` and `Iv` are found as for
+    /// configurations of the parts; `Ie` and `Iv` are found as for
     /// [`read_first_flight`]). What was read goes into the connection when it
     /// is accepted: the ClientHello is not read again. When the
     /// configuration [keeps a layout](crate::config::ServerConfig::keep_first_flight_layout),
@@ -532,7 +531,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         clippy::result_large_err,
         reason = "the error gives the incoming connection back by value"
     )]
-    pub async fn read_client_hello<Ic, Ie, Hd, Iv>(
+    pub async fn read_client_hello<Ic, Ie, Iv>(
         mut self,
     ) -> Result<
         (FirstClientHello, Self),
@@ -543,9 +542,8 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             Selector<V1ConnectionConfig<S::Choices, ConnectionPartsOf<S::Parts>>, Ic>,
         CryptoReceiveBufferOf<S::Choices>: Unpin,
         PayloadOf<E>: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
-        ConnectionPartsOf<S::Parts>: LineagePartList<S::Choices>
-            + FrameSetDispatch<S::Choices, ConnectionPartsOf<S::Parts>, Hd>
-            + StreamResetsOf,
+        ConnectionPartsOf<S::Parts>:
+            FrameFieldsErrors<ConnectionPartsOf<S::Parts>> + StreamResetsOf,
         <ConnectionPartsOf<S::Parts> as ConnectionErrorsOf>::ConnectionErrors:
             CoprodInjector<V1ConnectionErrorOf<ConnectionPartsOf<S::Parts>>, Ie>,
         <ConnectionPartsOf<S::Parts> as FrameSet>::Run<Bytes>: CoproductTaker<FrameRun<Bytes>, Iv>,
@@ -586,7 +584,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             }
         };
         let limits = self.config.handshake().limits();
-        let read = read_first_flight::<S::Choices, ConnectionPartsOf<S::Parts>, Ie, Hd, Iv, _, _>(
+        let read = read_first_flight::<S::Choices, ConnectionPartsOf<S::Parts>, Ie, Iv, _, _>(
             &mut state,
             taken,
             &mut self.receiver,

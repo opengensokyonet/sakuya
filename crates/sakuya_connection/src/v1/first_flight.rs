@@ -91,9 +91,8 @@ use super::{
 use crate::v1::{AckObligationOf, CryptoReceiveBufferOf};
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    dispatch::FrameSetDispatch,
+    dispatch::FrameFieldsErrors,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    share::LineagePartList,
 };
 
 /// A datagram as it arrived over the link `Lk`.
@@ -566,14 +565,14 @@ impl<T: Choices> fmt::Debug for FirstFlightStart<T> {
 ///
 /// The positions are found from the composition `L` as for
 /// [`receive_packet`](super::receive::receive_packet): `Ie` of version 1's
-/// error in the connection's error, `Hd` of what each part's dispatch
-/// takes, and `Iv` of version 1's run among the runs of the frame set.
+/// error in the connection's error and `Iv` of version 1's run among the
+/// runs of the frame set.
 ///
 /// # Errors
 ///
 /// [`ReadFirstFlightError`], as its variants document. The rest of the
 /// datagram is not read; `state` holds what was read before.
-pub async fn read_first_flight<T, L, Ie, Hd, Iv, Tls, Ti>(
+pub async fn read_first_flight<T, L, Ie, Iv, Tls, Ti>(
     state: &mut FirstFlightReadState<T>,
     taken: impl IntoIterator<Item = DatagramOf<T::Link>>,
     receiver: &mut T::Receiver,
@@ -583,13 +582,13 @@ where
     T: Choices<Side = Server<Tls, Ti>>,
     CryptoReceiveBufferOf<T>: Unpin,
     <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
-    L: LineagePartList<T> + FrameSetDispatch<T, L, Hd> + StreamResetsOf,
+    L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
     <L as FrameSet>::Run<Bytes>: CoproductTaker<FrameRun<Bytes>, Iv>,
 {
     for datagram in taken {
         let dcid_len = state.start.dcid_len;
-        receive_datagram::<T, L, Ie, Hd, Iv, Tls, Ti>(state, datagram, dcid_len)?;
+        receive_datagram::<T, L, Ie, Iv, Tls, Ti>(state, datagram, dcid_len)?;
     }
     let mut reading = pin!(
         LentCall::<CryptoReceiver<CryptoReceiveBufferOf<T>>, _>::new(ReadFirstClientHello::new(
@@ -625,8 +624,7 @@ where
                 // dropping the candidate leaves the datagram to the others
                 DatagramDelivery::Competing(_) => continue,
             };
-            if let Err(error) =
-                receive_datagram::<T, L, Ie, Hd, Iv, Tls, Ti>(state, datagram, dcid_len)
+            if let Err(error) = receive_datagram::<T, L, Ie, Iv, Tls, Ti>(state, datagram, dcid_len)
             {
                 return Poll::Ready(Err(error));
             }
@@ -638,7 +636,7 @@ where
 /// Receive `datagram` into `state`, as [`read_first_flight`] says, cutting
 /// it with `dcid_len` as the length of a short header's Destination
 /// Connection ID.
-fn receive_datagram<T, L, Ie, Hd, Iv, Tls, Ti>(
+fn receive_datagram<T, L, Ie, Iv, Tls, Ti>(
     state: &mut FirstFlightReadState<T>,
     datagram: ReceivedDatagram<<T::Link as Link>::Payload, T::Link>,
     dcid_len: ConnectionIdLength,
@@ -646,7 +644,7 @@ fn receive_datagram<T, L, Ie, Hd, Iv, Tls, Ti>(
 where
     T: Choices<Side = Server<Tls, Ti>>,
     <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
-    L: LineagePartList<T> + FrameSetDispatch<T, L, Hd> + StreamResetsOf,
+    L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
     <L as FrameSet>::Run<Bytes>: CoproductTaker<FrameRun<Bytes>, Iv>,
 {
@@ -684,7 +682,7 @@ where
         };
         match packet.level() {
             EncryptionLevel::Initial if initial_allowed => {
-                receive_initial::<T, L, Ie, Hd, Iv, _, Tls, Ti>(
+                receive_initial::<T, L, Ie, Iv, _, Tls, Ti>(
                     state,
                     packet,
                     arrival.at(),
@@ -732,7 +730,7 @@ fn first_packet_scid(mut bytes: &[u8]) -> Option<ConnectionId> {
 
 /// Receive the Initial packet `packet`, arrived at `at` with `ecn`, into
 /// `state`, as [`read_first_flight`] says.
-fn receive_initial<T, L, Ie, Hd, Iv, P, Tls, Ti>(
+fn receive_initial<T, L, Ie, Iv, P, Tls, Ti>(
     state: &mut FirstFlightReadState<T>,
     packet: ProtectedPacket<P>,
     at: InstantOf<T>,
@@ -741,7 +739,7 @@ fn receive_initial<T, L, Ie, Hd, Iv, P, Tls, Ti>(
 where
     T: Choices<Side = Server<Tls, Ti>>,
     P: AsMut<[u8]> + Into<Bytes>,
-    L: LineagePartList<T> + FrameSetDispatch<T, L, Hd> + StreamResetsOf,
+    L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
     <L as FrameSet>::Run<Bytes>: CoproductTaker<FrameRun<Bytes>, Iv>,
 {
@@ -813,9 +811,10 @@ where
     let mut closed = None;
     let mut crypto_ranges = Vec::new();
     let mut ping = false;
-    let packet_facts = read_frames::<T, L, Ie, Hd, _>(
+    let packet_facts = read_frames::<L, Ie, _>(
         payload,
         level,
+        sakuya_wire_v1::role::Role::Server,
         |source| ReadFirstFlightError::Connection { source },
         |_, run| {
             let Some(run) = run.take() else {

@@ -73,7 +73,7 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
         .map(|(_, payload)| arrived(payload, &server_link));
     let limits = MessageLimits::default();
     assert!(matches!(
-        poll_now(read_first_flight::<ServerChoices, Parts, _, _, _, _, _>(
+        poll_now(read_first_flight::<ServerChoices, Parts, _, _, _, _>(
             &mut read,
             datagrams,
             &mut server_receiver,

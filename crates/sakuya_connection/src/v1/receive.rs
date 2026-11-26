@@ -818,11 +818,16 @@ where
         Some((ReceiveGeneration::Current | ReceiveGeneration::Previous, ..)) | None => {}
     }
 
-    let packet_facts =
-        read_frames::<T, L, Ie, Hd, _>(payload, level, core::convert::identity, |_, run| {
+    let packet_facts = read_frames::<L, Ie, _>(
+        payload,
+        level,
+        <T::Side as CommonSide>::ROLE,
+        core::convert::identity,
+        |_, run| {
             <L as FrameSetDispatch<T, L, Hd>>::dispatch(lineage, others, run, &facts)
                 .map_err(PartsError)
-        })?;
+        },
+    )?;
 
     let ecn = arrival.ecn();
     let max_ranges = *lineage.get::<MaxAckRanges, Im>();
@@ -921,22 +926,22 @@ fn packet_received<T, L, Iev>(
 ///
 /// A frame that does not read or is not permitted, no frames at all, or an
 /// error of `handle`; the frames after it are not read.
-pub(super) fn read_frames<T, L, Ie, Hd, E>(
+pub(super) fn read_frames<L, Ie, E>(
     payload: Bytes,
     level: EncryptionLevel,
+    role: Role,
     into: impl Fn(ConnectionErrorOf<L>) -> E,
     mut handle: impl FnMut(<L as FrameSet>::Kind, <L as FrameSet>::Run<Bytes>) -> Result<(), E>,
 ) -> Result<PacketFacts, E>
 where
-    T: Choices,
-    L: LineagePartList<T> + FrameSetDispatch<T, L, Hd> + StreamResetsOf,
+    L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
 {
     let mut packet_facts = PacketFacts::default();
     for run in Frames::new(payload, PhantomData::<L>) {
-        let run = run.map_err(|error| into(read_frame_error::<T, L, Ie, Hd>(error)))?;
+        let run = run.map_err(|error| into(read_frame_error::<L, Ie>(error)))?;
         let kind = <L as FrameSet>::run_kind(&run);
-        permitted(kind, level, <T::Side as CommonSide>::ROLE).map_err(|source| {
+        permitted(kind, level, role).map_err(|source| {
             into(v1_error::<L, Ie>(ConnectionError::FrameNotPermitted {
                 source,
             }))
@@ -1350,12 +1355,11 @@ where
 /// The connection's error for a frame that could not be read: version 1's
 /// for a Frame Type that failed, the part's that claims the frame for its
 /// fields.
-fn read_frame_error<T, L, Ie, Hd>(
+fn read_frame_error<L, Ie>(
     error: ReadFrameError<<L as FrameSet>::FieldsError>,
 ) -> ConnectionErrorOf<L>
 where
-    T: Choices,
-    L: LineagePartList<T> + FrameSetDispatch<T, L, Hd> + StreamResetsOf,
+    L: FrameFieldsErrors<L> + StreamResetsOf,
     L::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
 {
     let source = match error {

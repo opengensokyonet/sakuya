@@ -4732,7 +4732,7 @@ fn read_first(receiver: &mut TestReceiver) -> (FirstFlightReadState<Mine>, Resul
         MAX_HELD.with(Cell::get),
     );
     let result = {
-        let reading = core::pin::pin!(read_first_flight::<Mine, Parts, _, _, _, _, _>(
+        let reading = core::pin::pin!(read_first_flight::<Mine, Parts, _, _, _, _>(
             &mut state,
             [],
             receiver,
@@ -4861,7 +4861,7 @@ fn reading_the_first_flight_starts_with_the_datagrams_taken_and_keeps_a_layout()
     );
     state.keep_layout();
     let read = {
-        let reading = core::pin::pin!(read_first_flight::<Mine, Parts, _, _, _, _, _>(
+        let reading = core::pin::pin!(read_first_flight::<Mine, Parts, _, _, _, _>(
             &mut state,
             [taken],
             &mut receiver,

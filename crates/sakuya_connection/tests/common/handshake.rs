@@ -1458,7 +1458,6 @@ fn handshake(
                         _,
                         _,
                         _,
-                        _,
                     >(
                         &mut state,
                         datagrams,
