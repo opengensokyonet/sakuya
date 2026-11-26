@@ -129,6 +129,8 @@ harness!(server: [HNil], client: [HNil]);
 mod driver_ack_timer;
 #[path = "handshake/driver_connection_ids.rs"]
 mod driver_connection_ids;
+#[path = "handshake/driver_link_ceiling.rs"]
+mod driver_link_ceiling;
 #[path = "handshake/driver_part.rs"]
 mod driver_part;
 #[path = "handshake/driver_recovery.rs"]

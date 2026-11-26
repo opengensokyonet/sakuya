@@ -64,6 +64,7 @@ use super::{
         timer::{OneRttGenerationChanged, UpdateKeyRetirement},
     },
     link::{FirstLinkStart, LinkClone, LinkFacts},
+    link_ceiling::driver::WatchLinkCeiling,
     loss_detection::{
         driver::RecoveryLossDetection,
         timer::{LossTimeChanged, LossTimer, RefreshLossTimer},
@@ -182,7 +183,11 @@ where
                 ReactsTo<CloseReasonWritten, ReportCloseReason<T, P>>,
             ],
         >,
-        Share<kind::LinkEntry<T, P>, HList![LinkClone<T::Link>, LinkFacts, AntiAmplification]>,
+        Share<
+            kind::LinkEntry<T, P>,
+            HList![LinkClone<T::Link>, LinkFacts, AntiAmplification],
+            HList![WatchLinkCeiling<T::Link>],
+        >,
         Share<
             kind::LogicalPath<T, P>,
             HList![
