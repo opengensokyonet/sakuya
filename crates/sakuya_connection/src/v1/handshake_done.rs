@@ -11,6 +11,8 @@
 //! client never has one waiting, and writes nothing if it is given one, as
 //! a client must not send the frame (RFC 9000 §19.20).
 
+mod driver;
+
 use core::fmt;
 use sakuya_wire_v1::frame::write::InFlightClass;
 use std::collections::VecDeque;
@@ -185,6 +187,20 @@ pub struct ClientOnlyState<Tk, Rp, Lc> {
 }
 
 impl<Tk, Rp, Lc> ClientOnlyState<Tk, Rp, Lc> {
+    fn take_start(start: &mut ClientOnlyStart<Tk, Rp, Lc>) -> Self {
+        let (initial_token, sink, retry_policy, connector) = start
+            .start
+            .take()
+            .expect("the connection node is built once");
+        Self {
+            initial_token,
+            sink,
+            retry_policy,
+            received: VecDeque::new(),
+            connector,
+        }
+    }
+
     /// The token the Initial packets carry; empty for none.
     pub fn initial_token(&self) -> &Bytes {
         &self.initial_token
@@ -279,20 +295,7 @@ where
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
         args: &mut ArgsOf<T, L, layer::Connection>,
     ) -> Self {
-        // invariant: the connection node, the only one that takes it, is
-        // built once
-        let (initial_token, sink, retry_policy, connector) = own_args::<T, L, I>(args)
-            .side
-            .start
-            .take()
-            .expect("the connection node is built once");
-        Self {
-            initial_token,
-            sink,
-            retry_policy,
-            received: VecDeque::new(),
-            connector,
-        }
+        Self::take_start(&mut own_args::<T, L, I>(args).side)
     }
 }
 /// It has no deadline and subscribes to nothing; the receiving of NEW_TOKEN frames

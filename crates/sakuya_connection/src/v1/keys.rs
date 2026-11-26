@@ -19,6 +19,7 @@
 //! publishes.
 
 mod driver;
+mod early_driver;
 pub(super) mod timer;
 
 use core::fmt;

@@ -16,6 +16,8 @@
 //! A client sends no NEW_TOKEN frame (§19.7): its [`NoNewTokens`] never has
 //! one waiting, and writes nothing if it is given one.
 
+mod driver;
+
 use crate::v1::state_choices::StateChoices;
 use alloc::collections::VecDeque;
 use core::fmt;
@@ -65,6 +67,12 @@ impl<Ti> ServerOnlyStart<Ti> {
         Self {
             issuer: Some(issuer),
         }
+    }
+
+    fn take_issuer(&mut self) -> Ti {
+        self.issuer
+            .take()
+            .expect("the connection node is built once")
     }
 }
 
@@ -222,13 +230,7 @@ where
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
         args: &mut ArgsOf<T, L, layer::Connection>,
     ) -> Self {
-        // invariant: the connection node, the only one that takes it, is
-        // built once
-        let issuer = own_args::<T, L, I>(args)
-            .side
-            .issuer
-            .take()
-            .expect("the connection node is built once");
+        let issuer = own_args::<T, L, I>(args).side.take_issuer();
         Self::new(issuer)
     }
 }

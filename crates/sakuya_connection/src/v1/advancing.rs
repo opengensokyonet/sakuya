@@ -233,6 +233,8 @@ impl<K, Lk: Link> From<EstablishedLayerChange> for StructureRequest<K, Lk> {
     }
 }
 
+pub(super) mod exporter_driver;
+
 // ---- the exporter ----
 
 /// The exporter of the connection's handshake, `X`, as the connection node
