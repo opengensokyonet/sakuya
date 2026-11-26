@@ -125,6 +125,8 @@ harness!(server: [HNil], client: [HNil]);
 
 // ---- the tests ----
 
+#[path = "handshake/crypto_bridge.rs"]
+mod crypto_bridge;
 #[path = "handshake/driver_ack_timer.rs"]
 mod driver_ack_timer;
 #[cfg(feature = "test-util")]

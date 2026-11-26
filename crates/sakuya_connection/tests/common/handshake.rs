@@ -426,6 +426,16 @@ macro_rules! choices {
         );
     };
     ($name:ident, $side:ty, $events:ty, $strategy:ty, $streams:ty) => {
+        choices!(
+            $name,
+            $side,
+            $events,
+            $strategy,
+            $streams,
+            sakuya_connection::v1::crypto::send::OffsetMapCryptoSendBuffer
+        );
+    };
+    ($name:ident, $side:ty, $events:ty, $strategy:ty, $streams:ty, $crypto_send:ty) => {
         pub(crate) struct $name;
         impl ConnectionChoices for $name {
             type Clock = TestClock;
@@ -451,6 +461,7 @@ macro_rules! choices {
             type Streams = $streams;
         }
         impl v1::state_choices::StateHostChoices<$name> for $name {
+            type CryptoSendBuffer = $crypto_send;
             type DestinationConnectionIds = common::TestDestinationConnectionIds;
             type LocalConnectionIds = common::TestLocalConnectionIds;
             type MigrationPolicy = common::TestMigrationPolicy;

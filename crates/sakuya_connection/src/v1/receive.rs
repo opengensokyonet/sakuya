@@ -72,6 +72,7 @@ use sakuya_stream_sets::resets::StreamResetsOf;
 
 use bytes::Bytes;
 use frunk_core::coproduct::CoproductSelector;
+use nitori_crypto::AeadAlgorithm;
 use sakuya_link::{ArrivalFacts, EcnCodepoint, Link};
 use sakuya_packet_protection_v1::{
     backend::CryptoBackend,
@@ -132,6 +133,10 @@ use crate::{
     share::{FlatMut, LineageLists, LineagePartList, LinkPathIdentifierOf, NodeData},
     take::GetAt,
 };
+
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod packet_driver;
 
 /// A packet cut from a datagram, with its protection still on, and its own
 /// copy of the facts of the datagram's arrival.
@@ -263,15 +268,25 @@ where
     }
 }
 
-/// What removing the protection of a packet came to: the packet opened, or
-/// what came of it otherwise.
-// as large as `PacketOutcome`, which it hands back by value
-#[allow(clippy::large_enum_variant)]
-enum Opening<P, Lk: Link> {
-    /// Both layers are removed.
-    Opened(OpenedPacket<Lk>),
-    /// The packet does not open, or waits for its keys.
-    Done(PacketOutcome<P, Lk>),
+#[cfg(not(feature = "test-util"))]
+use opening::Opening;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub use opening::Opening;
+
+mod opening {
+    use super::{Link, OpenedPacket, PacketOutcome};
+
+    /// What removing the protection of a packet came to: the packet opened,
+    /// or what came of it otherwise.
+    // as large as `PacketOutcome`, which it hands back by value
+    #[allow(clippy::large_enum_variant)]
+    pub enum Opening<P, Lk: Link> {
+        /// Both layers are removed.
+        Opened(OpenedPacket<Lk>),
+        /// The packet does not open, or waits for its keys.
+        Done(PacketOutcome<P, Lk>),
+    }
 }
 
 impl<P: fmt::Debug, Lk: Link + fmt::Debug> fmt::Debug for PacketOutcome<P, Lk>
@@ -376,31 +391,15 @@ where
         GetAt<LinkPathRole<InstantOf<T>>, Ir>,
 {
     let role = arrival_role::<T, L, B, Ir>(others, packet.arrival());
-    if let Some(LinkPathRole::Draining(_)) = role {
-        return Ok(PacketOutcome::Dropped(DropReason::Draining));
-    }
-    let level = packet.packet().level();
-    // a link path for a new logical link is only a server's, for a 1-RTT
-    // packet: the set of link paths changes once the handshake completed,
-    // and a client discards what an unknown server address sends (RFC 9000
-    // §9)
-    if role.is_none()
-        && (<T::Side as CommonSide>::ROLE != Role::Server || level != EncryptionLevel::OneRtt)
-    {
-        return Ok(PacketOutcome::Dropped(DropReason::NoLinkPath));
-    }
-    if <T::Side as CommonSide>::ROLE == Role::Client && carries_token(packet.packet()) {
-        return Ok(PacketOutcome::Dropped(DropReason::TokenFromServer));
-    }
-    if let Some(scid) = long_scid(packet.packet())
-        && let Some(chosen) = lineage.get::<PeerHandshakeConnectionId, Iph>().get()
-        && scid != chosen
-    {
-        return Ok(PacketOutcome::Dropped(
-            DropReason::OtherSourceConnectionId { scid },
-        ));
-    }
-    let closing = matches!(role, Some(LinkPathRole::Closing(_)));
+    let closing = match check_packet_route(
+        packet.packet(),
+        role,
+        <T::Side as CommonSide>::ROLE,
+        lineage.get::<PeerHandshakeConnectionId, Iph>(),
+    ) {
+        Ok(closing) => closing,
+        Err(drop) => return Ok(PacketOutcome::Dropped(drop)),
+    };
     let opened =
         match open_packet::<T, L, P, Ii, Ih, Io, Iz, Ij, Iu, Ikp, Ie>(lineage, packet, closing)? {
             Opening::Opened(opened) => opened,
@@ -528,83 +527,91 @@ where
     let level = packet.packet().level();
     let space = space_of(level);
     let (packet, arrival) = packet.into_parts();
-    let (opened, bytes, one_rtt, initial_scid, destination) = {
-        let keys = match receive_keys::<T, L, Ii, Ih, Io, Iz>(lineage, level) {
-            LevelReceiveKeys::Ready(keys) => keys,
-            // a closing link path gets no more keys than it has
-            LevelReceiveKeys::NotYet if closing => {
-                return Ok(Opening::Done(PacketOutcome::Dropped(
-                    DropReason::NoReceiveKeys { level },
-                )));
-            }
-            LevelReceiveKeys::NotYet => {
-                return Ok(Opening::Done(PacketOutcome::Held(ReceivedPacket::new(
-                    packet, arrival,
-                ))));
-            }
-            LevelReceiveKeys::Gone => {
-                return Ok(Opening::Done(PacketOutcome::Dropped(
-                    DropReason::NoReceiveKeys { level },
-                )));
-            }
-        };
-        // a space is gone only where its keys were discarded before the
-        // logical path was built, and they do not come back
-        let Some(journals) = lineage
-            .get::<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>()
-            .get(space)
-        else {
+    let keys = match receive_keys::<T, L, Ii, Ih, Io, Iz>(lineage, level) {
+        LevelReceiveKeys::Ready(keys) => keys,
+        LevelReceiveKeys::NotYet if !closing => {
+            return Ok(Opening::Done(PacketOutcome::Held(ReceivedPacket::new(
+                packet, arrival,
+            ))));
+        }
+        LevelReceiveKeys::NotYet | LevelReceiveKeys::Gone => {
             return Ok(Opening::Done(PacketOutcome::Dropped(
                 DropReason::NoReceiveKeys { level },
             )));
-        };
-        let largest = journals.largest().map(|(number, _)| number);
-        let Some(pn_offset) = packet_number_offset(&packet) else {
-            return Ok(Opening::Done(PacketOutcome::Dropped(
-                DropReason::NotProtected,
-            )));
-        };
-        let initial_scid = match &packet {
-            ProtectedPacket::Initial(long, _) => Some(*long.scid()),
-            ProtectedPacket::ZeroRtt(..)
-            | ProtectedPacket::Handshake(..)
-            | ProtectedPacket::OneRtt(..) => None,
-        };
-        let destination = destination_of(&packet);
-        let mut bytes = packet.into_bytes();
-        let (opening, aead) = match keys {
-            ReceiveKeys::Level(keys) => (
-                open(keys, bytes.as_mut(), pn_offset, largest).map(|opened| (opened, None)),
-                keys.aead(),
-            ),
-            ReceiveKeys::OneRtt(keys) => {
-                let current = keys.current().generation();
-                let lowest = lineage
-                    .get::<KeyPhaseNumbers, Ikp>()
-                    .lowest_received(current);
-                (
-                    open_one_rtt(keys, lowest, bytes.as_mut(), pn_offset, largest)
-                        .map(|(opened, generation)| (opened, Some((generation, current, lowest)))),
-                    keys.current().aead(),
-                )
-            }
-        };
-        match opening {
-            Ok((opened, one_rtt)) => (opened, bytes, one_rtt, initial_scid, destination),
-            Err(reason) => {
-                if fails_authentication(&reason) {
-                    lineage
-                        .get_mut::<AeadUsage, Iu>()
-                        .authentication_failed(aead)
-                        .map_err(|source| {
-                            v1_error::<L, Ie>(ConnectionError::AeadLimitReached { source })
-                        })?;
-                }
-                return Ok(Opening::Done(PacketOutcome::Dropped(reason)));
-            }
         }
     };
-    Ok(Opening::Opened(OpenedPacket {
+    // A space is gone only where its keys were discarded before this path
+    // was built, and they do not come back.
+    let Some(journals) = lineage
+        .get::<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>()
+        .get(space)
+    else {
+        return Ok(Opening::Done(PacketOutcome::Dropped(
+            DropReason::NoReceiveKeys { level },
+        )));
+    };
+    let largest = journals.largest().map(|(number, _)| number);
+    let Some(pn_offset) = packet_number_offset(&packet) else {
+        return Ok(Opening::Done(PacketOutcome::Dropped(
+            DropReason::NotProtected,
+        )));
+    };
+    match open_with_keys(packet, arrival, keys, pn_offset, largest, || {
+        lineage.get::<KeyPhaseNumbers, Ikp>()
+    }) {
+        Ok(opened) => Ok(Opening::Opened(opened)),
+        Err((reason, aead)) => {
+            if fails_authentication(&reason) {
+                lineage
+                    .get_mut::<AeadUsage, Iu>()
+                    .authentication_failed(aead)
+                    .map_err(|source| {
+                        v1_error::<L, Ie>(ConnectionError::AeadLimitReached { source })
+                    })?;
+            }
+            Ok(Opening::Done(PacketOutcome::Dropped(reason)))
+        }
+    }
+}
+
+fn open_with_keys<'k, B, Lk, P>(
+    packet: ProtectedPacket<P>,
+    arrival: ArrivalFacts<Lk>,
+    keys: ReceiveKeys<'k, B, Lk::Instant>,
+    pn_offset: usize,
+    largest: Option<PacketNumber>,
+    phases: impl FnOnce() -> &'k KeyPhaseNumbers,
+) -> Result<OpenedPacket<Lk>, (DropReason, AeadAlgorithm)>
+where
+    B: CryptoBackend,
+    Lk: Link,
+    P: AsMut<[u8]> + Into<Bytes>,
+{
+    let level = packet.level();
+    let initial_scid = match &packet {
+        ProtectedPacket::Initial(long, _) => Some(*long.scid()),
+        ProtectedPacket::ZeroRtt(..)
+        | ProtectedPacket::Handshake(..)
+        | ProtectedPacket::OneRtt(..) => None,
+    };
+    let destination = destination_of(&packet);
+    let mut bytes = packet.into_bytes();
+    let (opened, one_rtt) = match keys {
+        ReceiveKeys::Level(keys) => (
+            open(keys, bytes.as_mut(), pn_offset, largest)
+                .map_err(|reason| (reason, keys.aead()))?,
+            None,
+        ),
+        ReceiveKeys::OneRtt(keys) => {
+            let current = keys.current().generation();
+            let lowest = phases().lowest_received(current);
+            let (opened, generation) =
+                open_one_rtt(keys, lowest, bytes.as_mut(), pn_offset, largest)
+                    .map_err(|reason| (reason, keys.current().aead()))?;
+            (opened, Some((generation, current, lowest)))
+        }
+    };
+    Ok(OpenedPacket {
         bytes: bytes.into(),
         opened,
         level,
@@ -612,7 +619,7 @@ where
         initial_scid,
         destination,
         arrival,
-    }))
+    })
 }
 
 /// Receive `opened` on the logical path of `lineage`, its link path
@@ -1040,7 +1047,32 @@ pub(super) fn destination_of<P>(packet: &ProtectedPacket<P>) -> ConnectionId {
     }
 }
 
-/// Whether `packet` is an Initial packet whose Token Length is not zero.
+/// Reject packets that cannot belong to this path or peer before trying the keys.
+fn check_packet_route<P, I>(
+    packet: &ProtectedPacket<P>,
+    path: Option<LinkPathRole<I>>,
+    side: Role,
+    peer: &PeerHandshakeConnectionId,
+) -> Result<bool, DropReason> {
+    if matches!(path, Some(LinkPathRole::Draining(_))) {
+        return Err(DropReason::Draining);
+    }
+    // Only a server's 1-RTT packet can be from a peer on a new logical link.
+    if path.is_none() && (side != Role::Server || packet.level() != EncryptionLevel::OneRtt) {
+        return Err(DropReason::NoLinkPath);
+    }
+    if side == Role::Client && carries_token(packet) {
+        return Err(DropReason::TokenFromServer);
+    }
+    if let Some(scid) = long_scid(packet)
+        && let Some(chosen) = peer.get()
+        && scid != chosen
+    {
+        return Err(DropReason::OtherSourceConnectionId { scid });
+    }
+    Ok(matches!(path, Some(LinkPathRole::Closing(_))))
+}
+
 /// The Source Connection ID of a long header packet; `None` for a short
 /// header.
 fn long_scid<P>(packet: &ProtectedPacket<P>) -> Option<ConnectionId> {
@@ -1052,6 +1084,7 @@ fn long_scid<P>(packet: &ProtectedPacket<P>) -> Option<ConnectionId> {
     }
 }
 
+/// Whether `packet` is an Initial packet whose Token Length is not zero.
 fn carries_token<P>(packet: &ProtectedPacket<P>) -> bool {
     match packet {
         ProtectedPacket::Initial(long, _) => {
@@ -1100,31 +1133,40 @@ where
         + GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, Io>
         + GetAt<OwnZeroRttKeysOf<T>, Iz>,
 {
+    select_receive_keys::<T>(
+        level,
+        || lineage.get::<InitialKeys<T::Crypto>, Ii>(),
+        || lineage.get::<HandshakeKeys<T::Crypto>, Ih>(),
+        || lineage.get::<OneRttKeys<T::Crypto, InstantOf<T>>, Io>(),
+        || lineage.get::<OwnZeroRttKeysOf<T>, Iz>(),
+    )
+}
+
+fn select_receive_keys<'k, T: Choices>(
+    level: EncryptionLevel,
+    initial: impl FnOnce() -> &'k InitialKeys<T::Crypto>,
+    handshake: impl FnOnce() -> &'k HandshakeKeys<T::Crypto>,
+    one_rtt: impl FnOnce() -> &'k OneRttKeys<T::Crypto, InstantOf<T>>,
+    zero_rtt: impl FnOnce() -> &'k OwnZeroRttKeysOf<T>,
+) -> LevelReceiveKeys<ReceiveKeys<'k, T::Crypto, InstantOf<T>>> {
     let level_keys = |keys: Option<_>| {
         keys.map_or(LevelReceiveKeys::Gone, |keys| {
             LevelReceiveKeys::Ready(ReceiveKeys::Level(keys))
         })
     };
     match level {
-        EncryptionLevel::Initial => {
-            level_keys(lineage.get::<InitialKeys<T::Crypto>, Ii>().receive())
-        }
-        EncryptionLevel::ZeroRtt => {
-            match <T::Side as StateSide>::zero_rtt_receive_keys(
-                lineage.get::<OwnZeroRttKeysOf<T>, Iz>(),
-            ) {
-                ZeroRttReceiveKeys::NotYet => LevelReceiveKeys::NotYet,
-                ZeroRttReceiveKeys::Ready(keys) => {
-                    LevelReceiveKeys::Ready(ReceiveKeys::Level(keys))
-                }
-                ZeroRttReceiveKeys::Gone => LevelReceiveKeys::Gone,
-            }
-        }
-        EncryptionLevel::Handshake => match lineage.get::<HandshakeKeys<T::Crypto>, Ih>() {
+        EncryptionLevel::Initial => level_keys(initial().receive()),
+        EncryptionLevel::ZeroRtt => match <T::Side as StateSide>::zero_rtt_receive_keys(zero_rtt())
+        {
+            ZeroRttReceiveKeys::NotYet => LevelReceiveKeys::NotYet,
+            ZeroRttReceiveKeys::Ready(keys) => LevelReceiveKeys::Ready(ReceiveKeys::Level(keys)),
+            ZeroRttReceiveKeys::Gone => LevelReceiveKeys::Gone,
+        },
+        EncryptionLevel::Handshake => match handshake() {
             HandshakeKeys::NotYet => LevelReceiveKeys::NotYet,
             keys => level_keys(keys.receive()),
         },
-        EncryptionLevel::OneRtt => match one_rtt_receive_keys::<T, L, Io>(lineage) {
+        EncryptionLevel::OneRtt => match select_one_rtt_receive_keys(one_rtt()) {
             LevelReceiveKeys::Ready(keys) => LevelReceiveKeys::Ready(ReceiveKeys::OneRtt(keys)),
             LevelReceiveKeys::NotYet => LevelReceiveKeys::NotYet,
             LevelReceiveKeys::Gone => LevelReceiveKeys::Gone,
@@ -1142,7 +1184,13 @@ where
     L: LineagePartList<T>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, Io>,
 {
-    match lineage.get::<OneRttKeys<T::Crypto, InstantOf<T>>, Io>() {
+    select_one_rtt_receive_keys(lineage.get::<OneRttKeys<T::Crypto, InstantOf<T>>, Io>())
+}
+
+fn select_one_rtt_receive_keys<B: CryptoBackend, I: Copy>(
+    keys: &OneRttKeys<B, I>,
+) -> LevelReceiveKeys<&OneRttReceiveKeys<B, I>> {
+    match keys {
         OneRttKeys::NotYet | OneRttKeys::SendOnly(..) => LevelReceiveKeys::NotYet,
         keys => keys
             .receive()
