@@ -5,6 +5,7 @@ use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{Pos, View},
+    react::ReactionPoint,
 };
 
 use crate::{
@@ -12,7 +13,10 @@ use crate::{
     part::DriverPart,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
-    v1::{Choices, DriverConnectionArgs, Part, state_choices::CryptoSendBufferOf},
+    v1::{
+        Choices, DriverConnectionArgs, Part, component_events::CryptoOutputChanged,
+        state_choices::CryptoSendBufferOf,
+    },
 };
 
 use super::CryptoSender;
@@ -20,6 +24,16 @@ use super::CryptoSender;
 mod number {
     #[derive(nitori_driver::id::Numbered)]
     pub struct CryptoSender;
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct CryptoOutputChanged;
+}
+
+impl Numbered for CryptoOutputChanged {
+    type Number = <number::CryptoOutputChanged as Numbered>::Number;
+}
+
+impl ReactionPoint for CryptoOutputChanged {
+    type Payload<'a> = ();
 }
 
 impl<B> Numbered for CryptoSender<B> {

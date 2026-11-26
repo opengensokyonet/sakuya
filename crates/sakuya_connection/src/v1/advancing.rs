@@ -169,6 +169,11 @@ use crate::{
     take::GetAt,
 };
 
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod client_driver;
+#[cfg(feature = "test-util")]
+mod crypto_driver;
 pub(super) mod parameters;
 use parameters::read_transport_parameters_error;
 
