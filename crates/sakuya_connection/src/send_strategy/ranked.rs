@@ -2079,11 +2079,13 @@ impl<I: SendStrategyTypes> RankedPlan<'_, I> {
         let packet = self.packets.get(packet)?;
         let first = &self.items
             [packet.start + packet.next_item(&self.items, 0, self.feedback.has_content)?];
+        let intent = self.intent(first.held);
         Some(LeadingContent {
             packet: packet.kind,
-            source: I::frame_source(self.intent(first.held)),
+            source: I::frame_source(intent),
             min: first.min,
             class: first.class,
+            leads_probe: I::leads_probe(intent),
         })
     }
 }
@@ -2246,6 +2248,7 @@ where
             entry.class,
             last_in_packet,
             entry.holds_place,
+            I::leads_probe(intent),
             &mut plan.feedback,
         ))
     }

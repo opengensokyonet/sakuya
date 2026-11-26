@@ -200,7 +200,7 @@ use super::{
         CongestionPartOf, LinkPathCongestionState, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
         lend_congestion, max_datagram_size_in_use, peer_max_udp_payload_size, refill,
     },
-    send::{FrameSourceId, PendingProbePings, SendTypes},
+    send::{PendingProbePings, SendTypes},
     send_planning::{
         ComponentPublishing, CongestionAllowance, HostSendStrategyTypes, LinkPathPlannerOf,
         LinkPathSendPlannerOf, PublisherOf, SendKeyLevels, SendStrategyCore, SendStrategyOf,
@@ -423,8 +423,7 @@ pub type SettleReads<T, L> = HList![
 /// content by ([`DriverContentOf`]), `Ipd` of PADDING's summary in the sum of summaries, `Ipm` of
 /// the link path's [`PendingPmtuProbe`] in what is left, `Ipb` of its
 /// [`PendingProbePings`] and `Ics` of the connection's [`CryptoSender`]
-/// there, and `Ifs` of
-/// version 1's frame sources among the composition's; for handing over, `Ii`, `Ih`, `Io` of the
+/// there; for handing over, `Ii`, `Ih`, `Io` of the
 /// keys and `Il` of the link's clone; for settling, `Ij` of the send
 /// journals, `If` of the recovery factory, `Iv` of [`SettleReads`], `Ie`
 /// of the idle timeout, `Iq` of [`SettleRecoveryTakes`], `Hf` of
@@ -459,7 +458,6 @@ type Positions<
     Ipr,
     Ics,
     Ipv,
-    Ifs,
     Ii,
     Ih,
     Io,
@@ -504,7 +502,6 @@ type Positions<
         (Ipm, Ipv),
         (Ipb, Ipr),
         Ics,
-        Ifs,
     ),
     (Ii, Ih, Io, Il),
     (Ij, If, Iv, Ie, Iq, Hf, Ist, In),
@@ -571,7 +568,6 @@ impl<
     Ipr,
     Ics,
     Ipv,
-    Ifs,
     Ii,
     Ih,
     Io,
@@ -623,7 +619,6 @@ impl<
             Ipr,
             Ics,
             Ipv,
-            Ifs,
             Ii,
             Ih,
             Io,
@@ -727,10 +722,6 @@ where
         + GetAt<SendStrategyPublisher<PublisherOf<T, L>>, Ipr>
         + GetAt<CryptoSender<CryptoSendBufferOf<T>>, Ics>
         + GetAt<PathValidationOf<T>, Ipv>,
-    <SendTypes<T, L> as SendStrategyTypes>::FrameSourceId:
-        CoprodInjector<FrameSourceId, Ifs> + PartialEq,
-    <PartsFrameSources<OneRttPacket, L> as FrameSourceSet>::FrameSourceId:
-        CoprodInjector<FrameSourceId, Ifs> + PartialEq,
     for<'x> L: DriverContentOf<T, L, FillStreamsRest<'x, T, L, It, Iw>, Hd>,
     <SendTypes<T, L> as SendStrategyTypes>::SendIntents: From<<L as SendIntentsOf>::SendIntents>,
     for<'x> L: PartsFrameSourceDispatch<
@@ -947,7 +938,7 @@ where
                 // access, RTT estimate, probing policy and fixed state
                 macro_rules! filling {
                     ($access:expr, $estimate:expr, $pmtu:expr, $state:expr, $ecn:expr, $charged:expr) => {
-                        Filling::<T, L, _, _, Ir, Ici, Ipp, Hs, Hd, Ipd, Ipm, Ipb, Ipr, Ics, Ipv, Ifs> {
+                        Filling::<T, L, _, _, Ir, Ici, Ipp, Hs, Hd, Ipd, Ipm, Ipb, Ipr, Ics, Ipv> {
                             now,
                             link: &link,
                             link_path: &link_path,
@@ -1184,15 +1175,15 @@ where
 }
 
 /// What [`Filling`] reads its components and finds its frame sources by.
-type FillPositions<Ir, Ici, Ipp, Hs, Hd, Ipd, Ipm, Ipb, Ipr, Ics, Ipv, Ifs> =
-    core::marker::PhantomData<fn() -> (Ir, Ici, Ipp, Hs, Hd, Ipd, Ipm, Ipb, Ipr, Ics, Ipv, Ifs)>;
+type FillPositions<Ir, Ici, Ipp, Hs, Hd, Ipd, Ipm, Ipb, Ipr, Ics, Ipv> =
+    core::marker::PhantomData<fn() -> (Ir, Ici, Ipp, Hs, Hd, Ipd, Ipm, Ipb, Ipr, Ics, Ipv)>;
 
 /// What one poll fills with: the borrows of what it took, the instant of
 /// the poll and the link path it fills for.
 ///
 /// `V` is what is left of the lineage, where the connection IDs and the
 /// frame sources are found; `A` the congestion access lent for the poll.
-struct Filling<'f, 'r, T, L, V, A, Ir, Ici, Ipp, Hs, Hd, Ipd, Ipm, Ipb, Ipr, Ics, Ipv, Ifs>
+struct Filling<'f, 'r, T, L, V, A, Ir, Ici, Ipp, Hs, Hd, Ipd, Ipm, Ipb, Ipr, Ics, Ipv>
 where
     T: Choices,
     L: LineagePartList<T> + FeedbackSummariesOf,
@@ -1243,11 +1234,11 @@ where
     /// Whether the datagrams are charged to congestion control: those of a
     /// candidate without a recovery layer are not.
     charged: bool,
-    positions: FillPositions<Ir, Ici, Ipp, Hs, Hd, Ipd, Ipm, Ipb, Ipr, Ics, Ipv, Ifs>,
+    positions: FillPositions<Ir, Ici, Ipp, Hs, Hd, Ipd, Ipm, Ipb, Ipr, Ics, Ipv>,
 }
 
-impl<T, L, V, A, S, Ir, Ici, Ipp, Hs, Hd, Ipd, Ipm, Ipb, Ipr, Ics, Ipv, Ifs>
-    Filling<'_, '_, T, L, V, A, Ir, Ici, Ipp, Hs, Hd, Ipd, Ipm, Ipb, Ipr, Ics, Ipv, Ifs>
+impl<T, L, V, A, S, Ir, Ici, Ipp, Hs, Hd, Ipd, Ipm, Ipb, Ipr, Ics, Ipv>
+    Filling<'_, '_, T, L, V, A, Ir, Ici, Ipp, Hs, Hd, Ipd, Ipm, Ipb, Ipr, Ics, Ipv>
 where
     T: Choices,
     L: LineagePartList<T> + FeedbackSummariesOf + ParametersOf<TransportParameterSpace>,
@@ -1280,10 +1271,6 @@ where
         + GetAt<SendStrategyPublisher<PublisherOf<T, L>>, Ipr>
         + GetAt<CryptoSender<CryptoSendBufferOf<T>>, Ics>
         + GetAt<PathValidationOf<T>, Ipv>,
-    <SendTypes<T, L> as SendStrategyTypes>::FrameSourceId:
-        CoprodInjector<FrameSourceId, Ifs> + PartialEq,
-    <PartsFrameSources<OneRttPacket, L> as FrameSourceSet>::FrameSourceId:
-        CoprodInjector<FrameSourceId, Ifs> + PartialEq,
     L: PartsFrameSourceDispatch<T, L, InitialPacket, V, FeedbackSummaryOf<T, L>, Hs>
         + PartsFrameSourceDispatch<T, L, HandshakePacket, V, FeedbackSummaryOf<T, L>, Hs>
         + PartsFrameSourceDispatch<T, L, ZeroRttPacket, V, FeedbackSummaryOf<T, L>, Hs>
@@ -1507,12 +1494,7 @@ where
         // a datagram size probe led by its PING is a datagram of exactly
         // its size, the size the link path keeps; it goes only when that
         // size can go now, as the strategy judged
-        let probe_source =
-            <<SendTypes<T, L> as SendStrategyTypes>::FrameSourceId as CoprodInjector<
-                FrameSourceId,
-                Ifs,
-            >>::inject(FrameSourceId::PmtuProbe);
-        let pmtu_probe = if leading.source == probe_source {
+        let pmtu_probe = if leading.leads_probe {
             match self.rest.get::<PendingPmtuProbe, Ipm>().size() {
                 Some(size) if size <= limits.pmtu_probe_capacity() => Some(size),
                 _ => return DatagramEnd::End(FillEnd::Blocked),
@@ -1632,19 +1614,14 @@ where
         // probe's: a strategy that plans it anywhere else broke its
         // contract
         let mut leading_item = pmtu_probe.is_some();
-        let source_id = <<PartsFrameSources<OneRttPacket, L> as FrameSourceSet>::FrameSourceId as CoprodInjector<
-                FrameSourceId,
-                Ifs,
-            >>::inject(FrameSourceId::PmtuProbe);
-        let mut check_one_rtt =
-            |source: &<PartsFrameSources<OneRttPacket, L> as FrameSourceSet>::FrameSourceId| {
-                let allowed = core::mem::replace(&mut leading_item, false);
-                assert!(
-                    allowed == (*source == source_id),
-                    "the send strategy must report a datagram size probe as its leading item and place it first"
-                );
-                allowed
-            };
+        let mut check_one_rtt = |leads_probe| {
+            let allowed = core::mem::replace(&mut leading_item, false);
+            assert!(
+                allowed == leads_probe,
+                "the send strategy must report a datagram size probe as its leading item and place it first"
+            );
+            allowed
+        };
         // a 1-RTT packet of the kind `$kind`, filled from `$cursor`, its
         // items' frame sources seen by `$check`; the filling of the
         // datagram ends without keys to send it with
@@ -2064,9 +2041,7 @@ fn fill_packet<T, L, K, V, Hs, C, W>(
     cursor: &mut C,
     rest: &mut Lineage<'_, V>,
     now: InstantOf<T>,
-    mut requires_leading_probe: impl FnMut(
-        &<PartsFrameSources<K, L> as FrameSourceSet>::FrameSourceId,
-    ) -> bool,
+    mut requires_leading_probe: impl FnMut(bool) -> bool,
 ) -> (Supplied<W, ClassOfSource, Last>, PacketItems)
 where
     T: Choices,
@@ -2086,7 +2061,7 @@ where
         };
         // If the leading probe writes nothing, neither later content nor
         // padding may be mistaken for a probe of this size.
-        let mut probe = requires_leading_probe(&PartsFrameSources::<K, L>::source(item.item()));
+        let mut probe = requires_leading_probe(item.leads_probe());
         let min = item.min();
         let holds_place = probe || item.holds_place();
         let room = open.room(fill, item.class());
@@ -2155,7 +2130,7 @@ where
             let Some(next) = cursor.next() else {
                 return (Supplied::Open(open), items);
             };
-            probe = requires_leading_probe(&PartsFrameSources::<K, L>::source(next.item()));
+            probe = requires_leading_probe(next.leads_probe());
             item = next;
         }
     }
@@ -2557,7 +2532,6 @@ impl<
     Ipr,
     Ics,
     Ipv,
-    Ifs,
     Ii,
     Ih,
     Io,
@@ -2608,7 +2582,6 @@ impl<
             Ipr,
             Ics,
             Ipv,
-            Ifs,
             Ii,
             Ih,
             Io,
@@ -2710,10 +2683,6 @@ where
         + GetAt<SendStrategyPublisher<PublisherOf<T, L>>, Ipr>
         + GetAt<CryptoSender<CryptoSendBufferOf<T>>, Ics>
         + GetAt<PathValidationOf<T>, Ipv>,
-    <SendTypes<T, L> as SendStrategyTypes>::FrameSourceId:
-        CoprodInjector<FrameSourceId, Ifs> + PartialEq,
-    <PartsFrameSources<OneRttPacket, L> as FrameSourceSet>::FrameSourceId:
-        CoprodInjector<FrameSourceId, Ifs> + PartialEq,
     for<'x> L: DriverContentOf<T, L, FillStreamsRest<'x, T, L, It, Iw>, Hd>,
     <SendTypes<T, L> as SendStrategyTypes>::SendIntents: From<<L as SendIntentsOf>::SendIntents>,
     for<'x> L: PartsFrameSourceDispatch<
@@ -2791,7 +2760,6 @@ where
         Ipr,
         Ics,
         Ipv,
-        Ifs,
         Ii,
         Ih,
         Io,
@@ -2846,7 +2814,6 @@ where
                 Ipr,
                 Ics,
                 Ipv,
-                Ifs,
                 Ii,
                 Ih,
                 Io,

@@ -93,6 +93,11 @@ pub trait SendIntent {
     /// The least room the intent needs.
     fn min_lengths(&self) -> MinimumLengths;
 
+    /// Whether this intent must lead a datagram-size probe.
+    fn leads_probe(&self) -> bool {
+        false
+    }
+
     /// Whether the content only rides along: it goes only into a packet of
     /// its packet number space that carries other content, in a datagram
     /// sent anyway, and no datagram is sent for it alone. An ACK frame the
@@ -540,6 +545,8 @@ pub trait PartSendIntents<Id> {
     fn min_lengths(&self) -> MinimumLengths;
     /// Whether the intent counts in the bytes in flight.
     fn flight_class(&self) -> FlightClass;
+    /// Whether this intent must lead a datagram-size probe.
+    fn leads_probe(&self) -> bool;
     /// Whether the intent only rides along ([`SendIntent::only_piggybacks`]).
     fn only_piggybacks(&self) -> bool;
 }
@@ -554,6 +561,10 @@ impl<Id> PartSendIntents<Id> for CNil {
     }
 
     fn flight_class(&self) -> FlightClass {
+        match *self {}
+    }
+
+    fn leads_probe(&self) -> bool {
         match *self {}
     }
 
@@ -585,6 +596,13 @@ where
         match self {
             Coproduct::Inl(_) => H::Class::FLIGHT_CLASS,
             Coproduct::Inr(rest) => rest.flight_class(),
+        }
+    }
+
+    fn leads_probe(&self) -> bool {
+        match self {
+            Coproduct::Inl(intent) => intent.leads_probe(),
+            Coproduct::Inr(rest) => rest.leads_probe(),
         }
     }
 
@@ -632,6 +650,8 @@ pub trait SendIntentsOf {
     fn min_lengths(intent: &Self::SendIntents) -> MinimumLengths;
     /// Whether `intent` counts in the bytes in flight.
     fn flight_class(intent: &Self::SendIntents) -> FlightClass;
+    /// Whether this intent must lead a datagram-size probe.
+    fn leads_probe(intent: &Self::SendIntents) -> bool;
     /// Whether `intent` only rides along ([`SendIntent::only_piggybacks`]).
     fn only_piggybacks(intent: &Self::SendIntents) -> bool;
 }
@@ -649,6 +669,10 @@ impl SendIntentsOf for HNil {
     }
 
     fn flight_class(intent: &CNil) -> FlightClass {
+        match *intent {}
+    }
+
+    fn leads_probe(intent: &CNil) -> bool {
         match *intent {}
     }
 
@@ -679,6 +703,13 @@ impl<P: SendIntentPart, Ps: SendIntentsOf> SendIntentsOf for HCons<P, Ps> {
         match intent {
             Coproduct::Inl(intent) => intent.flight_class(),
             Coproduct::Inr(rest) => Ps::flight_class(rest),
+        }
+    }
+
+    fn leads_probe(intent: &Self::SendIntents) -> bool {
+        match intent {
+            Coproduct::Inl(intent) => intent.leads_probe(),
+            Coproduct::Inr(rest) => Ps::leads_probe(rest),
         }
     }
 
@@ -787,6 +818,10 @@ pub trait SendStrategyTypes {
     fn min_lengths(intent: &Self::SendIntents) -> MinimumLengths;
     /// Whether `intent` counts in the bytes in flight.
     fn flight_class(intent: &Self::SendIntents) -> FlightClass;
+    /// Whether this intent must lead a datagram-size probe.
+    fn leads_probe(_intent: &Self::SendIntents) -> bool {
+        false
+    }
     /// Whether `intent` only rides along ([`SendIntent::only_piggybacks`]):
     /// a strategy sends no datagram for such content alone. By default
     /// none does.
@@ -998,6 +1033,8 @@ pub struct LeadingContent<Id> {
     /// Whether it counts in the bytes in flight: the room it takes is
     /// limited as that class's is.
     pub class: FlightClass,
+    /// Whether this item leads a datagram-size probe.
+    pub leads_probe: bool,
 }
 
 /// The plan of one datagram; dropping it ends the datagram.
@@ -1110,6 +1147,7 @@ pub struct PlannedItem<'c, T, F: ?Sized> {
     class: FlightClass,
     last_in_packet: bool,
     holds_place: bool,
+    leads_probe: bool,
     feedback: &'c mut F,
 }
 
@@ -1121,6 +1159,7 @@ impl<T: fmt::Debug, F: ?Sized> fmt::Debug for PlannedItem<'_, T, F> {
             .field("class", &self.class)
             .field("last_in_packet", &self.last_in_packet)
             .field("holds_place", &self.holds_place)
+            .field("leads_probe", &self.leads_probe)
             .finish_non_exhaustive()
     }
 }
@@ -1128,14 +1167,15 @@ impl<T: fmt::Debug, F: ?Sized> fmt::Debug for PlannedItem<'_, T, F> {
 impl<'c, T, F: SupplyFeedback + ?Sized> PlannedItem<'c, T, F> {
     /// The planned item `item`, needing at least `min` of the room of
     /// `class`, the last item of its packet if `last_in_packet`, ending the
-    /// datagram when it writes nothing if `holds_place`; what is written for
-    /// it goes back to `feedback`.
+    /// datagram when it writes nothing if `holds_place`. The intent says
+    /// whether it `leads_probe`. What is written goes back to `feedback`.
     pub fn new(
         item: T,
         min: MinimumLengths,
         class: FlightClass,
         last_in_packet: bool,
         holds_place: bool,
+        leads_probe: bool,
         feedback: &'c mut F,
     ) -> Self {
         Self {
@@ -1144,12 +1184,9 @@ impl<'c, T, F: SupplyFeedback + ?Sized> PlannedItem<'c, T, F> {
             class,
             last_in_packet,
             holds_place,
+            leads_probe,
             feedback,
         }
-    }
-
-    pub(crate) fn item(&self) -> &T {
-        &self.item
     }
 
     /// The least room the item needs.
@@ -1174,6 +1211,11 @@ impl<'c, T, F: SupplyFeedback + ?Sized> PlannedItem<'c, T, F> {
     /// passed over for the next one.
     pub fn holds_place(&self) -> bool {
         self.holds_place
+    }
+
+    /// Whether this item must lead a datagram-size probe.
+    pub fn leads_probe(&self) -> bool {
+        self.leads_probe
     }
 
     /// Give the item to its frame source: `source` writes it into `packet`

@@ -172,6 +172,10 @@ impl SendStrategyTypes for TestTypes {
         Parts::flight_class(intent)
     }
 
+    fn leads_probe(intent: &Self::SendIntents) -> bool {
+        Parts::leads_probe(intent)
+    }
+
     fn only_piggybacks(intent: &Self::SendIntents) -> bool {
         Parts::only_piggybacks(intent)
     }
@@ -986,6 +990,7 @@ fn a_path_mtu_probe_leads_a_datagram_and_nothing_follows_it() {
     let content = driver([pmtu_probe(1400)]);
     let mut plan = ready(&mut planner, &mut core, &content, &waker);
     let leading = plan.leading_content().unwrap();
+    assert!(leading.leads_probe);
     assert_eq!(
         leading.source,
         frunk_core::coproduct::Coproduct::Inl(FrameSourceId::PmtuProbe)

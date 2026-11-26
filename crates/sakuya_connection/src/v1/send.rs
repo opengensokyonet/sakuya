@@ -1526,6 +1526,10 @@ where
         L::flight_class(intent)
     }
 
+    fn leads_probe(intent: &L::SendIntents) -> bool {
+        L::leads_probe(intent)
+    }
+
     fn only_piggybacks(intent: &L::SendIntents) -> bool {
         L::only_piggybacks(intent)
     }

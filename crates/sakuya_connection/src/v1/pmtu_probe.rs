@@ -71,6 +71,10 @@ impl SendIntent for PmtuProbeIntent {
         FrameSourceId::PmtuProbe
     }
 
+    fn leads_probe(&self) -> bool {
+        true
+    }
+
     fn min_lengths(&self) -> MinimumLengths {
         MinimumLengths {
             with_length: 1,
