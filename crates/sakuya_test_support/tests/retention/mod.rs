@@ -23,7 +23,7 @@ use std::{
 };
 
 use bytes::Bytes;
-use sakuya_clock_tokio::TokioClock;
+use nitori_clock_tokio::TokioClock;
 use sakuya_link::{AcceptingLinkBinding, Link};
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
 
