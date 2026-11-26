@@ -21,7 +21,6 @@ use sakuya_connection::{
     v1::{
         application_handles::stream::AllAcknowledgedError,
         events::NoEvents,
-        send::FrameSourceId,
         send_planning::HostSendStrategyTypes,
         streams::{
             FlowControlParameters, StreamSet, StreamSetFacts, StreamSetFrameError,
@@ -81,15 +80,10 @@ enum TestSources {}
 
 impl FrameSourceSet for TestSources {
     type Intents = TestIntents;
-    type FrameSourceId = FrameSourceId;
     type Item<'a> = &'a StreamIntent<Urgency>;
 
     fn item(intent: &TestIntents) -> Option<&StreamIntent<Urgency>> {
         Some(inner(intent))
-    }
-
-    fn source(item: &&StreamIntent<Urgency>) -> FrameSourceId {
-        item.source_key().frame_source()
     }
 }
 
@@ -100,7 +94,7 @@ enum TestTypes {}
 
 impl SendStrategyTypes for TestTypes {
     type SendIntents = TestIntents;
-    type FrameSourceId = FrameSourceId;
+    type FrameSourceId = StreamIntentKey;
     type LinkPathIdentifier = u8;
     type CloseCause = ();
     type InitialFrameSources = TestSources;
@@ -110,8 +104,8 @@ impl SendStrategyTypes for TestTypes {
     type ProbeFrameSources = TestSources;
     type SettlingFrameSources = TestSources;
 
-    fn frame_source(intent: &TestIntents) -> FrameSourceId {
-        inner(intent).source_key().frame_source()
+    fn frame_source(intent: &TestIntents) -> StreamIntentKey {
+        inner(intent).source_key()
     }
 
     fn min_lengths(intent: &TestIntents) -> MinimumLengths {

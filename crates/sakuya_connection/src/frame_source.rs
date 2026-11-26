@@ -577,9 +577,6 @@ packet_kinds! {
 pub trait FrameSourcePart<K: PacketKind>: SendIntentPart {
     /// The item for `intent`, if `K` may carry it.
     fn item(intent: &Self::SendIntents) -> Option<FrameSourceItemsOf<'_, Self>>;
-
-    /// The frame source of `item`.
-    fn source(item: &FrameSourceItemsOf<'_, Self>) -> Self::FrameSourceId;
 }
 
 /// The frame sources of the parts `L` for packets of kind `K`.
@@ -588,15 +585,10 @@ pub struct PartsFrameSources<K, L>(PhantomData<fn() -> (K, L)>);
 
 impl<K: PacketKind> FrameSourceSet for PartsFrameSources<K, HNil> {
     type Intents = CNil;
-    type FrameSourceId = CNil;
     type Item<'a> = CNil;
 
     fn item(intent: &CNil) -> Option<CNil> {
         match *intent {}
-    }
-
-    fn source(item: &CNil) -> CNil {
-        match *item {}
     }
 }
 
@@ -606,8 +598,6 @@ where
     PartsFrameSources<K, Ps>: FrameSourceSet,
 {
     type Intents = Coproduct<P::SendIntents, <PartsFrameSources<K, Ps> as FrameSourceSet>::Intents>;
-    type FrameSourceId =
-        Coproduct<P::FrameSourceId, <PartsFrameSources<K, Ps> as FrameSourceSet>::FrameSourceId>;
     type Item<'a> = Coproduct<
         FrameSourceItemsOf<'a, P>,
         <PartsFrameSources<K, Ps> as FrameSourceSet>::Item<'a>,
@@ -618,15 +608,6 @@ where
             Coproduct::Inl(intent) => P::item(intent).map(Coproduct::Inl),
             Coproduct::Inr(rest) => {
                 <PartsFrameSources<K, Ps> as FrameSourceSet>::item(rest).map(Coproduct::Inr)
-            }
-        }
-    }
-
-    fn source(item: &Self::Item<'_>) -> Self::FrameSourceId {
-        match item {
-            Coproduct::Inl(item) => Coproduct::Inl(P::source(item)),
-            Coproduct::Inr(rest) => {
-                Coproduct::Inr(<PartsFrameSources<K, Ps> as FrameSourceSet>::source(rest))
             }
         }
     }

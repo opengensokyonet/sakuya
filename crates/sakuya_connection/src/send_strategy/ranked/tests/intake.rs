@@ -114,15 +114,10 @@ enum TestSources {}
 
 impl FrameSourceSet for TestSources {
     type Intents = Intents;
-    type FrameSourceId = u32;
     type Item<'a> = TestIntent;
 
     fn item(intent: &Intents) -> Option<TestIntent> {
         Some(*inner(intent))
-    }
-
-    fn source(item: &TestIntent) -> u32 {
-        item.id
     }
 }
 

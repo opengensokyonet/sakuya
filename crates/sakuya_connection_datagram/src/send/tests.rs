@@ -56,15 +56,10 @@ pub(crate) enum TestSources {}
 
 impl FrameSourceSet for TestSources {
     type Intents = Intents;
-    type FrameSourceId = super::FrameSourceId;
     type Item<'a> = &'a DatagramIntent<Urgency>;
 
     fn item(intent: &Intents) -> Option<&DatagramIntent<Urgency>> {
         Some(inner(intent))
-    }
-
-    fn source(_: &&DatagramIntent<Urgency>) -> super::FrameSourceId {
-        super::FrameSourceId::Datagram
     }
 }
 
@@ -75,7 +70,7 @@ pub(crate) enum TestTypes {}
 
 impl SendStrategyTypes for TestTypes {
     type SendIntents = Intents;
-    type FrameSourceId = super::FrameSourceId;
+    type FrameSourceId = ();
     type LinkPathIdentifier = u8;
     type CloseCause = ();
     type InitialFrameSources = TestSources;
@@ -85,9 +80,7 @@ impl SendStrategyTypes for TestTypes {
     type ProbeFrameSources = TestSources;
     type SettlingFrameSources = TestSources;
 
-    fn frame_source(_: &Intents) -> super::FrameSourceId {
-        super::FrameSourceId::Datagram
-    }
+    fn frame_source(_: &Intents) {}
 
     fn min_lengths(intent: &Intents) -> MinimumLengths {
         inner(intent).min_lengths()

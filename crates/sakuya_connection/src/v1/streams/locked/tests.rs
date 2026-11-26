@@ -10,7 +10,7 @@ use crate::{
         FrameSourceSet, IntentTicketResize, MinimumLengths, SendStrategyTypes,
         ranked::{RankedSendPublisher, RankedSendStrategy},
     },
-    v1::{send::FrameSourceId, streams::StreamSetFrameError},
+    v1::streams::StreamSetFrameError,
 };
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire::parts::{CNil, Coproduct};
@@ -61,15 +61,10 @@ pub(in crate::v1::streams) enum TestSources {}
 
 impl FrameSourceSet for TestSources {
     type Intents = TestIntents;
-    type FrameSourceId = FrameSourceId;
     type Item<'a> = &'a StreamIntent<Urgency>;
 
     fn item(intent: &TestIntents) -> Option<&StreamIntent<Urgency>> {
         Some(inner(intent))
-    }
-
-    fn source(item: &&StreamIntent<Urgency>) -> FrameSourceId {
-        item.source_key().frame_source()
     }
 }
 
@@ -80,7 +75,7 @@ pub(in crate::v1::streams) enum TestTypes {}
 
 impl SendStrategyTypes for TestTypes {
     type SendIntents = TestIntents;
-    type FrameSourceId = FrameSourceId;
+    type FrameSourceId = StreamIntentKey;
     type LinkPathIdentifier = u8;
     type CloseCause = ();
     type InitialFrameSources = TestSources;
@@ -90,8 +85,8 @@ impl SendStrategyTypes for TestTypes {
     type ProbeFrameSources = TestSources;
     type SettlingFrameSources = TestSources;
 
-    fn frame_source(intent: &TestIntents) -> FrameSourceId {
-        inner(intent).source_key().frame_source()
+    fn frame_source(intent: &TestIntents) -> StreamIntentKey {
+        inner(intent).source_key()
     }
 
     fn min_lengths(intent: &TestIntents) -> MinimumLengths {

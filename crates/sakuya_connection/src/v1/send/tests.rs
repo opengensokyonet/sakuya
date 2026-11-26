@@ -209,8 +209,7 @@ fn an_ack_frame_without_room_for_its_ack_delay_is_the_shortest() {
 /// The frame source a packet of kind `K` gives `intent` to, if it carries
 /// it.
 fn carried<K: PacketKind>(intent: SendIntents) -> Option<FrameSourceId> {
-    <Part as FrameSourcePart<K>>::item(&intent)
-        .map(|item| <Part as FrameSourcePart<K>>::source(&item))
+    <Part as FrameSourcePart<K>>::item(&intent).map(|item| test_frame_source(&item))
 }
 
 /// What packets of each kind carry of `intent`: Initial, Handshake, 0-RTT,

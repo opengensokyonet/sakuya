@@ -624,8 +624,6 @@ where
 /// What one part sends: its intents and its frame sources. Implemented by
 /// the marker type of the part.
 pub trait SendIntentPart {
-    /// The part's frame sources, as one type.
-    type FrameSourceId;
     /// The part's intents: a sum of its intent types; `CNil` when it sends
     /// nothing.
     type SendIntents: PartSendIntents + 'static;
@@ -1247,16 +1245,11 @@ impl<'c, T, F: SupplyFeedback + ?Sized> PlannedItem<'c, T, F> {
 pub trait FrameSourceSet {
     /// The sum of intents the items are taken from.
     type Intents: 'static;
-    /// The frame sources of the set.
-    type FrameSourceId;
     /// One item of the set.
     type Item<'a>;
 
     /// The item for `intent`, if the set's packets can carry it.
     fn item(intent: &Self::Intents) -> Option<Self::Item<'_>>;
-
-    /// The frame source of `item`.
-    fn source(item: &Self::Item<'_>) -> Self::FrameSourceId;
 }
 
 // ---- how intents end ----

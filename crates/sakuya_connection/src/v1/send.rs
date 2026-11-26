@@ -88,9 +88,10 @@ use crate::{
 /// `ack_delay_exponent` transport parameter (RFC 9000 §18.2).
 const ACK_DELAY_EXPONENT: u32 = 3;
 
-/// The frame sources of version 1.
+/// Names for the frame sources used in send tests.
+#[cfg(test)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FrameSourceId {
+pub(crate) enum FrameSourceId {
     /// The ACK frames of a packet number space.
     Ack(PacketNumberSpaceKind),
     /// The PING that a probe timeout of a packet number space sends.
@@ -625,7 +626,6 @@ fn stream_item(intent: &StreamIntent<Urgency>) -> SendItem {
 }
 
 impl SendIntentPart for Part {
-    type FrameSourceId = FrameSourceId;
     type SendIntents = SendIntents;
     type FrameSources = FrameSources;
 
@@ -679,33 +679,32 @@ impl<K: PacketKind> FrameSourcePart<K> for Part {
         };
         carried.then(|| <Self as SendIntentPart>::intent_item(intent))
     }
+}
 
-    fn source(item: &SendItem) -> FrameSourceId {
-        match item {
-            place_pattern!([] never) => match *never {},
-            place_pattern!([_] space) => FrameSourceId::Ack(*space),
-            place_pattern!([_ _] space) => FrameSourceId::ProbePing(*space),
-            place_pattern!([_ _ _] _) => FrameSourceId::RetireConnectionId,
-            place_pattern!([_ _ _ _] ()) => FrameSourceId::HandshakeDone,
-            place_pattern!([_ _ _ _ _] level) => FrameSourceId::Crypto(*level),
-            place_pattern!([_ _ _ _ _ _] _) => FrameSourceId::Stream,
-            place_pattern!([_ _ _ _ _ _ _] _) => FrameSourceId::ResetStream,
-            place_pattern!([_ _ _ _ _ _ _ _] _) => FrameSourceId::StopSending,
-            place_pattern!([_ _ _ _ _ _ _ _ _] ()) => FrameSourceId::MaxData,
-            place_pattern!([_ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::MaxStreamData,
-            place_pattern!([_ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::MaxStreams,
-            place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _] ()) => FrameSourceId::DataBlocked,
-            place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::StreamDataBlocked,
-            place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::StreamsBlocked,
-            place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::NewConnectionId,
-            place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::PathResponse,
-            place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::PmtuProbe,
-            place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] ()) => {
-                FrameSourceId::PathChallenge
-            }
-            place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] ()) => FrameSourceId::NewToken,
-            rest_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] never) => match *never {},
-        }
+#[cfg(test)]
+pub(crate) fn test_frame_source(item: &SendItem) -> FrameSourceId {
+    match item {
+        place_pattern!([] never) => match *never {},
+        place_pattern!([_] space) => FrameSourceId::Ack(*space),
+        place_pattern!([_ _] space) => FrameSourceId::ProbePing(*space),
+        place_pattern!([_ _ _] _) => FrameSourceId::RetireConnectionId,
+        place_pattern!([_ _ _ _] ()) => FrameSourceId::HandshakeDone,
+        place_pattern!([_ _ _ _ _] level) => FrameSourceId::Crypto(*level),
+        place_pattern!([_ _ _ _ _ _] _) => FrameSourceId::Stream,
+        place_pattern!([_ _ _ _ _ _ _] _) => FrameSourceId::ResetStream,
+        place_pattern!([_ _ _ _ _ _ _ _] _) => FrameSourceId::StopSending,
+        place_pattern!([_ _ _ _ _ _ _ _ _] ()) => FrameSourceId::MaxData,
+        place_pattern!([_ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::MaxStreamData,
+        place_pattern!([_ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::MaxStreams,
+        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _] ()) => FrameSourceId::DataBlocked,
+        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::StreamDataBlocked,
+        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::StreamsBlocked,
+        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::NewConnectionId,
+        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::PathResponse,
+        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::PmtuProbe,
+        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] ()) => FrameSourceId::PathChallenge,
+        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] ()) => FrameSourceId::NewToken,
+        rest_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] never) => match *never {},
     }
 }
 

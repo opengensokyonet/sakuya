@@ -550,7 +550,6 @@ pub(crate) mod watch {
         type Parameters = HNil;
     }
     impl sakuya_connection::send_strategy::SendIntentPart for Part {
-        type FrameSourceId = CNil;
         type SendIntents = CNil;
         type FrameSources = HNil;
 
@@ -577,9 +576,6 @@ pub(crate) mod watch {
     {
         fn item(intent: &CNil) -> Option<CNil> {
             match *intent {}
-        }
-        fn source(item: &CNil) -> CNil {
-            match *item {}
         }
     }
 

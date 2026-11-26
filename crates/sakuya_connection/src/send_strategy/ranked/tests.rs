@@ -15,15 +15,15 @@ use sakuya_wire_v1::encryption_level::EncryptionLevel;
 use super::*;
 use crate::{
     frame_source::{
-        FrameSourcePart, HandshakePacket, InitialPacket, OneRttPacket, OneRttProbePacket,
-        PartsFrameSources, SettlingProbePacket, ZeroRttPacket,
+        HandshakePacket, InitialPacket, OneRttPacket, OneRttProbePacket, PartsFrameSources,
+        SettlingProbePacket, ZeroRttPacket,
     },
     send_strategy::SendIntentsOf,
     send_strategy::{InjectSendIntent, SendIntentHandle},
     v1::{
         Part,
         pmtu_probe::PmtuProbeIntent,
-        send::{AckIntent, FrameSourceId, ProbePingIntent, SendItem},
+        send::{AckIntent, FrameSourceId, ProbePingIntent, SendItem, test_frame_source},
         streams::send::{StreamIntent, shortest_stream_frame},
     },
 };
@@ -49,13 +49,6 @@ mod datagram_double {
     /// The part (`TestDatagramPart`).
     #[derive(Debug)]
     pub(super) enum TestDatagramPart {}
-
-    /// The part's one frame source.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub(super) enum TestDatagramSource {
-        /// The datagrams' frames.
-        Datagram,
-    }
 
     /// One datagram to send: the length of its payload and its urgency.
     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -112,7 +105,6 @@ mod datagram_double {
     }
 
     impl SendIntentPart for TestDatagramPart {
-        type FrameSourceId = TestDatagramSource;
         type SendIntents = Coprod![TestDatagramIntent];
         type FrameSources = HList![TestDatagramFrames];
 
@@ -132,13 +124,6 @@ mod datagram_double {
                 PlannedPacketKind::ZeroRtt | PlannedPacketKind::OneRtt
             )
             .then(|| <Self as SendIntentPart>::intent_item(intent))
-        }
-
-        fn source(item: &FrameSourceItemsOf<'_, Self>) -> TestDatagramSource {
-            match item {
-                Coproduct::Inl(_) => TestDatagramSource::Datagram,
-                Coproduct::Inr(never) => match *never {},
-            }
         }
     }
 }
@@ -323,9 +308,7 @@ trait Head {
 impl<T> Head for frunk_core::coproduct::Coproduct<SendItem, T> {
     fn head(self) -> FrameSourceId {
         match self {
-            frunk_core::coproduct::Coproduct::Inl(item) => {
-                <Part as FrameSourcePart<InitialPacket>>::source(&item)
-            }
+            frunk_core::coproduct::Coproduct::Inl(item) => test_frame_source(&item),
             frunk_core::coproduct::Coproduct::Inr(_) => panic!("expected a v1 frame source"),
         }
     }

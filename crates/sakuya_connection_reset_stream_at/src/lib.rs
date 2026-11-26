@@ -573,7 +573,6 @@ impl ParametersPart<TransportParameterSpace> for Part {
 /// The extension has no intents and no frame sources: version 1's streams
 /// write its reset frames.
 impl SendIntentPart for Part {
-    type FrameSourceId = sakuya_wire::parts::CNil;
     type SendIntents = sakuya_wire::parts::CNil;
     type FrameSources = HNil;
 
@@ -603,9 +602,6 @@ impl<T, L> EstablishedSourceComponentsPart<T, L> for Part {
 impl<K: PacketKind> FrameSourcePart<K> for Part {
     fn item(intent: &sakuya_wire::parts::CNil) -> Option<sakuya_wire::parts::CNil> {
         match *intent {}
-    }
-    fn source(item: &sakuya_wire::parts::CNil) -> sakuya_wire::parts::CNil {
-        match *item {}
     }
 }
 

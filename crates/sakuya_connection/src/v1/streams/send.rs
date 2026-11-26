@@ -26,6 +26,9 @@
 //! | STREAM_DATA_BLOCKED | [`StreamDataBlockedFrames`] | stream ID | [`StreamDataBlockedSummary`]: stream ID, the limit |
 //! | STREAMS_BLOCKED | [`StreamsBlockedFrames`] | directionality | [`StreamsBlockedSummary`]: directionality, the limit |
 
+#[cfg(test)]
+use crate::v1::send::FrameSourceId;
+
 use crate::v1::common_choices::V1Choices;
 use core::marker::PhantomData;
 use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsOfParts};
@@ -58,7 +61,7 @@ use crate::{
     take::{GetOptionalAt, Lineage, Reborrow, Take, TakeEach},
     v1::{
         CloseCauseOf,
-        send::{FrameSourceId, SendTypes},
+        send::SendTypes,
         send_planning::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
             StrategyPublisherFor, StrategyPublisherOf,
@@ -192,7 +195,8 @@ impl<P> StreamIntent<P> {
 
 impl StreamIntentKey {
     /// The frame source of the intents of this key.
-    pub fn frame_source(self) -> FrameSourceId {
+    #[cfg(test)]
+    pub(crate) fn frame_source(self) -> FrameSourceId {
         match self {
             Self::Stream(_) => FrameSourceId::Stream,
             Self::ResetStream(_) => FrameSourceId::ResetStream,

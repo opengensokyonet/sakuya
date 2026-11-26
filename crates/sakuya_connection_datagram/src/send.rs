@@ -128,13 +128,6 @@ where
 
 // ---- intents ----
 
-/// The frame sources of the extension: DATAGRAM, its one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum FrameSourceId {
-    /// The DATAGRAM frames.
-    Datagram,
-}
-
 /// Where one datagram is among those the queues of one layer sent
 /// (`DatagramKey`): the queues give each datagram the next one as they take
 /// it, and its intent, the summary of its frame and a ticket held through

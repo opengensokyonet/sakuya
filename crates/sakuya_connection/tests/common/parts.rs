@@ -100,7 +100,6 @@ no_parameters!(a::Part, b::Part, c::Part, d::Part);
 macro_rules! no_summaries {
     ($($part:ty),*) => {$(
         impl sakuya_connection::send_strategy::SendIntentPart for $part {
-            type FrameSourceId = sakuya_wire::parts::CNil;
             type SendIntents = sakuya_wire::parts::CNil;
             type FrameSources = HNil;
 

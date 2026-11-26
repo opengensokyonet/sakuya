@@ -679,13 +679,6 @@ mod probe {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct Summary(pub u64);
 
-    /// The probe's frame source, the only one of its part.
-    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-    pub enum FrameSourceId {
-        /// The frames the probe writes.
-        Frames,
-    }
-
     /// Content the probe has to send in Initial packets, as the driver's
     /// own: `len` PING frames, which it needs room for in the last position
     /// and `length_field` bytes more for any other (the Length field of a
@@ -793,7 +786,6 @@ mod probe {
 
     /// The probe sends its fillers, and nothing through the intake.
     impl sakuya_connection::send_strategy::SendIntentPart for Part {
-        type FrameSourceId = FrameSourceId;
         type SendIntents = frunk_core::Coprod![FillerIntent];
         type FrameSources = frunk_core::HList![Frames];
 
@@ -839,12 +831,6 @@ mod probe {
             (K::KIND == sakuya_connection::send_strategy::PlannedPacketKind::Initial).then(|| {
                 <Self as sakuya_connection::send_strategy::SendIntentPart>::intent_item(intent)
             })
-        }
-        fn source(item: &Coproduct<FillerIntent, CNil>) -> FrameSourceId {
-            match item {
-                Coproduct::Inl(_) => FrameSourceId::Frames,
-                Coproduct::Inr(never) => match *never {},
-            }
         }
     }
 

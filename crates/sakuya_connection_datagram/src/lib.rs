@@ -94,7 +94,7 @@ use self::{
     application::{DatagramFrameLimits, SendDatagramError},
     send::{
         DatagramFrames, DatagramIntent, DatagramKey, DatagramSettlement, DatagramState,
-        DatagramSummary, DatagramTicketCredential, FrameSourceId, WithdrawReport,
+        DatagramSummary, DatagramTicketCredential, WithdrawReport,
     },
 };
 use sakuya_connection::{
@@ -842,7 +842,6 @@ impl ParametersPart<TransportParameterSpace> for Part {
 
 /// One intent for each datagram, which the DATAGRAM frames write.
 impl SendIntentPart for Part {
-    type FrameSourceId = FrameSourceId;
     type SendIntents = Coprod![DatagramIntent<Urgency>];
     type FrameSources = HList![DatagramFrames];
 
@@ -878,13 +877,6 @@ impl<K: PacketKind> FrameSourcePart<K> for Part {
             PlannedPacketKind::ZeroRtt | PlannedPacketKind::OneRtt
         )
         .then(|| <Self as SendIntentPart>::intent_item(intent))
-    }
-
-    fn source(item: &FrameSourceItemsOf<'_, Self>) -> FrameSourceId {
-        match item {
-            Coproduct::Inl(_) => FrameSourceId::Datagram,
-            Coproduct::Inr(never) => match *never {},
-        }
     }
 }
 
