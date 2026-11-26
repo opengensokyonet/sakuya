@@ -33,6 +33,7 @@
 //! when it ends.
 
 pub(super) mod driver;
+pub(super) mod reset_token_driver;
 pub(super) mod timer;
 
 use crate::share::{FindArgs, LogicalPathKeys};
@@ -1070,7 +1071,10 @@ where
 
 /// The registrar of a link path's reset tokens: for its link's peer, and
 /// for resets of its logical path.
-pub struct LinkPathResetTokenRegistrar<R>(R);
+pub struct LinkPathResetTokenRegistrar<R> {
+    registrar: R,
+    peer_switched_local_id: bool,
+}
 
 impl<R> fmt::Debug for LinkPathResetTokenRegistrar<R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1082,7 +1086,7 @@ impl<R> fmt::Debug for LinkPathResetTokenRegistrar<R> {
 impl<R> LinkPathResetTokenRegistrar<R> {
     /// The registrar, to lend to the destination connection ID strategy.
     pub fn registrar_mut(&mut self) -> &mut R {
-        &mut self.0
+        &mut self.registrar
     }
 }
 
@@ -1119,7 +1123,10 @@ where
             args.peer_switched_local_id,
         );
         destination_changed(parents, changed);
-        Self(registrar)
+        Self {
+            registrar,
+            peer_switched_local_id: args.peer_switched_local_id,
+        }
     }
 
     fn end<'v, B: CallBundle>(

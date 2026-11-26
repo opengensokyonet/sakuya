@@ -616,5 +616,7 @@ fn level_index(level: CryptoLevel) -> usize {
     }
 }
 
+mod driver;
+
 #[cfg(test)]
 mod tests;

@@ -13,6 +13,8 @@
 
 pub(super) mod ack_driver;
 pub(super) mod driver;
+pub(super) mod receive_journals_driver;
+mod retirement_driver;
 pub(super) mod send_journals_driver;
 
 use crate::v1::common_choices::V1Choices;
@@ -84,25 +86,17 @@ pub const DEFAULT_MAX_ACK_DELAY: Duration = Duration::from_millis(25);
 /// above: the Application Data space always.
 pub(super) fn live_spaces<T, V, Ii, Ih, X>(
     parents: &Lineage<'_, V>,
-    mut make: impl FnMut(PacketNumberSpaceKind) -> X,
+    make: impl FnMut(PacketNumberSpaceKind) -> X,
 ) -> PacketNumberSpaces<X>
 where
     T: StateChoices,
     V: GetAt<InitialKeys<T::Crypto>, Ii> + GetAt<HandshakeKeys<T::Crypto>, Ih>,
 {
-    let initial = !matches!(
+    driver::live_spaces(
         parents.get::<InitialKeys<T::Crypto>, Ii>(),
-        InitialKeys::Discarded
-    );
-    let handshake = !matches!(
         parents.get::<HandshakeKeys<T::Crypto>, Ih>(),
-        HandshakeKeys::Discarded
-    );
-    PacketNumberSpaces {
-        initial: initial.then(|| make(PacketNumberSpaceKind::Initial)),
-        handshake: handshake.then(|| make(PacketNumberSpaceKind::Handshake)),
-        application_data: make(PacketNumberSpaceKind::ApplicationData),
-    }
+        make,
+    )
 }
 
 /// The `max_ack_delay` among version 1's transport parameters: its default
