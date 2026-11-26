@@ -1,0 +1,98 @@
+//! Construct and finish the connection driver's event receiver.
+
+use core::marker::PhantomData;
+
+use frunk_core::{HList, hlist_pat};
+use nitori_driver::{
+    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    id::Numbered,
+    need::{Clock, Mut, Pos, Ref, View},
+    react::Reaction,
+};
+
+use crate::{
+    clock::{ConnectionChoices, InstantOf},
+    error::{ConnectionErrorOf, ConnectionErrorsOf},
+    kind,
+    part::DriverPart,
+    share::LogicalPathKeys,
+    start::{ConnectionStartOf, PartStarts},
+    v1::{
+        Choices, CloseCauseOf, DriverConnectionArgs, EventsOf, Part,
+        close::{CloseReasonRecord, TransportClose},
+        component_events::CloseReasonWritten,
+    },
+};
+
+use super::{ConnectionEventSink, ConnectionEvents};
+
+mod number {
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct ConnectionEventSink;
+}
+
+pub struct ReportCloseReason<T, P>(PhantomData<fn() -> (T, P)>);
+
+impl<T, P> Reaction<CloseReasonWritten> for ReportCloseReason<T, P>
+where
+    T: Choices<Clock: 'static>,
+    P: ConnectionErrorsOf + 'static,
+    ConnectionErrorOf<P>: TransportClose,
+    EventsOf<T, P>: 'static,
+{
+    type Needs = HList![
+        Mut<ConnectionEventSink<EventsOf<T, P>>>,
+        Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+        Clock<<T as ConnectionChoices>::Clock>,
+    ];
+
+    fn run<I: Pos>(hlist_pat![sink, record, clock]: View<'_, Self::Needs, I>, _: ()) {
+        if let Some(reason) = record.reason() {
+            sink.record_written(clock.now(), || crate::v1::connection_closed_event(reason));
+        }
+    }
+}
+
+impl<X> Numbered for ConnectionEventSink<X> {
+    type Number = <number::ConnectionEventSink as Numbered>::Number;
+}
+
+impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for ConnectionEventSink<EventsOf<T, P>>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    EventsOf<T, P>: 'static,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+    fn build<I: Pos>(
+        _: &mut ConnectionStartOf<T, P>,
+        args: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        super::configured_event_sink(&args.common)
+    }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for ConnectionEventSink<EventsOf<T, P>>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    EventsOf<T, P>: 'static,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+    type Needs = HList![Clock<<T as ConnectionChoices>::Clock>];
+
+    fn end<I: Pos>(
+        hlist_pat![sink, clock]: ComponentView<'_, Self, Self::Needs, I>,
+        _: EndCause<'_, ()>,
+    ) {
+        if <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED {
+            sink.node_ended(clock.now());
+        }
+    }
+}

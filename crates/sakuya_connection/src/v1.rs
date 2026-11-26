@@ -1659,16 +1659,7 @@ where
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
         args: &mut ArgsOf<T, L, layer::Connection>,
     ) -> Self {
-        let args = common_args::common_args::<T, L, I>(args);
-        let start = events::EventsStart {
-            role: <T::Side as CommonSide>::ROLE,
-            original_destination_connection_id: args
-                .original_destination_connection_id
-                .unwrap_or(args.client_dcid),
-        };
-        events::ConnectionEventSink::new(<EventsOf<T, L> as events::ConnectionEvents<
-            InstantOf<T>,
-        >>::new(&args.events, &start))
+        events::configured_event_sink(common_args::common_args::<T, L, I>(args))
     }
     /// A record kept as the connection's future was dropped is written now,
     /// the first instant there is after the drop.

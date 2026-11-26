@@ -28,6 +28,8 @@
 //!
 //! The connection node keeps the receiver in a [`ConnectionEventSink`].
 
+pub(super) mod driver;
+
 use core::{fmt, net::SocketAddr, time::Duration};
 
 use sakuya_packet_protection_v1::{
@@ -50,8 +52,15 @@ use sakuya_wire_v1::{
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},
 };
 
+use crate::clock::InstantOf;
 use crate::take::{Here, There};
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
+
+use super::{
+    EventsOf,
+    common_args::CommonConnectionArgs,
+    common_choices::{CommonSide, V1Choices},
+};
 
 /// What receives the events of one connection that do not depend on the
 /// composition's list of parts, at instants `I`.
@@ -609,6 +618,21 @@ pub struct ConnectionEventSink<X> {
     /// was dropped, given to the receiver when the connection node ends,
     /// which has the instant; `None` when the receiver heard of it already.
     dropped_with: Option<ConnectionClosed>,
+}
+
+pub(super) fn configured_event_sink<T: V1Choices, P>(
+    args: &CommonConnectionArgs<T, P>,
+) -> ConnectionEventSink<EventsOf<T, P>> {
+    let start = EventsStart {
+        role: <T::Side as CommonSide>::ROLE,
+        original_destination_connection_id: args
+            .original_destination_connection_id
+            .unwrap_or(args.client_dcid),
+    };
+    ConnectionEventSink::new(<EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::new(
+        &args.events,
+        &start,
+    ))
 }
 
 impl<X> ConnectionEventSink<X> {

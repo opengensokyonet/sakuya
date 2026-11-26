@@ -44,6 +44,8 @@
 //! hear of the panic themselves, in their own layer
 //! ([`StreamSet::driver_panicked`](crate::v1::streams::StreamSet::driver_panicked)).
 
+pub(in crate::v1) mod driver;
+
 use crate::v1::common_choices::CommonSide;
 use alloc::{sync::Arc, vec::Vec};
 use core::{

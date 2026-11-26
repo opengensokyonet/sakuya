@@ -40,6 +40,8 @@
 //! of each level then keep only their receiving half, once every closing
 //! link path has sealed its own.
 
+mod driver;
+
 use crate::role::LinkPathRoleChanged;
 use crate::v1::common_choices::{CommonSide, V1Choices};
 use crate::v1::state_choices::{StateMakerChoices, StateSide};

@@ -97,6 +97,7 @@ use sakuya_wire_v1::transport_parameters::preferred_address::PreferredAddressFam
 use super::amplification::AddressValidation;
 use crate::role::LinkPathRole;
 
+pub(super) mod driver;
 pub mod rules;
 
 #[cfg(test)]

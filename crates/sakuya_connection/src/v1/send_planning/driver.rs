@@ -1,0 +1,83 @@
+//! Construct the connection's send strategy and publisher as a group.
+
+use core::marker::PhantomData;
+
+use nitori_driver::{
+    component::{ArgsOf, Build, Component, PartList},
+    id::Numbered,
+    need::{Pos, View},
+};
+
+use crate::{
+    kind,
+    part::DriverPart,
+    share::LogicalPathKeys,
+    start::{ConnectionStartOf, PartStarts},
+    v1::{Choices, DriverConnectionArgs, Part, SendTypes},
+};
+
+use super::{
+    HostSendStrategyTypes, PublisherOf, SendStrategyCore, SendStrategyOf, SendStrategyPublisher,
+    StrategyComponents,
+};
+
+mod number {
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct SendStrategyCore;
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct SendStrategyPublisher;
+}
+
+impl<S> Numbered for SendStrategyCore<S> {
+    type Number = <number::SendStrategyCore as Numbered>::Number;
+}
+
+impl<R> Numbered for SendStrategyPublisher<R> {
+    type Number = <number::SendStrategyPublisher as Numbered>::Number;
+}
+
+pub struct BuildSendStrategy<T, P>(PhantomData<fn() -> (T, P)>);
+
+impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for BuildSendStrategy<T, P>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    SendStrategyOf<T, P>: 'static,
+    PublisherOf<T, P>: 'static,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+    type Output = StrategyComponents<T, P>;
+
+    fn build<I: Pos>(
+        _: &mut ConnectionStartOf<T, P>,
+        _: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, I>,
+    ) -> Self::Output {
+        super::make_strategy::<T, P>()
+    }
+}
+
+impl<T, P, L, S> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for SendStrategyCore<S>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    S: 'static,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+}
+
+impl<T, P, L, R> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for SendStrategyPublisher<R>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    R: 'static,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+}

@@ -96,6 +96,8 @@ use crate::{
     take::{GetAt, ReadEach, Take, TakeEach},
 };
 
+pub(super) mod driver;
+
 /// The core of the send strategy of the choices `T` and the list of parts
 /// `L`.
 pub type SendStrategyOf<T, L> = <SendTypes<T, L> as HostSendStrategyTypes>::Strategy;
@@ -362,10 +364,23 @@ where
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
         _: &mut ArgsOf<T, L, layer::Connection>,
     ) -> Self {
-        let core = SendStrategyCore::new(SendStrategyOf::<T, L>::default());
-        let publisher = SendStrategyPublisher(PublisherOf::<T, L>::default());
-        frunk_core::hlist![core, publisher]
+        make_strategy::<T, L>()
     }
+}
+
+type StrategyComponents<T, L> = frunk_core::HList![
+    SendStrategyCore<SendStrategyOf<T, L>>,
+    SendStrategyPublisher<PublisherOf<T, L>>,
+];
+
+fn make_strategy<T: Choices, L>() -> StrategyComponents<T, L>
+where
+    SendTypes<T, L>: HostSendStrategyTypes,
+{
+    frunk_core::hlist![
+        SendStrategyCore::new(SendStrategyOf::<T, L>::default()),
+        SendStrategyPublisher(PublisherOf::<T, L>::default()),
+    ]
 }
 
 /// It has no deadline and subscribes to nothing: whatever publishes through
