@@ -138,6 +138,9 @@ mod driver_link_ceiling;
 mod driver_part;
 #[path = "handshake/driver_recovery.rs"]
 mod driver_recovery;
+#[cfg(feature = "test-util")]
+#[path = "handshake/driver_server_hello.rs"]
+mod driver_server_hello;
 #[path = "handshake/driver_start.rs"]
 mod driver_start;
 

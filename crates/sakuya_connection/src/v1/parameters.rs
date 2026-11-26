@@ -11,9 +11,14 @@
 
 mod driver;
 mod local_driver;
+mod resume_driver;
 pub use driver::LocalTransportParametersArgs;
 pub use local_driver::{
     LocalParameterWriters, PartParameterWriter, WriteLocalParameters, WritePartParameters,
+};
+pub use resume_driver::{
+    LocalParameterResumers, PartParameterResumer, RememberedParameterLimits, ResumePartParameters,
+    ResumingParameters,
 };
 
 use core::{convert::Infallible, fmt, marker::PhantomData, ops::Add};
@@ -670,18 +675,13 @@ where
     else {
         return false;
     };
-    // the part's own alone: the other parts' parameters are unknown to the
-    // list, and dropped
-    let mut source = remembered.clone();
-    let remembered =
-        read_remembered_transport_parameters::<HCons<P, HNil>, _>(&mut source, PhantomData).ok();
     let policy = &mut lineage
         .get_mut::<PartResumedParametersPolicy<P, Pol>, Ip>()
         .policy;
-    let (settled, accepted) = settle_resumed(
-        remembered.as_ref(),
+    let (settled, accepted) = resumed_configuration::<P, Pol>(
         &configured,
         policy,
+        remembered,
         application_protocol,
         limits_kept,
     );
@@ -689,6 +689,32 @@ where
         .get_mut::<LocalTransportParameters<P>, I>()
         .settle_configured(|_| settled);
     accepted
+}
+
+fn resumed_configuration<P, Pol>(
+    configured: &PartSlots<P>,
+    policy: &mut Pol,
+    remembered: &Bytes,
+    application_protocol: Option<&ProtocolName<Bytes>>,
+    limits_kept: impl FnOnce(&PartSlots<P>, &PartSlots<P>) -> bool,
+) -> (PartSlots<P>, bool)
+where
+    P: ParametersPart<TransportParameterSpace>,
+    HCons<P, HNil>: ParametersOf<TransportParameterSpace, Parameters = P::Parameters>,
+    PartSlots<P>: Clone + OverlaySlots,
+    Pol: ResumedParametersPolicy<PartSlots<P>>,
+{
+    // Parameters of other parts are unknown to this list and discarded.
+    let mut source = remembered.clone();
+    let remembered =
+        read_remembered_transport_parameters::<HCons<P, HNil>, _>(&mut source, PhantomData).ok();
+    settle_resumed(
+        remembered.as_ref(),
+        configured,
+        policy,
+        application_protocol,
+        limits_kept,
+    )
 }
 
 /// Whether version 1's parameters `sent` lower none of the seven limits

@@ -81,8 +81,9 @@ use super::{
         rules::{ConnectionMigrationOf, LinkPathMigrationOf},
     },
     parameters::{
-        LocalParameterWriters, LocalTransportParameters, LocalTransportParametersArgs,
-        PartResumedParametersPolicy, PartSlots, PeerTransportParameters, WritePartParameters,
+        LocalParameterResumers, LocalParameterWriters, LocalTransportParameters,
+        LocalTransportParametersArgs, PartResumedParametersPolicy, PartSlots,
+        PeerTransportParameters, ResumePartParameters, WritePartParameters,
     },
     path_response::PendingPathResponse,
     path_validation::{
@@ -149,7 +150,10 @@ where
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
     type Args = DriverConnectionArgs<T, P>;
-    type Contributions = HList![Contribution<LocalParameterWriters, WritePartParameters<Part>>];
+    type Contributions = HList![
+        Contribution<LocalParameterWriters, WritePartParameters<Part>>,
+        Contribution<LocalParameterResumers, ResumePartParameters<Part, ResumedParametersPolicyOf<T>>>,
+    ];
     type Shares = HList![
         Share<
             kind::Connection<T, P>,

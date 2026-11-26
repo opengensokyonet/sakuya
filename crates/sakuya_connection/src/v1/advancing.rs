@@ -175,6 +175,9 @@ pub mod client_driver;
 #[cfg(feature = "test-util")]
 mod crypto_driver;
 pub(super) mod parameters;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod server_driver;
 use parameters::read_transport_parameters_error;
 
 // ---- what the call starts from ----

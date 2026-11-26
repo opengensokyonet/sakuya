@@ -10,8 +10,9 @@ use sakuya_connection::{
     v1::{
         Choices,
         parameters::{
-            LocalParameterWriters, LocalTransportParameters, LocalTransportParametersArgs,
-            PartResumedParametersPolicy, PartSlots, WritePartParameters,
+            LocalParameterResumers, LocalParameterWriters, LocalTransportParameters,
+            LocalTransportParametersArgs, PartResumedParametersPolicy, PartSlots,
+            RememberedParameterLimits, ResumePartParameters, WritePartParameters,
         },
     },
 };
@@ -40,7 +41,10 @@ where
     P: LogicalPathKeys + 'static,
 {
     type Args = ResetStreamAtConnectionArgs<ResetStreamAtResumedParametersPolicyOf<T>>;
-    type Contributions = HList![Contribution<LocalParameterWriters, WritePartParameters<Part>>];
+    type Contributions = HList![
+        Contribution<LocalParameterWriters, WritePartParameters<Part>>,
+        Contribution<LocalParameterResumers, ResumePartParameters<Part, ResetStreamAtResumedParametersPolicyOf<T>>>,
+    ];
     type Shares = HList![
         Share<
             kind::Connection<T, P>,
@@ -50,4 +54,10 @@ where
             ],
         >
     ];
+}
+
+impl RememberedParameterLimits for Part {
+    fn limits_kept(remembered: &PartSlots<Self>, configured: &PartSlots<Self>) -> bool {
+        super::reset_stream_at_kept(remembered, configured)
+    }
 }

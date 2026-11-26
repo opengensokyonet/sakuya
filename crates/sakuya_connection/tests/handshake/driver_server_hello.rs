@@ -1,0 +1,178 @@
+//! Advance the native server from a ClientHello parsed with its first flight.
+
+use frunk_core::{
+    hlist,
+    hlist::Selector,
+    hlist_pat,
+    indices::{Here, There},
+};
+use kasen_handshake::engine::CryptoLevel;
+use nitori_driver::{
+    driver::Driver,
+    need::{Ref, Requests},
+    request::NodeRequest,
+    structure::{KeyAddress, Share},
+};
+use sakuya_connection::{
+    kind::{Connection, ConnectionPriority, ConnectionRequest},
+    part::{ConnectionPart, DriverPartsOf},
+    share::SoleLogicalPath,
+    start::PartStart,
+    v1::{
+        CloseCauseOf,
+        advancing::server_driver::WriteServerHello,
+        close::CloseReasonRecord,
+        crypto::send::CryptoSender,
+        first_flight::{FirstFlightReadState, read_first_flight},
+        parameters::{LocalTransportParameters, PeerTransportParameters},
+        state_choices::CryptoSendBufferOf,
+    },
+};
+use sakuya_wire_v1::transport_parameters::{
+    TransportParameterSlots, connection_id::InitialSourceConnectionId,
+};
+
+use super::*;
+
+type ProtocolParts = HList![v1::Part, watch::Part];
+type Root = Connection<ServerChoices, ProtocolParts>;
+type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, ServerHelloChoices>;
+
+impl PartStart<ServerChoices, ProtocolParts> for watch::Part {}
+
+type Next2<I> = There<There<I>>;
+type Next4<I> = Next2<Next2<I>>;
+type Next8<I> = Next4<Next4<I>>;
+// Only v1 supplies parameters; the initial source CID is slot 15.
+type InitialSource = Next8<Next4<Next2<There<Here>>>>;
+type ServerHello = WriteServerHello<ServerChoices, ProtocolParts, Here, InitialSource>;
+
+impl<L> ConnectionPart<ServerChoices, ProtocolParts, L> for watch::Part {
+    type Args = ();
+    type Shares = HList![Share<Root, HNil, HList![ServerHello]>];
+}
+
+struct ServerHelloChoices;
+nitori_driver::composition!(
+    impl for ServerHelloChoices: Root, DriverParts, TestClock, ConnectionPriority
+);
+
+#[test]
+fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
+    common::reset_links();
+    advance_to(ms(0));
+    let clock = tls_clock();
+    let client_dcid = cid(&CLIENT_DCID);
+    let client_id = cid(&CLIENT_CID);
+    let server_id = cid(&SERVER_CID);
+    let (client_routing, client_receiver) = Routing::new(&[client_dcid]);
+    let client_args = args::<ClientChoices, Parts>(
+        HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        AddressValidation::Validated,
+        client_capacities(),
+        FirstFlight::Datagrams(Vec::new()),
+        client_receiver,
+        &client_routing,
+        first_local(&CLIENT_CID, 0xc1),
+    );
+    let mut client = client_connection(client_args, link());
+    assert!(Outer::new().poll(&mut client).is_pending());
+    let sent = common::take_sent();
+    assert!(!sent.is_empty(), "the client sent its first flight");
+
+    let server_link = link();
+    let (server_routing, mut receiver) = Routing::new(&[client_dcid, server_id]);
+    let limits = MessageLimits::default();
+    let mut read = FirstFlightReadState::<ServerChoices>::new(
+        &RingBackend,
+        &client_dcid,
+        &server_capacities(),
+        MaxAckRanges::DEFAULT,
+        16,
+    );
+    let datagrams = sent
+        .into_iter()
+        .map(|(_, payload)| arrived(payload, &server_link));
+    assert!(matches!(
+        poll_now(
+            read_first_flight::<ServerChoices, ProtocolParts, _, _, _, _>(
+                &mut read,
+                datagrams,
+                &mut receiver,
+                limits,
+            )
+        ),
+        Poll::Ready(Ok(()))
+    ));
+    let (start, args) = args::<ServerChoices, ProtocolParts>(
+        HandshakeStart::new(server_engine(&clock), limits),
+        v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
+        AddressValidation::NotValidated,
+        server_capacities(),
+        FirstFlight::Read(read),
+        receiver,
+        &server_routing,
+        first_local(&SERVER_CID, 0x5e),
+    )
+    .into_driver_inputs();
+    assert!(start.first_client_hello.is_some());
+    let mut driver = Driver::<ServerHelloChoices>::new(
+        TestClock,
+        hlist![start, ()],
+        hlist![args, (), ()],
+        ConnectionPriority::Normal,
+    );
+
+    // Building the first logical path transfers the pre-read peer CID
+    // into the root before the server validates its transport parameters.
+    driver
+        .operate::<Root, HList![Requests<NodeRequest<Root, Root>>], _, _, _>(
+            &KeyAddress::here(),
+            |hlist_pat![requests]| {
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                ));
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+    type Needs = HList![
+        Ref<CryptoSender<CryptoSendBufferOf<ServerChoices>>>,
+        Ref<LocalTransportParameters<v1::Part>>,
+        Ref<PeerTransportParameters<TransportParameterSlots<ProtocolParts>>>,
+        Ref<CloseReasonRecord<CloseCauseOf<ServerChoices, ProtocolParts>>>,
+    ];
+    let observe = |driver: &mut Driver<ServerHelloChoices>| {
+        driver
+            .operate::<Root, Needs, _, _, _>(
+                &KeyAddress::here(),
+                |hlist_pat![sender, local, peer, closed]| {
+                    assert!(!closed.is_written(), "server closed: {:?}", closed.reason());
+                    let local_id = local
+                        .sent()
+                        .and_then(|slots| {
+                            *Selector::<Option<InitialSourceConnectionId>, _>::get(slots)
+                        })
+                        .map(InitialSourceConnectionId::get);
+                    let peer_id = peer
+                        .known()
+                        .and_then(|slots| {
+                            *Selector::<Option<InitialSourceConnectionId>, _>::get(slots)
+                        })
+                        .map(InitialSourceConnectionId::get);
+                    (sender.has_unsent(CryptoLevel::Initial), local_id, peer_id)
+                },
+            )
+            .unwrap()
+            .expect("the root exists")
+    };
+    assert_eq!(observe(&mut driver), (false, None, None));
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    assert_eq!(
+        observe(&mut driver),
+        (true, Some(server_id), Some(client_id))
+    );
+}

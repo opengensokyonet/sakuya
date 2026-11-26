@@ -19,8 +19,9 @@ use sakuya_connection::{
         Choices,
         component_events::PeerTransportParametersKnown,
         parameters::{
-            LocalParameterWriters, LocalTransportParameters, LocalTransportParametersArgs,
-            PartResumedParametersPolicy, PartSlots, WritePartParameters,
+            LocalParameterResumers, LocalParameterWriters, LocalTransportParameters,
+            LocalTransportParametersArgs, PartResumedParametersPolicy, PartSlots,
+            RememberedParameterLimits, ResumePartParameters, WritePartParameters,
         },
     },
 };
@@ -56,6 +57,7 @@ where
     type Contributions = HList![
         Contribution<FrameFeedback, DatagramFrameFeedback<T, P>>,
         Contribution<LocalParameterWriters, WritePartParameters<Part>>,
+        Contribution<LocalParameterResumers, ResumePartParameters<Part, DatagramResumedParametersPolicyOf<T>>>,
     ];
     type Shares = HList![
         Share<
@@ -71,6 +73,12 @@ where
         >,
         Share<kind::Established<T, P>, Constructors<HList![Group<BuildDatagramQueues<T, P>>]>>
     ];
+}
+
+impl RememberedParameterLimits for Part {
+    fn limits_kept(remembered: &PartSlots<Self>, configured: &PartSlots<Self>) -> bool {
+        super::datagram_limit_kept(remembered, configured)
+    }
 }
 
 mod number {
