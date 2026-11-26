@@ -72,3 +72,73 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
         .unwrap()
         .unwrap();
 }
+
+#[test]
+fn the_driver_tracks_the_identity_of_an_established_layer_across_rebuild() {
+    use frunk_core::{hlist, hlist_pat};
+    use nitori_driver::{
+        driver::Driver,
+        need::{Ref, Requests},
+        request::NodeRequest,
+        structure::KeyAddress,
+    };
+    use sakuya_connection::{
+        kind::{Connection, ConnectionPriority, ConnectionRequest, Established},
+        part::DriverPartsOf,
+        v1::application_handles::connection::ConnectionHandleStateOf,
+    };
+
+    type ProtocolParts = HList![v1::Part];
+    type Root = Connection<ServerChoices, ProtocolParts>;
+    type Layer = Established<ServerChoices, ProtocolParts>;
+    type HandleState = ConnectionHandleStateOf<ServerChoices, ProtocolParts>;
+    type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
+    struct DriverChoices;
+    nitori_driver::composition!(impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority);
+
+    let (start, args) = server_driver_args!(ProtocolParts).into_driver_inputs();
+    let mut driver = Driver::<DriverChoices>::new(
+        TestClock,
+        hlist![start],
+        hlist![args, ()],
+        ConnectionPriority::Normal,
+    );
+    let root = KeyAddress::<Root, Root>::here();
+    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+
+    let latest_layer = |driver: &mut Driver<DriverChoices>| {
+        driver
+            .operate::<Root, HList![Ref<HandleState>], _, _, _>(&root, |hlist_pat![state]| {
+                state.latest_layer()
+            })
+            .unwrap()
+            .expect("the root exists")
+    };
+    let layer_exists = |driver: &mut Driver<DriverChoices>| {
+        driver
+            .operate::<Layer, HList![], _, _, _>(&layer, |_| ())
+            .unwrap()
+            .is_some()
+    };
+    let request_layer = |driver: &mut Driver<DriverChoices>, request| {
+        driver
+            .operate::<Root, HList![Requests<NodeRequest<Root, Root>>], _, _, _>(
+                &root,
+                |hlist_pat![requests]| requests.push(NodeRequest::new(root.clone(), request)),
+            )
+            .unwrap()
+            .expect("the request was lent at the root");
+    };
+
+    assert_eq!(latest_layer(&mut driver), None);
+    assert!(!layer_exists(&mut driver));
+
+    request_layer(&mut driver, ConnectionRequest::AddEstablished);
+    let first = latest_layer(&mut driver).expect("building the layer assigned an identity");
+    assert!(layer_exists(&mut driver));
+
+    request_layer(&mut driver, ConnectionRequest::RebuildEstablished);
+    let rebuilt = latest_layer(&mut driver).expect("the replacement layer has an identity");
+    assert_ne!(rebuilt, first);
+    assert!(layer_exists(&mut driver));
+}

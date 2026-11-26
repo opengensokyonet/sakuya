@@ -37,6 +37,7 @@ use super::{
     amplification::{AntiAmplification, AntiAmplificationFactor},
     application_handles::connection::{
         ConnectionHandleStateOf, ExporterOf, driver::UpdateHandleCloseReason,
+        established_driver::EstablishedLifecycle,
     },
     close::{CloseReasonRecord, TransportClose},
     close_packet::{ClosePacket, ConnectionImmediateClosePolicy},
@@ -212,6 +213,7 @@ where
             HList![LinkClone<T::Link>, LinkFacts, AntiAmplification],
             HList![WatchLinkCeiling<T::Link>, WatchLinkEnd<T, P>],
         >,
+        Share<kind::Established<T, P>, HList![EstablishedLifecycle]>,
         Share<
             kind::LogicalPath<T, P>,
             HList![

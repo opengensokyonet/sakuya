@@ -45,6 +45,7 @@
 //! ([`StreamSet::driver_panicked`](crate::v1::streams::StreamSet::driver_panicked)).
 
 pub(in crate::v1) mod driver;
+pub(in crate::v1) mod established_driver;
 
 use crate::v1::common_choices::CommonSide;
 use alloc::{sync::Arc, vec::Vec};
