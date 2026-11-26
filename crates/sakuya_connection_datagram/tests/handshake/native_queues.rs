@@ -1,0 +1,168 @@
+//! Exercise DATAGRAM queues through an actual Established node.
+use std::{
+    future::poll_fn,
+    task::{Context, Waker},
+};
+
+use datagram::{
+    DatagramQueues, DatagramQueuesOf,
+    driver::{
+        BoundDatagramQueues, DatagramQueueBinding, DatagramQueueContribution, DriverDatagramQueues,
+        infer_queue_binding,
+    },
+};
+use frunk_core::{hlist, hlist::Selector, hlist_pat};
+use nitori_driver::{
+    capability::PartContribution,
+    driver::Driver,
+    need::{Cap, Mut, Plus, Ref, Requests},
+    request::NodeRequest,
+    structure::KeyAddress,
+};
+use sakuya_connection::{
+    kind::{Connection, ConnectionPriority, ConnectionRequest, Established},
+    part::{DriverPart, DriverPartsOf},
+    v1::{
+        CloseCauseOf, component_events::PeerTransportParametersKnown,
+        parameters::PeerTransportParameters, send::SendTypes,
+    },
+};
+use sakuya_var_int::VarInt;
+use sakuya_wire_datagram::MaxDatagramFrameSize;
+use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
+
+use super::*;
+
+type ProtocolParts = HList![v1::Part, datagram::Part];
+type Root = Connection<ServerChoices, ProtocolParts>;
+type Layer = Established<ServerChoices, ProtocolParts>;
+type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, NativeChoices>;
+type Slots = TransportParameterSlots<ProtocolParts>;
+type Parameters = PeerTransportParameters<Slots>;
+type Queues = DriverDatagramQueues<DatagramQueuesOf<ServerChoices, ProtocolParts>>;
+type Cause = CloseCauseOf<ServerChoices, ProtocolParts>;
+type QueueTypes = SendTypes<ServerChoices, ProtocolParts>;
+type Binding = impl BoundDatagramQueues<ServerChoices, ProtocolParts>;
+
+#[define_opaque(Binding)]
+fn queue_binding() -> Binding {
+    infer_queue_binding::<ServerChoices, ProtocolParts, _, _, _>()
+}
+
+type Contributions = HList![
+    PartContribution<
+        DriverPart<datagram::Part, ServerChoices, ProtocolParts>,
+        DatagramQueueBinding,
+        DatagramQueueContribution<Binding>,
+    >
+];
+
+struct NativeChoices;
+nitori_driver::composition!(
+    impl for NativeChoices: Root, DriverParts, TestClock, ConnectionPriority, Contributions
+);
+
+fn slots_with_datagram_limit(size: u32) -> Slots {
+    let mut slots = Slots::default();
+    *Selector::<Option<MaxDatagramFrameSize>, _>::get_mut(&mut slots) =
+        Some(MaxDatagramFrameSize::new(VarInt::from_u32(size)));
+    slots
+}
+
+#[test]
+fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
+    let _: fn() -> Binding = queue_binding;
+    let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
+    let mut driver = Driver::<NativeChoices>::new(
+        TestClock,
+        hlist![start, ()],
+        hlist![v1, datagram_args(), ()],
+        ConnectionPriority::Normal,
+    );
+    let root = KeyAddress::<Root, Root>::here();
+    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    let request_layer = |driver: &mut Driver<NativeChoices>, request| {
+        driver
+            .operate::<Root, HList![Requests<NodeRequest<Root, Root>>], _, _, _>(
+                &root,
+                |hlist_pat![requests]| requests.push(NodeRequest::new(root.clone(), request)),
+            )
+            .unwrap()
+            .unwrap();
+    };
+    let peer_limit = |driver: &mut Driver<NativeChoices>| {
+        driver
+            .operate::<Layer, HList![Ref<Queues>], _, _, _>(&layer, |hlist_pat![queues]| {
+                DatagramQueues::<Cause, QueueTypes>::limits(&queues.0).peer
+            })
+            .unwrap()
+    };
+
+    type Update = Plus<HList![Mut<Parameters>, Cap<PeerTransportParametersKnown>]>;
+    driver
+        .operate::<Root, Update, _, _, _>(&root, |mut view| {
+            let _ = view
+                .take::<Mut<Parameters>, _>()
+                .remember(slots_with_datagram_limit(100));
+            view.take::<Cap<PeerTransportParametersKnown>, _>().fire(());
+        })
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(peer_limit(&mut driver), None);
+    request_layer(&mut driver, ConnectionRequest::AddEstablished);
+    assert_eq!(peer_limit(&mut driver), Some(97));
+
+    driver
+        .operate::<Root, HList![Mut<Parameters>], _, _, _>(&root, |hlist_pat![parameters]| {
+            assert!(
+                parameters
+                    .receive(slots_with_datagram_limit(1200))
+                    .is_none()
+            );
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(peer_limit(&mut driver), Some(97));
+
+    driver
+        .operate::<Root, Update, _, _, _>(&root, |mut view| {
+            assert!(
+                view.take::<Mut<Parameters>, _>()
+                    .settle_received()
+                    .is_some()
+            );
+            view.take::<Cap<PeerTransportParametersKnown>, _>().fire(());
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(peer_limit(&mut driver), Some(1197));
+
+    let receiver = Outer::new();
+    let mut wait = poll_fn(|cx| {
+        driver
+            .operate::<Layer, HList![Mut<Queues>], _, _, _>(&layer, |hlist_pat![queues]| {
+                DatagramQueues::<Cause, QueueTypes>::poll_receive(&mut queues.0, cx)
+            })
+            .unwrap()
+            .expect("the original queues exist")
+    });
+    assert!(receiver.poll(&mut wait).is_pending());
+
+    request_layer(&mut driver, ConnectionRequest::RebuildEstablished);
+    assert!(
+        receiver.wakes() > 0,
+        "the old queue woke its waiting receiver"
+    );
+    assert_eq!(peer_limit(&mut driver), Some(1197));
+    let fresh = driver
+        .operate::<Layer, HList![Mut<Queues>], _, _, _>(&layer, |hlist_pat![queues]| {
+            DatagramQueues::<Cause, QueueTypes>::poll_receive(
+                &mut queues.0,
+                &mut Context::from_waker(Waker::noop()),
+            )
+        })
+        .unwrap()
+        .expect("the replacement queues exist");
+    assert!(fresh.is_pending());
+}

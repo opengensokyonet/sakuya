@@ -19,7 +19,7 @@ use crate::{
     v1::{
         Choices, CloseCauseOf, SendTypes,
         close::CloseReasonRecord,
-        component_events::{CloseReasonWritten, HandshakeConfirmed},
+        component_events::{CloseReasonWritten, HandshakeConfirmed, SendIntentsChanged},
         confirmation::HandshakeConfirmation,
         keys::{HandshakeKeys, InitialKeys, OneRttKeys},
         state_choices::{OwnZeroRttKeysOf, StateSide},
@@ -36,6 +36,8 @@ mod number {
     pub struct SendKeysChanged;
     #[derive(nitori_driver::id::Numbered)]
     pub struct HandshakeConfirmed;
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct SendIntentsChanged;
 }
 
 /// Sending keys at an encryption level may now be available.
@@ -57,6 +59,14 @@ impl ReactionPoint for HandshakeConfirmed {
     type Payload<'a> = ();
 }
 
+impl Numbered for SendIntentsChanged {
+    type Number = <number::SendIntentsChanged as Numbered>::Number;
+}
+
+impl ReactionPoint for SendIntentsChanged {
+    type Payload<'a> = ();
+}
+
 type Planner<T, P> = DriverLinkPathPlannerOf<T, P>;
 type Planners<T, P> = Under<HandshakeConfirmation, At<Planner<T, P>, Mut<Planner<T, P>>>>;
 type State<T, P> = HList![
@@ -69,6 +79,25 @@ type State<T, P> = HList![
     Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
 ];
 type Refresh<T, P> = Plus<HList![State<T, P>, Planners<T, P>]>;
+
+/// Wake the planners after a change to published send intents.
+pub struct WakeLinkPlanners<T, P>(PhantomData<fn() -> (T, P)>);
+
+impl<T, P> Reaction<SendIntentsChanged> for WakeLinkPlanners<T, P>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    Planner<T, P>: 'static,
+{
+    type Needs = HList![Planners<T, P>];
+
+    fn run<I: Pos>(hlist_pat![mut planners]: View<'_, Self::Needs, I>, _: ()) {
+        for (_, planner) in planners.iter_mut() {
+            planner.wake();
+        }
+    }
+}
 
 /// Update the core and wake senders if its plans may change.
 pub struct RefreshSendStrategy<T, P>(PhantomData<fn() -> (T, P)>);

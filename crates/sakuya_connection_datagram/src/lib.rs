@@ -48,6 +48,7 @@
 extern crate alloc;
 
 pub mod application;
+pub mod driver;
 mod driver_part;
 pub mod locked;
 pub mod owned;

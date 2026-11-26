@@ -126,10 +126,18 @@ mod datagram {
 /// A client and a server whose DATAGRAM queues are the locked ones, which
 /// also give a share of the send queue apart from the connection, and
 /// publish through the strategy's intake.
+#[path = "handshake"]
 mod locked_datagram {
+    #[path = "native_queues.rs"]
+    mod native_queues;
+
     use sakuya_connection_datagram::{
         self as datagram, DatagramChoices, DatagramConnectionArgs, ServerReceivedDatagram,
         application::DetachedDatagrams,
+        driver::{
+            BoundDatagramQueues, DatagramQueueBinding, DatagramQueueContribution,
+            infer_queue_binding,
+        },
         locked::{LockedDatagramQueuesConfig, LockedDatagramQueuesFamily},
         send::{DatagramSettlement, DatagramState, DatagramTicketCredential},
     };
@@ -175,8 +183,15 @@ mod locked_datagram {
 
     harness!(server: [datagram_args(), HNil], client: [datagram_args(), HNil]);
 
-    #[test]
-    fn the_driver_keeps_datagram_and_version_1_in_protocol_order() {
+    type DatagramFirst = HList![datagram::Part, v1::Part];
+    type QueueBinding = impl BoundDatagramQueues<ServerChoices, DatagramFirst>;
+
+    #[define_opaque(QueueBinding)]
+    const _: QueueBinding = infer_queue_binding::<ServerChoices, DatagramFirst, _, _, _>();
+
+    mod driver_frames {
+        use super::*;
+
         use core::marker::PhantomData;
         use frunk_core::{hlist, hlist_pat};
         use nitori_driver::{
@@ -194,11 +209,16 @@ mod locked_datagram {
         use sakuya_wire_datagram::DatagramFrame;
         use sakuya_wire_v1::frame::{FrameRun, set::Frames};
 
-        type ProtocolParts = HList![datagram::Part, v1::Part];
+        type ProtocolParts = DatagramFirst;
         type Root = Connection<ServerChoices, ProtocolParts>;
         type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
         type Dispatch = HList![Contributed<FrameReceivers, DriverChoices>];
         type FrameContributions = HList![
+            PartContribution<
+                DriverPart<datagram::Part, ServerChoices, ProtocolParts>,
+                DatagramQueueBinding,
+                DatagramQueueContribution<QueueBinding>,
+            >,
             PartContribution<
                 DriverPart<datagram::Part, ServerChoices, ProtocolParts>,
                 FrameReceivers,
@@ -256,52 +276,55 @@ mod locked_datagram {
             }
         }
 
-        let mut datagram = datagram_args();
-        datagram.queues.receive.bytes = 1234;
-        let datagram_parameters = datagram.transport_parameters;
-        let v1 = server_driver_args!(ProtocolParts);
-        let v1_parameters = v1.common.transport_parameters;
-        let (start, v1) = v1.into_driver_inputs();
-        let mut driver = Driver::<DriverChoices>::new(
-            TestClock,
-            hlist![(), start],
-            hlist![datagram, v1, ()],
-            ConnectionPriority::Normal,
-        );
-        type Needs = HList![
-            Ref<LocalTransportParameters<datagram::Part>>,
-            Ref<LocalTransportParameters<v1::Part>>,
-            Ref<datagram::DatagramQueuesConfig<LockedDatagramQueuesConfig>>,
-        ];
-        driver
-            .operate::<Root, Needs, _, _, _>(
-                &KeyAddress::here(),
-                |hlist_pat![datagram, v1, config]| {
-                    assert_eq!(datagram.configured(), Some(&datagram_parameters));
-                    assert_eq!(v1.configured(), Some(&v1_parameters));
-                    assert_eq!(config.0.receive.bytes, 1234);
-                },
-            )
-            .unwrap()
-            .unwrap();
-        let observed = driver
-            .operate::<Root, Dispatch, _, _, _>(&KeyAddress::here(), |hlist_pat![receivers]| {
-                let mut receivers =
-                    <_ as ProtocolContributions<ProtocolParts>>::into_protocol(receivers);
-                let packet = Bytes::from_static(&[0x01, 0x31, 0x01, 0xaa]);
-                Frames::new(packet, PhantomData::<ProtocolParts>)
-                    .map(|frame| receivers.dispatch_sum(frame.unwrap(), ()))
-                    .collect::<Vec<_>>()
-            })
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            observed,
-            [
-                ObservedFrame::Ping,
-                ObservedFrame::Datagram(Bytes::from_static(&[0xaa]))
-            ],
-        );
+        #[test]
+        fn the_driver_keeps_datagram_and_version_1_in_protocol_order() {
+            let mut datagram = datagram_args();
+            datagram.queues.receive.bytes = 1234;
+            let datagram_parameters = datagram.transport_parameters;
+            let v1 = server_driver_args!(ProtocolParts);
+            let v1_parameters = v1.common.transport_parameters;
+            let (start, v1) = v1.into_driver_inputs();
+            let mut driver = Driver::<DriverChoices>::new(
+                TestClock,
+                hlist![(), start],
+                hlist![datagram, v1, ()],
+                ConnectionPriority::Normal,
+            );
+            type Needs = HList![
+                Ref<LocalTransportParameters<datagram::Part>>,
+                Ref<LocalTransportParameters<v1::Part>>,
+                Ref<datagram::DatagramQueuesConfig<LockedDatagramQueuesConfig>>,
+            ];
+            driver
+                .operate::<Root, Needs, _, _, _>(
+                    &KeyAddress::here(),
+                    |hlist_pat![datagram, v1, config]| {
+                        assert_eq!(datagram.configured(), Some(&datagram_parameters));
+                        assert_eq!(v1.configured(), Some(&v1_parameters));
+                        assert_eq!(config.0.receive.bytes, 1234);
+                    },
+                )
+                .unwrap()
+                .unwrap();
+            let observed = driver
+                .operate::<Root, Dispatch, _, _, _>(&KeyAddress::here(), |hlist_pat![receivers]| {
+                    let mut receivers =
+                        <_ as ProtocolContributions<ProtocolParts>>::into_protocol(receivers);
+                    let packet = Bytes::from_static(&[0x01, 0x31, 0x01, 0xaa]);
+                    Frames::new(packet, PhantomData::<ProtocolParts>)
+                        .map(|frame| receivers.dispatch_sum(frame.unwrap(), ()))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                observed,
+                [
+                    ObservedFrame::Ping,
+                    ObservedFrame::Datagram(Bytes::from_static(&[0xaa]))
+                ],
+            );
+        }
     }
 
     /// The client's strategy ends a datagram's intent when the client's

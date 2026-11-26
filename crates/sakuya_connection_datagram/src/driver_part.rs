@@ -1,10 +1,11 @@
 //! The DATAGRAM extension's shares in the connection's driver.
 
-use frunk_core::HList;
+use frunk_core::{HList, hlist::HNil};
 use nitori_driver::{
-    component::{ArgsOf, Component, PartList},
+    component::{ArgsOf, Component, Constructors, Group, PartList},
     id::Numbered,
     need::{Pos, View},
+    react::ReactsTo,
     structure::Share,
 };
 use sakuya_connection::{
@@ -14,6 +15,7 @@ use sakuya_connection::{
     start::{ConnectionStartOf, PartStart, PartStarts},
     v1::{
         Choices,
+        component_events::PeerTransportParametersKnown,
         parameters::{
             LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
             PartSlots,
@@ -39,6 +41,7 @@ use super::{
     DatagramChoices, DatagramConnectionArgs, DatagramQueuesConfig, DatagramQueuesConfigOf,
     DatagramQueuesRemains, DatagramQueuesRemainsOf, DatagramResumedParametersPolicyOf,
     DatagramSide, Part,
+    driver::{BuildDatagramQueues, UpdateDatagramPeer},
 };
 
 impl<T, P, L> ConnectionPart<T, P, L> for Part
@@ -57,7 +60,10 @@ where
                 DatagramQueuesConfig<DatagramQueuesConfigOf<T>>,
                 DatagramQueuesRemainsOf<T>,
             ],
-        >
+            HNil,
+            HList![ReactsTo<PeerTransportParametersKnown, UpdateDatagramPeer<T, P, L>>],
+        >,
+        Share<kind::Established<T, P>, Constructors<HList![Group<BuildDatagramQueues<T, P>>]>>
     ];
 }
 

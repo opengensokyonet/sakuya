@@ -1,12 +1,5 @@
 //! Keep layer identities in the connection handle when the driver rebuilds a layer.
 
-use frunk_core::{HList, hlist_pat};
-use nitori_driver::{
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
-    need::{Mut, Pos, Ref, View},
-};
-use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
-
 use crate::{
     error::ConnectionErrorsOf,
     kind,
@@ -14,6 +7,11 @@ use crate::{
     part::DriverPart,
     share::LogicalPathKeys,
     v1::{Choices, CloseCauseOf, DriverConnectionArgs, Part, close::CloseReasonRecord},
+};
+use frunk_core::{HList, hlist_pat};
+use nitori_driver::{
+    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    need::{Mut, Pos, Ref, View},
 };
 
 use super::ConnectionHandleStateOf;
@@ -57,25 +55,8 @@ where
         hlist_pat![_, handle, record]: ComponentView<'_, Self, Self::Needs, I>,
         cause: EndCause<'_, EstablishedEnd>,
     ) {
-        if let Some(end) = layer_end(record, cause) {
+        if let Some(end) = record.established_end(cause) {
             handle.layer_ended(end);
         }
     }
-}
-
-fn layer_end<C>(
-    record: &CloseReasonRecord<C>,
-    cause: EndCause<'_, EstablishedEnd>,
-) -> Option<LayerEnd<C>> {
-    if let EndCause::Reason(EstablishedEnd::ZeroRttRejected) = cause {
-        return Some(LayerEnd::ZeroRttRejected);
-    }
-    record
-        .reason()
-        .cloned()
-        .or_else(|| {
-            matches!(cause, EndCause::Dropped)
-                .then_some(CloseReason::Aborted(AbortCause::DriverDropped))
-        })
-        .map(LayerEnd::ConnectionClosed)
 }

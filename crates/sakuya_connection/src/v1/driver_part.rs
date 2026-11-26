@@ -43,7 +43,7 @@ use super::{
     close_packet::{ClosePacket, ConnectionImmediateClosePolicy},
     close_request::{CloseRequestCell, DatagramAcceptance},
     common_choices::{ApplicationErrorOf, ResumedParametersPolicyOf},
-    component_events::{CloseReasonWritten, HandshakeConfirmed},
+    component_events::{CloseReasonWritten, HandshakeConfirmed, SendIntentsChanged},
     confirmation::HandshakeConfirmation,
     connection_ids::{
         ConnectionIdsOf, ConnectionResetTokenRegistry, DestinationConnectionIdConfig,
@@ -107,7 +107,7 @@ use super::{
     send::PendingProbePings,
     send_planning::{
         HostSendStrategyTypes, LinkPathSendPlannerOf, PublisherOf, SendStrategyOf,
-        core_driver::{RefreshSendStrategy, SendKeysChanged},
+        core_driver::{RefreshSendStrategy, SendKeysChanged, WakeLinkPlanners},
         driver::BuildSendStrategy,
         link_path_driver::{DriverLinkPathPlannerOf, UpdatePlannerRole},
     },
@@ -205,6 +205,7 @@ where
                 ReactsTo<NodeStarted<kind::Connection<T, P>>, RefreshSendStrategy<T, P>>,
                 ReactsTo<SendKeysChanged, RefreshSendStrategy<T, P>>,
                 ReactsTo<HandshakeConfirmed, RefreshSendStrategy<T, P>>,
+                ReactsTo<SendIntentsChanged, WakeLinkPlanners<T, P>>,
                 ReactsTo<CloseReasonWritten, RefreshSendStrategy<T, P>>,
             ],
         >,

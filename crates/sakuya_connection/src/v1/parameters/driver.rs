@@ -5,6 +5,7 @@ use nitori_driver::{
     component::{ArgsOf, Component, PartList},
     id::Numbered,
     need::{Pos, View},
+    react::ReactionPoint,
 };
 use sakuya_wire_v1::{
     parameters::{ParametersOf, ParametersPart},
@@ -17,7 +18,7 @@ use crate::{
     part::{ConnectionPart, DriverPart},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
-    v1::{Choices, DriverConnectionArgs, Part},
+    v1::{Choices, DriverConnectionArgs, Part, component_events::PeerTransportParametersKnown},
 };
 
 use super::{
@@ -44,7 +45,18 @@ mod number {
     pub struct PeerTransportParameters;
 
     #[derive(Numbered)]
+    pub struct PeerTransportParametersKnown;
+
+    #[derive(Numbered)]
     pub struct PartResumedParametersPolicy<P>(PhantomData<fn() -> P>);
+}
+
+impl Numbered for PeerTransportParametersKnown {
+    type Number = <number::PeerTransportParametersKnown as Numbered>::Number;
+}
+
+impl ReactionPoint for PeerTransportParametersKnown {
+    type Payload<'a> = ();
 }
 
 impl<P, Pol> Numbered for PartResumedParametersPolicy<P, Pol>

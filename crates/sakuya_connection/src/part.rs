@@ -53,6 +53,26 @@ impl<O, Ps: ToDriverParts<T, P, Q>, T, P, Q> ToDriverParts<T, P, Q> for HCons<O,
     type Parts = HCons<DriverPart<O, T, P>, Ps::Parts>;
 }
 
+/// Recover the composition of the driver parts from their timer part.
+///
+/// A constructor knows the driver parts `L`. This gives its needs the
+/// composition to use when borrowing [contributions](nitori_driver::capability::Contributed).
+pub trait DriverComposition {
+    /// The composition of these driver parts.
+    type Composition;
+}
+
+impl<Q> DriverComposition for HCons<nitori_driver_timer::Part<Q>, HNil> {
+    type Composition = Q;
+}
+
+impl<H, T, Tail> DriverComposition for HCons<H, HCons<T, Tail>>
+where
+    HCons<T, Tail>: DriverComposition,
+{
+    type Composition = <HCons<T, Tail> as DriverComposition>::Composition;
+}
+
 /// Keep the contributions of the protocol parts in their original order.
 ///
 /// Driver parts end in a timer part, which contributes `()` to families

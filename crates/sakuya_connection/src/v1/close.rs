@@ -17,8 +17,10 @@ mod driver;
 use bytes::Bytes;
 use core::{error::Error, fmt};
 use kasen_handshake::{alert::CallsForAlert, engine::HandshakeError};
+use nitori_driver::component::EndCause;
 use sakuya_stream_v1::connection::{
-    ApplicationImmediateClose, CloseReason, ImmediateClose, TransportImmediateClose,
+    AbortCause, ApplicationImmediateClose, CloseReason, ImmediateClose, LayerEnd,
+    TransportImmediateClose,
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{CNil, Coproduct, PartsError};
@@ -28,7 +30,7 @@ use sakuya_wire_v1::{
 };
 
 use super::component_events::CloseReasonWritten;
-use crate::component_event::Happened;
+use crate::{component_event::Happened, layer::EstablishedEnd};
 
 /// This endpoint's reason for closing a connection: the first one, with
 /// the whole chain of its sources.
@@ -293,6 +295,22 @@ impl<C> CloseReasonRecord<C> {
     /// Whether a reason is written.
     pub fn is_written(&self) -> bool {
         self.reason.is_some()
+    }
+
+    /// The end reported to components of an established layer. A rejection
+    /// belongs to the layer. A connection's end carries its recorded reason.
+    /// A dropped driver with no prior reason carries `DriverDropped`.
+    pub fn established_end(&self, cause: EndCause<'_, EstablishedEnd>) -> Option<LayerEnd<C>> {
+        if let EndCause::Reason(EstablishedEnd::ZeroRttRejected) = cause {
+            return Some(LayerEnd::ZeroRttRejected);
+        }
+        self.reason()
+            .cloned()
+            .or_else(|| {
+                matches!(cause, EndCause::Dropped)
+                    .then_some(CloseReason::Aborted(AbortCause::DriverDropped))
+            })
+            .map(LayerEnd::ConnectionClosed)
     }
 }
 
