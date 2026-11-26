@@ -226,11 +226,11 @@ pub fn shortest_stream_frame(stream_id: StreamId, offset: VarInt, data: bool) ->
 }
 
 impl<P> SendIntent for StreamIntent<P> {
-    type FrameSourceId = FrameSourceId;
+    type SourceKey = StreamIntentKey;
     type Class = InFlightClass;
 
-    fn frame_source(&self) -> FrameSourceId {
-        self.key().frame_source()
+    fn source_key(&self) -> StreamIntentKey {
+        self.key()
     }
 
     fn min_lengths(&self) -> MinimumLengths {

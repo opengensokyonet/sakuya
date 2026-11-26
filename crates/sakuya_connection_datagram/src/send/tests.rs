@@ -85,8 +85,8 @@ impl SendStrategyTypes for TestTypes {
     type ProbeFrameSources = TestSources;
     type SettlingFrameSources = TestSources;
 
-    fn frame_source(intent: &Intents) -> super::FrameSourceId {
-        inner(intent).frame_source()
+    fn frame_source(_: &Intents) -> super::FrameSourceId {
+        super::FrameSourceId::Datagram
     }
 
     fn min_lengths(intent: &Intents) -> MinimumLengths {

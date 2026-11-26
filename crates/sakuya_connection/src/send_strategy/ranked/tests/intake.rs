@@ -70,10 +70,10 @@ fn lengths(min: usize) -> MinimumLengths {
 }
 
 impl SendIntent for TestIntent {
-    type FrameSourceId = u32;
+    type SourceKey = u32;
     type Class = InFlightClass;
 
-    fn frame_source(&self) -> u32 {
+    fn source_key(&self) -> u32 {
         self.id
     }
 

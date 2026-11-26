@@ -74,7 +74,6 @@ use super::{
         MigrationPolicy, PathChallengeContext, rules::ConnectionMigrationOf, rules::hold_fallback,
     },
     recovery::RttOf,
-    send::FrameSourceId,
     spaces::{DEFAULT_MAX_ACK_DELAY, peer_max_ack_delay},
 };
 use crate::{
@@ -114,12 +113,10 @@ impl PathChallengeIntent {
 }
 
 impl SendIntent for PathChallengeIntent {
-    type FrameSourceId = FrameSourceId;
+    type SourceKey = ();
     type Class = InFlightClass;
 
-    fn frame_source(&self) -> FrameSourceId {
-        FrameSourceId::PathChallenge
-    }
+    fn source_key(&self) {}
 
     fn min_lengths(&self) -> MinimumLengths {
         MinimumLengths {

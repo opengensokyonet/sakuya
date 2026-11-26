@@ -81,14 +81,14 @@ pub struct MinimumLengths {
 /// counts in the bytes in flight. What a strategy's own ranking needs is a
 /// trait of that strategy, which the parts implement for their intents.
 pub trait SendIntent {
-    /// The frame sources of the part the intent belongs to.
-    type FrameSourceId;
+    /// Which content this intent names within its own kind.
+    type SourceKey: Eq;
     /// Whether the content counts in the bytes in flight: the class of the
     /// frame source that supplies it.
     type Class: FlightClassType;
 
-    /// The frame source that supplies the intent.
-    fn frame_source(&self) -> Self::FrameSourceId;
+    /// The key of the intent's content.
+    fn source_key(&self) -> Self::SourceKey;
 
     /// The least room the intent needs.
     fn min_lengths(&self) -> MinimumLengths;
@@ -537,10 +537,13 @@ impl PacketOverheads {
 // ---- the sum of the parts' intents ----
 
 /// The intents of one part, as a sum (a `Coproduct` ending in `CNil`) of
-/// intent types that share the part's frame sources.
-pub trait PartSendIntents<Id> {
-    /// The frame source that supplies the intent.
-    fn frame_source(&self) -> Id;
+/// intent types.
+pub trait PartSendIntents {
+    /// The keys of the intents, at their positions in the sum.
+    type SourceKeys: Eq;
+
+    /// The intent's key at its position.
+    fn source_key(&self) -> Self::SourceKeys;
     /// The least room the intent needs.
     fn min_lengths(&self) -> MinimumLengths;
     /// Whether the intent counts in the bytes in flight.
@@ -551,8 +554,10 @@ pub trait PartSendIntents<Id> {
     fn only_piggybacks(&self) -> bool;
 }
 
-impl<Id> PartSendIntents<Id> for CNil {
-    fn frame_source(&self) -> Id {
+impl PartSendIntents for CNil {
+    type SourceKeys = CNil;
+
+    fn source_key(&self) -> CNil {
         match *self {}
     }
 
@@ -573,15 +578,17 @@ impl<Id> PartSendIntents<Id> for CNil {
     }
 }
 
-impl<Id, H, T> PartSendIntents<Id> for Coproduct<H, T>
+impl<H, T> PartSendIntents for Coproduct<H, T>
 where
-    H: SendIntent<FrameSourceId = Id>,
-    T: PartSendIntents<Id>,
+    H: SendIntent,
+    T: PartSendIntents,
 {
-    fn frame_source(&self) -> Id {
+    type SourceKeys = Coproduct<H::SourceKey, T::SourceKeys>;
+
+    fn source_key(&self) -> Self::SourceKeys {
         match self {
-            Coproduct::Inl(intent) => intent.frame_source(),
-            Coproduct::Inr(rest) => rest.frame_source(),
+            Coproduct::Inl(intent) => Coproduct::Inl(intent.source_key()),
+            Coproduct::Inr(rest) => Coproduct::Inr(rest.source_key()),
         }
     }
 
@@ -621,7 +628,7 @@ pub trait SendIntentPart {
     type FrameSourceId;
     /// The part's intents: a sum of its intent types; `CNil` when it sends
     /// nothing.
-    type SendIntents: PartSendIntents<Self::FrameSourceId> + 'static;
+    type SendIntents: PartSendIntents + 'static;
     /// The kinds of the part's frame sources: a list of
     /// [`FrameSourceKind`](crate::frame_source::FrameSourceKind)s, `HNil`
     /// when it writes no frames. The part's items and summaries follow from
@@ -639,12 +646,12 @@ pub trait SendIntentPart {
 /// The intents and frame sources of a list of parts: at each part's
 /// position, that part's.
 pub trait SendIntentsOf {
-    /// The frame sources of all parts.
-    type FrameSourceIds;
+    /// The part and intent positions, with the key of that intent's content.
+    type FrameSourceIds: Eq;
     /// The intents of all parts.
     type SendIntents;
 
-    /// The frame source that supplies `intent`.
+    /// The position and content key of `intent`.
     fn frame_source(intent: &Self::SendIntents) -> Self::FrameSourceIds;
     /// The least room `intent` needs.
     fn min_lengths(intent: &Self::SendIntents) -> MinimumLengths;
@@ -682,12 +689,13 @@ impl SendIntentsOf for HNil {
 }
 
 impl<P: SendIntentPart, Ps: SendIntentsOf> SendIntentsOf for HCons<P, Ps> {
-    type FrameSourceIds = Coproduct<P::FrameSourceId, Ps::FrameSourceIds>;
+    type FrameSourceIds =
+        Coproduct<<P::SendIntents as PartSendIntents>::SourceKeys, Ps::FrameSourceIds>;
     type SendIntents = Coproduct<P::SendIntents, Ps::SendIntents>;
 
     fn frame_source(intent: &Self::SendIntents) -> Self::FrameSourceIds {
         match intent {
-            Coproduct::Inl(intent) => Coproduct::Inl(intent.frame_source()),
+            Coproduct::Inl(intent) => Coproduct::Inl(intent.source_key()),
             Coproduct::Inr(rest) => Coproduct::Inr(Ps::frame_source(rest)),
         }
     }
@@ -792,7 +800,7 @@ pub enum PlannedPacketKind {
 pub trait SendStrategyTypes {
     /// The sum of the parts' intents.
     type SendIntents;
-    /// The frame sources of all parts; filling dispatches by it.
+    /// The identifier of one intent's content in the composition.
     type FrameSourceId;
     /// What tells one link path from another.
     type LinkPathIdentifier;
@@ -812,7 +820,7 @@ pub trait SendStrategyTypes {
     /// The frame sources of a 1-RTT packet of a settling link path.
     type SettlingFrameSources: FrameSourceSet<Intents = Self::SendIntents>;
 
-    /// The frame source that supplies `intent`.
+    /// The position and content key of `intent`.
     fn frame_source(intent: &Self::SendIntents) -> Self::FrameSourceId;
     /// The least room `intent` needs.
     fn min_lengths(intent: &Self::SendIntents) -> MinimumLengths;
@@ -1026,7 +1034,7 @@ pub struct CloseResendFacts {
 pub struct LeadingContent<Id> {
     /// The kind of packet it goes in.
     pub packet: PlannedPacketKind,
-    /// The frame source that supplies it.
+    /// The position and key of the intent.
     pub source: Id,
     /// The least room it needs.
     pub min: MinimumLengths,

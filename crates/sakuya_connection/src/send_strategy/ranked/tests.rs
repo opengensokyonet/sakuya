@@ -74,12 +74,10 @@ mod datagram_double {
     /// The whole payload in one frame: with a Length field of the shortest
     /// width, or without one as the last frame.
     impl SendIntent for TestDatagramIntent {
-        type FrameSourceId = TestDatagramSource;
+        type SourceKey = ();
         type Class = InFlightClass;
 
-        fn frame_source(&self) -> TestDatagramSource {
-            TestDatagramSource::Datagram
-        }
+        fn source_key(&self) {}
 
         fn min_lengths(&self) -> MinimumLengths {
             let width = VarIntWidth::shortest(VarInt::try_from(self.len).unwrap_or(VarInt::MAX));
@@ -380,6 +378,17 @@ fn pending_with(
 }
 
 #[test]
+fn frame_source_identity_keeps_the_intent_position_and_key() {
+    let source = Parts::frame_source;
+    assert_ne!(source(&ack(Initial)), source(&ping(Initial)));
+    assert_ne!(source(&pmtu_probe(1300)), source(&pmtu_probe(1400)));
+    assert_eq!(
+        source(&ack(ApplicationData)),
+        source(&piggyback_ack(ApplicationData)),
+    );
+}
+
+#[test]
 fn acknowledgments_go_in_increasing_levels_and_lower_levels_yield() {
     let (mut core, mut planner) = setup(&ALL, 12_000);
     // Ranked after the acknowledgments, the Handshake PING is of a lower
@@ -394,10 +403,7 @@ fn acknowledgments_go_in_increasing_levels_and_lower_levels_yield() {
     let mut plan = ready(&mut planner, &mut core, &content, &waker);
     let leading = plan.leading_content().unwrap();
     assert_eq!(leading.packet, PlannedPacketKind::Initial);
-    assert_eq!(
-        leading.source,
-        frunk_core::coproduct::Coproduct::Inl(FrameSourceId::Ack(Initial))
-    );
+    assert_eq!(leading.source, Parts::frame_source(&ack(Initial)));
     assert_eq!(
         walk(&mut plan, 10),
         [
@@ -457,7 +463,7 @@ fn an_acknowledgment_that_rides_along_opens_no_packet() {
     let mut plan = ready(&mut planner, &mut core, &content, &waker);
     assert_eq!(
         plan.leading_content().unwrap().source,
-        frunk_core::coproduct::Coproduct::Inl(FrameSourceId::ProbePing(ApplicationData)),
+        Parts::frame_source(&ping(ApplicationData)),
         "it does not open the datagram"
     );
     assert_eq!(
@@ -991,10 +997,7 @@ fn a_path_mtu_probe_leads_a_datagram_and_nothing_follows_it() {
     let mut plan = ready(&mut planner, &mut core, &content, &waker);
     let leading = plan.leading_content().unwrap();
     assert!(leading.leads_probe);
-    assert_eq!(
-        leading.source,
-        frunk_core::coproduct::Coproduct::Inl(FrameSourceId::PmtuProbe)
-    );
+    assert_eq!(leading.source, Parts::frame_source(&pmtu_probe(1400)));
     assert_eq!(
         walk(&mut plan, 1),
         [(PlannedPacketKind::OneRtt, vec![FrameSourceId::PmtuProbe])]

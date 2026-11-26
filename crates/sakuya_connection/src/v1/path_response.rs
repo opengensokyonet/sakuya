@@ -29,7 +29,7 @@ use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire_v1::frame::write::InFlightClass;
 use sakuya_wire_v1::frame::{PATH_DATA_LEN, path_response::PathResponseFrame, ping::PingFrame};
 
-use super::{component_events::PathResponsePendingChanged, send::FrameSourceId};
+use super::component_events::PathResponsePendingChanged;
 use crate::{
     clock::{ConnectionChoices, InstantOf},
     component::{ArgsOf, Build, ParentsOf, PassiveDataComponent},
@@ -72,11 +72,11 @@ impl PathResponseIntent {
 }
 
 impl SendIntent for PathResponseIntent {
-    type FrameSourceId = FrameSourceId;
+    type SourceKey = [u8; PATH_DATA_LEN];
     type Class = InFlightClass;
 
-    fn frame_source(&self) -> FrameSourceId {
-        FrameSourceId::PathResponse
+    fn source_key(&self) -> [u8; PATH_DATA_LEN] {
+        self.data()
     }
 
     fn min_lengths(&self) -> MinimumLengths {

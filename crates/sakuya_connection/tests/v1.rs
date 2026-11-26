@@ -702,11 +702,9 @@ mod probe {
         pub writes: bool,
     }
     impl sakuya_connection::send_strategy::SendIntent for FillerIntent {
-        type FrameSourceId = FrameSourceId;
+        type SourceKey = ();
         type Class = sakuya_wire_v1::frame::write::InFlightClass;
-        fn frame_source(&self) -> FrameSourceId {
-            FrameSourceId::Frames
-        }
+        fn source_key(&self) {}
         fn min_lengths(&self) -> sakuya_connection::send_strategy::MinimumLengths {
             sakuya_connection::send_strategy::MinimumLengths {
                 with_length: self.len + self.length_field,

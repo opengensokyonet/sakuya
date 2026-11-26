@@ -30,7 +30,7 @@ use sakuya_wire_v1::frame::new_token::NewTokenFrame;
 
 use super::{
     Choices, ConnectionArgs, Server, address_token::ConnectionNewTokenIssuer,
-    component_events::NewTokenPendingChanged, own_args, send::FrameSourceId,
+    component_events::NewTokenPendingChanged, own_args,
 };
 use crate::{
     component::{ArgsOf, Build, ParentsOf, PassiveDataComponent},
@@ -329,12 +329,10 @@ impl NewTokenIntent {
 }
 
 impl SendIntent for NewTokenIntent {
-    type FrameSourceId = FrameSourceId;
+    type SourceKey = ();
     type Class = InFlightClass;
 
-    fn frame_source(&self) -> FrameSourceId {
-        FrameSourceId::NewToken
-    }
+    fn source_key(&self) {}
 
     fn min_lengths(&self) -> MinimumLengths {
         MinimumLengths {

@@ -69,7 +69,7 @@ impl FrameSourceSet for TestSources {
     }
 
     fn source(item: &&StreamIntent<Urgency>) -> FrameSourceId {
-        item.frame_source()
+        item.source_key().frame_source()
     }
 }
 
@@ -91,7 +91,7 @@ impl SendStrategyTypes for TestTypes {
     type SettlingFrameSources = TestSources;
 
     fn frame_source(intent: &TestIntents) -> FrameSourceId {
-        inner(intent).frame_source()
+        inner(intent).source_key().frame_source()
     }
 
     fn min_lengths(intent: &TestIntents) -> MinimumLengths {

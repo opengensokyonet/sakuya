@@ -46,7 +46,7 @@ fn each_intent_names_its_frame_source_and_room() {
         parameters: urgency(1),
         min,
     };
-    assert_eq!(stream.frame_source(), FrameSourceId::Stream);
+    assert_eq!(stream.source_key().frame_source(), FrameSourceId::Stream);
     assert_eq!(stream.min_lengths(), min);
     assert_eq!(stream.key(), StreamIntentKey::Stream(id(1)));
 
@@ -59,7 +59,10 @@ fn each_intent_names_its_frame_source_and_room() {
         directionality: Directionality::Unidirectional,
         len,
     };
-    assert_eq!(max_streams.frame_source(), FrameSourceId::MaxStreams);
+    assert_eq!(
+        max_streams.source_key().frame_source(),
+        FrameSourceId::MaxStreams
+    );
     assert_eq!(
         max_streams.min_lengths(),
         MinimumLengths {
@@ -110,7 +113,7 @@ fn each_intent_names_its_frame_source_and_room() {
         ),
     ];
     for (intent, source) in sources {
-        assert_eq!(intent.frame_source(), source);
+        assert_eq!(intent.source_key().frame_source(), source);
         assert_eq!(intent.key().frame_source(), source);
     }
 }

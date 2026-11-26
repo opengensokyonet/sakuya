@@ -24,10 +24,7 @@ use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire_v1::frame::ping::PingFrame;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
-use super::{
-    component_events::PmtuProbePendingChanged, confirmation::HandshakeConfirmation,
-    send::FrameSourceId,
-};
+use super::{component_events::PmtuProbePendingChanged, confirmation::HandshakeConfirmation};
 use crate::{
     clock::{ConnectionChoices, InstantOf},
     component::{ArgsOf, Build, ParentsOf, PassiveDataComponent},
@@ -64,11 +61,11 @@ impl PmtuProbeIntent {
 }
 
 impl SendIntent for PmtuProbeIntent {
-    type FrameSourceId = FrameSourceId;
+    type SourceKey = usize;
     type Class = InFlightClass;
 
-    fn frame_source(&self) -> FrameSourceId {
-        FrameSourceId::PmtuProbe
+    fn source_key(&self) -> usize {
+        self.size()
     }
 
     fn leads_probe(&self) -> bool {

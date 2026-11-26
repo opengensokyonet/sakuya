@@ -170,11 +170,11 @@ impl AckIntent {
 }
 
 impl SendIntent for AckIntent {
-    type FrameSourceId = FrameSourceId;
+    type SourceKey = PacketNumberSpaceKind;
     type Class = AckOnlyClass;
 
-    fn frame_source(&self) -> FrameSourceId {
-        FrameSourceId::Ack(self.space)
+    fn source_key(&self) -> PacketNumberSpaceKind {
+        self.space
     }
 
     fn min_lengths(&self) -> MinimumLengths {
@@ -244,11 +244,11 @@ impl ProbePingIntent {
 }
 
 impl SendIntent for ProbePingIntent {
-    type FrameSourceId = FrameSourceId;
+    type SourceKey = PacketNumberSpaceKind;
     type Class = InFlightClass;
 
-    fn frame_source(&self) -> FrameSourceId {
-        FrameSourceId::ProbePing(self.space)
+    fn source_key(&self) -> PacketNumberSpaceKind {
+        self.space
     }
 
     fn min_lengths(&self) -> MinimumLengths {
@@ -295,11 +295,11 @@ impl RetireConnectionIdIntent {
 }
 
 impl SendIntent for RetireConnectionIdIntent {
-    type FrameSourceId = FrameSourceId;
+    type SourceKey = u64;
     type Class = InFlightClass;
 
-    fn frame_source(&self) -> FrameSourceId {
-        FrameSourceId::RetireConnectionId
+    fn source_key(&self) -> u64 {
+        self.sequence()
     }
 
     fn min_lengths(&self) -> MinimumLengths {
@@ -321,11 +321,11 @@ impl RankedIntent for RetireConnectionIdIntent {
 }
 
 impl SendIntent for NewConnectionIdIntent {
-    type FrameSourceId = FrameSourceId;
+    type SourceKey = u64;
     type Class = InFlightClass;
 
-    fn frame_source(&self) -> FrameSourceId {
-        FrameSourceId::NewConnectionId
+    fn source_key(&self) -> u64 {
+        self.sequence()
     }
 
     /// The frame with the longest connection ID there is: the intent does
@@ -397,11 +397,11 @@ pub fn shortest_crypto_frame(offset: VarInt) -> usize {
 }
 
 impl SendIntent for CryptoIntent {
-    type FrameSourceId = FrameSourceId;
+    type SourceKey = CryptoLevel;
     type Class = InFlightClass;
 
-    fn frame_source(&self) -> FrameSourceId {
-        FrameSourceId::Crypto(self.level)
+    fn source_key(&self) -> CryptoLevel {
+        self.level
     }
 
     fn min_lengths(&self) -> MinimumLengths {
@@ -429,12 +429,10 @@ impl RankedIntent for CryptoIntent {
 pub struct HandshakeDoneIntent;
 
 impl SendIntent for HandshakeDoneIntent {
-    type FrameSourceId = FrameSourceId;
+    type SourceKey = ();
     type Class = InFlightClass;
 
-    fn frame_source(&self) -> FrameSourceId {
-        FrameSourceId::HandshakeDone
-    }
+    fn source_key(&self) {}
 
     fn min_lengths(&self) -> MinimumLengths {
         let len = HandshakeDoneFrame.encoded_len();
@@ -1490,18 +1488,12 @@ where
     T: StateChoices,
     L: SendIntentsOf + LogicalPathKeys + ConnectionErrorsOf,
     L::SendIntents: 'static,
-    PartsFrameSources<InitialPacket, L>:
-        FrameSourceSet<Intents = L::SendIntents, FrameSourceId = L::FrameSourceIds>,
-    PartsFrameSources<HandshakePacket, L>:
-        FrameSourceSet<Intents = L::SendIntents, FrameSourceId = L::FrameSourceIds>,
-    PartsFrameSources<ZeroRttPacket, L>:
-        FrameSourceSet<Intents = L::SendIntents, FrameSourceId = L::FrameSourceIds>,
-    PartsFrameSources<OneRttPacket, L>:
-        FrameSourceSet<Intents = L::SendIntents, FrameSourceId = L::FrameSourceIds>,
-    PartsFrameSources<OneRttProbePacket, L>:
-        FrameSourceSet<Intents = L::SendIntents, FrameSourceId = L::FrameSourceIds>,
-    PartsFrameSources<SettlingProbePacket, L>:
-        FrameSourceSet<Intents = L::SendIntents, FrameSourceId = L::FrameSourceIds>,
+    PartsFrameSources<InitialPacket, L>: FrameSourceSet<Intents = L::SendIntents>,
+    PartsFrameSources<HandshakePacket, L>: FrameSourceSet<Intents = L::SendIntents>,
+    PartsFrameSources<ZeroRttPacket, L>: FrameSourceSet<Intents = L::SendIntents>,
+    PartsFrameSources<OneRttPacket, L>: FrameSourceSet<Intents = L::SendIntents>,
+    PartsFrameSources<OneRttProbePacket, L>: FrameSourceSet<Intents = L::SendIntents>,
+    PartsFrameSources<SettlingProbePacket, L>: FrameSourceSet<Intents = L::SendIntents>,
 {
     type SendIntents = L::SendIntents;
     type FrameSourceId = L::FrameSourceIds;

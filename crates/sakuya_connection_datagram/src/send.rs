@@ -196,12 +196,10 @@ impl<P> DatagramIntent<P> {
 }
 
 impl<P> SendIntent for DatagramIntent<P> {
-    type FrameSourceId = FrameSourceId;
+    type SourceKey = ();
     type Class = InFlightClass;
 
-    fn frame_source(&self) -> FrameSourceId {
-        FrameSourceId::Datagram
-    }
+    fn source_key(&self) {}
 
     /// The whole payload in one frame: with a Length field of the shortest
     /// width, or without one as the last frame.
