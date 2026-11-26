@@ -32,7 +32,7 @@ use bytes::{Buf, Bytes};
 use frunk_core::hlist_pat;
 use kasen_handshake::engine::CryptoLevel;
 use nitori_io::SplitTo;
-use sakuya_stream_sets::resets::StreamResetsOfParts;
+use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 use sakuya_stream_v1::connection::{
     ApplicationImmediateClose, CloseReason, ImmediateClose, TransportImmediateClose,
 };
@@ -93,7 +93,7 @@ use crate::{
     component::LineageOf,
     component_event::Happened,
     connection_id::NewConnectionId,
-    dispatch::{DispatchFacts, FrameDispatch},
+    dispatch::{DispatchFacts, FrameDispatch, FrameFieldsErrorPart},
     error::ConnectionErrorsOf,
     feedback::FeedbackSummariesOf,
     frame_source::{EstablishedSourceComponentsOf, EstablishedSourceComponentsOfParts},
@@ -499,7 +499,9 @@ where
             ),
         }
     }
+}
 
+impl<L: StreamResetsOf> FrameFieldsErrorPart<L> for Part {
     fn fields_error(error: ReadFieldsError) -> V1ConnectionErrorOf<L> {
         ConnectionError::ReadFrameFields { source: error }
     }

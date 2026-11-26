@@ -54,7 +54,7 @@ use sakuya_connection::{
     component::{ArgsOf, Build, DataComponent, LineageOf, ParentsOf, RequestOf},
     component_event::{EventSubscriptions, Happened, NodeStarted, TriggeredEvents},
     connection_id::DestinationConnectionIdStrategy,
-    dispatch::{DispatchFacts, FrameDispatch},
+    dispatch::{DispatchFacts, FrameDispatch, FrameFieldsErrorPart},
     driver::{LendNode, LendableLayer, NotLent},
     error::ConnectionErrorsOf,
     layer::{self},
@@ -620,7 +620,9 @@ pub(crate) mod watch {
         ) -> Result<(), core::convert::Infallible> {
             match run {}
         }
+    }
 
+    impl<L> FrameFieldsErrorPart<L> for Part {
         fn fields_error(error: CNil) -> core::convert::Infallible {
             match error {}
         }

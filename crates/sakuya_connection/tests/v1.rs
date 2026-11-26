@@ -36,7 +36,7 @@ use sakuya_connection::{
     component::{ArgsOf, Build, DataComponent, LineageOf, ParentsOf, RequestOf},
     component_event::{EventSubscriptions, Happened, NodeStarted, TriggeredEvents},
     connection_id::DestinationConnectionIdStrategy as _,
-    dispatch::{DispatchFacts, FrameDispatch, FrameSetDispatch},
+    dispatch::{DispatchFacts, FrameDispatch, FrameFieldsErrorPart, FrameSetDispatch},
     error::ConnectionErrorsOf,
     feedback::InjectSummary,
     frame_source::{FindFrameSource, FrameSource, FrameSourceKind},
@@ -876,7 +876,9 @@ mod probe {
         ) -> Result<(), core::convert::Infallible> {
             match run {}
         }
+    }
 
+    impl<L> FrameFieldsErrorPart<L> for Part {
         fn fields_error(error: CNil) -> core::convert::Infallible {
             match error {}
         }

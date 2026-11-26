@@ -105,7 +105,7 @@ use sakuya_connection::{
     call::CallBundle,
     clock::InstantOf,
     component::LineageOf,
-    dispatch::{DispatchFacts, FrameDispatch},
+    dispatch::{DispatchFacts, FrameDispatch, FrameFieldsErrorPart},
     driver::LendNode,
     error::{ConnectionErrorPart, ConnectionErrorsOf, TransportParameterValueErrorPart},
     frame_source::{EstablishedSourceComponentsPart, FrameSourcePart, PacketKind},
@@ -807,7 +807,9 @@ where
         }
         taken.context(StreamSetSnafu)
     }
+}
 
+impl<L: StreamResetsOf> FrameFieldsErrorPart<L> for Part {
     fn fields_error(error: ReadResetStreamAtFrameError) -> ResetStreamAtConnectionErrorOf<L> {
         ConnectionError::ReadFrameFields { source: error }
     }

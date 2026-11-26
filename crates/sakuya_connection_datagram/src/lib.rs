@@ -104,7 +104,7 @@ use sakuya_connection::{
         ArgsOf, Build, DataComponent, LineageOf, ParentsOf, PassiveDataComponent, RequestOf,
     },
     component_event::{EventSubscriptions, TriggeredEvents},
-    dispatch::{DispatchFacts, FrameDispatch},
+    dispatch::{DispatchFacts, FrameDispatch, FrameFieldsErrorPart},
     error::{ConnectionErrorPart, ConnectionErrorsOf, TransportParameterValueErrorPart},
     feedback::InjectSummary,
     frame_source::{
@@ -1591,7 +1591,9 @@ where
         queues.on_datagram_frame(packet.level(), run);
         Ok(())
     }
+}
 
+impl<L> FrameFieldsErrorPart<L> for Part {
     fn fields_error(error: codec::ReadDatagramFrameError) -> ConnectionError {
         ConnectionError::ReadFrameFields { source: error }
     }

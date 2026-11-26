@@ -138,7 +138,7 @@ impl<I: Copy, P> DispatchFacts<I, P> {
 ///
 /// `L` is the composition's list of parts and `H` what the impl infers the
 /// positions of the components it takes by.
-pub trait FrameDispatch<T: ConnectionChoices, L, H>: FrameSetPart + ConnectionErrorPart<L>
+pub trait FrameDispatch<T: ConnectionChoices, L, H>: FrameFieldsErrorPart<L>
 where
     for<'v> L: LineageLists<'v, T>,
 {
@@ -155,10 +155,37 @@ where
         run: Self::Run<Bytes>,
         packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
     ) -> Result<(), Self::ConnectionError>;
+}
 
-    /// The connection error that a failure of reading the fields of one of
-    /// this part's frames is.
+/// The connection error a failure of reading a part's frame fields becomes.
+pub trait FrameFieldsErrorPart<L>: FrameSetPart + ConnectionErrorPart<L> {
+    /// Turn a failure of reading one of this part's frames into its error.
     fn fields_error(error: Self::FieldsError) -> Self::ConnectionError;
+}
+
+/// How a frame field error enters the composition's error sum.
+pub trait FrameFieldsErrors<L>: FrameSet + ConnectionErrorsIn<L> {
+    /// The error of the part that claims the frame, at the same position.
+    fn fields_error(error: Self::FieldsError) -> <Self as ConnectionErrorsIn<L>>::ConnectionErrors;
+}
+
+impl<L> FrameFieldsErrors<L> for HNil {
+    fn fields_error(error: CNil) -> CNil {
+        match error {}
+    }
+}
+
+impl<L, P, Ps> FrameFieldsErrors<L> for HCons<P, Ps>
+where
+    P: FrameFieldsErrorPart<L>,
+    Ps: FrameFieldsErrors<L>,
+{
+    fn fields_error(error: Self::FieldsError) -> <Self as ConnectionErrorsIn<L>>::ConnectionErrors {
+        match error {
+            Coproduct::Inl(error) => Coproduct::Inl(P::fields_error(error)),
+            Coproduct::Inr(error) => Coproduct::Inr(Ps::fields_error(error)),
+        }
+    }
 }
 
 /// Dispatching a run to the part of a list that read it.
@@ -166,7 +193,7 @@ where
 /// It is implemented for every list whose parts implement
 /// [`FrameDispatch`]; `L` is the whole composition and `Hs` the positions of
 /// each part's impl.
-pub trait FrameSetDispatch<T: ConnectionChoices, L, Hs>: FrameSet + ConnectionErrorsIn<L>
+pub trait FrameSetDispatch<T: ConnectionChoices, L, Hs>: FrameFieldsErrors<L>
 where
     for<'v> L: LineageLists<'v, T>,
 {
@@ -181,10 +208,6 @@ where
         run: Self::Run<Bytes>,
         packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
     ) -> Result<(), <Self as ConnectionErrorsIn<L>>::ConnectionErrors>;
-
-    /// The connection error that a failure of reading the fields of a frame
-    /// is, as the part that claims the frame gives it.
-    fn fields_error(error: Self::FieldsError) -> <Self as ConnectionErrorsIn<L>>::ConnectionErrors;
 }
 
 impl<T: ConnectionChoices, L> FrameSetDispatch<T, L, HNil> for HNil
@@ -198,10 +221,6 @@ where
         _: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
     ) -> Result<(), CNil> {
         match run {}
-    }
-
-    fn fields_error(error: CNil) -> CNil {
-        match error {}
     }
 }
 
@@ -224,13 +243,6 @@ where
             Coproduct::Inr(run) => {
                 Ps::dispatch(lineage, others, run, packet).map_err(Coproduct::Inr)
             }
-        }
-    }
-
-    fn fields_error(error: Self::FieldsError) -> <Self as ConnectionErrorsIn<L>>::ConnectionErrors {
-        match error {
-            Coproduct::Inl(error) => Coproduct::Inl(P::fields_error(error)),
-            Coproduct::Inr(error) => Coproduct::Inr(Ps::fields_error(error)),
         }
     }
 }

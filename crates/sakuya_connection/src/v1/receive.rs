@@ -123,7 +123,9 @@ use crate::{
     clock::{InstantOf, LinkIdOf},
     component::LineageOf,
     component_event::Happened,
-    dispatch::{DispatchFacts, FrameSetDispatch, PacketFacts, ReceivedProtection},
+    dispatch::{
+        DispatchFacts, FrameFieldsErrors, FrameSetDispatch, PacketFacts, ReceivedProtection,
+    },
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     layer::{self, LogicalPath, NodeKey},
     others::OtherNodes,
@@ -1364,7 +1366,7 @@ where
         ReadFrameError::UnknownType { frame_type } => ReadFrameError::UnknownType { frame_type },
         ReadFrameError::Fields {
             source: PartsError(source),
-        } => return PartsError(<L as FrameSetDispatch<T, L, Hd>>::fields_error(source)),
+        } => return PartsError(<L as FrameFieldsErrors<L>>::fields_error(source)),
     };
     v1_error::<L, Ie>(ConnectionError::ReadFrame { source })
 }
