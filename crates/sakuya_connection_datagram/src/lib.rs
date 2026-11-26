@@ -1545,6 +1545,33 @@ fn check_announced<D: Buf>(
     Ok(())
 }
 
+fn deliver_received_datagram<Lc, I, Q>(
+    queues: Option<&mut Q>,
+    closing: bool,
+    level: EncryptionLevel,
+    frame: DatagramFrame<Bytes>,
+) -> Result<(), ConnectionError>
+where
+    I: HostSendStrategyTypes,
+    Q: DatagramQueues<Lc, I>,
+{
+    let Some(queues) = queues else {
+        if closing {
+            return Ok(());
+        }
+        debug_assert!(
+            false,
+            "a DATAGRAM frame arrived without an established layer"
+        );
+        return NoEstablishedLayerSnafu {
+            has_length: frame.length().is_right(),
+        }
+        .fail();
+    };
+    queues.on_datagram_frame(level, frame);
+    Ok(())
+}
+
 /// A DATAGRAM frame goes to the queues of the established layer, with the
 /// encryption level of its packet, once this side's parameters as sent show
 /// that it announced support and a limit the frame keeps to (RFC 9221 §3);
@@ -1573,24 +1600,17 @@ where
         packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
     ) -> Result<(), ConnectionError> {
         check_announced(lineage.get::<LocalTransportParameters<Part>, Il>(), &run)?;
-        let has_length = run.length().is_right();
-        let Some(hlist_pat![mut queues]) =
-            others.borrow_established::<HList![DatagramQueuesOf<T, L>], Iq>()
-        else {
-            if lineage
+        let mut queues = others.borrow_established::<HList![DatagramQueuesOf<T, L>], Iq>();
+        let closing = queues.is_none()
+            && lineage
                 .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>()
-                .is_written()
-            {
-                return Ok(());
-            }
-            debug_assert!(
-                false,
-                "a DATAGRAM frame arrived without an established layer"
-            );
-            return NoEstablishedLayerSnafu { has_length }.fail();
-        };
-        queues.on_datagram_frame(packet.level(), run);
-        Ok(())
+                .is_written();
+        deliver_received_datagram::<_, SendTypes<T, L>, _>(
+            queues.as_mut().map(|hlist_pat![queues]| &mut **queues),
+            closing,
+            packet.level(),
+            run,
+        )
     }
 }
 

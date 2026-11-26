@@ -1,5 +1,8 @@
 //! The datagram queues of an established layer in the connection driver.
 
+mod receiving;
+pub use receiving::{DatagramReceiver, ReceiveDatagram, infer_datagram_receiver};
+
 use core::marker::PhantomData;
 
 use frunk_core::{HList, hlist, hlist::HCons, hlist_pat};

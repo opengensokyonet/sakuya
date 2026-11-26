@@ -1,4 +1,4 @@
-#![recursion_limit = "256"]
+#![recursion_limit = "512"]
 
 //! A client and a server connection whose compositions have the DATAGRAM
 //! extension run their handshake against each other, with the fixtures of
@@ -130,6 +130,8 @@ mod datagram {
 mod locked_datagram {
     #[path = "native_queues.rs"]
     mod native_queues;
+    #[path = "native_receive.rs"]
+    mod native_receive;
 
     use sakuya_connection_datagram::{
         self as datagram, DatagramChoices, DatagramConnectionArgs, ServerReceivedDatagram,
