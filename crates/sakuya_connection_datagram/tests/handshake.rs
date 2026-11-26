@@ -176,20 +176,85 @@ mod locked_datagram {
     harness!(server: [datagram_args(), HNil], client: [datagram_args(), HNil]);
 
     #[test]
-    fn the_driver_builds_datagram_before_version_1_in_protocol_order() {
+    fn the_driver_keeps_datagram_and_version_1_in_protocol_order() {
+        use core::marker::PhantomData;
         use frunk_core::{hlist, hlist_pat};
-        use nitori_driver::{driver::Driver, need::Ref, structure::KeyAddress};
+        use nitori_driver::{
+            capability::{Contribute, Contributed, DispatchRun, DispatchSum, PartContribution},
+            driver::Driver,
+            need::{Pos, Ref, View},
+            structure::KeyAddress,
+        };
         use sakuya_connection::{
+            dispatch::FrameReceivers,
             kind::{Connection, ConnectionPriority},
-            part::DriverPartsOf,
+            part::{DriverPart, DriverPartsOf, ProtocolContributions},
             v1::parameters::LocalTransportParameters,
         };
+        use sakuya_wire_datagram::DatagramFrame;
+        use sakuya_wire_v1::frame::{FrameRun, set::Frames};
 
         type ProtocolParts = HList![datagram::Part, v1::Part];
         type Root = Connection<ServerChoices, ProtocolParts>;
         type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
+        type Dispatch = HList![Contributed<FrameReceivers, DriverChoices>];
+        type FrameContributions = HList![
+            PartContribution<
+                DriverPart<datagram::Part, ServerChoices, ProtocolParts>,
+                FrameReceivers,
+                ObserveDatagram,
+            >,
+            PartContribution<
+                DriverPart<v1::Part, ServerChoices, ProtocolParts>,
+                FrameReceivers,
+                ObserveV1,
+            >
+        ];
         struct DriverChoices;
-        nitori_driver::composition!(impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority);
+        nitori_driver::composition!(
+            impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority,
+            FrameContributions
+        );
+
+        struct ObserveDatagram;
+        struct ObserveV1;
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum ObservedFrame {
+            Ping,
+            Datagram(Bytes),
+        }
+
+        impl Contribute<FrameReceivers> for ObserveDatagram {
+            type Needs = HNil;
+            type Piece<'t> = Self;
+
+            fn assemble<'t, I: Pos>(_: View<'t, HNil, I>) -> Self::Piece<'t> {
+                Self
+            }
+        }
+
+        impl DispatchRun<FrameReceivers, DatagramFrame<Bytes>, (), ObservedFrame> for ObserveDatagram {
+            fn dispatch_run(&mut self, frame: DatagramFrame<Bytes>, _: ()) -> ObservedFrame {
+                ObservedFrame::Datagram(frame.into_data())
+            }
+        }
+
+        impl Contribute<FrameReceivers> for ObserveV1 {
+            type Needs = HNil;
+            type Piece<'t> = Self;
+
+            fn assemble<'t, I: Pos>(_: View<'t, HNil, I>) -> Self::Piece<'t> {
+                Self
+            }
+        }
+
+        impl DispatchRun<FrameReceivers, FrameRun<Bytes>, (), ObservedFrame> for ObserveV1 {
+            fn dispatch_run(&mut self, frame: FrameRun<Bytes>, _: ()) -> ObservedFrame {
+                assert!(matches!(frame, FrameRun::Ping(_)));
+                ObservedFrame::Ping
+            }
+        }
 
         let mut datagram = datagram_args();
         datagram.queues.receive.bytes = 1234;
@@ -219,6 +284,24 @@ mod locked_datagram {
             )
             .unwrap()
             .unwrap();
+        let observed = driver
+            .operate::<Root, Dispatch, _, _, _>(&KeyAddress::here(), |hlist_pat![receivers]| {
+                let mut receivers =
+                    <_ as ProtocolContributions<ProtocolParts>>::into_protocol(receivers);
+                let packet = Bytes::from_static(&[0x01, 0x31, 0x01, 0xaa]);
+                Frames::new(packet, PhantomData::<ProtocolParts>)
+                    .map(|frame| receivers.dispatch_sum(frame.unwrap(), ()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            observed,
+            [
+                ObservedFrame::Ping,
+                ObservedFrame::Datagram(Bytes::from_static(&[0xaa]))
+            ],
+        );
     }
 
     /// The client's strategy ends a datagram's intent when the client's

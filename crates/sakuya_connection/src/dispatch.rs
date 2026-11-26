@@ -33,6 +33,14 @@ use crate::{
     share::{LineageLists, LinkPathIdentifierOf},
 };
 
+/// The driver's contribution family for frames read in protocol part order.
+///
+/// Each part supplies a
+/// [`DispatchRun`](nitori_driver::capability::DispatchRun) for the run it
+/// defines in the wire frame set. An empty part can contribute `()`.
+#[derive(nitori_driver::id::Numbered)]
+pub struct FrameReceivers;
+
 /// What dispatching a frame knows about the packet it came in.
 ///
 /// It is read only; each branch of a dispatch hands on just what the
