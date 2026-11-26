@@ -128,6 +128,8 @@ mod datagram {
 /// publish through the strategy's intake.
 #[path = "handshake"]
 mod locked_datagram {
+    #[path = "native_feedback.rs"]
+    mod native_feedback;
     #[path = "native_queues.rs"]
     mod native_queues;
     #[path = "native_receive.rs"]

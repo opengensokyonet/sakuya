@@ -2,6 +2,7 @@
 
 use frunk_core::{HList, hlist::HNil};
 use nitori_driver::{
+    capability::Contribution,
     component::{ArgsOf, Component, Constructors, Group, PartList},
     id::Numbered,
     need::{Pos, View},
@@ -9,6 +10,7 @@ use nitori_driver::{
     structure::Share,
 };
 use sakuya_connection::{
+    feedback::FrameFeedback,
     kind,
     part::{ConnectionPart, DriverPart},
     share::LogicalPathKeys,
@@ -41,7 +43,7 @@ use super::{
     DatagramChoices, DatagramConnectionArgs, DatagramQueuesConfig, DatagramQueuesConfigOf,
     DatagramQueuesRemains, DatagramQueuesRemainsOf, DatagramResumedParametersPolicyOf,
     DatagramSide, Part,
-    driver::{BuildDatagramQueues, UpdateDatagramPeer},
+    driver::{BuildDatagramQueues, DatagramFrameFeedback, UpdateDatagramPeer},
 };
 
 impl<T, P, L> ConnectionPart<T, P, L> for Part
@@ -51,6 +53,7 @@ where
 {
     type Args =
         DatagramConnectionArgs<DatagramQueuesConfigOf<T>, DatagramResumedParametersPolicyOf<T>>;
+    type Contributions = HList![Contribution<FrameFeedback, DatagramFrameFeedback<T, P>>];
     type Shares = HList![
         Share<
             kind::Connection<T, P>,

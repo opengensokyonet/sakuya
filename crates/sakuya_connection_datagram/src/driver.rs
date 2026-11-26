@@ -1,6 +1,8 @@
 //! The datagram queues of an established layer in the connection driver.
 
+mod feedback;
 mod receiving;
+pub use feedback::{DatagramFeedback, DatagramFrameFeedback};
 pub use receiving::{DatagramReceiver, ReceiveDatagram, infer_datagram_receiver};
 
 use core::marker::PhantomData;

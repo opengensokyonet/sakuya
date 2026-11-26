@@ -20,6 +20,7 @@
 mod congestion_driver;
 pub(super) mod driver;
 pub(super) mod feedback_driver;
+pub use feedback_driver::{LostPacketContents, PacketContentsLost, ReturnFrameLosses};
 pub(super) mod pacing_driver;
 pub(super) mod pmtu_driver;
 pub(super) mod timeout_driver;

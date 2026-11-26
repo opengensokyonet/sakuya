@@ -4,6 +4,7 @@ use core::marker::PhantomData;
 
 use frunk_core::{HList, hlist::HNil, hlist_pat};
 use nitori_driver::{
+    capability::{Contributed, DispatchSum, PieceList, PiecesOf},
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{Cap, Mut, Plus, Pos, View},
@@ -16,9 +17,9 @@ use sakuya_recovery_v1::{
 
 use crate::{
     clock::InstantOf,
-    feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
+    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback},
     kind,
-    part::DriverPart,
+    part::{DriverPart, ProtocolContributions},
     share::LogicalPathKeys,
     v1::{
         Choices, DriverConnectionArgs, Part,
@@ -35,9 +36,13 @@ use super::{
     timeout_driver::{ProbePlan, ProbeRequested, TimedLosses, TimedPacketsLost},
 };
 
+/// The summaries of a lost packet, kept in its send journal for a late ACK.
 pub struct LostPacketContents<'a, I, S> {
+    /// When the loss was declared.
     pub at: I,
+    /// The packet's number space.
     pub space: PacketNumberSpaceKind,
+    /// The frame summaries still kept in the packet's record.
     pub summaries: &'a [S],
 }
 
@@ -48,6 +53,7 @@ impl<I: Copy, S> Clone for LostPacketContents<'_, I, S> {
 }
 impl<I: Copy, S> Copy for LostPacketContents<'_, I, S> {}
 
+/// A recovery layer settled a packet as lost and is returning its summaries.
 pub struct PacketContentsLost<T, P>(PhantomData<fn() -> (T, P)>);
 
 mod number {
@@ -78,6 +84,43 @@ where
     FeedbackSummaryOf<T, P>: 'static,
 {
     type Payload<'a> = LostPacketContents<'a, InstantOf<T>, FeedbackSummaryOf<T, P>>;
+}
+
+/// Return the frames of a lost packet to the contributors that supplied them.
+#[allow(clippy::type_complexity)]
+pub struct ReturnFrameLosses<T, P, Q>(PhantomData<fn() -> (T, P, Q)>);
+
+impl<T, P, Q> Reaction<PacketContentsLost<T, P>> for ReturnFrameLosses<T, P, Q>
+where
+    T: Choices,
+    P: FeedbackSummariesOf + 'static,
+    FeedbackSummaryOf<T, P>: 'static,
+    Q: PieceList<FrameFeedback> + 'static,
+    for<'t, 's> PiecesOf<'t, Q, FrameFeedback>: ProtocolContributions<
+            P,
+            Protocol: DispatchSum<
+                FrameFeedback,
+                SummaryFeedback<'s, FeedbackSummaryOf<T, P>>,
+                (InstantOf<T>, PacketNumberSpaceKind),
+                (),
+            >,
+        >,
+{
+    type Needs = HList![Contributed<FrameFeedback, Q>];
+
+    fn run<I: Pos>(
+        hlist_pat![feedback]: View<'_, Self::Needs, I>,
+        LostPacketContents {
+            at,
+            space,
+            summaries,
+        }: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
+    ) {
+        let mut feedback = <_ as ProtocolContributions<P>>::into_protocol(feedback);
+        for summary in summaries {
+            feedback.dispatch_sum(SummaryFeedback::Lost(summary), (at, space));
+        }
+    }
 }
 
 pub struct ReturnTimedLosses<T, P>(PhantomData<fn() -> (T, P)>);
