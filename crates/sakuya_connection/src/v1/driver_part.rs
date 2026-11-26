@@ -14,7 +14,10 @@ use crate::{
     clock::InstantOf,
     kind,
     part::{ConnectionPart, DriverPart},
-    role::LinkPathRole,
+    role::{
+        LinkPathRole, LinkPathRoleChanged,
+        driver::{LinkPathExpiry, UpdateLinkPathExpiry},
+    },
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
 };
@@ -49,6 +52,7 @@ use super::{
     recovery::{
         CongestionPartOf, LinkPathCongestionState, OthersOf, RecoveryFactoryOf,
         driver::{BuildRecovery, ConnectionRecoveryFactory},
+        pmtu_driver::StartPmtuTimer,
     },
     spaces::driver::PacketNumbers,
     state_choices::CryptoReceiveBufferOf,
@@ -99,7 +103,18 @@ where
             kind::LogicalPath<T, P>,
             HList![LogicalPathInput<T::Link, T::Receiver>, ConnectionIdsOf<T>, KeyPhaseNumbers, PacketNumbers],
         >,
-        Share<kind::LinkPath<T, P>, HList![LinkPathRole<InstantOf<T>>]>,
+        Share<
+            kind::LinkPath<T, P>,
+            HList![
+                LinkPathRole<InstantOf<T>>,
+                LinkPathExpiry<InstantOf<T>, PacketNumbers>
+            ],
+            HNil,
+            HList![
+                ReactsTo<NodeStarted<kind::LinkPath<T, P>>, UpdateLinkPathExpiry<T, PacketNumbers>>,
+                ReactsTo<LinkPathRoleChanged, UpdateLinkPathExpiry<T, PacketNumbers>>,
+            ],
+        >,
         Share<
             kind::Recovery<T, P>,
             Constructors<
@@ -114,6 +129,7 @@ where
             HNil,
             HList![
                 ReactsTo<NodeStarted<kind::Recovery<T, P>>, RefreshProbeTimeout<T, P>>,
+                ReactsTo<NodeStarted<kind::Recovery<T, P>>, StartPmtuTimer<T, P>>,
                 ReactsTo<ProbeTimeoutInputsChanged, RefreshProbeTimeout<T, P>>,
             ],
         >,

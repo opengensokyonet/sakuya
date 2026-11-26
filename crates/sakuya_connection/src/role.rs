@@ -1,5 +1,7 @@
 //! What a link path does: the role of a link path.
 
+pub(crate) mod driver;
+
 use nitori_driver::{
     component::{ArgsOf, Component, Part, PartList},
     id::Numbered,

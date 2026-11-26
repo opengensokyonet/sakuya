@@ -20,12 +20,13 @@ use crate::{
     v1::{Choices, DriverConnectionArgs, Part, confirmation::HandshakeConfirmation},
 };
 
-use super::{CongestionPartOf, LinkClone, PmtuOf, RecoveryFactoryOf, RttOf};
+use super::{
+    CongestionPartOf, LinkClone, PmtuOf, RecoveryFactoryOf, RttOf, pmtu_driver::RecoveryPmtu,
+};
 
 pub struct ConnectionRecoveryFactory<F>(F);
 pub struct RecoveryRtt<R>(pub(in crate::v1) R);
 pub struct RecoveryCongestion<C>(C);
-pub struct RecoveryPmtu<P>(P);
 
 mod number {
     use super::Numbered;
@@ -36,8 +37,6 @@ mod number {
     pub struct RecoveryRtt;
     #[derive(Numbered)]
     pub struct RecoveryCongestion;
-    #[derive(Numbered)]
-    pub struct RecoveryPmtu;
 }
 
 impl<F> Numbered for ConnectionRecoveryFactory<F> {
@@ -48,9 +47,6 @@ impl<R> Numbered for RecoveryRtt<R> {
 }
 impl<C> Numbered for RecoveryCongestion<C> {
     type Number = <number::RecoveryCongestion as Numbered>::Number;
-}
-impl<P> Numbered for RecoveryPmtu<P> {
-    type Number = <number::RecoveryPmtu as Numbered>::Number;
 }
 
 impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
@@ -104,7 +100,7 @@ where
     type Output = HList![
         RecoveryRtt<RttOf<T, P>>,
         RecoveryCongestion<CongestionPartOf<T, P>>,
-        RecoveryPmtu<PmtuOf<T, P>>,
+        RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>,
     ];
 
     fn build<I: Pos>(
@@ -121,7 +117,7 @@ where
         hlist![
             RecoveryRtt(rtt),
             RecoveryCongestion(congestion),
-            RecoveryPmtu(pmtu)
+            RecoveryPmtu::new(pmtu)
         ]
     }
 }
@@ -134,12 +130,6 @@ where
 }
 impl<T: Choices, P: LogicalPathKeys + 'static, L: PartList<L>, C: 'static>
     Component<DriverPart<Part, T, P>, L, kind::Recovery<T, P>> for RecoveryCongestion<C>
-where
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-{
-}
-impl<T: Choices, P: LogicalPathKeys + 'static, L: PartList<L>, M: 'static>
-    Component<DriverPart<Part, T, P>, L, kind::Recovery<T, P>> for RecoveryPmtu<M>
 where
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {

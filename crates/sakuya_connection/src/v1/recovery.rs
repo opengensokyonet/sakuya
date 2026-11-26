@@ -18,6 +18,7 @@
 //! path's part, gives the other link paths read only as
 //! [`OtherCongestionParts`], and uses what is lent.
 pub(super) mod driver;
+pub(super) mod pmtu_driver;
 
 use crate::send_strategy::DatagramLimits;
 use crate::share::{FindArgs, LogicalPathKeys, PartList};

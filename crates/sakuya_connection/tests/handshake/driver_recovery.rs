@@ -3,7 +3,12 @@ use std::{cell::RefCell, fmt::Debug, rc::Rc, time::Duration};
 
 use frunk_core::{HList, hlist, hlist::HNil, hlist_pat};
 use kasen_handshake::message::MessageLimits;
-use nitori_driver::{driver::Driver, need::Requests, request::NodeRequest, structure::KeyAddress};
+use nitori_driver::{
+    driver::Driver,
+    need::{Cap, Mut, Plus, Requests},
+    request::NodeRequest,
+    structure::KeyAddress,
+};
 use sakuya_connection::{
     clock::ConnectionChoices,
     kind::{
@@ -11,7 +16,7 @@ use sakuya_connection::{
         LinkPathStart, LogicalPath, Recovery, RecoveryStart,
     },
     part::DriverPartsOf,
-    role::LinkPathRole,
+    role::{LinkPathRole, LinkPathRoleChanged},
     share::SoleLogicalPath,
     v1::{
         self, MakerChoices,
@@ -25,13 +30,17 @@ use sakuya_connection::{
 };
 use sakuya_link::Link;
 use sakuya_packet_protection_ring::RingBackend;
-use sakuya_recovery_v1::factory::{
-    LendCongestion, NewRenoRecoveryFactory, NewRenoRecoveryFactoryConfig, RecoveryFactory,
+use sakuya_recovery_v1::{
+    factory::{
+        LendCongestion, NewRenoRecoveryFactory, NewRenoRecoveryFactoryConfig, RecoveryFactory,
+    },
+    pmtu::{PmtuPolicy, PmtuProbeFailure},
 };
 
 use super::{
-    CLIENT_DCID, Routing, SERVER_CID, ServerChoices, TestClock, TestLink, TestReceiver, advance_to,
-    args, cid, common, first_local, link, ms, server_capacities, server_engine, tls_clock,
+    CLIENT_DCID, Outer, Routing, SERVER_CID, ServerChoices, TestClock, TestLink, TestReceiver,
+    advance_to, args, cid, common, first_local, link, ms, server_capacities, server_engine,
+    tls_clock,
 };
 use common::TestLinkId;
 
@@ -41,6 +50,10 @@ enum FactoryEvent {
     Created {
         link: TestLinkId,
         initial_rtt: Option<Duration>,
+    },
+    PmtuDeadline {
+        link: TestLinkId,
+        at: Duration,
     },
 }
 
@@ -55,12 +68,63 @@ struct RecordingFactory<V> {
     events: Rc<RefCell<Vec<FactoryEvent>>>,
 }
 
+struct RecordingPmtu {
+    link: TestLinkId,
+    deadline: Option<Duration>,
+    events: Rc<RefCell<Vec<FactoryEvent>>>,
+}
+
+impl PmtuPolicy<TestLink> for RecordingPmtu {
+    fn conclusion(&self) -> usize {
+        1200
+    }
+
+    fn on_datagram_start(&mut self, _: &TestLink, _: Option<usize>) -> bool {
+        false
+    }
+
+    fn probe_size(&self) -> Option<usize> {
+        None
+    }
+
+    fn on_probe_acked(&mut self, _: usize, _: Duration) -> bool {
+        false
+    }
+
+    fn on_probe_failed(&mut self, _: usize, _: PmtuProbeFailure, _: Duration) -> bool {
+        false
+    }
+
+    fn on_packets(
+        &mut self,
+        _: impl Iterator<Item = usize>,
+        _: impl Iterator<Item = usize>,
+        _: Duration,
+    ) -> bool {
+        false
+    }
+
+    fn next_deadline(&self) -> Option<Duration> {
+        self.deadline
+    }
+
+    fn on_deadline(&mut self, now: Duration) -> bool {
+        let deadline = self.deadline.take().expect("the policy had a deadline");
+        assert!(now >= deadline);
+        self.events.borrow_mut().push(FactoryEvent::PmtuDeadline {
+            link: self.link.clone(),
+            at: now,
+        });
+        true
+    }
+}
+
 impl<V> RecoveryFactory<TestLink> for RecordingFactory<V> {
     type Config = RecordingConfig;
     type Via = V;
     type Rtt = <NewRenoRecoveryFactory<V> as RecoveryFactory<TestLink>>::Rtt;
     type CongestionPart = <NewRenoRecoveryFactory<V> as RecoveryFactory<TestLink>>::CongestionPart;
-    type Pmtu = <NewRenoRecoveryFactory<V> as RecoveryFactory<TestLink>>::Pmtu;
+    type Pmtu = RecordingPmtu;
 
     fn new(config: &RecordingConfig) -> Self {
         config.events.borrow_mut().push(FactoryEvent::Constructed);
@@ -79,7 +143,13 @@ impl<V> RecoveryFactory<TestLink> for RecordingFactory<V> {
             link: link.id().clone(),
             initial_rtt,
         });
-        self.inner.create(link, initial_rtt)
+        let (rtt, congestion, _) = self.inner.create(link, initial_rtt);
+        let pmtu = RecordingPmtu {
+            link: link.id().clone(),
+            deadline: Some(ms(40)),
+            events: Rc::clone(&self.events),
+        };
+        (rtt, congestion, pmtu)
     }
 }
 
@@ -237,7 +307,7 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
         ],
     );
 
-    for link in [first, second] {
+    for link in [first.clone(), second.clone()] {
         let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
             SoleLogicalPath,
             KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
@@ -250,13 +320,68 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
             Ok(Some(())),
         );
     }
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
+
+    let first_path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        SoleLogicalPath,
+        KeyAddress::<Path, Path>::child::<LinkNode, _>(first),
+    );
+    driver
+        .operate::<Root, HList![Requests<NodeRequest<Root, LinkNode>>], _, _, _>(
+            &KeyAddress::here(),
+            |hlist_pat![requests]| {
+                requests.push(NodeRequest::new(
+                    first_path.clone(),
+                    LinkPathRequest::EndRecovery,
+                ));
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+    advance_to(ms(40));
+    assert!(outer.poll(&mut driver).is_pending());
+    let expiries: Vec<_> = events
+        .borrow()
+        .iter()
+        .filter_map(|event| match event {
+            FactoryEvent::PmtuDeadline { link, at } => Some((link.clone(), *at)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(expiries, [(second, ms(40))]);
+    assert_eq!(
+        driver.operate::<LinkNode, HNil, _, _, _>(&first_path, |_| ()),
+        Ok(Some(()))
+    );
+
+    type UpdateRole = Plus<HList![Mut<LinkPathRole<Duration>>, Cap<LinkPathRoleChanged>]>;
+    driver
+        .operate::<LinkNode, UpdateRole, _, _, _>(&first_path, |mut needs| {
+            *needs.take::<Mut<LinkPathRole<Duration>>, _>() = LinkPathRole::Settling(ms(120));
+            needs.take::<Cap<LinkPathRoleChanged>, _>().fire(());
+        })
+        .unwrap()
+        .unwrap();
+
+    advance_to(ms(100));
+    assert!(outer.poll(&mut driver).is_pending());
+    assert_eq!(
+        driver.operate::<LinkNode, HNil, _, _, _>(&first_path, |_| ()),
+        Ok(Some(()))
+    );
+    advance_to(ms(120));
+    assert!(outer.poll(&mut driver).is_pending());
+    assert_eq!(
+        driver.operate::<LinkNode, HNil, _, _, _>(&first_path, |_| ()),
+        Ok(None)
+    );
 }
 
 mod probe_timeout {
     use super::*;
-    use crate::{
-        CLIENT_CID, ClientChoices, ContinueOnRetry, Outer, client_capacities, client_engine,
-    };
+    use crate::{CLIENT_CID, ClientChoices, ContinueOnRetry, client_capacities, client_engine};
     use nitori_driver::{
         component::{ArgsOf, Build, Component, ComponentView, Part, PartList},
         id::Numbered,
