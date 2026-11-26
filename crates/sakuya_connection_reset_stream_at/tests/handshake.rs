@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 //! A client and a server connection whose compositions have the reliable
 //! stream reset extension run their handshake against each other, with the
 //! fixtures of `sakuya_connection`'s handshake tests.

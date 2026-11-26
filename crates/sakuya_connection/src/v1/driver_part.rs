@@ -8,6 +8,8 @@ use nitori_driver::{
     structure::Share,
 };
 
+use sakuya_recovery_v1::factory::LendCongestion;
+
 use crate::{
     clock::InstantOf,
     kind,
@@ -35,18 +37,30 @@ use super::{
     key_phase::KeyPhaseNumbers,
     keys::{HandshakeKeys, InitialKeys, OneRttKeys, PacketProtectionBackend},
     link::{FirstLinkStart, LinkClone, LinkFacts},
+    loss_detection::driver::RecoveryLossDetection,
     parameters::{
         LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
         PartSlots,
     },
+    pto::{
+        ProbeTimeout,
+        driver::{ProbeTimeoutInputsChanged, RecoveryThresholds, RefreshProbeTimeout},
+    },
     recovery::{
-        LinkPathCongestionState, RecoveryFactoryOf,
+        CongestionPartOf, LinkPathCongestionState, OthersOf, RecoveryFactoryOf,
         driver::{BuildRecovery, ConnectionRecoveryFactory},
     },
+    spaces::driver::PacketNumbers,
     state_choices::CryptoReceiveBufferOf,
 };
 
-impl<T: Choices, P: LogicalPathKeys + 'static, L> ConnectionPart<T, P, L> for Part {
+impl<T, P, L> ConnectionPart<T, P, L> for Part
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
     type Args = DriverConnectionArgs<T, P>;
     type Shares = HList![
         Share<
@@ -72,6 +86,7 @@ impl<T: Choices, P: LogicalPathKeys + 'static, L> ConnectionPart<T, P, L> for Pa
                 InitialDestinationConnectionIds,
                 PeerHandshakeConnectionId,
                 ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>,
+                RecoveryThresholds,
             ],
             HNil,
             HList![
@@ -82,7 +97,7 @@ impl<T: Choices, P: LogicalPathKeys + 'static, L> ConnectionPart<T, P, L> for Pa
         Share<kind::LinkEntry<T, P>, HList![LinkClone<T::Link>, LinkFacts, AntiAmplification]>,
         Share<
             kind::LogicalPath<T, P>,
-            HList![LogicalPathInput<T::Link, T::Receiver>, ConnectionIdsOf<T>, KeyPhaseNumbers],
+            HList![LogicalPathInput<T::Link, T::Receiver>, ConnectionIdsOf<T>, KeyPhaseNumbers, PacketNumbers],
         >,
         Share<kind::LinkPath<T, P>, HList![LinkPathRole<InstantOf<T>>]>,
         Share<
@@ -92,8 +107,15 @@ impl<T: Choices, P: LogicalPathKeys + 'static, L> ConnectionPart<T, P, L> for Pa
                     Group<BuildRecovery<T, P>>,
                     One<LinkPathCongestionState<InstantOf<T>>>,
                     One<LinkPathEcnState<InstantOf<T>>>,
+                    One<RecoveryLossDetection<T, P>>,
+                    One<ProbeTimeout<InstantOf<T>>>,
                 ],
             >,
+            HNil,
+            HList![
+                ReactsTo<NodeStarted<kind::Recovery<T, P>>, RefreshProbeTimeout<T, P>>,
+                ReactsTo<ProbeTimeoutInputsChanged, RefreshProbeTimeout<T, P>>,
+            ],
         >,
     ];
 }
@@ -104,6 +126,7 @@ where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
@@ -121,6 +144,7 @@ where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
 

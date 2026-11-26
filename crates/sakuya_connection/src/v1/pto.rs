@@ -5,6 +5,8 @@
 //! state and the facts of the connection. What to send when it expires is
 //! the lent [`PtoPolicy`]'s choice.
 
+pub(super) mod driver;
+
 use crate::role::LinkPathRoleChanged;
 use crate::share::LogicalPathKeys;
 use crate::v1::state_choices::{StateChoices, StateMakerChoices, StateSide};
@@ -100,6 +102,7 @@ pub struct ProbeTimeout<I> {
     backoff: u32,
     expired_at: Option<I>,
     anti_deadlock_since: Option<I>,
+    armed: Option<driver::ArmedProbeTimeout<I>>,
 }
 
 impl<I: Ord + Copy + Add<Duration, Output = I> + CheckedAdd<Duration>> ProbeTimeout<I> {
@@ -109,6 +112,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + CheckedAdd<Duration>> ProbeTime
             backoff: 0,
             expired_at: None,
             anti_deadlock_since: None,
+            armed: None,
         }
     }
 
@@ -175,11 +179,43 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + CheckedAdd<Duration>> ProbeTime
         confirmation: HandshakeConfirmation,
         anti_deadlock_space: PacketNumberSpaceKind,
     ) -> Option<(I, PacketNumberSpaceKind)> {
+        self.earliest_with(
+            spaces,
+            rtt,
+            granularity,
+            peer_max_ack_delay,
+            confirmation,
+            anti_deadlock_space,
+            CheckedAdd::checked_add,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn earliest_with<S, Ls>(
+        &self,
+        spaces: &PacketNumberSpaces<LossDetectionState<I, S, Ls>>,
+        rtt: &RttEstimate,
+        granularity: Duration,
+        peer_max_ack_delay: Duration,
+        confirmation: HandshakeConfirmation,
+        anti_deadlock_space: PacketNumberSpaceKind,
+        checked_add: impl Fn(I, Duration) -> Option<I>,
+    ) -> Option<(I, PacketNumberSpaceKind)> {
+        // A loss time takes precedence over the PTO in every space.
+        if spaces
+            .iter()
+            .any(|(_, detection)| detection.loss_time().is_some())
+        {
+            return None;
+        }
         let duration =
             |space| probe_timeout(rtt, granularity, space, peer_max_ack_delay, self.backoff);
         if let Some(since) = self.anti_deadlock_since {
             let space = anti_deadlock_space;
-            return Some((self.counts_from(since).checked_add(duration(space))?, space));
+            return Some((
+                checked_add(self.counts_from(since), duration(space))?,
+                space,
+            ));
         }
         spaces
             .iter()
@@ -191,7 +227,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + CheckedAdd<Duration>> ProbeTime
             .filter_map(|(space, detection)| {
                 let sent_at = detection.last_ack_eliciting_sent_at()?;
                 Some((
-                    self.counts_from(sent_at).checked_add(duration(space))?,
+                    checked_add(self.counts_from(sent_at), duration(space))?,
                     space,
                 ))
             })
@@ -572,10 +608,6 @@ where
         _
     ] = reads;
     if *role != LinkPathRole::Active {
-        return None;
-    }
-    // the time threshold comes first (§6.2.1, Appendix A.8)
-    if spaces.iter().any(|(_, d)| d.loss_time().is_some()) {
         return None;
     }
     // a server at the limit waits for the client's next datagram

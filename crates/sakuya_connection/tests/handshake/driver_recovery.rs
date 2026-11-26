@@ -26,7 +26,7 @@ use sakuya_connection::{
 use sakuya_link::Link;
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::factory::{
-    NewRenoRecoveryFactory, NewRenoRecoveryFactoryConfig, RecoveryFactory,
+    LendCongestion, NewRenoRecoveryFactory, NewRenoRecoveryFactoryConfig, RecoveryFactory,
 };
 
 use super::{
@@ -80,6 +80,28 @@ impl<V> RecoveryFactory<TestLink> for RecordingFactory<V> {
             initial_rtt,
         });
         self.inner.create(link, initial_rtt)
+    }
+}
+
+impl<V, Others> LendCongestion<Duration, Others> for RecordingFactory<V>
+where
+    NewRenoRecoveryFactory<V>: LendCongestion<Duration, Others>,
+{
+    type Part = <NewRenoRecoveryFactory<V> as LendCongestion<Duration, Others>>::Part;
+    type SentState = <NewRenoRecoveryFactory<V> as LendCongestion<Duration, Others>>::SentState;
+    type LossState = <NewRenoRecoveryFactory<V> as LendCongestion<Duration, Others>>::LossState;
+    type Access<'a>
+        = <NewRenoRecoveryFactory<V> as LendCongestion<Duration, Others>>::Access<'a>
+    where
+        Self: 'a,
+        Others: 'a;
+
+    fn lend<'a>(&'a mut self, this: &'a mut Self::Part, others: &'a Others) -> Self::Access<'a> {
+        self.inner.lend(this, others)
+    }
+
+    fn next_deadline(&self, this: &Self::Part) -> Option<Duration> {
+        self.inner.next_deadline(this)
     }
 }
 
@@ -227,5 +249,184 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
             driver.operate::<RecoveryNode, HNil, _, _, _>(&recovery, |_| ()),
             Ok(Some(())),
         );
+    }
+}
+
+mod probe_timeout {
+    use super::*;
+    use crate::{
+        CLIENT_CID, ClientChoices, ContinueOnRetry, Outer, client_capacities, client_engine,
+    };
+    use nitori_driver::{
+        component::{ArgsOf, Build, Component, ComponentView, Part, PartList},
+        id::Numbered,
+        need::{Clock, Mut, Pos, Ref, View, WakerOf, Wakes},
+        structure::Share,
+    };
+    use nitori_driver_timer::TimerTable;
+    use sakuya_connection::{
+        part::DriverPart, v1::handshake_done::ClientOnlyStart, v1::pto::ProbeTimeout,
+    };
+
+    type Root = Connection<ClientChoices, ProtocolParts>;
+    type Path = LogicalPath<ClientChoices, ProtocolParts>;
+    type LinkNode = LinkPath<ClientChoices, ProtocolParts>;
+    type RecoveryNode = Recovery<ClientChoices, ProtocolParts>;
+    type Timers = TimerTable<TestClock, ConnectionPriority>;
+    type Pto = ProbeTimeout<Duration>;
+
+    #[derive(Numbered)]
+    struct Receive;
+    #[derive(Numbered)]
+    struct ReceivePart;
+
+    impl<L> Part<L> for ReceivePart {
+        type Args = ();
+        type Shares = HList![Share<RecoveryNode, HList![Receive]>];
+    }
+
+    impl<L: PartList<L>> Build<ReceivePart, L, RecoveryNode> for Receive {
+        fn build<P: Pos>(
+            _: &mut RecoveryStart,
+            _: &(),
+            _: &ArgsOf<L>,
+            _: View<'_, HNil, P>,
+        ) -> Self {
+            Self
+        }
+    }
+
+    impl<L: PartList<L>> Component<ReceivePart, L, RecoveryNode> for Receive {
+        type Needs = HList![Mut<Pto>, Clock<TestClock>];
+
+        fn wake<P: Pos>(hlist_pat![_, pto, clock]: ComponentView<'_, Self, Self::Needs, P>) {
+            // A receive operation has moved the start of the current PTO.
+            pto.set_anti_deadlock_since(Some(clock.now()));
+        }
+    }
+
+    type Parts = HList![
+        DriverPart<v1::Part, ClientChoices, ProtocolParts>,
+        ReceivePart,
+        nitori_driver_timer::Part<DriverChoices>,
+    ];
+    struct DriverChoices;
+    nitori_driver::composition!(impl for DriverChoices: Root, Parts, TestClock, ConnectionPriority);
+
+    #[test]
+    fn a_queued_probe_timeout_rechecks_the_deadline_after_receive() {
+        common::reset_links();
+        advance_to(ms(0));
+        let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
+        let (start, args) = args::<ClientChoices, ProtocolParts>(
+            HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
+            ClientOnlyStart::new(
+                bytes::Bytes::new(),
+                common::TestTokenSink,
+                ContinueOnRetry,
+                (),
+            ),
+            AddressValidation::Validated,
+            client_capacities(),
+            FirstFlight::Datagrams(Vec::new()),
+            receiver,
+            &routing,
+            first_local(&CLIENT_CID, 0xc1),
+        )
+        .into_driver_inputs();
+        let mut driver = Driver::<DriverChoices>::new(
+            TestClock,
+            hlist![start],
+            hlist![args, (), ()],
+            ConnectionPriority::Normal,
+        );
+        let link = link();
+        let path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+            SoleLogicalPath,
+            KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
+        );
+        let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+            SoleLogicalPath,
+            KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
+                link.clone(),
+                KeyAddress::<LinkNode, LinkNode>::child::<RecoveryNode, _>(()),
+            ),
+        );
+        type Add = HList![
+            Requests<NodeRequest<Root, Root>>,
+            Requests<NodeRequest<Root, LinkNode>>
+        ];
+        driver
+            .operate::<Root, Add, _, _, _>(&KeyAddress::here(), |hlist_pat![root, link_path]| {
+                root.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                ));
+                root.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AddLinkPath {
+                        path: SoleLogicalPath,
+                        link: link.clone(),
+                        start: LinkPathStart {
+                            link: Some(TestLink(link)),
+                            role: LinkPathRole::Active,
+                            peer_switched_local_id: false,
+                        },
+                    },
+                ));
+                link_path.push(NodeRequest::new(
+                    path,
+                    LinkPathRequest::AddRecovery(RecoveryStart {
+                        initial_rtt: Some(ms(10)),
+                    }),
+                ));
+            })
+            .unwrap()
+            .unwrap();
+
+        let outer = Outer::new();
+        assert!(outer.poll(&mut driver).is_pending());
+        type Read = HList![Ref<Pto>, Ref<Timers>, WakerOf<Pto>];
+        let read = |driver: &mut Driver<DriverChoices>| {
+            driver
+                .operate::<RecoveryNode, Read, _, _, _>(
+                    &recovery,
+                    |hlist_pat![pto, timers, waker]| (pto.backoff(), timers.get(&waker)),
+                )
+                .unwrap()
+                .unwrap()
+        };
+        let (backoff, first) = read(&mut driver);
+        assert_eq!(backoff, 0);
+        let first = first.expect("the client's anti-deadlock PTO was armed");
+
+        advance_to(first);
+        type Wake = HList![
+            Mut<Timers>,
+            WakerOf<Pto>,
+            WakerOf<Receive>,
+            Wakes<ConnectionPriority>
+        ];
+        driver
+            .operate::<RecoveryNode, Wake, _, _, _>(
+                &recovery,
+                |hlist_pat![timers, pto, receive, wakes]| {
+                    // The table has dispatched the first expiry.
+                    timers.clear(&pto);
+                    wakes.wake(&pto, ConnectionPriority::Timer);
+                    wakes.wake(&receive, ConnectionPriority::Receive);
+                },
+            )
+            .unwrap()
+            .unwrap();
+        assert!(outer.poll(&mut driver).is_pending());
+        let (backoff, reset) = read(&mut driver);
+        assert_eq!(backoff, 0);
+        let reset = reset.expect("the new deadline was armed");
+        assert_eq!(reset, first + first);
+
+        advance_to(reset);
+        assert!(outer.poll(&mut driver).is_pending());
+        assert_eq!(read(&mut driver), (1, Some(reset + first * 2)));
     }
 }

@@ -15,6 +15,8 @@
 //! journals of the logical path, which keep its record as declared lost
 //! for as long, and each summary of its frames goes back to its frame
 //! source as lost.
+pub(super) mod driver;
+
 use crate::share::LogicalPathKeys;
 use crate::v1::common_choices::V1Choices;
 use crate::v1::state_choices::{StateChoices, StateHostChoices};

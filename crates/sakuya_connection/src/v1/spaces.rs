@@ -11,6 +11,8 @@
 //! of its frames, until it is acknowledged, or declared lost and its
 //! retention ended.
 
+pub(super) mod driver;
+
 use crate::v1::common_choices::V1Choices;
 use crate::v1::state_choices::{StateChoices, StateHostChoices};
 use core::time::Duration;

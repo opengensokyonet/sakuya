@@ -1,0 +1,410 @@
+//! The recovery layer's probe timeout in the connection driver.
+
+use core::{marker::PhantomData, time::Duration};
+
+use frunk_core::{HList, hlist::HNil, hlist_pat};
+use nitori_driver::{
+    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    id::Numbered,
+    need::{At, Cap, Clock, Members, Mut, OwnKey, Plus, Pos, Ref, Under, View, WakerOf},
+    react::{NodeStarted, Reaction, ReactionPoint},
+};
+use nitori_driver_timer::TimerTable;
+use sakuya_recovery_v1::{
+    factory::LendCongestion, loss::LossThresholds, packet_number_space::PacketNumberSpaceKind,
+    pto::PtoExpiry,
+};
+
+use crate::{
+    clock::{InstantOf, LinkIdOf},
+    kind::{self, ConnectionPriority},
+    part::DriverPart,
+    role::LinkPathRole,
+    share::LogicalPathKeys,
+    start::{ConnectionStartOf, PartStarts},
+    v1::{
+        Choices, DriverConnectionArgs, Part,
+        amplification::AntiAmplification,
+        confirmation::HandshakeConfirmation,
+        keys::HandshakeKeys,
+        link::LinkFacts,
+        loss_detection::driver::RecoveryLossDetection,
+        recovery::{CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf, driver::RecoveryRtt},
+        spaces::{DEFAULT_MAX_ACK_DELAY, driver::PacketNumbers},
+        state_choices::StateSide,
+    },
+};
+
+use super::{ProbeTimeout, in_flight_spaces};
+
+type Timers<C> = TimerTable<C, ConnectionPriority>;
+type Expired<T> = Cap<ProbeTimeoutExpired<InstantOf<T>>>;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct ArmedProbeTimeout<I> {
+    at: I,
+    peer_max_ack_delay: Duration,
+}
+
+mod number {
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct ProbeTimeout;
+
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct ProbeTimeoutExpired;
+
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct ProbeTimeoutInputsChanged;
+}
+
+impl<I> Numbered for ProbeTimeout<I> {
+    type Number = <number::ProbeTimeout as Numbered>::Number;
+}
+
+/// A recovery layer's current PTO expired.
+pub struct ProbeTimeoutExpired<I>(PhantomData<fn() -> I>);
+
+impl<I> Numbered for ProbeTimeoutExpired<I> {
+    type Number = <number::ProbeTimeoutExpired as Numbered>::Number;
+}
+
+impl<I: Copy + 'static> ReactionPoint for ProbeTimeoutExpired<I> {
+    type Payload<'a> = PtoExpiry<I>;
+}
+
+impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Recovery<T, P>> for ProbeTimeout<InstantOf<T>>
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    L: PartList<L>,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+    fn build<I: Pos>(
+        _: &mut kind::RecoveryStart,
+        _: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, HNil, I>,
+    ) -> Self {
+        Self::new()
+    }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Recovery<T, P>>
+    for ProbeTimeout<InstantOf<T>>
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
+    L: PartList<L>,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    type Needs = Plus<HList![TimerNeeds<T>, DeadlineReads<T, P>, Expired<T>]>;
+
+    fn wake<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>) {
+        let frunk_core::hlist::HCons {
+            head: timeout,
+            tail: mut needs,
+        } = view;
+        let Some(armed) = timeout.armed else {
+            return;
+        };
+        let now = {
+            let hlist_pat![timers, waker, clock] = needs.take::<TimerNeeds<T>, _>();
+            if timers.get(&waker).is_some() {
+                // The old wake was queued before the current entry was set.
+                return;
+            }
+            // A timer can end before the clock's reading reaches its instant.
+            clock.now().max(armed.at)
+        };
+        let mut expiry = deadline::<T, P, <<I::Inner as Pos>::Tail as Pos>::Head>(
+            timeout,
+            needs.take::<DeadlineReads<T, P>, _>(),
+            now,
+            armed.peer_max_ack_delay,
+        );
+        if let Some(due) = &mut expiry
+            && due.at <= now
+        {
+            timeout.expired(now);
+            due.at = now;
+            due.backoff = timeout.backoff();
+            needs.take::<Expired<T>, _>().fire(*due);
+            expiry = deadline::<T, P, <<I::Inner as Pos>::Tail as Pos>::Head>(
+                timeout,
+                needs.take::<DeadlineReads<T, P>, _>(),
+                now,
+                armed.peer_max_ack_delay,
+            );
+        }
+        update_timer::<T>(
+            timeout,
+            needs.take::<TimerNeeds<T>, _>(),
+            expiry,
+            armed.peer_max_ack_delay,
+        );
+    }
+
+    fn end<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>, _: EndCause<'_, ()>) {
+        let frunk_core::hlist::HCons {
+            tail: mut needs, ..
+        } = view;
+        let hlist_pat![timers, waker, _] = needs.take::<TimerNeeds<T>, _>();
+        timers.clear(&waker);
+    }
+}
+
+/// The configured thresholds of all the connection's recoveries.
+#[derive(Numbered)]
+pub struct RecoveryThresholds(pub LossThresholds);
+
+impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for RecoveryThresholds
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+    fn build<I: Pos>(
+        _: &mut ConnectionStartOf<T, P>,
+        args: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, HNil, I>,
+    ) -> Self {
+        Self(args.state.loss_thresholds)
+    }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for RecoveryThresholds
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+}
+
+/// A recovery update changed inputs to the probe timeout. Its payload is
+/// the peer's max ACK delay after the update, when known.
+pub struct ProbeTimeoutInputsChanged;
+
+impl Numbered for ProbeTimeoutInputsChanged {
+    type Number = <number::ProbeTimeoutInputsChanged as Numbered>::Number;
+}
+
+impl ReactionPoint for ProbeTimeoutInputsChanged {
+    type Payload<'a> = Option<Duration>;
+}
+
+pub struct RefreshProbeTimeout<T, P>(PhantomData<fn() -> (T, P)>);
+
+type TimerNeeds<T> = HList![
+    Mut<Timers<<T as crate::clock::ConnectionChoices>::Clock>>,
+    WakerOf<ProbeTimeout<InstantOf<T>>>,
+    Clock<<T as crate::clock::ConnectionChoices>::Clock>,
+];
+
+type DeadlineReads<T, P> = HList![
+    Clock<<T as crate::clock::ConnectionChoices>::Clock>,
+    Ref<RecoveryLossDetection<T, P>>,
+    Ref<RecoveryRtt<RttOf<T, P>>>,
+    Ref<RecoveryThresholds>,
+    Ref<HandshakeConfirmation>,
+    Ref<PacketNumbers>,
+    Ref<HandshakeKeys<<T as crate::v1::state_choices::StateMakerChoices>::Crypto>>,
+    Ref<LinkPathRole<InstantOf<T>>>,
+    At<LinkPathRole<InstantOf<T>>, HList![OwnKey<LinkIdOf<T>>]>,
+    At<HandshakeConfirmation, HList![Under<
+        HandshakeConfirmation,
+        HList![OwnKey<LinkIdOf<T>>, Ref<AntiAmplification>, Ref<LinkFacts>],
+    >]>,
+];
+
+type RefreshNeeds<T, P> =
+    HList![Mut<ProbeTimeout<InstantOf<T>>>, TimerNeeds<T>, DeadlineReads<T, P>];
+
+impl<T, P> Reaction<NodeStarted<kind::Recovery<T, P>>> for RefreshProbeTimeout<T, P>
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    type Needs = RefreshNeeds<T, P>;
+
+    fn run<I: Pos>(view: View<'_, Self::Needs, I>, (): ()) {
+        refresh::<T, P, I>(view, None);
+    }
+}
+
+impl<T, P> Reaction<ProbeTimeoutInputsChanged> for RefreshProbeTimeout<T, P>
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    type Needs = RefreshNeeds<T, P>;
+
+    fn run<I: Pos>(view: View<'_, Self::Needs, I>, peer_max_ack_delay: Option<Duration>) {
+        refresh::<T, P, I>(view, peer_max_ack_delay);
+    }
+}
+
+fn refresh<T, P, I>(view: View<'_, RefreshNeeds<T, P>, I>, peer_max_ack_delay: Option<Duration>)
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
+    I: Pos,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    let hlist_pat![timeout, timer, inputs] = view;
+    let peer_max_ack_delay = peer_max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
+    let now = inputs.head.now();
+    let expiry = deadline::<T, P, <<I::Tail as Pos>::Tail as Pos>::Head>(
+        timeout,
+        inputs,
+        now,
+        peer_max_ack_delay,
+    );
+    update_timer::<T>(timeout, timer, expiry, peer_max_ack_delay);
+}
+
+fn update_timer<T: Choices<Clock: 'static>>(
+    timeout: &mut ProbeTimeout<InstantOf<T>>,
+    hlist_pat![timers, waker, _]: View<'_, TimerNeeds<T>, nitori_driver::need::EmptyPos>,
+    expiry: Option<PtoExpiry<InstantOf<T>>>,
+    peer_max_ack_delay: Duration,
+) {
+    timeout.armed = expiry.map(|expiry| ArmedProbeTimeout {
+        at: expiry.at,
+        peer_max_ack_delay,
+    });
+    if let Some(armed) = timeout.armed {
+        timers.set(armed.at, &waker, ConnectionPriority::Timer);
+    } else {
+        timers.clear(&waker);
+    }
+}
+
+fn deadline<T, P, I>(
+    timeout: &mut ProbeTimeout<InstantOf<T>>,
+    view: View<'_, DeadlineReads<T, P>, I>,
+    now: InstantOf<T>,
+    peer_max_ack_delay: Duration,
+) -> Option<PtoExpiry<InstantOf<T>>>
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
+    I: Pos,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    let hlist_pat![
+        clock,
+        detection,
+        rtt,
+        thresholds,
+        confirmation,
+        numbers,
+        handshake_keys,
+        role,
+        hlist_pat![link_key],
+        hlist_pat![links]
+    ] = view;
+    let (_, hlist_pat![_, amplification, facts]) = links
+        .iter()
+        .find(|(_, hlist_pat![key, _, _])| key == &link_key)
+        .expect("the parent link path has a link entry");
+    let in_flight_spaces = in_flight_spaces(&detection.0);
+    let unacknowledged_handshake = numbers
+        .0
+        .handshake
+        .as_ref()
+        .is_none_or(|handshake| handshake.largest_acked().is_none());
+    let anti_deadlock = !<T::Side as StateSide>::peer_validates_address_implicitly()
+        && *confirmation != HandshakeConfirmation::Confirmed
+        && unacknowledged_handshake
+        && in_flight_spaces.iter().next().is_none();
+    let since = anti_deadlock.then(|| timeout.anti_deadlock_since().unwrap_or(now));
+    timeout.set_anti_deadlock_since(since);
+
+    if *role != LinkPathRole::Active || amplification.credit(facts.validation) == Some(0) {
+        return None;
+    }
+    let rtt = sakuya_recovery_v1::rtt::RttEstimator::estimate(&rtt.0);
+    let anti_deadlock_space = if handshake_keys.send().is_some() {
+        PacketNumberSpaceKind::Handshake
+    } else {
+        PacketNumberSpaceKind::Initial
+    };
+    let (at, expired_space) = timeout.earliest_with(
+        &detection.0,
+        &rtt,
+        thresholds.0.granularity(),
+        peer_max_ack_delay,
+        *confirmation,
+        anti_deadlock_space,
+        |at, by| clock.checked_add(at, by),
+    )?;
+    Some(PtoExpiry {
+        at,
+        expired_space,
+        in_flight_spaces,
+        backoff: timeout.backoff(),
+        rtt,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sakuya_recovery_v1::{
+        loss::PacketThreshold, loss_detection::LossDetectionState,
+        packet_number_space::PacketNumberSpaces, rtt::RttEstimate,
+    };
+    use sakuya_wire_v1::packet_number::PacketNumber;
+
+    #[test]
+    fn a_loss_time_in_any_space_disarms_the_probe_timeout() {
+        let mut spaces = PacketNumberSpaces {
+            initial: Some(LossDetectionState::<Duration, (), ()>::new()),
+            handshake: None,
+            application_data: LossDetectionState::new(),
+        };
+        let now = Duration::from_millis(5);
+        let first = PacketNumber::new(0).unwrap();
+        let second = PacketNumber::new(1).unwrap();
+        let initial = spaces.initial.as_mut().unwrap();
+        initial.accept(first, Duration::ZERO, true, false, None);
+        initial.accept(second, now, true, false, None);
+        let timeout = ProbeTimeout::new();
+        let rtt = RttEstimate::initial(Duration::from_millis(10));
+        let earliest = |spaces: &_| {
+            timeout.earliest_with(
+                spaces,
+                &rtt,
+                Duration::from_millis(1),
+                DEFAULT_MAX_ACK_DELAY,
+                HandshakeConfirmation::NotConfirmed,
+                PacketNumberSpaceKind::Initial,
+                Duration::checked_add,
+            )
+        };
+        assert_eq!(
+            earliest(&spaces),
+            Some((Duration::from_millis(35), PacketNumberSpaceKind::Initial))
+        );
+
+        let initial = spaces.initial.as_mut().unwrap();
+        initial.take_acknowledged(&(second..=second)).for_each(drop);
+        let delay = Duration::from_millis(10);
+        let lost = initial.detect_lost(now, second, delay, PacketThreshold::RECOMMENDED);
+        assert_eq!(lost.packets().len(), 0);
+        drop(lost);
+        assert_eq!(initial.loss_time(), Some(delay));
+        assert_eq!(earliest(&spaces), None);
+    }
+}
