@@ -4,6 +4,7 @@ use core::pin::Pin;
 use std::sync::Arc;
 
 use frunk_core::{HList, hlist_pat};
+use futures_util::future::{AbortRegistration, Abortable};
 use kasen_handshake::{
     message::MessageLimits,
     schedule::Exporter,
@@ -198,6 +199,7 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti>(
     tls: Tls<T>,
     first: Option<FirstClientHello>,
     limits: MessageLimits,
+    cancellation: AbortRegistration,
 ) where
     W: CallFamily<C = RunServerHandshake<T, P, I, Ja, Ti>, K = kind::Connection<T, P>>,
     <W as CallFamily>::Q: Composition<Priority = kind::ConnectionPriority>
@@ -231,7 +233,7 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti>(
 {
     type Engine<W, T, P, I, Ja, Ti> =
         HandshakeCrypto<W, T, P, Rest<T, P, <W as CallFamily>::Q, Ti>, I, (Ja,)>;
-    let result = async {
+    let advancing = async {
         let (written, state) = {
             let mut engine = host.compose(Engine::<W, T, P, I, Ja, Ti>::new());
             let first = match first {
@@ -294,9 +296,11 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti>(
             &mut host.compose(Engine::<W, T, P, I, Ja, Ti>::new()),
         )
         .await
-    }
-    .await;
+    };
 
+    let Ok(result) = Abortable::new(advancing, cancellation).await else {
+        return;
+    };
     if let Err(error) = result {
         host.with(|mut driver| {
             let needs = driver.needs();
@@ -341,6 +345,11 @@ where
     fn start(start: &mut ConnectionStartOf<T, P>) -> Self {
         let start = part_start::<Part, T, P>(start);
         let (tls, limits) = start.handshake.take().expect("the call starts once");
-        Self::new(tls, start.first_client_hello.take(), limits)
+        Self::new(
+            tls,
+            start.first_client_hello.take(),
+            limits,
+            start.handshake_cancellation.take_registration(),
+        )
     }
 }

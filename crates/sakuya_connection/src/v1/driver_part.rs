@@ -33,7 +33,11 @@ use crate::{
 use super::{
     Choices, CloseCauseOf, DriverConnectionArgs, EventsOf, ImmediateClosePolicyOf, Part, SendTypes,
     Side, StreamSetConfigOf,
-    advancing::{ConnectionExporter, exporter_driver::ReleaseExporter},
+    advancing::{
+        ConnectionExporter,
+        cancel_driver::{CancelHandshake, HandshakeCancellation},
+        exporter_driver::ReleaseExporter,
+    },
     aead_usage::AeadUsage,
     amplification::{AntiAmplification, AntiAmplificationFactor},
     application_handles::connection::{
@@ -160,6 +164,7 @@ where
             Constructors<
                 HList![
                     One<HandshakeConfirmation>,
+                    One<HandshakeCancellation>,
                     One<AntiAmplificationFactor>,
                     One<LocalTransportParameters<Part>>,
                     One<PeerTransportParameters<TransportParameterSlots<P>>>,
@@ -206,6 +211,7 @@ where
                 ReactsTo<IdleDeadlineChanged, RefreshIdleTimeout<T>>,
                 ReactsTo<OneRttGenerationChanged, UpdateKeyRetirement<T, P>>,
                 ReactsTo<CloseReasonWritten, UpdateHandleCloseReason<T, P>>,
+                ReactsTo<CloseReasonWritten, CancelHandshake>,
                 ReactsTo<CloseReasonWritten, ReleaseExporter<ExporterOf<T>>>,
                 ReactsTo<CloseReasonWritten, ReportCloseReason<T, P>>,
                 ReactsTo<NodeStarted<kind::Connection<T, P>>, RefreshSendStrategy<T, P>>,

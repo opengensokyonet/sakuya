@@ -10,7 +10,7 @@ use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
     driver::Driver,
     id::Numbered,
-    need::Ref,
+    need::{Cap, Mut, Plus, Ref},
     structure::{KeyAddress, Share},
 };
 use sakuya_connection::{
@@ -21,10 +21,11 @@ use sakuya_connection::{
         CloseCauseOf,
         advancing::client_driver::RunClientHandshake,
         close::CloseReasonRecord,
-        crypto::send::CryptoSender,
+        component_events::CloseReasonWritten,
+        crypto::{CryptoLevelMoveError, CryptoReceiver, send::CryptoSender},
         keys::HandshakeKeys,
         parameters::{LocalTransportParameters, NoParameters},
-        state_choices::CryptoSendBufferOf,
+        state_choices::{CryptoReceiveBufferOf, CryptoSendBufferOf},
     },
 };
 use sakuya_wire_v1::transport_parameters::connection_id::InitialSourceConnectionId;
@@ -79,8 +80,7 @@ nitori_driver::composition!(
     impl for ClientHelloChoices: Root, DriverParts, TestClock, ConnectionPriority
 );
 
-#[test]
-fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
+fn client_driver() -> Driver<ClientHelloChoices> {
     common::reset_links();
     advance_to(ms(0));
     let first_id = cid(&CLIENT_CID);
@@ -96,12 +96,18 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let mut driver = Driver::<ClientHelloChoices>::new(
+    Driver::<ClientHelloChoices>::new(
         TestClock,
         hlist![start, ()],
         hlist![args, (), ()],
         ConnectionPriority::Normal,
-    );
+    )
+}
+
+#[test]
+fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
+    let mut driver = client_driver();
+    let first_id = cid(&CLIENT_CID);
 
     type Needs = HList![
         Ref<CryptoSender<CryptoSendBufferOf<ClientChoices>>>,
@@ -140,4 +146,55 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
         driver.operate::<Layer, HNil, _, _, _>(&layer, |_| ()),
         Ok(None)
     );
+}
+
+#[test]
+fn closing_wakes_the_waiting_handshake_and_stops_it_reading_crypto() {
+    type Record = CloseReasonRecord<CloseCauseOf<ClientChoices, ProtocolParts>>;
+    type Crypto = CryptoReceiver<CryptoReceiveBufferOf<ClientChoices>>;
+    let mut driver = client_driver();
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
+
+    let wakes = outer.wakes();
+    driver
+        .operate::<Root, Plus<HList![Mut<Record>, Cap<CloseReasonWritten>]>, _, _, _>(
+            &KeyAddress::here(),
+            |mut needs| {
+                assert!(
+                    needs
+                        .take::<Mut<Record>, _>()
+                        .record(CloseReason::IdleTimeout)
+                        .is_some()
+                );
+                needs.take::<Cap<CloseReasonWritten>, _>().fire(());
+            },
+        )
+        .unwrap()
+        .expect("the root exists");
+    assert!(outer.wakes() > wakes);
+    assert!(outer.poll(&mut driver).is_pending());
+
+    driver
+        .operate::<Root, Mut<Crypto>, _, _, _>(&KeyAddress::here(), |receiver| {
+            receiver
+                .receive_frame(
+                    CryptoLevel::Initial,
+                    VarInt::ZERO,
+                    Bytes::from_static(&[2, 0, 0, 1]),
+                )
+                .unwrap();
+        })
+        .unwrap()
+        .expect("the root exists");
+    assert!(outer.poll(&mut driver).is_pending());
+    driver
+        .operate::<Root, Mut<Crypto>, _, _, _>(&KeyAddress::here(), |receiver| {
+            assert!(matches!(
+                receiver.move_input_to(CryptoLevel::Handshake),
+                Err(CryptoLevelMoveError::UnreadBytes { .. })
+            ));
+        })
+        .unwrap()
+        .expect("the root exists");
 }

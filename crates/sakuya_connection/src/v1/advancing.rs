@@ -169,6 +169,7 @@ use crate::{
     take::GetAt,
 };
 
+pub(in crate::v1) mod cancel_driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod client_driver;

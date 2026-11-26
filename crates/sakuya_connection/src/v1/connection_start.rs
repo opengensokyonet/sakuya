@@ -8,7 +8,7 @@ use crate::{share::LogicalPathKeys, start::PartStart};
 
 use super::{
     Choices, ConnectionArgs, ImmediateClosePolicyOf, Part, Side,
-    advancing::HandshakeStart,
+    advancing::{HandshakeStart, cancel_driver::HandshakeCancellationStart},
     common_args::CommonConnectionArgs,
     first_flight::FirstFlightStart,
     input::InitialPathReceiver,
@@ -21,6 +21,7 @@ pub struct ConnectionStart<T: Choices> {
     pub state: StateConnectionStart<T>,
     /// What the advancing call starts its handshake with.
     pub handshake: HandshakeStart<<T::Side as Side>::Tls>,
+    pub(super) handshake_cancellation: HandshakeCancellationStart,
     /// What the components specific to this side start with.
     pub side: <T::Side as Side>::Start,
     /// The first ClientHello if it was read before the connection was made.
@@ -85,6 +86,7 @@ impl<T: Choices, P: LogicalPathKeys> ConnectionArgs<T, P> {
                 local_connection_id_issuer,
             },
             handshake,
+            handshake_cancellation: HandshakeCancellationStart::new(),
             side,
             first_client_hello: first_flight.take_first_client_hello(),
             first_flight: Some(first_flight.take_start(dcid_len)),

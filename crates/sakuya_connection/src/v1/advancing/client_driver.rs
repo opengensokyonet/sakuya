@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use frunk_core::{HList, hlist_pat};
+use futures_util::future::{AbortRegistration, Abortable};
 use kasen_handshake::{
     client::engine::{ClientHandshakeSteps, ClientTransport},
     engine::HandshakeError,
@@ -183,6 +184,7 @@ where
 pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Check>(
     host: &mut impl LentAccess<Family = W>,
     tls: Tls<T>,
+    cancellation: AbortRegistration,
 ) where
     W: CallFamily<C = RunClientHandshake<T, P, I, Ja, Jo, Jr, Check>, K = kind::Connection<T, P>>,
     <W as CallFamily>::Q:
@@ -218,7 +220,7 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Check>(
     type Engine<W, T, P, I, Ja, Jo, Jr> =
         HandshakeCrypto<W, T, P, Rest<T, P, <W as CallFamily>::Q>, I, (Ja, Jo, Jr)>;
 
-    let result = async {
+    let advancing = async {
         let (offered, state) =
             Box::pin(
                 tls.write_client_hello(&mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr>::new())),
@@ -272,9 +274,11 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Check>(
             &mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr>::new()),
         )
         .await
-    }
-    .await;
+    };
 
+    let Ok(result) = Abortable::new(advancing, cancellation).await else {
+        return;
+    };
     let error = match result {
         Result::Err(error) => error,
         Result::Ok(never) => match never {},
@@ -322,10 +326,8 @@ where
     type Op = Self;
 
     fn start(start: &mut ConnectionStartOf<T, P>) -> Self {
-        let (tls, _) = part_start::<Part, T, P>(start)
-            .handshake
-            .take()
-            .expect("the call starts once");
-        Self::new(tls)
+        let start = part_start::<Part, T, P>(start);
+        let (tls, _) = start.handshake.take().expect("the call starts once");
+        Self::new(tls, start.handshake_cancellation.take_registration())
     }
 }
