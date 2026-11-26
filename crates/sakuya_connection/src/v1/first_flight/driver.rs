@@ -208,7 +208,7 @@ where
     type BuildNeeds = HList![Mut<FirstLinkStart>];
 
     fn build<I: Pos>(
-        _: &mut T::Link,
+        _: &mut Option<T::Link>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         hlist_pat![first_link]: View<'_, Self::BuildNeeds, I>,
@@ -228,7 +228,7 @@ where
     type BuildNeeds = HList![Ref<AntiAmplificationFactor>, Mut<FirstFlightStart<T>>];
 
     fn build<I: Pos>(
-        _: &mut T::Link,
+        _: &mut Option<T::Link>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         hlist_pat![factor, first_flight]: View<'_, Self::BuildNeeds, I>,

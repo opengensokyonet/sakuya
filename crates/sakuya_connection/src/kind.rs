@@ -120,8 +120,8 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static> Node
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkEntry<T, L> {
     type Children = HNil;
     /// The connection's clone of the logical link, from the first link
-    /// path over it.
-    type Start = T::Link;
+    /// path over it, taken once by the entry's link component.
+    type Start = Option<T::Link>;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LogicalPath<T, L> {
     type Children = HList![Child<LinkPath<T, L>, SlotVec<LinkIdOf<T>>>];
@@ -280,7 +280,7 @@ fn add_link_path<T, L, P>(
             return;
         };
         if edit
-            .add::<LinkEntry<T, L>, _>(link.clone(), logical_link, ConnectionPriority::Normal)
+            .add::<LinkEntry<T, L>, _>(link.clone(), Some(logical_link), ConnectionPriority::Normal)
             .is_err()
         {
             return;

@@ -32,7 +32,7 @@ use super::{
     first_flight::FirstFlightStart,
     input::{InitialPathReceiver, LogicalPathInput, LogicalPathReceivingLimits},
     keys::InitialKeys,
-    link::{FirstLinkStart, LinkFacts},
+    link::{FirstLinkStart, LinkClone, LinkFacts},
     parameters::{
         LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
         PartSlots,
@@ -69,7 +69,7 @@ impl<T: Choices, P: LogicalPathKeys + 'static, L> ConnectionPart<T, P, L> for Pa
                 ReactsTo<NodeEnding<kind::LinkPath<T, P>>, kind::ReleaseLinkEntry<T, P>>,
             ],
         >,
-        Share<kind::LinkEntry<T, P>, HList![LinkFacts, AntiAmplification]>,
+        Share<kind::LinkEntry<T, P>, HList![LinkClone<T::Link>, LinkFacts, AntiAmplification]>,
         Share<
             kind::LogicalPath<T, P>,
             HList![LogicalPathInput<T::Link, T::Receiver>, ConnectionIdsOf<T>],

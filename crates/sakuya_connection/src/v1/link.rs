@@ -1,12 +1,48 @@
 //! What the connection keeps about each logical link it uses, besides the
 //! anti-amplification limit.
 
+use nitori_driver::{
+    component::{ArgsOf, Component, Part, PartList},
+    id::Numbered,
+    need::{Pos, View},
+};
+
+use crate::{clock::ConnectionChoices, kind, share::LogicalPathKeys};
+
 use super::amplification::AddressValidation;
 
 /// The connection's one clone of a logical link, in the entry of that
 /// logical link: every link path over it sends through this clone.
 #[derive(Debug)]
 pub struct LinkClone<Lk>(pub Lk);
+
+mod number {
+    use super::Numbered;
+
+    #[derive(Numbered)]
+    pub struct LinkClone;
+}
+
+impl<Lk> Numbered for LinkClone<Lk> {
+    type Number = <number::LinkClone as Numbered>::Number;
+}
+
+impl<O, L, T, P> Component<O, L, kind::LinkEntry<T, P>> for LinkClone<T::Link>
+where
+    O: Part<L>,
+    L: PartList<L>,
+    T: ConnectionChoices,
+    P: LogicalPathKeys + 'static,
+{
+    fn build<I: Pos>(
+        link: &mut Option<T::Link>,
+        _: &O::Args,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        Self(link.take().expect("the entry takes its link clone once"))
+    }
+}
 
 /// What the connection knows about a logical link.
 ///

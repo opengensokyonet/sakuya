@@ -24,7 +24,7 @@ use nitori_driver::{
     composition,
     driver::{Driver, OperateError},
     id::Numbered,
-    need::{At, OwnKey, Pos, Requests, Under, View},
+    need::{At, Members, OwnKey, Pos, Ref, Requests, Under, View},
     react::{NodeEnding, ReactsTo},
     request::NodeRequest,
     structure::{KeyAddress, NodeKind, Share},
@@ -40,7 +40,7 @@ use sakuya_connection::{
     share::{LogicalPathKeyShare, PathKey},
     start::PartStart,
     v1::{
-        confirmation::HandshakeConfirmation, ecn::LinkPathEcnState,
+        confirmation::HandshakeConfirmation, ecn::LinkPathEcnState, link::LinkClone,
         recovery::LinkPathCongestionState,
     },
 };
@@ -294,19 +294,18 @@ impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>> Component<BasePart, L
     }
 }
 
-/// On an entry: keeps the clone of the link it is built with, and notes
-/// its tag.
+/// On an entry: notes the tag of the link the entry takes.
 #[derive(Numbered)]
-pub struct EntryLink(#[expect(dead_code, reason = "kept to be counted")] TestLink);
-impl<L: PartList<L>> Component<BasePart, L, Entry> for EntryLink {
+pub struct EntryStartNote;
+impl<L: PartList<L>> Component<BasePart, L, Entry> for EntryStartNote {
     fn build<P: Pos>(
-        start: &mut TestLink,
+        start: &mut Option<TestLink>,
         _: &(),
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, P>,
     ) -> Self {
-        put(format!("entry link {}", start.tag));
-        Self(start.clone())
+        put(format!("entry link {}", start.as_ref().unwrap().tag));
+        Self
     }
 }
 
@@ -328,17 +327,32 @@ impl<L: PartList<L>> Component<BasePart, L, LinkPath> for PathStartNote {
     }
 }
 
-/// On a recovery layer: notes the RTT of its start.
+/// On a recovery layer: notes its starting RTT and the link from its entry.
 #[derive(Numbered)]
 pub struct RecoveryStartNote;
 impl<L: PartList<L>> Component<BasePart, L, Recovery> for RecoveryStartNote {
+    type BuildNeeds = HList![
+        At<LinkPathRole<Duration>, HList![OwnKey<Id>]>,
+        At<
+            HandshakeConfirmation,
+            HList![Under<HandshakeConfirmation, HList![OwnKey<Id>, Ref<LinkClone<TestLink>>]>],
+        >,
+    ];
+
     fn build<P: Pos>(
         start: &mut RecoveryStart,
         _: &(),
         _: &ArgsOf<L>,
-        _: View<'_, Self::BuildNeeds, P>,
+        hlist_pat![hlist_pat![wanted], hlist_pat![entries]]: View<'_, Self::BuildNeeds, P>,
     ) -> Self {
-        put(format!("recovery starts {:?}", start.initial_rtt));
+        let (_, hlist_pat![_, link]) = entries
+            .iter()
+            .find(|(_, hlist_pat![key, _])| key == &wanted)
+            .expect("the parent link path has a link entry");
+        put(format!(
+            "recovery starts {:?} on link {}",
+            start.initial_rtt, link.0.tag
+        ));
         Self
     }
 }
@@ -357,7 +371,7 @@ impl<L> ConnectionPart<Choices, Parts, L> for Base {
             HNil,
             HList![ReactsTo<NodeEnding<LinkPath>, ReleaseLinkEntry<Choices, Parts>>],
         >,
-        Share<Entry, HList![Logged<Entry>, EntryLink]>,
+        Share<Entry, HList![Logged<Entry>, EntryStartNote, LinkClone<TestLink>]>,
         Share<Path, HList![Logged<Path>]>,
         Share<LinkPath, HList![Logged<LinkPath>, PathStartNote, LinkPathRole<Duration>]>,
         Share<Established, HList![Logged<Established>]>,
@@ -799,7 +813,7 @@ fn a_link_path_adds_and_ends_its_recovery_layer() {
     );
     assert_eq!(
         log(),
-        ["build Recovery", "recovery starts Some(30ms)"],
+        ["build Recovery", "recovery starts Some(30ms) on link 1"],
         "the recovery layer is built from the start the request carries"
     );
     assert_eq!(recoveries(&mut d, 1, &[&a]), [true]);
@@ -862,7 +876,10 @@ fn a_recovery_layer_moves_between_the_link_paths_of_one_logical_path() {
             add_recovery(1, &a),
         ],
     );
-    log();
+    assert_eq!(
+        log().last().map(String::as_str),
+        Some("recovery starts None on link 1")
+    );
     assert_eq!(recoveries(&mut d, 1, &[&a, &b]), [true, false]);
     ask(&mut d, [move_recovery(1, &a, &b)]);
     assert_eq!(

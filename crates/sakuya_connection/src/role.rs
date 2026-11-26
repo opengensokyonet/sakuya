@@ -3,7 +3,7 @@
 use nitori_driver::{
     component::{ArgsOf, Component, Part, PartList},
     id::Numbered,
-    need::{Pos, View},
+    need::{AtTarget, ExactlyOne, Pos, View},
 };
 
 use crate::{
@@ -58,6 +58,10 @@ mod number {
 impl<I> Numbered for LinkPathRole<I> {
     // All link paths of a composition use its one clock's instant type.
     type Number = <number::LinkPathRole as Numbered>::Number;
+}
+
+impl<I> AtTarget for LinkPathRole<I> {
+    type Count = ExactlyOne;
 }
 
 impl<O, L, T, P> Component<O, L, kind::LinkPath<T, P>> for LinkPathRole<InstantOf<T>>
