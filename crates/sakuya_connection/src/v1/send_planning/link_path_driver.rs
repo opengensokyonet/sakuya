@@ -1,0 +1,171 @@
+//! Create and end a planner with its link path in the driver.
+
+use core::marker::PhantomData;
+
+use frunk_core::{HList, hlist_pat};
+use nitori_driver::{
+    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    id::Numbered,
+    need::{At, Cap, Mut, OwnKey, Plus, Pos, Ref, View},
+    react::{Reaction, ReactionPoint},
+};
+
+use crate::{
+    clock::{InstantOf, LinkIdOf},
+    kind,
+    part::DriverPart,
+    role::{LinkPathRole, LinkPathRoleChanged},
+    send_strategy::{LinkPathSendPlanner, SendStrategy, SendStrategyTypes},
+    share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
+    v1::{Choices, DriverConnectionArgs, Part, SendTypes, spaces::driver::PacketNumbers},
+};
+
+use super::{
+    HostSendStrategyTypes, LinkPathPlanner, LinkPathSendPlannerOf, SendStrategyCore, SendStrategyOf,
+};
+
+mod number {
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct LinkPathPlanner;
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct SendIntentsUnfulfilled;
+}
+
+/// The live planner. Its end hook moves it out to return its intents.
+pub struct DriverLinkPathPlanner<P, J>(Option<LinkPathPlanner<P, J>>);
+
+impl<P, J> Numbered for DriverLinkPathPlanner<P, J> {
+    type Number = <number::LinkPathPlanner as Numbered>::Number;
+}
+
+type Intents<T, P> = <SendTypes<T, P> as SendStrategyTypes>::SendIntents;
+type Core<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;
+/// The planner of the choices and protocol parts, as the driver holds it.
+pub type DriverLinkPathPlannerOf<T, P> =
+    DriverLinkPathPlanner<LinkPathSendPlannerOf<T, P>, Intents<T, P>>;
+
+/// The intents which a link path returned as ended after a change or removal.
+pub struct SendIntentsUnfulfilled<T, P>(PhantomData<fn() -> (T, P)>);
+
+impl<T, P> Numbered for SendIntentsUnfulfilled<T, P> {
+    type Number = <number::SendIntentsUnfulfilled as Numbered>::Number;
+}
+
+impl<T: Choices, P: 'static> ReactionPoint for SendIntentsUnfulfilled<T, P>
+where
+    SendTypes<T, P>: SendStrategyTypes,
+    Intents<T, P>: 'static,
+{
+    type Payload<'a> = &'a [Intents<T, P>];
+}
+
+impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>>
+    for DriverLinkPathPlannerOf<T, P>
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    L: PartList<L>,
+    SendTypes<T, P>:
+        HostSendStrategyTypes + SendStrategyTypes<LinkPathIdentifier = LinkPathIdentifierOf<T, P>>,
+    SendStrategyOf<T, P>: 'static,
+    LinkPathSendPlannerOf<T, P>: 'static,
+    Intents<T, P>: 'static,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+    type BuildNeeds =
+        HList![Mut<Core<T, P>>, At<PacketNumbers, OwnKey<PathKey<P>>>, OwnKey<LinkIdOf<T>>];
+
+    fn build<I: Pos>(
+        start: &mut kind::LinkPathStart<T::Link, InstantOf<T>>,
+        _: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        hlist_pat![core, path, link]: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        let role = start.role.kind();
+        let identifier = P::link_path_identifier(&path, &link);
+        let planner = match core.strategy_mut() {
+            Some(strategy) => strategy.add_link_path(identifier, role),
+            None => SendStrategyOf::<T, P>::default().add_link_path(identifier, role),
+        };
+        Self(Some(LinkPathPlanner::new(planner, role)))
+    }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>>
+    for DriverLinkPathPlannerOf<T, P>
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    L: PartList<L>,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    SendStrategyOf<T, P>: 'static,
+    LinkPathSendPlannerOf<T, P>: 'static,
+    Intents<T, P>: 'static,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+    type Needs = Plus<HList![Mut<Core<T, P>>, Cap<SendIntentsUnfulfilled<T, P>>]>;
+
+    fn end<I: Pos>(
+        frunk_core::hlist::HCons {
+            head: planner,
+            tail: mut needs,
+        }: ComponentView<'_, Self, Self::Needs, I>,
+        _: EndCause<'_, ()>,
+    ) {
+        let planner = planner.0.take().expect("a link path's planner ends once");
+        let mut intents = Vec::new();
+        if let Some(strategy) = needs.take::<Mut<Core<T, P>>, _>().strategy_mut() {
+            planner.planner.ended(strategy, &mut intents);
+        }
+        if !intents.is_empty() {
+            needs
+                .take::<Cap<SendIntentsUnfulfilled<T, P>>, _>()
+                .fire(&intents);
+        }
+    }
+}
+
+type RoleNeeds<T, P> = HList![
+    Mut<DriverLinkPathPlannerOf<T, P>>,
+    Ref<LinkPathRole<InstantOf<T>>>,
+    Mut<Core<T, P>>
+];
+
+/// Tell the planner that its link path's role changed.
+pub struct UpdatePlannerRole<T, P>(PhantomData<fn() -> (T, P)>);
+
+impl<T, P> Reaction<LinkPathRoleChanged> for UpdatePlannerRole<T, P>
+where
+    T: Choices,
+    P: 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    SendStrategyOf<T, P>: 'static,
+    LinkPathSendPlannerOf<T, P>: 'static,
+    Intents<T, P>: 'static,
+{
+    type Needs = Plus<HList![RoleNeeds<T, P>, Cap<SendIntentsUnfulfilled<T, P>>]>;
+
+    fn run<I: Pos>(mut needs: View<'_, Self::Needs, I>, _: ()) {
+        let hlist_pat![planner, role, core] = needs.take::<RoleNeeds<T, P>, _>();
+        let planner = planner
+            .0
+            .as_mut()
+            .expect("a live link path has its planner");
+        let role = role.kind();
+        if role == planner.role {
+            return;
+        }
+        planner.role = role;
+        let mut intents = Vec::new();
+        if let Some(strategy) = core.strategy_mut() {
+            let changed = planner.planner.role_changed(strategy, role, &mut intents);
+            planner.wake_if(changed);
+        }
+        planner.told_anew();
+        if !intents.is_empty() {
+            needs
+                .take::<Cap<SendIntentsUnfulfilled<T, P>>, _>()
+                .fire(&intents);
+        }
+    }
+}

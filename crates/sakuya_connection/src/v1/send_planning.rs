@@ -97,6 +97,7 @@ use crate::{
 };
 
 pub(super) mod driver;
+pub(super) mod link_path_driver;
 
 /// The core of the send strategy of the choices `T` and the list of parts
 /// `L`.
@@ -661,6 +662,19 @@ impl<P, J> fmt::Debug for LinkPathPlanner<P, J> {
 }
 
 impl<P, J> LinkPathPlanner<P, J> {
+    fn new(planner: P, role: LinkPathRoleKind) -> Self {
+        Self {
+            planner,
+            role,
+            limits: None,
+            overheads: None,
+            blocked: BlockedFilling::No,
+            driver: DriverContent::new(),
+            seen: DriverContent::new(),
+            waker: None,
+        }
+    }
+
     /// The planner.
     pub fn planner(&self) -> &P {
         &self.planner
@@ -891,16 +905,7 @@ where
             // of its own plans for it, and it is never asked to
             None => SendStrategyOf::<T, L>::default().add_link_path(identifier, role),
         };
-        Self {
-            planner,
-            role,
-            limits: None,
-            overheads: None,
-            blocked: BlockedFilling::No,
-            driver: DriverContent::new(),
-            seen: DriverContent::new(),
-            waker: None,
-        }
+        Self::new(planner, role)
     }
 
     fn end<'v, B: CallBundle>(

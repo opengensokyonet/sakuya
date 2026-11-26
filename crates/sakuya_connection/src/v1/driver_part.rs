@@ -24,7 +24,8 @@ use crate::{
         LinkPathRole, LinkPathRoleChanged,
         driver::{LinkPathExpiry, UpdateLinkPathExpiry},
     },
-    share::LogicalPathKeys,
+    send_strategy::SendStrategyTypes,
+    share::{LinkPathIdentifierOf, LogicalPathKeys},
     start::{ConnectionStartOf, PartStarts},
 };
 
@@ -104,7 +105,9 @@ use super::{
     },
     send::PendingProbePings,
     send_planning::{
-        HostSendStrategyTypes, PublisherOf, SendStrategyOf, driver::BuildSendStrategy,
+        HostSendStrategyTypes, LinkPathSendPlannerOf, PublisherOf, SendStrategyOf,
+        driver::BuildSendStrategy,
+        link_path_driver::{DriverLinkPathPlannerOf, UpdatePlannerRole},
     },
     space_retirement::PacketNumberSpaceRetirement,
     spaces::{
@@ -130,7 +133,10 @@ where
     FeedbackSummaryOf<T, P>: 'static,
     ConnectionErrorOf<P>: TransportClose,
     EventsOf<T, P>: 'static,
-    SendTypes<T, P>: HostSendStrategyTypes,
+    SendTypes<T, P>:
+        HostSendStrategyTypes + SendStrategyTypes<LinkPathIdentifier = LinkPathIdentifierOf<T, P>>,
+    <SendTypes<T, P> as SendStrategyTypes>::SendIntents: 'static,
+    LinkPathSendPlannerOf<T, P>: 'static,
     SendStrategyOf<T, P>: 'static,
     PublisherOf<T, P>: 'static,
     RecoveryFactoryOf<T, P>:
@@ -234,11 +240,13 @@ where
                 PathValidationOf<T>,
                 LinkPathMigrationOf<T>,
                 ClosePacket,
+                DriverLinkPathPlannerOf<T, P>,
             ],
             HNil,
             HList![
                 ReactsTo<NodeStarted<kind::LinkPath<T, P>>, UpdateLinkPathExpiry<T, PacketNumbers>>,
                 ReactsTo<LinkPathRoleChanged, UpdateLinkPathExpiry<T, PacketNumbers>>,
+                ReactsTo<LinkPathRoleChanged, UpdatePlannerRole<T, P>>,
                 ReactsTo<NodeStarted<kind::LinkPath<T, P>>, AddLinkPathToConnectionIds<T, P>>,
                 ReactsTo<NodeStarted<kind::LinkPath<T, P>>, NoteLinkPathStarted<T, P>>,
                 ReactsTo<ValidationTimingChanged, UpdateValidationTiming<T, P>>,
