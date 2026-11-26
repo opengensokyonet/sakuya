@@ -26,6 +26,8 @@
 // documentation comments; the module documentation above describes them.
 #![allow(missing_docs)]
 
+pub(super) mod driver;
+
 use crate::v1::state_choices::StateChoices;
 use core::{future::Future, pin::Pin};
 use std::sync::Arc;

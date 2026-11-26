@@ -15,7 +15,11 @@ use sakuya_connection::{
     part::DriverPart,
     role::LinkPathRole,
     share::SoleLogicalPath,
-    v1::{component_events::LinkCeilingChanged, link::LinkClone},
+    v1::{
+        component_events::LinkCeilingChanged,
+        events::{CloseTrigger, EventInitiator},
+        link::LinkClone,
+    },
 };
 use sakuya_link::Link;
 
@@ -137,17 +141,27 @@ fn a_link_ceiling_notification_wakes_only_its_own_call() {
     assert_eq!(ceilings(&mut driver, &first), Some(vec![1210, 1350]));
     assert_eq!(ceilings(&mut driver, &second), Some(vec![1220]));
 
-    driver
-        .operate::<Root, HList![Request], _, _, _>(&KeyAddress::here(), |hlist_pat![requests]| {
-            requests.push(NodeRequest::new(
-                KeyAddress::here(),
-                ConnectionRequest::EndLogicalPath(SoleLogicalPath),
-            ));
-        })
-        .unwrap()
-        .unwrap();
+    common::end_link(&first);
+    assert!(outer.poll(&mut driver).is_pending());
     common::report_link_ceiling_changed(&first);
     assert!(outer.poll(&mut driver).is_pending());
     assert!(ceilings(&mut driver, &first).is_none());
-    assert!(ceilings(&mut driver, &second).is_none());
+    assert_eq!(ceilings(&mut driver, &second), Some(vec![1220]));
+    let closures = || {
+        common::events::recorded(Role::Server)
+            .into_iter()
+            .filter(|event| matches!(event, common::events::Recorded::Closed { .. }))
+            .collect::<Vec<_>>()
+    };
+    assert!(closures().is_empty());
+
+    common::end_link(&second);
+    assert!(outer.poll(&mut driver).is_ready());
+    assert_eq!(
+        closures(),
+        vec![common::events::Recorded::Closed {
+            initiator: EventInitiator::Local,
+            trigger: CloseTrigger::LinkEnded,
+        }]
+    );
 }

@@ -65,6 +65,7 @@ use super::{
     },
     link::{FirstLinkStart, LinkClone, LinkFacts},
     link_ceiling::driver::WatchLinkCeiling,
+    link_end::driver::WatchLinkEnd,
     loss_detection::{
         driver::RecoveryLossDetection,
         timer::{LossTimeChanged, LossTimer, RefreshLossTimer},
@@ -118,6 +119,7 @@ impl<T, P, L> ConnectionPart<T, P, L> for Part
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys
+        + PartStarts<T, P>
         + ConnectionErrorsOf
         + ParametersOf<TransportParameterSpace>
         + FeedbackSummariesOf
@@ -186,7 +188,7 @@ where
         Share<
             kind::LinkEntry<T, P>,
             HList![LinkClone<T::Link>, LinkFacts, AntiAmplification],
-            HList![WatchLinkCeiling<T::Link>],
+            HList![WatchLinkCeiling<T::Link>, WatchLinkEnd<T, P>],
         >,
         Share<
             kind::LogicalPath<T, P>,
