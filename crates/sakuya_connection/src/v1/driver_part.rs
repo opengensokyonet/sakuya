@@ -42,7 +42,7 @@ use super::{
     close_packet::{ClosePacket, ConnectionImmediateClosePolicy},
     close_request::{CloseRequestCell, DatagramAcceptance},
     common_choices::{ApplicationErrorOf, ResumedParametersPolicyOf},
-    component_events::CloseReasonWritten,
+    component_events::{CloseReasonWritten, HandshakeConfirmed},
     confirmation::HandshakeConfirmation,
     connection_ids::{
         ConnectionIdsOf, ConnectionResetTokenRegistry, DestinationConnectionIdConfig,
@@ -106,6 +106,7 @@ use super::{
     send::PendingProbePings,
     send_planning::{
         HostSendStrategyTypes, LinkPathSendPlannerOf, PublisherOf, SendStrategyOf,
+        core_driver::{RefreshSendStrategy, SendKeysChanged},
         driver::BuildSendStrategy,
         link_path_driver::{DriverLinkPathPlannerOf, UpdatePlannerRole},
     },
@@ -133,8 +134,11 @@ where
     FeedbackSummaryOf<T, P>: 'static,
     ConnectionErrorOf<P>: TransportClose,
     EventsOf<T, P>: 'static,
-    SendTypes<T, P>:
-        HostSendStrategyTypes + SendStrategyTypes<LinkPathIdentifier = LinkPathIdentifierOf<T, P>>,
+    SendTypes<T, P>: HostSendStrategyTypes
+        + SendStrategyTypes<
+            LinkPathIdentifier = LinkPathIdentifierOf<T, P>,
+            CloseCause = CloseCauseOf<T, P>,
+        >,
     <SendTypes<T, P> as SendStrategyTypes>::SendIntents: 'static,
     LinkPathSendPlannerOf<T, P>: 'static,
     SendStrategyOf<T, P>: 'static,
@@ -197,6 +201,10 @@ where
                 ReactsTo<CloseReasonWritten, UpdateHandleCloseReason<T, P>>,
                 ReactsTo<CloseReasonWritten, ReleaseExporter<ExporterOf<T>>>,
                 ReactsTo<CloseReasonWritten, ReportCloseReason<T, P>>,
+                ReactsTo<NodeStarted<kind::Connection<T, P>>, RefreshSendStrategy<T, P>>,
+                ReactsTo<SendKeysChanged, RefreshSendStrategy<T, P>>,
+                ReactsTo<HandshakeConfirmed, RefreshSendStrategy<T, P>>,
+                ReactsTo<CloseReasonWritten, RefreshSendStrategy<T, P>>,
             ],
         >,
         Share<

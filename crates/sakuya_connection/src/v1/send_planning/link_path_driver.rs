@@ -6,7 +6,7 @@ use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
-    need::{At, Cap, Mut, OwnKey, Plus, Pos, Ref, View},
+    need::{At, AtTarget, Cap, ExactlyOne, Mut, OwnKey, Plus, Pos, Ref, View},
     react::{Reaction, ReactionPoint},
 };
 
@@ -34,8 +34,20 @@ mod number {
 /// The live planner. Its end hook moves it out to return its intents.
 pub struct DriverLinkPathPlanner<P, J>(Option<LinkPathPlanner<P, J>>);
 
+impl<P, J> DriverLinkPathPlanner<P, J> {
+    pub(super) fn wake(&mut self) {
+        if let Some(planner) = &mut self.0 {
+            planner.wake();
+        }
+    }
+}
+
 impl<P, J> Numbered for DriverLinkPathPlanner<P, J> {
     type Number = <number::LinkPathPlanner as Numbered>::Number;
+}
+
+impl<P, J> AtTarget for DriverLinkPathPlanner<P, J> {
+    type Count = ExactlyOne;
 }
 
 type Intents<T, P> = <SendTypes<T, P> as SendStrategyTypes>::SendIntents;

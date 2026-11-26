@@ -96,6 +96,7 @@ use crate::{
     take::{GetAt, ReadEach, Take, TakeEach},
 };
 
+pub(super) mod core_driver;
 pub(super) mod driver;
 pub(super) mod link_path_driver;
 
@@ -469,6 +470,59 @@ impl<S> SendStrategyCore<S> {
             CoreState::Dropped => None,
         }
     }
+
+    fn update<I>(
+        &mut self,
+        observed: ToldEvents,
+        reason: Option<&CloseReason<I::CloseCause>>,
+    ) -> PlanChange
+    where
+        I: SendStrategyTypes,
+        S: SendStrategy<I>,
+    {
+        let CoreState::Live(strategy) = &mut self.strategy else {
+            return PlanChange::None;
+        };
+        let mut change = PlanChange::None;
+        for (told, available, level) in [
+            (
+                &mut self.told.initial_keys,
+                observed.initial_keys,
+                EncryptionLevel::Initial,
+            ),
+            (
+                &mut self.told.handshake_keys,
+                observed.handshake_keys,
+                EncryptionLevel::Handshake,
+            ),
+            (
+                &mut self.told.zero_rtt_keys,
+                observed.zero_rtt_keys,
+                EncryptionLevel::ZeroRtt,
+            ),
+            (
+                &mut self.told.one_rtt_keys,
+                observed.one_rtt_keys,
+                EncryptionLevel::OneRtt,
+            ),
+        ] {
+            if available && !*told {
+                *told = true;
+                change = change.or(strategy.send_keys_available(level));
+            }
+        }
+        if observed.confirmed && !self.told.confirmed {
+            self.told.confirmed = true;
+            change = change.or(strategy.handshake_confirmed());
+        }
+        if observed.closed && !self.told.closed {
+            self.told.closed = true;
+            if let Some(reason) = reason {
+                strategy.no_more_active_link_paths(reason.clone());
+            }
+        }
+        change
+    }
 }
 
 /// The core is told when the keys to send at a level are first in place,
@@ -516,75 +570,33 @@ where
         _: InstantOf<T>,
     ) -> Option<RequestOf<T, L>> {
         lineage.get::<Self, I>().strategy()?;
-        let told = lineage.get::<Self, I>().told;
-        let now = ToldEvents {
-            initial_keys: told.initial_keys
-                || lineage.get::<InitialKeys<T::Crypto>, Ii>().send().is_some(),
-            handshake_keys: told.handshake_keys
-                || lineage
-                    .get::<HandshakeKeys<T::Crypto>, Ih>()
-                    .send()
-                    .is_some(),
-            zero_rtt_keys: told.zero_rtt_keys
-                || <T::Side as StateSide>::zero_rtt_send_keys(
-                    lineage.get::<OwnZeroRttKeysOf<T>, Iz>(),
-                )
+        let record = lineage.get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>();
+        let observed = ToldEvents {
+            initial_keys: lineage.get::<InitialKeys<T::Crypto>, Ii>().send().is_some(),
+            handshake_keys: lineage
+                .get::<HandshakeKeys<T::Crypto>, Ih>()
+                .send()
                 .is_some(),
-            one_rtt_keys: told.one_rtt_keys
-                || lineage
-                    .get::<OneRttKeys<T::Crypto, InstantOf<T>>, Io>()
-                    .send()
-                    .is_some(),
-            confirmed: told.confirmed
-                || *lineage.get::<HandshakeConfirmation, If>() == HandshakeConfirmation::Confirmed,
-            closed: told.closed
-                || lineage
-                    .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>()
-                    .is_written(),
+            zero_rtt_keys: <T::Side as StateSide>::zero_rtt_send_keys(
+                lineage.get::<OwnZeroRttKeysOf<T>, Iz>(),
+            )
+            .is_some(),
+            one_rtt_keys: lineage
+                .get::<OneRttKeys<T::Crypto, InstantOf<T>>, Io>()
+                .send()
+                .is_some(),
+            confirmed: *lineage.get::<HandshakeConfirmation, If>()
+                == HandshakeConfirmation::Confirmed,
+            closed: record.is_written(),
         };
-        if now == told {
-            return None;
-        }
-        let reason = (now.closed && !told.closed).then(|| {
-            lineage
-                .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>()
-                .reason()
-                .cloned()
-        });
-        let mut core = lineage.get_mut::<Self, I>();
-        core.told = now;
-        let CoreState::Live(strategy) = &mut core.strategy else {
-            return None;
+        let reason = if lineage.get::<Self, I>().told.closed {
+            None
+        } else {
+            record.reason().cloned()
         };
-        let mut change = PlanChange::None;
-        for (was, is, level) in [
-            (
-                told.initial_keys,
-                now.initial_keys,
-                EncryptionLevel::Initial,
-            ),
-            (
-                told.handshake_keys,
-                now.handshake_keys,
-                EncryptionLevel::Handshake,
-            ),
-            (
-                told.zero_rtt_keys,
-                now.zero_rtt_keys,
-                EncryptionLevel::ZeroRtt,
-            ),
-            (told.one_rtt_keys, now.one_rtt_keys, EncryptionLevel::OneRtt),
-        ] {
-            if is && !was {
-                change = change.or(strategy.send_keys_available(level));
-            }
-        }
-        if now.confirmed && !told.confirmed {
-            change = change.or(strategy.handshake_confirmed());
-        }
-        if let Some(Some(reason)) = reason {
-            strategy.no_more_active_link_paths(reason);
-        }
+        let change = lineage
+            .get_mut::<Self, I>()
+            .update::<SendTypes<T, L>>(observed, reason.as_ref());
         if change.is_possible() {
             others.each_link_path::<frunk_core::HList![LinkPathPlannerOf<T, L>], Kp>(
                 |_, frunk_core::hlist_pat![mut planner]| planner.wake(),
