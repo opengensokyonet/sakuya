@@ -18,7 +18,7 @@
 //! [`component_events`](super::component_events), which the caller
 //! publishes.
 
-mod driver;
+pub(super) mod driver;
 mod early_driver;
 pub(super) mod timer;
 

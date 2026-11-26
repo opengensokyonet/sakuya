@@ -1,27 +1,36 @@
 //! Build the packet protection state for the connection and its logical paths.
 
+use core::marker::PhantomData;
+
+use frunk_core::{HList, hlist_pat};
+use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
     component::{ArgsOf, Component, PartList},
     id::Numbered,
-    need::{Pos, View},
-    react::ReactionPoint,
+    need::{Cap, Clock, Mut, Plus, Pos, View},
+    react::{Reaction, ReactionPoint},
 };
 use sakuya_packet_protection_v1::backend::CryptoBackend;
+use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
 
 use crate::{
-    clock::InstantOf,
+    clock::{ConnectionChoices, InstantOf},
+    error::ConnectionErrorsOf,
     kind,
     part::DriverPart,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
-        Choices, DriverConnectionArgs, Part,
+        Choices, DriverConnectionArgs, EventsOf, Part,
         aead_usage::AeadUsage,
         component_events::{
-            KeysDiscarded, KeysInstalled,
+            CryptoOutputChanged, HandshakeConfirmed, KeysDiscarded, KeysInstalled,
             level::{Handshake, OneRtt, ZeroRtt},
         },
+        crypto::send::CryptoSender,
+        events::{ConnectionEventSink, ConnectionEvents, KeyChange},
         key_phase::KeyPhaseNumbers,
+        state_choices::{CryptoSendBufferOf, StateMakerChoices},
     },
 };
 
@@ -34,6 +43,8 @@ mod numbers {
     pub struct HandshakeKeys;
     #[derive(Numbered)]
     pub struct HandshakeKeysInstalled;
+    #[derive(Numbered)]
+    pub struct HandshakeKeysDiscarded;
     #[derive(Numbered)]
     pub struct ZeroRttKeysInstalled;
     #[derive(Numbered)]
@@ -51,6 +62,14 @@ impl Numbered for KeysInstalled<Handshake> {
 }
 
 impl ReactionPoint for KeysInstalled<Handshake> {
+    type Payload<'a> = ();
+}
+
+impl Numbered for KeysDiscarded<Handshake> {
+    type Number = <numbers::HandshakeKeysDiscarded as Numbered>::Number;
+}
+
+impl ReactionPoint for KeysDiscarded<Handshake> {
     type Payload<'a> = ();
 }
 
@@ -87,6 +106,56 @@ impl<B: CryptoBackend, I> Numbered for OneRttKeys<B, I> {
 }
 impl<B> Numbered for PacketProtectionBackend<B> {
     type Number = <numbers::PacketProtectionBackend as Numbered>::Number;
+}
+
+/// Discard the Handshake keys and the remaining Handshake CRYPTO output
+/// at confirmation (RFC 9001 §4.9.2).
+pub struct DiscardHandshake<T, P>(PhantomData<fn() -> (T, P)>);
+
+type HandshakeState<T> = HList![
+    Mut<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+    Mut<CryptoSender<CryptoSendBufferOf<T>>>
+];
+type Events<T, P> = HList![
+    Clock<<T as ConnectionChoices>::Clock>,
+    Mut<ConnectionEventSink<EventsOf<T, P>>>
+];
+
+impl<T, P> Reaction<HandshakeConfirmed> for DiscardHandshake<T, P>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + 'static,
+    EventsOf<T, P>: 'static,
+{
+    type Needs = Plus<
+        HList![
+            HandshakeState<T>,
+            Events<T, P>,
+            Cap<KeysDiscarded<Handshake>>,
+            Cap<CryptoOutputChanged>
+        ],
+    >;
+
+    fn run<I: Pos>(mut needs: View<'_, Self::Needs, I>, _: ()) {
+        let hlist_pat![keys, crypto] = needs.take::<HandshakeState<T>, _>();
+        if keys.discard().is_none() {
+            return;
+        }
+        let output_changed = crypto.discard(CryptoLevel::Handshake).is_some();
+        {
+            let hlist_pat![clock, events] = needs.take::<Events<T, P>, _>();
+            if let Some(events) = events.active() {
+                let now = clock.now();
+                for role in [Role::Client, Role::Server] {
+                    events.key_discarded(now, KeyChange::new(EncryptionLevel::Handshake, role));
+                }
+            }
+        }
+        needs.take::<Cap<KeysDiscarded<Handshake>>, _>().fire(());
+        if output_changed {
+            needs.take::<Cap<CryptoOutputChanged>, _>().fire(());
+        }
+    }
 }
 
 impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>

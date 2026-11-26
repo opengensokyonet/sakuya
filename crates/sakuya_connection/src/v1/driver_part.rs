@@ -71,6 +71,7 @@ use super::{
     key_phase::KeyPhaseNumbers,
     keys::{
         HandshakeKeys, InitialKeys, OneRttKeys, PacketProtectionBackend,
+        driver::DiscardHandshake,
         timer::{OneRttGenerationChanged, UpdateKeyRetirement},
     },
     link::{FirstLinkStart, LinkClone, LinkFacts},
@@ -216,6 +217,7 @@ where
                 ReactsTo<CloseReasonWritten, ReportCloseReason<T, P>>,
                 ReactsTo<NodeStarted<kind::Connection<T, P>>, RefreshSendStrategy<T, P>>,
                 ReactsTo<SendKeysChanged, RefreshSendStrategy<T, P>>,
+                ReactsTo<HandshakeConfirmed, DiscardHandshake<T, P>>,
                 ReactsTo<HandshakeConfirmed, RefreshSendStrategy<T, P>>,
                 ReactsTo<SendIntentsChanged, WakeLinkPlanners<T, P>>,
                 ReactsTo<CloseReasonWritten, RefreshSendStrategy<T, P>>,
