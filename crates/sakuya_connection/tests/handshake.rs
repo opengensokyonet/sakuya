@@ -123,6 +123,8 @@ harness!(server: [HNil], client: [HNil]);
 
 // ---- the tests ----
 
+#[path = "handshake/driver_connection_ids.rs"]
+mod driver_connection_ids;
 #[path = "handshake/driver_part.rs"]
 mod driver_part;
 #[path = "handshake/driver_start.rs"]

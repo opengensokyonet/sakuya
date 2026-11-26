@@ -32,6 +32,8 @@
 //! [`StatelessResetSignal`], and tells the strategy when it is added and
 //! when it ends.
 
+pub(super) mod driver;
+
 use crate::share::{FindArgs, LogicalPathKeys};
 use crate::v1::common_args::{CommonConnectionArgs, common_args};
 use crate::v1::common_choices::{CommonSide, V1Choices};
@@ -153,7 +155,7 @@ impl<C> PassiveDataComponent for DestinationConnectionIdConfig<C> {}
 /// no stateless reset token for it (RFC 9000 §5.1, §10.3); any other has
 /// the one it was issued with, which a server sends as its
 /// `stateless_reset_token` (§18.2).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, nitori_driver::id::Numbered)]
 pub enum FirstLocalConnectionId {
     /// This side chose a zero-length connection ID.
     ZeroLength,
@@ -274,6 +276,32 @@ impl<C: ConnectionIdIssuer> LocalConnectionIdIssuer<C> {
     fn take_preferred(&mut self) -> Option<IssuedConnectionId<C::Registration>> {
         self.preferred.take()
     }
+
+    fn configure_preferred_address(
+        &mut self,
+        role: Role,
+        first_local: FirstLocalConnectionId,
+        slots: &mut TransportParameterSlots,
+    ) {
+        let mut parameters = TransportParameters::<Bytes>::new();
+        parameters.known = *slots;
+        let slot = parameters.slot_mut::<PreferredAddress, _>();
+        let Some(preferred) = slot.as_mut() else {
+            return;
+        };
+        if role == Role::Server
+            && matches!(first_local, FirstLocalConnectionId::Issued { .. })
+            && self.first_registration.is_some()
+        {
+            let issued = self.issuer_mut().issue();
+            preferred.connection_id = issued.id;
+            preferred.stateless_reset_token = issued.token;
+            self.preferred = Some(issued);
+        } else {
+            *slot = None;
+        }
+        *slots = parameters.known;
+    }
 }
 
 impl<C: ConnectionIdIssuer> fmt::Debug for LocalConnectionIdIssuer<C> {
@@ -297,31 +325,14 @@ where
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
         args: &mut ArgsOf<T, L, layer::Connection>,
     ) -> Self {
-        let parameters_known = common_args::<T, L, Ic>(args).transport_parameters;
         let state = state_args::<T, L, Is>(args);
         let mut issuer = state.local_connection_id_issuer.moved();
-        let mut parameters = TransportParameters::<Bytes>::new();
-        parameters.known = parameters_known;
-        let slot = parameters.slot_mut::<PreferredAddress, _>();
-        let Some(preferred) = slot.as_mut() else {
-            return issuer;
-        };
-        let issues = <T::Side as CommonSide>::ROLE == Role::Server
-            && matches!(
-                state.first_local_connection_id,
-                FirstLocalConnectionId::Issued { .. }
-            )
-            && issuer.first_registration.is_some();
-        if issues {
-            let issued = issuer.issuer_mut().issue();
-            preferred.connection_id = issued.id;
-            preferred.stateless_reset_token = issued.token;
-            issuer.preferred = Some(issued);
-        } else {
-            *slot = None;
-        }
-        // the parameters this side sends are settled from these
-        common_args::<T, L, Ic>(args).transport_parameters = parameters.known;
+        let first_local = state.first_local_connection_id;
+        issuer.configure_preferred_address(
+            <T::Side as CommonSide>::ROLE,
+            first_local,
+            &mut common_args::<T, L, Ic>(args).transport_parameters,
+        );
         issuer
     }
 }
@@ -335,7 +346,7 @@ impl<C: ConnectionIdIssuer> PassiveDataComponent for LocalConnectionIdIssuer<C> 
 /// them is checked against, or made from (RFC 9000 §7.3). A server knows
 /// them when the connection is made; a client learns the Retry's when it
 /// goes on after one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, nitori_driver::id::Numbered)]
 pub struct InitialDestinationConnectionIds {
     made_with: ConnectionId,
     before_retry: Option<ConnectionId>,
@@ -396,7 +407,7 @@ impl PassiveDataComponent for InitialDestinationConnectionIds {}
 /// peer, kept in the connection node once it is: the connection ID the
 /// peer chose for the handshake, which its `initial_source_connection_id`
 /// must state (RFC 9000 §7.2, §7.3).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, nitori_driver::id::Numbered)]
 pub struct PeerHandshakeConnectionId(Option<ConnectionId>);
 
 impl PeerHandshakeConnectionId {
@@ -563,6 +574,56 @@ impl<D, Lo> ConnectionIds<D, Lo> {
 /// The connection IDs of a logical path of the choices `T`.
 pub type ConnectionIdsOf<T> = ConnectionIds<DestinationConnectionIdsOf<T>, LocalConnectionIdsOf<T>>;
 
+fn path_connection_ids<T: Choices>(
+    mut destination: DestinationConnectionIdsOf<T>,
+    first_local: FirstLocalConnectionId,
+    issuer: &mut LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
+    made_with: ConnectionId,
+) -> ConnectionIdsOf<T> {
+    let first_issued = match (first_local, issuer.take_first_registration()) {
+        (FirstLocalConnectionId::Issued { id, reset_token }, Some(registration)) => {
+            Some(IssuedConnectionId {
+                id,
+                token: reset_token,
+                registration,
+            })
+        }
+        (FirstLocalConnectionId::Issued { .. }, None) | (FirstLocalConnectionId::ZeroLength, _) => {
+            None
+        }
+    };
+    let local_strategy = <LocalConnectionIdsOf<T> as LocalConnectionIdStrategy<
+        LinkIdOf<T>,
+        InstantOf<T>,
+        LocalConnectionIdRegistrationOf<T>,
+    >>::new(first_issued, issuer.take_preferred());
+    if let Some(id) = <T::Side as Side>::initial_destination_connection_id(made_with) {
+        DestinationConnectionIdStrategy::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>::on_handshake_connection_id(
+            &mut destination,
+            id,
+        );
+    }
+    ConnectionIds {
+        local: first_local.id(),
+        destination,
+        local_strategy,
+        handshake_known: false,
+        peer_limit_told: PeerLimitTold::NotYet,
+        confirmation_told: false,
+    }
+}
+
+fn path_handshake_connection_id<T: Choices>(
+    ids: &mut ConnectionIdsOf<T>,
+    peer: &mut PeerHandshakeConnectionId,
+    id: ConnectionId,
+) {
+    peer.opened(id);
+    // The logical path is still being built. Other components see its IDs
+    // once the node starts.
+    drop(ids.handshake_connection_id::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>(id));
+}
+
 /// This side's connection ID is the one the connection was made with. The
 /// destination strategy is made with the `active_connection_id_limit` this
 /// side sends, as sent or else as configured (RFC 9000 §18.2: 2 when
@@ -608,58 +669,23 @@ where
             ResetTokenRegistrarOf<T>,
         >>::new(config, active_limit);
         let first_local = *parents.get::<FirstLocalConnectionId, Ix>();
-        let registration = parents
-            .get_mut::<LocalConnectionIdIssuer<T::ConnectionIdIssuer>, Iu>()
-            .take_first_registration();
-        let preferred = parents
-            .get_mut::<LocalConnectionIdIssuer<T::ConnectionIdIssuer>, Iu>()
-            .take_preferred();
-        let first_issued = match (first_local, registration) {
-            (FirstLocalConnectionId::Issued { id, reset_token }, Some(registration)) => {
-                Some(IssuedConnectionId {
-                    id,
-                    token: reset_token,
-                    registration,
-                })
-            }
-            (FirstLocalConnectionId::Issued { .. }, None)
-            | (FirstLocalConnectionId::ZeroLength, _) => None,
-        };
-        let local_strategy = <LocalConnectionIdsOf<T> as LocalConnectionIdStrategy<
-            LinkIdOf<T>,
-            InstantOf<T>,
-            LocalConnectionIdRegistrationOf<T>,
-        >>::new(first_issued, preferred);
-        let mut ids = ConnectionIds {
-            local: first_local.id(),
-            destination,
-            local_strategy,
-            handshake_known: false,
-            peer_limit_told: PeerLimitTold::NotYet,
-            confirmation_told: false,
-        };
         let made_with = parents
             .get::<InitialDestinationConnectionIds, Id>()
             .made_with();
-        if let Some(id) = <T::Side as Side>::initial_destination_connection_id(made_with) {
-            DestinationConnectionIdStrategy::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>::on_handshake_connection_id(
-                &mut ids.destination,
-                id,
-            );
-        }
+        let mut ids = path_connection_ids::<T>(
+            destination,
+            first_local,
+            &mut parents.get_mut::<LocalConnectionIdIssuer<T::ConnectionIdIssuer>, Iu>(),
+            made_with,
+        );
         if let Some(id) = parents
             .get_mut::<FirstFlightStart<T>, If>()
             .take_handshake_connection_id()
         {
-            parents
-                .get_mut::<PeerHandshakeConnectionId, Ip>()
-                .opened(id);
-            // the logical path is being built: what follows its connection
-            // IDs hears of them as the node starts
-            drop(
-                ids.handshake_connection_id::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>(
-                    id,
-                ),
+            path_handshake_connection_id::<T>(
+                &mut ids,
+                &mut parents.get_mut::<PeerHandshakeConnectionId, Ip>(),
+                id,
             );
         }
         ids

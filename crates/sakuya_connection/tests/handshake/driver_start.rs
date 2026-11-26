@@ -16,6 +16,7 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         amplification::AntiAmplification,
+        connection_ids::PeerHandshakeConnectionId,
         crypto::CryptoReceiver,
         first_flight::{FirstFlightReadState, FirstFlightStart, read_first_flight},
         input::LogicalPathInput,
@@ -171,16 +172,18 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
         .unwrap()
         .expect("the first logical path kept its input");
     assert!(!receiver_poster.is_closed());
+    type Ending = HList![
+        Ref<PeerHandshakeConnectionId>,
+        Requests<NodeRequest<Root, Root>>
+    ];
     driver
-        .operate::<Root, HList![Requests<NodeRequest<Root, Root>>], _, _, _>(
-            &KeyAddress::here(),
-            |hlist_pat![requests]| {
-                requests.push(NodeRequest::new(
-                    KeyAddress::here(),
-                    ConnectionRequest::EndLogicalPath(SoleLogicalPath),
-                ));
-            },
-        )
+        .operate::<Root, Ending, _, _, _>(&KeyAddress::here(), |hlist_pat![peer, requests]| {
+            assert_eq!(peer.get(), Some(cid(&CLIENT_CID)));
+            requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::EndLogicalPath(SoleLogicalPath),
+            ));
+        })
         .unwrap()
         .unwrap();
     assert!(receiver_poster.is_closed(), "the path owned the receiver");

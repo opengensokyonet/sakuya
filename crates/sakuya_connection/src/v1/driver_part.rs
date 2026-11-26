@@ -4,7 +4,7 @@ use frunk_core::{HList, hlist::HNil};
 use nitori_driver::{
     component::{ArgsOf, Component, PartList},
     need::{Pos, View},
-    react::{NodeEnding, ReactsTo},
+    react::{NodeEnding, NodeStarted, ReactsTo},
     structure::Share,
 };
 
@@ -22,6 +22,11 @@ use super::{
     amplification::{AntiAmplification, AntiAmplificationFactor},
     common_choices::ResumedParametersPolicyOf,
     confirmation::HandshakeConfirmation,
+    connection_ids::{
+        ConnectionIdsOf, DestinationConnectionIdConfig, DestinationConnectionIdConfigOf,
+        FirstLocalConnectionId, InitialDestinationConnectionIds, LocalConnectionIdIssuer,
+        PeerHandshakeConnectionId, driver::ConfigurePreferredAddress,
+    },
     crypto::CryptoReceiver,
     ecn::LinkPathEcnState,
     first_flight::FirstFlightStart,
@@ -52,12 +57,23 @@ impl<T: Choices, P: LogicalPathKeys + 'static, L> ConnectionPart<T, P, L> for Pa
                 FirstFlightStart<T>,
                 LogicalPathReceivingLimits,
                 FirstLinkStart,
+                FirstLocalConnectionId,
+                LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
+                DestinationConnectionIdConfig<DestinationConnectionIdConfigOf<T>>,
+                InitialDestinationConnectionIds,
+                PeerHandshakeConnectionId,
             ],
             HNil,
-            HList![ReactsTo<NodeEnding<kind::LinkPath<T, P>>, kind::ReleaseLinkEntry<T, P>>],
+            HList![
+                ReactsTo<NodeStarted<kind::Connection<T, P>>, ConfigurePreferredAddress<T, P>>,
+                ReactsTo<NodeEnding<kind::LinkPath<T, P>>, kind::ReleaseLinkEntry<T, P>>,
+            ],
         >,
         Share<kind::LinkEntry<T, P>, HList![LinkFacts, AntiAmplification]>,
-        Share<kind::LogicalPath<T, P>, HList![LogicalPathInput<T::Link, T::Receiver>]>,
+        Share<
+            kind::LogicalPath<T, P>,
+            HList![LogicalPathInput<T::Link, T::Receiver>, ConnectionIdsOf<T>],
+        >,
         Share<kind::LinkPath<T, P>, HList![LinkPathRole<InstantOf<T>>]>,
         Share<
             kind::Recovery<T, P>,
