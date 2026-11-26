@@ -13,6 +13,7 @@
 
 pub(super) mod ack_driver;
 pub(super) mod driver;
+pub(super) mod send_journals_driver;
 
 use crate::v1::common_choices::V1Choices;
 use crate::v1::state_choices::{StateChoices, StateHostChoices};

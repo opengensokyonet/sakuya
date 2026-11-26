@@ -33,6 +33,9 @@ mod number {
     pub struct PmtuConcluded;
 
     #[derive(nitori_driver::id::Numbered)]
+    pub struct PmtuDeadlineChanged;
+
+    #[derive(nitori_driver::id::Numbered)]
     pub struct RecoveryPmtu;
 }
 
@@ -117,6 +120,27 @@ where
 pub struct StartPmtuTimer<T, P>(PhantomData<fn() -> (T, P)>);
 
 impl<T, P> Reaction<NodeStarted<kind::Recovery<T, P>>> for StartPmtuTimer<T, P>
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
+{
+    type Needs = HList![Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>, TimerNeeds<T, PmtuOf<T, P>>];
+
+    fn run<I: Pos>(hlist_pat![pmtu, timer]: View<'_, Self::Needs, I>, (): ()) {
+        pmtu.update_timer::<T>(timer);
+    }
+}
+
+pub struct PmtuDeadlineChanged;
+
+impl Numbered for PmtuDeadlineChanged {
+    type Number = <number::PmtuDeadlineChanged as Numbered>::Number;
+}
+impl ReactionPoint for PmtuDeadlineChanged {
+    type Payload<'a> = ();
+}
+
+impl<T, P> Reaction<PmtuDeadlineChanged> for StartPmtuTimer<T, P>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,

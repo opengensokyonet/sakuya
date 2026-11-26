@@ -16,6 +16,7 @@
 //! for as long, and each summary of its frames goes back to its frame
 //! source as lost.
 pub(super) mod driver;
+pub(super) mod timer;
 
 use crate::share::LogicalPathKeys;
 use crate::v1::common_choices::V1Choices;

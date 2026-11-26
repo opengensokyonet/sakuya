@@ -19,8 +19,10 @@
 //! [`OtherCongestionParts`], and uses what is lent.
 mod congestion_driver;
 pub(super) mod driver;
+pub(super) mod feedback_driver;
 pub(super) mod pacing_driver;
 pub(super) mod pmtu_driver;
+pub(super) mod timeout_driver;
 
 use crate::send_strategy::DatagramLimits;
 use crate::share::{FindArgs, LogicalPathKeys, PartList};

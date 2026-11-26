@@ -17,6 +17,7 @@ use sakuya_wire_v1::{
 use crate::{
     clock::InstantOf,
     error::ConnectionErrorsOf,
+    feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     kind,
     part::{ConnectionPart, DriverPart},
     role::{
@@ -52,24 +53,34 @@ use super::{
     key_phase::KeyPhaseNumbers,
     keys::{HandshakeKeys, InitialKeys, OneRttKeys, PacketProtectionBackend},
     link::{FirstLinkStart, LinkClone, LinkFacts},
-    loss_detection::driver::RecoveryLossDetection,
+    loss_detection::{
+        driver::RecoveryLossDetection,
+        timer::{LossTimeChanged, LossTimer, RefreshLossTimer},
+    },
     parameters::{
         LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
         PartSlots, PeerTransportParameters,
     },
     pto::{
         ProbeTimeout,
-        driver::{ProbeTimeoutInputsChanged, RecoveryThresholds, RefreshProbeTimeout},
+        driver::{
+            ProbeTimeoutExpired, ProbeTimeoutInputsChanged, RecoveryThresholds, RefreshProbeTimeout,
+        },
     },
     recovery::{
-        CongestionPartOf, LinkPathCongestionState, OthersOf, RecoveryFactoryOf,
+        CongestionPartOf, LinkPathCongestionState, LossStateOf, OthersOf, RecoveryFactoryOf,
+        SentStateOf,
         driver::{BuildRecovery, ConnectionRecoveryFactory},
+        feedback_driver::{PrepareProbeDatagrams, ReturnTimedLosses},
         pacing_driver::{CongestionDeadlineChanged, CongestionTimer, RefreshCongestionTimer},
-        pmtu_driver::StartPmtuTimer,
+        pmtu_driver::{PmtuDeadlineChanged, StartPmtuTimer},
+        timeout_driver::{LossTimeExpired, ProbeRequested, RecoverTimedOutPath, TimedPacketsLost},
     },
+    send::PendingProbePings,
     spaces::{
         ack_driver::{PathAckObligationsOf, StartAckTimer},
         driver::PacketNumbers,
+        send_journals_driver::PathSendJournalsOf,
     },
     state_choices::CryptoReceiveBufferOf,
 };
@@ -77,7 +88,12 @@ use super::{
 impl<T, P, L> ConnectionPart<T, P, L> for Part
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + ConnectionErrorsOf + ParametersOf<TransportParameterSpace> + 'static,
+    P: LogicalPathKeys
+        + ConnectionErrorsOf
+        + ParametersOf<TransportParameterSpace>
+        + FeedbackSummariesOf
+        + 'static,
+    FeedbackSummaryOf<T, P>: 'static,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
@@ -128,6 +144,7 @@ where
                 PacketNumbers,
                 PathAckObligationsOf<T>,
                 ConnectionIdTimer<InstantOf<T>>,
+                PathSendJournalsOf<T, P>,
             ],
             HNil,
             HList![
@@ -140,7 +157,8 @@ where
             kind::LinkPath<T, P>,
             HList![
                 LinkPathRole<InstantOf<T>>,
-                LinkPathExpiry<InstantOf<T>, PacketNumbers>
+                LinkPathExpiry<InstantOf<T>, PacketNumbers>,
+                PendingProbePings,
             ],
             HNil,
             HList![
@@ -158,6 +176,7 @@ where
                     One<RecoveryLossDetection<T, P>>,
                     One<ProbeTimeout<InstantOf<T>>>,
                     One<CongestionTimer<InstantOf<T>>>,
+                    One<LossTimer<InstantOf<T>>>,
                 ],
             >,
             HNil,
@@ -166,6 +185,12 @@ where
                 ReactsTo<NodeStarted<kind::Recovery<T, P>>, StartPmtuTimer<T, P>>,
                 ReactsTo<NodeStarted<kind::Recovery<T, P>>, RefreshCongestionTimer<T, P>>,
                 ReactsTo<CongestionDeadlineChanged, RefreshCongestionTimer<T, P>>,
+                ReactsTo<PmtuDeadlineChanged, StartPmtuTimer<T, P>>,
+                ReactsTo<LossTimeChanged, RefreshLossTimer<T, P>>,
+                ReactsTo<LossTimeExpired<InstantOf<T>>, RecoverTimedOutPath<T, P, SentStateOf<T, P>, LossStateOf<T, P>>>,
+                ReactsTo<TimedPacketsLost<InstantOf<T>>, ReturnTimedLosses<T, P>>,
+                ReactsTo<ProbeTimeoutExpired<InstantOf<T>>, RecoverTimedOutPath<T, P, SentStateOf<T, P>, LossStateOf<T, P>>>,
+                ReactsTo<ProbeRequested<InstantOf<T>>, PrepareProbeDatagrams<T, P>>,
                 ReactsTo<ProbeTimeoutInputsChanged, RefreshProbeTimeout<T, P>>,
             ],
         >,

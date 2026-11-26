@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 //! A client and a server connection run their handshake against each
 //! other, with kasen_handshake's engines, over links in memory and the tests'
 //! clock.

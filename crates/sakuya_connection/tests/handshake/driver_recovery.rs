@@ -442,7 +442,11 @@ mod probe_timeout {
     };
     use nitori_driver_timer::TimerTable;
     use sakuya_connection::{
-        part::DriverPart, v1::handshake_done::ClientOnlyStart, v1::pto::ProbeTimeout,
+        part::DriverPart,
+        v1::{
+            handshake_done::ClientOnlyStart, pto::ProbeTimeout, recovery::LinkPathCongestionState,
+            send::PendingProbePings,
+        },
     };
 
     type Root = Connection<ClientChoices, ProtocolParts>;
@@ -451,6 +455,8 @@ mod probe_timeout {
     type RecoveryNode = Recovery<ClientChoices, ProtocolParts>;
     type Timers = TimerTable<TestClock, ConnectionPriority>;
     type Pto = ProbeTimeout<Duration>;
+    type InFlight = LinkPathCongestionState<Duration>;
+    type Probes = HList![Ref<InFlight>, Ref<PendingProbePings>];
 
     #[derive(Numbered)]
     struct Receive;
@@ -573,6 +579,19 @@ mod probe_timeout {
                 .unwrap()
                 .unwrap()
         };
+        let probes = |driver: &mut Driver<DriverChoices>| {
+            driver
+                .operate::<RecoveryNode, Probes, _, _, _>(&recovery, |hlist_pat![state, pings]| {
+                    (
+                        state.probe_permits(),
+                        pings.is_pending(
+                            sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind::Initial,
+                        ),
+                    )
+                })
+                .unwrap()
+                .unwrap()
+        };
         let (backoff, first) = read(&mut driver);
         assert_eq!(backoff, 0);
         let first = first.expect("the client's anti-deadlock PTO was armed");
@@ -601,9 +620,11 @@ mod probe_timeout {
         assert_eq!(backoff, 0);
         let reset = reset.expect("the new deadline was armed");
         assert_eq!(reset, first + first);
+        assert_eq!(probes(&mut driver), (0, false));
 
         advance_to(reset);
         assert!(outer.poll(&mut driver).is_pending());
         assert_eq!(read(&mut driver), (1, Some(reset + first * 2)));
+        assert_eq!(probes(&mut driver), (2, true));
     }
 }

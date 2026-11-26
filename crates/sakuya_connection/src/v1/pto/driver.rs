@@ -29,6 +29,7 @@ use crate::{
         keys::HandshakeKeys,
         link::LinkFacts,
         loss_detection::driver::RecoveryLossDetection,
+        recovery::timeout_driver::{ProbeExpiry, RecoveryPeerLimits},
         recovery::{CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf, driver::RecoveryRtt},
         spaces::{DEFAULT_MAX_ACK_DELAY, driver::PacketNumbers},
         state_choices::StateSide,
@@ -43,7 +44,7 @@ type Expired<T> = Cap<ProbeTimeoutExpired<InstantOf<T>>>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ArmedProbeTimeout<I> {
     at: I,
-    peer_max_ack_delay: Duration,
+    peer: RecoveryPeerLimits,
 }
 
 mod number {
@@ -69,7 +70,7 @@ impl<I> Numbered for ProbeTimeoutExpired<I> {
 }
 
 impl<I: Copy + 'static> ReactionPoint for ProbeTimeoutExpired<I> {
-    type Payload<'a> = PtoExpiry<I>;
+    type Payload<'a> = ProbeExpiry<I>;
 }
 
 impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Recovery<T, P>> for ProbeTimeout<InstantOf<T>>
@@ -118,11 +119,12 @@ where
             // A timer can end before the clock's reading reaches its instant.
             clock.now().max(armed.at)
         };
+        let peer_max_ack_delay = armed.peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
         let mut expiry = deadline::<T, P, <<I::Inner as Pos>::Tail as Pos>::Head>(
             timeout,
             needs.take::<DeadlineReads<T, P>, _>(),
             now,
-            armed.peer_max_ack_delay,
+            peer_max_ack_delay,
         );
         if let Some(due) = &mut expiry
             && due.at <= now
@@ -130,19 +132,22 @@ where
             timeout.expired(now);
             due.at = now;
             due.backoff = timeout.backoff();
-            needs.take::<Expired<T>, _>().fire(*due);
+            needs.take::<Expired<T>, _>().fire(ProbeExpiry {
+                expiry: *due,
+                peer: armed.peer,
+            });
             expiry = deadline::<T, P, <<I::Inner as Pos>::Tail as Pos>::Head>(
                 timeout,
                 needs.take::<DeadlineReads<T, P>, _>(),
                 now,
-                armed.peer_max_ack_delay,
+                peer_max_ack_delay,
             );
         }
         update_timer::<T>(
             timeout,
             needs.take::<TimerNeeds<T>, _>(),
             expiry,
-            armed.peer_max_ack_delay,
+            armed.peer,
         );
     }
 
@@ -186,7 +191,7 @@ where
 }
 
 /// A recovery update changed inputs to the probe timeout. Its payload is
-/// the peer's max ACK delay after the update, when known.
+/// the peer's current limits when its transport parameters are known.
 pub struct ProbeTimeoutInputsChanged;
 
 impl Numbered for ProbeTimeoutInputsChanged {
@@ -194,7 +199,7 @@ impl Numbered for ProbeTimeoutInputsChanged {
 }
 
 impl ReactionPoint for ProbeTimeoutInputsChanged {
-    type Payload<'a> = Option<Duration>;
+    type Payload<'a> = RecoveryPeerLimits;
 }
 
 pub struct RefreshProbeTimeout<T, P>(PhantomData<fn() -> (T, P)>);
@@ -234,7 +239,7 @@ where
     type Needs = RefreshNeeds<T, P>;
 
     fn run<I: Pos>(view: View<'_, Self::Needs, I>, (): ()) {
-        refresh::<T, P, I>(view, None);
+        refresh::<T, P, I>(view, RecoveryPeerLimits::default());
     }
 }
 
@@ -247,12 +252,12 @@ where
 {
     type Needs = RefreshNeeds<T, P>;
 
-    fn run<I: Pos>(view: View<'_, Self::Needs, I>, peer_max_ack_delay: Option<Duration>) {
-        refresh::<T, P, I>(view, peer_max_ack_delay);
+    fn run<I: Pos>(view: View<'_, Self::Needs, I>, peer: RecoveryPeerLimits) {
+        refresh::<T, P, I>(view, peer);
     }
 }
 
-fn refresh<T, P, I>(view: View<'_, RefreshNeeds<T, P>, I>, peer_max_ack_delay: Option<Duration>)
+fn refresh<T, P, I>(view: View<'_, RefreshNeeds<T, P>, I>, peer: RecoveryPeerLimits)
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
@@ -261,7 +266,7 @@ where
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
     let hlist_pat![timeout, timer, inputs] = view;
-    let peer_max_ack_delay = peer_max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
+    let peer_max_ack_delay = peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
     let now = inputs.head.now();
     let expiry = deadline::<T, P, <<I::Tail as Pos>::Tail as Pos>::Head>(
         timeout,
@@ -269,18 +274,18 @@ where
         now,
         peer_max_ack_delay,
     );
-    update_timer::<T>(timeout, timer, expiry, peer_max_ack_delay);
+    update_timer::<T>(timeout, timer, expiry, peer);
 }
 
 fn update_timer<T: Choices<Clock: 'static>>(
     timeout: &mut ProbeTimeout<InstantOf<T>>,
     hlist_pat![timers, waker, _]: View<'_, TimerNeeds<T>, nitori_driver::need::EmptyPos>,
     expiry: Option<PtoExpiry<InstantOf<T>>>,
-    peer_max_ack_delay: Duration,
+    peer: RecoveryPeerLimits,
 ) {
     timeout.armed = expiry.map(|expiry| ArmedProbeTimeout {
         at: expiry.at,
-        peer_max_ack_delay,
+        peer,
     });
     if let Some(armed) = timeout.armed {
         timers.set(armed.at, &waker, ConnectionPriority::Timer);
