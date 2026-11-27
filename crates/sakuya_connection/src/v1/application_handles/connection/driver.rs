@@ -1,6 +1,7 @@
 //! The handle state follows the connection driver's close record.
 
 use core::marker::PhantomData;
+use std::sync::{Arc, Mutex};
 
 use frunk_core::{HList, hlist::HNil, hlist_pat};
 use nitori_driver::{
@@ -9,6 +10,7 @@ use nitori_driver::{
     need::{Mut, Pos, Ref, View},
     react::Reaction,
 };
+use sakuya_stream_v1::connection::{AbortCause, CloseReason};
 
 use crate::{
     error::ConnectionErrorsOf,
@@ -22,11 +24,54 @@ use crate::{
     },
 };
 
-use super::{ConnectionHandleState, ConnectionHandleStateOf};
+use super::{ConnectionHandleRemains, ConnectionHandleState, ConnectionHandleStateOf, wake_all};
 
 mod number {
     #[derive(nitori_driver::id::Numbered)]
     pub struct ConnectionHandleState;
+}
+
+/// The records transferred out of the driver after the root ends.
+pub struct RetainedHandleState<C, F, A>(Arc<Mutex<Option<ConnectionHandleRemains<C, F, A>>>>);
+
+impl<C, F, A> RetainedHandleState<C, F, A> {
+    #[cfg(feature = "test-util")]
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(None)))
+    }
+
+    fn store(&self, remains: ConnectionHandleRemains<C, F, A>) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(remains);
+    }
+
+    /// Read the first close reason after the root's end hooks have finished.
+    #[cfg(feature = "test-util")]
+    pub fn closed(&self) -> Option<CloseReason<C>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .and_then(ConnectionHandleRemains::closed)
+    }
+}
+
+impl<C, F, A> Clone for RetainedHandleState<C, F, A> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+#[cfg(feature = "test-util")]
+impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
+    /// Keep the handle records available after the driver has ended.
+    pub fn retain_after_end(&mut self) -> RetainedHandleState<C, F, A> {
+        self.kept_on_end
+            .get_or_insert_with(RetainedHandleState::new)
+            .clone()
+    }
 }
 
 impl<C, F, X, A> Numbered for ConnectionHandleState<C, F, X, A> {
@@ -63,10 +108,21 @@ where
 
     fn end<I: Pos>(
         hlist_pat![state, record]: ComponentView<'_, Self, Self::Needs, I>,
-        _: EndCause<'_, ()>,
+        cause: EndCause<'_, ()>,
     ) {
-        if let Some(reason) = record.reason() {
-            state.connection_closed(reason.clone());
+        let reason = record.reason().cloned().or_else(|| {
+            matches!(cause, EndCause::Dropped)
+                .then_some(CloseReason::Aborted(AbortCause::DriverDropped))
+        });
+        if let Some(keeps) = state.kept_on_end.take() {
+            if state.kept.closed.is_none() {
+                state.kept.closed = reason;
+            }
+            state.exporter = None;
+            keeps.store(state.take_remains());
+            wake_all(&mut state.wakers);
+        } else if let Some(reason) = reason {
+            state.connection_closed(reason);
         }
     }
 }

@@ -1,5 +1,18 @@
 use super::*;
 
+use frunk_core::{hlist, hlist_pat};
+use nitori_driver::{
+    driver::Driver,
+    need::{Ref, Requests},
+    request::NodeRequest,
+    structure::KeyAddress,
+};
+use sakuya_connection::{
+    kind::{Connection, ConnectionPriority, ConnectionRequest, Established},
+    part::DriverPartsOf,
+    v1::application_handles::connection::ConnectionHandleStateOf,
+};
+
 #[test]
 fn the_driver_builds_version_1_from_its_part_arguments() {
     use core::num::NonZeroU64;
@@ -73,36 +86,27 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
         .unwrap();
 }
 
-#[test]
-fn the_driver_tracks_the_identity_of_an_established_layer_across_rebuild() {
-    use frunk_core::{hlist, hlist_pat};
-    use nitori_driver::{
-        driver::Driver,
-        need::{Ref, Requests},
-        request::NodeRequest,
-        structure::KeyAddress,
-    };
-    use sakuya_connection::{
-        kind::{Connection, ConnectionPriority, ConnectionRequest, Established},
-        part::DriverPartsOf,
-        v1::application_handles::connection::ConnectionHandleStateOf,
-    };
+type ProtocolParts = HList![v1::Part];
+type Root = Connection<ServerChoices, ProtocolParts>;
+type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
+struct DriverChoices;
+nitori_driver::composition!(impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority);
 
-    type ProtocolParts = HList![v1::Part];
-    type Root = Connection<ServerChoices, ProtocolParts>;
-    type Layer = Established<ServerChoices, ProtocolParts>;
-    type HandleState = ConnectionHandleStateOf<ServerChoices, ProtocolParts>;
-    type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
-    struct DriverChoices;
-    nitori_driver::composition!(impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority);
-
+fn driver() -> Driver<DriverChoices> {
     let (start, args) = server_driver_args!(ProtocolParts).into_driver_inputs();
-    let mut driver = Driver::<DriverChoices>::new(
+    Driver::<DriverChoices>::new(
         TestClock,
         hlist![start],
         hlist![args, ()],
         ConnectionPriority::Normal,
-    );
+    )
+}
+
+#[test]
+fn the_driver_tracks_the_identity_of_an_established_layer_across_rebuild() {
+    type Layer = Established<ServerChoices, ProtocolParts>;
+    type HandleState = ConnectionHandleStateOf<ServerChoices, ProtocolParts>;
+    let mut driver = driver();
     let root = KeyAddress::<Root, Root>::here();
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
 
@@ -141,4 +145,60 @@ fn the_driver_tracks_the_identity_of_an_established_layer_across_rebuild() {
     let rebuilt = latest_layer(&mut driver).expect("the replacement layer has an identity");
     assert_ne!(rebuilt, first);
     assert!(layer_exists(&mut driver));
+}
+
+#[cfg(feature = "test-util")]
+#[test]
+fn the_root_transfers_its_first_close_reason_to_the_retained_handle_state() {
+    use nitori_driver::need::Mut;
+    use sakuya_connection::v1::close::CloseReasonRecord;
+
+    type HandleState = ConnectionHandleStateOf<ServerChoices, ProtocolParts>;
+    type Reason = CloseReasonRecord<CloseCauseOf<ServerChoices, ProtocolParts>>;
+    let root = KeyAddress::<Root, Root>::here();
+
+    // The same keeps slot is observable outside the tree whether the
+    // root ends via an explicit request or the host drops the driver.
+    for (write_reason, request_end) in [(true, true), (true, false), (false, false)] {
+        let mut driver = driver();
+        let retained = driver
+            .operate::<Root, Mut<HandleState>, _, _, _>(&root, |state| state.retain_after_end())
+            .unwrap()
+            .unwrap();
+        assert!(retained.closed().is_none());
+
+        if write_reason {
+            driver
+                .operate::<Root, Mut<Reason>, _, _, _>(&root, |record| {
+                    assert!(record.record(CloseReason::IdleTimeout).is_some());
+                    assert!(
+                        record
+                            .record(CloseReason::Aborted(AbortCause::DriverDropped))
+                            .is_none()
+                    );
+                })
+                .unwrap()
+                .unwrap();
+        }
+        if request_end {
+            driver
+                .operate::<Root, Requests<NodeRequest<Root, Root>>, _, _, _>(&root, |requests| {
+                    requests.push(NodeRequest::new(
+                        root.clone(),
+                        ConnectionRequest::EndConnection,
+                    ))
+                })
+                .unwrap()
+                .unwrap();
+            assert!(matches!(retained.closed(), Some(CloseReason::IdleTimeout)));
+        }
+
+        drop(driver);
+        let reason = retained.closed();
+        assert!(matches!(
+            (write_reason, reason),
+            (true, Some(CloseReason::IdleTimeout))
+                | (false, Some(CloseReason::Aborted(AbortCause::DriverDropped)))
+        ));
+    }
 }

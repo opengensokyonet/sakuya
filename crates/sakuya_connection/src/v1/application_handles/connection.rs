@@ -46,6 +46,9 @@
 
 pub(in crate::v1) mod driver;
 pub(in crate::v1) mod established_driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub use driver::RetainedHandleState;
 
 use crate::v1::common_choices::CommonSide;
 use alloc::{sync::Arc, vec::Vec};
@@ -294,6 +297,7 @@ impl<C, F, A> ConnectionHandleRemains<C, F, A> {
 pub struct ConnectionHandleState<C, F, X, A> {
     /// What is kept after the connection ended.
     kept: ConnectionHandleRemains<C, F, A>,
+    kept_on_end: Option<driver::RetainedHandleState<C, F, A>>,
     /// The exporter, from the handshake's completion until the connection
     /// closes.
     exporter: Option<Arc<X>>,
@@ -318,6 +322,7 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
     pub fn new() -> Self {
         Self {
             kept: ConnectionHandleRemains::default(),
+            kept_on_end: None,
             exporter: None,
             selection: None,
             built: None,
@@ -348,6 +353,12 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
     /// What is kept after the connection ended, as it is now.
     pub(crate) fn kept(&self) -> &ConnectionHandleRemains<C, F, A> {
         &self.kept
+    }
+
+    fn take_remains(&mut self) -> ConnectionHandleRemains<C, F, A> {
+        let mut kept = core::mem::take(&mut self.kept);
+        kept.ended();
+        kept
     }
 
     /// Whether `id` is the layer the connection has now.
@@ -615,9 +626,7 @@ where
         if let Some(reason) = reason {
             state.connection_closed(reason);
         }
-        let mut kept = core::mem::take(&mut state.kept);
-        kept.ended();
-        *Selector::<ConnectionHandleRemainsOf<T, L>, Ir>::get_mut(out) = kept;
+        *Selector::<ConnectionHandleRemainsOf<T, L>, Ir>::get_mut(out) = state.take_remains();
         wake_all(&mut state.wakers);
     }
 }
