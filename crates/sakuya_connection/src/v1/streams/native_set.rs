@@ -1,14 +1,15 @@
-//! Build a stream set that uses the standard reset capability in the new driver.
+//! The established layer's stream set in the driver.
 
 use core::marker::PhantomData;
 
 use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
+    capability::{Contributed, EachPiece, PieceList, PiecesOf},
     component::{ArgsOf, Build, Component, ComponentView, EndCause, Part as DriverPart, PartList},
     id::Numbered,
     need::{Cap, Mut, Plus, Pos, Ref, View},
 };
-use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsOfParts};
+use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 use sakuya_wire_v1::{
     parameters::ParametersOf,
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},
@@ -18,6 +19,7 @@ use crate::{
     error::ConnectionErrorsOf,
     kind,
     layer::EstablishedEnd,
+    part::DriverComposition,
     share::LogicalPathKeys,
     v1::{
         Choices, CloseCauseOf, EventsOf, Part, SendParametersOf, SharedEventsOf, StreamSetConfigOf,
@@ -39,6 +41,12 @@ use super::{
     FlowControlParameterSlots, StreamSet, StreamSetConfig, StreamSetFacts, StreamsOf,
     send::StreamIntent,
 };
+
+mod driver_part;
+pub mod peer_reset_support;
+
+pub use driver_part::StreamSetDriverPart;
+use peer_reset_support::{ReadersOf, ReadingOf, read_peer_reset_support};
 
 /// The established layer's stream set, with positions for peer limits and send intents.
 pub struct DriverStreamSet<S, Peer, Intent> {
@@ -114,12 +122,13 @@ type Intake<T, P> = <StreamSetFamilyOf<T> as ComponentPublishing<
     SendTypes<T, P>,
     StreamIntent<SendParametersOf<T>>,
 >>::Intake;
-type Inputs<T, P> = HList![
+type Inputs<T, P, Q> = HList![
     Ref<LocalTransportParameters<Part>>,
     Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
     Ref<StreamSetConfig<StreamSetConfigOf<T>>>,
     Ref<ConnectionEventSink<EventsOf<T, P>>>,
     Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+    Contributed<ReadersOf<P>, Q>,
 ];
 
 impl<T, P, O, L, Peer: 'static, Intent: 'static> Build<O, L, kind::Established<T, P>>
@@ -132,8 +141,10 @@ where
         + StreamResetsOf
         + 'static,
     O: DriverPart<L>,
-    L: PartList<L>,
-    StreamResetsOfParts<P>: StreamResets<PeerSupport = ()>,
+    L: PartList<L> + DriverComposition,
+    L::Composition: PieceList<ReadersOf<P>>,
+    for<'a, 's> PiecesOf<'a, L::Composition, ReadersOf<P>>:
+        EachPiece<ReadersOf<P>, ReadingOf<'s, P>>,
     TransportParameterSlots<P>: FlowControlParameterSlots<Peer> + 'static,
     StreamSetFamilyOf<T>:
         ComponentIntake<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>, Intent>,
@@ -151,22 +162,26 @@ where
             Intake = Intake<T, P>,
         >,
 {
-    type BuildNeeds = Inputs<T, P>;
+    type BuildNeeds = Inputs<T, P, L::Composition>;
 
     fn build<I: Pos>(
         _: &mut (),
         _: &O::Args,
         _: &ArgsOf<L>,
-        hlist_pat![local, peer, config, events, core]: View<'_, Self::BuildNeeds, I>,
+        hlist_pat![local, peer, config, events, core, readers]: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
         let granted_to_peer = match local {
             LocalTransportParameters::Sent(sent) => sent,
             LocalTransportParameters::Configured(configured) => configured,
         }
         .flow_control_parameters();
+        // A client's early layer uses the remembered parameters.
+        let peer = peer.slots();
         let granted_by_peer = peer
-            .slots()
             .map(FlowControlParameterSlots::flow_control_parameters)
+            .unwrap_or_default();
+        let peer_reset_support = peer
+            .map(|slots| read_peer_reset_support(readers, slots))
             .unwrap_or_default();
         let intake = if let Some(strategy) = core.strategy_mut() {
             StreamSetFamilyOf::<T>::intake(strategy)
@@ -177,7 +192,7 @@ where
             role: <T::Side as CommonSide>::ROLE,
             granted_to_peer,
             granted_by_peer,
-            peer_reset_support: (),
+            peer_reset_support,
         };
         Self {
             streams: StreamsOf::<T, P>::new(

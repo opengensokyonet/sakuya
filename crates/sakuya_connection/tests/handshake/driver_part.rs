@@ -213,20 +213,25 @@ fn the_root_transfers_its_first_close_reason_to_the_retained_handle_state() {
 mod stream_set {
     use super::*;
     use frunk_core::indices::{Here, There};
-    use nitori_driver::{component::Part, id::Numbered, need::Mut, structure::Share};
+    use nitori_driver::need::{Cap, Mut, Plus};
     use sakuya_connection::{
         send_strategy::InHead,
         v1::{
             application_handles::established_layer::TryOpenStreamError,
+            component_events::PeerTransportParametersKnown,
             parameters::PeerTransportParameters,
             send::SendTypes,
             send_planning::{PublisherOf, SendStrategyPublisher},
-            streams::{StreamSet, StreamsOf, native_set::DriverStreamSet},
+            streams::{
+                StreamSet, StreamsOf,
+                native_set::{DriverStreamSet, StreamSetDriverPart},
+            },
         },
     };
     use sakuya_stream_sets::resets::StreamResetsOfParts;
     use sakuya_wire_v1::{
-        stream_id::Directionality, transport_parameters::TransportParameterSlots,
+        stream_id::{Directionality, StreamId},
+        transport_parameters::TransportParameterSlots,
     };
 
     type Layer = Established<ServerChoices, ProtocolParts>;
@@ -243,67 +248,99 @@ mod stream_set {
     type Streams =
         DriverStreamSet<StreamsOf<ServerChoices, ProtocolParts>, FlowSlots, StreamIntent>;
 
-    #[derive(Numbered)]
-    pub(super) struct StreamSetPart;
+    pub(super) type StreamSetPart =
+        StreamSetDriverPart<ServerChoices, ProtocolParts, FlowSlots, StreamIntent>;
+    type Peer = PeerTransportParameters<TransportParameterSlots<ProtocolParts>>;
+    type Publisher = SendStrategyPublisher<PublisherOf<ServerChoices, ProtocolParts>>;
 
-    impl<L> Part<L> for StreamSetPart {
-        type Args = ();
-        type Shares = HList![Share<Layer, HList![Streams]>];
+    fn receive_bidirectional_limit(driver: &mut Driver<DriverChoices>, limit: u64) {
+        type Receive = Plus<HList![Mut<Peer>, Cap<PeerTransportParametersKnown>]>;
+        let mut parameters = TransportParameters::<Vec<u8>, ProtocolParts>::new();
+        parameters.set(InitialMaxStreamsBidi::new(StreamCount::new(limit).unwrap()));
+        driver
+            .operate::<Root, Receive, _, _, _>(&KeyAddress::here(), |mut needs| {
+                assert!(
+                    needs
+                        .take::<Mut<Peer>, _>()
+                        .receive(parameters.known)
+                        .is_some()
+                );
+                needs
+                    .take::<Cap<PeerTransportParametersKnown>, _>()
+                    .fire(());
+            })
+            .unwrap()
+            .unwrap();
+    }
+
+    fn establish(driver: &mut Driver<DriverChoices>) {
+        let root = KeyAddress::<Root, Root>::here();
+        driver
+            .operate::<Root, Requests<NodeRequest<Root, Root>>, _, _, _>(&root, |requests| {
+                requests.push(NodeRequest::new(
+                    root.clone(),
+                    ConnectionRequest::AddEstablished,
+                ));
+            })
+            .unwrap()
+            .unwrap();
+    }
+
+    fn open_bidi(
+        driver: &mut Driver<DriverChoices>,
+    ) -> Result<StreamId, TryOpenStreamError<CloseCauseOf<ServerChoices, ProtocolParts>>> {
+        let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+        driver
+            .operate::<Layer, HList![Mut<Streams>, Mut<Publisher>], _, _, _>(
+                &layer,
+                |hlist_pat![streams, publisher]| {
+                    <StreamsOf<ServerChoices, ProtocolParts> as StreamSet<
+                        CloseCauseOf<ServerChoices, ProtocolParts>,
+                        SendTypes<ServerChoices, ProtocolParts>,
+                        StreamResetsOfParts<ProtocolParts>,
+                    >>::open_held::<StreamIntent, _>(
+                        streams.streams_mut(),
+                        publisher.publisher_mut(),
+                        Directionality::Bidirectional,
+                        None,
+                    )
+                },
+            )
+            .unwrap()
+            .unwrap()
     }
 
     #[test]
     fn the_established_stream_set_uses_the_peers_bidirectional_limit() {
-        type Peer = PeerTransportParameters<TransportParameterSlots<ProtocolParts>>;
-        type Publisher = SendStrategyPublisher<PublisherOf<ServerChoices, ProtocolParts>>;
-        let root = KeyAddress::<Root, Root>::here();
-        let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
-
         for received in [false, true] {
             let mut driver = driver();
             if received {
-                let mut parameters = TransportParameters::<Vec<u8>, ProtocolParts>::new();
-                parameters.set(InitialMaxStreamsBidi::new(StreamCount::new(1).unwrap()));
-                driver
-                    .operate::<Root, Mut<Peer>, _, _, _>(&root, |peer| {
-                        assert!(peer.receive(parameters.known).is_some());
-                    })
-                    .unwrap()
-                    .unwrap();
+                receive_bidirectional_limit(&mut driver, 1);
             }
-            driver
-                .operate::<Root, Requests<NodeRequest<Root, Root>>, _, _, _>(&root, |requests| {
-                    requests.push(NodeRequest::new(
-                        root.clone(),
-                        ConnectionRequest::AddEstablished,
-                    ));
-                })
-                .unwrap()
-                .unwrap();
-            driver
-                .operate::<Layer, HList![Mut<Streams>, Mut<Publisher>], _, _, _>(
-                    &layer,
-                    |hlist_pat![streams, publisher]| {
-                        let streams = streams.streams_mut();
-                        let mut open_bidi = || {
-                            <StreamsOf<ServerChoices, ProtocolParts> as StreamSet<
-                                CloseCauseOf<ServerChoices, ProtocolParts>,
-                                SendTypes<ServerChoices, ProtocolParts>,
-                                StreamResetsOfParts<ProtocolParts>,
-                            >>::open_held::<StreamIntent, _>(
-                                streams,
-                                publisher.publisher_mut(),
-                                Directionality::Bidirectional,
-                                None,
-                            )
-                        };
-                        if received {
-                            assert!(open_bidi().is_ok());
-                        }
-                        assert!(matches!(open_bidi(), Err(TryOpenStreamError::AtLimit)));
-                    },
-                )
-                .unwrap()
-                .unwrap();
+            establish(&mut driver);
+            if received {
+                assert!(open_bidi(&mut driver).is_ok());
+            }
+            assert!(matches!(
+                open_bidi(&mut driver),
+                Err(TryOpenStreamError::AtLimit)
+            ));
         }
+    }
+
+    #[test]
+    fn the_established_stream_set_updates_the_peers_bidirectional_limit() {
+        let mut driver = driver();
+        establish(&mut driver);
+        assert!(matches!(
+            open_bidi(&mut driver),
+            Err(TryOpenStreamError::AtLimit)
+        ));
+        receive_bidirectional_limit(&mut driver, 1);
+        assert!(open_bidi(&mut driver).is_ok());
+        assert!(matches!(
+            open_bidi(&mut driver),
+            Err(TryOpenStreamError::AtLimit)
+        ));
     }
 }

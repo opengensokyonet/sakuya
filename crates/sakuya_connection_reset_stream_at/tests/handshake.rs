@@ -78,7 +78,10 @@ choices!(
 
 /// A client and a server whose compositions have the reliable stream reset
 /// extension, each announcing `reset_stream_at` or not.
+#[path = "handshake"]
 mod reliable {
+    mod native_set;
+
     use std::cell::Cell;
 
     use sakuya_connection::v1::parameters::UseConfiguredParameters;
