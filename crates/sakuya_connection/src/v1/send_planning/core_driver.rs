@@ -20,11 +20,11 @@ use crate::{
         Choices, CloseCauseOf, SendTypes,
         close::CloseReasonRecord,
         component_events::{
-            ClosePacketChanged, CloseReasonWritten, HandshakeConfirmed, LinkCeilingChanged,
-            SendIntentsChanged,
+            AckPendingChanged, CloseReasonWritten, HandshakeConfirmed, SendIntentsChanged,
         },
         confirmation::HandshakeConfirmation,
         keys::{HandshakeKeys, InitialKeys, OneRttKeys},
+        spaces::driver::PacketNumbers,
         state_choices::{OwnZeroRttKeysOf, StateSide},
     },
 };
@@ -71,7 +71,8 @@ impl ReactionPoint for SendIntentsChanged {
 }
 
 type Planner<T, P> = DriverLinkPathPlannerOf<T, P>;
-type Planners<T, P> = Under<HandshakeConfirmation, At<Planner<T, P>, Mut<Planner<T, P>>>>;
+type PlannersBelow<A, T, P> = Under<A, At<Planner<T, P>, Mut<Planner<T, P>>>>;
+type Planners<T, P> = PlannersBelow<HandshakeConfirmation, T, P>;
 type State<T, P> = HList![
     Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
     Ref<InitialKeys<<T as crate::v1::state_choices::StateMakerChoices>::Crypto>>,
@@ -83,15 +84,16 @@ type State<T, P> = HList![
 ];
 type Refresh<T, P> = Plus<HList![State<T, P>, Planners<T, P>]>;
 
-/// Wake the sender when a sealed close packet has new resend facts.
-pub struct WakeClosingPlanner<T, P>(PhantomData<fn() -> (T, P)>);
+/// Let the sender recheck this link path's changed inputs.
+pub struct WakeLinkPlanner<T, P>(PhantomData<fn() -> (T, P)>);
 
-impl<T, P> Reaction<ClosePacketChanged> for WakeClosingPlanner<T, P>
+impl<T, P, E> Reaction<E> for WakeLinkPlanner<T, P>
 where
     T: Choices,
     P: 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     Planner<T, P>: 'static,
+    E: for<'a> ReactionPoint<Payload<'a> = ()>,
 {
     type Needs = HList![Mut<Planner<T, P>>];
 
@@ -100,11 +102,11 @@ where
     }
 }
 
-/// Wake the planners after a change to published send intents.
+/// Let the affected senders recheck shared inputs.
 pub struct WakeLinkPlanners<T, P>(PhantomData<fn() -> (T, P)>);
 
-/// Wake the planners that use a logical link whose datagram ceiling changed.
-pub struct WakeLinkCeilingPlanners<T, P>(PhantomData<fn() -> (T, P)>);
+/// Wake the planners that use the logical link that changed.
+pub struct WakeLinkEntryPlanners<T, P>(PhantomData<fn() -> (T, P)>);
 
 type PlannersWithLink<T, P> = At<
     HandshakeConfirmation,
@@ -114,12 +116,13 @@ type PlannersWithLink<T, P> = At<
     >,
 >;
 
-impl<T, P> Reaction<LinkCeilingChanged> for WakeLinkCeilingPlanners<T, P>
+impl<T, P, E> Reaction<E> for WakeLinkEntryPlanners<T, P>
 where
     T: Choices,
     P: 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     Planner<T, P>: 'static,
+    E: for<'a> ReactionPoint<Payload<'a> = ()>,
 {
     type Needs = HList![OwnKey<LinkIdOf<T>>, PlannersWithLink<T, P>];
 
@@ -128,6 +131,22 @@ where
             if over == &link {
                 planner.wake();
             }
+        }
+    }
+}
+
+impl<T, P> Reaction<AckPendingChanged> for WakeLinkPlanners<T, P>
+where
+    T: Choices,
+    P: 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    Planner<T, P>: 'static,
+{
+    type Needs = HList![PlannersBelow<PacketNumbers, T, P>];
+
+    fn run<I: Pos>(hlist_pat![mut planners]: View<'_, Self::Needs, I>, _: ()) {
+        for (_, planner) in planners.iter_mut() {
+            planner.wake();
         }
     }
 }
