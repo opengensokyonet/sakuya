@@ -67,7 +67,7 @@ use sakuya_recovery_v1::{
     pmtu::{PmtuPolicy, PmtuProbeFailure},
     receive_journals::ReceivedEcnCounts,
     rtt::{RttEstimator, RttSample, effective_ack_delay},
-    send_journals::{SendJournals, SentPacketState},
+    send_journals::SendJournals,
 };
 use sakuya_wire::parts::{HList, Selector};
 use sakuya_wire_v1::parameters::ParametersOf;
@@ -83,6 +83,7 @@ use sakuya_wire_v1::{
 use snafu::{ResultExt as _, ensure};
 
 mod error;
+mod packets;
 pub use error::AckError;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
@@ -90,12 +91,13 @@ pub mod driver;
 use error::{
     AckWithOldKeysSnafu, RejectedZeroRttPacketAcknowledgedSnafu, UnsentPacketAcknowledgedSnafu,
 };
+use packets::AcknowledgedPackets;
 
 use super::{
     Choices, EventsOf,
     component_events::{AckReceived, CongestionChanged, PmtuConcluded, RttSampled},
     confirmation::HandshakeConfirmation,
-    ecn::{EcnAck, LinkPathEcnState, ack_counts},
+    ecn::{EcnAck, LinkPathEcnState},
     events::{ConnectionEventSink, ConnectionEvents, LostPacket, RecoveryMetrics},
     feedback::LineageFeedback,
     key_phase::KeyPhaseNumbers,
@@ -289,52 +291,24 @@ where
         unreachable!("the space was there above")
     };
     let mut journals = core::mem::take(journals);
-    journals.discard_expired(at);
-    let mut acknowledged = Vec::new();
-    for range in &ranges {
-        acknowledged.extend(journals.take_acknowledged(range));
-    }
-    let newly = |state: &SentPacketState<InstantOf<T>>| matches!(state, SentPacketState::Sent(_));
-    let any_newly = acknowledged.iter().any(|r| newly(&r.state));
-    let eliciting = acknowledged
-        .iter()
-        .any(|r| newly(&r.state) && r.ack_eliciting);
-    // the largest acknowledged packet, if newly acknowledged: the link path
-    // it was sent on and when
-    let largest_sent = acknowledged.iter().find_map(|r| match r.state {
-        SentPacketState::Sent(sent_at) if r.number == largest => {
-            Some((r.link_path.clone(), sent_at))
-        }
-        SentPacketState::Sent(_) | SentPacketState::Sealed | SentPacketState::Lost { .. } => None,
-    });
-    // when the largest acknowledged packet was sent, newly acknowledged or
-    // acknowledged late: the reference of a congestion event of ECN-CE
-    let largest_sent_at = acknowledged.iter().find_map(|r| match r.state {
-        SentPacketState::Sent(sent_at)
-        | SentPacketState::Lost {
-            sent_at: Some(sent_at),
-            ..
-        } if r.number == largest => Some(sent_at),
-        SentPacketState::Sent(_) | SentPacketState::Sealed | SentPacketState::Lost { .. } => None,
-    });
-    // the newly acknowledged marked packets, by packet number: each link
-    // path counts those its loss detection state had
-    let mut newly_marked: Vec<(PacketNumber, EcnMarking)> = acknowledged
-        .iter()
-        .filter(|r| newly(&r.state) && r.ecn != EcnMarking::NotEct)
-        .map(|r| (r.number, r.ecn))
-        .collect();
-    newly_marked.sort_unstable_by_key(|(number, _)| *number);
-    let smallest = ranges.last().map_or(largest, |range| *range.start());
-    let mut ecn_counts = None;
-    let numbers = lineage
-        .get_mut::<PacketNumberSpaces<PacketNumberSpaceState>, In>()
-        .get_mut(space)
-        .map(|numbers| {
-            ecn_counts = ack_counts(numbers, largest, frame.ecn_counts().map(reported_counts));
-            numbers.on_ack(smallest, largest);
-            *numbers
-        });
+    let AcknowledgedPackets {
+        acknowledged,
+        any_newly,
+        eliciting,
+        largest_sent,
+        largest_sent_at,
+        newly_marked,
+        ecn_counts,
+        numbers,
+    } = AcknowledgedPackets::take(
+        &mut journals,
+        lineage
+            .get_mut::<PacketNumberSpaces<PacketNumberSpaceState>, In>()
+            .get_mut(space),
+        frame,
+        &ranges,
+        at,
+    );
     // the counts are of the one link path marking for the space
     let mut ecn_attributed = false;
 
