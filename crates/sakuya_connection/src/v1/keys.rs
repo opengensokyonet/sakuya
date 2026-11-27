@@ -20,6 +20,9 @@
 
 pub(super) mod driver;
 mod early_driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub use early_driver::{BeginZeroRttRetirement, RetireEarlyKeys, begin_zero_rtt_retirement};
 pub(super) mod timer;
 
 use core::fmt;

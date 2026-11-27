@@ -11,7 +11,9 @@ use nitori_driver::{
 };
 use nitori_driver_timer::TimerTable;
 use sakuya_recovery_v1::{
-    packet_number_space::PacketNumberSpaceKind, pto::probe_timeout, rtt::RttEstimator,
+    packet_number_space::PacketNumberSpaceKind,
+    pto::probe_timeout,
+    rtt::{RttEstimate, RttEstimator},
 };
 
 use crate::{
@@ -136,22 +138,14 @@ where
         peer_max_ack_delay: Option<Duration>,
     ) {
         if keys.previous_awaits_deadline() {
-            let peer_max_ack_delay = peer_max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
-            let pto = rtts
-                .iter()
-                .map(|(_, rtt)| {
-                    probe_timeout(
-                        &rtt.0.estimate(),
-                        thresholds.0.granularity(),
-                        PacketNumberSpaceKind::ApplicationData,
-                        peer_max_ack_delay,
-                        0,
-                    )
-                })
-                .max()
-                .unwrap_or_else(|| idle.probe_timeout());
+            let delay = retirement_delay(
+                rtts.iter().map(|(_, rtt)| rtt.0.estimate()),
+                thresholds.0.granularity(),
+                peer_max_ack_delay,
+                idle.probe_timeout(),
+            );
             let now = clock.now();
-            let at = clock.checked_add(now, pto.saturating_mul(3)).unwrap_or(now);
+            let at = clock.checked_add(now, delay).unwrap_or(now);
             keys.set_previous_deadline(at);
         }
         if let Some(at) = keys.previous_deadline() {
@@ -160,4 +154,25 @@ where
             timers.clear(&waker);
         }
     }
+}
+
+pub(super) fn retirement_delay(
+    rtts: impl Iterator<Item = RttEstimate>,
+    granularity: Duration,
+    peer_max_ack_delay: Option<Duration>,
+    fallback: Duration,
+) -> Duration {
+    let peer_max_ack_delay = peer_max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
+    rtts.map(|rtt| {
+        probe_timeout(
+            &rtt,
+            granularity,
+            PacketNumberSpaceKind::ApplicationData,
+            peer_max_ack_delay,
+            0,
+        )
+    })
+    .max()
+    .unwrap_or(fallback)
+    .saturating_mul(3)
 }
