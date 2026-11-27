@@ -57,14 +57,14 @@ use crate::v1::common_choices::CommonSide;
 use core::{ops::RangeInclusive, time::Duration};
 
 use frunk_core::hlist_pat;
-use sakuya_link::{EcnMarking, Link};
+use sakuya_link::Link;
 use sakuya_recovery_v1::{
-    congestion::{CongestionContext, CongestionController, InFlightPacket},
+    congestion::InFlightPacket,
     factory::{LendCongestion, RecoveryFactory},
-    loss::{LossThresholds, loss_delay},
+    loss::LossThresholds,
     loss_detection::{LossDetectionState, Outstanding},
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaceState, PacketNumberSpaces},
-    pmtu::{PmtuPolicy, PmtuProbeFailure},
+    pmtu::PmtuPolicy,
     receive_journals::ReceivedEcnCounts,
     rtt::{RttEstimator, RttSample, effective_ack_delay},
     send_journals::SendJournals,
@@ -82,8 +82,10 @@ use sakuya_wire_v1::{
 };
 use snafu::{ResultExt as _, ensure};
 
+mod congestion;
 mod error;
 mod packets;
+use congestion::{AckCongestionFacts, RecoveryAck, RecoveryAckState};
 pub use error::AckError;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
@@ -97,19 +99,19 @@ use super::{
     Choices, EventsOf,
     component_events::{AckReceived, CongestionChanged, PmtuConcluded, RttSampled},
     confirmation::HandshakeConfirmation,
-    ecn::{EcnAck, LinkPathEcnState},
+    ecn::LinkPathEcnState,
     events::{ConnectionEventSink, ConnectionEvents, LostPacket, RecoveryMetrics},
     feedback::LineageFeedback,
     key_phase::KeyPhaseNumbers,
     key_update::ack_received,
     keys::OneRttKeys,
     link::LinkClone,
-    loss_detection::{LossFacts, declare_lost, hand_back_lost},
+    loss_detection::{LossFacts, hand_back_lost},
     parameters::PeerTransportParameters,
     pto::ProbeTimeout,
     recovery::{
         CongestionPartOf, LinkPathCongestionState, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
-        datagram_size_limits, lend_congestion, peer_max_udp_payload_size, refill,
+        datagram_size_limits, lend_congestion, peer_max_udp_payload_size,
     },
     send::SendTypes,
     send_planning::{ComponentPublishing, HostSendStrategyTypes},
@@ -347,6 +349,14 @@ where
             _ => None,
         })
         .collect();
+    let congestion_facts = AckCongestionFacts {
+        space,
+        largest,
+        largest_sent_at,
+        any_newly,
+        numbers,
+        report_metrics: <EventsOf<T, L> as ConnectionEvents<InstantOf<T>>>::ENABLED,
+    };
     let mut declared = Vec::new();
     for link in links {
         let identifier = L::link_path_identifier(&path, &link);
@@ -372,35 +382,9 @@ where
             ],
              rest| {
                 let detection = detections.get_mut(space)?;
-                detection.discard_expired(at);
-                let mut acked = Vec::new();
-                for range in &ranges {
-                    acked.extend(detection.take_acknowledged(range));
-                }
-                let (mut newly_ect0, mut newly_ect1) = (0u64, 0u64);
-                for packet in &acked {
-                    let Ok(index) = newly_marked.binary_search_by_key(&packet.number, |(n, _)| *n)
-                    else {
-                        continue;
-                    };
-                    match newly_marked[index].1 {
-                        EcnMarking::Ect0 => newly_ect0 += 1,
-                        EcnMarking::Ect1 => newly_ect1 += 1,
-                        EcnMarking::NotEct => {}
-                    }
-                }
-                let ecn_ack = match ecn_counts {
-                    Some(counts) if !ecn_attributed && ecn.marks_for(space) => {
-                        ecn_attributed = true;
-                        Some(EcnAck {
-                            counts,
-                            newly_ect0,
-                            newly_ect1,
-                        })
-                    }
-                    _ => None,
-                };
-                let spurious = detection.take_spuriously_lost_batches(&ranges);
+                let settled = RecoveryAck::take(detection, at, &ranges, &newly_marked);
+                let ecn_counts = ecn_counts.filter(|_| !ecn_attributed && ecn.marks_for(space));
+                ecn_attributed |= ecn_counts.is_some();
                 let mut rtt_sampled = false;
                 if let Some(sent_at) = sample_sent_at {
                     let min = rtt.estimate().min;
@@ -413,7 +397,6 @@ where
                 }
                 let estimate = rtt.estimate();
                 let limits = datagram_size_limits(pmtu.conclusion(), peer_udp, link_limit);
-                let max_datagram_size = limits.max_udp_payload();
                 let facts = LossFacts {
                     now: at,
                     rtt: estimate,
@@ -422,71 +405,28 @@ where
                     limits,
                     rtt_sampled,
                 };
-                let newly_acked = !acked.is_empty();
-                let mut concluded = false;
-                let (batch, window) = lend_congestion::<T, L, B, Jx, Jr, _>(
+                let newly_acked = settled.newly_acked();
+                let newly_marked = settled.newly_marked();
+                let (batch, window, mut concluded) = lend_congestion::<T, L, B, Jx, Jr, _>(
                     &mut *factory,
                     &mut *part,
                     rest,
                     |mut access| {
-                        let context = |bytes_in_flight| CongestionContext {
-                            now: at,
-                            bytes_in_flight,
-                            rtt: estimate,
-                            rtt_sampled,
-                            max_datagram_size,
-                        };
-                        if !spurious.is_empty() {
-                            let context = context(state.bytes_in_flight());
-                            for (loss, packets) in spurious {
-                                access.on_spurious_loss(loss, packets.into_iter(), &context);
-                            }
-                        }
-                        // the ECN counts before losses (Appendix A.7)
-                        if let Some(ecn_ack) = &ecn_ack {
-                            let context = context(state.bytes_in_flight());
-                            ecn.on_ack(ecn_ack, &mut access, largest_sent_at, &context);
-                        }
-                        // Appendix A.7 detects losses only when something is
-                        // newly acknowledged, on every link path of the space
-                        let batch = any_newly.then(|| {
-                            let largest_acked = numbers
-                                .as_ref()
-                                .and_then(PacketNumberSpaceState::largest_acked)
-                                .unwrap_or(largest);
-                            let lost = detection.detect_lost(
-                                at,
-                                largest_acked,
-                                loss_delay(&estimate, &thresholds),
-                                thresholds.packet_threshold(),
-                            );
-                            declare_lost(
-                                space,
-                                lost,
-                                numbers.as_ref(),
-                                &mut *state,
-                                &mut access,
-                                &facts,
-                                |size| {
-                                    concluded |=
-                                        pmtu.on_probe_failed(size, PmtuProbeFailure::Lost, at);
-                                },
-                            )
-                        });
-                        if acked_in_flight(&acked, &mut *state) {
-                            let context = context(state.bytes_in_flight());
-                            access
-                                .on_acked(acked.into_iter().filter_map(in_flight_packet), &context);
-                        }
-                        // what congestion control allows changed anyway
-                        let _refilled = refill(&mut access, at, &estimate, max_datagram_size);
-                        // read only for the events, after the window's last change
-                        let window = <EventsOf<T, L> as ConnectionEvents<InstantOf<T>>>::ENABLED
-                            .then(|| access.window());
-                        (batch, window)
+                        settled.settle::<T::Link>(
+                            RecoveryAckState {
+                                state: &mut *state,
+                                detection,
+                                pmtu: &mut *pmtu,
+                                ecn: &mut *ecn,
+                            },
+                            &mut access,
+                            &facts,
+                            &congestion_facts,
+                            ecn_counts,
+                        )
                     },
                 );
-                ecn.on_acknowledged(space, newly_ect0 + newly_ect1);
+                ecn.on_acknowledged(space, newly_marked);
                 if batch.as_ref().is_some_and(|batch| batch.persistent) {
                     rtt.on_persistent_congestion();
                 }
