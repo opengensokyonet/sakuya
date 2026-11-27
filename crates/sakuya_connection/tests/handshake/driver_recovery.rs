@@ -496,8 +496,13 @@ mod probe_timeout {
     struct DriverChoices;
     nitori_driver::composition!(impl for DriverChoices: Root, Parts, TestClock, ConnectionPriority);
 
-    #[test]
-    fn a_queued_probe_timeout_rechecks_the_deadline_after_receive() {
+    #[cfg(feature = "test-util")]
+    #[path = "zero_rtt_rejection.rs"]
+    mod zero_rtt_rejection;
+
+    type RecoveryAddress = KeyAddress<Root, RecoveryNode>;
+
+    fn client_with_recovery() -> (Driver<DriverChoices>, TestLinkId, RecoveryAddress) {
         common::reset_links();
         advance_to(ms(0));
         let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
@@ -551,7 +556,7 @@ mod probe_timeout {
                         path: SoleLogicalPath,
                         link: link.clone(),
                         start: LinkPathStart {
-                            link: Some(TestLink(link)),
+                            link: Some(TestLink(link.clone())),
                             role: LinkPathRole::Active,
                             peer_switched_local_id: false,
                         },
@@ -567,6 +572,12 @@ mod probe_timeout {
             .unwrap()
             .unwrap();
 
+        (driver, link, recovery)
+    }
+
+    #[test]
+    fn a_queued_probe_timeout_rechecks_the_deadline_after_receive() {
+        let (mut driver, _, recovery) = client_with_recovery();
         let outer = Outer::new();
         assert!(outer.poll(&mut driver).is_pending());
         type Read = HList![Ref<Pto>, Ref<Timers>, WakerOf<Pto>];

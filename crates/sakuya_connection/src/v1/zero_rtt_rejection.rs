@@ -90,6 +90,8 @@ use crate::{
     take::{GetAt, OptionalRefs, TakeEach},
 };
 
+pub(super) mod driver;
+
 /// Whether the server rejected this client's 0-RTT, as a logical path
 /// keeps it (`ZeroRttRejection`); see the [module documentation](self).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

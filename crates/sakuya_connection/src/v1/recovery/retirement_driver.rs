@@ -26,7 +26,7 @@ use crate::{
         ecn::LinkPathEcnState,
         link::LinkClone,
         loss_detection::{driver::RecoveryLossDetection, timer::LossTimeChanged},
-        pto::ProbeTimeout,
+        pto::{ProbeTimeout, driver::ProbeTimeoutInputsChanged},
         spaces::retirement_driver::RetiringSpace,
     },
 };
@@ -46,6 +46,13 @@ pub struct RetireRecoverySpace;
 
 impl ReactionPoint for RetireRecoverySpace {
     type Payload<'a> = (RetiringSpace, RecoveryPeerLimits);
+}
+
+#[derive(Numbered)]
+pub struct RemoveRejectedEarlyData;
+
+impl ReactionPoint for RemoveRejectedEarlyData {
+    type Payload<'a> = RecoveryPeerLimits;
 }
 
 pub struct RemoveRecoverySpace<T, P, S, Ls> {
@@ -68,6 +75,17 @@ type Remove<T, P> = HList![
     ]>>,
 ];
 
+type RemovePackets<T, P> = Plus<
+    HList![
+        Remove<T, P>, Cap<LossTimeChanged>, Cap<CongestionDeadlineChanged>, Cap<CongestionChanged>,
+    ],
+>;
+
+enum Removal {
+    Retired(RetiringSpace),
+    RejectedEarlyData,
+}
+
 impl<T, P, S, Ls> Reaction<RetireRecoverySpace> for RemoveRecoverySpace<T, P, S, Ls>
 where
     T: Choices,
@@ -82,18 +100,60 @@ where
             LossState = Ls,
         >,
 {
-    type Needs = Plus<
-        HList![
-            Remove<T, P>,
-            Cap<LossTimeChanged>,
-            Cap<CongestionDeadlineChanged>,
-            Cap<CongestionChanged>,
-        ],
-    >;
+    type Needs = RemovePackets<T, P>;
 
     fn run<I: Pos>(
-        mut needs: View<'_, Self::Needs, I>,
+        needs: View<'_, Self::Needs, I>,
         (space, peer): (RetiringSpace, RecoveryPeerLimits),
+    ) {
+        Self::remove(needs, Removal::Retired(space), peer);
+    }
+}
+
+impl<T, P, S, Ls> Reaction<RemoveRejectedEarlyData> for RemoveRecoverySpace<T, P, S, Ls>
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    S: 'static,
+    Ls: 'static,
+    RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
+            InstantOf<T>,
+            OthersOf<'a, T, P>,
+            Part = CongestionPartOf<T, P>,
+            SentState = S,
+            LossState = Ls,
+        >,
+{
+    type Needs = Plus<HList![RemovePackets<T, P>, Cap<ProbeTimeoutInputsChanged>]>;
+
+    fn run<I: Pos>(mut needs: View<'_, Self::Needs, I>, peer: RecoveryPeerLimits) {
+        Self::remove(
+            needs.take::<RemovePackets<T, P>, _>(),
+            Removal::RejectedEarlyData,
+            peer,
+        );
+        needs.take::<Cap<ProbeTimeoutInputsChanged>, _>().fire(peer);
+    }
+}
+
+impl<T, P, S, Ls> RemoveRecoverySpace<T, P, S, Ls>
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    S: 'static,
+    Ls: 'static,
+    RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
+            InstantOf<T>,
+            OthersOf<'a, T, P>,
+            Part = CongestionPartOf<T, P>,
+            SentState = S,
+            LossState = Ls,
+        >,
+{
+    fn remove<I: Pos>(
+        mut needs: View<'_, RemovePackets<T, P>, I>,
+        cause: Removal,
+        peer: RecoveryPeerLimits,
     ) {
         let changed = {
             let hlist_pat![
@@ -107,11 +167,22 @@ where
                 clock,
                 links
             ] = needs.take::<Remove<T, P>, _>();
-            let Some(mut detection) = space.take(&mut losses.0) else {
-                return;
+            let mut retired;
+            let detection = match cause {
+                Removal::Retired(space) => {
+                    let Some(detection) = space.take(&mut losses.0) else {
+                        return;
+                    };
+                    pto.reset_backoff();
+                    ecn.on_space_retired(space.kind());
+                    retired = detection;
+                    &mut retired
+                }
+                Removal::RejectedEarlyData => {
+                    ecn.on_zero_rtt_rejected();
+                    &mut losses.0.application_data
+                }
             };
-            pto.reset_backoff();
-            ecn.on_space_retired(space.kind());
             let removed: Vec<_> = detection
                 .take_all()
                 .filter_map(|packet| {

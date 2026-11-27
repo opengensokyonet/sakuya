@@ -51,6 +51,7 @@ use super::{
     component_events::{
         AmplificationCreditChanged, CloseReasonWritten, HandshakeConfirmed, KeysDiscarded,
         KeysInstalled, PathValidationConcluded, PeerTransportParametersKnown, SendIntentsChanged,
+        ZeroRttRejected,
         level::{Handshake, Initial, OneRtt, ZeroRtt},
     },
     confirmation::HandshakeConfirmation,
@@ -116,7 +117,7 @@ use super::{
         feedback_driver::{PrepareProbeDatagrams, ReturnEndingLink, ReturnTimedLosses},
         pacing_driver::{CongestionDeadlineChanged, CongestionTimer, RefreshCongestionTimer},
         pmtu_driver::{PmtuDeadlineChanged, StartPmtuTimer},
-        retirement_driver::{RemoveRecoverySpace, RetireRecoverySpace},
+        retirement_driver::{RemoveRecoverySpace, RemoveRejectedEarlyData, RetireRecoverySpace},
         timeout_driver::{
             LossTimeExpired, ProbeRequested, RecoverTimedOutPath, RecoveryPeerLimits,
             RefreshTimersFromPeer, TimedPacketsLost,
@@ -139,7 +140,10 @@ use super::{
     },
     state_choices::{CryptoReceiveBufferOf, CryptoSendBufferOf, OwnZeroRttKeysOf, StateSide},
     streams::StreamSetConfig,
-    zero_rtt_rejection::ZeroRttRejection,
+    zero_rtt_rejection::{
+        ZeroRttRejection,
+        driver::{RejectConnectionEarlyData, RejectEarlyPackets, RejectPathEarlyData},
+    },
 };
 
 impl<T, P, L> ConnectionPart<T, P, L> for Part
@@ -229,6 +233,7 @@ where
                 ReactsTo<CloseReasonWritten, CancelHandshake>,
                 ReactsTo<CloseReasonWritten, ReleaseExporter<ExporterOf<T>>>,
                 ReactsTo<CloseReasonWritten, ReportCloseReason<T, P>>,
+                ReactsTo<ZeroRttRejected, RejectConnectionEarlyData>,
                 ReactsTo<NodeStarted<kind::Connection<T, P>>, RefreshSendStrategy<T, P>>,
                 ReactsTo<SendKeysChanged, RefreshSendStrategy<T, P>>,
                 ReactsTo<HandshakeConfirmed, DiscardHandshake<T, P>>,
@@ -276,6 +281,7 @@ where
                 ReactsTo<NodeStarted<kind::LogicalPath<T, P>>, RefreshConnectionIdTimer<T>>,
                 ReactsTo<ConnectionIdDeadlinesChanged, RefreshConnectionIdTimer<T>>,
                 ReactsTo<RetirePathSpace, RemovePathSpace<T, P>>,
+                ReactsTo<RejectPathEarlyData, RejectEarlyPackets<T, P>>,
             ],
         >,
         Share<
@@ -331,6 +337,7 @@ where
                 ReactsTo<ProbeRequested<InstantOf<T>>, PrepareProbeDatagrams<T, P>>,
                 ReactsTo<ProbeTimeoutInputsChanged, RefreshProbeTimeout<T, P>>,
                 ReactsTo<RetireRecoverySpace, RemoveRecoverySpace<T, P, SentStateOf<T, P>, LossStateOf<T, P>>>,
+                ReactsTo<RemoveRejectedEarlyData, RemoveRecoverySpace<T, P, SentStateOf<T, P>, LossStateOf<T, P>>>,
             ],
         >,
     ];
