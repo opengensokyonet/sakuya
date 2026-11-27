@@ -326,11 +326,6 @@ mod authenticated_initial {
 
     impl Contribute<FrameReceivers> for ObserveFrames {
         type Needs = HNil;
-        type Piece<'t> = Self;
-
-        fn assemble<'t, I: Pos>(_: View<'t, HNil, I>) -> Self::Piece<'t> {
-            Self
-        }
     }
 
     impl
@@ -341,8 +336,8 @@ mod authenticated_initial {
             Result<(), ConnectionErrorOf<ProtocolParts>>,
         > for ObserveFrames
     {
-        fn dispatch_run(
-            &mut self,
+        fn dispatch_run<J: Pos>(
+            _: View<'_, Self::Needs, J>,
             run: FrameRun<Bytes>,
             (packet, closing): (&ObservedPacket, bool),
         ) -> Result<(), ConnectionErrorOf<ProtocolParts>> {

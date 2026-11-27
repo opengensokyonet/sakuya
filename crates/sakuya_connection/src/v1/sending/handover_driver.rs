@@ -4,7 +4,7 @@ use frunk_core::{HList, hlist_pat};
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
     call::{CallFamily, CallKind, Composition, LoanHost, LoanNeeds},
-    capability::{DispatchSum, PieceList, PiecesOf},
+    capability::{ContributionNeeds, DispatchSum},
     need::{At, Clock, EmptyPos, Members, Mut, Need, OwnKey, Plus, Ref, Under},
 };
 use sakuya_link::Link;
@@ -13,9 +13,8 @@ use sakuya_wire_v1::connection_id::ConnectionId;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback},
+    feedback::{FeedbackRunOf, FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback},
     kind::{self, ConnectionPriority},
-    part::ProtocolContributions,
     role::LinkPathRole,
     share::LogicalPathKeys,
     v1::{
@@ -69,7 +68,8 @@ pub async fn handover_batch<W, T, P, S, Ls, Rest>(
     sealed_after_retry: Option<ConnectionId>,
 ) where
     W: CallFamily<K = kind::LinkPath<T, P>>,
-    <W as CallFamily>::Q: Composition<Priority = ConnectionPriority> + PieceList<FrameFeedback>,
+    <W as CallFamily>::Q:
+        Composition<Priority = ConnectionPriority> + ContributionNeeds<FrameFeedback>,
     <W as CallFamily>::C: CallKind<
             <W as CallFamily>::Q,
             <W as CallFamily>::K,
@@ -88,14 +88,11 @@ pub async fn handover_batch<W, T, P, S, Ls, Rest>(
             SentState = S,
             LossState = Ls,
         >,
-    for<'a, 's> PiecesOf<'a, <W as CallFamily>::Q, FrameFeedback>: ProtocolContributions<
-            P,
-            Protocol: DispatchSum<
-                FrameFeedback,
-                SummaryFeedback<'s, FeedbackSummaryOf<T, P>>,
-                (InstantOf<T>, PacketNumberSpaceKind),
-                (),
-            >,
+    <W as CallFamily>::Q: for<'s> DispatchSum<
+            FrameFeedback,
+            FeedbackRunOf<'s, FeedbackSummaryOf<T, P>>,
+            (InstantOf<T>, PacketNumberSpaceKind),
+            (),
         >,
 {
     let Some(link) = host.with(|mut driver| {

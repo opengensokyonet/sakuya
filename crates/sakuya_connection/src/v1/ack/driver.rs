@@ -4,7 +4,7 @@ use core::ops::RangeInclusive;
 
 use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
-    capability::{Contributed, DispatchSum, PieceList, PiecesOf},
+    capability::{Contributed, ContributionNeeds, DispatchSum},
     need::{At, Cap, EmptyPos, Mut, OneAtATime, OwnKey, Plus, Pos, Ref, Under, View},
 };
 use sakuya_link::EcnMarking;
@@ -27,8 +27,9 @@ use snafu::ResultExt as _;
 use crate::{
     clock::{InstantOf, LinkIdOf},
     dispatch::DispatchFacts,
-    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback},
-    part::ProtocolContributions,
+    feedback::{
+        FeedbackRunOf, FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback,
+    },
     role::LinkPathRole,
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     v1::{
@@ -152,7 +153,7 @@ where
     TransportParameterSlots<P>: Selector<Option<AckDelayExponent>, Ide> + 'static,
     EventsOf<T, P>: 'static,
     FeedbackSummaryOf<T, P>: 'static,
-    Q: PieceList<FrameFeedback> + 'static,
+    Q: ContributionNeeds<FrameFeedback> + 'static,
     S: 'static,
     Ls: Clone + 'static,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
@@ -162,17 +163,14 @@ where
             SentState = S,
             LossState = Ls,
         >,
-    for<'t, 's> PiecesOf<'t, Q, FrameFeedback>: ProtocolContributions<
-            P,
-            Protocol: DispatchSum<
-                FrameFeedback,
-                SummaryFeedback<'s, FeedbackSummaryOf<T, P>>,
-                (
-                    InstantOf<T>,
-                    sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind,
-                ),
-                (),
-            >,
+    Q: for<'s> DispatchSum<
+            FrameFeedback,
+            FeedbackRunOf<'s, FeedbackSummaryOf<T, P>>,
+            (
+                InstantOf<T>,
+                sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind,
+            ),
+            (),
         >,
 {
     let Some(ranges) =
@@ -238,18 +236,17 @@ where
             }
         });
     {
-        let mut feedback =
-            <_ as ProtocolContributions<P>>::into_protocol(needs.take::<Feedback<Q>, _>());
+        let mut feedback = needs.take::<Feedback<Q>, _>();
         for record in packets.acknowledged {
             for summary in record.summaries {
-                feedback.dispatch_sum(SummaryFeedback::Delivered(summary), (at, space));
+                feedback.dispatch_sum(SummaryFeedback::Delivered(summary).into_run(), (at, space));
             }
         }
     }
     for loss in deferred {
         let (lost_sizes, marked) = {
-            let hlist_pat![journals, feedback] = needs.take::<ReturnLosses<T, P, Q>, _>();
-            let mut feedback = <_ as ProtocolContributions<P>>::into_protocol(feedback);
+            let hlist_pat![journals, mut feedback] = needs.take::<ReturnLosses<T, P, Q>, _>();
+
             let journal = journals
                 .0
                 .get_mut(space)
@@ -266,7 +263,8 @@ where
                 }
                 if !record.content_handed_back {
                     for summary in &record.summaries {
-                        feedback.dispatch_sum(SummaryFeedback::Lost(summary), (at, space));
+                        feedback
+                            .dispatch_sum(SummaryFeedback::Lost(summary).into_run(), (at, space));
                     }
                 }
             }

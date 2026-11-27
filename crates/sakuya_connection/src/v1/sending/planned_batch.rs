@@ -4,7 +4,7 @@ use core::task::{Context, Poll};
 
 use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
-    capability::{Contributed, EachPiece, PieceList, PiecesOf},
+    capability::{Contributed, ContributionNeeds, EachPart},
     id::Numbered,
     need::{Cap, Clock, EmptyPos, Mut, Plus, PlusView, Pos, Ref},
 };
@@ -19,7 +19,6 @@ use crate::{
         HandshakePacket, InitialPacket, OneRttPacket, OneRttProbePacket, PartsFrameSources,
         SettlingProbePacket, ZeroRttPacket, driver::FrameWriters,
     },
-    part::ProtocolContributions,
     role::LinkPathRole,
     send_strategy::{
         DatagramLimits, DriverContent, FrameSourceSet, Observe, PacketOverheads, PlannedDatagram,
@@ -81,15 +80,9 @@ where
     <T::Side as Side>::Own: Numbered,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     FeedbackSummaryOf<T, P>: InjectSummary<PaddingSummary, Padding> + 'static,
-    Q: PieceList<DriverContents> + PieceList<FrameWriters> + 'static,
-    for<'a> PiecesOf<'a, Q, DriverContents>: EachPiece<
-            DriverContents,
-            DriverContent<<SendTypes<T, P> as SendStrategyTypes>::SendIntents>,
-        >,
-    for<'f, 'e> PiecesOf<'f, Q, FrameWriters>: ProtocolContributions<
-            P,
-            Protocol: WriteDatagram<T, P, PacketSent<'e, EventsOf<T, P>, InstantOf<T>, P>>,
-        >,
+    Q: ContributionNeeds<DriverContents> + ContributionNeeds<FrameWriters> + 'static,
+    Q: EachPart<DriverContents, DriverContent<<SendTypes<T, P> as SendStrategyTypes>::SendIntents>>,
+    Q: for<'e> WriteDatagram<T, P, PacketSent<'e, EventsOf<T, P>, InstantOf<T>, P>>,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
             InstantOf<T>,
             OthersOf<'a, T, P>,

@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
-    capability::{Contributed, EachPiece, PieceList, PiecesOf},
+    capability::{Contributed, ContributionNeeds, EachPart},
     component::{ArgsOf, Build, Component, ComponentView, EndCause, Part as DriverPart, PartList},
     id::Numbered,
     need::{Cap, Mut, Plus, Pos, Ref, View},
@@ -142,9 +142,8 @@ where
         + 'static,
     O: DriverPart<L>,
     L: PartList<L> + DriverComposition,
-    L::Composition: PieceList<ReadersOf<P>>,
-    for<'a, 's> PiecesOf<'a, L::Composition, ReadersOf<P>>:
-        EachPiece<ReadersOf<P>, ReadingOf<'s, P>>,
+    L::Composition: ContributionNeeds<ReadersOf<P>>,
+    L::Composition: for<'s> EachPart<ReadersOf<P>, ReadingOf<'s, P>>,
     TransportParameterSlots<P>: FlowControlParameterSlots<Peer> + 'static,
     StreamSetFamilyOf<T>:
         ComponentIntake<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>, Intent>,

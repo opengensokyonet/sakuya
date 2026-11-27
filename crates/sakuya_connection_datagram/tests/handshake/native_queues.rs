@@ -170,10 +170,7 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
 #[test]
 fn the_native_driver_writes_each_parts_local_parameters_once() {
     use nitori_driver::capability::Contributed;
-    use sakuya_connection::{
-        part::ProtocolContributions,
-        v1::parameters::{LocalParameterWriters, WriteLocalParameters},
-    };
+    use sakuya_connection::v1::parameters::{LocalParameterWriters, WriteLocalParameters};
     use sakuya_wire_v1::transport_parameters::integer::InitialMaxData;
 
     let _: fn() -> Binding = queue_binding;
@@ -192,8 +189,7 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
     let write = |driver: &mut Driver<NativeChoices>| {
         driver
             .operate::<Root, Writers, _, _, _>(&KeyAddress::here(), |hlist_pat![writers]| {
-                let writers = <_ as ProtocolContributions<ProtocolParts>>::into_protocol(writers);
-                WriteLocalParameters::<ProtocolParts>::write_parameters(writers)
+                <NativeChoices as WriteLocalParameters<ProtocolParts>>::write_parameters(writers)
             })
             .unwrap()
             .expect("the root exists")
@@ -216,7 +212,7 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
 
 #[test]
 fn the_native_server_rejects_early_data_if_its_datagram_limit_fell() {
-    use nitori_driver::capability::{Contributed, EachPiece};
+    use nitori_driver::capability::Contributed;
     use sakuya_connection::v1::parameters::{LocalParameterResumers, ResumingParameters};
     use sakuya_wire_v1::transport_parameters::{
         TransportParameters, codec::write_transport_parameters,
@@ -245,7 +241,7 @@ fn the_native_server_rejects_early_data_if_its_datagram_limit_fell() {
         let accepted = driver
             .operate::<Root, Resumers, _, _, _>(&KeyAddress::here(), |hlist_pat![mut resumers]| {
                 let mut resuming = ResumingParameters::new(&remembered, None);
-                resumers.each_piece(&mut resuming);
+                resumers.each_part(&mut resuming);
                 resuming.accepted()
             })
             .unwrap()

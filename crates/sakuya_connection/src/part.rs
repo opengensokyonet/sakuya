@@ -74,38 +74,3 @@ where
 {
     type Composition = <HCons<T, Tail> as DriverComposition>::Composition;
 }
-
-/// Keep the contributions of the protocol parts in their original order.
-///
-/// Driver parts end in a timer part, which contributes `()` to families
-/// defined by the protocol. When the wire set supplies one branch per
-/// protocol part, remove that one additional piece. A protocol part that
-/// contributes `()` keeps its position.
-pub trait ProtocolContributions<P>: Sized {
-    /// The pieces at the positions of the protocol parts.
-    type Protocol;
-
-    /// Take the protocol's pieces from the driver contribution list.
-    fn into_protocol(self) -> Self::Protocol;
-}
-
-impl ProtocolContributions<HNil> for HCons<(), HNil> {
-    type Protocol = HNil;
-
-    fn into_protocol(self) -> Self::Protocol {
-        HNil
-    }
-}
-
-impl<O, Ps, H, Tail: ProtocolContributions<Ps>> ProtocolContributions<HCons<O, Ps>>
-    for HCons<H, Tail>
-{
-    type Protocol = HCons<H, Tail::Protocol>;
-
-    fn into_protocol(self) -> Self::Protocol {
-        HCons {
-            head: self.head,
-            tail: self.tail.into_protocol(),
-        }
-    }
-}

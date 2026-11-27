@@ -20,7 +20,7 @@ use kasen_handshake::{
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
     call::{CallFamily, CallKind, Composition, LoanHost, LoanNeeds},
-    capability::{Contributed, EachPiece, PieceList, PiecesOf},
+    capability::{Contributed, ContributionNeeds, EachPart},
     need::{Cap, Clock, Mut, Ref, Requests},
     request::NodeRequest,
     structure::KeyAddress,
@@ -40,7 +40,6 @@ use crate::{
     clock::{ConnectionChoices, InstantOf},
     error::{ConnectionErrorOf, TransportParameterValueErrorsOf},
     kind,
-    part::ProtocolContributions,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, FindPartStart, part_start},
     v1::{
@@ -121,7 +120,9 @@ impl<W, T, P, Q, I, Ja, Ti, Iu, Ia, Target> ServerTransport<Target>
 where
     W: CallFamily<Q = Q>,
     W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<T, Rest<T, P, Q, Ti>>>,
-    Q: Composition + PieceList<LocalParameterWriters> + PieceList<LocalParameterResumers>,
+    Q: Composition
+        + ContributionNeeds<LocalParameterWriters>
+        + ContributionNeeds<LocalParameterResumers>,
     T: Choices,
     Ti: 'static,
     Iu: 'static,
@@ -133,10 +134,8 @@ where
         + Selector<Option<MaxUdpPayloadSize>, Iu>
         + Selector<Option<MaxAckDelay>, Ia>
         + 'static,
-    for<'t> PiecesOf<'t, Q, LocalParameterWriters>:
-        ProtocolContributions<P, Protocol: WriteLocalParameters<P>>,
-    for<'t, 's> PiecesOf<'t, Q, LocalParameterResumers>:
-        EachPiece<LocalParameterResumers, ResumingParameters<'s>>,
+    Q: WriteLocalParameters<P>,
+    Q: for<'s> EachPart<LocalParameterResumers, ResumingParameters<'s>>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {
     type Error = ConnectionErrorOf<P>;
@@ -176,7 +175,7 @@ where
                     &resumed.resumable.transport_parameters,
                     selected.application_protocol.as_ref(),
                 );
-                needs.take::<Resumers<Q>, _>().each_piece(&mut resuming);
+                needs.take::<Resumers<Q>, _>().each_part(&mut resuming);
                 resuming.accepted()
             });
             let sent_v1 = {
@@ -185,9 +184,7 @@ where
                     server_parameters(settled, *first, *destination)
                 })
             };
-            let (local, sent_parts) =
-                <_ as ProtocolContributions<P>>::into_protocol(needs.take::<Writers<Q>, _>())
-                    .write_parameters();
+            let (local, sent_parts) = Q::write_parameters(needs.take::<Writers<Q>, _>());
             if sent_v1.is_some() || sent_parts.is_some() {
                 needs
                     .take::<Cap<LocalTransportParametersSent>, _>()
@@ -217,8 +214,8 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
 ) where
     W: CallFamily<C = RunServerHandshake<T, P, I, Ja, Ti, Iu, Ia>, K = kind::Connection<T, P>>,
     <W as CallFamily>::Q: Composition<Priority = kind::ConnectionPriority>
-        + PieceList<LocalParameterWriters>
-        + PieceList<LocalParameterResumers>,
+        + ContributionNeeds<LocalParameterWriters>
+        + ContributionNeeds<LocalParameterResumers>,
     T: Choices,
     Tls<T>: ServerHandshakeSteps<
             AlertError = <T::Side as CommonSide>::AlertError,
@@ -244,10 +241,8 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
         + Selector<Option<MaxUdpPayloadSize>, Iu>
         + Selector<Option<MaxAckDelay>, Ia>
         + 'static,
-    for<'t> PiecesOf<'t, <W as CallFamily>::Q, LocalParameterWriters>:
-        ProtocolContributions<P, Protocol: WriteLocalParameters<P>>,
-    for<'t, 's> PiecesOf<'t, <W as CallFamily>::Q, LocalParameterResumers>:
-        EachPiece<LocalParameterResumers, ResumingParameters<'s>>,
+    <W as CallFamily>::Q: WriteLocalParameters<P>,
+    <W as CallFamily>::Q: for<'s> EachPart<LocalParameterResumers, ResumingParameters<'s>>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {
     type Engine<W, T, P, I, Ja, Ti, Iu, Ia> =
@@ -335,8 +330,8 @@ impl<Q, T, P, I, Ja, Ti, Iu, Ia> CallKind<Q, kind::Connection<T, P>>
     for RunServerHandshake<T, P, I, Ja, Ti, Iu, Ia>
 where
     Q: Composition<Priority = kind::ConnectionPriority>
-        + PieceList<LocalParameterWriters>
-        + PieceList<LocalParameterResumers>,
+        + ContributionNeeds<LocalParameterWriters>
+        + ContributionNeeds<LocalParameterResumers>,
     T: Choices,
     Tls<T>: ServerHandshakeSteps<
             AlertError = <T::Side as CommonSide>::AlertError,

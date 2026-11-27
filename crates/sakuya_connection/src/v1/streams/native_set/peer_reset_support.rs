@@ -3,8 +3,9 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    capability::{EachPiece, EachRun},
+    capability::{ContributedView, EachPart},
     id::Numbered,
+    need::Pos,
 };
 use sakuya_stream_sets::resets::{StreamResets, StreamResetsOfParts};
 use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
@@ -21,46 +22,36 @@ impl<S, R> Numbered for PeerResetSupportReaders<S, R> {
     type Number = <number::PeerResetSupportReaders as Numbered>::Number;
 }
 
-/// A protocol part's reader of the stream set's peer reset support `R`.
-pub struct PeerResetSupportReader<S, R>(fn(&S, &mut R));
-
-impl<S, R> PeerResetSupportReader<S, R> {
-    /// Make a reader of the peer's reset support.
-    pub const fn new(read: fn(&S, &mut R)) -> Self {
-        Self(read)
-    }
-}
-
 type PeerSupportOf<P> = <StreamResetsOfParts<P> as StreamResets>::PeerSupport;
 pub(super) type ReadersOf<P> =
     PeerResetSupportReaders<TransportParameterSlots<P>, PeerSupportOf<P>>;
 pub(super) type ReadingOf<'a, P> =
     ReadingPeerResetSupport<'a, TransportParameterSlots<P>, PeerSupportOf<P>>;
 
-pub(super) struct ReadingPeerResetSupport<'a, S, R> {
+/// The peer's parameter slots and the reset support being collected.
+pub struct ReadingPeerResetSupport<'a, S, R> {
     slots: &'a S,
     support: R,
 }
 
-impl<S, R> EachRun<PeerResetSupportReaders<S, R>, ReadingPeerResetSupport<'_, S, R>>
-    for PeerResetSupportReader<S, R>
-{
-    fn each_run(&mut self, reading: &mut ReadingPeerResetSupport<'_, S, R>) {
-        (self.0)(reading.slots, &mut reading.support);
+impl<S, R> ReadingPeerResetSupport<'_, S, R> {
+    /// Read this part's parameters into the collected reset support.
+    pub fn read(&mut self, read: impl FnOnce(&S, &mut R)) {
+        read(self.slots, &mut self.support);
     }
 }
 
-pub(super) fn read_peer_reset_support<S, R: Default>(
-    mut readers: impl for<'a> EachPiece<
-        PeerResetSupportReaders<S, R>,
-        ReadingPeerResetSupport<'a, S, R>,
-    >,
+pub(super) fn read_peer_reset_support<S, R: Default, Q>(
+    mut readers: ContributedView<'_, PeerResetSupportReaders<S, R>, Q, impl Pos>,
     slots: &S,
-) -> R {
+) -> R
+where
+    Q: for<'a> EachPart<PeerResetSupportReaders<S, R>, ReadingPeerResetSupport<'a, S, R>>,
+{
     let mut reading = ReadingPeerResetSupport {
         slots,
         support: R::default(),
     };
-    readers.each_piece(&mut reading);
+    readers.each_part(&mut reading);
     reading.support
 }

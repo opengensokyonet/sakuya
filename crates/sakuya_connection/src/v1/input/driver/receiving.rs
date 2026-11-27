@@ -5,7 +5,7 @@ use frunk_core::{HList, coproduct::CoproductSelector};
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
     call::{CallFamily, CallKind, Composition, LoanHost, LoanNeeds},
-    capability::{DispatchSum, PieceList, PiecesOf},
+    capability::{ContributionNeeds, DispatchSum},
     id::Numbered,
     need::{Clock, Mut, OwnKey, Plus, PlusView, Pos},
 };
@@ -26,9 +26,8 @@ use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     dispatch::{DispatchFacts, FrameFieldsErrors, FrameReceivers},
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback},
+    feedback::{FeedbackRunOf, FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback},
     kind::{ConnectionPriority, LogicalPath},
-    part::ProtocolContributions,
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
@@ -105,8 +104,8 @@ pub async fn receive_path<W, T, P, Ie, Ik, D>(host: &mut impl LentAccess<Family 
 where
     W: CallFamily<K = LogicalPath<T, P>>,
     <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>
-        + PieceList<FrameReceivers>
-        + PieceList<FrameFeedback>,
+        + ContributionNeeds<FrameReceivers>
+        + ContributionNeeds<FrameFeedback>,
     <W as CallFamily>::C: CallKind<
             <W as CallFamily>::Q,
             <W as CallFamily>::K,
@@ -132,26 +131,20 @@ where
     P::Kind: CoproductSelector<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, Ie>,
     PartSlots<Part>: Selector<Option<DisableActiveMigration>, D>,
-    for<'a, 'b> PiecesOf<'a, <W as CallFamily>::Q, FrameReceivers>: ProtocolContributions<
-            P,
-            Protocol: DispatchSum<
-                FrameReceivers,
-                <P as FrameSet>::Run<Bytes>,
-                (
-                    &'b DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
-                    bool,
-                ),
-                Result<(), ConnectionErrorOf<P>>,
-            >,
+    <W as CallFamily>::Q: for<'b> DispatchSum<
+            FrameReceivers,
+            <P as FrameSet>::Run<Bytes>,
+            (
+                &'b DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
+                bool,
+            ),
+            Result<(), ConnectionErrorOf<P>>,
         >,
-    for<'a, 's> PiecesOf<'a, <W as CallFamily>::Q, FrameFeedback>: ProtocolContributions<
-            P,
-            Protocol: DispatchSum<
-                FrameFeedback,
-                SummaryFeedback<'s, FeedbackSummaryOf<T, P>>,
-                (InstantOf<T>, PacketNumberSpaceKind),
-                (),
-            >,
+    <W as CallFamily>::Q: for<'s> DispatchSum<
+            FrameFeedback,
+            FeedbackRunOf<'s, FeedbackSummaryOf<T, P>>,
+            (InstantOf<T>, PacketNumberSpaceKind),
+            (),
         >,
 {
     loop {
@@ -325,7 +318,7 @@ where
         + FeedbackSummariesOf
         + 'static,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
-    Q: PieceList<FrameReceivers> + PieceList<FrameFeedback> + 'static,
+    Q: ContributionNeeds<FrameReceivers> + ContributionNeeds<FrameFeedback> + 'static,
     FeedbackSummaryOf<T, P>: 'static,
     <T::Side as Side>::Own: Numbered,
     <T::Side as StateSide>::NewTokens: Numbered + NewTokenIssuance<<T::Link as Link>::Peer>,

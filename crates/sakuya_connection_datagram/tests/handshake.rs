@@ -201,7 +201,7 @@ mod locked_datagram {
         use core::marker::PhantomData;
         use frunk_core::{hlist, hlist_pat};
         use nitori_driver::{
-            capability::{Contribute, Contributed, DispatchRun, DispatchSum, PartContribution},
+            capability::{Contribute, Contributed, DispatchRun, PartContribution},
             driver::Driver,
             need::{Pos, Ref, View},
             structure::KeyAddress,
@@ -209,7 +209,7 @@ mod locked_datagram {
         use sakuya_connection::{
             dispatch::FrameReceivers,
             kind::{Connection, ConnectionPriority},
-            part::{DriverPart, DriverPartsOf, ProtocolContributions},
+            part::{DriverPart, DriverPartsOf},
             v1::parameters::LocalTransportParameters,
         };
         use sakuya_wire_datagram::DatagramFrame;
@@ -253,30 +253,28 @@ mod locked_datagram {
 
         impl Contribute<FrameReceivers> for ObserveDatagram {
             type Needs = HNil;
-            type Piece<'t> = Self;
-
-            fn assemble<'t, I: Pos>(_: View<'t, HNil, I>) -> Self::Piece<'t> {
-                Self
-            }
         }
 
         impl DispatchRun<FrameReceivers, DatagramFrame<Bytes>, (), ObservedFrame> for ObserveDatagram {
-            fn dispatch_run(&mut self, frame: DatagramFrame<Bytes>, _: ()) -> ObservedFrame {
+            fn dispatch_run<J: Pos>(
+                _: View<'_, Self::Needs, J>,
+                frame: DatagramFrame<Bytes>,
+                _: (),
+            ) -> ObservedFrame {
                 ObservedFrame::Datagram(frame.into_data())
             }
         }
 
         impl Contribute<FrameReceivers> for ObserveV1 {
             type Needs = HNil;
-            type Piece<'t> = Self;
-
-            fn assemble<'t, I: Pos>(_: View<'t, HNil, I>) -> Self::Piece<'t> {
-                Self
-            }
         }
 
         impl DispatchRun<FrameReceivers, FrameRun<Bytes>, (), ObservedFrame> for ObserveV1 {
-            fn dispatch_run(&mut self, frame: FrameRun<Bytes>, _: ()) -> ObservedFrame {
+            fn dispatch_run<J: Pos>(
+                _: View<'_, Self::Needs, J>,
+                frame: FrameRun<Bytes>,
+                _: (),
+            ) -> ObservedFrame {
                 assert!(matches!(frame, FrameRun::Ping(_)));
                 ObservedFrame::Ping
             }
@@ -313,14 +311,15 @@ mod locked_datagram {
                 .unwrap()
                 .unwrap();
             let observed = driver
-                .operate::<Root, Dispatch, _, _, _>(&KeyAddress::here(), |hlist_pat![receivers]| {
-                    let mut receivers =
-                        <_ as ProtocolContributions<ProtocolParts>>::into_protocol(receivers);
-                    let packet = Bytes::from_static(&[0x01, 0x31, 0x01, 0xaa]);
-                    Frames::new(packet, PhantomData::<ProtocolParts>)
-                        .map(|frame| receivers.dispatch_sum(frame.unwrap(), ()))
-                        .collect::<Vec<_>>()
-                })
+                .operate::<Root, Dispatch, _, _, _>(
+                    &KeyAddress::here(),
+                    |hlist_pat![mut receivers]| {
+                        let packet = Bytes::from_static(&[0x01, 0x31, 0x01, 0xaa]);
+                        Frames::new(packet, PhantomData::<ProtocolParts>)
+                            .map(|frame| receivers.dispatch_sum(frame.unwrap(), ()))
+                            .collect::<Vec<_>>()
+                    },
+                )
                 .unwrap()
                 .unwrap();
             assert_eq!(

@@ -3,15 +3,19 @@
 mod feedback;
 mod receiving;
 mod sending;
-pub use feedback::{DatagramFeedback, DatagramFrameFeedback};
-pub use receiving::{DatagramReceiver, ReceiveDatagram, infer_datagram_receiver};
+pub use feedback::DatagramFrameFeedback;
+pub use receiving::{ReceiveDatagram, infer_datagram_receiver};
 pub use sending::{DatagramWriter, WriteDatagram, infer_datagram_writer};
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist, hlist::HCons, hlist_pat};
+use frunk_core::{
+    HList, hlist,
+    hlist::{HCons, HNil},
+    hlist_pat,
+};
 use nitori_driver::{
-    capability::{Contribute, Contributed, PieceList, PiecesOf},
+    capability::{Capability, Contribute, Contributed, ContributionNeeds},
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
     need::{At, AtTarget, Cap, ExactlyOne, Members, Mut, Pos, Ref, Under, View},
@@ -56,16 +60,18 @@ use super::{
 pub struct DatagramQueueBinding;
 
 /// The DATAGRAM contribution with the three positions inferred by the
-/// composition. Its piece does not take any loans.
+/// composition. The binding carries types and has no component needs.
 pub struct DatagramQueueContribution<B>(PhantomData<fn() -> B>);
 
-impl<B> Contribute<DatagramQueueBinding> for DatagramQueueContribution<B> {
-    type Needs = frunk_core::hlist::HNil;
-    type Piece<'t> = Self;
+impl<B: 'static> Contribute<DatagramQueueBinding> for DatagramQueueContribution<B> {
+    type Needs = Cap<Self>;
+}
 
-    fn assemble<'t, I: Pos>(_: View<'t, Self::Needs, I>) -> Self::Piece<'t> {
-        Self(PhantomData)
-    }
+impl<B: 'static> Capability for DatagramQueueContribution<B> {
+    type Needs = HNil;
+    type Object<'t, I: Pos> = ();
+
+    fn assemble<'t, I: Pos>(_: View<'t, Self::Needs, I>) -> Self::Object<'t, I> {}
 }
 
 /// The DATAGRAM queues owned by an established layer in the driver.
@@ -210,16 +216,16 @@ trait QueueBindings {
     type Bound;
 }
 
-impl<Tail: QueueBindings> QueueBindings for HCons<(), Tail> {
+impl<Tail: QueueBindings> QueueBindings for HCons<HNil, Tail> {
     type Bound = Tail::Bound;
 }
 
-impl<B, Tail> QueueBindings for HCons<DatagramQueueContribution<B>, Tail> {
+impl<B, Tail> QueueBindings for HCons<Cap<DatagramQueueContribution<B>>, Tail> {
     type Bound = B;
 }
 
 type Bindings<Q> = Contributed<DatagramQueueBinding, Q>;
-type Bound<'t, Q> = <PiecesOf<'t, Q, DatagramQueueBinding> as QueueBindings>::Bound;
+type Bound<Q> = <<Q as ContributionNeeds<DatagramQueueBinding>>::Needs as QueueBindings>::Bound;
 
 /// Build the extension's queues in the established layer.
 #[doc(hidden)]
@@ -240,9 +246,10 @@ where
     EventsOf<T, P>: 'static,
     SendStrategyOf<T, P>: 'static,
     L: PartList<L> + DriverComposition,
-    L::Composition: PieceList<DatagramQueueBinding>,
-    for<'t> PiecesOf<'t, L::Composition, DatagramQueueBinding>:
-        QueueBindings<Bound: BoundDatagramQueues<T, P>>,
+    L::Composition: ContributionNeeds<
+            DatagramQueueBinding,
+            Needs: QueueBindings<Bound: BoundDatagramQueues<T, P>>,
+        >,
 {
     type BuildNeeds = HList![
         Bindings<L::Composition>,
@@ -262,9 +269,9 @@ where
         type Q<L> = <L as DriverComposition>::Composition;
         let peer = parameters
             .slots()
-            .map(Bound::<'_, Q<L>>::peer)
+            .map(Bound::<Q<L>>::peer)
             .unwrap_or_default();
-        hlist![DriverDatagramQueues(Bound::<'_, Q<L>>::build(
+        hlist![DriverDatagramQueues(Bound::<Q<L>>::build(
             peer, config, events, core
         ))]
     }
@@ -285,9 +292,10 @@ where
         + 'static,
     PublisherOf<T, P>: 'static,
     L: PartList<L> + DriverComposition,
-    L::Composition: PieceList<DatagramQueueBinding>,
-    for<'t> PiecesOf<'t, L::Composition, DatagramQueueBinding>:
-        QueueBindings<Bound: BoundDatagramQueues<T, P>>,
+    L::Composition: ContributionNeeds<
+            DatagramQueueBinding,
+            Needs: QueueBindings<Bound: BoundDatagramQueues<T, P>>,
+        >,
 {
     type Needs = HList![
         Bindings<L::Composition>,
@@ -309,7 +317,7 @@ where
     ) {
         type Q<L> = <L as DriverComposition>::Composition;
         if let Some(end) = record.established_end(cause) {
-            Bound::<'_, Q<L>>::end(&mut queues.0, publish.publisher_mut(), end);
+            Bound::<Q<L>>::end(&mut queues.0, publish.publisher_mut(), end);
             if publish.take_changed().is_some() {
                 changed.fire(());
             }
@@ -334,9 +342,10 @@ where
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
     Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
     L: DriverComposition + 'static,
-    L::Composition: PieceList<DatagramQueueBinding>,
-    for<'t> PiecesOf<'t, L::Composition, DatagramQueueBinding>:
-        QueueBindings<Bound: BoundDatagramQueues<T, P>>,
+    L::Composition: ContributionNeeds<
+            DatagramQueueBinding,
+            Needs: QueueBindings<Bound: BoundDatagramQueues<T, P>>,
+        >,
 {
     type Needs = HList![
         Bindings<L::Composition>,
@@ -350,7 +359,7 @@ where
     fn run<I: Pos>(hlist_pat![_, parameters, mut queues]: View<'_, Self::Needs, I>, _: ()) {
         type Q<L> = <L as DriverComposition>::Composition;
         if let Some(slots) = parameters.known() {
-            let peer = Bound::<'_, Q<L>>::peer(slots);
+            let peer = Bound::<Q<L>>::peer(slots);
             for (_, queues) in queues.iter_mut() {
                 queues.0.peer_transport_parameters_known(peer);
             }

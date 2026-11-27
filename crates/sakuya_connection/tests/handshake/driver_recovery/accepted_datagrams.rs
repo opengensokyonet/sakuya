@@ -104,11 +104,6 @@ pub(super) struct ObserveLoss;
 
 impl Contribute<FrameFeedback> for ObserveLoss {
     type Needs = HNil;
-    type Piece<'t> = Self;
-
-    fn assemble<'t, I: Pos>(_: View<'t, Self::Needs, I>) -> Self::Piece<'t> {
-        Self
-    }
 }
 
 impl
@@ -119,8 +114,8 @@ impl
         (),
     > for ObserveLoss
 {
-    fn dispatch_run(
-        &mut self,
+    fn dispatch_run<J: Pos>(
+        _: View<'_, Self::Needs, J>,
         feedback: SummaryFeedback<'_, V1Summary>,
         facts: (Duration, PacketNumberSpaceKind),
     ) {

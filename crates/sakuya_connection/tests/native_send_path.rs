@@ -175,14 +175,8 @@ impl CallKind<SendChoices, LinkNode> for SendInitial {
 struct WriteCrypto;
 impl Contribute<FrameWriters> for WriteCrypto {
     type Needs = Mut<Sender>;
-    type Piece<'t> = CryptoWriter<'t>;
-
-    fn assemble<'t, I: Pos>(view: View<'t, Self::Needs, I>) -> Self::Piece<'t> {
-        CryptoWriter(view)
-    }
 }
 
-struct CryptoWriter<'a>(&'a mut Sender);
 type CryptoSlot = There<There<There<There<There<Here>>>>>;
 
 impl<'a, W, P>
@@ -191,31 +185,26 @@ impl<'a, W, P>
         FrameSourceItemsOf<'a, v1::Part>,
         PacketForFrameSource<'_, W, P>,
         Supplied<W, ClassOfSource, P>,
-    > for CryptoWriter<'_>
+    > for WriteCrypto
 where
     W: PacketWriting,
     P: PacketPosition,
     SummaryOf<W>: InjectSummary<CryptoSummary, InHead<CryptoSlot>>,
 {
-    fn dispatch_run(
-        &mut self,
+    fn dispatch_run<J: Pos>(
+        sender: View<'_, Self::Needs, J>,
         item: FrameSourceItemsOf<'a, v1::Part>,
         packet: PacketForFrameSource<'_, W, P>,
     ) -> Supplied<W, ClassOfSource, P> {
         let level = *CoproductSelector::<CryptoLevel, CryptoSlot>::get(&item)
             .expect("the tests supply only CRYPTO frames");
-        packet.supply::<_, InHead<CryptoSlot>>(self.0, level)
+        packet.supply::<_, InHead<CryptoSlot>>(sender, level)
     }
 }
 
 struct IgnoreFeedback;
 impl Contribute<FrameFeedback> for IgnoreFeedback {
     type Needs = HNil;
-    type Piece<'t> = Self;
-
-    fn assemble<'t, I: Pos>(_: View<'t, HNil, I>) -> Self::Piece<'t> {
-        Self
-    }
 }
 
 type V1Summary =
@@ -228,8 +217,8 @@ impl
         (),
     > for IgnoreFeedback
 {
-    fn dispatch_run(
-        &mut self,
+    fn dispatch_run<J: Pos>(
+        _: View<'_, Self::Needs, J>,
         _: SummaryFeedback<'_, V1Summary>,
         _: (Duration, PacketNumberSpaceKind),
     ) {

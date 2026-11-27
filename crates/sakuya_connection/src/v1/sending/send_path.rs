@@ -7,7 +7,7 @@ use frunk_core::HList;
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
     call::{CallFamily, CallKind, Composition, LoanHost, LoanNeeds},
-    capability::{DispatchSum, EachPiece, PieceList, PiecesOf},
+    capability::{ContributionNeeds, DispatchSum, EachPart},
     id::Numbered,
     need::{At, Cap, Clock, Mut, Plus, Ref},
 };
@@ -19,14 +19,13 @@ use crate::{
     clock::{ConnectionChoices, InstantOf},
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     feedback::{
-        FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, InjectSummary, SummaryFeedback,
+        FeedbackRunOf, FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, InjectSummary,
     },
     frame_source::{
         HandshakePacket, InitialPacket, OneRttPacket, OneRttProbePacket, PartsFrameSources,
         SettlingProbePacket, ZeroRttPacket, driver::FrameWriters,
     },
     kind::{ConnectionPriority, LinkPath},
-    part::ProtocolContributions,
     role::LinkPathRole,
     send_strategy::{
         DatagramLimits, DriverContent, FrameSourceSet, Observe, PacketOverheads, SendIntentsOf,
@@ -87,9 +86,9 @@ pub async fn send_path<W, T, P, S, Ls, Padding, Ie>(host: &mut impl LentAccess<F
 where
     W: CallFamily<K = LinkPath<T, P>>,
     <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>
-        + PieceList<DriverContents>
-        + PieceList<FrameWriters>
-        + PieceList<FrameFeedback>,
+        + ContributionNeeds<DriverContents>
+        + ContributionNeeds<FrameWriters>
+        + ContributionNeeds<FrameFeedback>,
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys
         + FeedbackSummariesOf
@@ -106,22 +105,14 @@ where
     ImmediateClosePolicyOf<T>: ImmediateClosePolicy<CloseCauseOf<T, P>>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     FeedbackSummaryOf<T, P>: InjectSummary<PaddingSummary, Padding> + 'static,
-    for<'a> PiecesOf<'a, <W as CallFamily>::Q, DriverContents>: EachPiece<
-            DriverContents,
-            DriverContent<<SendTypes<T, P> as SendStrategyTypes>::SendIntents>,
-        >,
-    for<'f, 'e> PiecesOf<'f, <W as CallFamily>::Q, FrameWriters>: ProtocolContributions<
-            P,
-            Protocol: WriteDatagram<T, P, PacketSent<'e, EventsOf<T, P>, InstantOf<T>, P>>,
-        >,
-    for<'f, 's> PiecesOf<'f, <W as CallFamily>::Q, FrameFeedback>: ProtocolContributions<
-            P,
-            Protocol: DispatchSum<
-                FrameFeedback,
-                SummaryFeedback<'s, FeedbackSummaryOf<T, P>>,
-                (InstantOf<T>, PacketNumberSpaceKind),
-                (),
-            >,
+    <W as CallFamily>::Q: EachPart<DriverContents, DriverContent<<SendTypes<T, P> as SendStrategyTypes>::SendIntents>>,
+    <W as CallFamily>::Q:
+        for<'e> WriteDatagram<T, P, PacketSent<'e, EventsOf<T, P>, InstantOf<T>, P>>,
+    <W as CallFamily>::Q: for<'s> DispatchSum<
+            FrameFeedback,
+            FeedbackRunOf<'s, FeedbackSummaryOf<T, P>>,
+            (InstantOf<T>, PacketNumberSpaceKind),
+            (),
         >,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,

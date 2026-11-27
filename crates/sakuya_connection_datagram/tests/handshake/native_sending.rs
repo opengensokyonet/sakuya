@@ -89,11 +89,6 @@ nitori_driver::composition!(
 struct UnusedV1;
 impl Contribute<FrameWriters> for UnusedV1 {
     type Needs = HNil;
-    type Piece<'t> = Self;
-
-    fn assemble<'t, I: Pos>(_: View<'t, HNil, I>) -> Self::Piece<'t> {
-        Self
-    }
 }
 
 impl<'a, 'p, P: PacketPosition>
@@ -104,8 +99,8 @@ impl<'a, 'p, P: PacketPosition>
         Supplied<Capture<'p>, ClassOfSource, P>,
     > for UnusedV1
 {
-    fn dispatch_run(
-        &mut self,
+    fn dispatch_run<J: Pos>(
+        _: View<'_, Self::Needs, J>,
         _: FrameSourceItemsOf<'a, v1::Part>,
         _: PacketForFrameSource<'_, Capture<'p>, P>,
     ) -> Supplied<Capture<'p>, ClassOfSource, P> {

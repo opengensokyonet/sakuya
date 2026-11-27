@@ -7,7 +7,7 @@ use core::{
 
 use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
-    capability::{Contributed, EachPiece, PieceList, PiecesOf},
+    capability::{Contributed, ContributedView, ContributionNeeds, EachPart},
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
     need::{At, AtTarget, Cap, ExactlyOne, Mut, OneAtATime, OwnKey, Plus, Pos, Ref, Under, View},
@@ -92,21 +92,20 @@ type Contents<T, P, Q> = HList![Mut<DriverLinkPathPlannerOf<T, P>>, Contributed<
 
 fn observe_contents<T, P, Q>(
     planner: &mut DriverLinkPathPlannerOf<T, P>,
-    mut pieces: PiecesOf<'_, Q, DriverContents>,
+    mut contents: ContributedView<'_, DriverContents, Q, impl Pos>,
 ) where
     T: Choices,
     SendTypes<T, P>: HostSendStrategyTypes,
     <SendTypes<T, P> as SendStrategyTypes>::FrameSourceId: PartialEq,
-    Q: PieceList<DriverContents>,
-    for<'t> PiecesOf<'t, Q, DriverContents>:
-        EachPiece<DriverContents, DriverContent<Intents<T, P>>>,
+    Q: ContributionNeeds<DriverContents>,
+    Q: EachPart<DriverContents, DriverContent<Intents<T, P>>>,
 {
     let Some(planner) = planner.0.as_mut() else {
         return;
     };
     let mut content = core::mem::take(&mut planner.driver);
     content.clear();
-    pieces.each_piece(&mut content);
+    contents.each_part(&mut content);
     let (role, limits, overheads) = (planner.role, planner.limits, planner.overheads);
     planner.observe_contents::<SendTypes<T, P>>(content, role, limits.as_ref(), overheads.as_ref());
 }
@@ -122,11 +121,10 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     <SendTypes<T, P> as SendStrategyTypes>::FrameSourceId: PartialEq,
     DriverLinkPathPlannerOf<T, P>: 'static,
-    Q: PieceList<DriverContents> + 'static,
+    Q: ContributionNeeds<DriverContents> + 'static,
     A: 'static,
     E: for<'a> ReactionPoint<Payload<'a> = ()>,
-    for<'t> PiecesOf<'t, Q, DriverContents>:
-        EachPiece<DriverContents, DriverContent<Intents<T, P>>>,
+    Q: EachPart<DriverContents, DriverContent<Intents<T, P>>>,
 {
     type Needs = HList![Under<A, OneAtATime<At<DriverLinkPathPlannerOf<T, P>, Contents<T, P, Q>>>>];
 
@@ -191,7 +189,7 @@ pub fn poll_datagram_plan<'a, T, P, Q>(
     planner: &'a mut DriverLinkPathPlannerOf<T, P>,
     core: &'a mut Core<T, P>,
     publisher: &mut SendStrategyPublisher<PublisherOf<T, P>>,
-    mut pieces: PiecesOf<'_, Q, DriverContents>,
+    mut contents: ContributedView<'_, DriverContents, Q, impl Pos>,
     limits: DatagramLimits,
     overheads: PacketOverheads,
     cx: &mut Context<'_>,
@@ -200,9 +198,8 @@ where
     T: Choices,
     SendTypes<T, P>: HostSendStrategyTypes,
     LinkPathSendPlannerOf<T, P>: Observe<DatagramLimits> + Observe<PacketOverheads>,
-    Q: PieceList<DriverContents>,
-    for<'p> PiecesOf<'p, Q, DriverContents>:
-        EachPiece<DriverContents, DriverContent<Intents<T, P>>>,
+    Q: ContributionNeeds<DriverContents>,
+    Q: EachPart<DriverContents, DriverContent<Intents<T, P>>>,
 {
     let Some(planner) = planner.0.as_mut() else {
         return Poll::Pending;
@@ -213,7 +210,7 @@ where
     };
     planner.observe_conditions(limits, overheads);
     let (planner, content) = planner.planner_and_driver_content();
-    pieces.each_piece(content);
+    contents.each_part(content);
     planner.poll_plan(core, publisher.publisher_mut(), content, cx)
 }
 

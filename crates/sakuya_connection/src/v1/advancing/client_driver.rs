@@ -15,7 +15,7 @@ use kasen_handshake::{
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
     call::{CallFamily, CallKind, Composition, LoanHost, LoanNeeds},
-    capability::{Contributed, PieceList, PiecesOf},
+    capability::{Contributed, ContributionNeeds},
     need::{Cap, Clock, Mut, Ref},
 };
 use sakuya_stream_v1::connection::CloseReason;
@@ -35,7 +35,6 @@ use crate::{
     clock::InstantOf,
     error::{ConnectionErrorOf, TransportParameterValueErrorsOf},
     kind,
-    part::ProtocolContributions,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, FindPartStart, part_start},
     v1::{
@@ -105,7 +104,7 @@ impl<W, T, P, Q, I, Ja, Jo, Jr, Iu, Ia> ClientTransport
 where
     W: CallFamily<Q = Q>,
     W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<T, Rest<T, P, Q>>>,
-    Q: Composition + PieceList<LocalParameterWriters>,
+    Q: Composition + ContributionNeeds<LocalParameterWriters>,
     T: Choices,
     P: LogicalPathKeys + FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
     ConnectionErrorOf<P>: 'static,
@@ -116,8 +115,7 @@ where
         + Selector<Option<MaxUdpPayloadSize>, Iu>
         + Selector<Option<MaxAckDelay>, Ia>
         + 'static,
-    for<'t> PiecesOf<'t, Q, LocalParameterWriters>:
-        ProtocolContributions<P, Protocol: WriteLocalParameters<P>>,
+    Q: WriteLocalParameters<P>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {
     type Error = ConnectionErrorOf<P>;
@@ -132,9 +130,7 @@ where
                 let hlist_pat![first, local] = needs.take::<Local, _>();
                 send_local(local, |configured| client_parameters(configured, *first))
             };
-            let (local, sent_parts) =
-                <_ as ProtocolContributions<P>>::into_protocol(needs.take::<Writers<Q>, _>())
-                    .write_parameters();
+            let (local, sent_parts) = Q::write_parameters(needs.take::<Writers<Q>, _>());
             if sent_v1.is_some() || sent_parts.is_some() {
                 needs
                     .take::<Cap<LocalTransportParametersSent>, _>()
@@ -199,7 +195,7 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Iu, Ia, Check>(
             K = kind::Connection<T, P>,
         >,
     <W as CallFamily>::Q:
-        Composition<Priority = kind::ConnectionPriority> + PieceList<LocalParameterWriters>,
+        Composition<Priority = kind::ConnectionPriority> + ContributionNeeds<LocalParameterWriters>,
     T: Choices,
     Tls<T>: ClientHandshakeSteps<AlertError = <T::Side as CommonSide>::AlertError, Crypto: 'static>
         + 'static,
@@ -228,8 +224,7 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Iu, Ia, Check>(
         + Selector<Option<MaxUdpPayloadSize>, Iu>
         + Selector<Option<MaxAckDelay>, Ia>
         + 'static,
-    for<'t> PiecesOf<'t, <W as CallFamily>::Q, LocalParameterWriters>:
-        ProtocolContributions<P, Protocol: WriteLocalParameters<P>>,
+    <W as CallFamily>::Q: WriteLocalParameters<P>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {
     type Engine<W, T, P, I, Ja, Jo, Jr, Iu, Ia> =
@@ -318,7 +313,7 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Iu, Ia, Check>(
 impl<Q, T, P, I, Ja, Jo, Jr, Iu, Ia, Check> CallKind<Q, kind::Connection<T, P>>
     for RunClientHandshake<T, P, I, Ja, Jo, Jr, Iu, Ia, Check>
 where
-    Q: Composition<Priority = kind::ConnectionPriority> + PieceList<LocalParameterWriters>,
+    Q: Composition<Priority = kind::ConnectionPriority> + ContributionNeeds<LocalParameterWriters>,
     T: Choices,
     Tls<T>: ClientHandshakeSteps<AlertError = <T::Side as CommonSide>::AlertError, Crypto: 'static>
         + 'static,

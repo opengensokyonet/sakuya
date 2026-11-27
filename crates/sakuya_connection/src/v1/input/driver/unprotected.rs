@@ -4,7 +4,7 @@ use core::{ops::ControlFlow, time::Duration};
 
 use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
-    capability::{Contributed, DispatchSum, PieceList, PiecesOf},
+    capability::{Contributed, ContributionNeeds, DispatchSum},
     id::Numbered,
     need::{Cap, Mut, OwnKey, Plus, PlusView, Pos, Ref},
     react::ReactionPoint,
@@ -20,8 +20,9 @@ use crate::{
     clock::{InstantOf, LinkIdOf},
     connection_id::DestinationConnectionIdStrategy,
     error::ConnectionErrorsOf,
-    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback},
-    part::ProtocolContributions,
+    feedback::{
+        FeedbackRunOf, FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback,
+    },
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
@@ -103,19 +104,16 @@ where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + FeedbackSummariesOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,
-    Q: PieceList<FrameFeedback> + 'static,
+    Q: ContributionNeeds<FrameFeedback> + 'static,
     Payload: AsRef<[u8]>,
     <T::Side as Side>::Own: Numbered,
     RecoveryFactoryOf<T, P>:
         for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
-    for<'a, 's> PiecesOf<'a, Q, FrameFeedback>: ProtocolContributions<
-            P,
-            Protocol: DispatchSum<
-                FrameFeedback,
-                SummaryFeedback<'s, FeedbackSummaryOf<T, P>>,
-                (InstantOf<T>, PacketNumberSpaceKind),
-                (),
-            >,
+    Q: for<'s> DispatchSum<
+            FrameFeedback,
+            FeedbackRunOf<'s, FeedbackSummaryOf<T, P>>,
+            (InstantOf<T>, PacketNumberSpaceKind),
+            (),
         >,
 {
     if <T::Side as CommonSide>::ROLE != Role::Client {
@@ -179,7 +177,7 @@ where
 }
 
 fn return_retry_contents<T, P, Q, I: Pos>(
-    hlist_pat![path, journals, pieces]: nitori_driver::need::View<'_, Losses<T, P, Q>, I>,
+    hlist_pat![path, journals, mut feedback]: nitori_driver::need::View<'_, Losses<T, P, Q>, I>,
     over: &LinkIdOf<T>,
     at: InstantOf<T>,
 ) -> Option<Duration>
@@ -187,20 +185,16 @@ where
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,
-    Q: PieceList<FrameFeedback> + 'static,
-    for<'a, 's> PiecesOf<'a, Q, FrameFeedback>: ProtocolContributions<
-            P,
-            Protocol: DispatchSum<
-                FrameFeedback,
-                SummaryFeedback<'s, FeedbackSummaryOf<T, P>>,
-                (InstantOf<T>, PacketNumberSpaceKind),
-                (),
-            >,
+    Q: ContributionNeeds<FrameFeedback> + 'static,
+    Q: for<'s> DispatchSum<
+            FrameFeedback,
+            FeedbackRunOf<'s, FeedbackSummaryOf<T, P>>,
+            (InstantOf<T>, PacketNumberSpaceKind),
+            (),
         >,
 {
     let identifier = P::link_path_identifier(&path, over);
     let mut initial = None;
-    let mut feedback = <_ as ProtocolContributions<P>>::into_protocol(pieces);
     for (space, journal) in journals.0.iter_mut() {
         for record in journal.take_link_path(&identifier) {
             if space == PacketNumberSpaceKind::Initial
@@ -210,7 +204,7 @@ where
             }
             if !record.content_handed_back {
                 for summary in &record.summaries {
-                    feedback.dispatch_sum(SummaryFeedback::Lost(summary), (at, space));
+                    feedback.dispatch_sum(SummaryFeedback::Lost(summary).into_run(), (at, space));
                 }
             }
         }
@@ -227,7 +221,7 @@ fn install_retry<T, P, Q, I: Pos>(
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + FeedbackSummariesOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,
-    Q: PieceList<FrameFeedback> + 'static,
+    Q: ContributionNeeds<FrameFeedback> + 'static,
     <T::Side as Side>::Own: Numbered,
     RecoveryFactoryOf<T, P>:
         for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,

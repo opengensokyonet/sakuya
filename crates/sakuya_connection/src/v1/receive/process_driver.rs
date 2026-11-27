@@ -4,7 +4,7 @@ use bytes::Bytes;
 use frunk_core::{HList, coproduct::CoproductSelector};
 use nitori_driver::{
     call::Composition,
-    capability::{DispatchSum, PieceList, PiecesOf},
+    capability::{ContributionNeeds, DispatchSum},
     need::{EmptyPos, Members, Mut, OwnKey, Plus, PlusView, Pos, Ref, Under},
 };
 use sakuya_link::Link;
@@ -16,7 +16,6 @@ use crate::{
     clock::{InstantOf, LinkIdOf},
     dispatch::{DispatchFacts, FrameFieldsErrors, FrameReceivers},
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    part::ProtocolContributions,
     role::LinkPathRole,
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     v1::{
@@ -75,20 +74,17 @@ where
     OwnZeroRttKeysOf<T>: RetireEarlyKeys<InstantOf<T>>,
     Payload: AsMut<[u8]> + Into<Bytes>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
-    Q: Composition + PieceList<FrameReceivers>,
+    Q: Composition + ContributionNeeds<FrameReceivers>,
     P::Kind: CoproductSelector<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, Ie>,
-    for<'a, 'b> PiecesOf<'a, Q, FrameReceivers>: ProtocolContributions<
-            P,
-            Protocol: DispatchSum<
-                FrameReceivers,
-                <P as FrameSet>::Run<Bytes>,
-                (
-                    &'b DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
-                    bool,
-                ),
-                Result<(), ConnectionErrorOf<P>>,
-            >,
+    Q: for<'b> DispatchSum<
+            FrameReceivers,
+            <P as FrameSet>::Run<Bytes>,
+            (
+                &'b DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
+                bool,
+            ),
+            Result<(), ConnectionErrorOf<P>>,
         >,
 {
     let role = {
@@ -139,20 +135,17 @@ where
         MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
     OwnZeroRttKeysOf<T>: RetireEarlyKeys<InstantOf<T>>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
-    Q: Composition + PieceList<FrameReceivers>,
+    Q: Composition + ContributionNeeds<FrameReceivers>,
     P::Kind: CoproductSelector<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, Ie>,
-    for<'a, 'b> PiecesOf<'a, Q, FrameReceivers>: ProtocolContributions<
-            P,
-            Protocol: DispatchSum<
-                FrameReceivers,
-                <P as FrameSet>::Run<Bytes>,
-                (
-                    &'b DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
-                    bool,
-                ),
-                Result<(), ConnectionErrorOf<P>>,
-            >,
+    Q: for<'b> DispatchSum<
+            FrameReceivers,
+            <P as FrameSet>::Run<Bytes>,
+            (
+                &'b DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
+                bool,
+            ),
+            Result<(), ConnectionErrorOf<P>>,
         >,
 {
     if opened.one_rtt.is_some() {

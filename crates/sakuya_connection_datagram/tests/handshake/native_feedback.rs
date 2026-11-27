@@ -15,7 +15,7 @@ use frunk_core::{
     hlist_pat,
 };
 use nitori_driver::{
-    capability::{Contributed, DispatchRun, PartContribution},
+    capability::{Contributed, PartContribution},
     driver::Driver,
     need::{Mut, Requests},
     request::NodeRequest,
@@ -130,9 +130,12 @@ fn a_logical_path_borrows_native_datagram_feedback_with_and_without_a_layer() {
         driver
             .operate::<Path, HList![Contributed<FrameFeedback, NativeFeedback>], _, _, _>(
                 &path,
-                |hlist_pat![hlist_pat![(), mut datagram, ()]]| {
-                    datagram.dispatch_run(SummaryFeedback::Lost(&summary), ());
-                    datagram.dispatch_run(SummaryFeedback::Delivered(summary), ());
+                |hlist_pat![mut feedback]| {
+                    let run = |feedback| {
+                        Coproduct::<CNil, Coproduct<_, CNil>>::Inr(Coproduct::Inl(feedback))
+                    };
+                    feedback.dispatch_sum(run(SummaryFeedback::Lost(&summary)), ());
+                    feedback.dispatch_sum(run(SummaryFeedback::Delivered(summary)), ());
                 },
             )
             .unwrap()

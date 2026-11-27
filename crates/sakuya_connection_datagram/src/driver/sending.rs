@@ -81,17 +81,6 @@ where
         At<CurrentQueues<T, P>, Mut<LayerQueues<T, P>>>,
         Mut<Publisher<T, P>>
     ];
-    type Piece<'t> = DatagramWriter<'t, T, P, I, S>;
-
-    fn assemble<'t, J: Pos>(
-        hlist_pat![queues, publisher]: View<'t, Self::Needs, J>,
-    ) -> Self::Piece<'t> {
-        DatagramWriter {
-            queues,
-            publisher,
-            positions: PhantomData,
-        }
-    }
 }
 
 impl<T, P, I, S> FrameSource for DatagramWriter<'_, T, P, I, S>
@@ -156,25 +145,32 @@ impl<'a, T, P, I, S, W, Position>
         FrameSourceItemsOf<'a, Part>,
         PacketForFrameSource<'_, W, Position>,
         Supplied<W, ClassOfSource, Position>,
-    > for DatagramWriter<'_, T, P, I, S>
+    > for WriteDatagram<T, P, I, S>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: ConnectionErrorsOf,
+    P: ConnectionErrorsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>>,
-    PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, I>,
+    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
+    PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, I> + 'static,
     W: PacketWriting,
     SummaryOf<W>: InjectSummary<DatagramSummary, S>,
     Position: PacketPosition,
 {
-    fn dispatch_run(
-        &mut self,
+    fn dispatch_run<J: Pos>(
+        hlist_pat![queues, publisher]: View<'_, Self::Needs, J>,
         item: FrameSourceItemsOf<'a, Part>,
         packet: PacketForFrameSource<'_, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {
         match item {
-            Coproduct::Inl(intent) => packet.supply::<_, S>(self, intent),
+            Coproduct::Inl(intent) => packet.supply::<_, S>(
+                &mut DatagramWriter::<T, P, I, S> {
+                    queues,
+                    publisher,
+                    positions: PhantomData,
+                },
+                intent,
+            ),
             Coproduct::Inr(never) => match never {},
         }
     }

@@ -8,7 +8,7 @@ use frunk_core::{
     indices::{Here, There},
 };
 use nitori_driver::{
-    capability::{Contribute, Contribution},
+    capability::{Contribute, Contribution, EachRun},
     id::{False, NumberEq, Numbered, True},
     need::{Pos, View},
     structure::Share,
@@ -26,7 +26,7 @@ use sakuya_connection::{
             RememberedParameterLimits, ResumePartParameters, WritePartParameters,
         },
         streams::native_set::peer_reset_support::{
-            PeerResetSupportReader, PeerResetSupportReaders,
+            PeerResetSupportReaders, ReadingPeerResetSupport,
         },
     },
 };
@@ -93,13 +93,25 @@ where
     S: Selector<Option<ResetStreamAt>, P::Index>,
 {
     type Needs = HNil;
-    type Piece<'a> = PeerResetSupportReader<S, Option<PeerResetStreamAtSupport>>;
+}
 
-    fn assemble<'a, I: Pos>(_: View<'a, Self::Needs, I>) -> Self::Piece<'a> {
-        PeerResetSupportReader::new(|slots, support| {
+impl<P, S>
+    EachRun<
+        PeerResetSupportReaders<S, Option<PeerResetStreamAtSupport>>,
+        ReadingPeerResetSupport<'_, S, Option<PeerResetStreamAtSupport>>,
+    > for ReadPeerResetStreamAt<P>
+where
+    P: FirstParameterPosition<Part>,
+    S: Selector<Option<ResetStreamAt>, P::Index>,
+{
+    fn each_run<I: Pos>(
+        _: View<'_, Self::Needs, I>,
+        reading: &mut ReadingPeerResetSupport<'_, S, Option<PeerResetStreamAtSupport>>,
+    ) {
+        reading.read(|slots, support| {
             *support = Selector::<Option<ResetStreamAt>, P::Index>::get(slots)
                 .map(PeerResetStreamAtSupport::from_peer_parameter);
-        })
+        });
     }
 }
 

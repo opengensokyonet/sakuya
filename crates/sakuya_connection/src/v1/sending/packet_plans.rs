@@ -2,7 +2,10 @@
 
 use bytes::Bytes;
 use frunk_core::{HList, hlist_pat};
-use nitori_driver::need::{At, Mut, OwnKey, Pos, Ref, View};
+use nitori_driver::{
+    capability::ContributedView,
+    need::{At, Mut, OwnKey, Pos, Ref, View},
+};
 use sakuya_recovery_v1::{
     congestion::CongestionController,
     pacing::Pacer,
@@ -17,7 +20,7 @@ use crate::{
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, InjectSummary},
     frame_source::{
         HandshakePacket, InitialPacket, OneRttPacket, OneRttProbePacket, PartsFrameSources,
-        SettlingProbePacket, ZeroRttPacket,
+        SettlingProbePacket, ZeroRttPacket, driver::FrameWriters,
     },
     send_strategy::{
         DatagramFillPlan, FrameSourceSet, PacketOverheads, PlannedPacket, PlannedPacketKind,
@@ -181,11 +184,11 @@ pub struct FilledPackets {
 /// Apply a plan in its packet order and oust any unused tail of the plan.
 /// Headers and protection remain in this module, and sources write frames
 /// only through the space and position given by `fill_from_sources`.
-pub fn append_planned_packets<T, P, C, O, S, Plan, Padding>(
+pub fn append_planned_packets<T, P, C, O, Q, Plan, Padding>(
     datagram: &mut Datagram<'_, T, P, C, O>,
     state: PacketState<'_, T, P>,
     plan: &mut Plan,
-    sources: &mut S,
+    sources: &mut ContributedView<'_, FrameWriters, Q, impl Pos>,
     mut overheads: PacketOverheads,
     pmtu_probe: Option<usize>,
 ) -> FilledPackets
@@ -203,7 +206,7 @@ where
     PartsFrameSources<OneRttProbePacket, P>: FrameSourceSet<Intents = P::SendIntents>,
     PartsFrameSources<SettlingProbePacket, P>: FrameSourceSet<Intents = P::SendIntents>,
     Plan: DatagramFillPlan<SendTypes<T, P>>,
-    S: WriteDatagram<T, P, O>,
+    Q: WriteDatagram<T, P, O>,
 {
     if let Some(size) = pmtu_probe {
         datagram.raise_floor(size);

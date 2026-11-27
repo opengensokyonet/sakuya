@@ -61,19 +61,6 @@ where
     ReceiveDatagram(PhantomData)
 }
 
-/// The DATAGRAM receiver lent for a packet's frames.
-pub struct DatagramReceiver<'t, T, P, I>
-where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: ConnectionErrorsOf,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-{
-    announced: &'t LocalTransportParameters<Part>,
-    queues: Option<&'t mut LayerQueues<T, P>>,
-    index: PhantomData<fn() -> I>,
-}
-
 impl<T, P, I> Contribute<FrameReceivers> for ReceiveDatagram<T, P, I>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
@@ -86,17 +73,6 @@ where
         Ref<LocalTransportParameters<Part>>,
         At<CurrentQueues<T, P>, Mut<LayerQueues<T, P>>>,
     ];
-    type Piece<'t> = DatagramReceiver<'t, T, P, I>;
-
-    fn assemble<'t, J: Pos>(
-        hlist_pat![announced, queues]: View<'t, Self::Needs, J>,
-    ) -> Self::Piece<'t> {
-        DatagramReceiver {
-            announced,
-            queues,
-            index: PhantomData,
-        }
-    }
 }
 
 impl<T, P, I>
@@ -108,16 +84,18 @@ impl<T, P, I>
             bool,
         ),
         Result<(), ConnectionErrorOf<P>>,
-    > for DatagramReceiver<'_, T, P, I>
+    > for ReceiveDatagram<T, P, I>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: ConnectionErrorsOf<ConnectionErrors: CoprodInjector<ConnectionError, I>> + LogicalPathKeys,
+    P: ConnectionErrorsOf<ConnectionErrors: CoprodInjector<ConnectionError, I>>
+        + LogicalPathKeys
+        + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>>,
+    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
 {
-    fn dispatch_run(
-        &mut self,
+    fn dispatch_run<J: Pos>(
+        hlist_pat![announced, queues]: View<'_, Self::Needs, J>,
         frame: DatagramFrame<Bytes>,
         (packet, closing): (
             &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
@@ -125,8 +103,8 @@ where
         ),
     ) -> Result<(), ConnectionErrorOf<P>> {
         let put_error = |error| PartsError(P::ConnectionErrors::inject(error));
-        check_announced(self.announced, &frame).map_err(put_error)?;
-        let queues = self.queues.as_deref_mut().map(|queues| &mut queues.0);
+        check_announced(announced, &frame).map_err(put_error)?;
+        let queues = queues.map(|queues| &mut queues.0);
         deliver_received_datagram::<_, SendTypes<T, P>, _>(queues, closing, packet.level(), frame)
             .map_err(put_error)
     }

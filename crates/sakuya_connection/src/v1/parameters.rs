@@ -13,12 +13,9 @@ mod driver;
 mod local_driver;
 mod resume_driver;
 pub use driver::LocalTransportParametersArgs;
-pub use local_driver::{
-    LocalParameterWriters, PartParameterWriter, WriteLocalParameters, WritePartParameters,
-};
+pub use local_driver::{LocalParameterWriters, WriteLocalParameters, WritePartParameters};
 pub use resume_driver::{
-    LocalParameterResumers, PartParameterResumer, RememberedParameterLimits, ResumePartParameters,
-    ResumingParameters,
+    LocalParameterResumers, RememberedParameterLimits, ResumePartParameters, ResumingParameters,
 };
 
 use core::{convert::Infallible, fmt, marker::PhantomData, ops::Add};

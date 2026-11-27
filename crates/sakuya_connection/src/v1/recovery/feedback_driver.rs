@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use frunk_core::{HList, hlist::HNil, hlist_pat};
 use nitori_driver::{
-    capability::{Contributed, DispatchSum, PieceList, PiecesOf},
+    capability::{Contributed, ContributionNeeds, DispatchSum},
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{At, Cap, Clock, Mut, OneAtATime, OwnKey, Plus, Pos, Ref, Under, View},
@@ -20,9 +20,11 @@ use sakuya_recovery_v1::{
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback},
+    feedback::{
+        FeedbackRunOf, FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback,
+    },
     kind,
-    part::{DriverPart, ProtocolContributions},
+    part::DriverPart,
     share::{LogicalPathKeys, PathKey},
     v1::{
         Choices, DriverConnectionArgs, Part,
@@ -100,30 +102,26 @@ where
     T: Choices,
     P: FeedbackSummariesOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,
-    Q: PieceList<FrameFeedback> + 'static,
-    for<'t, 's> PiecesOf<'t, Q, FrameFeedback>: ProtocolContributions<
-            P,
-            Protocol: DispatchSum<
-                FrameFeedback,
-                SummaryFeedback<'s, FeedbackSummaryOf<T, P>>,
-                (InstantOf<T>, PacketNumberSpaceKind),
-                (),
-            >,
+    Q: ContributionNeeds<FrameFeedback> + 'static,
+    Q: for<'s> DispatchSum<
+            FrameFeedback,
+            FeedbackRunOf<'s, FeedbackSummaryOf<T, P>>,
+            (InstantOf<T>, PacketNumberSpaceKind),
+            (),
         >,
 {
     type Needs = HList![Contributed<FrameFeedback, Q>];
 
     fn run<I: Pos>(
-        hlist_pat![feedback]: View<'_, Self::Needs, I>,
+        hlist_pat![mut feedback]: View<'_, Self::Needs, I>,
         LostPacketContents {
             at,
             space,
             summaries,
         }: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
     ) {
-        let mut feedback = <_ as ProtocolContributions<P>>::into_protocol(feedback);
         for summary in summaries {
-            feedback.dispatch_sum(SummaryFeedback::Lost(summary), (at, space));
+            feedback.dispatch_sum(SummaryFeedback::Lost(summary).into_run(), (at, space));
         }
     }
 }

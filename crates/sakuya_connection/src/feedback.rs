@@ -30,7 +30,7 @@
 //! composition's summary at its part's place, then at its own place in
 //! that part's sum ([`InjectSummary`]); the compiler infers both.
 mod driver;
-pub use driver::{FrameFeedback, SummaryFeedback};
+pub use driver::{FeedbackRun, FeedbackRunOf, FrameFeedback, SummaryFeedback};
 
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
@@ -50,7 +50,7 @@ use crate::{
 /// list of parts `Ps`.
 pub trait FeedbackSummariesOf {
     /// The sum: a `Coproduct` that ends in `CNil`.
-    type FeedbackSummaries<I>;
+    type FeedbackSummaries<I>: FeedbackRun;
 }
 
 impl FeedbackSummariesOf for HNil {

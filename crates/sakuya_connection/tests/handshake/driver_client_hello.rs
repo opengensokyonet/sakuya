@@ -117,11 +117,6 @@ type RetrySummary =
     <<v1::Part as SendIntentPart>::FrameSources as FrameSourceKinds>::Summaries<Duration>;
 impl Contribute<FrameFeedback> for RetryFeedback {
     type Needs = HNil;
-    type Piece<'t> = Self;
-
-    fn assemble<'t, I: Pos>(_: View<'t, HNil, I>) -> Self::Piece<'t> {
-        Self
-    }
 }
 
 impl
@@ -135,8 +130,8 @@ impl
         (),
     > for RetryFeedback
 {
-    fn dispatch_run(
-        &mut self,
+    fn dispatch_run<J: Pos>(
+        _: View<'_, Self::Needs, J>,
         _: SummaryFeedback<'_, RetrySummary>,
         _: (
             Duration,

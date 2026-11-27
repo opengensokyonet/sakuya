@@ -4,7 +4,7 @@ use bytes::Bytes;
 use frunk_core::{HList, coproduct::CoproductSelector};
 use nitori_driver::{
     call::Composition,
-    capability::{Contributed, DispatchSum, PieceList, PiecesOf},
+    capability::{Contributed, ContributionNeeds, DispatchSum},
     need::{Plus, Pos, Ref, View},
 };
 use sakuya_link::Link;
@@ -16,7 +16,6 @@ use crate::{
     clock::InstantOf,
     dispatch::{DispatchFacts, FrameFieldsErrors, FrameReceivers, PacketFacts},
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    part::ProtocolContributions,
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     v1::{
         Choices, CloseCauseOf, close::CloseReasonRecord, common_choices::CommonSide,
@@ -44,18 +43,15 @@ pub fn dispatch_frames<T, P, Q, Ie, Ik, I>(
 where
     T: Choices,
     P: LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
-    Q: Composition + PieceList<FrameReceivers>,
+    Q: Composition + ContributionNeeds<FrameReceivers>,
     I: Pos,
     P::Kind: CoproductSelector<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, Ie>,
-    for<'a, 'b> PiecesOf<'a, Q, FrameReceivers>: ProtocolContributions<
-            P,
-            Protocol: DispatchSum<
-                FrameReceivers,
-                <P as FrameSet>::Run<Bytes>,
-                (&'b Facts<T, P>, bool),
-                Result<(), ConnectionErrorOf<P>>,
-            >,
+    Q: for<'b> DispatchSum<
+            FrameReceivers,
+            <P as FrameSet>::Run<Bytes>,
+            (&'b Facts<T, P>, bool),
+            Result<(), ConnectionErrorOf<P>>,
         >,
 {
     let level = packet.level;
@@ -71,7 +67,6 @@ where
         let closing = needs.take::<Closing<T, P>, _>().is_written();
         needs
             .take::<Receivers<Q>, _>()
-            .into_protocol()
             .dispatch_sum(run, (&facts, closing))
     };
     if closing_link {

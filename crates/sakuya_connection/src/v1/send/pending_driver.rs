@@ -147,12 +147,6 @@ impl<T: Choices> PendingFrames<'_, T> {
     }
 }
 
-/// The current contents of version 1's state, read from the link path.
-pub struct DriverContentPiece<'t, T: Choices, P, I> {
-    frames: PendingFrames<'t, T>,
-    position: PhantomData<fn() -> (P, I)>,
-}
-
 type V1<T> = <T as crate::v1::common_choices::V1Choices>::Side;
 type Needs<T> = HList![
     Ref<PathAckObligationsOf<T>>,
@@ -170,9 +164,14 @@ type Needs<T> = HList![
 
 impl<T: Choices, P, I> Contribute<DriverContents> for GatherDriverContent<T, P, I> {
     type Needs = Needs<T>;
-    type Piece<'t> = DriverContentPiece<'t, T, P, I>;
+}
 
-    fn assemble<'t, J: Pos>(
+impl<T: Choices, P, I> EachRun<DriverContents, DriverContent<P::SendIntents>>
+    for GatherDriverContent<T, P, I>
+where
+    P: SendIntentsOf<SendIntents: CoprodInjector<SendIntents, I>>,
+{
+    fn each_run<J: Pos>(
         hlist_pat![
             obligations,
             journals,
@@ -185,33 +184,22 @@ impl<T: Choices, P, I> Contribute<DriverContents> for GatherDriverContent<T, P, 
             pmtu_probe,
             validation,
             close
-        ]: View<'t, Self::Needs, J>,
-    ) -> Self::Piece<'t> {
-        DriverContentPiece {
-            frames: PendingFrames {
-                obligations: &obligations.spaces,
-                journals: &journals.0,
-                crypto,
-                side,
-                new_tokens,
-                ids,
-                probe_pings,
-                path_response,
-                pmtu_probe,
-                validation,
-                close,
-            },
-            position: PhantomData,
+        ]: View<'_, Self::Needs, J>,
+        out: &mut DriverContent<P::SendIntents>,
+    ) {
+        PendingFrames::<T> {
+            obligations: &obligations.spaces,
+            journals: &journals.0,
+            crypto,
+            side,
+            new_tokens,
+            ids,
+            probe_pings,
+            path_response,
+            pmtu_probe,
+            validation,
+            close,
         }
-    }
-}
-
-impl<T: Choices, P, I> EachRun<DriverContents, DriverContent<P::SendIntents>>
-    for DriverContentPiece<'_, T, P, I>
-where
-    P: SendIntentsOf<SendIntents: CoprodInjector<SendIntents, I>>,
-{
-    fn each_run(&mut self, out: &mut DriverContent<P::SendIntents>) {
-        self.frames.gather(out, P::SendIntents::inject);
+        .gather(out, P::SendIntents::inject);
     }
 }

@@ -1,14 +1,13 @@
 //! The driver contribution that writes planned frames.
 
 use nitori_driver::{
-    capability::{Contributed, DispatchSum, PieceList, PiecesOf},
+    capability::{Contributed, ContributionNeeds, DispatchSum},
     id::Numbered,
     need::{Pos, View},
 };
 
 use crate::{
     feedback::InjectSummary,
-    part::ProtocolContributions,
     send_strategy::FrameSourceSet,
     write::{ClassOfSource, OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
@@ -68,28 +67,23 @@ pub type SupplyFrameNeeds<Q> = Contributed<FrameWriters, Q>;
 /// Give a planned frame item to its part, preserving the filling code's
 /// packet position.
 pub fn supply_frame<'a, P, Q, K, W, Position, I>(
-    pieces: View<'_, SupplyFrameNeeds<Q>, I>,
+    mut writers: View<'_, SupplyFrameNeeds<Q>, I>,
     item: <PartsFrameSources<K, P> as FrameSourceSet>::Item<'a>,
     packet: OpenPacket<W, ClassOfSource, Position>,
     token: &W::FillToken,
 ) -> Supplied<W, ClassOfSource, Position>
 where
     PartsFrameSources<K, P>: FrameSourceSet,
-    Q: PieceList<FrameWriters>,
+    Q: ContributionNeeds<FrameWriters>,
     W: PacketWriting,
     Position: PacketPosition,
     I: Pos,
-    for<'p, 'f> PiecesOf<'p, Q, FrameWriters>: ProtocolContributions<
-            P,
-            Protocol: DispatchSum<
-                FrameWriters,
-                <PartsFrameSources<K, P> as FrameSourceSet>::Item<'a>,
-                PacketForFrameSource<'f, W, Position>,
-                Supplied<W, ClassOfSource, Position>,
-            >,
+    Q: for<'f> DispatchSum<
+            FrameWriters,
+            <PartsFrameSources<K, P> as FrameSourceSet>::Item<'a>,
+            PacketForFrameSource<'f, W, Position>,
+            Supplied<W, ClassOfSource, Position>,
         >,
 {
-    pieces
-        .into_protocol()
-        .dispatch_sum(item, PacketForFrameSource::new(packet, token))
+    writers.dispatch_sum(item, PacketForFrameSource::new(packet, token))
 }

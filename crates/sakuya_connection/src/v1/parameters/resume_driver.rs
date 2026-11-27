@@ -39,12 +39,6 @@ impl RememberedParameterLimits for crate::v1::Part {
 /// The contribution of a part owning its configuration and resumption policy.
 pub struct ResumePartParameters<O, Policy>(PhantomData<fn() -> (O, Policy)>);
 
-/// The configuration and policy lent to one part's resumption contribution.
-pub struct PartParameterResumer<'t, O: ParametersPart<TransportParameterSpace>, Policy> {
-    local: &'t mut LocalTransportParameters<O>,
-    policy: &'t mut PartResumedParametersPolicy<O, Policy>,
-}
-
 /// The remembered parameters and protocol used by every part's policy.
 pub struct ResumingParameters<'a> {
     remembered: &'a Bytes,
@@ -81,36 +75,32 @@ where
         Mut<LocalTransportParameters<O>>,
         Mut<PartResumedParametersPolicy<O, Policy>>
     ];
-    type Piece<'t> = PartParameterResumer<'t, O, Policy>;
-
-    fn assemble<'t, I: Pos>(
-        hlist_pat![local, policy]: View<'t, Self::Needs, I>,
-    ) -> Self::Piece<'t> {
-        PartParameterResumer { local, policy }
-    }
 }
 
 impl<O, Policy> EachRun<LocalParameterResumers, ResumingParameters<'_>>
-    for PartParameterResumer<'_, O, Policy>
+    for ResumePartParameters<O, Policy>
 where
-    O: RememberedParameterLimits,
+    O: RememberedParameterLimits + 'static,
     HCons<O, HNil>: ParametersOf<TransportParameterSpace, Parameters = O::Parameters>,
-    PartSlots<O>: Clone + OverlaySlots,
-    Policy: ResumedParametersPolicy<PartSlots<O>>,
+    PartSlots<O>: Clone + OverlaySlots + 'static,
+    Policy: ResumedParametersPolicy<PartSlots<O>> + 'static,
 {
-    fn each_run(&mut self, resuming: &mut ResumingParameters<'_>) {
-        let Some(configured) = self.local.configured() else {
+    fn each_run<I: Pos>(
+        hlist_pat![local, policy]: View<'_, Self::Needs, I>,
+        resuming: &mut ResumingParameters<'_>,
+    ) {
+        let Some(configured) = local.configured() else {
             resuming.accepted = false;
             return;
         };
         let (settled, accepted) = resumed_configuration::<O, Policy>(
             configured,
-            &mut self.policy.policy,
+            &mut policy.policy,
             resuming.remembered,
             resuming.application_protocol,
             O::limits_kept,
         );
-        self.local.settle_configured(|_| settled);
+        local.settle_configured(|_| settled);
         resuming.accepted &= accepted;
     }
 }

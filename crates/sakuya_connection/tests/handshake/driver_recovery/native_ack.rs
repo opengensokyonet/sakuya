@@ -57,11 +57,6 @@ thread_local! {
 struct ObserveDelivery;
 impl Contribute<FrameFeedback> for ObserveDelivery {
     type Needs = HNil;
-    type Piece<'t> = Self;
-
-    fn assemble<'t, P: Pos>(_: View<'t, HNil, P>) -> Self::Piece<'t> {
-        Self
-    }
 }
 
 impl
@@ -72,8 +67,8 @@ impl
         (),
     > for ObserveDelivery
 {
-    fn dispatch_run(
-        &mut self,
+    fn dispatch_run<J: Pos>(
+        _: View<'_, Self::Needs, J>,
         feedback: SummaryFeedback<'_, V1Summary>,
         arg: (Duration, PacketNumberSpaceKind),
     ) {

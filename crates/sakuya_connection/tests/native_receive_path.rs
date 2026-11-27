@@ -152,11 +152,6 @@ impl CallKind<ReceiveChoices, Path> for RunReceivePath {
 pub(crate) struct RecordFrames;
 impl Contribute<FrameReceivers> for RecordFrames {
     type Needs = HNil;
-    type Piece<'t> = Self;
-
-    fn assemble<'t, I: Pos>(_: View<'t, HNil, I>) -> Self::Piece<'t> {
-        Self
-    }
 }
 
 type Facts = DispatchFacts<Duration, LinkPathIdentifierOf<ReceiveClient, Parts>>;
@@ -168,8 +163,8 @@ impl
         Result<(), ConnectionErrorOf<Parts>>,
     > for RecordFrames
 {
-    fn dispatch_run(
-        &mut self,
+    fn dispatch_run<J: Pos>(
+        _: View<'_, Self::Needs, J>,
         run: FrameRun<Bytes>,
         (packet, closing): (&Facts, bool),
     ) -> Result<(), ConnectionErrorOf<Parts>> {
@@ -184,11 +179,6 @@ impl
 pub(crate) struct IgnoreFeedback;
 impl Contribute<FrameFeedback> for IgnoreFeedback {
     type Needs = HNil;
-    type Piece<'t> = Self;
-
-    fn assemble<'t, I: Pos>(_: View<'t, HNil, I>) -> Self::Piece<'t> {
-        Self
-    }
 }
 
 type Summary =
@@ -196,8 +186,8 @@ type Summary =
 impl DispatchRun<FrameFeedback, SummaryFeedback<'_, Summary>, (Duration, PacketNumberSpaceKind), ()>
     for IgnoreFeedback
 {
-    fn dispatch_run(
-        &mut self,
+    fn dispatch_run<J: Pos>(
+        _: View<'_, Self::Needs, J>,
         _: SummaryFeedback<'_, Summary>,
         _: (Duration, PacketNumberSpaceKind),
     ) {

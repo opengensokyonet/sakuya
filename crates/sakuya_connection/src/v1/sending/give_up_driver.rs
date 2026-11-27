@@ -2,7 +2,7 @@
 
 use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
-    capability::{Contributed, DispatchSum, PieceList, PiecesOf},
+    capability::{Contributed, ContributionNeeds, DispatchSum},
     need::{At, Cap, Members, Mut, OneAtATime, Plus, Pos, Ref, Under, View},
 };
 use sakuya_recovery_v1::{
@@ -15,8 +15,9 @@ use sakuya_recovery_v1::{
 
 use crate::{
     clock::InstantOf,
-    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback},
-    part::ProtocolContributions,
+    feedback::{
+        FeedbackRunOf, FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback,
+    },
     role::LinkPathRole,
     share::LogicalPathKeys,
     v1::{
@@ -116,21 +117,18 @@ pub fn give_up_datagrams<T, P, Q, S, I: Pos>(
     P: LogicalPathKeys + FeedbackSummariesOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,
     S: 'static,
-    Q: PieceList<FrameFeedback> + 'static,
+    Q: ContributionNeeds<FrameFeedback> + 'static,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
             InstantOf<T>,
             OthersOf<'a, T, P>,
             Part = CongestionPartOf<T, P>,
             SentState = S,
         >,
-    for<'t, 's> PiecesOf<'t, Q, FrameFeedback>: ProtocolContributions<
-            P,
-            Protocol: DispatchSum<
-                FrameFeedback,
-                SummaryFeedback<'s, FeedbackSummaryOf<T, P>>,
-                (InstantOf<T>, PacketNumberSpaceKind),
-                (),
-            >,
+    Q: for<'s> DispatchSum<
+            FrameFeedback,
+            FeedbackRunOf<'s, FeedbackSummaryOf<T, P>>,
+            (InstantOf<T>, PacketNumberSpaceKind),
+            (),
         >,
 {
     let (rejected, peer, granularity, estimate) = {
@@ -150,8 +148,8 @@ pub fn give_up_datagrams<T, P, Q, S, I: Pos>(
         })
     };
     let unaccepted = {
-        let hlist_pat![journals, feedback] = needs.take::<LossContent<T, P, Q>, _>();
-        let mut feedback = <_ as ProtocolContributions<P>>::into_protocol(feedback);
+        let hlist_pat![journals, mut feedback] = needs.take::<LossContent<T, P, Q>, _>();
+
         give_up_records(
             &mut journals.0,
             datagrams,
@@ -159,7 +157,7 @@ pub fn give_up_datagrams<T, P, Q, S, I: Pos>(
             rejected,
             |space, summaries| {
                 for summary in summaries {
-                    feedback.dispatch_sum(SummaryFeedback::Lost(summary), (now, space));
+                    feedback.dispatch_sum(SummaryFeedback::Lost(summary).into_run(), (now, space));
                 }
             },
         )

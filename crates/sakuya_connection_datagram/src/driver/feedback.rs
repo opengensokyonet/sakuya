@@ -31,17 +31,6 @@ use super::{DriverDatagramQueues, Queues, receiving::CurrentQueues};
 /// The DATAGRAM part of the driver's frame feedback.
 pub struct DatagramFrameFeedback<T, P>(PhantomData<fn() -> (T, P)>);
 
-/// The queue loan for DATAGRAM frame feedback.
-pub struct DatagramFeedback<'t, T, P>
-where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: ConnectionErrorsOf,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-{
-    queues: Option<&'t mut DriverDatagramQueues<Queues<T, P>>>,
-}
-
 impl<T, P> Contribute<FrameFeedback> for DatagramFrameFeedback<T, P>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
@@ -51,29 +40,24 @@ where
     Queues<T, P>: 'static,
 {
     type Needs = HList![At<CurrentQueues<T, P>, Mut<DriverDatagramQueues<Queues<T, P>>>>];
-    type Piece<'t> = DatagramFeedback<'t, T, P>;
-
-    fn assemble<'t, I: Pos>(hlist_pat![queues]: View<'t, Self::Needs, I>) -> Self::Piece<'t> {
-        DatagramFeedback { queues }
-    }
 }
 
 impl<T, P, A>
     DispatchRun<FrameFeedback, SummaryFeedback<'_, Coproduct<DatagramSummary, CNil>>, A, ()>
-    for DatagramFeedback<'_, T, P>
+    for DatagramFrameFeedback<T, P>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: ConnectionErrorsOf,
+    P: ConnectionErrorsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>>,
+    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
 {
-    fn dispatch_run(
-        &mut self,
+    fn dispatch_run<J: Pos>(
+        hlist_pat![queues]: View<'_, Self::Needs, J>,
         feedback: SummaryFeedback<'_, Coproduct<DatagramSummary, CNil>>,
         _: A,
     ) {
-        let Some(queues) = self.queues.as_deref_mut() else {
+        let Some(queues) = queues else {
             return;
         };
         match feedback {

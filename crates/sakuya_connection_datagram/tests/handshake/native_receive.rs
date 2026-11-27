@@ -20,7 +20,7 @@ use frunk_core::{
     indices::{Here, There},
 };
 use nitori_driver::{
-    capability::{Contribute, Contributed, DispatchRun, DispatchSum, PartContribution},
+    capability::{Contribute, Contributed, DispatchRun, PartContribution},
     driver::Driver,
     need::{Mut, Pos, Requests, View},
     request::NodeRequest,
@@ -30,7 +30,7 @@ use sakuya_connection::{
     dispatch::{DispatchFacts, FrameReceivers, ReceivedProtection},
     error::ConnectionErrorOf,
     kind::{Connection, ConnectionPriority, ConnectionRequest, Established, LogicalPath},
-    part::{DriverPart, DriverPartsOf, ProtocolContributions},
+    part::{DriverPart, DriverPartsOf},
     share::{LinkPathIdentifierOf, SoleLogicalPath},
     v1::{CloseCauseOf, parameters::LocalTransportParameters, send::SendTypes},
 };
@@ -75,17 +75,16 @@ struct UnusedV1;
 
 impl Contribute<FrameReceivers> for UnusedV1 {
     type Needs = HNil;
-    type Piece<'t> = Self;
-
-    fn assemble<'t, I: Pos>(_: View<'t, HNil, I>) -> Self::Piece<'t> {
-        Self
-    }
 }
 
 impl DispatchRun<FrameReceivers, FrameRun<Bytes>, (&Packet, bool), Result<(), ReceiveError>>
     for UnusedV1
 {
-    fn dispatch_run(&mut self, _: FrameRun<Bytes>, _: (&Packet, bool)) -> Result<(), ReceiveError> {
+    fn dispatch_run<J: Pos>(
+        _: View<'_, Self::Needs, J>,
+        _: FrameRun<Bytes>,
+        _: (&Packet, bool),
+    ) -> Result<(), ReceiveError> {
         unreachable!("the test supplies only DATAGRAM frames")
     }
 }
@@ -127,9 +126,7 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
         driver
             .operate::<Path, HList![Contributed<FrameReceivers, NativeChoices>], _, _, _>(
                 &path,
-                |hlist_pat![receivers]| {
-                    let mut receivers =
-                        <_ as ProtocolContributions<ProtocolParts>>::into_protocol(receivers);
+                |hlist_pat![mut receivers]| {
                     let mut frames = Frames::new(bytes, PhantomData::<ProtocolParts>);
                     let frame = frames
                         .next()

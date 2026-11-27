@@ -3,7 +3,7 @@
 use frunk_core::{HList, hlist_pat};
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
-    capability::{Contributed, PieceList, PiecesOf},
+    capability::{Contributed, ContributedView, ContributionNeeds},
     id::Numbered,
     need::{At, Cap, Members, Mut, OneAtATime, OwnKey, Plus, PlusView, Pos, Ref, Under},
 };
@@ -25,7 +25,6 @@ use crate::{
         HandshakePacket, InitialPacket, OneRttPacket, OneRttProbePacket, PartsFrameSources,
         SettlingProbePacket, ZeroRttPacket, driver::FrameWriters,
     },
-    part::ProtocolContributions,
     role::LinkPathRole,
     send_strategy::{
         DatagramFillPlan, DatagramLimits, FrameSourceSet, LinkPathRoleKind, PacketOverheads,
@@ -176,11 +175,8 @@ where
     <T::Side as Side>::Own: Numbered,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     FeedbackSummaryOf<T, P>: InjectSummary<PaddingSummary, Padding> + 'static,
-    Q: PieceList<FrameWriters> + 'static,
-    for<'f, 'e> PiecesOf<'f, Q, FrameWriters>: ProtocolContributions<
-            P,
-            Protocol: WriteDatagram<T, P, PacketSent<'e, EventsOf<T, P>, InstantOf<T>, P>>,
-        >,
+    Q: ContributionNeeds<FrameWriters> + 'static,
+    Q: for<'e> WriteDatagram<T, P, PacketSent<'e, EventsOf<T, P>, InstantOf<T>, P>>,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
             InstantOf<T>,
             OthersOf<'a, T, P>,
@@ -243,13 +239,12 @@ where
         repeating
     };
     let sealed = (|| {
-        let hlist_pat![state, sources, events, mut entries, mut recoveries] =
+        let hlist_pat![state, mut sources, events, mut entries, mut recoveries] =
             needs.take::<Wire<T, P, Q>, _>();
         let (_, hlist_pat![_, amplification, facts]) = entries
             .iter_mut()
             .find(|(_, hlist_pat![link, _, _])| link == &over)?;
         let state = packet_state::<T, P, <WirePosition<I> as Pos>::Head>(state, scid, token);
-        let mut sources = sources.into_protocol();
         let mut state = Some(state);
         let mut result = None;
         let mut charged = false;
@@ -455,7 +450,7 @@ fn seal<T, P, C, O, Plan, Writers, Padding>(
     mut writer: Output<'_, T, P, C, O>,
     state: super::packet_plans::PacketState<'_, T, P>,
     plan: &mut Plan,
-    writers: &mut Writers,
+    writers: &mut ContributedView<'_, FrameWriters, Writers, impl Pos>,
     overheads: PacketOverheads,
     pmtu_probe: Option<usize>,
 ) -> SealResult
