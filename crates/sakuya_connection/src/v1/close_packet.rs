@@ -41,6 +41,9 @@
 //! link path has sealed its own.
 
 mod driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod seal_driver;
 
 use crate::role::LinkPathRoleChanged;
 use crate::v1::common_choices::{CommonSide, V1Choices};
@@ -361,6 +364,44 @@ struct ClosePacketLevel<'k, B: CryptoBackend> {
     number: PacketNumber,
     largest_acked: Option<PacketNumber>,
     close: ImmediateClose,
+}
+
+struct CloseKeys<'k, B: CryptoBackend> {
+    initial: Option<&'k DirectionKeys<B>>,
+    early: Option<&'k DirectionKeys<B>>,
+    handshake: Option<&'k DirectionKeys<B>>,
+    one_rtt: Option<&'k OneRttSendKeys<B>>,
+}
+
+impl<'k, B: CryptoBackend> CloseKeys<'k, B> {
+    fn levels(
+        self,
+        mut numbers: impl FnMut(PacketNumberSpaceKind) -> Option<(PacketNumber, Option<PacketNumber>)>,
+        mut close: impl FnMut(EncryptionLevel) -> ImmediateClose,
+    ) -> Vec<ClosePacketLevel<'k, B>> {
+        let keys = [
+            self.initial
+                .map(|keys| (ClosePacketKeys::Initial(keys), EncryptionLevel::Initial)),
+            self.early
+                .map(|keys| (ClosePacketKeys::ZeroRtt(keys), EncryptionLevel::ZeroRtt)),
+            self.handshake
+                .map(|keys| (ClosePacketKeys::Handshake(keys), EncryptionLevel::Handshake)),
+            self.one_rtt
+                .map(|keys| (ClosePacketKeys::OneRtt(keys), EncryptionLevel::OneRtt)),
+        ];
+        keys.into_iter()
+            .flatten()
+            .filter_map(|(keys, level)| {
+                let (number, largest_acked) = numbers(keys.space())?;
+                Some(ClosePacketLevel {
+                    keys,
+                    number,
+                    largest_acked,
+                    close: close(level),
+                })
+            })
+            .collect()
+    }
 }
 
 /// What the datagram of a close packet is written to: its connection IDs,
@@ -737,7 +778,7 @@ where
                 _,
             ) = rest.take_read::<SealReads<T, L>, Iw>();
             shape.initial_token = <T::Side as Side>::initial_token(own);
-            let mut level_close = |level| {
+            let level_close = |level| {
                 close_at_level(
                     policy.policy_mut().adjust(&cause, level, close.clone()),
                     level,
@@ -756,35 +797,13 @@ where
             // once the handshake is confirmed, only 1-RTT (RFC 9000 §10.2.3)
             let confirmed = *confirmation == HandshakeConfirmation::Confirmed;
             let early_taken = handle_state.early_taken();
-            let keys = [
-                initial
-                    .send()
-                    .filter(|_| !confirmed)
-                    .map(|keys| (ClosePacketKeys::Initial(keys), EncryptionLevel::Initial)),
-                <T::Side as StateSide>::zero_rtt_send_keys(zero_rtt)
-                    .filter(|_| early_taken)
-                    .map(|keys| (ClosePacketKeys::ZeroRtt(keys), EncryptionLevel::ZeroRtt)),
-                handshake
-                    .send()
-                    .filter(|_| !confirmed)
-                    .map(|keys| (ClosePacketKeys::Handshake(keys), EncryptionLevel::Handshake)),
-                one_rtt
-                    .send()
-                    .map(|keys| (ClosePacketKeys::OneRtt(keys), EncryptionLevel::OneRtt)),
-            ];
-            let mut levels = Vec::new();
-            for (keys, level) in keys.into_iter().flatten() {
-                let space = keys.space();
-                let Some(number) = next(space) else {
-                    continue;
-                };
-                levels.push(ClosePacketLevel {
-                    keys,
-                    number,
-                    largest_acked: largest(space),
-                    close: level_close(level),
-                });
-            }
+            let keys = CloseKeys {
+                initial: initial.send().filter(|_| !confirmed),
+                early: <T::Side as StateSide>::zero_rtt_send_keys(zero_rtt).filter(|_| early_taken),
+                handshake: handshake.send().filter(|_| !confirmed),
+                one_rtt: one_rtt.send(),
+            };
+            let levels = keys.levels(|space| Some((next(space)?, largest(space))), level_close);
             write_close_datagram(levels, shape, &mut usage, &mut copies)?
         };
         if <EventsOf<T, L> as ConnectionEvents<InstantOf<T>>>::ENABLED

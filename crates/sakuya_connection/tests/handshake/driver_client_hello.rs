@@ -354,3 +354,121 @@ fn an_application_close_ends_the_client_before_its_first_flight() {
     assert_eq!(Outer::new().poll(&mut driver), Poll::Ready(()));
     assert!(common::take_sent().is_empty());
 }
+
+#[test]
+fn a_closing_client_link_seals_one_initial_datagram() {
+    use std::sync::Arc;
+
+    use sakuya_connection::{
+        feedback::{FeedbackSummaryOf, InjectSummary},
+        v1::{
+            close::LocalCloseCause,
+            close_packet::{
+                ClosePacket,
+                seal_driver::{SealCloseNeeds, seal_close},
+            },
+            feedback::ProbePingSummary,
+            spaces::{PathSendJournals, SendJournalsOf},
+        },
+    };
+    use sakuya_link::EcnMarking;
+    use sakuya_recovery_v1::{
+        packet_number_space::PacketNumberSpaceKind::Initial,
+        send_journals::{PacketSendAttempt, SendJournals},
+    };
+    use sakuya_wire_v1::{
+        packet_number::PacketNumber,
+        protected_packet::{Packet, ProtectedPacket, into_packets},
+    };
+
+    let mut driver = client_driver();
+    let root = KeyAddress::<Root, Root>::here();
+    type Path = LogicalPath<ClientChoices, ProtocolParts>;
+    type LinkNode = LinkPath<ClientChoices, ProtocolParts>;
+    let link = link();
+    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let link_path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        SoleLogicalPath,
+        KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
+    );
+    type Record = CloseReasonRecord<CloseCauseOf<ClientChoices, ProtocolParts>>;
+    driver
+        .operate::<Root, HList![Mut<Record>, Requests<NodeRequest<Root, Root>>], _, _, _>(
+            &root,
+            |hlist_pat![close, requests]| {
+                let cause = LocalCloseCause::Application(common::AppClose(42));
+                assert!(close.record(CloseReason::Local(Arc::new(cause))).is_some());
+                requests.push(NodeRequest::new(
+                    root.clone(),
+                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                ));
+                requests.push(NodeRequest::new(
+                    root.clone(),
+                    ConnectionRequest::AddLinkPath {
+                        path: SoleLogicalPath,
+                        link: link.clone(),
+                        start: LinkPathStart {
+                            link: Some(TestLink(link.clone())),
+                            role: LinkPathRole::Closing(ms(100)),
+                            peer_switched_local_id: false,
+                        },
+                    },
+                ));
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+    type Journals = PathSendJournals<SendJournalsOf<ClientChoices, ProtocolParts>>;
+    type Summary = FeedbackSummaryOf<ClientChoices, ProtocolParts>;
+    let next = driver
+        .operate::<Path, Mut<Journals>, _, _, _>(&path, |journals| {
+            let initial = journals.journals_mut().get_mut(Initial).unwrap();
+            let mut attempt = initial.start_attempt(link);
+            assert_eq!(attempt.packet_number(), PacketNumber::ZERO);
+            attempt.record_frame(Summary::inject_summary(ProbePingSummary), true, true);
+            let sealed = attempt
+                .seal(MIN_DATAGRAM_SIZE, false, EcnMarking::NotEct)
+                .unwrap();
+            initial.sent(sealed, ms(0));
+            initial.next_packet_number()
+        })
+        .unwrap()
+        .unwrap();
+
+    let seal = |driver: &mut Driver<ClientHelloChoices>| {
+        driver
+            .operate::<LinkNode, SealCloseNeeds<ClientChoices, ProtocolParts>, _, _, _>(
+                &link_path,
+                |needs| seal_close::<ClientChoices, ProtocolParts, _>(needs, ms(1)),
+            )
+            .unwrap()
+            .expect("the closing link path exists")
+    };
+    let stored = |driver: &mut Driver<ClientHelloChoices>| {
+        driver
+            .operate::<LinkNode, Ref<ClosePacket>, _, _, _>(&link_path, |close| {
+                close
+                    .sealed()
+                    .map(|sealed| (sealed.packet_number(Initial), sealed.datagram().clone()))
+            })
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(stored(&mut driver), None);
+    assert_eq!(seal(&mut driver), Some(()));
+    let (number, datagram) = stored(&mut driver).unwrap();
+    assert_eq!(number, Some(next));
+    assert_eq!(datagram.len(), MIN_DATAGRAM_SIZE);
+    let destination = cid(&CLIENT_DCID);
+    let mut packets = into_packets(datagram.clone(), destination.length());
+    let Some(Ok(Packet::Protected(ProtectedPacket::Initial(header, _)))) = packets.next() else {
+        panic!("the stored close datagram has a protected Initial");
+    };
+    assert_eq!(header.dcid(), &destination);
+    assert_eq!(header.scid(), &cid(&CLIENT_CID));
+    assert!(packets.next().is_none());
+
+    assert_eq!(seal(&mut driver), None);
+    assert_eq!(stored(&mut driver), Some((number, datagram)));
+}
