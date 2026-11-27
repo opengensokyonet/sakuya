@@ -129,6 +129,10 @@ mod accepted;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod accepted_driver;
+mod close_copies;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod close_copies_driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod conditions_driver;
@@ -141,6 +145,7 @@ mod give_up;
 #[doc(hidden)]
 pub mod give_up_driver;
 use accepted::accept_records;
+use close_copies::fill_close_copies;
 use fill_packet::{PacketItems, fill_packet_items};
 use give_up::give_up_records;
 
@@ -1915,46 +1920,30 @@ where
     let validation = lineage.get::<LinkFacts, Ilf>().validation;
     let (hlist_pat![mut core, mut publisher, mut planner, mut amplification], _) =
         Take::<ResendTakes<T, L>, Irs>::take(lineage.reborrow());
-    let mut waits = false;
     let mut charged = false;
-    let (send_planner, driver) = planner.planner_and_driver_content();
-    driver.close = Some(facts);
-    while !batch.is_full() {
-        let Some(strategy) = core.strategy_mut() else {
-            waits = true;
-            break;
-        };
-        match send_planner.poll_plan(strategy, publisher.publisher_mut(), driver, cx) {
-            Poll::Pending => {
-                waits = true;
-                break;
+    let ready = fill_close_copies::<T, L, S>(
+        frunk_core::hlist![&mut core, &mut publisher, &mut planner],
+        &datagram,
+        facts,
+        batch,
+        cx,
+        |len| {
+            let len_u64 = u64::try_from(len).unwrap_or(u64::MAX);
+            if amplification
+                .credit(validation)
+                .is_some_and(|credit| credit < len_u64)
+            {
+                return false;
             }
-            Poll::Ready(PlannedDatagram::Fill(plan)) => {
-                drop(plan);
-                break;
-            }
-            Poll::Ready(PlannedDatagram::ResendClose) => {
-                let len = u64::try_from(datagram.len()).unwrap_or(u64::MAX);
-                let allowed = amplification
-                    .credit(validation)
-                    .is_none_or(|credit| credit >= len);
-                if allowed {
-                    amplification.sent(datagram.len());
-                    batch.push_close_packet(datagram.clone());
-                    charged |= validation == AddressValidation::NotValidated;
-                }
-            }
-        }
-    }
-    planner.filling_ended(false, waits && batch.is_empty(), cx.waker());
+            amplification.sent(len);
+            charged |= validation == AddressValidation::NotValidated;
+            true
+        },
+    );
     if charged {
         lineage.publish(Happened::<AmplificationCreditChanged>::new());
     }
-    if batch.is_empty() {
-        Poll::Pending
-    } else {
-        Poll::Ready(())
-    }
+    ready
 }
 
 /// Before a filling of a link path at `now`: initiate a 1-RTT key update

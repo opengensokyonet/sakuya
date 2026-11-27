@@ -67,6 +67,11 @@ impl<P, J> DriverLinkPathPlanner<P, J> {
             planner.wake();
         }
     }
+
+    #[cfg(feature = "test-util")]
+    pub(in crate::v1) fn live_mut(&mut self) -> Option<&mut LinkPathPlanner<P, J>> {
+        self.0.as_mut()
+    }
 }
 
 impl<P, J> Numbered for DriverLinkPathPlanner<P, J> {

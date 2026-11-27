@@ -198,6 +198,55 @@ wake_for!(KeysDiscarded<Handshake>);
 wake_for!(KeysDiscarded<ZeroRtt>);
 
 #[cfg(feature = "test-util")]
+mod closing {
+    use frunk_core::{HList, hlist_pat};
+    use nitori_driver::need::{At, Cap, Mut, OneAtATime, OwnKey, Plus, PlusView, Pos, Ref, Under};
+
+    use crate::{
+        clock::{InstantOf, LinkIdOf},
+        role::LinkPathRole,
+        v1::{
+            Choices, close_packet::ClosePacket, component_events::ClosePacketChanged,
+            spaces::driver::PacketNumbers,
+        },
+    };
+
+    type Arrival<T> = HList![
+        OwnKey<LinkIdOf<T>>,
+        Ref<LinkPathRole<InstantOf<T>>>,
+        Mut<ClosePacket>
+    ];
+    type Paths<T> = Under<
+        PacketNumbers,
+        OneAtATime<
+            At<LinkPathRole<InstantOf<T>>, Plus<HList![Arrival<T>, Cap<ClosePacketChanged>]>>,
+        >,
+    >;
+
+    /// Close packet counters belonging to this logical path.
+    pub type NoteClosingDatagram<T> = Plus<HList![Paths<T>]>;
+
+    /// After the datagram's packets, count it on its closing link path.
+    pub fn note_closing_datagram<T: Choices, I: Pos>(
+        mut needs: PlusView<'_, HList![Paths<T>], I>,
+        link: &LinkIdOf<T>,
+    ) {
+        needs.take::<Paths<T>, _>().for_each_mut(|_, mut path| {
+            let hlist_pat![over, role, close] = path.take::<Arrival<T>, _>();
+            if &over == link
+                && matches!(role, LinkPathRole::Closing(_))
+                && close.datagram_received().is_some()
+            {
+                path.take::<Cap<ClosePacketChanged>, _>().fire(());
+            }
+        });
+    }
+}
+
+#[cfg(feature = "test-util")]
+pub use closing::{NoteClosingDatagram, note_closing_datagram};
+
+#[cfg(feature = "test-util")]
 mod queued;
 #[cfg(feature = "test-util")]
 pub use queued::{NextOwnedInput, ReceiveLoopNeeds, ReceiveNextOwnedExt, receive_next_owned};

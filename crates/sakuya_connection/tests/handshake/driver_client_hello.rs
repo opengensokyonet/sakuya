@@ -365,6 +365,11 @@ fn a_closing_client_link_seals_one_initial_datagram() {
                 seal_driver::{SealCloseNeeds, seal_close},
             },
             feedback::ProbePingSummary,
+            input::driver::{NoteClosingDatagram, note_closing_datagram},
+            sending::{
+                DatagramBatchOf,
+                close_copies_driver::{FillCloseCopies, poll_close_copies},
+            },
             spaces::{PathSendJournals, SendJournalsOf},
         },
     };
@@ -421,7 +426,7 @@ fn a_closing_client_link_seals_one_initial_datagram() {
     let next = driver
         .operate::<Path, Mut<Journals>, _, _, _>(&path, |journals| {
             let initial = journals.journals_mut().get_mut(Initial).unwrap();
-            let mut attempt = initial.start_attempt(link);
+            let mut attempt = initial.start_attempt(link.clone());
             assert_eq!(attempt.packet_number(), PacketNumber::ZERO);
             attempt.record_frame(Summary::inject_summary(ProbePingSummary), true, true);
             let sealed = attempt
@@ -467,5 +472,33 @@ fn a_closing_client_link_seals_one_initial_datagram() {
     assert!(packets.next().is_none());
 
     assert_eq!(seal(&mut driver), None);
-    assert_eq!(stored(&mut driver), Some((number, datagram)));
+    assert_eq!(stored(&mut driver), Some((number, datagram.clone())));
+
+    type Batch = DatagramBatchOf<ClientChoices, ProtocolParts, ()>;
+    let mut batch = Batch::new(core::num::NonZeroUsize::MIN);
+    let poll_close = |driver: &mut Driver<ClientHelloChoices>, batch: &mut Batch| {
+        driver
+            .operate::<LinkNode, FillCloseCopies<ClientChoices, ProtocolParts>, _, _, _>(
+                &link_path,
+                |needs| {
+                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                    poll_close_copies::<ClientChoices, ProtocolParts, (), _>(needs, batch, &mut cx)
+                },
+            )
+            .unwrap()
+            .unwrap()
+    };
+    assert!(poll_close(&mut driver, &mut batch).is_ready());
+    assert_eq!(batch.datagrams().next(), Some(datagram.as_ref()));
+    assert!(batch.take_first().is_some());
+    assert!(poll_close(&mut driver, &mut batch).is_pending());
+
+    driver
+        .operate::<Path, NoteClosingDatagram<ClientChoices>, _, _, _>(&path, |needs| {
+            note_closing_datagram::<ClientChoices, _>(needs, &link);
+        })
+        .unwrap()
+        .unwrap();
+    assert!(poll_close(&mut driver, &mut batch).is_ready());
+    assert_eq!(batch.datagrams().next(), Some(datagram.as_ref()));
 }

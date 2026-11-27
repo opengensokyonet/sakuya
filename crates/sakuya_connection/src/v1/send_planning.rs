@@ -754,7 +754,7 @@ impl<P, J> LinkPathPlanner<P, J> {
         }
     }
 
-    fn keep_waker(&mut self, waker: &Waker) {
+    pub(super) fn keep_waker(&mut self, waker: &Waker) {
         match &mut self.waker {
             Some(kept) => kept.clone_from(waker),
             None => self.waker = Some(waker.clone()),
