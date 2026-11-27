@@ -233,6 +233,7 @@ where
                 ReactsTo<HandshakeConfirmed, RefreshSendStrategy<T, P>>,
                 ReactsTo<KeysDiscarded<Initial>, RetireDiscardedSpace<T>>,
                 ReactsTo<KeysDiscarded<Handshake>, RetireDiscardedSpace<T>>,
+                ReactsTo<KeysInstalled<Initial>, WakeHeldInputs<T>>,
                 ReactsTo<KeysInstalled<Handshake>, WakeHeldInputs<T>>,
                 ReactsTo<KeysInstalled<ZeroRtt>, WakeHeldInputs<T>>,
                 ReactsTo<KeysInstalled<OneRtt>, WakeHeldInputs<T>>,

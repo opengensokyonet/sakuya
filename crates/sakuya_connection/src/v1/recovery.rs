@@ -24,6 +24,9 @@ pub use feedback_driver::{LostPacketContents, PacketContentsLost, ReturnFrameLos
 pub(super) mod pacing_driver;
 pub(super) mod pmtu_driver;
 pub(super) mod retirement_driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod retry_driver;
 pub(super) mod timeout_driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]

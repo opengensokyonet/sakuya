@@ -190,6 +190,7 @@ macro_rules! wake_for {
     };
 }
 
+wake_for!(KeysInstalled<Initial>);
 wake_for!(KeysInstalled<Handshake>);
 wake_for!(KeysInstalled<ZeroRtt>);
 wake_for!(KeysInstalled<OneRtt>);
@@ -255,3 +256,8 @@ pub use queued::{NextOwnedInput, ReceiveLoopNeeds, ReceiveNextOwnedExt, receive_
 mod reset;
 #[cfg(feature = "test-util")]
 pub use reset::{ReceiveStatelessReset, receive_stateless_reset};
+
+#[cfg(feature = "test-util")]
+mod unprotected;
+#[cfg(feature = "test-util")]
+pub use unprotected::{ReceiveUnprotected, receive_unprotected};

@@ -50,6 +50,8 @@ mod numbers {
     #[derive(Numbered)]
     pub struct HandshakeKeysDiscarded;
     #[derive(Numbered)]
+    pub struct InitialKeysInstalled;
+    #[derive(Numbered)]
     pub struct InitialKeysDiscarded;
     #[derive(Numbered)]
     pub struct ZeroRttKeysInstalled;
@@ -76,6 +78,14 @@ impl Numbered for KeysDiscarded<Handshake> {
 }
 
 impl ReactionPoint for KeysDiscarded<Handshake> {
+    type Payload<'a> = ();
+}
+
+impl Numbered for KeysInstalled<Initial> {
+    type Number = <numbers::InitialKeysInstalled as Numbered>::Number;
+}
+
+impl ReactionPoint for KeysInstalled<Initial> {
     type Payload<'a> = ();
 }
 

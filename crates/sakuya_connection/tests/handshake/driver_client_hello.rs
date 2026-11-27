@@ -9,20 +9,22 @@ use frunk_core::{
 };
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
-    capability::{Contributed, PartContribution},
+    capability::{Contribute, Contributed, DispatchRun, PartContribution},
     driver::Driver,
     id::Numbered,
-    need::{Cap, EmptyPos, Mut, Plus, Ref, Requests},
+    need::{Cap, EmptyPos, Mut, Plus, Pos, Ref, Requests, View},
     request::NodeRequest,
     structure::{KeyAddress, Share},
 };
 use sakuya_connection::{
+    feedback::{FrameFeedback, SummaryFeedback},
+    frame_source::FrameSourceKinds,
     kind::{
         Connection, ConnectionPriority, ConnectionRequest, Established, LinkPath, LinkPathStart,
         LogicalPath, StartInitialPath, start_initial_path,
     },
     part::{ConnectionPart, DriverPart, DriverPartsOf},
-    send_strategy::{DatagramFillPlan, PlannedDatagram, PlannedPacketKind, SendStrategyTypes},
+    send_strategy::{DatagramFillPlan, PlannedDatagram, PlannedPacketKind, SendIntentPart, SendStrategyTypes},
     share::SoleLogicalPath,
     start::PartStart,
     v1::{
@@ -108,8 +110,47 @@ type Contributions = HList![
         DriverPart<v1::Part, ClientChoices, ProtocolParts>,
         DriverContents,
         GatherDriverContent<ClientChoices, ProtocolParts, Here>,
+    >,
+    PartContribution<
+        DriverPart<v1::Part, ClientChoices, ProtocolParts>,
+        FrameFeedback,
+        RetryFeedback,
     >
 ];
+
+struct RetryFeedback;
+type RetrySummary = <<v1::Part as SendIntentPart>::FrameSources as FrameSourceKinds>::Summaries<Duration>;
+impl Contribute<FrameFeedback> for RetryFeedback {
+    type Needs = HNil;
+    type Piece<'t> = Self;
+
+    fn assemble<'t, I: Pos>(_: View<'t, HNil, I>) -> Self::Piece<'t> {
+        Self
+    }
+}
+
+impl
+    DispatchRun<
+        FrameFeedback,
+        SummaryFeedback<'_, RetrySummary>,
+        (
+            Duration,
+            sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind,
+        ),
+        (),
+    > for RetryFeedback
+{
+    fn dispatch_run(
+        &mut self,
+        _: SummaryFeedback<'_, RetrySummary>,
+        _: (
+            Duration,
+            sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind,
+        ),
+    ) {
+        panic!("the fixture has not sealed a datagram");
+    }
+}
 
 struct ClientHelloChoices;
 nitori_driver::composition!(
@@ -138,6 +179,69 @@ fn client_driver() -> Driver<ClientHelloChoices> {
         hlist![args, (), ()],
         ConnectionPriority::Normal,
     )
+}
+
+#[test]
+fn the_native_client_takes_only_its_first_valid_retry() {
+    use bytes::BytesMut;
+    use sakuya_connection::v1::{
+        connection_ids::InitialDestinationConnectionIds,
+        input::driver::{ReceiveUnprotected, receive_unprotected},
+    };
+    use sakuya_packet_protection_v1::retry::compute_retry_integrity_tag;
+    use sakuya_wire_v1::{
+        connection_id::ConnectionIdLength, header::codec::write_retry_packet_without_tag,
+        protected_packet::into_packets,
+    };
+
+    let mut driver = client_driver();
+    let over = link();
+    let root = KeyAddress::<Root, Root>::here();
+    type Path = LogicalPath<ClientChoices, ProtocolParts>;
+    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    driver
+        .operate::<Root, StartInitialPath<ClientChoices, ProtocolParts>, _, _, _>(&root, |needs| {
+            start_initial_path::<ClientChoices, ProtocolParts, EmptyPos>(
+                needs,
+                SoleLogicalPath,
+                TestLink(over.clone()),
+            );
+        })
+        .unwrap()
+        .unwrap();
+    let original = cid(&CLIENT_DCID);
+    let source = cid(&SERVER_CID);
+    let retry_source = |driver: &mut Driver<ClientHelloChoices>| {
+        driver
+            .operate::<Root, Ref<InitialDestinationConnectionIds>, _, _, _>(
+                &root,
+                InitialDestinationConnectionIds::retry_source,
+            )
+            .unwrap()
+            .unwrap()
+    };
+    let receive = |driver: &mut Driver<ClientHelloChoices>, source, valid| {
+        let mut wire = Vec::new();
+        write_retry_packet_without_tag(&mut wire, 0, cid(&CLIENT_CID), source, b"retry-token");
+        let mut tag = compute_retry_integrity_tag(&RingBackend, &original, &wire);
+        if !valid {
+            tag[0] ^= 1;
+        }
+        wire.extend_from_slice(&tag);
+        let packet = into_packets(BytesMut::from(wire.as_slice()), ConnectionIdLength::ZERO)
+            .next()
+            .unwrap()
+            .unwrap();
+        assert!(driver.operate::<Path, ReceiveUnprotected<ClientChoices, ProtocolParts, ClientHelloChoices>, _, _, _>(
+            &path, |needs| receive_unprotected::<ClientChoices, ProtocolParts, ClientHelloChoices, _, _>(needs, packet, &over, ms(10)),
+        ).unwrap().unwrap().is_continue());
+    };
+    receive(&mut driver, source, false);
+    assert_eq!(retry_source(&mut driver), None);
+    receive(&mut driver, source, true);
+    assert_eq!(retry_source(&mut driver), Some(source));
+    receive(&mut driver, cid(&[0x42; 8]), true);
+    assert_eq!(retry_source(&mut driver), Some(source));
 }
 
 #[test]
