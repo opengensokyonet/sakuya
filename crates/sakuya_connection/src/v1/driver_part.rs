@@ -50,7 +50,7 @@ use super::{
     common_choices::{ApplicationErrorOf, ResumedParametersPolicyOf},
     component_events::{
         AmplificationCreditChanged, CloseReasonWritten, HandshakeConfirmed, KeysDiscarded,
-        KeysInstalled, PeerTransportParametersKnown, SendIntentsChanged,
+        KeysInstalled, PathValidationConcluded, PeerTransportParametersKnown, SendIntentsChanged,
         level::{Handshake, Initial, OneRtt, ZeroRtt},
     },
     confirmation::HandshakeConfirmation,
@@ -72,7 +72,8 @@ use super::{
         driver::{IdleDeadlineChanged, RefreshIdleTimeout},
     },
     input::{
-        InitialPathReceiver, LogicalPathInput, LogicalPathReceivingLimits, driver::WakeHeldInputs,
+        InitialPathReceiver, LogicalPathInput, LogicalPathReceivingLimits,
+        driver::{WakeHeldInputs, WakeValidation},
     },
     key_phase::KeyPhaseNumbers,
     keys::{
@@ -299,6 +300,7 @@ where
                 ReactsTo<NodeStarted<kind::LinkPath<T, P>>, AddLinkPathToConnectionIds<T, P>>,
                 ReactsTo<NodeStarted<kind::LinkPath<T, P>>, NoteLinkPathStarted<T, P>>,
                 ReactsTo<ValidationTimingChanged, UpdateValidationTiming<T, P>>,
+                ReactsTo<PathValidationConcluded, WakeValidation<T>>,
             ],
         >,
         Share<

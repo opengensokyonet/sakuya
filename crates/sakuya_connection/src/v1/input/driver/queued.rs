@@ -24,8 +24,9 @@ use crate::{
 };
 
 use super::{
-    DatagramOf, HeldInput, JudgeCandidateNeeds, NextInput, PathInput, PollPathInput,
-    ReceiveStatelessReset, judge_candidate, poll_path_input, receive_stateless_reset,
+    DatagramOf, HeldInput, JudgeCandidateNeeds, LogicalPathDatagramReceiver, NextInput, PathInput,
+    PollPathInput, ReceiveStatelessReset, judge_candidate, poll_path_input,
+    receive_stateless_reset,
 };
 
 /// The next input no other path can take, or a datagram paused on a request.
@@ -33,10 +34,19 @@ use super::{
 pub enum NextOwnedInput<L: Link> {
     /// The receiving call can resume after its structural requests.
     Stopped,
+    /// A path validation concluded while the receiving call was waiting.
+    Validation,
     /// A packet in the held queue whose receive keys may now be available.
     Packet(ReceivedPacket<L::Payload, L>),
     /// One datagram and the short-header destination CID length for its route.
     Datagram(DatagramOf<L>, ConnectionIdLength),
+}
+
+#[allow(clippy::large_enum_variant)] // the input is kept on this call's stack
+enum Wake<L: Link, R: LogicalPathDatagramReceiver<L>> {
+    Reset,
+    Validation,
+    Input(NextInput<L, R>),
 }
 
 type Input<T, P> = Plus<HList![PollPathInput<T, P>, JudgeCandidateNeeds<T>, Mut<PathInput<T>>]>;
@@ -71,23 +81,30 @@ where
                     driver.needs().take::<ReceiveStatelessReset<T, P>, _>(),
                     cx.waker(),
                 ) {
-                    return Poll::Ready(None);
+                    return Poll::Ready(Wake::Reset);
                 }
-                poll_path_input::<T, P, EmptyPos>(
-                    driver
-                        .needs()
-                        .take::<Input<T, P>, _>()
-                        .take::<PollPathInput<T, P>, _>(),
-                    cx,
-                )
-                .map(Some)
+                let mut input = driver.needs().take::<Input<T, P>, _>();
+                let queue = input.take::<Mut<PathInput<T>>, _>();
+                if core::mem::take(&mut queue.validation_changed) {
+                    return Poll::Ready(Wake::Validation);
+                }
+                match &mut queue.waiting_for_validation {
+                    Some(waker) => waker.clone_from(cx.waker()),
+                    slot @ None => *slot = Some(cx.waker().clone()),
+                }
+                poll_path_input::<T, P, EmptyPos>(input.take::<PollPathInput<T, P>, _>(), cx)
+                    .map(Wake::Input)
             })
         })
         .await;
-        let Some(next) = next else {
-            host.with(|mut driver| driver.settle(ConnectionPriority::Receive))
-                .await;
-            continue;
+        let next = match next {
+            Wake::Reset => {
+                host.with(|mut driver| driver.settle(ConnectionPriority::Receive))
+                    .await;
+                continue;
+            }
+            Wake::Validation => return NextOwnedInput::Validation,
+            Wake::Input(next) => next,
         };
         let candidate = match next {
             NextInput::Stopped => return NextOwnedInput::Stopped,

@@ -406,6 +406,8 @@ pub struct LogicalPathInput<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> {
     first_read: Vec<FirstFlightPacket<Lk::Instant>>,
     held: VecDeque<HeldInput<Lk, R::Handoff, R::ClaimLock>>,
     waiting_for_keys: Option<core::task::Waker>,
+    validation_changed: bool,
+    waiting_for_validation: Option<core::task::Waker>,
     limits: LogicalPathReceivingLimits,
     /// The inputs handled in this poll of the receiving call.
     handled: usize,
@@ -565,6 +567,8 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> LogicalPathInput<Lk, R> {
             first_read: Vec::new(),
             held: VecDeque::new(),
             waiting_for_keys: None,
+            validation_changed: false,
+            waiting_for_validation: None,
             limits,
             handled: 0,
             requests: VecDeque::new(),

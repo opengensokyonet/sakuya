@@ -1196,18 +1196,8 @@ macro_rules! server_driver_args {
     }};
 }
 
-/// The harness of the runs for the parts `Parts` in scope: version 1's
-/// facts ([`args`]), what a run left ([`Run`]) and the run of a handshake
-/// ([`handshake`]); `$server` and `$client` are what each side's parts
-/// after version 1 are given, in the order of `Parts`.
-macro_rules! harness {
-    (server: [$($server:expr),*], client: [$($client:expr),*]) => {
-        harness!(server: [] [$($server),*], client: [] [$($client),*]);
-    };
-    (
-        server: [$($server_before:expr),*] [$($server:expr),*],
-        client: [$($client_before:expr),*] [$($client:expr),*]
-    ) => {
+macro_rules! handshake_args {
+    () => {
 /// Version 1's facts for a connection of the choices `T`.
 #[allow(clippy::too_many_arguments)]
 fn args<T, P: sakuya_connection::share::LogicalPathKeys>(
@@ -1291,6 +1281,23 @@ where
         immediate_close_policy: common::TestImmediateClosePolicy,
     }
 }
+
+    };
+}
+
+/// The harness of the runs for the parts `Parts` in scope: version 1's
+/// facts ([`args`]), what a run left ([`Run`]) and the run of a handshake
+/// ([`handshake`]); `$server` and `$client` are what each side's parts
+/// after version 1 are given, in the order of `Parts`.
+macro_rules! harness {
+    (server: [$($server:expr),*], client: [$($client:expr),*]) => {
+        harness!(server: [] [$($server),*], client: [] [$($client),*]);
+    };
+    (
+        server: [$($server_before:expr),*] [$($server:expr),*],
+        client: [$($client_before:expr),*] [$($client:expr),*]
+    ) => {
+handshake_args!();
 
 /// The client's connection of these parts.
 type ClientConnection = impl DrivenFromOutside + LendNode<ClientChoices, Parts> + 'static;

@@ -11,7 +11,7 @@ use nitori_driver::{
 use crate::v1::{
     Choices, MakerChoices,
     component_events::{
-        KeysDiscarded, KeysInstalled,
+        KeysDiscarded, KeysInstalled, PathValidationConcluded,
         level::{Handshake, Initial, OneRtt, ZeroRtt},
     },
     confirmation::HandshakeConfirmation,
@@ -66,6 +66,21 @@ use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 
 type PathInput<T> =
     LogicalPathInput<<T as crate::clock::ConnectionChoices>::Link, <T as MakerChoices>::Receiver>;
+
+pub struct WakeValidation<T>(PhantomData<fn() -> T>);
+
+impl<T: Choices> Reaction<PathValidationConcluded> for WakeValidation<T> {
+    type Needs = Mut<PathInput<T>>;
+
+    fn run<I: Pos>(input: View<'_, Self::Needs, I>, _: ()) {
+        if !input.validation_changed {
+            input.validation_changed = true;
+            if let Some(waker) = input.waiting_for_validation.take() {
+                waker.wake();
+            }
+        }
+    }
+}
 
 /// The input queue, the current packet keys and the first-flight event sink.
 #[cfg(feature = "test-util")]
@@ -261,3 +276,13 @@ pub use reset::{ReceiveStatelessReset, receive_stateless_reset};
 mod unprotected;
 #[cfg(feature = "test-util")]
 pub use unprotected::{ReceiveUnprotected, receive_unprotected};
+
+#[cfg(feature = "test-util")]
+mod outcome;
+#[cfg(feature = "test-util")]
+pub use outcome::{FinishReceive, ReceiveProgress, finish_receive};
+
+#[cfg(feature = "test-util")]
+mod receiving;
+#[cfg(feature = "test-util")]
+pub use receiving::{ReceivePathExt, ReceivePathNeeds, receive_path};

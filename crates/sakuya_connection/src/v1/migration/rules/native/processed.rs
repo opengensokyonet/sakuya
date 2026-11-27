@@ -39,7 +39,7 @@ type Quick<T> = HList![Ref<ConnectionIdsOf<T>>, Paths<T>];
 type PathRole<T> = LinkPathRole<InstantOf<T>>;
 pub(super) type Gather<T, P> = HList![
     Paths<T>, Entries<T>, Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
-    Under<PacketNumbers, HList![At<PathRole<T>, OwnKey<LinkIdOf<T>>>, Ref<RecoveryRtt<RttOf<T, P>>>]>,
+    Under<PacketNumbers, At<RecoveryRtt<RttOf<T, P>>, HList![At<PathRole<T>, OwnKey<LinkIdOf<T>>>, Ref<RecoveryRtt<RttOf<T, P>>>]>>,
 ];
 pub(super) type MutateMember<T> = HList![
     Mut<PathRole<T>>,
