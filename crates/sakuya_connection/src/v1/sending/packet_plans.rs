@@ -20,7 +20,8 @@ use crate::{
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, InjectSummary},
     frame_source::{
         HandshakePacket, InitialPacket, OneRttPacket, OneRttProbePacket, PartsFrameSources,
-        SettlingProbePacket, ZeroRttPacket, driver::FrameWriters,
+        SettlingProbePacket, ZeroRttPacket,
+        driver::{FrameWriteRecorder, FrameWriters},
     },
     send_strategy::{
         DatagramFillPlan, FrameSourceSet, PacketOverheads, PlannedPacket, PlannedPacketKind,
@@ -189,8 +190,38 @@ pub fn append_planned_packets<T, P, C, O, Q, Plan, Padding>(
     state: PacketState<'_, T, P>,
     plan: &mut Plan,
     sources: &mut ContributedView<'_, FrameWriters, Q, impl Pos>,
+    overheads: PacketOverheads,
+    pmtu_probe: Option<usize>,
+) -> FilledPackets
+where
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + SendIntentsOf,
+    P::SendIntents: 'static,
+    C: CongestionController<InstantOf<T>> + Pacer<InstantOf<T>>,
+    O: SealObserver,
+    FeedbackSummaryOf<T, P>: InjectSummary<PaddingSummary, Padding> + 'static,
+    PartsFrameSources<InitialPacket, P>: FrameSourceSet<Intents = P::SendIntents>,
+    PartsFrameSources<HandshakePacket, P>: FrameSourceSet<Intents = P::SendIntents>,
+    PartsFrameSources<ZeroRttPacket, P>: FrameSourceSet<Intents = P::SendIntents>,
+    PartsFrameSources<OneRttPacket, P>: FrameSourceSet<Intents = P::SendIntents>,
+    PartsFrameSources<OneRttProbePacket, P>: FrameSourceSet<Intents = P::SendIntents>,
+    PartsFrameSources<SettlingProbePacket, P>: FrameSourceSet<Intents = P::SendIntents>,
+    Plan: DatagramFillPlan<SendTypes<T, P>>,
+    Q: WriteDatagram<T, P, O>,
+{
+    append_planned_packets_recording::<T, P, C, O, Q, Plan, Padding>(
+        datagram, state, plan, sources, overheads, pmtu_probe, None,
+    )
+}
+
+pub(super) fn append_planned_packets_recording<T, P, C, O, Q, Plan, Padding>(
+    datagram: &mut Datagram<'_, T, P, C, O>,
+    state: PacketState<'_, T, P>,
+    plan: &mut Plan,
+    sources: &mut ContributedView<'_, FrameWriters, Q, impl Pos>,
     mut overheads: PacketOverheads,
     pmtu_probe: Option<usize>,
+    events: Option<&FrameWriteRecorder>,
 ) -> FilledPackets
 where
     T: Choices,
@@ -240,6 +271,7 @@ where
                 &mut $cursor,
                 sources,
                 $check,
+                events,
             )
         }};
     }
@@ -278,6 +310,7 @@ where
                 &mut $cursor,
                 sources,
                 $check,
+                events,
             )
         }};
     }

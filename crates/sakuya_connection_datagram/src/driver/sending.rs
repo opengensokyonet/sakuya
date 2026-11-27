@@ -5,7 +5,7 @@ use core::marker::PhantomData;
 use frunk_core::{HList, coproduct::Coproduct, hlist_pat};
 use nitori_driver::{
     capability::{Contribute, DispatchRun},
-    need::{At, Mut, Pos, View},
+    need::{Members, Mut, Pos, Under, View},
 };
 use sakuya_connection::{
     error::ConnectionErrorsOf,
@@ -33,7 +33,7 @@ use crate::{
     Urgency, send::DatagramSummary,
 };
 
-use super::{DriverDatagramQueues, Queues, receiving::CurrentQueues};
+use super::{ConfiguredQueues, DriverDatagramQueues, Queues};
 
 type LayerQueues<T, P> = DriverDatagramQueues<Queues<T, P>>;
 type Publisher<T, P> = SendStrategyPublisher<PublisherOf<T, P>>;
@@ -78,7 +78,7 @@ where
     PublisherOf<T, P>: 'static,
 {
     type Needs = HList![
-        At<CurrentQueues<T, P>, Mut<LayerQueues<T, P>>>,
+        Under<ConfiguredQueues<T>, Mut<LayerQueues<T, P>>>,
         Mut<Publisher<T, P>>
     ];
 }
@@ -158,14 +158,14 @@ where
     Position: PacketPosition,
 {
     fn dispatch_run<J: Pos>(
-        hlist_pat![queues, publisher]: View<'_, Self::Needs, J>,
+        hlist_pat![mut queues, publisher]: View<'_, Self::Needs, J>,
         item: FrameSourceItemsOf<'a, Part>,
         packet: PacketForFrameSource<'_, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {
         match item {
             Coproduct::Inl(intent) => packet.supply::<_, S>(
                 &mut DatagramWriter::<T, P, I, S> {
-                    queues,
+                    queues: queues.iter_mut().next().map(|(_, queues)| &mut **queues),
                     publisher,
                     positions: PhantomData,
                 },

@@ -3,10 +3,10 @@
 use core::marker::PhantomData;
 
 use bytes::Bytes;
-use frunk_core::{HList, coproduct::CoprodInjector, hlist::HNil, hlist_pat};
+use frunk_core::{HList, coproduct::CoprodInjector, hlist_pat};
 use nitori_driver::{
     capability::{Contribute, DispatchRun},
-    need::{Locator, Members, Mut, OneOrNone, Pos, Ref, Under, View},
+    need::{Members, Mut, Pos, Ref, Under, View},
 };
 use sakuya_connection::{
     clock::InstantOf,
@@ -27,26 +27,6 @@ use super::{ConfiguredQueues, DriverDatagramQueues, Queues};
 use sakuya_connection::v1::send_planning::{ComponentPublishing, HostSendStrategyTypes};
 
 type LayerQueues<T, P> = DriverDatagramQueues<Queues<T, P>>;
-
-/// Locate the queues of the current established layer when it exists.
-pub struct CurrentQueues<T, P>(PhantomData<fn() -> (T, P)>);
-
-impl<T, P> Locator for CurrentQueues<T, P>
-where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: ConnectionErrorsOf + 'static,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-{
-    type Among = Under<ConfiguredQueues<T>, LayerQueues<T, P>>;
-    type Input = HNil;
-    type Count = OneOrNone;
-    type Key = ();
-
-    fn pick<'t, I: Pos>(_: View<'t, Self::Input, I>, among: &[()]) -> Option<()> {
-        among.first().copied()
-    }
-}
 
 /// The DATAGRAM contribution to [`FrameReceivers`]. `I` is the inferred
 /// place of the extension's error in the connection's error sum.

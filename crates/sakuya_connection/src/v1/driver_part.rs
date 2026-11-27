@@ -21,6 +21,7 @@ use crate::{
     dispatch::FrameReceivers,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback},
+    frame_source::driver::FrameWriters,
     kind,
     part::{ConnectionPart, DriverComposition, DriverPart, position::PartPosition},
     role::{
@@ -137,6 +138,7 @@ use super::{
     send::{
         PendingProbePings, SendIntents,
         pending_driver::{DriverContents, GatherDriverContent},
+        writer_driver::WriteV1Frames,
     },
     send_planning::{
         ComponentPublishing, HostSendStrategyTypes, LinkPathSendPlannerOf, PublisherOf,
@@ -207,6 +209,7 @@ where
         Contribution<LocalParameterWriters, WritePartParameters<Part>>,
         Contribution<LocalParameterResumers, ResumePartParameters<Part, ResumedParametersPolicyOf<T>>>,
         Contribution<DriverContents, GatherDriverContent<T, P, P::Index>>,
+        Contribution<FrameWriters, WriteV1Frames<T, P>>,
         Contribution<FrameFeedback, ReturnV1FrameFeedback<T, P>>,
         Contribution<EarlyFrameFeedback, ReturnV1FrameFeedback<T, P>>,
         Contribution<FrameReceivers, ReceiveV1Frames<T, P, L::Composition, SentStateOf<T, P>, LossStateOf<T, P>>>,

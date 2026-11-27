@@ -1,5 +1,7 @@
 //! The driver contribution that writes planned frames.
 
+use core::sync::atomic::{AtomicU8, Ordering};
+
 use nitori_driver::{
     capability::{Contributed, ContributionNeeds, DispatchSum},
     id::Numbered,
@@ -18,6 +20,49 @@ use super::{FrameSource, PartsFrameSources};
 #[derive(Numbered)]
 pub struct FrameWriters;
 
+/// Pending content that a version 1 frame source consumed.
+#[derive(Clone, Copy)]
+pub(crate) enum FrameWriteEvent {
+    Ack,
+    RetireConnectionId,
+    HandshakeDone,
+    NewConnectionId,
+    PathResponse,
+    PathChallenge,
+    NewToken,
+}
+
+#[cfg(feature = "test-util")]
+#[derive(Clone, Copy)]
+pub(crate) struct FrameWriteEvents(u8);
+
+/// Records changes while the plan holds the planner. The atomic byte
+/// keeps the packet argument's existing thread-safety bounds.
+#[derive(Default)]
+pub(crate) struct FrameWriteRecorder(AtomicU8);
+
+impl FrameWriteRecorder {
+    fn record(&self, event: FrameWriteEvent) {
+        self.0.fetch_or(1 << event as u8, Ordering::Relaxed);
+    }
+
+    #[cfg(feature = "test-util")]
+    pub(crate) fn into_events(self) -> FrameWriteEvents {
+        FrameWriteEvents(self.0.into_inner())
+    }
+}
+
+#[cfg(feature = "test-util")]
+impl FrameWriteEvents {
+    pub(crate) fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+
+    pub(crate) fn contains(self, event: FrameWriteEvent) -> bool {
+        self.0 & (1 << event as u8) != 0
+    }
+}
+
 /// The open packet in the position the filling code chose for an item.
 /// Giving it to a source sets that source's class and keeps its position.
 ///
@@ -34,11 +79,43 @@ pub struct FrameWriters;
 pub struct PacketForFrameSource<'a, W: PacketWriting, P> {
     packet: OpenPacket<W, ClassOfSource, P>,
     token: &'a W::FillToken,
+    events: Option<&'a FrameWriteRecorder>,
 }
 
 impl<'a, W: PacketWriting, P: PacketPosition> PacketForFrameSource<'a, W, P> {
     pub(crate) fn new(packet: OpenPacket<W, ClassOfSource, P>, token: &'a W::FillToken) -> Self {
-        Self { packet, token }
+        Self {
+            packet,
+            token,
+            events: None,
+        }
+    }
+
+    #[cfg(feature = "test-util")]
+    pub(crate) fn recording(mut self, events: Option<&'a FrameWriteRecorder>) -> Self {
+        self.events = events;
+        self
+    }
+
+    /// Remember a written frame's change until the plan lends its planner back.
+    pub(crate) fn supply_reporting<S: FrameSource + ?Sized, I>(
+        self,
+        source: &mut S,
+        item: S::Item<'_>,
+        event: FrameWriteEvent,
+    ) -> Supplied<W, ClassOfSource, P>
+    where
+        SummaryOf<W>: InjectSummary<S::Summary, I>,
+    {
+        let before = self.packet.buffer_len();
+        let events = self.events;
+        let supplied = self.supply::<S, I>(source, item);
+        if let Some(events) = events
+            && supplied.buffer_len() > before
+        {
+            events.record(event);
+        }
+        supplied
     }
 
     /// Give the packet to its frame source with the class of that source.

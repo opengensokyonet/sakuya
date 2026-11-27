@@ -8,7 +8,7 @@ use nitori_driver::{
 use crate::{
     frame_source::{
         PartsFrameSources,
-        driver::{FrameWriters, PacketForFrameSource},
+        driver::{FrameWriteRecorder, FrameWriters, PacketForFrameSource},
     },
     send_strategy::{FrameSourceCursor, FrameSourceSet},
     write::{ClassOfSource, Last, NotLast, OpenPacket, PacketWriting, Supplied},
@@ -34,7 +34,14 @@ where
     C: FrameSourceCursor<PartsFrameSources<K, P>>,
     W: PacketWriting,
 {
-    fill_from_sources::<P, K, C, W, Q>(open, fill, cursor, &mut writers, requires_leading_probe)
+    fill_from_sources::<P, K, C, W, Q>(
+        open,
+        fill,
+        cursor,
+        &mut writers,
+        requires_leading_probe,
+        None,
+    )
 }
 
 /// Frame sources able to use both permitted packet positions.
@@ -80,6 +87,7 @@ pub(super) fn fill_from_sources<P, K, C, W, Q>(
     cursor: &mut C,
     sources: &mut ContributedView<'_, FrameWriters, Q, impl Pos>,
     requires_leading_probe: impl FnMut(bool) -> bool,
+    events: Option<&FrameWriteRecorder>,
 ) -> (Supplied<W, ClassOfSource, Last>, PacketItems)
 where
     PartsFrameSources<K, P>: FrameSourceSet,
@@ -93,7 +101,17 @@ where
         cursor,
         sources,
         requires_leading_probe,
-        |sources, item, packet| sources.dispatch_sum(item, PacketForFrameSource::new(packet, fill)),
-        |sources, item, packet| sources.dispatch_sum(item, PacketForFrameSource::new(packet, fill)),
+        |sources, item, packet| {
+            sources.dispatch_sum(
+                item,
+                PacketForFrameSource::new(packet, fill).recording(events),
+            )
+        },
+        |sources, item, packet| {
+            sources.dispatch_sum(
+                item,
+                PacketForFrameSource::new(packet, fill).recording(events),
+            )
+        },
     )
 }

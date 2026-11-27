@@ -1487,5 +1487,7 @@ where
     }
 }
 
+pub(super) mod writer_driver;
+
 #[cfg(test)]
 mod tests;

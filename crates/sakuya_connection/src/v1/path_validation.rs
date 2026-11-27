@@ -492,6 +492,15 @@ pub struct PathChallengeSource<'l, I> {
     data: Option<[u8; PATH_DATA_LEN]>,
 }
 
+impl<'l, I> PathChallengeSource<'l, I> {
+    pub(super) fn new(
+        validation: &'l mut PathValidation<I>,
+        data: Option<[u8; PATH_DATA_LEN]>,
+    ) -> Self {
+        Self { validation, data }
+    }
+}
+
 impl<I> FrameSource for PathChallengeSource<'_, I>
 where
     I: Copy + Ord + CheckedAdd<Duration> + core::ops::Sub<Output = Duration>,

@@ -23,7 +23,8 @@ use crate::{
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, InjectSummary},
     frame_source::{
         HandshakePacket, InitialPacket, OneRttPacket, OneRttProbePacket, PartsFrameSources,
-        SettlingProbePacket, ZeroRttPacket, driver::FrameWriters,
+        SettlingProbePacket, ZeroRttPacket,
+        driver::{FrameWriteEvent, FrameWriteEvents, FrameWriteRecorder, FrameWriters},
     },
     role::LinkPathRole,
     send_strategy::{
@@ -36,8 +37,10 @@ use crate::{
         amplification::{AddressValidation, AntiAmplification},
         common_choices::{CommonSide, V1Choices},
         component_events::{
-            AmplificationCreditChanged, CongestionChanged, DestinationConnectionIdsChanged,
-            ProbePingsChanged,
+            AckPendingChanged, AmplificationCreditChanged, CongestionChanged,
+            DestinationConnectionIdsChanged, HandshakeDonePendingChanged,
+            LocalConnectionIdsChanged, NewTokenPendingChanged, PathChallengePendingChanged,
+            PathResponsePendingChanged, ProbePingsChanged,
         },
         confirmation::HandshakeConfirmation,
         connection_ids::{
@@ -70,7 +73,8 @@ use crate::{
 use super::{
     DatagramBatchOf, PacketSent, SealedPacketOf,
     packet_plans::{
-        FilledPackets, PacketStateNeeds, WriteDatagram, append_planned_packets, packet_state,
+        FilledPackets, PacketStateNeeds, WriteDatagram, append_planned_packets_recording,
+        packet_state,
     },
     start_datagram::{DatagramStart, choose_datagram_start},
 };
@@ -113,10 +117,22 @@ type Timers<T, P> = Under<
 type FillSteps<T, P, Q> = HList![
     Header<T>, Marking<T, P>, Wire<T, P, Q>, RepeatCrypto<T>, CryptoOutput<T>,
 ];
+// Frame-written reactions can borrow the planner once the plan is gone.
+type ReportFrameWrites = Plus<
+    HList![
+        Cap<AckPendingChanged>,
+        Cap<HandshakeDonePendingChanged>,
+        Cap<LocalConnectionIdsChanged>,
+        Cap<PathResponsePendingChanged>,
+        Cap<PathChallengePendingChanged>,
+        Cap<NewTokenPendingChanged>,
+    ],
+>;
 type ReportSteps<T, P> = HList![
     Identity<T>, Mut<PendingProbePings>, Mut<PathValidationOf<T>>,
     CreditEvent<T>, DiscardInitial<T, P>, Timers<T, P>, Cap<DestinationConnectionIdsChanged>,
     Cap<ConnectionIdDeadlinesChanged>, Cap<ProbePingsChanged>, Cap<ValidationTimingChanged>,
+    ReportFrameWrites,
 ];
 
 /// Live link path state used while the datagram plan is borrowed.
@@ -144,6 +160,7 @@ struct SealResult {
     packets: u64,
     ack_eliciting: [bool; 3],
     effects: FilledPackets,
+    frame_writes: FrameWriteEvents,
 }
 
 /// Effects to apply once the plan and its frame-writing views are released.
@@ -378,6 +395,8 @@ where
         unvalidated,
         charged,
     } = filled;
+    let frame_writes = result.frame_writes;
+    let retired_id = frame_writes.contains(FrameWriteEvent::RetireConnectionId);
     if let Some(len) = result.size {
         let hlist_pat![ids, registrar] = needs.take::<Identity<T>, _>();
         let changed =
@@ -387,7 +406,7 @@ where
         needs
             .take::<Cap<ConnectionIdDeadlinesChanged>, _>()
             .fire(());
-        if changed {
+        if changed || retired_id {
             needs
                 .take::<Cap<DestinationConnectionIdsChanged>, _>()
                 .fire(());
@@ -419,6 +438,35 @@ where
         needs
             .take::<Cap<ValidationTimingChanged>, _>()
             .fire(peer.max_ack_delay);
+    } else if retired_id {
+        needs
+            .take::<Cap<DestinationConnectionIdsChanged>, _>()
+            .fire(());
+    }
+    if !frame_writes.is_empty() {
+        let mut report = needs.take::<ReportFrameWrites, _>();
+        if frame_writes.contains(FrameWriteEvent::Ack) {
+            report.take::<Cap<AckPendingChanged>, _>().fire(());
+        }
+        if frame_writes.contains(FrameWriteEvent::HandshakeDone) {
+            report
+                .take::<Cap<HandshakeDonePendingChanged>, _>()
+                .fire(());
+        }
+        if frame_writes.contains(FrameWriteEvent::NewConnectionId) {
+            report.take::<Cap<LocalConnectionIdsChanged>, _>().fire(());
+        }
+        if frame_writes.contains(FrameWriteEvent::PathResponse) {
+            report.take::<Cap<PathResponsePendingChanged>, _>().fire(());
+        }
+        if frame_writes.contains(FrameWriteEvent::PathChallenge) {
+            report
+                .take::<Cap<PathChallengePendingChanged>, _>()
+                .fire(());
+        }
+        if frame_writes.contains(FrameWriteEvent::NewToken) {
+            report.take::<Cap<NewTokenPendingChanged>, _>().fire(());
+        }
     }
     if charged {
         needs
@@ -470,13 +518,15 @@ where
     PartsFrameSources<SettlingProbePacket, P>: FrameSourceSet<Intents = P::SendIntents>,
     Plan: DatagramFillPlan<SendTypes<T, P>>,
 {
-    let effects = append_planned_packets::<T, P, C, O, _, Plan, Padding>(
+    let frame_writes = FrameWriteRecorder::default();
+    let effects = append_planned_packets_recording::<T, P, C, O, _, Plan, Padding>(
         &mut writer,
         state,
         plan,
         writers,
         overheads,
         pmtu_probe,
+        Some(&frame_writes),
     );
     let ack_eliciting = PacketNumberSpaceKind::ALL.map(|space| writer.carries_ack_eliciting(space));
     let packets = PacketNumberSpaceKind::ALL
@@ -488,5 +538,6 @@ where
         packets,
         ack_eliciting,
         effects,
+        frame_writes: frame_writes.into_events(),
     }
 }

@@ -137,6 +137,12 @@ pub struct PathResponseSource<'l> {
     ping: bool,
 }
 
+impl<'l> PathResponseSource<'l> {
+    pub(super) fn new(pending: &'l mut PendingPathResponse, ping: bool) -> Self {
+        Self { pending, ping }
+    }
+}
+
 /// The frame is written when the item's data is the one waiting, which it
 /// then no longer is; a lost one is not sent again (RFC 9000 §13.3). A PING
 /// that does not fit after it is left out.

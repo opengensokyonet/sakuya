@@ -46,6 +46,7 @@ pub mod peer_reset_support;
 mod position;
 mod receive;
 mod refresh;
+mod send;
 
 use peer_reset_support::{ReadersOf, ReadingOf, read_peer_reset_support};
 pub(in crate::v1) use position::AckDelayExponentSlot;
@@ -53,6 +54,7 @@ pub use position::StreamSetPositions;
 pub(in crate::v1) use receive::StreamFrameTarget;
 pub use receive::{ReceiveStreamFrameNeeds, receive_stream_reset};
 pub(in crate::v1) use refresh::RefreshStreamSetFromPeer;
+pub(in crate::v1) use send::supply_stream_frame;
 
 /// The established layer's stream set, with positions for peer limits and send intents.
 pub struct DriverStreamSet<S, Peer, Intent> {

@@ -13,24 +13,36 @@ use nitori_driver_timer::TimerTable;
 use sakuya_recovery_v1::{
     ack_obligation::{AckDue, AckObligation},
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaces},
+    receive_journals::ReceiveJournals,
 };
 
+use sakuya_wire_v1::packet_number::PacketNumber;
+
 use crate::{
-    clock::{InstantOf, MonotonicClock},
+    clock::{ConnectionChoices, InstantOf, MonotonicClock},
+    feedback::InjectSummary,
+    frame_source::driver::{FrameWriteEvent, PacketForFrameSource},
     kind::{self, ConnectionPriority},
     part::DriverPart,
     share::LogicalPathKeys,
     v1::{
         AckObligationOf, Choices, DriverConnectionArgs, Part,
         component_events::AckPendingChanged,
+        feedback::AckSummary,
         first_flight::FirstFlightStart,
+        key_phase::KeyPhaseNumbers,
         keys::{HandshakeKeys, InitialKeys},
         parameters::LocalTransportParameters,
         pto::driver::RecoveryThresholds,
+        send::{AckFrameSource, AckFrameState},
     },
+    write::{ClassOfSource, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 
-use super::{DEFAULT_MAX_ACK_DELAY, driver::live_spaces, max_ack_delay};
+use super::{
+    DEFAULT_MAX_ACK_DELAY, driver::live_spaces, max_ack_delay,
+    receive_journals_driver::PathReceiveJournals,
+};
 
 /// The obligations of one logical path and their earliest armed deadline.
 pub struct PathAckObligations<I, A> {
@@ -65,6 +77,80 @@ type TimerNeeds<C, A> = HList![
     Mut<Timers<C>>,
     WakerOf<PathAckObligations<<C as MonotonicClock>::Instant, A>>
 ];
+
+pub(in crate::v1) type WriteAckNeeds<T> = HList![
+    Mut<PathReceiveJournals<InstantOf<T>>>,
+    Mut<PathAckObligationsOf<T>>,
+    Mut<KeyPhaseNumbers>,
+    TimerNeeds<<T as ConnectionChoices>::Clock, AckObligationOf<T>>,
+    Clock<<T as ConnectionChoices>::Clock>,
+];
+
+pub(in crate::v1) fn supply_ack<T, W, Position, S>(
+    hlist_pat![journals, acks, key_phase, timer, clock]: View<'_, WriteAckNeeds<T>, EmptyPos>,
+    space: PacketNumberSpaceKind,
+    packet: PacketForFrameSource<'_, W, Position>,
+) -> Supplied<W, ClassOfSource, Position>
+where
+    T: Choices<Clock: 'static>,
+    W: PacketWriting,
+    Position: PacketPosition,
+    SummaryOf<W>: InjectSummary<AckSummary<InstantOf<T>>, S>,
+{
+    let mut written = false;
+    let mut source = AckFrameSource::new(
+        DriverAckFrameState {
+            journals: &mut journals.0,
+            obligations: &mut acks.spaces,
+            key_phase,
+            written: &mut written,
+        },
+        clock.now(),
+    );
+    let supplied = packet.supply_reporting::<_, S>(&mut source, space, FrameWriteEvent::Ack);
+    if written {
+        acks.update_timer::<T::Clock>(timer);
+    }
+    supplied
+}
+
+struct DriverAckFrameState<'a, I, A> {
+    journals: &'a mut PacketNumberSpaces<ReceiveJournals<I>>,
+    obligations: &'a mut PacketNumberSpaces<A>,
+    key_phase: &'a mut KeyPhaseNumbers,
+    written: &'a mut bool,
+}
+
+impl<I: Copy, A: AckObligation<I>> AckFrameState<I> for DriverAckFrameState<'_, I, A> {
+    fn journals(&self, space: PacketNumberSpaceKind) -> Option<&ReceiveJournals<I>> {
+        self.journals.get(space)
+    }
+
+    fn ack_written(&mut self, space: PacketNumberSpaceKind, largest: PacketNumber) -> AckDue<I> {
+        *self.written = true;
+        if let Some(journals) = self.journals.get_mut(space) {
+            journals.on_ack_written();
+        }
+        if space == PacketNumberSpaceKind::ApplicationData {
+            self.key_phase.ack_frame_sent(largest);
+        }
+        self.obligations
+            .get_mut(space)
+            .map_or(AckDue::NotDue, |obligation| obligation.ack_written(largest))
+    }
+
+    fn ack_delivered(&mut self, space: PacketNumberSpaceKind, largest: PacketNumber) {
+        if let Some(journals) = self.journals.get_mut(space) {
+            journals.acknowledged_up_to(largest);
+        }
+    }
+
+    fn ack_lost(&mut self, space: PacketNumberSpaceKind, before: AckDue<I>) {
+        if let Some(obligation) = self.obligations.get_mut(space) {
+            obligation.ack_lost(before);
+        }
+    }
+}
 
 pub(in crate::v1) type RestoreAck<T> = Plus<
     HList![
