@@ -2,8 +2,10 @@
 
 mod feedback;
 mod receiving;
+mod sending;
 pub use feedback::{DatagramFeedback, DatagramFrameFeedback};
 pub use receiving::{DatagramReceiver, ReceiveDatagram, infer_datagram_receiver};
+pub use sending::{DatagramWriter, WriteDatagram, infer_datagram_writer};
 
 use core::marker::PhantomData;
 

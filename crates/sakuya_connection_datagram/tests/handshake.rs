@@ -134,6 +134,8 @@ mod locked_datagram {
     mod native_queues;
     #[path = "native_receive.rs"]
     mod native_receive;
+    #[path = "native_sending.rs"]
+    mod native_sending;
 
     use sakuya_connection_datagram::{
         self as datagram, DatagramChoices, DatagramConnectionArgs, ServerReceivedDatagram,
