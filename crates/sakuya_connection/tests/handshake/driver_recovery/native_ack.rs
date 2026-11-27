@@ -1,31 +1,29 @@
 //! Settle sent packets through the native ACK path.
 
-use nitori_driver::{
-    capability::{Contribute, DispatchRun, PartContribution},
-    need::{Pos, Ref, View},
-};
+use bytes::Bytes;
+use kasen_handshake::engine::CryptoLevel;
+use nitori_driver::need::Ref;
 use sakuya_connection::{
     dispatch::{DispatchFacts, ReceivedProtection},
-    feedback::{FrameFeedback, InjectSummary, SummaryFeedback},
-    frame_source::FrameSourceKinds,
+    feedback::InjectSummary,
     kind::LogicalPathRequest,
-    part::DriverPart,
-    send_strategy::SendIntentPart,
     v1::{
         ack::{
             AckError,
             driver::{ReceiveAck, receive_ack},
         },
-        feedback::ProbePingSummary,
+        crypto::send::CryptoSender,
+        feedback::CryptoSummary,
         loss_detection::RecoveryLossDetection,
         recovery::LinkPathCongestionState,
         spaces::{PacketNumbers, PathSendJournals, SendJournalsOf},
+        state_choices::CryptoSendBufferOf,
     },
 };
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
     loss_detection::InFlightCharge,
-    packet_number_space::PacketNumberSpaceKind::{self, Initial},
+    packet_number_space::PacketNumberSpaceKind::Initial,
     send_journals::{PacketSendAttempt, SendJournals},
 };
 use sakuya_var_int::{VarInt, VarIntField};
@@ -33,55 +31,18 @@ use sakuya_wire_v1::{frame::ack::AckFrame, packet_number::PacketNumber};
 
 use super::*;
 
-type V1Summary =
-    <<v1::Part as SendIntentPart>::FrameSources as FrameSourceKinds>::Summaries<Duration>;
 type AckParts = DriverPartsOf<RecordingChoices, ProtocolParts, AckChoices>;
-type Contributions = HList![
-    PartContribution<
-        DriverPart<v1::Part, RecordingChoices, ProtocolParts>,
-        FrameFeedback,
-        ObserveDelivery,
-    >
-];
+type Sender = CryptoSender<CryptoSendBufferOf<RecordingChoices>>;
 
 struct AckChoices;
 nitori_driver::composition!(
-    impl for AckChoices: Root, AckParts, TestClock, ConnectionPriority, Contributions
+    impl for AckChoices: Root, AckParts, TestClock, ConnectionPriority
 );
-
-thread_local! {
-    static DELIVERED: RefCell<Vec<(Duration, PacketNumberSpaceKind)>> =
-        const { RefCell::new(Vec::new()) };
-}
-
-struct ObserveDelivery;
-impl Contribute<FrameFeedback> for ObserveDelivery {
-    type Needs = HNil;
-}
-
-impl
-    DispatchRun<
-        FrameFeedback,
-        SummaryFeedback<'_, V1Summary>,
-        (Duration, PacketNumberSpaceKind),
-        (),
-    > for ObserveDelivery
-{
-    fn dispatch_run<J: Pos>(
-        _: View<'_, Self::Needs, J>,
-        feedback: SummaryFeedback<'_, V1Summary>,
-        arg: (Duration, PacketNumberSpaceKind),
-    ) {
-        assert!(matches!(feedback, SummaryFeedback::Delivered(_)));
-        DELIVERED.with_borrow_mut(|delivered| delivered.push(arg));
-    }
-}
 
 #[test]
 fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     common::reset_links();
     advance_to(ms(0));
-    DELIVERED.with_borrow_mut(Vec::clear);
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let (start, args) = args::<RecordingChoices, ProtocolParts>(
         HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
@@ -102,6 +63,21 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     );
 
     let root = KeyAddress::<Root, Root>::here();
+    driver
+        .operate::<Root, Mut<Sender>, _, _, _>(&root, |sender| {
+            let _ = sender.write(Bytes::from_static(b"ab")).unwrap();
+        })
+        .unwrap()
+        .unwrap();
+    let unsent_crypto = |driver: &mut Driver<AckChoices>| {
+        driver
+            .operate::<Root, Ref<Sender>, _, _, _>(&root, |sender| {
+                sender.first_unsent(CryptoLevel::Initial)
+            })
+            .unwrap()
+            .unwrap()
+    };
+
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     let links = [link(), link()];
     type Add = HList![
@@ -153,7 +129,15 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
                 let journals = journals.journals_mut().get_mut(Initial).unwrap();
                 let mut attempt = journals.start_attempt(link.clone());
                 let number = attempt.packet_number();
-                attempt.record_frame(InjectSummary::inject_summary(ProbePingSummary), true, true);
+                attempt.record_frame(
+                    InjectSummary::inject_summary(CryptoSummary {
+                        level: CryptoLevel::Initial,
+                        offset: VarInt::try_from(number.get()).unwrap(),
+                        len: 1,
+                    }),
+                    true,
+                    true,
+                );
                 let sealed = attempt.seal(BYTES, false, EcnMarking::NotEct).unwrap();
                 if let Some(at) = at {
                     journals.sent(sealed, at);
@@ -249,13 +233,14 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
             if largest == unsent && next == unsent
     ));
     assert_eq!(observe(&mut driver), (None, [BYTES, BYTES]));
-    DELIVERED.with_borrow(|delivered| assert!(delivered.is_empty()));
+    assert_eq!(unsent_crypto(&mut driver), Some(VarInt::ZERO));
 
     ack(&mut driver, first).unwrap();
     assert_eq!(observe(&mut driver), (Some(first), [0, BYTES]));
+    assert_eq!(unsent_crypto(&mut driver), Some(VarInt::from_u32(1)));
     ack(&mut driver, first).unwrap();
     assert_eq!(observe(&mut driver), (Some(first), [0, BYTES]));
-    DELIVERED.with_borrow(|delivered| assert_eq!(delivered, &[(received_at, Initial)]));
+    assert_eq!(unsent_crypto(&mut driver), Some(VarInt::from_u32(1)));
 
     // Leave sent and sealed packets on the first path and the original
     // sent packet on the second. End only the first path through the driver.
@@ -286,7 +271,5 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         .unwrap()
         .unwrap();
     ack(&mut driver, recoveries[1].1).unwrap();
-    DELIVERED.with_borrow(|delivered| {
-        assert_eq!(delivered, &[(received_at, Initial), (received_at, Initial)]);
-    });
+    assert_eq!(unsent_crypto(&mut driver), None);
 }

@@ -6,7 +6,7 @@ use bytes::Bytes;
 use frunk_core::{HList, coproduct::CoprodInjector, hlist::HNil, hlist_pat};
 use nitori_driver::{
     capability::{Contribute, DispatchRun},
-    need::{At, Locator, Mut, OneOrNone, Pos, Ref, Under, View},
+    need::{Locator, Members, Mut, OneOrNone, Pos, Ref, Under, View},
 };
 use sakuya_connection::{
     clock::InstantOf,
@@ -71,7 +71,7 @@ where
 {
     type Needs = HList![
         Ref<LocalTransportParameters<Part>>,
-        At<CurrentQueues<T, P>, Mut<LayerQueues<T, P>>>,
+        Under<ConfiguredQueues<T>, Mut<LayerQueues<T, P>>>,
     ];
 }
 
@@ -95,7 +95,7 @@ where
     Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
 {
     fn dispatch_run<J: Pos>(
-        hlist_pat![announced, queues]: View<'_, Self::Needs, J>,
+        hlist_pat![announced, mut queues]: View<'_, Self::Needs, J>,
         frame: DatagramFrame<Bytes>,
         (packet, closing): (
             &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
@@ -104,7 +104,7 @@ where
     ) -> Result<(), ConnectionErrorOf<P>> {
         let put_error = |error| PartsError(P::ConnectionErrors::inject(error));
         check_announced(announced, &frame).map_err(put_error)?;
-        let queues = queues.map(|queues| &mut queues.0);
+        let queues = queues.iter_mut().next().map(|(_, queues)| &mut queues.0);
         deliver_received_datagram::<_, SendTypes<T, P>, _>(queues, closing, packet.level(), frame)
             .map_err(put_error)
     }

@@ -20,15 +20,14 @@ use frunk_core::{
     indices::{Here, There},
 };
 use nitori_driver::{
-    capability::{Contribute, Contributed, DispatchRun, PartContribution},
+    capability::{Contributed, PartContribution},
     driver::Driver,
-    need::{Mut, Pos, Requests, View},
+    need::{Mut, Requests},
     request::NodeRequest,
     structure::KeyAddress,
 };
 use sakuya_connection::{
     dispatch::{DispatchFacts, FrameReceivers, ReceivedProtection},
-    error::ConnectionErrorOf,
     kind::{Connection, ConnectionPriority, ConnectionRequest, Established, LogicalPath},
     part::{DriverPart, DriverPartsOf},
     share::{LinkPathIdentifierOf, SoleLogicalPath},
@@ -36,9 +35,12 @@ use sakuya_connection::{
 };
 use sakuya_wire::parts::PartsError;
 use sakuya_wire_datagram::MaxDatagramFrameSize;
-use sakuya_wire_v1::frame::{FrameRun, set::Frames};
+use sakuya_wire_v1::frame::set::Frames;
 
 use super::*;
+
+#[path = "native_ack_datagram.rs"]
+mod ack;
 
 type ProtocolParts = HList![v1::Part, datagram::Part];
 type Root = Connection<ServerChoices, ProtocolParts>;
@@ -49,7 +51,6 @@ type Queues = DriverDatagramQueues<DatagramQueuesOf<ServerChoices, ProtocolParts
 type Cause = CloseCauseOf<ServerChoices, ProtocolParts>;
 type QueueTypes = SendTypes<ServerChoices, ProtocolParts>;
 type Packet = DispatchFacts<Duration, LinkPathIdentifierOf<ServerChoices, ProtocolParts>>;
-type ReceiveError = ConnectionErrorOf<ProtocolParts>;
 type Binding = impl BoundDatagramQueues<ServerChoices, ProtocolParts>;
 
 #[define_opaque(Binding)]
@@ -64,30 +65,11 @@ const _: Receiver = infer_datagram_receiver::<ServerChoices, ProtocolParts, _>()
 type Contributions = HList![
     PartContribution<DatagramPart, DatagramQueueBinding, DatagramQueueContribution<Binding>>,
     PartContribution<DatagramPart, FrameReceivers, Receiver>,
-    PartContribution<DriverPart<v1::Part, ServerChoices, ProtocolParts>, FrameReceivers, UnusedV1>,
 ];
 struct NativeChoices;
 nitori_driver::composition!(
     impl for NativeChoices: Root, DriverParts, TestClock, ConnectionPriority, Contributions
 );
-
-struct UnusedV1;
-
-impl Contribute<FrameReceivers> for UnusedV1 {
-    type Needs = HNil;
-}
-
-impl DispatchRun<FrameReceivers, FrameRun<Bytes>, (&Packet, bool), Result<(), ReceiveError>>
-    for UnusedV1
-{
-    fn dispatch_run<J: Pos>(
-        _: View<'_, Self::Needs, J>,
-        _: FrameRun<Bytes>,
-        _: (&Packet, bool),
-    ) -> Result<(), ReceiveError> {
-        unreachable!("the test supplies only DATAGRAM frames")
-    }
-}
 
 #[test]
 fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logical_path() {

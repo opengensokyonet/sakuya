@@ -23,46 +23,41 @@ use frunk_core::indices::Here;
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
     call::{CallFamily, CallKind},
+    react::ReactsTo,
     structure::Share,
 };
 use sakuya_connection::{
-    feedback::{FrameFeedback, SummaryFeedback},
-    frame_source::FrameSourceKinds,
     part::ConnectionPart,
-    send_strategy::SendIntentPart,
     start::PartStart,
     v1::input::driver::{ReceivePathExt, ReceivePathNeeds},
 };
-use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 
-use std::{cell::RefCell, num::NonZeroUsize, time::Duration};
+use std::{num::NonZeroUsize, time::Duration};
 
 use bytes::Bytes;
-use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
+use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, events, ms};
 use fixtures::*;
 use frunk_core::{hlist, hlist_pat};
 use kasen_handshake::message::MessageLimits;
 use nitori_driver::{
-    capability::{Contribute, DispatchRun, PartContribution},
     driver::Driver,
     id::Numbered,
-    need::{Pos, Ref, Requests, View, WakerOf},
+    need::{Ref, Requests, WakerOf},
     request::NodeRequest,
     structure::KeyAddress,
 };
 use nitori_driver_timer::TimerTable;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    dispatch::{DispatchFacts, FrameReceivers},
-    error::ConnectionErrorOf,
     kind::{Connection, ConnectionPriority, ConnectionRequest, LinkPathStart, LogicalPath},
-    part::{DriverPart, DriverPartsOf},
+    part::DriverPartsOf,
     role::LinkPathRole,
-    share::{LinkPathIdentifierOf, SoleLogicalPath},
+    share::SoleLogicalPath,
     v1::{
-        self, Side,
+        self, CloseCauseOf, Side,
         advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
+        close::CloseReasonRecord,
         close_request::CloseRequestCell,
         connection_ids::FirstLocalConnectionId,
         crypto::CryptoReceiveCapacities,
@@ -81,7 +76,7 @@ use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{HList, HNil};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
-    frame::{FrameRun, FrameType},
+    protected_packet::ProtectedPacket,
     role::Role,
     stream_count::StreamCount,
     transport_parameters::{
@@ -95,16 +90,15 @@ use sakuya_wire_v1::{
 
 use protected_initial::initial_packet;
 
+#[path = "native_receive_path/one_rtt.rs"]
+mod one_rtt;
+
 handshake_args!();
 
 #[derive(Numbered)]
 pub struct ReceiveWatchNumber;
 impl Numbered for watch::Part {
     type Number = <ReceiveWatchNumber as Numbered>::Number;
-}
-
-thread_local! {
-    static RECEIVED_FRAMES: RefCell<Vec<FrameType>> = const { RefCell::new(Vec::new()) };
 }
 
 choices!(
@@ -117,19 +111,20 @@ type Parts = HList![v1::Part, watch::Part];
 type Root = Connection<ReceiveClient, Parts>;
 type Path = LogicalPath<ReceiveClient, Parts>;
 type DriverParts = DriverPartsOf<ReceiveClient, Parts, ReceiveChoices>;
-type V1Part = DriverPart<v1::Part, ReceiveClient, Parts>;
-type Contributions = HList![
-    PartContribution<V1Part, FrameReceivers, RecordFrames>,
-    PartContribution<V1Part, FrameFeedback, IgnoreFeedback>
-];
 
 pub(crate) struct ReceiveChoices;
-nitori_driver::composition!(impl for ReceiveChoices: Root, DriverParts, TestClock, ConnectionPriority, Contributions);
+nitori_driver::composition!(impl for ReceiveChoices: Root, DriverParts, TestClock, ConnectionPriority);
 
 impl PartStart<ReceiveClient, Parts> for watch::Part {}
 impl<L> ConnectionPart<ReceiveClient, Parts, L> for watch::Part {
     type Args = ();
-    type Shares = HList![Share<Path, HNil, HList![RunReceivePath]>];
+    type Shares = HList![
+        Share<Path, HNil, HList![RunReceivePath]>,
+        Share<Root, HNil, HNil, HList![
+            ReactsTo<v1::component_events::HandshakeConfirmed, one_rtt::ObserveConfirmation>,
+            ReactsTo<v1::component_events::CloseReasonWritten, one_rtt::ObserveCloseBeforeStream>,
+        ]>,
+    ];
 }
 
 #[call]
@@ -149,56 +144,10 @@ impl CallKind<ReceiveChoices, Path> for RunReceivePath {
     }
 }
 
-pub(crate) struct RecordFrames;
-impl Contribute<FrameReceivers> for RecordFrames {
-    type Needs = HNil;
-}
-
-type Facts = DispatchFacts<Duration, LinkPathIdentifierOf<ReceiveClient, Parts>>;
-impl
-    DispatchRun<
-        FrameReceivers,
-        FrameRun<Bytes>,
-        (&Facts, bool),
-        Result<(), ConnectionErrorOf<Parts>>,
-    > for RecordFrames
-{
-    fn dispatch_run<J: Pos>(
-        _: View<'_, Self::Needs, J>,
-        run: FrameRun<Bytes>,
-        (packet, closing): (&Facts, bool),
-    ) -> Result<(), ConnectionErrorOf<Parts>> {
-        assert_eq!(packet.level(), EncryptionLevel::Initial);
-        assert_eq!(*packet.destination(), cid(&CLIENT_CID));
-        assert!(!closing);
-        RECEIVED_FRAMES.with_borrow_mut(|frames| frames.push(run.frame_type()));
-        Ok(())
-    }
-}
-
-pub(crate) struct IgnoreFeedback;
-impl Contribute<FrameFeedback> for IgnoreFeedback {
-    type Needs = HNil;
-}
-
-type Summary =
-    <<v1::Part as SendIntentPart>::FrameSources as FrameSourceKinds>::Summaries<Duration>;
-impl DispatchRun<FrameFeedback, SummaryFeedback<'_, Summary>, (Duration, PacketNumberSpaceKind), ()>
-    for IgnoreFeedback
-{
-    fn dispatch_run<J: Pos>(
-        _: View<'_, Self::Needs, J>,
-        _: SummaryFeedback<'_, Summary>,
-        _: (Duration, PacketNumberSpaceKind),
-    ) {
-    }
-}
-
-#[test]
-fn the_receive_call_records_the_routed_initial_once() {
+fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
     common::reset_links();
     advance_to(ms(0));
-    RECEIVED_FRAMES.with_borrow_mut(Vec::clear);
+    events::reset();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
     let (start, args) = args::<ReceiveClient, Parts>(
         HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
@@ -241,26 +190,49 @@ fn the_receive_call_records_the_routed_initial_once() {
         .unwrap()
         .unwrap();
 
+    (driver, routing, link)
+}
+
+#[test]
+fn the_receive_call_records_the_routed_initial_once() {
+    let (mut driver, routing, link) = receiving_connection();
+    let root = KeyAddress::<Root, Root>::here();
     let outer = Outer::new();
     assert!(outer.poll(&mut driver).is_pending());
-    let wire = initial_packet(&link, Role::Server, false)
-        .into_parts()
-        .0
-        .into_bytes()
-        .freeze();
+    let (packet, _) = initial_packet(&link, Role::Server, false).into_parts();
+    let ProtectedPacket::Initial(header, bytes) = packet else {
+        panic!("the fixture made an Initial packet");
+    };
+    assert_eq!(*header.dcid(), cid(&CLIENT_CID));
+    let wire = bytes.freeze();
     assert_eq!(wire.len(), MIN_DATAGRAM_SIZE);
+
+    let received = || {
+        events::recorded(Role::Client)
+            .into_iter()
+            .filter(|event| matches!(event, events::Recorded::Received { .. }))
+            .collect::<Vec<_>>()
+    };
+    let initial = [events::Recorded::Received {
+        level: EncryptionLevel::Initial,
+        number: 0,
+        whole: true,
+    }];
     routing.deliver(wire.clone(), link.id());
     assert!(outer.poll(&mut driver).is_pending());
-    RECEIVED_FRAMES
-        .with_borrow(|frames| assert_eq!(frames, &[FrameType::Ping, FrameType::Padding]));
+    assert_eq!(received(), initial);
 
     type Timers = TimerTable<TestClock, ConnectionPriority>;
     type Idle = IdleTimeout<Duration>;
+    type CloseRecord = CloseReasonRecord<CloseCauseOf<ReceiveClient, Parts>>;
     let idle = |driver: &mut Driver<ReceiveChoices>| {
         driver
-            .operate::<Root, HList![Ref<Timers>, WakerOf<Idle>], _, _, _>(
+            .operate::<Root, HList![Ref<Timers>, WakerOf<Idle>, Ref<CloseRecord>], _, _, _>(
                 &root,
-                |hlist_pat![timers, waker]| timers.get(&waker),
+                |hlist_pat![timers, waker, close]| {
+                    assert!(!close.is_written());
+                    timers.get(&waker)
+                },
             )
             .unwrap()
             .unwrap()
@@ -269,7 +241,6 @@ fn the_receive_call_records_the_routed_initial_once() {
     advance_to(ms(5));
     routing.deliver(wire, link.id());
     assert!(outer.poll(&mut driver).is_pending());
-    RECEIVED_FRAMES
-        .with_borrow(|frames| assert_eq!(frames, &[FrameType::Ping, FrameType::Padding]));
+    assert_eq!(received(), initial);
     assert_eq!(idle(&mut driver), Some(ms(30_000)));
 }

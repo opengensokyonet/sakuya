@@ -9,7 +9,7 @@ use frunk_core::{
 };
 use nitori_driver::{
     capability::{Contribute, DispatchRun},
-    need::{At, Mut, Pos, View},
+    need::{Members, Mut, Pos, Under, View},
 };
 use sakuya_connection::{
     error::ConnectionErrorsOf,
@@ -26,7 +26,7 @@ use crate::{
     DatagramSummary, Urgency,
 };
 
-use super::{DriverDatagramQueues, Queues, receiving::CurrentQueues};
+use super::{ConfiguredQueues, DriverDatagramQueues, Queues};
 
 /// The DATAGRAM part of the driver's frame feedback.
 pub struct DatagramFrameFeedback<T, P>(PhantomData<fn() -> (T, P)>);
@@ -39,7 +39,7 @@ where
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
     Queues<T, P>: 'static,
 {
-    type Needs = HList![At<CurrentQueues<T, P>, Mut<DriverDatagramQueues<Queues<T, P>>>>];
+    type Needs = HList![Under<ConfiguredQueues<T>, Mut<DriverDatagramQueues<Queues<T, P>>>>];
 }
 
 impl<T, P, A>
@@ -53,11 +53,11 @@ where
     Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
 {
     fn dispatch_run<J: Pos>(
-        hlist_pat![queues]: View<'_, Self::Needs, J>,
+        hlist_pat![mut queues]: View<'_, Self::Needs, J>,
         feedback: SummaryFeedback<'_, Coproduct<DatagramSummary, CNil>>,
         _: A,
     ) {
-        let Some(queues) = queues else {
+        let Some((_, queues)) = queues.iter_mut().next() else {
             return;
         };
         match feedback {

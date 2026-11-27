@@ -3,6 +3,7 @@
 use frunk_core::{HList, hlist_pat};
 use nitori_driver::need::{Cap, Members, Mut, Plus, PlusView, Pos, Ref, Under};
 use sakuya_recovery_v1::rtt::RttEstimator;
+#[cfg(feature = "test-util")]
 use sakuya_wire_v1::connection_id::ConnectionId;
 
 use crate::{
@@ -61,14 +62,17 @@ pub fn receive_new_id<T: Choices, I: Pos>(
 
 type Issuer<T> = Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>;
 type LocalIds<T> = HList![Ids<T>, Issuer<T>];
+#[cfg(feature = "test-util")]
 type PeerUse<T> = HList![
     LocalIds<T>,
     Cap<ConnectionIdDeadlinesChanged>,
     Cap<LocalConnectionIdsChanged>
 ];
 
+#[cfg(feature = "test-util")]
 pub(in crate::v1) type RecordUsedId<T> = Plus<PeerUse<T>>;
 
+#[cfg(feature = "test-util")]
 pub(in crate::v1) fn record_used_id<T: Choices, I: Pos>(
     mut needs: PlusView<'_, PeerUse<T>, I>,
     id: &ConnectionId,

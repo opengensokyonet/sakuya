@@ -87,23 +87,13 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
 
 type ProtocolParts = HList![v1::Part];
 type Root = Connection<ServerChoices, ProtocolParts>;
-#[cfg(not(feature = "test-util"))]
 type DriverParts =
     sakuya_connection::part::DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
-#[cfg(feature = "test-util")]
-type DriverParts = HList![
-    sakuya_connection::part::DriverPart<v1::Part, ServerChoices, ProtocolParts>,
-    stream_set::StreamSetPart,
-    nitori_driver_timer::Part<DriverChoices>,
-];
 struct DriverChoices;
 nitori_driver::composition!(impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority);
 
 fn driver() -> Driver<DriverChoices> {
     let (start, args) = server_driver_args!(ProtocolParts).into_driver_inputs();
-    #[cfg(feature = "test-util")]
-    let args = hlist![args, (), ()];
-    #[cfg(not(feature = "test-util"))]
     let args = hlist![args, ()];
     Driver::<DriverChoices>::new(TestClock, hlist![start], args, ConnectionPriority::Normal)
 }
@@ -212,21 +202,14 @@ fn the_root_transfers_its_first_close_reason_to_the_retained_handle_state() {
 #[cfg(feature = "test-util")]
 mod stream_set {
     use super::*;
-    use frunk_core::indices::{Here, There};
     use nitori_driver::need::{Cap, Mut, Plus};
-    use sakuya_connection::{
-        send_strategy::InHead,
-        v1::{
-            application_handles::established_layer::TryOpenStreamError,
-            component_events::PeerTransportParametersKnown,
-            parameters::PeerTransportParameters,
-            send::SendTypes,
-            send_planning::{PublisherOf, SendStrategyPublisher},
-            streams::{
-                StreamSet, StreamsOf,
-                native_set::{DriverStreamSet, StreamSetDriverPart},
-            },
-        },
+    use sakuya_connection::v1::{
+        application_handles::established_layer::TryOpenStreamError,
+        component_events::PeerTransportParametersKnown,
+        parameters::PeerTransportParameters,
+        send::SendTypes,
+        send_planning::{PublisherOf, SendStrategyPublisher},
+        streams::{StreamSet, StreamsOf, native_set::DriverStreamSetOf},
     };
     use sakuya_stream_sets::resets::StreamResetsOfParts;
     use sakuya_wire_v1::{
@@ -235,21 +218,7 @@ mod stream_set {
     };
 
     type Layer = Established<ServerChoices, ProtocolParts>;
-    type Next2<I> = There<There<I>>;
-    type Next4<I> = Next2<Next2<I>>;
-    type MaxData = Next4<Here>;
-    type BidiLocal = There<MaxData>;
-    type BidiRemote = There<BidiLocal>;
-    type UniData = There<BidiRemote>;
-    type BidiCount = There<UniData>;
-    type UniCount = There<BidiCount>;
-    type FlowSlots = (MaxData, BidiLocal, BidiRemote, UniData, BidiCount, UniCount);
-    type StreamIntent = InHead<Next4<There<Here>>>;
-    type Streams =
-        DriverStreamSet<StreamsOf<ServerChoices, ProtocolParts>, FlowSlots, StreamIntent>;
-
-    pub(super) type StreamSetPart =
-        StreamSetDriverPart<ServerChoices, ProtocolParts, FlowSlots, StreamIntent>;
+    type Streams = DriverStreamSetOf<ServerChoices, ProtocolParts>;
     type Peer = PeerTransportParameters<TransportParameterSlots<ProtocolParts>>;
     type Publisher = SendStrategyPublisher<PublisherOf<ServerChoices, ProtocolParts>>;
 
@@ -298,7 +267,7 @@ mod stream_set {
                         CloseCauseOf<ServerChoices, ProtocolParts>,
                         SendTypes<ServerChoices, ProtocolParts>,
                         StreamResetsOfParts<ProtocolParts>,
-                    >>::open_held::<StreamIntent, _>(
+                    >>::open_held(
                         streams.streams_mut(),
                         publisher.publisher_mut(),
                         Directionality::Bidirectional,

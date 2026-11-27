@@ -13,7 +13,6 @@
 //! link path is this endpoint's reason too, and becomes no close: the
 //! connection ends at once, with nothing sent.
 mod driver;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod roles_driver;
 

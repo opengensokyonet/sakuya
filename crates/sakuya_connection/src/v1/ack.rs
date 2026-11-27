@@ -87,10 +87,8 @@ mod error;
 mod packets;
 use congestion::{AckCongestionFacts, RecoveryAck, RecoveryAckState};
 pub use error::AckError;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod driver;
-#[cfg(feature = "test-util")]
 mod recovery_driver;
 use error::{
     AckWithOldKeysSnafu, RejectedZeroRttPacketAcknowledgedSnafu, UnsentPacketAcknowledgedSnafu,

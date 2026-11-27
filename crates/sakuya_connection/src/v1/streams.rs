@@ -29,7 +29,6 @@ mod driver;
 #[cfg(test)]
 mod frame_release_tests;
 pub mod locked;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod native_set;
 pub mod owned;

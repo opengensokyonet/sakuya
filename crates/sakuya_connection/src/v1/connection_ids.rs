@@ -33,7 +33,6 @@
 //! when it ends.
 
 pub(super) mod driver;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod receive_driver;
 pub(super) mod reset_token_driver;

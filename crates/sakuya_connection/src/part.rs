@@ -7,6 +7,8 @@ use nitori_driver::{component::Part, id::Numbered};
 
 pub(crate) mod position;
 
+pub use position::{FirstParameterPosition, PartPosition};
+
 /// The driver shares and construction arguments of a protocol part for
 /// the connection choices `T`, protocol parts `P`, and driver parts `L`.
 pub trait ConnectionPart<T, P, L> {

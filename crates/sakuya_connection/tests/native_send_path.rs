@@ -23,17 +23,16 @@ use frunk_core::{
 };
 use nitori_driver::{call::CallKind, structure::Share};
 use sakuya_connection::{
-    feedback::{FrameFeedback, InjectSummary, SummaryFeedback},
+    feedback::InjectSummary,
     frame_source::{
-        FrameSourceItemsOf, FrameSourceKinds,
+        FrameSourceItemsOf,
         driver::{FrameWriters, PacketForFrameSource},
     },
     part::ConnectionPart,
-    send_strategy::{InHead, SendIntentPart},
+    send_strategy::InHead,
     start::PartStart,
     write::{ClassOfSource, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
-use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 
 use std::{
     num::{NonZeroU64, NonZeroUsize},
@@ -98,6 +97,7 @@ use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_recovery_v1::{
     loss::LossThresholds,
+    packet_number_space::PacketNumberSpaceKind,
     receive_journals::MaxAckRanges,
     send_journals::{SendJournals, SentPacketState},
 };
@@ -142,7 +142,6 @@ type V1Part = DriverPart<v1::Part, SendClient, Parts>;
 type DriverParts = DriverPartsOf<SendClient, Parts, SendChoices>;
 type Contributions = HList![
     PartContribution<V1Part, FrameWriters, WriteCrypto>,
-    PartContribution<V1Part, FrameFeedback, IgnoreFeedback>,
 ];
 
 struct SendChoices;
@@ -199,30 +198,6 @@ where
         let level = *CoproductSelector::<CryptoLevel, CryptoSlot>::get(&item)
             .expect("the tests supply only CRYPTO frames");
         packet.supply::<_, InHead<CryptoSlot>>(sender, level)
-    }
-}
-
-struct IgnoreFeedback;
-impl Contribute<FrameFeedback> for IgnoreFeedback {
-    type Needs = HNil;
-}
-
-type V1Summary =
-    <<v1::Part as SendIntentPart>::FrameSources as FrameSourceKinds>::Summaries<Duration>;
-impl
-    DispatchRun<
-        FrameFeedback,
-        SummaryFeedback<'_, V1Summary>,
-        (Duration, PacketNumberSpaceKind),
-        (),
-    > for IgnoreFeedback
-{
-    fn dispatch_run<J: Pos>(
-        _: View<'_, Self::Needs, J>,
-        _: SummaryFeedback<'_, V1Summary>,
-        _: (Duration, PacketNumberSpaceKind),
-    ) {
-        panic!("the link accepts the only datagram");
     }
 }
 
@@ -345,6 +320,7 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
             let [record] = records.as_slice() else {
                 panic!("the first Initial is in the sent journal");
             };
+            assert!(!record.content_handed_back);
             assert_eq!(record.number, PacketNumber::ZERO);
             assert_eq!(record.link_path, link);
             assert!(matches!(record.state, SentPacketState::Sent(at) if at == now));

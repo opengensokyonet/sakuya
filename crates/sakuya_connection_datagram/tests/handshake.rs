@@ -198,26 +198,39 @@ mod locked_datagram {
     mod driver_frames {
         use super::*;
 
-        use core::marker::PhantomData;
-        use frunk_core::{hlist, hlist_pat};
+        use core::{
+            marker::PhantomData,
+            task::{Context, Waker},
+        };
+        use datagram::{
+            DatagramQueues, DatagramQueuesOf,
+            driver::{DriverDatagramQueues, ReceiveDatagram, infer_datagram_receiver},
+        };
+        use frunk_core::{coproduct::Coproduct, hlist, hlist_pat, indices::Here};
         use nitori_driver::{
-            capability::{Contribute, Contributed, DispatchRun, PartContribution},
+            capability::{Contributed, PartContribution},
             driver::Driver,
-            need::{Pos, Ref, View},
+            need::{Mut, Ref, Requests},
+            request::NodeRequest,
             structure::KeyAddress,
         };
         use sakuya_connection::{
-            dispatch::FrameReceivers,
-            kind::{Connection, ConnectionPriority},
+            dispatch::{DispatchFacts, FrameReceivers, ReceivedProtection},
+            kind::{Connection, ConnectionPriority, ConnectionRequest, Established, LogicalPath},
             part::{DriverPart, DriverPartsOf},
-            v1::parameters::LocalTransportParameters,
+            share::SoleLogicalPath,
+            v1::{CloseCauseOf, parameters::LocalTransportParameters, send::SendTypes},
         };
-        use sakuya_wire_datagram::DatagramFrame;
         use sakuya_wire_v1::frame::{FrameRun, set::Frames};
 
         type ProtocolParts = DatagramFirst;
         type Root = Connection<ServerChoices, ProtocolParts>;
+        type Path = LogicalPath<ServerChoices, ProtocolParts>;
+        type Layer = Established<ServerChoices, ProtocolParts>;
         type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
+        type Queues = DriverDatagramQueues<DatagramQueuesOf<ServerChoices, ProtocolParts>>;
+        type Receiver = ReceiveDatagram<ServerChoices, ProtocolParts, Here>;
+        const _: Receiver = infer_datagram_receiver::<ServerChoices, ProtocolParts, _>();
         type Dispatch = HList![Contributed<FrameReceivers, DriverChoices>];
         type FrameContributions = HList![
             PartContribution<
@@ -228,12 +241,7 @@ mod locked_datagram {
             PartContribution<
                 DriverPart<datagram::Part, ServerChoices, ProtocolParts>,
                 FrameReceivers,
-                ObserveDatagram,
-            >,
-            PartContribution<
-                DriverPart<v1::Part, ServerChoices, ProtocolParts>,
-                FrameReceivers,
-                ObserveV1,
+                Receiver,
             >
         ];
         struct DriverChoices;
@@ -241,44 +249,6 @@ mod locked_datagram {
             impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority,
             FrameContributions
         );
-
-        struct ObserveDatagram;
-        struct ObserveV1;
-
-        #[derive(Debug, PartialEq, Eq)]
-        enum ObservedFrame {
-            Ping,
-            Datagram(Bytes),
-        }
-
-        impl Contribute<FrameReceivers> for ObserveDatagram {
-            type Needs = HNil;
-        }
-
-        impl DispatchRun<FrameReceivers, DatagramFrame<Bytes>, (), ObservedFrame> for ObserveDatagram {
-            fn dispatch_run<J: Pos>(
-                _: View<'_, Self::Needs, J>,
-                frame: DatagramFrame<Bytes>,
-                _: (),
-            ) -> ObservedFrame {
-                ObservedFrame::Datagram(frame.into_data())
-            }
-        }
-
-        impl Contribute<FrameReceivers> for ObserveV1 {
-            type Needs = HNil;
-        }
-
-        impl DispatchRun<FrameReceivers, FrameRun<Bytes>, (), ObservedFrame> for ObserveV1 {
-            fn dispatch_run<J: Pos>(
-                _: View<'_, Self::Needs, J>,
-                frame: FrameRun<Bytes>,
-                _: (),
-            ) -> ObservedFrame {
-                assert!(matches!(frame, FrameRun::Ping(_)));
-                ObservedFrame::Ping
-            }
-        }
 
         #[test]
         fn the_driver_keeps_datagram_and_version_1_in_protocol_order() {
@@ -310,25 +280,65 @@ mod locked_datagram {
                 )
                 .unwrap()
                 .unwrap();
-            let observed = driver
-                .operate::<Root, Dispatch, _, _, _>(
-                    &KeyAddress::here(),
-                    |hlist_pat![mut receivers]| {
-                        let packet = Bytes::from_static(&[0x01, 0x31, 0x01, 0xaa]);
-                        Frames::new(packet, PhantomData::<ProtocolParts>)
-                            .map(|frame| receivers.dispatch_sum(frame.unwrap(), ()))
-                            .collect::<Vec<_>>()
-                    },
-                )
+            let root = KeyAddress::<Root, Root>::here();
+            let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+            let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+            type Setup = HList![
+                Mut<LocalTransportParameters<datagram::Part>>,
+                Requests<NodeRequest<Root, Root>>
+            ];
+            driver
+                .operate::<Root, Setup, _, _, _>(&root, |hlist_pat![local, requests]| {
+                    assert!(local.send_with(|configured| *configured).is_some());
+                    for request in [
+                        ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                        ConnectionRequest::AddEstablished,
+                    ] {
+                        requests.push(NodeRequest::new(root.clone(), request));
+                    }
+                })
                 .unwrap()
                 .unwrap();
-            assert_eq!(
-                observed,
-                [
-                    ObservedFrame::Ping,
-                    ObservedFrame::Datagram(Bytes::from_static(&[0xaa]))
-                ],
+            let facts = DispatchFacts::new(
+                ReceivedProtection::OneRtt { key_generation: 0 },
+                cid(&SERVER_CID),
+                ms(0),
+                link(),
             );
+            driver
+                .operate::<Path, Dispatch, _, _, _>(&path, |hlist_pat![mut receivers]| {
+                    let packet = Bytes::from_static(&[0x01, 0x31, 0x01, 0xaa]);
+                    let mut frames = Frames::new(packet, PhantomData::<ProtocolParts>);
+                    let ping = frames.next().unwrap().unwrap();
+                    assert!(matches!(
+                        ping,
+                        Coproduct::Inr(Coproduct::Inl(FrameRun::Ping(_)))
+                    ));
+                    receivers.dispatch_sum(ping, (&facts, false)).unwrap();
+                    let datagram = frames.next().unwrap().unwrap();
+                    assert!(matches!(datagram, Coproduct::Inl(_)));
+                    receivers.dispatch_sum(datagram, (&facts, false)).unwrap();
+                    assert!(frames.next().is_none());
+                })
+                .unwrap()
+                .unwrap();
+            driver
+                .operate::<Layer, Mut<Queues>, _, _, _>(&layer, |queues| {
+                    let mut cx = Context::from_waker(Waker::noop());
+                    let mut receive = || {
+                        DatagramQueues::<
+                            CloseCauseOf<ServerChoices, ProtocolParts>,
+                            SendTypes<ServerChoices, ProtocolParts>,
+                        >::poll_receive(&mut queues.0, &mut cx)
+                    };
+                    let Poll::Ready(Ok(received)) = receive() else {
+                        panic!("the DATAGRAM receiver did not queue its payload");
+                    };
+                    assert_eq!(received.into_bytes(), Bytes::from_static(&[0xaa]));
+                    assert!(receive().is_pending());
+                })
+                .unwrap()
+                .unwrap();
         }
     }
 

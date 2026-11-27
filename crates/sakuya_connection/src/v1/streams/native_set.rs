@@ -42,17 +42,31 @@ use super::{
     send::StreamIntent,
 };
 
-mod driver_part;
 pub mod peer_reset_support;
+mod position;
+mod receive;
+mod refresh;
 
-pub use driver_part::StreamSetDriverPart;
 use peer_reset_support::{ReadersOf, ReadingOf, read_peer_reset_support};
+pub(in crate::v1) use position::AckDelayExponentSlot;
+pub use position::StreamSetPositions;
+pub(in crate::v1) use receive::StreamFrameTarget;
+pub use receive::{ReceiveStreamFrameNeeds, receive_stream_reset};
+pub(in crate::v1) use refresh::RefreshStreamSetFromPeer;
 
 /// The established layer's stream set, with positions for peer limits and send intents.
 pub struct DriverStreamSet<S, Peer, Intent> {
     streams: S,
     positions: PhantomData<fn() -> (Peer, Intent)>,
 }
+
+/// The flow-control and intent positions of the established layer's stream set
+/// follow from its protocol parts.
+pub type DriverStreamSetOf<T, P> = DriverStreamSet<
+    StreamsOf<T, P>,
+    <P as StreamSetPositions>::Peer,
+    <P as StreamSetPositions>::Intent,
+>;
 
 type Close<T, P> = HList![
     Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,

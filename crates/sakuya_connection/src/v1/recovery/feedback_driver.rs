@@ -30,9 +30,11 @@ use crate::{
         Choices, DriverConnectionArgs, Part,
         component_events::{PacketsLost, PmtuConcluded, ProbePingsChanged},
         ecn::LinkPathEcnState,
+        feedback::driver::EarlyFrameFeedback,
         loss_detection::driver::RecoveryLossDetection,
         send::PendingProbePings,
         spaces::{driver::PacketNumbers, send_journals_driver::PathSendJournalsOf},
+        zero_rtt_rejection::driver::EarlyPacketContentsLost,
     },
 };
 
@@ -111,6 +113,38 @@ where
         >,
 {
     type Needs = HList![Contributed<FrameFeedback, Q>];
+
+    fn run<I: Pos>(
+        hlist_pat![mut feedback]: View<'_, Self::Needs, I>,
+        LostPacketContents {
+            at,
+            space,
+            summaries,
+        }: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
+    ) {
+        for summary in summaries {
+            feedback.dispatch_sum(SummaryFeedback::Lost(summary).into_run(), (at, space));
+        }
+    }
+}
+
+/// Return rejected early-data frames only to the sources that survive.
+#[allow(clippy::type_complexity)]
+pub struct ReturnEarlyFrameLosses<T, P, Q>(PhantomData<fn() -> (T, P, Q)>);
+
+impl<T, P, Q> Reaction<EarlyPacketContentsLost<T, P>> for ReturnEarlyFrameLosses<T, P, Q>
+where
+    T: Choices,
+    P: FeedbackSummariesOf + 'static,
+    FeedbackSummaryOf<T, P>: 'static,
+    Q: for<'s> DispatchSum<
+            EarlyFrameFeedback,
+            FeedbackRunOf<'s, FeedbackSummaryOf<T, P>>,
+            (InstantOf<T>, PacketNumberSpaceKind),
+            (),
+        >,
+{
+    type Needs = HList![Contributed<EarlyFrameFeedback, Q>];
 
     fn run<I: Pos>(
         hlist_pat![mut feedback]: View<'_, Self::Needs, I>,
@@ -314,11 +348,7 @@ where
 
 pub struct PrepareProbeDatagrams<T, P>(PhantomData<fn() -> (T, P)>);
 
-type ProbeData<T, P> = HList![
-    Mut<PathSendJournalsOf<T, P>>,
-    Cap<PacketContentsLost<T, P>>,
-    Mut<PendingProbePings>,
-];
+type ProbeData<T, P> = HList![Mut<PathSendJournalsOf<T, P>>, Cap<PacketContentsLost<T, P>>,];
 
 impl<T, P> Reaction<ProbeRequested<InstantOf<T>>> for PrepareProbeDatagrams<T, P>
 where
@@ -326,7 +356,7 @@ where
     P: LogicalPathKeys + FeedbackSummariesOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,
 {
-    type Needs = Plus<HList![ProbeData<T, P>, Cap<ProbePingsChanged>]>;
+    type Needs = Plus<HList![ProbeData<T, P>, Mut<PendingProbePings>, Cap<ProbePingsChanged>]>;
 
     fn run<I: Pos>(
         mut needs: View<'_, Self::Needs, I>,
@@ -337,8 +367,7 @@ where
         }: ProbePlan<InstantOf<T>>,
     ) {
         {
-            let hlist_pat![journals, mut return_content, pings] =
-                needs.take::<ProbeData<T, P>, _>();
+            let hlist_pat![journals, mut return_content] = needs.take::<ProbeData<T, P>, _>();
             for space in spaces.iter() {
                 let Some(journals) = journals.0.get_mut(space) else {
                     continue;
@@ -354,8 +383,10 @@ where
                     });
                 }
             }
-            let _ = pings.probe(spaces.iter(), datagrams);
         }
+        let _ = needs
+            .take::<Mut<PendingProbePings>, _>()
+            .probe(spaces.iter(), datagrams);
         needs.take::<Cap<ProbePingsChanged>, _>().fire(());
     }
 }

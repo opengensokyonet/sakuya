@@ -23,17 +23,15 @@ use crate::{
 };
 
 #[cfg(feature = "test-util")]
-use nitori_driver::need::{Mut, Plus, PlusView};
+use nitori_driver::need::PlusView;
+use nitori_driver::need::{Mut, Plus};
 #[cfg(feature = "test-util")]
 use sakuya_wire_v1::role::Role;
 
+use crate::v1::link::LinkFacts;
 #[cfg(feature = "test-util")]
-use crate::v1::{
-    common_choices::CommonSide, keys::InitialKeys, link::LinkFacts,
-    state_choices::StateMakerChoices,
-};
+use crate::v1::{common_choices::CommonSide, keys::InitialKeys, state_choices::StateMakerChoices};
 
-#[cfg(feature = "test-util")]
 use super::{AddressValidation, AntiAmplification};
 
 mod number {
@@ -80,9 +78,7 @@ impl<T: Choices, P: LogicalPathKeys + 'static> Reaction<AmplificationCreditChang
     }
 }
 
-#[cfg(feature = "test-util")]
 type Entry<T> = HList![Over<T>, Mut<AntiAmplification>, Mut<LinkFacts>];
-#[cfg(feature = "test-util")]
 type Entries<T> = Under<
     HandshakeConfirmation,
     OneAtATime<At<LinkFacts, Plus<HList![Entry<T>, Cap<AmplificationCreditChanged>]>>>,
@@ -118,7 +114,6 @@ pub fn count_received_datagram<T: Choices, I: Pos>(
 type InitialRead<T> = Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>;
 
 /// The entries accessible when a link proves its address is valid.
-#[cfg(feature = "test-util")]
 pub type ValidateLink<T> = HList![Entries<T>];
 
 #[cfg(feature = "test-util")]
@@ -144,7 +139,6 @@ pub fn validate_after_handshake<T: Choices, I: Pos>(
     }
 }
 
-#[cfg(feature = "test-util")]
 pub(in crate::v1) fn validate_link<T: Choices, I: Pos>(
     hlist_pat![mut entries]: View<'_, ValidateLink<T>, I>,
     over: &LinkIdOf<T>,

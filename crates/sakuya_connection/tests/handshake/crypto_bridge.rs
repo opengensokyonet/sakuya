@@ -42,13 +42,7 @@ type ServerParts = DriverPartsOf<ServerChoices, ProtocolParts, ServerBridge>;
 
 struct ClientBridge;
 struct ServerBridge;
-#[cfg(not(feature = "test-util"))]
 nitori_driver::composition!(impl for ClientBridge: ClientRoot, ClientParts, TestClock, ConnectionPriority);
-#[cfg(feature = "test-util")]
-nitori_driver::composition!(
-    impl for ClientBridge: ClientRoot, ClientParts, TestClock, ConnectionPriority,
-    authenticated_initial::ReceiveContributions
-);
 nitori_driver::composition!(impl for ServerBridge: ServerRoot, ServerParts, TestClock, ConnectionPriority);
 
 struct CapturedFrame {
@@ -271,18 +265,17 @@ fn crypto_capture_preserves_levels_and_offsets_across_driver_deliveries() {
 mod authenticated_initial {
     use bytes::BytesMut;
     use nitori_driver::{
-        capability::{Contribute, DispatchRun, PartContribution},
-        need::{Cap, EmptyPos, Plus, Pos, Requests, View, WakerOf},
+        need::{Cap, EmptyPos, Plus, Requests, WakerOf},
         request::NodeRequest,
     };
     use nitori_driver_timer::TimerTable;
     use sakuya_connection::{
-        dispatch::{DispatchFacts, FrameReceivers},
-        error::ConnectionErrorOf,
+        dispatch::DispatchFacts,
         kind::{ConnectionRequest, LinkPathStart, LogicalPath},
         part::DriverPart,
-        share::{LinkPathIdentifierOf, SoleLogicalPath},
+        share::SoleLogicalPath,
         v1::{
+            close::CloseReasonRecord,
             component_events::{KeysInstalled, level::Handshake},
             connection_ids::PeerHandshakeConnectionId,
             events::DropReason,
@@ -302,11 +295,13 @@ mod authenticated_initial {
         },
     };
     use sakuya_link::{ArrivalFacts, Link};
+    use sakuya_var_int::{VarIntField, VarIntWidth};
     use sakuya_wire_v1::{
         connection_id::ConnectionIdLength,
-        frame::{FrameRun, FrameType},
+        frame::crypto::{CryptoFrame, codec::write_crypto_frame},
+        header::TypeFields,
         packet_number::PacketNumber,
-        protected_packet::{Packet, into_packets},
+        protected_packet::{Packet, ProtectedPacket, into_packets},
     };
 
     use super::*;
@@ -315,47 +310,43 @@ mod authenticated_initial {
     mod protected_initial;
     use protected_initial::initial_packet;
 
-    type ObservedPacket =
-        DispatchFacts<Duration, LinkPathIdentifierOf<CapturedClient, ProtocolParts>>;
+    fn initial_with_crypto(
+        link: &TestLink,
+        offset: VarInt,
+        data: &[u8],
+        corrupt_tag: bool,
+    ) -> ReceivedPacket<BytesMut, TestLink> {
+        let (packet, arrival) = initial_packet(link, Role::Server, false).into_parts();
+        let ProtectedPacket::Initial(header, mut bytes) = packet else {
+            panic!("the fixture made an Initial packet");
+        };
+        let TypeFields::Initial { bounds, .. } = header.fields() else {
+            panic!("the fixture made an Initial header");
+        };
+        let number_at = bounds.packet_number_offset();
+        let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
+        let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.server);
+        let truncated = keys.header.remove(&mut bytes, number_at).unwrap();
+        let number = truncated.decode(None);
+        let payload_at = number_at + truncated.encoded_len().get();
+        let payload = keys.packet.open(number, &mut bytes, payload_at).unwrap();
 
-    thread_local! {
-        static RECEIVED_FRAMES: RefCell<Vec<FrameType>> = const { RefCell::new(Vec::new()) };
-    }
+        // Keep the PING and put the CRYPTO frame in the following padding.
+        let frame = CryptoFrame::new(
+            VarIntField::shortest(offset),
+            VarIntWidth::shortest(VarInt::try_from(data.len()).unwrap()),
+            data,
+        )
+        .unwrap();
+        write_crypto_frame(&mut &mut payload[1..], frame);
 
-    pub(super) struct ObserveFrames;
-
-    impl Contribute<FrameReceivers> for ObserveFrames {
-        type Needs = HNil;
-    }
-
-    impl
-        DispatchRun<
-            FrameReceivers,
-            FrameRun<Bytes>,
-            (&ObservedPacket, bool),
-            Result<(), ConnectionErrorOf<ProtocolParts>>,
-        > for ObserveFrames
-    {
-        fn dispatch_run<J: Pos>(
-            _: View<'_, Self::Needs, J>,
-            run: FrameRun<Bytes>,
-            (packet, closing): (&ObservedPacket, bool),
-        ) -> Result<(), ConnectionErrorOf<ProtocolParts>> {
-            assert_eq!(packet.level(), EncryptionLevel::Initial);
-            assert_eq!(*packet.destination(), cid(&CLIENT_CID));
-            assert!(!closing);
-            RECEIVED_FRAMES.with_borrow_mut(|frames| frames.push(run.frame_type()));
-            Ok(())
+        keys.packet.seal(number, &mut bytes, payload_at).unwrap();
+        keys.header.apply(&mut bytes, number_at).unwrap();
+        if corrupt_tag {
+            *bytes.last_mut().unwrap() ^= 1;
         }
+        ReceivedPacket::new(ProtectedPacket::Initial(header, bytes), arrival)
     }
-
-    pub(super) type ReceiveContributions = HList![
-        PartContribution<
-            DriverPart<v1::Part, CapturedClient, ProtocolParts>,
-            FrameReceivers,
-            ObserveFrames,
-        >
-    ];
 
     #[test]
     fn installing_handshake_keys_wakes_the_path_with_a_held_packet() {
@@ -467,6 +458,10 @@ mod authenticated_initial {
     #[test]
     fn the_native_driver_opens_dispatches_and_records_an_initial_once() {
         type Path = LogicalPath<CapturedClient, ProtocolParts>;
+        type Receiver = CryptoReceiver<CryptoReceiveBufferOf<CapturedClient>>;
+        type CloseRecord = CloseReasonRecord<CloseCauseOf<CapturedClient, ProtocolParts>>;
+        let crypto = b"initial CRYPTO";
+        common::events::reset();
         let (mut driver, _capture) = captured_client();
         let root = KeyAddress::<ClientRoot, ClientRoot>::here();
         let path = KeyAddress::<ClientRoot, ClientRoot>::child::<Path, _>(SoleLogicalPath);
@@ -497,13 +492,17 @@ mod authenticated_initial {
             .unwrap();
 
         type Receive = ReceivePacketNeeds<CapturedClient, ProtocolParts, ClientBridge>;
-        let receive = |driver: &mut Driver<ClientBridge>, corrupt_tag, permits| {
+        let receive = |driver: &mut Driver<ClientBridge>, packet, permits| {
             driver
                 .operate::<Path, Receive, _, _, _>(&path, |needs| {
                     receive_packet::<CapturedClient, ProtocolParts, ClientBridge, _, _, _, _>(
                         needs,
-                        initial_packet(&link, Role::Server, corrupt_tag),
-                        |_| permits,
+                        packet,
+                        |opened| {
+                            assert_eq!(opened.level(), EncryptionLevel::Initial);
+                            assert_eq!(opened.destination(), cid(&CLIENT_CID));
+                            permits
+                        },
                     )
                 })
                 .unwrap()
@@ -519,12 +518,39 @@ mod authenticated_initial {
                 .unwrap()
                 .expect("the root exists")
         };
+        let read_crypto = |driver: &mut Driver<ClientBridge>| {
+            driver
+                .operate::<ClientRoot, HList![Mut<Receiver>, Ref<CloseRecord>], _, _, _>(
+                    &root,
+                    |hlist_pat![receiver, close]| {
+                        assert!(!close.is_written());
+                        assert_eq!(receiver.reading(), CryptoLevel::Initial);
+                        let mut bytes = Vec::new();
+                        receiver.read_into(&mut bytes);
+                        bytes
+                    },
+                )
+                .unwrap()
+                .expect("the root exists")
+        };
+        let received = || {
+            common::events::recorded(Role::Client)
+                .into_iter()
+                .filter(|event| matches!(event, common::events::Recorded::Received { .. }))
+                .collect::<Vec<_>>()
+        };
+        let initial = || initial_with_crypto(&link, VarInt::ZERO, crypto, false);
 
         assert!(matches!(
-            receive(&mut driver, true, true),
+            receive(
+                &mut driver,
+                initial_with_crypto(&link, VarInt::ZERO, crypto, true),
+                true,
+            ),
             PacketOutcome::Dropped(DropReason::PayloadNotOpened { .. })
         ));
         assert_eq!(peer_id(&mut driver), None);
+        assert!(read_crypto(&mut driver).is_empty());
 
         type IdleTimer = IdleTimeout<Duration>;
         type Timers = TimerTable<TestClock, ConnectionPriority>;
@@ -539,33 +565,49 @@ mod authenticated_initial {
         };
         assert_eq!(idle_deadline(&mut driver), None);
 
-        RECEIVED_FRAMES.with_borrow_mut(Vec::clear);
         assert!(matches!(
-            receive(&mut driver, false, false),
+            receive(&mut driver, initial(), false),
             PacketOutcome::Dropped(DropReason::OldLocalAddress)
         ));
         assert_eq!(peer_id(&mut driver), Some(cid(&SERVER_CID)));
         assert_eq!(idle_deadline(&mut driver), None);
-        RECEIVED_FRAMES.with_borrow(|frames| assert!(frames.is_empty()));
+        assert!(read_crypto(&mut driver).is_empty());
+        assert!(received().is_empty());
 
         assert!(matches!(
-            receive(&mut driver, false, true),
+            receive(&mut driver, initial(), true),
             PacketOutcome::Processed {
                 highest_numbered: true,
                 non_probing: true
             }
         ));
-        RECEIVED_FRAMES.with_borrow(|frames| {
-            assert_eq!(frames.as_slice(), &[FrameType::Ping, FrameType::Padding]);
-        });
+        assert_eq!(read_crypto(&mut driver).as_slice(), crypto);
+        assert_eq!(
+            received(),
+            [common::events::Recorded::Received {
+                level: EncryptionLevel::Initial,
+                number: 0,
+                whole: true,
+            }]
+        );
         assert_eq!(idle_deadline(&mut driver), Some(ms(30_000)));
 
         assert!(matches!(
-            receive(&mut driver, false, true),
+            receive(
+                &mut driver,
+                initial_with_crypto(
+                    &link,
+                    VarInt::try_from(crypto.len()).unwrap(),
+                    b"unadmitted",
+                    false,
+                ),
+                true,
+            ),
             PacketOutcome::Dropped(DropReason::Duplicate {
                 number: PacketNumber::ZERO
             })
         ));
+        assert!(read_crypto(&mut driver).is_empty());
     }
 
     #[path = "both_sides.rs"]

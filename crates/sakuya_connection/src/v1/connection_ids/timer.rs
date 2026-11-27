@@ -84,11 +84,6 @@ type Update<T> = HList![TimerNeeds<T>, Ref<ConnectionIdsOf<T>>];
 type Issuer<T> =
     LocalConnectionIdIssuer<<T as crate::v1::state_choices::StateMakerChoices>::ConnectionIdIssuer>;
 type Expire<T> = HList![Mut<ConnectionIdsOf<T>>, Mut<Issuer<T>>];
-type Report = HList![
-    Cap<DestinationConnectionIdsChanged>,
-    Cap<LocalConnectionIdsChanged>
-];
-
 impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>>
     for ConnectionIdTimer<InstantOf<T>>
 where
@@ -115,7 +110,14 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = Plus<HList![Update<T>, Expire<T>, Report]>;
+    type Needs = Plus<
+        HList![
+            Update<T>,
+            Expire<T>,
+            Cap<DestinationConnectionIdsChanged>,
+            Cap<LocalConnectionIdsChanged>
+        ],
+    >;
 
     fn wake<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>) {
         let frunk_core::hlist::HCons {
@@ -149,14 +151,13 @@ where
                 LocalConnectionIdRegistrationOf<T>,
             >::on_deadline(&mut ids.local_strategy, issuer.issuer_mut(), now);
         update::<T>(timer, needs.take::<Update<T>, _>());
-        if destination || local {
-            let hlist_pat![mut destination_changed, mut local_changed] = needs.take::<Report, _>();
-            if destination {
-                destination_changed.fire(());
-            }
-            if local {
-                local_changed.fire(());
-            }
+        if destination {
+            needs
+                .take::<Cap<DestinationConnectionIdsChanged>, _>()
+                .fire(());
+        }
+        if local {
+            needs.take::<Cap<LocalConnectionIdsChanged>, _>().fire(());
         }
     }
 

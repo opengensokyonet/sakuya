@@ -1,4 +1,4 @@
-#![recursion_limit = "256"]
+#![recursion_limit = "1024"]
 
 //! A client and a server connection whose compositions have the reliable
 //! stream reset extension run their handshake against each other, with the

@@ -9,24 +9,20 @@ use frunk_core::{
 };
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
-    capability::{Contribute, Contributed, DispatchRun, PartContribution},
+    capability::Contributed,
     driver::Driver,
     id::Numbered,
-    need::{Cap, EmptyPos, Mut, Plus, Pos, Ref, Requests, View},
+    need::{Cap, EmptyPos, Mut, Plus, Ref, Requests},
     request::NodeRequest,
     structure::{KeyAddress, Share},
 };
 use sakuya_connection::{
-    feedback::{FrameFeedback, SummaryFeedback},
-    frame_source::FrameSourceKinds,
     kind::{
         Connection, ConnectionPriority, ConnectionRequest, Established, LinkPath, LinkPathStart,
         LogicalPath, StartInitialPath, start_initial_path,
     },
-    part::{ConnectionPart, DriverPart, DriverPartsOf},
-    send_strategy::{
-        DatagramFillPlan, PlannedDatagram, PlannedPacketKind, SendIntentPart, SendStrategyTypes,
-    },
+    part::{ConnectionPart, DriverPartsOf},
+    send_strategy::{DatagramFillPlan, PlannedDatagram, PlannedPacketKind, SendStrategyTypes},
     share::SoleLogicalPath,
     start::PartStart,
     v1::{
@@ -104,47 +100,9 @@ impl<L> ConnectionPart<ClientChoices, ProtocolParts, L> for watch::Part {
     type Shares = HList![Share<Root, HNil, HList![ClientHandshake]>];
 }
 
-type Contributions = HList![
-    PartContribution<
-        DriverPart<v1::Part, ClientChoices, ProtocolParts>,
-        FrameFeedback,
-        RetryFeedback,
-    >
-];
-
-struct RetryFeedback;
-type RetrySummary =
-    <<v1::Part as SendIntentPart>::FrameSources as FrameSourceKinds>::Summaries<Duration>;
-impl Contribute<FrameFeedback> for RetryFeedback {
-    type Needs = HNil;
-}
-
-impl
-    DispatchRun<
-        FrameFeedback,
-        SummaryFeedback<'_, RetrySummary>,
-        (
-            Duration,
-            sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind,
-        ),
-        (),
-    > for RetryFeedback
-{
-    fn dispatch_run<J: Pos>(
-        _: View<'_, Self::Needs, J>,
-        _: SummaryFeedback<'_, RetrySummary>,
-        _: (
-            Duration,
-            sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind,
-        ),
-    ) {
-        panic!("the fixture has not sealed a datagram");
-    }
-}
-
 struct ClientHelloChoices;
 nitori_driver::composition!(
-    impl for ClientHelloChoices: Root, DriverParts, TestClock, ConnectionPriority, Contributions
+    impl for ClientHelloChoices: Root, DriverParts, TestClock, ConnectionPriority
 );
 
 fn client_driver() -> Driver<ClientHelloChoices> {
@@ -199,6 +157,22 @@ fn the_native_client_takes_only_its_first_valid_retry() {
         })
         .unwrap()
         .unwrap();
+    use sakuya_connection::v1::spaces::{PathSendJournals, SendJournalsOf};
+    use sakuya_recovery_v1::{
+        packet_number_space::PacketNumberSpaceKind::Initial, send_journals::SendJournals,
+    };
+    use sakuya_wire_v1::packet_number::PacketNumber;
+    type Journals = PathSendJournals<SendJournalsOf<ClientChoices, ProtocolParts>>;
+    assert_eq!(
+        driver.operate::<Path, Mut<Journals>, _, _, _>(&path, |journals| {
+            journals
+                .journals_mut()
+                .get(Initial)
+                .unwrap()
+                .next_packet_number()
+        }),
+        Ok(Some(PacketNumber::ZERO))
+    );
     let original = cid(&CLIENT_DCID);
     let source = cid(&SERVER_CID);
     let retry_source = |driver: &mut Driver<ClientHelloChoices>| {

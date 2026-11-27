@@ -4,18 +4,17 @@ use core::marker::PhantomData;
 
 use frunk_core::{
     HList,
-    hlist::{HCons, HNil, Selector},
-    indices::{Here, There},
+    hlist::{HNil, Selector},
 };
 use nitori_driver::{
     capability::{Contribute, Contribution, EachRun},
-    id::{False, NumberEq, Numbered, True},
     need::{Pos, View},
     structure::Share,
 };
 use sakuya_connection::{
+    dispatch::FrameReceivers,
     kind,
-    part::ConnectionPart,
+    part::{ConnectionPart, FirstParameterPosition},
     share::LogicalPathKeys,
     start::PartStart,
     v1::{
@@ -31,9 +30,13 @@ use sakuya_connection::{
     },
 };
 use sakuya_wire_v1::{
-    parameters::{ParametersOf, ParametersPart},
+    parameters::ParametersOf,
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},
 };
+
+mod receiving;
+
+use receiving::ReceiveResetStreamAt;
 
 impl<T, P> PartStart<T, P> for Part {}
 
@@ -61,6 +64,7 @@ where
 {
     type Args = ResetStreamAtConnectionArgs<ResetStreamAtResumedParametersPolicyOf<T>>;
     type Contributions = HList![
+        Contribution<FrameReceivers, ReceiveResetStreamAt<T, P>>,
         Contribution<LocalParameterWriters, WritePartParameters<Part>>,
         Contribution<LocalParameterResumers, ResumePartParameters<Part, ResetStreamAtResumedParametersPolicyOf<T>>>,
         Contribution<
@@ -113,50 +117,6 @@ where
                 .map(PeerResetStreamAtSupport::from_peer_parameter);
         });
     }
-}
-
-// The driver part knows the protocol list, so count the slots in every
-// preceding part to obtain the Selector position in the flat parameters.
-trait FirstParameterPosition<O> {
-    type Index;
-}
-
-impl<O, H, Tail> FirstParameterPosition<O> for HCons<H, Tail>
-where
-    O: Numbered,
-    H: Numbered<Number: NumberEq<O::Number>>,
-    <H::Number as NumberEq<O::Number>>::Out: FirstParameterPositionIn<O, H, Tail>,
-{
-    type Index =
-        <<H::Number as NumberEq<O::Number>>::Out as FirstParameterPositionIn<O, H, Tail>>::Index;
-}
-
-trait FirstParameterPositionIn<O, H, Tail> {
-    type Index;
-}
-
-impl<O, H, Tail> FirstParameterPositionIn<O, H, Tail> for True {
-    type Index = Here;
-}
-
-impl<O, H, Tail> FirstParameterPositionIn<O, H, Tail> for False
-where
-    H: ParametersPart<TransportParameterSpace, Parameters: AdvanceSlot<Tail::Index>>,
-    Tail: FirstParameterPosition<O>,
-{
-    type Index = <H::Parameters as AdvanceSlot<Tail::Index>>::Index;
-}
-
-trait AdvanceSlot<I> {
-    type Index;
-}
-
-impl<I> AdvanceSlot<I> for HNil {
-    type Index = I;
-}
-
-impl<H, Tail: AdvanceSlot<I>, I> AdvanceSlot<I> for HCons<H, Tail> {
-    type Index = There<Tail::Index>;
 }
 
 impl RememberedParameterLimits for Part {

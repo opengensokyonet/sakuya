@@ -20,7 +20,9 @@ use crate::{
         Choices, CloseCauseOf, SendTypes,
         close::CloseReasonRecord,
         component_events::{
-            AckPendingChanged, CloseReasonWritten, HandshakeConfirmed, SendIntentsChanged,
+            AckPendingChanged, CloseReasonWritten, DestinationConnectionIdsChanged,
+            HandshakeConfirmed, HandshakeDonePendingChanged, LocalConnectionIdsChanged,
+            NewTokenPendingChanged, SendIntentsChanged,
         },
         confirmation::HandshakeConfirmation,
         keys::{HandshakeKeys, InitialKeys, OneRttKeys},
@@ -135,37 +137,32 @@ where
     }
 }
 
-impl<T, P> Reaction<AckPendingChanged> for WakeLinkPlanners<T, P>
-where
-    T: Choices,
-    P: 'static,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    Planner<T, P>: 'static,
-{
-    type Needs = HList![PlannersBelow<PacketNumbers, T, P>];
+macro_rules! wake_planners_for {
+    ($event:ty, $below:ty) => {
+        impl<T, P> Reaction<$event> for WakeLinkPlanners<T, P>
+        where
+            T: Choices,
+            P: 'static,
+            SendTypes<T, P>: HostSendStrategyTypes,
+            Planner<T, P>: 'static,
+        {
+            type Needs = HList![PlannersBelow<$below, T, P>];
 
-    fn run<I: Pos>(hlist_pat![mut planners]: View<'_, Self::Needs, I>, _: ()) {
-        for (_, planner) in planners.iter_mut() {
-            planner.wake();
+            fn run<I: Pos>(hlist_pat![mut planners]: View<'_, Self::Needs, I>, _: ()) {
+                for (_, planner) in planners.iter_mut() {
+                    planner.wake();
+                }
+            }
         }
-    }
+    };
 }
 
-impl<T, P> Reaction<SendIntentsChanged> for WakeLinkPlanners<T, P>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    Planner<T, P>: 'static,
-{
-    type Needs = HList![Planners<T, P>];
-
-    fn run<I: Pos>(hlist_pat![mut planners]: View<'_, Self::Needs, I>, _: ()) {
-        for (_, planner) in planners.iter_mut() {
-            planner.wake();
-        }
-    }
-}
+wake_planners_for!(AckPendingChanged, PacketNumbers);
+wake_planners_for!(DestinationConnectionIdsChanged, PacketNumbers);
+wake_planners_for!(LocalConnectionIdsChanged, PacketNumbers);
+wake_planners_for!(SendIntentsChanged, HandshakeConfirmation);
+wake_planners_for!(HandshakeDonePendingChanged, HandshakeConfirmation);
+wake_planners_for!(NewTokenPendingChanged, HandshakeConfirmation);
 
 /// Update the core and wake senders if its plans may change.
 pub struct RefreshSendStrategy<T, P>(PhantomData<fn() -> (T, P)>);

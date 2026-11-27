@@ -3,23 +3,21 @@
 use std::num::NonZeroUsize;
 
 use bytes::Bytes;
+use kasen_handshake::engine::CryptoLevel;
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
     call::{CallFamily, CallKind},
-    capability::{Contribute, DispatchRun, PartContribution},
-    need::{Pos, Ref, View},
+    need::Ref,
     structure::Share,
 };
 use sakuya_connection::{
-    feedback::{FeedbackSummaryOf, FrameFeedback, InjectSummary, SummaryFeedback},
-    frame_source::FrameSourceKinds,
-    part::{ConnectionPart, DriverPart},
-    send_strategy::SendIntentPart,
+    frame_source::FrameSource,
+    part::ConnectionPart,
     start::PartStart,
     v1::{
         amplification::{AntiAmplification, AntiAmplificationFactor},
+        crypto::send::CryptoSender,
         datagram_batch::UnchargedCongestion,
-        feedback::ProbePingSummary,
         keys::InitialKeys,
         recovery::LinkPathCongestionState,
         sending::{
@@ -28,18 +26,15 @@ use sakuya_connection::{
             handover_driver::{HandoverBatchExt, SendLoopNeeds},
         },
         spaces::{PathSendJournals, SendJournalsOf},
+        state_choices::CryptoSendBufferOf,
     },
 };
 use sakuya_link::SendAcceptance;
 use sakuya_recovery_v1::{
-    packet_number_space::PacketNumberSpaceKind::{self, Initial},
+    packet_number_space::PacketNumberSpaceKind::Initial,
     send_journals::{SendJournals, SentPacketState},
 };
-use sakuya_wire_v1::{
-    frame::{ping::PingFrame, write::InFlightClass},
-    packet_number::PacketNumber,
-    role::Role,
-};
+use sakuya_wire_v1::{frame::write::InFlightClass, packet_number::PacketNumber, role::Role};
 
 use super::*;
 use crate::watch;
@@ -49,17 +44,13 @@ type Root = Connection<RecordingChoices, ProtocolParts>;
 type Path = LogicalPath<RecordingChoices, ProtocolParts>;
 type LinkNode = LinkPath<RecordingChoices, ProtocolParts>;
 type Batch = DatagramBatchOf<RecordingChoices, ProtocolParts, ()>;
-type Summary = FeedbackSummaryOf<RecordingChoices, ProtocolParts>;
+type Sender = CryptoSender<CryptoSendBufferOf<RecordingChoices>>;
 type Journals = PathSendJournals<SendJournalsOf<RecordingChoices, ProtocolParts>>;
 const MTU: usize = 1200;
 
-type V1Summary =
-    <<v1::Part as SendIntentPart>::FrameSources as FrameSourceKinds>::Summaries<Duration>;
-type V1Part = DriverPart<v1::Part, RecordingChoices, ProtocolParts>;
 pub(super) struct SendChoices;
 type Parts = DriverPartsOf<RecordingChoices, ProtocolParts, SendChoices>;
-type Contributions = HList![PartContribution<V1Part, FrameFeedback, ObserveLoss>];
-nitori_driver::composition!(impl for SendChoices: Root, Parts, TestClock, ConnectionPriority, Contributions);
+nitori_driver::composition!(impl for SendChoices: Root, Parts, TestClock, ConnectionPriority);
 
 impl PartStart<RecordingChoices, ProtocolParts> for watch::Part {}
 
@@ -71,7 +62,6 @@ impl<L> ConnectionPart<RecordingChoices, ProtocolParts, L> for watch::Part {
 thread_local! {
     static BATCH: RefCell<Option<Batch>> = const { RefCell::new(None) };
     static REMAINING: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
-    static LOSSES: RefCell<Vec<(Duration, PacketNumberSpaceKind)>> = const { RefCell::new(Vec::new()) };
 }
 
 #[call]
@@ -97,35 +87,6 @@ impl CallKind<SendChoices, LinkNode> for SendTestBatch {
 
     fn start(_: &mut LinkPathStart<TestLink, Duration>) -> Self {
         Self::new()
-    }
-}
-
-pub(super) struct ObserveLoss;
-
-impl Contribute<FrameFeedback> for ObserveLoss {
-    type Needs = HNil;
-}
-
-impl
-    DispatchRun<
-        FrameFeedback,
-        SummaryFeedback<'_, V1Summary>,
-        (Duration, PacketNumberSpaceKind),
-        (),
-    > for ObserveLoss
-{
-    fn dispatch_run<J: Pos>(
-        _: View<'_, Self::Needs, J>,
-        feedback: SummaryFeedback<'_, V1Summary>,
-        facts: (Duration, PacketNumberSpaceKind),
-    ) {
-        use frunk_core::coproduct::Coproduct::{Inl, Inr};
-        if matches!(
-            feedback,
-            SummaryFeedback::Lost(Inr(Inr(Inl(ProbePingSummary))))
-        ) {
-            LOSSES.with_borrow_mut(|lost| lost.push(facts));
-        }
     }
 }
 
@@ -191,9 +152,9 @@ fn sealed_batch(
 
     let mut batch = Batch::new(count);
     driver
-        .operate::<Path, HList![Mut<Journals>, Ref<InitialKeys<RingBackend>>], _, _, _>(
+        .operate::<Path, HList![Mut<Journals>, Ref<InitialKeys<RingBackend>>, Mut<Sender>], _, _, _>(
             &path,
-            |hlist_pat![journals, keys]| {
+            |hlist_pat![journals, keys, sender]| {
                 let mut controller = UnchargedCongestion::new();
                 let mut congestion = LinkPathCongestionState::new();
                 let mut amplification = AntiAmplification::new(AntiAmplificationFactor::MAX);
@@ -213,7 +174,7 @@ fn sealed_batch(
                         (),
                     );
                     {
-                        let mut packet = datagram
+                        let packet = datagram
                             .start_initial_packet(
                                 journals.start_attempt(link.clone()),
                                 keys.send().unwrap(),
@@ -223,9 +184,8 @@ fn sealed_batch(
                             )
                             .unwrap()
                             .open::<InFlightClass>();
-                        packet
-                            .write_frame(PingFrame, Summary::inject_summary(ProbePingSummary))
-                            .unwrap();
+                        let _ = sender.write(Bytes::from_static(b"x")).unwrap();
+                        drop(sender.supply::<_, _, _>(CryptoLevel::Initial, packet));
                         // Dropping the packet writer seals the last packet.
                     }
                     assert!(datagram.finish().is_some());
@@ -315,7 +275,6 @@ fn the_native_sender_waits_for_the_link_and_settles_each_batch_prefix() {
         .collect();
     BATCH.with_borrow_mut(|slot| assert!(slot.replace(batch).is_none()));
     REMAINING.with_borrow_mut(Vec::clear);
-    LOSSES.with_borrow_mut(Vec::clear);
     common::plan_sends([
         common::SendOutcome::Hold(1),
         common::SendOutcome::GiveUp,
@@ -339,11 +298,21 @@ fn the_native_sender_waits_for_the_link_and_settles_each_batch_prefix() {
             .unwrap()
     };
 
+    let unsent_crypto = |driver: &mut Driver<SendChoices>| {
+        driver
+            .operate::<Root, Ref<Sender>, _, _, _>(&KeyAddress::here(), |sender| {
+                sender.first_unsent(CryptoLevel::Initial)
+            })
+            .unwrap()
+            .unwrap()
+    };
     let outer = Outer::new();
     assert!(outer.poll(&mut driver).is_pending());
     assert!(records(&mut driver).is_empty());
     assert!(common::take_sent().is_empty());
     REMAINING.with_borrow(|remaining| assert!(remaining.is_empty()));
+
+    assert_eq!(unsent_crypto(&mut driver), None);
 
     let at = ms(10);
     advance_to(at);
@@ -355,7 +324,10 @@ fn the_native_sender_waits_for_the_link_and_settles_each_batch_prefix() {
     );
     assert_eq!(common::take_given_up(), [payloads[1].clone()]);
     REMAINING.with_borrow(|remaining| assert_eq!(remaining, &[2, 1, 0]));
-    LOSSES.with_borrow(|losses| assert_eq!(losses, &[(at, Initial)]));
+    assert_eq!(
+        unsent_crypto(&mut driver),
+        Some(sakuya_var_int::VarInt::from_u32(1))
+    );
     let observed = records(&mut driver);
     assert!(matches!(observed.as_slice(), [
         (0, SentPacketState::Sent(first)),

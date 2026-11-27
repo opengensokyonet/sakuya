@@ -8,12 +8,7 @@ use datagram::{
     },
     send::DatagramSummary,
 };
-use frunk_core::{
-    coproduct::{CNil, Coproduct},
-    hlist,
-    hlist::Selector,
-    hlist_pat,
-};
+use frunk_core::{coproduct::Coproduct, hlist, hlist::Selector, hlist_pat};
 use nitori_driver::{
     capability::{Contributed, PartContribution},
     driver::Driver,
@@ -22,7 +17,7 @@ use nitori_driver::{
     structure::KeyAddress,
 };
 use sakuya_connection::{
-    feedback::{FrameFeedback, SummaryFeedback},
+    feedback::{FeedbackSummaryOf, FrameFeedback, SummaryFeedback},
     kind::{Connection, ConnectionPriority, ConnectionRequest, Established, LogicalPath},
     part::{DriverPart, DriverPartsOf},
     send_strategy::AnyActiveLinkPath,
@@ -35,6 +30,7 @@ use sakuya_connection::{
         send_planning::{PublisherOf, SendStrategyPublisher},
     },
 };
+use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
@@ -125,17 +121,16 @@ fn a_logical_path_borrows_native_datagram_feedback_with_and_without_a_layer() {
 
     // Exercise dispatch and the optional loan, without claiming that a
     // queued key was put in flight or that any ticket was settled.
-    let summary: Coproduct<DatagramSummary, CNil> = Coproduct::Inl(DatagramSummary { key });
+    let summary: FeedbackSummaryOf<ServerChoices, ProtocolParts> =
+        Coproduct::Inr(Coproduct::Inl(Coproduct::Inl(DatagramSummary { key })));
     let feedback = |driver: &mut Driver<NativeFeedback>| {
         driver
             .operate::<Path, HList![Contributed<FrameFeedback, NativeFeedback>], _, _, _>(
                 &path,
                 |hlist_pat![mut feedback]| {
-                    let run = |feedback| {
-                        Coproduct::<CNil, Coproduct<_, CNil>>::Inr(Coproduct::Inl(feedback))
-                    };
-                    feedback.dispatch_sum(run(SummaryFeedback::Lost(&summary)), ());
-                    feedback.dispatch_sum(run(SummaryFeedback::Delivered(summary)), ());
+                    let facts = (ms(0), PacketNumberSpaceKind::ApplicationData);
+                    feedback.dispatch_sum(SummaryFeedback::Lost(&summary).into_run(), facts);
+                    feedback.dispatch_sum(SummaryFeedback::Delivered(summary).into_run(), facts);
                 },
             )
             .unwrap()

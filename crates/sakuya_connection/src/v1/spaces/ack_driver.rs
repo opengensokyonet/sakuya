@@ -6,12 +6,12 @@ use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
-    need::{Cap, Clock, EmptyPos, Mut, Pos, Ref, View, WakerOf},
+    need::{Cap, Clock, EmptyPos, Mut, Plus, Pos, Ref, View, WakerOf},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
 use sakuya_recovery_v1::{
-    ack_obligation::AckObligation,
+    ack_obligation::{AckDue, AckObligation},
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaces},
 };
 
@@ -65,6 +65,29 @@ type TimerNeeds<C, A> = HList![
     Mut<Timers<C>>,
     WakerOf<PathAckObligations<<C as MonotonicClock>::Instant, A>>
 ];
+
+pub(in crate::v1) type RestoreAck<T> = Plus<
+    HList![
+        HList![Mut<PathAckObligationsOf<T>>, TimerNeeds<<T as crate::clock::ConnectionChoices>::Clock, AckObligationOf<T>>],
+        Cap<AckPendingChanged>,
+    ],
+>;
+
+pub(in crate::v1) fn restore_ack<T: Choices<Clock: 'static>, I: Pos>(
+    mut needs: View<'_, RestoreAck<T>, I>,
+    space: PacketNumberSpaceKind,
+    before: AckDue<InstantOf<T>>,
+) {
+    {
+        let hlist_pat![acks, timer] = needs.take::<HList![Mut<PathAckObligationsOf<T>>, TimerNeeds<T::Clock, AckObligationOf<T>>], _>();
+        let Some(ack) = acks.spaces.get_mut(space) else {
+            return;
+        };
+        ack.ack_lost(before);
+        acks.update_timer::<T::Clock>(timer);
+    }
+    needs.take::<Cap<AckPendingChanged>, _>().fire(());
+}
 
 impl<I: Copy + Ord + 'static, A: AckObligation<I> + 'static> PathAckObligations<I, A> {
     pub(in crate::v1) fn update_timer<C: MonotonicClock<Instant = I> + 'static>(

@@ -10,6 +10,7 @@ use nitori_driver::{
 };
 
 use sakuya_recovery_v1::factory::LendCongestion;
+use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_wire_v1::{
     parameters::ParametersOf,
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},
@@ -17,8 +18,9 @@ use sakuya_wire_v1::{
 
 use crate::{
     clock::InstantOf,
+    dispatch::FrameReceivers,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
+    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback},
     kind,
     part::{ConnectionPart, DriverComposition, DriverPart, position::PartPosition},
     role::{
@@ -31,8 +33,8 @@ use crate::{
 };
 
 use super::{
-    Choices, CloseCauseOf, DriverConnectionArgs, EventsOf, ImmediateClosePolicyOf, Part, SendTypes,
-    Side, StreamSetConfigOf,
+    Choices, CloseCauseOf, DriverConnectionArgs, EventsOf, ImmediateClosePolicyOf, Part,
+    SendParametersOf, SendTypes, Side, StreamSetConfigOf, StreamSetFamilyOf,
     advancing::{
         ConnectionExporter,
         cancel_driver::{CancelHandshake, HandshakeCancellation},
@@ -50,10 +52,12 @@ use super::{
     common_choices::{ApplicationErrorOf, ResumedParametersPolicyOf},
     component_events::{
         AckPendingChanged, AmplificationCreditChanged, ClosePacketChanged, CloseReasonWritten,
-        CongestionChanged, CryptoOutputChanged, HandshakeConfirmed, KeysDiscarded, KeysInstalled,
-        LinkCeilingChanged, PathChallengePendingChanged, PathResponsePendingChanged,
-        PathValidationConcluded, PeerTransportParametersKnown, PmtuConcluded, ProbePingsChanged,
-        SendIntentsChanged, ZeroRttRejected,
+        CongestionChanged, CryptoOutputChanged, DestinationConnectionIdsChanged,
+        HandshakeConfirmed, HandshakeDonePendingChanged, KeysDiscarded, KeysInstalled,
+        LinkCeilingChanged, LocalConnectionIdsChanged, NewTokenPendingChanged,
+        PathChallengePendingChanged, PathResponsePendingChanged, PathValidationConcluded,
+        PeerTransportParametersKnown, PmtuConcluded, ProbePingsChanged, SendIntentsChanged,
+        ZeroRttRejected,
         level::{Handshake, Initial, OneRtt, ZeroRtt},
     },
     confirmation::HandshakeConfirmation,
@@ -67,8 +71,10 @@ use super::{
         timer::{ConnectionIdDeadlinesChanged, ConnectionIdTimer, RefreshConnectionIdTimer},
     },
     crypto::{CryptoReceiver, send::CryptoSender},
+    dispatch::frames_driver::ReceiveV1Frames,
     ecn::LinkPathEcnState,
     events::{ConnectionEventSink, driver::ReportCloseReason},
+    feedback::driver::{EarlyFrameFeedback, ReturnV1FrameFeedback},
     first_flight::FirstFlightStart,
     idle::{
         IdleTimeout,
@@ -116,7 +122,10 @@ use super::{
         CongestionPartOf, LinkPathCongestionState, LossStateOf, OthersOf, RecoveryFactoryOf,
         SentStateOf,
         driver::{BuildRecovery, ConnectionRecoveryFactory},
-        feedback_driver::{PrepareProbeDatagrams, ReturnEndingLink, ReturnTimedLosses},
+        feedback_driver::{
+            PacketContentsLost, PrepareProbeDatagrams, ReturnEarlyFrameLosses, ReturnEndingLink,
+            ReturnFrameLosses, ReturnTimedLosses,
+        },
         pacing_driver::{CongestionDeadlineChanged, CongestionTimer, RefreshCongestionTimer},
         pmtu_driver::{PmtuDeadlineChanged, StartPmtuTimer},
         retirement_driver::{RemoveRecoverySpace, RemoveRejectedEarlyData, RetireRecoverySpace},
@@ -130,7 +139,8 @@ use super::{
         pending_driver::{DriverContents, GatherDriverContent},
     },
     send_planning::{
-        HostSendStrategyTypes, LinkPathSendPlannerOf, PublisherOf, SendStrategyOf,
+        ComponentPublishing, HostSendStrategyTypes, LinkPathSendPlannerOf, PublisherOf,
+        SendStrategyOf,
         core_driver::{
             RefreshSendStrategy, SendKeysChanged, WakeLinkEntryPlanners, WakeLinkPlanner,
             WakeLinkPlanners,
@@ -148,10 +158,17 @@ use super::{
         send_journals_driver::PathSendJournalsOf,
     },
     state_choices::{CryptoReceiveBufferOf, CryptoSendBufferOf, OwnZeroRttKeysOf, StateSide},
-    streams::StreamSetConfig,
+    streams::{
+        StreamSetConfig,
+        native_set::{DriverStreamSetOf, RefreshStreamSetFromPeer, StreamSetPositions},
+        send::StreamIntent,
+    },
     zero_rtt_rejection::{
         ZeroRttRejection,
-        driver::{RejectConnectionEarlyData, RejectEarlyPackets, RejectPathEarlyData},
+        driver::{
+            EarlyPacketContentsLost, RejectConnectionEarlyData, RejectEarlyPackets,
+            RejectPathEarlyData,
+        },
     },
 };
 
@@ -164,6 +181,8 @@ where
         + ConnectionErrorsOf
         + ParametersOf<TransportParameterSpace>
         + FeedbackSummariesOf
+        + StreamResetsOf
+        + StreamSetPositions
         + PartPosition<Part, Index: 'static>
         + SendIntentsOf<SendIntents: sakuya_wire::parts::CoprodInjector<SendIntents, P::Index>>
         + 'static,
@@ -179,6 +198,7 @@ where
     LinkPathSendPlannerOf<T, P>: 'static,
     SendStrategyOf<T, P>: 'static,
     PublisherOf<T, P>: 'static,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
@@ -187,6 +207,9 @@ where
         Contribution<LocalParameterWriters, WritePartParameters<Part>>,
         Contribution<LocalParameterResumers, ResumePartParameters<Part, ResumedParametersPolicyOf<T>>>,
         Contribution<DriverContents, GatherDriverContent<T, P, P::Index>>,
+        Contribution<FrameFeedback, ReturnV1FrameFeedback<T, P>>,
+        Contribution<EarlyFrameFeedback, ReturnV1FrameFeedback<T, P>>,
+        Contribution<FrameReceivers, ReceiveV1Frames<T, P, L::Composition, SentStateOf<T, P>, LossStateOf<T, P>>>,
     ];
     type Shares = HList![
         Share<
@@ -249,6 +272,8 @@ where
                 ReactsTo<CloseReasonWritten, ReportCloseReason<T, P>>,
                 ReactsTo<ZeroRttRejected, RejectConnectionEarlyData>,
                 ReactsTo<CryptoOutputChanged, ObserveDescendantContents<T, P, L::Composition, HandshakeConfirmation>>,
+                ReactsTo<HandshakeDonePendingChanged, WakeLinkPlanners<T, P>>,
+                ReactsTo<NewTokenPendingChanged, WakeLinkPlanners<T, P>>,
                 ReactsTo<NodeStarted<kind::Connection<T, P>>, RefreshSendStrategy<T, P>>,
                 ReactsTo<SendKeysChanged, RefreshSendStrategy<T, P>>,
                 ReactsTo<HandshakeConfirmed, DiscardHandshake<T, P>>,
@@ -263,6 +288,7 @@ where
                 ReactsTo<KeysDiscarded<Handshake>, WakeHeldInputs<T>>,
                 ReactsTo<KeysDiscarded<ZeroRtt>, WakeHeldInputs<T>>,
                 ReactsTo<PeerTransportParametersKnown, RefreshTimersFromPeer<T, P>>,
+                ReactsTo<PeerTransportParametersKnown, RefreshStreamSetFromPeer<T, P, L::Composition>>,
                 ReactsTo<SendIntentsChanged, WakeLinkPlanners<T, P>>,
                 ReactsTo<CloseReasonWritten, RefreshSendStrategy<T, P>>,
             ],
@@ -277,7 +303,7 @@ where
                 ReactsTo<LinkCeilingChanged, WakeLinkEntryPlanners<T, P>>,
             ],
         >,
-        Share<kind::Established<T, P>, HList![EstablishedLifecycle]>,
+        Share<kind::Established<T, P>, HList![EstablishedLifecycle, DriverStreamSetOf<T, P>]>,
         Share<
             kind::LogicalPath<T, P>,
             HList![
@@ -298,6 +324,10 @@ where
             HList![
                 ReactsTo<NodeStarted<kind::LogicalPath<T, P>>, StartAckTimer<T>>,
                 ReactsTo<AckPendingChanged, WakeLinkPlanners<T, P>>,
+                ReactsTo<DestinationConnectionIdsChanged, WakeLinkPlanners<T, P>>,
+                ReactsTo<LocalConnectionIdsChanged, WakeLinkPlanners<T, P>>,
+                ReactsTo<PacketContentsLost<T, P>, ReturnFrameLosses<T, P, L::Composition>>,
+                ReactsTo<EarlyPacketContentsLost<T, P>, ReturnEarlyFrameLosses<T, P, L::Composition>>,
                 ReactsTo<NodeStarted<kind::LogicalPath<T, P>>, RefreshConnectionIdTimer<T>>,
                 ReactsTo<ConnectionIdDeadlinesChanged, RefreshConnectionIdTimer<T>>,
                 ReactsTo<RetirePathSpace, RemovePathSpace<T, P>>,
