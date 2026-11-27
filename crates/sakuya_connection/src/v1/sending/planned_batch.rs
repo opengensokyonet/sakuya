@@ -6,7 +6,7 @@ use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
     capability::{Contributed, EachPiece, PieceList, PiecesOf},
     id::Numbered,
-    need::{Cap, Clock, EmptyPos, Mut, Plus, PlusView, Pos},
+    need::{Cap, Clock, EmptyPos, Mut, Plus, PlusView, Pos, Ref},
 };
 use sakuya_recovery_v1::factory::LendCongestion;
 use sakuya_wire_v1::frame::write::FlightClass;
@@ -20,6 +20,7 @@ use crate::{
         SettlingProbePacket, ZeroRttPacket, driver::FrameWriters,
     },
     part::ProtocolContributions,
+    role::LinkPathRole,
     send_strategy::{
         DatagramLimits, DriverContent, FrameSourceSet, Observe, PacketOverheads, PlannedDatagram,
         SendIntentsOf, SendStrategyTypes,
@@ -28,6 +29,7 @@ use crate::{
     v1::{
         Choices, EventsOf, Side,
         component_events::SendIntentsChanged,
+        error::{ConnectionError, V1ConnectionErrorOf},
         events::PacketEvents,
         recovery::{CongestionPartOf, OthersOf, RecoveryFactoryOf},
         send::{SendTypes, pending_driver::DriverContents},
@@ -42,7 +44,7 @@ use crate::{
 
 use super::{
     DatagramBatchOf, EMPTY_DATAGRAMS_PER_POLL, PacketSent,
-    conditions_driver::{EvaluateDatagramNeeds, evaluate_datagram},
+    conditions_driver::{EvaluateDatagramNeeds, ViablePaths, evaluate_datagram, has_viable_path},
     fill_datagram_driver::{
         DatagramRoom, FillDatagramNeeds, ReportFilledDatagram, fill_datagram,
         report_filled_datagram,
@@ -58,18 +60,19 @@ type Planning<T, P, Q> =
     HList![Mut<SendStrategyPublisher<PublisherOf<T, P>>>, Contributed<DriverContents, Q>];
 type Datagram<T, P, Q> = HList![Planning<T, P, Q>, FillDatagramNeeds<T, P, Q>];
 type PlanThenFill<T, P, Q> = HList![Planner<T, P>, Mut<Core<T, P>>, Plus<Datagram<T, P, Q>>];
-type FillBatch<T, P, Q> = HList![Now<T>, EvaluateDatagramNeeds<T, P>, PathOverheadNeeds<T, P>, PlanThenFill<T, P, Q>, ReportFilledDatagram<T, P>, Planner<T, P>, Publisher<T, P>, Cap<SendIntentsChanged>];
+type FillBatch<T, P, Q> = HList![Now<T>, EvaluateDatagramNeeds<T, P>, PathOverheadNeeds<T, P>, PlanThenFill<T, P, Q>, ReportFilledDatagram<T, P>, Planner<T, P>, Publisher<T, P>, Cap<SendIntentsChanged>, Ref<LinkPathRole<InstantOf<T>>>, ViablePaths<T, P>];
 
 /// Needs for batch filling before its contents go to the link.
 pub type FillBatchNeeds<T, P, Q> = Plus<FillBatch<T, P, Q>>;
 
 /// Fill and return a nonempty batch, or wait for the planner to wake this call.
 /// A role that needs a close copy is handled by the close-packet sender.
+/// Returns `NoViablePath` when no active or validating path can send.
 pub fn poll_planned_batch<T, P, Q, S, Padding, I: Pos>(
     mut needs: PlusView<'_, FillBatch<T, P, Q>, I>,
     batch: &mut DatagramBatchOf<T, P, S>,
     cx: &mut Context<'_>,
-) -> Poll<()>
+) -> Result<Poll<()>, V1ConnectionErrorOf<P>>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + SendIntentsOf + 'static,
@@ -114,6 +117,12 @@ where
             waits = true;
             break;
         };
+        if !conditions.limits.supports_minimum()
+            && *needs.take::<Ref<LinkPathRole<InstantOf<T>>>, _>() == LinkPathRole::Active
+            && !has_viable_path::<T, P, _>(needs.take::<ViablePaths<T, P>, _>())
+        {
+            return Err(ConnectionError::NoViablePath);
+        }
         let (shortest, overheads) = path_packet_overheads::<T, P, EmptyPos>(
             needs.take::<PathOverheadNeeds<T, P>, _>(),
             conditions.limits.capacity_for(FlightClass::AckOnly),
@@ -185,8 +194,8 @@ where
         cx.waker().wake_by_ref();
     }
     if batch.is_empty() {
-        Poll::Pending
+        Ok(Poll::Pending)
     } else {
-        Poll::Ready(())
+        Ok(Poll::Ready(()))
     }
 }

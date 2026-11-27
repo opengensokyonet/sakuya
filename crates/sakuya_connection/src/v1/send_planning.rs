@@ -99,9 +99,6 @@ use crate::{
 pub(super) mod core_driver;
 pub(super) mod driver;
 pub(super) mod link_path_driver;
-#[cfg(feature = "test-util")]
-#[doc(hidden)]
-pub use link_path_driver::ObserveDescendantContents;
 #[doc(hidden)]
 pub use link_path_driver::{DatagramPlanOf, DriverLinkPathPlannerOf, poll_datagram_plan};
 #[cfg(feature = "test-util")]

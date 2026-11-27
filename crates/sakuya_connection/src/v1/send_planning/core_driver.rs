@@ -5,12 +5,12 @@ use core::marker::PhantomData;
 use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
     id::Numbered,
-    need::{At, Members, Mut, Plus, Pos, Ref, Under, View},
+    need::{At, Members, Mut, OwnKey, Plus, Pos, Ref, Under, View},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
 
 use crate::{
-    clock::InstantOf,
+    clock::{InstantOf, LinkIdOf},
     error::ConnectionErrorsOf,
     kind,
     send_strategy::SendStrategyTypes,
@@ -20,7 +20,8 @@ use crate::{
         Choices, CloseCauseOf, SendTypes,
         close::CloseReasonRecord,
         component_events::{
-            ClosePacketChanged, CloseReasonWritten, HandshakeConfirmed, SendIntentsChanged,
+            ClosePacketChanged, CloseReasonWritten, HandshakeConfirmed, LinkCeilingChanged,
+            SendIntentsChanged,
         },
         confirmation::HandshakeConfirmation,
         keys::{HandshakeKeys, InitialKeys, OneRttKeys},
@@ -101,6 +102,35 @@ where
 
 /// Wake the planners after a change to published send intents.
 pub struct WakeLinkPlanners<T, P>(PhantomData<fn() -> (T, P)>);
+
+/// Wake the planners that use a logical link whose datagram ceiling changed.
+pub struct WakeLinkCeilingPlanners<T, P>(PhantomData<fn() -> (T, P)>);
+
+type PlannersWithLink<T, P> = At<
+    HandshakeConfirmation,
+    Under<
+        HandshakeConfirmation,
+        At<Planner<T, P>, HList![OwnKey<LinkIdOf<T>>, Mut<Planner<T, P>>]>,
+    >,
+>;
+
+impl<T, P> Reaction<LinkCeilingChanged> for WakeLinkCeilingPlanners<T, P>
+where
+    T: Choices,
+    P: 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    Planner<T, P>: 'static,
+{
+    type Needs = HList![OwnKey<LinkIdOf<T>>, PlannersWithLink<T, P>];
+
+    fn run<I: Pos>(hlist_pat![link, mut planners]: View<'_, Self::Needs, I>, _: ()) {
+        for (_, hlist_pat![over, planner]) in planners.iter_mut() {
+            if over == &link {
+                planner.wake();
+            }
+        }
+    }
+}
 
 impl<T, P> Reaction<SendIntentsChanged> for WakeLinkPlanners<T, P>
 where

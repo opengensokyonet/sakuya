@@ -21,7 +21,7 @@ use frunk_core::{
     coproduct::CoproductSelector,
     indices::{Here, There},
 };
-use nitori_driver::{call::CallKind, react::ReactsTo, structure::Share};
+use nitori_driver::{call::CallKind, structure::Share};
 use sakuya_connection::{
     feedback::{FrameFeedback, InjectSummary, SummaryFeedback},
     frame_source::{
@@ -76,6 +76,7 @@ use sakuya_connection::{
         confirmation::HandshakeConfirmation,
         connection_ids::FirstLocalConnectionId,
         crypto::{CryptoReceiveCapacities, send::CryptoSender},
+        error::ConnectionError,
         feedback::CryptoSummary,
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
@@ -86,8 +87,6 @@ use sakuya_connection::{
         link::LinkFacts,
         recovery::{LossStateOf, SentStateOf},
         retry::ContinueOnRetry,
-        send::pending_driver::{DriverContents, GatherDriverContent},
-        send_planning::ObserveDescendantContents,
         sending::{
             LinkPathSendingLimits,
             send_path::{SendPath, SendPathNeeds},
@@ -144,7 +143,6 @@ type Journals = PathSendJournals<SendJournalsOf<SendClient, Parts>>;
 type V1Part = DriverPart<v1::Part, SendClient, Parts>;
 type DriverParts = DriverPartsOf<SendClient, Parts, SendChoices>;
 type Contributions = HList![
-    PartContribution<V1Part, DriverContents, GatherDriverContent<SendClient, Parts, Here>>,
     PartContribution<V1Part, FrameWriters, WriteCrypto>,
     PartContribution<V1Part, FrameFeedback, IgnoreFeedback>,
 ];
@@ -155,10 +153,7 @@ nitori_driver::composition!(impl for SendChoices: Root, DriverParts, TestClock, 
 impl PartStart<SendClient, Parts> for watch::Part {}
 impl<L> ConnectionPart<SendClient, Parts, L> for watch::Part {
     type Args = ();
-    type Shares = HList![
-        Share<LinkNode, HNil, HList![SendInitial]>,
-        Share<Root, HNil, HNil, HList![ReactsTo<CryptoOutputChanged, ObserveDescendantContents<SendClient, Parts, SendChoices, HandshakeConfirmation>>]>,
-    ];
+    type Shares = HList![Share<LinkNode, HNil, HList![SendInitial]>];
 }
 
 struct SendInitial;
@@ -245,12 +240,9 @@ impl
     }
 }
 
-#[test]
-fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
-    const CRYPTO: &[u8] = b"initial crypto";
+fn client_sender() -> (Driver<SendChoices>, common::TestLinkId) {
     common::reset_links();
-    let now = ms(0);
-    advance_to(now);
+    advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
     let (start, mut args) = args::<SendClient, Parts>(
         HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
@@ -288,6 +280,15 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         })
         .unwrap()
         .unwrap();
+    (driver, link)
+}
+
+#[test]
+fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
+    const CRYPTO: &[u8] = b"initial crypto";
+    let now = ms(0);
+    let (mut driver, link) = client_sender();
+    let root = KeyAddress::<Root, Root>::here();
     let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
@@ -460,4 +461,37 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         .unwrap();
     assert!(Outer::new().poll(&mut driver).is_pending());
     assert_eq!(common::take_sent(), first_close);
+}
+
+#[test]
+fn a_ceiling_change_closes_a_connection_without_a_viable_path() {
+    let (mut driver, link) = client_sender();
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
+    assert!(common::take_sent().is_empty());
+
+    common::set_link_ceiling(&link, MIN_DATAGRAM_SIZE - 1);
+    common::report_link_ceiling_changed(&link);
+    assert!(outer.poll(&mut driver).is_pending());
+
+    type Reason = CloseReasonRecord<CloseCauseOf<SendClient, Parts>>;
+    let root = KeyAddress::<Root, Root>::here();
+    assert_eq!(
+        driver.operate::<Root, Ref<Reason>, _, _, _>(&root, |record| {
+            let Some(CloseReason::Local(cause)) = record.reason() else {
+                return false;
+            };
+            let LocalCloseCause::Connection(error) = &**cause else {
+                return false;
+            };
+            matches!(
+                CoproductSelector::<_, Here>::get(&error.0),
+                Some(ConnectionError::NoViablePath)
+            )
+        }),
+        Ok(Some(true)),
+    );
+    let sent = common::take_sent();
+    assert_eq!(sent.len(), 1, "only the close is attempted");
+    assert_eq!(sent[0].1.len(), MIN_DATAGRAM_SIZE);
 }

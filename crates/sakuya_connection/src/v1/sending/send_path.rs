@@ -158,44 +158,56 @@ where
     let mut last_retry = None;
     let mut closing = false;
     loop {
-        let ready = poll_fn(|cx| {
-            host.with(|mut driver| {
-                let mut needs = driver.needs().take::<Plus<SendWork<T, P, W::Q>>, _>();
-                let retry = needs.take::<RetrySource, _>().retry_source();
-                if retry != last_retry {
-                    // Retry has already removed the previous batch's records.
-                    drop(batch.take_accepted(usize::MAX));
-                    last_retry = retry;
-                }
-                match *needs.take::<CurrentRole<T>, _>() {
-                    LinkPathRole::Draining(_) => Poll::Ready(false),
-                    LinkPathRole::Closing(_) => {
-                        let now = needs.take::<Now<T>, _>().now();
-                        if !closing && !batch.is_empty() {
-                            give_up_datagrams::<T, P, W::Q, S, _>(
-                                needs.take::<GiveUpDatagrams<T, P, W::Q>, _>(),
-                                batch.take_accepted(usize::MAX),
-                                now,
-                                None,
-                            );
-                        }
-                        closing = true;
-                        let _ = seal_close::<T, P, _>(needs.take::<SealCloseNeeds<T, P>, _>(), now);
-                        poll_close_copies::<T, P, S, _>(
-                            needs.take::<FillCloseCopies<T, P>, _>(),
-                            &mut batch,
-                            cx,
-                        )
-                        .map(|()| true)
+        let ready =
+            poll_fn(|cx| {
+                host.with(|mut driver| {
+                    let mut needs = driver.needs().take::<Plus<SendWork<T, P, W::Q>>, _>();
+                    let retry = needs.take::<RetrySource, _>().retry_source();
+                    if retry != last_retry {
+                        // Retry has already removed the previous batch's records.
+                        drop(batch.take_accepted(usize::MAX));
+                        last_retry = retry;
                     }
-                    _ => {
-                        let now = needs.take::<Now<T>, _>().now();
-                        if let Err(source) = prepare_send_keys::<T, P, _>(
-                            needs.take::<PrepareSendKeys<T, P>, _>(),
-                            now,
-                        ) {
-                            let error =
-                                v1_error::<P, Ie>(ConnectionError::AeadLimitReached { source });
+                    match *needs.take::<CurrentRole<T>, _>() {
+                        LinkPathRole::Draining(_) => Poll::Ready(false),
+                        LinkPathRole::Closing(_) => {
+                            let now = needs.take::<Now<T>, _>().now();
+                            if !closing && !batch.is_empty() {
+                                give_up_datagrams::<T, P, W::Q, S, _>(
+                                    needs.take::<GiveUpDatagrams<T, P, W::Q>, _>(),
+                                    batch.take_accepted(usize::MAX),
+                                    now,
+                                    None,
+                                );
+                            }
+                            closing = true;
+                            let _ =
+                                seal_close::<T, P, _>(needs.take::<SealCloseNeeds<T, P>, _>(), now);
+                            poll_close_copies::<T, P, S, _>(
+                                needs.take::<FillCloseCopies<T, P>, _>(),
+                                &mut batch,
+                                cx,
+                            )
+                            .map(|()| true)
+                        }
+                        _ => {
+                            let now = needs.take::<Now<T>, _>().now();
+                            let key_update = prepare_send_keys::<T, P, _>(
+                                needs.take::<PrepareSendKeys<T, P>, _>(),
+                                now,
+                            )
+                            .map_err(|source| ConnectionError::AeadLimitReached { source });
+                            let filled = key_update.and_then(|()| {
+                                poll_planned_batch::<T, P, W::Q, S, Padding, _>(
+                                    needs.take::<FillBatchNeeds<T, P, W::Q>, _>(),
+                                    &mut batch,
+                                    cx,
+                                )
+                            });
+                            let error = match filled {
+                                Ok(filled) => return filled.map(|()| true),
+                                Err(error) => v1_error::<P, Ie>(error),
+                            };
                             let written = needs.take::<Reason<T, P>, _>().record(
                                 CloseReason::Local(Arc::new(LocalCloseCause::Connection(error))),
                             );
@@ -205,21 +217,15 @@ where
                             begin_closing::<T, P, _>(needs.take::<EndDataSending<T, P>, _>());
                             if batch.is_empty() {
                                 cx.waker().wake_by_ref();
-                                return Poll::Pending;
+                                Poll::Pending
+                            } else {
+                                Poll::Ready(true)
                             }
-                            return Poll::Ready(true);
                         }
-                        poll_planned_batch::<T, P, W::Q, S, Padding, _>(
-                            needs.take::<FillBatchNeeds<T, P, W::Q>, _>(),
-                            &mut batch,
-                            cx,
-                        )
-                        .map(|()| true)
                     }
-                }
+                })
             })
-        })
-        .await;
+            .await;
         if !ready {
             return;
         }

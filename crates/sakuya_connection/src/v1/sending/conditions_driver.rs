@@ -49,6 +49,50 @@ type RootEntries<T> = At<
         ],
     >,
 >;
+type Role<T> = LinkPathRole<InstantOf<T>>;
+type PathProbe<T, P> = Under<Role<T>, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>>;
+type ActiveRoutes<T, P> = Under<
+    HandshakeConfirmation,
+    At<Role<T>, HList![OwnKey<LinkIdOf<T>>, Ref<Role<T>>, PathProbe<T, P>]>,
+>;
+type PathViability<T, P> = At<
+    HandshakeConfirmation,
+    HList![
+        Under<HandshakeConfirmation, HList![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
+        ActiveRoutes<T, P>,
+    ],
+>;
+type Viability<T, P> = HList![PathViability<T, P>];
+pub(super) type ViablePaths<T, P> = Plus<Viability<T, P>>;
+
+pub(super) fn has_viable_path<T, P, I: Pos>(mut needs: PlusView<'_, Viability<T, P>, I>) -> bool
+where
+    T: Choices,
+    P: LogicalPathKeys,
+{
+    let hlist_pat![entries, paths] = needs.take::<PathViability<T, P>, _>();
+    paths
+        .iter()
+        .any(|(_, hlist_pat![over, role, probes])| match role {
+            LinkPathRole::Candidate => true,
+            LinkPathRole::Active => {
+                let Some((_, hlist_pat![_, link])) =
+                    entries.iter().find(|(_, hlist_pat![key, _])| key == over)
+                else {
+                    return false;
+                };
+                link.0
+                    .max_datagram_size()
+                    .ok()
+                    .is_none_or(|n| n >= DatagramLimits::MINIMUM)
+                    && probes
+                        .iter()
+                        .all(|(_, pmtu)| pmtu.policy.conclusion() >= DatagramLimits::MINIMUM)
+            }
+            _ => false,
+        })
+}
+
 type PathFacts<T> = HList![
     OwnKey<LinkIdOf<T>>,
     Ref<LinkPathRole<InstantOf<T>>>,

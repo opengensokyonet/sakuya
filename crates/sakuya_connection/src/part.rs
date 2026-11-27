@@ -5,6 +5,8 @@ use core::marker::PhantomData;
 use frunk_core::hlist::{HCons, HNil};
 use nitori_driver::{component::Part, id::Numbered};
 
+pub(crate) mod position;
+
 /// The driver shares and construction arguments of a protocol part for
 /// the connection choices `T`, protocol parts `P`, and driver parts `L`.
 pub trait ConnectionPart<T, P, L> {

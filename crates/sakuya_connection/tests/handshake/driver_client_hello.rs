@@ -37,10 +37,7 @@ use sakuya_connection::{
         crypto::{CryptoLevelMoveError, CryptoReceiver, send::CryptoSender},
         keys::HandshakeKeys,
         parameters::{LocalTransportParameters, NoParameters},
-        send::{
-            CryptoIntent, SendTypes,
-            pending_driver::{DriverContents, GatherDriverContent},
-        },
+        send::{CryptoIntent, SendTypes, pending_driver::DriverContents},
         send_planning::{
             DriverLinkPathPlannerOf, PathOverheadNeeds, PublisherOf, SendStrategyCore,
             SendStrategyOf, SendStrategyPublisher, path_packet_overheads, poll_datagram_plan,
@@ -108,11 +105,6 @@ impl<L> ConnectionPart<ClientChoices, ProtocolParts, L> for watch::Part {
 }
 
 type Contributions = HList![
-    PartContribution<
-        DriverPart<v1::Part, ClientChoices, ProtocolParts>,
-        DriverContents,
-        GatherDriverContent<ClientChoices, ProtocolParts, Here>,
-    >,
     PartContribution<
         DriverPart<v1::Part, ClientChoices, ProtocolParts>,
         FrameFeedback,

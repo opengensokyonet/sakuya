@@ -7,17 +7,12 @@ use core::{
 
 use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
-    capability::{EachPiece, PieceList, PiecesOf},
+    capability::{Contributed, EachPiece, PieceList, PiecesOf},
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
-    need::{At, AtTarget, Cap, ExactlyOne, Mut, OwnKey, Plus, Pos, Ref, View},
+    need::{At, AtTarget, Cap, ExactlyOne, Mut, OneAtATime, OwnKey, Plus, Pos, Ref, Under, View},
     react::{Reaction, ReactionPoint},
 };
-
-#[cfg(feature = "test-util")]
-use nitori_driver::capability::Contributed;
-#[cfg(feature = "test-util")]
-use nitori_driver::need::{OneAtATime, Under};
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
@@ -93,10 +88,8 @@ type Core<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;
 pub type DriverLinkPathPlannerOf<T, P> =
     DriverLinkPathPlanner<LinkPathSendPlannerOf<T, P>, Intents<T, P>>;
 
-#[cfg(feature = "test-util")]
 type Contents<T, P, Q> = HList![Mut<DriverLinkPathPlannerOf<T, P>>, Contributed<DriverContents, Q>];
 
-#[cfg(feature = "test-util")]
 fn observe_contents<T, P, Q>(
     planner: &mut DriverLinkPathPlannerOf<T, P>,
     mut pieces: PiecesOf<'_, Q, DriverContents>,
@@ -108,7 +101,7 @@ fn observe_contents<T, P, Q>(
     for<'t> PiecesOf<'t, Q, DriverContents>:
         EachPiece<DriverContents, DriverContent<Intents<T, P>>>,
 {
-    let Some(planner) = planner.live_mut() else {
+    let Some(planner) = planner.0.as_mut() else {
         return;
     };
     let mut content = core::mem::take(&mut planner.driver);
@@ -119,11 +112,9 @@ fn observe_contents<T, P, Q>(
 }
 
 /// Observe a change in ready frames shared by all link paths below a node.
-#[cfg(feature = "test-util")]
 #[allow(clippy::type_complexity)]
 pub struct ObserveDescendantContents<T, P, Q, A>(PhantomData<fn() -> (T, P, Q, A)>);
 
-#[cfg(feature = "test-util")]
 impl<T, P, Q, A, E> Reaction<E> for ObserveDescendantContents<T, P, Q, A>
 where
     T: Choices,

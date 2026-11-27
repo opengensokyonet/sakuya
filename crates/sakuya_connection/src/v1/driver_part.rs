@@ -20,12 +20,12 @@ use crate::{
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     kind,
-    part::{ConnectionPart, DriverPart},
+    part::{ConnectionPart, DriverComposition, DriverPart, position::PartPosition},
     role::{
         LinkPathRole, LinkPathRoleChanged,
         driver::{LinkPathExpiry, UpdateLinkPathExpiry},
     },
-    send_strategy::SendStrategyTypes,
+    send_strategy::{SendIntentsOf, SendStrategyTypes},
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     start::{ConnectionStartOf, PartStarts},
 };
@@ -49,9 +49,9 @@ use super::{
     close_request::{CloseRequestCell, DatagramAcceptance},
     common_choices::{ApplicationErrorOf, ResumedParametersPolicyOf},
     component_events::{
-        AmplificationCreditChanged, ClosePacketChanged, CloseReasonWritten, HandshakeConfirmed,
-        KeysDiscarded, KeysInstalled, PathValidationConcluded, PeerTransportParametersKnown,
-        SendIntentsChanged, ZeroRttRejected,
+        AmplificationCreditChanged, ClosePacketChanged, CloseReasonWritten, CryptoOutputChanged,
+        HandshakeConfirmed, KeysDiscarded, KeysInstalled, LinkCeilingChanged,
+        PathValidationConcluded, PeerTransportParametersKnown, SendIntentsChanged, ZeroRttRejected,
         level::{Handshake, Initial, OneRtt, ZeroRtt},
     },
     confirmation::HandshakeConfirmation,
@@ -123,12 +123,18 @@ use super::{
             RefreshTimersFromPeer, TimedPacketsLost,
         },
     },
-    send::PendingProbePings,
+    send::{
+        PendingProbePings, SendIntents,
+        pending_driver::{DriverContents, GatherDriverContent},
+    },
     send_planning::{
         HostSendStrategyTypes, LinkPathSendPlannerOf, PublisherOf, SendStrategyOf,
-        core_driver::{RefreshSendStrategy, SendKeysChanged, WakeClosingPlanner, WakeLinkPlanners},
+        core_driver::{
+            RefreshSendStrategy, SendKeysChanged, WakeClosingPlanner, WakeLinkCeilingPlanners,
+            WakeLinkPlanners,
+        },
         driver::BuildSendStrategy,
-        link_path_driver::{DriverLinkPathPlannerOf, UpdatePlannerRole},
+        link_path_driver::{DriverLinkPathPlannerOf, ObserveDescendantContents, UpdatePlannerRole},
     },
     sending::LinkPathSendingLimits,
     space_retirement::PacketNumberSpaceRetirement,
@@ -150,11 +156,14 @@ use super::{
 impl<T, P, L> ConnectionPart<T, P, L> for Part
 where
     T: Choices<Clock: 'static>,
+    L: DriverComposition<Composition: 'static>,
     P: LogicalPathKeys
         + PartStarts<T, P>
         + ConnectionErrorsOf
         + ParametersOf<TransportParameterSpace>
         + FeedbackSummariesOf
+        + PartPosition<Part, Index: 'static>
+        + SendIntentsOf<SendIntents: sakuya_wire::parts::CoprodInjector<SendIntents, P::Index>>
         + 'static,
     FeedbackSummaryOf<T, P>: 'static,
     ConnectionErrorOf<P>: TransportClose,
@@ -175,6 +184,7 @@ where
     type Contributions = HList![
         Contribution<LocalParameterWriters, WritePartParameters<Part>>,
         Contribution<LocalParameterResumers, ResumePartParameters<Part, ResumedParametersPolicyOf<T>>>,
+        Contribution<DriverContents, GatherDriverContent<T, P, P::Index>>,
     ];
     type Shares = HList![
         Share<
@@ -236,6 +246,7 @@ where
                 ReactsTo<CloseReasonWritten, ReleaseExporter<ExporterOf<T>>>,
                 ReactsTo<CloseReasonWritten, ReportCloseReason<T, P>>,
                 ReactsTo<ZeroRttRejected, RejectConnectionEarlyData>,
+                ReactsTo<CryptoOutputChanged, ObserveDescendantContents<T, P, L::Composition, HandshakeConfirmation>>,
                 ReactsTo<NodeStarted<kind::Connection<T, P>>, RefreshSendStrategy<T, P>>,
                 ReactsTo<SendKeysChanged, RefreshSendStrategy<T, P>>,
                 ReactsTo<HandshakeConfirmed, DiscardHandshake<T, P>>,
@@ -258,7 +269,10 @@ where
             kind::LinkEntry<T, P>,
             HList![LinkClone<T::Link>, LinkFacts, AntiAmplification],
             HList![WatchLinkCeiling<T::Link>, WatchLinkEnd<T, P>],
-            HList![ReactsTo<AmplificationCreditChanged, RefreshCreditPto<T, P>>],
+            HList![
+                ReactsTo<AmplificationCreditChanged, RefreshCreditPto<T, P>>,
+                ReactsTo<LinkCeilingChanged, WakeLinkCeilingPlanners<T, P>>,
+            ],
         >,
         Share<kind::Established<T, P>, HList![EstablishedLifecycle]>,
         Share<
