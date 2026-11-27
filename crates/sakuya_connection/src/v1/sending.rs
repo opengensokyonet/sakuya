@@ -283,7 +283,7 @@ use crate::{
 };
 
 /// The limits of the sending call of every link path of a connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, nitori_driver::id::Numbered)]
 pub struct LinkPathSendingLimits {
     /// How many datagrams the call fills before it hands them to the link
     /// at once: as many as one call of [`Link::send`] takes well, such as

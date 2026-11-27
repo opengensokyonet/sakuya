@@ -68,12 +68,13 @@ use super::{
 type CurrentRole<T> = Ref<LinkPathRole<InstantOf<T>>>;
 type Now<T> = Clock<<T as ConnectionChoices>::Clock>;
 type RetrySource = Ref<InitialDestinationConnectionIds>;
+type SendingLimits = Ref<LinkPathSendingLimits>;
 type Reason<T, P> = Mut<CloseReasonRecord<CloseCauseOf<T, P>>>;
 type EndDataSending<T, P> = At<HandshakeConfirmation, BeginClosing<T, P>>;
 type SendWork<T, P, Q> = HList![
     CurrentRole<T>, Now<T>, RetrySource, FillBatchNeeds<T, P, Q>, SealCloseNeeds<T, P>,
     FillCloseCopies<T, P>, GiveUpDatagrams<T, P, Q>, PrepareSendKeys<T, P>,
-    Reason<T, P>, Cap<CloseReasonWritten>, EndDataSending<T, P>,
+    Reason<T, P>, Cap<CloseReasonWritten>, EndDataSending<T, P>, SendingLimits,
 ];
 
 /// All borrows for the sender of a link path.
@@ -82,10 +83,8 @@ pub type SendPathNeeds<T, P, Q> = SendLoopNeeds<T, P, Q, Plus<SendWork<T, P, Q>>
 /// Send until this link path drains or ends. Holding the batch in the call
 /// lets receive and timer actions change the tree during the link's send.
 #[call]
-pub async fn send_path<W, T, P, S, Ls, Padding, Ie>(
-    host: &mut impl LentAccess<Family = W>,
-    limits: LinkPathSendingLimits,
-) where
+pub async fn send_path<W, T, P, S, Ls, Padding, Ie>(host: &mut impl LentAccess<Family = W>)
+where
     W: CallFamily<K = LinkPath<T, P>>,
     <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>
         + PieceList<DriverContents>
@@ -147,8 +146,15 @@ pub async fn send_path<W, T, P, S, Ls, Padding, Ie>(
     SendTypes<T, P>: HostSendStrategyTypes,
     LinkPathSendPlannerOf<T, P>: Observe<DatagramLimits> + Observe<PacketOverheads>,
 {
-    host.with(|mut driver| driver.set_wake_priority(ConnectionPriority::Normal));
-    let mut batch = DatagramBatchOf::<T, P, S>::new(limits.max_datagrams_per_send);
+    let maximum = host.with(|mut driver| {
+        driver.set_wake_priority(ConnectionPriority::Normal);
+        driver
+            .needs()
+            .take::<Plus<SendWork<T, P, W::Q>>, _>()
+            .take::<SendingLimits, _>()
+            .max_datagrams_per_send
+    });
+    let mut batch = DatagramBatchOf::<T, P, S>::new(maximum);
     let mut last_retry = None;
     let mut closing = false;
     loop {

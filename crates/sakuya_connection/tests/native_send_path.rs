@@ -175,9 +175,7 @@ impl CallKind<SendChoices, LinkNode> for SendInitial {
     >;
 
     fn start(_: &mut LinkPathStart<TestLink, Duration>) -> Self::Op {
-        SendPath::new(LinkPathSendingLimits {
-            max_datagrams_per_send: NonZeroUsize::MIN,
-        })
+        SendPath::new()
     }
 }
 
@@ -254,7 +252,7 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
     let now = ms(0);
     advance_to(now);
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
-    let (start, args) = args::<SendClient, Parts>(
+    let (start, mut args) = args::<SendClient, Parts>(
         HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
         AddressValidation::Validated,
@@ -265,6 +263,7 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
+    args.max_datagrams_per_send = NonZeroUsize::MIN;
     let mut driver = Driver::<SendChoices>::new(
         TestClock,
         hlist![start, ()],
@@ -272,6 +271,12 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
+    assert_eq!(
+        driver.operate::<Root, Ref<LinkPathSendingLimits>, _, _, _>(&root, |limits| {
+            limits.max_datagrams_per_send
+        }),
+        Ok(Some(NonZeroUsize::MIN)),
+    );
     let link = link();
     driver
         .operate::<Root, StartInitialPath<SendClient, Parts>, _, _, _>(&root, |needs| {

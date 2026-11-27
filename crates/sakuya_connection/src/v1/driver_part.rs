@@ -130,6 +130,7 @@ use super::{
         driver::BuildSendStrategy,
         link_path_driver::{DriverLinkPathPlannerOf, UpdatePlannerRole},
     },
+    sending::LinkPathSendingLimits,
     space_retirement::PacketNumberSpaceRetirement,
     spaces::{
         ack_driver::{PathAckObligationsOf, StartAckTimer},
@@ -213,6 +214,7 @@ where
                     One<ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>>,
                     One<CloseRequestCell<ApplicationErrorOf<T>>>,
                     One<DatagramAcceptance>,
+                    One<LinkPathSendingLimits>,
                     One<IdleTimeout<InstantOf<T>>>,
                     One<<T::Side as Side>::Own>,
                     One<<T::Side as StateSide>::NewTokens>,
@@ -364,6 +366,35 @@ where
 
 impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
     for AntiAmplificationFactor
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+}
+
+impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+    for LinkPathSendingLimits
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+    fn build<I: Pos>(
+        _: &mut ConnectionStartOf<T, P>,
+        own: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        Self {
+            max_datagrams_per_send: own.max_datagrams_per_send,
+        }
+    }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for LinkPathSendingLimits
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
