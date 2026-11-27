@@ -101,6 +101,9 @@ pub(super) mod driver;
 pub(super) mod link_path_driver;
 #[doc(hidden)]
 pub use link_path_driver::{DatagramPlanOf, DriverLinkPathPlannerOf, poll_datagram_plan};
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub use link_path_driver::{PathOverheadNeeds, path_packet_overheads};
 
 /// The core of the send strategy of the choices `T` and the list of parts
 /// `L`.
@@ -1420,7 +1423,7 @@ pub(super) fn link_path_packet_overheads<T, L>(
 ) -> (Option<usize>, PacketOverheads)
 where
     T: Choices,
-    L: LineagePartList<T> + FeedbackSummariesOf,
+    L: crate::share::LogicalPathKeys + FeedbackSummariesOf,
 {
     let shortest = DestinationConnectionIdStrategy::<
         LinkIdOf<T>,

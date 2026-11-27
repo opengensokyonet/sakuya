@@ -12,7 +12,7 @@ use nitori_driver::{
     capability::{Contributed, PartContribution},
     driver::Driver,
     id::Numbered,
-    need::{Cap, Mut, Plus, Ref, Requests},
+    need::{Cap, EmptyPos, Mut, Plus, Ref, Requests},
     request::NodeRequest,
     structure::{KeyAddress, Share},
 };
@@ -23,8 +23,7 @@ use sakuya_connection::{
     },
     part::{ConnectionPart, DriverPart, DriverPartsOf},
     send_strategy::{
-        DatagramFillPlan, DatagramLimits, PacketOverheads, PlannedDatagram, PlannedPacketKind,
-        SendStrategyTypes,
+        DatagramFillPlan, DatagramLimits, PlannedDatagram, PlannedPacketKind, SendStrategyTypes,
     },
     share::SoleLogicalPath,
     start::PartStart,
@@ -41,8 +40,8 @@ use sakuya_connection::{
             pending_driver::{DriverContents, GatherDriverContent},
         },
         send_planning::{
-            DriverLinkPathPlannerOf, PublisherOf, SendStrategyCore, SendStrategyOf,
-            SendStrategyPublisher, poll_datagram_plan,
+            DriverLinkPathPlannerOf, PathOverheadNeeds, PublisherOf, SendStrategyCore,
+            SendStrategyOf, SendStrategyPublisher, path_packet_overheads, poll_datagram_plan,
         },
         state_choices::{CryptoReceiveBufferOf, CryptoSendBufferOf},
     },
@@ -222,11 +221,12 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
         Mut<SendStrategyCore<SendStrategyOf<ClientChoices, ProtocolParts>>>,
         Mut<SendStrategyPublisher<PublisherOf<ClientChoices, ProtocolParts>>>,
         Contributed<DriverContents, ClientHelloChoices>,
+        PathOverheadNeeds<ClientChoices, ProtocolParts>,
     ];
     driver
         .operate::<LinkNode, PlannerNeeds, _, _, _>(
             &link_path,
-            |hlist_pat![planner, core, publisher, contents]| {
+            |hlist_pat![planner, core, publisher, contents, header]| {
                 let limits = DatagramLimits {
                     link_ceiling: Some(1200),
                     peer_max_udp_payload: 1200,
@@ -237,11 +237,11 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
                     pacing_release_pending: false,
                     probe_permits: 0,
                 };
-                let overheads = PacketOverheads {
-                    initial: Some(64),
-                    expands_every_initial: true,
-                    ..PacketOverheads::default()
-                };
+                let (_, overheads) =
+                    path_packet_overheads::<ClientChoices, ProtocolParts, EmptyPos>(header, 1200);
+                assert!(overheads.initial.is_some());
+                assert!(overheads.expands_every_initial);
+                assert!(overheads.handshake.is_none());
                 let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
                 let Poll::Ready(PlannedDatagram::Fill(plan)) =
                     poll_datagram_plan::<ClientChoices, ProtocolParts, ClientHelloChoices>(

@@ -36,6 +36,21 @@ use super::{
     SendStrategyOf, SendStrategyPublisher,
 };
 
+#[cfg(feature = "test-util")]
+use super::{SendKeyLevels, link_path_packet_overheads};
+#[cfg(feature = "test-util")]
+use crate::{
+    feedback::FeedbackSummariesOf,
+    v1::{
+        OwnZeroRttKeysOf, Side,
+        common_choices::V1Choices,
+        connection_ids::ConnectionIdsOf,
+        keys::{HandshakeKeys, InitialKeys, OneRttKeys},
+        spaces::send_journals_driver::PathSendJournalsOf,
+        state_choices::{StateMakerChoices, StateSide},
+    },
+};
+
 mod number {
     #[derive(nitori_driver::id::Numbered)]
     pub struct LinkPathPlanner;
@@ -71,6 +86,49 @@ pub type DriverLinkPathPlannerOf<T, P> =
 /// A datagram plan lent by this connection's planner and strategy core.
 pub type DatagramPlanOf<'a, T, P> =
     <LinkPathSendPlannerOf<T, P> as LinkPathSendPlanner<SendTypes<T, P>>>::Plan<'a>;
+
+/// The live header state read from a link path before planning.
+#[cfg(feature = "test-util")]
+pub type PathOverheadNeeds<T, P> = HList![
+    Ref<ConnectionIdsOf<T>>,
+    Ref<PacketNumbers>,
+    Ref<PathSendJournalsOf<T, P>>,
+    Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
+    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+    Ref<OwnZeroRttKeysOf<T>>,
+    Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+    Ref<<<T as V1Choices>::Side as Side>::Own>,
+    OwnKey<LinkIdOf<T>>,
+];
+
+/// Measure the packet overheads at the current keys, numbers, path IDs and
+/// Initial token. No key or packet number is consumed in the calculation.
+#[cfg(feature = "test-util")]
+pub fn path_packet_overheads<T, P, I: Pos>(
+    hlist_pat![
+        ids, numbers, journals, initial, handshake, early, one_rtt, own, link
+    ]: View<'_, PathOverheadNeeds<T, P>, I>,
+    max_len: usize,
+) -> (Option<usize>, PacketOverheads)
+where
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf + 'static,
+{
+    link_path_packet_overheads::<T, P>(
+        ids,
+        &link,
+        &numbers.0,
+        &journals.0,
+        SendKeyLevels {
+            initial: initial.send().is_some(),
+            handshake: handshake.send().is_some(),
+            zero_rtt: <T::Side as StateSide>::zero_rtt_send_keys(early).is_some(),
+            one_rtt: one_rtt.send().is_some(),
+        },
+        <T::Side as Side>::initial_token(own).len(),
+        max_len,
+    )
+}
 
 /// Gather the driver's pending frames and ask this link path for a plan.
 /// The plan borrows the planner and core. The component reads and the
