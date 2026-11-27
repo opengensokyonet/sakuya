@@ -83,15 +83,16 @@ use sakuya_connection::{
         input::InitialPathReceiver,
         input::driver::{NoteClosingDatagram, note_closing_datagram},
         key_phase::KeyPhaseNumbers,
-        keys::{DirectionKeys, OneRttKeys},
+        keys::{DirectionKeys, HandshakeKeys, InitialKeys, LevelKeys, OneRttKeys},
         link::LinkFacts,
         recovery::{LossStateOf, SentStateOf},
         retry::ContinueOnRetry,
+        send_planning::SendKeysChanged,
         sending::{
             LinkPathSendingLimits,
             send_path::{SendPath, SendPathNeeds},
         },
-        spaces::{PathSendJournals, SendJournalsOf},
+        spaces::{PacketNumbers, PathSendJournals, SendJournalsOf},
         state_choices::CryptoSendBufferOf,
     },
 };
@@ -205,8 +206,7 @@ where
         packet: PacketForFrameSource<'_, W, P>,
     ) -> Supplied<W, ClassOfSource, P> {
         let level = *CoproductSelector::<CryptoLevel, CryptoSlot>::get(&item)
-            .expect("the only planned frame is Initial CRYPTO");
-        assert_eq!(level, CryptoLevel::Initial);
+            .expect("the tests supply only CRYPTO frames");
         packet.supply::<_, InHead<CryptoSlot>>(self.0, level)
     }
 }
@@ -461,6 +461,86 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         .unwrap();
     assert!(Outer::new().poll(&mut driver).is_pending());
     assert_eq!(common::take_sent(), first_close);
+}
+
+#[test]
+fn sending_the_first_handshake_packet_retires_initial_state() {
+    let (mut driver, _) = client_sender();
+    let root = KeyAddress::<Root, Root>::here();
+    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    type Install = Mut<HandshakeKeys<RingBackend>>;
+    type Configure = Plus<HList![Mut<Sender>, Install, Cap<SendKeysChanged>]>;
+    type Observe = HList![
+        Ref<InitialKeys<RingBackend>>,
+        Ref<HandshakeKeys<RingBackend>>,
+        Ref<Sender>,
+    ];
+
+    let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
+    let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
+    let keys = LevelKeys {
+        send: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &send),
+        receive: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &receive),
+    };
+    driver
+        .operate::<Root, Configure, _, _, _>(&root, |mut needs| {
+            {
+                let sender = needs.take::<Mut<Sender>, _>();
+                let _ = sender.write(Bytes::from_static(b"initial")).unwrap();
+                sender.move_output_to(CryptoLevel::Handshake);
+                let _ = sender.write(Bytes::from_static(b"handshake")).unwrap();
+                assert!(sender.has_unsent(CryptoLevel::Initial));
+                assert!(sender.has_unsent(CryptoLevel::Handshake));
+            }
+            let _ = needs.take::<Install, _>().install(keys);
+            needs.take::<Cap<SendKeysChanged>, _>().fire(());
+        })
+        .unwrap()
+        .unwrap();
+
+    let inspect = |driver: &mut Driver<SendChoices>| {
+        driver
+            .operate::<Root, Observe, _, _, _>(
+                &root,
+                |frunk_core::hlist_pat![initial, handshake, sender]| {
+                    (
+                        matches!(initial, InitialKeys::Discarded),
+                        handshake.send().is_some(),
+                        sender.is_discarded(CryptoLevel::Initial),
+                        sender.is_discarded(CryptoLevel::Handshake),
+                    )
+                },
+            )
+            .unwrap()
+            .unwrap()
+    };
+    let spaces = |driver: &mut Driver<SendChoices>| {
+        driver
+            .operate::<Path, Ref<PacketNumbers>, _, _, _>(&path, |numbers| {
+                [
+                    PacketNumberSpaceKind::Initial,
+                    PacketNumberSpaceKind::Handshake,
+                ]
+                .map(|space| numbers.0.get(space).is_some())
+            })
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(inspect(&mut driver), (false, true, false, false));
+    assert_eq!(spaces(&mut driver), [true, true]);
+
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    let sent = common::take_sent();
+    assert!(sent.iter().any(|(_, datagram)| {
+        into_packets(datagram.clone(), cid(&CLIENT_DCID).length()).any(|packet| {
+            matches!(
+                packet,
+                Ok(Packet::Protected(ProtectedPacket::Handshake(..)))
+            )
+        })
+    }));
+    assert_eq!(inspect(&mut driver), (true, true, true, false));
+    assert_eq!(spaces(&mut driver), [false, true]);
 }
 
 #[test]

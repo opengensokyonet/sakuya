@@ -38,7 +38,7 @@ use crate::{
         common_choices::{CommonSide, V1Choices},
         component_events::{
             AmplificationCreditChanged, CongestionChanged, DestinationConnectionIdsChanged,
-            KeysDiscarded, ProbePingsChanged, level::Initial,
+            ProbePingsChanged,
         },
         confirmation::HandshakeConfirmation,
         connection_ids::{
@@ -49,7 +49,7 @@ use crate::{
         datagram_batch::{DatagramWriter, UnchargedCongestion},
         ecn::LinkPathEcnState,
         events::{ConnectionEventSink, PacketEvents},
-        keys::InitialKeys,
+        keys::driver::{DiscardInitial, discard_initial},
         link::LinkFacts,
         path_validation::{PathValidationOf, driver::ValidationTimingChanged},
         pmtu_probe::PendingPmtuProbe,
@@ -62,9 +62,8 @@ use crate::{
             timeout_driver::RecoveryPeerLimits,
         },
         send::{PendingProbePings, SendTypes},
-        send_planning::core_driver::SendKeysChanged,
         spaces::{DEFAULT_MAX_ACK_DELAY, driver::PacketNumbers},
-        state_choices::{CryptoSendBufferOf, StateMakerChoices},
+        state_choices::CryptoSendBufferOf,
     },
     write::PaddingSummary,
 };
@@ -101,7 +100,6 @@ type Identity<T> = HList![
 type Credit<T> = HList![OwnKey<LinkIdOf<T>>, Cap<AmplificationCreditChanged>];
 type CreditEvent<T> =
     At<HandshakeConfirmation, Under<HandshakeConfirmation, OneAtATime<At<LinkFacts, Credit<T>>>>>;
-type InitialState<T> = Mut<InitialKeys<<T as StateMakerChoices>::Crypto>>;
 type CryptoOutput<T> = Mut<CryptoSender<CryptoSendBufferOf<T>>>;
 type RepeatCrypto<T> = HList![Ref<PendingProbePings>, CryptoOutput<T>];
 type Timers<T, P> = Under<
@@ -118,9 +116,8 @@ type FillSteps<T, P, Q> = HList![
 ];
 type ReportSteps<T, P> = HList![
     Identity<T>, Mut<PendingProbePings>, Mut<PathValidationOf<T>>,
-    CreditEvent<T>, InitialState<T>, Timers<T, P>, Cap<DestinationConnectionIdsChanged>,
+    CreditEvent<T>, DiscardInitial<T, P>, Timers<T, P>, Cap<DestinationConnectionIdsChanged>,
     Cap<ConnectionIdDeadlinesChanged>, Cap<ProbePingsChanged>, Cap<ValidationTimingChanged>,
-    Cap<KeysDiscarded<Initial>>, Cap<SendKeysChanged>,
 ];
 
 /// Live link path state used while the datagram plan is borrowed.
@@ -153,6 +150,7 @@ struct SealResult {
 /// Effects to apply once the plan and its frame-writing views are released.
 pub struct FilledDatagram<T: Choices> {
     datagram: DatagramStart<T>,
+    at: InstantOf<T>,
     over: LinkIdOf<T>,
     peer: RecoveryPeerLimits,
     result: SealResult,
@@ -356,6 +354,7 @@ where
     let (result, unvalidated, charged) = sealed?;
     Some(FilledDatagram {
         datagram,
+        at,
         over,
         peer,
         result,
@@ -372,10 +371,12 @@ pub fn report_filled_datagram<T, P, I: Pos>(
 ) -> bool
 where
     T: Choices,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + ConnectionErrorsOf + 'static,
+    EventsOf<T, P>: 'static,
 {
     let FilledDatagram {
         datagram,
+        at,
         over,
         peer,
         result,
@@ -434,9 +435,8 @@ where
                 timers.take::<Cap<CongestionChanged>, _>().fire(());
             });
     }
-    if result.effects.discard_initial && needs.take::<InitialState<T>, _>().discard().is_some() {
-        needs.take::<Cap<KeysDiscarded<Initial>>, _>().fire(());
-        needs.take::<Cap<SendKeysChanged>, _>().fire(());
+    if result.effects.discard_initial {
+        discard_initial::<T, P, _>(needs.take::<DiscardInitial<T, P>, _>(), at);
     }
     result.effects.blocked || (result.effects.unfit && result.size.is_none())
 }
