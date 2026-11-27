@@ -37,6 +37,8 @@ use nitori_driver::{
     structure::{AtMostOne, Child, KeyAddress, NodeKind, SlotVec},
 };
 use nitori_driver_timer::TimerCallPriority;
+#[cfg(feature = "test-util")]
+use sakuya_link::Link;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
@@ -356,6 +358,54 @@ pub enum LinkPathRequest {
     /// End the recovery layer.
     EndRecovery,
 }
+
+/// Requests to build the initial logical path, its active link and recovery.
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub type StartInitialPath<T, P> = HList![
+    Requests<NodeRequest<Connection<T, P>, Connection<T, P>>>,
+    Requests<NodeRequest<Connection<T, P>, LinkPath<T, P>>>,
+];
+
+/// Build the first path and recovery before the driver is first polled.
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub fn start_initial_path<T, P, I: Pos>(
+    hlist_pat![root_requests, link_requests]: View<'_, StartInitialPath<T, P>, I>,
+    path: PathKey<P>,
+    link: T::Link,
+) where
+    T: ConnectionChoices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    let id = link.id().clone();
+    let root = KeyAddress::<Connection<T, P>, Connection<T, P>>::here();
+    let active = KeyAddress::<Connection<T, P>, Connection<T, P>>::below::<LogicalPath<T, P>, _, _>(
+        path.clone(),
+        KeyAddress::<LogicalPath<T, P>, LogicalPath<T, P>>::child::<LinkPath<T, P>, _>(id.clone()),
+    );
+    root_requests.push(NodeRequest::new(
+        root.clone(),
+        ConnectionRequest::AddLogicalPath(path.clone()),
+    ));
+    root_requests.push(NodeRequest::new(
+        root,
+        ConnectionRequest::AddLinkPath {
+            path,
+            link: id,
+            start: LinkPathStart {
+                link: Some(link),
+                role: LinkPathRole::Active,
+                peer_switched_local_id: false,
+            },
+        },
+    ));
+    link_requests.push(NodeRequest::new(
+        active,
+        LinkPathRequest::AddRecovery(RecoveryStart::default()),
+    ));
+}
+
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, ConnectionPriority>
     for LinkPath<T, L>
 {

@@ -19,12 +19,10 @@ use nitori_driver::{
 use sakuya_connection::{
     kind::{
         Connection, ConnectionPriority, ConnectionRequest, Established, LinkPath, LinkPathStart,
-        LogicalPath,
+        LogicalPath, StartInitialPath, start_initial_path,
     },
     part::{ConnectionPart, DriverPart, DriverPartsOf},
-    send_strategy::{
-        DatagramFillPlan, DatagramLimits, PlannedDatagram, PlannedPacketKind, SendStrategyTypes,
-    },
+    send_strategy::{DatagramFillPlan, PlannedDatagram, PlannedPacketKind, SendStrategyTypes},
     share::SoleLogicalPath,
     start::PartStart,
     v1::{
@@ -43,6 +41,7 @@ use sakuya_connection::{
             DriverLinkPathPlannerOf, PathOverheadNeeds, PublisherOf, SendStrategyCore,
             SendStrategyOf, SendStrategyPublisher, path_packet_overheads, poll_datagram_plan,
         },
+        sending::conditions_driver::{EvaluateDatagramNeeds, evaluate_datagram},
         state_choices::{CryptoReceiveBufferOf, CryptoSendBufferOf},
     },
 };
@@ -145,6 +144,36 @@ fn client_driver() -> Driver<ClientHelloChoices> {
 fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
     let mut driver = client_driver();
     let first_id = cid(&CLIENT_CID);
+    type Path = LogicalPath<ClientChoices, ProtocolParts>;
+    type LinkNode = LinkPath<ClientChoices, ProtocolParts>;
+    type RecoveryNode = sakuya_connection::kind::Recovery<ClientChoices, ProtocolParts>;
+    let link = link();
+    let root = KeyAddress::<Root, Root>::here();
+    let link_path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        SoleLogicalPath,
+        KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
+    );
+    driver
+        .operate::<Root, StartInitialPath<ClientChoices, ProtocolParts>, _, _, _>(&root, |needs| {
+            start_initial_path::<ClientChoices, ProtocolParts, EmptyPos>(
+                needs,
+                SoleLogicalPath,
+                TestLink(link.clone()),
+            )
+        })
+        .unwrap()
+        .unwrap();
+    let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        SoleLogicalPath,
+        KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
+            link,
+            KeyAddress::<LinkNode, LinkNode>::child::<RecoveryNode, _>(()),
+        ),
+    );
+    assert_eq!(
+        driver.operate::<RecoveryNode, HNil, _, _, _>(&recovery, |_| ()),
+        Ok(Some(()))
+    );
 
     type Needs = HList![
         Ref<CryptoSender<CryptoSendBufferOf<ClientChoices>>>,
@@ -184,38 +213,15 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
         Ok(None)
     );
 
-    type Path = LogicalPath<ClientChoices, ProtocolParts>;
-    type LinkNode = LinkPath<ClientChoices, ProtocolParts>;
-    let link = link();
-    let link_path = KeyAddress::<Root, Root>::below::<Path, _, _>(
-        SoleLogicalPath,
-        KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
-    );
-    driver
-        .operate::<Root, HList![Requests<NodeRequest<Root, Root>>], _, _, _>(
-            &KeyAddress::here(),
-            |hlist_pat![requests]| {
-                requests.push(NodeRequest::new(
-                    KeyAddress::here(),
-                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-                ));
-                requests.push(NodeRequest::new(
-                    KeyAddress::here(),
-                    ConnectionRequest::AddLinkPath {
-                        path: SoleLogicalPath,
-                        link: link.clone(),
-                        start: LinkPathStart {
-                            link: Some(TestLink(link)),
-                            role: LinkPathRole::Active,
-                            peer_switched_local_id: false,
-                        },
-                    },
-                ));
-            },
+    let limits = driver
+        .operate::<LinkNode, EvaluateDatagramNeeds<ClientChoices, ProtocolParts>, _, _, _>(
+            &link_path,
+            |needs| evaluate_datagram::<ClientChoices, ProtocolParts, _>(needs, ms(0)),
         )
         .unwrap()
-        .unwrap();
-
+        .unwrap()
+        .expect("the initial link still has an entry")
+        .limits;
     type PlannerNeeds = HList![
         Mut<DriverLinkPathPlannerOf<ClientChoices, ProtocolParts>>,
         Mut<SendStrategyCore<SendStrategyOf<ClientChoices, ProtocolParts>>>,
@@ -227,18 +233,9 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
         .operate::<LinkNode, PlannerNeeds, _, _, _>(
             &link_path,
             |hlist_pat![planner, core, publisher, contents, header]| {
-                let limits = DatagramLimits {
-                    link_ceiling: Some(1200),
-                    peer_max_udp_payload: 1200,
-                    pmtu_conclusion: 1200,
-                    anti_amplification_credit: None,
-                    congestion_window_left: 1200,
-                    pacing_allowance: 1200,
-                    pacing_release_pending: false,
-                    probe_permits: 0,
-                };
+                let max_len = limits.capacity_for(sakuya_wire_v1::frame::write::FlightClass::AckOnly);
                 let (_, overheads) =
-                    path_packet_overheads::<ClientChoices, ProtocolParts, EmptyPos>(header, 1200);
+                    path_packet_overheads::<ClientChoices, ProtocolParts, EmptyPos>(header, max_len);
                 assert!(overheads.initial.is_some());
                 assert!(overheads.expands_every_initial);
                 assert!(overheads.handshake.is_none());
