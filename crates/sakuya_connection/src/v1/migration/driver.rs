@@ -23,6 +23,62 @@ use super::{
     rules::{ConnectionMigrationOf, LinkPathMigrationOf},
 };
 
+#[cfg(feature = "test-util")]
+mod opened {
+    use super::*;
+    use nitori_driver::need::{Members, Ref, Under};
+    use sakuya_link::Link;
+
+    use crate::{
+        role::LinkPathRole,
+        v1::{MigrationPolicyOf, spaces::driver::PacketNumbers},
+    };
+
+    /// State used to check an opened packet's local address on this path.
+    pub type CheckAddress<T> = HList![
+        Mut<ConnectionMigrationOf<T>>,
+        Under<PacketNumbers, HList![
+            OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>, Mut<LinkPathMigrationOf<T>>,
+        ]>,
+    ];
+
+    /// Update the arrival path's packet number and apply the old-address policy.
+    pub fn check_address<T, I: Pos>(
+        hlist_pat![migration, mut paths]: View<'_, CheckAddress<T>, I>,
+        link: &LinkIdOf<T>,
+        number: u64,
+    ) -> bool
+    where
+        T: Choices,
+        MigrationPolicyOf<T>: super::super::MigrationPolicy<
+                <T::Link as Link>::Local,
+                <T::Link as Link>::Peer,
+                InstantOf<T>,
+            >,
+    {
+        let built = if let Some((_, hlist_pat![_, _, path])) = paths
+            .iter_mut()
+            .find(|(_, hlist_pat![over, _, _])| over == link)
+        {
+            path.received(number);
+            true
+        } else {
+            false
+        };
+        if let Some(allowed) = migration.packet_on_current_or_answered_local(link, number) {
+            return allowed;
+        }
+        let largest = paths
+            .iter()
+            .find(|(_, hlist_pat![_, role, _])| **role == LinkPathRole::Active)
+            .and_then(|(_, hlist_pat![_, _, path])| path.largest_received());
+        migration.opened_on_old_local::<InstantOf<T>>(link, number, built, largest)
+    }
+}
+
+#[cfg(feature = "test-util")]
+pub use opened::{CheckAddress, check_address};
+
 mod number {
     #[derive(nitori_driver::id::Numbered)]
     pub struct LinkPathMigration;

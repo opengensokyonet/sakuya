@@ -398,6 +398,42 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
     }
 }
 
+impl<M, Lo: Clone + PartialEq, P: Clone + PartialEq> ConnectionMigration<M, Lo, P> {
+    pub(super) fn packet_on_current_or_answered_local(
+        &mut self,
+        link: &LinkId<Lo, P>,
+        number: u64,
+    ) -> Option<bool> {
+        self.holds_back = None;
+        if self.left_local.as_ref() != Some(&link.local) {
+            return Some(true);
+        }
+        self.answered.take().and_then(|(over, answered, handling)| {
+            (over == *link && answered == number).then(|| handle_old_local(self, link, handling))
+        })
+    }
+
+    pub(super) fn opened_on_old_local<I>(
+        &mut self,
+        link: &LinkId<Lo, P>,
+        number: u64,
+        built: bool,
+        largest: Option<u64>,
+    ) -> bool
+    where
+        M: MigrationPolicy<Lo, P, I>,
+    {
+        let cx = OldLocalAddressContext {
+            newer: largest.is_none_or(|largest| number > largest),
+        };
+        let handling = self.policy_mut().on_old_local_address(&cx);
+        if !built && handling != OldLocalAddressPacketHandling::Drop {
+            self.answered = Some((link.clone(), number, handling));
+        }
+        handle_old_local(self, link, handling)
+    }
+}
+
 /// When the fallback, `role`, is `Settling`, it keeps at least until
 /// `until`, the instant the path validation of the active link path gives
 /// up at, so that a failure still has it to revert to (RFC 9000 §9.3.2).
@@ -718,16 +754,8 @@ where
             .is_some();
         {
             let mut migration = lineage.get_mut::<ConnectionMigrationOf<T>, Imig>();
-            migration.holds_back = None;
-            if migration.left_local.as_ref() != Some(&link.local) {
-                return true;
-            }
-            // asked before its link path was built
-            if let Some((over, answered, handling)) = migration.answered.take()
-                && over == *link
-                && answered == number
-            {
-                return handle_old_local(&mut migration, link, handling);
+            if let Some(allowed) = migration.packet_on_current_or_answered_local(link, number) {
+                return allowed;
             }
         }
         let mut active = None;
@@ -744,15 +772,9 @@ where
                 .link_path::<LinkPathTakes<T>, Ix>(&path, &active)
                 .and_then(|hlist_pat![_, migration, _, _]| migration.largest_received())
         });
-        let cx = OldLocalAddressContext {
-            newer: largest.is_none_or(|largest| number > largest),
-        };
-        let mut migration = lineage.get_mut::<ConnectionMigrationOf<T>, Imig>();
-        let handling = migration.policy_mut().on_old_local_address(&cx);
-        if !built && handling != OldLocalAddressPacketHandling::Drop {
-            migration.answered = Some((link.clone(), number, handling));
-        }
-        handle_old_local(&mut migration, link, handling)
+        lineage
+            .get_mut::<ConnectionMigrationOf<T>, Imig>()
+            .opened_on_old_local::<InstantOf<T>>(link, number, built, largest)
     }
 
     fn processed<'v, B: CallBundle>(

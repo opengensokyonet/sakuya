@@ -279,7 +279,7 @@ mod authenticated_initial {
     use sakuya_connection::{
         dispatch::{DispatchFacts, FrameReceivers},
         error::ConnectionErrorOf,
-        kind::{ConnectionRequest, LogicalPath},
+        kind::{ConnectionRequest, LinkPathStart, LogicalPath},
         part::DriverPart,
         share::{LinkPathIdentifierOf, SoleLogicalPath},
         v1::{
@@ -294,15 +294,14 @@ mod authenticated_initial {
             keys::{HandshakeKeys, LevelKeys},
             receive::{
                 Opening, PacketOutcome, ReceivedPacket,
-                dispatch_driver::{DispatchFramesNeeds, dispatch_frames},
                 packet_driver::{
                     NotePeerConnectionId, OpenPacketNeeds, note_peer_connection_id, open_packet,
                 },
-                record_driver::{AdmitPacketNeeds, RecordPacketNeeds, admit_packet, record_packet},
+                process_driver::{ReceivePacketNeeds, receive_packet},
             },
         },
     };
-    use sakuya_link::ArrivalFacts;
+    use sakuya_link::{ArrivalFacts, Link};
     use sakuya_wire_v1::{
         connection_id::ConnectionIdLength,
         frame::{FrameRun, FrameType},
@@ -522,6 +521,7 @@ mod authenticated_initial {
         let (mut driver, _capture) = captured_client();
         let root = KeyAddress::<ClientRoot, ClientRoot>::here();
         let path = KeyAddress::<ClientRoot, ClientRoot>::child::<Path, _>(SoleLogicalPath);
+        let link = TestLink(link());
         driver
             .operate::<ClientRoot, HList![Requests<NodeRequest<ClientRoot, ClientRoot>>], _, _, _>(
                 &root,
@@ -530,24 +530,36 @@ mod authenticated_initial {
                         root.clone(),
                         ConnectionRequest::AddLogicalPath(SoleLogicalPath),
                     ));
+                    requests.push(NodeRequest::new(
+                        root.clone(),
+                        ConnectionRequest::AddLinkPath {
+                            path: SoleLogicalPath,
+                            link: link.id().clone(),
+                            start: LinkPathStart {
+                                link: Some(link.clone()),
+                                role: LinkPathRole::Active,
+                                peer_switched_local_id: false,
+                            },
+                        },
+                    ));
                 },
             )
             .unwrap()
             .unwrap();
 
-        let link = TestLink(link());
-        let open = |driver: &mut Driver<ClientBridge>, corrupt_tag| {
+        type Receive = ReceivePacketNeeds<CapturedClient, ProtocolParts, ClientBridge>;
+        let receive = |driver: &mut Driver<ClientBridge>, corrupt_tag, permits| {
             driver
-                .operate::<Path, OpenPacketNeeds<CapturedClient>, _, _, _>(&path, |needs| {
-                    open_packet::<CapturedClient, _, EmptyPos>(
+                .operate::<Path, Receive, _, _, _>(&path, |needs| {
+                    receive_packet::<CapturedClient, ProtocolParts, ClientBridge, _, _, _, _>(
                         needs,
                         initial_packet(&link, Role::Server, corrupt_tag),
-                        Some(LinkPathRole::Active),
+                        |_| permits,
                     )
                 })
                 .unwrap()
                 .expect("the logical path exists")
-                .expect("the integrity limit has not been reached")
+                .expect("the protected packet caused no connection error")
         };
         let peer_id = |driver: &mut Driver<ClientBridge>| {
             driver
@@ -560,20 +572,10 @@ mod authenticated_initial {
         };
 
         assert!(matches!(
-            open(&mut driver, true),
-            Opening::Done(PacketOutcome::Dropped(DropReason::PayloadNotOpened { .. }))
+            receive(&mut driver, true, true),
+            PacketOutcome::Dropped(DropReason::PayloadNotOpened { .. })
         ));
         assert_eq!(peer_id(&mut driver), None);
-        let Opening::Opened(opened) = open(&mut driver, false) else {
-            panic!("the server's valid Initial did not open");
-        };
-        driver
-            .operate::<Path, NotePeerConnectionId<CapturedClient>, _, _, _>(&path, |needs| {
-                note_peer_connection_id::<CapturedClient, _>(needs, &opened);
-            })
-            .unwrap()
-            .expect("the logical path exists");
-        assert_eq!(peer_id(&mut driver), Some(cid(&SERVER_CID)));
 
         type IdleTimer = IdleTimeout<Duration>;
         type Timers = TimerTable<TestClock, ConnectionPriority>;
@@ -588,62 +590,32 @@ mod authenticated_initial {
         };
         assert_eq!(idle_deadline(&mut driver), None);
 
-        let admission = driver
-            .operate::<Path, AdmitPacketNeeds<CapturedClient>, _, _, _>(&path, |journals| {
-                admit_packet(journals, &opened)
-            })
-            .unwrap()
-            .expect("the logical path exists")
-            .expect("the packet number is new");
-
         RECEIVED_FRAMES.with_borrow_mut(Vec::clear);
-        type Dispatch = DispatchFramesNeeds<CapturedClient, ProtocolParts, ClientBridge>;
-        let facts = driver
-            .operate::<Path, Dispatch, _, _, _>(&path, |needs| {
-                dispatch_frames::<CapturedClient, ProtocolParts, ClientBridge, _, _, _>(
-                    needs,
-                    &opened,
-                    &SoleLogicalPath,
-                    false,
-                )
-            })
-            .unwrap()
-            .expect("the logical path exists")
-            .expect("the frames were permitted")
-            .expect("the path is not closing");
+        assert!(matches!(
+            receive(&mut driver, false, false),
+            PacketOutcome::Dropped(DropReason::OldLocalAddress)
+        ));
+        assert_eq!(peer_id(&mut driver), Some(cid(&SERVER_CID)));
+        assert_eq!(idle_deadline(&mut driver), None);
+        RECEIVED_FRAMES.with_borrow(|frames| assert!(frames.is_empty()));
+
+        assert!(matches!(
+            receive(&mut driver, false, true),
+            PacketOutcome::Processed {
+                highest_numbered: true,
+                non_probing: true
+            }
+        ));
         RECEIVED_FRAMES.with_borrow(|frames| {
             assert_eq!(frames.as_slice(), &[FrameType::Ping, FrameType::Padding]);
         });
-        assert!(!facts.is_empty());
-        assert!(facts.is_ack_eliciting());
-        assert!(facts.is_non_probing());
-
-        let highest = driver
-            .operate::<Path, RecordPacketNeeds<CapturedClient, ProtocolParts>, _, _, _>(
-                &path,
-                |needs| {
-                    record_packet::<CapturedClient, ProtocolParts, _>(
-                        needs, &opened, admission, &facts,
-                    )
-                },
-            )
-            .unwrap();
-        assert_eq!(highest, Some(true));
         assert_eq!(idle_deadline(&mut driver), Some(ms(30_000)));
 
-        let Opening::Opened(repeated) = open(&mut driver, false) else {
-            panic!("the repeated packet still opens");
-        };
-        let repeated = driver
-            .operate::<Path, AdmitPacketNeeds<CapturedClient>, _, _, _>(&path, |journals| {
-                admit_packet(journals, &repeated)
-            })
-            .unwrap();
         assert!(matches!(
-            repeated,
-            Some(Err(DropReason::Duplicate {
+            receive(&mut driver, false, true),
+            PacketOutcome::Dropped(DropReason::Duplicate {
                 number: PacketNumber::ZERO
-            }))
+            })
         ));
     }
 

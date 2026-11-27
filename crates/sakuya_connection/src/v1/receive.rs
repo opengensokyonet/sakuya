@@ -145,6 +145,9 @@ pub mod opened_driver;
 pub mod packet_driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
+pub mod process_driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
 pub mod record_driver;
 
 /// A packet cut from a datagram, with its protection still on, and its own
