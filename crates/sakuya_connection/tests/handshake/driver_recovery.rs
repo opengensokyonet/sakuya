@@ -806,3 +806,7 @@ mod send_conditions;
 #[cfg(feature = "test-util")]
 #[path = "driver_recovery/accepted_datagrams.rs"]
 mod accepted_datagrams;
+
+#[cfg(feature = "test-util")]
+#[path = "driver_recovery/close_roles.rs"]
+mod close_roles;

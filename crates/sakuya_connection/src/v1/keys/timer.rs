@@ -156,7 +156,7 @@ where
     }
 }
 
-pub(super) fn retirement_delay(
+pub(in crate::v1) fn retirement_delay(
     rtts: impl Iterator<Item = RttEstimate>,
     granularity: Duration,
     peer_max_ack_delay: Option<Duration>,
