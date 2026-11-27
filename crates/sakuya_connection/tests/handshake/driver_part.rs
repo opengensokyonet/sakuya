@@ -9,7 +9,6 @@ use nitori_driver::{
 };
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority, ConnectionRequest, Established},
-    part::DriverPartsOf,
     v1::application_handles::connection::ConnectionHandleStateOf,
 };
 
@@ -88,18 +87,25 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
 
 type ProtocolParts = HList![v1::Part];
 type Root = Connection<ServerChoices, ProtocolParts>;
-type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
+#[cfg(not(feature = "test-util"))]
+type DriverParts =
+    sakuya_connection::part::DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
+#[cfg(feature = "test-util")]
+type DriverParts = HList![
+    sakuya_connection::part::DriverPart<v1::Part, ServerChoices, ProtocolParts>,
+    stream_set::StreamSetPart,
+    nitori_driver_timer::Part<DriverChoices>,
+];
 struct DriverChoices;
 nitori_driver::composition!(impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority);
 
 fn driver() -> Driver<DriverChoices> {
     let (start, args) = server_driver_args!(ProtocolParts).into_driver_inputs();
-    Driver::<DriverChoices>::new(
-        TestClock,
-        hlist![start],
-        hlist![args, ()],
-        ConnectionPriority::Normal,
-    )
+    #[cfg(feature = "test-util")]
+    let args = hlist![args, (), ()];
+    #[cfg(not(feature = "test-util"))]
+    let args = hlist![args, ()];
+    Driver::<DriverChoices>::new(TestClock, hlist![start], args, ConnectionPriority::Normal)
 }
 
 #[test]
@@ -200,5 +206,104 @@ fn the_root_transfers_its_first_close_reason_to_the_retained_handle_state() {
             (true, Some(CloseReason::IdleTimeout))
                 | (false, Some(CloseReason::Aborted(AbortCause::DriverDropped)))
         ));
+    }
+}
+
+#[cfg(feature = "test-util")]
+mod stream_set {
+    use super::*;
+    use frunk_core::indices::{Here, There};
+    use nitori_driver::{component::Part, id::Numbered, need::Mut, structure::Share};
+    use sakuya_connection::{
+        send_strategy::InHead,
+        v1::{
+            application_handles::established_layer::TryOpenStreamError,
+            parameters::PeerTransportParameters,
+            send::SendTypes,
+            send_planning::{PublisherOf, SendStrategyPublisher},
+            streams::{StreamSet, StreamsOf, native_set::DriverStreamSet},
+        },
+    };
+    use sakuya_stream_sets::resets::StreamResetsOfParts;
+    use sakuya_wire_v1::{
+        stream_id::Directionality, transport_parameters::TransportParameterSlots,
+    };
+
+    type Layer = Established<ServerChoices, ProtocolParts>;
+    type Next2<I> = There<There<I>>;
+    type Next4<I> = Next2<Next2<I>>;
+    type MaxData = Next4<Here>;
+    type BidiLocal = There<MaxData>;
+    type BidiRemote = There<BidiLocal>;
+    type UniData = There<BidiRemote>;
+    type BidiCount = There<UniData>;
+    type UniCount = There<BidiCount>;
+    type FlowSlots = (MaxData, BidiLocal, BidiRemote, UniData, BidiCount, UniCount);
+    type StreamIntent = InHead<Next4<There<Here>>>;
+    type Streams =
+        DriverStreamSet<StreamsOf<ServerChoices, ProtocolParts>, FlowSlots, StreamIntent>;
+
+    #[derive(Numbered)]
+    pub(super) struct StreamSetPart;
+
+    impl<L> Part<L> for StreamSetPart {
+        type Args = ();
+        type Shares = HList![Share<Layer, HList![Streams]>];
+    }
+
+    #[test]
+    fn the_established_stream_set_uses_the_peers_bidirectional_limit() {
+        type Peer = PeerTransportParameters<TransportParameterSlots<ProtocolParts>>;
+        type Publisher = SendStrategyPublisher<PublisherOf<ServerChoices, ProtocolParts>>;
+        let root = KeyAddress::<Root, Root>::here();
+        let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+
+        for received in [false, true] {
+            let mut driver = driver();
+            if received {
+                let mut parameters = TransportParameters::<Vec<u8>, ProtocolParts>::new();
+                parameters.set(InitialMaxStreamsBidi::new(StreamCount::new(1).unwrap()));
+                driver
+                    .operate::<Root, Mut<Peer>, _, _, _>(&root, |peer| {
+                        assert!(peer.receive(parameters.known).is_some());
+                    })
+                    .unwrap()
+                    .unwrap();
+            }
+            driver
+                .operate::<Root, Requests<NodeRequest<Root, Root>>, _, _, _>(&root, |requests| {
+                    requests.push(NodeRequest::new(
+                        root.clone(),
+                        ConnectionRequest::AddEstablished,
+                    ));
+                })
+                .unwrap()
+                .unwrap();
+            driver
+                .operate::<Layer, HList![Mut<Streams>, Mut<Publisher>], _, _, _>(
+                    &layer,
+                    |hlist_pat![streams, publisher]| {
+                        let streams = streams.streams_mut();
+                        let mut open_bidi = || {
+                            <StreamsOf<ServerChoices, ProtocolParts> as StreamSet<
+                                CloseCauseOf<ServerChoices, ProtocolParts>,
+                                SendTypes<ServerChoices, ProtocolParts>,
+                                StreamResetsOfParts<ProtocolParts>,
+                            >>::open_held::<StreamIntent, _>(
+                                streams,
+                                publisher.publisher_mut(),
+                                Directionality::Bidirectional,
+                                None,
+                            )
+                        };
+                        if received {
+                            assert!(open_bidi().is_ok());
+                        }
+                        assert!(matches!(open_bidi(), Err(TryOpenStreamError::AtLimit)));
+                    },
+                )
+                .unwrap()
+                .unwrap();
+        }
     }
 }

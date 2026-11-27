@@ -1,0 +1,192 @@
+//! Build a stream set that uses the standard reset capability in the new driver.
+
+use core::marker::PhantomData;
+
+use frunk_core::{HList, hlist_pat};
+use nitori_driver::{
+    component::{ArgsOf, Build, Component, ComponentView, EndCause, Part as DriverPart, PartList},
+    id::Numbered,
+    need::{Cap, Mut, Plus, Pos, Ref, View},
+};
+use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsOfParts};
+use sakuya_wire_v1::{
+    parameters::ParametersOf,
+    transport_parameters::{TransportParameterSlots, TransportParameterSpace},
+};
+
+use crate::{
+    error::ConnectionErrorsOf,
+    kind,
+    layer::EstablishedEnd,
+    share::LogicalPathKeys,
+    v1::{
+        Choices, CloseCauseOf, EventsOf, Part, SendParametersOf, SharedEventsOf, StreamSetConfigOf,
+        StreamSetFamilyOf,
+        close::CloseReasonRecord,
+        common_choices::CommonSide,
+        component_events::SendIntentsChanged,
+        events::{ConnectionEventSink, ConnectionEvents},
+        parameters::{LocalTransportParameters, PeerTransportParameters},
+        send::SendTypes,
+        send_planning::{
+            ComponentIntake, ComponentPublishing, HostSendStrategyTypes, PublisherOf,
+            SendStrategyCore, SendStrategyOf, SendStrategyPublisher, StrategyPublisherFor,
+        },
+    },
+};
+
+use super::{
+    FlowControlParameterSlots, StreamSet, StreamSetConfig, StreamSetFacts, StreamsOf,
+    send::StreamIntent,
+};
+
+/// The established layer's stream set, with positions for peer limits and send intents.
+pub struct DriverStreamSet<S, Peer, Intent> {
+    streams: S,
+    positions: PhantomData<fn() -> (Peer, Intent)>,
+}
+
+type Close<T, P> = HList![
+    Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+    Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+];
+
+impl<T, P, O, L, Peer: 'static, Intent: 'static> Component<O, L, kind::Established<T, P>>
+    for DriverStreamSet<StreamsOf<T, P>, Peer, Intent>
+where
+    T: Choices,
+    P: LogicalPathKeys + ConnectionErrorsOf + StreamResetsOf + 'static,
+    O: DriverPart<L>,
+    L: PartList<L>,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, Intent> + 'static,
+    StreamsOf<T, P>: 'static
+        + StreamSet<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type Needs = Plus<HList![Close<T, P>, Cap<SendIntentsChanged>]>;
+
+    fn end<I: Pos>(
+        frunk_core::hlist::HCons {
+            head: state,
+            tail: mut needs,
+        }: ComponentView<'_, Self, Self::Needs, I>,
+        cause: EndCause<'_, EstablishedEnd>,
+    ) {
+        let changed = {
+            let hlist_pat![record, publisher] = needs.take::<Close<T, P>, _>();
+            let Some(end) = record.established_end(cause) else {
+                return;
+            };
+            state
+                .streams
+                .layer_ended::<Intent, _>(publisher.publisher_mut(), end);
+            publisher.take_changed().is_some()
+        };
+        if changed {
+            needs.take::<Cap<SendIntentsChanged>, _>().fire(());
+        }
+    }
+}
+
+mod number {
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct DriverStreamSet;
+}
+
+impl<S, Peer, Intent> Numbered for DriverStreamSet<S, Peer, Intent> {
+    type Number = <number::DriverStreamSet as Numbered>::Number;
+}
+
+impl<S, Peer, Intent> DriverStreamSet<S, Peer, Intent> {
+    /// Borrow the stream set of this layer.
+    pub fn streams_mut(&mut self) -> &mut S {
+        &mut self.streams
+    }
+}
+
+type Intake<T, P> = <StreamSetFamilyOf<T> as ComponentPublishing<
+    SendTypes<T, P>,
+    StreamIntent<SendParametersOf<T>>,
+>>::Intake;
+type Inputs<T, P> = HList![
+    Ref<LocalTransportParameters<Part>>,
+    Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+    Ref<StreamSetConfig<StreamSetConfigOf<T>>>,
+    Ref<ConnectionEventSink<EventsOf<T, P>>>,
+    Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+];
+
+impl<T, P, O, L, Peer: 'static, Intent: 'static> Build<O, L, kind::Established<T, P>>
+    for DriverStreamSet<StreamsOf<T, P>, Peer, Intent>
+where
+    T: Choices,
+    P: LogicalPathKeys
+        + ConnectionErrorsOf
+        + ParametersOf<TransportParameterSpace>
+        + StreamResetsOf
+        + 'static,
+    O: DriverPart<L>,
+    L: PartList<L>,
+    StreamResetsOfParts<P>: StreamResets<PeerSupport = ()>,
+    TransportParameterSlots<P>: FlowControlParameterSlots<Peer> + 'static,
+    StreamSetFamilyOf<T>:
+        ComponentIntake<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>, Intent>,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    SendStrategyOf<T, P>: 'static,
+    EventsOf<T, P>: 'static,
+    StreamsOf<T, P>: 'static
+        + StreamSet<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            Config = StreamSetConfigOf<T>,
+            SendParameters = SendParametersOf<T>,
+            Events = SharedEventsOf<T, P>,
+            Intake = Intake<T, P>,
+        >,
+{
+    type BuildNeeds = Inputs<T, P>;
+
+    fn build<I: Pos>(
+        _: &mut (),
+        _: &O::Args,
+        _: &ArgsOf<L>,
+        hlist_pat![local, peer, config, events, core]: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        let granted_to_peer = match local {
+            LocalTransportParameters::Sent(sent) => sent,
+            LocalTransportParameters::Configured(configured) => configured,
+        }
+        .flow_control_parameters();
+        let granted_by_peer = peer
+            .slots()
+            .map(FlowControlParameterSlots::flow_control_parameters)
+            .unwrap_or_default();
+        let intake = if let Some(strategy) = core.strategy_mut() {
+            StreamSetFamilyOf::<T>::intake(strategy)
+        } else {
+            StreamSetFamilyOf::<T>::intake(&mut SendStrategyOf::<T, P>::default())
+        };
+        let facts = StreamSetFacts {
+            role: <T::Side as CommonSide>::ROLE,
+            granted_to_peer,
+            granted_by_peer,
+            peer_reset_support: (),
+        };
+        Self {
+            streams: StreamsOf::<T, P>::new(
+                facts,
+                config.0.clone(),
+                events.events().shared(),
+                intake,
+            ),
+            positions: PhantomData,
+        }
+    }
+}
