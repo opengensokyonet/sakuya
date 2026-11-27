@@ -151,6 +151,8 @@ pub mod give_up_driver;
 #[doc(hidden)]
 pub mod handover_driver;
 #[cfg(feature = "test-util")]
+mod key_update_driver;
+#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod packet_plans;
 #[cfg(feature = "test-util")]

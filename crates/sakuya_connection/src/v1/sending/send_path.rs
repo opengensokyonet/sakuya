@@ -1,6 +1,7 @@
 //! Fill and send the native link path's batch, keeping it outside the tree.
 
 use core::{future::poll_fn, task::Poll};
+use std::sync::Arc;
 
 use frunk_core::HList;
 use nitori_call::{LentAccess, call};
@@ -8,9 +9,11 @@ use nitori_driver::{
     call::{CallFamily, CallKind, Composition, LoanHost, LoanNeeds},
     capability::{DispatchSum, EachPiece, PieceList, PiecesOf},
     id::Numbered,
-    need::{Clock, Plus, Ref},
+    need::{At, Cap, Clock, Mut, Plus, Ref},
 };
 use sakuya_recovery_v1::{factory::LendCongestion, packet_number_space::PacketNumberSpaceKind};
+use sakuya_stream_v1::connection::CloseReason;
+use sakuya_wire::parts::CoprodInjector;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf},
@@ -30,13 +33,21 @@ use crate::{
         SendStrategyTypes,
     },
     share::LogicalPathKeys,
+    start::PartStarts,
     v1::{
         Choices, CloseCauseOf, EventsOf, Side,
-        close::{ImmediateClosePolicy, TransportClose},
+        close::{
+            CloseReasonRecord, ImmediateClosePolicy, LocalCloseCause, TransportClose,
+            roles_driver::{BeginClosing, begin_closing},
+        },
         close_packet::seal_driver::{SealCloseNeeds, seal_close},
         common_choices::ImmediateClosePolicyOf,
+        component_events::CloseReasonWritten,
+        confirmation::HandshakeConfirmation,
         connection_ids::InitialDestinationConnectionIds,
+        error::{ConnectionError, V1ConnectionErrorOf},
         events::PacketEvents,
+        receive::v1_error,
         recovery::{CongestionPartOf, OthersOf, RecoveryFactoryOf},
         send::{SendTypes, pending_driver::DriverContents},
         send_planning::{HostSendStrategyTypes, LinkPathSendPlannerOf},
@@ -49,6 +60,7 @@ use super::{
     close_copies_driver::{FillCloseCopies, poll_close_copies},
     give_up_driver::{GiveUpDatagrams, give_up_datagrams},
     handover_driver::{HandoverBatchExt, SendLoopNeeds},
+    key_update_driver::{PrepareSendKeys, prepare_send_keys},
     packet_plans::WriteDatagram,
     planned_batch::{FillBatchNeeds, poll_planned_batch},
 };
@@ -56,9 +68,12 @@ use super::{
 type CurrentRole<T> = Ref<LinkPathRole<InstantOf<T>>>;
 type Now<T> = Clock<<T as ConnectionChoices>::Clock>;
 type RetrySource = Ref<InitialDestinationConnectionIds>;
+type Reason<T, P> = Mut<CloseReasonRecord<CloseCauseOf<T, P>>>;
+type EndDataSending<T, P> = At<HandshakeConfirmation, BeginClosing<T, P>>;
 type SendWork<T, P, Q> = HList![
     CurrentRole<T>, Now<T>, RetrySource, FillBatchNeeds<T, P, Q>, SealCloseNeeds<T, P>,
-    FillCloseCopies<T, P>, GiveUpDatagrams<T, P, Q>,
+    FillCloseCopies<T, P>, GiveUpDatagrams<T, P, Q>, PrepareSendKeys<T, P>,
+    Reason<T, P>, Cap<CloseReasonWritten>, EndDataSending<T, P>,
 ];
 
 /// All borrows for the sender of a link path.
@@ -67,7 +82,7 @@ pub type SendPathNeeds<T, P, Q> = SendLoopNeeds<T, P, Q, Plus<SendWork<T, P, Q>>
 /// Send until this link path drains or ends. Holding the batch in the call
 /// lets receive and timer actions change the tree during the link's send.
 #[call]
-pub async fn send_path<W, T, P, S, Ls, Padding>(
+pub async fn send_path<W, T, P, S, Ls, Padding, Ie>(
     host: &mut impl LentAccess<Family = W>,
     limits: LinkPathSendingLimits,
 ) where
@@ -77,11 +92,17 @@ pub async fn send_path<W, T, P, S, Ls, Padding>(
         + PieceList<FrameWriters>
         + PieceList<FrameFeedback>,
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + SendIntentsOf + 'static,
+    P: LogicalPathKeys
+        + FeedbackSummariesOf
+        + ConnectionErrorsOf
+        + SendIntentsOf
+        + PartStarts<T, P>
+        + 'static,
     P::SendIntents: 'static,
     S: 'static,
     Ls: Clone + 'static,
     <T::Side as Side>::Own: Numbered,
+    P::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, Ie>,
     ConnectionErrorOf<P>: TransportClose,
     ImmediateClosePolicyOf<T>: ImmediateClosePolicy<CloseCauseOf<T, P>>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
@@ -161,12 +182,34 @@ pub async fn send_path<W, T, P, S, Ls, Padding>(
                         )
                         .map(|()| true)
                     }
-                    _ => poll_planned_batch::<T, P, W::Q, S, Padding, _>(
-                        needs.take::<FillBatchNeeds<T, P, W::Q>, _>(),
-                        &mut batch,
-                        cx,
-                    )
-                    .map(|()| true),
+                    _ => {
+                        let now = needs.take::<Now<T>, _>().now();
+                        if let Err(source) = prepare_send_keys::<T, P, _>(
+                            needs.take::<PrepareSendKeys<T, P>, _>(),
+                            now,
+                        ) {
+                            let error =
+                                v1_error::<P, Ie>(ConnectionError::AeadLimitReached { source });
+                            let written = needs.take::<Reason<T, P>, _>().record(
+                                CloseReason::Local(Arc::new(LocalCloseCause::Connection(error))),
+                            );
+                            if written.is_some() {
+                                needs.take::<Cap<CloseReasonWritten>, _>().fire(());
+                            }
+                            begin_closing::<T, P, _>(needs.take::<EndDataSending<T, P>, _>());
+                            if batch.is_empty() {
+                                cx.waker().wake_by_ref();
+                                return Poll::Pending;
+                            }
+                            return Poll::Ready(true);
+                        }
+                        poll_planned_batch::<T, P, W::Q, S, Padding, _>(
+                            needs.take::<FillBatchNeeds<T, P, W::Q>, _>(),
+                            &mut batch,
+                            cx,
+                        )
+                        .map(|()| true)
+                    }
                 }
             })
         })

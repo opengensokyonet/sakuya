@@ -156,16 +156,22 @@ where
     else {
         return Ok(None);
     };
-    if lineage
-        .get::<KeyPhaseNumbers, Ikp>()
-        .lowest_sent(generation)
-        .is_none()
-    {
-        lineage
-            .get_mut::<KeyPhaseNumbers, Ikp>()
-            .sent(generation, number);
-    }
+    note_sending_generation(
+        &mut lineage.get_mut::<KeyPhaseNumbers, Ikp>(),
+        generation,
+        number,
+    );
     Ok(initiated.then_some(generation))
+}
+
+pub(super) fn note_sending_generation(
+    numbers: &mut KeyPhaseNumbers,
+    generation: u64,
+    next: PacketNumber,
+) {
+    if numbers.lowest_sent(generation).is_none() {
+        numbers.sent(generation, next);
+    }
 }
 
 /// Whether a key update may be initiated, as the keys stand.
@@ -182,7 +188,7 @@ enum UpdatePermission<I> {
 
 /// Whether to initiate a key update before the next 1-RTT packet is sealed
 /// with `keys`, whose use is counted in `usage`, at `now`.
-fn update_now<B, I, F>(
+pub(super) fn update_now<B, I, F>(
     keys: &OneRttKeys<B, I>,
     usage: &AeadUsage,
     confirmation: HandshakeConfirmation,

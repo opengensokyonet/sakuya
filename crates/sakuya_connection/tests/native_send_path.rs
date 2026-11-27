@@ -35,18 +35,22 @@ use sakuya_connection::{
 };
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 
-use std::{num::NonZeroUsize, time::Duration};
+use std::{
+    num::{NonZeroU64, NonZeroUsize},
+    time::Duration,
+};
 
 use bytes::{Bytes, BytesMut};
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
 use fixtures::*;
 use frunk_core::hlist;
-use kasen_handshake::{engine::CryptoLevel, message::MessageLimits};
+use kasen_handshake::{engine::CryptoLevel, message::MessageLimits, schedule::TrafficSecret};
+use nitori_crypto::HashAlgorithm;
 use nitori_driver::{
     capability::{Contribute, DispatchRun, PartContribution},
     driver::Driver,
     id::Numbered,
-    need::{EmptyPos, Mut, Pos, View},
+    need::{Cap, EmptyPos, Mut, Plus, Pos, Ref, View},
     structure::KeyAddress,
 };
 use sakuya_connection::{
@@ -60,15 +64,19 @@ use sakuya_connection::{
     v1::{
         self, Side,
         advancing::HandshakeStart,
+        aead_usage::{AeadUsage, KeyUpdateThreshold},
         amplification::{AddressValidation, AntiAmplificationFactor},
         close_request::CloseRequestCell,
+        component_events::HandshakeConfirmed,
+        confirmation::HandshakeConfirmation,
         connection_ids::FirstLocalConnectionId,
         crypto::{CryptoReceiveCapacities, send::CryptoSender},
         feedback::CryptoSummary,
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
         input::InitialPathReceiver,
-        keys::DirectionKeys,
+        key_phase::KeyPhaseNumbers,
+        keys::{DirectionKeys, OneRttKeys},
         link::LinkFacts,
         recovery::{LossStateOf, SentStateOf},
         retry::ContinueOnRetry,
@@ -152,6 +160,7 @@ impl CallKind<SendChoices, LinkNode> for SendInitial {
         SentStateOf<SendClient, Parts>,
         LossStateOf<SendClient, Parts>,
         InHead<Here>,
+        Here,
     >;
 
     fn start(_: &mut LinkPathStart<TestLink, Duration>) -> Self::Op {
@@ -339,4 +348,57 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         })
         .unwrap()
         .unwrap();
+
+    type Keys = OneRttKeys<RingBackend, Duration>;
+    type Configure = HList![Mut<Keys>, Mut<AeadUsage>];
+    driver
+        .operate::<Root, Configure, _, _, _>(&root, |frunk_core::hlist_pat![keys, usage]| {
+            let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
+            let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
+            let _ = keys.install(RingBackend, INITIAL_AEAD, send, receive);
+            *usage = AeadUsage::with_threshold(KeyUpdateThreshold {
+                after_packets: Some(NonZeroU64::MIN),
+            });
+            usage.sealed();
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        driver.operate::<Root, Ref<Keys>, _, _, _>(&root, |keys| {
+            keys.send().unwrap().generation().generation()
+        }),
+        Ok(Some(0)),
+    );
+    type Confirm = Plus<HList![Mut<HandshakeConfirmation>, Cap<HandshakeConfirmed>]>;
+    driver
+        .operate::<Root, Confirm, _, _, _>(&root, |mut needs| {
+            assert!(
+                needs
+                    .take::<Mut<HandshakeConfirmation>, _>()
+                    .confirm()
+                    .is_some()
+            );
+            needs.take::<Cap<HandshakeConfirmed>, _>().fire(());
+        })
+        .unwrap()
+        .unwrap();
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    type InspectKeys = HList![Ref<Keys>, Ref<AeadUsage>];
+    assert_eq!(
+        driver.operate::<Root, InspectKeys, _, _, _>(
+            &root,
+            |frunk_core::hlist_pat![keys, usage]| {
+                (
+                    keys.send().unwrap().generation().generation(),
+                    usage.sealed_with_current(),
+                )
+            }
+        ),
+        Ok(Some((1, 0))),
+    );
+    assert_eq!(
+        driver
+            .operate::<Path, Ref<KeyPhaseNumbers>, _, _, _>(&path, |phases| phases.lowest_sent(1)),
+        Ok(Some(Some(PacketNumber::ZERO))),
+    );
 }
