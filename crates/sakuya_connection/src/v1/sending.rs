@@ -125,6 +125,9 @@ use crate::role::LinkPathRoleChanged;
 use crate::v1::common_choices::{CommonSide, V1Choices};
 use crate::v1::packet_writer::FILL_TOKEN;
 use crate::v1::state_choices::{StateHostChoices, StateMakerChoices, StateSide};
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod conditions_driver;
 mod fill_packet;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]

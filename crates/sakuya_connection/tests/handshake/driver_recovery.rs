@@ -798,3 +798,7 @@ mod peer_timers;
 #[cfg(feature = "test-util")]
 #[path = "driver_recovery/native_ack.rs"]
 mod native_ack;
+
+#[cfg(feature = "test-util")]
+#[path = "driver_recovery/send_conditions.rs"]
+mod send_conditions;
