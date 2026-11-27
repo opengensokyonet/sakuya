@@ -21,7 +21,7 @@ use frunk_core::{
     coproduct::CoproductSelector,
     indices::{Here, There},
 };
-use nitori_driver::{call::CallKind, structure::Share};
+use nitori_driver::{call::CallKind, react::ReactsTo, structure::Share};
 use sakuya_connection::{
     feedback::{FrameFeedback, InjectSummary, SummaryFeedback},
     frame_source::{
@@ -67,7 +67,7 @@ use sakuya_connection::{
         aead_usage::{AeadUsage, KeyUpdateThreshold},
         amplification::{AddressValidation, AntiAmplificationFactor},
         close_request::CloseRequestCell,
-        component_events::HandshakeConfirmed,
+        component_events::{CryptoOutputChanged, HandshakeConfirmed},
         confirmation::HandshakeConfirmation,
         connection_ids::FirstLocalConnectionId,
         crypto::{CryptoReceiveCapacities, send::CryptoSender},
@@ -81,6 +81,7 @@ use sakuya_connection::{
         recovery::{LossStateOf, SentStateOf},
         retry::ContinueOnRetry,
         send::pending_driver::{DriverContents, GatherDriverContent},
+        send_planning::ObserveDescendantContents,
         sending::{
             LinkPathSendingLimits,
             send_path::{SendPath, SendPathNeeds},
@@ -147,7 +148,10 @@ nitori_driver::composition!(impl for SendChoices: Root, DriverParts, TestClock, 
 impl PartStart<SendClient, Parts> for watch::Part {}
 impl<L> ConnectionPart<SendClient, Parts, L> for watch::Part {
     type Args = ();
-    type Shares = HList![Share<LinkNode, HNil, HList![SendInitial]>];
+    type Shares = HList![
+        Share<LinkNode, HNil, HList![SendInitial]>,
+        Share<Root, HNil, HNil, HList![ReactsTo<CryptoOutputChanged, ObserveDescendantContents<SendClient, Parts, SendChoices, HandshakeConfirmation>>]>,
+    ];
 }
 
 struct SendInitial;
@@ -348,6 +352,21 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         })
         .unwrap()
         .unwrap();
+
+    // This second write comes after the send call exhausted its plan and parked.
+    type NotifyOutput = Plus<HList![Mut<Sender>, Cap<CryptoOutputChanged>]>;
+    driver
+        .operate::<Root, NotifyOutput, _, _, _>(&root, |mut needs| {
+            let _ = needs
+                .take::<Mut<Sender>, _>()
+                .write(Bytes::from_static(CRYPTO))
+                .unwrap();
+            needs.take::<Cap<CryptoOutputChanged>, _>().fire(());
+        })
+        .unwrap()
+        .unwrap();
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    assert_eq!(common::take_sent().len(), 1);
 
     type Keys = OneRttKeys<RingBackend, Duration>;
     type Configure = HList![Mut<Keys>, Mut<AeadUsage>];

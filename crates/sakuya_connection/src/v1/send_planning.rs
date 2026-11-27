@@ -99,6 +99,9 @@ use crate::{
 pub(super) mod core_driver;
 pub(super) mod driver;
 pub(super) mod link_path_driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub use link_path_driver::ObserveDescendantContents;
 #[doc(hidden)]
 pub use link_path_driver::{DatagramPlanOf, DriverLinkPathPlannerOf, poll_datagram_plan};
 #[cfg(feature = "test-util")]
@@ -790,6 +793,36 @@ impl<P, J> LinkPathPlanner<P, J> {
         self.seen = content;
         self.wake();
     }
+
+    fn observe_contents<I: SendStrategyTypes<SendIntents = J>>(
+        &mut self,
+        content: DriverContent<J>,
+        role: LinkPathRoleKind,
+        limits: Option<&DatagramLimits>,
+        overheads: Option<&PacketOverheads>,
+    ) where
+        I::FrameSourceId: PartialEq,
+    {
+        let wakes = match limits.zip(overheads) {
+            Some((limits, overheads)) => {
+                driver_content_wakes::<I>(&content, &self.seen, role, limits, overheads)
+            }
+            None => content.close != self.seen.close,
+        };
+        if wakes {
+            self.wake_for(content);
+        } else {
+            // Retain only the content that the call has already seen and
+            // still exists; unread content can wake it once it fits.
+            self.seen.intents.retain(|seen| {
+                content
+                    .intents
+                    .iter()
+                    .any(|now| same_content::<I>(seen, now))
+            });
+            self.driver = content;
+        }
+    }
 }
 
 /// The kinds of packet a link path in `role` sends, as the send strategy
@@ -1180,20 +1213,7 @@ where
             From::from,
         );
         let mut told = lineage.get_mut::<Self, Ip>();
-        if driver_content_wakes::<SendTypes<T, L>>(&content, &told.seen, role, &limits, &overheads)
-        {
-            told.wake_for(content);
-        } else {
-            // what is gone was seen to go; what did not fit is not seen,
-            // so that it wakes the call once it fits
-            told.seen.intents.retain(|seen| {
-                content
-                    .intents
-                    .iter()
-                    .any(|now| same_content::<SendTypes<T, L>>(seen, now))
-            });
-            told.driver = content;
-        }
+        told.observe_contents::<SendTypes<T, L>>(content, role, Some(&limits), Some(&overheads));
         let reason = lineage
             .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>()
             .reason()

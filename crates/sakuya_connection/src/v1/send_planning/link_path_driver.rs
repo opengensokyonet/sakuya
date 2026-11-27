@@ -14,6 +14,11 @@ use nitori_driver::{
     react::{Reaction, ReactionPoint},
 };
 
+#[cfg(feature = "test-util")]
+use nitori_driver::capability::Contributed;
+#[cfg(feature = "test-util")]
+use nitori_driver::need::{OneAtATime, Under};
+
 use crate::{
     clock::{InstantOf, LinkIdOf},
     kind,
@@ -87,6 +92,59 @@ type Core<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;
 /// The planner of the choices and protocol parts, as the driver holds it.
 pub type DriverLinkPathPlannerOf<T, P> =
     DriverLinkPathPlanner<LinkPathSendPlannerOf<T, P>, Intents<T, P>>;
+
+#[cfg(feature = "test-util")]
+type Contents<T, P, Q> = HList![Mut<DriverLinkPathPlannerOf<T, P>>, Contributed<DriverContents, Q>];
+
+#[cfg(feature = "test-util")]
+fn observe_contents<T, P, Q>(
+    planner: &mut DriverLinkPathPlannerOf<T, P>,
+    mut pieces: PiecesOf<'_, Q, DriverContents>,
+) where
+    T: Choices,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    <SendTypes<T, P> as SendStrategyTypes>::FrameSourceId: PartialEq,
+    Q: PieceList<DriverContents>,
+    for<'t> PiecesOf<'t, Q, DriverContents>:
+        EachPiece<DriverContents, DriverContent<Intents<T, P>>>,
+{
+    let Some(planner) = planner.live_mut() else {
+        return;
+    };
+    let mut content = core::mem::take(&mut planner.driver);
+    content.clear();
+    pieces.each_piece(&mut content);
+    let (role, limits, overheads) = (planner.role, planner.limits, planner.overheads);
+    planner.observe_contents::<SendTypes<T, P>>(content, role, limits.as_ref(), overheads.as_ref());
+}
+
+/// Observe a change in ready frames shared by all link paths below a node.
+#[cfg(feature = "test-util")]
+#[allow(clippy::type_complexity)]
+pub struct ObserveDescendantContents<T, P, Q, A>(PhantomData<fn() -> (T, P, Q, A)>);
+
+#[cfg(feature = "test-util")]
+impl<T, P, Q, A, E> Reaction<E> for ObserveDescendantContents<T, P, Q, A>
+where
+    T: Choices,
+    P: 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    <SendTypes<T, P> as SendStrategyTypes>::FrameSourceId: PartialEq,
+    DriverLinkPathPlannerOf<T, P>: 'static,
+    Q: PieceList<DriverContents> + 'static,
+    A: 'static,
+    E: for<'a> ReactionPoint<Payload<'a> = ()>,
+    for<'t> PiecesOf<'t, Q, DriverContents>:
+        EachPiece<DriverContents, DriverContent<Intents<T, P>>>,
+{
+    type Needs = HList![Under<A, OneAtATime<At<DriverLinkPathPlannerOf<T, P>, Contents<T, P, Q>>>>];
+
+    fn run<I: Pos>(hlist_pat![mut paths]: View<'_, Self::Needs, I>, _: ()) {
+        paths.for_each_mut(|_, hlist_pat![planner, pieces]| {
+            observe_contents::<T, P, Q>(planner, pieces)
+        });
+    }
+}
 
 /// A datagram plan lent by this connection's planner and strategy core.
 pub type DatagramPlanOf<'a, T, P> =
