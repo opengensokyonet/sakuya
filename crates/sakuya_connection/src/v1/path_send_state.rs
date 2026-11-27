@@ -5,13 +5,15 @@ use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{Pos, View},
+    react::ReactionPoint,
 };
 
 use crate::{clock::InstantOf, kind, part::DriverPart, share::LogicalPathKeys};
 
 use super::{
-    Choices, DriverConnectionArgs, Part, connection_ids::LocalConnectionIdUsedByPeer,
-    path_response::PendingPathResponse, pmtu_probe::PendingPmtuProbe,
+    Choices, DriverConnectionArgs, Part, component_events::PathResponsePendingChanged,
+    connection_ids::LocalConnectionIdUsedByPeer, path_response::PendingPathResponse,
+    pmtu_probe::PendingPmtuProbe,
 };
 
 mod number {
@@ -20,9 +22,19 @@ mod number {
     #[derive(Numbered)]
     pub struct PendingPathResponse;
     #[derive(Numbered)]
+    pub struct PathResponsePendingChanged;
+    #[derive(Numbered)]
     pub struct PendingPmtuProbe;
     #[derive(Numbered)]
     pub struct LocalConnectionIdUsedByPeer;
+}
+
+impl Numbered for PathResponsePendingChanged {
+    type Number = <number::PathResponsePendingChanged as Numbered>::Number;
+}
+
+impl ReactionPoint for PathResponsePendingChanged {
+    type Payload<'a> = ();
 }
 
 macro_rules! passive_link_path_state {

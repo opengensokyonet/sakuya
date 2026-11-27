@@ -1,9 +1,17 @@
 //! Read the current datagram limits from a link path and its own link entry.
 
+use nitori_driver::need::Ref;
 use sakuya_connection::{
+    dispatch::{DispatchFacts, ReceivedProtection},
     kind::LinkEntry,
     v1::{
         amplification::{AntiAmplification, AntiAmplificationFactor},
+        dispatch::path_driver::{
+            ReceivePathChallenge, ReceivePathResponse, receive_path_challenge,
+            receive_path_response,
+        },
+        link::LinkFacts,
+        path_response::PendingPathResponse,
         sending::conditions_driver::{EvaluateDatagramNeeds, evaluate_datagram},
     },
 };
@@ -124,4 +132,59 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
     assert_eq!(candidate_limits.limits.congestion_window_left, usize::MAX);
     assert_eq!(candidate_limits.limits.pacing_allowance, usize::MAX);
     assert_eq!(candidate_limits.limits.pmtu_conclusion, 1200);
+
+    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let packet = DispatchFacts::new(
+        ReceivedProtection::OneRtt { key_generation: 0 },
+        cid(&SERVER_CID),
+        ms(1),
+        candidate.clone(),
+    );
+    for challenge in [*b"older___", *b"latest__"] {
+        driver
+            .operate::<Path, ReceivePathChallenge<RecordingChoices, ProtocolParts>, _, _, _>(
+                &path,
+                |needs| {
+                    receive_path_challenge::<RecordingChoices, ProtocolParts, _>(
+                        needs, challenge, &packet,
+                    );
+                },
+            )
+            .unwrap()
+            .unwrap();
+    }
+    let mut pending = |link| {
+        driver
+            .operate::<LinkNode, Ref<PendingPathResponse>, _, _, _>(
+                &address(link),
+                PendingPathResponse::data,
+            )
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(pending(&active), None);
+    assert_eq!(pending(&candidate), Some(*b"latest__"));
+
+    driver
+        .operate::<Path, ReceivePathResponse<RecordingChoices, ProtocolParts>, _, _, _>(
+            &path,
+            |needs| {
+                receive_path_response::<RecordingChoices, ProtocolParts, _>(
+                    needs,
+                    *b"latest__",
+                    &packet,
+                );
+            },
+        )
+        .unwrap()
+        .unwrap();
+    for link in [active, candidate] {
+        let entry = KeyAddress::<Root, Root>::child::<Entry, _>(link);
+        assert_eq!(
+            driver
+                .operate::<Entry, Ref<LinkFacts>, _, _, _>(&entry, |facts| facts.validation)
+                .unwrap(),
+            Some(AddressValidation::NotValidated)
+        );
+    }
 }

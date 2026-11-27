@@ -23,7 +23,7 @@ use crate::{
 };
 
 #[cfg(feature = "test-util")]
-use nitori_driver::need::{Mut, Plus};
+use nitori_driver::need::{Mut, Plus, PlusView};
 #[cfg(feature = "test-util")]
 use sakuya_wire_v1::role::Role;
 
@@ -114,22 +114,41 @@ pub fn count_received_datagram<T: Choices, I: Pos>(
     counted
 }
 
+#[cfg(feature = "test-util")]
+type InitialRead<T> = Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>;
+
+/// The entries accessible when a link proves its address is valid.
+#[cfg(feature = "test-util")]
+pub type ValidateLink<T> = HList![Entries<T>];
+
+#[cfg(feature = "test-util")]
+type HandshakeValidation<T> = HList![InitialRead<T>, ValidateLink<T>];
+
 /// The Initial keys and entries needed to lift a server's address limit.
 #[cfg(feature = "test-util")]
-pub type ValidateAfterHandshake<T> = HList![
-    Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-    Entries<T>
-];
+pub type ValidateAfterHandshake<T> = Plus<HandshakeValidation<T>>;
 
 /// A server that processed a Handshake packet no longer limits this link.
 #[cfg(feature = "test-util")]
 pub fn validate_after_handshake<T: Choices, I: Pos>(
-    hlist_pat![keys, mut entries]: View<'_, ValidateAfterHandshake<T>, I>,
+    mut needs: PlusView<'_, HandshakeValidation<T>, I>,
     over: &LinkIdOf<T>,
 ) {
-    if <T::Side as CommonSide>::ROLE != Role::Server || !matches!(keys, InitialKeys::Discarded) {
-        return;
+    if <T::Side as CommonSide>::ROLE == Role::Server
+        && matches!(needs.take::<InitialRead<T>, _>(), InitialKeys::Discarded)
+    {
+        validate_link::<T, <<I::Inner as Pos>::Tail as Pos>::Head>(
+            needs.take::<ValidateLink<T>, _>(),
+            over,
+        );
     }
+}
+
+#[cfg(feature = "test-util")]
+pub(in crate::v1) fn validate_link<T: Choices, I: Pos>(
+    hlist_pat![mut entries]: View<'_, ValidateLink<T>, I>,
+    over: &LinkIdOf<T>,
+) {
     entries.for_each_mut(|_, mut needs| {
         let hlist_pat![entry, credit, facts] = needs.take::<Entry<T>, _>();
         if &entry == over && facts.validation == AddressValidation::NotValidated {

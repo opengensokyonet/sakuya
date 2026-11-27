@@ -645,6 +645,9 @@ pub(super) fn crypto_level<R>(level: EncryptionLevel) -> Result<CryptoLevel, Con
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod core_driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod path_driver;
 
 fn receive_crypto_bytes<B: CryptoReceiveBuffer, R>(
     receiver: &mut CryptoReceiver<B>,
