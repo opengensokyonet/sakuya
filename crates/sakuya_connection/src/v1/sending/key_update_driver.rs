@@ -20,7 +20,7 @@ use crate::{
         confirmation::HandshakeConfirmation,
         events::{ConnectionEventSink, ConnectionEvents, EventInitiator, KeyChange},
         key_phase::KeyPhaseNumbers,
-        key_update::{note_sending_generation, update_now},
+        key_update::update_now,
         keys::{
             OneRttKeys,
             timer::{OneRttGenerationChanged, longest_pto},
@@ -81,7 +81,9 @@ where
             return Ok(());
         };
         let generation = send.generation().generation();
-        note_sending_generation(phases, generation, next);
+        if phases.lowest_sent(generation).is_none() {
+            phases.sent(generation, next);
+        }
         changed.then_some((generation, peer.max_ack_delay))
     };
     if let Some((generation, peer_delay)) = updated {

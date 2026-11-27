@@ -156,22 +156,16 @@ where
     else {
         return Ok(None);
     };
-    note_sending_generation(
-        &mut lineage.get_mut::<KeyPhaseNumbers, Ikp>(),
-        generation,
-        number,
-    );
-    Ok(initiated.then_some(generation))
-}
-
-pub(super) fn note_sending_generation(
-    numbers: &mut KeyPhaseNumbers,
-    generation: u64,
-    next: PacketNumber,
-) {
-    if numbers.lowest_sent(generation).is_none() {
-        numbers.sent(generation, next);
+    if lineage
+        .get::<KeyPhaseNumbers, Ikp>()
+        .lowest_sent(generation)
+        .is_none()
+    {
+        lineage
+            .get_mut::<KeyPhaseNumbers, Ikp>()
+            .sent(generation, number);
     }
+    Ok(initiated.then_some(generation))
 }
 
 /// Whether a key update may be initiated, as the keys stand.
