@@ -19,7 +19,9 @@ use crate::{
     v1::{
         Choices, CloseCauseOf, SendTypes,
         close::CloseReasonRecord,
-        component_events::{CloseReasonWritten, HandshakeConfirmed, SendIntentsChanged},
+        component_events::{
+            ClosePacketChanged, CloseReasonWritten, HandshakeConfirmed, SendIntentsChanged,
+        },
         confirmation::HandshakeConfirmation,
         keys::{HandshakeKeys, InitialKeys, OneRttKeys},
         state_choices::{OwnZeroRttKeysOf, StateSide},
@@ -79,6 +81,23 @@ type State<T, P> = HList![
     Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
 ];
 type Refresh<T, P> = Plus<HList![State<T, P>, Planners<T, P>]>;
+
+/// Wake the sender when a sealed close packet has new resend facts.
+pub struct WakeClosingPlanner<T, P>(PhantomData<fn() -> (T, P)>);
+
+impl<T, P> Reaction<ClosePacketChanged> for WakeClosingPlanner<T, P>
+where
+    T: Choices,
+    P: 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    Planner<T, P>: 'static,
+{
+    type Needs = HList![Mut<Planner<T, P>>];
+
+    fn run<I: Pos>(hlist_pat![planner]: View<'_, Self::Needs, I>, _: ()) {
+        planner.wake();
+    }
+}
 
 /// Wake the planners after a change to published send intents.
 pub struct WakeLinkPlanners<T, P>(PhantomData<fn() -> (T, P)>);

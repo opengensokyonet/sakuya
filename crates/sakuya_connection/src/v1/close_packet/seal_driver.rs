@@ -5,11 +5,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use frunk_core::{HList, hlist_pat};
-use nitori_driver::{
-    id::Numbered,
-    need::{At, Cap, Members, Mut, OwnKey, Plus, PlusView, Pos, Ref, Under},
-    react::ReactionPoint,
-};
+use nitori_driver::need::{At, Cap, Members, Mut, OwnKey, Plus, PlusView, Pos, Ref, Under};
 use sakuya_link::Link;
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceState, send_journals::SendJournals,
@@ -47,18 +43,6 @@ use super::{
     CloseKeys, ClosePacket, ClosePacketShape, ConnectionImmediateClosePolicy, SealedCopies,
     close_at_level, space_index, write_close_datagram,
 };
-
-mod number {
-    #[derive(nitori_driver::id::Numbered)]
-    pub struct ClosePacketChanged;
-}
-
-impl Numbered for ClosePacketChanged {
-    type Number = <number::ClosePacketChanged as Numbered>::Number;
-}
-impl ReactionPoint for ClosePacketChanged {
-    type Payload<'a> = ();
-}
 
 type Entry<T> = HList![
     OwnKey<LinkIdOf<T>>,

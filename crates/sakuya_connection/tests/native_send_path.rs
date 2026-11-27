@@ -37,6 +37,7 @@ use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 
 use std::{
     num::{NonZeroU64, NonZeroUsize},
+    sync::Arc,
     time::Duration,
 };
 
@@ -62,12 +63,16 @@ use sakuya_connection::{
     part::{DriverPart, DriverPartsOf},
     share::SoleLogicalPath,
     v1::{
-        self, Side,
+        self, CloseCauseOf, Side,
         advancing::HandshakeStart,
         aead_usage::{AeadUsage, KeyUpdateThreshold},
         amplification::{AddressValidation, AntiAmplificationFactor},
+        close::{
+            CloseReasonRecord, LocalCloseCause,
+            roles_driver::{BeginClosing, begin_closing},
+        },
         close_request::CloseRequestCell,
-        component_events::{CryptoOutputChanged, HandshakeConfirmed},
+        component_events::{CloseReasonWritten, CryptoOutputChanged, HandshakeConfirmed},
         confirmation::HandshakeConfirmation,
         connection_ids::FirstLocalConnectionId,
         crypto::{CryptoReceiveCapacities, send::CryptoSender},
@@ -75,6 +80,7 @@ use sakuya_connection::{
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
         input::InitialPathReceiver,
+        input::driver::{NoteClosingDatagram, note_closing_datagram},
         key_phase::KeyPhaseNumbers,
         keys::{DirectionKeys, OneRttKeys},
         link::LinkFacts,
@@ -98,6 +104,7 @@ use sakuya_recovery_v1::{
     receive_journals::MaxAckRanges,
     send_journals::{SendJournals, SentPacketState},
 };
+use sakuya_stream_v1::connection::CloseReason;
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{HList, HNil};
 use sakuya_wire_v1::{
@@ -420,4 +427,32 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
             .operate::<Path, Ref<KeyPhaseNumbers>, _, _, _>(&path, |phases| phases.lowest_sent(1)),
         Ok(Some(Some(PacketNumber::ZERO))),
     );
+
+    type Reason = CloseReasonRecord<CloseCauseOf<SendClient, Parts>>;
+    type Close =
+        Plus<HList![Mut<Reason>, Cap<CloseReasonWritten>, BeginClosing<SendClient, Parts>]>;
+    driver
+        .operate::<Root, Close, _, _, _>(&root, |mut needs| {
+            let reason =
+                CloseReason::Local(Arc::new(LocalCloseCause::Application(common::AppClose(42))));
+            assert!(needs.take::<Mut<Reason>, _>().record(reason).is_some());
+            needs.take::<Cap<CloseReasonWritten>, _>().fire(());
+            begin_closing::<SendClient, Parts, _>(
+                needs.take::<BeginClosing<SendClient, Parts>, _>(),
+            );
+        })
+        .unwrap()
+        .unwrap();
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    let first_close = common::take_sent();
+    assert_eq!(first_close.len(), 1);
+
+    driver
+        .operate::<Path, NoteClosingDatagram<SendClient>, _, _, _>(&path, |needs| {
+            note_closing_datagram::<SendClient, _>(needs, &link);
+        })
+        .unwrap()
+        .unwrap();
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    assert_eq!(common::take_sent(), first_close);
 }

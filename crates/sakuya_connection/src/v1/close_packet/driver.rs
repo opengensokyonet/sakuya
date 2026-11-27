@@ -5,6 +5,7 @@ use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{Pos, View},
+    react::ReactionPoint,
 };
 
 use crate::{
@@ -13,7 +14,10 @@ use crate::{
     part::DriverPart,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
-    v1::{Choices, DriverConnectionArgs, ImmediateClosePolicyOf, Part},
+    v1::{
+        Choices, DriverConnectionArgs, ImmediateClosePolicyOf, Part,
+        component_events::ClosePacketChanged,
+    },
 };
 
 use super::{ClosePacket, ConnectionImmediateClosePolicy};
@@ -23,6 +27,8 @@ mod number {
     pub struct ClosePacket;
     #[derive(nitori_driver::id::Numbered)]
     pub struct ConnectionImmediateClosePolicy;
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct ClosePacketChanged;
 }
 
 impl Numbered for ClosePacket {
@@ -31,6 +37,14 @@ impl Numbered for ClosePacket {
 
 impl<P> Numbered for ConnectionImmediateClosePolicy<P> {
     type Number = <number::ConnectionImmediateClosePolicy as Numbered>::Number;
+}
+
+impl Numbered for ClosePacketChanged {
+    type Number = <number::ClosePacketChanged as Numbered>::Number;
+}
+
+impl ReactionPoint for ClosePacketChanged {
+    type Payload<'a> = ();
 }
 
 impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>> for ClosePacket
