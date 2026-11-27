@@ -24,7 +24,9 @@ use sakuya_connection::{
         LogicalPath, StartInitialPath, start_initial_path,
     },
     part::{ConnectionPart, DriverPart, DriverPartsOf},
-    send_strategy::{DatagramFillPlan, PlannedDatagram, PlannedPacketKind, SendIntentPart, SendStrategyTypes},
+    send_strategy::{
+        DatagramFillPlan, PlannedDatagram, PlannedPacketKind, SendIntentPart, SendStrategyTypes,
+    },
     share::SoleLogicalPath,
     start::PartStart,
     v1::{
@@ -119,7 +121,8 @@ type Contributions = HList![
 ];
 
 struct RetryFeedback;
-type RetrySummary = <<v1::Part as SendIntentPart>::FrameSources as FrameSourceKinds>::Summaries<Duration>;
+type RetrySummary =
+    <<v1::Part as SendIntentPart>::FrameSources as FrameSourceKinds>::Summaries<Duration>;
 impl Contribute<FrameFeedback> for RetryFeedback {
     type Needs = HNil;
     type Piece<'t> = Self;

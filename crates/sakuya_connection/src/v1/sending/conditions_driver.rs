@@ -105,8 +105,9 @@ where
 {
     let path = {
         let hlist_pat![over, role, confirmed, peer, entries] = needs.take::<PathFacts<T>, _>();
-        let (_, hlist_pat![_, link, facts, amplification]) =
-            entries.iter().find(|(_, hlist_pat![id, _, _, _])| id == &over)?;
+        let (_, hlist_pat![_, link, facts, amplification]) = entries
+            .iter()
+            .find(|(_, hlist_pat![id, _, _, _])| id == &over)?;
         Path::<T> {
             link: link.0.clone(),
             ceiling: link.0.max_datagram_size().ok(),

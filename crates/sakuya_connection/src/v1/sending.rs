@@ -136,6 +136,9 @@ pub mod close_copies_driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod conditions_driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod fill_datagram_driver;
 mod fill_packet;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
@@ -147,10 +150,21 @@ pub mod give_up_driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod handover_driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod packet_plans;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod planned_batch;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod send_path;
+mod start_datagram;
 use accepted::accept_records;
 use close_copies::fill_close_copies;
 use fill_packet::{PacketItems, fill_packet_items};
 use give_up::give_up_records;
+use start_datagram::{DatagramStart, choose_datagram_start};
 
 use core::{
     future::poll_fn,
@@ -167,7 +181,7 @@ use bytes::Bytes;
 use frunk_core::hlist_pat;
 use kasen_handshake::engine::CryptoLevel;
 use nitori_call::{LentAccess, LentCall, ReceiverFamily, call};
-use sakuya_link::{EcnMarking, Link, MIN_DATAGRAM_SIZE, SendAcceptance};
+use sakuya_link::{EcnMarking, Link, SendAcceptance};
 use sakuya_recovery_v1::{
     congestion::{CongestionContext, CongestionController, RemovedPacket},
     ecn::EcnPolicy,
@@ -244,7 +258,6 @@ use crate::{
     clock::{InstantOf, LinkIdOf},
     component::{ArgsOf, LineageOf},
     component_event::{EventSubscriptions, Happened, NodeStarted},
-    connection_id::{OfferedConnectionId, datagram::DatagramConnectionId},
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, InjectSummary},
     frame_source::{
@@ -1175,26 +1188,35 @@ where
 
 // ---- filling ----
 
-/// Gives the connection's events each packet a datagram writer seals, sent
-/// at `at`: nothing when they record nothing.
-struct PacketSent<'e, X, I, L> {
-    sink: &'e mut ConnectionEventSink<X>,
-    at: I,
-    list: core::marker::PhantomData<fn() -> L>,
-}
+#[cfg(not(feature = "test-util"))]
+use observation::PacketSent;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub use observation::PacketSent;
 
-impl<X, I, L> SealObserver for PacketSent<'_, X, I, L>
-where
-    X: ConnectionEvents<I> + PacketEvents<I, L>,
-    I: Copy,
-{
-    const ENABLED: bool = X::ENABLED;
+mod observation {
+    use super::{ConnectionEventSink, ConnectionEvents, PacketEvents, PlainPacket, SealObserver};
 
-    fn sealing(&mut self, packet: &PlainPacket<'_>) {
-        if let Some(events) = self.sink.active::<I>() {
-            events.packet_sent(self.at, packet);
+    /// Give the connection's event sink each packet the datagram seals.
+    pub struct PacketSent<'e, X, I, L> {
+        pub(super) sink: &'e mut ConnectionEventSink<X>,
+        pub(super) at: I,
+        pub(super) list: core::marker::PhantomData<fn() -> L>,
+    }
+
+    impl<X, I, L> SealObserver for PacketSent<'_, X, I, L>
+    where
+        X: ConnectionEvents<I> + PacketEvents<I, L>,
+        I: Copy,
+    {
+        const ENABLED: bool = X::ENABLED;
+
+        fn sealing(&mut self, packet: &PlainPacket<'_>) {
+            if let Some(events) = self.sink.active::<I>() {
+                events.packet_sent(self.at, packet);
+            }
+            self.sink.packet_of_level(self.at, packet.level);
         }
-        self.sink.packet_of_level(self.at, packet.level);
     }
 }
 
@@ -1457,7 +1479,6 @@ where
             )),
         );
         let max_len = limits.capacity_for(FlightClass::AckOnly);
-        let in_flight_room = limits.capacity_for(FlightClass::InFlight);
         // only read, so that the frame sources find them in what is left
         let ids = self.rest.get::<ConnectionIdsOf<T>, Ici>();
         let keys = SendKeyLevels {
@@ -1510,51 +1531,24 @@ where
         let Some(leading) = plan.leading_content() else {
             return DatagramEnd::End(FillEnd::Blocked);
         };
-        // a planned level without keys to send with stops the filling, so
-        // that the planner hears of it before it plans again
-        let Some(leading_overhead) = overheads.of(leading.packet) else {
-            return DatagramEnd::End(FillEnd::Blocked);
-        };
-        // a datagram size probe led by its PING is a datagram of exactly
-        // its size, the size the link path keeps; it goes only when that
-        // size can go now, as the strategy judged
-        let pmtu_probe = if leading.leads_probe {
-            match self.rest.get::<PendingPmtuProbe, Ipm>().size() {
-                Some(size) if size <= limits.pmtu_probe_capacity() => Some(size),
-                _ => return DatagramEnd::End(FillEnd::Blocked),
-            }
-        } else {
-            None
-        };
-        let (max_len, in_flight_room) = match pmtu_probe {
-            Some(size) => (size, size),
-            None => (max_len, in_flight_room),
-        };
-
-        // the connection ID: the first offered with which the content
-        // planned first fits; where it goes in its packet is not known yet,
-        // so it takes its least room, as the last frame, as the planner
-        // takes it
-        let shortest = shortest.unwrap_or(0);
-        let padded = leading.packet == PlannedPacketKind::Initial
-            && (overheads.expands_every_initial || leading.class == FlightClass::InFlight);
-        let capacity = pmtu_probe.unwrap_or_else(|| limits.capacity_for(leading.class));
-        let fits = |offered: &OfferedConnectionId| {
-            let overhead = leading_overhead + offered.id.len().saturating_sub(shortest);
-            (!padded || in_flight_room >= MIN_DATAGRAM_SIZE)
-                && capacity >= overhead + leading.min.as_last
-        };
-        let Some(chosen) = DatagramConnectionId::<_, _, _, InstantOf<T>>::choose_first(
-            ids.destination(),
+        let Some(DatagramStart {
+            chosen,
+            max_len,
+            in_flight_room,
+            pmtu_probe,
+            probe,
+        }) = choose_datagram_start::<T, _>(
+            ids,
             self.link,
-            fits,
-        ) else {
+            limits,
+            overheads,
+            shortest,
+            leading,
+            self.rest.get::<PendingPmtuProbe, Ipm>().size(),
+        )
+        else {
             return DatagramEnd::End(FillEnd::Blocked);
         };
-        // a datagram size probe goes within the window: it uses no permit
-        let probe = pmtu_probe.is_none()
-            && limits.probe_permits > 0
-            && limits.congestion_window_left.min(limits.pacing_allowance) < max_len;
         // the marking, asked at the start of the datagram: only an active
         // link path marks, a candidate's probes and a settling link path's
         // packets are Not-ECT

@@ -47,11 +47,64 @@ where
         >,
 {
     let mut sources = writers.into_protocol();
+    fill_from_sources::<P, K, C, W, _>(open, fill, cursor, &mut sources, requires_leading_probe)
+}
+
+/// Frame sources able to use both permitted packet positions.
+pub trait WritePacket<P, K, W>:
+    for<'a, 'f> DispatchSum<
+        FrameWriters,
+        FrameItem<'a, K, P>,
+        PacketForFrameSource<'f, W, NotLast>,
+        Supplied<W, ClassOfSource, NotLast>,
+    > + for<'a, 'f> DispatchSum<
+        FrameWriters,
+        FrameItem<'a, K, P>,
+        PacketForFrameSource<'f, W, Last>,
+        Supplied<W, ClassOfSource, Last>,
+    >
+where
+    PartsFrameSources<K, P>: FrameSourceSet,
+    W: PacketWriting,
+{
+}
+
+impl<P, K, W, S> WritePacket<P, K, W> for S
+where
+    PartsFrameSources<K, P>: FrameSourceSet,
+    W: PacketWriting,
+    S: for<'a, 'f> DispatchSum<
+            FrameWriters,
+            FrameItem<'a, K, P>,
+            PacketForFrameSource<'f, W, NotLast>,
+            Supplied<W, ClassOfSource, NotLast>,
+        > + for<'a, 'f> DispatchSum<
+            FrameWriters,
+            FrameItem<'a, K, P>,
+            PacketForFrameSource<'f, W, Last>,
+            Supplied<W, ClassOfSource, Last>,
+        >,
+{
+}
+
+pub(super) fn fill_from_sources<P, K, C, W, S>(
+    open: OpenPacket<W, ClassOfSource, NotLast>,
+    fill: &W::FillToken,
+    cursor: &mut C,
+    sources: &mut S,
+    requires_leading_probe: impl FnMut(bool) -> bool,
+) -> (Supplied<W, ClassOfSource, Last>, PacketItems)
+where
+    PartsFrameSources<K, P>: FrameSourceSet,
+    C: FrameSourceCursor<PartsFrameSources<K, P>>,
+    W: PacketWriting,
+    S: WritePacket<P, K, W>,
+{
     fill_packet_items::<PartsFrameSources<K, P>, _, _, _>(
         open,
         fill,
         cursor,
-        &mut sources,
+        sources,
         requires_leading_probe,
         |sources, item, packet| sources.dispatch_sum(item, PacketForFrameSource::new(packet, fill)),
         |sources, item, packet| sources.dispatch_sum(item, PacketForFrameSource::new(packet, fill)),
