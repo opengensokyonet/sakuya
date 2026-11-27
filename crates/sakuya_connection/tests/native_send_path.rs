@@ -37,7 +37,7 @@ use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 
 use std::{
     num::{NonZeroU64, NonZeroUsize},
-    sync::Arc,
+    task::{Context, Waker},
     time::Duration,
 };
 
@@ -67,12 +67,9 @@ use sakuya_connection::{
         advancing::HandshakeStart,
         aead_usage::{AeadUsage, KeyUpdateThreshold},
         amplification::{AddressValidation, AntiAmplificationFactor},
-        close::{
-            CloseReasonRecord, LocalCloseCause,
-            roles_driver::{BeginClosing, begin_closing},
-        },
-        close_request::CloseRequestCell,
-        component_events::{CloseReasonWritten, CryptoOutputChanged, HandshakeConfirmed},
+        close::{CloseReasonRecord, LocalCloseCause},
+        close_request::{ApplicationCloseNeeds, CloseRequestCell, poll_application_close},
+        component_events::{CryptoOutputChanged, HandshakeConfirmed},
         confirmation::HandshakeConfirmation,
         connection_ids::FirstLocalConnectionId,
         crypto::{CryptoReceiveCapacities, send::CryptoSender},
@@ -434,18 +431,17 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         Ok(Some(Some(PacketNumber::ZERO))),
     );
 
-    type Reason = CloseReasonRecord<CloseCauseOf<SendClient, Parts>>;
-    type Close =
-        Plus<HList![Mut<Reason>, Cap<CloseReasonWritten>, BeginClosing<SendClient, Parts>]>;
+    let close = driver
+        .operate::<Root, Ref<CloseRequestCell<common::AppClose>>, _, _, _>(&root, |cell| {
+            cell.clone()
+        })
+        .unwrap()
+        .unwrap();
+    close.request(common::AppClose(42));
+    let mut close_poll = Context::from_waker(Waker::noop());
     driver
-        .operate::<Root, Close, _, _, _>(&root, |mut needs| {
-            let reason =
-                CloseReason::Local(Arc::new(LocalCloseCause::Application(common::AppClose(42))));
-            assert!(needs.take::<Mut<Reason>, _>().record(reason).is_some());
-            needs.take::<Cap<CloseReasonWritten>, _>().fire(());
-            begin_closing::<SendClient, Parts, _>(
-                needs.take::<BeginClosing<SendClient, Parts>, _>(),
-            );
+        .operate::<Root, ApplicationCloseNeeds<SendClient, Parts>, _, _, _>(&root, |needs| {
+            poll_application_close::<SendClient, Parts, _>(needs, &mut close_poll);
         })
         .unwrap()
         .unwrap();

@@ -91,71 +91,48 @@ mod application {
     use core::task::{Context, Poll};
     use std::sync::Arc;
 
-    use frunk_core::{HList, hlist_pat};
-    use nitori_driver::{
-        need::{Cap, Mut, Plus, PlusView, Ref, Requests},
-        request::NodeRequest,
-        structure::KeyAddress,
-    };
+    use frunk_core::HList;
+    use nitori_driver::need::{Cap, Mut, Plus, PlusView, Ref};
     use sakuya_stream_v1::connection::CloseReason;
-    use sakuya_wire_v1::role::Role;
 
     use crate::{
         error::ConnectionErrorsOf,
-        kind::ConnectionRequest,
         v1::{
             CloseCauseOf,
-            close::{CloseReasonRecord, LocalCloseCause},
-            common_choices::CommonSide,
+            close::{
+                CloseReasonRecord, LocalCloseCause,
+                roles_driver::{BeginClosing, begin_closing},
+            },
             component_events::CloseReasonWritten,
         },
     };
 
     use super::*;
 
-    type Root<T, P> = kind::Connection<T, P>;
     type Cell<T> = Ref<CloseRequestCell<ApplicationErrorOf<T>>>;
-    type Record<T, P> = HList![
-        Mut<CloseReasonRecord<CloseCauseOf<T, P>>>,
-        Ref<DatagramAcceptance>
-    ];
-    type End<T, P> = Requests<NodeRequest<Root<T, P>, Root<T, P>>>;
-    type Apply<T, P> = HList![Cell<T>, Record<T, P>, Cap<CloseReasonWritten>, End<T, P>];
+    type Record<T, P> = Mut<CloseReasonRecord<CloseCauseOf<T, P>>>;
+    type Apply<T, P> = HList![Cell<T>, Record<T, P>, Cap<CloseReasonWritten>, BeginClosing<T, P>];
 
     /// The close request and its effects, taken before a driver poll.
     pub type ApplicationCloseNeeds<T, P> = Plus<Apply<T, P>>;
 
-    /// Consume the first application close request before polling the driver.
-    /// If a client has sent nothing, end the connection in the same operation.
+    /// Consume the first application close request and apply its disposition.
     pub fn poll_application_close<T, P, I: Pos>(
         mut needs: PlusView<'_, Apply<T, P>, I>,
         cx: &mut Context<'_>,
     ) where
-        T: Choices,
+        T: Choices<Clock: 'static>,
         P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
     {
         let Poll::Ready(error) = needs.take::<Cell<T>, _>().poll_take(cx) else {
             return;
         };
-        let end_at_once = {
-            let hlist_pat![reason, acceptance] = needs.take::<Record<T, P>, _>();
-            if reason.is_written() {
-                return;
-            }
-            let written = reason.record(CloseReason::Local(Arc::new(
-                LocalCloseCause::Application(error),
-            )));
-            debug_assert!(written.is_some());
-            <T::Side as CommonSide>::ROLE == Role::Client
-                && *acceptance == DatagramAcceptance::NoneAccepted
-        };
-        needs.take::<Cap<CloseReasonWritten>, _>().fire(());
-        if end_at_once {
-            needs.take::<End<T, P>, _>().push(NodeRequest::new(
-                KeyAddress::here(),
-                ConnectionRequest::EndConnection,
-            ));
+        let reason = CloseReason::Local(Arc::new(LocalCloseCause::Application(error)));
+        if needs.take::<Record<T, P>, _>().record(reason).is_none() {
+            return;
         }
+        needs.take::<Cap<CloseReasonWritten>, _>().fire(());
+        begin_closing::<T, P, _>(needs.take::<BeginClosing<T, P>, _>());
     }
 }
 
