@@ -196,3 +196,8 @@ wake_for!(KeysInstalled<OneRtt>);
 wake_for!(KeysDiscarded<Initial>);
 wake_for!(KeysDiscarded<Handshake>);
 wake_for!(KeysDiscarded<ZeroRtt>);
+
+#[cfg(feature = "test-util")]
+mod queued;
+#[cfg(feature = "test-util")]
+pub use queued::{NextOwnedInput, ReceiveLoopNeeds, ReceiveNextOwnedExt, receive_next_owned};

@@ -621,4 +621,6 @@ mod authenticated_initial {
 
     #[path = "both_sides.rs"]
     mod both_sides;
+    #[path = "owned_input.rs"]
+    mod owned_input;
 }
