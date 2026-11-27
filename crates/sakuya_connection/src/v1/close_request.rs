@@ -31,6 +31,9 @@ use crate::v1::common_args::{CommonConnectionArgs, common_args};
 use crate::v1::common_choices::CommonSide;
 use crate::v1::common_choices::V1Choices;
 mod driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub use driver::{ApplicationCloseNeeds, poll_application_close};
 
 use alloc::sync::Arc;
 use core::{

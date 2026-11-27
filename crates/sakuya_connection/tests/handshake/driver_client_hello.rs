@@ -314,3 +314,43 @@ fn closing_wakes_the_waiting_handshake_and_stops_it_reading_crypto() {
         .unwrap()
         .expect("the root exists");
 }
+
+#[test]
+fn an_application_close_ends_the_client_before_its_first_flight() {
+    use std::task::{Context, Waker};
+
+    use nitori_driver::driver::OperateError;
+    use sakuya_connection::v1::close_request::{
+        ApplicationCloseNeeds, CloseRequestCell, poll_application_close,
+    };
+
+    let mut driver = client_driver();
+    let root = KeyAddress::<Root, Root>::here();
+    type Sender = CryptoSender<CryptoSendBufferOf<ClientChoices>>;
+    type Close = CloseRequestCell<common::AppClose>;
+    driver
+        .operate::<Root, HList![Ref<Sender>, Ref<Close>], _, _, _>(
+            &root,
+            |hlist_pat![sender, close]| {
+                assert!(!sender.has_unsent(CryptoLevel::Initial));
+                close.request(common::AppClose(42));
+            },
+        )
+        .unwrap()
+        .expect("the client root exists before polling");
+
+    let mut cx = Context::from_waker(Waker::noop());
+    driver
+        .operate::<Root, ApplicationCloseNeeds<ClientChoices, ProtocolParts>, _, _, _>(
+            &root,
+            |needs| poll_application_close::<ClientChoices, ProtocolParts, _>(needs, &mut cx),
+        )
+        .unwrap()
+        .expect("the application close was consumed at the root");
+    assert_eq!(
+        driver.operate::<Root, HNil, _, _, _>(&root, |_| ()),
+        Err(OperateError::Ended)
+    );
+    assert_eq!(Outer::new().poll(&mut driver), Poll::Ready(()));
+    assert!(common::take_sent().is_empty());
+}

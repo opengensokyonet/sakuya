@@ -85,3 +85,79 @@ where
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
+
+#[cfg(feature = "test-util")]
+mod application {
+    use core::task::{Context, Poll};
+    use std::sync::Arc;
+
+    use frunk_core::{HList, hlist_pat};
+    use nitori_driver::{
+        need::{Cap, Mut, Plus, PlusView, Ref, Requests},
+        request::NodeRequest,
+        structure::KeyAddress,
+    };
+    use sakuya_stream_v1::connection::CloseReason;
+    use sakuya_wire_v1::role::Role;
+
+    use crate::{
+        error::ConnectionErrorsOf,
+        kind::ConnectionRequest,
+        v1::{
+            CloseCauseOf,
+            close::{CloseReasonRecord, LocalCloseCause},
+            common_choices::CommonSide,
+            component_events::CloseReasonWritten,
+        },
+    };
+
+    use super::*;
+
+    type Root<T, P> = kind::Connection<T, P>;
+    type Cell<T> = Ref<CloseRequestCell<ApplicationErrorOf<T>>>;
+    type Record<T, P> = HList![
+        Mut<CloseReasonRecord<CloseCauseOf<T, P>>>,
+        Ref<DatagramAcceptance>
+    ];
+    type End<T, P> = Requests<NodeRequest<Root<T, P>, Root<T, P>>>;
+    type Apply<T, P> = HList![Cell<T>, Record<T, P>, Cap<CloseReasonWritten>, End<T, P>];
+
+    /// The close request and its effects, taken before a driver poll.
+    pub type ApplicationCloseNeeds<T, P> = Plus<Apply<T, P>>;
+
+    /// Consume the first application close request before polling the driver.
+    /// If a client has sent nothing, end the connection in the same operation.
+    pub fn poll_application_close<T, P, I: Pos>(
+        mut needs: PlusView<'_, Apply<T, P>, I>,
+        cx: &mut Context<'_>,
+    ) where
+        T: Choices,
+        P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    {
+        let Poll::Ready(error) = needs.take::<Cell<T>, _>().poll_take(cx) else {
+            return;
+        };
+        let end_at_once = {
+            let hlist_pat![reason, acceptance] = needs.take::<Record<T, P>, _>();
+            if reason.is_written() {
+                return;
+            }
+            let written = reason.record(CloseReason::Local(Arc::new(
+                LocalCloseCause::Application(error),
+            )));
+            debug_assert!(written.is_some());
+            <T::Side as CommonSide>::ROLE == Role::Client
+                && *acceptance == DatagramAcceptance::NoneAccepted
+        };
+        needs.take::<Cap<CloseReasonWritten>, _>().fire(());
+        if end_at_once {
+            needs.take::<End<T, P>, _>().push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::EndConnection,
+            ));
+        }
+    }
+}
+
+#[cfg(feature = "test-util")]
+pub use application::{ApplicationCloseNeeds, poll_application_close};
