@@ -48,6 +48,8 @@ impl PartStart<ClientChoices, ProtocolParts> for watch::Part {}
 type Next2<I> = There<There<I>>;
 type Next4<I> = Next2<Next2<I>>;
 type Next8<I> = Next4<Next4<I>>;
+type MaxUdp = Next2<There<Here>>;
+type MaxAck = Next8<Next2<There<Here>>>;
 type Slot14 = Next8<Next4<Next2<Here>>>;
 type InitialSource = There<Slot14>;
 type RetrySource = There<InitialSource>;
@@ -67,8 +69,17 @@ type Check = HList![
     ),),
     NoParameters
 ];
-type ClientHandshake =
-    RunClientHandshake<ClientChoices, ProtocolParts, Here, InitialSource, Here, RetrySource, Check>;
+type ClientHandshake = RunClientHandshake<
+    ClientChoices,
+    ProtocolParts,
+    Here,
+    InitialSource,
+    Here,
+    RetrySource,
+    MaxUdp,
+    MaxAck,
+    Check,
+>;
 
 impl<L> ConnectionPart<ClientChoices, ProtocolParts, L> for watch::Part {
     type Args = ();

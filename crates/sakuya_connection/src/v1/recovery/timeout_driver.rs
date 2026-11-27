@@ -4,6 +4,7 @@ use core::{marker::PhantomData, time::Duration};
 
 use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
+    component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{At, Cap, Members, Mut, OwnKey, Plus, Pos, Ref, Under, View},
     react::{Reaction, ReactionPoint},
@@ -17,13 +18,26 @@ use sakuya_recovery_v1::{
     pto::{ProbeCount, PtoAction, PtoExpiry, PtoPolicy},
     rtt::RttEstimator,
 };
+#[cfg(feature = "test-util")]
+use sakuya_wire::parts::Selector;
 use sakuya_wire_v1::packet_number::PacketNumber;
+#[cfg(feature = "test-util")]
+use sakuya_wire_v1::{
+    parameters::ParametersOf,
+    transport_parameters::{
+        TransportParameterSlots, TransportParameterSpace,
+        integer::{MaxAckDelay, MaxUdpPayloadSize},
+    },
+};
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    kind,
+    part::DriverPart,
     share::LogicalPathKeys,
+    start::{ConnectionStartOf, PartStarts},
     v1::{
-        Choices,
+        Choices, DriverConnectionArgs, Part,
         component_events::{CongestionChanged, PmtuConcluded},
         confirmation::HandshakeConfirmation,
         link::LinkClone,
@@ -42,11 +56,59 @@ use super::{
     pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu},
 };
 
+#[cfg(feature = "test-util")]
+use super::peer_max_udp_payload_size;
+#[cfg(feature = "test-util")]
+use crate::v1::{parameters::PeerTransportParameters, spaces::peer_max_ack_delay};
+
 /// The peer limits used by recovery, once its transport parameters are known.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Numbered)]
 pub struct RecoveryPeerLimits {
     pub max_ack_delay: Option<Duration>,
     pub max_udp_payload: Option<usize>,
+}
+
+#[cfg(feature = "test-util")]
+impl RecoveryPeerLimits {
+    pub(in crate::v1) fn read<P, Iu, Ia>(
+        peer: &PeerTransportParameters<TransportParameterSlots<P>>,
+    ) -> Self
+    where
+        P: ParametersOf<TransportParameterSpace>,
+        TransportParameterSlots<P>:
+            Selector<Option<MaxUdpPayloadSize>, Iu> + Selector<Option<MaxAckDelay>, Ia>,
+    {
+        Self {
+            max_ack_delay: peer_max_ack_delay::<P, Ia>(peer),
+            max_udp_payload: peer_max_udp_payload_size::<P, Iu>(peer),
+        }
+    }
+}
+
+impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for RecoveryPeerLimits
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
+    fn build<I: Pos>(
+        _: &mut ConnectionStartOf<T, P>,
+        _: &DriverConnectionArgs<T, P>,
+        _: &ArgsOf<L>,
+        _: View<'_, Self::BuildNeeds, I>,
+    ) -> Self {
+        Self::default()
+    }
+}
+
+impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for RecoveryPeerLimits
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    L: PartList<L>,
+    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+{
 }
 
 /// A time threshold still due on a recovery layer.

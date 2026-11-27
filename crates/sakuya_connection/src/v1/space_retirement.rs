@@ -38,7 +38,7 @@ use sakuya_recovery_v1::{
     congestion::{CongestionContext, CongestionController, RemovedPacket},
     factory::{LendCongestion, RecoveryFactory},
     loss_detection::LossDetectionState,
-    packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaceState, PacketNumberSpaces},
+    packet_number_space::{PacketNumberSpaceState, PacketNumberSpaces},
     pmtu::PmtuPolicy,
     receive_journals::ReceiveJournals,
     rtt::RttEstimator,
@@ -61,7 +61,7 @@ use super::{
         CongestionPartOf, LinkPathCongestionState, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
         lend_congestion, max_datagram_size_in_use, peer_max_udp_payload_size,
     },
-    spaces::{AckObligationsOf, SendJournalsOf},
+    spaces::{AckObligationsOf, SendJournalsOf, retirement_driver::RetiringSpace},
 };
 use crate::{
     call::CallBundle,
@@ -83,31 +83,6 @@ use crate::{
 /// path still has it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PacketNumberSpaceRetirement;
-
-/// A space that can be retired: the Initial or the Handshake space.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RetiringSpace {
-    Initial,
-    Handshake,
-}
-
-impl RetiringSpace {
-    /// Take the value of this space out of `spaces`; `None` if it is gone
-    /// already.
-    fn kind(self) -> PacketNumberSpaceKind {
-        match self {
-            Self::Initial => PacketNumberSpaceKind::Initial,
-            Self::Handshake => PacketNumberSpaceKind::Handshake,
-        }
-    }
-
-    fn take<X>(self, spaces: &mut PacketNumberSpaces<X>) -> Option<X> {
-        match self {
-            Self::Initial => spaces.initial.take(),
-            Self::Handshake => spaces.handshake.take(),
-        }
-    }
-}
 
 /// A logical path starts with nothing retired: the spaces whose keys were
 /// discarded before it was built are not there.

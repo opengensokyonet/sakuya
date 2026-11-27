@@ -236,10 +236,10 @@ where
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
-    type Needs = RefreshNeeds<T, P>;
+    type Needs = HList![RefreshNeeds<T, P>, Ref<RecoveryPeerLimits>];
 
-    fn run<I: Pos>(view: View<'_, Self::Needs, I>, (): ()) {
-        refresh::<T, P, I>(view, RecoveryPeerLimits::default());
+    fn run<I: Pos>(hlist_pat![needs, peer]: View<'_, Self::Needs, I>, (): ()) {
+        refresh::<T, P, I::Head>(needs, *peer);
     }
 }
 

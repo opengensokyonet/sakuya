@@ -23,6 +23,7 @@ use crate::{
 
 use super::LossDetectionOf;
 
+/// The live loss detection spaces of one recovery layer.
 pub struct RecoveryLossDetection<T, P>(pub LossDetectionOf<T, P>)
 where
     T: Choices,

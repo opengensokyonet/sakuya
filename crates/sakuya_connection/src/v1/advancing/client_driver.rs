@@ -27,6 +27,7 @@ use sakuya_wire_v1::{
         connection_id::{
             InitialSourceConnectionId, OriginalDestinationConnectionId, RetrySourceConnectionId,
         },
+        integer::{MaxAckDelay, MaxUdpPayloadSize},
     },
 };
 
@@ -56,6 +57,7 @@ use crate::{
             check_server_destination,
         },
         receive::v1_error,
+        recovery::timeout_driver::RecoveryPeerLimits,
     },
 };
 
@@ -88,6 +90,7 @@ type Rest<T, P, Q> = HList![
     Cap<LocalTransportParametersSent>,
     PeerIds,
     Peer<P>,
+    Mut<RecoveryPeerLimits>,
     Cap<PeerTransportParametersKnown>,
     Events<T, P>,
     Record<T, P>,
@@ -97,8 +100,8 @@ type Rest<T, P, Q> = HList![
     CompleteClient<T, P>,
 ];
 
-impl<W, T, P, Q, I, Ja, Jo, Jr> ClientTransport
-    for HandshakeCrypto<W, T, P, Rest<T, P, Q>, I, (Ja, Jo, Jr)>
+impl<W, T, P, Q, I, Ja, Jo, Jr, Iu, Ia> ClientTransport
+    for HandshakeCrypto<W, T, P, Rest<T, P, Q>, I, (Ja, Jo, Jr, Iu, Ia)>
 where
     W: CallFamily<Q = Q>,
     W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<T, Rest<T, P, Q>>>,
@@ -110,6 +113,8 @@ where
     TransportParameterSlots<P>: Selector<Option<InitialSourceConnectionId>, Ja>
         + Selector<Option<OriginalDestinationConnectionId>, Jo>
         + Selector<Option<RetrySourceConnectionId>, Jr>
+        + Selector<Option<MaxUdpPayloadSize>, Iu>
+        + Selector<Option<MaxAckDelay>, Ia>
         + 'static,
     for<'t> PiecesOf<'t, Q, LocalParameterWriters>:
         ProtocolContributions<P, Protocol: WriteLocalParameters<P>>,
@@ -168,7 +173,10 @@ where
                     events.parameters_set(clock.now(), EventInitiator::Remote, &slots);
                 }
             }
-            if needs.take::<Peer<P>, _>().receive(slots).is_some() {
+            let peer = needs.take::<Peer<P>, _>();
+            if peer.receive(slots).is_some() {
+                let limits = RecoveryPeerLimits::read::<P, Iu, Ia>(peer);
+                *needs.take::<Mut<RecoveryPeerLimits>, _>() = limits;
                 needs
                     .take::<Cap<PeerTransportParametersKnown>, _>()
                     .fire(());
@@ -181,12 +189,15 @@ where
 /// Advance the client's handshake through the connection driver.
 #[call]
 #[allow(clippy::type_complexity)]
-pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Check>(
+pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Iu, Ia, Check>(
     host: &mut impl LentAccess<Family = W>,
     tls: Tls<T>,
     cancellation: AbortRegistration,
 ) where
-    W: CallFamily<C = RunClientHandshake<T, P, I, Ja, Jo, Jr, Check>, K = kind::Connection<T, P>>,
+    W: CallFamily<
+            C = RunClientHandshake<T, P, I, Ja, Jo, Jr, Iu, Ia, Check>,
+            K = kind::Connection<T, P>,
+        >,
     <W as CallFamily>::Q:
         Composition<Priority = kind::ConnectionPriority> + PieceList<LocalParameterWriters>,
     T: Choices,
@@ -206,26 +217,38 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Check>(
     Ja: 'static,
     Jo: 'static,
     Jr: 'static,
+    Iu: 'static,
+    Ia: 'static,
     Check: 'static,
     ConnectionErrorOf<P>: 'static,
     P::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, I>,
     TransportParameterSlots<P>: Selector<Option<InitialSourceConnectionId>, Ja>
         + Selector<Option<OriginalDestinationConnectionId>, Jo>
         + Selector<Option<RetrySourceConnectionId>, Jr>
+        + Selector<Option<MaxUdpPayloadSize>, Iu>
+        + Selector<Option<MaxAckDelay>, Ia>
         + 'static,
     for<'t> PiecesOf<'t, <W as CallFamily>::Q, LocalParameterWriters>:
         ProtocolContributions<P, Protocol: WriteLocalParameters<P>>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {
-    type Engine<W, T, P, I, Ja, Jo, Jr> =
-        HandshakeCrypto<W, T, P, Rest<T, P, <W as CallFamily>::Q>, I, (Ja, Jo, Jr)>;
+    type Engine<W, T, P, I, Ja, Jo, Jr, Iu, Ia> =
+        HandshakeCrypto<W, T, P, Rest<T, P, <W as CallFamily>::Q>, I, (Ja, Jo, Jr, Iu, Ia)>;
 
     let advancing = async {
-        let (offered, state) =
-            Box::pin(
-                tls.write_client_hello(&mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr>::new())),
-            )
-            .await?;
+        let (offered, state) = Box::pin(tls.write_client_hello(&mut host.compose(Engine::<
+            W,
+            T,
+            P,
+            I,
+            Ja,
+            Jo,
+            Jr,
+            Iu,
+            Ia,
+        >::new(
+        ))))
+        .await?;
         let established = host.with(|mut driver| {
             start_client_early::<T, P, _>(
                 driver.needs().take::<StartClientEarly<T, P>, _>(),
@@ -239,7 +262,7 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Check>(
 
         let (read, state) = Box::pin(Tls::<T>::read_server_hello(
             state,
-            &mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr>::new()),
+            &mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::new()),
         ))
         .await?;
         let aead = read.aead;
@@ -253,12 +276,12 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Check>(
 
         let (completed, state) = Box::pin(Tls::<T>::read_server_finished(
             state,
-            &mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr>::new()),
+            &mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::new()),
         ))
         .await?;
         let established = host
             .with(|mut driver| {
-                complete_client::<T, P, Tls<T>, Check, _>(
+                complete_client::<T, P, Tls<T>, Check, Iu, Ia, _>(
                     driver.needs().take::<CompleteClient<T, P>, _>(),
                     aead,
                     completed,
@@ -271,7 +294,7 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Check>(
         }
         Tls::<T>::read_tickets(
             state,
-            &mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr>::new()),
+            &mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::new()),
         )
         .await
     };
@@ -292,8 +315,8 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Check>(
     });
 }
 
-impl<Q, T, P, I, Ja, Jo, Jr, Check> CallKind<Q, kind::Connection<T, P>>
-    for RunClientHandshake<T, P, I, Ja, Jo, Jr, Check>
+impl<Q, T, P, I, Ja, Jo, Jr, Iu, Ia, Check> CallKind<Q, kind::Connection<T, P>>
+    for RunClientHandshake<T, P, I, Ja, Jo, Jr, Iu, Ia, Check>
 where
     Q: Composition<Priority = kind::ConnectionPriority> + PieceList<LocalParameterWriters>,
     T: Choices,
@@ -313,12 +336,16 @@ where
     Ja: 'static,
     Jo: 'static,
     Jr: 'static,
+    Iu: 'static,
+    Ia: 'static,
     Check: 'static,
     ConnectionErrorOf<P>: 'static,
     P::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, I>,
     TransportParameterSlots<P>: Selector<Option<InitialSourceConnectionId>, Ja>
         + Selector<Option<OriginalDestinationConnectionId>, Jo>
         + Selector<Option<RetrySourceConnectionId>, Jr>
+        + Selector<Option<MaxUdpPayloadSize>, Iu>
+        + Selector<Option<MaxAckDelay>, Ia>
         + 'static,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {

@@ -13,8 +13,11 @@
 
 pub(super) mod ack_driver;
 pub(super) mod driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub use driver::PacketNumbers;
 pub(super) mod receive_journals_driver;
-mod retirement_driver;
+pub(super) mod retirement_driver;
 pub(super) mod send_journals_driver;
 
 use crate::v1::common_choices::V1Choices;

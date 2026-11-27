@@ -136,7 +136,13 @@ use crate::{
 
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
+pub mod dispatch_driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
 pub mod packet_driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod record_driver;
 
 /// A packet cut from a datagram, with its protection still on, and its own
 /// copy of the facts of the datagram's arrival.
@@ -727,23 +733,7 @@ where
         unreachable!("a logical path's lend carries its key")
     };
     let link_path = L::link_path_identifier(path, arrival.link().id());
-    let protection = match (one_rtt, level) {
-        (Some((generation, current, _)), _) => ReceivedProtection::OneRtt {
-            key_generation: match generation {
-                // invariant: a previous generation is kept only after a
-                // promotion, which made the current one at least 1
-                ReceiveGeneration::Previous => current - 1,
-                ReceiveGeneration::Current => current,
-                ReceiveGeneration::Next => current + 1,
-            },
-        },
-        (None, EncryptionLevel::Initial) => ReceivedProtection::Initial,
-        (None, EncryptionLevel::ZeroRtt) => ReceivedProtection::ZeroRtt,
-        (None, EncryptionLevel::Handshake) => ReceivedProtection::Handshake,
-        // invariant: the 1-RTT keys open a packet with one of their
-        // generations, which `one_rtt` holds
-        (None, EncryptionLevel::OneRtt) => unreachable!("1-RTT keys open with a generation"),
-    };
+    let protection = received_protection(level, one_rtt);
     let facts = DispatchFacts::new(protection, destination, at, link_path);
     if closing {
         // a closing side records no packet, so only those it processed
@@ -889,6 +879,29 @@ where
         highest_numbered,
         non_probing: packet_facts.is_non_probing(),
     })
+}
+
+fn received_protection(
+    level: EncryptionLevel,
+    one_rtt: Option<(ReceiveGeneration, u64, Option<PacketNumber>)>,
+) -> ReceivedProtection {
+    match (one_rtt, level) {
+        (Some((generation, current, _)), _) => ReceivedProtection::OneRtt {
+            key_generation: match generation {
+                // invariant: a previous generation is kept only after a
+                // promotion, which made the current one at least 1
+                ReceiveGeneration::Previous => current - 1,
+                ReceiveGeneration::Current => current,
+                ReceiveGeneration::Next => current + 1,
+            },
+        },
+        (None, EncryptionLevel::Initial) => ReceivedProtection::Initial,
+        (None, EncryptionLevel::ZeroRtt) => ReceivedProtection::ZeroRtt,
+        (None, EncryptionLevel::Handshake) => ReceivedProtection::Handshake,
+        // invariant: the 1-RTT keys open a packet with one of their
+        // generations, which `one_rtt` holds
+        (None, EncryptionLevel::OneRtt) => unreachable!("1-RTT keys open with a generation"),
+    }
 }
 
 /// Give the connection's events the packet of `level` arrived at `at`,
@@ -1376,6 +1389,27 @@ where
     B: CallBundle,
     <L as FrameSet>::Kind: CoproductSelector<FrameType, Ik>,
 {
+    read_close_frame::<L, Ik, _>(
+        payload,
+        facts.level(),
+        <T::Side as CommonSide>::ROLE,
+        |run| {
+            <L as FrameSetDispatch<T, L, Hd>>::dispatch(lineage, others, run, facts)
+                .map_err(PartsError)
+        },
+    )
+}
+
+fn read_close_frame<L, Ik, E>(
+    payload: Bytes,
+    level: EncryptionLevel,
+    role: Role,
+    handle: impl FnOnce(L::Run<Bytes>) -> Result<(), E>,
+) -> Result<(), E>
+where
+    L: FrameSet + StreamResetsOf,
+    L::Kind: CoproductSelector<FrameType, Ik>,
+{
     for run in Frames::new(payload, PhantomData::<L>) {
         let Ok(run) = run else { break };
         let kind = <L as FrameSet>::run_kind(&run);
@@ -1383,9 +1417,8 @@ where
             CoproductSelector::<FrameType, Ik>::get(&kind),
             Some(FrameType::ConnectionCloseTransport | FrameType::ConnectionCloseApplication)
         );
-        if close && permitted(kind, facts.level(), <T::Side as CommonSide>::ROLE).is_ok() {
-            return <L as FrameSetDispatch<T, L, Hd>>::dispatch(lineage, others, run, facts)
-                .map_err(PartsError);
+        if close && permitted(kind, level, role).is_ok() {
+            return handle(run);
         }
     }
     Ok(())

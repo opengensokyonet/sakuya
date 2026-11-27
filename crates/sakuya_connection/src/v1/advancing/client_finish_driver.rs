@@ -13,8 +13,14 @@ use nitori_driver::{
     request::NodeRequest,
     structure::KeyAddress,
 };
+use sakuya_wire::parts::Selector;
 use sakuya_wire_v1::{
-    encryption_level::EncryptionLevel, role::Role, transport_parameters::TransportParameterSlots,
+    encryption_level::EncryptionLevel,
+    role::Role,
+    transport_parameters::{
+        TransportParameterSlots,
+        integer::{MaxAckDelay, MaxUdpPayloadSize},
+    },
 };
 
 use crate::{
@@ -37,6 +43,7 @@ use crate::{
         events::{ConnectionEventSink, ConnectionEvents, ConnectionState, KeyChange},
         keys::{OneRttKeys, PacketProtectionBackend, ZeroRttSending},
         parameters::{AcceptedZeroRttParameters, PeerTransportParameters},
+        recovery::timeout_driver::RecoveryPeerLimits,
         send_planning::core_driver::SendKeysChanged,
         state_choices::StateMakerChoices,
     },
@@ -65,6 +72,7 @@ type Keep<T, P> = HList![
 pub(super) type CompleteClient<T, P> = Plus<
     HList![
         Peer<P>,
+        Mut<RecoveryPeerLimits>,
         Keys<T>,
         Cap<KeysInstalled<OneRtt>>,
         Cap<KeysDiscarded<ZeroRtt>>,
@@ -78,7 +86,7 @@ pub(super) type CompleteClient<T, P> = Plus<
     ],
 >;
 
-pub(super) fn complete_client<T, P, E, Check, I>(
+pub(super) fn complete_client<T, P, E, Check, Iu, Ia, I>(
     mut needs: View<'_, CompleteClient<T, P>, I>,
     aead: AeadAlgorithm,
     completed: ClientHandshakeCompleted<E::Crypto>,
@@ -93,7 +101,8 @@ where
     >,
     P: LogicalPathKeys + PartStarts<T, P> + AcceptedZeroRttParameters<Check> + 'static,
     E: ClientHandshakeSteps<Crypto: 'static>,
-    TransportParameterSlots<P>: 'static,
+    TransportParameterSlots<P>:
+        Selector<Option<MaxUdpPayloadSize>, Iu> + Selector<Option<MaxAckDelay>, Ia> + 'static,
     EventsOf<T, P>: 'static,
     I: Pos,
 {
@@ -130,7 +139,10 @@ where
     if early == Some(EarlyLayerFate::Rejected) {
         needs.take::<Cap<ZeroRttRejected>, _>().fire(());
     }
-    if needs.take::<Peer<P>, _>().settle_received().is_some() {
+    let peer = needs.take::<Peer<P>, _>();
+    if peer.settle_received().is_some() {
+        let limits = RecoveryPeerLimits::read::<P, Iu, Ia>(peer);
+        *needs.take::<Mut<RecoveryPeerLimits>, _>() = limits;
         needs
             .take::<Cap<PeerTransportParametersKnown>, _>()
             .fire(());

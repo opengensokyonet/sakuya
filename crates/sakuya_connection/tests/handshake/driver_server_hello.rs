@@ -43,6 +43,8 @@ impl PartStart<ServerChoices, ProtocolParts> for watch::Part {}
 type Next2<I> = There<There<I>>;
 type Next4<I> = Next2<Next2<I>>;
 type Next8<I> = Next4<Next4<I>>;
+type MaxUdp = Next2<There<Here>>;
+type MaxAck = Next8<Next2<There<Here>>>;
 // Only v1 supplies parameters; the initial source CID is slot 15.
 type InitialSource = Next8<Next4<Next2<There<Here>>>>;
 type ServerHello = RunServerHandshake<
@@ -51,6 +53,8 @@ type ServerHello = RunServerHandshake<
     Here,
     InitialSource,
     common::TestNewTokenIssuer,
+    MaxUdp,
+    MaxAck,
 >;
 
 impl<L> ConnectionPart<ServerChoices, ProtocolParts, L> for watch::Part {

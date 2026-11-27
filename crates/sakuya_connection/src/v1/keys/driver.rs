@@ -25,7 +25,7 @@ use crate::{
         aead_usage::AeadUsage,
         component_events::{
             CryptoOutputChanged, HandshakeConfirmed, KeysDiscarded, KeysInstalled,
-            level::{Handshake, OneRtt, ZeroRtt},
+            level::{Handshake, Initial, OneRtt, ZeroRtt},
         },
         crypto::send::CryptoSender,
         events::{ConnectionEventSink, ConnectionEvents, KeyChange},
@@ -34,7 +34,11 @@ use crate::{
     },
 };
 
+#[cfg(feature = "test-util")]
+use super::InitialKeys;
 use super::{HandshakeKeys, OneRttKeys, PacketProtectionBackend};
+#[cfg(feature = "test-util")]
+use crate::v1::send_planning::core_driver::SendKeysChanged;
 
 mod numbers {
     use super::Numbered;
@@ -45,6 +49,8 @@ mod numbers {
     pub struct HandshakeKeysInstalled;
     #[derive(Numbered)]
     pub struct HandshakeKeysDiscarded;
+    #[derive(Numbered)]
+    pub struct InitialKeysDiscarded;
     #[derive(Numbered)]
     pub struct ZeroRttKeysInstalled;
     #[derive(Numbered)]
@@ -70,6 +76,14 @@ impl Numbered for KeysDiscarded<Handshake> {
 }
 
 impl ReactionPoint for KeysDiscarded<Handshake> {
+    type Payload<'a> = ();
+}
+
+impl Numbered for KeysDiscarded<Initial> {
+    type Number = <numbers::InitialKeysDiscarded as Numbered>::Number;
+}
+
+impl ReactionPoint for KeysDiscarded<Initial> {
     type Payload<'a> = ();
 }
 
@@ -121,6 +135,47 @@ type Events<T, P> = HList![
     Mut<ConnectionEventSink<EventsOf<T, P>>>
 ];
 
+#[cfg(feature = "test-util")]
+type InitialState<T> = HList![
+    Mut<InitialKeys<<T as StateMakerChoices>::Crypto>>,
+    Mut<CryptoSender<CryptoSendBufferOf<T>>>
+];
+
+#[cfg(feature = "test-util")]
+pub(in crate::v1) type DiscardInitial<T, P> = Plus<
+    HList![
+        InitialState<T>,
+        Mut<ConnectionEventSink<EventsOf<T, P>>>,
+        Cap<KeysDiscarded<Initial>>,
+        Cap<CryptoOutputChanged>,
+        Cap<SendKeysChanged>,
+    ],
+>;
+
+#[cfg(feature = "test-util")]
+pub(in crate::v1) fn discard_initial<T, P, I>(
+    mut needs: View<'_, DiscardInitial<T, P>, I>,
+    at: InstantOf<T>,
+) where
+    T: Choices,
+    P: ConnectionErrorsOf + 'static,
+    EventsOf<T, P>: 'static,
+    I: Pos,
+{
+    let hlist_pat![keys, crypto] = needs.take::<InitialState<T>, _>();
+    if keys.discard().is_none() {
+        return;
+    }
+    let output_changed = crypto.discard(CryptoLevel::Initial).is_some();
+    let sink = needs.take::<Mut<ConnectionEventSink<EventsOf<T, P>>>, _>();
+    report_discarded(sink, at, EncryptionLevel::Initial);
+    needs.take::<Cap<KeysDiscarded<Initial>>, _>().fire(());
+    if output_changed {
+        needs.take::<Cap<CryptoOutputChanged>, _>().fire(());
+    }
+    needs.take::<Cap<SendKeysChanged>, _>().fire(());
+}
+
 impl<T, P> Reaction<HandshakeConfirmed> for DiscardHandshake<T, P>
 where
     T: Choices,
@@ -144,16 +199,23 @@ where
         let output_changed = crypto.discard(CryptoLevel::Handshake).is_some();
         {
             let hlist_pat![clock, events] = needs.take::<Events<T, P>, _>();
-            if let Some(events) = events.active() {
-                let now = clock.now();
-                for role in [Role::Client, Role::Server] {
-                    events.key_discarded(now, KeyChange::new(EncryptionLevel::Handshake, role));
-                }
-            }
+            report_discarded(events, clock.now(), EncryptionLevel::Handshake);
         }
         needs.take::<Cap<KeysDiscarded<Handshake>>, _>().fire(());
         if output_changed {
             needs.take::<Cap<CryptoOutputChanged>, _>().fire(());
+        }
+    }
+}
+
+fn report_discarded<I: Copy, E: ConnectionEvents<I>>(
+    sink: &mut ConnectionEventSink<E>,
+    at: I,
+    level: EncryptionLevel,
+) {
+    if let Some(events) = sink.active() {
+        for sender in [Role::Client, Role::Server] {
+            events.key_discarded(at, KeyChange::new(level, sender));
         }
     }
 }

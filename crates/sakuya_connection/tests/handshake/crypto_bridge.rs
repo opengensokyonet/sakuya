@@ -42,7 +42,13 @@ type ServerParts = DriverPartsOf<ServerChoices, ProtocolParts, ServerBridge>;
 
 struct ClientBridge;
 struct ServerBridge;
+#[cfg(not(feature = "test-util"))]
 nitori_driver::composition!(impl for ClientBridge: ClientRoot, ClientParts, TestClock, ConnectionPriority);
+#[cfg(feature = "test-util")]
+nitori_driver::composition!(
+    impl for ClientBridge: ClientRoot, ClientParts, TestClock, ConnectionPriority,
+    authenticated_initial::ReceiveContributions
+);
 nitori_driver::composition!(impl for ServerBridge: ServerRoot, ServerParts, TestClock, ConnectionPriority);
 
 struct CapturedFrame {
@@ -265,33 +271,89 @@ fn crypto_capture_preserves_levels_and_offsets_across_driver_deliveries() {
 mod authenticated_initial {
     use bytes::BytesMut;
     use nitori_driver::{
-        need::{EmptyPos, Requests},
+        capability::{Contribute, DispatchRun, PartContribution},
+        need::{EmptyPos, Pos, Requests, View, WakerOf},
         request::NodeRequest,
     };
+    use nitori_driver_timer::TimerTable;
     use sakuya_connection::{
+        dispatch::{DispatchFacts, FrameReceivers},
+        error::ConnectionErrorOf,
         kind::{ConnectionRequest, LogicalPath},
-        share::SoleLogicalPath,
+        part::DriverPart,
+        share::{LinkPathIdentifierOf, SoleLogicalPath},
         v1::{
             connection_ids::PeerHandshakeConnectionId,
             events::DropReason,
+            idle::IdleTimeout,
             receive::{
                 Opening, PacketOutcome, ReceivedPacket,
+                dispatch_driver::{DispatchFramesNeeds, dispatch_frames},
                 packet_driver::{
                     NotePeerConnectionId, OpenPacketNeeds, note_peer_connection_id, open_packet,
                 },
+                record_driver::{AdmitPacketNeeds, RecordPacketNeeds, admit_packet, record_packet},
             },
         },
     };
     use sakuya_link::ArrivalFacts;
     use sakuya_wire_v1::{
         connection_id::ConnectionIdLength,
+        frame::{FrameRun, FrameType},
         packet_number::PacketNumber,
         protected_packet::{Packet, into_packets},
     };
 
     use super::*;
 
-    /// Generate an Initial containing only padding. The connection
+    type ObservedPacket =
+        DispatchFacts<Duration, LinkPathIdentifierOf<CapturedClient, ProtocolParts>>;
+
+    thread_local! {
+        static RECEIVED_FRAMES: RefCell<Vec<FrameType>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) struct ObserveFrames;
+
+    impl Contribute<FrameReceivers> for ObserveFrames {
+        type Needs = HNil;
+        type Piece<'t> = Self;
+
+        fn assemble<'t, I: Pos>(_: View<'t, HNil, I>) -> Self::Piece<'t> {
+            Self
+        }
+    }
+
+    impl
+        DispatchRun<
+            FrameReceivers,
+            FrameRun<Bytes>,
+            (&ObservedPacket, bool),
+            Result<(), ConnectionErrorOf<ProtocolParts>>,
+        > for ObserveFrames
+    {
+        fn dispatch_run(
+            &mut self,
+            run: FrameRun<Bytes>,
+            (packet, closing): (&ObservedPacket, bool),
+        ) -> Result<(), ConnectionErrorOf<ProtocolParts>> {
+            assert_eq!(packet.level(), EncryptionLevel::Initial);
+            assert_eq!(*packet.destination(), cid(&CLIENT_CID));
+            assert!(!closing);
+            RECEIVED_FRAMES.with_borrow_mut(|frames| frames.push(run.frame_type()));
+            Ok(())
+        }
+    }
+
+    pub(super) type ReceiveContributions = HList![
+        PartContribution<
+            DriverPart<v1::Part, CapturedClient, ProtocolParts>,
+            FrameReceivers,
+            ObserveFrames,
+        >
+    ];
+
+    /// Generate an Initial containing a PING and padding. The connection
     /// IDs and packet protection are independent of the CRYPTO relay.
     fn initial_packet(
         link: &TestLink,
@@ -316,6 +378,8 @@ mod authenticated_initial {
         let length = u16::try_from(MIN_DATAGRAM_SIZE - packet.len() - size_of::<u16>()).unwrap();
         packet.extend_from_slice(&(0x4000 | length).to_be_bytes());
         let packet_number_at = packet.len();
+        packet.extend_from_slice(&[0; PACKET_NUMBER_LEN]);
+        packet.push(0x01); // PING
         packet.resize(MIN_DATAGRAM_SIZE, 0);
         keys.packet
             .seal(
@@ -340,7 +404,7 @@ mod authenticated_initial {
     }
 
     #[test]
-    fn the_crypto_fixture_learns_the_peer_cid_only_from_an_authenticated_initial() {
+    fn the_native_driver_opens_dispatches_and_records_an_initial_once() {
         type Path = LogicalPath<CapturedClient, ProtocolParts>;
         let (mut driver, _capture) = captured_client();
         let root = KeyAddress::<ClientRoot, ClientRoot>::here();
@@ -397,6 +461,77 @@ mod authenticated_initial {
             .unwrap()
             .expect("the logical path exists");
         assert_eq!(peer_id(&mut driver), Some(cid(&SERVER_CID)));
+
+        type IdleTimer = IdleTimeout<Duration>;
+        type Timers = TimerTable<TestClock, ConnectionPriority>;
+        let idle_deadline = |driver: &mut Driver<ClientBridge>| {
+            driver
+                .operate::<ClientRoot, HList![Ref<Timers>, WakerOf<IdleTimer>], _, _, _>(
+                    &root,
+                    |hlist_pat![timers, idle]| timers.get(&idle),
+                )
+                .unwrap()
+                .expect("the root exists")
+        };
+        assert_eq!(idle_deadline(&mut driver), None);
+
+        let admission = driver
+            .operate::<Path, AdmitPacketNeeds<CapturedClient>, _, _, _>(&path, |journals| {
+                admit_packet(journals, &opened)
+            })
+            .unwrap()
+            .expect("the logical path exists")
+            .expect("the packet number is new");
+
+        RECEIVED_FRAMES.with_borrow_mut(Vec::clear);
+        type Dispatch = DispatchFramesNeeds<CapturedClient, ProtocolParts, ClientBridge>;
+        let facts = driver
+            .operate::<Path, Dispatch, _, _, _>(&path, |needs| {
+                dispatch_frames::<CapturedClient, ProtocolParts, ClientBridge, _, _, _>(
+                    needs,
+                    &opened,
+                    &SoleLogicalPath,
+                    false,
+                )
+            })
+            .unwrap()
+            .expect("the logical path exists")
+            .expect("the frames were permitted")
+            .expect("the path is not closing");
+        RECEIVED_FRAMES.with_borrow(|frames| {
+            assert_eq!(frames.as_slice(), &[FrameType::Ping, FrameType::Padding]);
+        });
+        assert!(!facts.is_empty());
+        assert!(facts.is_ack_eliciting());
+        assert!(facts.is_non_probing());
+
+        let highest = driver
+            .operate::<Path, RecordPacketNeeds<CapturedClient, ProtocolParts>, _, _, _>(
+                &path,
+                |needs| {
+                    record_packet::<CapturedClient, ProtocolParts, _>(
+                        needs, &opened, admission, &facts,
+                    )
+                },
+            )
+            .unwrap();
+        assert_eq!(highest, Some(true));
+        assert_eq!(idle_deadline(&mut driver), Some(ms(30_000)));
+
+        let Opening::Opened(repeated) = open(&mut driver, false) else {
+            panic!("the repeated packet still opens");
+        };
+        let repeated = driver
+            .operate::<Path, AdmitPacketNeeds<CapturedClient>, _, _, _>(&path, |journals| {
+                admit_packet(journals, &repeated)
+            })
+            .unwrap();
+        assert!(matches!(
+            repeated,
+            Some(Err(DropReason::Duplicate {
+                number: PacketNumber::ZERO
+            }))
+        ));
     }
 
     mod both_sides {
@@ -442,6 +577,8 @@ mod authenticated_initial {
         type Next2<I> = There<There<I>>;
         type Next4<I> = Next2<Next2<I>>;
         type Next8<I> = Next4<Next4<I>>;
+        type MaxUdp = Next2<There<Here>>;
+        type MaxAck = Next8<Next2<There<Here>>>;
         type Slot14 = Next8<Next4<Next2<Here>>>;
         type InitialSource = There<Slot14>;
         type RetrySource = There<InitialSource>;
@@ -457,10 +594,26 @@ mod authenticated_initial {
             ),),
             NoParameters
         ];
-        type ClientCall =
-            RunClientHandshake<CapturedClient, P, Here, InitialSource, Here, RetrySource, Check>;
-        type ServerCall =
-            RunServerHandshake<CapturedServer, P, Here, InitialSource, common::TestNewTokenIssuer>;
+        type ClientCall = RunClientHandshake<
+            CapturedClient,
+            P,
+            Here,
+            InitialSource,
+            Here,
+            RetrySource,
+            MaxUdp,
+            MaxAck,
+            Check,
+        >;
+        type ServerCall = RunServerHandshake<
+            CapturedServer,
+            P,
+            Here,
+            InitialSource,
+            common::TestNewTokenIssuer,
+            MaxUdp,
+            MaxAck,
+        >;
 
         impl PartStart<CapturedClient, P> for watch::Part {}
         impl PartStart<CapturedServer, P> for watch::Part {}

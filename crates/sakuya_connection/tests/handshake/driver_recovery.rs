@@ -628,3 +628,161 @@ mod probe_timeout {
         assert_eq!(probes(&mut driver), (2, true));
     }
 }
+
+#[cfg(feature = "test-util")]
+#[test]
+fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge() {
+    use PacketNumberSpaceKind::{ApplicationData, Handshake, Initial as InitialSpace};
+    use nitori_driver::need::Ref;
+    use sakuya_connection::v1::{
+        component_events::{KeysDiscarded, level::Initial},
+        keys::InitialKeys,
+        loss_detection::RecoveryLossDetection,
+        pto::ProbeTimeout,
+        recovery::LinkPathCongestionState,
+        spaces::PacketNumbers,
+    };
+    use sakuya_recovery_v1::{
+        loss_detection::InFlightCharge, packet_number_space::PacketNumberSpaceKind,
+    };
+    use sakuya_wire_v1::packet_number::PacketNumber;
+
+    type Losses = RecoveryLossDetection<RecordingChoices, ProtocolParts>;
+    type Congestion = LinkPathCongestionState<Duration>;
+    type Pto = ProbeTimeout<Duration>;
+
+    common::reset_links();
+    advance_to(ms(0));
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let (start, args) = args::<RecordingChoices, ProtocolParts>(
+        HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
+        ServerOnlyStart::new(common::TestNewTokenIssuer),
+        AddressValidation::NotValidated,
+        server_capacities(),
+        FirstFlight::Datagrams(Vec::new()),
+        receiver,
+        &routing,
+        first_local(&SERVER_CID, 0x5e),
+    )
+    .into_driver_inputs();
+    let mut driver = Driver::<DriverChoices>::new(
+        TestClock,
+        hlist![start],
+        hlist![args, ()],
+        ConnectionPriority::Normal,
+    );
+
+    let link = link();
+    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let link_path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        SoleLogicalPath,
+        KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
+    );
+    let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        SoleLogicalPath,
+        KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
+            link.clone(),
+            KeyAddress::<LinkNode, LinkNode>::child::<RecoveryNode, _>(()),
+        ),
+    );
+    type Add = HList![
+        Requests<NodeRequest<Root, Root>>,
+        Requests<NodeRequest<Root, LinkNode>>
+    ];
+    driver
+        .operate::<Root, Add, _, _, _>(&KeyAddress::here(), |hlist_pat![root, link_requests]| {
+            root.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+            ));
+            root.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::AddLinkPath {
+                    path: SoleLogicalPath,
+                    link: link.clone(),
+                    start: LinkPathStart {
+                        link: Some(TestLink(link)),
+                        role: LinkPathRole::Active,
+                        peer_switched_local_id: false,
+                    },
+                },
+            ));
+            link_requests.push(NodeRequest::new(
+                link_path,
+                LinkPathRequest::AddRecovery(RecoveryStart {
+                    initial_rtt: Some(ms(10)),
+                }),
+            ));
+        })
+        .unwrap()
+        .unwrap();
+
+    type Seed = HList![Mut<Losses>, Mut<Congestion>, Mut<Pto>];
+    driver
+        .operate::<RecoveryNode, Seed, _, _, _>(&recovery, |hlist_pat![losses, congestion, pto]| {
+            // Supply the accounting left by a link that accepted one
+            // packet in each space, without running the packet sender.
+            for (space, bytes) in [(InitialSpace, 1200), (ApplicationData, 300)] {
+                losses.0.get_mut(space).unwrap().accept(
+                    PacketNumber::ZERO,
+                    ms(0),
+                    true,
+                    false,
+                    Some(InFlightCharge {
+                        bytes,
+                        app_limited: false,
+                        sent_state: (),
+                    }),
+                );
+                congestion.add_in_flight(bytes);
+            }
+            pto.expired(ms(0));
+        })
+        .unwrap()
+        .unwrap();
+
+    let path_spaces = |driver: &mut Driver<DriverChoices>| {
+        driver
+            .operate::<Path, HList![Ref<PacketNumbers>], _, _, _>(&path, |hlist_pat![numbers]| {
+                [InitialSpace, Handshake, ApplicationData]
+                    .map(|space| numbers.0.get(space).is_some())
+            })
+            .unwrap()
+            .unwrap()
+    };
+    let recovery_state = |driver: &mut Driver<DriverChoices>| {
+        driver
+            .operate::<RecoveryNode, HList![Ref<Losses>, Ref<Congestion>, Ref<Pto>], _, _, _>(
+                &recovery,
+                |hlist_pat![losses, congestion, pto]| {
+                    (
+                        losses.0.get(InitialSpace).is_some(),
+                        losses.0.get(Handshake).is_some(),
+                        losses.0.get(ApplicationData).unwrap().outstanding().len(),
+                        congestion.bytes_in_flight(),
+                        pto.backoff(),
+                    )
+                },
+            )
+            .unwrap()
+            .unwrap()
+    };
+    assert_eq!(path_spaces(&mut driver), [true, true, true]);
+    assert_eq!(recovery_state(&mut driver), (true, true, 1, 1500, 1));
+
+    type Keys = Mut<InitialKeys<RingBackend>>;
+    type Discarded = Cap<KeysDiscarded<Initial>>;
+    driver
+        .operate::<Root, Plus<HList![Keys, Discarded]>, _, _, _>(
+            &KeyAddress::here(),
+            |mut needs| {
+                assert!(needs.take::<Keys, _>().discard().is_some());
+                needs.take::<Discarded, _>().fire(());
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+    assert_eq!(path_spaces(&mut driver), [false, true, true]);
+    assert_eq!(recovery_state(&mut driver), (false, true, 1, 300, 0));
+}

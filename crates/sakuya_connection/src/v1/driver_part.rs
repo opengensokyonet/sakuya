@@ -48,7 +48,10 @@ use super::{
     close_packet::{ClosePacket, ConnectionImmediateClosePolicy},
     close_request::{CloseRequestCell, DatagramAcceptance},
     common_choices::{ApplicationErrorOf, ResumedParametersPolicyOf},
-    component_events::{CloseReasonWritten, HandshakeConfirmed, SendIntentsChanged},
+    component_events::{
+        CloseReasonWritten, HandshakeConfirmed, KeysDiscarded, SendIntentsChanged,
+        level::{Handshake, Initial},
+    },
     confirmation::HandshakeConfirmation,
     connection_ids::{
         ConnectionIdsOf, ConnectionResetTokenRegistry, DestinationConnectionIdConfig,
@@ -109,7 +112,11 @@ use super::{
         feedback_driver::{PrepareProbeDatagrams, ReturnTimedLosses},
         pacing_driver::{CongestionDeadlineChanged, CongestionTimer, RefreshCongestionTimer},
         pmtu_driver::{PmtuDeadlineChanged, StartPmtuTimer},
-        timeout_driver::{LossTimeExpired, ProbeRequested, RecoverTimedOutPath, TimedPacketsLost},
+        retirement_driver::{RemoveRecoverySpace, RetireRecoverySpace},
+        timeout_driver::{
+            LossTimeExpired, ProbeRequested, RecoverTimedOutPath, RecoveryPeerLimits,
+            TimedPacketsLost,
+        },
     },
     send::PendingProbePings,
     send_planning::{
@@ -123,6 +130,7 @@ use super::{
         ack_driver::{PathAckObligationsOf, StartAckTimer},
         driver::PacketNumbers,
         receive_journals_driver::{AckRangeLimit, PathReceiveJournals},
+        retirement_driver::{RemovePathSpace, RetireDiscardedSpace, RetirePathSpace},
         send_journals_driver::PathSendJournalsOf,
     },
     state_choices::{CryptoReceiveBufferOf, CryptoSendBufferOf, OwnZeroRttKeysOf, StateSide},
@@ -190,6 +198,7 @@ where
                     One<PeerHandshakeConnectionId>,
                     One<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
                     One<RecoveryThresholds>,
+                    One<RecoveryPeerLimits>,
                     One<AckRangeLimit>,
                     One<CloseReasonRecord<CloseCauseOf<T, P>>>,
                     One<ConnectionHandleStateOf<T, P>>,
@@ -219,6 +228,8 @@ where
                 ReactsTo<SendKeysChanged, RefreshSendStrategy<T, P>>,
                 ReactsTo<HandshakeConfirmed, DiscardHandshake<T, P>>,
                 ReactsTo<HandshakeConfirmed, RefreshSendStrategy<T, P>>,
+                ReactsTo<KeysDiscarded<Initial>, RetireDiscardedSpace<T>>,
+                ReactsTo<KeysDiscarded<Handshake>, RetireDiscardedSpace<T>>,
                 ReactsTo<SendIntentsChanged, WakeLinkPlanners<T, P>>,
                 ReactsTo<CloseReasonWritten, RefreshSendStrategy<T, P>>,
             ],
@@ -250,6 +261,7 @@ where
                 ReactsTo<NodeStarted<kind::LogicalPath<T, P>>, StartAckTimer<T>>,
                 ReactsTo<NodeStarted<kind::LogicalPath<T, P>>, RefreshConnectionIdTimer<T>>,
                 ReactsTo<ConnectionIdDeadlinesChanged, RefreshConnectionIdTimer<T>>,
+                ReactsTo<RetirePathSpace, RemovePathSpace<T, P>>,
             ],
         >,
         Share<
@@ -303,6 +315,7 @@ where
                 ReactsTo<ProbeTimeoutExpired<InstantOf<T>>, RecoverTimedOutPath<T, P, SentStateOf<T, P>, LossStateOf<T, P>>>,
                 ReactsTo<ProbeRequested<InstantOf<T>>, PrepareProbeDatagrams<T, P>>,
                 ReactsTo<ProbeTimeoutInputsChanged, RefreshProbeTimeout<T, P>>,
+                ReactsTo<RetireRecoverySpace, RemoveRecoverySpace<T, P, SentStateOf<T, P>, LossStateOf<T, P>>>,
             ],
         >,
     ];
