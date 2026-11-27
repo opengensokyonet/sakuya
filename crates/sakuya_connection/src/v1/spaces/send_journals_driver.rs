@@ -20,7 +20,16 @@ use crate::{
 
 use super::{SendJournalsOf, driver::live_spaces};
 
+/// The driver's logical-path send journals.
 pub struct PathSendJournals<J>(pub(in crate::v1) J);
+
+#[cfg(feature = "test-util")]
+impl<J> PathSendJournals<J> {
+    /// Borrow the journals for constructing a test flight.
+    pub fn journals_mut(&mut self) -> &mut J {
+        &mut self.0
+    }
+}
 
 pub(in crate::v1) type PathSendJournalsOf<T, P> = PathSendJournals<SendJournalsOf<T, P>>;
 

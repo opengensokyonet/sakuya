@@ -794,3 +794,7 @@ mod zero_rtt_retirement;
 #[cfg(feature = "test-util")]
 #[path = "driver_recovery/peer_timers.rs"]
 mod peer_timers;
+
+#[cfg(feature = "test-util")]
+#[path = "driver_recovery/native_ack.rs"]
+mod native_ack;

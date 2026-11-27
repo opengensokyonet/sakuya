@@ -27,7 +27,7 @@ type Rtt<T, P> = RecoveryRtt<RttOf<T, P>>;
 type LogicalKey<P> = At<PacketNumbers, OwnKey<PathKey<P>>>;
 type LinkKey<T> = At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>;
 
-pub(super) type CongestionNeeds<T, P> = HList![
+pub(in crate::v1) type CongestionNeeds<T, P> = HList![
     Mut<Factory<T, P>>,
     LogicalKey<P>,
     LinkKey<T>,
@@ -63,7 +63,7 @@ type RecoveryMember<'a, T, P> = HList![
 ];
 
 /// Lend the named link path's access, with all other recovery layers read only.
-pub(super) fn lend_congestion<'v, T, P, R>(
+pub(in crate::v1) fn lend_congestion<'v, T, P, R>(
     factory: &mut Factory<T, P>,
     path: &PathKey<P>,
     link: &LinkIdOf<T>,

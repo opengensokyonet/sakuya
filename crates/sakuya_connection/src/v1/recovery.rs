@@ -17,7 +17,7 @@
 //! [`LendCongestion`]: the fixed code takes the factory and this link
 //! path's part, gives the other link paths read only as
 //! [`OtherCongestionParts`], and uses what is lent.
-mod congestion_driver;
+pub(super) mod congestion_driver;
 pub(super) mod driver;
 pub(super) mod feedback_driver;
 pub use feedback_driver::{LostPacketContents, PacketContentsLost, ReturnFrameLosses};
