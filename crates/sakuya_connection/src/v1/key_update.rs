@@ -257,6 +257,24 @@ where
     V: GetAt<OneRttKeys<B, I>, Io> + GetAt<KeyPhaseNumbers, Ikp>,
 {
     let numbers = *lineage.get::<KeyPhaseNumbers, Ikp>();
+    let confirms = ack_confirms_send(
+        lineage.get::<OneRttKeys<B, I>, Io>(),
+        &numbers,
+        opened_with,
+        largest,
+    )?;
+    if confirms && let OneRttKeys::Live(keys) = &mut *lineage.get_mut::<OneRttKeys<B, I>, Io>() {
+        keys.send_confirmed(at);
+    }
+    Ok(())
+}
+
+pub(super) fn ack_confirms_send<B: CryptoBackend, I: Copy>(
+    keys: &OneRttKeys<B, I>,
+    numbers: &KeyPhaseNumbers,
+    opened_with: u64,
+    largest: PacketNumber,
+) -> Result<bool, AckWithOldKeysError> {
     if let Some(lowest_newer) = numbers.lowest_sent_after(opened_with)
         && largest >= lowest_newer
     {
@@ -266,16 +284,12 @@ where
         }
         .fail();
     }
-    let confirms = match lineage.get::<OneRttKeys<B, I>, Io>() {
+    Ok(match keys {
         OneRttKeys::Live(keys) if keys.send_confirmed_at().is_none() => numbers
             .lowest_sent(keys.send().generation().generation())
             .is_some_and(|lowest| largest >= lowest),
         _ => false,
-    };
-    if confirms && let OneRttKeys::Live(keys) = &mut *lineage.get_mut::<OneRttKeys<B, I>, Io>() {
-        keys.send_confirmed(at);
-    }
-    Ok(())
+    })
 }
 
 /// The packet numbered `number` was opened with the next receiving

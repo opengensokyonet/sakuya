@@ -84,6 +84,9 @@ use snafu::{ResultExt as _, ensure};
 
 mod error;
 pub use error::AckError;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod driver;
 use error::{
     AckWithOldKeysSnafu, RejectedZeroRttPacketAcknowledgedSnafu, UnsentPacketAcknowledgedSnafu,
 };
@@ -266,28 +269,10 @@ where
         // logical path was built, and no packet of it is processed
         return Ok(());
     };
-    ensure!(
-        largest < next,
-        UnsentPacketAcknowledgedSnafu {
-            space,
-            largest,
-            next,
-            ecn_counts: frame.ecn_counts().is_some(),
-        }
-    );
-    // a server that rejected 0-RTT processed none of its packets (RFC 9001
-    // §4.6.2); they are the lowest numbers of the Application Data space
-    if space == PacketNumberSpaceKind::ApplicationData {
+    check_acknowledged_ranges(frame, space, next, &ranges, || {
         let hlist_pat![_, _, _, rejection] = (*lineage).read_each::<AckReads<L>, Ir>();
-        let rejected = ranges.iter().find_map(|range| rejection.rejected_in(range));
-        if let Some(acknowledged) = rejected {
-            return RejectedZeroRttPacketAcknowledgedSnafu {
-                acknowledged,
-                ecn_counts: frame.ecn_counts().is_some(),
-            }
-            .fail();
-        }
-    }
+        rejection
+    })?;
     // the frames of the Application Data space come in 1-RTT packets only:
     // a 0-RTT packet carries no ACK frame (RFC 9000 §12.4)
     if let Some(opened_with) = packet.key_generation() {
@@ -655,6 +640,38 @@ where
         *slot = journals;
     }
     lineage.publish(Happened::<AckReceived>::new());
+    Ok(())
+}
+
+fn check_acknowledged_ranges<'a>(
+    frame: &AckFrame,
+    space: PacketNumberSpaceKind,
+    next: PacketNumber,
+    ranges: &[RangeInclusive<PacketNumber>],
+    rejection: impl FnOnce() -> &'a ZeroRttRejection,
+) -> Result<(), AckError> {
+    let largest = frame.largest_acknowledged().get();
+    let ecn_counts = frame.ecn_counts().is_some();
+    ensure!(
+        largest < next,
+        UnsentPacketAcknowledgedSnafu {
+            space,
+            largest,
+            next,
+            ecn_counts
+        }
+    );
+    // A server that rejected 0-RTT processed none of its packets.
+    if space == PacketNumberSpaceKind::ApplicationData {
+        let rejection = rejection();
+        if let Some(acknowledged) = ranges.iter().find_map(|range| rejection.rejected_in(range)) {
+            return RejectedZeroRttPacketAcknowledgedSnafu {
+                acknowledged,
+                ecn_counts,
+            }
+            .fail();
+        }
+    }
     Ok(())
 }
 
