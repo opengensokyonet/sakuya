@@ -45,6 +45,9 @@ use crate::{
     write::{ClassOfSource, OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 
+#[doc(hidden)]
+pub mod driver;
+
 /// What writes one kind of content into packets, and takes back what comes
 /// of it.
 pub trait FrameSource {
@@ -306,9 +309,8 @@ where
         P: PacketPosition,
     {
         match item {
-            Coproduct::Inl(item) => K::find(lineage, now)
-                .supply::<_, _, Ix>(item, packet.into_source_class(fill))
-                .into_class_of_source(fill),
+            Coproduct::Inl(item) => driver::PacketForFrameSource::new(packet, fill)
+                .supply::<_, Ix>(&mut K::find(lineage, now), item),
             Coproduct::Inr(rest) => Ks::supply(lineage, now, rest, packet, fill),
         }
     }

@@ -1172,7 +1172,7 @@ where
     fn supply<W, P, Idx>(
         &mut self,
         level: CryptoLevel,
-        mut packet: OpenPacket<W, InFlightClass, P>,
+        packet: OpenPacket<W, InFlightClass, P>,
     ) -> Supplied<W, InFlightClass, P>
     where
         W: PacketWriting,
@@ -1181,8 +1181,7 @@ where
     {
         self.lineage
             .get_mut::<CryptoSender<B>, Is>()
-            .write_frames(level, &mut packet);
-        Supplied::Open(packet)
+            .supply::<W, P, Idx>(level, packet)
     }
 
     fn delivered(&mut self, _: PacketNumberSpaceKind, summary: CryptoSummary) {
@@ -1202,6 +1201,36 @@ where
     }
 
     /// A CRYPTO intent is the driver's content, which no strategy ends.
+    fn unfulfilled(&mut self, _: CryptoLevel, _: Unfulfilled) {}
+}
+
+impl<B: CryptoSendBuffer> FrameSource for CryptoSender<B> {
+    type Summary = CryptoSummary;
+    type Class = InFlightClass;
+    type Item<'a> = CryptoLevel;
+
+    fn supply<W, P, Idx>(
+        &mut self,
+        level: CryptoLevel,
+        mut packet: OpenPacket<W, InFlightClass, P>,
+    ) -> Supplied<W, InFlightClass, P>
+    where
+        W: PacketWriting,
+        SummaryOf<W>: InjectSummary<CryptoSummary, Idx>,
+        P: PacketPosition,
+    {
+        self.write_frames::<W, P, Idx>(level, &mut packet);
+        Supplied::Open(packet)
+    }
+
+    fn delivered(&mut self, _: PacketNumberSpaceKind, summary: CryptoSummary) {
+        self.acknowledged(summary.level, summary.offset, summary.len);
+    }
+
+    fn lost(&mut self, _: PacketNumberSpaceKind, summary: &CryptoSummary) {
+        self.lost(summary.level, summary.offset, summary.len);
+    }
+
     fn unfulfilled(&mut self, _: CryptoLevel, _: Unfulfilled) {}
 }
 

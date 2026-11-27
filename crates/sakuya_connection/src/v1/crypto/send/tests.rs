@@ -15,8 +15,10 @@ use crate::v1::{
     aead_usage::AeadUsage,
     datagram_batch::tests::{Accounts, Batch, one_rtt_keys},
     feedback::FeedbackSummary,
+    packet_writer::FILL_TOKEN,
     receive::open_one_rtt,
 };
+use crate::{frame_source::driver::PacketForFrameSource, write::ClassOfSource};
 
 fn v(value: u64) -> VarInt {
     VarInt::try_from(value).unwrap()
@@ -164,8 +166,10 @@ fn crypto_frames_written(
                 None,
             )
             .unwrap();
-        let mut open = packet.open::<InFlightClass>();
-        wrote = sender.write_frames(level, &mut open);
+        let open = packet.open::<ClassOfSource>();
+        let before = open.buffer_len();
+        let supplied = PacketForFrameSource::new(open, &FILL_TOKEN).supply(sender, level);
+        wrote = supplied.buffer_len() > before;
     }
     let summaries = journals
         .take_link_path(&())
