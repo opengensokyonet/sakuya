@@ -1,9 +1,13 @@
 //! Create and end a planner with its link path in the driver.
 
-use core::marker::PhantomData;
+use core::{
+    marker::PhantomData,
+    task::{Context, Poll},
+};
 
 use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
+    capability::{EachPiece, PieceList, PiecesOf},
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
     need::{At, AtTarget, Cap, ExactlyOne, Mut, OwnKey, Plus, Pos, Ref, View},
@@ -15,13 +19,21 @@ use crate::{
     kind,
     part::DriverPart,
     role::{LinkPathRole, LinkPathRoleChanged},
-    send_strategy::{LinkPathSendPlanner, SendStrategy, SendStrategyTypes},
+    send_strategy::{
+        DatagramLimits, DriverContent, LinkPathSendPlanner, Observe, PacketOverheads,
+        PlannedDatagram, SendStrategy, SendStrategyTypes,
+    },
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
-    v1::{Choices, DriverConnectionArgs, Part, SendTypes, spaces::driver::PacketNumbers},
+    v1::{
+        Choices, DriverConnectionArgs, Part,
+        send::{SendTypes, pending_driver::DriverContents},
+        spaces::driver::PacketNumbers,
+    },
 };
 
 use super::{
-    HostSendStrategyTypes, LinkPathPlanner, LinkPathSendPlannerOf, SendStrategyCore, SendStrategyOf,
+    HostSendStrategyTypes, LinkPathPlanner, LinkPathSendPlannerOf, PublisherOf, SendStrategyCore,
+    SendStrategyOf, SendStrategyPublisher,
 };
 
 mod number {
@@ -55,6 +67,43 @@ type Core<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;
 /// The planner of the choices and protocol parts, as the driver holds it.
 pub type DriverLinkPathPlannerOf<T, P> =
     DriverLinkPathPlanner<LinkPathSendPlannerOf<T, P>, Intents<T, P>>;
+
+/// A datagram plan lent by this connection's planner and strategy core.
+pub type DatagramPlanOf<'a, T, P> =
+    <LinkPathSendPlannerOf<T, P> as LinkPathSendPlanner<SendTypes<T, P>>>::Plan<'a>;
+
+/// Gather the driver's pending frames and ask this link path for a plan.
+/// The plan borrows the planner and core. The component reads and the
+/// publisher used for planning are released before the plan is filled.
+pub fn poll_datagram_plan<'a, T, P, Q>(
+    planner: &'a mut DriverLinkPathPlannerOf<T, P>,
+    core: &'a mut Core<T, P>,
+    publisher: &mut SendStrategyPublisher<PublisherOf<T, P>>,
+    mut pieces: PiecesOf<'_, Q, DriverContents>,
+    limits: DatagramLimits,
+    overheads: PacketOverheads,
+    cx: &mut Context<'_>,
+) -> Poll<PlannedDatagram<DatagramPlanOf<'a, T, P>>>
+where
+    T: Choices,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    LinkPathSendPlannerOf<T, P>: Observe<DatagramLimits> + Observe<PacketOverheads>,
+    Q: PieceList<DriverContents>,
+    for<'p> PiecesOf<'p, Q, DriverContents>:
+        EachPiece<DriverContents, DriverContent<Intents<T, P>>>,
+{
+    let Some(planner) = planner.0.as_mut() else {
+        return Poll::Pending;
+    };
+    let Some(core) = core.strategy_mut() else {
+        planner.keep_waker(cx.waker());
+        return Poll::Pending;
+    };
+    planner.observe_conditions(limits, overheads);
+    let (planner, content) = planner.planner_and_driver_content();
+    pieces.each_piece(content);
+    planner.poll_plan(core, publisher.publisher_mut(), content, cx)
+}
 
 /// The intents which a link path returned as ended after a change or removal.
 pub struct SendIntentsUnfulfilled<T, P>(PhantomData<fn() -> (T, P)>);

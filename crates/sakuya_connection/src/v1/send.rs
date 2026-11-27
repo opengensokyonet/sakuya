@@ -54,17 +54,13 @@ use super::{
     },
 };
 use crate::v1::{
-    AckObligationOf, CryptoSendBufferOf, DestinationConnectionIdsOf,
-    LocalConnectionIdRegistrationOf, LocalConnectionIdsOf,
+    AckObligationOf, CryptoSendBufferOf, DestinationConnectionIdsOf, LocalConnectionIdsOf,
 };
 use crate::{
-    clock::{InstantOf, LinkIdOf},
+    clock::InstantOf,
     component::{ArgsOf, Build, ParentsOf, PassiveDataComponent},
     component_event::Happened,
-    connection_id::{
-        DestinationConnectionIdStrategy,
-        local::{LocalConnectionIdStrategy, NewConnectionIdIntent, NewConnectionIdSummary},
-    },
+    connection_id::local::{NewConnectionIdIntent, NewConnectionIdSummary},
     error::ConnectionErrorsOf,
     feedback::InjectSummary,
     frame_source::{
@@ -74,14 +70,17 @@ use crate::{
     },
     layer,
     send_strategy::{
-        CloseResendFacts, DriverContent, FrameSourceSet, MinimumLengths, PlannedPacketKind,
-        SendIntent, SendIntentPart, SendIntentsOf, SendStrategyTypes,
+        DriverContent, FrameSourceSet, MinimumLengths, PlannedPacketKind, SendIntent,
+        SendIntentPart, SendIntentsOf, SendStrategyTypes,
         ranked::{RankedIntent, SendPriority, SendRank},
     },
     share::{LineagePartList, LinkPathIdentifierOf, LogicalPathKeys},
     take::{ComponentMut, GetAt, Lineage},
     write::{OpenPacket, PacketPosition, PacketWriting, PaddingFrames, SummaryOf, Supplied},
 };
+
+#[doc(hidden)]
+pub mod pending_driver;
 
 /// The exponent the ACK Delay of this endpoint's ACK frames is encoded
 /// with: the default, as this endpoint does not send the
@@ -1378,13 +1377,6 @@ where
 
 // ---- what the driver's components of version 1 have to send ----
 
-/// The encryption levels that carry CRYPTO frames, in their order.
-const CRYPTO_LEVELS: [CryptoLevel; 3] = [
-    CryptoLevel::Initial,
-    CryptoLevel::Handshake,
-    CryptoLevel::OneRtt,
-];
-
 /// Version 1's own components say what they have to send: for each packet
 /// number space where its ACK obligation says an ACK frame is due now, the
 /// shortest ACK frame its receive journals give, and where it only wants
@@ -1423,80 +1415,20 @@ where
         out: &mut DriverContent<J>,
         inject: impl Fn(SendIntents) -> J,
     ) {
-        let obligations = lineage.get::<AckObligationsOf<T>, Ia>();
-        let journals = lineage.get::<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>();
-        for space in PacketNumberSpaceKind::ALL {
-            let Some(obligation) = obligations.get(space) else {
-                continue;
-            };
-            let make = if obligation.due() == AckDue::Now {
-                AckIntent::new
-            } else if obligation.wants_piggyback() {
-                AckIntent::piggyback
-            } else {
-                continue;
-            };
-            if let Some(shortest) = journals.get(space).and_then(shortest_ack_frame) {
-                out.intents
-                    .push(inject(Coproduct::inject(make(space, shortest))));
-            }
+        pending_driver::PendingFrames::<T> {
+            obligations: lineage.get::<AckObligationsOf<T>, Ia>(),
+            journals: lineage.get::<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>(),
+            crypto: lineage.get::<CryptoSender<CryptoSendBufferOf<T>>, Is>(),
+            side: lineage.get::<<T::Side as Side>::Own, Io>(),
+            new_tokens: lineage.get::<<T::Side as StateSide>::NewTokens, Int>(),
+            ids: lineage.get::<ConnectionIdsOf<T>, Ic>(),
+            probe_pings: lineage.get::<PendingProbePings, Ipp>(),
+            path_response: lineage.get::<PendingPathResponse, Ipr>(),
+            pmtu_probe: lineage.get::<PendingPmtuProbe, Ipm>(),
+            validation: lineage.get::<PathValidationOf<T>, Ipv>(),
+            close: lineage.get::<ClosePacket, Icp>(),
         }
-        for space in lineage.get::<PendingProbePings, Ipp>().spaces() {
-            out.intents
-                .push(inject(Coproduct::inject(ProbePingIntent::new(space))));
-        }
-        let ids = lineage.get::<ConnectionIdsOf<T>, Ic>();
-        for retirement in DestinationConnectionIdStrategy::<
-            LinkIdOf<T>,
-            InstantOf<T>,
-            crate::v1::connection_ids::ResetTokenRegistrarOf<T>,
-        >::waiting_retirements(ids.destination())
-        {
-            out.intents.push(inject(Coproduct::inject(retirement)));
-        }
-        if <T::Side as Side>::handshake_done_waiting(lineage.get::<<T::Side as Side>::Own, Io>()) {
-            out.intents
-                .push(inject(Coproduct::inject(HandshakeDoneIntent)));
-        }
-        if let Some(tokens) = <T::Side as StateSide>::new_token_waiting(
-            lineage.get::<<T::Side as StateSide>::NewTokens, Int>(),
-        ) {
-            out.intents.push(inject(Coproduct::inject(tokens)));
-        }
-        let sender = lineage.get::<CryptoSender<CryptoSendBufferOf<T>>, Is>();
-        for level in CRYPTO_LEVELS {
-            if let Some(first_unsent) = sender.first_unsent(level) {
-                out.intents.push(inject(Coproduct::inject(CryptoIntent::new(
-                    level,
-                    first_unsent,
-                ))));
-            }
-        }
-        for disclosure in LocalConnectionIdStrategy::<
-            LinkIdOf<T>,
-            InstantOf<T>,
-            LocalConnectionIdRegistrationOf<T>,
-        >::waiting_disclosures(ids.local_strategy())
-        {
-            out.intents.push(inject(Coproduct::inject(disclosure)));
-        }
-        if let Some(data) = lineage.get::<PendingPathResponse, Ipr>().data() {
-            out.intents
-                .push(inject(Coproduct::inject(PathResponseIntent::new(data))));
-        }
-        if let Some(size) = lineage.get::<PendingPmtuProbe, Ipm>().size() {
-            out.intents
-                .push(inject(Coproduct::inject(PmtuProbeIntent::new(size))));
-        }
-        if lineage.get::<PathValidationOf<T>, Ipv>().is_due() {
-            out.intents
-                .push(inject(Coproduct::inject(PathChallengeIntent)));
-        }
-        if let Some(sealed) = lineage.get::<ClosePacket, Icp>().sealed() {
-            out.close = Some(CloseResendFacts {
-                datagrams_received: sealed.datagrams_received(),
-            });
-        }
+        .gather(out, inject);
     }
 }
 

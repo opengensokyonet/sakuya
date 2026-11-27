@@ -1,6 +1,7 @@
 //! Write the first ClientHello through the native driver.
 
 use frunk_core::{
+    coproduct::Coproduct,
     hlist,
     hlist::Selector,
     hlist_pat,
@@ -8,14 +9,24 @@ use frunk_core::{
 };
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
+    capability::{Contributed, PartContribution},
     driver::Driver,
     id::Numbered,
-    need::{Cap, Mut, Plus, Ref},
+    need::{Cap, Mut, Plus, Ref, Requests},
+    request::NodeRequest,
     structure::{KeyAddress, Share},
 };
 use sakuya_connection::{
-    kind::{Connection, ConnectionPriority, Established},
-    part::{ConnectionPart, DriverPartsOf},
+    kind::{
+        Connection, ConnectionPriority, ConnectionRequest, Established, LinkPath, LinkPathStart,
+        LogicalPath,
+    },
+    part::{ConnectionPart, DriverPart, DriverPartsOf},
+    send_strategy::{
+        DatagramFillPlan, DatagramLimits, PacketOverheads, PlannedDatagram, PlannedPacketKind,
+        SendStrategyTypes,
+    },
+    share::SoleLogicalPath,
     start::PartStart,
     v1::{
         CloseCauseOf,
@@ -25,6 +36,14 @@ use sakuya_connection::{
         crypto::{CryptoLevelMoveError, CryptoReceiver, send::CryptoSender},
         keys::HandshakeKeys,
         parameters::{LocalTransportParameters, NoParameters},
+        send::{
+            CryptoIntent, SendTypes,
+            pending_driver::{DriverContents, GatherDriverContent},
+        },
+        send_planning::{
+            DriverLinkPathPlannerOf, PublisherOf, SendStrategyCore, SendStrategyOf,
+            SendStrategyPublisher, poll_datagram_plan,
+        },
         state_choices::{CryptoReceiveBufferOf, CryptoSendBufferOf},
     },
 };
@@ -86,9 +105,17 @@ impl<L> ConnectionPart<ClientChoices, ProtocolParts, L> for watch::Part {
     type Shares = HList![Share<Root, HNil, HList![ClientHandshake]>];
 }
 
+type Contributions = HList![
+    PartContribution<
+        DriverPart<v1::Part, ClientChoices, ProtocolParts>,
+        DriverContents,
+        GatherDriverContent<ClientChoices, ProtocolParts, Here>,
+    >
+];
+
 struct ClientHelloChoices;
 nitori_driver::composition!(
-    impl for ClientHelloChoices: Root, DriverParts, TestClock, ConnectionPriority
+    impl for ClientHelloChoices: Root, DriverParts, TestClock, ConnectionPriority, Contributions
 );
 
 fn client_driver() -> Driver<ClientHelloChoices> {
@@ -157,6 +184,84 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
         driver.operate::<Layer, HNil, _, _, _>(&layer, |_| ()),
         Ok(None)
     );
+
+    type Path = LogicalPath<ClientChoices, ProtocolParts>;
+    type LinkNode = LinkPath<ClientChoices, ProtocolParts>;
+    let link = link();
+    let link_path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        SoleLogicalPath,
+        KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
+    );
+    driver
+        .operate::<Root, HList![Requests<NodeRequest<Root, Root>>], _, _, _>(
+            &KeyAddress::here(),
+            |hlist_pat![requests]| {
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                ));
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AddLinkPath {
+                        path: SoleLogicalPath,
+                        link: link.clone(),
+                        start: LinkPathStart {
+                            link: Some(TestLink(link)),
+                            role: LinkPathRole::Active,
+                            peer_switched_local_id: false,
+                        },
+                    },
+                ));
+            },
+        )
+        .unwrap()
+        .unwrap();
+
+    type PlannerNeeds = HList![
+        Mut<DriverLinkPathPlannerOf<ClientChoices, ProtocolParts>>,
+        Mut<SendStrategyCore<SendStrategyOf<ClientChoices, ProtocolParts>>>,
+        Mut<SendStrategyPublisher<PublisherOf<ClientChoices, ProtocolParts>>>,
+        Contributed<DriverContents, ClientHelloChoices>,
+    ];
+    driver
+        .operate::<LinkNode, PlannerNeeds, _, _, _>(
+            &link_path,
+            |hlist_pat![planner, core, publisher, contents]| {
+                let limits = DatagramLimits {
+                    link_ceiling: Some(1200),
+                    peer_max_udp_payload: 1200,
+                    pmtu_conclusion: 1200,
+                    anti_amplification_credit: None,
+                    congestion_window_left: 1200,
+                    pacing_allowance: 1200,
+                    pacing_release_pending: false,
+                    probe_permits: 0,
+                };
+                let overheads = PacketOverheads {
+                    initial: Some(64),
+                    expands_every_initial: true,
+                    ..PacketOverheads::default()
+                };
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                let Poll::Ready(PlannedDatagram::Fill(plan)) =
+                    poll_datagram_plan::<ClientChoices, ProtocolParts, ClientHelloChoices>(
+                        planner, core, publisher, contents, limits, overheads, &mut cx,
+                    )
+                else {
+                    panic!("ClientHello should make an Initial datagram ready");
+                };
+                let first = plan.leading_content().expect("the plan has a first frame");
+                assert_eq!(first.packet, PlannedPacketKind::Initial);
+                type Types = SendTypes<ClientChoices, ProtocolParts>;
+                let crypto = Coproduct::Inl(Coproduct::inject(CryptoIntent::new(
+                    CryptoLevel::Initial,
+                    VarInt::ZERO,
+                )));
+                assert!(first.source == Types::frame_source(&crypto));
+            },
+        )
+        .unwrap()
+        .expect("the active link path exists");
 }
 
 #[test]

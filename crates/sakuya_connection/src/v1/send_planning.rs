@@ -99,6 +99,8 @@ use crate::{
 pub(super) mod core_driver;
 pub(super) mod driver;
 pub(super) mod link_path_driver;
+#[doc(hidden)]
+pub use link_path_driver::{DatagramPlanOf, DriverLinkPathPlannerOf, poll_datagram_plan};
 
 /// The core of the send strategy of the choices `T` and the list of parts
 /// `L`.
