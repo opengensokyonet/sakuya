@@ -7,31 +7,36 @@ use nitori_driver::{
     capability::{Contributed, DispatchSum, PieceList, PiecesOf},
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
-    need::{Cap, Mut, Plus, Pos, View},
-    react::{Reaction, ReactionPoint},
+    need::{At, Cap, Clock, Mut, OneAtATime, OwnKey, Plus, Pos, Ref, Under, View},
+    react::{NodeEnding, Reaction, ReactionPoint},
 };
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
-    packet_number_space::PacketNumberSpaceKind, pmtu::PmtuPolicy, send_journals::SendJournals,
+    factory::LendCongestion,
+    packet_number_space::PacketNumberSpaceKind,
+    pmtu::PmtuPolicy,
+    send_journals::{SendJournals, SentPacketState},
 };
 
 use crate::{
-    clock::InstantOf,
+    clock::{ConnectionChoices, InstantOf, LinkIdOf},
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback},
     kind,
     part::{DriverPart, ProtocolContributions},
-    share::LogicalPathKeys,
+    share::{LogicalPathKeys, PathKey},
     v1::{
         Choices, DriverConnectionArgs, Part,
         component_events::{PacketsLost, PmtuConcluded, ProbePingsChanged},
         ecn::LinkPathEcnState,
+        loss_detection::driver::RecoveryLossDetection,
         send::PendingProbePings,
-        spaces::send_journals_driver::PathSendJournalsOf,
+        spaces::{driver::PacketNumbers, send_journals_driver::PathSendJournalsOf},
     },
 };
 
 use super::{
-    PmtuOf,
+    CongestionPartOf, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
+    driver::RecoveryRtt,
     pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu},
     timeout_driver::{ProbePlan, ProbeRequested, TimedLosses, TimedPacketsLost},
 };
@@ -124,6 +129,85 @@ where
 }
 
 pub struct ReturnTimedLosses<T, P>(PhantomData<fn() -> (T, P)>);
+
+pub struct ReturnEndingLink<T, P>(PhantomData<fn() -> (T, P)>);
+
+type EndingLink<T, P> = HList![
+    At<PacketNumbers, OwnKey<PathKey<P>>>, OwnKey<LinkIdOf<T>>,
+    Mut<PathSendJournalsOf<T, P>>, Clock<<T as ConnectionChoices>::Clock>, Cap<PacketContentsLost<T, P>>,
+];
+type EcnOwners<T, P> = Under<
+    PacketNumbers,
+    OneAtATime<
+        At<
+            RecoveryRtt<RttOf<T, P>>,
+            HList![
+                Ref<RecoveryLossDetection<T, P>>,
+                Mut<LinkPathEcnState<InstantOf<T>>>
+            ],
+        >,
+    >,
+>;
+
+impl<T, P> Reaction<NodeEnding<kind::LinkPath<T, P>>> for ReturnEndingLink<T, P>
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + FeedbackSummariesOf + 'static,
+    FeedbackSummaryOf<T, P>: 'static,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    type Needs = Plus<HList![EndingLink<T, P>, EcnOwners<T, P>]>;
+
+    fn run<I: Pos>(mut needs: View<'_, Self::Needs, I>, _: ()) {
+        let marked = {
+            let hlist_pat![path, over, journals, clock, mut report] =
+                needs.take::<EndingLink<T, P>, _>();
+            let identifier = P::link_path_identifier(&path, &over);
+            let at = clock.now();
+            let mut marked = Vec::new();
+            for (space, journals) in journals.0.iter_mut() {
+                let mut numbers = Vec::new();
+                for record in journals.take_link_path(&identifier) {
+                    if record.ecn != EcnMarking::NotEct
+                        && matches!(record.state, SentPacketState::Sent(_))
+                    {
+                        numbers.push(record.number);
+                    }
+                    if !record.content_handed_back {
+                        report.fire(LostPacketContents {
+                            at,
+                            space,
+                            summaries: &record.summaries,
+                        });
+                    }
+                }
+                if !numbers.is_empty() {
+                    numbers.sort_unstable();
+                    marked.push((space, numbers));
+                }
+            }
+            marked
+        };
+        if marked.is_empty() {
+            return;
+        }
+        // A moved recovery layer can still have ECN credit for these packets.
+        needs
+            .take::<EcnOwners<T, P>, _>()
+            .for_each_mut(|_, hlist_pat![detections, ecn]| {
+                for (space, numbers) in &marked {
+                    if let Some(detection) = detections.0.get(*space) {
+                        let kept = detection
+                            .outstanding()
+                            .filter(|packet| numbers.binary_search(&packet.number).is_ok())
+                            .count();
+                        ecn.on_link_path_ended(*space, u64::try_from(kept).unwrap_or(u64::MAX));
+                    }
+                }
+            });
+    }
+}
 
 type Transfer<T, P> = HList![
     Mut<PathSendJournalsOf<T, P>>,

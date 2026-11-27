@@ -113,7 +113,7 @@ use super::{
         CongestionPartOf, LinkPathCongestionState, LossStateOf, OthersOf, RecoveryFactoryOf,
         SentStateOf,
         driver::{BuildRecovery, ConnectionRecoveryFactory},
-        feedback_driver::{PrepareProbeDatagrams, ReturnTimedLosses},
+        feedback_driver::{PrepareProbeDatagrams, ReturnEndingLink, ReturnTimedLosses},
         pacing_driver::{CongestionDeadlineChanged, CongestionTimer, RefreshCongestionTimer},
         pmtu_driver::{PmtuDeadlineChanged, StartPmtuTimer},
         retirement_driver::{RemoveRecoverySpace, RetireRecoverySpace},
@@ -221,6 +221,7 @@ where
             HNil,
             HList![
                 ReactsTo<NodeStarted<kind::Connection<T, P>>, ConfigurePreferredAddress<T, P>>,
+                ReactsTo<NodeEnding<kind::LinkPath<T, P>>, ReturnEndingLink<T, P>>,
                 ReactsTo<NodeEnding<kind::LinkPath<T, P>>, kind::ReleaseLinkEntry<T, P>>,
                 ReactsTo<IdleDeadlineChanged, RefreshIdleTimeout<T>>,
                 ReactsTo<OneRttGenerationChanged, UpdateKeyRetirement<T, P>>,

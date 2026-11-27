@@ -8,6 +8,7 @@ use sakuya_connection::{
     dispatch::{DispatchFacts, ReceivedProtection},
     feedback::{FrameFeedback, InjectSummary, SummaryFeedback},
     frame_source::FrameSourceKinds,
+    kind::LogicalPathRequest,
     part::DriverPart,
     send_strategy::SendIntentPart,
     v1::{
@@ -151,19 +152,24 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     type Congestion = LinkPathCongestionState<Duration>;
     const BYTES: usize = 1200;
     let sent_at = ms(1);
-    let recoveries = links.each_ref().map(|link| {
-        let number = driver
+    let record_packet = |driver: &mut Driver<AckChoices>, link: &common::TestLinkId, at| {
+        driver
             .operate::<Path, Mut<Journals>, _, _, _>(&path, |journals| {
                 let journals = journals.journals_mut().get_mut(Initial).unwrap();
                 let mut attempt = journals.start_attempt(link.clone());
                 let number = attempt.packet_number();
                 attempt.record_frame(InjectSummary::inject_summary(ProbePingSummary), true, true);
                 let sealed = attempt.seal(BYTES, false, EcnMarking::NotEct).unwrap();
-                journals.sent(sealed, sent_at);
+                if let Some(at) = at {
+                    journals.sent(sealed, at);
+                }
                 number
             })
             .unwrap()
-            .unwrap();
+            .unwrap()
+    };
+    let recoveries = links.each_ref().map(|link| {
+        let number = record_packet(&mut driver, link, Some(sent_at));
         let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
             SoleLogicalPath,
             KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
@@ -255,4 +261,37 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     ack(&mut driver, first).unwrap();
     assert_eq!(observe(&mut driver), (Some(first), [0, BYTES]));
     DELIVERED.with_borrow(|delivered| assert_eq!(delivered, &[(received_at, Initial)]));
+
+    // Leave sent and sealed packets on the first path and the original
+    // sent packet on the second. End only the first path through the driver.
+    let _ = record_packet(&mut driver, &links[0], Some(received_at));
+    let _ = record_packet(&mut driver, &links[0], None);
+    advance_to(ms(16));
+    driver
+        .operate::<Path, Requests<NodeRequest<Root, Path>>, _, _, _>(&path, |requests| {
+            requests.push(NodeRequest::new(
+                path.clone(),
+                LogicalPathRequest::EndLinkPath(links[0].clone()),
+            ));
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        driver.operate::<RecoveryNode, Ref<Congestion>, _, _, _>(&recoveries[0].0, |congestion| {
+            congestion.bytes_in_flight()
+        },),
+        Ok(None)
+    );
+
+    driver
+        .operate::<Path, Mut<Journals>, _, _, _>(&path, |journals| {
+            let journals = journals.journals_mut().get_mut(Initial).unwrap();
+            assert!(journals.take_link_path(&links[0]).next().is_none());
+        })
+        .unwrap()
+        .unwrap();
+    ack(&mut driver, recoveries[1].1).unwrap();
+    DELIVERED.with_borrow(|delivered| {
+        assert_eq!(delivered, &[(received_at, Initial), (received_at, Initial)]);
+    });
 }
