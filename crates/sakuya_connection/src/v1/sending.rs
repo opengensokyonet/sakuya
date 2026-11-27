@@ -125,6 +125,10 @@ use crate::role::LinkPathRoleChanged;
 use crate::v1::common_choices::{CommonSide, V1Choices};
 use crate::v1::packet_writer::FILL_TOKEN;
 use crate::v1::state_choices::{StateHostChoices, StateMakerChoices, StateSide};
+mod accepted;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod accepted_driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod conditions_driver;
@@ -132,7 +136,13 @@ mod fill_packet;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod fill_packet_driver;
+mod give_up;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod give_up_driver;
+use accepted::accept_records;
 use fill_packet::{PacketItems, fill_packet_items};
+use give_up::give_up_records;
 
 use core::{
     future::poll_fn,
@@ -1065,33 +1075,30 @@ where
     {
         let NodeLoan { lineage, others } = view.get_mut();
         let discarded = {
-            let initial = lineage.get::<InitialKeys<T::Crypto>, Ii>().send().is_none();
+            let initial = lineage.get::<InitialKeys<T::Crypto>, Ii>().send().is_some();
             let handshake = lineage
                 .get::<HandshakeKeys<T::Crypto>, Ih>()
                 .send()
-                .is_none();
+                .is_some();
             let one_rtt = lineage
                 .get::<OneRttKeys<T::Crypto, InstantOf<T>>, Io>()
                 .send()
-                .is_none();
+                .is_some();
             let zero_rtt = {
                 let (_, rest) = Take::<FillTakes<T, L>, It>::take(lineage.reborrow());
                 let (hlist_pat![_, _, zero_rtt_keys, _], _) =
                     rest.take_read::<FillReadTakes<T>, Iw>();
-                <T::Side as StateSide>::zero_rtt_send_keys(zero_rtt_keys).is_none()
+                <T::Side as StateSide>::zero_rtt_send_keys(zero_rtt_keys).is_some()
             };
-            // a 0-RTT packet goes no more once the 0-RTT keys are closed:
-            // the 1-RTT keys came in this poll (RFC 9001 §4.9.3)
-            batch.take_discarded(|datagram| {
-                (initial && datagram.initial.is_some() && !datagram.initial_goes_out())
-                    || (handshake && datagram.handshake.is_some())
-                    || (datagram.application_data.is_some()
-                        && if datagram.carries_zero_rtt() {
-                            zero_rtt
-                        } else {
-                            one_rtt
-                        })
-            })
+            discard_before_handover(
+                batch,
+                SendKeyLevels {
+                    initial,
+                    handshake,
+                    zero_rtt,
+                    one_rtt,
+                },
+            )
         };
         if !discarded.as_slice().is_empty() {
             give_up::<T, L, B, S, Ls, Ij, If, Iv, Iq, Hf, Ist, Ipp, Ima, Jx, Jr, Jm>(
@@ -2061,6 +2068,23 @@ where
 
 // ---- settling ----
 
+fn discard_before_handover<P, S>(
+    batch: &mut DatagramBatch<P, P, P, S>,
+    keys: SendKeyLevels,
+) -> std::vec::IntoIter<BatchedDatagram<P, P, P, S>> {
+    // Once 1-RTT keys come, no queued 0-RTT packet goes out (RFC 9001 §4.9.3).
+    batch.take_discarded(|datagram| {
+        (!keys.initial && datagram.initial.is_some() && !datagram.initial_goes_out())
+            || (!keys.handshake && datagram.handshake.is_some())
+            || (datagram.application_data.is_some()
+                && if datagram.carries_zero_rtt() {
+                    !keys.zero_rtt
+                } else {
+                    !keys.one_rtt
+                })
+    })
+}
+
 /// The packets `datagram` carries, with their spaces, in the order
 /// Initial, Handshake, application data.
 fn packets_of<P, C>(
@@ -2114,80 +2138,43 @@ where
     for<'x> <NodeData<T, L, layer::Recovery> as FlatMut<'x>>::Out:
         TakeEach<'x, SettleRecoveryTakes<T, L, S, Ls>, Iq>,
 {
-    let accepted: Vec<_> = accepted.collect();
-    let sent = !accepted.is_empty();
+    let mut datagrams = Some(accepted);
     let mut journals = lineage.get_mut::<SendJournalsOf<T, L>, Ij>();
-    let mut ack_eliciting = false;
-    let mut retired = Vec::new();
-    let mut marked_sent = Vec::new();
-    let mut mark = Some(
-        |mut detections: Option<
-            &mut PacketNumberSpaces<LossDetectionState<InstantOf<T>, S, Ls>>,
-        >,
-         mut ecn: Option<&mut LinkPathEcnState<InstantOf<T>>>| {
-            for datagram in accepted {
-                let zero_rtt = zero_rtt_rejected && datagram.carries_zero_rtt();
-                for (space, packet) in packets_of(datagram) {
-                    let journals = journals
-                        .get_mut(space)
-                        .filter(|_| !(zero_rtt && space == PacketNumberSpaceKind::ApplicationData));
-                    let Some(journals) = journals else {
-                        retired.extend(packet.in_flight.map(removed_packet));
-                        continue;
-                    };
-                    let record = journals.sent(packet.sealed, at);
-                    ack_eliciting |= record.ack_eliciting;
-                    if record.ecn != EcnMarking::NotEct {
-                        marked_sent.push((space, record.ecn));
-                    }
-                    if let Some(detection) = detections
-                        .as_mut()
-                        .and_then(|detections| detections.get_mut(space))
-                    {
-                        detection.accept(
-                            record.number,
-                            at,
-                            record.ack_eliciting,
-                            record.pmtu_probe,
-                            packet.in_flight,
-                        );
-                        if let Some(ecn) = ecn.as_mut() {
-                            ecn.on_accepted(space, record.ecn);
-                        }
-                    }
-                }
-            }
-        },
-    );
-    let marked = others.with_own_recovery::<SettleRecoveryTakes<T, L, S, Ls>, Iq, _>(
+    let mut accepted = None;
+    others.with_own_recovery::<SettleRecoveryTakes<T, L, S, Ls>, Iq, _>(
         |hlist_pat![_, _, mut detections, _, mut ecn], _| {
-            if let Some(mark) = mark.take() {
-                mark(Some(&mut *detections), Some(&mut *ecn));
+            if let Some(datagrams) = datagrams.take() {
+                accepted = Some(accept_records(
+                    &mut journals,
+                    Some(&mut detections),
+                    Some(&mut ecn),
+                    datagrams,
+                    at,
+                    zero_rtt_rejected,
+                ));
             }
         },
     );
-    if marked.is_none()
-        && let Some(mark) = mark.take()
-    {
-        mark(None, None);
-    }
-    if !marked_sent.is_empty() {
-        let mut numbers = lineage.get_mut::<PacketNumberSpaces<PacketNumberSpaceState>, In>();
-        for (space, marking) in marked_sent {
-            if let Some(numbers) = numbers.get_mut(space) {
-                numbers.marked_sent(marking);
-            }
-        }
-    }
-    if ack_eliciting {
+    let accepted = accepted.unwrap_or_else(|| {
+        accept_records::<_, _, _, _, S, Ls>(
+            &mut journals,
+            None,
+            None,
+            datagrams.expect("without a recovery the flight is still here"),
+            at,
+            zero_rtt_rejected,
+        )
+    });
+    accepted.mark_numbers(&mut lineage.get_mut::<PacketNumberSpaces<PacketNumberSpaceState>, In>());
+    if accepted.ack_eliciting {
         lineage
             .get_mut::<IdleTimeout<InstantOf<T>>, Ie>()
             .ack_eliciting_sent(at);
     }
-    if sent {
+    if accepted.sent {
         lineage.publish(Happened::<PacketsSent>::new());
     }
-    retired
+    accepted.retired
 }
 
 /// What leaves the bytes in flight of a packet that counted with `charge`,
@@ -2272,50 +2259,42 @@ fn give_up<'v, T, L, B, S, Ls, Ij, If, Iv, Iq, Hf, Ist, Ipp, Ima, Jx, Jr, Jm>(
     // beside it; the empty journals left in their place take nothing
     // meanwhile
     let mut journals = core::mem::take(&mut *lineage.get_mut::<SendJournalsOf<T, L>, Ij>());
-    let mut removed = Vec::new();
-    let mut unsent_probes = Vec::new();
     let mut established =
         others.borrow_established_optional::<EstablishedSourceComponentsOfParts<T, L>, Ist>();
-    for datagram in datagrams {
-        let zero_rtt = datagram.carries_zero_rtt();
-        for (space, packet) in packets_of(datagram) {
-            let BatchedPacket { sealed, in_flight } = packet;
-            removed.extend(in_flight.map(removed_packet));
-            // a 0-RTT packet of a rejected 0-RTT has no record any more
-            if rejected && zero_rtt && space == PacketNumberSpaceKind::ApplicationData {
-                continue;
-            }
-            let Some(space_journals) = journals.get_mut(space) else {
-                continue;
-            };
-            let record = space_journals.send_result_unknown(sealed, retain_until(space));
-            if record.pmtu_probe {
-                unsent_probes.push(record.bytes);
-            }
+    let unaccepted = give_up_records(
+        &mut journals,
+        datagrams,
+        retain_until,
+        rejected,
+        |space, summaries| {
             LineageFeedback::<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>::lost_each(
                 lineage,
                 &mut established,
                 now,
                 space,
-                &record.summaries,
+                summaries,
             );
-        }
-    }
+        },
+    );
     // the borrow of the established layer ends before the others are lent
     // on
     drop(established);
     *lineage.get_mut::<SendJournalsOf<T, L>, Ij>() = journals;
-    if !unsent_probes.is_empty() {
+    if !unaccepted.unsent_probes.is_empty() {
         others.with_own_recovery::<SettleRecoveryTakes<T, L, S, Ls>, Iq, _>(
             |hlist_pat![_, mut state, _, mut pmtu, _], _| {
-                for size in unsent_probes {
+                for size in unaccepted.unsent_probes {
                     state.on_pmtu_probe_settled();
                     pmtu.on_probe_failed(size, PmtuProbeFailure::Unsent, now);
                 }
             },
         );
     }
-    remove_without_signal::<T, L, B, S, Ls, If, Iv, Iq, Ipp, Jx, Jr, Jm>(lineage, others, removed);
+    remove_without_signal::<T, L, B, S, Ls, If, Iv, Iq, Ipp, Jx, Jr, Jm>(
+        lineage,
+        others,
+        unaccepted.removed,
+    );
 }
 
 /// The packets `removed` leave the bytes in flight of the link path whose

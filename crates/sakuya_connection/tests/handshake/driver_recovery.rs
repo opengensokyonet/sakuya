@@ -802,3 +802,7 @@ mod native_ack;
 #[cfg(feature = "test-util")]
 #[path = "driver_recovery/send_conditions.rs"]
 mod send_conditions;
+
+#[cfg(feature = "test-util")]
+#[path = "driver_recovery/accepted_datagrams.rs"]
+mod accepted_datagrams;
