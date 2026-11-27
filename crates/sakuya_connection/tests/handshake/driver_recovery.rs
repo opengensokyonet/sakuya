@@ -810,3 +810,7 @@ mod accepted_datagrams;
 #[cfg(feature = "test-util")]
 #[path = "driver_recovery/close_roles.rs"]
 mod close_roles;
+
+#[cfg(feature = "test-util")]
+#[path = "driver_recovery/link_admission.rs"]
+mod link_admission;

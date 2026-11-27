@@ -533,6 +533,51 @@ impl<T: StateChoices> Gathered<T> {
     }
 }
 
+fn admit_path<T: StateChoices>(
+    migration: &mut ConnectionMigrationOf<T>,
+    gathered: &[Gathered<T>],
+    link: &LinkIdOf<T>,
+    destination: ConnectionId,
+    zero_length: bool,
+    disabled: bool,
+    now: InstantOf<T>,
+) -> Option<AdmittedLinkPath<LinkIdOf<T>>>
+where
+    MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
+{
+    let fallback = migration.fallback();
+    let facts: Vec<_> = gathered
+        .iter()
+        .map(|each| LinkPathFacts {
+            link: each.link.clone(),
+            role: each.role,
+            since: each.since.unwrap_or(now),
+            validation: each.validation,
+            fallback: fallback == Some(&each.link),
+        })
+        .collect();
+    let active_used = gathered
+        .iter()
+        .find(|each| each.role == LinkPathRole::Active)
+        .and_then(|each| each.used);
+    let peer_switched_local_id = !zero_length && active_used != Some(destination);
+    let cx = LinkPathAdmissionContext {
+        link,
+        link_paths: &facts,
+        local_disabled_active_migration: disabled,
+        peer_switched_local_id,
+        now,
+    };
+    Some(AdmittedLinkPath {
+        end: migration.admit(&cx)?,
+        peer_switched_local_id,
+    })
+}
+
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod native;
+
 /// `L: MigrationRules<T, H>`: the rules of connection migration, applied in
 /// a lend of a logical path of the composition's list of parts `L`, the
 /// migration policy and its records in the logical path, the roles and
@@ -697,46 +742,22 @@ where
         now: InstantOf<T>,
     ) -> Option<AdmittedLinkPath<LinkIdOf<T>>> {
         let gathered = gather::<T, L, B, Iv, Ima, Ir, Ilm, Icu, Ian, Irt>(lineage, others);
-        let fallback = lineage
-            .get::<ConnectionMigrationOf<T>, Imig>()
-            .fallback()
-            .cloned();
-        let facts: Vec<_> = gathered
-            .iter()
-            .map(|each| LinkPathFacts {
-                link: each.link.clone(),
-                role: each.role,
-                since: each.since.unwrap_or(now),
-                validation: each.validation,
-                fallback: fallback.as_ref() == Some(&each.link),
-            })
-            .collect();
         let disabled = lineage
             .get::<LocalTransportParameters<crate::v1::Part>, Ilt>()
             .sent()
             .is_some_and(|slots| {
                 Selector::<Option<DisableActiveMigration>, Ida>::get(slots).is_some()
             });
-        let active_used = gathered
-            .iter()
-            .find(|each| each.role == LinkPathRole::Active)
-            .and_then(|each| each.used);
-        let peer_switched_local_id =
-            !zero_length::<T, L, Icid>(lineage) && active_used != Some(*destination);
-        let cx = LinkPathAdmissionContext {
+        let zero_length = zero_length::<T, L, Icid>(lineage);
+        admit_path::<T>(
+            &mut *lineage.get_mut::<ConnectionMigrationOf<T>, Imig>(),
+            &gathered,
             link,
-            link_paths: &facts,
-            local_disabled_active_migration: disabled,
-            peer_switched_local_id,
+            *destination,
+            zero_length,
+            disabled,
             now,
-        };
-        let end = lineage
-            .get_mut::<ConnectionMigrationOf<T>, Imig>()
-            .admit(&cx)?;
-        Some(AdmittedLinkPath {
-            end,
-            peer_switched_local_id,
-        })
+        )
     }
 
     fn opened<'v, B: CallBundle>(

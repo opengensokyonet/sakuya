@@ -162,6 +162,15 @@ pub(in crate::v1) fn retirement_delay(
     peer_max_ack_delay: Option<Duration>,
     fallback: Duration,
 ) -> Duration {
+    longest_pto(rtts, granularity, peer_max_ack_delay, fallback).saturating_mul(3)
+}
+
+pub(in crate::v1) fn longest_pto(
+    rtts: impl Iterator<Item = RttEstimate>,
+    granularity: Duration,
+    peer_max_ack_delay: Option<Duration>,
+    fallback: Duration,
+) -> Duration {
     let peer_max_ack_delay = peer_max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
     rtts.map(|rtt| {
         probe_timeout(
@@ -174,5 +183,4 @@ pub(in crate::v1) fn retirement_delay(
     })
     .max()
     .unwrap_or(fallback)
-    .saturating_mul(3)
 }
