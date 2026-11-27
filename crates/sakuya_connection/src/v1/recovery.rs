@@ -25,6 +25,9 @@ pub(super) mod pacing_driver;
 pub(super) mod pmtu_driver;
 pub(super) mod retirement_driver;
 pub(super) mod timeout_driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub use timeout_driver::RecoveryPeerLimits;
 
 use crate::send_strategy::DatagramLimits;
 use crate::share::{FindArgs, LogicalPathKeys, PartList};

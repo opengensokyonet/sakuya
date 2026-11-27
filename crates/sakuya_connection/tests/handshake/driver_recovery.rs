@@ -790,3 +790,7 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
 #[cfg(feature = "test-util")]
 #[path = "driver_recovery/zero_rtt_retirement.rs"]
 mod zero_rtt_retirement;
+
+#[cfg(feature = "test-util")]
+#[path = "driver_recovery/peer_timers.rs"]
+mod peer_timers;

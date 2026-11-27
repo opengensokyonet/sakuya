@@ -6,7 +6,7 @@ use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
-    need::{At, Cap, Members, Mut, OwnKey, Plus, Pos, Ref, Under, View},
+    need::{At, Cap, Members, Mut, OneAtATime, OwnKey, Plus, Pos, Ref, Under, View},
     react::{Reaction, ReactionPoint},
 };
 use sakuya_link::Link;
@@ -38,11 +38,14 @@ use crate::{
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, DriverConnectionArgs, Part,
-        component_events::{CongestionChanged, PmtuConcluded},
+        component_events::{CongestionChanged, PeerTransportParametersKnown, PmtuConcluded},
         confirmation::HandshakeConfirmation,
         link::LinkClone,
-        loss_detection::{DeclaredBatch, LossFacts, declare_lost, driver::RecoveryLossDetection},
-        pto::driver::{ProbeTimeoutExpired, RecoveryThresholds},
+        loss_detection::{
+            DeclaredBatch, LossFacts, declare_lost, driver::RecoveryLossDetection,
+            timer::LossTimeChanged,
+        },
+        pto::driver::{ProbeTimeoutExpired, ProbeTimeoutInputsChanged, RecoveryThresholds},
         spaces::driver::PacketNumbers,
     },
 };
@@ -64,7 +67,9 @@ use crate::v1::{parameters::PeerTransportParameters, spaces::peer_max_ack_delay}
 /// The peer limits used by recovery, once its transport parameters are known.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Numbered)]
 pub struct RecoveryPeerLimits {
+    /// The peer's maximum acknowledgment delay, if known.
     pub max_ack_delay: Option<Duration>,
+    /// The peer's maximum UDP payload size, if known.
     pub max_udp_payload: Option<usize>,
 }
 
@@ -109,6 +114,35 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
+}
+
+/// Reapply the actual peer limits to the live recovery timers.
+pub struct RefreshTimersFromPeer<T, P>(PhantomData<fn() -> (T, P)>);
+
+type RefreshFromPeer = HList![
+    Cap<LossTimeChanged>,
+    Cap<ProbeTimeoutInputsChanged>,
+    Cap<CongestionDeadlineChanged>
+];
+type LiveRecoveries<T, P> =
+    Under<HandshakeConfirmation, OneAtATime<At<RecoveryRtt<RttOf<T, P>>, Plus<RefreshFromPeer>>>>;
+
+impl<T: Choices, P: LogicalPathKeys + 'static> Reaction<PeerTransportParametersKnown>
+    for RefreshTimersFromPeer<T, P>
+{
+    type Needs = HList![Ref<RecoveryPeerLimits>, LiveRecoveries<T, P>];
+
+    fn run<I: Pos>(hlist_pat![peer, mut recoveries]: View<'_, Self::Needs, I>, _: ()) {
+        recoveries.for_each_mut(|_, mut needs| {
+            needs.take::<Cap<LossTimeChanged>, _>().fire(*peer);
+            needs
+                .take::<Cap<ProbeTimeoutInputsChanged>, _>()
+                .fire(*peer);
+            needs
+                .take::<Cap<CongestionDeadlineChanged>, _>()
+                .fire(peer.max_udp_payload);
+        });
+    }
 }
 
 /// A time threshold still due on a recovery layer.

@@ -50,7 +50,7 @@ use super::{
     common_choices::{ApplicationErrorOf, ResumedParametersPolicyOf},
     component_events::{
         AmplificationCreditChanged, CloseReasonWritten, HandshakeConfirmed, KeysDiscarded,
-        KeysInstalled, SendIntentsChanged,
+        KeysInstalled, PeerTransportParametersKnown, SendIntentsChanged,
         level::{Handshake, Initial, OneRtt, ZeroRtt},
     },
     confirmation::HandshakeConfirmation,
@@ -118,7 +118,7 @@ use super::{
         retirement_driver::{RemoveRecoverySpace, RetireRecoverySpace},
         timeout_driver::{
             LossTimeExpired, ProbeRequested, RecoverTimedOutPath, RecoveryPeerLimits,
-            TimedPacketsLost,
+            RefreshTimersFromPeer, TimedPacketsLost,
         },
     },
     send::PendingProbePings,
@@ -239,6 +239,7 @@ where
                 ReactsTo<KeysDiscarded<Initial>, WakeHeldInputs<T>>,
                 ReactsTo<KeysDiscarded<Handshake>, WakeHeldInputs<T>>,
                 ReactsTo<KeysDiscarded<ZeroRtt>, WakeHeldInputs<T>>,
+                ReactsTo<PeerTransportParametersKnown, RefreshTimersFromPeer<T, P>>,
                 ReactsTo<SendIntentsChanged, WakeLinkPlanners<T, P>>,
                 ReactsTo<CloseReasonWritten, RefreshSendStrategy<T, P>>,
             ],
