@@ -144,6 +144,9 @@ mod give_up;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod give_up_driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod handover_driver;
 use accepted::accept_records;
 use close_copies::fill_close_copies;
 use fill_packet::{PacketItems, fill_packet_items};
