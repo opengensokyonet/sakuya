@@ -43,7 +43,10 @@ use crate::{
 use super::{
     DatagramBatchOf, EMPTY_DATAGRAMS_PER_POLL, PacketSent,
     conditions_driver::{EvaluateDatagramNeeds, evaluate_datagram},
-    fill_datagram_driver::{DatagramRoom, FillDatagramNeeds, fill_datagram},
+    fill_datagram_driver::{
+        DatagramRoom, FillDatagramNeeds, ReportFilledDatagram, fill_datagram,
+        report_filled_datagram,
+    },
     packet_plans::WriteDatagram,
 };
 
@@ -55,7 +58,7 @@ type Planning<T, P, Q> =
     HList![Mut<SendStrategyPublisher<PublisherOf<T, P>>>, Contributed<DriverContents, Q>];
 type Datagram<T, P, Q> = HList![Planning<T, P, Q>, FillDatagramNeeds<T, P, Q>];
 type PlanThenFill<T, P, Q> = HList![Planner<T, P>, Mut<Core<T, P>>, Plus<Datagram<T, P, Q>>];
-type FillBatch<T, P, Q> = HList![Now<T>, EvaluateDatagramNeeds<T, P>, PathOverheadNeeds<T, P>, PlanThenFill<T, P, Q>, Planner<T, P>, Publisher<T, P>, Cap<SendIntentsChanged>];
+type FillBatch<T, P, Q> = HList![Now<T>, EvaluateDatagramNeeds<T, P>, PathOverheadNeeds<T, P>, PlanThenFill<T, P, Q>, ReportFilledDatagram<T, P>, Planner<T, P>, Publisher<T, P>, Cap<SendIntentsChanged>];
 
 /// Needs for batch filling before its contents go to the link.
 pub type FillBatchNeeds<T, P, Q> = Plus<FillBatch<T, P, Q>>;
@@ -115,42 +118,51 @@ where
             needs.take::<PathOverheadNeeds<T, P>, _>(),
             conditions.limits.capacity_for(FlightClass::AckOnly),
         );
-        let hlist_pat![planner, core, mut lending] = needs.take::<PlanThenFill<T, P, Q>, _>();
-        let planned = {
-            let hlist_pat![publisher, contents] = lending.take::<Planning<T, P, Q>, _>();
-            poll_datagram_plan::<T, P, Q>(
-                planner,
-                core,
-                publisher,
-                contents,
-                conditions.limits,
-                overheads,
-                cx,
-            )
-        };
-        match planned {
-            Poll::Ready(PlannedDatagram::Fill(mut plan)) => {
-                blocked = fill_datagram::<T, P, Q, _, S, Padding, _>(
-                    lending.take::<FillDatagramNeeds<T, P, Q>, _>(),
-                    batch,
-                    &mut plan,
-                    DatagramRoom {
-                        link: &conditions.link,
-                        at,
-                        limits: conditions.limits,
-                        overheads,
-                        shortest,
-                    },
-                );
-                if blocked {
+        let filled = {
+            let hlist_pat![planner, core, mut lending] = needs.take::<PlanThenFill<T, P, Q>, _>();
+            let planned = {
+                let hlist_pat![publisher, contents] = lending.take::<Planning<T, P, Q>, _>();
+                poll_datagram_plan::<T, P, Q>(
+                    planner,
+                    core,
+                    publisher,
+                    contents,
+                    conditions.limits,
+                    overheads,
+                    cx,
+                )
+            };
+            match planned {
+                Poll::Ready(PlannedDatagram::Fill(mut plan)) => {
+                    fill_datagram::<T, P, Q, _, S, Padding, _>(
+                        lending.take::<FillDatagramNeeds<T, P, Q>, _>(),
+                        batch,
+                        &mut plan,
+                        DatagramRoom {
+                            link: &conditions.link,
+                            at,
+                            limits: conditions.limits,
+                            overheads,
+                            shortest,
+                        },
+                    )
+                }
+                Poll::Ready(PlannedDatagram::ResendClose) => break,
+                Poll::Pending => {
+                    waits = true;
                     break;
                 }
             }
-            Poll::Ready(PlannedDatagram::ResendClose) => break,
-            Poll::Pending => {
-                waits = true;
-                break;
-            }
+        };
+        blocked = match filled {
+            Some(filled) => report_filled_datagram::<T, P, _>(
+                needs.take::<ReportFilledDatagram<T, P>, _>(),
+                filled,
+            ),
+            None => true,
+        };
+        if blocked {
+            break;
         }
         if batch.len() == previous {
             empty += 1;

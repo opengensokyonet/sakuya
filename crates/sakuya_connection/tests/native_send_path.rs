@@ -1,0 +1,342 @@
+//! Fill and send a protected Initial through the native link-path call.
+
+#![cfg(feature = "test-util")]
+#![recursion_limit = "1024"]
+#![feature(impl_trait_in_assoc_type, yield_expr)]
+#![allow(
+    clippy::arc_with_non_send_sync,
+    reason = "the test uses an in-memory routing domain on one thread"
+)]
+
+mod common;
+#[macro_use]
+#[allow(
+    unused_macros,
+    reason = "only a subset of the shared handshake fixtures is needed"
+)]
+#[path = "common/handshake.rs"]
+mod fixtures;
+
+use frunk_core::{
+    coproduct::CoproductSelector,
+    indices::{Here, There},
+};
+use nitori_driver::{call::CallKind, structure::Share};
+use sakuya_connection::{
+    feedback::{FrameFeedback, InjectSummary, SummaryFeedback},
+    frame_source::{
+        FrameSourceItemsOf, FrameSourceKinds,
+        driver::{FrameWriters, PacketForFrameSource},
+    },
+    part::ConnectionPart,
+    send_strategy::{InHead, SendIntentPart},
+    start::PartStart,
+    write::{ClassOfSource, PacketPosition, PacketWriting, SummaryOf, Supplied},
+};
+use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
+
+use std::{num::NonZeroUsize, time::Duration};
+
+use bytes::{Bytes, BytesMut};
+use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
+use fixtures::*;
+use frunk_core::hlist;
+use kasen_handshake::{engine::CryptoLevel, message::MessageLimits};
+use nitori_driver::{
+    capability::{Contribute, DispatchRun, PartContribution},
+    driver::Driver,
+    id::Numbered,
+    need::{EmptyPos, Mut, Pos, View},
+    structure::KeyAddress,
+};
+use sakuya_connection::{
+    clock::ConnectionChoices,
+    kind::{
+        Connection, ConnectionPriority, LinkPath, LinkPathStart, LogicalPath, Recovery,
+        StartInitialPath, start_initial_path,
+    },
+    part::{DriverPart, DriverPartsOf},
+    share::SoleLogicalPath,
+    v1::{
+        self, Side,
+        advancing::HandshakeStart,
+        amplification::{AddressValidation, AntiAmplificationFactor},
+        close_request::CloseRequestCell,
+        connection_ids::FirstLocalConnectionId,
+        crypto::{CryptoReceiveCapacities, send::CryptoSender},
+        feedback::CryptoSummary,
+        first_flight::FirstFlight,
+        handshake_done::ClientOnlyStart,
+        input::InitialPathReceiver,
+        keys::DirectionKeys,
+        link::LinkFacts,
+        recovery::{LossStateOf, SentStateOf},
+        retry::ContinueOnRetry,
+        send::pending_driver::{DriverContents, GatherDriverContent},
+        sending::{
+            LinkPathSendingLimits,
+            send_path::{SendPath, SendPathNeeds},
+        },
+        spaces::{PathSendJournals, SendJournalsOf},
+        state_choices::CryptoSendBufferOf,
+    },
+};
+use sakuya_link::MIN_DATAGRAM_SIZE;
+use sakuya_packet_protection_ring::RingBackend;
+use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
+use sakuya_recovery_v1::{
+    loss::LossThresholds,
+    receive_journals::MaxAckRanges,
+    send_journals::{SendJournals, SentPacketState},
+};
+use sakuya_var_int::VarInt;
+use sakuya_wire::parts::{HList, HNil};
+use sakuya_wire_v1::{
+    header::TypeFields,
+    packet_number::PacketNumber,
+    protected_packet::{Packet, ProtectedPacket, into_packets},
+    stream_count::StreamCount,
+    transport_parameters::{
+        TransportParameters,
+        integer::{
+            ActiveConnectionIdLimit, InitialMaxData, InitialMaxStreamDataBidiLocal,
+            InitialMaxStreamDataBidiRemote, InitialMaxStreamsBidi, MaxIdleTimeout,
+        },
+    },
+};
+
+handshake_args!();
+
+#[derive(Numbered)]
+pub struct SendWatchNumber;
+impl Numbered for watch::Part {
+    type Number = <SendWatchNumber as Numbered>::Number;
+}
+
+choices!(
+    SendClient,
+    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
+    common::events::RecordingEvents
+);
+
+type Parts = HList![v1::Part, watch::Part];
+type Root = Connection<SendClient, Parts>;
+type Path = LogicalPath<SendClient, Parts>;
+type LinkNode = LinkPath<SendClient, Parts>;
+type Sender = CryptoSender<CryptoSendBufferOf<SendClient>>;
+type Journals = PathSendJournals<SendJournalsOf<SendClient, Parts>>;
+type V1Part = DriverPart<v1::Part, SendClient, Parts>;
+type DriverParts = DriverPartsOf<SendClient, Parts, SendChoices>;
+type Contributions = HList![
+    PartContribution<V1Part, DriverContents, GatherDriverContent<SendClient, Parts, Here>>,
+    PartContribution<V1Part, FrameWriters, WriteCrypto>,
+    PartContribution<V1Part, FrameFeedback, IgnoreFeedback>,
+];
+
+struct SendChoices;
+nitori_driver::composition!(impl for SendChoices: Root, DriverParts, TestClock, ConnectionPriority, Contributions);
+
+impl PartStart<SendClient, Parts> for watch::Part {}
+impl<L> ConnectionPart<SendClient, Parts, L> for watch::Part {
+    type Args = ();
+    type Shares = HList![Share<LinkNode, HNil, HList![SendInitial]>];
+}
+
+struct SendInitial;
+
+impl CallKind<SendChoices, LinkNode> for SendInitial {
+    type Needs = SendPathNeeds<SendClient, Parts, SendChoices>;
+    type Op = SendPath<
+        SendClient,
+        Parts,
+        SentStateOf<SendClient, Parts>,
+        LossStateOf<SendClient, Parts>,
+        InHead<Here>,
+    >;
+
+    fn start(_: &mut LinkPathStart<TestLink, Duration>) -> Self::Op {
+        SendPath::new(LinkPathSendingLimits {
+            max_datagrams_per_send: NonZeroUsize::MIN,
+        })
+    }
+}
+
+struct WriteCrypto;
+impl Contribute<FrameWriters> for WriteCrypto {
+    type Needs = Mut<Sender>;
+    type Piece<'t> = CryptoWriter<'t>;
+
+    fn assemble<'t, I: Pos>(view: View<'t, Self::Needs, I>) -> Self::Piece<'t> {
+        CryptoWriter(view)
+    }
+}
+
+struct CryptoWriter<'a>(&'a mut Sender);
+type CryptoSlot = There<There<There<There<There<Here>>>>>;
+
+impl<'a, W, P>
+    DispatchRun<
+        FrameWriters,
+        FrameSourceItemsOf<'a, v1::Part>,
+        PacketForFrameSource<'_, W, P>,
+        Supplied<W, ClassOfSource, P>,
+    > for CryptoWriter<'_>
+where
+    W: PacketWriting,
+    P: PacketPosition,
+    SummaryOf<W>: InjectSummary<CryptoSummary, InHead<CryptoSlot>>,
+{
+    fn dispatch_run(
+        &mut self,
+        item: FrameSourceItemsOf<'a, v1::Part>,
+        packet: PacketForFrameSource<'_, W, P>,
+    ) -> Supplied<W, ClassOfSource, P> {
+        let level = *CoproductSelector::<CryptoLevel, CryptoSlot>::get(&item)
+            .expect("the only planned frame is Initial CRYPTO");
+        assert_eq!(level, CryptoLevel::Initial);
+        packet.supply::<_, InHead<CryptoSlot>>(self.0, level)
+    }
+}
+
+struct IgnoreFeedback;
+impl Contribute<FrameFeedback> for IgnoreFeedback {
+    type Needs = HNil;
+    type Piece<'t> = Self;
+
+    fn assemble<'t, I: Pos>(_: View<'t, HNil, I>) -> Self::Piece<'t> {
+        Self
+    }
+}
+
+type V1Summary =
+    <<v1::Part as SendIntentPart>::FrameSources as FrameSourceKinds>::Summaries<Duration>;
+impl
+    DispatchRun<
+        FrameFeedback,
+        SummaryFeedback<'_, V1Summary>,
+        (Duration, PacketNumberSpaceKind),
+        (),
+    > for IgnoreFeedback
+{
+    fn dispatch_run(
+        &mut self,
+        _: SummaryFeedback<'_, V1Summary>,
+        _: (Duration, PacketNumberSpaceKind),
+    ) {
+        panic!("the link accepts the only datagram");
+    }
+}
+
+#[test]
+fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
+    const CRYPTO: &[u8] = b"initial crypto";
+    common::reset_links();
+    let now = ms(0);
+    advance_to(now);
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
+    let (start, args) = args::<SendClient, Parts>(
+        HandshakeStart::new(client_engine(&tls_clock(), 1), MessageLimits::default()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        AddressValidation::Validated,
+        client_capacities(),
+        FirstFlight::Datagrams(Vec::new()),
+        receiver,
+        &routing,
+        first_local(&CLIENT_CID, 0xc1),
+    )
+    .into_driver_inputs();
+    let mut driver = Driver::<SendChoices>::new(
+        TestClock,
+        hlist![start, ()],
+        hlist![args, (), ()],
+        ConnectionPriority::Normal,
+    );
+    let root = KeyAddress::<Root, Root>::here();
+    let link = link();
+    driver
+        .operate::<Root, StartInitialPath<SendClient, Parts>, _, _, _>(&root, |needs| {
+            start_initial_path::<SendClient, Parts, EmptyPos>(
+                needs,
+                SoleLogicalPath,
+                TestLink(link.clone()),
+            )
+        })
+        .unwrap()
+        .unwrap();
+    let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        SoleLogicalPath,
+        KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
+            link.clone(),
+            KeyAddress::<LinkNode, LinkNode>::child::<Recovery<SendClient, Parts>, _>(()),
+        ),
+    );
+    assert_eq!(
+        driver.operate::<Recovery<SendClient, Parts>, HNil, _, _, _>(&recovery, |_| ()),
+        Ok(Some(())),
+    );
+    driver
+        .operate::<Root, Mut<Sender>, _, _, _>(&root, |sender| {
+            let _ = sender.write(Bytes::from_static(CRYPTO)).unwrap();
+        })
+        .unwrap()
+        .unwrap();
+
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    let sent = common::take_sent();
+    let [(at, datagram)] = sent.as_slice() else {
+        panic!("expected one datagram, got {}", sent.len());
+    };
+    assert_eq!(*at, now);
+    assert_eq!(datagram.len(), MIN_DATAGRAM_SIZE);
+
+    let dest = cid(&CLIENT_DCID);
+    let mut packets = into_packets(BytesMut::from(datagram.as_ref()), dest.length());
+    let Some(Ok(Packet::Protected(ProtectedPacket::Initial(header, mut bytes)))) = packets.next()
+    else {
+        panic!("the link received a protected Initial");
+    };
+    assert!(packets.next().is_none());
+    assert_eq!(header.dcid(), &dest);
+    let TypeFields::Initial { protected, .. } = header.fields() else {
+        panic!("the header is Initial");
+    };
+    assert_eq!(protected.end, MIN_DATAGRAM_SIZE);
+    let pn_offset = protected.start;
+    let secrets = InitialSecrets::derive(&RingBackend, &dest);
+    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client);
+    let truncated = keys.header.remove(&mut bytes, pn_offset).unwrap();
+    let payload = keys
+        .packet
+        .open(
+            PacketNumber::ZERO,
+            &mut bytes,
+            pn_offset + truncated.encoded_len().get(),
+        )
+        .unwrap();
+    assert_eq!(
+        &payload[..3],
+        &[0x06, 0, u8::try_from(CRYPTO.len()).unwrap()]
+    );
+    assert_eq!(&payload[3..3 + CRYPTO.len()], CRYPTO);
+    assert!(payload[3 + CRYPTO.len()..].iter().all(|&byte| byte == 0));
+
+    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    driver
+        .operate::<Path, Mut<Journals>, _, _, _>(&path, |journals| {
+            let initial = journals
+                .journals_mut()
+                .get_mut(PacketNumberSpaceKind::Initial)
+                .unwrap();
+            let records: Vec<_> = initial
+                .take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::ZERO))
+                .collect();
+            let [record] = records.as_slice() else {
+                panic!("the first Initial is in the sent journal");
+            };
+            assert_eq!(record.number, PacketNumber::ZERO);
+            assert_eq!(record.link_path, link);
+            assert!(matches!(record.state, SentPacketState::Sent(at) if at == now));
+        })
+        .unwrap()
+        .unwrap();
+}

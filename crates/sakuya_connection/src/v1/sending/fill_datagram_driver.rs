@@ -74,7 +74,7 @@ use super::{
     packet_plans::{
         FilledPackets, PacketStateNeeds, WriteDatagram, append_planned_packets, packet_state,
     },
-    start_datagram::choose_datagram_start,
+    start_datagram::{DatagramStart, choose_datagram_start},
 };
 
 type Own<T> = Ref<<<T as V1Choices>::Side as Side>::Own>;
@@ -114,14 +114,20 @@ type Timers<T, P> = Under<
     >,
 >;
 type FillSteps<T, P, Q> = HList![
-    Header<T>, Marking<T, P>, Wire<T, P, Q>, Identity<T>, Mut<PendingProbePings>, Mut<PathValidationOf<T>>,
+    Header<T>, Marking<T, P>, Wire<T, P, Q>, RepeatCrypto<T>, CryptoOutput<T>,
+];
+type ReportSteps<T, P> = HList![
+    Identity<T>, Mut<PendingProbePings>, Mut<PathValidationOf<T>>,
     CreditEvent<T>, InitialState<T>, Timers<T, P>, Cap<DestinationConnectionIdsChanged>,
     Cap<ConnectionIdDeadlinesChanged>, Cap<ProbePingsChanged>, Cap<ValidationTimingChanged>,
-    Cap<KeysDiscarded<Initial>>, Cap<SendKeysChanged>, RepeatCrypto<T>, CryptoOutput<T>,
+    Cap<KeysDiscarded<Initial>>, Cap<SendKeysChanged>,
 ];
 
-/// Live link path state used to fill a datagram and report its effects.
+/// Live link path state used while the datagram plan is borrowed.
 pub type FillDatagramNeeds<T, P, Q> = Plus<FillSteps<T, P, Q>>;
+
+/// The state used to apply the effects after the sender finishes its plan.
+pub type ReportFilledDatagram<T, P> = Plus<ReportSteps<T, P>>;
 
 /// The current link, limits and packet overheads for the selected plan.
 pub struct DatagramRoom<'a, L: Link> {
@@ -144,16 +150,26 @@ struct SealResult {
     effects: FilledPackets,
 }
 
+/// Effects to apply once the plan and its frame-writing views are released.
+pub struct FilledDatagram<T: Choices> {
+    datagram: DatagramStart<T>,
+    over: LinkIdOf<T>,
+    peer: RecoveryPeerLimits,
+    result: SealResult,
+    unvalidated: bool,
+    charged: bool,
+}
+
 type WirePosition<I> = <<<<I as Pos>::Inner as Pos>::Tail as Pos>::Tail as Pos>::Head;
 
 /// Fill the chosen datagram, charging its live link entry and recovery.
-/// Returns whether the plan was blocked and the batch should be handed over.
+/// Return its effects for the caller to apply after dropping the plan.
 pub fn fill_datagram<T, P, Q, Plan, S, Padding, I: Pos>(
     mut needs: PlusView<'_, FillSteps<T, P, Q>, I>,
     batch: &mut DatagramBatchOf<T, P, S>,
     plan: &mut Plan,
     room: DatagramRoom<'_, T::Link>,
-) -> bool
+) -> Option<FilledDatagram<T>>
 where
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + SendIntentsOf + 'static,
@@ -184,10 +200,8 @@ where
     let at = room.at;
     let (datagram, scid, token, role, over) = {
         let hlist_pat![ids, own, pending, over, role] = needs.take::<Header<T>, _>();
-        let Some(leading) = plan.leading_content() else {
-            return true;
-        };
-        let Some(datagram) = choose_datagram_start::<T, _>(
+        let leading = plan.leading_content()?;
+        let datagram = choose_datagram_start::<T, _>(
             ids,
             &over,
             room.limits,
@@ -195,9 +209,7 @@ where
             room.shortest,
             leading,
             pending.size(),
-        ) else {
-            return true;
-        };
+        )?;
         (
             datagram,
             ids.local(),
@@ -341,9 +353,35 @@ where
     if repeating {
         needs.take::<CryptoOutput<T>, _>().clear_repeats();
     }
-    let Some((result, unvalidated, charged)) = sealed else {
-        return true;
-    };
+    let (result, unvalidated, charged) = sealed?;
+    Some(FilledDatagram {
+        datagram,
+        over,
+        peer,
+        result,
+        unvalidated,
+        charged,
+    })
+}
+
+/// Report the datagram to its ID strategies and update the sender's timers.
+/// Report whether the plan was blocked.
+pub fn report_filled_datagram<T, P, I: Pos>(
+    mut needs: PlusView<'_, ReportSteps<T, P>, I>,
+    filled: FilledDatagram<T>,
+) -> bool
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+{
+    let FilledDatagram {
+        datagram,
+        over,
+        peer,
+        result,
+        unvalidated,
+        charged,
+    } = filled;
     if let Some(len) = result.size {
         let hlist_pat![ids, registrar] = needs.take::<Identity<T>, _>();
         let changed =
