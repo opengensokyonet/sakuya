@@ -505,6 +505,55 @@ struct StoppedDatagram<Lk: Link> {
     counted: bool,
 }
 
+/// The next packet while processing an owned datagram.
+#[allow(clippy::large_enum_variant)] // packets stay with their owning receive call
+enum DatagramPacket<Lk: Link> {
+    Protected(ReceivedPacket<Lk::Payload, Lk>),
+    Unprotected(Packet<Lk::Payload>),
+}
+
+impl<Lk: Link> StoppedDatagram<Lk>
+where
+    Lk::Payload: SplitTo + AsRef<[u8]>,
+{
+    fn new(datagram: DatagramOf<Lk>, dcid_len: ConnectionIdLength) -> Self {
+        let size = datagram.payload().as_ref().len();
+        let (payload, arrival) = datagram.into_parts();
+        Self {
+            opened: None,
+            packets: into_packets(payload, dcid_len),
+            arrival,
+            size,
+            counted: false,
+        }
+    }
+
+    fn next_packet(&mut self, role: Role) -> Option<DatagramPacket<Lk>> {
+        // A server ignores Initial packets in a datagram too short to
+        // have carried a client's first flight (RFC 9000 §14.1).
+        let initial_allowed = role == Role::Client || self.size >= MIN_DATAGRAM_SIZE;
+        for packet in self.packets.by_ref() {
+            match packet {
+                Ok(Packet::Protected(ProtectedPacket::Initial(..))) if !initial_allowed => {}
+                Ok(Packet::Protected(packet)) => {
+                    return Some(DatagramPacket::Protected(ReceivedPacket::new(
+                        packet,
+                        self.arrival.clone(),
+                    )));
+                }
+                Ok(packet @ (Packet::Retry(..) | Packet::VersionNegotiation(..))) => {
+                    if role == Role::Client {
+                        return Some(DatagramPacket::Unprotected(packet));
+                    }
+                }
+                Err(IntoPacketsError::DcidDiffersFromFirst | IntoPacketsError::FixedBitClear) => {}
+                Err(IntoPacketsError::UnreadableBoundary { .. }) => break,
+            }
+        }
+        None
+    }
+}
+
 impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> LogicalPathInput<Lk, R> {
     /// The input of a logical path that takes datagrams from `receiver`, if
     /// any, within `limits`, and holds nothing yet.
@@ -1359,19 +1408,11 @@ fn receive_owned<
         GetAt<ClosePacket, Icp> + TakeEach<'s, HList![ClosePacket], Ipl>,
     SendTypes<T, L>: HostSendStrategyTypes,
 {
-    let size = datagram.payload().as_ref().len();
-    let link = datagram.link().id().clone();
+    let mut datagram = StoppedDatagram::new(datagram, dcid_len);
     // the entry of a logical link no link path is over yet does not
     // exist; there is nothing to count until one is built for it
-    let counted = count_received::<T, L, B, Ian>(others, &link, size);
-    let (payload, arrival) = datagram.into_parts();
-    let datagram = StoppedDatagram {
-        opened: None,
-        packets: into_packets(payload, dcid_len),
-        arrival,
-        size,
-        counted,
-    };
+    datagram.counted =
+        count_received::<T, L, B, Ian>(others, datagram.arrival.link().id(), datagram.size);
     receive_rest::<
         T,
         L,
@@ -1534,10 +1575,6 @@ fn receive_rest<
         GetAt<ClosePacket, Icp> + TakeEach<'s, HList![ClosePacket], Ipl>,
     SendTypes<T, L>: HostSendStrategyTypes,
 {
-    // a server takes no Initial packet from a datagram too short to
-    // have carried a client's first flight (RFC 9000 §14.1)
-    let initial_allowed =
-        <T::Side as CommonSide>::ROLE == Role::Client || datagram.size >= MIN_DATAGRAM_SIZE;
     let link = datagram.arrival.link().id().clone();
     loop {
         let input = if let Some(opened) = datagram.opened.take() {
@@ -1548,48 +1585,40 @@ fn receive_rest<
             }
             ReceiveInput::Opened(opened)
         } else {
-            let Some(packet) = datagram.packets.next() else {
+            let Some(packet) = datagram.next_packet(<T::Side as CommonSide>::ROLE) else {
                 break;
             };
             match packet {
-                Ok(Packet::Protected(ProtectedPacket::Initial(..))) if !initial_allowed => continue,
-                Ok(Packet::Protected(packet)) => {
-                    ReceiveInput::Packet(ReceivedPacket::new(packet, datagram.arrival.clone()))
-                }
-                Ok(packet @ (Packet::Retry(..) | Packet::VersionNegotiation(..))) => {
-                    if <T::Side as CommonSide>::ROLE == Role::Client
-                        && receive_unprotected::<
-                            T,
-                            L,
-                            B,
-                            Ic,
-                            Ii,
-                            Icid,
-                            Iph,
-                            Iev,
-                            Il,
-                            Iid,
-                            Ibk,
-                            Iw,
-                            Isj,
-                            If,
-                            Ile,
-                            Ikr,
-                            Hf,
-                            Ies,
-                            S,
-                            Ls,
-                        >(lineage, others, packet, &link)
-                        .is_break()
+                DatagramPacket::Protected(packet) => ReceiveInput::Packet(packet),
+                DatagramPacket::Unprotected(packet) => {
+                    if receive_unprotected::<
+                        T,
+                        L,
+                        B,
+                        Ic,
+                        Ii,
+                        Icid,
+                        Iph,
+                        Iev,
+                        Il,
+                        Iid,
+                        Ibk,
+                        Iw,
+                        Isj,
+                        If,
+                        Ile,
+                        Ikr,
+                        Hf,
+                        Ies,
+                        S,
+                        Ls,
+                    >(lineage, others, packet, &link)
+                    .is_break()
                     {
                         break;
                     }
                     continue;
                 }
-                Err(IntoPacketsError::DcidDiffersFromFirst | IntoPacketsError::FixedBitClear) => {
-                    continue;
-                }
-                Err(IntoPacketsError::UnreadableBoundary { .. }) => break,
             }
         };
         let received = receive_one::<

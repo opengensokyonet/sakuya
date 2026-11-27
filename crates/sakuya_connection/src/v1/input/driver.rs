@@ -250,3 +250,8 @@ pub use closing::{NoteClosingDatagram, note_closing_datagram};
 mod queued;
 #[cfg(feature = "test-util")]
 pub use queued::{NextOwnedInput, ReceiveLoopNeeds, ReceiveNextOwnedExt, receive_next_owned};
+
+#[cfg(feature = "test-util")]
+mod reset;
+#[cfg(feature = "test-util")]
+pub use reset::{ReceiveStatelessReset, receive_stateless_reset};

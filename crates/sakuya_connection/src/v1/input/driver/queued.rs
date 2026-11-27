@@ -1,6 +1,6 @@
 //! Wait for the next input owned by a logical path's receiving call.
 
-use core::future::poll_fn;
+use core::{future::poll_fn, task::Poll};
 
 use frunk_core::HList;
 use nitori_call::{LentAccess, call};
@@ -16,14 +16,16 @@ use sakuya_wire_v1::connection_id::ConnectionIdLength;
 
 use crate::{
     clock::InstantOf,
+    error::ConnectionErrorsOf,
     kind::{ConnectionPriority, LogicalPath},
     share::LogicalPathKeys,
+    start::PartStarts,
     v1::{Choices, EventsOf, events::PacketEvents, input::short_dcid_len, receive::ReceivedPacket},
 };
 
 use super::{
     DatagramOf, HeldInput, JudgeCandidateNeeds, NextInput, PathInput, PollPathInput,
-    judge_candidate, poll_path_input,
+    ReceiveStatelessReset, judge_candidate, poll_path_input, receive_stateless_reset,
 };
 
 /// The next input no other path can take, or a datagram paused on a request.
@@ -39,9 +41,10 @@ pub enum NextOwnedInput<L: Link> {
 
 type Input<T, P> = Plus<HList![PollPathInput<T, P>, JudgeCandidateNeeds<T>, Mut<PathInput<T>>]>;
 
-/// The queue and keys needed to claim an input, followed by the receiving
-/// operation's other needs.
-pub type ReceiveLoopNeeds<T, P, Rest> = Plus<HList![Input<T, P>, Rest]>;
+/// The reset check and keys needed to claim an input, followed by the
+/// receiving operation's other needs.
+pub type ReceiveLoopNeeds<T, P, Rest> =
+    Plus<HList![ReceiveStatelessReset<T, P>, Input<T, P>, Rest]>;
 
 /// Take the next owned input at receive priority, claiming a competing
 /// datagram only when its route and current packet protection allow it.
@@ -54,8 +57,8 @@ where
     <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>,
     <W as CallFamily>::C:
         CallKind<<W as CallFamily>::Q, <W as CallFamily>::K, Needs = ReceiveLoopNeeds<T, P, Rest>>,
-    T: Choices,
-    P: LogicalPathKeys + 'static,
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     <T::Link as Link>::Payload: AsRef<[u8]>,
     Rest: Need,
@@ -64,6 +67,12 @@ where
     loop {
         let next = poll_fn(|cx| {
             host.with(|mut driver| {
+                if receive_stateless_reset::<T, P, _>(
+                    driver.needs().take::<ReceiveStatelessReset<T, P>, _>(),
+                    cx.waker(),
+                ) {
+                    return Poll::Ready(None);
+                }
                 poll_path_input::<T, P, EmptyPos>(
                     driver
                         .needs()
@@ -71,9 +80,15 @@ where
                         .take::<PollPathInput<T, P>, _>(),
                     cx,
                 )
+                .map(Some)
             })
         })
         .await;
+        let Some(next) = next else {
+            host.with(|mut driver| driver.settle(ConnectionPriority::Receive))
+                .await;
+            continue;
+        };
         let candidate = match next {
             NextInput::Stopped => return NextOwnedInput::Stopped,
             NextInput::Held(HeldInput::Packet(packet)) => return NextOwnedInput::Packet(packet),

@@ -127,15 +127,23 @@ pub type ReceivePeerClose<T, P> = Plus<PeerClose<T, P>>;
 
 /// Take the peer's CONNECTION_CLOSE and begin draining, even after a local close.
 pub fn receive_peer_close<T, P, I: Pos>(
-    mut needs: PlusView<'_, PeerClose<T, P>, I>,
+    needs: PlusView<'_, PeerClose<T, P>, I>,
     frame: ConnectionCloseFrame<Bytes>,
 ) where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
 {
-    let written = needs
-        .take::<Record<T, P>, _>()
-        .record(CloseReason::Peer(immediate_close(frame)));
+    close_from_peer::<T, P, I>(needs, CloseReason::Peer(immediate_close(frame)));
+}
+
+pub(in crate::v1) fn close_from_peer<T, P, I: Pos>(
+    mut needs: PlusView<'_, PeerClose<T, P>, I>,
+    reason: CloseReason<CloseCauseOf<T, P>>,
+) where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+{
+    let written = needs.take::<Record<T, P>, _>().record(reason);
     if written.is_some() {
         needs.take::<Cap<CloseReasonWritten>, _>().fire(());
     }

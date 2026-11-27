@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use bytes::Bytes;
 use nitori_driver::{driver::OperateError, need::Ref};
 use sakuya_connection::{
     kind::Established,
@@ -11,10 +12,13 @@ use sakuya_connection::{
             CloseReasonRecord, LocalCloseCause,
             roles_driver::{BeginClosing, begin_closing},
         },
+        dispatch::core_driver::{ReceivePeerClose, receive_peer_close},
         spaces::DEFAULT_MAX_ACK_DELAY,
     },
 };
 use sakuya_stream_v1::connection::CloseReason;
+use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
+use sakuya_wire_v1::frame::connection_close::{CloseErrorCode, ConnectionCloseFrame};
 
 use super::*;
 
@@ -167,6 +171,33 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
     assert_eq!(
         role_at(&mut driver, &active_at),
         Ok(Some(Role::Closing(deadline)))
+    );
+    let peer_close = ConnectionCloseFrame::new(
+        CloseErrorCode::Application {
+            code: VarIntField::shortest(VarInt::from(7_u8).into()),
+        },
+        VarIntWidth::One,
+        Bytes::new(),
+    )
+    .unwrap();
+    driver
+        .operate::<LinkNode, ReceivePeerClose<RecordingChoices, ProtocolParts>, _, _, _>(
+            &active_at,
+            |needs| receive_peer_close::<RecordingChoices, ProtocolParts, _>(needs, peer_close),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        role_at(&mut driver, &active_at),
+        Ok(Some(Role::Draining(deadline)))
+    );
+    assert_eq!(
+        driver.operate::<Root, Ref<Record>, _, _, _>(&root, |record| matches!(
+            record.reason(),
+            Some(CloseReason::Local(cause))
+                if matches!(&**cause, LocalCloseCause::Application(common::AppClose(42)))
+        )),
+        Ok(Some(true))
     );
     advance_to(deadline);
     let _ = outer.poll(&mut driver);
