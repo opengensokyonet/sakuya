@@ -1,7 +1,8 @@
 use frunk_core::indices::{Here, There};
 use nitori_driver::structure::Share;
+use sakuya_connection::dispatch::ReceivedProtection;
 use sakuya_connection::{
-    kind::Established,
+    kind::{Established, LinkPath},
     part::ConnectionPart,
     start::PartStart,
     v1::{
@@ -12,11 +13,14 @@ use sakuya_connection::{
         application_handles::connection::{ConnectionHandleStateOf, ExporterOf},
         close::CloseReasonRecord,
         confirmation::HandshakeConfirmation,
+        dispatch::core_driver::{ReceiveCrypto, receive_crypto},
         handshake_done::HandshakeDoneSource,
         keys::{HandshakeKeys, OneRttKeys},
         parameters::NoParameters,
     },
 };
+use sakuya_var_int::{VarIntField, VarIntWidth};
+use sakuya_wire_v1::frame::crypto::CryptoFrame;
 
 use super::*;
 
@@ -231,7 +235,58 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
     let client_outer = Outer::new();
     let server_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
-    assert!(transfer!(client_capture, server, Server, CapturedServer) > 0);
+    type ServerLink = LinkPath<CapturedServer, P>;
+    let root = KeyAddress::<Server, Server>::here();
+    let server_link = KeyAddress::<Server, Server>::below::<ServerPath, _, _>(
+        SoleLogicalPath,
+        KeyAddress::<ServerPath, ServerPath>::child::<ServerLink, _>(link.id().clone()),
+    );
+    server
+        .operate::<Server, Requests<NodeRequest<Server, Server>>, _, _, _>(&root, |requests| {
+            requests.push(NodeRequest::new(
+                root.clone(),
+                ConnectionRequest::AddLinkPath {
+                    path: SoleLogicalPath,
+                    link: link.id().clone(),
+                    start: LinkPathStart {
+                        link: Some(link.clone()),
+                        role: LinkPathRole::Active,
+                        peer_switched_local_id: false,
+                    },
+                },
+            ));
+        })
+        .unwrap()
+        .unwrap();
+    let hello = client_capture.0.take();
+    assert!(!hello.is_empty());
+    let packet = DispatchFacts::new(
+        ReceivedProtection::Initial,
+        cid(&CLIENT_DCID),
+        ms(0),
+        link.id().clone(),
+    );
+    // Deliver the ClientHello through the native frame operation, including
+    // a repeat of the same ranges before the server TLS call reads them.
+    for _ in 0..2 {
+        for captured in &hello {
+            assert_eq!(captured.level, CryptoLevel::Initial);
+            let frame = CryptoFrame::new(
+                VarIntField::shortest(captured.offset),
+                VarIntWidth::shortest(VarInt::try_from(captured.bytes.len()).unwrap()),
+                captured.bytes.clone(),
+            )
+            .unwrap();
+            server
+                .operate::<ServerLink, ReceiveCrypto<CapturedServer, P>, _, _, _>(
+                    &server_link,
+                    |needs| receive_crypto::<CapturedServer, P, _>(needs, frame, &packet),
+                )
+                .unwrap()
+                .unwrap()
+                .unwrap();
+        }
+    }
     assert!(server_outer.poll(&mut server).is_pending());
     learn_initial!(
         client,

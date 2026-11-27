@@ -98,6 +98,24 @@ where
             | CloseReason::RetryAbandoned => Disposition::End,
         }
     };
+    apply_period::<T, P, I>(needs, disposition);
+}
+
+/// Drain the connection after a peer close, preserving any earlier close
+/// reason and each closing link path's original end time.
+pub fn begin_draining<T, P, I: Pos>(needs: PlusView<'_, Closing<T, P>, I>)
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+{
+    apply_period::<T, P, I>(needs, Disposition::Drain);
+}
+
+fn apply_period<T, P, I: Pos>(mut needs: PlusView<'_, Closing<T, P>, I>, disposition: Disposition)
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+{
     if matches!(disposition, Disposition::End) {
         needs.take::<CloseRoot<T, P>, _>().push(NodeRequest::new(
             KeyAddress::here(),

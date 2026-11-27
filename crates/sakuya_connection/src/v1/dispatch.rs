@@ -45,6 +45,7 @@ use sakuya_wire_v1::{
         FrameRun, FrameType, FrameTypeValue,
         codec::ReadFieldsError,
         connection_close::{CloseErrorCode, ConnectionCloseFrame},
+        crypto::CryptoFrame,
         set::{FrameKind, FrameSetPart, FrameTypeValues},
     },
     role::Role,
@@ -65,7 +66,7 @@ use super::{
     },
     confirmation::HandshakeConfirmation,
     connection_ids::LineageConnectionIdEvents,
-    crypto::{CryptoReceiver, send::CryptoSender},
+    crypto::{CryptoReceiveBuffer, CryptoReceiver, send::CryptoSender},
     current_probe_timeout,
     error::{self, ConnectionError, V1ConnectionErrorOf},
     events::{ConnectionEventSink, ConnectionEvents, ConnectionState},
@@ -364,20 +365,12 @@ where
                 Ok(())
             }
             FrameRun::Crypto(frame) => {
-                let level = crypto_level(packet.level())?;
-                let offset = frame.offset().into_inner();
-                // a server that receives Initial CRYPTO data it had all
-                // received: its own Initial was likely lost (RFC 9002
-                // §6.2.3)
-                let duplicate = <T::Side as CommonSide>::ROLE == Role::Server
-                    && level == CryptoLevel::Initial
-                    && lineage
-                        .get::<CryptoReceiver<CryptoReceiveBufferOf<T>>, Ic>()
-                        .already_received(level, offset, frame.data().len());
-                lineage
-                    .get_mut::<CryptoReceiver<CryptoReceiveBufferOf<T>>, Ic>()
-                    .receive_frame(level, offset, frame.into_data())
-                    .context(error::CryptoSnafu)?;
+                let duplicate = receive_crypto_bytes(
+                    &mut *lineage.get_mut::<CryptoReceiver<CryptoReceiveBufferOf<T>>, Ic>(),
+                    <T::Side as CommonSide>::ROLE,
+                    packet.level(),
+                    frame,
+                )?;
                 if duplicate {
                     duplicate_initial_crypto::<T, L, B, S, Ls, If, Ik, Jx, Jr, Ics>(
                         lineage, others, packet,
@@ -647,6 +640,28 @@ pub(super) fn crypto_level<R>(level: EncryptionLevel) -> Result<CryptoLevel, Con
             source: FrameNotPermittedError::NotAtLevel { level },
         }),
     }
+}
+
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod core_driver;
+
+fn receive_crypto_bytes<B: CryptoReceiveBuffer, R>(
+    receiver: &mut CryptoReceiver<B>,
+    role: Role,
+    level: EncryptionLevel,
+    frame: CryptoFrame<Bytes>,
+) -> Result<bool, ConnectionError<R>> {
+    let level = crypto_level(level)?;
+    let offset = frame.offset().into_inner();
+    // A client can repeat Initial CRYPTO when the server's reply was lost.
+    let duplicate = role == Role::Server
+        && level == CryptoLevel::Initial
+        && receiver.already_received(level, offset, frame.data().len());
+    receiver
+        .receive_frame(level, offset, frame.into_data())
+        .context(error::CryptoSnafu)?;
+    Ok(duplicate)
 }
 
 /// A server received Initial CRYPTO data it had all received before, in a
