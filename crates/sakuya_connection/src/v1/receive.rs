@@ -139,6 +139,9 @@ use crate::{
 pub mod dispatch_driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
+pub mod opened_driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
 pub mod packet_driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
@@ -921,7 +924,20 @@ fn packet_received<T, L, Iev>(
     EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
 {
     let mut sink = lineage.get_mut::<ConnectionEventSink<EventsOf<T, L>>, Iev>();
-    let Some(events) = sink.active::<InstantOf<T>>() else {
+    report_received::<_, L, _>(&mut sink, at, level, opened, bytes);
+}
+
+fn report_received<E, P, I>(
+    sink: &mut ConnectionEventSink<E>,
+    at: I,
+    level: EncryptionLevel,
+    opened: &Opened,
+    bytes: &[u8],
+) where
+    E: ConnectionEvents<I> + PacketEvents<I, P>,
+    I: Copy,
+{
+    let Some(events) = sink.active::<I>() else {
         return;
     };
     let packet = PlainPacket {
@@ -932,7 +948,7 @@ fn packet_received<T, L, Iev>(
         wire_len: bytes.len(),
         pmtu_probe: false,
     };
-    <EventsOf<T, L> as PacketEvents<InstantOf<T>, L>>::packet_received(events, at, &packet);
+    E::packet_received(events, at, &packet);
     sink.packet_of_level(at, level);
 }
 
@@ -1155,7 +1171,7 @@ where
     )
 }
 
-fn select_receive_keys<'k, T: Choices>(
+pub(super) fn select_receive_keys<'k, T: Choices>(
     level: EncryptionLevel,
     initial: impl FnOnce() -> &'k InitialKeys<T::Crypto>,
     handshake: impl FnOnce() -> &'k HandshakeKeys<T::Crypto>,
@@ -1200,7 +1216,7 @@ where
     select_one_rtt_receive_keys(lineage.get::<OneRttKeys<T::Crypto, InstantOf<T>>, Io>())
 }
 
-fn select_one_rtt_receive_keys<B: CryptoBackend, I: Copy>(
+pub(super) fn select_one_rtt_receive_keys<B: CryptoBackend, I: Copy>(
     keys: &OneRttKeys<B, I>,
 ) -> LevelReceiveKeys<&OneRttReceiveKeys<B, I>> {
     match keys {

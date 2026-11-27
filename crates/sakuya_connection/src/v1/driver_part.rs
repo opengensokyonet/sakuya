@@ -39,7 +39,7 @@ use super::{
         exporter_driver::ReleaseExporter,
     },
     aead_usage::AeadUsage,
-    amplification::{AntiAmplification, AntiAmplificationFactor},
+    amplification::{AntiAmplification, AntiAmplificationFactor, driver::RefreshCreditPto},
     application_handles::connection::{
         ConnectionHandleStateOf, ExporterOf, driver::UpdateHandleCloseReason,
         established_driver::EstablishedLifecycle,
@@ -49,8 +49,9 @@ use super::{
     close_request::{CloseRequestCell, DatagramAcceptance},
     common_choices::{ApplicationErrorOf, ResumedParametersPolicyOf},
     component_events::{
-        CloseReasonWritten, HandshakeConfirmed, KeysDiscarded, SendIntentsChanged,
-        level::{Handshake, Initial},
+        AmplificationCreditChanged, CloseReasonWritten, HandshakeConfirmed, KeysDiscarded,
+        KeysInstalled, SendIntentsChanged,
+        level::{Handshake, Initial, OneRtt, ZeroRtt},
     },
     confirmation::HandshakeConfirmation,
     connection_ids::{
@@ -70,7 +71,9 @@ use super::{
         IdleTimeout,
         driver::{IdleDeadlineChanged, RefreshIdleTimeout},
     },
-    input::{InitialPathReceiver, LogicalPathInput, LogicalPathReceivingLimits},
+    input::{
+        InitialPathReceiver, LogicalPathInput, LogicalPathReceivingLimits, driver::WakeHeldInputs,
+    },
     key_phase::KeyPhaseNumbers,
     keys::{
         HandshakeKeys, InitialKeys, OneRttKeys, PacketProtectionBackend,
@@ -230,6 +233,12 @@ where
                 ReactsTo<HandshakeConfirmed, RefreshSendStrategy<T, P>>,
                 ReactsTo<KeysDiscarded<Initial>, RetireDiscardedSpace<T>>,
                 ReactsTo<KeysDiscarded<Handshake>, RetireDiscardedSpace<T>>,
+                ReactsTo<KeysInstalled<Handshake>, WakeHeldInputs<T>>,
+                ReactsTo<KeysInstalled<ZeroRtt>, WakeHeldInputs<T>>,
+                ReactsTo<KeysInstalled<OneRtt>, WakeHeldInputs<T>>,
+                ReactsTo<KeysDiscarded<Initial>, WakeHeldInputs<T>>,
+                ReactsTo<KeysDiscarded<Handshake>, WakeHeldInputs<T>>,
+                ReactsTo<KeysDiscarded<ZeroRtt>, WakeHeldInputs<T>>,
                 ReactsTo<SendIntentsChanged, WakeLinkPlanners<T, P>>,
                 ReactsTo<CloseReasonWritten, RefreshSendStrategy<T, P>>,
             ],
@@ -238,6 +247,7 @@ where
             kind::LinkEntry<T, P>,
             HList![LinkClone<T::Link>, LinkFacts, AntiAmplification],
             HList![WatchLinkCeiling<T::Link>, WatchLinkEnd<T, P>],
+            HList![ReactsTo<AmplificationCreditChanged, RefreshCreditPto<T, P>>],
         >,
         Share<kind::Established<T, P>, HList![EstablishedLifecycle]>,
         Share<

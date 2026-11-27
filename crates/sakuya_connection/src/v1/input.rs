@@ -305,12 +305,15 @@ impl ReceivableLevels {
             + GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, Io>
             + GetAt<OwnZeroRttKeysOf<T>, Iz>,
     {
-        let receivable = |level| {
+        Self::by_level(|level| {
             !matches!(
                 receive_keys::<T, L, Ii, Ih, Io, Iz>(lineage, level),
                 LevelReceiveKeys::NotYet
             )
-        };
+        })
+    }
+
+    fn by_level(receivable: impl Fn(EncryptionLevel) -> bool) -> Self {
         Self {
             initial: receivable(EncryptionLevel::Initial),
             zero_rtt: receivable(EncryptionLevel::ZeroRtt),
@@ -402,6 +405,7 @@ pub struct LogicalPathInput<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> {
     /// receiving call first looks for an input.
     first_read: Vec<FirstFlightPacket<Lk::Instant>>,
     held: VecDeque<HeldInput<Lk, R::Handoff, R::ClaimLock>>,
+    waiting_for_keys: Option<core::task::Waker>,
     limits: LogicalPathReceivingLimits,
     /// The inputs handled in this poll of the receiving call.
     handled: usize,
@@ -412,6 +416,33 @@ pub struct LogicalPathInput<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> {
     /// they are made.
     stopped: Option<StoppedDatagram<Lk>>,
 }
+
+use next_input::NextInput;
+
+mod next_input {
+    use super::*;
+
+    /// The next action from a logical path's input.
+    // Held inputs were already owned by the queue. Do not allocate just
+    // to move one to the receiving call.
+    #[allow(clippy::large_enum_variant)]
+    pub enum NextInput<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> {
+        /// Apply queued structure changes and resume the stopped datagram.
+        Stopped,
+        /// An input whose keys are no longer awaited.
+        Held(HeldInput<Lk, R::Handoff, R::ClaimLock>),
+        /// A datagram from the first flight, with its short header CID length.
+        First(DatagramOf<Lk>, ConnectionIdLength),
+        /// A delivery from the path's routed input queue.
+        Delivery(DeliveryOf<Lk, R::Handoff, R::ClaimLock>),
+    }
+}
+
+#[cfg(not(feature = "test-util"))]
+pub(super) mod driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod driver;
 
 /// A change of structure the receiving call asks for.
 enum ReceiveRequest<Lk: Link> {
@@ -484,6 +515,7 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> LogicalPathInput<Lk, R> {
             first_dcid_len: ConnectionIdLength::ZERO,
             first_read: Vec::new(),
             held: VecDeque::new(),
+            waiting_for_keys: None,
             limits,
             handled: 0,
             requests: VecDeque::new(),
@@ -568,6 +600,39 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> LogicalPathInput<Lk, R> {
     /// a datagram stopped for one.
     fn stopped(&self) -> bool {
         !self.requests.is_empty() || self.stopped.is_some()
+    }
+
+    fn poll_next(
+        &mut self,
+        levels: ReceivableLevels,
+        cx: &mut Context<'_>,
+    ) -> Poll<NextInput<Lk, R>> {
+        if self.stopped() {
+            return Poll::Ready(NextInput::Stopped);
+        }
+        if self.yield_due() {
+            cx.waker().wake_by_ref();
+            return Poll::Pending;
+        }
+        let next = if let Some(held) = self.release(levels) {
+            NextInput::Held(held)
+        } else if let Some(datagram) = self.first.pop_front() {
+            NextInput::First(datagram, self.first_dcid_len)
+        } else {
+            let delivery = self
+                .receiver
+                .as_mut()
+                .map(|receiver| receiver.poll_next(cx));
+            match delivery {
+                Some(Poll::Ready(delivery)) => NextInput::Delivery(delivery),
+                Some(Poll::Pending) | None => {
+                    self.handled = 0;
+                    return Poll::Pending;
+                }
+            }
+        };
+        self.handled += 1;
+        Poll::Ready(next)
     }
 }
 
@@ -921,115 +986,92 @@ where
         }
         loop {
             let levels = ReceivableLevels::of::<T, L, Ii, Ih, Io, Iz>(lineage);
-            let mut input = lineage.get_mut::<LogicalPathInput<T::Link, T::Receiver>, Ip>();
-            if input.stopped() {
-                return Poll::Ready(None);
-            }
-            if input.yield_due() {
-                cx.waker().wake_by_ref();
-                return Poll::Pending;
-            }
-            if let Some(held) = input.release(levels) {
-                input.handled += 1;
-                match held {
-                    HeldInput::Candidate(candidate) => {
-                        return Poll::Ready(Some(DatagramDelivery::Competing(candidate)));
-                    }
-                    HeldInput::Packet(packet) => {
-                        // a connection error has used up the poll, and the
-                        // check above yields; a held packet arrived before the
-                        // handshake completed, when no link path is built
-                        let _ = receive_one::<
-                            T,
-                            L,
-                            B,
-                            Ip,
-                            Ic,
-                            Ii,
-                            Ih,
-                            Io,
-                            Iz,
-                            Ij,
-                            Im,
-                            Ia,
-                            It,
-                            Iu,
-                            Ikp,
-                            Ir,
-                            Ie,
-                            Ik,
-                            Hd,
-                            Icid,
-                            Iph,
-                            Iev,
-                            Hm,
-                            Il,
-                        >(
-                            lineage, others, ReceiveInput::Packet(packet), false
-                        );
-                        continue;
-                    }
+            let next = lineage
+                .get_mut::<LogicalPathInput<T::Link, T::Receiver>, Ip>()
+                .poll_next(levels, cx);
+            match next {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(NextInput::Stopped) => return Poll::Ready(None),
+                Poll::Ready(NextInput::Delivery(delivery)) => return Poll::Ready(Some(delivery)),
+                Poll::Ready(NextInput::Held(HeldInput::Candidate(candidate))) => {
+                    return Poll::Ready(Some(DatagramDelivery::Competing(candidate)));
+                }
+                Poll::Ready(NextInput::Held(HeldInput::Packet(packet))) => {
+                    // a connection error has used up the poll, and the
+                    // check above yields; a held packet arrived before the
+                    // handshake completed, when no link path is built
+                    let _ = receive_one::<
+                        T,
+                        L,
+                        B,
+                        Ip,
+                        Ic,
+                        Ii,
+                        Ih,
+                        Io,
+                        Iz,
+                        Ij,
+                        Im,
+                        Ia,
+                        It,
+                        Iu,
+                        Ikp,
+                        Ir,
+                        Ie,
+                        Ik,
+                        Hd,
+                        Icid,
+                        Iph,
+                        Iev,
+                        Hm,
+                        Il,
+                    >(
+                        lineage, others, ReceiveInput::Packet(packet), false
+                    );
+                }
+                Poll::Ready(NextInput::First(datagram, dcid_len)) => {
+                    receive_owned::<
+                        T,
+                        L,
+                        B,
+                        Ip,
+                        Ic,
+                        Ii,
+                        Ih,
+                        Io,
+                        Iz,
+                        Ij,
+                        Im,
+                        Ia,
+                        It,
+                        Iu,
+                        Ikp,
+                        Ir,
+                        Ie,
+                        Ik,
+                        Hd,
+                        Ian,
+                        Icid,
+                        Iph,
+                        Iev,
+                        Icp,
+                        Ipl,
+                        Il,
+                        Iid,
+                        Ibk,
+                        Iw,
+                        Isj,
+                        If,
+                        Ile,
+                        Ikr,
+                        Hf,
+                        Ies,
+                        S,
+                        Ls,
+                        Hm,
+                    >(lineage, others, datagram, dcid_len);
                 }
             }
-            if let Some(datagram) = input.first.pop_front() {
-                input.handled += 1;
-                let dcid_len = input.first_dcid_len;
-                receive_owned::<
-                    T,
-                    L,
-                    B,
-                    Ip,
-                    Ic,
-                    Ii,
-                    Ih,
-                    Io,
-                    Iz,
-                    Ij,
-                    Im,
-                    Ia,
-                    It,
-                    Iu,
-                    Ikp,
-                    Ir,
-                    Ie,
-                    Ik,
-                    Hd,
-                    Ian,
-                    Icid,
-                    Iph,
-                    Iev,
-                    Icp,
-                    Ipl,
-                    Il,
-                    Iid,
-                    Ibk,
-                    Iw,
-                    Isj,
-                    If,
-                    Ile,
-                    Ikr,
-                    Hf,
-                    Ies,
-                    S,
-                    Ls,
-                    Hm,
-                >(lineage, others, datagram, dcid_len);
-                continue;
-            }
-            let Some(receiver) = input.receiver.as_mut() else {
-                input.handled = 0;
-                return Poll::Pending;
-            };
-            return match receiver.poll_next(cx) {
-                Poll::Ready(delivery) => {
-                    input.handled += 1;
-                    Poll::Ready(Some(delivery))
-                }
-                Poll::Pending => {
-                    input.handled = 0;
-                    Poll::Pending
-                }
-            };
         }
     }
 
@@ -2250,9 +2292,21 @@ fn first_flight_received<T, L, Iev>(
         GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>,
     EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
 {
+    if !read.is_empty() {
+        report_first_flight::<_, L, _>(
+            &mut lineage.get_mut::<ConnectionEventSink<EventsOf<T, L>>, Iev>(),
+            read,
+        );
+    }
+}
+
+fn report_first_flight<E, P, I>(sink: &mut ConnectionEventSink<E>, read: Vec<FirstFlightPacket<I>>)
+where
+    E: PacketEvents<I, P> + ConnectionEvents<I>,
+    I: Copy,
+{
     for packet in read {
-        let mut sink = lineage.get_mut::<ConnectionEventSink<EventsOf<T, L>>, Iev>();
-        let Some(events) = sink.active::<InstantOf<T>>() else {
+        let Some(events) = sink.active::<I>() else {
             return;
         };
         let plain = PlainPacket {
@@ -2263,9 +2317,7 @@ fn first_flight_received<T, L, Iev>(
             wire_len: packet.wire_len,
             pmtu_probe: false,
         };
-        <EventsOf<T, L> as PacketEvents<InstantOf<T>, L>>::packet_received(
-            events, packet.at, &plain,
-        );
+        E::packet_received(events, packet.at, &plain);
     }
 }
 

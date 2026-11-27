@@ -272,7 +272,7 @@ mod authenticated_initial {
     use bytes::BytesMut;
     use nitori_driver::{
         capability::{Contribute, DispatchRun, PartContribution},
-        need::{EmptyPos, Pos, Requests, View, WakerOf},
+        need::{Cap, EmptyPos, Plus, Pos, Requests, View, WakerOf},
         request::NodeRequest,
     };
     use nitori_driver_timer::TimerTable;
@@ -283,9 +283,15 @@ mod authenticated_initial {
         part::DriverPart,
         share::{LinkPathIdentifierOf, SoleLogicalPath},
         v1::{
+            component_events::{KeysInstalled, level::Handshake},
             connection_ids::PeerHandshakeConnectionId,
             events::DropReason,
             idle::IdleTimeout,
+            input::{
+                HeldInput, LogicalPathInput,
+                driver::{NextInput, PollPathInput, hold_packet, poll_path_input},
+            },
+            keys::{HandshakeKeys, LevelKeys},
             receive::{
                 Opening, PacketOutcome, ReceivedPacket,
                 dispatch_driver::{DispatchFramesNeeds, dispatch_frames},
@@ -401,6 +407,113 @@ mod authenticated_initial {
         };
         assert!(usize::from(length) > PACKET_NUMBER_LEN + TAG_LEN);
         ReceivedPacket::new(protected, ArrivalFacts::new(link.clone(), ms(0), None))
+    }
+
+    #[test]
+    fn installing_handshake_keys_wakes_the_path_with_a_held_packet() {
+        type Path = LogicalPath<CapturedClient, ProtocolParts>;
+        type Input = LogicalPathInput<TestLink, <CapturedClient as v1::MakerChoices>::Receiver>;
+        let (mut driver, _capture) = captured_client();
+        let root = KeyAddress::<ClientRoot, ClientRoot>::here();
+        let path = KeyAddress::<ClientRoot, ClientRoot>::child::<Path, _>(SoleLogicalPath);
+        driver
+            .operate::<ClientRoot, HList![Requests<NodeRequest<ClientRoot, ClientRoot>>], _, _, _>(
+                &root,
+                |hlist_pat![requests]| {
+                    requests.push(NodeRequest::new(
+                        root.clone(),
+                        ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                    ));
+                },
+            )
+            .unwrap()
+            .unwrap();
+
+        let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
+        let keys = LevelKeys {
+            send: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client),
+            receive: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.server),
+        };
+        const TAG_LEN: usize = 16;
+        let number = 7_u32;
+        let mut bytes = vec![0xe3]; // v1 Handshake, four-byte packet number
+        bytes.extend_from_slice(&VERSION.to_be_bytes());
+        for id in [&CLIENT_CID, &SERVER_CID] {
+            bytes.push(id.len().try_into().unwrap());
+            bytes.extend_from_slice(id);
+        }
+        bytes.push(u8::try_from(size_of::<u32>() + 1 + TAG_LEN).unwrap());
+        let number_at = bytes.len();
+        bytes.extend_from_slice(&number.to_be_bytes());
+        let payload_at = bytes.len();
+        bytes.push(0x01); // PING
+        bytes.resize(bytes.len() + TAG_LEN, 0);
+        let number = PacketNumber::new(u64::from(number)).unwrap();
+        keys.receive
+            .packet
+            .seal(number, &mut bytes, payload_at)
+            .unwrap();
+        keys.receive.header.apply(&mut bytes, number_at).unwrap();
+        let Some(Ok(Packet::Protected(packet))) = into_packets(
+            BytesMut::from(bytes.as_slice()),
+            ConnectionIdLength::new(CLIENT_CID.len()).unwrap(),
+        )
+        .next() else {
+            panic!("the fixture made a protected Handshake packet");
+        };
+        driver
+            .operate::<Path, HList![Mut<Input>], _, _, _>(&path, |hlist_pat![input]| {
+                let arrival = ArrivalFacts::new(TestLink(link()), ms(0), None);
+                hold_packet(input, ReceivedPacket::new(packet, arrival));
+            })
+            .unwrap()
+            .unwrap();
+
+        let outer = Outer::new();
+        let poll = |driver: &mut Driver<ClientBridge>| {
+            outer.poll(&mut std::future::poll_fn(|cx| {
+                driver
+                    .operate::<Path, PollPathInput<CapturedClient, ProtocolParts>, _, _, _>(
+                        &path,
+                        |needs| {
+                            poll_path_input::<CapturedClient, ProtocolParts, EmptyPos>(needs, cx)
+                        },
+                    )
+                    .unwrap()
+                    .unwrap()
+            }))
+        };
+        assert!(poll(&mut driver).is_pending());
+        let wakes_before = outer.wakes();
+        type Keys = Mut<HandshakeKeys<RingBackend>>;
+        type Installed = Cap<KeysInstalled<Handshake>>;
+        driver
+            .operate::<ClientRoot, Plus<HList![Keys, Installed]>, _, _, _>(&root, |mut needs| {
+                let _ = needs.take::<Keys, _>().install(keys);
+                needs.take::<Installed, _>().fire(());
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(outer.wakes(), wakes_before + 1);
+
+        let Poll::Ready(NextInput::Held(HeldInput::Packet(packet))) = poll(&mut driver) else {
+            panic!("the waiting path did not return its held Handshake packet");
+        };
+        let opened = driver
+            .operate::<Path, OpenPacketNeeds<CapturedClient>, _, _, _>(&path, |needs| {
+                open_packet::<CapturedClient, _, EmptyPos>(
+                    needs,
+                    packet,
+                    Some(LinkPathRole::Active),
+                )
+            })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let Opening::Opened(opened) = opened else {
+            panic!("the held packet did not open with the installed keys");
+        };
+        assert_eq!(opened.number(), number);
     }
 
     #[test]
@@ -534,290 +647,6 @@ mod authenticated_initial {
         ));
     }
 
-    mod both_sides {
-        use frunk_core::indices::{Here, There};
-        use nitori_driver::structure::Share;
-        use sakuya_connection::{
-            kind::Established,
-            part::ConnectionPart,
-            start::PartStart,
-            v1::{
-                advancing::{
-                    ConnectionExporter, client_driver::RunClientHandshake,
-                    server_driver::RunServerHandshake,
-                },
-                application_handles::connection::{ConnectionHandleStateOf, ExporterOf},
-                close::CloseReasonRecord,
-                confirmation::HandshakeConfirmation,
-                handshake_done::HandshakeDoneSource,
-                keys::{HandshakeKeys, OneRttKeys},
-                parameters::NoParameters,
-            },
-        };
-
-        use super::*;
-
-        choices!(
-            CapturedServer,
-            v1::Server<ServerEngine, common::TestNewTokenIssuer>,
-            common::events::RecordingEvents,
-            sakuya_connection::send_strategy::ranked::RankedSendStrategy<I>,
-            v1::streams::owned::OwnedStreamSetFamily,
-            ObservedCryptoSendBuffer
-        );
-
-        type P = HList![v1::Part, watch::Part];
-        type Client = Connection<CapturedClient, P>;
-        type Server = Connection<CapturedServer, P>;
-        type ClientPath = LogicalPath<CapturedClient, P>;
-        type ServerPath = LogicalPath<CapturedServer, P>;
-        type ClientLayer = Established<CapturedClient, P>;
-        type ServerLayer = Established<CapturedServer, P>;
-
-        type Next2<I> = There<There<I>>;
-        type Next4<I> = Next2<Next2<I>>;
-        type Next8<I> = Next4<Next4<I>>;
-        type MaxUdp = Next2<There<Here>>;
-        type MaxAck = Next8<Next2<There<Here>>>;
-        type Slot14 = Next8<Next4<Next2<Here>>>;
-        type InitialSource = There<Slot14>;
-        type RetrySource = There<InitialSource>;
-        type Check = HList![
-            ((
-                Slot14,
-                Next4<Here>,
-                Next4<There<Here>>,
-                Next4<Next2<Here>>,
-                Next4<Next2<There<Here>>>,
-                Next8<Here>,
-                Next8<There<Here>>,
-            ),),
-            NoParameters
-        ];
-        type ClientCall = RunClientHandshake<
-            CapturedClient,
-            P,
-            Here,
-            InitialSource,
-            Here,
-            RetrySource,
-            MaxUdp,
-            MaxAck,
-            Check,
-        >;
-        type ServerCall = RunServerHandshake<
-            CapturedServer,
-            P,
-            Here,
-            InitialSource,
-            common::TestNewTokenIssuer,
-            MaxUdp,
-            MaxAck,
-        >;
-
-        impl PartStart<CapturedClient, P> for watch::Part {}
-        impl PartStart<CapturedServer, P> for watch::Part {}
-        impl<L> ConnectionPart<CapturedClient, P, L> for watch::Part {
-            type Args = ();
-            type Shares = HList![Share<Client, HNil, HList![ClientCall]>];
-        }
-        impl<L> ConnectionPart<CapturedServer, P, L> for watch::Part {
-            type Args = ();
-            type Shares = HList![Share<Server, HNil, HList![ServerCall]>];
-        }
-
-        struct ClientRun;
-        struct ServerRun;
-        type ClientParts = DriverPartsOf<CapturedClient, P, ClientRun>;
-        type ServerParts = DriverPartsOf<CapturedServer, P, ServerRun>;
-        nitori_driver::composition!(impl for ClientRun: Client, ClientParts, TestClock, ConnectionPriority);
-        nitori_driver::composition!(impl for ServerRun: Server, ServerParts, TestClock, ConnectionPriority);
-
-        macro_rules! learn_initial {
-            ($driver:expr, $root:ty, $path:ty, $choices:ty, $link:expr, $sender:expr) => {{
-                let root = KeyAddress::<$root, $root>::here();
-                let path = KeyAddress::<$root, $root>::child::<$path, _>(SoleLogicalPath);
-                $driver
-                    .operate::<$root, HList![Requests<NodeRequest<$root, $root>>], _, _, _>(
-                        &root,
-                        |hlist_pat![requests]| {
-                            requests.push(NodeRequest::new(
-                                root.clone(),
-                                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-                            ))
-                        },
-                    )
-                    .unwrap()
-                    .unwrap();
-                let result = $driver
-                    .operate::<$path, OpenPacketNeeds<$choices>, _, _, _>(&path, |needs| {
-                        open_packet::<$choices, _, EmptyPos>(
-                            needs,
-                            initial_packet($link, $sender, false),
-                            Some(LinkPathRole::Active),
-                        )
-                    })
-                    .unwrap()
-                    .unwrap()
-                    .unwrap();
-                let Opening::Opened(opened) = result else {
-                    panic!("the peer's Initial did not open");
-                };
-                $driver
-                    .operate::<$path, NotePeerConnectionId<$choices>, _, _, _>(&path, |needs| {
-                        note_peer_connection_id::<$choices, _>(needs, &opened)
-                    })
-                    .unwrap()
-                    .unwrap();
-            }};
-        }
-
-        macro_rules! transfer {
-            ($capture:expr, $driver:expr, $root:ty, $choices:ty) => {{
-                type Receiver = CryptoReceiver<CryptoReceiveBufferOf<$choices>>;
-                $driver
-                    .operate::<$root, Mut<Receiver>, _, _, _>(&KeyAddress::here(), |receiver| {
-                        $capture.deliver(receiver)
-                    })
-                    .unwrap()
-                    .expect("the peer root exists")
-            }};
-        }
-
-        macro_rules! completed {
-            ($driver:expr, $root:ty, $choices:ty) => {
-                $driver
-                    .operate::<$root, HList![
-                        Ref<OneRttKeys<RingBackend, Duration>>,
-                        Ref<ConnectionExporter<ExporterOf<$choices>>>,
-                        Ref<ConnectionHandleStateOf<$choices, P>>,
-                        Ref<CloseReasonRecord<CloseCauseOf<$choices, P>>>,
-                    ], _, _, _>(
-                        &KeyAddress::here(),
-                        |hlist_pat![keys, exporter, handle, closed]| {
-                            assert!(
-                                !closed.is_written(),
-                                "handshake closed: {:?}",
-                                closed.reason()
-                            );
-                            matches!(keys, OneRttKeys::Live(_))
-                                && exporter.exporter().is_some()
-                                && handle.latest_layer().is_some()
-                        },
-                    )
-                    .unwrap()
-                    .unwrap()
-            };
-        }
-
-        #[test]
-        fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge() {
-            common::reset_links();
-            advance_to(ms(0));
-            let clock = tls_clock();
-            let (client_routing, client_receiver) =
-                Routing::new(&[cid(&CLIENT_DCID), cid(&CLIENT_CID)]);
-            let (client_start, client_args) = args::<CapturedClient, P>(
-                HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
-                ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
-                AddressValidation::Validated,
-                client_capacities(),
-                FirstFlight::Datagrams(Vec::new()),
-                client_receiver,
-                &client_routing,
-                first_local(&CLIENT_CID, 0xc1),
-            )
-            .into_driver_inputs();
-            let (mut client, client_capture) = CryptoCapture::during_build(|| {
-                Driver::<ClientRun>::new(
-                    TestClock,
-                    hlist![client_start, ()],
-                    hlist![client_args, (), ()],
-                    ConnectionPriority::Normal,
-                )
-            });
-            let (server_routing, server_receiver) =
-                Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-            let (server_start, server_args) = args::<CapturedServer, P>(
-                HandshakeStart::new(server_engine(&clock), MessageLimits::default()),
-                v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
-                AddressValidation::NotValidated,
-                server_capacities(),
-                FirstFlight::Datagrams(Vec::new()),
-                server_receiver,
-                &server_routing,
-                first_local(&SERVER_CID, 0x5e),
-            )
-            .into_driver_inputs();
-            let (mut server, server_capture) = CryptoCapture::during_build(|| {
-                Driver::<ServerRun>::new(
-                    TestClock,
-                    hlist![server_start, ()],
-                    hlist![server_args, (), ()],
-                    ConnectionPriority::Normal,
-                )
-            });
-
-            let link = TestLink(link());
-            learn_initial!(
-                server,
-                Server,
-                ServerPath,
-                CapturedServer,
-                &link,
-                Role::Client
-            );
-            let client_outer = Outer::new();
-            let server_outer = Outer::new();
-            assert!(client_outer.poll(&mut client).is_pending());
-            assert!(transfer!(client_capture, server, Server, CapturedServer) > 0);
-            assert!(server_outer.poll(&mut server).is_pending());
-            learn_initial!(
-                client,
-                Client,
-                ClientPath,
-                CapturedClient,
-                &link,
-                Role::Server
-            );
-            assert!(transfer!(server_capture, client, Client, CapturedClient) > 0);
-
-            assert!(client_outer.poll(&mut client).is_pending());
-            assert!(transfer!(client_capture, server, Server, CapturedServer) > 0);
-            assert!(server_outer.poll(&mut server).is_pending());
-            transfer!(server_capture, client, Client, CapturedClient);
-            assert!(client_outer.poll(&mut client).is_pending());
-
-            assert!(completed!(client, Client, CapturedClient));
-            assert!(completed!(server, Server, CapturedServer));
-            let client_layer = KeyAddress::<Client, Client>::child::<ClientLayer, _>(());
-            let server_layer = KeyAddress::<Server, Server>::child::<ServerLayer, _>(());
-            assert_eq!(
-                client.operate::<ClientLayer, HNil, _, _, _>(&client_layer, |_| ()),
-                Ok(Some(()))
-            );
-            assert_eq!(
-                server.operate::<ServerLayer, HNil, _, _, _>(&server_layer, |_| ()),
-                Ok(Some(()))
-            );
-
-            server
-                .operate::<Server, HList![
-                    Ref<HandshakeConfirmation>,
-                    Ref<HandshakeDoneSource>,
-                    Ref<HandshakeKeys<RingBackend>>,
-                    Ref<CryptoSender<ObservedCryptoSendBuffer>>,
-                ], _, _, _>(
-                    &KeyAddress::here(),
-                    |hlist_pat![confirmed, done, keys, sender]| {
-                        assert_eq!(*confirmed, HandshakeConfirmation::Confirmed);
-                        assert!(done.is_waiting());
-                        assert!(matches!(keys, HandshakeKeys::Discarded));
-                        assert!(sender.is_discarded(CryptoLevel::Handshake));
-                    },
-                )
-                .unwrap()
-                .unwrap();
-        }
-    }
+    #[path = "both_sides.rs"]
+    mod both_sides;
 }

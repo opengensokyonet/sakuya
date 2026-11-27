@@ -8,6 +8,12 @@ use core::{num::NonZeroU8, task::Waker};
 
 use snafu::{Snafu, ensure};
 
+#[cfg(not(feature = "test-util"))]
+pub(super) mod driver;
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod driver;
+
 /// Whether the address of a logical link is validated (RFC 9000 §8).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AddressValidation {
