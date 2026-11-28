@@ -25,6 +25,7 @@ use crate::{
         handshake_done::HandshakeDoneSource,
         input::driver::ReceiveLogicalPath,
         new_token::NewTokenSource,
+        preferred_address::driver::PreferredAddressMigrationCall,
         recovery::{CongestionPartOf, LossStateOf, OthersOf, RecoveryFactoryOf, SentStateOf},
         retry::ClientRetryPolicy,
         sending::send_path::SendLinkPath,
@@ -44,7 +45,8 @@ type Parts = HList![Part];
 pub trait V1Calls<T> {
     /// The call advancing the root's handshake.
     type Handshake;
-    /// The call receiving on a logical path.
+    /// The calls of a logical path: receiving, and migrating to the
+    /// peer's preferred address.
     type Receive;
     /// The call sending on a link path.
     type Send;
@@ -57,7 +59,10 @@ where
     RecoveryFactoryOf<T, Parts>: LendCongestion<InstantOf<T>, OthersOf<'static, T, Parts>, Part = CongestionPartOf<T, Parts>>,
 {
     type Handshake = HList![<T::Side as HandshakeCall<T>>::Call];
-    type Receive = HList![ReceiveLogicalPath<T, Parts, Here, Here, DisableActiveMigration>];
+    type Receive = HList![
+        ReceiveLogicalPath<T, Parts, Here, Here, DisableActiveMigration>,
+        PreferredAddressMigrationCall<T, Parts>,
+    ];
     type Send = HList![
         SendLinkPath<T, Parts, SentStateOf<T, Parts>, LossStateOf<T, Parts>, InHead<Here>, Here>
     ];

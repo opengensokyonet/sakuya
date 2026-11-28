@@ -17,7 +17,7 @@ use sakuya_wire_v1::{
 };
 
 use crate::{
-    clock::InstantOf,
+    clock::{InstantOf, LinkIdOf},
     dispatch::FrameReceivers,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback},
@@ -113,6 +113,10 @@ use super::{
         driver::{UpdateValidationTiming, ValidationTimingChanged},
     },
     pmtu_probe::PendingPmtuProbe,
+    preferred_address::driver::{
+        AwaitPreferredAddressValidation, LearnPreferredAddressId, PreferredAddressMigration,
+        WakePreferredAddressMigration,
+    },
     pto::{
         ProbeTimeout,
         driver::{
@@ -285,6 +289,8 @@ where
                 ReactsTo<SendKeysChanged, RefreshSendStrategy<T, P>>,
                 ReactsTo<HandshakeConfirmed, DiscardHandshake<T, P>>,
                 ReactsTo<HandshakeConfirmed, RefreshSendStrategy<T, P>>,
+                ReactsTo<HandshakeConfirmed, WakePreferredAddressMigration<T>>,
+                ReactsTo<CloseReasonWritten, WakePreferredAddressMigration<T>>,
                 ReactsTo<KeysDiscarded<Initial>, RetireDiscardedSpace<T>>,
                 ReactsTo<KeysDiscarded<Handshake>, RetireDiscardedSpace<T>>,
                 ReactsTo<KeysInstalled<Initial>, WakeHeldInputs<T>>,
@@ -294,6 +300,7 @@ where
                 ReactsTo<KeysDiscarded<Initial>, WakeHeldInputs<T>>,
                 ReactsTo<KeysDiscarded<Handshake>, WakeHeldInputs<T>>,
                 ReactsTo<KeysDiscarded<ZeroRtt>, WakeHeldInputs<T>>,
+                ReactsTo<PeerTransportParametersKnown, LearnPreferredAddressId<T, P>>,
                 ReactsTo<PeerTransportParametersKnown, RefreshTimersFromPeer<T, P>>,
                 ReactsTo<PeerTransportParametersKnown, RefreshStreamSetFromPeer<T, P, L::Composition>>,
                 ReactsTo<SendIntentsChanged, WakeLinkPlanners<T, P>>,
@@ -326,6 +333,7 @@ where
                 PathResetSignal,
                 PacketNumberSpaceRetirement,
                 ZeroRttRejection,
+                PreferredAddressMigration<LinkIdOf<T>>,
             ],
             P::Receive,
             HList![
@@ -367,6 +375,7 @@ where
                 ReactsTo<PathResponsePendingChanged, WakeLinkPlanner<T, P>>,
                 ReactsTo<NodeStarted<kind::LinkPath<T, P>>, AddLinkPathToConnectionIds<T, P>>,
                 ReactsTo<NodeStarted<kind::LinkPath<T, P>>, NoteLinkPathStarted<T, P>>,
+                ReactsTo<NodeStarted<kind::LinkPath<T, P>>, AwaitPreferredAddressValidation<T, P>>,
                 ReactsTo<ValidationTimingChanged, UpdateValidationTiming<T, P>>,
                 ReactsTo<PathValidationConcluded, WakeValidation<T>>,
             ],
