@@ -20,8 +20,6 @@ mod fixtures;
 mod protected_initial;
 
 use frunk_core::{coproduct::CoproductSelector, indices::Here};
-use nitori_driver::{call::CallKind, structure::Share};
-use sakuya_connection::{part::ConnectionPart, send_strategy::InHead, start::PartStart};
 
 use std::{
     num::{NonZeroU64, NonZeroUsize},
@@ -37,21 +35,20 @@ use kasen_handshake::{engine::CryptoLevel, message::MessageLimits, schedule::Tra
 use nitori_crypto::HashAlgorithm;
 use nitori_driver::{
     driver::Driver,
-    id::Numbered,
     need::{Cap, EmptyPos, Mut, Plus, Ref},
     structure::KeyAddress,
 };
 use sakuya_connection::{
     clock::ConnectionChoices,
     kind::{
-        Connection, ConnectionPriority, LinkPath, LinkPathStart, LogicalPath, Recovery,
-        StartInitialPath, start_initial_path,
+        Connection, ConnectionPriority, LinkPath, LogicalPath, Recovery, StartInitialPath,
+        start_initial_path,
     },
     part::DriverPartsOf,
     share::SoleLogicalPath,
     v1::{
         self, CloseCauseOf, Side,
-        advancing::HandshakeStart,
+        advancing::{HandshakeStart, cancel_driver::HandshakeCancellation},
         aead_usage::{AeadUsage, KeyUpdateThreshold},
         amplification::{AddressValidation, AntiAmplificationFactor},
         close::{CloseReasonRecord, LocalCloseCause},
@@ -73,13 +70,9 @@ use sakuya_connection::{
             PacketOutcome,
             process_driver::{ReceivePacketNeeds, receive_packet},
         },
-        recovery::{LossStateOf, SentStateOf},
         retry::ContinueOnRetry,
         send_planning::SendKeysChanged,
-        sending::{
-            LinkPathSendingLimits,
-            send_path::{SendPath, SendPathNeeds},
-        },
+        sending::LinkPathSendingLimits,
         spaces::{PacketNumbers, PathSendJournals, SendJournalsOf},
         state_choices::CryptoSendBufferOf,
     },
@@ -114,19 +107,13 @@ use sakuya_wire_v1::{
 
 handshake_args!();
 
-#[derive(Numbered)]
-pub struct SendWatchNumber;
-impl Numbered for watch::Part {
-    type Number = <SendWatchNumber as Numbered>::Number;
-}
-
 choices!(
     SendClient,
     v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
     common::events::RecordingEvents
 );
 
-type Parts = HList![v1::Part, watch::Part];
+type Parts = HList![v1::Part];
 type Root = Connection<SendClient, Parts>;
 type Path = LogicalPath<SendClient, Parts>;
 type LinkNode = LinkPath<SendClient, Parts>;
@@ -136,30 +123,6 @@ type DriverParts = DriverPartsOf<SendClient, Parts, SendChoices>;
 
 struct SendChoices;
 nitori_driver::composition!(impl for SendChoices: Root, DriverParts, TestClock, ConnectionPriority);
-
-impl PartStart<SendClient, Parts> for watch::Part {}
-impl<L> ConnectionPart<SendClient, Parts, L> for watch::Part {
-    type Args = ();
-    type Shares = HList![Share<LinkNode, HNil, HList![SendInitial]>];
-}
-
-struct SendInitial;
-
-impl CallKind<SendChoices, LinkNode> for SendInitial {
-    type Needs = SendPathNeeds<SendClient, Parts, SendChoices>;
-    type Op = SendPath<
-        SendClient,
-        Parts,
-        SentStateOf<SendClient, Parts>,
-        LossStateOf<SendClient, Parts>,
-        InHead<Here>,
-        Here,
-    >;
-
-    fn start(_: &mut LinkPathStart<TestLink, Duration>) -> Self::Op {
-        SendPath::new()
-    }
-}
 
 fn client_sender() -> (Driver<SendChoices>, common::TestLinkId) {
     common::reset_links();
@@ -179,11 +142,16 @@ fn client_sender() -> (Driver<SendChoices>, common::TestLinkId) {
     args.max_datagrams_per_send = NonZeroUsize::MIN;
     let mut driver = Driver::<SendChoices>::new(
         TestClock,
-        hlist![start, ()],
-        hlist![args, (), ()],
+        hlist![start],
+        hlist![args, ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
+    // The tests supply their own CRYPTO output and keys.
+    driver
+        .operate::<Root, Ref<HandshakeCancellation>, _, _, _>(&root, HandshakeCancellation::cancel)
+        .unwrap()
+        .unwrap();
     assert_eq!(
         driver.operate::<Root, Ref<LinkPathSendingLimits>, _, _, _>(&root, |limits| {
             limits.max_datagrams_per_send

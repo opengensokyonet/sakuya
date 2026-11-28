@@ -32,7 +32,6 @@ pub(crate) enum FrameWriteEvent {
     NewToken,
 }
 
-#[cfg(feature = "test-util")]
 #[derive(Clone, Copy)]
 pub(crate) struct FrameWriteEvents(u8);
 
@@ -46,13 +45,11 @@ impl FrameWriteRecorder {
         self.0.fetch_or(1 << event as u8, Ordering::Relaxed);
     }
 
-    #[cfg(feature = "test-util")]
     pub(crate) fn into_events(self) -> FrameWriteEvents {
         FrameWriteEvents(self.0.into_inner())
     }
 }
 
-#[cfg(feature = "test-util")]
 impl FrameWriteEvents {
     pub(crate) fn is_empty(self) -> bool {
         self.0 == 0
@@ -91,7 +88,6 @@ impl<'a, W: PacketWriting, P: PacketPosition> PacketForFrameSource<'a, W, P> {
         }
     }
 
-    #[cfg(feature = "test-util")]
     pub(crate) fn recording(mut self, events: Option<&'a FrameWriteRecorder>) -> Self {
         self.events = events;
         self

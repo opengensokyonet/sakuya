@@ -126,39 +126,28 @@ use crate::v1::common_choices::{CommonSide, V1Choices};
 use crate::v1::packet_writer::FILL_TOKEN;
 use crate::v1::state_choices::{StateHostChoices, StateMakerChoices, StateSide};
 mod accepted;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod accepted_driver;
 mod close_copies;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod close_copies_driver;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod conditions_driver;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod fill_datagram_driver;
 mod fill_packet;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod fill_packet_driver;
 mod give_up;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod give_up_driver;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod handover_driver;
-#[cfg(feature = "test-util")]
 mod key_update_driver;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod packet_plans;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod planned_batch;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod send_path;
 mod start_datagram;

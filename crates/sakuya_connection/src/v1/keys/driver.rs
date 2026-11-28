@@ -34,10 +34,8 @@ use crate::{
     },
 };
 
-#[cfg(feature = "test-util")]
 use super::InitialKeys;
 use super::{HandshakeKeys, OneRttKeys, PacketProtectionBackend};
-#[cfg(feature = "test-util")]
 use crate::v1::send_planning::core_driver::SendKeysChanged;
 
 mod numbers {
@@ -145,13 +143,11 @@ type Events<T, P> = HList![
     Mut<ConnectionEventSink<EventsOf<T, P>>>
 ];
 
-#[cfg(feature = "test-util")]
 type InitialState<T> = HList![
     Mut<InitialKeys<<T as StateMakerChoices>::Crypto>>,
     Mut<CryptoSender<CryptoSendBufferOf<T>>>
 ];
 
-#[cfg(feature = "test-util")]
 pub(in crate::v1) type DiscardInitial<T, P> = Plus<
     HList![
         InitialState<T>,
@@ -162,7 +158,6 @@ pub(in crate::v1) type DiscardInitial<T, P> = Plus<
     ],
 >;
 
-#[cfg(feature = "test-util")]
 pub(in crate::v1) fn discard_initial<T, P, I>(
     mut needs: View<'_, DiscardInitial<T, P>, I>,
     at: InstantOf<T>,

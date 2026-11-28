@@ -22,14 +22,11 @@ use crate::{
     },
 };
 
-#[cfg(feature = "test-util")]
 use nitori_driver::need::PlusView;
 use nitori_driver::need::{Mut, Plus};
-#[cfg(feature = "test-util")]
 use sakuya_wire_v1::role::Role;
 
 use crate::v1::link::LinkFacts;
-#[cfg(feature = "test-util")]
 use crate::v1::{common_choices::CommonSide, keys::InitialKeys, state_choices::StateMakerChoices};
 
 use super::{AddressValidation, AntiAmplification};
@@ -85,12 +82,10 @@ type Entries<T> = Under<
 >;
 
 /// The entries that may count a datagram from the path's logical links.
-#[cfg(feature = "test-util")]
 pub type CountReceivedDatagram<T> = HList![Entries<T>];
 
 /// Count the entire datagram against its entry, even if its packets do not
 /// open. Returns false when the link does not have an entry yet.
-#[cfg(feature = "test-util")]
 pub fn count_received_datagram<T: Choices, I: Pos>(
     hlist_pat![mut entries]: View<'_, CountReceivedDatagram<T>, I>,
     over: &LinkIdOf<T>,
@@ -110,21 +105,17 @@ pub fn count_received_datagram<T: Choices, I: Pos>(
     counted
 }
 
-#[cfg(feature = "test-util")]
 type InitialRead<T> = Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>;
 
 /// The entries accessible when a link proves its address is valid.
 pub type ValidateLink<T> = HList![Entries<T>];
 
-#[cfg(feature = "test-util")]
 type HandshakeValidation<T> = HList![InitialRead<T>, ValidateLink<T>];
 
 /// The Initial keys and entries needed to lift a server's address limit.
-#[cfg(feature = "test-util")]
 pub type ValidateAfterHandshake<T> = Plus<HandshakeValidation<T>>;
 
 /// A server that processed a Handshake packet no longer limits this link.
-#[cfg(feature = "test-util")]
 pub fn validate_after_handshake<T: Choices, I: Pos>(
     mut needs: PlusView<'_, HandshakeValidation<T>, I>,
     over: &LinkIdOf<T>,

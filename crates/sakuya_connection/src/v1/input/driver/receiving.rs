@@ -460,3 +460,44 @@ where
     }
     Ok(())
 }
+
+/// Receive the datagrams routed to a logical path.
+#[allow(clippy::type_complexity)]
+pub struct ReceiveLogicalPath<T, P, Ie, Ik, D>(
+    core::marker::PhantomData<fn() -> (T, P, Ie, Ik, D)>,
+);
+
+impl<T, P, Q, Ie: 'static, Ik: 'static, D: 'static> CallKind<Q, LogicalPath<T, P>>
+    for ReceiveLogicalPath<T, P, Ie, Ik, D>
+where
+    Q: Composition<Priority = ConnectionPriority>
+        + ContributionNeeds<FrameReceivers>
+        + ContributionNeeds<FrameFeedback>,
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys
+        + PartStarts<T, P>
+        + FrameFieldsErrors<P>
+        + StreamResetsOf
+        + FeedbackSummariesOf
+        + 'static,
+    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+    FeedbackSummaryOf<T, P>: 'static,
+    OwnZeroRttKeysOf<T>: RetireEarlyKeys<InstantOf<T>>,
+    <T::Side as Side>::Own: Numbered,
+    <T::Side as StateSide>::NewTokens: Numbered + NewTokenIssuance<<T::Link as Link>::Peer>,
+    MigrationPolicyOf<T>:
+        MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
+    RecoveryFactoryOf<T, P>:
+        for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
+    P::Kind: CoproductSelector<FrameType, Ik>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, Ie>,
+    PartSlots<Part>: Selector<Option<DisableActiveMigration>, D>,
+{
+    type Needs = ReceivePathNeeds<T, P, Q>;
+    type Op = ReceivePath<T, P, Ie, Ik, D>;
+
+    fn start(_: &mut ()) -> Self::Op {
+        ReceivePath::new()
+    }
+}

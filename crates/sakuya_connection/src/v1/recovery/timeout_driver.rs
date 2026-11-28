@@ -18,10 +18,8 @@ use sakuya_recovery_v1::{
     pto::{ProbeCount, PtoAction, PtoExpiry, PtoPolicy},
     rtt::RttEstimator,
 };
-#[cfg(feature = "test-util")]
 use sakuya_wire::parts::Selector;
 use sakuya_wire_v1::packet_number::PacketNumber;
-#[cfg(feature = "test-util")]
 use sakuya_wire_v1::{
     parameters::ParametersOf,
     transport_parameters::{
@@ -59,9 +57,7 @@ use super::{
     pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu},
 };
 
-#[cfg(feature = "test-util")]
 use super::peer_max_udp_payload_size;
-#[cfg(feature = "test-util")]
 use crate::v1::{parameters::PeerTransportParameters, spaces::peer_max_ack_delay};
 
 /// The peer limits used by recovery, once its transport parameters are known.
@@ -73,7 +69,6 @@ pub struct RecoveryPeerLimits {
     pub max_udp_payload: Option<usize>,
 }
 
-#[cfg(feature = "test-util")]
 impl RecoveryPeerLimits {
     pub(in crate::v1) fn read<P, Iu, Ia>(
         peer: &PeerTransportParameters<TransportParameterSlots<P>>,

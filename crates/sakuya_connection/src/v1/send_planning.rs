@@ -104,7 +104,6 @@ pub(super) mod link_path_driver;
 pub use core_driver::SendKeysChanged;
 #[doc(hidden)]
 pub use link_path_driver::{DatagramPlanOf, DriverLinkPathPlannerOf, poll_datagram_plan};
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub use link_path_driver::{PathOverheadNeeds, path_packet_overheads};
 

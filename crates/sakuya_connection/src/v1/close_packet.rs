@@ -41,7 +41,6 @@
 //! link path has sealed its own.
 
 mod driver;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod seal_driver;
 

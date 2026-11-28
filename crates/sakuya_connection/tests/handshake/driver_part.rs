@@ -1,3 +1,4 @@
+use super::server_driver::ServerDriver as DriverChoices;
 use super::*;
 
 use frunk_core::{hlist, hlist_pat};
@@ -20,8 +21,6 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
     use nitori_driver::{driver::Driver, need::Ref, structure::KeyAddress};
     use sakuya_connection::{
         clock::InstantOf,
-        kind::{Connection, ConnectionPriority},
-        part::DriverPartsOf,
         v1::{
             aead_usage::{AeadUsage, KeyUpdateThreshold},
             confirmation::HandshakeConfirmation,
@@ -29,12 +28,6 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
             parameters::LocalTransportParameters,
         },
     };
-
-    type ProtocolParts = HList![v1::Part];
-    type Root = Connection<ServerChoices, ProtocolParts>;
-    type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
-    struct DriverChoices;
-    nitori_driver::composition!(impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority);
 
     let mut args = server_driver_args!(ProtocolParts);
     let factor = AntiAmplificationFactor::new(1).unwrap();
@@ -87,10 +80,6 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
 
 type ProtocolParts = HList![v1::Part];
 type Root = Connection<ServerChoices, ProtocolParts>;
-type DriverParts =
-    sakuya_connection::part::DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
-struct DriverChoices;
-nitori_driver::composition!(impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority);
 
 fn driver() -> Driver<DriverChoices> {
     let (start, args) = server_driver_args!(ProtocolParts).into_driver_inputs();

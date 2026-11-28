@@ -1,3 +1,4 @@
+use super::server_driver::ServerDriver;
 use super::*;
 
 use frunk_core::{hlist, hlist_pat};
@@ -12,7 +13,6 @@ use sakuya_connection::{
     kind::{
         Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPathStart, LogicalPath,
     },
-    part::DriverPartsOf,
     share::SoleLogicalPath,
     v1::{
         amplification::AntiAmplification,
@@ -33,9 +33,6 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
     type Root = Connection<ServerChoices, ProtocolParts>;
     type Entry = LinkEntry<ServerChoices, ProtocolParts>;
     type Path = LogicalPath<ServerChoices, ProtocolParts>;
-    type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
-    struct DriverChoices;
-    nitori_driver::composition!(impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority);
 
     common::reset_links();
     advance_to(ms(0));
@@ -94,7 +91,7 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
     );
     let (start, args) = old_args.into_driver_inputs();
     assert!(start.first_client_hello.is_some());
-    let mut driver = Driver::<DriverChoices>::new(
+    let mut driver = Driver::<ServerDriver>::new(
         TestClock,
         hlist![start],
         hlist![args, ()],

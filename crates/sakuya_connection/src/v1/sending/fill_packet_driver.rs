@@ -14,6 +14,9 @@ use crate::{
     write::{ClassOfSource, Last, NotLast, OpenPacket, PacketWriting, Supplied},
 };
 
+#[cfg(not(feature = "test-util"))]
+use super::fill_packet::PacketItems;
+#[cfg(feature = "test-util")]
 pub use super::fill_packet::PacketItems;
 use super::fill_packet::fill_packet_items;
 
@@ -21,6 +24,7 @@ type FrameItem<'a, K, P> = <PartsFrameSources<K, P> as FrameSourceSet>::Item<'a>
 
 /// Hand each item of the plan to the part that supplied it, using the same
 /// position, room, and leading-probe rules as the packet writer.
+#[cfg(feature = "test-util")]
 pub fn fill_contributed_packet<P, Q, K, C, W>(
     open: OpenPacket<W, ClassOfSource, NotLast>,
     fill: &W::FillToken,

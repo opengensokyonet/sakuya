@@ -36,9 +36,7 @@ use super::{
     SendStrategyOf, SendStrategyPublisher,
 };
 
-#[cfg(feature = "test-util")]
 use super::{SendKeyLevels, link_path_packet_overheads};
-#[cfg(feature = "test-util")]
 use crate::{
     feedback::FeedbackSummariesOf,
     v1::{
@@ -68,7 +66,6 @@ impl<P, J> DriverLinkPathPlanner<P, J> {
         }
     }
 
-    #[cfg(feature = "test-util")]
     pub(in crate::v1) fn live_mut(&mut self) -> Option<&mut LinkPathPlanner<P, J>> {
         self.0.as_mut()
     }
@@ -140,7 +137,6 @@ pub type DatagramPlanOf<'a, T, P> =
     <LinkPathSendPlannerOf<T, P> as LinkPathSendPlanner<SendTypes<T, P>>>::Plan<'a>;
 
 /// The live header state read from a link path before planning.
-#[cfg(feature = "test-util")]
 pub type PathOverheadNeeds<T, P> = HList![
     Ref<ConnectionIdsOf<T>>,
     Ref<PacketNumbers>,
@@ -155,7 +151,6 @@ pub type PathOverheadNeeds<T, P> = HList![
 
 /// Measure the packet overheads at the current keys, numbers, path IDs and
 /// Initial token. No key or packet number is consumed in the calculation.
-#[cfg(feature = "test-util")]
 pub fn path_packet_overheads<T, P, I: Pos>(
     hlist_pat![
         ids, numbers, journals, initial, handshake, early, one_rtt, own, link

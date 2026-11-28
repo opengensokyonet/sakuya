@@ -174,11 +174,15 @@ use super::{
     },
 };
 
+mod calls;
+use calls::V1Calls;
+
 impl<T, P, L> ConnectionPart<T, P, L> for Part
 where
     T: Choices<Clock: 'static>,
     L: DriverComposition<Composition: 'static>,
-    P: LogicalPathKeys
+    P: V1Calls<T>
+        + LogicalPathKeys
         + PartStarts<T, P>
         + ConnectionErrorsOf
         + ParametersOf<TransportParameterSpace>
@@ -262,7 +266,7 @@ where
                     One<ConnectionEventSink<EventsOf<T, P>>>,
                 ],
             >,
-            HNil,
+            P::Handshake,
             HList![
                 ReactsTo<NodeStarted<kind::Connection<T, P>>, ConfigurePreferredAddress<T, P>>,
                 ReactsTo<NodeEnding<kind::LinkPath<T, P>>, ReturnEndingLink<T, P>>,
@@ -323,7 +327,7 @@ where
                 PacketNumberSpaceRetirement,
                 ZeroRttRejection,
             ],
-            HNil,
+            P::Receive,
             HList![
                 ReactsTo<NodeStarted<kind::LogicalPath<T, P>>, StartAckTimer<T>>,
                 ReactsTo<AckPendingChanged, WakeLinkPlanners<T, P>>,
@@ -352,7 +356,7 @@ where
                 ClosePacket,
                 DriverLinkPathPlannerOf<T, P>,
             ],
-            HNil,
+            P::Send,
             HList![
                 ReactsTo<NodeStarted<kind::LinkPath<T, P>>, UpdateLinkPathExpiry<T, PacketNumbers>>,
                 ReactsTo<LinkPathRoleChanged, UpdateLinkPathExpiry<T, PacketNumbers>>,

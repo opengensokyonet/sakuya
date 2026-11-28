@@ -224,3 +224,58 @@ where
             .await;
     }
 }
+
+/// Send packets planned for one link path.
+#[allow(clippy::type_complexity)]
+pub struct SendLinkPath<T, P, S, Ls, Padding, Ie>(
+    core::marker::PhantomData<fn() -> (T, P, S, Ls, Padding, Ie)>,
+);
+
+impl<Q, T, P, S, Ls, Padding: 'static, Ie: 'static> CallKind<Q, LinkPath<T, P>>
+    for SendLinkPath<T, P, S, Ls, Padding, Ie>
+where
+    Q: Composition<Priority = ConnectionPriority>
+        + ContributionNeeds<DriverContents>
+        + ContributionNeeds<FrameWriters>
+        + ContributionNeeds<FrameFeedback>,
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys
+        + FeedbackSummariesOf
+        + ConnectionErrorsOf
+        + SendIntentsOf
+        + PartStarts<T, P>
+        + 'static,
+    P::SendIntents: 'static,
+    S: 'static,
+    Ls: Clone + 'static,
+    <T::Side as Side>::Own: Numbered,
+    P::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, Ie>,
+    ConnectionErrorOf<P>: TransportClose,
+    ImmediateClosePolicyOf<T>: ImmediateClosePolicy<CloseCauseOf<T, P>>,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+    FeedbackSummaryOf<T, P>: InjectSummary<PaddingSummary, Padding> + 'static,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+    RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
+            InstantOf<T>,
+            OthersOf<'a, T, P>,
+            Part = CongestionPartOf<T, P>,
+            SentState = S,
+            LossState = Ls,
+        >,
+    PartsFrameSources<InitialPacket, P>: FrameSourceSet<Intents = P::SendIntents>,
+    PartsFrameSources<HandshakePacket, P>: FrameSourceSet<Intents = P::SendIntents>,
+    PartsFrameSources<ZeroRttPacket, P>: FrameSourceSet<Intents = P::SendIntents>,
+    PartsFrameSources<OneRttPacket, P>: FrameSourceSet<Intents = P::SendIntents>,
+    PartsFrameSources<OneRttProbePacket, P>: FrameSourceSet<Intents = P::SendIntents>,
+    PartsFrameSources<SettlingProbePacket, P>: FrameSourceSet<Intents = P::SendIntents>,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    LinkPathSendPlannerOf<T, P>: Observe<DatagramLimits> + Observe<PacketOverheads>,
+{
+    type Needs = SendPathNeeds<T, P, Q>;
+    type Op = SendPath<T, P, S, Ls, Padding, Ie>;
+
+    fn start(_: &mut crate::kind::LinkPathStart<T::Link, InstantOf<T>>) -> Self::Op {
+        SendPath::new()
+    }
+}

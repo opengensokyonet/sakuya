@@ -2,20 +2,39 @@
 
 use nitori_call::{LentAccess, call};
 use nitori_driver::{call::CallKind, component::Part, id::Numbered, structure::Share};
-use sakuya_connection::v1::input::driver::{NextOwnedInput, ReceiveLoopNeeds, ReceiveNextOwnedExt};
+use sakuya_connection::{
+    part::ConnectionPart,
+    start::PartStart,
+    v1::input::driver::{NextOwnedInput, ReceiveLoopNeeds, ReceiveNextOwnedExt},
+};
 
 use super::*;
 
+choices!(
+    ClientChoices,
+    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
+    common::events::RecordingEvents,
+    common::ending::IntentEndingSendStrategy<I>
+);
+
+type ProtocolParts = HList![v1::Part, watch::Part];
 type Root = Connection<ClientChoices, ProtocolParts>;
 type Path = LogicalPath<ClientChoices, ProtocolParts>;
 type Parts = HList![
     DriverPart<v1::Part, ClientChoices, ProtocolParts>,
+    DriverPart<watch::Part, ClientChoices, ProtocolParts>,
     ObserveInput,
     nitori_driver_timer::Part<ReceiveChoices>,
 ];
 
 struct ReceiveChoices;
 nitori_driver::composition!(impl for ReceiveChoices: Root, Parts, TestClock, ConnectionPriority);
+
+// This fixture takes the held input through its own observing call.
+impl PartStart<ClientChoices, ProtocolParts> for watch::Part {}
+impl<L> ConnectionPart<ClientChoices, ProtocolParts, L> for watch::Part {
+    type Args = ();
+}
 
 #[derive(Numbered)]
 struct ObserveInput;
@@ -70,8 +89,8 @@ fn the_native_receiver_takes_its_held_initial_once() {
     .into_driver_inputs();
     let mut driver = Driver::<ReceiveChoices>::new(
         TestClock,
-        hlist![start],
-        hlist![args, (), ()],
+        hlist![start, ()],
+        hlist![args, (), (), ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();

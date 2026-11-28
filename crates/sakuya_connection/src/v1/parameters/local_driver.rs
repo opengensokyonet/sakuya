@@ -143,10 +143,13 @@ where
     }
 }
 
-// A part with parameters must have its writer. The timer has no writer.
+// A part with parameters must have its writer. Driver-only parts after
+// the protocol parts must have no writer.
 trait ParameterWriterNeeds<P> {}
 
-impl ParameterWriterNeeds<HNil> for HList![HNil] {}
+impl ParameterWriterNeeds<HNil> for HNil {}
+
+impl<Tail: ParameterWriterNeeds<HNil>> ParameterWriterNeeds<HNil> for HCons<HNil, Tail> {}
 
 impl<O, Ps, Tail> ParameterWriterNeeds<HCons<O, Ps>> for HCons<PartNeeds<O>, Tail>
 where

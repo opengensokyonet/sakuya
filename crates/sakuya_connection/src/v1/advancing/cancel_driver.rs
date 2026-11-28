@@ -1,9 +1,7 @@
 //! Cancel the native handshake after the connection records why it closed.
 
 use frunk_core::{HList, hlist_pat};
-use futures_util::future::AbortHandle;
-#[cfg(feature = "test-util")]
-use futures_util::future::AbortRegistration;
+use futures_util::future::{AbortHandle, AbortRegistration};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     need::{Pos, Ref, View},
@@ -20,23 +18,18 @@ use crate::{
 
 pub(in crate::v1) struct HandshakeCancellationStart {
     handle: Option<AbortHandle>,
-    #[cfg(feature = "test-util")]
     registration: Option<AbortRegistration>,
 }
 
 impl HandshakeCancellationStart {
     pub(in crate::v1) fn new() -> Self {
         let (handle, registration) = AbortHandle::new_pair();
-        #[cfg(not(feature = "test-util"))]
-        drop(registration);
         Self {
             handle: Some(handle),
-            #[cfg(feature = "test-util")]
             registration: Some(registration),
         }
     }
 
-    #[cfg(feature = "test-util")]
     pub(super) fn take_registration(&mut self) -> AbortRegistration {
         self.registration
             .take()
@@ -47,6 +40,15 @@ impl HandshakeCancellationStart {
 /// The connection's handle for cancelling its one advancing call.
 #[derive(nitori_driver::id::Numbered)]
 pub struct HandshakeCancellation(AbortHandle);
+
+impl HandshakeCancellation {
+    test_util_pub! {
+        /// Request cancellation of the handshake call.
+        pub fn cancel(&self) {
+            self.0.abort();
+        }
+    }
+}
 
 impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for HandshakeCancellation
 where
@@ -88,6 +90,6 @@ impl Reaction<CloseReasonWritten> for CancelHandshake {
     type Needs = HList![Ref<HandshakeCancellation>];
 
     fn run<I: Pos>(hlist_pat![cancellation]: View<'_, Self::Needs, I>, _: ()) {
-        cancellation.0.abort();
+        cancellation.cancel();
     }
 }

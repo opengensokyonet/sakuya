@@ -169,25 +169,21 @@ use crate::{
     take::GetAt,
 };
 
+#[cfg(not(feature = "test-util"))]
 pub(in crate::v1) mod cancel_driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
+pub mod cancel_driver;
+#[doc(hidden)]
 pub mod client_driver;
-#[cfg(feature = "test-util")]
 mod client_early_driver;
-#[cfg(feature = "test-util")]
 mod client_finish_driver;
-#[cfg(feature = "test-util")]
 mod crypto_driver;
-#[cfg(feature = "test-util")]
 mod keys_driver;
-#[cfg(feature = "test-util")]
 mod one_rtt_driver;
 pub(super) mod parameters;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod server_driver;
-#[cfg(feature = "test-util")]
 mod server_finish_driver;
 use parameters::read_transport_parameters_error;
 

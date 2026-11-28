@@ -433,7 +433,8 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
 
 mod probe_timeout {
     use super::*;
-    use crate::{CLIENT_CID, ClientChoices, ContinueOnRetry, client_capacities, client_engine};
+    use crate::watch;
+    use crate::{CLIENT_CID, ClientEngine, ContinueOnRetry, client_capacities, client_engine};
     use nitori_driver::{
         component::{ArgsOf, Build, Component, ComponentView, Part, PartList},
         id::Numbered,
@@ -442,13 +443,22 @@ mod probe_timeout {
     };
     use nitori_driver_timer::TimerTable;
     use sakuya_connection::{
-        part::DriverPart,
+        part::{ConnectionPart, DriverPart},
+        start::PartStart,
         v1::{
             handshake_done::ClientOnlyStart, pto::ProbeTimeout, recovery::LinkPathCongestionState,
             send::PendingProbePings,
         },
     };
 
+    choices!(
+        ClientChoices,
+        v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
+        common::events::RecordingEvents,
+        common::ending::IntentEndingSendStrategy<I>
+    );
+
+    type ProtocolParts = HList![v1::Part, watch::Part];
     type Root = Connection<ClientChoices, ProtocolParts>;
     type Path = LogicalPath<ClientChoices, ProtocolParts>;
     type LinkNode = LinkPath<ClientChoices, ProtocolParts>;
@@ -488,8 +498,15 @@ mod probe_timeout {
         }
     }
 
+    // The test observes the timer before the send path picks up the probes.
+    impl PartStart<ClientChoices, ProtocolParts> for watch::Part {}
+    impl<L> ConnectionPart<ClientChoices, ProtocolParts, L> for watch::Part {
+        type Args = ();
+    }
+
     type Parts = HList![
         DriverPart<v1::Part, ClientChoices, ProtocolParts>,
+        DriverPart<watch::Part, ClientChoices, ProtocolParts>,
         ReceivePart,
         nitori_driver_timer::Part<DriverChoices>,
     ];
@@ -524,8 +541,8 @@ mod probe_timeout {
         .into_driver_inputs();
         let mut driver = Driver::<DriverChoices>::new(
             TestClock,
-            hlist![start],
-            hlist![args, (), ()],
+            hlist![start, ()],
+            hlist![args, (), (), ()],
             ConnectionPriority::Normal,
         );
         let link = link();

@@ -11,7 +11,6 @@ use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
     capability::Contributed,
     driver::Driver,
-    id::Numbered,
     need::{Cap, EmptyPos, Mut, Plus, Ref, Requests},
     request::NodeRequest,
     structure::{KeyAddress, Share},
@@ -51,12 +50,6 @@ type Root = Connection<ClientChoices, ProtocolParts>;
 type Layer = Established<ClientChoices, ProtocolParts>;
 type DriverParts = DriverPartsOf<ClientChoices, ProtocolParts, ClientHelloChoices>;
 
-#[derive(Numbered)]
-pub struct ClientHelloWatchNumber;
-
-impl Numbered for watch::Part {
-    type Number = <ClientHelloWatchNumber as Numbered>::Number;
-}
 impl PartStart<ClientChoices, ProtocolParts> for watch::Part {}
 
 type Next2<I> = There<There<I>>;

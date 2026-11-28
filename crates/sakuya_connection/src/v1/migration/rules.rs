@@ -574,7 +574,6 @@ where
     })
 }
 
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod native;
 

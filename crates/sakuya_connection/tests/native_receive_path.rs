@@ -19,19 +19,6 @@ mod fixtures;
 #[path = "common/protected_initial.rs"]
 mod protected_initial;
 
-use frunk_core::indices::Here;
-use nitori_call::{LentAccess, call};
-use nitori_driver::{
-    call::{CallFamily, CallKind},
-    react::ReactsTo,
-    structure::Share,
-};
-use sakuya_connection::{
-    part::ConnectionPart,
-    start::PartStart,
-    v1::input::driver::{ReceivePathExt, ReceivePathNeeds},
-};
-
 use std::{num::NonZeroUsize, time::Duration};
 
 use bytes::Bytes;
@@ -40,25 +27,28 @@ use fixtures::*;
 use frunk_core::{hlist, hlist_pat};
 use kasen_handshake::message::MessageLimits;
 use nitori_driver::{
+    component::Part,
     driver::Driver,
     id::Numbered,
     need::{Ref, Requests, WakerOf},
+    react::ReactsTo,
     request::NodeRequest,
-    structure::KeyAddress,
+    structure::{KeyAddress, Share},
 };
 use nitori_driver_timer::TimerTable;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    kind::{Connection, ConnectionPriority, ConnectionRequest, LinkPathStart, LogicalPath},
-    part::DriverPartsOf,
+    kind::{Connection, ConnectionPriority, ConnectionRequest, LinkPathStart},
+    part::DriverPart,
     role::LinkPathRole,
     share::SoleLogicalPath,
     v1::{
         self, CloseCauseOf, Side,
-        advancing::HandshakeStart,
+        advancing::{HandshakeStart, cancel_driver::HandshakeCancellation},
         amplification::{AddressValidation, AntiAmplificationFactor},
         close::CloseReasonRecord,
         close_request::CloseRequestCell,
+        component_events::{CloseReasonWritten, HandshakeConfirmed},
         connection_ids::FirstLocalConnectionId,
         crypto::CryptoReceiveCapacities,
         first_flight::FirstFlight,
@@ -95,53 +85,30 @@ mod one_rtt;
 
 handshake_args!();
 
-#[derive(Numbered)]
-pub struct ReceiveWatchNumber;
-impl Numbered for watch::Part {
-    type Number = <ReceiveWatchNumber as Numbered>::Number;
-}
-
 choices!(
     ReceiveClient,
     v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
     common::events::RecordingEvents
 );
 
-type Parts = HList![v1::Part, watch::Part];
+type Parts = HList![v1::Part];
 type Root = Connection<ReceiveClient, Parts>;
-type Path = LogicalPath<ReceiveClient, Parts>;
-type DriverParts = DriverPartsOf<ReceiveClient, Parts, ReceiveChoices>;
+type DriverParts = HList![DriverPart<v1::Part, ReceiveClient, Parts>, ObserveReceive, nitori_driver_timer::Part<ReceiveChoices>];
 
 pub(crate) struct ReceiveChoices;
 nitori_driver::composition!(impl for ReceiveChoices: Root, DriverParts, TestClock, ConnectionPriority);
 
-impl PartStart<ReceiveClient, Parts> for watch::Part {}
-impl<L> ConnectionPart<ReceiveClient, Parts, L> for watch::Part {
+#[derive(Numbered)]
+struct ObserveReceive;
+
+impl<L> Part<L> for ObserveReceive {
     type Args = ();
     type Shares = HList![
-        Share<Path, HNil, HList![RunReceivePath]>,
         Share<Root, HNil, HNil, HList![
-            ReactsTo<v1::component_events::HandshakeConfirmed, one_rtt::ObserveConfirmation>,
-            ReactsTo<v1::component_events::CloseReasonWritten, one_rtt::ObserveCloseBeforeStream>,
+            ReactsTo<HandshakeConfirmed, one_rtt::ObserveConfirmation>,
+            ReactsTo<CloseReasonWritten, one_rtt::ObserveCloseBeforeStream>,
         ]>,
     ];
-}
-
-#[call]
-pub(crate) async fn run_receive_path<W>(host: &mut impl LentAccess<Family = W>)
-where
-    W: CallFamily<Q = ReceiveChoices, K = Path, C = RunReceivePath>,
-{
-    host.receive_path::<Here, Here, _>().await;
-}
-
-impl CallKind<ReceiveChoices, Path> for RunReceivePath {
-    type Needs = ReceivePathNeeds<ReceiveClient, Parts, ReceiveChoices>;
-    type Op = Self;
-
-    fn start(_: &mut ()) -> Self {
-        Self::new()
-    }
 }
 
 fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
@@ -162,12 +129,17 @@ fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
     .into_driver_inputs();
     let mut driver = Driver::<ReceiveChoices>::new(
         TestClock,
-        hlist![start, ()],
+        hlist![start],
         hlist![args, (), ()],
         ConnectionPriority::Normal,
     );
     let link = TestLink(link());
     let root = KeyAddress::<Root, Root>::here();
+    // The tests supply their own packets and install the 1-RTT keys directly.
+    driver
+        .operate::<Root, Ref<HandshakeCancellation>, _, _, _>(&root, HandshakeCancellation::cancel)
+        .unwrap()
+        .unwrap();
     driver
         .operate::<Root, Requests<NodeRequest<Root, Root>>, _, _, _>(&root, |requests| {
             requests.push(NodeRequest::new(

@@ -23,7 +23,6 @@ use super::{
     rules::{ConnectionMigrationOf, LinkPathMigrationOf},
 };
 
-#[cfg(feature = "test-util")]
 mod opened {
     use super::*;
     use nitori_driver::need::{Members, Ref, Under};
@@ -76,7 +75,6 @@ mod opened {
     }
 }
 
-#[cfg(feature = "test-util")]
 pub use opened::{CheckAddress, check_address};
 
 mod number {

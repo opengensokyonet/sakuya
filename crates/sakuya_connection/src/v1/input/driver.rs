@@ -19,12 +19,9 @@ use crate::v1::{
 
 use super::LogicalPathInput;
 
-#[cfg(feature = "test-util")]
 use core::task::{Context, Poll};
-#[cfg(feature = "test-util")]
 use nitori_driver::need::Ref;
 
-#[cfg(feature = "test-util")]
 use crate::{
     clock::{ConnectionChoices, InstantOf},
     v1::{
@@ -36,24 +33,18 @@ use crate::{
     },
 };
 
-#[cfg(feature = "test-util")]
 pub use super::next_input::NextInput;
-#[cfg(feature = "test-util")]
 use super::{HeldInput, LogicalPathDatagramReceiver, ReceivableLevels, report_first_flight};
 #[cfg(feature = "test-util")]
 use crate::v1::receive::ReceivedPacket;
-#[cfg(feature = "test-util")]
 use sakuya_link::Link;
 
-#[cfg(feature = "test-util")]
 use super::{DatagramOf, first_packet_opens};
-#[cfg(feature = "test-util")]
 use crate::v1::{
     common_choices::CommonSide, connection_ids::PeerHandshakeConnectionId,
     key_phase::KeyPhaseNumbers, long_header_claim::long_header_belongs,
     receive::select_one_rtt_receive_keys, spaces::receive_journals_driver::PathReceiveJournals,
 };
-#[cfg(feature = "test-util")]
 use sakuya_datagram_routing_v1::{
     claim::{
         candidate::{DatagramClaimAccess, DatagramClaimOutcome},
@@ -61,7 +52,6 @@ use sakuya_datagram_routing_v1::{
     },
     route::interpretation::FirstPacketInterpretation,
 };
-#[cfg(feature = "test-util")]
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 
 type PathInput<T> =
@@ -83,7 +73,6 @@ impl<T: Choices> Reaction<PathValidationConcluded> for WakeValidation<T> {
 }
 
 /// The input queue, the current packet keys and the first-flight event sink.
-#[cfg(feature = "test-util")]
 pub type PollPathInput<T, P> = HList![
     Mut<PathInput<T>>,
     Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
@@ -104,7 +93,6 @@ pub fn hold_packet<Lk: Link, R: LogicalPathDatagramReceiver<Lk>>(
 
 /// Poll the input queue in order. An input held for keys can wake this poll
 /// once the handshake installs or refuses the keys it was waiting for.
-#[cfg(feature = "test-util")]
 pub fn poll_path_input<T, P, I>(
     hlist_pat![input, initial, handshake, one_rtt, early, events]: View<'_, PollPathInput<T, P>, I>,
     cx: &mut Context<'_>,
@@ -134,7 +122,6 @@ where
 }
 
 /// The current peer identity and receive state used to judge a candidate.
-#[cfg(feature = "test-util")]
 pub type JudgeCandidateNeeds<T> = HList![
     Ref<PeerHandshakeConnectionId>,
     Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
@@ -144,7 +131,6 @@ pub type JudgeCandidateNeeds<T> = HList![
 
 /// Claim a matching long header or a short header whose first packet opens.
 /// Keep a short header eligible to be reconsidered if its keys have not come.
-#[cfg(feature = "test-util")]
 pub fn judge_candidate<'a, T, I>(
     hlist_pat![peer, keys, phases, journals]: View<'_, JudgeCandidateNeeds<T>, I>,
     access: DatagramClaimAccess<'a, DatagramOf<T::Link>>,
@@ -213,7 +199,6 @@ wake_for!(KeysDiscarded<Initial>);
 wake_for!(KeysDiscarded<Handshake>);
 wake_for!(KeysDiscarded<ZeroRtt>);
 
-#[cfg(feature = "test-util")]
 mod closing {
     use frunk_core::{HList, hlist_pat};
     use nitori_driver::need::{At, Cap, Mut, OneAtATime, OwnKey, Plus, PlusView, Pos, Ref, Under};
@@ -259,30 +244,24 @@ mod closing {
     }
 }
 
-#[cfg(feature = "test-util")]
 pub use closing::{NoteClosingDatagram, note_closing_datagram};
 
-#[cfg(feature = "test-util")]
 mod queued;
-#[cfg(feature = "test-util")]
-pub use queued::{NextOwnedInput, ReceiveLoopNeeds, ReceiveNextOwnedExt, receive_next_owned};
+pub use queued::{NextOwnedInput, ReceiveLoopNeeds, ReceiveNextOwnedExt};
 
 #[cfg(feature = "test-util")]
+pub use queued::receive_next_owned;
+
 mod reset;
-#[cfg(feature = "test-util")]
 pub use reset::{ReceiveStatelessReset, receive_stateless_reset};
 
-#[cfg(feature = "test-util")]
 mod unprotected;
-#[cfg(feature = "test-util")]
 pub use unprotected::{ReceiveUnprotected, receive_unprotected};
 
-#[cfg(feature = "test-util")]
 mod outcome;
-#[cfg(feature = "test-util")]
 pub use outcome::{FinishReceive, ReceiveProgress, finish_receive};
 
-#[cfg(feature = "test-util")]
 mod receiving;
+pub use receiving::ReceiveLogicalPath;
 #[cfg(feature = "test-util")]
 pub use receiving::{ReceivePathExt, ReceivePathNeeds, receive_path};

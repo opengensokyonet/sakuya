@@ -25,9 +25,7 @@ use crate::{
     },
 };
 
-#[cfg(feature = "test-util")]
 use super::timer::retirement_delay;
-#[cfg(feature = "test-util")]
 use crate::v1::{
     OwnZeroRttKeysOf,
     confirmation::HandshakeConfirmation,
@@ -35,9 +33,7 @@ use crate::v1::{
     pto::driver::RecoveryThresholds,
     recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
 };
-#[cfg(feature = "test-util")]
 use nitori_driver::need::{Members, Ref, Under};
-#[cfg(feature = "test-util")]
 use sakuya_recovery_v1::rtt::RttEstimator;
 
 use super::{ZeroRttReceiving, ZeroRttSending};
@@ -150,14 +146,12 @@ where
 }
 
 /// How one side's early keys react to opening a 1-RTT packet.
-#[cfg(feature = "test-util")]
 pub trait RetireEarlyKeys<I> {
     /// Calculate and set the deadline if this side received 0-RTT and its
     /// keys have not begun retiring.
     fn begin_retirement(&mut self, deadline: impl FnOnce() -> I) -> Option<I>;
 }
 
-#[cfg(feature = "test-util")]
 impl<B: CryptoBackend, I: Copy + Ord> RetireEarlyKeys<I> for ZeroRttReceiving<B, I> {
     fn begin_retirement(&mut self, deadline: impl FnOnce() -> I) -> Option<I> {
         let _ = self.retire()?;
@@ -167,7 +161,6 @@ impl<B: CryptoBackend, I: Copy + Ord> RetireEarlyKeys<I> for ZeroRttReceiving<B,
     }
 }
 
-#[cfg(feature = "test-util")]
 impl<B: CryptoBackend, I> RetireEarlyKeys<I> for ZeroRttSending<B> {
     fn begin_retirement(&mut self, _: impl FnOnce() -> I) -> Option<I> {
         None
@@ -175,7 +168,6 @@ impl<B: CryptoBackend, I> RetireEarlyKeys<I> for ZeroRttSending<B> {
 }
 
 /// The keys and the current PTO of each recovery layer.
-#[cfg(feature = "test-util")]
 pub type BeginZeroRttRetirement<T, P> = HList![
     Mut<OwnZeroRttKeysOf<T>>,
     Ref<RecoveryThresholds>,
@@ -189,7 +181,6 @@ pub type BeginZeroRttRetirement<T, P> = HList![
 
 /// On the first opened 1-RTT packet, keep the server's 0-RTT receive keys
 /// for three current PTOs (RFC 9001 §4.9.3).
-#[cfg(feature = "test-util")]
 pub fn begin_zero_rtt_retirement<T, P, I>(
     hlist_pat![keys, thresholds, peer, idle, rtts, table, waker, clock]: View<
         '_,

@@ -134,19 +134,14 @@ use crate::{
     take::GetAt,
 };
 
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod dispatch_driver;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod opened_driver;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod packet_driver;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod process_driver;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod record_driver;
 
