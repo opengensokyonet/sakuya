@@ -31,13 +31,7 @@ use sakuya_wire_v1::{frame::ack::AckFrame, packet_number::PacketNumber};
 
 use super::*;
 
-type AckParts = DriverPartsOf<RecordingChoices, ProtocolParts, AckChoices>;
 type Sender = CryptoSender<CryptoSendBufferOf<RecordingChoices>>;
-
-struct AckChoices;
-nitori_driver::composition!(
-    impl for AckChoices: Root, AckParts, TestClock, ConnectionPriority
-);
 
 #[test]
 fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
@@ -55,7 +49,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    let mut driver = Driver::<AckChoices>::new(
+    let mut driver = Driver::<DriverChoices>::new(
         TestClock,
         hlist![start],
         hlist![args, ()],
@@ -69,7 +63,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         })
         .unwrap()
         .unwrap();
-    let unsent_crypto = |driver: &mut Driver<AckChoices>| {
+    let unsent_crypto = |driver: &mut Driver<DriverChoices>| {
         driver
             .operate::<Root, Ref<Sender>, _, _, _>(&root, |sender| {
                 sender.first_unsent(CryptoLevel::Initial)
@@ -123,7 +117,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     type Congestion = LinkPathCongestionState<Duration>;
     const BYTES: usize = 1200;
     let sent_at = ms(1);
-    let record_packet = |driver: &mut Driver<AckChoices>, link: &common::TestLinkId, at| {
+    let record_packet = |driver: &mut Driver<DriverChoices>, link: &common::TestLinkId, at| {
         driver
             .operate::<Path, Mut<Journals>, _, _, _>(&path, |journals| {
                 let journals = journals.journals_mut().get_mut(Initial).unwrap();
@@ -187,7 +181,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         received_at,
         links[1].clone(),
     );
-    let ack = |driver: &mut Driver<AckChoices>, largest: PacketNumber| {
+    let ack = |driver: &mut Driver<DriverChoices>, largest: PacketNumber| {
         let frame = AckFrame::from_packet_ranges(
             [largest..=largest],
             VarIntField::shortest(VarInt::ZERO),
@@ -195,10 +189,10 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         )
         .unwrap();
         driver
-            .operate::<Path, ReceiveAck<RecordingChoices, ProtocolParts, AckChoices>, _, _, _>(
+            .operate::<Path, ReceiveAck<RecordingChoices, ProtocolParts, DriverChoices>, _, _, _>(
                 &path,
                 |needs| {
-                    receive_ack::<RecordingChoices, ProtocolParts, AckChoices, _, _, _, _>(
+                    receive_ack::<RecordingChoices, ProtocolParts, DriverChoices, _, _, _, _>(
                         needs, &frame, &packet,
                     )
                 },
@@ -206,7 +200,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
             .unwrap()
             .unwrap()
     };
-    let observe = |driver: &mut Driver<AckChoices>| {
+    let observe = |driver: &mut Driver<DriverChoices>| {
         let largest = driver
             .operate::<Path, Ref<PacketNumbers>, _, _, _>(&path, |numbers| {
                 numbers.0.get(Initial).unwrap().largest_acked()

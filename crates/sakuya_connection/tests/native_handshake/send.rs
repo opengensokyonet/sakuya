@@ -1,24 +1,5 @@
 //! Fill and send a protected Initial through the native link-path call.
 
-#![cfg(feature = "test-util")]
-#![recursion_limit = "1024"]
-#![feature(impl_trait_in_assoc_type, yield_expr)]
-#![allow(
-    clippy::arc_with_non_send_sync,
-    reason = "the test uses an in-memory routing domain on one thread"
-)]
-
-mod common;
-#[macro_use]
-#[allow(
-    unused_macros,
-    reason = "only a subset of the shared handshake fixtures is needed"
-)]
-#[path = "common/handshake.rs"]
-mod fixtures;
-#[path = "common/protected_initial.rs"]
-mod protected_initial;
-
 use frunk_core::{coproduct::CoproductSelector, indices::Here};
 
 use std::{
@@ -27,9 +8,11 @@ use std::{
     time::Duration,
 };
 
+use super::{ClientChoices as SendClient, ClientDriver as SendChoices, protected_initial};
+
+use super::common::{self, Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
+use super::fixtures::*;
 use bytes::{Bytes, BytesMut};
-use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
-use fixtures::*;
 use frunk_core::hlist;
 use kasen_handshake::{engine::CryptoLevel, message::MessageLimits, schedule::TrafficSecret};
 use nitori_crypto::HashAlgorithm;
@@ -39,12 +22,10 @@ use nitori_driver::{
     structure::KeyAddress,
 };
 use sakuya_connection::{
-    clock::ConnectionChoices,
     kind::{
         Connection, ConnectionPriority, LinkPath, LogicalPath, Recovery, StartInitialPath,
         start_initial_path,
     },
-    part::DriverPartsOf,
     share::SoleLogicalPath,
     v1::{
         self, CloseCauseOf, Side,
@@ -107,22 +88,12 @@ use sakuya_wire_v1::{
 
 handshake_args!();
 
-choices!(
-    SendClient,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
-    common::events::RecordingEvents
-);
-
 type Parts = HList![v1::Part];
 type Root = Connection<SendClient, Parts>;
 type Path = LogicalPath<SendClient, Parts>;
 type LinkNode = LinkPath<SendClient, Parts>;
 type Sender = CryptoSender<CryptoSendBufferOf<SendClient>>;
 type Journals = PathSendJournals<SendJournalsOf<SendClient, Parts>>;
-type DriverParts = DriverPartsOf<SendClient, Parts, SendChoices>;
-
-struct SendChoices;
-nitori_driver::composition!(impl for SendChoices: Root, DriverParts, TestClock, ConnectionPriority);
 
 fn client_sender() -> (Driver<SendChoices>, common::TestLinkId) {
     common::reset_links();

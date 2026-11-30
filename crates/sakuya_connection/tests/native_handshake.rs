@@ -13,6 +13,13 @@ mod common;
 #[path = "common/handshake.rs"]
 mod fixtures;
 
+#[cfg(feature = "test-util")]
+#[path = "common/protected_initial.rs"]
+mod protected_initial;
+#[cfg(feature = "test-util")]
+#[path = "native_handshake/send.rs"]
+mod send;
+
 use std::{future::Future, num::NonZeroUsize, task::Poll, time::Duration};
 
 use bytes::Bytes;
