@@ -73,6 +73,25 @@ where
     <T::Link as Link>::Payload: AsRef<[u8]>,
     Rest: Need,
 {
+    receive_next_owned_in::<T, P, Rest, _>(host).await
+}
+
+async fn receive_next_owned_in<T, P, Rest, A>(host: &mut A) -> NextOwnedInput<T::Link>
+where
+    A: LentAccess,
+    A::Family: CallFamily<K = LogicalPath<T, P>>,
+    <A::Family as CallFamily>::Q: Composition<Priority = ConnectionPriority>,
+    <A::Family as CallFamily>::C: CallKind<
+            <A::Family as CallFamily>::Q,
+            <A::Family as CallFamily>::K,
+            Needs = ReceiveLoopNeeds<T, P, Rest>,
+        >,
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+    <T::Link as Link>::Payload: AsRef<[u8]>,
+    Rest: Need,
+{
     host.with(|mut driver| driver.set_wake_priority(ConnectionPriority::Receive));
     loop {
         let next = poll_fn(|cx| {
