@@ -47,7 +47,7 @@ type Queues = DriverDatagramQueues<DatagramQueuesOf<ServerChoices, ProtocolParts
 type Cause = CloseCauseOf<ServerChoices, ProtocolParts>;
 type QueueTypes = SendTypes<ServerChoices, ProtocolParts>;
 type Publisher = SendStrategyPublisher<PublisherOf<ServerChoices, ProtocolParts>>;
-type Binding = impl BoundDatagramQueues<ServerChoices, ProtocolParts>;
+pub(super) type Binding = impl BoundDatagramQueues<ServerChoices, ProtocolParts>;
 
 #[define_opaque(Binding)]
 fn queue_binding() -> Binding {
@@ -62,7 +62,7 @@ type Contributions = HList![
     >
 ];
 
-struct NativeFeedback;
+pub(super) struct NativeFeedback;
 nitori_driver::composition!(
     impl for NativeFeedback: Root, DriverParts, TestClock, ConnectionPriority, Contributions
 );

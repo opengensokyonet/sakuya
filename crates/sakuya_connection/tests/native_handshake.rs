@@ -1,13 +1,12 @@
 //! Complete a client and server handshake using the native v1 parts and a routed in-memory link.
 
 #![recursion_limit = "1024"]
-#![feature(impl_trait_in_assoc_type, yield_expr)]
 #![allow(
     clippy::arc_with_non_send_sync,
     reason = "the in-memory routing domains run on one thread"
 )]
 
-mod common;
+use sakuya_test_support::common;
 #[macro_use]
 #[allow(unused_macros, reason = "only the construction fixtures are needed")]
 #[path = "common/handshake.rs"]
@@ -34,12 +33,10 @@ use nitori_driver::{
     structure::KeyAddress,
 };
 use sakuya_connection::{
-    clock::ConnectionChoices,
     kind::{
         Connection, ConnectionPriority, ConnectionRequest, Established, LinkPath, LinkPathRequest,
         LinkPathStart, LogicalPath, RecoveryStart,
     },
-    part::DriverPartsOf,
     role::LinkPathRole,
     share::SoleLogicalPath,
     v1::{
@@ -64,6 +61,9 @@ use sakuya_connection::{
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
+use sakuya_test_support::connection_driver::{
+    ClientChoices, ClientDriver, ServerChoices, ServerDriver,
+};
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{HList, HNil};
 use sakuya_wire_v1::{
@@ -81,28 +81,9 @@ use sakuya_wire_v1::{
 
 handshake_args!();
 
-choices!(
-    ClientChoices,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
-    events::RecordingEvents
-);
-choices!(
-    ServerChoices,
-    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
-    events::RecordingEvents
-);
-
 type Parts = HList![v1::Part];
 type ClientRoot = Connection<ClientChoices, Parts>;
 type ServerRoot = Connection<ServerChoices, Parts>;
-type ClientParts = DriverPartsOf<ClientChoices, Parts, ClientDriver>;
-type ServerParts = DriverPartsOf<ServerChoices, Parts, ServerDriver>;
-
-struct ClientDriver;
-struct ServerDriver;
-
-nitori_driver::composition!(impl for ClientDriver: ClientRoot, ClientParts, TestClock, ConnectionPriority);
-nitori_driver::composition!(impl for ServerDriver: ServerRoot, ServerParts, TestClock, ConnectionPriority);
 
 macro_rules! add_initial_path {
     ($driver:expr, $root:ty, $choices:ty, $link:expr) => {{
@@ -212,7 +193,7 @@ fn both_native_connections_complete_a_handshake_over_the_link() {
     let mut client = Driver::<ClientDriver>::new(
         TestClock,
         hlist![client_start],
-        hlist![client_args, ()],
+        hlist![client_args, (), ()],
         ConnectionPriority::Normal,
     );
     add_initial_path!(client, ClientRoot, ClientChoices, client_link);
@@ -257,7 +238,7 @@ fn both_native_connections_complete_a_handshake_over_the_link() {
     let mut server = Driver::<ServerDriver>::new(
         TestClock,
         hlist![server_start],
-        hlist![server_args, ()],
+        hlist![server_args, false, ()],
         ConnectionPriority::Normal,
     );
     add_initial_path!(server, ServerRoot, ServerChoices, server_link);

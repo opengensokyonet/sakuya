@@ -1,3 +1,5 @@
+use sakuya_test_support::connection_driver::{ServerChoices, ServerDriver};
+
 use super::*;
 
 use frunk_core::{hlist, hlist::Selector, hlist_pat};
@@ -26,11 +28,8 @@ type ProtocolParts = HList![v1::Part];
 type ServerRoot = Connection<ServerChoices, ProtocolParts>;
 type ServerPath = LogicalPath<ServerChoices, ProtocolParts>;
 type ClientRoot = Connection<ClientChoices, ProtocolParts>;
-type ServerDriverParts = DriverPartsOf<ServerChoices, ProtocolParts, ServerDriver>;
 type ClientDriverParts = DriverPartsOf<ClientChoices, ProtocolParts, ClientDriver>;
-struct ServerDriver;
 struct ClientDriver;
-nitori_driver::composition!(impl for ServerDriver: ServerRoot, ServerDriverParts, TestClock, ConnectionPriority);
 nitori_driver::composition!(impl for ClientDriver: ClientRoot, ClientDriverParts, TestClock, ConnectionPriority);
 
 type Needs = HList![
@@ -70,7 +69,7 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
         let mut driver = Driver::<ServerDriver>::new(
             TestClock,
             hlist![start],
-            hlist![args, ()],
+            hlist![args, false, ()],
             ConnectionPriority::Normal,
         );
 

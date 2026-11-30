@@ -23,6 +23,8 @@ use sakuya_connection::{
 };
 use sakuya_var_int::VarInt;
 
+use sakuya_test_support::connection_driver::{ServerChoices, ServerDriver as ServerBridge};
+
 use super::*;
 
 choices!(
@@ -38,12 +40,9 @@ type ProtocolParts = HList![v1::Part];
 type ClientRoot = Connection<CapturedClient, ProtocolParts>;
 type ServerRoot = Connection<ServerChoices, ProtocolParts>;
 type ClientParts = DriverPartsOf<CapturedClient, ProtocolParts, ClientBridge>;
-type ServerParts = DriverPartsOf<ServerChoices, ProtocolParts, ServerBridge>;
 
 struct ClientBridge;
-struct ServerBridge;
 nitori_driver::composition!(impl for ClientBridge: ClientRoot, ClientParts, TestClock, ConnectionPriority);
-nitori_driver::composition!(impl for ServerBridge: ServerRoot, ServerParts, TestClock, ConnectionPriority);
 
 struct CapturedFrame {
     level: CryptoLevel,
@@ -199,7 +198,7 @@ fn crypto_capture_preserves_levels_and_offsets_across_driver_deliveries() {
     let mut server = Driver::<ServerBridge>::new(
         TestClock,
         hlist![start],
-        hlist![server_args, ()],
+        hlist![server_args, false, ()],
         ConnectionPriority::Normal,
     );
 

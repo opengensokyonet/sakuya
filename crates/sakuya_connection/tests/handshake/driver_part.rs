@@ -1,5 +1,6 @@
-use super::server_driver::ServerDriver as DriverChoices;
 use super::*;
+use sakuya_test_support::connection_driver::ServerChoices;
+use sakuya_test_support::connection_driver::ServerDriver as DriverChoices;
 
 use frunk_core::{hlist, hlist_pat};
 use nitori_driver::{
@@ -41,7 +42,7 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
     let mut driver = Driver::<DriverChoices>::new(
         TestClock,
         hlist![start],
-        hlist![args, ()],
+        hlist![args, false, ()],
         ConnectionPriority::Normal,
     );
     type Needs = HList![
@@ -83,7 +84,7 @@ type Root = Connection<ServerChoices, ProtocolParts>;
 
 fn driver() -> Driver<DriverChoices> {
     let (start, args) = server_driver_args!(ProtocolParts).into_driver_inputs();
-    let args = hlist![args, ()];
+    let args = hlist![args, false, ()];
     Driver::<DriverChoices>::new(TestClock, hlist![start], args, ConnectionPriority::Normal)
 }
 

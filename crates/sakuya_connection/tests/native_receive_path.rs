@@ -2,13 +2,12 @@
 
 #![cfg(feature = "test-util")]
 #![recursion_limit = "1024"]
-#![feature(impl_trait_in_assoc_type, yield_expr)]
 #![allow(
     clippy::arc_with_non_send_sync,
     reason = "the test uses an in-memory routing domain on one thread"
 )]
 
-mod common;
+use sakuya_test_support::common;
 #[macro_use]
 #[allow(
     unused_macros,
@@ -27,19 +26,14 @@ use fixtures::*;
 use frunk_core::{hlist, hlist_pat};
 use kasen_handshake::message::MessageLimits;
 use nitori_driver::{
-    component::Part,
     driver::Driver,
-    id::Numbered,
     need::{Ref, Requests, WakerOf},
-    react::ReactsTo,
     request::NodeRequest,
-    structure::{KeyAddress, Share},
+    structure::KeyAddress,
 };
 use nitori_driver_timer::TimerTable;
 use sakuya_connection::{
-    clock::ConnectionChoices,
     kind::{Connection, ConnectionPriority, ConnectionRequest, LinkPathStart},
-    part::DriverPart,
     role::LinkPathRole,
     share::SoleLogicalPath,
     v1::{
@@ -48,7 +42,6 @@ use sakuya_connection::{
         amplification::{AddressValidation, AntiAmplificationFactor},
         close::CloseReasonRecord,
         close_request::CloseRequestCell,
-        component_events::{CloseReasonWritten, HandshakeConfirmed},
         connection_ids::FirstLocalConnectionId,
         crypto::CryptoReceiveCapacities,
         first_flight::FirstFlight,
@@ -62,8 +55,12 @@ use sakuya_connection::{
 use sakuya_link::{Link, MIN_DATAGRAM_SIZE};
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
+use sakuya_test_support::connection_driver::{
+    ClientChoices as ReceiveClient, ClientDriver as ReceiveChoices,
+    receive::check_confirmation_state,
+};
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{HList, HNil};
+use sakuya_wire::parts::HList;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     protected_packet::ProtectedPacket,
@@ -85,33 +82,11 @@ mod one_rtt;
 
 handshake_args!();
 
-choices!(
-    ReceiveClient,
-    v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
-    common::events::RecordingEvents
-);
-
 type Parts = HList![v1::Part];
 type Root = Connection<ReceiveClient, Parts>;
-type DriverParts = HList![DriverPart<v1::Part, ReceiveClient, Parts>, ObserveReceive, nitori_driver_timer::Part<ReceiveChoices>];
-
-pub(crate) struct ReceiveChoices;
-nitori_driver::composition!(impl for ReceiveChoices: Root, DriverParts, TestClock, ConnectionPriority);
-
-#[derive(Numbered)]
-struct ObserveReceive;
-
-impl<L> Part<L> for ObserveReceive {
-    type Args = ();
-    type Shares = HList![
-        Share<Root, HNil, HNil, HList![
-            ReactsTo<HandshakeConfirmed, one_rtt::ObserveConfirmation>,
-            ReactsTo<CloseReasonWritten, one_rtt::ObserveCloseBeforeStream>,
-        ]>,
-    ];
-}
 
 fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
+    check_confirmation_state();
     common::reset_links();
     advance_to(ms(0));
     events::reset();

@@ -4,16 +4,9 @@ use std::{
     task::{Context, Waker},
 };
 
-use datagram::{
-    DatagramQueues, DatagramQueuesOf,
-    driver::{
-        BoundDatagramQueues, DatagramQueueBinding, DatagramQueueContribution, DriverDatagramQueues,
-        infer_queue_binding,
-    },
-};
+use datagram::{DatagramQueues, DatagramQueuesOf, driver::DriverDatagramQueues};
 use frunk_core::{hlist, hlist::Selector, hlist_pat};
 use nitori_driver::{
-    capability::PartContribution,
     driver::Driver,
     need::{Cap, Mut, Plus, Ref, Requests},
     request::NodeRequest,
@@ -21,7 +14,6 @@ use nitori_driver::{
 };
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority, ConnectionRequest, Established},
-    part::{DriverPart, DriverPartsOf},
     v1::{
         CloseCauseOf, component_events::PeerTransportParametersKnown,
         parameters::PeerTransportParameters, send::SendTypes,
@@ -31,36 +23,17 @@ use sakuya_var_int::VarInt;
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
 
+use super::native_feedback::NativeFeedback as NativeChoices;
 use super::*;
 
 type ProtocolParts = HList![v1::Part, datagram::Part];
 type Root = Connection<ServerChoices, ProtocolParts>;
 type Layer = Established<ServerChoices, ProtocolParts>;
-type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, NativeChoices>;
 type Slots = TransportParameterSlots<ProtocolParts>;
 type Parameters = PeerTransportParameters<Slots>;
 type Queues = DriverDatagramQueues<DatagramQueuesOf<ServerChoices, ProtocolParts>>;
 type Cause = CloseCauseOf<ServerChoices, ProtocolParts>;
 type QueueTypes = SendTypes<ServerChoices, ProtocolParts>;
-type Binding = impl BoundDatagramQueues<ServerChoices, ProtocolParts>;
-
-#[define_opaque(Binding)]
-fn queue_binding() -> Binding {
-    infer_queue_binding::<ServerChoices, ProtocolParts, _, _, _>()
-}
-
-type Contributions = HList![
-    PartContribution<
-        DriverPart<datagram::Part, ServerChoices, ProtocolParts>,
-        DatagramQueueBinding,
-        DatagramQueueContribution<Binding>,
-    >
-];
-
-struct NativeChoices;
-nitori_driver::composition!(
-    impl for NativeChoices: Root, DriverParts, TestClock, ConnectionPriority, Contributions
-);
 
 fn slots_with_datagram_limit(size: u32) -> Slots {
     let mut slots = Slots::default();
@@ -71,7 +44,6 @@ fn slots_with_datagram_limit(size: u32) -> Slots {
 
 #[test]
 fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
-    let _: fn() -> Binding = queue_binding;
     let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
     let mut driver = Driver::<NativeChoices>::new(
         TestClock,
@@ -173,7 +145,6 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
     use sakuya_connection::v1::parameters::{LocalParameterWriters, WriteLocalParameters};
     use sakuya_wire_v1::transport_parameters::integer::InitialMaxData;
 
-    let _: fn() -> Binding = queue_binding;
     let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
     let mut datagram = datagram_args();
     let maximum = MaxDatagramFrameSize::new(VarInt::from_u32(4096));
@@ -218,7 +189,6 @@ fn the_native_server_rejects_early_data_if_its_datagram_limit_fell() {
         TransportParameters, codec::write_transport_parameters,
     };
 
-    let _: fn() -> Binding = queue_binding;
     let configured = MaxDatagramFrameSize::new(VarInt::from_u32(1200));
     for (remembered_limit, expected) in [(1000, true), (1400, false)] {
         let mut parameters = TransportParameters::<Bytes, ProtocolParts>::new();

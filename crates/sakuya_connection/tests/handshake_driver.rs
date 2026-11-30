@@ -1,5 +1,5 @@
 #![recursion_limit = "1024"]
-#![feature(impl_trait_in_assoc_type, type_alias_impl_trait, yield_expr)]
+#![feature(impl_trait_in_assoc_type, type_alias_impl_trait)]
 #![allow(
     dead_code,
     unused_imports,
@@ -7,7 +7,7 @@
     reason = "the handshake targets use different subsets of single-threaded fixtures"
 )]
 
-mod common;
+use sakuya_test_support::common;
 #[macro_use]
 #[path = "common/handshake.rs"]
 mod fixtures;
@@ -24,5 +24,3 @@ mod driver_part;
 mod driver_server_hello;
 #[path = "handshake/driver_start.rs"]
 mod driver_start;
-#[path = "handshake/server_driver.rs"]
-mod server_driver;

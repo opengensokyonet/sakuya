@@ -114,7 +114,7 @@ fn client_sender() -> (Driver<SendChoices>, common::TestLinkId) {
     let mut driver = Driver::<SendChoices>::new(
         TestClock,
         hlist![start],
-        hlist![args, ()],
+        hlist![args, (), ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();

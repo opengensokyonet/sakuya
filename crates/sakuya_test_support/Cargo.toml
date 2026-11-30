@@ -6,7 +6,36 @@ publish.workspace = true
 license.workspace = true
 description = "What sakuya's tests and test programs share: test certificates, a verifier that skips CT, counters of allocations and wakes, and a network in memory with impairments that follow from a seed"
 
+[features]
+connection-driver = [
+    "dep:frunk_core",
+    "dep:nitori_call",
+    "dep:nitori_driver",
+    "dep:nitori_driver_timer",
+    "dep:sakuya_connection",
+    "dep:sakuya_datagram_routing_v1",
+    "dep:sakuya_packet_protection_ring",
+    "dep:sakuya_recovery_v1",
+    "dep:sakuya_stream_v1",
+    "dep:sakuya_var_int",
+    "dep:sakuya_wire",
+    "dep:sakuya_wire_v1",
+    "nitori_sync/std",
+]
+
 [dependencies]
+frunk_core = { workspace = true, optional = true }
+nitori_call = { workspace = true, optional = true, features = ["std"] }
+nitori_driver = { workspace = true, optional = true }
+nitori_driver_timer = { workspace = true, optional = true }
+sakuya_connection = { workspace = true, optional = true }
+sakuya_datagram_routing_v1 = { workspace = true, optional = true }
+sakuya_packet_protection_ring = { workspace = true, optional = true }
+sakuya_recovery_v1 = { workspace = true, optional = true }
+sakuya_stream_v1 = { workspace = true, optional = true }
+sakuya_var_int = { workspace = true, optional = true }
+sakuya_wire = { workspace = true, optional = true }
+sakuya_wire_v1 = { workspace = true, optional = true }
 bytes.workspace = true
 nitori_crypto.workspace = true
 nitori_crypto_aws_lc.workspace = true

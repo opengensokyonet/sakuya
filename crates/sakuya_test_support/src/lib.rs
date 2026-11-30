@@ -11,13 +11,35 @@
 //!   with link bindings an endpoint takes and impairments (loss,
 //!   reordering, duplication, corruption, blackholes, path MTU changes,
 //!   rebinding) that follow from a seed, on tokio's paused time.
+//! - `common` and `connection_driver`, with the `connection-driver`
+//!   feature: the fixtures of `sakuya_connection`'s integration tests and the
+//!   native client and server driver compositions they share, so that each
+//!   composition is proved once here instead of in every test target.
 //!
 //! The impairment tests of this package receive the connections' events with
 //! `sakuya_qlog_v1` and read the files back.
 
 #![deny(unsafe_code)]
+#![cfg_attr(
+    all(feature = "connection-driver", not(test)),
+    recursion_limit = "1024"
+)]
+#![cfg_attr(
+    all(feature = "connection-driver", not(test)),
+    feature(impl_trait_in_assoc_type, yield_expr)
+)]
 #![warn(missing_docs)]
 
+#[cfg(all(feature = "connection-driver", not(test)))]
+#[path = "../../sakuya_connection/tests/common/mod.rs"]
+#[allow(
+    missing_docs,
+    clippy::arc_with_non_send_sync,
+    reason = "the integration tests' fixtures, shared as they are; their routing domains run on one thread"
+)]
+pub mod common;
+#[cfg(all(feature = "connection-driver", not(test)))]
+pub mod connection_driver;
 pub mod measure;
 pub mod network;
 pub mod pki;

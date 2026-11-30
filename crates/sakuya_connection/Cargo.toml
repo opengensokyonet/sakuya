@@ -47,5 +47,5 @@ nitori_sync = { workspace = true, features = ["std"] }
 sakuya_link.workspace = true
 sakuya_recovery_v1.workspace = true
 sakuya_packet_protection_ring.workspace = true
-sakuya_test_support = { path = "../sakuya_test_support" }
+sakuya_test_support = { path = "../sakuya_test_support", features = ["connection-driver"] }
 time.workspace = true

@@ -8,7 +8,6 @@ use std::{
     cell::{Cell, RefCell},
     fmt::Debug,
     future::Future,
-    hash::RandomState,
     num::NonZeroUsize,
     pin::pin,
     sync::Arc,
@@ -46,7 +45,6 @@ use kasen_handshake::{
 };
 use nitori_crypto::{NamedGroup, SignatureScheme, SigningKey as _};
 use nitori_crypto_aws_lc::{AwsLcBackend, Ed25519SigningKey};
-use nitori_sync::MutexSynchronization;
 use sakuya_connection::v1::SendParametersOf;
 use sakuya_connection::{
     call::CallBundle,
@@ -295,47 +293,9 @@ pub(crate) fn tls_now() -> UtcDateTime {
     UtcDateTime::UNIX_EPOCH + Duration::from_secs(1_793_750_400)
 }
 
-/// The family the TLS stores of the tests keep their shared state in.
-pub(crate) type TlsSynchronization = MutexSynchronization;
-
-pub(crate) type Verifier = WebPkiVerifier<
-    AwsLcBackend,
-    AnchorStore<TlsSynchronization>,
-    SpkiDistrustList<TlsSynchronization>,
-    NoRevocationCheck,
-    EmbeddedSctPolicy<TlsSynchronization>,
-    Arc<ManualClock<TlsSynchronization>>,
->;
-
-// ---- the engines and the choices ----
-
-pub(crate) type ServerEngine = ServerHandshake<
-    AwsLcBackend,
-    PreferenceTable,
-    ZeroRttOnceTicketTable<
-        &'static str,
-        AwsLcBackend,
-        Arc<ManualClock<TlsSynchronization>>,
-        TlsSynchronization,
-        RandomState,
-    >,
-    PassThroughLayers,
-    SniTargets<&'static str>,
-    CertifiedKey<Ed25519SigningKey>,
-    NoCertificateRequest,
-    Arc<ManualClock<TlsSynchronization>>,
-    (),
->;
-
-pub(crate) type ClientEngine = ClientHandshake<
-    AwsLcBackend,
-    PreferenceOffering<TlsSynchronization, RandomState>,
-    Arc<TakeOnceTicketMap<Arc<ManualClock<TlsSynchronization>>, TlsSynchronization, RandomState>>,
-    Verifier,
-    NoClientCertificate,
-    Arc<ManualClock<TlsSynchronization>>,
-    (),
->;
+#[path = "tls_types.rs"]
+mod tls_types;
+pub(crate) use tls_types::*;
 
 pub(crate) fn h3() -> ProtocolName<Bytes> {
     ProtocolName::new(Bytes::from_static(b"h3")).unwrap()
@@ -403,71 +363,7 @@ pub(crate) fn client_engine(
     )
 }
 
-/// The choices `$name` of the side `$side`, whose receiver of the
-/// connection's events is `$events`, with the send strategy `$strategy`
-/// (by default the ranked one) and the stream sets `$streams` (by default
-/// the owned ones).
-macro_rules! choices {
-    ($name:ident, $side:ty, $events:ty) => {
-        choices!(
-            $name,
-            $side,
-            $events,
-            sakuya_connection::send_strategy::ranked::RankedSendStrategy<I>
-        );
-    };
-    ($name:ident, $side:ty, $events:ty, $strategy:ty) => {
-        choices!(
-            $name,
-            $side,
-            $events,
-            $strategy,
-            sakuya_connection::v1::streams::owned::OwnedStreamSetFamily
-        );
-    };
-    ($name:ident, $side:ty, $events:ty, $strategy:ty, $streams:ty) => {
-        choices!(
-            $name,
-            $side,
-            $events,
-            $strategy,
-            $streams,
-            sakuya_connection::v1::crypto::send::OffsetMapCryptoSendBuffer
-        );
-    };
-    ($name:ident, $side:ty, $events:ty, $strategy:ty, $streams:ty, $crypto_send:ty) => {
-        pub(crate) struct $name;
-        impl ConnectionChoices for $name {
-            type Clock = TestClock;
-            type Link = TestLink;
-        }
-        impl v1::common_choices::V1Choices for $name {
-            type Side = $side;
-            type Host = Self;
-        }
-        impl v1::state_choices::StateMakerChoices for $name {
-            type Crypto = RingBackend;
-            type ResetTokenRegistry = common::TestResetTokenRegistry;
-            type ConnectionIdIssuer = common::TestConnectionIdIssuer;
-        }
-        impl v1::MakerChoices for $name {
-            type Receiver = TestReceiver;
-        }
-        impl v1::common_choices::CommonHostChoices<$name> for $name {
-            type ApplicationError = common::AppClose;
-            type SendStrategy<I: sakuya_connection::send_strategy::SendStrategyTypes> = $strategy;
-            type ImmediateClosePolicy = common::TestImmediateClosePolicy;
-            type Events<L> = $events;
-            type Streams = $streams;
-        }
-        impl v1::state_choices::StateHostChoices<$name> for $name {
-            type CryptoSendBuffer = $crypto_send;
-            type DestinationConnectionIds = common::TestDestinationConnectionIds;
-            type LocalConnectionIds = common::TestLocalConnectionIds;
-            type MigrationPolicy = common::TestMigrationPolicy;
-        }
-    };
-}
+include!("choices.rs");
 
 // ---- what the tests look at ----
 

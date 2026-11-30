@@ -943,6 +943,12 @@ pub struct Outer {
     waker: Waker,
 }
 
+impl Default for Outer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Outer {
     pub fn new() -> Self {
         let counter = Arc::new(Counter::default());

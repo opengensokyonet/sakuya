@@ -15,9 +15,9 @@
     clippy::arc_with_non_send_sync,
     reason = "the tests' routing domains are on one thread; deliverers are given as `Arc`s"
 )]
-#![feature(impl_trait_in_assoc_type, type_alias_impl_trait, yield_expr)]
+#![feature(impl_trait_in_assoc_type, type_alias_impl_trait)]
 
-mod common;
+use sakuya_test_support::common;
 // The fixtures are a module of their own, apart from `common`, so that the
 // other tests of the package do not build them.
 #[macro_use]
