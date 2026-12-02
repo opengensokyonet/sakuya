@@ -94,6 +94,60 @@ fn the_stream_frame_reaches_the_established_stream_set() {
 }
 
 #[test]
+fn a_stream_frame_without_an_established_layer_is_only_ignored_when_closing() {
+    use core::marker::PhantomData;
+
+    use nitori_driver::need::EmptyPos;
+    use sakuya_connection::{
+        dispatch::{DispatchFacts, ReceivedProtection},
+        kind::{Established, LogicalPath},
+        v1::{error::V1ConnectionErrorOf, receive::dispatch_driver::ReceiveFramePlans},
+    };
+    use sakuya_test_support::connection_driver::ReceiveV1FrameDispatch;
+    use sakuya_wire::parts::uninject;
+    use sakuya_wire_v1::frame::{FrameType, set::Frames};
+
+    type Path = LogicalPath<ReceiveClient, Parts>;
+    type Layer = Established<ReceiveClient, Parts>;
+
+    let (mut driver, _routing, link) = receiving_connection();
+    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    assert_eq!(driver.operate(&layer, |_| ()).unwrap(), None);
+
+    let mut payload = Vec::new();
+    stream(&mut payload);
+    let payload = Bytes::from(payload);
+    let packet = DispatchFacts::new(
+        ReceivedProtection::OneRtt { key_generation: 0 },
+        cid(&CLIENT_CID),
+        ms(0),
+        link.id().clone(),
+    );
+    let mut dispatch = |closing| {
+        let mut frames = Frames::new(payload.clone(), PhantomData::<Parts>);
+        let frame = frames.next().expect("one STREAM frame").unwrap();
+        assert!(frames.next().is_none());
+        driver
+            .run_scoped::<Path, ReceiveV1FrameDispatch, _>(&path, |mut loan| {
+                <ReceiveChoices as ReceiveFramePlans<ReceiveClient, Parts>>::dispatch::<EmptyPos>(
+                    &mut loan, frame, &packet, closing,
+                )
+            })
+            .unwrap()
+            .expect("the logical path is live")
+    };
+
+    let error = dispatch(false).unwrap_err();
+    assert!(matches!(
+        uninject::<V1ConnectionErrorOf<Parts>, _, _>(error.0),
+        Ok(v1::error::ConnectionError::NoEstablishedLayer { frame_type })
+            if frame_type.kind() == FrameType::Stream
+    ));
+    dispatch(true).unwrap();
+}
+
+#[test]
 fn a_stream_frame_after_the_peer_close_reaches_the_still_present_stream_set() {
     let (mut driver, routing, link, keys) = established_connection();
     let mut payload = Vec::new();
