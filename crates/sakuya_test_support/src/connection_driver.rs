@@ -73,6 +73,8 @@ pub struct ServerDriver;
 
 macro_rules! write_and_observe_v1_frames {
     ($driver:ty, $choices:ty, $observer:ty) => {
+        const _: fn() = v1::send::check_v1_writer_contribution::<$driver, $choices, Parts>;
+
         impl sakuya_connection::frame_source::driver::FrameWritePlans<Parts> for $driver {
             type Loan<'a> = v1::send::V1FrameWriterLoan<'a, $choices, Parts>;
             type Branches = List![v1::send::WriteV1Frames<$choices, Parts>];
@@ -154,7 +156,7 @@ sakuya_connection::__v1_bind_recovery_feedback!(
     ClientDriver,
     ClientChoices,
     Parts,
-    borrow_v1_ack_losses
+    with_v1_loss_records
 );
 sakuya_connection::__v1_bind_ack_loss_report!(ClientDriver, ClientChoices, Parts);
 sakuya_connection::__v1_bind_ack_operations!(
@@ -163,7 +165,7 @@ sakuya_connection::__v1_bind_ack_operations!(
     Parts,
     v1::ack::driver::AckDelayExponentIndex<Parts>,
     delivered[V1FeedbackDispatch],
-    lost[borrow_v1_ack_losses],
+    lost[with_v1_loss_records],
     loss_time[FireLossTimeChanged],
     probe_timeout[FireProbeTimeoutInputsChanged],
     congestion_deadline[FireCongestionDeadlineChanged],
@@ -327,25 +329,17 @@ driver::__migration_composition!(
         [sakuya_connection::__v1_link_path_reactions](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientLinkPath>, ClientV1Row<ClientLogicalPath>, ClientLinkPathView<'a>),
         [sakuya_connection::__v1_close_operations](ClientDriver, ClientChoices, Parts),
         [sakuya_connection::__v1_link_path_lifecycle](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientLinkPath>, ClientV1Row<ClientLogicalPath>, ClientLinkPathView<'a>),
-        [sakuya_connection::__v1_feedback_operations](ClientDriver, ClientChoices, Parts, FireAckPendingChanged),
-        [sakuya_connection::__v1_single_feedback_dispatch](ClientChoices, Parts),
         [sakuya_connection::__v1_preferred_address_learning_operations](ClientChoices, Parts),
         [sakuya_connection::__v1_key_generation_reaction](ClientDriver, ClientChoices, Parts),
         [sakuya_connection::__v1_peer_parameter_reactions](ClientDriver, ClientChoices, Parts, RefreshPeerRecoveryTimers),
         [sakuya_connection::__v1_credit_reactions](ClientDriver, ClientChoices, Parts, FireProbeTimeoutInputsChanged),
-        [sakuya_connection::__v1_send_path_reads](ClientDriver, ClientChoices, Parts, ReadLinkPathSendLimits, ReadLinkPathSendState),
-        [sakuya_connection::__v1_send_condition_reads](ClientChoices, Parts, ReadDatagramFacts, ReadSendViability),
-        [sakuya_connection::__v1_send_recovery_fields](ClientChoices, Parts, BorrowSendRecovery),
+        [sakuya_connection::__v1_send_condition_reads](ClientDriver, ClientChoices, Parts, ReadDatagramFacts, ReadSendViability),
+        [sakuya_connection::__v1_send_recovery_fields](ClientDriver, ClientChoices, Parts, BorrowSendRecovery),
         [sakuya_connection::__v1_planned_batch_fields](ClientDriver, ClientChoices, Parts, ReadPacketOverheads, BorrowSendPlanner, BorrowSendPublisher, BorrowPendingPmtu),
         [sakuya_connection::__v1_plan_and_fill_fields](ClientDriver, ClientChoices, Parts, BorrowPlanAndFill),
-        [sakuya_connection::__v1_send_report_fields](ClientDriver, ClientChoices, Parts, BorrowDatagramIdentity, BorrowSendProbePings, BorrowSendValidation, BorrowInitialDiscard),
-        [sakuya_connection::__v1_give_up_v1_fields](ClientChoices, Parts),
-        [sakuya_connection::__v1_accept_datagram_fields](ClientChoices, Parts, BorrowAcceptDatagrams),
-        [sakuya_connection::__v1_close_copy_fields](ClientChoices, Parts, BorrowCloseCopies),
+        [sakuya_connection::__v1_accept_datagram_fields](ClientDriver, ClientChoices, Parts, BorrowAcceptDatagrams),
+        [sakuya_connection::__v1_close_copy_fields](ClientDriver, ClientChoices, Parts, BorrowCloseCopies),
         [sakuya_connection::__v1_handover_fields](ClientDriver, ClientChoices, Parts, ReadHandoverRetry, ReadHandoverLink, ReadHandoverKeys, ReadHandoverClock, MarkDatagramAccepted),
-        [sakuya_connection::__v1_send_local_notices](ClientDriver, ClientChoices, Parts),
-        [sakuya_connection::__v1_send_work](ClientDriver, ClientChoices, Parts),
-        [sakuya_connection::__v1_send_path_operations](ClientDriver, ClientChoices, Parts; give_up [LinkPathSendWork], close_copies [LinkPathSendWork], keys [LinkPathSendWork], fill [LinkPathSendWork], prepare_handover [LinkPathSendWork], settle_handover [LinkPathSendWork]),
         [sakuya_connection::__v1_early_data_reactions](ClientDriver, ClientChoices, Parts),
         [sakuya_connection::__v1_recovery_feedback_reactions](ClientChoices, Parts, ClientDriver),
         [sakuya_connection::__v1_recovery_loss_phases](ClientChoices, Parts, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
@@ -568,7 +562,7 @@ mod server {
         ServerDriver,
         ServerChoices,
         Parts,
-        borrow_v1_ack_losses
+        with_v1_loss_records
     );
     sakuya_connection::__v1_bind_ack_loss_report!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_ack_operations!(
@@ -577,7 +571,7 @@ mod server {
         Parts,
         v1::ack::driver::AckDelayExponentIndex<Parts>,
         delivered[V1FeedbackDispatch],
-        lost[borrow_v1_ack_losses],
+        lost[with_v1_loss_records],
         loss_time[FireLossTimeChanged],
         probe_timeout[FireProbeTimeoutInputsChanged],
         congestion_deadline[FireCongestionDeadlineChanged],
@@ -759,25 +753,17 @@ mod server {
             [sakuya_connection::__v1_link_path_reactions](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerLinkPath>, ServerV1Row<ServerLogicalPath>, ServerLinkPathView<'a>),
             [sakuya_connection::__v1_close_operations](ServerDriver, ServerChoices, Parts),
             [sakuya_connection::__v1_link_path_lifecycle](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerLinkPath>, ServerV1Row<ServerLogicalPath>, ServerLinkPathView<'a>),
-            [sakuya_connection::__v1_feedback_operations](ServerDriver, ServerChoices, Parts, FireAckPendingChanged),
-            [sakuya_connection::__v1_single_feedback_dispatch](ServerChoices, Parts),
             [sakuya_connection::__v1_preferred_address_learning_operations](ServerChoices, Parts),
             [sakuya_connection::__v1_key_generation_reaction](ServerDriver, ServerChoices, Parts),
             [sakuya_connection::__v1_peer_parameter_reactions](ServerDriver, ServerChoices, Parts, RefreshPeerRecoveryTimers),
             [sakuya_connection::__v1_credit_reactions](ServerDriver, ServerChoices, Parts, FireProbeTimeoutInputsChanged),
-            [sakuya_connection::__v1_send_path_reads](ServerDriver, ServerChoices, Parts, ReadLinkPathSendLimits, ReadLinkPathSendState),
-            [sakuya_connection::__v1_send_condition_reads](ServerChoices, Parts, ReadDatagramFacts, ReadSendViability),
-            [sakuya_connection::__v1_send_recovery_fields](ServerChoices, Parts, BorrowSendRecovery),
+            [sakuya_connection::__v1_send_condition_reads](ServerDriver, ServerChoices, Parts, ReadDatagramFacts, ReadSendViability),
+            [sakuya_connection::__v1_send_recovery_fields](ServerDriver, ServerChoices, Parts, BorrowSendRecovery),
             [sakuya_connection::__v1_planned_batch_fields](ServerDriver, ServerChoices, Parts, ReadPacketOverheads, BorrowSendPlanner, BorrowSendPublisher, BorrowPendingPmtu),
             [sakuya_connection::__v1_plan_and_fill_fields](ServerDriver, ServerChoices, Parts, BorrowPlanAndFill),
-            [sakuya_connection::__v1_send_report_fields](ServerDriver, ServerChoices, Parts, BorrowDatagramIdentity, BorrowSendProbePings, BorrowSendValidation, BorrowInitialDiscard),
-            [sakuya_connection::__v1_give_up_v1_fields](ServerChoices, Parts),
-            [sakuya_connection::__v1_accept_datagram_fields](ServerChoices, Parts, BorrowAcceptDatagrams),
-            [sakuya_connection::__v1_close_copy_fields](ServerChoices, Parts, BorrowCloseCopies),
+            [sakuya_connection::__v1_accept_datagram_fields](ServerDriver, ServerChoices, Parts, BorrowAcceptDatagrams),
+            [sakuya_connection::__v1_close_copy_fields](ServerDriver, ServerChoices, Parts, BorrowCloseCopies),
             [sakuya_connection::__v1_handover_fields](ServerDriver, ServerChoices, Parts, ReadHandoverRetry, ReadHandoverLink, ReadHandoverKeys, ReadHandoverClock, MarkDatagramAccepted),
-            [sakuya_connection::__v1_send_local_notices](ServerDriver, ServerChoices, Parts),
-            [sakuya_connection::__v1_send_work](ServerDriver, ServerChoices, Parts),
-            [sakuya_connection::__v1_send_path_operations](ServerDriver, ServerChoices, Parts; give_up [LinkPathSendWork], close_copies [LinkPathSendWork], keys [LinkPathSendWork], fill [LinkPathSendWork], prepare_handover [LinkPathSendWork], settle_handover [LinkPathSendWork]),
             [sakuya_connection::__v1_early_data_reactions](ServerDriver, ServerChoices, Parts),
             [sakuya_connection::__v1_recovery_feedback_reactions](ServerChoices, Parts, ServerDriver),
             [sakuya_connection::__v1_recovery_loss_phases](ServerChoices, Parts, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),

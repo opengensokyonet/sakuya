@@ -29,15 +29,6 @@ type Core<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;
 #[doc(hidden)]
 pub use crate::v1::send_planning::link_path_driver::{PlannerEndFields, SendIntentsUnfulfilled};
 
-pub trait PlannerRolePhases<T: Choices, P>
-where
-    SendTypes<T, P>: HostSendStrategyTypes,
-{
-    fn fields(
-        &mut self,
-    ) -> nitori_hetero::List![&mut DriverLinkPathPlannerOf<T,P>,&LinkPathRole<InstantOf<T>>,&mut Core<T,P>];
-    fn unfulfilled(&mut self, intents: &[Intents<T, P>]);
-}
 pub trait DescendantContentPhases<T: Choices, P, Q: DriverContentPlans<Intents<T, P>>>
 where
     SendTypes<T, P>: HostSendStrategyTypes,
@@ -195,93 +186,92 @@ macro_rules! __v1_plan_and_fill_fields {
         $crate::__v1_plan_and_fill_fields!(
             operations [$($callback)+] ($($state)*)
             ($q, $choices, $parts, $plan;
-                writer [$crate::v1::send::V1FrameWriterLoan<'a, $choices, $parts>]
+                writer ['a => $crate::v1::send::V1FrameWriterLoan<'a, $choices, $parts>]
                     [$crate::v1::send::V1FrameWriterLoan]
                 established [])
         );
     };
     (operations [$($callback:tt)+] ($($state:tt)*)
         ($q:ty, $choices:ty, $parts:ty, $plan:ident;
-            writer [$writer_ty:ty] [$($writer:tt)+]
-            established [$($field:ident: $column:ident),* $(,)?])
+            writer [$lt:lifetime => $writer_ty:ty] [$($writer:tt)+]
+            established [$($owner:ty => $field:ident: $column:ident : $queue:ty),* $(,)?])
     ) => {
-        $($callback)+! { $($state)* => [
-            scoped [$plan] [$crate::v1::sending::planned_batch::PlannedDatagramFields<'a,$choices,$parts,
-                $writer_ty>]
-                on [$crate::kind::LinkPath<$choices,$parts>] {
-                |root,at,context| {
-                    let root = root.into_parts();
-                    use ::nitori_driver::{driver::{child_key_step,waker_source,root_context}};
-                    type Root=$crate::kind::Connection<$choices,$parts>;
-                    type Path=$crate::kind::LogicalPath<$choices,$parts>;
-                    type Link=$crate::kind::LinkPath<$choices,$parts>;
-                    let path=child_key_step::<Root,Path,_>(at.route())?;
-                    let over=child_key_step::<Path,Link,_>(path.below)?.key;
-                    let clock=root_context::<$q>(context).clock;
-                    let ::nitori_driver::nitori_hetero::list_pat![established,entries,paths]=root.children.into_mut();
-                    let mut selected_path=None;
-                    let mut selected_link=None;
-                    let mut local_recovery=None;
-                    let mut members=Vec::new();
-                    let mut hold_ecn=false;
-                    for (key,node) in paths.iter_mut(){
-                        let source=waker_source(&node);
-                        let same_path=key==path.key;
-                        if same_path { selected_path=Some((node.data,source)); }
-                        let ::nitori_driver::nitori_hetero::list_pat![links]=node.children.into_mut();
-                        for (id,link) in links.iter_mut(){
-                            let current=same_path && id==over;
-                            if current { selected_link=Some(link.data); }
-                            let ::nitori_driver::nitori_hetero::list_pat![recovery]=link.children.into_mut();
-                            let Some(recovery)=recovery.as_mut() else { continue };
-                            let r=recovery.data;
-                            if same_path && !current && r.ecn.marked_outstanding()>0 { hold_ecn=true; }
-                            members.push(::nitori_driver::nitori_hetero::list![key.clone(),id.clone(),&mut r.congestion,&r.rtt]);
-                            if current {
-                                local_recovery=Some($crate::v1::sending::conditions_driver::SendRecoveryState{
-                                    rtt:&r.rtt,pmtu:&mut r.pmtu,flight:&mut r.link_path_congestion,ecn:&mut r.ecn,
-                                });
-                            }
-                        }
-                    }
-                    let (path_data,wakers)=selected_path?;
-                    let link=selected_link?;
-                    let root=root.data;
-                    let entry=entries.find(over).and_then(|h|entries.get_mut(h));
-                    let ack_waker=wakers.component(&path_data.ack_obligations);
-                    $(let mut $field = None;)*
-                    let streams = established.as_mut().map(|layer| {
-                        $($field = Some(&mut layer.data.$column);)*
-                        &mut layer.data.stream_set
-                    });
-                    Some($crate::v1::sending::planned_batch::PlannedDatagramFields {
-                        planner:&mut link.planner,core:&mut root.send_strategy,
-                        writer:$($writer)+ {
-                            streams,
-                            $($field,)*
-                            publisher:&mut root.send_strategy_publisher,
-                            ack: ::nitori_driver::nitori_hetero::list![&mut path_data.receive_journals,
-                                &mut path_data.ack_obligations,&mut path_data.key_phase_numbers,
-                                ::nitori_driver::nitori_hetero::list![&mut root.timers,ack_waker],clock],
-                            crypto:&mut root.crypto_sender,role:&link.role,response:&mut link.pending_path_response,
-                            probe_pings:&mut link.pending_probe_pings,pmtu_probe:&mut link.pending_pmtu_probe,
-                            protection:&root.packet_protection,validation:&mut link.path_validation,
-                            ids:&mut path_data.connection_ids,own:&mut root.side_state,tokens:&mut root.new_tokens,
+        $crate::__v1_bind_path_inputs! {
+            @parts $q, $choices, $parts;
+            [$($owner => [Established: [$column: $queue]]),*];
+            PlanAndFillInputs on Link: [List![
+                OwnAddress<KeyAddress<Root, Link>>, OwnKey<LinkIdOf<Choices>>,
+                Mut<DriverLinkPathPlannerOf<Choices, Protocol>>,
+                Mut<SendStrategyCore<SendStrategyOf<Choices, Protocol>>>,
+                Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>,
+                Under<HandshakeConfirmation, List![Mut<DriverStreamSetOf<Choices, Protocol>> $(, Mut<$queue>)*]>,
+                Mut<PathReceiveJournals<InstantOf<Choices>>>,
+                Mut<PathAckObligationsOf<Choices>>, Mut<KeyPhaseNumbers>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<PathAckObligationsOf<Choices>>, Clock<ClockOf<Q>>,
+                Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                Ref<LinkPathRole<InstantOf<Choices>>>, Mut<PendingPathResponse>,
+                Mut<PendingProbePings>, Mut<PendingPmtuProbe>, Ref<PacketProtectionBackend<Crypto>>,
+                Mut<PathValidationOf<Choices>>, Mut<ConnectionIdsOf<Choices>>,
+                Mut<<SideChoice as Side>::Own>, Mut<<SideChoice as StateSide>::NewTokens>,
+                Ref<ClosePacket>, Ref<PacketNumbers>, Ref<InitialKeys<Crypto>>,
+                Ref<HandshakeKeys<Crypto>>, Ref<OwnZeroRttKeysOf<Choices>>,
+                Ref<OneRttKeys<Crypto, InstantOf<Choices>>>, Mut<PathSendJournalsOf<Choices, Protocol>>,
+                Mut<AeadUsage>, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
+                Under<HandshakeConfirmation, List![
+                    Mut<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>,
+                    Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
+                    Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+                    Mut<LinkPathCongestionState<InstantOf<Choices>>>,
+                    Mut<LinkPathEcnState<InstantOf<Choices>>>,
+                ]>,
+                Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
+                Under<HandshakeConfirmation, List![Ref<LinkFacts>, Mut<AntiAmplification>]>,
+                Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
+            ]];
+        }
+        $crate::__v1_send_loan! {
+            $q, $crate::kind::LinkPath<$choices, $parts>; $plan from PlanAndFillInputs;
+            [$lt => $crate::v1::sending::planned_batch::PlannedDatagramFields<$lt, $choices, $parts, $writer_ty>]
+            |::nitori_driver::nitori_hetero::list_pat![
+                at, over, planner, core, publisher, established, journals, acks, key_phases,
+                timers, ack_waker, clock, crypto, role, response, probe_pings, pmtu_probe,
+                protection, validation, ids, own, tokens, close, numbers, initial, handshake,
+                zero_rtt, one_rtt, sent, usage, factory, members, events, mut entries, peer, thresholds
+            ], run| {
+                use ::nitori_driver::{driver::child_key_step, nitori_hetero::{list, list_pat}};
+                use $crate::v1::sending::{conditions_driver::with_send_recovery, planned_batch::PlannedDatagramFields};
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                let path = child_key_step::<Root, Path, _>(at.route()).expect("a live send path must have a logical path").key;
+                let hold_ecn = members.iter().any(|(list_pat![key, link], list_pat![_, _, _, _, ecn])| {
+                    key == path && link != &over && ecn.marked_outstanding() > 0
+                });
+                let entry = entries.get_mut(&over).map(|list_pat![facts, credit]| (*facts, &mut **credit));
+                $(let mut $field = None;)*
+                let streams = established.map(|list_pat![streams $(, $column)*]| {
+                    $($field = Some($column);)*
+                    streams
+                });
+                with_send_recovery::<$choices, $parts, _>(factory, members, |recovery| {
+                    run(PlannedDatagramFields {
+                        planner, core,
+                        writer: $($writer)+ {
+                            streams, $($field,)* publisher,
+                            ack: list![journals, acks, key_phases, list![timers, ack_waker], clock],
+                            crypto, role, response, probe_pings, pmtu_probe, protection, validation,
+                            ids, own, tokens,
                         },
-                        close:&link.close_packet,over:over.clone(),
-                        packet: ::nitori_driver::nitori_hetero::list![path.key.clone(),over.clone(),&path_data.packet_numbers,
-                            &root.initial_keys,&root.handshake_keys,&root.own_zero_rtt_keys,&root.keys,&mut path_data.send_journals,&mut root.aead_usage],
-                        recovery:local_recovery.map(|state|$crate::v1::sending::conditions_driver::SendRecoveryFields {
-                            factory:&mut root.recovery_factory,path:path.key.clone(),over:over.clone(),members,state,
-                        }),
-                        events:&mut root.events,entry:entry.map(|e|(&e.data.link_facts,&mut e.data.anti_amplification)),
-                        peer:root.recovery_peer_limits,
-                        granularity:$crate::v1::sending::planned_batch::threshold_granularity(&root.recovery_thresholds),
+                        close, over: over.clone(),
+                        packet: list![path.clone(), over, numbers, initial, handshake, zero_rtt, one_rtt, sent, usage],
+                        recovery, events, entry, peer: *peer,
+                        granularity: $crate::v1::sending::planned_batch::threshold_granularity(thresholds),
                         hold_ecn,
                     })
-                }
+                })
             }
-        ] }
+        }
+        $($callback)+! { $($state)* => [] }
     };
 }
 
@@ -381,41 +371,21 @@ macro_rules! __v1_poll_plan_and_fill {
 #[macro_export]
 macro_rules! __v1_planned_batch_fields {
     (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty,$choices:ty,$parts:ty,$overheads:ident,$planner:ident,$publisher:ident,$pending:ident)) => {
-        $($callback)+! { $($state)* => [
-            scoped [$overheads] [::nitori_driver::need::View<'a,
-                $crate::v1::send_planning::PathOverheadNeeds<$choices,$parts>,::nitori_driver::need::EmptyPos>]
-                on [$crate::kind::LinkPath<$choices,$parts>] {
-                |root,at,context| {
-                    use ::nitori_driver::driver::{OperationView,child_key_step};
-                    type Root=$crate::kind::Connection<$choices,$parts>;
-                    type Path=$crate::kind::LogicalPath<$choices,$parts>;
-                    type Link=$crate::kind::LinkPath<$choices,$parts>;
-                    let path=child_key_step::<Root,Path,_>(at.route())?;
-                    let key=child_key_step::<Path,Link,_>(path.below)?.key.clone();
-                    let v=<$q as OperationView<Link>>::view(root,at,context)?;
-                    Some(::nitori_driver::nitori_hetero::list![&*v.parent.connection_ids,&*v.parent.packet_numbers,
-                        &*v.parent.send_journals,&*v.parent.parent.initial_keys,&*v.parent.parent.handshake_keys,
-                        &*v.parent.parent.own_zero_rtt_keys,&*v.parent.parent.keys,&*v.parent.parent.side_state,key])
-                }
-            }
-            scoped [$planner] [&'a mut $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices,$parts>]
-                on [$crate::kind::LinkPath<$choices,$parts>] {
-                |root,at,context| {
-                    Some(<$q as ::nitori_driver::driver::OperationView<$crate::kind::LinkPath<$choices,$parts>>>::view(root,at,context)?.planner)
-                }
-            }
-            scoped [$publisher] [&'a mut $crate::v1::send_planning::SendStrategyPublisher<$crate::v1::send_planning::PublisherOf<$choices,$parts>>]
-                on [$crate::kind::LinkPath<$choices,$parts>] {
-                |root,_at,_context| { let root = root.into_parts();Some(&mut root.data.send_strategy_publisher)}
-            }
-            scoped [$pending] [&'a mut $crate::v1::pmtu_probe::PendingPmtuProbe]
-                on [$crate::kind::LinkPath<$choices,$parts>] {
-                |root,at,context| {
-                    Some(<$q as ::nitori_driver::driver::OperationView<$crate::kind::LinkPath<$choices,$parts>>>::view(root,at,context)?.pending_pmtu_probe)
-                }
-            }
-        ] }
-    }
+        $crate::__v1_bind_path_inputs! {
+            $q, $choices, $parts;
+            $overheads on Link: [List![
+                Ref<ConnectionIdsOf<Choices>>, Ref<PacketNumbers>,
+                Ref<PathSendJournalsOf<Choices, Protocol>>, Ref<InitialKeys<Crypto>>,
+                Ref<HandshakeKeys<Crypto>>, Ref<OwnZeroRttKeysOf<Choices>>,
+                Ref<OneRttKeys<Crypto, InstantOf<Choices>>>, Ref<<SideChoice as Side>::Own>,
+                OwnKey<LinkIdOf<Choices>>,
+            ]];
+            $planner on Link: [Mut<DriverLinkPathPlannerOf<Choices, Protocol>>];
+            $publisher on Link: [Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>];
+            $pending on Link: [Mut<PendingPmtuProbe>];
+        }
+        $($callback)+! { $($state)* => [] }
+    };
 }
 
 #[doc(hidden)]

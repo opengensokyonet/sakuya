@@ -150,15 +150,20 @@ where
     }
 }
 
-/// The journals and disjoint reaction fields used while a record is borrowed.
-pub struct LossRecords<'a, T: Choices, P: LogicalPathKeys + FeedbackSummariesOf, R>
+/// Calls a consumer while the retained packet and its feedback sources are lent together.
+#[doc(hidden)]
+pub trait PacketLossLoans<T: Choices, P: LogicalPathKeys + FeedbackSummariesOf>
 where
     FeedbackSummaryOf<T, P>: 'static,
 {
-    /// The logical path's send journals, grouped by packet number space.
-    pub journals: &'a mut PathSendJournalsOf<T, P>,
-    /// The loss reporter for the fields that can be borrowed alongside the journal.
-    pub report: R,
+    /// The reporter for the sources lent with the retained packet.
+    type Report<'a>: PacketLossReport<T, P>;
+
+    /// Borrow the send journals and reporter only for this consumer.
+    fn with_loss_records<R>(
+        &mut self,
+        consume: impl for<'a> FnOnce(&'a mut PathSendJournalsOf<T, P>, Self::Report<'a>) -> R,
+    ) -> R;
 }
 
 /// Identifies the ending link path and the time used to report all its packet losses.
@@ -275,12 +280,11 @@ fn return_ending_records<I: Copy, S, Path>(
 }
 
 /// The journal, ECN and PMTU operations used when a timer declares packets lost.
-pub trait TimedLossPhases<T: Choices, P: LogicalPathKeys + FeedbackSummariesOf>
+pub trait TimedLossPhases<T: Choices, P: LogicalPathKeys + FeedbackSummariesOf>:
+    PacketLossLoans<T, P>
 where
     FeedbackSummaryOf<T, P>: 'static,
 {
-    /// Borrows the send journals and the reporter for a retained packet's summaries.
-    fn records(&mut self) -> LossRecords<'_, T, P, impl PacketLossReport<T, P> + '_>;
     /// Borrows the path's ECN state to account for newly lost marked packets.
     fn with_ecn<R>(&mut self, apply: impl FnOnce(&mut LinkPathEcnState<InstantOf<T>>) -> R) -> R;
     /// Borrows the recovery's PMTU policy to report losses of ordinary packets.
@@ -312,37 +316,37 @@ where
     ) {
         let mut lost_sizes = Vec::new();
         for (space, batch) in batches {
-            {
-                let fields = needs.records();
-                let Some(journals) = fields.journals.0.get_mut(*space) else {
-                    continue;
+            if !needs.with_loss_records(|journals, _| {
+                let Some(journals) = journals.0.get_mut(*space) else {
+                    return false;
                 };
                 journals.discard_expired(at);
+                true
+            }) {
+                continue;
             }
             let mut marked = 0;
             for &number in &batch.numbers {
-                let LossRecords {
-                    journals,
-                    mut report,
-                } = needs.records();
-                let Some(record) = journals
-                    .0
-                    .get_mut(*space)
-                    .and_then(|space| space.declare_lost(number, batch.retain_until))
-                else {
-                    continue;
-                };
-                marked += u64::from(record.ecn != EcnMarking::NotEct);
-                if !record.pmtu_probe {
-                    lost_sizes.push(record.bytes);
-                }
-                if !record.content_handed_back {
-                    report.report(LostPacketContents {
-                        at,
-                        space: *space,
-                        summaries: &record.summaries,
-                    });
-                }
+                needs.with_loss_records(|journals, mut report| {
+                    let Some(record) = journals
+                        .0
+                        .get_mut(*space)
+                        .and_then(|space| space.declare_lost(number, batch.retain_until))
+                    else {
+                        return;
+                    };
+                    marked += u64::from(record.ecn != EcnMarking::NotEct);
+                    if !record.pmtu_probe {
+                        lost_sizes.push(record.bytes);
+                    }
+                    if !record.content_handed_back {
+                        report.report(LostPacketContents {
+                            at,
+                            space: *space,
+                            summaries: &record.summaries,
+                        });
+                    }
+                });
             }
             needs.with_ecn(|ecn| ecn.on_lost(*space, marked));
         }
@@ -401,12 +405,11 @@ where
 pub struct PrepareProbeDatagrams<T, P, Q>(PhantomData<FeedbackComposition<T, P, Q>>);
 
 /// The loans used to return probe contents and schedule probe PINGs.
-pub trait ProbeDatagramPhases<T: Choices, P: LogicalPathKeys + FeedbackSummariesOf>
+pub trait ProbeDatagramPhases<T: Choices, P: LogicalPathKeys + FeedbackSummariesOf>:
+    PacketLossLoans<T, P>
 where
     FeedbackSummaryOf<T, P>: 'static,
 {
-    /// Borrows the send journals and reporter for the oldest eligible packet's contents.
-    fn records(&mut self) -> LossRecords<'_, T, P, impl PacketLossReport<T, P> + '_>;
     /// Borrows the PINGs queued for probe datagrams on this link path.
     fn with_pings<R>(&mut self, apply: impl FnOnce(&mut PendingProbePings) -> R) -> R;
     /// Notifies observers after the requested PINGs have been queued.
@@ -433,22 +436,23 @@ where
     ) {
         for space in spaces.iter() {
             for _ in 0..datagrams.get() {
-                let LossRecords {
-                    journals,
-                    mut report,
-                } = needs.records();
-                let Some(record) = journals
-                    .0
-                    .get_mut(space)
-                    .and_then(SendJournals::hand_back_oldest_ack_eliciting_content)
-                else {
+                if !needs.with_loss_records(|journals, mut report| {
+                    let Some(record) = journals
+                        .0
+                        .get_mut(space)
+                        .and_then(SendJournals::hand_back_oldest_ack_eliciting_content)
+                    else {
+                        return false;
+                    };
+                    report.report(LostPacketContents {
+                        at,
+                        space,
+                        summaries: &record.summaries,
+                    });
+                    true
+                }) {
                     break;
-                };
-                report.report(LostPacketContents {
-                    at,
-                    space,
-                    summaries: &record.summaries,
-                });
+                }
             }
         }
         needs.with_pings(|pings| {

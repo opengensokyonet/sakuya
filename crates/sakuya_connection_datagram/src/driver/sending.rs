@@ -4,7 +4,8 @@ use core::marker::PhantomData;
 
 use nitori_driver::{
     capability::{Contribute, DispatchRun},
-    need::{Need, Pos, View},
+    need::{Members, Mut, Pos, Under, View},
+    nitori_hetero::{List, list_pat},
 };
 use sakuya_connection::{
     error::ConnectionErrorsOf,
@@ -15,6 +16,7 @@ use sakuya_connection::{
     },
     v1::{
         Choices, CloseCauseOf,
+        confirmation::HandshakeConfirmation,
         send::SendTypes,
         send_planning::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
@@ -29,43 +31,14 @@ use sakuya_wire::parts::Sum1;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
 use crate::{
-    DatagramChoices, DatagramIntent, DatagramQueues, DatagramQueuesFamilyOf, DatagramSide, Part,
-    Urgency, send::DatagramSummary,
+    DatagramChoices, DatagramIntent, DatagramQueues, DatagramQueuesFamilyOf, DatagramQueuesOf,
+    DatagramSide, Part, Urgency, send::DatagramSummary,
 };
 
 use super::{DriverDatagramQueues, Queues};
 
 type LayerQueues<T, P> = DriverDatagramQueues<Queues<T, P>>;
 type Publisher<T, P> = SendStrategyPublisher<PublisherOf<T, P>>;
-
-/// Fields split from the held send planner to write a DATAGRAM.
-#[doc(hidden)]
-pub struct DatagramWriteFields<'a, T, P>
-where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: ConnectionErrorsOf,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-{
-    pub queues: Option<&'a mut LayerQueues<T, P>>,
-    pub publisher: &'a mut Publisher<T, P>,
-}
-
-/// The DATAGRAM writer borrows only its queues and publisher.
-#[doc(hidden)]
-pub struct DatagramWriteNeeds<T, P>(PhantomData<fn() -> (T, P)>);
-
-impl<T, P> Need for DatagramWriteNeeds<T, P>
-where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: ConnectionErrorsOf + 'static,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    LayerQueues<T, P>: 'static,
-    PublisherOf<T, P>: 'static,
-{
-    type View<'a, I: Pos> = DatagramWriteFields<'a, T, P>;
-}
 
 /// The DATAGRAM frame-writing contribution. The composition infers the
 /// positions of its intent and frame summary.
@@ -106,7 +79,10 @@ where
     LayerQueues<T, P>: 'static,
     PublisherOf<T, P>: 'static,
 {
-    type Needs = DatagramWriteNeeds<T, P>;
+    type Needs = List![
+        Under<HandshakeConfirmation, Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>>,
+        Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+    ];
 }
 
 impl<T, P, I, S> FrameSource for DatagramWriter<'_, T, P, I, S>
@@ -184,14 +160,14 @@ where
     Position: PacketPosition,
 {
     fn dispatch_run<J: Pos>(
-        DatagramWriteFields { queues, publisher }: View<'_, Self::Needs, J>,
+        list_pat![mut queues, publisher]: View<'_, Self::Needs, J>,
         item: FrameSourceItemsOf<'a, Part>,
         packet: PacketForFrameSource<'_, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {
         match item {
             Sum1::V0(intent) => packet.supply::<_, S>(
                 &mut DatagramWriter::<T, P, I, S> {
-                    queues,
+                    queues: queues.iter_mut().next().map(|(_, queues)| &mut **queues),
                     publisher,
                     positions: PhantomData,
                 },

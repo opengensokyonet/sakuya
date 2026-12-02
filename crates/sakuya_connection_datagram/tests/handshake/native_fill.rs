@@ -93,6 +93,15 @@ macro_rules! bind_datagram_writers {
             type Part = datagram::Part;
         }
 
+        const _: fn() = v1::send::check_writer_contributions::<
+            $driver,
+            protocol_branch_order!($v1_row;
+                v1::send::WriteV1Frames<$choices, $parts>,
+                datagram::driver::WriteDatagram<$choices, $parts, DatagramSendPosition, DatagramSendPosition>,
+                ()
+            ),
+        >;
+
         impl ::sakuya_connection::frame_source::driver::FrameWritePlans<$parts> for $driver {
             type Loan<'a> = MixedFrameWriterLoan<'a>;
             type Branches = protocol_branch_order!($v1_row; V1WriteBranch, DatagramWriteBranch);
@@ -194,13 +203,14 @@ macro_rules! bind_datagram_writers {
                 ::sakuya_connection::write::ClassOfSource,
                 Position,
             > {
-                use ::nitori_driver::driver::ShortContribution;
-                type Family = ::sakuya_connection::frame_source::driver::FrameWriters;
-                ShortContribution::<Family, NativeFrameWriter<DatagramOwner>>::HANDLE.dispatch(
-                    datagram::driver::DatagramWriteFields {
-                        queues: loan.queues.as_deref_mut(),
-                        publisher: loan.publisher,
-                    },
+                use ::nitori_driver::{
+                    capability::DispatchRun,
+                    need::{EmptyPos, Optional, TreePosition},
+                    nitori_hetero::{List, list},
+                };
+                type QueuePosition = List![TreePosition<Optional, EmptyPos>];
+                NativeFrameWriter::<DatagramOwner>::dispatch_run::<QueuePosition>(
+                    list![loan.queues.as_deref_mut(), loan.publisher],
                     item,
                     packet,
                 )

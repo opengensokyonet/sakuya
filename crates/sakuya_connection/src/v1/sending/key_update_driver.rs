@@ -25,7 +25,6 @@ use crate::{
         pto::driver::RecoveryThresholds,
         recovery::timeout_driver::RecoveryPeerLimits,
         spaces::{DEFAULT_MAX_ACK_DELAY, send_journals_driver::PathSendJournalsOf},
-        state_choices::StateMakerChoices,
     },
 };
 
@@ -34,7 +33,7 @@ pub struct SendKeyUpdateFields<'a, T: Choices, P: LogicalPathKeys + FeedbackSumm
 where
     FeedbackSummaryOf<T, P>: 'static,
 {
-    pub keys: &'a mut OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>,
+    pub keys: &'a mut OneRttKeys<T::Crypto, InstantOf<T>>,
     pub usage: &'a mut AeadUsage,
     pub phases: &'a mut KeyPhaseNumbers,
     pub journals: &'a PathSendJournalsOf<T, P>,

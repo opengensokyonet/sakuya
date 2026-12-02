@@ -29,6 +29,7 @@ use crate::{
     v1::{
         AckObligationsOf, Choices, CryptoSendBufferOf, LocalConnectionIdRegistrationOf, Side,
         close_packet::ClosePacket,
+        common_choices::V1Choices,
         connection_ids::ConnectionIdsOf,
         crypto::send::CryptoSender,
         path_response::{PathResponseIntent, PendingPathResponse},
@@ -148,13 +149,12 @@ impl<T: Choices> PendingFrames<'_, T> {
     }
 }
 
-type V1<T> = <T as crate::v1::common_choices::V1Choices>::Side;
 type Needs<T> = List![
     Ref<PathAckObligationsOf<T>>,
     Ref<PathReceiveJournals<InstantOf<T>>>,
     Ref<CryptoSender<CryptoSendBufferOf<T>>>,
-    Ref<<V1<T> as Side>::Own>,
-    Ref<<V1<T> as StateSide>::NewTokens>,
+    Ref<<<T as V1Choices>::Side as Side>::Own>,
+    Ref<<<T as V1Choices>::Side as StateSide>::NewTokens>,
     Ref<ConnectionIdsOf<T>>,
     Ref<PendingProbePings>,
     Ref<PendingPathResponse>,

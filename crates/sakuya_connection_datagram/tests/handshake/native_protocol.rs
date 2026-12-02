@@ -143,12 +143,6 @@ macro_rules! datagram_protocol_operations {
     (@operations [$($callback:tt)+] [$($state:tt)*] [$q:ty, $choices:ty, $parts:ty] [$($peer:tt)*]) => {
         $($callback)+! {
             $($state)* => [
-                scoped return_feedback [V1FeedbackDispatch] [V1FeedbackDispatchLoan<'a>] on [Path] {
-                    phases { v1 => [V1FrameFeedbackBatch], datagram => [ReturnDatagramFeedback] }
-                }
-                scoped [V1EarlyFeedbackDispatch] [V1EarlyFeedbackDispatchLoan<'a>] on [Path] {
-                    phases { v1 => [V1EarlyFeedbackBatch] }
-                }
                 reaction [FirePeerTransportParametersKnown] [PeerParametersKnownFiring]
                     point [v1::component_events::PeerTransportParametersKnown]
                     on [Root] from_scoped shares { $($peer)* }
@@ -237,9 +231,6 @@ macro_rules! bind_datagram_dispatch {
             }
         }
 
-        type V1Feedback<'a> = sakuya_connection::feedback::SummaryFeedback<
-            'a, v1::feedback::FeedbackSummary<sakuya_connection::clock::InstantOf<$choices>>,
-        >;
         type DatagramFeedback<'a> = sakuya_connection::feedback::SummaryFeedback<
             'a, sakuya_wire::parts::Sum1<datagram::send::DatagramSummary>,
         >;
@@ -252,29 +243,19 @@ macro_rules! bind_datagram_dispatch {
         >;
         bind_datagram_dispatch!(@feedback $q, $choices, $parts, $order,
             sakuya_connection::feedback::FrameFeedback,
+            v1::feedback::V1FeedbackPlan<$choices, $parts>,
             V1FeedbackDispatch, V1FeedbackDispatchLoan, V1FeedbackBranch, DatagramFeedbackBranch);
         bind_datagram_dispatch!(@feedback $q, $choices, $parts, $order,
             v1::feedback::EarlyFrameFeedback,
+            v1::feedback::V1EarlyFeedbackPlan<$choices, $parts>,
             V1EarlyFeedbackDispatch, V1EarlyFeedbackDispatchLoan, V1EarlyFeedbackBranch, DatagramEarlyFeedbackBranch);
 
-        pub(super) struct DatagramFeedbackBranch;
-        impl nitori_driver::capability::BranchOwner for DatagramFeedbackBranch {
-            type Part = datagram::Part;
-        }
-
-        impl nitori_driver::capability::DispatchBranch<
-            V1FeedbackDispatchLoan<'_>, DatagramFeedback<'_>, FeedbackArgs, (),
-        > for DatagramFeedbackBranch {
-            fn run(loan: &mut V1FeedbackDispatchLoan<'_>, feedback: DatagramFeedback<'_>, arg: FeedbackArgs) {
-                type Family = sakuya_connection::feedback::FrameFeedback;
-                type Source = nitori_driver::capability::ContributionOf<DatagramOwner, Family, $q>;
-                // The loan's optional queue is the result of a plan on this live logical path.
-                loan.datagram(|queues| {
-                    nitori_driver::driver::ShortContribution::<Family, Source>::HANDLE.dispatch(queues, feedback, arg)
-                });
-            }
-        }
-        // The DATAGRAM part registers no early-rejection contribution.
+        datagram::__datagram_bind_feedback_branch!(
+            $q, $choices, $parts; DatagramFeedbackBranch, V1FeedbackDispatchLoan
+        );
+        const _: ::core::marker::PhantomData<()> = ::core::marker::PhantomData::<
+            nitori_driver::capability::ContributionOf<DatagramOwner, v1::feedback::EarlyFrameFeedback, $q>
+        >;
         pub(super) struct DatagramEarlyFeedbackBranch;
         impl nitori_driver::capability::BranchOwner for DatagramEarlyFeedbackBranch {
             type Part = datagram::Part;
@@ -287,22 +268,11 @@ macro_rules! bind_datagram_dispatch {
         }
     };
     (@feedback $q:ty, $choices:ty, $parts:ty, $order:ident, $family:ty,
-        $plan:ty, $loan:ident, $v1:ident, $datagram:ident
+        $sources:ty, $plan:ident, $loan:ident, $v1:ident, $datagram:ident
     ) => {
-        pub(super) struct $v1;
-        impl nitori_driver::capability::BranchOwner for $v1 {
-            type Part = v1::Part;
-        }
-
-        impl nitori_driver::capability::DispatchBranch<$loan<'_>, V1Feedback<'_>, FeedbackArgs, ()> for $v1 {
-            fn run(loan: &mut $loan<'_>, feedback: V1Feedback<'_>, arg: FeedbackArgs) {
-                type Source = nitori_driver::capability::ContributionOf<V1Owner, $family, $q>;
-                // Feedback borrows fields on the same live logical path as the dispatcher.
-                loan.v1(|fields| {
-                    nitori_driver::driver::ShortContribution::<$family, Source>::HANDLE.dispatch(fields, feedback, arg)
-                });
-            }
-        }
+        sakuya_connection::__v1_bind_core_feedback_branch!(
+            $q, $choices, $parts; $family, $sources, $plan, $loan, $v1
+        );
         impl v1::recovery::FeedbackPlans<$family, $choices, $parts> for $q {
             type Needs = nitori_driver::driver::ScopedNeed<$q, Path, $plan>;
             type Branches = protocol_branch_order!($order; $v1, $datagram);

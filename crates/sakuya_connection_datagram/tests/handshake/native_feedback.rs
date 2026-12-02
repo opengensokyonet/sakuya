@@ -124,8 +124,7 @@ fn a_logical_path_borrows_native_datagram_feedback_with_and_without_a_layer() {
         Sum2::V1(Sum1::V0(DatagramSummary { key }));
     let feedback = |driver: &mut Driver<NativeFeedback>| {
         driver
-            .operate_named()
-            .return_feedback(&path, |mut feedback| {
+            .run_scoped::<Path, V1FeedbackDispatch, _>(&path, |mut feedback| {
                 type Plans = NativeFeedback;
                 let facts = (ms(0), PacketNumberSpaceKind::ApplicationData);
                 <Plans as v1::recovery::FeedbackPlans<

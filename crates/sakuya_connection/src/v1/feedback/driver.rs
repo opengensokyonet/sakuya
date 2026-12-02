@@ -386,120 +386,34 @@ where
     pub publisher: &'a mut SendStrategyPublisher<PublisherOf<T, P>>,
 }
 
-/// Declares the v1 frame sources and the independently lent notifications.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_feedback_operations {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty, $ack:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [V1SurvivingFeedbackFields] [$crate::v1::feedback::V1FeedbackFields<'a, $choices>]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    |root, at, context| {
-                        use ::nitori_driver::driver::OperationView;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        let view = <$q as OperationView<Path>>::view(root, at, context)?;
-                        Some($crate::v1::feedback::V1FeedbackFields {
-                            journals: view.receive_journals,
-                            connection_ids: view.connection_ids,
-                            side: view.parent.side_state,
-                            crypto: view.parent.crypto_sender,
-                            tokens: view.parent.new_tokens,
-                        })
-                    }
-                }
-                scoped [V1RestoreAckFeedback] [$crate::v1::feedback::V1AckFeedbackFields<'a, $choices>]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    |root, at, context| {
-                        use ::nitori_driver::driver::OperationView;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        let view = <$q as OperationView<Path>>::view(root, at, context)?;
-                        Some($crate::v1::feedback::V1AckFeedbackFields {
-                            obligations: view.ack_obligations,
-                            timers: view.parent.timers,
-                            waker: view.wakers.ack_obligations,
-                        })
-                    }
-                }
-                scoped [V1EstablishedFeedback] [
-                    Option<$crate::v1::feedback::V1StreamFeedbackFields<'a, $choices, $parts>>
-                ] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    |root, _at, _context| {
-                        let root = root.into_parts();
-                        use ::nitori_driver::nitori_hetero::list_pat;
-                        let list_pat![layers, _, _] = root.children.into_mut();
-                        Some(layers.as_mut().map(|layer| $crate::v1::feedback::V1StreamFeedbackFields {
-                            set: &mut layer.data.stream_set,
-                            publisher: &mut root.data.send_strategy_publisher,
-                        }))
-                    }
-                }
-                scoped [V1FrameFeedbackBatch] [V1FrameFeedbackLoan<'a>]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    phases {
-                        sources => [V1SurvivingFeedbackFields],
-                        restore_ack => [V1RestoreAckFeedback],
-                        ack_changed => [$ack],
-                        intents_changed => [V1FeedbackSendIntents],
-                        streams => [V1EstablishedFeedback],
-                    }
-                }
-                scoped [V1EarlyFeedbackBatch] [V1EarlyFeedbackLoan<'a>]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    phases {
-                        sources => [V1SurvivingFeedbackFields],
-                        restore_ack => [V1RestoreAckFeedback],
-                        ack_changed => [$ack],
-                        intents_changed => [V1FeedbackSendIntents],
-                    }
-                }
-            ]
-        }
-    };
-}
-
-/// Binds v1 feedback to the composition's scoped logical-path and root notices.
+/// Bind each feedback source and run the matching continuation after releasing it.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_feedback_operations {
     ($q:ty, $choices:ty, $parts:ty, $send_intents:ty) => {
-        struct V1FeedbackSendIntents;
-
-        impl ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LogicalPath<$choices, $parts>>
-            for V1FeedbackSendIntents
-        {
-            type View<'a> = <$send_intents as ::nitori_driver::driver::ScopedOperation<
-                $q, $crate::kind::Connection<$choices, $parts>,
-            >>::View<'a>;
-
-            fn lend<R>(
-                root: ::nitori_driver::call::RootMut<'_, $q>,
-                _: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$q>,
-                    $crate::kind::LogicalPath<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(Self::View<'a>) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::{driver::ScopedOperation, structure::KeyAddress};
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                <$send_intents as ScopedOperation<$q, Root>>::lend(root, &KeyAddress::here(), context, f)
-            }
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            V1SurvivingFeedbackFields on Path: [List![
+                Mut<PathReceiveJournals<InstantOf<Choices>>>,
+                Mut<ConnectionIdsOf<Choices>>,
+                Mut<<SideChoice as Side>::Own>,
+                Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                Mut<<SideChoice as StateSide>::NewTokens>,
+            ]];
+            V1RestoreAckFeedback on Path: [List![
+                Mut<PathAckObligationsOf<Choices>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<PathAckObligationsOf<Choices>>,
+            ]];
+            V1EstablishedFeedback on Path: [List![
+                Under<HandshakeConfirmation, Mut<DriverStreamSetOf<Choices, Protocol>>>,
+                Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>,
+            ]];
         }
-
-        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::LogicalPath<$choices, $parts>>
-            for V1FeedbackSendIntents
-        {
-            const DEPTH: usize = 1 + <$send_intents as ::nitori_driver::driver::PlanDepth<
-                $q, $crate::kind::Connection<$choices, $parts>,
-            >>::DEPTH;
-        }
-
         $crate::__v1_bind_feedback_operations!(
-            @surviving $q, $choices, $parts, V1FeedbackPlan, V1FrameFeedbackBatch, V1FrameFeedbackLoan
+            @surviving $q, $choices, $parts, $send_intents; V1FeedbackPlan, V1FrameFeedbackBatch, V1FrameFeedbackLoan
         );
         $crate::__v1_bind_feedback_operations!(
-            @surviving $q, $choices, $parts, V1EarlyFeedbackPlan, V1EarlyFeedbackBatch, V1EarlyFeedbackLoan
+            @surviving $q, $choices, $parts, $send_intents; V1EarlyFeedbackPlan, V1EarlyFeedbackBatch, V1EarlyFeedbackLoan
         );
 
         impl $crate::v1::feedback::RegularFeedback<$choices> for V1FrameFeedbackLoan<'_> {
@@ -509,23 +423,35 @@ macro_rules! __v1_bind_feedback_operations {
                     $crate::clock::InstantOf<$choices>,
                 >>,
             ) {
-                // The logical path remains live while dispatching feedback.
-                // Its connection may legitimately lack an established layer.
-                let changed = self.streams(|fields| {
-                    fields.is_some_and(|fields| {
-                        $crate::v1::feedback::return_stream_feedback_fields::<$choices, $parts>(
-                            fields.set, fields.publisher, feedback,
-                        )
-                    })
-                });
-                if changed {
-                    self.intents_changed(|mut firing| firing.fire(()))
-                        .expect("the connection has its send intent reactions");
+                use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::list_pat};
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                let changed = <V1EstablishedFeedback as ScopedOperation<$q, Path>>::lend(
+                    self.root.reborrow(), &self.path, self.context,
+                    |list_pat![mut streams, publisher]| {
+                        streams.iter_mut().next().is_some_and(|set| {
+                            $crate::v1::feedback::return_stream_feedback_fields::<$choices, $parts>(
+                                set, publisher, feedback,
+                            )
+                        })
+                    },
+                );
+                if expect_live_plan::<Path, V1EstablishedFeedback, _>(changed, "frame feedback") {
+                    $crate::__v1_bind_feedback_operations!(@intents self; $q, $choices, $parts, $send_intents);
                 }
             }
         }
     };
-    (@surviving $q:ty, $choices:ty, $parts:ty, $plan:ident, $batch:ident, $loan:ident) => {
+    (@intents $this:ident; $q:ty, $choices:ty, $parts:ty, $send_intents:ty) => {{
+        type Root = $crate::kind::Connection<$choices, $parts>;
+        // These reactions still use the exact old runner while WakeLinkPlanners is registered at several points.
+        <$send_intents as ::nitori_driver::driver::ScopedOperation<$q, Root>>::lend(
+            $this.root.reborrow(), &::nitori_driver::structure::KeyAddress::here(), $this.context,
+            |mut firing| firing.fire(()),
+        ).expect("the connection has its send intent reactions");
+    }};
+    (@surviving $q:ty, $choices:ty, $parts:ty, $send_intents:ty; $plan:ident, $batch:ident, $loan:ident) => {
+        $crate::__v1_bind_frame_dispatch!($q, $choices, $parts; $batch, $loan);
+
         impl $crate::v1::feedback::SurvivingFeedback<$choices> for $loan<'_> {
             fn surviving_feedback(
                 &mut self,
@@ -534,25 +460,35 @@ macro_rules! __v1_bind_feedback_operations {
                 >>,
                 space: ::sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind,
             ) {
-                use $crate::v1::feedback::FeedbackAction;
-                // This feedback retains its live logical path for the whole batch.
-                let action = self.sources(|mut sources| sources.return_feedback(feedback, space));
-                match action {
+                use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::list_pat};
+                use $crate::v1::feedback::{FeedbackAction, V1FeedbackFields};
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                let action = <V1SurvivingFeedbackFields as ScopedOperation<$q, Path>>::lend(
+                    self.root.reborrow(), &self.path, self.context,
+                    |list_pat![journals, connection_ids, side, crypto, tokens]| {
+                        V1FeedbackFields::<$choices> { journals, connection_ids, side, crypto, tokens }
+                            .return_feedback(feedback, space)
+                    },
+                );
+                match expect_live_plan::<Path, V1SurvivingFeedbackFields, _>(action, "frame feedback") {
                     FeedbackAction::None => {}
                     FeedbackAction::RestoreAck(before) => {
-                        let changed = self.restore_ack(|fields| {
-                            $crate::v1::feedback::restore_ack_fields::<$choices>(
-                                fields.obligations, fields.timers, fields.waker, space, before,
-                            )
-                        });
-                        if changed {
-                            self.ack_changed(|mut firing| firing.fire(()))
-                                .expect("the logical path has its ACK pending reactions");
+                        let changed = <V1RestoreAckFeedback as ScopedOperation<$q, Path>>::lend(
+                            self.root.reborrow(), &self.path, self.context,
+                            |list_pat![obligations, timers, waker]| {
+                                $crate::v1::feedback::restore_ack_fields::<$choices>(
+                                    obligations, timers, waker, space, before,
+                                )
+                            },
+                        );
+                        if expect_live_plan::<Path, V1RestoreAckFeedback, _>(changed, "frame feedback") {
+                            <FireAckPendingChanged as ScopedOperation<$q, Path>>::lend(
+                                self.root.reborrow(), &self.path, self.context, |mut firing| firing.fire(()),
+                            ).expect("the logical path has its ACK pending reactions");
                         }
                     }
                     FeedbackAction::SendIntentsChanged => {
-                        self.intents_changed(|mut firing| firing.fire(()))
-                            .expect("the connection has its send intent reactions");
+                        $crate::__v1_bind_feedback_operations!(@intents self; $q, $choices, $parts, $send_intents);
                     }
                 }
             }
@@ -577,55 +513,16 @@ macro_rules! __v1_bind_feedback_operations {
                 >>::lend(root, at, context, f)
             }
         }
-
-        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::LogicalPath<$choices, $parts>>
-            for $crate::v1::feedback::$plan<$choices, $parts>
-        {
-            const DEPTH: usize = <$batch as ::nitori_driver::driver::PlanDepth<
-                $q, $crate::kind::LogicalPath<$choices, $parts>,
-            >>::DEPTH;
-        }
     };
 }
 
-/// Declares dispatch through the single v1 slot, for regular and early feedback.
+/// Lend and run the registered core feedback contribution for a v1 summary.
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __v1_single_feedback_dispatch {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [V1FeedbackDispatch] [V1FeedbackDispatchLoan<'a>]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    phases { v1 => [V1FrameFeedbackBatch] }
-                }
-                scoped [V1EarlyFeedbackDispatch] [V1EarlyFeedbackDispatchLoan<'a>]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    phases { v1 => [V1EarlyFeedbackBatch] }
-                }
-            ]
-        }
-    };
-}
+macro_rules! __v1_bind_core_feedback_branch {
+    ($q:ty, $choices:ty, $parts:ty; $family:ty, $sources:ty, $plan:ident, $loan:ident, $branch:ident) => {
+        $crate::__v1_bind_frame_dispatch!($q, $choices, $parts; $plan, $loan);
 
-/// Registers the canonical v1-only feedback program for recovery and sending.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_single_feedback_dispatch {
-    ($q:ty, $choices:ty, $parts:ty) => {
-        $crate::__v1_bind_single_feedback_dispatch!($q, $choices, $parts; extra []);
-    };
-    ($q:ty, $choices:ty, $parts:ty; extra [$($extra:ty),* $(,)?]) => {
-        $crate::__v1_bind_single_feedback_dispatch!(
-            @family $q, $choices, $parts, $crate::feedback::FrameFeedback,
-            V1FeedbackDispatch, V1FeedbackDispatchLoan, V1FeedbackBranch; [$($extra),*]
-        );
-        $crate::__v1_bind_single_feedback_dispatch!(
-            @family $q, $choices, $parts, $crate::v1::feedback::EarlyFrameFeedback,
-            V1EarlyFeedbackDispatch, V1EarlyFeedbackDispatchLoan, V1EarlyFeedbackBranch; [$($extra),*]
-        );
-    };
-    (@family $q:ty, $choices:ty, $parts:ty, $family:ty, $plan:ty, $loan:ident, $branch:ident; [$($extra:ty),*]) => {
         #[doc(hidden)]
         pub struct $branch;
 
@@ -648,15 +545,46 @@ macro_rules! __v1_bind_single_feedback_dispatch {
                 >>,
                 arg: ($crate::clock::InstantOf<$choices>, ::sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind),
             ) {
+                use ::nitori_driver::{
+                    capability::ContributionOf,
+                    driver::{ScopedOperation, ShortContribution, expect_live_plan},
+                };
                 type Owner = $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>;
-                type Source = ::nitori_driver::capability::ContributionOf<Owner, $family, $q>;
-                // The feedback dispatcher runs while its logical path is still borrowed.
-                loan.v1(|fields| {
-                    ::nitori_driver::driver::ShortContribution::<$family, Source>::HANDLE
-                        .dispatch(fields, item, arg)
-                });
+                type Source = ContributionOf<Owner, $family, $q>;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                let _: ::core::marker::PhantomData<$crate::v1::feedback::ReturnV1FrameFeedback<$choices, $parts, $q>> =
+                    ::core::marker::PhantomData::<Source>;
+                let returned = <$sources as ScopedOperation<$q, Path>>::lend(
+                    loan.root.reborrow(), &loan.path, loan.context,
+                    |fields| ShortContribution::<$family, Source>::HANDLE.dispatch(fields, item, arg),
+                );
+                expect_live_plan::<Path, $sources, _>(returned, "frame feedback");
             }
         }
+    };
+}
+
+/// Registers the canonical v1-only feedback program for recovery and sending.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_bind_single_feedback_dispatch {
+    ($q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_single_feedback_dispatch!($q, $choices, $parts; extra []);
+    };
+    ($q:ty, $choices:ty, $parts:ty; extra [$($extra:ty),* $(,)?]) => {
+        $crate::__v1_bind_single_feedback_dispatch!(
+            @family $q, $choices, $parts, $crate::feedback::FrameFeedback,
+            $crate::v1::feedback::V1FeedbackPlan<$choices, $parts>, V1FeedbackDispatch, V1FeedbackDispatchLoan, V1FeedbackBranch; [$($extra),*]
+        );
+        $crate::__v1_bind_single_feedback_dispatch!(
+            @family $q, $choices, $parts, $crate::v1::feedback::EarlyFrameFeedback,
+            $crate::v1::feedback::V1EarlyFeedbackPlan<$choices, $parts>, V1EarlyFeedbackDispatch, V1EarlyFeedbackDispatchLoan, V1EarlyFeedbackBranch; [$($extra),*]
+        );
+    };
+    (@family $q:ty, $choices:ty, $parts:ty, $family:ty, $sources:ty, $plan:ident, $loan:ident, $branch:ident; [$($extra:ty),*]) => {
+        $crate::__v1_bind_core_feedback_branch!(
+            $q, $choices, $parts; $family, $sources, $plan, $loan, $branch
+        );
 
         impl $crate::v1::recovery::FeedbackPlans<$family, $choices, $parts> for $q {
             type Needs = ::nitori_driver::driver::ScopedNeed<

@@ -266,7 +266,7 @@ mod locked_datagram {
             ];
             link_path [
                 [datagram::__datagram_connection_node_view](empty),
-                [sakuya_connection::__v1_connection_node_view](link_path, V1Row<NativeLinkPath>)
+                [sakuya_connection::__v1_connection_node_view](link_path, V1Row<NativeLinkPath>, planner_reactions)
             ];
             recovery [
                 [datagram::__datagram_connection_node_view](empty),

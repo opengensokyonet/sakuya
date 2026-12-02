@@ -106,41 +106,6 @@ where
 pub type SendPathNeeds<T, P, Q, S, Ls, Padding> =
     ScopedNeed<Q, LinkPath<T, P>, <Q as SendPathPlans<T, P, S, Ls, Padding>>::Plan>;
 
-/// Declare the read-only phases of the link path's sender.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_send_path_reads {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty, $limits:ident, $state_read:ident)
-    ) => {
-        $($callback)+! { $($state)* => [
-            scoped [$limits] [::core::num::NonZeroUsize] on [$crate::kind::LinkPath<$choices, $parts>] {
-                |root, at, context| {
-                    let view = <$q as ::nitori_driver::driver::OperationView<
-                        $crate::kind::LinkPath<$choices, $parts>
-                    >>::view(root, at, context)?;
-                    Some(view.parent.parent.link_path_sending_limits.max_datagrams_per_send)
-                }
-            }
-            scoped [$state_read] [$crate::v1::sending::send_path::SendPathState<
-                $crate::clock::InstantOf<$choices>
-            >] on [$crate::kind::LinkPath<$choices, $parts>] {
-                |root, at, context| {
-                    let view = <$q as ::nitori_driver::driver::OperationView<
-                        $crate::kind::LinkPath<$choices, $parts>
-                    >>::view(root, at, context)?;
-                    Some($crate::v1::sending::send_path::SendPathState {
-                        retry: view.parent.parent.initial_destination_connection_ids.retry_source(),
-                        role: *view.role,
-                        now: view.clock.now(),
-                    })
-                }
-            }
-        ] }
-    };
-}
-
 /// Send until this link path drains or ends. Holding the batch in the call
 /// lets receive and timer actions change the tree during the link's send.
 #[call]
@@ -256,69 +221,7 @@ where
     }
 }
 
-/// Declares the sender's independent phases on a single link-path batch.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_send_path_operations {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty;
-            give_up [$give_up:ty], close_copies [$close_copies:ty], keys [$keys:ty],
-            fill [$fill:ty], prepare_handover [$prepare:ty], settle_handover [$settle:ty])
-    ) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [WriteSendCloseReason] [&'a mut $crate::v1::close::CloseReasonRecord<
-                    $crate::v1::CloseCauseOf<$choices, $parts>
-                >] on [$crate::kind::LinkPath<$choices, $parts>] {
-                    |root, at, context| {
-                        use ::nitori_driver::driver::OperationView;
-                        type LinkPath = $crate::kind::LinkPath<$choices, $parts>;
-                        Some(<$q as OperationView<LinkPath>>::view(root, at, context)?.parent.parent.close_reason)
-                    }
-                }
-                scoped [NotifySendCloseReason] [()] on [$crate::kind::LinkPath<$choices, $parts>] {
-                    |root, _at, context| {
-                        use ::nitori_driver::{driver::ScopedOperation, structure::KeyAddress};
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        <FireClosing as ScopedOperation<$q, Root>>::lend(
-                            root, &KeyAddress::here(), context, |mut firing| firing.fire(()),
-                        ).flatten()
-                    }
-                }
-                scoped [ApplySendClose] [()] on [$crate::kind::LinkPath<$choices, $parts>] {
-                    |root, _at, context| {
-                        use ::nitori_driver::{driver::ScopedOperation, structure::KeyAddress};
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        <ClosingBatch as ScopedOperation<$q, Root>>::lend(
-                            root, &KeyAddress::here(), context,
-                            |loan| $crate::v1::close::roles_driver::begin_closing::<$choices, $parts>(loan),
-                        )
-                    }
-                }
-                scoped [RunLinkPathSend] [LinkPathSendLoan<'a>]
-                    on [$crate::kind::LinkPath<$choices, $parts>] {
-                        phases {
-                            limits => [ReadLinkPathSendLimits],
-                            state => [ReadLinkPathSendState],
-                            return_datagrams => [$give_up],
-                            seal_packet => [SealClosingLink],
-                            close_copies => [$close_copies],
-                            prepare_key_generation => [$keys],
-                            fill_datagrams => [$fill],
-                            write_reason => [WriteSendCloseReason],
-                            notify_reason => [NotifySendCloseReason],
-                            apply_close => [ApplySendClose],
-                            before_handover => [$prepare],
-                            after_handover => [$settle],
-                        }
-                    }
-            ]
-        }
-    };
-}
-
-/// Binds the send call to its composition's declared phases.
+/// Bind the send call to the short loans used by its branches.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_send_path {
@@ -333,13 +236,12 @@ macro_rules! __v1_bind_send_path {
             type Plan = RunLinkPathSend;
         }
 
-        // LoanHost only enters the call on a live path. Its phases use the same
-        // batch, so queued tree updates cannot remove the path between phases.
+        // The call selects a live link. Queued tree requests run after this batch.
         impl $crate::v1::sending::send_path::SendPathPhases<$choices, $parts, $sent>
             for LinkPathSendLoan<'_>
         {
             fn sending_limits(&mut self) -> Option<::core::num::NonZeroUsize> {
-                Some(self.limits(|limits| limits))
+                Some(self.limits(|limits| limits.max_datagrams_per_send))
             }
 
             fn send_state(
@@ -347,7 +249,7 @@ macro_rules! __v1_bind_send_path {
             ) -> Option<
                 $crate::v1::sending::send_path::SendPathState<$crate::clock::InstantOf<$choices>>,
             > {
-                Some(self.state(|state| state))
+                Some(self.read_send_state())
             }
 
             fn give_up(
@@ -362,7 +264,7 @@ macro_rules! __v1_bind_send_path {
                 now: $crate::clock::InstantOf<$choices>,
                 link_ceiling: Option<usize>,
             ) {
-                self.return_datagrams(|loan| $give_up(loan, datagrams, now, link_ceiling));
+                $give_up(self, datagrams, now, link_ceiling);
             }
 
             fn seal_close(&mut self, now: $crate::clock::InstantOf<$choices>) {
@@ -378,14 +280,14 @@ macro_rules! __v1_bind_send_path {
                 batch: &mut $crate::v1::sending::DatagramBatchOf<$choices, $parts, $sent>,
                 cx: &mut ::core::task::Context<'_>,
             ) -> ::core::task::Poll<()> {
-                self.close_copies(|loan| $close_copies(loan, batch, cx))
+                $close_copies(self, batch, cx)
             }
 
             fn prepare_keys(
                 &mut self,
                 now: $crate::clock::InstantOf<$choices>,
             ) -> Result<(), $crate::v1::aead_usage::AeadLimitReachedError> {
-                self.prepare_key_generation(|loan| $keys(loan, now))
+                $keys(self, now)
             }
 
             fn fill_batch(
@@ -394,7 +296,7 @@ macro_rules! __v1_bind_send_path {
                 cx: &mut ::core::task::Context<'_>,
             ) -> Result<::core::task::Poll<()>, $crate::v1::error::V1ConnectionErrorOf<$parts>>
             {
-                self.fill_datagrams(|loan| $fill(loan, batch, cx))
+                $fill(self, batch, cx)
             }
 
             fn record_close(
@@ -407,11 +309,36 @@ macro_rules! __v1_bind_send_path {
             }
 
             fn notify_close(&mut self) {
-                self.notify_reason(|()| ());
+                use ::nitori_driver::{
+                    driver::{ScopedOperation, expect_live_plan},
+                    structure::KeyAddress,
+                };
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                let result = <FireClosing as ScopedOperation<$q, Root>>::lend(
+                    self.root.reborrow(),
+                    &KeyAddress::here(),
+                    self.context,
+                    |mut firing| firing.fire(()),
+                )
+                .flatten();
+                expect_live_plan::<Root, FireClosing, _>(result, "send batch");
             }
 
             fn end_data_sending(&mut self) {
-                self.apply_close(|()| ());
+                use ::nitori_driver::{
+                    driver::{ScopedOperation, expect_live_plan},
+                    structure::KeyAddress,
+                };
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                let result = <ClosingBatch as ScopedOperation<$q, Root>>::lend(
+                    self.root.reborrow(),
+                    &KeyAddress::here(),
+                    self.context,
+                    |closing| {
+                        $crate::v1::close::roles_driver::begin_closing::<$choices, $parts>(closing)
+                    },
+                );
+                expect_live_plan::<Root, ClosingBatch, _>(result, "send batch");
             }
 
             fn prepare_handover(
@@ -420,7 +347,7 @@ macro_rules! __v1_bind_send_path {
                 retry: Option<::sakuya_wire_v1::connection_id::ConnectionId>,
             ) -> Option<<$choices as $crate::clock::ConnectionChoices>::Link> {
                 // The live link path lends the phase. It may have nothing to send.
-                self.before_handover(|loan| $prepare(loan, batch, retry))
+                $prepare(self, batch, retry)
             }
 
             fn settle_handover(
@@ -433,85 +360,89 @@ macro_rules! __v1_bind_send_path {
                 >,
             ) {
                 // A resumed call has a fresh batch at the still-live link path.
-                self.after_handover(|loan| $settle(loan, batch, retry, link, acceptance));
+                $settle(self, batch, retry, link, acceptance);
             }
         }
     };
 }
 
-/// Declares the work loans shared by fill, handover and settlement.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_send_work {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [LinkPathSendWork] [LinkPathSendWorkLoan<'a>]
-                    on [$crate::kind::LinkPath<$choices, $parts>] {
-                        phases {
-                            handover_retry => [ReadHandoverRetry],
-                            handover_link => [ReadHandoverLink],
-                            handover_keys => [ReadHandoverKeys],
-                            handover_now => [ReadHandoverClock],
-                            mark_accepted => [MarkDatagramAccepted],
-                            send_state => [ReadLinkPathSendState],
-                            path_facts => [ReadDatagramFacts],
-                            viability => [ReadSendViability],
-                            pending_pmtu => [BorrowPendingPmtu],
-                            header_sizes => [ReadPacketOverheads],
-                            planner => [BorrowSendPlanner],
-                            plan_fields => [BorrowPlanAndFill],
-                            publisher => [BorrowSendPublisher],
-                            datagram_identity => [BorrowDatagramIdentity],
-                            probe_pings => [BorrowSendProbePings],
-                            validation => [BorrowSendValidation],
-                            initial_discard => [BorrowInitialDiscard],
-                            give_up_fields => [GiveUpV1Datagrams],
-                            send_recovery => [BorrowSendRecovery],
-                            accept_fields => [BorrowAcceptDatagrams],
-                            key_changes => [NotifySendGeneration],
-                            reports => [BorrowSendEvents],
-                            amplify => [BorrowCloseCopies],
-                            amplification_credit_changed => [NotifySendCredit],
-                            connection_id_deadlines_changed => [NotifySendIdDeadlines],
-                            destination_connection_ids_changed => [NotifySendDestinationIds],
-                            local_connection_ids_changed => [NotifySendLocalIds],
-                            ack_pending_changed => [NotifySendAckPending],
-                            handshake_done_pending_changed => [NotifySendHandshakeDone],
-                            new_token_pending_changed => [NotifySendNewToken],
-                            notify_send_intents => [NotifySendIntents],
-                            initial_keys_discarded => [NotifySendInitialDiscard],
-                            crypto_output_changed => [NotifySendCrypto],
-                            send_keys_changed => [NotifySendKeys],
-                            pmtu_deadline_changed => [NotifySendPmtuDeadline],
-                            pmtu_concluded => [NotifySendPmtuConcluded],
-                            congestion_deadline_changed => [NotifySendCongestionDeadline],
-                            congestion_changed => [NotifySendCongestion],
-                            probe_timeout_inputs_changed => [NotifySendProbeTimeout],
-                            idle_deadline_changed => [FireIdleDeadlineChanged],
-                            validation_timing_changed => [FireValidationTimingChanged],
-                            probe_pings_changed => [NotifySendProbePings],
-                            path_response_pending_changed => [NotifySendPathResponse],
-                            path_challenge_pending_changed => [NotifySendPathChallenge],
-                        }
-                    }
-                scoped [BorrowSendEvents] [&'a mut $crate::v1::events::ConnectionEventSink<
-                    $crate::v1::EventsOf<$choices, $parts>,
-                >] on [$crate::kind::LinkPath<$choices, $parts>] {
-                    |root, _at, _context| { let root = root.into_parts(); Some(&mut root.data.events) }
-                }
-            ]
-        }
-    };
-}
-
-/// Execute the phases shared by the native link sender.
+/// Bind the fields and notifications used by the native link sender.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_send_work {
     ($q:ty, $choices:ty, $parts:ty, $sent:ty, $lost:ty, $padding:ty) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            ReadLinkPathSendLimits on Link: [Ref<LinkPathSendingLimits>];
+            ReadLinkPathSendState on Link: [List![
+                Ref<InitialDestinationConnectionIds>, Ref<LinkPathRole<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
+            ]];
+            WriteSendCloseReason on Link: [Mut<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>];
+            BorrowDatagramIdentity on Link: [List![
+                Mut<ConnectionIdsOf<Choices>>, Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<Choices>>>,
+            ]];
+            BorrowSendProbePings on Link: [Mut<PendingProbePings>];
+            BorrowSendValidation on Link: [Mut<PathValidationOf<Choices>>];
+            BorrowInitialDiscard on Link: [List![
+                Mut<InitialKeys<Crypto>>, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
+            ]];
+            BorrowSendEvents on Link: [Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>];
+            PrepareSendingKey on Link: [List![
+                Mut<OneRttKeys<Crypto, InstantOf<Choices>>>, Mut<AeadUsage>, Mut<KeyPhaseNumbers>,
+                Ref<PathSendJournalsOf<Choices, Protocol>>, Ref<HandshakeConfirmation>, Ref<RecoveryThresholds>,
+                Ref<RecoveryPeerLimits>, Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>>,
+            ]];
+        }
+        $crate::__v1_bind_send_work! { @batch $q, $choices, $parts;
+            limits => [ReadLinkPathSendLimits],
+            seal_packet => [SealClosingLink],
+            write_reason => [WriteSendCloseReason],
+            handover_retry => [ReadHandoverRetry],
+            handover_link => [ReadHandoverLink],
+            handover_keys => [ReadHandoverKeys],
+            handover_now => [ReadHandoverClock],
+            mark_accepted => [MarkDatagramAccepted],
+            state_fields => [ReadLinkPathSendState],
+            path_facts => [ReadDatagramFacts],
+            viability => [ReadSendViability],
+            pending_pmtu => [BorrowPendingPmtu],
+            header_sizes => [ReadPacketOverheads],
+            planner => [BorrowSendPlanner],
+            plan_fields => [BorrowPlanAndFill],
+            publisher => [BorrowSendPublisher],
+            datagram_identity => [BorrowDatagramIdentity],
+            probe_pings => [BorrowSendProbePings],
+            validation => [BorrowSendValidation],
+            initial_discard => [BorrowInitialDiscard],
+            give_up_fields => [GiveUpV1Datagrams],
+            send_recovery => [BorrowSendRecovery],
+            accept_fields => [BorrowAcceptDatagrams],
+            key_changes => [NotifySendGeneration],
+            reports => [BorrowSendEvents],
+            amplify => [BorrowCloseCopies],
+            amplification_credit_changed => [NotifySendCredit],
+            destination_connection_ids_changed => [NotifySendDestinationIds],
+            local_connection_ids_changed => [NotifySendLocalIds],
+            ack_pending_changed => [NotifySendAckPending],
+            handshake_done_pending_changed => [NotifySendHandshakeDone],
+            new_token_pending_changed => [NotifySendNewToken],
+            notify_send_intents => [NotifySendIntents],
+            initial_keys_discarded => [NotifySendInitialDiscard],
+            crypto_output_changed => [NotifySendCrypto],
+            send_keys_changed => [NotifySendKeys],
+            pmtu_deadline_changed => [NotifySendPmtuDeadline],
+            pmtu_concluded => [NotifySendPmtuConcluded],
+            congestion_deadline_changed => [NotifySendCongestionDeadline],
+            congestion_changed => [NotifySendCongestion],
+            probe_timeout_inputs_changed => [NotifySendProbeTimeout],
+            idle_deadline_changed => [NotifySendIdleDeadline],
+            validation_timing_changed => [FireValidationTimingChanged],
+            probe_pings_changed => [NotifySendProbePings],
+            path_response_pending_changed => [NotifySendPathResponse],
+            path_challenge_pending_changed => [NotifySendPathChallenge],
+        }
         $crate::__v1_bind_planned_batch!(
-            LinkPathSendWorkLoan<'_>,
+            LinkPathSendLoan<'_>,
             $q,
             $choices,
             $parts,
@@ -525,7 +456,46 @@ macro_rules! __v1_bind_send_work {
             prepare_handover prepare_link_handover, settle_handover settle_link_handover
         }
 
-        impl LinkPathSendWorkLoan<'_> {
+        impl LinkPathSendLoan<'_> {
+            fn read_send_state(
+                &mut self,
+            ) -> $crate::v1::sending::send_path::SendPathState<$crate::clock::InstantOf<$choices>> {
+                self.state_fields(|::nitori_driver::nitori_hetero::list_pat![ids, role, clock]| {
+                    $crate::v1::sending::send_path::SendPathState {
+                        retry: ids.retry_source(), role: *role, now: clock.now(),
+                    }
+                })
+            }
+
+            fn send_state<R>(
+                &mut self,
+                run: impl FnOnce($crate::v1::sending::send_path::SendPathState<$crate::clock::InstantOf<$choices>>) -> R,
+            ) -> R {
+                run(self.read_send_state())
+            }
+
+            fn connection_id_deadlines_changed(&mut self) {
+                use ::nitori_driver::{
+                    driver::{ScopedOperation, child_key_step, expect_live_plan},
+                    need::EmptyPos, react::Reaction, structure::KeyAddress,
+                };
+                use $crate::v1::operations::{ConnectionIdDeadlinesChanged, RefreshConnectionIdTimer};
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                // The sending batch selected a live link, so its parent is still live.
+                let path = child_key_step::<Root, Path, _>(self.at.route())
+                    .expect("the sending link is under a logical path");
+                let at = KeyAddress::child::<Path, _>(path.key.clone());
+                let result = <ConnectionIdDeadlineFields as ScopedOperation<$q, Path>>::lend(
+                    self.root.reborrow(), &at, self.context, |needs| {
+                        <RefreshConnectionIdTimer<$choices> as Reaction<
+                            ConnectionIdDeadlinesChanged,
+                        >>::run::<EmptyPos>(needs, ());
+                    },
+                );
+                expect_live_plan::<Path, ConnectionIdDeadlineFields, _>(result, "send batch");
+            }
+
             fn give_up(
                 &mut self,
                 datagrams: impl IntoIterator<
@@ -545,7 +515,6 @@ macro_rules! __v1_bind_send_work {
                     ceiling,
                     $choices,
                     $parts,
-                    InPlaceV1Feedback,
                     $sent
                 );
             }
@@ -564,7 +533,7 @@ macro_rules! __v1_bind_send_work {
         }
 
         fn return_unsent_datagrams(
-            mut work: LinkPathSendWorkLoan<'_>,
+            work: &mut LinkPathSendLoan<'_>,
             datagrams: impl IntoIterator<
                 Item = $crate::v1::sending::give_up_driver::PendingDatagram<
                     $choices,
@@ -579,7 +548,7 @@ macro_rules! __v1_bind_send_work {
         }
 
         fn fill_link_close_copies(
-            mut work: LinkPathSendWorkLoan<'_>,
+            work: &mut LinkPathSendLoan<'_>,
             batch: &mut $crate::v1::sending::DatagramBatchOf<$choices, $parts, $sent>,
             cx: &mut ::core::task::Context<'_>,
         ) -> ::core::task::Poll<()> {
@@ -595,61 +564,30 @@ macro_rules! __v1_bind_send_work {
         }
 
         fn prepare_link_send_keys(
-            mut work: LinkPathSendWorkLoan<'_>,
+            work: &mut LinkPathSendLoan<'_>,
             now: $crate::clock::InstantOf<$choices>,
         ) -> Result<(), $crate::v1::aead_usage::AeadLimitReachedError> {
-            use ::nitori_driver::{driver::child_key_step, nitori_hetero::list_pat};
-            use $crate::v1::sending::key_update_driver::{
-                SendKeyUpdateFields, report_send_key_update,
+            use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
+            use $crate::v1::{
+                close::roles_driver::close_rtt_estimate,
+                sending::key_update_driver::{SendKeyUpdateFields, report_send_key_update},
             };
-            type Root = $crate::kind::Connection<$choices, $parts>;
-            type Path = $crate::kind::LogicalPath<$choices, $parts>;
-            let Some(key) = child_key_step::<Root, Path, _>(work.at.route()).map(|step| step.key)
-            else {
-                return Ok(());
-            };
-            let prepared = {
-                let root = work.root.reborrow().into_parts();
-                let list_pat![_, _, paths] = root.children.into_mut();
-                let mut rtts = Vec::new();
-                let mut selected = None;
-                for (path_key, path) in paths.iter_mut() {
-                    if path_key == key {
-                        selected = Some(path.data);
+            type Link = $crate::kind::LinkPath<$choices, $parts>;
+            let prepared = <PrepareSendingKey as ScopedOperation<$q, Link>>::lend(
+                work.root.reborrow(), &work.at, work.context,
+                |list_pat![keys, usage, phases, journals, confirmed, thresholds, peer, rtts]| {
+                    SendKeyUpdateFields::<$choices, $parts> {
+                        keys, usage, phases, journals, confirmed, thresholds, peer,
                     }
-                    let list_pat![links] = path.children.into_read();
-                    rtts.extend(links.iter().filter_map(|(_, link)| {
-                        let list_pat![recovery] = link.children();
-                        recovery.as_ref().map(|recovery| &recovery.data.rtt)
-                    }));
-                }
-                let Some(path) = selected else {
-                    return Ok(());
-                };
-                let root = root.data;
-                SendKeyUpdateFields::<$choices, $parts> {
-                    keys: &mut root.keys,
-                    usage: &mut root.aead_usage,
-                    phases: &mut path.key_phase_numbers,
-                    journals: &path.send_journals,
-                    confirmed: &root.handshake_confirmation,
-                    thresholds: &root.recovery_thresholds,
-                    peer: &root.recovery_peer_limits,
-                }
-                .prepare(
-                    now,
-                    rtts.into_iter().map(
-                        $crate::v1::close::roles_driver::close_rtt_estimate::<
-                            $crate::clock::InstantOf<$choices>,
-                            $crate::v1::recovery::RttOf<$choices, $parts>,
-                        >,
-                    ),
-                )?
-            };
-            if let Some(updated) = prepared {
+                    .prepare(now, rtts.iter().map(|(_, rtt)| close_rtt_estimate::<
+                        $crate::clock::InstantOf<$choices>, _
+                    >(rtt)))
+                },
+            );
+            let Some(prepared) = prepared else { return Ok(()); };
+            if let Some(updated) = prepared? {
                 // The key update and notification share the live send batch.
-                work.key_changes(|mut firing| firing.fire(updated.peer_delay))
-                    .expect("the send path must lend its key-change reaction");
+                work.key_changes(|mut firing| firing.fire(updated.peer_delay));
                 work.reports(|events| {
                     report_send_key_update::<$choices, $parts>(events, now, updated.generation);
                 });
@@ -658,89 +596,93 @@ macro_rules! __v1_bind_send_work {
         }
 
         fn fill_link_datagrams(
-            mut work: LinkPathSendWorkLoan<'_>,
+            work: &mut LinkPathSendLoan<'_>,
             batch: &mut $crate::v1::sending::DatagramBatchOf<$choices, $parts, $sent>,
             cx: &mut ::core::task::Context<'_>,
         ) -> Result<::core::task::Poll<()>, $crate::v1::error::V1ConnectionErrorOf<$parts>> {
-            $crate::v1::sending::planned_batch::poll_planned_batch(&mut work, batch, cx)
+            $crate::v1::sending::planned_batch::poll_planned_batch(work, batch, cx)
         }
 
         fn prepare_link_handover(
-            mut work: LinkPathSendWorkLoan<'_>,
+            work: &mut LinkPathSendLoan<'_>,
             batch: &mut $crate::v1::sending::DatagramBatchOf<$choices, $parts, $sent>,
             retry: Option<::sakuya_wire_v1::connection_id::ConnectionId>,
         ) -> Option<<$choices as $crate::clock::ConnectionChoices>::Link> {
-            $crate::__v1_prepare_handover!(&mut work, batch, retry, $choices, $parts, $sent)
+            $crate::__v1_prepare_handover!(work, batch, retry, $choices, $parts, $sent)
         }
 
         fn settle_link_handover(
-            mut work: LinkPathSendWorkLoan<'_>,
+            work: &mut LinkPathSendLoan<'_>,
             batch: &mut $crate::v1::sending::DatagramBatchOf<$choices, $parts, $sent>,
             retry: Option<::sakuya_wire_v1::connection_id::ConnectionId>,
             link: &<$choices as $crate::clock::ConnectionChoices>::Link,
             receipt: Option<::sakuya_link::SendAcceptance<$crate::clock::InstantOf<$choices>>>,
         ) {
-            $crate::__v1_settle_handover!(&mut work, batch, retry, link, receipt);
+            $crate::__v1_settle_handover!(work, batch, retry, link, receipt);
         }
     };
-}
+    (@batch $q:ty, $choices:ty, $parts:ty; $($name:ident => [$loan:ty]),+ $(,)?) => {
+        #[doc(hidden)]
+        pub struct RunLinkPathSend;
 
-/// Lends the existing direct reactions from a link sender's current batch.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_send_local_notices {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [NotifySendProbePings] [::nitori_driver::driver::ReactionLoan<'a, ProbePingsChangedReaction>]
-                    on [$crate::kind::LinkPath<$choices, $parts>] {
-                        |root, at, context| {
-                            let view = <$q as ::nitori_driver::driver::OperationView<
-                                $crate::kind::LinkPath<$choices, $parts>,
-                            >>::view(root, at, context)?;
-                            Some(::nitori_driver::driver::ReactionLoan::from_fields(
-                                ProbePingsChangedLoan::from_fields(view.planner),
-                            ))
-                        }
-                    }
-                scoped [NotifySendPathResponse] [::nitori_driver::driver::ReactionLoan<'a, PathResponsePendingChangedReaction>]
-                    on [$crate::kind::LinkPath<$choices, $parts>] {
-                        |root, at, context| {
-                            let view = <$q as ::nitori_driver::driver::OperationView<
-                                $crate::kind::LinkPath<$choices, $parts>,
-                            >>::view(root, at, context)?;
-                            Some(::nitori_driver::driver::ReactionLoan::from_fields(
-                                PathResponsePendingChangedLoan::from_fields(view.planner),
-                            ))
-                        }
-                    }
-                scoped [NotifySendPathChallenge] [::nitori_driver::driver::ReactionLoan<'a, PathChallengePendingChangedReaction>]
-                    on [$crate::kind::LinkPath<$choices, $parts>] {
-                        |root, at, context| {
-                            let view = <$q as ::nitori_driver::driver::OperationView<
-                                $crate::kind::LinkPath<$choices, $parts>,
-                            >>::view(root, at, context)?;
-                            Some(::nitori_driver::driver::ReactionLoan::from_fields(
-                                PathChallengePendingChangedLoan::from_fields(view.planner),
-                            ))
-                        }
-                    }
-                scoped [NotifySendIdDeadlines] [::nitori_driver::driver::ReactionLoan<'a, ConnectionIdDeadlinesReaction>]
-                    on [$crate::kind::LinkPath<$choices, $parts>] {
-                        |root, at, context| {
-                            use ::nitori_driver::{driver::{OperationView, child_key_step}, structure::KeyAddress};
-                            type Root = $crate::kind::Connection<$choices, $parts>;
-                            type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                            let path = child_key_step::<Root, Path, _>(at.route())?;
-                            let at = KeyAddress::<Root, Root>::child::<Path, _>(path.key.clone());
-                            let view = <$q as OperationView<Path>>::view(root, &at, context)?;
-                            Some(::nitori_driver::driver::ReactionLoan::from_fields(
-                                ConnectionIdDeadlinesLoan::from_view(view),
-                            ))
-                        }
-                    }
-            ]
+        #[doc(hidden)]
+        pub struct LinkPathSendLoan<'a> {
+            root: ::nitori_driver::call::RootMut<'a, $q>,
+            at: ::nitori_driver::structure::KeyAddress<
+                $crate::kind::Connection<$choices, $parts>, $crate::kind::LinkPath<$choices, $parts>,
+            >,
+            context: &'a mut ::nitori_driver::call::ContextOf<$q>,
         }
+
+        const _: () = {
+            use ::nitori_driver::{
+                call::{ContextOf, RootMut},
+                driver::{PlanDepth, ScopedOperation, expect_live_plan},
+                structure::{KeyAddress, resolve_node},
+            };
+            type Root = $crate::kind::Connection<$choices, $parts>;
+            type Link = $crate::kind::LinkPath<$choices, $parts>;
+
+            impl ScopedOperation<$q, Link> for RunLinkPathSend {
+                type View<'a> = LinkPathSendLoan<'a>;
+
+                fn lend<R>(
+                    root: RootMut<'_, $q>,
+                    at: &KeyAddress<Root, Link>,
+                    context: &mut ContextOf<$q>,
+                    f: impl for<'a> FnOnce(Self::View<'a>) -> R,
+                ) -> Option<R> {
+                    resolve_node(&root, at.route())?;
+                    Some(f(LinkPathSendLoan { root, at: at.clone(), context }))
+                }
+            }
+
+            impl PlanDepth<$q, Link> for RunLinkPathSend {
+                const DEPTH: usize = {
+                    let deepest = 0;
+                    $(
+                        let depth = <$loan as PlanDepth<$q, Link>>::DEPTH;
+                        let deepest = if depth > deepest { depth } else { deepest };
+                    )+
+                    deepest + 1
+                };
+            }
+            let _ = <RunLinkPathSend as PlanDepth<$q, Link>>::DEPTH;
+
+            impl LinkPathSendLoan<'_> {
+                $(
+                    pub(super) fn $name<R>(
+                        &mut self,
+                        run: impl for<'a> FnOnce(<$loan as ScopedOperation<$q, Link>>::View<'a>) -> R,
+                    ) -> R {
+                        let result = <$loan as ScopedOperation<$q, Link>>::lend(
+                            self.root.reborrow(), &self.at, self.context, run,
+                        );
+                        expect_live_plan::<Link, $loan, _>(result, "send batch")
+                    }
+                )+
+            }
+        };
     };
 }
 
@@ -750,7 +692,6 @@ macro_rules! __v1_send_local_notices {
 macro_rules! __v1_bind_send_notices {
     ($q:ty, $choices:ty, $parts:ty) => {
         $crate::__v1_bind_send_notices!(@one $q, $choices, $parts; Connection;
-            NotifySendGeneration => FireOneRttGenerationChanged,
             NotifySendHandshakeDone => FireHandshakeDonePendingChanged,
             NotifySendNewToken => FireNewTokenPendingChanged,
             NotifySendIntents => FireSendIntentsChanged,
@@ -768,15 +709,155 @@ macro_rules! __v1_bind_send_notices {
         );
         $crate::__v1_bind_send_notices!(@one $q, $choices, $parts; Recovery;
             NotifySendPmtuDeadline => FirePmtuDeadlineChanged,
-            NotifySendPmtuConcluded => FirePmtuConcluded,
             NotifySendCongestionDeadline => FireCongestionDeadlineChanged,
-            NotifySendCongestion => FireCongestionChanged,
         );
+        $crate::__v1_bind_send_notices! { @fire $q, $choices, $parts;
+            NotifySendProbePings: [Fire<ProbePingsChanged>];
+            NotifySendPathResponse: [Fire<PathResponsePendingChanged>];
+            NotifySendPathChallenge: [Fire<PathChallengePendingChanged>];
+            NotifySendPmtuConcluded: [At<RecoveryRtt<RttOf<Choices, Protocol>>, Fire<PmtuConcluded>>];
+            NotifySendCongestion: [At<RecoveryRtt<RttOf<Choices, Protocol>>, Fire<CongestionChanged>>];
+            NotifySendGeneration: [Fire<OneRttGenerationChanged>];
+            NotifySendIdleDeadline: [Fire<IdleDeadlineChanged>];
+        }
         $crate::__v1_send_reaction_at!(
             optional NotifySendProbeTimeout, $q, $choices, $parts, Recovery, FireProbeTimeoutInputsChanged
         );
     };
+    (@fire $q:ty, $choices:ty, $parts:ty; $($plan:ident: [$($needs:tt)*];)+) => {
+        $(struct $plan;)+
+        const _: () = {
+            use ::nitori_driver::{
+                call::{BindLoan, ClockOf, ContextOf, RootMut},
+                driver::{ScopedOperation, child_key_step},
+                need::{At, Clock, Fire, Mut, Ref, Under, View, WakerOf},
+                nitori_hetero::List,
+                structure::KeyAddress,
+            };
+            use $crate::{
+                clock::{ConnectionChoices, InstantOf, LinkIdOf},
+                kind::ConnectionPriority,
+                share::PathKey,
+                v1::{
+                    component_events::{
+                        CongestionChanged, PathChallengePendingChanged, PathResponsePendingChanged,
+                        PmtuConcluded, ProbePingsChanged,
+                    },
+                    confirmation::HandshakeConfirmation,
+                    idle::{IdleDeadlineChanged, IdleTimeout, RefreshIdleTimeout},
+                    keys::OneRttKeys,
+                    operations::{
+                        OneRttGenerationChanged, RecoveryRtt, RecoveryThresholds, UpdateKeyRetirement,
+                        WakeLinkPlanner, __nitori_Reaction_RefreshIdleTimeout,
+                        __nitori_Reaction_UpdateKeyRetirement, __nitori_Reaction_WakeLinkPlanner,
+                    },
+                    recovery::RttOf,
+                    send_planning::DriverLinkPathPlannerOf,
+                    state_choices::StateMakerChoices,
+                },
+            };
+            type Q = $q;
+            type Choices = $choices;
+            type Protocol = $parts;
+            type Root = $crate::kind::Connection<Choices, Protocol>;
+            type Path = $crate::kind::LogicalPath<Choices, Protocol>;
+            type Link = $crate::kind::LinkPath<Choices, Protocol>;
+            type Recovery = $crate::kind::Recovery<Choices, Protocol>;
+            type Owner = $crate::part::DriverPart<$crate::v1::Part, Choices, Protocol>;
+            type Timer = nitori_driver_timer::Part<Q>;
+
+            $crate::__v1_bind_send_notices! { @check Q, Link; [
+                ProbePingsChanged, PathResponsePendingChanged, PathChallengePendingChanged,
+            ] => WakeLinkPlanner<Choices, Protocol> }
+            $crate::__v1_bind_send_notices! { @check Q, Recovery; [
+                PmtuConcluded, CongestionChanged,
+            ] => WakeLinkPlanner<Choices, Protocol> }
+            $crate::__v1_bind_send_notices! { @check Q, Link; [
+                OneRttGenerationChanged,
+            ] => UpdateKeyRetirement<Choices, Protocol, Q> }
+            $crate::__v1_bind_send_notices! { @check Q, Link; [
+                IdleDeadlineChanged,
+            ] => RefreshIdleTimeout<Choices> }
+
+            $(
+                ::nitori_driver::__migration_lend! {
+                    tree {
+                        [$plan] on [Link] needs [$($needs)*];
+                        layout {
+                            impl for Q: Root, ClockOf<Q>, $crate::kind::ConnectionPriority;
+                            parts [Owner, Timer];
+                            views {
+                                RootView for Root;
+                                PathView for Path under Root key PathKey<Protocol>;
+                                LinkView for Link under Path key LinkIdOf<Choices>;
+                                RecoveryView for Recovery under Link;
+                            }
+                            locators {
+                                [RecoveryRtt<RttOf<Choices, Protocol>>] on [Recovery] => |_, from| {
+                                    let path = child_key_step::<Root, Path, _>(from)
+                                        .expect("the sending link is under a logical path");
+                                    let link = child_key_step::<Path, Link, _>(path.below)
+                                        .expect("the send notification is anchored on a link path");
+                                    KeyAddress::below::<Path, _, _>(
+                                        path.key.clone(),
+                                        KeyAddress::below::<Link, _, _>(
+                                            link.key.clone(), KeyAddress::child::<Recovery, _>(()),
+                                        ),
+                                    )
+                                };
+                            }
+                        }
+                        fields [Owner: [
+                            Root: [
+                                handshake_confirmation: HandshakeConfirmation,
+                                idle_timeout: IdleTimeout<InstantOf<Choices>>,
+                                keys: OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>,
+                                recovery_thresholds: RecoveryThresholds,
+                            ],
+                            Link: [planner: DriverLinkPathPlannerOf<Choices, Protocol>],
+                            Recovery: [rtt: RecoveryRtt<RttOf<Choices, Protocol>>],
+                        ], Timer: [Root: [
+                            timers: nitori_driver_timer::TimerTable<<Choices as ConnectionChoices>::Clock, ConnectionPriority>,
+                        ]]];
+                        reactions [Owner: [
+                            Root: [
+                                IdleDeadlineChanged => RefreshIdleTimeout<Choices>,
+                                OneRttGenerationChanged => UpdateKeyRetirement<Choices, Protocol, Q>,
+                            ],
+                            Link: [
+                                ProbePingsChanged => WakeLinkPlanner<Choices, Protocol>,
+                                PathResponsePendingChanged => WakeLinkPlanner<Choices, Protocol>,
+                                PathChallengePendingChanged => WakeLinkPlanner<Choices, Protocol>,
+                            ],
+                            Recovery: [
+                                PmtuConcluded => WakeLinkPlanner<Choices, Protocol>,
+                                CongestionChanged => WakeLinkPlanner<Choices, Protocol>,
+                            ],
+                        ]];
+                    }
+                }
+
+                impl ScopedOperation<Q, Link> for $plan {
+                    type View<'a> = View<'a, $($needs)*, <Self as BindLoan<Q, Link, $($needs)*>>::Position>;
+
+                    fn lend<R>(
+                        root: RootMut<'_, Q>,
+                        at: &KeyAddress<Root, Link>,
+                        context: &mut ContextOf<Q>,
+                        run: impl for<'a> FnOnce(Self::View<'a>) -> R,
+                    ) -> Option<R> {
+                        <Self as BindLoan<Q, Link, $($needs)*>>::bind(root, at, context, run)
+                    }
+                }
+            )+
+        };
+    };
     (@one $q:ty, $choices:ty, $parts:ty; $kind:ident; $($plan:ident => $runner:ty,)*) => {
         $($crate::__v1_send_reaction_at!($plan, $q, $choices, $parts, $kind, $runner);)*
+    };
+    (@check $q:ty, $kind:ty; [$($point:ty,)+] => $reaction:ty) => {
+        $(const _: fn() = ::nitori_driver::driver::check_reactions::<
+            $q, $kind, $point, ::nitori_driver::nitori_hetero::List![$reaction],
+        >;)+
     };
 }

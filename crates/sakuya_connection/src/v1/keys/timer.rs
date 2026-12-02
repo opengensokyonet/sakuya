@@ -251,6 +251,7 @@ type KeyRetirementTypes<T, P, Q> = fn() -> (T, P, Q);
 /// there is no recovery layer.
 pub struct UpdateKeyRetirement<T, P, Q>(PhantomData<KeyRetirementTypes<T, P, Q>>);
 
+#[nitori_driver::export_needs(export)]
 impl<T, P, Q> Reaction<OneRttGenerationChanged> for UpdateKeyRetirement<T, P, Q>
 where
     T: Choices<Clock: 'static>,
@@ -259,12 +260,12 @@ where
 {
     #[rustfmt::skip]
     type Needs = ::nitori_driver::nitori_hetero::List![
-        Mut<OneRttKeys<T::Crypto, InstantOf<T>>>,
+        Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
         Ref<RecoveryThresholds>,
         Ref<IdleTimeout<InstantOf<T>>>,
         Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
-        Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-        WakerOf<OneRttKeys<T::Crypto, InstantOf<T>>>,
+        Mut<nitori_driver_timer::TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+        WakerOf<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
         Clock<nitori_driver::call::ClockOf<Q>>,
     ];
 

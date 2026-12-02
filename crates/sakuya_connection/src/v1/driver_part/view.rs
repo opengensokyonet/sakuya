@@ -545,9 +545,12 @@ pub mod operations {
         driver::ConfigurePreferredAddress,
         timer::{ConnectionIdDeadlinesChanged, RefreshConnectionIdTimer},
     };
+    pub use crate::v1::idle::driver::__nitori_Reaction_RefreshIdleTimeout;
     pub use crate::v1::input::driver::{WakeValidation, count_closing_arrival};
     pub use crate::v1::keys::driver::DiscardHandshake;
-    pub use crate::v1::keys::timer::{OneRttGenerationChanged, UpdateKeyRetirement};
+    pub use crate::v1::keys::timer::{
+        __nitori_Reaction_UpdateKeyRetirement, OneRttGenerationChanged, UpdateKeyRetirement,
+    };
     pub use crate::v1::link_ceiling::driver::{CeilingInputs, CeilingPlans, DeclaredCeiling};
     pub use crate::v1::link_end::driver::{LinkEndAction, LinkEndInputs, LinkEndPlan, LinkEndScan};
     pub use crate::v1::loss_detection::timer::{

@@ -3,11 +3,13 @@
 mod feedback;
 mod receiving;
 mod sending;
+#[doc(hidden)]
+pub use feedback::__nitori_Contribute_DatagramFrameFeedback;
 pub use feedback::DatagramFrameFeedback;
 #[doc(hidden)]
 pub use receiving::__nitori_Contribute_ReceiveDatagram;
 pub use receiving::{ReceiveDatagram, infer_datagram_receiver};
-pub use sending::{DatagramWriteFields, DatagramWriter, WriteDatagram, infer_datagram_writer};
+pub use sending::{DatagramWriter, WriteDatagram, infer_datagram_writer};
 
 use core::marker::PhantomData;
 
@@ -80,14 +82,6 @@ mod number {
 
 impl<X> Numbered for DriverDatagramQueues<X> {
     type Number = <number::DriverDatagramQueues as Numbered>::Number;
-}
-
-/// Borrow the queues of the current established layer when one exists.
-#[doc(hidden)]
-pub struct OptionalDatagramQueues<Q>(PhantomData<fn() -> Q>);
-
-impl<Q: 'static> Need for OptionalDatagramQueues<Q> {
-    type View<'a, I: Pos> = Option<&'a mut DriverDatagramQueues<Q>>;
 }
 
 type StrategyCore<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;

@@ -39,7 +39,9 @@ use crate::{
         parameters::PeerTransportParameters,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf,
-            feedback_driver::{FeedbackPlans, LossRecords, LostPacketContents, PacketLossReport},
+            feedback_driver::{
+                FeedbackPlans, LostPacketContents, PacketLossLoans, PacketLossReport,
+            },
             timeout_driver::RecoveryPeerLimits,
         },
         spaces::{
@@ -126,7 +128,7 @@ pub type AckPeer<P> = ::nitori_hetero::List![
 
 /// Short loans for validating, applying and completing an ACK.
 #[doc(hidden)]
-pub trait AckPhases<T, P, Q>
+pub trait AckPhases<T, P, Q>: PacketLossLoans<T, P>
 where
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + ParametersOf<TransportParameterSpace> + 'static,
@@ -154,7 +156,6 @@ where
         &mut self,
         report: impl for<'a> FnOnce(View<'a, AckFeedback<T, P, Q>, EmptyPos>) -> R,
     ) -> R;
-    fn lost(&mut self) -> LossRecords<'_, T, P, impl PacketLossReport<T, P> + '_>;
     fn settle_lost_sizes(
         &mut self,
         identifier: &LinkPathIdentifierOf<T, P>,
@@ -265,12 +266,7 @@ where
         }
     });
     for loss in deferred {
-        let (lost_sizes, marked) = {
-            let LossRecords {
-                journals,
-                mut report,
-            } = needs.lost();
-
+        let (lost_sizes, marked) = needs.with_loss_records(|journals, mut report| {
             let journal = journals
                 .0
                 .get_mut(space)
@@ -294,7 +290,7 @@ where
                 }
             }
             (lost_sizes, marked)
-        };
+        });
         needs.settle_lost_sizes(
             &loss.identifier,
             space,

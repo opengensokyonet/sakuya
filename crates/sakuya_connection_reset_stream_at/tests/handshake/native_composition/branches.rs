@@ -15,47 +15,13 @@ macro_rules! reset_loss_branches {
 }
 
 macro_rules! reset_feedback {
-    ($choices:ty, $parts:ty, $v1_position:tt; $family:ty, $plan:ty, $loan:ident, $branch:ident) => {
-        struct $branch;
-        impl nitori_driver::capability::BranchOwner for $branch {
-            type Part = v1::Part;
-        }
-
-        impl
-            nitori_driver::capability::DispatchBranch<
-                $loan<'_>,
-                sakuya_connection::feedback::SummaryFeedback<
-                    '_,
-                    v1::feedback::FeedbackSummary<sakuya_connection::clock::InstantOf<$choices>>,
-                >,
-                (
-                    sakuya_connection::clock::InstantOf<$choices>,
-                    sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind,
-                ),
-                (),
-            > for $branch
-        {
-            fn run(
-                loan: &mut $loan<'_>,
-                item: sakuya_connection::feedback::SummaryFeedback<
-                    '_,
-                    v1::feedback::FeedbackSummary<sakuya_connection::clock::InstantOf<$choices>>,
-                >,
-                arg: (
-                    sakuya_connection::clock::InstantOf<$choices>,
-                    sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind,
-                ),
-            ) {
-                type Owner = DriverPart<v1::Part, $choices, $parts>;
-                type Source =
-                    nitori_driver::capability::ContributionOf<Owner, $family, DriverChoices>;
-                // Feedback borrows fields of the same live path as the dispatcher.
-                loan.v1(|fields| {
-                    nitori_driver::driver::ShortContribution::<$family, Source>::HANDLE
-                        .dispatch(fields, item, arg)
-                });
-            }
-        }
+    ($choices:ty, $parts:ty, $v1_position:tt; $family:ty, $sources:ty, $plan:ident, $loan:ident, $branch:ident) => {
+        sakuya_connection::__v1_bind_core_feedback_branch!(
+            DriverChoices, $choices, $parts; $family, $sources, $plan, $loan, $branch
+        );
+        const _: ::core::marker::PhantomData<()> = ::core::marker::PhantomData::<
+            nitori_driver::capability::ContributionOf<DriverPart<reset_stream_at::Part, $choices, $parts>, $family, DriverChoices>
+        >;
 
         impl v1::recovery::FeedbackPlans<$family, $choices, $parts> for DriverChoices {
             type Needs = nitori_driver::driver::ScopedNeed<Self, Path, $plan>;
@@ -110,6 +76,11 @@ macro_rules! reset_branches {
 
         bind_reset_parameters!($choices, $parts, $v1_position);
 
+        const _: fn() = v1::send::check_writer_contributions::<
+            DriverChoices,
+            reset_part_order!($v1_position, v1::send::WriteV1Frames<$choices, $parts>, (), ()),
+        >;
+
         impl sakuya_connection::frame_source::driver::FrameWritePlans<$parts> for DriverChoices {
             type Loan<'a> = v1::send::V1FrameWriterLoan<'a, $choices, $parts>;
             type Branches = reset_part_order!($v1_position,
@@ -130,8 +101,10 @@ macro_rules! reset_branches {
         }
 
         reset_feedback!($choices, $parts, $v1_position; sakuya_connection::feedback::FrameFeedback,
+            v1::feedback::V1FeedbackPlan<$choices, $parts>,
             V1FeedbackDispatch, V1FeedbackDispatchLoan, V1FeedbackBranch);
         reset_feedback!($choices, $parts, $v1_position; v1::feedback::EarlyFrameFeedback,
+            v1::feedback::V1EarlyFeedbackPlan<$choices, $parts>,
             V1EarlyFeedbackDispatch, V1EarlyFeedbackDispatchLoan, V1EarlyFeedbackBranch);
 
         sakuya_connection::__v1_bind_frame_dispatch!(

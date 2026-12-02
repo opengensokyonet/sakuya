@@ -90,22 +90,10 @@ type Contributions = List![
         DatagramQueueContribution<Binding>,
     >,
 ];
-macro_rules! capture_writers {
-    (operations [$($callback:tt)+] ($($state:tt)*) ()) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped capture_writers [CaptureWriterOperation] [CaptureWriterLoan<'a>] on [LinkNode] {
-                    phases { writers => [BorrowPlanAndFill] }
-                }
-            ]
-        }
-    };
-}
-
 pub(super) struct NativeSending;
 native_datagram_composition!(
     NativeSending, ServerChoices, Parts, Contributions;
-    operations [[capture_writers]()]
+    operations []
 );
 
 struct Capture<'a> {
@@ -301,17 +289,14 @@ fn fill(
         &(),
     );
     let (supplied, items) = driver
-        .operate_named()
-        .capture_writers(link, |mut phases| {
-            phases.writers(|fields| {
-                fill_contributed_packet::<Parts, NativeSending, OneRttPacket, _, _>(
-                    packet,
-                    &(),
-                    &mut cursor,
-                    fields.writer,
-                    |_| false,
-                )
-            })
+        .run_scoped::<LinkNode, BorrowPlanAndFill, _>(link, |fields| {
+            fill_contributed_packet::<Parts, NativeSending, OneRttPacket, _, _>(
+                packet,
+                &(),
+                &mut cursor,
+                fields.writer,
+                |_| false,
+            )
         })
         .unwrap()
         .unwrap();

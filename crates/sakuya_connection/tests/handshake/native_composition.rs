@@ -131,25 +131,17 @@ macro_rules! native_composition {
                     [sakuya_connection::__v1_link_path_reactions]($driver, $choices, $protocol, V1Row<LinkNode>, V1Row<Path>, LinkPathView<'a>),
                     [sakuya_connection::__v1_close_operations]($driver, $choices, $protocol),
                     [sakuya_connection::__v1_link_path_lifecycle]($driver, $choices, $protocol, V1Row<LinkNode>, V1Row<Path>, LinkPathView<'a>),
-                    [sakuya_connection::__v1_feedback_operations]($driver, $choices, $protocol, FireAckPendingChanged),
-                    [sakuya_connection::__v1_single_feedback_dispatch]($choices, $protocol),
                     [sakuya_connection::__v1_preferred_address_learning_operations]($choices, $protocol),
                     [sakuya_connection::__v1_key_generation_reaction]($driver, $choices, $protocol),
                     [sakuya_connection::__v1_peer_parameter_reactions]($driver, $choices, $protocol, RefreshPeerRecoveryTimers),
                     [sakuya_connection::__v1_credit_reactions]($driver, $choices, $protocol, FireProbeTimeoutInputsChanged),
-                    [sakuya_connection::__v1_send_path_reads]($driver, $choices, $protocol, ReadLinkPathSendLimits, ReadLinkPathSendState),
-                    [sakuya_connection::__v1_send_condition_reads]($choices, $protocol, ReadDatagramFacts, ReadSendViability),
-                    [sakuya_connection::__v1_send_recovery_fields]($choices, $protocol, BorrowSendRecovery),
+                    [sakuya_connection::__v1_send_condition_reads]($driver, $choices, $protocol, ReadDatagramFacts, ReadSendViability),
+                    [sakuya_connection::__v1_send_recovery_fields]($driver, $choices, $protocol, BorrowSendRecovery),
                     [sakuya_connection::__v1_planned_batch_fields]($driver, $choices, $protocol, ReadPacketOverheads, BorrowSendPlanner, BorrowSendPublisher, BorrowPendingPmtu),
                     [sakuya_connection::__v1_plan_and_fill_fields]($driver, $choices, $protocol, BorrowPlanAndFill),
-                    [sakuya_connection::__v1_send_report_fields]($driver, $choices, $protocol, BorrowDatagramIdentity, BorrowSendProbePings, BorrowSendValidation, BorrowInitialDiscard),
-                    [sakuya_connection::__v1_give_up_v1_fields]($choices, $protocol),
-                    [sakuya_connection::__v1_accept_datagram_fields]($choices, $protocol, BorrowAcceptDatagrams),
-                    [sakuya_connection::__v1_close_copy_fields]($choices, $protocol, BorrowCloseCopies),
+                    [sakuya_connection::__v1_accept_datagram_fields]($driver, $choices, $protocol, BorrowAcceptDatagrams),
+                    [sakuya_connection::__v1_close_copy_fields]($driver, $choices, $protocol, BorrowCloseCopies),
                     [sakuya_connection::__v1_handover_fields]($driver, $choices, $protocol, ReadHandoverRetry, ReadHandoverLink, ReadHandoverKeys, ReadHandoverClock, MarkDatagramAccepted),
-                    [sakuya_connection::__v1_send_local_notices]($driver, $choices, $protocol),
-                    [sakuya_connection::__v1_send_work]($driver, $choices, $protocol),
-                    [sakuya_connection::__v1_send_path_operations]($driver, $choices, $protocol; give_up [LinkPathSendWork], close_copies [LinkPathSendWork], keys [LinkPathSendWork], fill [LinkPathSendWork], prepare_handover [LinkPathSendWork], settle_handover [LinkPathSendWork]),
                     [sakuya_connection::__v1_early_data_reactions]($driver, $choices, $protocol),
                     [sakuya_connection::__v1_recovery_feedback_reactions]($choices, $protocol, $driver),
                     [sakuya_connection::__v1_recovery_loss_phases]($choices, $protocol, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
@@ -320,6 +312,8 @@ macro_rules! native_composition {
             impl v1::recovery::projection::PmtuPlans for ComponentRows {
                 type Concluded = PmtuConcludedReaction;
             }
+
+            const _: fn() = v1::send::check_v1_writer_contribution::<$driver, $choices, $protocol>;
 
             impl sakuya_connection::frame_source::driver::FrameWritePlans<$protocol> for $driver {
                 type Loan<'a> = v1::send::V1FrameWriterLoan<'a, $choices, $protocol>;

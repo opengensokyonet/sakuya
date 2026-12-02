@@ -51,7 +51,7 @@ macro_rules! bind_v1_plans {
             $driver,
             $choices,
             $protocol,
-            borrow_v1_ack_losses
+            with_v1_loss_records
         );
         sakuya_connection::__v1_bind_ack_loss_report!(
             $driver, $choices, $protocol; feedback [V1LossFeedbackBranch $(, crate::native_composition::dispatch::empty_feedback!($extra))*]
@@ -62,7 +62,7 @@ macro_rules! bind_v1_plans {
             $protocol,
             v1::ack::driver::AckDelayExponentIndex<$protocol>,
             delivered[V1FeedbackDispatch],
-            lost[borrow_v1_ack_losses],
+            lost[with_v1_loss_records],
             loss_time[FireLossTimeChanged],
             probe_timeout[FireProbeTimeoutInputsChanged],
             congestion_deadline[FireCongestionDeadlineChanged],

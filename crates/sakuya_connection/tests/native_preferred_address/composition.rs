@@ -8,6 +8,8 @@ use super::{
     TestClock, TestLink, TestLinkId, v1,
 };
 
+const _: fn() = v1::send::check_v1_writer_contribution::<MigrationChoices, MigrationClient, Parts>;
+
 impl sakuya_connection::frame_source::driver::FrameWritePlans<Parts> for MigrationChoices {
     type Loan<'a> = v1::send::V1FrameWriterLoan<'a, MigrationClient, Parts>;
     type Branches = List![v1::send::WriteV1Frames<MigrationClient, Parts>];
@@ -82,7 +84,7 @@ sakuya_connection::__v1_bind_recovery_feedback!(
     MigrationChoices,
     MigrationClient,
     Parts,
-    borrow_v1_ack_losses
+    with_v1_loss_records
 );
 sakuya_connection::__v1_bind_ack_loss_report!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_ack_operations!(
@@ -91,7 +93,7 @@ sakuya_connection::__v1_bind_ack_operations!(
     Parts,
     v1::ack::driver::AckDelayExponentIndex<Parts>,
     delivered[V1FeedbackDispatch],
-    lost[borrow_v1_ack_losses],
+    lost[with_v1_loss_records],
     loss_time[FireLossTimeChanged],
     probe_timeout[FireProbeTimeoutInputsChanged],
     congestion_deadline[FireCongestionDeadlineChanged],
@@ -279,25 +281,17 @@ driver::__migration_composition!(
         [sakuya_connection::__v1_link_path_reactions](MigrationChoices, MigrationClient, Parts, V1Row<LinkNode>, V1Row<Path>, LinkView<'a>),
         [sakuya_connection::__v1_close_operations](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_link_path_lifecycle](MigrationChoices, MigrationClient, Parts, V1Row<LinkNode>, V1Row<Path>, LinkView<'a>),
-        [sakuya_connection::__v1_feedback_operations](MigrationChoices, MigrationClient, Parts, FireAckPendingChanged),
-        [sakuya_connection::__v1_single_feedback_dispatch](MigrationClient, Parts),
         [sakuya_connection::__v1_preferred_address_learning_operations](MigrationClient, Parts),
         [sakuya_connection::__v1_key_generation_reaction](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_peer_parameter_reactions](MigrationChoices, MigrationClient, Parts, RefreshPeerRecoveryTimers),
         [sakuya_connection::__v1_credit_reactions](MigrationChoices, MigrationClient, Parts, FireProbeTimeoutInputsChanged),
-        [sakuya_connection::__v1_send_path_reads](MigrationChoices, MigrationClient, Parts, ReadLinkPathSendLimits, ReadLinkPathSendState),
-        [sakuya_connection::__v1_send_condition_reads](MigrationClient, Parts, ReadDatagramFacts, ReadSendViability),
-        [sakuya_connection::__v1_send_recovery_fields](MigrationClient, Parts, BorrowSendRecovery),
+        [sakuya_connection::__v1_send_condition_reads](MigrationChoices, MigrationClient, Parts, ReadDatagramFacts, ReadSendViability),
+        [sakuya_connection::__v1_send_recovery_fields](MigrationChoices, MigrationClient, Parts, BorrowSendRecovery),
         [sakuya_connection::__v1_planned_batch_fields](MigrationChoices, MigrationClient, Parts, ReadPacketOverheads, BorrowSendPlanner, BorrowSendPublisher, BorrowPendingPmtu),
         [sakuya_connection::__v1_plan_and_fill_fields](MigrationChoices, MigrationClient, Parts, BorrowPlanAndFill),
-        [sakuya_connection::__v1_send_report_fields](MigrationChoices, MigrationClient, Parts, BorrowDatagramIdentity, BorrowSendProbePings, BorrowSendValidation, BorrowInitialDiscard),
-        [sakuya_connection::__v1_give_up_v1_fields](MigrationClient, Parts),
-        [sakuya_connection::__v1_accept_datagram_fields](MigrationClient, Parts, BorrowAcceptDatagrams),
-        [sakuya_connection::__v1_close_copy_fields](MigrationClient, Parts, BorrowCloseCopies),
+        [sakuya_connection::__v1_accept_datagram_fields](MigrationChoices, MigrationClient, Parts, BorrowAcceptDatagrams),
+        [sakuya_connection::__v1_close_copy_fields](MigrationChoices, MigrationClient, Parts, BorrowCloseCopies),
         [sakuya_connection::__v1_handover_fields](MigrationChoices, MigrationClient, Parts, ReadHandoverRetry, ReadHandoverLink, ReadHandoverKeys, ReadHandoverClock, MarkDatagramAccepted),
-        [sakuya_connection::__v1_send_local_notices](MigrationChoices, MigrationClient, Parts),
-        [sakuya_connection::__v1_send_work](MigrationChoices, MigrationClient, Parts),
-        [sakuya_connection::__v1_send_path_operations](MigrationChoices, MigrationClient, Parts; give_up [LinkPathSendWork], close_copies [LinkPathSendWork], keys [LinkPathSendWork], fill [LinkPathSendWork], prepare_handover [LinkPathSendWork], settle_handover [LinkPathSendWork]),
         [sakuya_connection::__v1_early_data_reactions](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_recovery_feedback_reactions](MigrationClient, Parts, MigrationChoices),
         [sakuya_connection::__v1_recovery_loss_phases](MigrationClient, Parts, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),

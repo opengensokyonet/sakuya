@@ -3,7 +3,10 @@
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_path_inputs {
-    ($q:ty, $choices:ty, $parts:ty;
+    ($q:ty, $choices:ty, $parts:ty; $($loans:tt)*) => {
+        $crate::__v1_bind_path_inputs! { @parts $q, $choices, $parts; []; $($loans)* }
+    };
+    (@parts $q:ty, $choices:ty, $parts:ty; $extensions:tt;
         $($vis:vis $plan:ident on $kind:ident: [$($needs:tt)*];)*
     ) => {
         $(#[doc(hidden)] $vis struct $plan;)*
@@ -12,7 +15,7 @@ macro_rules! __v1_bind_path_inputs {
             use ::nitori_driver::{
                 call::{BindLoan, ClockOf, ContextOf, RootMut},
                 driver::ScopedOperation,
-                need::{At, Clock, Fire, Mut, OwnAddress, OwnKey, Ref, Requests, Under, View, WakerOf},
+                need::{At, Clock, EachChild, Fire, Mut, OwnAddress, OwnKey, Ref, Requests, SequentialNeeds, Under, View, WakerOf},
                 nitori_hetero::List,
                 request::NodeRequest,
                 structure::KeyAddress,
@@ -28,12 +31,14 @@ macro_rules! __v1_bind_path_inputs {
                     aead_usage::AeadUsage,
                     amplification::AntiAmplification,
                     close::CloseReasonRecord,
+                    close_packet::ClosePacket,
+                    close_request::DatagramAcceptance,
                     common_choices::V1Choices,
                     component_events::RetryReceived,
                     confirmation::HandshakeConfirmation,
                     connection_ids::{
-                        ConnectionIdsOf, InitialDestinationConnectionIds, LocalConnectionIdUsedByPeer,
-                        PeerHandshakeConnectionId,
+                        ConnectionIdsOf, InitialDestinationConnectionIds, LinkPathResetTokenRegistrar,
+                        LocalConnectionIdUsedByPeer, PeerHandshakeConnectionId, ResetTokenRegistrarOf,
                     },
                     crypto::{CryptoReceiver, send::CryptoSender},
                     ecn::LinkPathEcnState,
@@ -48,17 +53,23 @@ macro_rules! __v1_bind_path_inputs {
                     operations::{
                         AckRangeLimit, ConnectionRecoveryFactory, LossTimer, PathAckObligations, PathReceiveJournals,
                         PathResetSignal, RecoveryCongestion, RecoveryPmtu, RecoveryRtt, RecoveryThresholds,
+                        SendIntentsUnfulfilled,
                     },
                     parameters::{LocalTransportParameters, PeerTransportParameters},
                     path_validation::PathValidationOf,
                     path_response::PendingPathResponse,
+                    pmtu_probe::PendingPmtuProbe,
                     pto::ProbeTimeout,
                     recovery::{
                         CongestionPartOf, LinkPathCongestionState, PmtuOf, RecoveryFactoryOf,
                         RecoveryPeerLimits, RttOf, projection::{CongestionTimer, FeedbackJournals as PathSendJournalsOf},
                     },
                     send::PendingProbePings,
-                    send_planning::{DriverLinkPathPlannerOf, PublisherOf, SendStrategyPublisher},
+                    send_planning::{
+                        DriverLinkPathPlannerOf, PublisherOf, SendStrategyCore, SendStrategyOf,
+                        SendStrategyPublisher,
+                    },
+                    sending::LinkPathSendingLimits,
                     spaces::PacketNumbers,
                     state_choices::{AckObligationOf, StateMakerChoices, StateSide},
                     streams::native_set::DriverStreamSetOf,
@@ -86,97 +97,7 @@ macro_rules! __v1_bind_path_inputs {
             type TimerPart = nitori_driver_timer::Part<Q>;
 
             $(
-                ::nitori_driver::__migration_lend! {
-                    tree {
-                        [$plan] on [$kind] needs [$($needs)*];
-                        layout {
-                            impl for Q: Root, ClockOf<Q>, $crate::kind::ConnectionPriority;
-                            parts [V1Owner, TimerPart];
-                            views {
-                                RootView for Root;
-                                EstablishedView for Established under Root;
-                                EntryView for Entry under Root key LinkIdOf<Choices>;
-                                PathView for Path under Root key PathKey<Protocol>;
-                                LinkView for Link under Path key LinkIdOf<Choices>;
-                                RecoveryView for Recovery under Link;
-                            }
-                            locators {
-                                [LinkClone<Transport>] on [Entry]
-                                    => |_, from| $crate::kind::link_entry_at::<Choices, Protocol>(from);
-                                [HandshakeConfirmation] on [Root] => |_, _| KeyAddress::<Root, Root>::here();
-                            }
-                        }
-                        fields [V1Owner: [
-                            Root: [
-                                handshake_confirmation: HandshakeConfirmation,
-                                peer_transport_parameters: PeerTransportParameters<TransportParameterSlots<Protocol>>,
-                                local_transport_parameters: LocalTransportParameters<V1>,
-                                close_reason: CloseReasonRecord<CloseCauseOf<Choices, Protocol>>,
-                                recovery_peer_limits: RecoveryPeerLimits,
-                                recovery_factory: ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>,
-                                recovery_thresholds: RecoveryThresholds,
-                                idle_timeout: IdleTimeout<InstantOf<Choices>>,
-                                aead_usage: AeadUsage,
-                                ack_range_limit: AckRangeLimit,
-                                initial_keys: InitialKeys<Crypto>,
-                                handshake_keys: HandshakeKeys<Crypto>,
-                                own_zero_rtt_keys: OwnZeroRttKeysOf<Choices>,
-                                keys: OneRttKeys<Crypto, InstantOf<Choices>>,
-                                events: ConnectionEventSink<EventsOf<Choices, Protocol>>,
-                                initial_destination_connection_ids: InitialDestinationConnectionIds,
-                                peer_handshake_connection_id: PeerHandshakeConnectionId,
-                                packet_protection: PacketProtectionBackend<Crypto>,
-                                side_state: <SideChoice as Side>::Own,
-                                new_tokens: <SideChoice as StateSide>::NewTokens,
-                                crypto_receiver: CryptoReceiver<CryptoReceiveBufferOf<Choices>>,
-                                crypto_sender: CryptoSender<CryptoSendBufferOf<Choices>>,
-                                send_strategy_publisher: SendStrategyPublisher<PublisherOf<Choices, Protocol>>,
-                            ],
-                            Established: [
-                                stream_set: DriverStreamSetOf<Choices, Protocol>,
-                            ],
-                            Entry: [
-                                link_clone: LinkClone<Transport>,
-                                link_facts: LinkFacts,
-                                anti_amplification: AntiAmplification,
-                            ],
-                            Path: [
-                                key_phase_numbers: KeyPhaseNumbers,
-                                packet_numbers: PacketNumbers,
-                                ack_obligations: PathAckObligationsOf<Choices>,
-                                zero_rtt_rejection: ZeroRttRejection,
-                                connection_ids: ConnectionIdsOf<Choices>,
-                                path_input: LogicalPathInput<Transport, Receiver>,
-                                reset_signal: PathResetSignal,
-                                receive_journals: PathReceiveJournals<InstantOf<Choices>>,
-                                send_journals: PathSendJournalsOf<Choices, Protocol>,
-                                migration: ConnectionMigrationOf<Choices>,
-                            ],
-                            Link: [
-                                role: LinkPathRole<InstantOf<Choices>>,
-                                migration: LinkPathMigrationOf<Choices>,
-                                local_connection_id_used_by_peer: LocalConnectionIdUsedByPeer,
-                                path_validation: PathValidationOf<Choices>,
-                                pending_path_response: PendingPathResponse,
-                                planner: DriverLinkPathPlannerOf<Choices, Protocol>,
-                                pending_probe_pings: PendingProbePings,
-                            ],
-                            Recovery: [
-                                rtt: RecoveryRtt<RttOf<Choices, Protocol>>,
-                                congestion: RecoveryCongestion<CongestionPartOf<Choices, Protocol>>,
-                                pmtu: RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>,
-                                link_path_congestion: LinkPathCongestionState<InstantOf<Choices>>,
-                                ecn: LinkPathEcnState<InstantOf<Choices>>,
-                                loss_detection: RecoveryLossDetection<Choices, Protocol>,
-                                probe_timeout: ProbeTimeout<InstantOf<Choices>>,
-                                congestion_timer: CongestionTimer<InstantOf<Choices>>,
-                                loss_timer: LossTimer<InstantOf<Choices>>,
-                            ],
-                        ], TimerPart: [Root: [
-                            timers: nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>
-                        ]]];
-                    }
-                }
+                $crate::__v1_bind_path_inputs! { @loan [$plan] [$kind] [$($needs)*] $extensions }
 
                 impl ScopedOperation<Q, $kind> for $plan {
                     type View<'a> = View<'a, $($needs)*, <Self as BindLoan<Q, $kind, $($needs)*>>::Position>;
@@ -192,5 +113,153 @@ macro_rules! __v1_bind_path_inputs {
                 }
             )*
         };
+    };
+    (@loan [$plan:ident] [$kind:ident] [$($needs:tt)*]
+        [$($owner:ty => [$($fields:tt)*]),* $(,)?]
+    ) => {
+        ::nitori_driver::__migration_lend! {
+            tree {
+                [$plan] on [$kind] needs [$($needs)*];
+                layout {
+                    impl for Q: Root, ClockOf<Q>, $crate::kind::ConnectionPriority;
+                    parts [V1Owner, TimerPart $(, $owner)*];
+                    views {
+                        RootView for Root;
+                        EstablishedView for Established under Root;
+                        EntryView for Entry under Root key LinkIdOf<Choices>;
+                        PathView for Path under Root key PathKey<Protocol>;
+                        LinkView for Link under Path key LinkIdOf<Choices>;
+                        RecoveryView for Recovery under Link;
+                    }
+                    locators {
+                        [LinkClone<Transport>] on [Entry]
+                            => |_, from| $crate::kind::link_entry_at::<Choices, Protocol>(from);
+                        [HandshakeConfirmation] on [Root] => |_, _| KeyAddress::<Root, Root>::here();
+                    }
+                }
+                fields [V1Owner: [
+                    Root: [
+                        handshake_confirmation: HandshakeConfirmation,
+                        peer_transport_parameters: PeerTransportParameters<TransportParameterSlots<Protocol>>,
+                        local_transport_parameters: LocalTransportParameters<V1>,
+                        close_reason: CloseReasonRecord<CloseCauseOf<Choices, Protocol>>,
+                        link_path_sending_limits: LinkPathSendingLimits,
+                        recovery_peer_limits: RecoveryPeerLimits,
+                        recovery_factory: ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>,
+                        recovery_thresholds: RecoveryThresholds,
+                        idle_timeout: IdleTimeout<InstantOf<Choices>>,
+                        aead_usage: AeadUsage,
+                        ack_range_limit: AckRangeLimit,
+                        initial_keys: InitialKeys<Crypto>,
+                        handshake_keys: HandshakeKeys<Crypto>,
+                        own_zero_rtt_keys: OwnZeroRttKeysOf<Choices>,
+                        keys: OneRttKeys<Crypto, InstantOf<Choices>>,
+                        events: ConnectionEventSink<EventsOf<Choices, Protocol>>,
+                        initial_destination_connection_ids: InitialDestinationConnectionIds,
+                        peer_handshake_connection_id: PeerHandshakeConnectionId,
+                        packet_protection: PacketProtectionBackend<Crypto>,
+                        side_state: <SideChoice as Side>::Own,
+                        new_tokens: <SideChoice as StateSide>::NewTokens,
+                        crypto_receiver: CryptoReceiver<CryptoReceiveBufferOf<Choices>>,
+                        crypto_sender: CryptoSender<CryptoSendBufferOf<Choices>>,
+                        datagram_acceptance: DatagramAcceptance,
+                        send_strategy: SendStrategyCore<SendStrategyOf<Choices, Protocol>>,
+                        send_strategy_publisher: SendStrategyPublisher<PublisherOf<Choices, Protocol>>,
+                    ],
+                    Established: [
+                        stream_set: DriverStreamSetOf<Choices, Protocol>,
+                    ],
+                    Entry: [
+                        link_clone: LinkClone<Transport>,
+                        link_facts: LinkFacts,
+                        anti_amplification: AntiAmplification,
+                    ],
+                    Path: [
+                        key_phase_numbers: KeyPhaseNumbers,
+                        packet_numbers: PacketNumbers,
+                        ack_obligations: PathAckObligationsOf<Choices>,
+                        zero_rtt_rejection: ZeroRttRejection,
+                        connection_ids: ConnectionIdsOf<Choices>,
+                        path_input: LogicalPathInput<Transport, Receiver>,
+                        reset_signal: PathResetSignal,
+                        receive_journals: PathReceiveJournals<InstantOf<Choices>>,
+                        send_journals: PathSendJournalsOf<Choices, Protocol>,
+                        migration: ConnectionMigrationOf<Choices>,
+                    ],
+                    Link: [
+                        role: LinkPathRole<InstantOf<Choices>>,
+                        migration: LinkPathMigrationOf<Choices>,
+                        local_connection_id_used_by_peer: LocalConnectionIdUsedByPeer,
+                        path_validation: PathValidationOf<Choices>,
+                        pending_path_response: PendingPathResponse,
+                        close_packet: ClosePacket,
+                        pending_pmtu_probe: PendingPmtuProbe,
+                        planner: DriverLinkPathPlannerOf<Choices, Protocol>,
+                        reset_token_registrar: LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<Choices>>,
+                        pending_probe_pings: PendingProbePings,
+                    ],
+                    Recovery: [
+                        rtt: RecoveryRtt<RttOf<Choices, Protocol>>,
+                        congestion: RecoveryCongestion<CongestionPartOf<Choices, Protocol>>,
+                        pmtu: RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>,
+                        link_path_congestion: LinkPathCongestionState<InstantOf<Choices>>,
+                        ecn: LinkPathEcnState<InstantOf<Choices>>,
+                        loss_detection: RecoveryLossDetection<Choices, Protocol>,
+                        probe_timeout: ProbeTimeout<InstantOf<Choices>>,
+                        congestion_timer: CongestionTimer<InstantOf<Choices>>,
+                        loss_timer: LossTimer<InstantOf<Choices>>,
+                    ],
+                ], TimerPart: [Root: [
+                    timers: nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>
+                ]] $(, $owner: [$($fields)*])*];
+            }
+        }
+    };
+}
+
+/// Assemble a send phase's arguments inside its declared loan.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_send_loan {
+    (@filter $q:ty, $kind:ty; $plan:ident from $inputs:ident;
+        [$lt:lifetime => $view:ty] |$fields:pat_param, $run:ident| $body:block
+    ) => {
+        $crate::__v1_send_loan! {
+            @adapt [.flatten()] $q, $kind; $plan from $inputs;
+            [$lt => $view] |$fields, $run| $body
+        }
+    };
+    ($q:ty, $kind:ty; $plan:ident from $inputs:ident;
+        [$lt:lifetime => $view:ty] |$fields:pat_param, $run:ident| $body:block
+    ) => {
+        $crate::__v1_send_loan! {
+            @adapt [] $q, $kind; $plan from $inputs;
+            [$lt => $view] |$fields, $run| $body
+        }
+    };
+    (@adapt [$($finish:tt)*] $q:ty, $kind:ty; $plan:ident from $inputs:ident;
+        [$lt:lifetime => $view:ty] |$fields:pat_param, $run:ident| $body:block
+    ) => {
+        #[doc(hidden)]
+        struct $plan;
+
+        impl ::nitori_driver::driver::ScopedOperation<$q, $kind> for $plan {
+            type View<$lt> = $view;
+
+            fn lend<R>(
+                root: ::nitori_driver::call::RootMut<'_, $q>,
+                at: &::nitori_driver::structure::KeyAddress<::nitori_driver::call::RootOf<$q>, $kind>,
+                context: &mut ::nitori_driver::call::ContextOf<$q>,
+                $run: impl for<'a> FnOnce(Self::View<'a>) -> R,
+            ) -> Option<R> {
+                <$inputs as ::nitori_driver::driver::ScopedOperation<$q, $kind>>::lend(
+                    root, at, context, |$fields| $body,
+                )$($finish)*
+            }
+        }
+
+        impl ::nitori_driver::driver::PlanDepth<$q, $kind> for $plan {
+            const DEPTH: usize = 1 + <$inputs as ::nitori_driver::driver::PlanDepth<$q, $kind>>::DEPTH;
+        }
     };
 }

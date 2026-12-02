@@ -105,9 +105,8 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
 
     let mut conditions = |link: &TestLinkId| {
         driver
-            .operate_named()
-            .evaluate_datagram(&address(link), |mut phases| {
-                phases.run(|mut work| sakuya_connection::__v1_evaluate_datagram!(&mut work, ms(0)))
+            .run_scoped::<LinkNode, views::RunLinkPathSend, _>(&address(link), |mut work| {
+                sakuya_connection::__v1_evaluate_datagram!(&mut work, ms(0))
             })
             .unwrap()
             .expect("the link path exists")

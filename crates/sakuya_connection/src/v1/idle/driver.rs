@@ -112,10 +112,11 @@ where
 /// Rearms the idle timer after its deadline inputs changed.
 pub struct RefreshIdleTimeout<T>(PhantomData<fn() -> T>);
 
+#[nitori_driver::export_needs(export)]
 impl<T: Choices<Clock: 'static>> Reaction<IdleDeadlineChanged> for RefreshIdleTimeout<T> {
     type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<IdleTimeout<InstantOf<T>>>,
-        Mut<Timers<T>>,
+        Mut<nitori_driver_timer::TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<IdleTimeout<InstantOf<T>>>,
         Clock<<T as ConnectionChoices>::Clock>,
     ];

@@ -125,32 +125,6 @@ macro_rules! __datagram_queue_operations {
     };
 }
 
-/// Lend feedback inputs from the optional established layer.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __datagram_frame_operations {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($choices:ty, $parts:ty)
-    ) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [ReturnDatagramFeedback] [::nitori_driver::need::View<'a,
-                    $crate::driver::OptionalDatagramQueues<$crate::DatagramQueuesOf<$choices, $parts>>,
-                    ::nitori_driver::need::EmptyPos,
-                >] on [::sakuya_connection::kind::LogicalPath<$choices, $parts>] {
-                    |root, _at, _context| {
-                        let root = root.into_parts();
-                        let ::nitori_driver::nitori_hetero::list_pat![established, _, _] =
-                            root.children.into_mut();
-                        Some(established.as_mut().map(|node| &mut node.data.datagram_queues))
-                    }
-                }
-            ]
-        }
-    };
-}
-
 /// Pair DATAGRAM receive and lifecycle needs with the migrating tree.
 #[doc(hidden)]
 #[macro_export]
@@ -170,6 +144,7 @@ macro_rules! __datagram_bind_inputs {
             use ::sakuya_connection::{
                 clock::{ConnectionChoices, LinkIdOf},
                 dispatch::FrameReceivers,
+                feedback::FrameFeedback,
                 part::DriverPart,
                 share::PathKey,
                 v1::{
@@ -181,7 +156,8 @@ macro_rules! __datagram_bind_inputs {
             };
             use $crate::{
                 DatagramQueuesOf, DatagramQueuesRemainsOf, Part,
-                driver::{DriverDatagramQueues, ReceiveDatagram, __nitori_Contribute_ReceiveDatagram},
+                driver::{DatagramFrameFeedback, DriverDatagramQueues, ReceiveDatagram,
+                    __nitori_Contribute_DatagramFrameFeedback, __nitori_Contribute_ReceiveDatagram},
             };
             use ::sakuya_wire_v1::transport_parameters::TransportParameterSlots;
             type Q = $q;
@@ -284,6 +260,57 @@ macro_rules! __datagram_bind_receive_branch {
                     }).0,
                 );
                 expect_live_plan::<Path, DatagramReceiveInputs, _>(result, "DATAGRAM frame")
+            }
+        }
+    };
+}
+
+/// Lend the DATAGRAM contribution after dispatch selects its summary.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __datagram_bind_feedback_branch {
+    ($q:ty, $choices:ty, $parts:ty; $branch:ident, $loan:ident) => {
+        $crate::__datagram_bind_inputs! { $q, $choices, $parts;
+            [, List![PartContribution<DatagramOwner, FrameFeedback, DatagramFrameFeedback<Choices, Protocol>>]];
+            DatagramFeedbackInputs on Path: [SequentialNeeds<List![PartNeeds<FrameFeedback, Q, DatagramOwner>]>];
+        }
+
+        #[doc(hidden)]
+        pub struct $branch;
+        impl ::nitori_driver::capability::BranchOwner for $branch {
+            type Part = $crate::Part;
+        }
+
+        impl<Arg> ::nitori_driver::capability::DispatchBranch<
+            $loan<'_>,
+            ::sakuya_connection::feedback::SummaryFeedback<'_, ::sakuya_wire::parts::Sum1<$crate::send::DatagramSummary>>,
+            Arg, (),
+        > for $branch {
+            fn run(
+                loan: &mut $loan<'_>,
+                feedback: ::sakuya_connection::feedback::SummaryFeedback<'_, ::sakuya_wire::parts::Sum1<$crate::send::DatagramSummary>>,
+                arg: Arg,
+            ) {
+                use ::nitori_driver::{
+                    call::BindLoan,
+                    capability::{ContributionOf, DispatchRun, PartNeeds},
+                    driver::expect_live_plan,
+                    need::{Pos, SequentialNeeds},
+                    nitori_hetero::List,
+                };
+                use ::sakuya_connection::{feedback::FrameFeedback, kind::LogicalPath, part::DriverPart};
+                type Path = LogicalPath<$choices, $parts>;
+                type Owner = DriverPart<$crate::Part, $choices, $parts>;
+                type Source = ContributionOf<Owner, FrameFeedback, $q>;
+                type Needs = SequentialNeeds<List![PartNeeds<FrameFeedback, $q, Owner>]>;
+                type Position = <DatagramFeedbackInputs as BindLoan<$q, Path, Needs>>::Position;
+                let returned = <DatagramFeedbackInputs as BindLoan<$q, Path, Needs>>::bind(
+                    loan.root.reborrow(), &loan.path, loan.context,
+                    |sequence| sequence.next(|fields| {
+                        Source::dispatch_run::<<<Position as Pos>::Inner as Pos>::Head>(fields, feedback, arg)
+                    }).0,
+                );
+                expect_live_plan::<Path, DatagramFeedbackInputs, _>(returned, "DATAGRAM feedback");
             }
         }
     };

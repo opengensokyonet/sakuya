@@ -29,10 +29,10 @@ impl<R: ComponentProjection<C>, C: 'static> Need for ComponentInputs<R, C> {
 }
 
 pub use super::{
-    congestion_driver::{CongestionNeeds, CongestionPeer, RecoveryMember, SelectedCongestion},
+    congestion_driver::{CongestionNeeds, CongestionPeer, SelectedCongestion},
     driver::{ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt},
     feedback_driver::{
-        EndingLinkPhases, EndingRecords, LossRecords, PacketLossReport, PrepareProbeDatagrams,
+        EndingLinkPhases, EndingRecords, PacketLossLoans, PacketLossReport, PrepareProbeDatagrams,
         ProbeDatagramPhases, ReturnEndingLink, ReturnTimedLosses, TimedLossPhases,
     },
     pacing_driver::{

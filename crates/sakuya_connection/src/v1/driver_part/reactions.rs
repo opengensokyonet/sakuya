@@ -185,10 +185,6 @@ macro_rules! __v1_link_path_reactions {
                     point [$crate::v1::operations::SendIntentsUnfulfilled<$choices, $parts>]
                     on [$crate::kind::LinkPath<$choices, $parts>] from_scoped {
                     }
-                scoped [UpdatePlannerRolePlan] [PlannerRoleLoan<'a>]
-                    on [$crate::kind::LinkPath<$choices, $parts>] {
-                        phases { unfulfilled => [FireSendIntentsUnfulfilled], }
-                    }
                 reaction [FireLinkPathRoleChanged] [LinkPathRoleChangedLoan]
                     point [$crate::role::LinkPathRoleChanged]
                     on [$crate::kind::LinkPath<$choices, $parts>] from_scoped shares {
@@ -222,52 +218,27 @@ macro_rules! __v1_link_path_reactions {
     };
 }
 
-/// Binds the role and planner fields, with the follow-up reaction in the same batch.
+/// Bind the role change, releasing the planner before notifying unfulfilled intents.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_planner_role {
     ($q:ty, $choices:ty, $parts:ty) => {
-        impl $crate::v1::recovery::projection::ComponentProjection<
-            $crate::v1::operations::UpdatePlannerRole<$choices, $parts, $q>
-        > for $q {
-            type Loan<'a> = PlannerRoleLoan<'a>;
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            UpdatePlannerRolePlan on Link: [SequentialNeeds<List![
+                List![
+                    Mut<DriverLinkPathPlannerOf<Choices, Protocol>>,
+                    Ref<LinkPathRole<InstantOf<Choices>>>,
+                    Mut<SendStrategyCore<SendStrategyOf<Choices, Protocol>>>,
+                ],
+                Fire<SendIntentsUnfulfilled<Choices, Protocol>>,
+            ]>];
         }
-
-        $crate::__v1_bind_reaction_plan!(
-            $q, $crate::kind::LinkPath<$choices, $parts>, UpdatePlannerRolePlan,
-            $crate::v1::recovery::projection::ComponentInputs<
-                $q, $crate::v1::operations::UpdatePlannerRole<$choices, $parts, $q>,
-            >
-        );
-
-        impl $crate::v1::sending::planned_batch::PlannerRolePhases<$choices, $parts>
-            for PlannerRoleLoan<'_>
-        {
-            fn fields(
-                &mut self,
-            ) -> ::nitori_driver::nitori_hetero::List![
-                &mut $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>,
-                &$crate::role::LinkPathRole<$crate::clock::InstantOf<$choices>>,
-                &mut $crate::v1::send_planning::SendStrategyCore<
-                    $crate::v1::send_planning::SendStrategyOf<$choices, $parts>,
-                >
-            ] {
-                use ::nitori_driver::driver::OperationView;
-                type Kind = $crate::kind::LinkPath<$choices, $parts>;
-                let view = <$q as OperationView<Kind>>::view(self.root.reborrow(), &self.at, self.context)
-                    .expect("the changed link path is live");
-                ::nitori_driver::nitori_hetero::list![
-                    view.planner, &*view.role, view.parent.parent.send_strategy,
-                ]
-            }
-
-            fn unfulfilled(&mut self, intents: &[<
-                $crate::v1::send::SendTypes<$choices, $parts> as $crate::send_strategy::SendStrategyTypes
-            >::SendIntents]) {
-                self.unfulfilled(|mut firing| firing.fire(intents))
-                    .expect("the changed link path can report its unfulfilled intents");
-            }
-        }
+        const _: fn() = ::nitori_driver::driver::check_reactions::<
+            $q,
+            $crate::kind::LinkPath<$choices, $parts>,
+            $crate::v1::operations::SendIntentsUnfulfilled<$choices, $parts>,
+            ::nitori_driver::nitori_hetero::List![],
+        >;
     };
 }
 
@@ -365,10 +336,6 @@ macro_rules! __v1_root_crypto_contents {
     (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)) => {
         $($callback)+! {
             $($state)* => [
-                scoped [BorrowRootCryptoContents] [RootCryptoContents<'a>]
-                    on [$crate::kind::Connection<$choices, $parts>] {
-                        |root, _at, _context| { Some(RootCryptoContents { root }) }
-                    }
                 reaction [FireCryptoOutputChanged] [CryptoOutputFiring]
                     point [$crate::v1::component_events::CryptoOutputChanged]
                     on [$crate::kind::Connection<$choices, $parts>] from_scoped {
@@ -386,9 +353,61 @@ macro_rules! __v1_root_crypto_contents {
 #[macro_export]
 macro_rules! __v1_bind_root_crypto_contents {
     ($q:ty, $choices:ty, $parts:ty) => {
-        /// The root key and planner fields used to announce fresh CRYPTO.
+        $crate::__v1_bind_path_inputs! {
+            $q, $choices, $parts;
+            RootCryptoPaths on Root: [EachChild<
+                HandshakeConfirmation,
+                KeyPhaseNumbers,
+                EachChild<KeyPhaseNumbers, LinkPathRole<InstantOf<Choices>>, List![
+                    Mut<DriverLinkPathPlannerOf<Choices, Protocol>>,
+                    Ref<PathAckObligationsOf<Choices>>,
+                    Ref<PathReceiveJournals<InstantOf<Choices>>>,
+                    Ref<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                    Ref<<SideChoice as Side>::Own>,
+                    Ref<<SideChoice as StateSide>::NewTokens>,
+                    Ref<ConnectionIdsOf<Choices>>,
+                    Ref<PendingProbePings>,
+                    Ref<PendingPathResponse>,
+                    Ref<PendingPmtuProbe>,
+                    Ref<PathValidationOf<Choices>>,
+                    Ref<ClosePacket>,
+                ]>,
+            >];
+        }
+
+        /// The paths and their planner content used to announce fresh CRYPTO.
         pub struct RootCryptoContents<'a> {
-            root: ::nitori_driver::call::RootMut<'a, $q>,
+            paths: <RootCryptoPaths as ::nitori_driver::driver::ScopedOperation<
+                $q, $crate::kind::Connection<$choices, $parts>,
+            >>::View<'a>,
+        }
+
+        struct BorrowRootCryptoContents;
+
+        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::Connection<$choices, $parts>>
+            for BorrowRootCryptoContents
+        {
+            const DEPTH: usize = 0;
+        }
+
+        impl ::nitori_driver::driver::ScopedOperation<
+            $q, $crate::kind::Connection<$choices, $parts>,
+        > for BorrowRootCryptoContents {
+            type View<'a> = RootCryptoContents<'a>;
+
+            fn lend<R>(
+                root: ::nitori_driver::call::RootMut<'_, $q>,
+                at: &::nitori_driver::structure::KeyAddress<
+                    ::nitori_driver::call::RootOf<$q>,
+                    $crate::kind::Connection<$choices, $parts>,
+                >,
+                context: &mut ::nitori_driver::call::ContextOf<$q>,
+                f: impl for<'a> FnOnce(Self::View<'a>) -> R,
+            ) -> Option<R> {
+                <RootCryptoPaths as ::nitori_driver::driver::ScopedOperation<
+                    $q, $crate::kind::Connection<$choices, $parts>,
+                >>::lend(root, at, context, |paths| f(RootCryptoContents { paths }))
+            }
         }
 
         impl $crate::v1::recovery::projection::ComponentProjection<
@@ -409,23 +428,18 @@ macro_rules! __v1_bind_root_crypto_contents {
                     $crate::v1::send::pending_driver::GatherV1Content<'_, $choices>,
                 ),
             ) {
-                use ::nitori_driver::{nitori_hetero::{list, list_pat}};
-                let root = self.root.reborrow().into_parts();
-                let list_pat![_, _, paths] = root.children.into_mut();
-                let root = root.data;
-                for (_, path) in paths.iter_mut() {
-                    let data = &path.data;
-                    let list_pat![links] = path.children.into_mut();
-                    for (_, link) in links.iter_mut() {
-                        let over = link.data;
-                        visit(&mut over.planner, list![
-                            &data.ack_obligations, &data.receive_journals,
-                            &root.crypto_sender, &root.side_state, &root.new_tokens,
-                            &data.connection_ids, &over.pending_probe_pings, &over.pending_path_response,
-                            &over.pending_pmtu_probe, &over.path_validation, &over.close_packet,
+                use ::nitori_driver::nitori_hetero::{list, list_pat};
+                self.paths.for_each_mut(|_, mut links| {
+                    links.for_each_mut(|_, list_pat![
+                        planner, obligations, journals, crypto, side, new_tokens, ids,
+                        probe_pings, path_response, pmtu_probe, validation, close,
+                    ]| {
+                        visit(planner, list![
+                            obligations, journals, crypto, side, new_tokens, ids,
+                            probe_pings, path_response, pmtu_probe, validation, close,
                         ]);
-                    }
-                }
+                    });
+                });
             }
         }
 

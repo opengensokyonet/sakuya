@@ -148,52 +148,54 @@ pub fn evaluate_datagram<L: Link>(
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_send_condition_reads {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty, $facts:ident, $viable:ident)) => {
-        $($callback)+! { $($state)* => [
-            scoped [$facts] [$crate::v1::sending::conditions_driver::EvaluateDatagramNeeds<
-                <$choices as $crate::clock::ConnectionChoices>::Link
-            >] on [$crate::kind::LinkPath<$choices,$parts>] {
-                |root,at,_context| {
-                    let root = root.into_parts();
-                    use ::nitori_driver::driver::child_key_step;
-                    type Root = $crate::kind::Connection<$choices,$parts>;
-                    type Path = $crate::kind::LogicalPath<$choices,$parts>;
-                    type Link = $crate::kind::LinkPath<$choices,$parts>;
-                    let path = child_key_step::<Root,Path,_>(at.route())?;
-                    let over = child_key_step::<Path,Link,_>(path.below)?.key;
-                    let ::nitori_driver::nitori_hetero::list_pat![_, entries, paths] = root.children();
-                    let path = paths.get(paths.find(path.key)?)?;
-                    let ::nitori_driver::nitori_hetero::list_pat![links] = path.children();
-                    let path = links.get(links.find(over)?)?;
-                    let entry = entries.get(entries.find(over)?)?;
-                    Some($crate::v1::sending::conditions_driver::EvaluateDatagramNeeds::new(
-                        &entry.data.link_clone.0, &entry.data.link_facts, &entry.data.anti_amplification,
-                        root.data.recovery_peer_limits, path.data.role.kind(), root.data.handshake_confirmation,
-                    ))
-                }
-            }
-            scoped [$viable] [bool] on [$crate::kind::LinkPath<$choices,$parts>] {
-                |root,_at,_context| {
+    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty, $facts:ident, $viable:ident)) => {
+        $crate::__v1_bind_path_inputs! {
+            $q, $choices, $parts;
+            SendDatagramInputs on Link: [List![
+                OwnKey<LinkIdOf<Choices>>, Ref<RecoveryPeerLimits>,
+                Ref<LinkPathRole<InstantOf<Choices>>>, Ref<HandshakeConfirmation>,
+                Under<HandshakeConfirmation, List![Ref<LinkClone<Transport>>, Ref<LinkFacts>, Ref<AntiAmplification>]>,
+            ]];
+            SendViabilityInputs on Link: [List![
+                Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<Choices>>>>,
+                Under<HandshakeConfirmation, Ref<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>>,
+                Under<HandshakeConfirmation, Ref<LinkClone<Transport>>>,
+            ]];
+        }
 
-                    use $crate::role::LinkPathRole;
-                    let ::nitori_driver::nitori_hetero::list_pat![_, entries, paths] = root.children();
-                    Some(paths.iter().any(|(_,path)| {
-                        let ::nitori_driver::nitori_hetero::list_pat![links] = path.children();
-                        links.iter().any(|(over,link)| match link.data.role {
-                            LinkPathRole::Candidate => true,
-                            LinkPathRole::Active => {
-                                let Some(entry) = entries.find(over).and_then(|i| entries.get(i)) else { return false };
-                                let ::nitori_driver::nitori_hetero::list_pat![recovery] = link.children();
-                                $crate::v1::sending::conditions_driver::supports_minimum::<$choices,_>(
-                                    &entry.data.link_clone.0, recovery.as_ref().map(|r| &r.data.pmtu)
-                                )
-                            }
-                            _ => false,
-                        })
-                    }))
-                }
+        $crate::__v1_send_loan! {
+            @filter $q, $crate::kind::LinkPath<$choices, $parts>; $facts from SendDatagramInputs;
+            ['a => $crate::v1::sending::conditions_driver::EvaluateDatagramNeeds<
+                <$choices as $crate::clock::ConnectionChoices>::Link
+            >]
+            |::nitori_driver::nitori_hetero::list_pat![over, peer, role, confirmed, entries], run| {
+                let ::nitori_driver::nitori_hetero::list_pat![link, facts, credit] = entries.get(&over)?;
+                Some(run($crate::v1::sending::conditions_driver::EvaluateDatagramNeeds::new(
+                    &link.0, facts, credit, *peer, role.kind(), *confirmed,
+                )))
             }
-        ] }
+        }
+
+        $crate::__v1_send_loan! {
+            $q, $crate::kind::LinkPath<$choices, $parts>; $viable from SendViabilityInputs;
+            ['a => bool]
+            |::nitori_driver::nitori_hetero::list_pat![links, recoveries, entries], run| {
+                use $crate::role::LinkPathRole;
+                run(links.iter().any(|(key, role)| match role {
+                    LinkPathRole::Candidate => true,
+                    LinkPathRole::Active => {
+                        let ::nitori_driver::nitori_hetero::list_pat![_, over] = key;
+                        let Some(link) = entries.get(over) else { return false };
+                        $crate::v1::sending::conditions_driver::supports_minimum::<$choices, _>(
+                            &link.0, recoveries.get(key).copied(),
+                        )
+                    }
+                    _ => false,
+                }))
+            }
+        }
+
+        $($callback)+! { $($state)* => [] }
     };
 }
 
@@ -214,7 +216,7 @@ use crate::{
         ecn::LinkPathEcnState,
         recovery::{
             CongestionPartOf, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
-            congestion_driver::{RecoveryMember, lend_congestion},
+            congestion_driver::{CongestionPeer, SelectedCongestion},
             driver::{ConnectionRecoveryFactory, RecoveryRtt},
             pmtu_driver::RecoveryPmtu,
         },
@@ -230,10 +232,7 @@ pub struct SendRecoveryState<'a, T: Choices, P: LogicalPathKeys> {
 }
 
 pub struct SendRecoveryFields<'a, T: Choices, P: LogicalPathKeys> {
-    pub factory: &'a mut ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>,
-    pub path: PathKey<P>,
-    pub over: LinkIdOf<T>,
-    pub members: Vec<RecoveryMember<'a, T, P>>,
+    pub congestion: SelectedCongestion<'a, T, P>,
     pub state: SendRecoveryState<'a, T, P>,
 }
 
@@ -252,22 +251,16 @@ where
     ) -> MeasuredDatagram {
         // PMTU is consulted before borrowing the congestion controller.
         let pmtu = measure_pmtu::<T>(path, &mut self.state.pmtu.policy, self.state.flight);
-        lend_congestion::<T, P, _>(
-            self.factory,
-            &self.path,
-            &self.over,
-            &mut self.members,
-            |mut access| {
-                measure_allowance::<T>(
-                    path,
-                    now,
-                    pmtu,
-                    self.state.flight,
-                    self.state.rtt.0.estimate(),
-                    &mut access,
-                )
-            },
-        )
+        self.congestion.lend(|mut access| {
+            measure_allowance::<T>(
+                path,
+                now,
+                pmtu,
+                self.state.flight,
+                self.state.rtt.0.estimate(),
+                &mut access,
+            )
+        })
     }
     pub fn remove_retired<S>(
         mut self,
@@ -294,13 +287,8 @@ where
                 ceiling,
             ),
         };
-        lend_congestion::<T, P, _>(
-            self.factory,
-            &self.path,
-            &self.over,
-            &mut self.members,
-            |mut access| access.on_removed(removed.into_iter(), &context),
-        );
+        self.congestion
+            .lend(|mut access| access.on_removed(removed.into_iter(), &context));
     }
     pub fn settle_probes(self, probes: Vec<usize>, now: InstantOf<T>) -> bool {
         super::give_up_driver::settle_unsent_probes::<T, P>(
@@ -312,47 +300,88 @@ where
     }
 }
 
+use nitori_driver::{
+    need::KeyedView,
+    nitori_hetero::{List, list_pat},
+};
+
+type SendRecoveryMember<'a, T, P> = List![
+    &'a mut crate::v1::recovery::driver::RecoveryCongestion<CongestionPartOf<T, P>>,
+    &'a RecoveryRtt<RttOf<T, P>>,
+    &'a mut RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>,
+    &'a mut LinkPathCongestionState<InstantOf<T>>,
+    &'a mut LinkPathEcnState<InstantOf<T>>,
+];
+
+type SendRecoveryMembers<'view, 'member, T, P> =
+    KeyedView<'view, List![PathKey<P>, LinkIdOf<T>], SendRecoveryMember<'member, T, P>>;
+
+/// Keep the current recovery mutable and supply all peers in tree order.
+#[doc(hidden)]
+pub fn with_send_recovery<T: Choices, P: LogicalPathKeys, R>(
+    factory: &mut ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>,
+    mut members: SendRecoveryMembers<'_, '_, T, P>,
+    run: impl for<'a> FnOnce(Option<SendRecoveryFields<'a, T, P>>) -> R,
+) -> R {
+    let (mut own, other) = members.split_own();
+    let state = own.iter_mut().next().map(|(_, member)| {
+        let list_pat![current, rtt, pmtu, flight, ecn] = &mut **member;
+        let peers = other
+            .iter()
+            .map(|(list_pat![path, link], member)| {
+                let list_pat![part, rtt, _, _, _] = *member;
+                CongestionPeer {
+                    path: path.clone(),
+                    link: link.clone(),
+                    part,
+                    rtt,
+                }
+            })
+            .collect();
+        SendRecoveryFields {
+            congestion: SelectedCongestion {
+                factory,
+                current,
+                peers,
+            },
+            state: SendRecoveryState {
+                flight,
+                pmtu,
+                ecn,
+                rtt,
+            },
+        }
+    });
+    // A candidate can send before it has a recovery child.
+    run(state)
+}
+
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_send_recovery_fields {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty, $plan:ident)) => {
-        $($callback)+! { $($state)* => [
-            scoped [$plan] [Option<$crate::v1::sending::conditions_driver::SendRecoveryFields<'a,$choices,$parts>>]
-                on [$crate::kind::LinkPath<$choices,$parts>] {
-                |root,at,_context| {
-                    let root = root.into_parts();
-                    use ::nitori_driver::driver::child_key_step;
-                    type Root=$crate::kind::Connection<$choices,$parts>;
-                    type Path=$crate::kind::LogicalPath<$choices,$parts>;
-                    type Link=$crate::kind::LinkPath<$choices,$parts>;
-                    let path=child_key_step::<Root,Path,_>(at.route())?;
-                    let over=child_key_step::<Path,Link,_>(path.below)?.key;
-                    let ::nitori_driver::nitori_hetero::list_pat![_,_,paths]=root.children.into_mut();
-                    let mut members=Vec::new();
-                    let mut selected=None;
-                    for (key,path_node) in paths.iter_mut() {
-                        let ::nitori_driver::nitori_hetero::list_pat![links]=path_node.children.into_mut();
-                        for (id,link) in links.iter_mut() {
-                            let ::nitori_driver::nitori_hetero::list_pat![recovery]=link.children.into_mut();
-                            let Some(recovery)=recovery.as_mut() else { continue };
-                            let r=recovery.data;
-                            members.push(::nitori_driver::nitori_hetero::list![key.clone(),id.clone(),&mut r.congestion,&r.rtt]);
-                            if key==path.key && id==over {
-                                selected=Some($crate::v1::sending::conditions_driver::SendRecoveryState {
-                                    flight:&mut r.link_path_congestion, pmtu:&mut r.pmtu, ecn:&mut r.ecn, rtt:&r.rtt,
-                                });
-                            }
-                        }
-                    }
-                    // A candidate can send before it has a recovery child.
-                    Some(selected.map(|state| $crate::v1::sending::conditions_driver::SendRecoveryFields {
-                        factory:&mut root.data.recovery_factory, path:path.key.clone(), over:over.clone(),
-                        members,state,
-                    }))
-                }
+    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty, $plan:ident)) => {
+        $crate::__v1_bind_path_inputs! {
+            $q, $choices, $parts;
+            SendRecoveryInputs on Link: [List![
+                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
+                Under<HandshakeConfirmation, List![
+                    Mut<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>,
+                    Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
+                    Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+                    Mut<LinkPathCongestionState<InstantOf<Choices>>>,
+                    Mut<LinkPathEcnState<InstantOf<Choices>>>,
+                ]>,
+            ]];
+        }
+        $crate::__v1_send_loan! {
+            $q, $crate::kind::LinkPath<$choices, $parts>; $plan from SendRecoveryInputs;
+            ['a => Option<$crate::v1::sending::conditions_driver::SendRecoveryFields<'a, $choices, $parts>>]
+            |::nitori_driver::nitori_hetero::list_pat![factory, members], run| {
+                $crate::v1::sending::conditions_driver::with_send_recovery::<$choices, $parts, _>(factory, members, run)
             }
-        ] }
-    }
+        }
+        $($callback)+! { $($state)* => [] }
+    };
 }
 
 #[doc(hidden)]
@@ -369,17 +398,13 @@ macro_rules! __v1_evaluate_datagram {
                 phases
                     .congestion_deadline_changed(|mut r| r.fire(path.peer))
                     .expect("the live node must lend its congestion_deadline_changed reaction");
-                phases
-                    .congestion_changed(|mut r| r.fire(()))
-                    .expect("the live node must lend its congestion_changed reaction");
+                phases.congestion_changed(|mut r| r.fire(()));
             }
             if m.pmtu_changed {
                 phases
                     .pmtu_deadline_changed(|mut r| r.fire(()))
                     .expect("the live node must lend its pmtu_deadline_changed reaction");
-                phases
-                    .pmtu_concluded(|mut r| r.fire(()))
-                    .expect("the live node must lend its pmtu_concluded reaction");
+                phases.pmtu_concluded(|mut r| r.fire(()));
             }
         }
         Some(phases.pending_pmtu(|pending| {

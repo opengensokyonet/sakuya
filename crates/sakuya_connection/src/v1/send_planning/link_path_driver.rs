@@ -9,7 +9,7 @@ use nitori_driver::{
     capability::EachByPart,
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
-    need::{AtTarget, ExactlyOne, Mut, Need, OwnKey, Pos, Ref, View},
+    need::{AtTarget, ExactlyOne, Fire, Mut, Need, OwnKey, Pos, Ref, SequentialNeeds, View},
     react::{Reaction, ReactionPoint},
 };
 
@@ -17,7 +17,7 @@ use crate::{
     clock::{InstantOf, LinkIdOf},
     kind,
     part::DriverPart,
-    role::LinkPathRoleChanged,
+    role::{LinkPathRole, LinkPathRoleChanged},
     send_strategy::{
         DatagramLimits, LinkPathSendPlanner, Observe, PacketOverheads, PlannedDatagram,
         SendStrategy, SendStrategyTypes,
@@ -37,7 +37,7 @@ use super::{
 
 use super::{SendKeyLevels, link_path_packet_overheads};
 use crate::v1::recovery::projection::{ComponentInputs, ComponentProjection};
-use crate::v1::sending::planned_batch::{DescendantContentPhases, PlannerRolePhases};
+use crate::v1::sending::planned_batch::DescendantContentPhases;
 use crate::{
     feedback::FeedbackSummariesOf,
     v1::{
@@ -299,38 +299,48 @@ type PlannerRoleTypes<T, P, Q> = fn() -> (T, P, Q);
 /// Tell the planner that its link path's role changed.
 pub struct UpdatePlannerRole<T, P, Q>(PhantomData<PlannerRoleTypes<T, P, Q>>);
 
+#[nitori_driver::export_needs(export)]
 impl<T, P, Q> Reaction<LinkPathRoleChanged> for UpdatePlannerRole<T, P, Q>
 where
     T: Choices,
     P: 'static,
-    Q: ComponentProjection<Self>,
-    for<'a> Q::Loan<'a>: PlannerRolePhases<T, P>,
+    Q: 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     SendStrategyOf<T, P>: 'static,
     LinkPathSendPlannerOf<T, P>: 'static,
     Intents<T, P>: 'static,
 {
-    type Needs = ComponentInputs<Q, Self>;
+    type Needs = SequentialNeeds<
+        nitori_hetero::List![
+            nitori_hetero::List![
+                Mut<DriverLinkPathPlannerOf<T, P>>,
+                Ref<LinkPathRole<InstantOf<T>>>,
+                Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+            ],
+            Fire<SendIntentsUnfulfilled<T, P>>,
+        ],
+    >;
 
-    fn run<I: Pos>(mut needs: View<'_, Self::Needs, I>, _: ()) {
-        let ::nitori_hetero::list_pat![planner, role, core] = needs.fields();
-        let planner = planner
-            .0
-            .as_mut()
-            .expect("a live link path has its planner");
-        let role = role.kind();
-        if role == planner.role {
-            return;
-        }
-        planner.role = role;
-        let mut intents = Vec::new();
-        if let Some(strategy) = core.strategy_mut() {
-            let changed = planner.planner.role_changed(strategy, role, &mut intents);
-            planner.wake_if(changed);
-        }
-        planner.told_anew();
+    fn run<I: Pos>(needs: View<'_, Self::Needs, I>, _: ()) {
+        let (intents, notify) = needs.next(|::nitori_hetero::list_pat![planner, role, core]| {
+            let planner = planner
+                .0
+                .as_mut()
+                .expect("a live link path has its planner");
+            let role = role.kind();
+            let mut intents = Vec::new();
+            if role != planner.role {
+                planner.role = role;
+                if let Some(strategy) = core.strategy_mut() {
+                    let changed = planner.planner.role_changed(strategy, role, &mut intents);
+                    planner.wake_if(changed);
+                }
+                planner.told_anew();
+            }
+            intents
+        });
         if !intents.is_empty() {
-            needs.unfulfilled(&intents);
+            notify.next(|mut firing| firing.fire(&intents));
         }
     }
 }
@@ -341,6 +351,12 @@ where
 #[macro_export]
 macro_rules! __v1_bind_link_path_planner {
     ($plan:ident, $q:ty, $choices:ty, $parts:ty, $runner:ty) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            LinkPathPlannerEndInputs on Link: [List![
+                Mut<DriverLinkPathPlannerOf<Choices, Protocol>>,
+                Mut<SendStrategyCore<SendStrategyOf<Choices, Protocol>>>,
+            ]];
+        }
         struct $plan;
 
         impl ::nitori_driver::call::BindComponent<
@@ -372,21 +388,22 @@ macro_rules! __v1_bind_link_path_planner {
             ) -> Option<R> {
                 use ::nitori_driver::{
                     component::ComponentView,
-                    driver::{OperationView, ScopedOperation},
+                    driver::ScopedOperation,
+                    nitori_hetero::list_pat,
                 };
                 type Kind = $crate::kind::LinkPath<$choices, $parts>;
 
                 let mut unfulfilled = Vec::new();
-                let result = {
-                    let view = <$q as OperationView<Kind>>::view(root.reborrow(), at, context)?;
-                    f(ComponentView {
-                        state: view.planner,
+                let result = <LinkPathPlannerEndInputs as ScopedOperation<$q, Kind>>::lend(
+                    root.reborrow(), at, context,
+                    |list_pat![state, core]| f(ComponentView {
+                        state,
                         needs: $crate::v1::sending::planned_batch::PlannerEndFields {
-                            core: view.parent.parent.send_strategy,
+                            core,
                             unfulfilled: &mut unfulfilled,
                         },
-                    })
-                };
+                    }),
+                )?;
                 if !unfulfilled.is_empty() {
                     <$runner as ScopedOperation<$q, Kind>>::lend(root, at, context, |mut firing| {
                         firing.fire(&unfulfilled)

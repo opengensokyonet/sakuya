@@ -45,7 +45,7 @@ macro_rules! reset_bindings {
             DriverChoices,
             $choices,
             $parts,
-            borrow_v1_ack_losses
+            with_v1_loss_records
         );
         reset_loss_branches!(DriverChoices, $choices, $parts, $v1_position);
         sakuya_connection::__v1_bind_ack_operations!(
@@ -54,7 +54,7 @@ macro_rules! reset_bindings {
             $parts,
             v1::ack::driver::AckDelayExponentIndex<$parts>,
             delivered[V1FeedbackDispatch],
-            lost[borrow_v1_ack_losses],
+            lost[with_v1_loss_records],
             loss_time[FireLossTimeChanged],
             probe_timeout[FireProbeTimeoutInputsChanged],
             congestion_deadline[FireCongestionDeadlineChanged],

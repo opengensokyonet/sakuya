@@ -109,38 +109,30 @@ macro_rules! __v1_bind_recovery_feedback {
             type Plan = ReturnEndingLinkPlan;
         }
 
-        impl RecoveryFeedbackLoan<'_> {
-            fn borrow_records(
+        impl $crate::v1::recovery::projection::PacketLossLoans<$choices, $parts>
+            for RecoveryFeedbackLoan<'_>
+        {
+            type Report<'a> = V1LossFeedback<'a>;
+
+            fn with_loss_records<R>(
                 &mut self,
-            ) -> $crate::v1::recovery::projection::LossRecords<
-                '_,
-                $choices,
-                $parts,
-                impl $crate::v1::recovery::projection::PacketLossReport<$choices, $parts> + '_,
-            > {
+                consume: impl for<'a> FnOnce(
+                    &'a mut $crate::v1::recovery::projection::FeedbackJournals<$choices, $parts>,
+                    Self::Report<'a>,
+                ) -> R,
+            ) -> R {
                 use ::nitori_driver::driver::child_key_step;
                 type Root = $crate::kind::Connection<$choices, $parts>;
                 type Path = $crate::kind::LogicalPath<$choices, $parts>;
                 let path = child_key_step::<Root, Path, _>(self.at.route())
                     .expect("a recovery has a logical path");
-                $borrow(self.root.reborrow(), path.key, self.context)
+                $borrow(self.root.reborrow(), path.key, self.context, consume)
             }
         }
 
         impl $crate::v1::recovery::projection::ProbeDatagramPhases<$choices, $parts>
             for RecoveryFeedbackLoan<'_>
         {
-            fn records(
-                &mut self,
-            ) -> $crate::v1::recovery::projection::LossRecords<
-                '_,
-                $choices,
-                $parts,
-                impl $crate::v1::recovery::projection::PacketLossReport<$choices, $parts> + '_,
-            > {
-                self.borrow_records()
-            }
-
             fn with_pings<R>(
                 &mut self,
                 apply: impl FnOnce(&mut $crate::v1::send::PendingProbePings) -> R,
@@ -160,17 +152,6 @@ macro_rules! __v1_bind_recovery_feedback {
         impl $crate::v1::recovery::projection::TimedLossPhases<$choices, $parts>
             for RecoveryFeedbackLoan<'_>
         {
-            fn records(
-                &mut self,
-            ) -> $crate::v1::recovery::projection::LossRecords<
-                '_,
-                $choices,
-                $parts,
-                impl $crate::v1::recovery::projection::PacketLossReport<$choices, $parts> + '_,
-            > {
-                self.borrow_records()
-            }
-
             fn with_ecn<R>(
                 &mut self,
                 apply: impl FnOnce(
@@ -289,9 +270,9 @@ macro_rules! __v1_bind_recovery_feedback {
                 type Root = $crate::kind::Connection<$choices, $parts>;
                 type Path = $crate::kind::LogicalPath<$choices, $parts>;
                 let path = child_key_step::<Root, Path, _>(self.at.route())?;
-                $borrow(self.root.reborrow(), path.key, self.context)
-                    .report
-                    .report(contents);
+                $borrow(self.root.reborrow(), path.key, self.context, |_, mut report| {
+                    report.report(contents);
+                });
                 Some(())
             }
 

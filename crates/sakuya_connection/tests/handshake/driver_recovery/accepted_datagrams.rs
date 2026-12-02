@@ -43,22 +43,12 @@ const MTU: usize = 1200;
 
 pub(super) struct SendChoices;
 type Parts = DriverPartsOf<RecordingChoices, ProtocolParts, SendChoices>;
-macro_rules! send_test_operations {
-    (operations [$($callback:tt)+] ($($state:tt)*) ()) => {
-        $($callback)+! { $($state)* => [
-            scoped accept_test_datagrams [AcceptTestDatagrams] [AcceptTestDatagramsLoan<'a>] on [LinkNode] {
-                phases { run => [LinkPathSendWork] }
-            }
-        ] }
-    };
-}
-
 crate::native_composition::native_composition! {
     mod send_views [pub(in super::super)] for SendChoices, RecordingChoices, ProtocolParts, Parts;
     protocol_empty [watch::Part];
     shares [[crate::native_composition::empty_share]]
     content_empty [sakuya_connection::part::DriverPart<watch::Part, RecordingChoices, ProtocolParts>];
-    operations { [send_test_operations](), }
+    operations {}
 }
 use send_views::{LogicalPathView, RootView, RunLinkPathSend};
 
@@ -262,24 +252,21 @@ fn a_partial_send_receipt_records_only_the_accepted_initial_datagram() {
     let accept = |driver: &mut Driver<SendChoices>, batch: &mut Batch, at| {
         advance_to(at);
         driver
-            .operate_named()
-            .accept_test_datagrams(&link_path, |mut phases| {
-                phases.run(|mut work| {
-                    sakuya_connection::__v1_accept_datagrams!(
-                        &mut work,
-                        batch,
-                        SendAcceptance {
-                            count: NonZeroUsize::MIN,
-                            at
-                        },
-                        at,
-                        Some(MTU),
-                        RecordingChoices,
-                        ProtocolParts,
-                        (),
-                        ()
-                    );
-                });
+            .run_scoped::<LinkNode, RunLinkPathSend, _>(&link_path, |mut work| {
+                sakuya_connection::__v1_accept_datagrams!(
+                    &mut work,
+                    batch,
+                    SendAcceptance {
+                        count: NonZeroUsize::MIN,
+                        at
+                    },
+                    at,
+                    Some(MTU),
+                    RecordingChoices,
+                    ProtocolParts,
+                    (),
+                    ()
+                );
             })
             .unwrap()
             .unwrap();

@@ -9,7 +9,7 @@ use sakuya_recovery_v1::{
 
 use crate::{
     clock::InstantOf,
-    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback},
+    feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     share::LogicalPathKeys,
     v1::{
         Choices, OwnZeroRttKeysOf,
@@ -17,8 +17,10 @@ use crate::{
         keys::{HandshakeKeys, InitialKeys, OneRttKeys},
         pto::driver::RecoveryThresholds,
         recovery::{
-            LinkPathCongestionState, PmtuOf, RttOf, driver::RecoveryRtt,
-            feedback_driver::FeedbackPlans, pmtu_driver::RecoveryPmtu,
+            LinkPathCongestionState, PmtuOf, RttOf,
+            driver::RecoveryRtt,
+            feedback_driver::{LostPacketContents, PacketLossReport},
+            pmtu_driver::RecoveryPmtu,
             timeout_driver::RecoveryPeerLimits,
         },
         send_planning::SendKeyLevels,
@@ -67,9 +69,8 @@ where
     )
 }
 
-pub struct GiveUpDatagrams<'a, T: Choices, P: LogicalPathKeys + FeedbackSummariesOf, Q, I: Pos>
+pub struct GiveUpDatagrams<'a, T: Choices, P: LogicalPathKeys + FeedbackSummariesOf, Report>
 where
-    Q: FeedbackPlans<FrameFeedback, T, P>,
     FeedbackSummaryOf<T, P>: 'static,
 {
     pub rejection: &'a ZeroRttRejection,
@@ -77,7 +78,7 @@ where
     pub thresholds: &'a RecoveryThresholds,
     pub rtt: Option<&'a RecoveryRtt<RttOf<T, P>>>,
     pub journals: &'a mut PathSendJournalsOf<T, P>,
-    pub feedback: View<'a, <Q as FeedbackPlans<FrameFeedback, T, P>>::Needs, I>,
+    pub feedback: Report,
 }
 
 pub struct UnsentDatagrams<S> {
@@ -88,16 +89,16 @@ pub struct UnsentDatagrams<S> {
 
 /// Retain the records of unaccepted packets and return each summary in
 /// packet order through its protocol part's static feedback branch.
-pub fn give_up_datagrams<T, P, Q, S, I: Pos>(
-    mut fields: GiveUpDatagrams<'_, T, P, Q, I>,
+pub fn give_up_datagrams<T, P, Report, S>(
+    mut fields: GiveUpDatagrams<'_, T, P, Report>,
     datagrams: impl IntoIterator<Item = PendingDatagram<T, P, S>>,
     now: InstantOf<T>,
 ) -> UnsentDatagrams<S>
 where
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + 'static,
-    Q: FeedbackPlans<FrameFeedback, T, P>,
     FeedbackSummaryOf<T, P>: 'static,
+    Report: PacketLossReport<T, P>,
 {
     let peer = fields.peer;
     let estimate = fields.rtt.map(|rtt| rtt.0.estimate());
@@ -114,13 +115,11 @@ where
         retain_until,
         fields.rejection.is_rejected(),
         |space, summaries| {
-            for summary in summaries {
-                Q::dispatch::<I>(
-                    &mut fields.feedback,
-                    SummaryFeedback::Lost(summary).into_run(),
-                    (now, space),
-                );
-            }
+            fields.feedback.report(LostPacketContents {
+                at: now,
+                space,
+                summaries,
+            })
         },
     );
     UnsentDatagrams {
@@ -151,17 +150,13 @@ pub fn settle_unsent_probes<T: Choices, P: LogicalPathKeys>(
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_give_up_datagrams {
-    ($phases:expr,$datagrams:expr,$now:expr,$ceiling:expr,$choices:ty,$parts:ty,$q:ty,$sent:ty) => {{
+    ($phases:expr,$datagrams:expr,$now:expr,$ceiling:expr,$choices:ty,$parts:ty,$sent:ty) => {{
         let phases = &mut *$phases;
         // The active send batch retains the link path's logical parent.
         let unsent = phases.give_up_fields(|fields| {
-            $crate::v1::sending::give_up_driver::give_up_datagrams::<
-                $choices,
-                $parts,
-                $q,
-                $sent,
-                ::nitori_driver::need::EmptyPos,
-            >(fields, $datagrams, $now)
+            $crate::v1::sending::give_up_driver::give_up_datagrams::<$choices, $parts, _, $sent>(
+                fields, $datagrams, $now,
+            )
         });
         // Notify recovery only when it was present for settlement in this batch.
         if !unsent.probes.is_empty()
@@ -172,9 +167,7 @@ macro_rules! __v1_give_up_datagrams {
             phases
                 .pmtu_deadline_changed(|mut r| r.fire(()))
                 .expect("the live node must lend its pmtu_deadline_changed reaction");
-            phases
-                .pmtu_concluded(|mut r| r.fire(()))
-                .expect("the live node must lend its pmtu_concluded reaction");
+            phases.pmtu_concluded(|mut r| r.fire(()));
         }
         if !unsent.removed.is_empty()
             && phases
@@ -193,9 +186,7 @@ macro_rules! __v1_give_up_datagrams {
             phases
                 .congestion_deadline_changed(|mut r| r.fire(unsent.peer.max_udp_payload))
                 .expect("the live node must lend its congestion_deadline_changed reaction");
-            phases
-                .congestion_changed(|mut r| r.fire(()))
-                .expect("the live node must lend its congestion_changed reaction");
+            phases.congestion_changed(|mut r| r.fire(()));
         }
     }};
 }

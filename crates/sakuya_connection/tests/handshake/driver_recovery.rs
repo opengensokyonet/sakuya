@@ -278,9 +278,6 @@ macro_rules! recovery_operations {
                 scoped receive_path_validation [ReceivePathValidation] [ReceivePathValidationLoan<'a>] on [Path] {
                     phases { run => [ReceivePathValidationFrames] }
                 }
-                scoped evaluate_datagram [TestDatagramConditions] [TestDatagramConditionsLoan<'a>] on [LinkNode] {
-                    phases { run => [LinkPathSendWork] }
-                }
                 scoped [BorrowEarlyDataSeed] [
                     (&'a mut v1::keys::ZeroRttReceiving<RingBackend, Duration>, &'a mut v1::idle::IdleTimeout<Duration>)
                 ] on [Root] {

@@ -79,9 +79,6 @@ macro_rules! client_operations {
     (operations [$($callback:tt)+] ($($state:tt)*) ()) => {
         $($callback)+! {
             $($state)* => [
-                scoped inspect_send [InspectSend] [InspectSendLoan<'a>] on [LinkNode] {
-                    phases { work => [LinkPathSendWork], }
-                }
                 scoped write_close [WriteTestClose] [WriteTestCloseLoan<'a>] on [Root] {
                     phases {
                         record => [HandshakeCloseRecord],
@@ -286,67 +283,61 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
     assert_eq!(driver.operate(&layer, |_| ()), Ok(None));
 
     let limits = driver
-        .operate_named()
-        .inspect_send(&link_path, |mut phases| {
-            phases.work(|mut work| sakuya_connection::__v1_evaluate_datagram!(&mut work, ms(0)))
+        .run_scoped::<LinkNode, views::RunLinkPathSend, _>(&link_path, |mut work| {
+            sakuya_connection::__v1_evaluate_datagram!(&mut work, ms(0))
         })
         .unwrap()
         .unwrap()
         .expect("the initial link still has an entry")
         .limits;
     driver
-        .operate_named()
-        .inspect_send(&link_path, |mut phases| {
-            phases.work(|mut work| {
-                let max_len =
-                    limits.capacity_for(sakuya_wire_v1::frame::write::FlightClass::AckOnly);
-                let (_, overheads) = work.header_sizes(|header| {
-                    path_packet_overheads::<ClientChoices, ProtocolParts, EmptyPos>(header, max_len)
-                });
-                assert!(overheads.initial.is_some());
-                assert!(overheads.expands_every_initial);
-                assert!(overheads.handshake.is_none());
-                work.plan_fields(|fields| {
-                    let writer = fields.writer;
-                    let nitori_hetero::list_pat![journals, acks, _, _, _] = &writer.ack;
-                    let contents = nitori_hetero::list![
-                        &**acks,
-                        &**journals,
-                        &*writer.crypto,
-                        &*writer.own,
-                        &*writer.tokens,
-                        &*writer.ids,
-                        &*writer.probe_pings,
-                        &*writer.response,
-                        &*writer.pmtu_probe,
-                        &*writer.validation,
-                        fields.close
-                    ];
-                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-                    let Poll::Ready(PlannedDatagram::Fill(plan)) =
-                        poll_datagram_plan::<ClientChoices, ProtocolParts, ClientHelloChoices>(
-                            fields.planner,
-                            fields.core,
-                            writer.publisher,
-                            contents,
-                            limits,
-                            overheads,
-                            &mut cx,
-                        )
-                    else {
-                        panic!("ClientHello should make an Initial datagram ready");
-                    };
-                    let first = plan.leading_content().expect("the plan has a first frame");
-                    assert_eq!(first.packet, PlannedPacketKind::Initial);
-                    type Types = SendTypes<ClientChoices, ProtocolParts>;
-                    let crypto =
-                        Sum2::V0(
-                            <v1::send::SendIntents as Alternative<CryptoIntent, _>>::inject(
-                                CryptoIntent::new(CryptoLevel::Initial, VarInt::ZERO),
-                            ),
-                        );
-                    assert!(first.source == Types::frame_source(&crypto));
-                });
+        .run_scoped::<LinkNode, views::RunLinkPathSend, _>(&link_path, |mut work| {
+            let max_len = limits.capacity_for(sakuya_wire_v1::frame::write::FlightClass::AckOnly);
+            let (_, overheads) = work.header_sizes(|header| {
+                path_packet_overheads::<ClientChoices, ProtocolParts, EmptyPos>(header, max_len)
+            });
+            assert!(overheads.initial.is_some());
+            assert!(overheads.expands_every_initial);
+            assert!(overheads.handshake.is_none());
+            work.plan_fields(|fields| {
+                let writer = fields.writer;
+                let nitori_hetero::list_pat![journals, acks, _, _, _] = &writer.ack;
+                let contents = nitori_hetero::list![
+                    &**acks,
+                    &**journals,
+                    &*writer.crypto,
+                    &*writer.own,
+                    &*writer.tokens,
+                    &*writer.ids,
+                    &*writer.probe_pings,
+                    &*writer.response,
+                    &*writer.pmtu_probe,
+                    &*writer.validation,
+                    fields.close
+                ];
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                let Poll::Ready(PlannedDatagram::Fill(plan)) =
+                    poll_datagram_plan::<ClientChoices, ProtocolParts, ClientHelloChoices>(
+                        fields.planner,
+                        fields.core,
+                        writer.publisher,
+                        contents,
+                        limits,
+                        overheads,
+                        &mut cx,
+                    )
+                else {
+                    panic!("ClientHello should make an Initial datagram ready");
+                };
+                let first = plan.leading_content().expect("the plan has a first frame");
+                assert_eq!(first.packet, PlannedPacketKind::Initial);
+                type Types = SendTypes<ClientChoices, ProtocolParts>;
+                let crypto = Sum2::V0(
+                    <v1::send::SendIntents as Alternative<CryptoIntent, _>>::inject(
+                        CryptoIntent::new(CryptoLevel::Initial, VarInt::ZERO),
+                    ),
+                );
+                assert!(first.source == Types::frame_source(&crypto));
             });
         })
         .unwrap()
@@ -576,20 +567,15 @@ fn a_closing_client_link_seals_one_initial_datagram() {
     let mut batch = Batch::new(core::num::NonZeroUsize::MIN);
     let poll_close = |driver: &mut Driver<ClientHelloChoices>, batch: &mut Batch| {
         driver
-            .operate_named()
-            .inspect_send(&link_path, |mut phases| {
-                phases.work(|mut work| {
-                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-                    let filled = work.amplify(|fields| {
-                        poll_close_copies::<ClientChoices, ProtocolParts, ()>(
-                            fields, batch, &mut cx,
-                        )
-                    });
-                    if filled.credit_changed {
-                        work.amplification_credit_changed(|mut firing| firing.fire(()));
-                    }
-                    filled.ready
-                })
+            .run_scoped::<LinkNode, views::RunLinkPathSend, _>(&link_path, |mut work| {
+                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                let filled = work.amplify(|fields| {
+                    poll_close_copies::<ClientChoices, ProtocolParts, ()>(fields, batch, &mut cx)
+                });
+                if filled.credit_changed {
+                    work.amplification_credit_changed(|mut firing| firing.fire(()));
+                }
+                filled.ready
             })
             .unwrap()
             .unwrap()

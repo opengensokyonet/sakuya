@@ -44,7 +44,7 @@ use crate::{
         pmtu_probe::PendingPmtuProbe,
         recovery::{
             CongestionPartOf, LinkPathCongestionState, OthersOf, RecoveryFactoryOf,
-            congestion_driver::lend_congestion, timeout_driver::RecoveryPeerLimits,
+            timeout_driver::RecoveryPeerLimits,
         },
         send::{PendingProbePings, SendTypes},
         spaces::DEFAULT_MAX_ACK_DELAY,
@@ -238,10 +238,7 @@ where
     let state = packet_state::<T, P, EmptyPos>(state, scid, token);
     let (result, charged) = if let Some(recovery) = recovery {
         let super::conditions_driver::SendRecoveryFields {
-            factory,
-            path,
-            over,
-            mut members,
+            mut congestion,
             state: recovery,
         } = recovery;
         let super::conditions_driver::SendRecoveryState {
@@ -256,50 +253,49 @@ where
             0,
         );
         let before = flight.bytes_in_flight();
-        let sealed =
-            lend_congestion::<T, P, _>(factory, &path, &over, &mut members, |mut control| {
-                let marking = ecn.marking(
-                    &mut control,
-                    room.link.may_mark_ecn() && role == LinkPathRoleKind::Active,
-                    hold_ecn,
+        let sealed = congestion.lend(|mut control| {
+            let marking = ecn.marking(
+                &mut control,
+                room.link.may_mark_ecn() && role == LinkPathRoleKind::Active,
+                hold_ecn,
+                at,
+                estimate,
+                pto,
+            );
+            let writer = batch.start_observed_datagram(
+                at,
+                datagram.chosen.connection_id(),
+                <T::Side as CommonSide>::ROLE,
+                scid.length(),
+                datagram.max_len,
+                datagram.in_flight_room,
+                datagram.probe,
+                marking,
+                flight,
+                &mut control,
+                amplification,
+                PacketSent {
+                    sink: events,
                     at,
-                    estimate,
-                    pto,
-                );
-                let writer = batch.start_observed_datagram(
-                    at,
-                    datagram.chosen.connection_id(),
-                    <T::Side as CommonSide>::ROLE,
-                    scid.length(),
-                    datagram.max_len,
-                    datagram.in_flight_room,
-                    datagram.probe,
-                    marking,
-                    flight,
-                    &mut control,
-                    amplification,
-                    PacketSent {
-                        sink: events,
-                        at,
-                        list: core::marker::PhantomData,
-                    },
-                );
-                let sealed = seal::<T, P, _, _, _, Q, Padding>(
-                    writer,
-                    state,
-                    plan,
-                    sources,
-                    room.overheads,
-                    datagram.pmtu_probe,
-                );
-                if sealed.size.is_some() {
-                    ecn.on_datagram_sealed(marking, sealed.packets);
-                    if let Some(size) = datagram.pmtu_probe {
-                        flight.on_pmtu_probe_sealed(size);
-                    }
+                    list: core::marker::PhantomData,
+                },
+            );
+            let sealed = seal::<T, P, _, _, _, Q, Padding>(
+                writer,
+                state,
+                plan,
+                sources,
+                room.overheads,
+                datagram.pmtu_probe,
+            );
+            if sealed.size.is_some() {
+                ecn.on_datagram_sealed(marking, sealed.packets);
+                if let Some(size) = datagram.pmtu_probe {
+                    flight.on_pmtu_probe_sealed(size);
                 }
-                sealed
-            });
+            }
+            sealed
+        });
         (sealed, flight.bytes_in_flight() != before)
     } else if role == LinkPathRoleKind::Candidate {
         let mut flight = LinkPathCongestionState::new();
@@ -513,7 +509,7 @@ macro_rules! __v1_report_filled_datagram {
                     report.identity.used(ids, registrar, len)
                 },
             );
-            phases.connection_id_deadlines_changed(|mut r| r.fire(()));
+            phases.connection_id_deadlines_changed();
             if changed || report.writes.retire_connection_id() {
                 phases
                     .destination_connection_ids_changed(|mut r| r.fire(()))
@@ -591,51 +587,6 @@ macro_rules! __v1_report_filled_datagram {
         }
         report.blocked
     }};
-}
-
-pub type DatagramIdentityFields<'a, T> = nitori_hetero::List![
-    &'a mut ConnectionIdsOf<T>,
-    &'a mut LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>
-];
-pub type InitialDiscardFields<'a, T, P> = nitori_hetero::List![
-    &'a mut crate::v1::keys::InitialKeys<
-        <T as crate::v1::state_choices::StateMakerChoices>::Crypto,
-    >,
-    &'a mut CryptoSender<CryptoSendBufferOf<T>>,
-    &'a mut ConnectionEventSink<EventsOf<T, P>>
-];
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_send_report_fields {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty,$choices:ty,$parts:ty,$ids:ident,$pings:ident,$validation:ident,$discard:ident)) => {
-        $($callback)+! { $($state)* => [
-            scoped [$ids] [$crate::v1::sending::fill_datagram_driver::DatagramIdentityFields<'a,$choices>]
-                on [$crate::kind::LinkPath<$choices,$parts>] {
-                |root,at,context| {
-                    let view=<$q as ::nitori_driver::driver::OperationView<$crate::kind::LinkPath<$choices,$parts>>>::view(root,at,context)?;
-                    Some(::nitori_driver::nitori_hetero::list![view.parent.connection_ids,view.reset_token_registrar])
-                }
-            }
-            scoped [$pings] [&'a mut $crate::v1::send::PendingProbePings] on [$crate::kind::LinkPath<$choices,$parts>]{
-                |root,at,context| {
-                    Some(<$q as ::nitori_driver::driver::OperationView<$crate::kind::LinkPath<$choices,$parts>>>::view(root,at,context)?.pending_probe_pings)
-                }
-            }
-            scoped [$validation] [&'a mut $crate::v1::path_validation::PathValidationOf<$choices>] on [$crate::kind::LinkPath<$choices,$parts>]{
-                |root,at,context| {
-                    Some(<$q as ::nitori_driver::driver::OperationView<$crate::kind::LinkPath<$choices,$parts>>>::view(root,at,context)?.path_validation)
-                }
-            }
-            scoped [$discard] [$crate::v1::sending::fill_datagram_driver::InitialDiscardFields<'a,$choices,$parts>]
-                on [$crate::kind::LinkPath<$choices,$parts>]{
-                |root,_at,_context| {
-                    let root = root.into_parts();
-                    Some(::nitori_driver::nitori_hetero::list![&mut root.data.initial_keys,&mut root.data.crypto_sender,&mut root.data.events])
-                }
-            }
-        ] }
-    };
 }
 
 /// Lend a reaction runner on the root, the logical path, the corresponding

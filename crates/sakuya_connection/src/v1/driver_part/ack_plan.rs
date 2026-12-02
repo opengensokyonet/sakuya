@@ -185,6 +185,20 @@ macro_rules! __v1_bind_ack_operations {
             }
         }
 
+        impl $crate::v1::recovery::projection::PacketLossLoans<$choices, $parts> for AckLoan<'_> {
+            type Report<'a> = V1LossFeedback<'a>;
+
+            fn with_loss_records<R>(
+                &mut self,
+                consume: impl for<'a> FnOnce(
+                    &'a mut $crate::v1::recovery::projection::FeedbackJournals<$choices, $parts>,
+                    Self::Report<'a>,
+                ) -> R,
+            ) -> R {
+                $lost(self.root.reborrow(), &self.path, self.context, consume)
+            }
+        }
+
         impl $crate::v1::ack::driver::AckPhases<$choices, $parts, $q> for AckLoan<'_> {
             type Recovery<'a> = AckRecoveryLoan<'a>;
 
@@ -240,12 +254,6 @@ macro_rules! __v1_bind_ack_operations {
                     $crate::v1::ack::driver::AckFeedback<$choices, $parts, $q>,
                 >>::bind(self.root.reborrow(), &at, self.context, report)
                     .expect("the resolved ACK path lends its frame feedback")
-            }
-
-            fn lost(&mut self) -> $crate::v1::recovery::projection::LossRecords<
-                '_, $choices, $parts, impl $crate::v1::recovery::projection::PacketLossReport<$choices, $parts> + '_,
-            > {
-                $lost(self.root.reborrow(), &self.path, self.context)
             }
 
             fn settle_lost_sizes(
@@ -428,8 +436,44 @@ macro_rules! __v1_bind_ack_loss_report {
         );
     };
     ($q:ty, $choices:ty, $parts:ty; feedback [$branches:ty];
-        extra [$($field:ident: $field_ty:ty => $column:ident),* $(,)?]
+        extra [$($owner:ty => $field:ident: $field_ty:ty => $column:ident),* $(,)?]
     ) => {
+        $crate::__v1_bind_ack_loss_report! {
+            @declare $q, $choices, $parts; [$branches];
+            [$($owner => $field : $field_ty => $column),*];
+            [
+                Mut<PathSendJournalsOf<Choices, Protocol>>,
+                Mut<PathReceiveJournals<InstantOf<Choices>>>, Mut<ConnectionIdsOf<Choices>>,
+                Mut<<SideChoice as Side>::Own>, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                Mut<<SideChoice as StateSide>::NewTokens>,
+                Mut<PathAckObligationsOf<Choices>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<PathAckObligationsOf<Choices>>,
+                Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>,
+                Under<HandshakeConfirmation, List![
+                    Mut<DriverStreamSetOf<Choices, Protocol>>, $(Mut<$field_ty>),*
+                ]>,
+                Under<HandshakeConfirmation, List![
+                    OwnAddress<KeyAddress<Root, Link>>,
+                    Mut<DriverLinkPathPlannerOf<Choices, Protocol>>,
+                ]>,
+            ]
+        }
+    };
+    (@declare $q:ty, $choices:ty, $parts:ty; [$branches:ty];
+        [$($owner:ty => $field:ident: $field_ty:ty => $column:ident),*];
+        [$($common:tt)*]
+    ) => {
+        $crate::__v1_bind_path_inputs! { @parts $q, $choices, $parts;
+            [$($owner => [Established: [$column: $field_ty]]),*];
+            LostFrameInputs on Path: [List![$($common)*]];
+            UnsentFrameInputs on Link: [List![
+                $($common)*
+                Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
+                Under<PathValidationOf<Choices>, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>>,
+            ]];
+        }
+
         /// Feedback fields lent alongside their logical path's send journal.
         #[doc(hidden)]
         pub struct V1LossFeedback<'a> {
@@ -443,27 +487,21 @@ macro_rules! __v1_bind_ack_loss_report {
             planners: Vec<(bool, &'a mut $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>)>,
         }
 
-        /// The composition's feedback program for a journal lent in place.
-        #[doc(hidden)]
-        pub struct InPlaceV1Feedback;
-
-        impl ::nitori_driver::need::Need for InPlaceV1Feedback {
-            type View<'a, I: ::nitori_driver::need::Pos> = V1LossFeedback<'a>;
-        }
-
-        impl $crate::v1::recovery::FeedbackPlans<$crate::feedback::FrameFeedback, $choices, $parts>
-            for InPlaceV1Feedback
-        {
-            type Needs = Self;
-            type Branches = $branches;
-
-            fn dispatch<I: ::nitori_driver::need::Pos>(
-                loan: &mut ::nitori_driver::need::View<'_, Self::Needs, I>,
-                feedback: $crate::feedback::FeedbackRunOf<'_, $crate::feedback::FeedbackSummaryOf<$choices, $parts>>,
-                (_, space): ($crate::clock::InstantOf<$choices>, ::sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind),
+        impl $crate::v1::recovery::projection::PacketLossReport<$choices, $parts> for V1LossFeedback<'_> {
+            fn report(
+                &mut self,
+                contents: $crate::v1::recovery::LostPacketContents<
+                    '_, $crate::clock::InstantOf<$choices>,
+                    $crate::feedback::FeedbackSummaryOf<$choices, $parts>,
+                >,
             ) {
-                use ::nitori_driver::capability::DispatchByPart;
-                Self::Branches::dispatch(loan, feedback, space);
+                use ::nitori_driver::capability::{BranchParts, DispatchByPart};
+                type Branches = $branches;
+                fn check_branches<B: BranchParts<Parts = $parts>>() {}
+                const _: fn() = check_branches::<Branches>;
+                for summary in contents.summaries {
+                    Branches::dispatch(self, $crate::feedback::SummaryFeedback::Lost(summary).into_run(), contents.space);
+                }
             }
         }
 
@@ -533,22 +571,9 @@ macro_rules! __v1_bind_ack_loss_report {
             }
         }
 
-        fn borrow_v1_loss_fields<'a>(
-            root: ::nitori_driver::call::RootMut<'a, $q>,
-            path: &$crate::share::PathKey<$parts>,
-            over: Option<&$crate::clock::LinkIdOf<$choices>>,
-        ) -> Option<$crate::v1::sending::give_up_driver::GiveUpDatagrams<
-            'a, $choices, $parts, InPlaceV1Feedback, ::nitori_driver::need::EmptyPos,
-        >> {
-            use ::nitori_driver::{
-                capability::ContributionOf,
-                driver::{check_reactions, waker_source},
-                nitori_hetero::{List, list_pat},
-                            };
-            use $crate::v1::{
-                feedback::{ReturnV1FrameFeedback, V1AckFeedbackFields, V1FeedbackFields, V1StreamFeedbackFields},
-                operations::WakeLinkPlanners,
-            };
+        const _: fn() = || {
+            use ::nitori_driver::{capability::ContributionOf, driver::check_reactions, nitori_hetero::List};
+            use $crate::v1::{feedback::ReturnV1FrameFeedback, operations::WakeLinkPlanners};
             type Family = $crate::feedback::FrameFeedback;
             type Owner = $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>;
             type Root = $crate::kind::Connection<$choices, $parts>;
@@ -559,118 +584,97 @@ macro_rules! __v1_bind_ack_loss_report {
                 List![WakeLinkPlanners<$choices, $parts>]>();
             check_reactions::<$q, Root, $crate::v1::component_events::SendIntentsChanged,
                 List![WakeLinkPlanners<$choices, $parts>]>();
+        };
 
-            let root = root.into_parts();
-            let list_pat![established, _, paths] = root.children.into_mut();
-            let mut planners = Vec::new();
-            let mut own_path = None;
-            let mut rtt = None;
-            let mut over_found = over.is_none();
-            for (key, node) in paths.iter_mut() {
-                let selected = key == path;
-                if selected {
-                    let waker = waker_source(&node).component(&node.data.ack_obligations);
-                    own_path = Some((node.data, waker));
-                }
-                let list_pat![links] = node.children.into_mut();
-                for (over_key, link) in links.iter_mut() {
-                    if selected && over == Some(over_key) {
-                        let list_pat![recovery] = link.children.into_read();
-                        rtt = recovery.as_ref().map(|recovery| &recovery.data.rtt);
-                        over_found = true;
-                    }
-                    planners.push((selected, &mut link.data.planner));
-                }
-            }
-            if !over_found {
-                return None;
-            }
-            let (data, waker) = own_path?;
-            let state = root.data;
-            $(let mut $field = None;)*
-            let streams = established.as_mut().map(|layer| {
-                $($field = Some(&mut layer.data.$column);)*
-                V1StreamFeedbackFields {
-                    set: &mut layer.data.stream_set,
-                    publisher: &mut state.send_strategy_publisher,
-                }
-            });
-            let feedback = V1LossFeedback {
-                sources: V1FeedbackFields {
-                    journals: &mut data.receive_journals,
-                    connection_ids: &mut data.connection_ids,
-                    side: &mut state.side_state,
-                    crypto: &mut state.crypto_sender,
-                    tokens: &mut state.new_tokens,
-                },
-                ack: V1AckFeedbackFields {
-                    obligations: &mut data.ack_obligations,
-                    timers: &mut state.timers,
-                    waker,
-                },
-                streams,
-                $($field,)*
-                planners,
-            };
-            Some($crate::v1::sending::give_up_driver::GiveUpDatagrams {
-                rejection: &data.zero_rtt_rejection,
-                peer: state.recovery_peer_limits,
-                thresholds: &state.recovery_thresholds,
-                rtt,
-                journals: &mut data.send_journals,
-                feedback,
-            })
-        }
-
-        fn borrow_v1_ack_losses<'a>(
-            root: ::nitori_driver::call::RootMut<'a, $q>,
+        fn with_v1_loss_records<R>(
+            root: ::nitori_driver::call::RootMut<'_, $q>,
             path: &$crate::share::PathKey<$parts>,
-            _context: &mut ::nitori_driver::call::ContextOf<$q>,
-        ) -> $crate::v1::recovery::projection::LossRecords<
-            'a, $choices, $parts, impl $crate::v1::recovery::projection::PacketLossReport<$choices, $parts> + 'a,
-        > {
-            use ::nitori_driver::need::EmptyPos;
-            use $crate::{
-                feedback::SummaryFeedback,
-                v1::recovery::{FeedbackPlans, LostPacketContents},
-            };
-            // ACK, timed loss, probe and link ending retain this live logical
-            // path throughout their batch, including while its journal is lent.
-            let fields = borrow_v1_loss_fields(root, path, None)
-                .expect("the live logical path lends its packet loss report");
-            let mut feedback = fields.feedback;
-            $crate::v1::recovery::projection::LossRecords {
-                journals: fields.journals,
-                report: move |LostPacketContents { at, space, summaries }: LostPacketContents<
-                    '_, $crate::clock::InstantOf<$choices>, $crate::feedback::FeedbackSummaryOf<$choices, $parts>,
-                >| {
-                    for summary in summaries {
-                        InPlaceV1Feedback::dispatch::<EmptyPos>(
-                            &mut feedback, SummaryFeedback::Lost(summary).into_run(), (at, space),
-                        );
-                    }
-                },
-            }
-        }
-
-        fn borrow_v1_give_up<'a>(
-            root: ::nitori_driver::call::RootMut<'a, $q>,
-            at: &::nitori_driver::structure::KeyAddress<
-                ::nitori_driver::call::RootOf<$q>, $crate::kind::LinkPath<$choices, $parts>,
-            >,
-            _context: &mut ::nitori_driver::call::ContextOf<$q>,
-        ) -> Option<$crate::v1::sending::give_up_driver::GiveUpDatagrams<
-            'a, $choices, $parts, InPlaceV1Feedback, ::nitori_driver::need::EmptyPos,
-        >> {
-            use ::nitori_driver::driver::child_key_step;
+            context: &mut ::nitori_driver::call::ContextOf<$q>,
+            consume: impl for<'a> FnOnce(
+                &'a mut $crate::v1::recovery::projection::FeedbackJournals<$choices, $parts>,
+                V1LossFeedback<'a>,
+            ) -> R,
+        ) -> R {
+            use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::list_pat, structure::KeyAddress};
             type Root = $crate::kind::Connection<$choices, $parts>;
             type Path = $crate::kind::LogicalPath<$choices, $parts>;
-            type Link = $crate::kind::LinkPath<$choices, $parts>;
-            let path = child_key_step::<Root, Path, _>(at.route())?;
-            let over = child_key_step::<Path, Link, _>(path.below)?.key;
-            borrow_v1_loss_fields(root, path.key, Some(over))
+            let at = KeyAddress::<Root, Root>::child::<Path, _>(path.clone());
+            let result = <LostFrameInputs as ScopedOperation<$q, Path>>::lend(
+                root, &at, context,
+                |list_pat![journals, receive, ids, side, crypto, tokens, obligations, timers, waker, publisher, layer, mut planners]| {
+                    let feedback = $crate::__v1_bind_ack_loss_report! {
+                        @fields $choices, $parts; [path, receive, ids, side, crypto, tokens,
+                            obligations, timers, waker, publisher, layer, planners]; [$($field),*]
+                    };
+                    consume(journals, feedback)
+                },
+            );
+            expect_live_plan::<Path, LostFrameInputs, _>(result, "loss feedback")
+        }
+
+        struct GiveUpV1Datagrams;
+        impl ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LinkPath<$choices, $parts>> for GiveUpV1Datagrams {
+            type View<'a> = $crate::v1::sending::give_up_driver::GiveUpDatagrams<'a, $choices, $parts, V1LossFeedback<'a>>;
+
+            fn lend<R>(
+                root: ::nitori_driver::call::RootMut<'_, $q>,
+                at: &::nitori_driver::structure::KeyAddress<
+                    ::nitori_driver::call::RootOf<$q>, $crate::kind::LinkPath<$choices, $parts>,
+                >,
+                context: &mut ::nitori_driver::call::ContextOf<$q>,
+                consume: impl for<'a> FnOnce(Self::View<'a>) -> R,
+            ) -> Option<R> {
+                use ::nitori_driver::{driver::{ScopedOperation, child_key_step}, nitori_hetero::list_pat};
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                type Link = $crate::kind::LinkPath<$choices, $parts>;
+                let path = child_key_step::<Root, Path, _>(at.route())?.key;
+                <UnsentFrameInputs as ScopedOperation<$q, Link>>::lend(
+                    root, at, context,
+                    |list_pat![journals, receive, ids, side, crypto, tokens, obligations, timers, waker,
+                        publisher, layer, mut planners, rejection, peer, thresholds, rtt]| {
+                        let feedback = $crate::__v1_bind_ack_loss_report! {
+                            @fields $choices, $parts; [path, receive, ids, side, crypto, tokens,
+                                obligations, timers, waker, publisher, layer, planners]; [$($field),*]
+                        };
+                        consume($crate::v1::sending::give_up_driver::GiveUpDatagrams {
+                            rejection, peer: *peer, thresholds, rtt, journals, feedback,
+                        })
+                    },
+                )
+            }
+        }
+
+        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::LinkPath<$choices, $parts>> for GiveUpV1Datagrams {
+            const DEPTH: usize = 0;
         }
     };
+    (@fields $choices:ty, $parts:ty; [$path:ident, $receive:ident, $ids:ident, $side:ident, $crypto:ident,
+        $tokens:ident, $obligations:ident, $timers:ident, $waker:ident, $publisher:ident, $layer:ident, $planners:ident];
+        [$($field:ident),*]
+    ) => {{
+        use ::nitori_driver::{driver::child_key_step, nitori_hetero::list_pat};
+        use $crate::v1::feedback::{V1AckFeedbackFields, V1FeedbackFields, V1StreamFeedbackFields};
+        type Root = $crate::kind::Connection<$choices, $parts>;
+        type Path = $crate::kind::LogicalPath<$choices, $parts>;
+        let (streams, $($field,)*) = match $layer {
+            Some(list_pat![set, $($field),*]) => (Some(V1StreamFeedbackFields { set, publisher: $publisher }), $(Some($field),)*),
+            None => (None, $($crate::__v1_bind_ack_loss_report!(@none $field),)*),
+        };
+        V1LossFeedback {
+            sources: V1FeedbackFields { journals: $receive, connection_ids: $ids, side: $side,
+                crypto: $crypto, tokens: $tokens },
+            ack: V1AckFeedbackFields { obligations: $obligations, timers: $timers, waker: $waker },
+            streams,
+            $($field,)*
+            planners: $planners.iter_mut().map(|(_, list_pat![address, planner])| {
+                let path = child_key_step::<Root, Path, _>(address.route())
+                    .expect("the planner has a logical path");
+                (path.key == $path, &mut **planner)
+            }).collect(),
+        }
+    }};
+    (@none $field:ident) => { None };
     (@notice $choices:ty, $parts:ty, $runner:ty, $point:ty) => {
         impl ::nitori_driver::driver::ReactionPlan for $runner {
             type Point = $point;
@@ -683,24 +687,6 @@ macro_rules! __v1_bind_ack_loss_report {
                     ::core::mem::take(loan), (),
                 );
             }
-        }
-    };
-}
-
-/// Registers the fields for returning unaccepted datagrams while borrowing
-/// their journal and feedback sources together.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_give_up_v1_fields {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [GiveUpV1Datagrams] [$crate::v1::sending::give_up_driver::GiveUpDatagrams<
-                    'a, $choices, $parts, InPlaceV1Feedback, ::nitori_driver::need::EmptyPos,
-                >] on [$crate::kind::LinkPath<$choices, $parts>] {
-                    |root, at, context| { borrow_v1_give_up(root, at, context) }
-                }
-            ]
         }
     };
 }

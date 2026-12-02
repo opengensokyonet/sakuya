@@ -42,7 +42,7 @@ macro_rules! native_datagram_composition {
                 [datagram::__datagram_connection_node_view](empty)
             ];
             link_path [
-                [sakuya_connection::__v1_connection_node_view](link_path, V1Row<NativeLinkPath>),
+                [sakuya_connection::__v1_connection_node_view](link_path, V1Row<NativeLinkPath>, planner_reactions),
                 [datagram::__datagram_connection_node_view](empty)
             ];
             recovery [
@@ -90,23 +90,18 @@ macro_rules! native_datagram_composition {
                 [sakuya_connection::__v1_link_path_reactions]($driver, $choices, $parts, V1Row<NativeLinkPath>, V1Row<Path>, LinkPathView<'a>),
                 [sakuya_connection::__v1_close_operations]($driver, $choices, $parts),
                 [sakuya_connection::__v1_link_path_lifecycle]($driver, $choices, $parts, V1Row<NativeLinkPath>, V1Row<Path>, LinkPathView<'a>),
-                [sakuya_connection::__v1_feedback_operations]($driver, $choices, $parts, FireAckPendingChanged),
                 [sakuya_connection::__v1_preferred_address_learning_operations]($choices, $parts),
                 [sakuya_connection::__v1_key_generation_reaction]($driver, $choices, $parts),
                 [sakuya_connection::__v1_credit_reactions]($driver, $choices, $parts, FireProbeTimeoutInputsChanged),
-                [sakuya_connection::__v1_send_path_reads]($driver, $choices, $parts, ReadLinkPathSendLimits, ReadLinkPathSendState),
-                [sakuya_connection::__v1_send_condition_reads]($choices, $parts, ReadDatagramFacts, ReadSendViability),
-                [sakuya_connection::__v1_send_recovery_fields]($choices, $parts, BorrowSendRecovery),
+                [sakuya_connection::__v1_send_condition_reads]($driver, $choices, $parts, ReadDatagramFacts, ReadSendViability),
+                [sakuya_connection::__v1_send_recovery_fields]($driver, $choices, $parts, BorrowSendRecovery),
                 [sakuya_connection::__v1_planned_batch_fields]($driver, $choices, $parts, ReadPacketOverheads, BorrowSendPlanner, BorrowSendPublisher, BorrowPendingPmtu),
-                [sakuya_connection::__v1_plan_and_fill_fields]($driver, $choices, $parts, BorrowPlanAndFill; writer [MixedFrameWriterLoan<'a>] [MixedFrameWriterLoan] established [queues: datagram_queues]),
-                [sakuya_connection::__v1_send_report_fields]($driver, $choices, $parts, BorrowDatagramIdentity, BorrowSendProbePings, BorrowSendValidation, BorrowInitialDiscard),
-                [sakuya_connection::__v1_give_up_v1_fields]($choices, $parts),
-                [sakuya_connection::__v1_accept_datagram_fields]($choices, $parts, BorrowAcceptDatagrams),
-                [sakuya_connection::__v1_close_copy_fields]($choices, $parts, BorrowCloseCopies),
+                [sakuya_connection::__v1_plan_and_fill_fields]($driver, $choices, $parts, BorrowPlanAndFill; writer ['a => MixedFrameWriterLoan<'a>] [MixedFrameWriterLoan]
+                    established [sakuya_connection::part::DriverPart<datagram::Part, $choices, $parts>
+                        => queues: datagram_queues: datagram::driver::DriverDatagramQueues<datagram::DatagramQueuesOf<$choices, $parts>>]),
+                [sakuya_connection::__v1_accept_datagram_fields]($driver, $choices, $parts, BorrowAcceptDatagrams),
+                [sakuya_connection::__v1_close_copy_fields]($driver, $choices, $parts, BorrowCloseCopies),
                 [sakuya_connection::__v1_handover_fields]($driver, $choices, $parts, ReadHandoverRetry, ReadHandoverLink, ReadHandoverKeys, ReadHandoverClock, MarkDatagramAccepted),
-                [sakuya_connection::__v1_send_local_notices]($driver, $choices, $parts),
-                [sakuya_connection::__v1_send_work]($driver, $choices, $parts),
-                [sakuya_connection::__v1_send_path_operations]($driver, $choices, $parts; give_up [LinkPathSendWork], close_copies [LinkPathSendWork], keys [LinkPathSendWork], fill [LinkPathSendWork], prepare_handover [LinkPathSendWork], settle_handover [LinkPathSendWork]),
                 [sakuya_connection::__v1_early_data_reactions]($driver, $choices, $parts),
                 [sakuya_connection::__v1_recovery_feedback_reactions]($choices, $parts, $driver),
                 [sakuya_connection::__v1_recovery_loss_phases]($choices, $parts, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
@@ -144,7 +139,6 @@ macro_rules! native_datagram_composition {
                 [datagram_parameters]($driver, $choices, $parts),
                 [datagram_established]($driver, $choices, $parts, $v1_row),
                 [datagram_protocol_operations]($driver, $choices, $parts, $v1_row),
-                [datagram::__datagram_frame_operations]($choices, $parts),
                 [sakuya_connection::__v1_connection_components](timer, nitori_driver_timer::Part<$driver>, Root, RootView<'a>, TestClock),
 
                 $([$($operation)::+]($($operation_args)*),)*

@@ -99,36 +99,31 @@ where
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_accept_datagram_fields {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty, $plan:ident)) => {
-        $($callback)+! { $($state)* => [
-            scoped [$plan] [$crate::v1::sending::accepted_driver::AcceptDatagrams<'a, $choices, $parts>]
-                on [$crate::kind::LinkPath<$choices, $parts>] {
-                |root, at, _context| {
-                    let root = root.into_parts();
-                    use ::nitori_driver::driver::child_key_step;
-                    type Root = $crate::kind::Connection<$choices, $parts>;
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    type Link = $crate::kind::LinkPath<$choices, $parts>;
-                    let path = child_key_step::<Root, Path, _>(at.route())?;
-                    let over = child_key_step::<Path, Link, _>(path.below)?.key;
-                    let ::nitori_driver::nitori_hetero::list_pat![_, _, paths] = root.children.into_mut();
-                    let path = paths.get_key_mut(path.key)?;
-                    let ::nitori_driver::nitori_hetero::list_pat![links] = path.children.into_mut();
-                    let link = links.get_key_mut(over)?;
-                    let ::nitori_driver::nitori_hetero::list_pat![recoveries] = link.children.into_mut();
-                    Some($crate::v1::sending::accepted_driver::AcceptDatagrams {
-                        rejection: &path.data.zero_rtt_rejection,
-                        peer: root.data.recovery_peer_limits,
-                        journals: &mut path.data.send_journals,
-                        recovery: recoveries.get_mut(()).map(|node| (&mut node.data.loss_detection, &mut node.data.ecn)),
-                        first: &mut root.data.datagram_acceptance,
-                        numbers: &mut path.data.packet_numbers,
-                        validation: &mut link.data.path_validation,
-                        idle: &mut root.data.idle_timeout,
-                    })
-                }
+    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty, $plan:ident)) => {
+
+        $crate::__v1_bind_path_inputs! {
+            $q, $choices, $parts;
+            AcceptedDatagramInputs on Link: [List![
+                Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Mut<PathSendJournalsOf<Choices, Protocol>>,
+                Under<LinkPathRole<InstantOf<Choices>>, List![
+                    Mut<RecoveryLossDetection<Choices, Protocol>>, Mut<LinkPathEcnState<InstantOf<Choices>>>,
+                ]>,
+                Mut<DatagramAcceptance>, Mut<PacketNumbers>, Mut<PathValidationOf<Choices>>,
+                Mut<IdleTimeout<InstantOf<Choices>>>,
+            ]];
+        }
+        $crate::__v1_send_loan! {
+            $q, $crate::kind::LinkPath<$choices, $parts>; $plan from AcceptedDatagramInputs;
+            ['a => $crate::v1::sending::accepted_driver::AcceptDatagrams<'a, $choices, $parts>]
+            |::nitori_driver::nitori_hetero::list_pat![rejection, peer, journals, recovery, first, numbers, validation, idle], run| {
+                run($crate::v1::sending::accepted_driver::AcceptDatagrams {
+                    rejection, peer: *peer, journals,
+                    recovery: recovery.map(|::nitori_driver::nitori_hetero::list_pat![loss, ecn]| (loss, ecn)),
+                    first, numbers, validation, idle,
+                })
             }
-        ] }
+        }
+        $($callback)+! { $($state)* => [] }
     };
 }
 
@@ -148,9 +143,7 @@ macro_rules! __v1_accept_datagrams {
                 >(fields, $batch, $receipt)
             });
         if accepted.ack_eliciting {
-            phases
-                .idle_deadline_changed(|mut r| r.fire(()))
-                .expect("the live node must lend its idle_deadline_changed reaction");
+            phases.idle_deadline_changed(|mut r| r.fire(()));
         }
         phases
             .validation_timing_changed(|mut r| r.fire(accepted.peer.max_ack_delay))
@@ -172,9 +165,7 @@ macro_rules! __v1_accept_datagrams {
             phases
                 .congestion_deadline_changed(|mut r| r.fire(accepted.peer.max_udp_payload))
                 .expect("the live node must lend its congestion_deadline_changed reaction");
-            phases
-                .congestion_changed(|mut r| r.fire(()))
-                .expect("the live node must lend its congestion_changed reaction");
+            phases.congestion_changed(|mut r| r.fire(()));
         }
         // Accepting datagrams is also valid before a recovery child exists.
         phases.probe_timeout_inputs_changed(|reaction| {

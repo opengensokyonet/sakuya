@@ -47,14 +47,6 @@ impl<K, Id, C> EachCongestionPart<K, Id, C> for CongestionPeers<'_, K, Id, C> {
     }
 }
 
-/// A recovery's logical path and link keys, congestion state, and RTT estimator.
-pub type RecoveryMember<'a, T, P> = ::nitori_driver::nitori_hetero::List![
-    PathKey<P>,
-    LinkIdOf<T>,
-    &'a mut Congestion<T, P>,
-    &'a Rtt<T, P>
-];
-
 /// A peer recovery whose congestion state can be observed during a loan.
 #[doc(hidden)]
 pub struct CongestionPeer<'a, T: Choices, P: LogicalPathKeys> {
@@ -112,39 +104,4 @@ where
         let others = OtherCongestionParts { each: &peers };
         use_access(self.factory.0.lend(&mut self.current.0, &others))
     }
-}
-
-/// Lend the named link path's access, with all other recovery layers read only.
-pub(in crate::v1) fn lend_congestion<'v, T, P, R>(
-    factory: &mut Factory<T, P>,
-    path: &PathKey<P>,
-    link: &LinkIdOf<T>,
-    members: &mut [RecoveryMember<'v, T, P>],
-    use_access: impl for<'a> FnOnce(
-        <RecoveryFactoryOf<T, P> as LendCongestion<InstantOf<T>, OthersOf<'a, T, P>>>::Access<'a>,
-    ) -> R,
-) -> R
-where
-    T: Choices,
-    P: LogicalPathKeys,
-    RecoveryFactoryOf<T, P>:
-        for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
-{
-    let mut peers = Vec::with_capacity(members.len().saturating_sub(1));
-    let mut this = None;
-    for ::nitori_driver::nitori_hetero::list_pat![key, over, part, rtt] in members {
-        if key == path && over == link {
-            this = Some(&mut part.0);
-        } else {
-            peers.push(Peer {
-                key: NodeKey::Recovery(key.clone(), over.clone()),
-                part: &part.0,
-                rtt: rtt.0.estimate(),
-            });
-        }
-    }
-    let this = this.expect("the lending's recovery belongs to the root's recoveries");
-    let peers = CongestionPeers(peers);
-    let others = OtherCongestionParts { each: &peers };
-    use_access(factory.0.lend(this, &others))
 }

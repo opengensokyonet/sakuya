@@ -90,32 +90,30 @@ where
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_close_copy_fields {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty, $plan:ident)) => {
-        $($callback)+! { $($state)* => [
-            scoped [$plan] [$crate::v1::sending::close_copies_driver::FillCloseCopies<'a, $choices, $parts>]
-                on [$crate::kind::LinkPath<$choices, $parts>] {
-                |root, at, _context| {
-                    let root = root.into_parts();
-                    use ::nitori_driver::driver::child_key_step;
-                    type Root = $crate::kind::Connection<$choices, $parts>;
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    type Link = $crate::kind::LinkPath<$choices, $parts>;
-                    let path = child_key_step::<Root, Path, _>(at.route())?;
-                    let over = child_key_step::<Path, Link, _>(path.below)?.key;
-                    let ::nitori_driver::nitori_hetero::list_pat![_, entries, paths] = root.children.into_mut();
-                    let path = paths.get_key_mut(path.key)?;
-                    let ::nitori_driver::nitori_hetero::list_pat![links] = path.children.into_mut();
-                    let path = links.get_key_mut(over)?;
-                    let entry = entries.find(over).and_then(|handle| entries.get_mut(handle));
-                    Some($crate::v1::sending::close_copies_driver::FillCloseCopies {
-                        core: &mut root.data.send_strategy,
-                        publisher: &mut root.data.send_strategy_publisher,
-                        planner: &mut path.data.planner,
-                        packet: &path.data.close_packet,
-                        entry: entry.map(|node| (&node.data.link_facts, &mut node.data.anti_amplification)),
-                    })
-                }
+    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty, $plan:ident)) => {
+
+        $crate::__v1_bind_path_inputs! {
+            $q, $choices, $parts;
+            CloseCopyInputs on Link: [List![
+                Mut<SendStrategyCore<SendStrategyOf<Choices, Protocol>>>,
+                Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>,
+                Mut<DriverLinkPathPlannerOf<Choices, Protocol>>,
+                Ref<ClosePacket>, OwnKey<LinkIdOf<Choices>>,
+                Under<HandshakeConfirmation, List![Ref<LinkFacts>, Mut<AntiAmplification>]>,
+            ]];
+        }
+        $crate::__v1_send_loan! {
+            $q, $crate::kind::LinkPath<$choices, $parts>; $plan from CloseCopyInputs;
+            ['a => $crate::v1::sending::close_copies_driver::FillCloseCopies<'a, $choices, $parts>]
+            |::nitori_driver::nitori_hetero::list_pat![core, publisher, planner, packet, over, mut entries], run| {
+                let entry = entries.get_mut(&over).map(
+                    |::nitori_driver::nitori_hetero::list_pat![facts, credit]| (*facts, &mut **credit),
+                );
+                run($crate::v1::sending::close_copies_driver::FillCloseCopies {
+                    core, publisher, planner, packet, entry,
+                })
             }
-        ] }
+        }
+        $($callback)+! { $($state)* => [] }
     };
 }
