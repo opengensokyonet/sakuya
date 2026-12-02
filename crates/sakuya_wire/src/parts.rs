@@ -44,7 +44,7 @@ pub trait ErrorSum {
     fn as_error(&self) -> &(dyn Error + 'static);
 }
 
-macro_rules! impl_error_coproduct {
+macro_rules! impl_error_sum {
     (empty $sum:path) => {
         impl ErrorSum for $sum {
             fn as_error(&self) -> &(dyn Error + 'static) {
@@ -66,7 +66,7 @@ macro_rules! impl_error_coproduct {
     };
 }
 
-for_sum_shapes!(impl_error_coproduct);
+for_sum_shapes!(impl_error_sum);
 
 impl<C: ErrorSum> Display for PartsError<C> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

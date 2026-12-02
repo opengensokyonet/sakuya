@@ -29,7 +29,7 @@ use sakuya_connection::v1::link_connector::LinkConnector;
 use sakuya_link::Link as _;
 use sakuya_wire::parts::ErrorSum;
 
-use self::sum::{ConnectingBindingSum, DisplayCoproduct};
+use self::sum::{ConnectingBindingSum, DisplaySum};
 use crate::{
     choices::{EndpointChoices, LinkOf, SharedBindingOf},
     endpoint::EndpointClosedError,
@@ -120,7 +120,7 @@ impl<Es> EndpointLinkConnectError<Es> {
     }
 }
 
-impl<Es: DisplayCoproduct> fmt::Display for EndpointLinkConnectError<Es> {
+impl<Es: DisplaySum> fmt::Display for EndpointLinkConnectError<Es> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NoBinding => f.write_str("no binding has the local end of the link"),
@@ -131,7 +131,7 @@ impl<Es: DisplayCoproduct> fmt::Display for EndpointLinkConnectError<Es> {
     }
 }
 
-impl<Es: DisplayCoproduct + ErrorSum + fmt::Debug> Error for EndpointLinkConnectError<Es> {
+impl<Es: DisplaySum + ErrorSum + fmt::Debug> Error for EndpointLinkConnectError<Es> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::NoBinding | Self::UnaddressablePeer => None,
@@ -161,7 +161,7 @@ pub(crate) mod sum {
     /// in the sum `M`.
     pub trait ConnectingBindingSum<M: LinkSum> {
         /// The sum of the members' reasons for taking no link.
-        type ConnectError: DisplayCoproduct;
+        type ConnectError: DisplaySum;
         /// The taking of one link, under way.
         type Connect: Future<
             Output = Result<EndpointLink<M>, EndpointLinkConnectError<Self::ConnectError>>,
@@ -224,8 +224,8 @@ pub(crate) mod sum {
                 }
             }
 
-            impl<$($binding: fmt::Display,)+ $rest: FullSum + DisplayCoproduct>
-                DisplayCoproduct for $krate::sum::$segment<$($binding,)+ $rest>
+            impl<$($binding: fmt::Display,)+ $rest: FullSum + DisplaySum>
+                DisplaySum for $krate::sum::$segment<$($binding,)+ $rest>
             {
                 fn fmt_member(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                     match self {
@@ -275,12 +275,12 @@ pub(crate) mod sum {
     }
 
     /// A sum of reasons that can each be displayed.
-    pub trait DisplayCoproduct {
+    pub trait DisplaySum {
         /// Shows the reason this sum holds, as it shows.
         fn fmt_member(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result;
     }
 
-    impl DisplayCoproduct for Sum0 {
+    impl DisplaySum for Sum0 {
         fn fmt_member(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
             match *self {}
         }
