@@ -255,6 +255,98 @@ macro_rules! __v1_connection_node_view {
 
 #[doc(hidden)]
 #[macro_export]
+macro_rules! __v1_bind_closing_paths {
+    ($composition:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_closing_paths! {
+            $composition, $choices, $parts;
+            [EachChild<
+                KeyPhaseNumbers,
+                ClosePacket,
+                SequentialNeeds<List![
+                    List![
+                        Ref<LinkPathRole<InstantOf<$choices>>>,
+                        Mut<ClosePacket>,
+                    ],
+                    Fire<ClosePacketChanged>,
+                ]>
+            >]
+        }
+    };
+    ($composition:ty, $choices:ty, $parts:ty; [$($needs:tt)*]) => {
+        /// Lends the children of a logical path while counting closing datagrams.
+        #[doc(hidden)]
+        pub struct ClosingPathPlan;
+        const _: () = {
+            use ::nitori_driver::{
+                need::{EachChild, Fire, Mut, Ref, SequentialNeeds},
+                nitori_hetero::List,
+            };
+            use $crate::{
+                clock::InstantOf,
+                role::LinkPathRole,
+                v1::{
+                    close_packet::ClosePacket,
+                    component_events::ClosePacketChanged,
+                    key_phase::KeyPhaseNumbers,
+                    send_planning::DriverLinkPathPlannerOf,
+                },
+            };
+
+            type Composition = $composition;
+            type Connection = $crate::kind::Connection<$choices, $parts>;
+            type LogicalPath = $crate::kind::LogicalPath<$choices, $parts>;
+            type LinkPath = $crate::kind::LinkPath<$choices, $parts>;
+            type Owner = $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>;
+
+            ::nitori_driver::__migration_lend! {
+                tree {
+                    [ClosingPathPlan] on [LogicalPath] needs [$($needs)*];
+                    layout {
+                        impl for Composition: Connection, <$choices as $crate::clock::ConnectionChoices>::Clock,
+                            $crate::kind::ConnectionPriority;
+                        parts [Owner];
+                        views {
+                            RootView for Connection;
+                            PathView for LogicalPath under Connection key $crate::share::PathKey<$parts>;
+                            LinkView for LinkPath under LogicalPath key $crate::clock::LinkIdOf<$choices>;
+                        }
+                    }
+                    fields [Owner: [
+                        LogicalPath: [key_phase_numbers: KeyPhaseNumbers],
+                        LinkPath: [
+                            role: LinkPathRole<InstantOf<$choices>>,
+                            close_packet: ClosePacket,
+                            planner: DriverLinkPathPlannerOf<$choices, $parts>,
+                        ],
+                    ]];
+                    reactions [Owner: [LinkPath: [
+                        ClosePacketChanged
+                            => $crate::v1::operations::WakeLinkPlanner<$choices, $parts>
+                    ]]];
+                }
+            }
+
+            impl ::nitori_driver::driver::ScopedOperation<Composition, LogicalPath> for ClosingPathPlan {
+                type View<'a> = ::nitori_driver::need::View<'a, $($needs)*,
+                    <Self as ::nitori_driver::call::BindLoan<Composition, LogicalPath, $($needs)*>>::Position>;
+
+                fn lend<R>(
+                    root: ::nitori_driver::call::RootMut<'_, Composition>,
+                    at: &::nitori_driver::structure::KeyAddress<Connection, LogicalPath>,
+                    context: &mut ::nitori_driver::call::ContextOf<Composition>,
+                    f: impl for<'a> FnOnce(Self::View<'a>) -> R,
+                ) -> Option<R> {
+                    <Self as ::nitori_driver::call::BindLoan<Composition, LogicalPath, $($needs)*>>::bind(
+                        root, at, context, f,
+                    )
+                }
+            }
+        };
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
 macro_rules! __v1_connection_root_view {
     (
         operations [$($callback:tt)+] ($($state:tt)*)
@@ -280,26 +372,10 @@ macro_rules! __v1_connection_root_view {
     };
     (
         operations [$($callback:tt)+] ($($state:tt)*)
-        ($choices:ty, $parts:ty, closing_paths, $link_view:ty)
+        ($choices:ty, $parts:ty, close_packet_reaction, $link_view:ty)
     ) => {
         $($callback)+! {
             $($state)* => [
-                children note_closing_datagram_in_path [ClosingPathPlan] [ClosingPaths]
-                    on [$crate::kind::LogicalPath<$choices, $parts>]
-                    via [[
-                        $crate::kind::Connection<$choices, $parts>
-                            => $crate::kind::LogicalPath<$choices, $parts>
-                    ]]
-                    children [$crate::kind::LinkPath<$choices, $parts>, $crate::clock::LinkIdOf<$choices>]
-                    [ClosingPathLoan] {
-                        arrival CloseArrival {
-                            ref role: $crate::role::LinkPathRole<$crate::clock::InstantOf<$choices>>,
-                            mut close_packet: $crate::v1::close_packet::ClosePacket,
-                        }
-                        notify CloseNotify {
-                            mut planner: $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>,
-                        }
-                    }
                 reaction [ClosePacketReaction] [ClosePacketLoan] point [$crate::v1::component_events::ClosePacketChanged]
                     on [$crate::kind::LinkPath<$choices, $parts>] from [$link_view] {
                         [$crate::v1::operations::WakeLinkPlanner<$choices, $parts>]
@@ -541,8 +617,8 @@ pub mod operations {
     pub use crate::v1::preferred_address::driver::AwaitPreferredAddressValidation;
     pub use crate::v1::recovery::feedback_driver::ReturnEarlyFrameLosses;
     pub use crate::v1::send_planning::core_driver::{
-        PlannerFields, RefreshSendStrategy, WakeLinkEntryPlanners, WakeLinkPlanner,
-        WakeLinkPlanners,
+        __nitori_Reaction_WakeLinkPlanner, PlannerFields, RefreshSendStrategy,
+        WakeLinkEntryPlanners, WakeLinkPlanner, WakeLinkPlanners,
     };
     pub use crate::v1::send_planning::link_path_driver::{
         ObserveDescendantContents, SendIntentsUnfulfilled, UpdatePlannerRole,

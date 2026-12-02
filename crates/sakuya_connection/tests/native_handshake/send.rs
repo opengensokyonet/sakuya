@@ -8,7 +8,7 @@ use std::{
 
 use super::{ClientChoices as SendClient, ClientDriver as SendChoices, protected_initial};
 use sakuya_test_support::connection_driver::{
-    ClientLogicalPathView, ClientRecoveryView, ClientRootView, ClosePacketLoan, ClosePacketReaction,
+    ClientLogicalPathView, ClientRecoveryView, ClientRootView, ClosingPathPlan,
 };
 
 use super::common::{self, Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
@@ -16,11 +16,7 @@ use super::fixtures::*;
 use bytes::{Bytes, BytesMut};
 use kasen_handshake::{engine::CryptoLevel, message::MessageLimits, schedule::TrafficSecret};
 use nitori_crypto::HashAlgorithm;
-use nitori_driver::{
-    driver::{Driver, ReactionLoan},
-    need::EmptyPos,
-    structure::KeyAddress,
-};
+use nitori_driver::{driver::Driver, need::EmptyPos, structure::KeyAddress};
 use nitori_hetero::list;
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority, LinkPath, LogicalPath, Recovery, start_initial_path},
@@ -335,13 +331,16 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
     assert_eq!(first_close.len(), 1);
 
     driver
-        .operate_named()
-        .note_closing_datagram_in_path(&path, |mut paths| {
-            paths.for_each_mut(|key, mut member| {
-                let arrival = member.arrival();
-                if key == &link && count_closing_arrival(arrival.role, arrival.close_packet) {
-                    let loan = ClosePacketLoan::from_fields(member.notify().planner);
-                    ReactionLoan::<ClosePacketReaction>::from_fields(loan).fire(());
+        .run_scoped::<Path, ClosingPathPlan, _>(&path, |mut paths| {
+            paths.for_each_mut(|key, member| {
+                if key == &link {
+                    let (changed, member) =
+                        member.next(|nitori_hetero::list_pat![role, packet]| {
+                            count_closing_arrival(role, packet)
+                        });
+                    if changed {
+                        member.next(|mut firing| firing.fire(()));
+                    }
                 }
             });
         })

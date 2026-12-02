@@ -660,19 +660,13 @@ macro_rules! __v1_bind_receive_path {
             }
 
             fn note_closing_datagram(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
-                self.closing_datagram(|mut paths| paths.for_each_mut(|key, mut path| {
+                self.closing_datagram(|mut paths| paths.for_each_mut(|key, path| {
                     if key == over {
-                        let changed = {
-                            let arrival = path.arrival();
-                            $crate::v1::input::driver::count_closing_arrival(
-                                arrival.role, arrival.close_packet,
-                            )
-                        };
+                        let (changed, path) = path.next(|::nitori_driver::nitori_hetero::list_pat![role, packet]| {
+                            $crate::v1::input::driver::count_closing_arrival(role, packet)
+                        });
                         if changed {
-                            let notify = path.notify();
-                            ::nitori_driver::driver::ShortReaction::<ClosePacketReaction>::HANDLE.fire(
-                                ClosePacketLoan::from_fields(notify.planner), (),
-                            );
+                            path.next(|mut firing| firing.fire(()));
                         }
                     }
                 }));

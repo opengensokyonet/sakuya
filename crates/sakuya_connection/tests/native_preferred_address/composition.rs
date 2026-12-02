@@ -35,6 +35,7 @@ macro_rules! empty_view_row {
 }
 
 sakuya_connection::__v1_connection_root_handler!(MigrationChoices, MigrationClient, Parts);
+sakuya_connection::__v1_bind_closing_paths!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_preferred_address!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_link_end!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_closing_reactions!(MigrationChoices, MigrationClient, Parts);
@@ -363,7 +364,7 @@ driver::__migration_composition!(
         [sakuya_connection::__v1_link_path_construction](MigrationChoices, MigrationClient, Parts, V1Row<LinkNode>, LinkStorage),
         [sakuya_connection::__v1_recovery_construction](MigrationChoices, MigrationClient, Parts, V1Row<RecoveryNode>, RecoveryStorage),
         [sakuya_connection::__v1_connection_root_view](MigrationClient, Parts, watch_ceiling, WatchCeiling, [_, entries, paths]),
-        [sakuya_connection::__v1_connection_root_view](MigrationClient, Parts, closing_paths, LinkView<'a>),
+        [sakuya_connection::__v1_connection_root_view](MigrationClient, Parts, close_packet_reaction, LinkView<'a>),
         [nitori_driver_timer::__migration_timer_operations](MigrationChoices),
         [sakuya_connection::__v1_connection_root_view](MigrationClient, Parts, link_entry_operations, MigrationChoices, EntryView<'a>, EntryStorage),
         [sakuya_connection::__v1_connection_root_view](MigrationClient, Parts, planner_reactions, LinkView<'a>, RecoveryView<'a>),

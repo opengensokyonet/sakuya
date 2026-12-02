@@ -220,7 +220,7 @@ macro_rules! native_composition {
                     [sakuya_connection::__v1_logical_path_construction]($driver, $choices, $protocol, V1Row<Path>, LogicalPathStorage),
                     [sakuya_connection::__v1_link_path_construction]($driver, $choices, $protocol, V1Row<LinkNode>, LinkPathStorage),
                     [sakuya_connection::__v1_recovery_construction]($driver, $choices, $protocol, V1Row<RecoveryNode>, RecoveryConstructor),
-                    [sakuya_connection::__v1_connection_root_view]($choices, $protocol, closing_paths, LinkPathView<'a>),
+                    [sakuya_connection::__v1_connection_root_view]($choices, $protocol, close_packet_reaction, LinkPathView<'a>),
                     [sakuya_connection::__v1_connection_root_view](
                         $choices, $protocol, watch_ceiling, WatchCeiling, [_, entries, paths]
                     ),

@@ -32,7 +32,7 @@ use core::{marker::PhantomData, time::Duration};
 use nitori_driver::{
     driver::{AddChildError, Edit, HandlerFor, ReplaceChildError},
     id::Numbered,
-    need::{OwnKey, Pos, Requests, View},
+    need::{Members, OwnKey, Pos, Ref, Requests, Under, View},
     react::{NodeEnding, Reaction},
     request::{HandleRequest, NodeRequest, UndeliveredReason},
     structure::{AtMostOne, KeyAddress, MoveError, NodeKind, SlotVec},
@@ -47,6 +47,7 @@ use crate::{
     role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     start::{ConnectionStartOf, PartStarts},
+    v1::confirmation::HandshakeConfirmation,
 };
 
 /// The order in which a connection's driver handles ready work.
@@ -208,18 +209,14 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
     /// End the connection: every node, from the bottom up, at once.
     EndConnection,
 }
-/// The link entries used by the connection's existing link paths.
-#[doc(hidden)]
-pub struct LinkPathEntries<Id>(PhantomData<fn() -> Id>);
-
-impl<Id: 'static> nitori_driver::need::Need for LinkPathEntries<Id> {
-    type View<'a, P: Pos> = Vec<&'a Id>;
-}
-
 impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     HandleRequest<Self, ConnectionPriority> for Connection<T, L>
 {
-    type Needs = LinkPathEntries<LinkIdOf<T>>;
+    // The link entries used by the connection's existing link paths.
+    type Needs = Under<
+        HandshakeConfirmation,
+        nitori_hetero::List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>],
+    >;
 
     fn handle<P: HandlerFor<Self, Self, ConnectionPriority>>(
         mut edit: Edit<'_, Self, P>,
@@ -246,7 +243,11 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 add_link_path(&mut edit, path, link, start);
             }
             ConnectionRequest::ReleaseEntryIfUnused(link) => {
-                let in_use = edit.lend(|paths| paths.contains(&&link));
+                let in_use = edit.lend(|paths| {
+                    paths
+                        .iter()
+                        .any(|(_, nitori_hetero::list_pat![key, _])| key == &link)
+                });
                 if !in_use {
                     // Several paths on the link can end in one edit. The
                     // first release removes the entry, and the rest find

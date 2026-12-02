@@ -93,6 +93,7 @@ type State<T, P> = ::nitori_driver::nitori_hetero::List![
 /// Let the sender recheck this link path's changed inputs.
 pub struct WakeLinkPlanner<T, P>(PhantomData<fn() -> (T, P)>);
 
+#[nitori_driver::export_needs(export)]
 impl<T, P, E> Reaction<E> for WakeLinkPlanner<T, P>
 where
     T: Choices,
@@ -101,7 +102,7 @@ where
     Planner<T, P>: 'static,
     E: for<'a> ReactionPoint<Payload<'a> = ()>,
 {
-    type Needs = ::nitori_driver::nitori_hetero::List![Mut<Planner<T, P>>];
+    type Needs = ::nitori_driver::nitori_hetero::List![Mut<DriverLinkPathPlannerOf<T, P>>];
 
     fn run<I: Pos>(
         ::nitori_driver::nitori_hetero::list_pat![planner]: View<'_, Self::Needs, I>,

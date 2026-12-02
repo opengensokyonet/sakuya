@@ -151,7 +151,7 @@ macro_rules! native_reset_composition {
                 [sakuya_connection::__v1_logical_path_construction](DriverChoices, $choices, $parts, V1Row<Path>, PathStorage),
                 [sakuya_connection::__v1_link_path_construction](DriverChoices, $choices, $parts, V1Row<LinkPath>, LinkPathStorage),
                 [sakuya_connection::__v1_recovery_construction](DriverChoices, $choices, $parts, V1Row<Recovery>, RecoveryStorage),
-                [sakuya_connection::__v1_connection_root_view]($choices, $parts, closing_paths, LinkPathView<'a>),
+                [sakuya_connection::__v1_connection_root_view]($choices, $parts, close_packet_reaction, LinkPathView<'a>),
                 [nitori_driver_timer::__migration_timer_operations](DriverChoices),
                 [sakuya_connection::__v1_connection_root_view]($choices, $parts, link_entry_operations, DriverChoices, LinkEntryView<'a>, LinkEntryStorage),
                 [sakuya_connection::__v1_connection_root_view]($choices, $parts, planner_reactions, LinkPathView<'a>, RecoveryView<'a>),

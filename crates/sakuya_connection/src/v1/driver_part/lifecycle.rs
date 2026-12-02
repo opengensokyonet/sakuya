@@ -55,38 +55,55 @@ macro_rules! __v1_connection_root_lifecycle {
 #[macro_export]
 macro_rules! __v1_connection_root_handler {
     ($composition:ty, $choices:ty, $parts:ty) => {
-        struct ConnectionRootHandler;
-        impl
-            ::nitori_driver::call::BindLoan<
-                $composition,
-                $crate::kind::Connection<$choices, $parts>,
-                $crate::kind::LinkPathEntries<$crate::clock::LinkIdOf<$choices>>,
-            > for ConnectionRootHandler
-        {
-            fn bind<R>(
-                root: ::nitori_driver::call::RootMut<'_, $composition>,
-                _: &::nitori_driver::structure::KeyAddress<
-                    $crate::kind::Connection<$choices, $parts>,
-                    $crate::kind::Connection<$choices, $parts>,
-                >,
-                _: &mut ::nitori_driver::call::ContextOf<$composition>,
-                f: impl for<'a> FnOnce(Vec<&'a $crate::clock::LinkIdOf<$choices>>) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::driver::child_storage_ref;
-
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                type LogicalPath = $crate::kind::LogicalPath<$choices, $parts>;
-                type LinkPath = $crate::kind::LinkPath<$choices, $parts>;
-                let paths = child_storage_ref::<Root, LogicalPath, _, _>(&root);
-                let entries = paths.iter().flat_map(|(_, path)| {
-                    child_storage_ref::<LogicalPath, LinkPath, _, _>(path)
-                        .iter()
-                        .map(|(link, _)| link)
-                });
-                Some(f(entries.collect()))
-            }
-        }
+        $crate::__v1_connection_root_handler!(
+            $composition, $choices, $parts,
+            $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>, handshake_confirmation
+        );
     };
+    ($composition:ty, $choices:ty, $parts:ty, $owner:ty, $confirmation:ident) => {
+        struct ConnectionRootHandler;
+        const _: () = {
+            use $crate::{
+                clock::{ConnectionChoices, InstantOf, LinkIdOf},
+                role::LinkPathRole,
+                share::PathKey,
+                v1::confirmation::HandshakeConfirmation,
+            };
+            type Composition = $composition;
+            type Connection = $crate::kind::Connection<$choices, $parts>;
+            type LogicalPath = $crate::kind::LogicalPath<$choices, $parts>;
+            type LinkPath = $crate::kind::LinkPath<$choices, $parts>;
+
+            ::nitori_driver::__migration_lend! {
+                tree {
+                    [ConnectionRootHandler] on [Connection] needs [
+                        ::nitori_driver::need::Under<
+                            HandshakeConfirmation,
+                            ::nitori_driver::nitori_hetero::List![
+                                ::nitori_driver::need::OwnKey<LinkIdOf<$choices>>,
+                                ::nitori_driver::need::Ref<LinkPathRole<InstantOf<$choices>>>
+                            ]
+                        >
+                    ];
+                    layout {
+                        impl for Composition: Connection, <$choices as ConnectionChoices>::Clock,
+                            $crate::kind::ConnectionPriority;
+                        parts [$owner];
+                        views {
+                            RootView for Connection;
+                            PathView for LogicalPath under Connection key PathKey<$parts>;
+                            LinkView for LinkPath under LogicalPath key LinkIdOf<$choices>;
+                        }
+                    }
+                    fields [$owner: [
+                        Connection: [$confirmation: HandshakeConfirmation],
+                        LinkPath: [role: LinkPathRole<InstantOf<$choices>>],
+                    ]];
+                }
+            }
+        };
+    };
+
 }
 
 /// Declares the ordered reactions of a link path's start and end.

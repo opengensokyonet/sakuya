@@ -107,6 +107,7 @@ macro_rules! empty_view_row {
 }
 
 sakuya_connection::__v1_connection_root_handler!(ClientDriver, ClientChoices, Parts);
+sakuya_connection::__v1_bind_closing_paths!(ClientDriver, ClientChoices, Parts);
 sakuya_connection::__v1_bind_preferred_address!(ClientDriver, ClientChoices, Parts);
 sakuya_connection::__v1_bind_link_end!(ClientDriver, ClientChoices, Parts);
 sakuya_connection::__v1_bind_closing_reactions!(ClientDriver, ClientChoices, Parts);
@@ -412,7 +413,7 @@ driver::__migration_composition!(
         [sakuya_connection::__v1_link_path_construction](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientLinkPath>, ClientLinkPathStorage),
         [sakuya_connection::__v1_recovery_construction](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientRecovery>, ClientRecoveryStorage),
         [sakuya_connection::__v1_connection_root_view](ClientChoices, Parts, watch_ceiling, ClientWatchCeiling, [_, entries, paths]),
-        [sakuya_connection::__v1_connection_root_view](ClientChoices, Parts, closing_paths, ClientLinkPathView<'a>),
+        [sakuya_connection::__v1_connection_root_view](ClientChoices, Parts, close_packet_reaction, ClientLinkPathView<'a>),
         [nitori_driver_timer::__migration_timer_operations](ClientDriver),
         [sakuya_connection::__v1_connection_root_view](ClientChoices, Parts, link_entry_operations, ClientDriver, ClientLinkEntryView<'a>, ClientLinkEntryStorage),
         [sakuya_connection::__v1_connection_root_view](ClientChoices, Parts, planner_reactions, ClientLinkPathView<'a>, ClientRecoveryView<'a>),
@@ -559,6 +560,7 @@ mod server {
     use super::*;
 
     sakuya_connection::__v1_connection_root_handler!(ServerDriver, ServerChoices, Parts);
+    sakuya_connection::__v1_bind_closing_paths!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_preferred_address!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_link_end!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_closing_reactions!(ServerDriver, ServerChoices, Parts);
@@ -881,7 +883,7 @@ mod server {
             [sakuya_connection::__v1_logical_path_construction](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerLogicalPath>, ServerLogicalPathStorage),
             [sakuya_connection::__v1_link_path_construction](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerLinkPath>, ServerLinkPathStorage),
             [sakuya_connection::__v1_recovery_construction](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerRecovery>, ServerRecoveryStorage),
-            [sakuya_connection::__v1_connection_root_view](ServerChoices, Parts, closing_paths, ServerLinkPathView<'a>),
+            [sakuya_connection::__v1_connection_root_view](ServerChoices, Parts, close_packet_reaction, ServerLinkPathView<'a>),
             [nitori_driver_timer::__migration_timer_operations](ServerDriver),
             [sakuya_connection::__v1_connection_root_view](ServerChoices, Parts, link_entry_operations, ServerDriver, ServerLinkEntryView<'a>, ServerLinkEntryStorage, ceilings::build_seen_ceilings),
             [ceilings::observe_ceilings_share](ServerLinkEntryView<'a>),

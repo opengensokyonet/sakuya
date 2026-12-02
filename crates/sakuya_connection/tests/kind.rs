@@ -20,17 +20,15 @@ use std::{
 use nitori_clock::MonotonicClock;
 use nitori_driver::{
     __migration_composition as composition,
-    call::{NoNeeds, PartsOf},
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList, part_args},
-    driver::{
-        Driver, OperateError, child_key_step, child_storage_ref, kind_operation_context,
-        operation_context,
-    },
+    call::{BindLoan, ContextOf, NoNeeds, PartsOf, RootMut},
+    component::{ArgsOf, Build, Component, ComponentView, EndCause, Part, PartList, part_args},
+    driver::{Driver, OperateError, ScopedOperation, child_key_step, child_storage_ref},
     id::Numbered,
-    need::{EmptyPos, Pos, RequestBox, View},
-    react::{NodeEnding, ReactsTo},
+    need::{EachChild, EmptyPos, OwnKey, Pos, Requests, View},
+    part,
+    react::NodeEnding,
     request::NodeRequest,
-    structure::{KeyAddress, NodeKind, Share},
+    structure::{KeyAddress, NodeKind},
 };
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::{List, list, list::List0, list_pat};
@@ -40,7 +38,6 @@ use sakuya_connection::{
         self, ConnectionPriority, ConnectionRequest, LinkPathRequest, LinkPathStart,
         LogicalPathRequest, RecoveryStart, ReleaseLinkEntry,
     },
-    part::{ConnectionPart, DriverPart},
     role::LinkPathRole,
     share::{LogicalPathKeyShare, PathKey},
     start::PartStart,
@@ -126,7 +123,6 @@ impl ConnectionChoices for Choices {
 /// The parts' list, and the kinds of node it makes.
 type Parts = sakuya_wire::parts::List![Base];
 type DriverParts = List![BasePart, TimerPart];
-type BasePart = DriverPart<Base, Choices, Parts>;
 type TimerPart = nitori_driver_timer::Part<Q>;
 type Timers = TimerTable<Clock, ConnectionPriority>;
 type Conn = kind::Connection<Choices, Parts>;
@@ -188,17 +184,18 @@ enum Sent {
 /// Submit the batch in one lending. The driver handles it and the requests
 /// its reactions add before returning.
 fn ask(d: &mut Driver<Q>, requests: impl IntoIterator<Item = Sent>) {
-    let out = d
-        .operate_named()
-        .submit_requests(&KeyAddress::here(), |boxes| {
+    let out = d.run_scoped::<Conn, SubmitRequests, _>(
+        &KeyAddress::here(),
+        |list_pat![connection, paths, links]| {
             for request in requests {
                 match request {
-                    Sent::Connection(request) => boxes.connection.push(request),
-                    Sent::LogicalPath(request) => boxes.paths.push(request),
-                    Sent::LinkPath(request) => boxes.links.push(request),
+                    Sent::Connection(request) => connection.push(request),
+                    Sent::LogicalPath(request) => paths.push(request),
+                    Sent::LinkPath(request) => links.push(request),
                 }
             }
-        });
+        },
+    );
     assert_eq!(out, Ok(Some(())), "the requests are submitted at the root");
 }
 
@@ -372,24 +369,24 @@ impl<L: PartList<L>> Component<BasePart, L, Recovery> for RecoveryStartNote {
 #[derive(Numbered)]
 pub struct Base;
 impl PartStart<Choices, Parts> for Base {}
-impl<L> ConnectionPart<Choices, Parts, L> for Base {
-    type Args = ();
-    type Shares = List![
-        Share<
-            Conn,
-            List![Logged<Conn>, HandshakeConfirmation],
-            List0,
-            List![ReactsTo<NodeEnding<LinkPath>, ReleaseLinkEntry<Choices, Parts>>],
-        >,
-        Share<Entry, List![Logged<Entry>, EntryStartNote, LinkClone<TestLink>]>,
-        Share<Path, List![Logged<Path>]>,
-        Share<LinkPath, List![Logged<LinkPath>, PathStartNote, LinkPathRole<Duration>]>,
-        Share<Established, List![Logged<Established>]>,
-        Share<
-            Recovery,
-            List![Logged<Recovery>, RecoveryStartNote, LinkPathCongestionState<Duration>, LinkPathEcnState<Duration>],
-        >,
-    ];
+pub struct BasePart;
+impl Numbered for BasePart {
+    type Number = <Base as Numbered>::Number;
+}
+
+part! {
+    impl<L> Part<L> for BasePart {
+        type Args = ();
+        components [
+            Conn: [Logged<Conn>, HandshakeConfirmation],
+            Entry: [Logged<Entry>, EntryStartNote, LinkClone<TestLink>],
+            Path: [Logged<Path>],
+            LinkPath: [Logged<LinkPath>, PathStartNote, LinkPathRole<Duration>],
+            Established: [Logged<Established>],
+            Recovery: [Logged<Recovery>, RecoveryStartNote, LinkPathCongestionState<Duration>, LinkPathEcnState<Duration>],
+        ];
+        reactions [Conn: [NodeEnding<LinkPath> => ReleaseLinkEntry<Choices, Parts>]];
+    }
 }
 /// The key of a logical path is one number.
 impl LogicalPathKeyShare for Base {
@@ -397,7 +394,7 @@ impl LogicalPathKeyShare for Base {
 }
 
 struct Q;
-sakuya_connection::__v1_connection_root_handler!(Q, Choices, Parts);
+sakuya_connection::__v1_connection_root_handler!(Q, Choices, Parts, BasePart, confirmation);
 
 macro_rules! base_share {
     ([$($callback:tt)+] ($($state:tt)*) (root)) => {
@@ -430,11 +427,55 @@ macro_rules! base_share {
     };
 }
 
-struct RequestBoxes<'a> {
-    connection: RequestBox<'a, NodeRequest<Conn, Conn>>,
-    paths: RequestBox<'a, NodeRequest<Conn, Path>>,
-    links: RequestBox<'a, NodeRequest<Conn, LinkPath>>,
+macro_rules! topology_loan {
+    ($plan:ident on $kind:ident needs [$($needs:tt)*]) => {
+        struct $plan;
+        nitori_driver::__migration_lend! {
+            tree {
+                [$plan] on [$kind] needs [$($needs)*];
+                layout {
+                    impl for Q: Conn, Clock, ConnectionPriority;
+                    parts [BasePart];
+                    views {
+                        ConnView for Conn;
+                        EntryView for Entry under Conn key Id;
+                        PathView for Path under Conn key Key;
+                        LinkPathView for LinkPath under Path key Id;
+                    }
+                }
+                fields [BasePart: [
+                    Conn: [logged: Logged<Conn>],
+                    Entry: [logged: Logged<Entry>],
+                    Path: [logged: Logged<Path>],
+                    LinkPath: [logged: Logged<LinkPath>],
+                ]];
+            }
+        }
+
+        impl ScopedOperation<Q, $kind> for $plan {
+            type View<'a> = View<'a, $($needs)*, <Self as BindLoan<Q, $kind, $($needs)*>>::Position>;
+
+            fn lend<R>(
+                root: RootMut<'_, Q>,
+                at: &KeyAddress<Conn, $kind>,
+                context: &mut ContextOf<Q>,
+                f: impl for<'a> FnOnce(Self::View<'a>) -> R,
+            ) -> Option<R> {
+                <Self as BindLoan<Q, $kind, $($needs)*>>::bind(root, at, context, f)
+            }
+        }
+    };
 }
+
+topology_loan!(SubmitRequests on Conn needs [List![
+    Requests<NodeRequest<Conn, Conn>>,
+    Requests<NodeRequest<Conn, Path>>,
+    Requests<NodeRequest<Conn, LinkPath>>,
+]]);
+topology_loan!(ListEntries on Conn needs [EachChild<Logged<Conn>, Logged<Entry>, List![]>]);
+topology_loan!(ListPaths on Conn needs [EachChild<Logged<Conn>, Logged<Path>, List![]>]);
+topology_loan!(ListLinkPaths on Path needs [EachChild<Logged<Path>, Logged<LinkPath>, List![]>]);
+topology_loan!(ReleaseEndedLink on LinkPath needs [List![OwnKey<Id>, Requests<NodeRequest<Conn, Conn>>]]);
 
 macro_rules! topology_operations {
     (operations [$($callback:tt)+] ($($state:tt)*) ()) => {
@@ -464,16 +505,6 @@ macro_rules! topology_operations {
                     on [Conn] from [ConnView<'a>] output [list] {
                         lend TimerFields { mut timers: Timers }
                     }
-                scoped submit_requests [SubmitRequests] [RequestBoxes<'a>] on [Conn] {
-                    |_root, _at, context| {
-                        let context = operation_context::<Q>(context);
-                        Some(RequestBoxes {
-                            connection: kind_operation_context::<Q, Conn, _>(&context).requests,
-                            paths: kind_operation_context::<Q, Path, _>(&context).requests,
-                            links: kind_operation_context::<Q, LinkPath, _>(&context).requests,
-                        })
-                    }
-                }
                 build child [BuildEstablished] on [Established] {
                     |_root, _at, start, args, _context| {
                         let own = part_args::<BasePart, PartsOf<Q>>(args).unwrap();
@@ -570,11 +601,8 @@ macro_rules! topology_operations {
                     on [Recovery] from [RecoveryView<'a>] {
                         lend EcnFields { mut ecn: LinkPathEcnState<Duration> }
                     }
-                lifecycle ending [EndLinkPath] [EndLinkPathLoan] on [LinkPath] from [LinkPathView<'a>] {
-                    [ReleaseLinkEntry<Choices, Parts>] release ReleaseEntryFields {
-                        clone key: Id,
-                        copy parent.parent.requests: RequestBox<'a, NodeRequest<Conn, Conn>>,
-                    }
+                lifecycle ending [EndLinkPath] [EndLinkPathLoan] on [LinkPath] from_scoped {
+                    [ReleaseLinkEntry<Choices, Parts>] with [ReleaseEndedLink]
                 }
                 build child [BuildRecovery] on [Recovery] {
                     |root, at, start, args, _context| {
@@ -597,12 +625,6 @@ macro_rules! topology_operations {
                         Some(RecoveryStorage::from_fields(logged, note, congestion, ecn))
                     }
                 }
-                children entries [ListEntries] [EntryKeys] on [Conn] via []
-                    children [Entry, Id] [ReadEntry] {}
-                children paths [ListPaths] [PathKeys] on [Conn] via []
-                    children [Path, Key] [ReadPath] {}
-                children link_paths [ListLinkPaths] [LinkPathKeys] on [Path] via [[Conn => Path]]
-                    children [LinkPath, Id] [ReadLinkPath] {}
             ]
         }
     };
@@ -676,8 +698,7 @@ fn driver() -> Driver<Q> {
 /// The links of the connection's entries, in order.
 fn entries(d: &mut Driver<Q>) -> Vec<Id> {
     let mut out = d
-        .operate_named()
-        .entries(&KeyAddress::here(), |entries| {
+        .run_scoped::<Conn, ListEntries, _>(&KeyAddress::here(), |entries| {
             entries.keys().cloned().collect::<Vec<_>>()
         })
         .unwrap()
@@ -697,8 +718,7 @@ fn has_established(d: &mut Driver<Q>) -> bool {
 /// The numbers of the connection's logical paths, in order.
 fn paths(d: &mut Driver<Q>) -> Vec<u32> {
     let mut out = d
-        .operate_named()
-        .paths(&KeyAddress::here(), |paths| {
+        .run_scoped::<Conn, ListPaths, _>(&KeyAddress::here(), |paths| {
             paths
                 .keys()
                 .map(|list_pat![number]| *number)
@@ -715,8 +735,9 @@ fn paths(d: &mut Driver<Q>) -> Vec<u32> {
 fn link_paths(d: &mut Driver<Q>, k: u32) -> Vec<(Id, bool)> {
     let at = KeyAddress::<Conn, Conn>::child::<Path, _>(key(k));
     let links = d
-        .operate_named()
-        .link_paths(&at, |links| links.keys().cloned().collect::<Vec<_>>())
+        .run_scoped::<Path, ListLinkPaths, _>(&at, |links| {
+            links.keys().cloned().collect::<Vec<_>>()
+        })
         .unwrap()
         .unwrap_or_default();
     let mut out = links
@@ -751,11 +772,21 @@ fn recoveries(d: &mut Driver<Q>, k: u32, order: &[&Id]) -> Vec<bool> {
 #[test]
 fn a_logical_path_is_added_and_ended_by_key() {
     let mut d = driver();
-    ask(&mut d, [add_path(1), add_path(2)]);
+    ask(&mut d, [add_path(2), add_path(1)]);
     assert_eq!(
         log(),
         ["build LogicalPath", "build LogicalPath"],
         "each key adds one logical path"
+    );
+    assert_eq!(
+        d.run_scoped::<Conn, ListPaths, _>(&KeyAddress::here(), |paths| {
+            paths
+                .keys()
+                .map(|list_pat![number]| *number)
+                .collect::<Vec<_>>()
+        }),
+        Ok(Some(vec![2, 1])),
+        "logical paths are visited in storage order"
     );
     assert_eq!(paths(&mut d), [1, 2]);
     ask(&mut d, [to_conn(ConnectionRequest::EndLogicalPath(key(1)))]);

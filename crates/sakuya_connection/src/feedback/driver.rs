@@ -126,22 +126,22 @@ mod tests {
 
     use nitori_clock::MonotonicClock;
     use nitori_driver::{
-        __migration_composition as composition,
         call::{Composition, PartsOf},
         capability::{
             BranchOwner, BranchParts, Contribute, ContributionOf, DispatchBranch, DispatchByPart,
             PartContribution,
         },
-        component::{ArgsOf, Build, Component, Part, PartList},
+        component::{ArgsOf, Build, Component, Part, PartList, PartSequenceOf},
+        composition,
         driver::{Driver, ShortContribution},
+        export_needs,
         id::Numbered,
-        need::{EmptyPos, Mut, View},
-        structure::{KeyAddress, NodeKind, Share},
+        need::{Mut, Ref, View},
+        part,
+        structure::{KeyAddress, NodeKind},
     };
-    use nitori_hetero::List;
+    use nitori_hetero::{List, list};
     use sakuya_wire::parts::{Sum, Sum3};
-
-    use nitori_driver::component::PartSequenceOf;
 
     use super::*;
 
@@ -172,31 +172,40 @@ mod tests {
     #[derive(Numbered)]
     struct Root;
     impl NodeKind for Root {
-        type Children = ::nitori_driver::nitori_hetero::list::List0;
+        type Children = List![];
     }
 
     #[derive(Numbered)]
     struct First;
-    impl<L> Part<L> for First {
-        type Args = ();
-        type Shares = ::nitori_driver::nitori_hetero::List![Share<Root, ::nitori_driver::nitori_hetero::List![Recorders]>];
+    part! {
+        impl<L> Part<L> for First {
+            type Args = ();
+            components [Root: [Recorders]];
+        }
     }
 
     #[derive(Numbered)]
     struct Gap;
-    impl<L> Part<L> for Gap {
-        type Args = ();
+    part! {
+        impl<L> Part<L> for Gap {
+            type Args = ();
+            components [];
+        }
     }
 
     #[derive(Numbered)]
     struct Last;
-    impl<L> Part<L> for Last {
-        type Args = ();
+    part! {
+        impl<L> Part<L> for Last {
+            type Args = ();
+            components [];
+        }
     }
 
     #[derive(Default, Numbered)]
     struct Recorders(::nitori_driver::nitori_hetero::List![Recorder, (), Recorder]);
 
+    #[export_needs]
     impl<L: PartList<L>> Build<First, L, Root> for Recorders {
         fn build<I: Pos>(
             _: &mut (),
@@ -207,9 +216,11 @@ mod tests {
             Self::default()
         }
     }
+    #[export_needs]
     impl<L: PartList<L>> Component<First, L, Root> for Recorders {}
 
     struct Record<const FIRST: bool>;
+    #[export_needs]
     impl<const FIRST: bool> Contribute<FrameFeedback> for Record<FIRST> {
         type Needs = Mut<Recorders>;
     }
@@ -230,67 +241,21 @@ mod tests {
         }
     }
 
-    macro_rules! feedback_share {
-        (operations [$($callback:tt)+] ($($state:tt)*) (first)) => {
-            $($callback)+! {
-                $($state)* => [
-                    build root [BuildFeedbackRoot] on [Root] {
-                        |start, args| {
-                            let recorders = <Recorders as Build<
-                                First, nitori_driver::call::PartsOf<Q>, Root
-                            >>::build::<EmptyPos>(start, &args.0, args, ::nitori_driver::nitori_hetero::list![]);
-                            FeedbackRootStorage::from_fields(recorders)
-                        }
-                    }
-                    component [RecordersOperation] [RecordersLoan] owner [First] state [Recorders]
-                        on [Root] from [FeedbackRootView<'a>] {
-                            lend RecordersFields { mut recorders: Recorders }
-                        }
-                ]
-            }
-        };
-        ([$($callback:tt)+] ($($state:tt)*) (first)) => {
-            $($callback)+! {
-                $($state)* => [recorders: Recorders]
-            }
-        };
-        ([$($callback:tt)+] ($($state:tt)*) (gap)) => {
-            $($callback)+! { $($state)* => [] }
-        };
-        ([$($callback:tt)+] ($($state:tt)*) (last)) => {
-            $($callback)+! {
-                $($state)* => []
-            }
-        };
-    }
-
     struct Q;
     type FirstFeedback = ShortContribution<FrameFeedback, ContributionOf<First, FrameFeedback, Q>>;
     type LastFeedback = ShortContribution<FrameFeedback, ContributionOf<Last, FrameFeedback, Q>>;
 
     composition! {
-        impl for Q: Root, ::nitori_driver::nitori_hetero::List![First, Gap, Last], Clock, u8,
-        List![
+        impl for Q: Root, Clock, u8, List![
             PartContribution<First, FrameFeedback, Record<true>>,
             PartContribution<Last, FrameFeedback, Record<false>>,
         ];
-        root_view FeedbackRootView, FeedbackRootWakers from FeedbackRootStorage {
-            [feedback_share](first),
-            [feedback_share](gap),
-            [feedback_share](last),
+        parts [First, Gap, Last];
+        views { FeedbackRootView for Root; }
+        scoped {
+            record_feedback [RecordFeedback] on [Root] needs [Mut<Recorders>];
+            recorded_feedback [RecordedFeedback] on [Root] needs [Ref<Recorders>];
         }
-        operations FeedbackOperations { [feedback_share](first) }
-        component_rows FeedbackRows {
-            FeedbackRootStorage for [Root] {
-                [feedback_share](first),
-                [feedback_share](gap),
-                [feedback_share](last),
-            }
-        }
-        kind_tables FeedbackPack, FeedbackTables {
-            root: Root [(), ()] components [RecordersOperation],
-        }
-        root_build [BuildFeedbackRoot]
     }
 
     #[derive(Default)]
@@ -360,23 +325,20 @@ mod tests {
 
     #[test]
     fn a_loss_leaves_the_summary_for_late_delivery_to_the_same_part() {
-        let mut driver = Driver::<Q>::new(
-            Clock,
-            (),
-            ::nitori_driver::nitori_hetero::list![(), (), ()],
-            0,
-        );
+        let mut driver = Driver::<Q>::new(Clock, (), list![(), (), ()], 0);
         let root = KeyAddress::here();
         let summary: Sum![String, Sum0, String] = Sum3::V2("recorded frame".into());
         driver
-            .operate(&root, |FeedbackRootView { recorders, .. }| {
+            .operate_named()
+            .record_feedback(&root, |recorders| {
                 dispatch_feedback(recorders, SummaryFeedback::Lost(&summary));
                 dispatch_feedback(recorders, SummaryFeedback::Delivered(summary));
             })
             .unwrap()
             .unwrap();
         driver
-            .operate(&root, |FeedbackRootView { recorders, .. }| {
+            .operate_named()
+            .recorded_feedback(&root, |recorders| {
                 let parts = &recorders.0;
                 assert_eq!(parts.0.losses, 0);
                 assert_eq!(parts.0.acknowledged, None);
