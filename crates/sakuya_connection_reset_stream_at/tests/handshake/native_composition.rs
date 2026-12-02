@@ -94,13 +94,6 @@ macro_rules! native_reset_composition {
                 [sakuya_connection::__v1_wake_held_inputs](DriverChoices, $choices, $parts),
 
                 [sakuya_connection::__v1_established_construction](DriverChoices, $choices, $parts, V1Row<Layer>, LayerStorage),
-                [sakuya_connection::__v1_connection_components](DriverPart<v1::Part, $choices, $parts>, Root, V1Row<Root>, RootView<'a>),
-                [sakuya_connection::__v1_connection_components](events, DriverPart<v1::Part, $choices, $parts>, Root, V1Row<Root>, RootView<'a>, TestClock),
-                [sakuya_connection::__v1_connection_components](timer, nitori_driver_timer::Part<DriverChoices>, Root, RootView<'a>, TestClock),
-                [sakuya_connection::__v1_connection_components](logical_path, DriverPart<v1::Part, $choices, $parts>, Path, V1Row<Path>, PathView<'a>),
-                [sakuya_connection::__v1_connection_components](link_path, DriverPart<v1::Part, $choices, $parts>, LinkPath, V1Row<LinkPath>, LinkPathView<'a>),
-                [sakuya_connection::__v1_link_path_expiry_component](DriverChoices, $choices, $parts, V1Row<LinkPath>),
-                [sakuya_connection::__v1_connection_components](recovery, DriverPart<v1::Part, $choices, $parts>, Recovery, V1Row<Recovery>, RecoveryView<'a>),
                 [sakuya_connection::__v1_logical_path_construction](DriverChoices, $choices, $parts, V1Row<Path>, PathStorage),
                 [sakuya_connection::__v1_link_path_construction](DriverChoices, $choices, $parts, V1Row<LinkPath>, LinkPathStorage),
                 [sakuya_connection::__v1_recovery_construction](DriverChoices, $choices, $parts, V1Row<Recovery>, RecoveryStorage),

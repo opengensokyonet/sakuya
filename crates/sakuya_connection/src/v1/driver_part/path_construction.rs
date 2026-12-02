@@ -5,6 +5,22 @@
 #[macro_export]
 macro_rules! __v1_bind_path_loans {
     ($q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            WakePlannerAtLink on Link: [List![Mut<DriverLinkPathPlannerOf<Choices, Protocol>>]];
+            WakePlannerAtRecovery on Recovery: [List![Mut<DriverLinkPathPlannerOf<Choices, Protocol>>]];
+            StartAckTimerInputs on Path: [List![
+                Mut<PathAckObligationsOf<Choices>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<PathAckObligationsOf<Choices>>,
+            ]];
+        }
+        $crate::__v1_bind_path_loans! { @planner_reaction $q, $choices, $parts, LinkPath;
+            ProbePingsChangedReaction => ProbePingsChanged,
+            PathResponsePendingChangedReaction => PathResponsePendingChanged,
+        }
+        $crate::__v1_bind_path_loans! { @planner_reaction $q, $choices, $parts, Recovery;
+            CongestionChangedReaction => CongestionChanged,
+        }
         $crate::__v1_bind_path_loans! { @bind $q, $choices, $parts;
             BuildEntryInputs on Root needs [List![
                 Mut<FirstLinkStart>, Ref<AntiAmplificationFactor>, Mut<FirstFlightStart<Choices>>
@@ -64,6 +80,33 @@ macro_rules! __v1_bind_path_loans {
                 Mut<ConnectionIdsOf<Choices>>, OwnKey<LinkIdOf<Choices>>
             ]];
         }
+    };
+    (@planner_reaction $q:ty, $choices:ty, $parts:ty, $kind:ident;
+        $($plan:ident => $point:ident),+ $(,)?
+    ) => {
+        const _: () = {
+            use ::nitori_driver::{
+                driver::{ReactionPlan, check_reactions},
+                need::EmptyPos,
+                nitori_hetero::{List, list, list_pat},
+                react::Reaction,
+            };
+            use $crate::v1::{component_events::{$($point),+}, operations::WakeLinkPlanner};
+            type Planner = $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>;
+            type Kind = $crate::kind::$kind<$choices, $parts>;
+            type Wake = WakeLinkPlanner<$choices, $parts>;
+            $(
+                const _: fn() = check_reactions::<$q, Kind, $point, List![Wake]>;
+                impl ReactionPlan for $plan {
+                    type Point = $point;
+                    type Loan<'a> = List![&'a mut Planner];
+
+                    fn run(list_pat![planner]: &mut Self::Loan<'_>, (): ()) {
+                        <Wake as Reaction<$point>>::run::<EmptyPos>(list![&mut **planner], ());
+                    }
+                }
+            )+
+        };
     };
     (
         @bind $q:ty, $choices:ty, $parts:ty;

@@ -202,17 +202,18 @@ macro_rules! bind_v1_plans {
         sakuya_connection::__v1_bind_connection_id_receive_operations!($choices, $protocol);
         sakuya_connection::__v1_bind_link_connection_id_operations!($driver, $choices, $protocol);
         sakuya_connection::__v1_parameter_writers!($driver, $protocol, $choices);
-        sakuya_connection::__v1_bind_link_path_migration!(
-            $driver,
-            $choices,
-            $protocol,
-            V1Row<LinkNode>
+        sakuya_connection::__v1_bind_connection_components!(
+            $driver, $choices, $protocol;
+            V1Row<Root>, V1Row<Path>, V1Row<LinkNode>, V1Row<RecoveryNode>
         );
     };
 }
 
 macro_rules! bind_handshake_side {
     (client, $driver:ty, $choices:ty, $protocol:ty) => {
+        sakuya_connection::__v1_bind_connection_components! {
+            @client_zero_rtt [$driver, $choices, $protocol; V1Row<Root>]
+        }
         sakuya_connection::__v1_bind_handshake_phases!($driver, $choices, $protocol);
     };
     (server, $driver:ty, $choices:ty, $protocol:ty) => {

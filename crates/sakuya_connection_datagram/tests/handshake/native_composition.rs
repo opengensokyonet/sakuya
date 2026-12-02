@@ -122,12 +122,6 @@ macro_rules! native_datagram_composition {
                 [sakuya_connection::__v1_closing_reactions]($choices, $parts, V1Row<Root>, RootView<'a>),
                 [sakuya_connection::__v1_wake_held_inputs]($driver, $choices, $parts),
 
-                [sakuya_connection::__v1_connection_components](DriverPart<v1::Part, $choices, $parts>, Root, V1Row<Root>, RootView<'a>),
-                [sakuya_connection::__v1_connection_components](events, DriverPart<v1::Part, $choices, $parts>, Root, V1Row<Root>, RootView<'a>, TestClock),
-                [sakuya_connection::__v1_connection_components](logical_path, DriverPart<v1::Part, $choices, $parts>, Path, V1Row<Path>, PathView<'a>),
-                [sakuya_connection::__v1_connection_components](link_path, DriverPart<v1::Part, $choices, $parts>, NativeLinkPath, V1Row<NativeLinkPath>, LinkPathView<'a>),
-                [sakuya_connection::__v1_link_path_expiry_component]($driver, $choices, $parts, V1Row<NativeLinkPath>),
-                [sakuya_connection::__v1_connection_components](recovery, DriverPart<v1::Part, $choices, $parts>, NativeRecovery, V1Row<NativeRecovery>, RecoveryView<'a>),
                 [sakuya_connection::__v1_logical_path_construction]($driver, $choices, $parts, V1Row<Path>, PathStorage),
                 [sakuya_connection::__v1_link_path_construction]($driver, $choices, $parts, V1Row<NativeLinkPath>, LinkPathStorage),
                 [sakuya_connection::__v1_recovery_construction]($driver, $choices, $parts, V1Row<NativeRecovery>, RecoveryStorage),
@@ -139,7 +133,6 @@ macro_rules! native_datagram_composition {
                 [datagram_parameters]($driver, $choices, $parts),
                 [datagram_established]($driver, $choices, $parts, $v1_row),
                 [datagram_protocol_operations]($driver, $choices, $parts, $v1_row),
-                [sakuya_connection::__v1_connection_components](timer, nitori_driver_timer::Part<$driver>, Root, RootView<'a>, TestClock),
 
                 $([$($operation)::+]($($operation_args)*),)*
             }

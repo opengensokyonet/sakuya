@@ -1,12 +1,12 @@
 use nitori_driver::{
-    call::{BindLoan, ContextOf, PartsOf, RootMut},
-    component::{ArgsOf, Build, Component, Part, PartList},
+    call::{BindComponent, BindLoan, ContextOf, PartsOf, RootMut},
+    component::{ArgsOf, Build, Component, ComponentView, Part, PartList},
     driver::{MatchedPeers, ScopedOperation, check_reactions},
     id::Numbered,
     need::{EmptyPos, Mut, OwnKey, Pos, Ref, Under, View},
-    nitori_hetero::{List, list_pat},
-    react::{Reaction, ReactsTo},
-    structure::{KeyAddress, Share},
+    nitori_hetero::{List, list::List0, list_pat},
+    react::Reaction,
+    structure::KeyAddress,
 };
 use sakuya_connection::{
     clock::LinkIdOf,
@@ -21,7 +21,9 @@ use sakuya_connection::{
 };
 use sakuya_link::Link;
 
-use super::{Parts, ServerChoices, ServerDriver, ServerRoot};
+use super::{
+    Parts, ServerChoices, ServerDriver, ServerLinkEntry, ServerRoot, server::SeenCeilingsState,
+};
 use crate::common::TestLink;
 
 type Entry = LinkEntry<ServerChoices, Parts>;
@@ -47,24 +49,15 @@ impl SeenCeilings {
     }
 }
 
-impl<L> Part<L> for ObserveCeilings {
-    type Args = bool;
-    type Shares = List![Share<Entry, List![SeenCeilings], List![], List![ReactsTo<LinkCeilingChanged, Self>]>];
+nitori_driver::part! {
+    impl<L> Part<L> for ObserveCeilings {
+        type Args = bool;
+        components [ServerLinkEntry: [SeenCeilings]];
+        reactions [ServerLinkEntry: [LinkCeilingChanged => ObserveCeilings]];
+    }
 }
 
 macro_rules! observe_ceilings_share {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($view:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                component [SeenCeilingsOperation] [SeenCeilingsLoan]
-                    owner [$crate::connection_driver::ceilings::ObserveCeilings]
-                    state [$crate::connection_driver::ceilings::SeenCeilings]
-                    on [$crate::connection_driver::ServerLinkEntry] from [$view] {
-                        lend SeenCeilingsFields { mut seen_ceilings: $crate::connection_driver::ceilings::SeenCeilings }
-                    }
-            ]
-        }
-    };
     ([$($callback:tt)+] ($($state:tt)*) (link_entry)) => {
         $($callback)+! { $($state)* => [seen_ceilings: $crate::connection_driver::ceilings::SeenCeilings] }
     };
@@ -74,18 +67,45 @@ macro_rules! observe_ceilings_share {
 }
 pub(super) use observe_ceilings_share;
 
+#[nitori_driver::export_needs]
 impl<L: PartList<L>> Build<ObserveCeilings, L, Entry> for SeenCeilings {
     fn build<I: Pos>(
         _: &mut Option<TestLink>,
         enabled: &bool,
         _: &ArgsOf<L>,
-        _: View<'_, ::sakuya_wire::parts::List0, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         Self(enabled.then(Vec::new))
     }
 }
 
+#[nitori_driver::export_needs]
 impl<L: PartList<L>> Component<ObserveCeilings, L, Entry> for SeenCeilings {}
+
+/// Lends the passive ceiling observer when the link entry ends.
+#[doc(hidden)]
+pub struct SeenCeilingsOperation;
+
+impl BindComponent<ServerDriver, Entry, ObserveCeilings, SeenCeilings> for SeenCeilingsOperation {
+    fn bind<R>(
+        root: RootMut<'_, ServerDriver>,
+        at: &KeyAddress<ServerRoot, Entry>,
+        context: &mut ContextOf<ServerDriver>,
+        run: impl for<'a> FnOnce(ComponentView<'a, SeenCeilings, List0, EmptyPos>) -> R,
+    ) -> Option<R> {
+        <SeenCeilingsState as BindLoan<ServerDriver, Entry, Mut<SeenCeilings>>>::bind(
+            root,
+            at,
+            context,
+            |state| {
+                run(ComponentView {
+                    state,
+                    needs: List0,
+                })
+            },
+        )
+    }
+}
 
 pub(super) fn build_seen_ceilings(
     start: &mut Option<TestLink>,
@@ -96,10 +116,11 @@ pub(super) fn build_seen_ceilings(
         nitori_driver::component::part_args::<ObserveCeilings, PartsOf<ServerDriver>>(args)
             .expect("the server declares ceiling observation"),
         args,
-        ::sakuya_wire::parts::List0,
+        List0,
     )
 }
 
+#[nitori_driver::export_needs]
 impl Reaction<LinkCeilingChanged> for ObserveCeilings {
     type Needs = List![Ref<LinkClone<TestLink>>, Mut<SeenCeilings>];
 

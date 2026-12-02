@@ -139,8 +139,7 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
     let link = TestLink(link());
     driver
-        .operate_named()
-        .start_initial_path(&root, |needs| {
+        .run_scoped::<Root, super::super::native_feedback::EnqueueInitialPath, _>(&root, |needs| {
             start_initial_path::<ServerChoices, ProtocolParts, EmptyPos>(
                 needs,
                 SoleLogicalPath,

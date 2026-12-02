@@ -28,18 +28,12 @@ use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, events, ms};
 use fixtures::*;
 use kasen_handshake::message::MessageLimits;
-use nitori_driver::{
-    call::{ContextOf, RootMut},
-    driver::{Driver, ScopedOperation, kind_operation_context, operation_context},
-    need::{EmptyPos, View},
-    request::NodeRequest,
-    structure::KeyAddress,
-};
+use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use nitori_hetero::{list, list_pat};
 use sakuya_connection::{
     kind::{
         Connection, ConnectionPriority, ConnectionRequest, Established, LinkPath, LinkPathRequest,
-        LinkPathStart, LogicalPath, RecoveryStart, StartInitialPath,
+        LinkPathStart, LogicalPath, RecoveryStart,
     },
     role::LinkPathRole,
     share::SoleLogicalPath,
@@ -64,8 +58,8 @@ use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::connection_driver::{
-    ClientChoices, ClientDriver, ClientEstablishedView, ClientRootView, ServerChoices,
-    ServerDriver, ServerEstablishedView, ServerRootView,
+    ClientChoices, ClientDriver, ClientEstablishedView, ClientRootView, EnqueueInitialPath,
+    ServerChoices, ServerDriver, ServerEnqueueInitialPath, ServerEstablishedView, ServerRootView,
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
@@ -87,32 +81,12 @@ type Parts = sakuya_wire::parts::List![v1::Part];
 type ClientRoot = Connection<ClientChoices, Parts>;
 type ServerRoot = Connection<ServerChoices, Parts>;
 
-// The server fixture does not expose this operation through ServerOperations.
-struct ServerInitialPath;
-
-impl ScopedOperation<ServerDriver, ServerRoot> for ServerInitialPath {
-    type View<'a> = View<'a, StartInitialPath<ServerChoices, Parts>, EmptyPos>;
-
-    fn lend<R>(
-        _: RootMut<'_, ServerDriver>,
-        _: &KeyAddress<ServerRoot, ServerRoot>,
-        context: &mut ContextOf<ServerDriver>,
-        f: impl for<'a> FnOnce(Self::View<'a>) -> R,
-    ) -> Option<R> {
-        let context = operation_context::<ServerDriver>(context);
-        let root = kind_operation_context::<ServerDriver, ServerRoot, _>(&context);
-        let link =
-            kind_operation_context::<ServerDriver, LinkPath<ServerChoices, Parts>, _>(&context);
-        Some(f(list![root.requests, link.requests]))
-    }
-}
-
 macro_rules! add_initial_path {
     (@operate client, $driver:expr, $at:expr, $enqueue:expr) => {
-        $driver.operate_named().start_initial_path($at, $enqueue)
+        $driver.run_scoped::<ClientRoot, EnqueueInitialPath, _>($at, $enqueue)
     };
     (@operate server, $driver:expr, $at:expr, $enqueue:expr) => {
-        $driver.run_scoped::<ServerRoot, ServerInitialPath, _>($at, $enqueue)
+        $driver.run_scoped::<ServerRoot, ServerEnqueueInitialPath, _>($at, $enqueue)
     };
     ($side:ident, $driver:expr, $root:ty, $choices:ty, $link:expr) => {{
         type Path = LogicalPath<$choices, Parts>;

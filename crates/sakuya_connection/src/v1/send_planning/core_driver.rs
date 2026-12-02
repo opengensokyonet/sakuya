@@ -4,12 +4,13 @@ use core::marker::PhantomData;
 
 use nitori_driver::{
     id::Numbered,
-    need::{Mut, Need, Pos, Ref, View},
+    need::{Members, Mut, Need, OwnKey, Pos, Ref, Under, View},
+    nitori_hetero::list_pat,
     react::{NodeStarted, Reaction, ReactionPoint},
 };
 
 use crate::{
-    clock::InstantOf,
+    clock::{InstantOf, LinkIdOf},
     error::ConnectionErrorsOf,
     kind,
     send_strategy::SendStrategyTypes,
@@ -136,6 +137,7 @@ where
     }
 }
 
+#[nitori_driver::export_needs(export)]
 impl<T, P, E> Reaction<E> for WakeLinkEntryPlanners<T, P>
 where
     T: Choices,
@@ -144,10 +146,18 @@ where
     Planner<T, P>: 'static,
     E: for<'a> ReactionPoint<Payload<'a> = ()>,
 {
-    type Needs = PlannerFields<T, P>;
-    fn run<I: Pos>(planners: View<'_, Self::Needs, I>, _: ()) {
-        for planner in planners {
-            planner.wake();
+    type Needs = ::nitori_driver::nitori_hetero::List![
+        OwnKey<LinkIdOf<T>>,
+        Under<HandshakeConfirmation, ::nitori_driver::nitori_hetero::List![
+            OwnKey<LinkIdOf<T>>, Mut<DriverLinkPathPlannerOf<T, P>>,
+        ]>,
+    ];
+
+    fn run<I: Pos>(list_pat![key, mut planners]: View<'_, Self::Needs, I>, _: ()) {
+        for (_, list_pat![link, planner]) in planners.iter_mut() {
+            if *link == key {
+                planner.wake();
+            }
         }
     }
 }

@@ -7,10 +7,6 @@ macro_rules! __v1_credit_reactions {
     (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty, $probe:ty)) => {
         $($callback)+! {
             $($state)* => [
-                scoped [RefreshCreditTimers] [RefreshCreditTimersLoan<'a>]
-                    on [$crate::kind::LinkEntry<$choices, $parts>] {
-                        |root, at, context| { Some(RefreshCreditTimersLoan { root, at: at.clone(), context }) }
-                    }
                 reaction [FireAmplificationCreditChanged] [AmplificationCreditFiring]
                     point [$crate::v1::component_events::AmplificationCreditChanged]
                     on [$crate::kind::LinkEntry<$choices, $parts>] from_scoped {
@@ -45,46 +41,47 @@ macro_rules! __v1_bind_credit_reactions {
             ]];
         }
         struct WakeMatchedCreditPlanners;
-        impl ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LinkEntry<$choices, $parts>>
-            for WakeMatchedCreditPlanners
-        {
-            type View<'a> = Vec<&'a mut $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>>;
+        const _: () = {
+            use ::nitori_driver::{
+                call::{BindLoan, ContextOf, RootMut},
+                driver::PlanDepth,
+                need::View,
+                react::Reaction,
+                structure::KeyAddress,
+            };
+            use $crate::v1::{
+                component_events::AmplificationCreditChanged, operations::WakeLinkEntryPlanners,
+            };
+            type Root = $crate::kind::Connection<$choices, $parts>;
+            type Entry = $crate::kind::LinkEntry<$choices, $parts>;
+            type Needs = <WakeLinkEntryPlanners<$choices, $parts> as Reaction<AmplificationCreditChanged>>::Needs;
 
-            fn lend<R>(
-                root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    $crate::kind::Connection<$choices, $parts>, $crate::kind::LinkEntry<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                run: impl for<'a> FnOnce(Self::View<'a>) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
-                type Entry = $crate::kind::LinkEntry<$choices, $parts>;
-                let result = <CreditPlannerInputs as ScopedOperation<$q, Entry>>::lend(
-                    root, at, context, |list_pat![key, mut rows]| {
-                        run(rows.iter_mut().filter_map(|(_, list_pat![link, planner])| {
-                            (*link == key).then_some(&mut **planner)
-                        }).collect())
-                    },
-                );
-                Some(result.expect("the credit reaction runs synchronously in the loan that keeps its link entry live"))
+            impl BindLoan<$q, Entry, Needs> for WakeMatchedCreditPlanners {
+                type Position = <CreditPlannerInputs as BindLoan<$q, Entry, Needs>>::Position;
+
+                fn bind<R>(
+                    root: RootMut<'_, $q>,
+                    at: &KeyAddress<Root, Entry>,
+                    context: &mut ContextOf<$q>,
+                    run: impl for<'a> FnOnce(View<'a, Needs, Self::Position>) -> R,
+                ) -> Option<R> {
+                    let result = <CreditPlannerInputs as BindLoan<$q, Entry, Needs>>::bind(root, at, context, run);
+                    Some(result.expect("the credit reaction runs synchronously in the loan that keeps its link entry live"))
+                }
             }
-        }
-        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::LinkEntry<$choices, $parts>>
-            for WakeMatchedCreditPlanners
-        {
-            const DEPTH: usize = 0;
-        }
 
-        /// The changed link entry and its matching recoveries.
-        pub struct RefreshCreditTimersLoan<'a> {
-            root: ::nitori_driver::call::RootMut<'a, $q>,
-            at: ::nitori_driver::structure::KeyAddress<
-                $crate::kind::Connection<$choices, $parts>,
-                $crate::kind::LinkEntry<$choices, $parts>,
-            >,
-            context: &'a mut ::nitori_driver::call::ContextOf<$q>,
-        }
+            impl PlanDepth<$q, Entry> for WakeMatchedCreditPlanners {
+                const DEPTH: usize = <CreditPlannerInputs as PlanDepth<$q, Entry>>::DEPTH;
+            }
+        };
+
+        $crate::__v1_bind_loan_scope!(
+            $q, $crate::kind::Connection<$choices, $parts>, $crate::kind::LinkEntry<$choices, $parts>;
+            pub RefreshCreditTimers, RefreshCreditTimersLoan;
+            depth [1 + <$probe as ::nitori_driver::driver::PlanDepth<
+                $q, $crate::kind::Recovery<$choices, $parts>,
+            >>::DEPTH]
+        );
 
         impl $crate::v1::operations::CreditPtoPlans<$choices, $parts> for $q {
             type Needs = ::nitori_driver::driver::ScopedNeed<
@@ -130,9 +127,5 @@ macro_rules! __v1_bind_credit_reactions {
             }
         }
 
-        $crate::__v1_bind_reaction_plan!(
-            $q, $crate::kind::LinkEntry<$choices, $parts>, WakeMatchedCreditPlanners,
-            $crate::v1::operations::PlannerFields<$choices, $parts>
-        );
     };
 }

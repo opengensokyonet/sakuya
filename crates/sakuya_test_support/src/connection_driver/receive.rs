@@ -5,8 +5,7 @@ use nitori_driver::{
     id::Numbered,
     need::{Pos, Ref, View},
     nitori_hetero::{List, list_pat},
-    react::{Reaction, ReactsTo},
-    structure::Share,
+    react::Reaction,
 };
 use sakuya_connection::v1::{
     CloseCauseOf,
@@ -25,44 +24,28 @@ use crate::common::events;
 #[derive(Numbered)]
 pub struct ObserveReceive;
 
-impl<L> Part<L> for ObserveReceive {
-    type Args = ();
-    type Shares = List![
-        Share<ClientRoot, List![], List![], List![
-            ReactsTo<HandshakeConfirmed, ObserveConfirmation>,
-            ReactsTo<CloseReasonWritten, ObserveCloseBeforeStream>,
-        ]>,
-    ];
+nitori_driver::part! {
+    impl<L> Part<L> for ObserveReceive {
+        type Args = ();
+        components [];
+        reactions [ClientRoot: [
+            HandshakeConfirmed => ObserveConfirmation,
+            CloseReasonWritten => ObserveCloseBeforeStream,
+        ]];
+    }
+}
+
+sakuya_connection::__v1_bind_path_inputs! { super::ClientDriver, ClientChoices, Parts;
+    pub(super) ObserveConfirmationInputs on Root: [List![Ref<HandshakeConfirmation>]];
+    pub(super) ObserveCloseInputs on Root: [List![Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>]];
 }
 
 macro_rules! observe_receive_share {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($view:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                call [$crate::connection_driver::receive::ObserveConfirmation] [ObserveConfirmationLoan]
-                    needs [<$crate::connection_driver::receive::ObserveConfirmation as
-                        ::nitori_driver::react::Reaction<::sakuya_connection::v1::component_events::HandshakeConfirmed>>::Needs]
-                    on [$crate::connection_driver::ClientRoot] from [$view] {
-                        borrow ObserveConfirmationFields {
-                            ref handshake_confirmation: ::sakuya_connection::v1::confirmation::HandshakeConfirmation,
-                        }
-                    }
-                call [$crate::connection_driver::receive::ObserveCloseBeforeStream] [ObserveCloseLoan]
-                    needs [<$crate::connection_driver::receive::ObserveCloseBeforeStream as
-                        ::nitori_driver::react::Reaction<::sakuya_connection::v1::component_events::CloseReasonWritten>>::Needs]
-                    on [$crate::connection_driver::ClientRoot] from [$view] output [list] {
-                        borrow ObserveCloseInputs {
-                            ref close_reason: $crate::connection_driver::receive::Reason,
-                        }
-                    }
-            ]
-        }
-    };
     (reactions [$($callback:tt)+] ($($state:tt)*) (handshake_confirmed)) => {
         $($callback)+! {
             $($state)* => [
                 [$crate::connection_driver::receive::ObserveConfirmation]
-                with [$crate::connection_driver::receive::ObserveConfirmation]
+                with [$crate::connection_driver::receive::ObserveConfirmationInputs]
             ]
         }
     };
@@ -70,7 +53,7 @@ macro_rules! observe_receive_share {
         $($callback)+! {
             $($state)* => [
                 [$crate::connection_driver::receive::ObserveCloseBeforeStream]
-                with [$crate::connection_driver::receive::ObserveCloseBeforeStream]
+                with [$crate::connection_driver::receive::ObserveCloseInputs]
             ]
         }
     };
@@ -95,6 +78,7 @@ thread_local! {
 /// Counts confirmation reactions while the observation is enabled.
 pub struct ObserveConfirmation;
 
+#[nitori_driver::export_needs]
 impl Reaction<HandshakeConfirmed> for ObserveConfirmation {
     type Needs = List![Ref<HandshakeConfirmation>];
 
@@ -110,13 +94,12 @@ impl Reaction<HandshakeConfirmed> for ObserveConfirmation {
     }
 }
 
-pub(super) type Reason = CloseReasonRecord<CloseCauseOf<ClientChoices, Parts>>;
-
 /// Checks that the watched stream follows the peer close reaction.
 pub struct ObserveCloseBeforeStream;
 
+#[nitori_driver::export_needs]
 impl Reaction<CloseReasonWritten> for ObserveCloseBeforeStream {
-    type Needs = List![Ref<Reason>];
+    type Needs = List![Ref<CloseReasonRecord<CloseCauseOf<ClientChoices, Parts>>>];
 
     fn run<I: Pos>(list_pat![reason]: View<'_, Self::Needs, I>, _: ()) {
         if let Some(id) = STREAM_AFTER_CLOSE.take() {

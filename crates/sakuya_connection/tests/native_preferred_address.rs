@@ -239,10 +239,8 @@ fn client(
 
 fn confirm(driver: &mut Driver<MigrationChoices>) {
     driver
-        .operate_named()
-        .confirm_handshake(&KeyAddress::here(), |mut phases| {
-            phases.mark(|confirmation| assert!(confirmation.confirm().is_some()));
-            phases.notify(|mut firing| firing.fire(())).unwrap();
+        .run_scoped::<Root, composition::ConfirmHandshake, _>(&KeyAddress::here(), |mut loan| {
+            assert!(loan.confirm());
         })
         .unwrap()
         .unwrap();

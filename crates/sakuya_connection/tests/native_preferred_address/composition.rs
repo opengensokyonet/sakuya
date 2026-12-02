@@ -3,9 +3,9 @@
 use nitori_driver as driver;
 
 use super::{
-    ConnectionPriority, DisableActiveMigration, DriverPart, DriverParts, Entry, EstablishedNode,
-    In, LinkNode, List, MigrationChoices, MigrationClient, Parts, Path, RecoveryNode, Root,
-    TestClock, TestLink, TestLinkId, v1,
+    ConnectionPriority, DisableActiveMigration, DriverParts, Entry, EstablishedNode, In, LinkNode,
+    List, MigrationChoices, MigrationClient, Parts, Path, RecoveryNode, Root, TestClock, TestLink,
+    TestLinkId, v1,
 };
 
 const _: fn() = v1::send::check_v1_writer_contribution::<MigrationChoices, MigrationClient, Parts>;
@@ -245,11 +245,9 @@ sakuya_connection::__v1_bind_link_connection_id_operations!(
     Parts
 );
 sakuya_connection::__v1_parameter_writers!(MigrationChoices, Parts, MigrationClient);
-sakuya_connection::__v1_bind_link_path_migration!(
-    MigrationChoices,
-    MigrationClient,
-    Parts,
-    V1Row<LinkNode>
+sakuya_connection::__v1_bind_connection_components!(
+    MigrationChoices, MigrationClient, Parts;
+    V1Row<Root>, V1Row<Path>, V1Row<LinkNode>, V1Row<RecoveryNode>; client_zero_rtt
 );
 
 macro_rules! learn_peer_parameters_operations {
@@ -267,6 +265,8 @@ macro_rules! learn_peer_parameters_operations {
         }
     };
 }
+
+sakuya_connection::__v1_bind_confirm_handshake!(MigrationChoices, MigrationClient, Parts);
 
 driver::__migration_composition!(
     impl for MigrationChoices: Root, DriverParts, TestClock, ConnectionPriority;
@@ -313,14 +313,6 @@ driver::__migration_composition!(
         [sakuya_connection::__v1_wake_held_inputs](MigrationChoices, MigrationClient, Parts),
 
         [sakuya_connection::__v1_established_construction](MigrationChoices, MigrationClient, Parts, V1Row<EstablishedNode>, EstablishedStorage),
-        [sakuya_connection::__v1_connection_components](DriverPart<v1::Part, MigrationClient, Parts>, Root, V1Row<Root>, RootView<'a>),
-        [sakuya_connection::__v1_connection_components](events, DriverPart<v1::Part, MigrationClient, Parts>, Root, V1Row<Root>, RootView<'a>, TestClock),
-        [sakuya_connection::__v1_connection_components](timer, nitori_driver_timer::Part<MigrationChoices>, Root, RootView<'a>, TestClock),
-        [sakuya_connection::__v1_connection_components](client_zero_rtt, DriverPart<v1::Part, MigrationClient, Parts>, Root, V1Row<Root>, RootView<'a>),
-        [sakuya_connection::__v1_connection_components](logical_path, DriverPart<v1::Part, MigrationClient, Parts>, Path, V1Row<Path>, PathView<'a>),
-        [sakuya_connection::__v1_connection_components](link_path, DriverPart<v1::Part, MigrationClient, Parts>, LinkNode, V1Row<LinkNode>, LinkView<'a>),
-        [sakuya_connection::__v1_link_path_expiry_component](MigrationChoices, MigrationClient, Parts, V1Row<LinkNode>),
-        [sakuya_connection::__v1_connection_components](recovery, DriverPart<v1::Part, MigrationClient, Parts>, RecoveryNode, V1Row<RecoveryNode>, RecoveryView<'a>),
         [sakuya_connection::__v1_logical_path_construction](MigrationChoices, MigrationClient, Parts, V1Row<Path>, PathStorage),
         [sakuya_connection::__v1_link_path_construction](MigrationChoices, MigrationClient, Parts, V1Row<LinkNode>, LinkStorage),
         [sakuya_connection::__v1_recovery_construction](MigrationChoices, MigrationClient, Parts, V1Row<RecoveryNode>, RecoveryStorage),

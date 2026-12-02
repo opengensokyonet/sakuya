@@ -199,11 +199,9 @@ macro_rules! reset_bindings {
         sakuya_connection::__v1_bind_root_crypto_contents!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_connection_id_receive_operations!($choices, $parts);
         sakuya_connection::__v1_bind_link_connection_id_operations!(DriverChoices, $choices, $parts);
-        sakuya_connection::__v1_bind_link_path_migration!(
-            DriverChoices,
-            $choices,
-            $parts,
-            V1Row<LinkPath>
+        sakuya_connection::__v1_bind_connection_components!(
+            DriverChoices, $choices, $parts;
+            V1Row<Root>, V1Row<Path>, V1Row<LinkPath>, V1Row<Recovery>
         );
     };
 }

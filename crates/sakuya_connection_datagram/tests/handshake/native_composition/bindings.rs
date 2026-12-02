@@ -193,11 +193,9 @@ macro_rules! bind_native_datagram {
         sakuya_connection::__v1_bind_root_crypto_contents!($driver, $choices, $parts);
         sakuya_connection::__v1_bind_connection_id_receive_operations!($choices, $parts);
         sakuya_connection::__v1_bind_link_connection_id_operations!($driver, $choices, $parts);
-        sakuya_connection::__v1_bind_link_path_migration!(
-            $driver,
-            $choices,
-            $parts,
-            V1Row<NativeLinkPath>
+        sakuya_connection::__v1_bind_connection_components!(
+            $driver, $choices, $parts;
+            V1Row<Root>, V1Row<Path>, V1Row<NativeLinkPath>, V1Row<NativeRecovery>
         );
 
         type DatagramPosition = datagram_part_index!($v1_row);

@@ -60,10 +60,6 @@ macro_rules! native_composition {
             side [client, ClientZeroRttKeysOperation]
 
             side_operations [
-                [sakuya_connection::__v1_connection_components](
-                    client_zero_rtt, sakuya_connection::part::DriverPart<sakuya_connection::v1::Part, $choices, $protocol>,
-                    Root, V1Row<Root>, RootView<'a>
-                ),
                 [sakuya_connection::__v1_connection_root_view]($choices, $protocol, native_handshake, $driver),
             ]
         }
@@ -73,9 +69,7 @@ macro_rules! native_composition {
             @compose $fixture
             side [server, ServerZeroRttKeysOperation]
 
-            side_operations [
-
-            ]
+            side_operations []
         }
     };
     (
@@ -96,7 +90,6 @@ macro_rules! native_composition {
             use sakuya_connection::{
                 clock::ConnectionChoices,
                 kind,
-                part::DriverPart,
                 v1::{self, operations::CeilingPlans},
             };
 
@@ -163,13 +156,6 @@ macro_rules! native_composition {
                     [sakuya_connection::__v1_wake_held_inputs]($driver, $choices, $protocol),
 
                     [sakuya_connection::__v1_established_construction]($driver, $choices, $protocol, V1Row<Layer>, EstablishedStorage),
-                    [sakuya_connection::__v1_connection_components](DriverPart<v1::Part, $choices, $protocol>, Root, V1Row<Root>, RootView<'a>),
-                    [sakuya_connection::__v1_connection_components](events, DriverPart<v1::Part, $choices, $protocol>, Root, V1Row<Root>, RootView<'a>, TestClock),
-                    [sakuya_connection::__v1_connection_components](timer, nitori_driver_timer::Part<$driver>, Root, RootView<'a>, TestClock),
-                    [sakuya_connection::__v1_connection_components](logical_path, DriverPart<v1::Part, $choices, $protocol>, Path, V1Row<Path>, LogicalPathView<'a>),
-                    [sakuya_connection::__v1_connection_components](link_path, DriverPart<v1::Part, $choices, $protocol>, LinkNode, V1Row<LinkNode>, LinkPathView<'a>),
-                    [sakuya_connection::__v1_link_path_expiry_component]($driver, $choices, $protocol, V1Row<LinkNode>),
-                    [sakuya_connection::__v1_connection_components](recovery, DriverPart<v1::Part, $choices, $protocol>, RecoveryNode, V1Row<RecoveryNode>, RecoveryView<'a>),
                     [sakuya_connection::__v1_logical_path_construction]($driver, $choices, $protocol, V1Row<Path>, LogicalPathStorage),
                     [sakuya_connection::__v1_link_path_construction]($driver, $choices, $protocol, V1Row<LinkNode>, LinkPathStorage),
                     [sakuya_connection::__v1_recovery_construction]($driver, $choices, $protocol, V1Row<RecoveryNode>, RecoveryConstructor),

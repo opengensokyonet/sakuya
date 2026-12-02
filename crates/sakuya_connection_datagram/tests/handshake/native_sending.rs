@@ -187,8 +187,7 @@ fn server(established: bool) -> (Driver<NativeSending>, LinkAddress) {
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
     );
     driver
-        .operate_named()
-        .start_initial_path(&root, |needs| {
+        .run_scoped::<Root, EnqueueInitialPath, _>(&root, |needs| {
             start_initial_path::<ServerChoices, Parts, EmptyPos>(
                 needs,
                 SoleLogicalPath,

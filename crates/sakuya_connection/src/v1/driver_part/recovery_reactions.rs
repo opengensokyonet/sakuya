@@ -144,7 +144,7 @@ macro_rules! __v1_bind_recovery_feedback {
                 use ::nitori_driver::driver::ShortReaction;
                 self.with_feedback_fields::<ProbePingPlanner, _>(|planner| {
                     ShortReaction::<ProbePingsChangedReaction>::HANDLE
-                        .fire(ProbePingsChangedLoan::from_fields(planner), ());
+                        .fire(::nitori_driver::nitori_hetero::list![planner], ());
                 });
             }
         }

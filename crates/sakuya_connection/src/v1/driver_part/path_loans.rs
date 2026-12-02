@@ -263,3 +263,38 @@ macro_rules! __v1_send_loan {
         }
     };
 }
+
+/// Keep a live address for a consumer that can repeat or skip short loans.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_bind_loan_scope {
+    ($q:ty, $root:ty, $kind:ty; $vis:vis $plan:ident, $loan:ident; depth [$depth:expr]) => {
+        #[doc(hidden)]
+        $vis struct $plan;
+
+        #[doc(hidden)]
+        $vis struct $loan<'a> {
+            root: ::nitori_driver::call::RootMut<'a, $q>,
+            at: ::nitori_driver::structure::KeyAddress<$root, $kind>,
+            context: &'a mut ::nitori_driver::call::ContextOf<$q>,
+        }
+
+        impl ::nitori_driver::driver::ScopedOperation<$q, $kind> for $plan {
+            type View<'a> = $loan<'a>;
+
+            fn lend<R>(
+                root: ::nitori_driver::call::RootMut<'_, $q>,
+                at: &::nitori_driver::structure::KeyAddress<$root, $kind>,
+                context: &mut ::nitori_driver::call::ContextOf<$q>,
+                consume: impl for<'a> FnOnce(Self::View<'a>) -> R,
+            ) -> Option<R> {
+                ::nitori_driver::structure::resolve_node(&root, at.route())?;
+                Some(consume($loan { root, at: at.clone(), context }))
+            }
+        }
+
+        impl ::nitori_driver::driver::PlanDepth<$q, $kind> for $plan {
+            const DEPTH: usize = $depth;
+        }
+    };
+}

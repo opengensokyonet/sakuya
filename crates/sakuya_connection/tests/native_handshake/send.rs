@@ -127,14 +127,16 @@ fn client_sender() -> (Driver<SendChoices>, common::TestLinkId) {
     );
     let link = link();
     driver
-        .operate_named()
-        .start_initial_path(&root, |needs| {
-            start_initial_path::<SendClient, Parts, EmptyPos>(
-                needs,
-                SoleLogicalPath,
-                TestLink(link.clone()),
-            )
-        })
+        .run_scoped::<Root, sakuya_test_support::connection_driver::EnqueueInitialPath, _>(
+            &root,
+            |needs| {
+                start_initial_path::<SendClient, Parts, EmptyPos>(
+                    needs,
+                    SoleLogicalPath,
+                    TestLink(link.clone()),
+                )
+            },
+        )
         .unwrap()
         .unwrap();
     (driver, link)
@@ -279,11 +281,12 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         Ok(Some(0)),
     );
     driver
-        .operate_named()
-        .confirm_handshake(&root, |mut phases| {
-            phases.mark(|confirmation| assert!(confirmation.confirm().is_some()));
-            phases.notify(|mut firing| firing.fire(())).unwrap();
-        })
+        .run_scoped::<Root, sakuya_test_support::connection_driver::ConfirmHandshake, _>(
+            &root,
+            |mut loan| {
+                assert!(loan.confirm());
+            },
+        )
         .unwrap()
         .unwrap();
     assert!(Outer::new().poll(&mut driver).is_pending());

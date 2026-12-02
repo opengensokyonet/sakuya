@@ -141,8 +141,7 @@ fn the_native_client_takes_only_its_first_valid_retry() {
     type Path = LogicalPath<ClientChoices, ProtocolParts>;
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     driver
-        .operate_named()
-        .start_initial_path(&root, |needs| {
+        .run_scoped::<Root, views::EnqueueInitialPath, _>(&root, |needs| {
             start_initial_path::<ClientChoices, ProtocolParts, EmptyPos>(
                 needs,
                 SoleLogicalPath,
@@ -234,8 +233,7 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
     );
     driver
-        .operate_named()
-        .start_initial_path(&root, |needs| {
+        .run_scoped::<Root, views::EnqueueInitialPath, _>(&root, |needs| {
             start_initial_path::<ClientChoices, ProtocolParts, EmptyPos>(
                 needs,
                 SoleLogicalPath,

@@ -1,278 +1,261 @@
-//! Static component loans for the v1 connection shares.
+//! Declared component loans for the v1 connection shares.
 
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __v1_connection_components {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        (timer, $owner:ty, $kind:ty, $view:ty, $clock:ty)
+macro_rules! __v1_bind_connection_components {
+    ($q:ty, $choices:ty, $parts:ty;
+        $root_row:ty, $path_row:ty, $link_row:ty, $recovery_row:ty $(; $client:ident)?
     ) => {
-        $($callback)+! {
-            $($state)* => [
-                component [TimerTableOperation] [TimerTableLoan]
-                    owner [$owner]
-                    state [::nitori_driver_timer::TimerTable<$clock, $crate::kind::ConnectionPriority>]
-                    on [$kind] from [$view] output [list] {
-                        lend TimerTableFields {
-                            mut timers: ::nitori_driver_timer::TimerTable<$clock, $crate::kind::ConnectionPriority>,
-                        }
-                    }
-            ]
+        $crate::__v1_bind_connection_components! {
+            @declare [$q, $choices, $parts; Root, $root_row, ConnectionRootSlots]
+            handshake_confirmation => HandshakeConfirmationOperation,
+            handshake_cancellation => HandshakeCancellationOperation,
+            anti_amplification_factor => AntiAmplificationFactorOperation,
+            local_transport_parameters => LocalTransportParametersOperation,
+            peer_transport_parameters => PeerTransportParametersOperation,
+            resumed_parameters_policy => ResumedParametersPolicyOperation,
+            initial_keys => InitialKeysOperation,
+            handshake_keys => HandshakeKeysOperation,
+            packet_protection => PacketProtectionOperation,
+            aead_usage => AeadUsageOperation,
+            crypto_receiver => CryptoReceiverOperation,
+            crypto_sender => CryptoSenderOperation,
+            initial_path_receiver => InitialPathReceiverOperation,
+            first_flight => FirstFlightOperation,
+            logical_path_receiving_limits => LogicalPathReceivingLimitsOperation,
+            first_link => FirstLinkOperation,
+            first_local_connection_id => FirstLocalConnectionIdOperation,
+            local_connection_id_issuer => LocalConnectionIdIssuerOperation,
+            destination_connection_id_config => DestinationConnectionIdConfigOperation,
+            reset_token_registry => ConnectionResetTokenRegistryOperation,
+            initial_destination_connection_ids => InitialDestinationConnectionIdsOperation,
+            peer_handshake_connection_id => PeerHandshakeConnectionIdOperation,
+            recovery_factory => ConnectionRecoveryFactoryOperation,
+            recovery_thresholds => RecoveryThresholdsOperation,
+            recovery_peer_limits => RecoveryPeerLimitsOperation,
+            ack_range_limit => AckRangeLimitOperation,
+            close_reason => CloseReasonOperation,
+            immediate_close_policy => ImmediateClosePolicyOperation,
+            close_request => CloseRequestOperation,
+            datagram_acceptance => DatagramAcceptanceOperation,
+            link_path_sending_limits => LinkPathSendingLimitsOperation,
+            side_state => SideStateOperation,
+            new_tokens => NewTokensOperation,
+            connection_exporter => ConnectionExporterOperation,
+            send_strategy => SendStrategyOperation,
+            send_strategy_publisher => SendStrategyPublisherOperation,
+            stream_set_config => StreamSetConfigOperation,
         }
-    };
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($owner:ty, $kind:ty, $row:ty, $view:ty)
-    ) => {
-        $crate::__v1_connection_components! {
-            @declare [$($callback)+] [$($state)*]
-            [$owner; $kind; $row; $view; ConnectionRootSlots]
-            [
-                handshake_confirmation => [HandshakeConfirmationOperation, HandshakeConfirmationLoan, HandshakeConfirmationFields]
-                handshake_cancellation => [HandshakeCancellationOperation, HandshakeCancellationLoan, HandshakeCancellationFields]
-                anti_amplification_factor => [AntiAmplificationFactorOperation, AntiAmplificationFactorLoan, AntiAmplificationFactorFields]
-                local_transport_parameters => [LocalTransportParametersOperation, LocalTransportParametersLoan, LocalTransportParametersFields]
-                peer_transport_parameters => [PeerTransportParametersOperation, PeerTransportParametersLoan, PeerTransportParametersFields]
-                resumed_parameters_policy => [ResumedParametersPolicyOperation, ResumedParametersPolicyLoan, ResumedParametersPolicyFields]
-                initial_keys => [InitialKeysOperation, InitialKeysLoan, InitialKeysFields]
-                handshake_keys => [HandshakeKeysOperation, HandshakeKeysLoan, HandshakeKeysFields]
-                // The client declares its 0-RTT keys separately. Receiving 0-RTT and
-                // retiring old 1-RTT keys use timer and reaction loans.
-                packet_protection => [PacketProtectionOperation, PacketProtectionLoan, PacketProtectionFields]
-                aead_usage => [AeadUsageOperation, AeadUsageLoan, AeadUsageFields]
-                crypto_receiver => [CryptoReceiverOperation, CryptoReceiverLoan, CryptoReceiverFields]
-                crypto_sender => [CryptoSenderOperation, CryptoSenderLoan, CryptoSenderFields]
-                initial_path_receiver => [InitialPathReceiverOperation, InitialPathReceiverLoan, InitialPathReceiverFields]
-                first_flight => [FirstFlightOperation, FirstFlightLoan, FirstFlightFields]
-                logical_path_receiving_limits => [LogicalPathReceivingLimitsOperation, LogicalPathReceivingLimitsLoan, LogicalPathReceivingLimitsFields]
-                first_link => [FirstLinkOperation, FirstLinkLoan, FirstLinkFields]
-                first_local_connection_id => [FirstLocalConnectionIdOperation, FirstLocalConnectionIdLoan, FirstLocalConnectionIdFields]
-                local_connection_id_issuer => [LocalConnectionIdIssuerOperation, LocalConnectionIdIssuerLoan, LocalConnectionIdIssuerFields]
-                destination_connection_id_config => [DestinationConnectionIdConfigOperation, DestinationConnectionIdConfigLoan, DestinationConnectionIdConfigFields]
-                reset_token_registry => [ConnectionResetTokenRegistryOperation, ConnectionResetTokenRegistryLoan, ConnectionResetTokenRegistryFields]
-                initial_destination_connection_ids => [InitialDestinationConnectionIdsOperation, InitialDestinationConnectionIdsLoan, InitialDestinationConnectionIdsFields]
-                peer_handshake_connection_id => [PeerHandshakeConnectionIdOperation, PeerHandshakeConnectionIdLoan, PeerHandshakeConnectionIdFields]
-                recovery_factory => [ConnectionRecoveryFactoryOperation, ConnectionRecoveryFactoryLoan, ConnectionRecoveryFactoryFields]
-                recovery_thresholds => [RecoveryThresholdsOperation, RecoveryThresholdsLoan, RecoveryThresholdsFields]
-                recovery_peer_limits => [RecoveryPeerLimitsOperation, RecoveryPeerLimitsLoan, RecoveryPeerLimitsFields]
-                ack_range_limit => [AckRangeLimitOperation, AckRangeLimitLoan, AckRangeLimitFields]
-                close_reason => [CloseReasonOperation, CloseReasonLoan, CloseReasonFields]
-                immediate_close_policy => [ImmediateClosePolicyOperation, ImmediateClosePolicyLoan, ImmediateClosePolicyFields]
-                close_request => [CloseRequestOperation, CloseRequestLoan, CloseRequestFields]
-                datagram_acceptance => [DatagramAcceptanceOperation, DatagramAcceptanceLoan, DatagramAcceptanceFields]
-                link_path_sending_limits => [LinkPathSendingLimitsOperation, LinkPathSendingLimitsLoan, LinkPathSendingLimitsFields]
-                // Idle timeout writes a close reason and runs the close reactions.
-                side_state => [SideStateOperation, SideStateLoan, SideStateFields]
-                new_tokens => [NewTokensOperation, NewTokensLoan, NewTokensFields]
-                connection_exporter => [ConnectionExporterOperation, ConnectionExporterLoan, ConnectionExporterFields]
-                send_strategy => [SendStrategyOperation, SendStrategyLoan, SendStrategyFields]
-                send_strategy_publisher => [SendStrategyPublisherOperation, SendStrategyPublisherLoan, SendStrategyPublisherFields]
-                stream_set_config => [StreamSetConfigOperation, StreamSetConfigLoan, StreamSetConfigFields]
-                // The event sink takes the composition clock. See the events declaration.
-            ]
+        $crate::__v1_bind_connection_components! {
+            @declare [$q, $choices, $parts; Path, $path_row, LogicalPathSlots]
+            path_input => LogicalPathInputOperation,
+            connection_ids => ConnectionIdsOperation,
+            key_phase_numbers => KeyPhaseNumbersOperation,
+            packet_numbers => PacketNumbersOperation,
+            receive_journals => ReceiveJournalsOperation,
+            migration => ConnectionMigrationOperation,
+            send_journals => SendJournalsOperation,
+            reset_signal => PathResetSignalOperation,
+            packet_number_space_retirement => PacketNumberSpaceRetirementOperation,
+            zero_rtt_rejection => ZeroRttRejectionOperation,
+            preferred_address_migration => PreferredAddressMigrationOperation,
         }
-    };
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        (client_zero_rtt, $owner:ty, $kind:ty, $row:ty, $view:ty)
-    ) => {
-        $crate::__v1_connection_components! {
-            @declare [$($callback)+] [$($state)*]
-            [$owner; $kind; $row; $view; ConnectionRootSlots]
-            [
-                own_zero_rtt_keys => [ClientZeroRttKeysOperation, ClientZeroRttKeysLoan, ClientZeroRttKeysFields]
-            ]
+        $crate::__v1_bind_connection_components! {
+            @declare [$q, $choices, $parts; Link, $link_row, LinkPathSlots]
+            role => LinkPathRoleOperation,
+            pending_probe_pings => PendingProbePingsOperation,
+            pending_path_response => PendingPathResponseOperation,
+            pending_pmtu_probe => PendingPmtuProbeOperation,
+            local_connection_id_used_by_peer => LocalConnectionIdUsedByPeerOperation,
+            close_packet => ClosePacketOperation,
         }
-    };
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        (events, $owner:ty, $kind:ty, $row:ty, $view:ty, $clock:ty)
-    ) => {
-        $crate::__v1_connection_components! {
-            @declare [$($callback)+] [$($state)*]
-            [$owner; $kind; $row; $view; ConnectionRootSlots]
-            [
-                events => [ConnectionEventsOperation, ConnectionEventsLoan, ConnectionEventsFields] {
-                    ref clock: ::nitori_driver::need::LentClock<$clock>,
-                }
-            ]
+        $crate::__v1_bind_connection_components! {
+            @declare [$q, $choices, $parts; Recovery, $recovery_row, RecoverySlots]
+            rtt => RecoveryRttOperation,
+            congestion => RecoveryCongestionOperation,
+            link_path_congestion => LinkPathCongestionOperation,
+            ecn => LinkPathEcnOperation,
+            loss_detection => RecoveryLossDetectionOperation,
         }
-    };
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        (logical_path, $owner:ty, $kind:ty, $row:ty, $view:ty)
-    ) => {
-        $crate::__v1_connection_components! {
-            @declare [$($callback)+] [$($state)*]
-            [$owner; $kind; $row; $view; LogicalPathSlots]
-            [
-                path_input => [LogicalPathInputOperation, LogicalPathInputLoan, LogicalPathInputFields]
-                connection_ids => [ConnectionIdsOperation, ConnectionIdsLoan, ConnectionIdsFields]
-                key_phase_numbers => [KeyPhaseNumbersOperation, KeyPhaseNumbersLoan, KeyPhaseNumbersFields]
-                packet_numbers => [PacketNumbersOperation, PacketNumbersLoan, PacketNumbersFields]
-                receive_journals => [ReceiveJournalsOperation, ReceiveJournalsLoan, ReceiveJournalsFields]
-                // ACK obligations and connection ID timers publish path changes.
-                migration => [ConnectionMigrationOperation, ConnectionMigrationLoan, ConnectionMigrationFields]
-                send_journals => [SendJournalsOperation, SendJournalsLoan, SendJournalsFields]
-                reset_signal => [PathResetSignalOperation, PathResetSignalLoan, PathResetSignalFields]
-                packet_number_space_retirement => [PacketNumberSpaceRetirementOperation, PacketNumberSpaceRetirementLoan, PacketNumberSpaceRetirementFields]
-                zero_rtt_rejection => [ZeroRttRejectionOperation, ZeroRttRejectionLoan, ZeroRttRejectionFields]
-                preferred_address_migration => [PreferredAddressMigrationOperation, PreferredAddressMigrationLoan, PreferredAddressMigrationFields]
-            ]
-        }
-    };
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        (link_path, $owner:ty, $kind:ty, $row:ty, $view:ty)
-    ) => {
-        $crate::__v1_connection_components! {
-            @declare [$($callback)+] [$($state)*]
-            [$owner; $kind; $row; $view; LinkPathSlots]
-            [
-                role => [LinkPathRoleOperation, LinkPathRoleLoan, LinkPathRoleFields]
-                // Expiry needs a parent address as well as the current key.
-                pending_probe_pings => [PendingProbePingsOperation, PendingProbePingsLoan, PendingProbePingsFields]
-                pending_path_response => [PendingPathResponseOperation, PendingPathResponseLoan, PendingPathResponseFields]
-                pending_pmtu_probe => [PendingPmtuProbeOperation, PendingPmtuProbeLoan, PendingPmtuProbeFields]
-                local_connection_id_used_by_peer => [LocalConnectionIdUsedByPeerOperation, LocalConnectionIdUsedByPeerLoan, LocalConnectionIdUsedByPeerFields]
-                // Reset token registration and validation publish changes while ending or waking.
-                close_packet => [ClosePacketOperation, ClosePacketComponentLoan, ClosePacketComponentFields]
-                // The planner publishes unfulfilled intents while ending.
-            ]
-        }
-    };
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        (recovery, $owner:ty, $kind:ty, $row:ty, $view:ty)
-    ) => {
-        $crate::__v1_connection_components! {
-            @declare [$($callback)+] [$($state)*]
-            [$owner; $kind; $row; $view; RecoverySlots]
-            [
-                rtt => [RecoveryRttOperation, RecoveryRttLoan, RecoveryRttFields]
-                congestion => [RecoveryCongestionOperation, RecoveryCongestionLoan, RecoveryCongestionFields]
-                // PMTU publishes the outcome of its timer.
-                link_path_congestion => [LinkPathCongestionOperation, LinkPathCongestionLoan, LinkPathCongestionFields]
-                ecn => [LinkPathEcnOperation, LinkPathEcnLoan, LinkPathEcnFields]
-                loss_detection => [RecoveryLossDetectionOperation, RecoveryLossDetectionLoan, RecoveryLossDetectionFields]
-                // Probe, congestion, and loss timers take successive loans and publish reactions.
-            ]
-        }
-    };
 
-    (
-        @declare [$($callback:tt)+] [$($state:tt)*]
-        [$owner:ty; $kind:ty; $row:ty; $view:ty; $slots:ident]
-        [$(
-            $field:ident => [$plan:ident, $loan:ident, $branch:ident] $({ $($extra:tt)* })?
-        )*]
-    ) => {
-        $($callback)+! {
-            $($state)* => [
-                $(
-                    component [$plan] [$loan]
-                        owner [$owner] state [<$row as $crate::v1::$slots>::$field]
-                        on [$kind] from [$view] {
-                            lend $branch {
-                                mut $field: <$row as $crate::v1::$slots>::$field,
-                                $($($extra)*)?
-                            }
-                        }
-                )*
-            ]
+        $(
+            $crate::__v1_bind_connection_components! {
+                @$client [$q, $choices, $parts; $root_row]
+            }
+        )?
+
+        $crate::__v1_bind_connection_components! {
+            @component [$q, $choices, $parts; Root] [ConnectionEventsOperation, V1Owner]
+            [<$root_row as $crate::v1::ConnectionRootSlots>::events]
+            needs [List![Mut<<$root_row as $crate::v1::ConnectionRootSlots>::events>, Clock<ClockOf<Q>>]]
+            fields [V1Owner: [Root: [events: <$root_row as $crate::v1::ConnectionRootSlots>::events]]]
+            |list_pat![state, clock]| ComponentView { state, needs: list![clock] }
         }
-    };
-}
+        $crate::__v1_bind_connection_components! {
+            @passive [$q, $choices, $parts; Root] [TimerTableOperation, TimerOwner]
+            timers: TimerTable<ClockOf<Q>, ConnectionPriority>
+        }
+        $crate::__v1_bind_connection_components! {
+            @passive [$q, $choices, $parts; Entry] [LinkCloneOperation, V1Owner]
+            link_clone: LinkClone<<Choices as ConnectionChoices>::Link>
+        }
+        $crate::__v1_bind_connection_components! {
+            @passive [$q, $choices, $parts; Entry] [LinkFactsOperation, V1Owner]
+            link_facts: LinkFacts
+        }
+        $crate::__v1_bind_connection_components! {
+            @passive [$q, $choices, $parts; Entry] [AntiAmplificationOperation, V1Owner]
+            anti_amplification: AntiAmplification
+        }
 
-/// Lends a parent migration state together with the link's owned key.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_link_path_migration {
-    ($composition:ty, $choices:ty, $parts:ty, $row:ty) => {
-        struct LinkPathMigrationOperation;
-
-        impl ::nitori_driver::call::BindComponent<
-            $composition,
-            $crate::kind::LinkPath<$choices, $parts>,
-            $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
-            <$row as $crate::v1::LinkPathSlots>::migration,
-        > for LinkPathMigrationOperation {
-            fn bind<R>(
-                root: ::nitori_driver::call::RootMut<'_, $composition>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    $crate::kind::Connection<$choices, $parts>,
-                    $crate::kind::LinkPath<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$composition>,
-                f: impl for<'a> FnOnce(
-                    ::nitori_driver::component::ComponentView<
-                        'a,
-                        <$row as $crate::v1::LinkPathSlots>::migration,
-                        <<$row as $crate::v1::LinkPathSlots>::migration as
-                            ::nitori_driver::component::Component<
-                                $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
-                                ::nitori_driver::call::PartsOf<$composition>,
-                                $crate::kind::LinkPath<$choices, $parts>,
-                            >>::Needs,
-                        ::nitori_driver::need::EmptyPos,
-                    >,
-                ) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::{
-                    component::ComponentView, driver::OperationView,
-                };
-                type Kind = $crate::kind::LinkPath<$choices, $parts>;
-                let view = <$composition as OperationView<Kind>>::view(root, at, context)?;
-                Some(f(ComponentView {
-                    state: view.migration,
-                    needs: ::nitori_driver::nitori_hetero::list![view.parent.migration, view.key],
-                }))
+        $crate::__v1_bind_connection_components! {
+            @component [$q, $choices, $parts; Link] [LinkPathMigrationOperation, V1Owner]
+            [LinkPathMigrationOf<Choices>]
+            needs [List![
+                Mut<LinkPathMigrationOf<Choices>>,
+                Mut<ConnectionMigrationOf<Choices>>,
+                OwnKey<LinkIdOf<Choices>>,
+            ]]
+            fields [V1Owner: [
+                Path: [migration: ConnectionMigrationOf<Choices>],
+                Link: [migration: LinkPathMigrationOf<Choices>],
+            ]]
+            |list_pat![state, migration, key]| ComponentView { state, needs: list![migration, key] }
+        }
+        $crate::__v1_bind_connection_components! {
+            @component [$q, $choices, $parts; Link] [LinkPathExpiryOperation, V1Owner]
+            [<$link_row as $crate::v1::LinkPathSlots>::expiry]
+            needs [List![
+                Mut<<$link_row as $crate::v1::LinkPathSlots>::expiry>,
+                List![
+                    Mut<TimerTable<ClockOf<Q>, ConnectionPriority>>,
+                    WakerOf<<$link_row as $crate::v1::LinkPathSlots>::expiry>,
+                ],
+                Ref<LinkPathRole<InstantOf<Choices>>>,
+                OwnAddress<KeyAddress<Root, Link>>,
+                OwnKey<LinkIdOf<Choices>>,
+                Requests<NodeRequest<Root, Path>>,
+                Clock<ClockOf<Q>>,
+            ]]
+            fields [
+                V1Owner: [
+                    Link: [expiry: <$link_row as $crate::v1::LinkPathSlots>::expiry, role: LinkPathRole<InstantOf<Choices>>],
+                ],
+                TimerOwner: [Root: [timers: TimerTable<ClockOf<Q>, ConnectionPriority>]],
+            ]
+            |list_pat![state, timer, role, address, key, requests, clock]| {
+                let path = ::nitori_driver::driver::child_key_step::<Root, Path, _>(address.route())
+                    .expect("a link path is below a logical path");
+                let parent = KeyAddress::<Root, Root>::child::<Path, _>(path.key.clone());
+                ComponentView { state, needs: list![timer, role, parent, key, requests, clock] }
             }
         }
     };
-}
 
-/// Declares the link path's expiry timer with its parent address and key.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_link_path_expiry_component {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty, $row:ty)
+    (@client_zero_rtt [$q:ty, $choices:ty, $parts:ty; $row:ty]) => {
+        $crate::__v1_bind_connection_components! {
+            @declare [$q, $choices, $parts; Root, $row, ConnectionRootSlots]
+            own_zero_rtt_keys => ClientZeroRttKeysOperation,
+        }
+    };
+
+    (@declare [$q:ty, $choices:ty, $parts:ty; $kind:ident, $row:ty, $slots:ident]
+        $($field:ident => $plan:ident,)*
     ) => {
-        $($callback)+! {
-            $($state)* => [
-                component [LinkPathExpiryOperation]
-                    owner [$crate::part::DriverPart<$crate::v1::Part, $choices, $parts>]
-                    state [<$row as $crate::v1::LinkPathSlots>::expiry]
-                    on [$crate::kind::LinkPath<$choices, $parts>] {
-                        |root, at, context| {
-                            use ::nitori_driver::{
-                                component::ComponentView,
-                                driver::{OperationView, child_key_step},
+        $(
+            $crate::__v1_bind_connection_components! {
+                @passive [$q, $choices, $parts; $kind] [$plan, V1Owner]
+                $field: <$row as $crate::v1::$slots>::$field
+            }
+        )*
+    };
 
-                                structure::KeyAddress,
-                            };
-                            type Root = $crate::kind::Connection<$choices, $parts>;
-                            type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                            type Over = $crate::kind::LinkPath<$choices, $parts>;
-                            let parent = child_key_step::<Root, Path, _>(at.route())?.key.clone();
-                            let parent = KeyAddress::<Root, Root>::child::<Path, _>(parent);
-                            let view = <$q as OperationView<Over>>::view(root, at, context)?;
-                            Some(ComponentView {
-                                state: view.expiry,
-                                needs: ::nitori_driver::nitori_hetero::list![
-                                    ::nitori_driver::nitori_hetero::list![view.parent.parent.timers, view.wakers.expiry],
-                                    &*view.role,
-                                    parent,
-                                    view.key,
-                                    view.parent.requests,
-                                    view.clock,
-                                ],
-                            })
+    (@passive [$q:ty, $choices:ty, $parts:ty; $kind:ident] [$plan:ident, $owner:ident]
+        $field:ident: $state:ty
+    ) => {
+        $crate::__v1_bind_connection_components! {
+            @component [$q, $choices, $parts; $kind] [$plan, $owner] [$state]
+            needs [Mut<$state>]
+            fields [$owner: [$kind: [$field: $state]]]
+            |state| ComponentView { state, needs: List0 }
+        }
+    };
+
+    (@component [$q:ty, $choices:ty, $parts:ty; $kind:ident] [$plan:ident, $owner:ident] [$state:ty]
+        needs [$($needs:tt)+]
+        fields [$($fields:tt)*]
+        |$loan:pat_param| $view:expr
+    ) => {
+        #[doc(hidden)]
+        pub struct $plan;
+
+        #[allow(dead_code, unused_imports, reason = "each component lends its own subset of fields")]
+        const _: () = {
+            use ::nitori_driver::{
+                call::{BindComponent, BindLoan, ClockOf, ContextOf, PartsOf, RootMut},
+                component::{Component, ComponentView},
+                need::{Clock, EmptyPos, Mut, OwnAddress, OwnKey, Ref, Requests, WakerOf},
+                nitori_hetero::{List, list, list::List0, list_pat},
+                request::NodeRequest,
+                structure::KeyAddress,
+            };
+            use ::nitori_driver_timer::TimerTable;
+            use $crate::{
+                clock::{ConnectionChoices, InstantOf, LinkIdOf},
+                kind::ConnectionPriority,
+                part::DriverPart,
+                role::LinkPathRole,
+                share::PathKey,
+                v1::{
+                    Part as V1,
+                    amplification::AntiAmplification,
+                    link::{LinkClone, LinkFacts},
+                    migration::rules::{ConnectionMigrationOf, LinkPathMigrationOf},
+                },
+            };
+
+            type Q = $q;
+            type Choices = $choices;
+            type Protocol = $parts;
+            type Root = $crate::kind::Connection<Choices, Protocol>;
+            type Entry = $crate::kind::LinkEntry<Choices, Protocol>;
+            type Path = $crate::kind::LogicalPath<Choices, Protocol>;
+            type Link = $crate::kind::LinkPath<Choices, Protocol>;
+            type Recovery = $crate::kind::Recovery<Choices, Protocol>;
+            type V1Owner = DriverPart<V1, Choices, Protocol>;
+            type TimerOwner = ::nitori_driver_timer::Part<Q>;
+            type State = $state;
+            type Needs = <State as Component<$owner, PartsOf<Q>, $kind>>::Needs;
+
+            struct Inputs;
+            ::nitori_driver::__migration_lend! {
+                tree {
+                    [Inputs] on [$kind] needs [$($needs)+];
+                    layout {
+                        impl for Q: Root, ClockOf<Q>, ConnectionPriority;
+                        parts [V1Owner, TimerOwner];
+                        views {
+                            RootView for Root;
+                            EntryView for Entry under Root key LinkIdOf<Choices>;
+                            PathView for Path under Root key PathKey<Protocol>;
+                            LinkView for Link under Path key LinkIdOf<Choices>;
+                            RecoveryView for Recovery under Link;
                         }
                     }
-            ]
-        }
+                    fields [$($fields)*];
+                }
+            }
+
+            impl BindComponent<Q, $kind, $owner, State> for $plan {
+                fn bind<R>(
+                    root: RootMut<'_, Q>,
+                    at: &KeyAddress<Root, $kind>,
+                    context: &mut ContextOf<Q>,
+                    f: impl for<'a> FnOnce(ComponentView<'a, State, Needs, EmptyPos>) -> R,
+                ) -> Option<R> {
+                    <Inputs as BindLoan<Q, $kind, $($needs)+>>::bind(root, at, context, |$loan| f($view))
+                }
+            }
+        };
     };
 }

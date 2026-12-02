@@ -335,11 +335,8 @@ macro_rules! __v1_connection_root_view {
             $($state)* => [
                 reaction [ProbePingsChangedReaction] [ProbePingsChangedLoan]
                     point [$crate::v1::component_events::ProbePingsChanged]
-                    on [$crate::kind::LinkPath<$choices, $parts>] from [$link_view] {
-                        [$crate::v1::operations::WakeLinkPlanner<$choices, $parts>]
-                        wake ProbePingsChangedWake {
-                            mut planner: $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>,
-                        }
+                    on [$crate::kind::LinkPath<$choices, $parts>] from_scoped {
+                        [$crate::v1::operations::WakeLinkPlanner<$choices, $parts>] with [WakePlannerAtLink]
                     }
                 reaction [PathChallengePendingChangedReaction] [PathChallengePendingChangedLoan]
                     point [$crate::v1::component_events::PathChallengePendingChanged]
@@ -351,19 +348,13 @@ macro_rules! __v1_connection_root_view {
                     }
                 reaction [PathResponsePendingChangedReaction] [PathResponsePendingChangedLoan]
                     point [$crate::v1::component_events::PathResponsePendingChanged]
-                    on [$crate::kind::LinkPath<$choices, $parts>] from [$link_view] {
-                        [$crate::v1::operations::WakeLinkPlanner<$choices, $parts>]
-                        wake PathResponsePendingChangedWake {
-                            mut planner: $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>,
-                        }
+                    on [$crate::kind::LinkPath<$choices, $parts>] from_scoped {
+                        [$crate::v1::operations::WakeLinkPlanner<$choices, $parts>] with [WakePlannerAtLink]
                     }
                 reaction [CongestionChangedReaction] [CongestionChangedLoan]
                     point [$crate::v1::component_events::CongestionChanged]
-                    on [$crate::kind::Recovery<$choices, $parts>] from [$recovery_view] {
-                        [$crate::v1::operations::WakeLinkPlanner<$choices, $parts>]
-                        wake CongestionChangedWake {
-                            mut parent.planner: $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>,
-                        }
+                    on [$crate::kind::Recovery<$choices, $parts>] from_scoped {
+                        [$crate::v1::operations::WakeLinkPlanner<$choices, $parts>] with [WakePlannerAtRecovery]
                     }
                 reaction [PmtuConcludedReaction] [PmtuConcludedLoan]
                     point [$crate::v1::component_events::PmtuConcluded]
@@ -417,24 +408,6 @@ macro_rules! __v1_connection_root_view {
                         )
                     }
                 }
-                component [LinkCloneOperation] [LinkCloneLoan]
-                    owner [$crate::part::DriverPart<$crate::v1::Part, $choices, $parts>]
-                    state [$crate::v1::link::LinkClone<<$choices as $crate::clock::ConnectionChoices>::Link>]
-                    on [$crate::kind::LinkEntry<$choices, $parts>] from [$view] {
-                        lend LinkCloneFields { mut link_clone: $crate::v1::link::LinkClone<<$choices as $crate::clock::ConnectionChoices>::Link> }
-                    }
-                component [LinkFactsOperation] [LinkFactsLoan]
-                    owner [$crate::part::DriverPart<$crate::v1::Part, $choices, $parts>]
-                    state [$crate::v1::link::LinkFacts]
-                    on [$crate::kind::LinkEntry<$choices, $parts>] from [$view] {
-                        lend LinkFactsFields { mut link_facts: $crate::v1::link::LinkFacts }
-                    }
-                component [AntiAmplificationOperation] [AntiAmplificationLoan]
-                    owner [$crate::part::DriverPart<$crate::v1::Part, $choices, $parts>]
-                    state [$crate::v1::amplification::AntiAmplification]
-                    on [$crate::kind::LinkEntry<$choices, $parts>] from [$view] {
-                        lend AntiAmplificationFields { mut anti_amplification: $crate::v1::amplification::AntiAmplification }
-                    }
             ]
         }
     };
@@ -462,29 +435,9 @@ macro_rules! __v1_connection_root_view {
                         }
                     }
                 lifecycle started [StartLogicalPath] [StartLogicalPathLoan]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] from [$view] {
-                        [$crate::v1::operations::StartAckTimer<$choices>]
-                        start_ack_timer StartAckTimerFields {
-                            mut ack_obligations: <$row as $crate::v1::LogicalPathSlots>::ack_obligations,
-                            mut parent.timers: ::nitori_driver_timer::TimerTable<
-                                <$choices as $crate::clock::ConnectionChoices>::Clock,
-                                $crate::kind::ConnectionPriority,
-                            >,
-                            copy wakers.ack_obligations as ack_waker: ::nitori_driver::need::ComponentWaker,
-                        }
-                        [$crate::v1::operations::RefreshConnectionIdTimer<$choices>]
-                        start_connection_id_timer StartConnectionIdTimerFields {
-                            mut connection_id_timer: <$row as $crate::v1::LogicalPathSlots>::connection_id_timer,
-                            mut parent.timers: ::nitori_driver_timer::TimerTable<
-                                <$choices as $crate::clock::ConnectionChoices>::Clock,
-                                $crate::kind::ConnectionPriority,
-                            >,
-                            copy wakers.connection_id_timer as id_waker: ::nitori_driver::need::ComponentWaker,
-                            ref clock: ::nitori_driver::need::LentClock<
-                                <$choices as $crate::clock::ConnectionChoices>::Clock,
-                            >,
-                            ref connection_ids: <$row as $crate::v1::LogicalPathSlots>::connection_ids,
-                        }
+                    on [$crate::kind::LogicalPath<$choices, $parts>] from_scoped {
+                        [$crate::v1::operations::StartAckTimer<$choices>] with [StartAckTimerInputs]
+                        [$crate::v1::operations::RefreshConnectionIdTimer<$choices>] with [ConnectionIdDeadlineFields]
                     }
             ]
         }
@@ -494,26 +447,8 @@ macro_rules! __v1_connection_root_view {
         [$($callback:tt)+] ($($state:tt)*)
         ($choices:ty, $parts:ty, native_handshake, $composition:ty)
     ) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped start_initial_path [StartInitialPath]
-                    [::nitori_driver::need::View<'a,
-                        $crate::kind::StartInitialPath<$choices, $parts>,
-                        ::nitori_driver::need::EmptyPos
-                    >] on [$crate::kind::Connection<$choices, $parts>] {
-                        |_root, _at, context| {
-                            let context = ::nitori_driver::driver::operation_context::<$composition>(context);
-                            let root = ::nitori_driver::driver::kind_operation_context::<
-                                $composition, $crate::kind::Connection<$choices, $parts>, _
-                            >(&context);
-                            let link = ::nitori_driver::driver::kind_operation_context::<
-                                $composition, $crate::kind::LinkPath<$choices, $parts>, _
-                            >(&context);
-                            Some(::nitori_driver::nitori_hetero::list![root.requests, link.requests])
-                        }
-                    }
-            ]
-        }
+        $crate::__v1_bind_enqueue_initial_path!($composition, $choices, $parts);
+        $($callback)+! { $($state)* => [] }
     };
 
     ([$($callback:tt)+] ($($state:tt)*) ($row:ty)) => {
@@ -528,6 +463,20 @@ macro_rules! __v1_connection_root_view {
     ) => {
         $($callback)+! {
             $($state)* => [$($field: <$row as $crate::v1::ConnectionRootSlots>::$field),+]
+        }
+    };
+}
+
+/// Lend the two request queues used by the native first-path fixtures.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_bind_enqueue_initial_path {
+    ($q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            pub EnqueueInitialPath on Root: [List![
+                Requests<NodeRequest<Root, Root>>,
+                Requests<NodeRequest<Root, Link>>,
+            ]];
         }
     };
 }

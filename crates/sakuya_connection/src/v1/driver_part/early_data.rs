@@ -7,10 +7,6 @@ macro_rules! __v1_early_data_reactions {
     (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)) => {
         $($callback)+! {
             $($state)* => [
-                scoped [RejectEarlyPacketsPlan] [RejectEarlyPacketsLoan<'a>]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] {
-                        phases { take => [TakeEarlyPacketRecords], lost => [FireEarlyContentsLost], }
-                    }
                 reaction [FireEarlyContentsLost] [EarlyContentsLostFiring]
                     point [$crate::v1::zero_rtt_rejection::EarlyPacketContentsLost<$choices, $parts>]
                     on [$crate::kind::LogicalPath<$choices, $parts>] from_scoped {
@@ -56,6 +52,14 @@ macro_rules! __v1_bind_early_data_reactions {
             ]];
             ReadEarlyPeerLimits on Path: [Ref<RecoveryPeerLimits>];
         }
+        $crate::__v1_bind_loan_scope!(
+            $q, $crate::kind::Connection<$choices, $parts>, $crate::kind::LogicalPath<$choices, $parts>;
+            pub RejectEarlyPacketsPlan, RejectEarlyPacketsLoan;
+            depth [1 + <FireEarlyContentsLost as ::nitori_driver::driver::PlanDepth<
+                $q, $crate::kind::LogicalPath<$choices, $parts>,
+            >>::DEPTH]
+        );
+
         /// The scoped plan to reject early data on the root.
         pub struct RejectEarlyDataAtRoot;
         /// The root fields used to reject early data on each logical path.
@@ -133,12 +137,17 @@ macro_rules! __v1_bind_early_data_reactions {
                 &mut self,
             ) -> Option<$crate::v1::zero_rtt_rejection::RejectedEarlyPackets<$choices, $parts>>
             {
-                // The root stays live. Its recorded early data can already be rejected.
-                self.take(|::nitori_driver::nitori_hetero::list_pat![rejection, journals, path, links, clock]| {
-                    $crate::v1::zero_rtt_rejection::take_rejected_early_packets::<$choices, $parts>(
-                        rejection, journals, &path, links.keys(), || clock.now(),
-                    )
-                })
+                use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::list_pat};
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                let result = <TakeEarlyPacketRecords as ScopedOperation<$q, Path>>::lend(
+                    self.root.reborrow(), &self.at, self.context,
+                    |list_pat![rejection, journals, path, links, clock]| {
+                        $crate::v1::zero_rtt_rejection::take_rejected_early_packets::<$choices, $parts>(
+                            rejection, journals, &path, links.keys(), || clock.now(),
+                        )
+                    },
+                );
+                expect_live_plan::<Path, TakeEarlyPacketRecords, _>(result, "early data rejection")
             }
 
             fn contents_lost(
@@ -149,9 +158,11 @@ macro_rules! __v1_bind_early_data_reactions {
                     $crate::feedback::FeedbackSummaryOf<$choices, $parts>,
                 >,
             ) {
-                // The rejected record belongs to this live logical path.
-                self.lost(|mut firing| firing.fire(payload))
-                    .expect("the logical path must lend its early loss reaction");
+                use ::nitori_driver::driver::ScopedOperation;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                <FireEarlyContentsLost as ScopedOperation<$q, Path>>::lend(
+                    self.root.reborrow(), &self.at, self.context, |mut firing| firing.fire(payload),
+                ).flatten().expect("the logical path must lend its early loss reaction");
             }
 
             fn peer_limits(&mut self) -> $crate::v1::recovery::RecoveryPeerLimits {
