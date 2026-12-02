@@ -278,7 +278,7 @@ macro_rules! bind_datagram_dispatch {
                             >::HANDLE.dispatch(fields, frame, arg)
                         },
                     ).expect("the logical path has its v1 frame fields")
-                }).expect("the logical path has its frame dispatch")
+                })
             }
         }
         impl<'packet> nitori_driver::capability::DispatchBranch<
@@ -294,7 +294,7 @@ macro_rules! bind_datagram_dispatch {
                     nitori_driver::driver::ShortContribution::<
                         sakuya_connection::dispatch::FrameReceivers, FrameReceiver<DatagramOwner>,
                     >::HANDLE.dispatch(fields, frame, arg)
-                }).expect("the logical path has its DATAGRAM frame fields")
+                })
             }
         }
         impl v1::receive::dispatch_driver::ReceiveFramePlans<$choices, $parts> for $q {
@@ -344,7 +344,7 @@ macro_rules! bind_datagram_dispatch {
                 // The loan's optional queue is the result of a plan on this live logical path.
                 loan.datagram(|queues| {
                     nitori_driver::driver::ShortContribution::<Family, Source>::HANDLE.dispatch(queues, feedback, arg)
-                }).expect("the logical path has its DATAGRAM feedback loan");
+                });
             }
         }
         // The DATAGRAM part registers no early-rejection contribution.
@@ -373,7 +373,7 @@ macro_rules! bind_datagram_dispatch {
                 // Feedback borrows fields on the same live logical path as the dispatcher.
                 loan.v1(|fields| {
                     nitori_driver::driver::ShortContribution::<$family, Source>::HANDLE.dispatch(fields, feedback, arg)
-                }).expect("the logical path has its v1 feedback loan");
+                });
             }
         }
         impl v1::recovery::FeedbackPlans<$family, $choices, $parts> for $q {

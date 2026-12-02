@@ -495,13 +495,8 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
     driver
         .operate_named()
         .set_link_role(&first_path, |mut phases| {
-            phases
-                .role(|role| *role = LinkPathRole::Settling(ms(120)))
-                .unwrap();
-            phases
-                .changed(|mut firing| firing.fire(()))
-                .flatten()
-                .unwrap();
+            phases.role(|role| *role = LinkPathRole::Settling(ms(120)));
+            phases.changed(|mut firing| firing.fire(())).unwrap();
         })
         .unwrap()
         .unwrap();
@@ -667,13 +662,8 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
     driver
         .operate_named()
         .discard_initial_keys(&KeyAddress::here(), |mut phases| {
-            phases
-                .keys(|keys| assert!(keys.discard().is_some()))
-                .unwrap();
-            phases
-                .discarded(|mut firing| firing.fire(()))
-                .flatten()
-                .unwrap();
+            phases.keys(|keys| assert!(keys.discard().is_some()));
+            phases.discarded(|mut firing| firing.fire(())).unwrap();
         })
         .unwrap()
         .unwrap();

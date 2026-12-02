@@ -310,7 +310,6 @@ macro_rules! __v1_bind_planner_role {
                 $crate::v1::send::SendTypes<$choices, $parts> as $crate::send_strategy::SendStrategyTypes
             >::SendIntents]) {
                 self.unfulfilled(|mut firing| firing.fire(intents))
-                    .flatten()
                     .expect("the changed link path can report its unfulfilled intents");
             }
         }

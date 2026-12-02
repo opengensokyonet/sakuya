@@ -215,18 +215,16 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         driver
             .operate_named()
             .receive_ack(&path, |mut phases| {
-                phases
-                    .run(|mut loan| {
-                        receive_ack::<
-                            RecordingChoices,
-                            ProtocolParts,
-                            DriverChoices,
-                            (),
-                            (),
-                            AckDelayExponentIndex<ProtocolParts>,
-                        >(&mut loan, &frame, &packet)
-                    })
-                    .unwrap()
+                phases.run(|mut loan| {
+                    receive_ack::<
+                        RecordingChoices,
+                        ProtocolParts,
+                        DriverChoices,
+                        (),
+                        (),
+                        AckDelayExponentIndex<ProtocolParts>,
+                    >(&mut loan, &frame, &packet)
+                })
             })
             .unwrap()
             .unwrap()

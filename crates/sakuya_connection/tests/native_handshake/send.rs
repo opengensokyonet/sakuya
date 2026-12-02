@@ -285,13 +285,8 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
     driver
         .operate_named()
         .confirm_handshake(&root, |mut phases| {
-            phases
-                .mark(|confirmation| assert!(confirmation.confirm().is_some()))
-                .unwrap();
-            phases
-                .notify(|mut firing| firing.fire(()))
-                .flatten()
-                .unwrap();
+            phases.mark(|confirmation| assert!(confirmation.confirm().is_some()));
+            phases.notify(|mut firing| firing.fire(())).unwrap();
         })
         .unwrap()
         .unwrap();

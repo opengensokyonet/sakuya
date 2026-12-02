@@ -374,7 +374,6 @@ macro_rules! __v1_bind_handshake_phases {
 
             fn active_peer(&mut self) -> Option<$crate::v1::connection_ids::PeerOf<$choices>> {
                 HandshakeRootLoan::active_peer(self, core::convert::identity)
-                    .expect("the handshake root is present in the current batch")
             }
         }
 
@@ -382,7 +381,7 @@ macro_rules! __v1_bind_handshake_phases {
             fn write_parameters(&mut self) -> $crate::v1::advancing::phases::WrittenParameters<$parts> {
                 let (slots, published) = self.parameter_writers(
                     <$q as $crate::v1::parameters::WriteLocalParameters<$parts>>::write_parameters,
-                ).expect("the handshake root is present in the current batch");
+                );
                 $crate::v1::advancing::phases::WrittenParameters {
                     slots,
                     published: published.is_some(),
@@ -398,14 +397,13 @@ macro_rules! __v1_bind_handshake_phases {
     };
     (@fields $($method:ident => $phase:ident: $loan:ty),+ $(,)?) => {$(
         fn $method<R>(&mut self, f: impl FnOnce($loan) -> R) -> R {
-            self.$phase(f).expect("the handshake root is present in the current batch")
+            self.$phase(f)
         }
     )+};
     (@reactions $($method:ident => $phase:ident),+ $(,)?) => {$(
         fn $method(&mut self) {
             // The handshake borrows the live root in this batch.
-            self.$phase(|mut firing| firing.fire(()))
-                .flatten().expect("the handshake root must lend its reaction");
+            self.$phase(|mut firing| firing.fire(())).expect("the handshake root must lend its reaction");
         }
     )+};
     (@server server; $q:ty, $parts:ty) => {
@@ -413,7 +411,7 @@ macro_rules! __v1_bind_handshake_phases {
             fn resume_parameters(&mut self, resuming: &mut $crate::v1::parameters::ResumingParameters<'_>) {
                 self.parameter_resumers(|fields| {
                     <$q as $crate::v1::parameters::ResumeLocalParameters<$parts>>::resume_parameters(fields, resuming);
-                }).expect("the handshake root is present in the current batch");
+                });
             }
         }
     };

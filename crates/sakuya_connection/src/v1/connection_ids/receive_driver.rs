@@ -184,8 +184,7 @@ macro_rules! __v1_bind_connection_id_receive_operations {
                 self.deadlines(|loan| {
                     ::nitori_driver::driver::ShortReaction::<ConnectionIdDeadlinesReaction>::HANDLE
                         .fire(loan, ());
-                })
-                .expect("every live logical path has a connection ID deadline loan");
+                });
             }
 
             /// Refresh the deadlines and notify a change in the destination strategy.
@@ -193,7 +192,6 @@ macro_rules! __v1_bind_connection_id_receive_operations {
                 self.refresh_deadlines();
                 if changed {
                     self.destination(|mut firing| firing.fire(()))
-                        .flatten()
                         .expect("every destination ID reaction has a live loan");
                 }
             }
@@ -203,7 +201,6 @@ macro_rules! __v1_bind_connection_id_receive_operations {
                 self.refresh_deadlines();
                 if changed {
                     self.local(|mut firing| firing.fire(()))
-                        .flatten()
                         .expect("every local ID reaction has a live loan");
                 }
             }
@@ -216,15 +213,12 @@ macro_rules! __v1_bind_connection_id_receive_operations {
                 &mut self,
                 issued: $crate::connection_id::NewConnectionId,
             ) -> Result<(), $crate::connection_id::violation::NewConnectionIdViolationError> {
-                let changed = self
-                    .destination_fields(|ids| {
-                        $crate::v1::connection_ids::receive_driver::receive_new_id::<$choices>(
-                            ids, issued,
-                        )
-                    })
-                    .expect("the receiving logical path has a destination ID strategy")?;
-                self.notices(|mut notices| notices.destination_changed(changed))
-                    .expect("the receiving logical path has connection ID notices");
+                let changed = self.destination_fields(|ids| {
+                    $crate::v1::connection_ids::receive_driver::receive_new_id::<$choices>(
+                        ids, issued,
+                    )
+                })?;
+                self.notices(|mut notices| notices.destination_changed(changed));
                 Ok(())
             }
 
@@ -237,14 +231,11 @@ macro_rules! __v1_bind_connection_id_receive_operations {
                     $crate::share::LinkPathIdentifierOf<$choices, $parts>,
                 >,
             ) -> Result<(), $crate::connection_id::local::RetiredByPeerViolationError> {
-                let pto = self
-                    .retirement_pto(|pto| pto)
-                    .expect("the receiving logical path has a retirement PTO");
-                let changed = self
-                    .local_fields(|local| local.receive_retire_id::<$parts>(sequence, packet, pto))
-                    .expect("the receiving logical path has a local ID strategy")?;
-                self.notices(|mut notices| notices.local_changed(changed))
-                    .expect("the receiving logical path has connection ID notices");
+                let pto = self.retirement_pto(|pto| pto);
+                let changed = self.local_fields(|local| {
+                    local.receive_retire_id::<$parts>(sequence, packet, pto)
+                })?;
+                self.notices(|mut notices| notices.local_changed(changed));
                 Ok(())
             }
 
@@ -254,11 +245,8 @@ macro_rules! __v1_bind_connection_id_receive_operations {
                 id: &::sakuya_wire_v1::connection_id::ConnectionId,
                 over: &$crate::clock::LinkIdOf<$choices>,
             ) {
-                let changed = self
-                    .local_fields(|local| local.record_used_id(id, over))
-                    .expect("the receiving logical path has a local ID strategy");
-                self.notices(|mut notices| notices.local_changed(changed))
-                    .expect("the receiving logical path has connection ID notices");
+                let changed = self.local_fields(|local| local.record_used_id(id, over));
+                self.notices(|mut notices| notices.local_changed(changed));
             }
         }
     };

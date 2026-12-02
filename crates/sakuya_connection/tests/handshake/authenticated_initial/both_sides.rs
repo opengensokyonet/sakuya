@@ -324,11 +324,9 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
             server
                 .operate_named()
                 .receive_test_crypto(&path, |mut phases| {
-                    phases
-                        .receive(|mut loan| {
-                            receive_crypto::<CapturedServer, P>(&mut loan, frame, &packet)
-                        })
-                        .unwrap()
+                    phases.receive(|mut loan| {
+                        receive_crypto::<CapturedServer, P>(&mut loan, frame, &packet)
+                    })
                 })
                 .unwrap()
                 .unwrap()

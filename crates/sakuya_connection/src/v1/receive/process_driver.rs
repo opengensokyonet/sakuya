@@ -329,7 +329,7 @@ macro_rules! __v1_bind_receive_packet {
                 &mut self,
                 run: impl FnOnce(&mut $crate::v1::key_phase::KeyPhaseNumbers) -> R,
             ) -> R {
-                self.key_phases(run).expect("the receive call runs at a live logical path")
+                self.key_phases(run)
             }
 
             fn promote_receive_key<R>(
@@ -341,13 +341,12 @@ macro_rules! __v1_bind_receive_packet {
             ) -> R {
                 self.receive_generation(|::nitori_driver::nitori_hetero::list_pat![keys, peer]| {
                     promote(keys, peer.max_ack_delay)
-                }).expect("the receive call runs at a live logical path")
+                })
             }
 
             // The receive call holds the connection through the key update and its notification.
             fn receive_key_changed(&mut self, delay: Option<::core::time::Duration>) {
-                self.generation_changed(|mut firing| firing.fire(delay))
-                    .flatten().expect("the live node must lend its generation_changed reaction");
+                self.generation_changed(|mut firing| firing.fire(delay)).expect("the live node must lend its generation_changed reaction");
             }
 
             fn report_receive_key(
@@ -359,7 +358,7 @@ macro_rules! __v1_bind_receive_packet {
             ) {
                 self.generation_events(|::nitori_driver::nitori_hetero::list_pat![usage, events]| {
                     report(usage, events)
-                }).expect("the receive call has a connection");
+                });
             }
         }
 
@@ -368,11 +367,11 @@ macro_rules! __v1_bind_receive_packet {
                 &mut self,
                 over: &$crate::clock::LinkIdOf<$choices>,
             ) -> Option<$crate::role::LinkPathRole<$crate::clock::InstantOf<$choices>>> {
-                self.link_role_read(|links| links.matching(over)).flatten()
+                self.link_role_read(|links| links.matching(over))
             }
 
             fn path_key(&mut self) -> $crate::share::PathKey<$parts> {
-                self.path_key_read(|key| key).expect("the receive call runs at a live logical path")
+                self.path_key_read(|key| key)
             }
 
             fn open(
@@ -388,7 +387,7 @@ macro_rules! __v1_bind_receive_packet {
             > {
                 self.open_packet(|inputs| $crate::v1::receive::packet_driver::open_packet::<
                     $choices, _, ::nitori_driver::need::EmptyPos,
-                >(inputs, packet, role)).expect("the receive call runs at a live logical path")
+                >(inputs, packet, role))
             }
 
             fn admit(
@@ -396,7 +395,6 @@ macro_rules! __v1_bind_receive_packet {
                 packet: &$crate::v1::receive::OpenedPacket<<$choices as $crate::clock::ConnectionChoices>::Link>,
             ) -> Result<::sakuya_recovery_v1::receive_journals::Admission, $crate::v1::receive::DropReason> {
                 self.read_journal(|journal| $crate::v1::receive::record_driver::admit_packet(journal, packet))
-                    .expect("the receive call runs at a live logical path")
             }
 
             fn start_zero_rtt_retirement(&mut self) {
@@ -411,19 +409,18 @@ macro_rules! __v1_bind_receive_packet {
             ) -> bool {
                 self.learn_peer(|fields| $crate::v1::receive::packet_driver::note_peer_connection_id::<
                     $choices, ::nitori_driver::need::EmptyPos,
-                >(fields, packet)).expect("the receive call runs at a live logical path")
+                >(fields, packet))
             }
 
             // The receive call just updated the IDs on its live logical path.
             fn destination_ids_changed(&mut self) {
-                self.destinations_changed(|mut firing| firing.fire(()))
-                    .flatten().expect("the live node must lend its destinations_changed reaction");
+                self.destinations_changed(|mut firing| firing.fire(())).expect("the live node must lend its destinations_changed reaction");
             }
 
             fn allows_address(&mut self, over: &$crate::clock::LinkIdOf<$choices>, number: u64) -> bool {
                 self.check_address(|mut fields| $crate::v1::migration::rules::native::check_address::<$choices>(
                     fields.migration, &mut fields.paths, over, number,
-                )).expect("the receive call runs at a live logical path")
+                ))
             }
 
             fn report_opened(
@@ -432,11 +429,11 @@ macro_rules! __v1_bind_receive_packet {
             ) {
                 self.events(|events| $crate::v1::receive::opened_driver::report_packet::<$choices, $parts>(
                     events, packet,
-                )).expect("the receive call has a connection");
+                ));
             }
 
             fn close_written(&mut self) -> bool {
-                self.close_written(|value| value).expect("the receive call has a connection")
+                self.close_written(|value| value)
             }
 
             fn dispatch_frame(
@@ -453,7 +450,7 @@ macro_rules! __v1_bind_receive_packet {
                     <$q as $crate::v1::receive::dispatch_driver::ReceiveFramePlans<$choices, $parts>>::dispatch::<
                         ::nitori_driver::need::EmptyPos,
                     >(&mut loan, frame, facts, closing)
-                }).expect("the receive call runs at a live logical path")
+                })
             }
 
             fn record_opened(
@@ -464,38 +461,34 @@ macro_rules! __v1_bind_receive_packet {
             ) -> $crate::v1::receive::record_driver::RecordedPacket {
                 self.record_packet(|inputs| $crate::v1::receive::record_driver::record_packet::<
                     $choices, ::nitori_driver::need::EmptyPos,
-                >(inputs, packet, admission, facts)).expect("the receive call runs at a live logical path")
+                >(inputs, packet, admission, facts))
             }
 
             fn ack_pending_changed(&mut self) {
                 // The receiving path and its ancestors remain live for this batch.
-                self.ack_changed(|mut firing| firing.fire(()))
-                    .flatten().expect("the receive call must lend its ack_changed reaction");
+                self.ack_changed(|mut firing| firing.fire(())).expect("the receive call must lend its ack_changed reaction");
             }
 
             fn packet_processed(&mut self, at: $crate::clock::InstantOf<$choices>) {
-                self.borrow_idle(|idle| idle.packet_processed(at)).expect("the receive call has a connection");
+                self.borrow_idle(|idle| idle.packet_processed(at));
             }
 
             fn idle_deadline_changed(&mut self, _over: &$crate::clock::LinkIdOf<$choices>) {
                 // An admitted datagram can outlive its arrival link path. Idle
                 // belongs to the connection and uses the live logical path.
-                self.idle_changed(|mut firing| firing.fire(()))
-                    .flatten().expect("the receiving logical path must lend its idle deadline reaction");
+                self.idle_changed(|mut firing| firing.fire(())).expect("the receiving logical path must lend its idle deadline reaction");
             }
 
             fn discard_initial_after_handshake(&mut self, at: $crate::clock::InstantOf<$choices>) {
                 let discarded = self.discard_initial(|::nitori_driver::nitori_hetero::list_pat![keys, crypto, events]| {
                     $crate::v1::keys::discard_initial_fields::<$choices, $parts>(keys, crypto, events, at)
-                }).expect("the receive call must lend its Initial discard state");
+                });
                 if let Some(output_changed) = discarded {
                     // The receiving path and its ancestors remain live for this batch.
-                    self.initial_discarded(|mut firing| firing.fire(()))
-                        .flatten().expect("the receive call must lend its initial_discarded reaction");
+                    self.initial_discarded(|mut firing| firing.fire(())).expect("the receive call must lend its initial_discarded reaction");
                     if output_changed {
                         // The receiving path and its ancestors remain live for this batch.
-                        self.crypto_output_changed(|mut firing| firing.fire(()))
-                            .flatten().expect("the receive call must lend its crypto_output_changed reaction");
+                        self.crypto_output_changed(|mut firing| firing.fire(())).expect("the receive call must lend its crypto_output_changed reaction");
                     }
                 }
             }

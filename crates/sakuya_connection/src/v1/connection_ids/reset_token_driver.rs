@@ -307,11 +307,8 @@ macro_rules! __v1_bind_link_connection_id_operations {
 
         impl $crate::v1::operations::LinkPathConnectionIdInputs for LinkPathConnectionIdsLoan<'_> {
             fn add_link_path(&mut self) {
-                let changed = self
-                    .fields(|fields| fields.add())
-                    .expect("the new link path has its connection ID fields");
-                self.notices(|mut notices| notices.destination_changed(changed))
-                    .expect("the new link path's parent has connection ID notices");
+                let changed = self.fields(|fields| fields.add());
+                self.notices(|mut notices| notices.destination_changed(changed));
             }
         }
 

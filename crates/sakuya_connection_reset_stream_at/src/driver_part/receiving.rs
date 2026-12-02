@@ -277,20 +277,18 @@ macro_rules! __reset_stream_at_bind_receive_operations {
             ) -> Result<(), ::sakuya_connection::error::ConnectionErrorOf<$parts>> {
                 type Receiver = $crate::ReceiveResetStreamAt<$choices, $parts, $q>;
                 // Dispatch is on a live logical path with its declared parameter fields.
-                self.announcement(Receiver::check_announcement)
-                    .expect("the logical path must lend the RESET_STREAM_AT announcement plan")?;
+                self.announcement(Receiver::check_announcement)?;
                 // The logical path lives independently of the optional established layer.
                 let Some((received, changed)) = self
                     .streams(|fields| fields.map(|fields| Receiver::receive_fields(fields, frame)))
-                    .expect("the logical path must lend the RESET_STREAM_AT stream plan")
                 else {
                     return Receiver::missing_streams(closing);
                 };
                 if changed {
                     // The receiving path's root is live until this operation returns.
-                    self.intents_changed(|mut firing| firing.fire(()))
-                        .flatten()
-                        .expect("the connection root must lend RESET_STREAM_AT's send-intent reaction plan");
+                    self.intents_changed(|mut firing| firing.fire(())).expect(
+                        "the connection root must lend RESET_STREAM_AT's send-intent reaction plan",
+                    );
                 }
                 received
             }
@@ -378,7 +376,6 @@ macro_rules! __reset_stream_at_bind_receive_branch {
                     ::nitori_driver::driver::ShortContribution::<Family, Contribution>::HANDLE
                         .dispatch(receiver, frame, arg)
                 })
-                .expect("the logical path must lend the RESET_STREAM_AT receive plan")
             }
         }
     };

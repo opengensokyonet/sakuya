@@ -303,17 +303,15 @@ fn fill(
     let (supplied, items) = driver
         .operate_named()
         .capture_writers(link, |mut phases| {
-            phases
-                .writers(|fields| {
-                    fill_contributed_packet::<Parts, NativeSending, OneRttPacket, _, _>(
-                        packet,
-                        &(),
-                        &mut cursor,
-                        fields.writer,
-                        |_| false,
-                    )
-                })
-                .expect("the current link has its frame writers")
+            phases.writers(|fields| {
+                fill_contributed_packet::<Parts, NativeSending, OneRttPacket, _, _>(
+                    packet,
+                    &(),
+                    &mut cursor,
+                    fields.writer,
+                    |_| false,
+                )
+            })
         })
         .unwrap()
         .unwrap();

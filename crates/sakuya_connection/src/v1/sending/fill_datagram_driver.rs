@@ -508,20 +508,15 @@ macro_rules! __v1_report_filled_datagram {
         // The send path and its ancestors remain live through the datagram report.
         let report = report_filled_datagram($filled);
         if let Some(len) = report.size {
-            let changed = phases
-                .datagram_identity(
-                    |::nitori_driver::nitori_hetero::list_pat![ids, registrar]| {
-                        report.identity.used(ids, registrar, len)
-                    },
-                )
-                .expect("the live link must lend its datagram identity fields");
-            phases
-                .connection_id_deadlines_changed(|mut r| r.fire(()))
-                .expect("the live node must lend its connection_id_deadlines_changed reaction");
+            let changed = phases.datagram_identity(
+                |::nitori_driver::nitori_hetero::list_pat![ids, registrar]| {
+                    report.identity.used(ids, registrar, len)
+                },
+            );
+            phases.connection_id_deadlines_changed(|mut r| r.fire(()));
             if changed || report.writes.retire_connection_id() {
                 phases
                     .destination_connection_ids_changed(|mut r| r.fire(()))
-                    .flatten()
                     .expect(
                         "the live node must lend its destination_connection_ids_changed reaction",
                     );
@@ -529,96 +524,69 @@ macro_rules! __v1_report_filled_datagram {
             if report.unvalidated {
                 phases
                     .amplification_credit_changed(|mut r| r.fire(()))
-                    .flatten()
                     .expect("the live node must lend its amplification_credit_changed reaction");
             }
-            if phases
-                .probe_pings(|pings| probe_pings_changed(report.ack_eliciting, pings))
-                .expect("the live link must lend its pending probe pings")
-            {
-                phases
-                    .probe_pings_changed(|mut r| r.fire(()))
-                    .expect("the live node must lend its probe_pings_changed reaction");
+            if phases.probe_pings(|pings| probe_pings_changed(report.ack_eliciting, pings)) {
+                phases.probe_pings_changed(|mut r| r.fire(()));
             }
-            phases
-                .validation(|v| note_validation::<$choices>(v, len))
-                .expect("the live link must lend its validation fields");
+            phases.validation(|v| note_validation::<$choices>(v, len));
             phases
                 .validation_timing_changed(|mut r| r.fire(report.peer.max_ack_delay))
-                .flatten()
                 .expect("the live node must lend its validation_timing_changed reaction");
         } else if report.writes.retire_connection_id() {
             phases
                 .destination_connection_ids_changed(|mut r| r.fire(()))
-                .flatten()
                 .expect("the live node must lend its destination_connection_ids_changed reaction");
         }
         if report.writes.ack() {
             phases
                 .ack_pending_changed(|mut r| r.fire(()))
-                .flatten()
                 .expect("the live node must lend its ack_pending_changed reaction");
         }
         if report.writes.handshake_done() {
             phases
                 .handshake_done_pending_changed(|mut r| r.fire(()))
-                .flatten()
                 .expect("the live node must lend its handshake_done_pending_changed reaction");
         }
         if report.writes.new_connection_id() {
             phases
                 .local_connection_ids_changed(|mut r| r.fire(()))
-                .flatten()
                 .expect("the live node must lend its local_connection_ids_changed reaction");
         }
         if report.writes.path_response() {
-            phases
-                .path_response_pending_changed(|mut r| r.fire(()))
-                .expect("the live node must lend its path_response_pending_changed reaction");
+            phases.path_response_pending_changed(|mut r| r.fire(()));
         }
         if report.writes.path_challenge() {
-            phases
-                .path_challenge_pending_changed(|mut r| r.fire(()))
-                .expect("the live node must lend its path_challenge_pending_changed reaction");
+            phases.path_challenge_pending_changed(|mut r| r.fire(()));
         }
         if report.writes.new_token() {
             phases
                 .new_token_pending_changed(|mut r| r.fire(()))
-                .flatten()
                 .expect("the live node must lend its new_token_pending_changed reaction");
         }
         if report.charged {
-            phases
-                .congestion_deadline_changed(|mut r| r.fire(report.peer.max_udp_payload))
-                .expect("the live node must lend its congestion_deadline_changed reaction");
-            phases
-                .congestion_changed(|mut r| r.fire(()))
-                .expect("the live node must lend its congestion_changed reaction");
+            phases.congestion_deadline_changed(|mut r| r.fire(report.peer.max_udp_payload));
+            phases.congestion_changed(|mut r| r.fire(()));
         }
         if report.discard_initial
-            && let Some(changed) = phases
-                .initial_discard(
-                    |::nitori_driver::nitori_hetero::list_pat![keys, crypto, events]| {
-                        $crate::v1::keys::discard_initial_fields::<$choices, $parts>(
-                            keys, crypto, events, report.at,
-                        )
-                    },
-                )
-                .expect("the live connection must lend its Initial discard fields")
+            && let Some(changed) = phases.initial_discard(
+                |::nitori_driver::nitori_hetero::list_pat![keys, crypto, events]| {
+                    $crate::v1::keys::discard_initial_fields::<$choices, $parts>(
+                        keys, crypto, events, report.at,
+                    )
+                },
+            )
         {
             phases
                 .initial_keys_discarded(|mut r| r.fire(()))
-                .flatten()
                 .expect("the live node must lend its initial_keys_discarded reaction");
             if changed {
                 phases
                     .crypto_output_changed(|mut r| r.fire(()))
-                    .flatten()
                     .expect("the live node must lend its crypto_output_changed reaction");
             }
             phases
                 .send_keys_changed(|mut r| r.fire(()))
-                .flatten()
                 .expect("the live node must lend its send_keys_changed reaction");
         }
         report.blocked

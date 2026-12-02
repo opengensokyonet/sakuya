@@ -53,8 +53,7 @@ macro_rules! reset_feedback {
                 loan.v1(|fields| {
                     nitori_driver::driver::ShortContribution::<$family, Source>::HANDLE
                         .dispatch(fields, item, arg)
-                })
-                .expect("the logical path has its v1 feedback loan");
+                });
             }
         }
 
@@ -233,7 +232,7 @@ macro_rules! reset_branches {
                 loan.v1(|fields| {
                     nitori_driver::driver::ShortContribution::<Family, Receiver>::HANDLE
                         .dispatch(fields, frame, arg)
-                }).expect("the receiving logical path has its v1 frame loan")
+                })
             }
         }
 

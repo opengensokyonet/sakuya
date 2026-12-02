@@ -184,8 +184,7 @@ macro_rules! __v1_bind_frame_crypto_operations {
 
             fn output_changed(&mut self) {
                 // This notification shares the live connection batch with the CRYPTO write.
-                self.changed(|mut firing| firing.fire(()))
-                    .flatten().expect("the connection must lend its CRYPTO output reaction");
+                self.changed(|mut firing| firing.fire(())).expect("the connection must lend its CRYPTO output reaction");
             }
         }
     };

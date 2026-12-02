@@ -1018,21 +1018,13 @@ fn the_established_layer_is_added_and_ended_as_closed() {
 }
 
 #[test]
-fn an_established_layer_is_not_added_twice() {
+#[should_panic(expected = "established layer already exists")]
+fn adding_an_established_layer_twice_panics() {
     let mut d = driver();
-    ask(
-        &mut d,
-        [
-            to_conn(ConnectionRequest::AddEstablished),
-            to_conn(ConnectionRequest::AddEstablished),
-        ],
-    );
-    assert_eq!(
-        log(),
-        ["build Established"],
-        "the connection has at most one established layer: the second add is dropped"
-    );
+    ask(&mut d, [to_conn(ConnectionRequest::AddEstablished)]);
+    assert_eq!(log(), ["build Established"]);
     assert!(has_established(&mut d));
+    ask(&mut d, [to_conn(ConnectionRequest::AddEstablished)]);
 }
 
 #[test]
@@ -1177,43 +1169,93 @@ fn a_recovery_layer_moves_between_the_link_paths_of_one_logical_path() {
         [false],
         "a link path of another logical path gets nothing"
     );
-    // a target that has one already
-    ask(&mut d, [add_recovery(1, &a)]);
+}
+
+#[test]
+#[should_panic(expected = "recovery move destination already has a recovery layer")]
+fn moving_recovery_to_a_path_with_its_own_recovery_panics() {
+    let mut d = driver();
+    let (a, b) = (link_id(), link_id());
+    let (on_a, _) = start(&a, 1);
+    let (on_b, _) = start(&b, 2);
+    ask(
+        &mut d,
+        [
+            add_path(1),
+            add_link_path(1, &a, on_a),
+            add_link_path(1, &b, on_b),
+            add_recovery(1, &a),
+            add_recovery(1, &b),
+        ],
+    );
     log();
+    assert_eq!(recoveries(&mut d, 1, &[&a, &b]), [true, true]);
     ask(&mut d, [move_recovery(1, &a, &b)]);
-    assert!(log().is_empty());
-    assert_eq!(
-        recoveries(&mut d, 1, &[&a, &b]),
-        [true, true],
-        "a target that has a recovery layer already keeps it, and the source keeps its own"
+}
+
+#[test]
+#[should_panic(expected = "logical path key is already occupied")]
+fn adding_a_logical_path_with_an_occupied_key_panics() {
+    let mut d = driver();
+    ask(&mut d, [add_path(1), add_path(1)]);
+}
+
+#[test]
+#[should_panic(expected = "cannot add a link path without its logical path")]
+fn adding_a_link_path_without_its_logical_path_panics() {
+    let mut d = driver();
+    let a = link_id();
+    let (no_path, guard) = start(&a, 1);
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ask(&mut d, [add_link_path(9, &a, no_path)]);
+    }))
+    .expect_err("adding the link path without a logical path must panic");
+    assert_eq!(Rc::strong_count(&guard), 1, "the refused start is dropped");
+    std::panic::resume_unwind(failure);
+}
+
+#[test]
+#[should_panic(expected = "link path key is already occupied")]
+fn adding_a_link_path_with_an_occupied_key_panics() {
+    let mut d = driver();
+    let a = link_id();
+    let (first, _) = start(&a, 2);
+    ask(&mut d, [add_path(1), add_link_path(1, &a, first)]);
+    assert_eq!(paths(&mut d), [1]);
+    assert_eq!(entries(&mut d), std::slice::from_ref(&a));
+    assert_eq!(link_paths(&mut d, 1), [(a.clone(), false)]);
+
+    let (again, guard) = start(&a, 3);
+    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        ask(&mut d, [add_link_path(1, &a, again)]);
+    }))
+    .expect_err("adding the duplicate link path must panic");
+    assert_eq!(Rc::strong_count(&guard), 1, "the refused start is dropped");
+    std::panic::resume_unwind(failure);
+}
+
+#[test]
+#[should_panic(expected = "recovery add request targets a nonexistent link path")]
+fn adding_recovery_before_its_link_path_exists_panics() {
+    let mut d = driver();
+    let a = link_id();
+    let (first, _) = start(&a, 2);
+    ask(
+        &mut d,
+        [
+            add_recovery(1, &a),
+            add_path(1),
+            add_link_path(1, &a, first),
+        ],
     );
 }
 
 #[test]
-fn requests_that_do_not_fit_the_structure_are_dropped() {
+fn ending_missing_paths_preserves_the_live_paths_and_entries() {
     let mut d = driver();
     let a = link_id();
-    let (no_path, no_path_guard) = start(&a, 1);
     let (first, _) = start(&a, 2);
-    let (again, again_guard) = start(&a, 3);
-    ask(
-        &mut d,
-        [
-            // a link path under a logical path that is not there
-            add_link_path(9, &a, no_path),
-            // a recovery layer on a link path that is not there
-            add_recovery(1, &a),
-            add_path(1),
-            // a logical path whose key is kept
-            add_path(1),
-            add_link_path(1, &a, first),
-            // a link path over a link that has one under this logical path
-            add_link_path(1, &a, again),
-            // ending what is not there
-            end_link_path(1, &link_id()),
-            to_conn(ConnectionRequest::EndLogicalPath(key(7))),
-        ],
-    );
+    ask(&mut d, [add_path(1), add_link_path(1, &a, first)]);
     assert_eq!(
         log(),
         [
@@ -1223,17 +1265,18 @@ fn requests_that_do_not_fit_the_structure_are_dropped() {
             "build LinkPath",
             "link path starts Active false",
         ],
-        "only the first of each fitting request builds a node"
     );
+    ask(
+        &mut d,
+        [
+            end_link_path(1, &link_id()),
+            to_conn(ConnectionRequest::EndLogicalPath(key(7))),
+        ],
+    );
+    assert!(log().is_empty());
     assert_eq!(paths(&mut d), [1]);
     assert_eq!(entries(&mut d), std::slice::from_ref(&a));
     assert_eq!(link_paths(&mut d, 1), [(a, false)]);
-    assert_eq!(
-        Rc::strong_count(&no_path_guard),
-        1,
-        "the start of a refused request is dropped with it"
-    );
-    assert_eq!(Rc::strong_count(&again_guard), 1);
 }
 
 #[test]
@@ -1251,13 +1294,7 @@ fn ending_the_connection_ends_every_node_from_the_bottom_up_and_the_driver() {
         ],
     );
     log();
-    ask(
-        &mut d,
-        [
-            to_conn(ConnectionRequest::EndConnection),
-            to_conn(ConnectionRequest::AddEstablished),
-        ],
-    );
+    ask(&mut d, [to_conn(ConnectionRequest::EndConnection)]);
     assert_eq!(
         Pin::new(&mut d).poll(&mut Context::from_waker(Waker::noop())),
         Poll::Ready(()),
@@ -1275,6 +1312,19 @@ fn ending_the_connection_ends_every_node_from_the_bottom_up_and_the_driver() {
             "end LinkEntry above",
             "end Connection ()",
         ],
-        "every node ends from the bottom up, the connection last, and the request after it is not handled"
+        "every node ends from the bottom up, the connection last"
+    );
+}
+
+#[test]
+#[should_panic(expected = "cannot add an established layer after the connection ended")]
+fn adding_an_established_layer_after_ending_the_connection_panics() {
+    let mut d = driver();
+    ask(
+        &mut d,
+        [
+            to_conn(ConnectionRequest::EndConnection),
+            to_conn(ConnectionRequest::AddEstablished),
+        ],
     );
 }

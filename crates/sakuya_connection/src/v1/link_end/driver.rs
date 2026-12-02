@@ -238,7 +238,6 @@ macro_rules! __v1_bind_link_end {
             fn ended(&mut self) -> <<$choices as $crate::clock::ConnectionChoices>::Link as ::sakuya_link::Link>::Ended {
                 // This call is driven by its live link entry.
                 self.link(|link| ::sakuya_link::Link::ended(&link.0))
-                    .expect("the link-end call runs at a live link entry")
             }
 
             fn end_next(
@@ -247,17 +246,17 @@ macro_rules! __v1_bind_link_end {
             ) -> bool {
                 use $crate::v1::operations::LinkEndAction;
                 match self.scan(|scan| scan.end_next(reason)) {
-                    None | Some(LinkEndAction::Finished) => false,
-                    Some(LinkEndAction::EndPath) => true,
-                    Some(LinkEndAction::Close) => {
+                    LinkEndAction::Finished => false,
+                    LinkEndAction::EndPath => true,
+                    LinkEndAction::Close => {
                         // The close reason was written while the connection root was live.
-                        self.notify(|()| ()).expect("the root must lend its link-ending close notification");
+                        self.notify(|()| ());
                         self.root_requests(|requests| requests.push(
                             ::nitori_driver::request::NodeRequest::new(
                                 ::nitori_driver::structure::KeyAddress::here(),
                                 $crate::kind::ConnectionRequest::EndConnection,
                             ),
-                        )).expect("the connection must lend its link-ending request box");
+                        ));
                         true
                     }
                 }

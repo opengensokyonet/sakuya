@@ -409,7 +409,6 @@ macro_rules! __v1_bind_receive_retry {
                 ) -> R,
             ) -> R {
                 self.validate_unprotected_fields(read)
-                    .expect("the receive call runs at a live logical path")
             }
 
             fn return_retry_frames(
@@ -429,7 +428,7 @@ macro_rules! __v1_bind_receive_retry {
                 for space in PacketNumberSpaceKind::ALL {
                     let records = self.retry_journals(|fields| $crate::v1::input::driver::take_retry_records::<
                         $choices, $parts, ::nitori_driver::need::EmptyPos,
-                    >(fields, over, space)).expect("the receive call runs at a live logical path");
+                    >(fields, over, space));
                     for record in records {
                         if space == PacketNumberSpaceKind::Initial
                             && let SentPacketState::Sent(sent) = record.state
@@ -455,7 +454,6 @@ macro_rules! __v1_bind_receive_retry {
                 decide: impl FnOnce(&mut $crate::v1::input::driver::RetrySideState<$choices>) -> R,
             ) -> R {
                 self.retry_decision(decide)
-                    .expect("the receive call has a connection")
             }
 
             fn install_retry(&mut self, source: ::sakuya_wire_v1::connection_id::ConnectionId) {
@@ -464,8 +462,7 @@ macro_rules! __v1_bind_receive_retry {
                         $choices,
                         ::nitori_driver::need::EmptyPos,
                     >(fields, source)
-                })
-                .expect("the receive call runs at a live logical path");
+                });
             }
 
             fn restart_link_recovery(
@@ -484,26 +481,22 @@ macro_rules! __v1_bind_receive_retry {
 
             fn retry_initial_keys_installed(&mut self) {
                 // The receive call holds its live path for the entire Retry batch.
-                self.initial_installed(|mut firing| firing.fire(()))
-                    .flatten().expect("the Retry batch must lend its initial_installed reaction");
+                self.initial_installed(|mut firing| firing.fire(())).expect("the Retry batch must lend its initial_installed reaction");
             }
 
             fn retry_destination_ids_changed(&mut self) {
                 // The receive call holds its live path for the entire Retry batch.
-                self.destinations_changed(|mut firing| firing.fire(()))
-                    .flatten().expect("the Retry batch must lend its destinations_changed reaction");
+                self.destinations_changed(|mut firing| firing.fire(())).expect("the Retry batch must lend its destinations_changed reaction");
             }
 
             fn retry_received(&mut self) {
                 // The receive call holds its live path for the entire Retry batch.
-                self.announce_retry(|mut firing| firing.fire(()))
-                    .flatten().expect("the Retry batch must lend its announce_retry reaction");
+                self.announce_retry(|mut firing| firing.fire(())).expect("the Retry batch must lend its announce_retry reaction");
             }
 
             fn retry_send_keys_changed(&mut self) {
                 // The receive call holds its live path for the entire Retry batch.
-                self.send_keys_changed(|mut firing| firing.fire(()))
-                    .flatten().expect("the Retry batch must lend its send_keys_changed reaction");
+                self.send_keys_changed(|mut firing| firing.fire(())).expect("the Retry batch must lend its send_keys_changed reaction");
             }
         }
     };

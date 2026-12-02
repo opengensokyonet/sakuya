@@ -360,36 +360,30 @@ macro_rules! __v1_send_recovery_fields {
 macro_rules! __v1_evaluate_datagram {
     ($phases:expr,$now:expr) => {{
         let phases = &mut *$phases;
-        phases.path_facts(|path| path).and_then(|path| {
-            let measured = phases
-                .send_recovery(|recovery| recovery.map(|recovery| recovery.measure(&path, $now)))
-                .expect("the live send path must lend its optional recovery fields");
-            // A successful measurement just resolved the recovery in this batch.
-            if let Some(m) = &measured {
-                if m.congestion_changed {
-                    phases
-                        .congestion_deadline_changed(|mut r| r.fire(path.peer))
-                        .flatten()
-                        .expect("the live node must lend its congestion_deadline_changed reaction");
-                    phases
-                        .congestion_changed(|mut r| r.fire(()))
-                        .flatten()
-                        .expect("the live node must lend its congestion_changed reaction");
-                }
-                if m.pmtu_changed {
-                    phases
-                        .pmtu_deadline_changed(|mut r| r.fire(()))
-                        .flatten()
-                        .expect("the live node must lend its pmtu_deadline_changed reaction");
-                    phases
-                        .pmtu_concluded(|mut r| r.fire(()))
-                        .flatten()
-                        .expect("the live node must lend its pmtu_concluded reaction");
-                }
+        let path = phases.path_facts(|path| path);
+        let measured =
+            phases.send_recovery(|recovery| recovery.map(|recovery| recovery.measure(&path, $now)));
+        // A successful measurement just resolved the recovery in this batch.
+        if let Some(m) = &measured {
+            if m.congestion_changed {
+                phases
+                    .congestion_deadline_changed(|mut r| r.fire(path.peer))
+                    .expect("the live node must lend its congestion_deadline_changed reaction");
+                phases
+                    .congestion_changed(|mut r| r.fire(()))
+                    .expect("the live node must lend its congestion_changed reaction");
             }
-            phases.pending_pmtu(|pending| {
-                $crate::v1::sending::conditions_driver::evaluate_datagram(path, measured, pending)
-            })
-        })
+            if m.pmtu_changed {
+                phases
+                    .pmtu_deadline_changed(|mut r| r.fire(()))
+                    .expect("the live node must lend its pmtu_deadline_changed reaction");
+                phases
+                    .pmtu_concluded(|mut r| r.fire(()))
+                    .expect("the live node must lend its pmtu_concluded reaction");
+            }
+        }
+        Some(phases.pending_pmtu(|pending| {
+            $crate::v1::sending::conditions_driver::evaluate_datagram(path, measured, pending)
+        }))
     }};
 }

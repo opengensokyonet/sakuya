@@ -588,18 +588,18 @@ macro_rules! __v1_bind_receive_path {
 
         impl $crate::v1::input::driver::ReceivePathPhases<$choices, $parts> for $loan {
             fn receive_now(&mut self) -> $crate::clock::InstantOf<$choices> {
-                self.clock_read(|at| at).expect("the receive call has a clock")
+                self.clock_read(|at| at)
             }
 
             fn receive_queue<R>(
                 &mut self,
                 use_queue: impl FnOnce(&mut $crate::v1::input::driver::PathInput<$choices>) -> R,
             ) -> R {
-                self.queue(use_queue).expect("the receive call runs at a live logical path")
+                self.queue(use_queue)
             }
 
             fn count_arrival(&mut self, over: &$crate::clock::LinkIdOf<$choices>, size: usize) -> bool {
-                self.account_link(|mut entry| entry.count(over, size)).unwrap_or(false)
+                self.account_link(|mut entry| entry.count(over, size))
             }
 
             fn apply_processed(
@@ -612,7 +612,6 @@ macro_rules! __v1_bind_receive_path {
                 self.migration(|mut fields| $crate::v1::migration::rules::native::apply_processed_packet::<
                     $choices, $parts,
                 >(&mut fields, over, destination, may_move_peer, at))
-                    .expect("the receive call runs at a live logical path")
             }
 
             fn apply_validation(
@@ -621,7 +620,7 @@ macro_rules! __v1_bind_receive_path {
             ) -> Result<bool, $crate::v1::migration::rules::PathValidationClose> {
                 self.migration(|mut fields| $crate::v1::migration::rules::native::apply_validation::<
                     $choices, $parts,
-                >(&mut fields, at)).expect("the receive call runs at a live logical path")
+                >(&mut fields, at))
             }
 
             fn request_link_path(
@@ -632,7 +631,7 @@ macro_rules! __v1_bind_receive_path {
             ) -> bool {
                 self.admission(|fields| $crate::v1::migration::rules::native::request_link_path::<
                     $choices, $parts, $disable_active_migration,
-                >(fields, link, destination, at)).unwrap_or(false)
+                >(fields, link, destination, at))
             }
 
             fn validate_after_handshake(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {

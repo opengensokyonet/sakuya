@@ -339,7 +339,7 @@ macro_rules! __v1_bind_send_path {
             for LinkPathSendLoan<'_>
         {
             fn sending_limits(&mut self) -> Option<::core::num::NonZeroUsize> {
-                self.limits(|limits| limits)
+                Some(self.limits(|limits| limits))
             }
 
             fn send_state(
@@ -347,7 +347,7 @@ macro_rules! __v1_bind_send_path {
             ) -> Option<
                 $crate::v1::sending::send_path::SendPathState<$crate::clock::InstantOf<$choices>>,
             > {
-                self.state(|state| state)
+                Some(self.state(|state| state))
             }
 
             fn give_up(
@@ -362,8 +362,7 @@ macro_rules! __v1_bind_send_path {
                 now: $crate::clock::InstantOf<$choices>,
                 link_ceiling: Option<usize>,
             ) {
-                self.return_datagrams(|loan| $give_up(loan, datagrams, now, link_ceiling))
-                    .expect("the send call has a link path");
+                self.return_datagrams(|loan| $give_up(loan, datagrams, now, link_ceiling));
             }
 
             fn seal_close(&mut self, now: $crate::clock::InstantOf<$choices>) {
@@ -380,7 +379,6 @@ macro_rules! __v1_bind_send_path {
                 cx: &mut ::core::task::Context<'_>,
             ) -> ::core::task::Poll<()> {
                 self.close_copies(|loan| $close_copies(loan, batch, cx))
-                    .expect("the send call has a link path")
             }
 
             fn prepare_keys(
@@ -388,7 +386,6 @@ macro_rules! __v1_bind_send_path {
                 now: $crate::clock::InstantOf<$choices>,
             ) -> Result<(), $crate::v1::aead_usage::AeadLimitReachedError> {
                 self.prepare_key_generation(|loan| $keys(loan, now))
-                    .expect("the send call has a link path")
             }
 
             fn fill_batch(
@@ -398,7 +395,6 @@ macro_rules! __v1_bind_send_path {
             ) -> Result<::core::task::Poll<()>, $crate::v1::error::V1ConnectionErrorOf<$parts>>
             {
                 self.fill_datagrams(|loan| $fill(loan, batch, cx))
-                    .expect("the send call has a link path")
             }
 
             fn record_close(
@@ -408,17 +404,14 @@ macro_rules! __v1_bind_send_path {
                 >,
             ) -> bool {
                 self.write_reason(|reason_record| reason_record.record(reason).is_some())
-                    .unwrap_or(false)
             }
 
             fn notify_close(&mut self) {
-                self.notify_reason(|()| ())
-                    .expect("the first close has a root notification");
+                self.notify_reason(|()| ());
             }
 
             fn end_data_sending(&mut self) {
-                self.apply_close(|()| ())
-                    .expect("the sending path has a connection");
+                self.apply_close(|()| ());
             }
 
             fn prepare_handover(
@@ -428,7 +421,6 @@ macro_rules! __v1_bind_send_path {
             ) -> Option<<$choices as $crate::clock::ConnectionChoices>::Link> {
                 // The live link path lends the phase. It may have nothing to send.
                 self.before_handover(|loan| $prepare(loan, batch, retry))
-                    .expect("the send path must lend its handover preparation")
             }
 
             fn settle_handover(
@@ -441,8 +433,7 @@ macro_rules! __v1_bind_send_path {
                 >,
             ) {
                 // A resumed call has a fresh batch at the still-live link path.
-                self.after_handover(|loan| $settle(loan, batch, retry, link, acceptance))
-                    .expect("the send path must lend its handover settlement");
+                self.after_handover(|loan| $settle(loan, batch, retry, link, acceptance));
             }
         }
     };
@@ -592,15 +583,12 @@ macro_rules! __v1_bind_send_work {
             batch: &mut $crate::v1::sending::DatagramBatchOf<$choices, $parts, $sent>,
             cx: &mut ::core::task::Context<'_>,
         ) -> ::core::task::Poll<()> {
-            let Some(filled) = work.amplify(|fields| {
+            let filled = work.amplify(|fields| {
                 $crate::v1::sending::close_copies_driver::poll_close_copies(fields, batch, cx)
-            }) else {
-                return ::core::task::Poll::Pending;
-            };
+            });
             if filled.credit_changed {
                 // This phase just borrowed the same link entry to update its credit.
                 work.amplification_credit_changed(|mut firing| firing.fire(()))
-                    .flatten()
                     .expect("the send link entry must lend its credit-change reaction");
             }
             filled.ready
@@ -661,12 +649,10 @@ macro_rules! __v1_bind_send_work {
             if let Some(updated) = prepared {
                 // The key update and notification share the live send batch.
                 work.key_changes(|mut firing| firing.fire(updated.peer_delay))
-                    .flatten()
                     .expect("the send path must lend its key-change reaction");
                 work.reports(|events| {
                     report_send_key_update::<$choices, $parts>(events, now, updated.generation);
-                })
-                .expect("the updated send path must lend its event sink");
+                });
             }
             Ok(())
         }

@@ -148,9 +148,7 @@ fn a_received_datagram_adds_credit_only_on_its_own_link() {
         driver
             .operate_named()
             .receive_packet(&path, |mut phases| {
-                phases
-                    .account_link(|mut entry| entry.count(link, 1200))
-                    .unwrap()
+                phases.account_link(|mut entry| entry.count(link, 1200))
             })
             .unwrap()
             .unwrap()

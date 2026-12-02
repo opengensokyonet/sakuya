@@ -323,19 +323,16 @@ macro_rules! __v1_bind_close_operations {
                 >,
             ) -> bool {
                 self.record(|record| record.record(reason).is_some())
-                    .expect("a root close has a close reason record")
             }
 
             fn notify_close(&mut self) {
                 self.notify(|mut firing| firing.fire(()))
-                    .flatten()
                     .expect("every declared close reaction has a root loan");
             }
 
             fn begin_closing(&mut self) {
-                if let Some(disposition) = self.disposition(|disposition| disposition) {
-                    self.apply_close_period(disposition);
-                }
+                let disposition = self.disposition(|disposition| disposition);
+                self.apply_close_period(disposition);
             }
 
             fn begin_draining(&mut self) {
@@ -374,11 +371,9 @@ macro_rules! __v1_bind_close_operations {
                     return;
                 };
                 let end = self
-                    .deadline(|deadline| deadline)
-                    .expect("the closing connection has a clock");
+                    .deadline(|deadline| deadline);
                 let paths = self
-                    .paths(|paths| paths)
-                    .expect("the closing connection has a logical-path store");
+                    .paths(|paths| paths);
                 let mut keep = false;
                 for ClosingLinkKey { path, link } in paths {
                     let on = KeyAddress::<Root, Root>::below::<Path, _, _>(
@@ -444,7 +439,7 @@ macro_rules! __v1_bind_close_operations {
         impl ApplicationCloseLoan<'_> {
             /// Take the first application close request and apply it in this operation.
             pub fn poll_application_close(&mut self, cx: &mut ::core::task::Context<'_>) {
-                let Some(::core::task::Poll::Ready(error)) =
+                let ::core::task::Poll::Ready(error) =
                     self.request(|cell| cell.poll_take(cx))
                 else {
                     return;
@@ -453,8 +448,7 @@ macro_rules! __v1_bind_close_operations {
                     $crate::v1::close_request::apply_application_close::<$choices, $parts>(
                         closing, error,
                     )
-                })
-                .expect("the closing connection remains present during the operation");
+                });
             }
         }
     };

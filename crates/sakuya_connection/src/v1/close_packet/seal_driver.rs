@@ -394,7 +394,7 @@ macro_rules! __v1_bind_seal_close {
                     $crate::v1::close_packet::seal_driver::CloseSealFacts<'_, $choices, $parts>,
                 ) -> R,
             ) -> Option<R> {
-                self.facts(f)
+                Some(self.facts(f))
             }
 
             fn close_keys<R>(
@@ -407,7 +407,7 @@ macro_rules! __v1_bind_seal_close {
                     >,
                 ) -> R,
             ) -> Option<R> {
-                self.keys(f)
+                Some(self.keys(f))
             }
 
             fn close_events<R>(
@@ -418,7 +418,7 @@ macro_rules! __v1_bind_seal_close {
                     >,
                 ) -> R,
             ) -> Option<R> {
-                self.events(f)
+                Some(self.events(f))
             }
 
             fn close_store<R>(
@@ -431,19 +431,17 @@ macro_rules! __v1_bind_seal_close {
                     >,
                 ) -> R,
             ) -> Option<R> {
-                self.store(f)
+                Some(self.store(f))
             }
 
             fn close_destination_changed(&mut self) {
                 // Both close-packet notifications run before releasing the live link-path batch.
-                self.notify_ids(|()| ())
-                    .expect("the closing link must lend its destination ID notification");
+                self.notify_ids(|()| ());
             }
 
             fn close_packet_changed(&mut self) {
                 // The link path that just stored the sealed packet remains live.
-                self.notify_packet(|()| ())
-                    .expect("the closing link must lend its close-packet notification");
+                self.notify_packet(|()| ());
             }
         }
     };

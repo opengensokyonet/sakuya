@@ -136,10 +136,7 @@ fn known_peer_ack_delay_refreshes_both_active_probe_timeouts() {
         driver
             .operate_named()
             .peer_parameters_known(&root, |mut phases| {
-                phases
-                    .notify(|mut firing| firing.fire(()))
-                    .flatten()
-                    .unwrap();
+                phases.notify(|mut firing| firing.fire(())).unwrap();
             })
             .unwrap()
             .unwrap();

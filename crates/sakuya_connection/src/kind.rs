@@ -17,10 +17,12 @@
 //! and ends the established layer and logical paths, adds link paths,
 //! releases unused link entries, and ends itself. A logical path ends
 //! its link paths and moves a recovery layer
-//! between them; a link path adds and ends its recovery layer. A request
-//! that does not fit the structure, such as one for a link path whose
-//! logical path is gone, is dropped. A new logical path starts its calls
-//! at receive priority; other children start at normal priority.
+//! between them; a link path adds and ends its recovery layer. The
+//! handlers ignore requests made obsolete by shutdown or prior edits.
+//! Violations of the connection's structural invariants stop the driver,
+//! as does exhaustion of the process-wide node serials. A new logical
+//! path starts its calls at receive priority; other children start at
+//! normal priority.
 //!
 //! This module is the structure of the nitori driver; it stands beside
 //! [`layer`](crate::layer) and [`request`](crate::request), the old
@@ -28,12 +30,12 @@
 use core::{marker::PhantomData, time::Duration};
 
 use nitori_driver::{
-    driver::{Edit, HandlerFor},
+    driver::{AddChildError, Edit, HandlerFor, NoChildError, ReplaceChildError},
     id::Numbered,
     need::{OwnKey, Pos, Requests, View},
     react::{NodeEnding, Reaction},
-    request::{HandleRequest, NodeRequest},
-    structure::{AtMostOne, Child, KeyAddress, NodeKind, SlotVec},
+    request::{HandleRequest, NodeRequest, UndeliveredReason},
+    structure::{AtMostOne, KeyAddress, MoveError, NodeKind, SlotVec},
 };
 use nitori_driver_timer::TimerCallPriority;
 #[cfg(feature = "test-util")]
@@ -109,9 +111,9 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static> Node
     for Connection<T, L>
 {
     type Children = ::nitori_driver::nitori_hetero::List![
-        Child<Established<T, L>, AtMostOne>,
-        Child<LinkEntry<T, L>, SlotVec<LinkIdOf<T>>>,
-        Child<LogicalPath<T, L>, SlotVec<PathKey<L>>>,
+        AtMostOne<Established<T, L>>,
+        SlotVec<LinkIdOf<T>, LinkEntry<T, L>>,
+        SlotVec<PathKey<L>, LogicalPath<T, L>>,
     ];
     type Start = ConnectionStartOf<T, L>;
     type Request = ConnectionRequest<PathKey<L>, LinkIdOf<T>, T::Link, InstantOf<T>>;
@@ -124,13 +126,12 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkEntry<
     type Start = Option<T::Link>;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LogicalPath<T, L> {
-    type Children =
-        ::nitori_driver::nitori_hetero::List![Child<LinkPath<T, L>, SlotVec<LinkIdOf<T>>>];
+    type Children = ::nitori_driver::nitori_hetero::List![SlotVec<LinkIdOf<T>, LinkPath<T, L>>];
     type Request = LogicalPathRequest<LinkIdOf<T>>;
     type Handler = Self;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkPath<T, L> {
-    type Children = ::nitori_driver::nitori_hetero::List![Child<Recovery<T, L>, AtMostOne>];
+    type Children = ::nitori_driver::nitori_hetero::List![AtMostOne<Recovery<T, L>>];
     type Start = LinkPathStart<T::Link, InstantOf<T>>;
     type Request = LinkPathRequest;
     type Handler = Self;
@@ -226,10 +227,20 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     ) {
         match request {
             ConnectionRequest::AddLogicalPath(key) => {
-                let _ = edit.add::<LogicalPath<T, L>, _>(key, (), ConnectionPriority::Receive);
+                match edit.add_at::<LogicalPath<T, L>, _>(key, (), ConnectionPriority::Receive) {
+                    Ok(()) => {}
+                    Err(AddChildError::Occupied { .. }) => {
+                        panic!("logical path key is already occupied")
+                    }
+                    Err(AddChildError::SerialsExhausted { .. }) => {
+                        panic!("process-wide node serials exhausted")
+                    }
+                }
             }
             ConnectionRequest::EndLogicalPath(key) => {
-                let _ = edit.end::<LogicalPath<T, L>, _>(&key, ());
+                // An earlier end already removed the whole subtree. This
+                // ordering is unverified in production, but allow it.
+                let (Ok(()) | Err(NoChildError)) = edit.end::<LogicalPath<T, L>, _>(&key, ());
             }
             ConnectionRequest::AddLinkPath { path, link, start } => {
                 add_link_path(&mut edit, path, link, start);
@@ -237,24 +248,80 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
             ConnectionRequest::ReleaseEntryIfUnused(link) => {
                 let in_use = edit.lend(|paths| paths.contains(&&link));
                 if !in_use {
-                    let _ = edit.end::<LinkEntry<T, L>, _>(&link, ());
+                    // Several paths on the link can end in one edit. The
+                    // first release removes the entry, and the rest find
+                    // it gone and still unused.
+                    let (Ok(()) | Err(NoChildError)) = edit.end::<LinkEntry<T, L>, _>(&link, ());
                 }
             }
             ConnectionRequest::AddEstablished => {
-                let _ = edit.add::<Established<T, L>, _>((), (), ConnectionPriority::Normal);
+                match edit.add_at::<Established<T, L>, _>((), (), ConnectionPriority::Normal) {
+                    Ok(()) => {}
+                    Err(AddChildError::Occupied { .. }) => {
+                        panic!("established layer already exists")
+                    }
+                    Err(AddChildError::SerialsExhausted { .. }) => {
+                        panic!("process-wide node serials exhausted")
+                    }
+                }
             }
             ConnectionRequest::EndEstablished => {
-                let _ = edit.end::<Established<T, L>, _>(&(), EstablishedEnd::ConnectionClosed);
+                // The connection can close before it establishes a layer.
+                // With the layer absent, there is nothing to shut down.
+                let (Ok(()) | Err(NoChildError)) =
+                    edit.end::<Established<T, L>, _>(&(), EstablishedEnd::ConnectionClosed);
             }
             ConnectionRequest::RebuildEstablished => {
-                let _ = edit.replace::<Established<T, L>, _>(
+                match edit.replace_at::<Established<T, L>, _>(
                     (),
                     (),
                     EstablishedEnd::ZeroRttRejected,
                     ConnectionPriority::Normal,
-                );
+                ) {
+                    Ok(()) => {}
+                    Err(ReplaceChildError::NoChild { .. }) => {
+                        // If closing ended the layer first, leave it absent.
+                        // This ordering is unverified in production, but allow it.
+                    }
+                    Err(ReplaceChildError::SerialsExhausted { .. }) => {
+                        panic!("process-wide node serials exhausted")
+                    }
+                }
             }
             ConnectionRequest::EndConnection => edit.end_self(()),
+        }
+    }
+
+    fn undelivered(request: <Self as NodeKind>::Request, reason: UndeliveredReason) {
+        match (reason, request) {
+            (UndeliveredReason::NoNode, _) => {
+                panic!("a connection request lost its root without the root ending in this batch")
+            }
+            (UndeliveredReason::EndedThisBatch, ConnectionRequest::ReleaseEntryIfUnused(_)) => {
+                // The path queued this release while the root was ending.
+                // The link entry has since ended with the rest of the tree.
+            }
+            (
+                UndeliveredReason::EndedThisBatch,
+                ConnectionRequest::EndLogicalPath(_)
+                | ConnectionRequest::EndEstablished
+                | ConnectionRequest::EndConnection,
+            ) => {
+                // Another shutdown request already ended the whole tree.
+            }
+            (UndeliveredReason::EndedThisBatch, ConnectionRequest::AddLogicalPath(_)) => {
+                panic!("cannot add a logical path after the connection ended")
+            }
+            (UndeliveredReason::EndedThisBatch, ConnectionRequest::AddEstablished) => {
+                panic!("cannot add an established layer after the connection ended")
+            }
+            (
+                UndeliveredReason::EndedThisBatch,
+                ConnectionRequest::AddLinkPath { .. } | ConnectionRequest::RebuildEstablished,
+            ) => {
+                // If shutdown wins within the batch, keep the tree ended.
+                // This ordering is unverified in production, but allow it.
+            }
         }
     }
 }
@@ -269,27 +336,43 @@ fn add_link_path<T, L, P>(
     L: LogicalPathKeys + PartStarts<T, L> + 'static,
     P: HandlerFor<Connection<T, L>, Connection<T, L>, ConnectionPriority>,
 {
-    let Some(mut parent) = edit.child::<LogicalPath<T, L>, _>(&path) else {
-        return;
-    };
-    if parent.child::<LinkPath<T, L>, _>(&link).is_some() {
-        return;
-    }
+    let mut parent = edit
+        .child::<LogicalPath<T, L>, _>(&path)
+        .expect("cannot add a link path without its logical path");
+    assert!(
+        parent.child::<LinkPath<T, L>, _>(&link).is_none(),
+        "link path key is already occupied"
+    );
 
     let logical_link = start.link.take();
     if edit.child::<LinkEntry<T, L>, _>(&link).is_none() {
-        let Some(logical_link) = logical_link else {
-            return;
-        };
-        if edit
-            .add::<LinkEntry<T, L>, _>(link.clone(), Some(logical_link), ConnectionPriority::Normal)
-            .is_err()
-        {
-            return;
+        let logical_link =
+            logical_link.expect("a link path without an entry must provide its link");
+        match edit.add_at::<LinkEntry<T, L>, _>(
+            link.clone(),
+            Some(logical_link),
+            ConnectionPriority::Normal,
+        ) {
+            Ok(()) => {}
+            Err(AddChildError::Occupied { .. }) => {
+                panic!("link entry key must remain vacant until the entry is added")
+            }
+            Err(AddChildError::SerialsExhausted { .. }) => {
+                panic!("process-wide node serials exhausted")
+            }
         }
     }
-    if let Some(mut parent) = edit.child::<LogicalPath<T, L>, _>(&path) {
-        let _ = parent.add::<LinkPath<T, L>, _>(link, start, ConnectionPriority::Normal);
+    // Adding the sibling entry can enqueue requests, but the driver
+    // applies them after this edit. The same parent and vacant key remain.
+    let mut parent = edit
+        .child::<LogicalPath<T, L>, _>(&path)
+        .expect("the logical path must remain present while adding its link entry");
+    match parent.add_at::<LinkPath<T, L>, _>(link, start, ConnectionPriority::Normal) {
+        Ok(()) => {}
+        Err(AddChildError::Occupied { .. }) => panic!("link path key is already occupied"),
+        Err(AddChildError::SerialsExhausted { .. }) => {
+            panic!("process-wide node serials exhausted")
+        }
     }
 }
 
@@ -343,11 +426,42 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
     ) {
         match request {
             LogicalPathRequest::EndLinkPath(link) => {
-                let _ = edit.end::<LinkPath<T, L>, _>(&link, ());
+                // Expiry, validation, and shutdown can each queue an end.
+                // An earlier end already removed the path and its recovery.
+                let (Ok(()) | Err(NoChildError)) = edit.end::<LinkPath<T, L>, _>(&link, ());
             }
             LogicalPathRequest::MoveRecovery { from, to } => {
-                let _ =
-                    edit.move_grandchild::<LinkPath<T, L>, _, Recovery<T, L>, _>(&from, &(), &to);
+                match edit.move_grandchild::<LinkPath<T, L>, _, Recovery<T, L>, _>(&from, &(), &to)
+                {
+                    Ok(()) => {}
+                    Err(MoveError::NoSource) => {
+                        // An earlier migration or end in this batch may
+                        // have removed the source recovery. Leave that
+                        // edit in effect. This ordering is unverified in
+                        // production, but allow it.
+                    }
+                    Err(MoveError::NoDestination) => {
+                        // A validation failure may already have ended the
+                        // destination. Leave the recovery on its source
+                        // until that path ends. This ordering is
+                        // unverified in production, but allow it.
+                    }
+                    Err(MoveError::Occupied { .. }) => {
+                        panic!("recovery move destination already has a recovery layer")
+                    }
+                }
+            }
+        }
+    }
+
+    fn undelivered(_: LogicalPathRequest<LinkIdOf<T>>, reason: UndeliveredReason) {
+        match reason {
+            UndeliveredReason::EndedThisBatch => {
+                // Shutdown already ended the logical path and its whole
+                // subtree. There is no link path to end or recovery to move.
+            }
+            UndeliveredReason::NoNode => {
+                panic!("a logical path request must name a live path in its batch")
             }
         }
     }
@@ -423,10 +537,38 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
     ) {
         match request {
             LinkPathRequest::AddRecovery(start) => {
-                let _ = edit.add::<Recovery<T, L>, _>((), start, ConnectionPriority::Normal);
+                match edit.add_at::<Recovery<T, L>, _>((), start, ConnectionPriority::Normal) {
+                    Ok(()) => {}
+                    Err(AddChildError::Occupied { .. }) => {
+                        // A packet and a validation conclusion can both
+                        // request a layer before either edit settles. Keep
+                        // the recovery state created by the first request.
+                        // This ordering is unverified in production, but allow it.
+                    }
+                    Err(AddChildError::SerialsExhausted { .. }) => {
+                        panic!("process-wide node serials exhausted")
+                    }
+                }
             }
             LinkPathRequest::EndRecovery => {
-                let _ = edit.end::<Recovery<T, L>, _>(&(), ());
+                // An earlier recovery move can already have removed the
+                // layer. The closing path can continue without recovery.
+                let (Ok(()) | Err(NoChildError)) = edit.end::<Recovery<T, L>, _>(&(), ());
+            }
+        }
+    }
+
+    fn undelivered(request: LinkPathRequest, reason: UndeliveredReason) {
+        match (reason, request) {
+            (UndeliveredReason::EndedThisBatch, _) => {
+                // Validation or shutdown already ended the link path and
+                // its children. There is no recovery layer to add or end.
+            }
+            (UndeliveredReason::NoNode, LinkPathRequest::AddRecovery(_)) => {
+                panic!("recovery add request targets a nonexistent link path")
+            }
+            (UndeliveredReason::NoNode, LinkPathRequest::EndRecovery) => {
+                panic!("recovery end request targets a nonexistent link path")
             }
         }
     }

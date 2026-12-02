@@ -453,12 +453,10 @@ mod authenticated_initial {
         driver
             .operate_named()
             .install_handshake_keys(&root, |mut phases| {
-                phases
-                    .keys(|fields| {
-                        let _ = fields.keys.install(keys);
-                    })
-                    .unwrap();
-                phases.installed(|mut firing| firing.fire(())).unwrap();
+                phases.keys(|fields| {
+                    let _ = fields.keys.install(keys);
+                });
+                phases.installed(|mut firing| firing.fire(()));
             })
             .unwrap()
             .unwrap();

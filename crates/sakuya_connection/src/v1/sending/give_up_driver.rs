@@ -154,33 +154,26 @@ macro_rules! __v1_give_up_datagrams {
     ($phases:expr,$datagrams:expr,$now:expr,$ceiling:expr,$choices:ty,$parts:ty,$q:ty,$sent:ty) => {{
         let phases = &mut *$phases;
         // The active send batch retains the link path's logical parent.
-        let unsent = phases
-            .give_up_fields(|fields| {
-                $crate::v1::sending::give_up_driver::give_up_datagrams::<
-                    $choices,
-                    $parts,
-                    $q,
-                    $sent,
-                    ::nitori_driver::need::EmptyPos,
-                >(fields, $datagrams, $now)
-            })
-            .expect("the live send path must lend the unsent datagrams loan");
+        let unsent = phases.give_up_fields(|fields| {
+            $crate::v1::sending::give_up_driver::give_up_datagrams::<
+                $choices,
+                $parts,
+                $q,
+                $sent,
+                ::nitori_driver::need::EmptyPos,
+            >(fields, $datagrams, $now)
+        });
         // Notify recovery only when it was present for settlement in this batch.
         if !unsent.probes.is_empty()
-            && phases
-                .send_recovery(|recovery| {
-                    recovery.map(|recovery| recovery.settle_probes(unsent.probes, $now))
-                })
-                .expect("the live send path must lend its optional recovery fields")
-                == Some(true)
+            && phases.send_recovery(|recovery| {
+                recovery.map(|recovery| recovery.settle_probes(unsent.probes, $now))
+            }) == Some(true)
         {
             phases
                 .pmtu_deadline_changed(|mut r| r.fire(()))
-                .flatten()
                 .expect("the live node must lend its pmtu_deadline_changed reaction");
             phases
                 .pmtu_concluded(|mut r| r.fire(()))
-                .flatten()
                 .expect("the live node must lend its pmtu_concluded reaction");
         }
         if !unsent.removed.is_empty()
@@ -195,16 +188,13 @@ macro_rules! __v1_give_up_datagrams {
                         )
                     })
                 })
-                .expect("the live send path must lend its optional recovery fields")
                 .is_some()
         {
             phases
                 .congestion_deadline_changed(|mut r| r.fire(unsent.peer.max_udp_payload))
-                .flatten()
                 .expect("the live node must lend its congestion_deadline_changed reaction");
             phases
                 .congestion_changed(|mut r| r.fire(()))
-                .flatten()
                 .expect("the live node must lend its congestion_changed reaction");
         }
     }};

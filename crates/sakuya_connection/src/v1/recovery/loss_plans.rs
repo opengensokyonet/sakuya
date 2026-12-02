@@ -184,7 +184,7 @@ macro_rules! __v1_bind_recovery_loss_phases {
                     >,
                 ) -> R,
             ) -> Option<R> {
-                self.apply(f)
+                Some(self.apply(f))
             }
             fn rtt<R>(
                 &mut self,
@@ -194,7 +194,7 @@ macro_rules! __v1_bind_recovery_loss_phases {
                     >,
                 ) -> R,
             ) -> Option<R> {
-                self.rtt(f)
+                Some(self.rtt(f))
             }
             // The recovery is live and all these reactions run within its existing batch.
             fn probe(
@@ -204,7 +204,6 @@ macro_rules! __v1_bind_recovery_loss_phases {
                 >,
             ) {
                 self.probe(|mut run| run.fire(plan))
-                    .flatten()
                     .expect("the live node must lend its probe reaction");
             }
             fn timed_losses(
@@ -215,27 +214,22 @@ macro_rules! __v1_bind_recovery_loss_phases {
                 >,
             ) {
                 self.timed_losses(|mut run| run.fire(losses))
-                    .flatten()
                     .expect("the live node must lend its timed_losses reaction");
             }
             fn congestion_deadline(&mut self, limit: Option<usize>) {
                 self.congestion_deadline(|mut run| run.fire(limit))
-                    .flatten()
                     .expect("the live node must lend its congestion_deadline reaction");
             }
             fn congestion_changed(&mut self) {
                 self.congestion_changed(|mut run| run.fire(()))
-                    .flatten()
                     .expect("the live node must lend its congestion_changed reaction");
             }
             fn pmtu_deadline(&mut self) {
                 self.pmtu_deadline(|mut run| run.fire(()))
-                    .flatten()
                     .expect("the live node must lend its pmtu_deadline reaction");
             }
             fn pmtu_concluded(&mut self) {
                 self.pmtu_concluded(|mut run| run.fire(()))
-                    .flatten()
                     .expect("the live node must lend its pmtu_concluded reaction");
             }
         }
@@ -253,22 +247,19 @@ macro_rules! __v1_bind_recovery_loss_phases {
                     >,
                 ) -> R,
             ) -> Option<R> {
-                self.remove(f)
+                Some(self.remove(f))
             }
             // The retirement phases run while the same recovery is still attached.
             fn loss_time(&mut self, peer: $crate::v1::recovery::projection::RecoveryPeerLimits) {
                 self.loss_time(|mut run| run.fire(peer))
-                    .flatten()
                     .expect("the live node must lend its loss_time reaction");
             }
             fn congestion_deadline(&mut self, limit: Option<usize>) {
                 self.congestion_deadline(|mut run| run.fire(limit))
-                    .flatten()
                     .expect("the live node must lend its congestion_deadline reaction");
             }
             fn congestion_changed(&mut self) {
                 self.congestion_changed(|mut run| run.fire(()))
-                    .flatten()
                     .expect("the live node must lend its congestion_changed reaction");
             }
             fn probe_timeout(
@@ -276,7 +267,6 @@ macro_rules! __v1_bind_recovery_loss_phases {
                 peer: $crate::v1::recovery::projection::RecoveryPeerLimits,
             ) {
                 self.probe_timeout(|mut run| run.fire(peer))
-                    .flatten()
                     .expect("the live node must lend its probe_timeout reaction");
             }
         }

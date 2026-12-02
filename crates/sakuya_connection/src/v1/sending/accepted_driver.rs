@@ -138,25 +138,22 @@ macro_rules! __v1_accept_datagrams {
     ($phases:expr,$batch:expr,$receipt:expr,$now:expr,$ceiling:expr,$choices:ty,$parts:ty,$sent:ty,$loss:ty) => {{
         let phases = &mut *$phases;
         // The call is running on the selected link path within this batch.
-        let accepted = phases
-            .accept_fields(|fields| {
+        let accepted =
+            phases.accept_fields(|fields| {
                 $crate::v1::sending::accepted_driver::accept_datagrams::<
                     $choices,
                     $parts,
                     $sent,
                     $loss,
                 >(fields, $batch, $receipt)
-            })
-            .expect("the live send path must lend its acceptance fields");
+            });
         if accepted.ack_eliciting {
             phases
                 .idle_deadline_changed(|mut r| r.fire(()))
-                .flatten()
                 .expect("the live node must lend its idle_deadline_changed reaction");
         }
         phases
             .validation_timing_changed(|mut r| r.fire(accepted.peer.max_ack_delay))
-            .flatten()
             .expect("the live node must lend its validation_timing_changed reaction");
         if !accepted.retired.is_empty()
             && phases
@@ -170,27 +167,22 @@ macro_rules! __v1_accept_datagrams {
                         )
                     })
                 })
-                .expect("the live send path must lend its optional recovery fields")
                 .is_some()
         {
             phases
                 .congestion_deadline_changed(|mut r| r.fire(accepted.peer.max_udp_payload))
-                .flatten()
                 .expect("the live node must lend its congestion_deadline_changed reaction");
             phases
                 .congestion_changed(|mut r| r.fire(()))
-                .flatten()
                 .expect("the live node must lend its congestion_changed reaction");
         }
         // Accepting datagrams is also valid before a recovery child exists.
-        phases
-            .probe_timeout_inputs_changed(|reaction| {
-                if let Some(mut reaction) = reaction {
-                    reaction
-                        .fire(accepted.peer)
-                        .expect("the live recovery must lend its probe-input reaction");
-                }
-            })
-            .expect("the live send path must lend its optional probe-input reaction");
+        phases.probe_timeout_inputs_changed(|reaction| {
+            if let Some(mut reaction) = reaction {
+                reaction
+                    .fire(accepted.peer)
+                    .expect("the live recovery must lend its probe-input reaction");
+            }
+        });
     }};
 }

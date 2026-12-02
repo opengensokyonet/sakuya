@@ -107,9 +107,7 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
         driver
             .operate_named()
             .evaluate_datagram(&address(link), |mut phases| {
-                phases
-                    .run(|mut work| sakuya_connection::__v1_evaluate_datagram!(&mut work, ms(0)))
-                    .flatten()
+                phases.run(|mut work| sakuya_connection::__v1_evaluate_datagram!(&mut work, ms(0)))
             })
             .unwrap()
             .expect("the link path exists")
@@ -149,13 +147,11 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
         driver
             .operate_named()
             .receive_path_validation(&path, |mut phases| {
-                phases
-                    .run(|loan| {
-                        receive_path_challenge::<RecordingChoices, ProtocolParts>(
-                            loan, challenge, &packet,
-                        );
-                    })
-                    .unwrap();
+                phases.run(|loan| {
+                    receive_path_challenge::<RecordingChoices, ProtocolParts>(
+                        loan, challenge, &packet,
+                    );
+                });
             })
             .unwrap()
             .unwrap();
@@ -178,15 +174,13 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
     driver
         .operate_named()
         .receive_path_validation(&path, |mut phases| {
-            phases
-                .run(|loan| {
-                    receive_path_response::<RecordingChoices, ProtocolParts>(
-                        loan,
-                        *b"latest__",
-                        &packet,
-                    );
-                })
-                .unwrap();
+            phases.run(|loan| {
+                receive_path_response::<RecordingChoices, ProtocolParts>(
+                    loan,
+                    *b"latest__",
+                    &packet,
+                );
+            });
         })
         .unwrap()
         .unwrap();

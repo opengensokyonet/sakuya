@@ -227,13 +227,8 @@ fn client(
             if let Some(token) = handshake_token {
                 params.set(ResetTokenParameter::new(token));
             }
-            phases
-                .record(|fields| assert!(fields.parameters.receive(params.known).is_some()))
-                .unwrap();
-            phases
-                .notify(|mut firing| firing.fire(()))
-                .flatten()
-                .unwrap();
+            phases.record(|fields| assert!(fields.parameters.receive(params.known).is_some()));
+            phases.notify(|mut firing| firing.fire(())).unwrap();
         })
         .unwrap()
         .unwrap();
@@ -244,13 +239,8 @@ fn confirm(driver: &mut Driver<MigrationChoices>) {
     driver
         .operate_named()
         .confirm_handshake(&KeyAddress::here(), |mut phases| {
-            phases
-                .mark(|confirmation| assert!(confirmation.confirm().is_some()))
-                .unwrap();
-            phases
-                .notify(|mut firing| firing.fire(()))
-                .flatten()
-                .unwrap();
+            phases.mark(|confirmation| assert!(confirmation.confirm().is_some()));
+            phases.notify(|mut firing| firing.fire(())).unwrap();
         })
         .unwrap()
         .unwrap();
@@ -262,13 +252,8 @@ fn close(driver: &mut Driver<MigrationChoices>) {
         .begin_closing(&KeyAddress::here(), |mut phases| {
             let reason =
                 CloseReason::Local(Arc::new(LocalCloseCause::Application(common::AppClose(7))));
-            phases
-                .record(|record| assert!(record.record(reason).is_some()))
-                .unwrap();
-            phases
-                .notify(|mut firing| firing.fire(()))
-                .flatten()
-                .unwrap();
+            phases.record(|record| assert!(record.record(reason).is_some()));
+            phases.notify(|mut firing| firing.fire(())).unwrap();
         })
         .unwrap()
         .unwrap();

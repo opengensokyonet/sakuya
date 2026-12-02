@@ -66,14 +66,11 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
     driver
         .operate_named()
         .update_peer_parameters(&root, |mut phases| {
-            phases
-                .parameters(|parameters| {
-                    let _ = parameters.remember(slots_with_datagram_limit(100));
-                })
-                .expect("the root exists");
+            phases.parameters(|parameters| {
+                let _ = parameters.remember(slots_with_datagram_limit(100));
+            });
             phases
                 .notify(|mut firing| firing.fire(()))
-                .flatten()
                 .expect("peer reactions run");
         })
         .unwrap()
@@ -104,14 +101,11 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
     driver
         .operate_named()
         .update_peer_parameters(&root, |mut phases| {
-            phases
-                .parameters(|parameters| {
-                    assert!(parameters.settle_received().is_some());
-                })
-                .expect("the root exists");
+            phases.parameters(|parameters| {
+                assert!(parameters.settle_received().is_some());
+            });
             phases
                 .notify(|mut firing| firing.fire(()))
-                .flatten()
                 .expect("peer reactions run");
         })
         .unwrap()

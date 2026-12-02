@@ -65,17 +65,13 @@ macro_rules! __v1_prepare_handover {
         let phases = &mut *$phases;
         let batch = &mut *$batch;
         // A running send call retains its link path and root until this batch returns.
-        let retry = phases
-            .handover_retry(|retry| retry)
-            .expect("the live send path must lend its Retry state");
+        let retry = phases.handover_retry(|retry| retry);
         if retry != $retry {
             drop(batch.take_accepted(usize::MAX));
             None
         } else {
             // A draining path intentionally provides no link for sending.
-            let link = phases
-                .handover_link(|link| link)
-                .expect("the live send path must lend its handover link")?;
+            let link = phases.handover_link(|link| link)?;
             let mut discarded = phases
                 .handover_keys(|keys| {
                     $crate::v1::sending::give_up_driver::prune_datagrams::<
@@ -85,12 +81,9 @@ macro_rules! __v1_prepare_handover {
                         ::nitori_driver::need::EmptyPos,
                     >(keys, batch)
                 })
-                .expect("the live send path must lend its handover keys")
                 .peekable();
             if discarded.peek().is_some() {
-                let now = phases
-                    .handover_now(|now| now)
-                    .expect("the live send path must lend its clock");
+                let now = phases.handover_now(|now| now);
                 phases.give_up(
                     discarded,
                     now,
@@ -110,22 +103,16 @@ macro_rules! __v1_settle_handover {
         let phases = &mut *$phases;
         let batch = &mut *$batch;
         // This settlement runs only when the driver lends the originating call again.
-        let retry = phases
-            .handover_retry(|retry| retry)
-            .expect("the live send path must lend its Retry state");
+        let retry = phases.handover_retry(|retry| retry);
         if retry != $retry {
             if $accepted.is_some() {
-                phases
-                    .mark_accepted(|first| {
-                        *first = $crate::v1::sending::DatagramAcceptance::Accepted
-                    })
-                    .expect("the live send path must lend its acceptance flag");
+                phases.mark_accepted(|first| {
+                    *first = $crate::v1::sending::DatagramAcceptance::Accepted
+                });
             }
             drop(batch.take_accepted(usize::MAX));
         } else {
-            let now = phases
-                .handover_now(|now| now)
-                .expect("the live send path must lend its clock");
+            let now = phases.handover_now(|now| now);
             let ceiling = ::sakuya_link::Link::max_datagram_size($link).ok();
             match $accepted {
                 Some(receipt) => phases.accept_datagrams(batch, receipt, now, ceiling),

@@ -268,18 +268,15 @@ macro_rules! __v1_bind_discard_handshake {
                 // This reaction runs at the live root. The inner option is whether
                 // the keys had already been discarded.
                 self.discard_state(|discarded| discarded)
-                    .expect("the root must lend its Handshake discard state")
             }
 
             fn keys_discarded(&mut self) -> ::core::option::Option<()> {
                 self.notify_discarded(|mut firing| firing.fire(()))
-                    .flatten()
             }
 
             fn crypto_output_changed(&mut self) {
                 // This notification shares the live root and batch with the discard.
                 self.notify_output_changed(|mut firing| firing.fire(()))
-                    .flatten()
                     .expect("the root must lend its CRYPTO output reaction");
             }
         }

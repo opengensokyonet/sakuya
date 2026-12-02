@@ -104,10 +104,7 @@ fn rejecting_early_data_clears_only_its_records_and_keeps_pto_backoff() {
         driver
             .operate_named()
             .reject_early_data(&root, |mut phases| {
-                phases
-                    .reject(|mut firing| firing.fire(()))
-                    .flatten()
-                    .unwrap();
+                phases.reject(|mut firing| firing.fire(())).unwrap();
             })
             .unwrap()
             .unwrap();

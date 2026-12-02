@@ -84,7 +84,6 @@ macro_rules! __v1_bind_peer_parameter_reactions {
             ) {
                 // Peer parameters are being handled on the live root in this batch.
                 loan.notify(|mut run| run.fire(()))
-                    .flatten()
                     .expect("peer parameters have a root send-intent notification");
             }
         }

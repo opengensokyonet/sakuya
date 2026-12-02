@@ -139,7 +139,6 @@ macro_rules! __v1_bind_early_data_reactions {
             {
                 // The root stays live. Its recorded early data can already be rejected.
                 self.take(|records| records)
-                    .expect("the root must lend its early-data state")
             }
 
             fn contents_lost(
@@ -152,7 +151,6 @@ macro_rules! __v1_bind_early_data_reactions {
             ) {
                 // The rejected record belongs to this live logical path.
                 self.lost(|mut firing| firing.fire(payload))
-                    .flatten()
                     .expect("the logical path must lend its early loss reaction");
             }
 

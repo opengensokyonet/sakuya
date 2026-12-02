@@ -262,24 +262,22 @@ fn a_partial_send_receipt_records_only_the_accepted_initial_datagram() {
         driver
             .operate_named()
             .accept_test_datagrams(&link_path, |mut phases| {
-                phases
-                    .run(|mut work| {
-                        sakuya_connection::__v1_accept_datagrams!(
-                            &mut work,
-                            batch,
-                            SendAcceptance {
-                                count: NonZeroUsize::MIN,
-                                at
-                            },
-                            at,
-                            Some(MTU),
-                            RecordingChoices,
-                            ProtocolParts,
-                            (),
-                            ()
-                        );
-                    })
-                    .unwrap();
+                phases.run(|mut work| {
+                    sakuya_connection::__v1_accept_datagrams!(
+                        &mut work,
+                        batch,
+                        SendAcceptance {
+                            count: NonZeroUsize::MIN,
+                            at
+                        },
+                        at,
+                        Some(MTU),
+                        RecordingChoices,
+                        ProtocolParts,
+                        (),
+                        ()
+                    );
+                });
             })
             .unwrap()
             .unwrap();

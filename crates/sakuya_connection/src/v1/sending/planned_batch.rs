@@ -427,7 +427,6 @@ macro_rules! __v1_bind_planned_batch {
         impl $crate::v1::sending::planned_batch::FillBatchNeeds<$choices, $parts, $sent> for $loan {
             fn now(&mut self) -> $crate::clock::InstantOf<$choices> {
                 self.handover_now(|now| now)
-                    .expect("the filling path is live")
             }
             fn conditions(
                 &mut self,
@@ -441,10 +440,9 @@ macro_rules! __v1_bind_planned_batch {
             }
             fn role(&mut self) -> $crate::role::LinkPathRole<$crate::clock::InstantOf<$choices>> {
                 self.send_state(|state| state.role)
-                    .expect("the filling path is live")
             }
             fn viable_path(&mut self) -> bool {
-                self.viability(|viable| viable) == Some(true)
+                self.viability(|viable| viable)
             }
             fn overheads(
                 &mut self,
@@ -457,7 +455,6 @@ macro_rules! __v1_bind_planned_batch {
                         ::nitori_driver::need::EmptyPos,
                     >(fields, max_len)
                 })
-                .expect("the filling path is live")
             }
             fn plan_and_fill(
                 &mut self,
@@ -477,7 +474,6 @@ macro_rules! __v1_bind_planned_batch {
                         fields, batch, room, cx, $choices, $parts, $q, $sent, $padding
                     )
                 })
-                .expect("the filling path is live")
             }
             fn report(
                 &mut self,
@@ -488,11 +484,9 @@ macro_rules! __v1_bind_planned_batch {
             fn take_published_change(&mut self) -> bool {
                 // This send phase runs at the link path selected for this batch.
                 self.publisher(|p| p.take_changed().is_some())
-                    .expect("the live send path lends the publisher")
             }
             fn send_intents_changed(&mut self) {
                 self.notify_send_intents(|mut r| r.fire(()))
-                    .flatten()
                     .expect("the live node must lend its notify_send_intents reaction");
             }
             fn filling_ended(
@@ -506,7 +500,6 @@ macro_rules! __v1_bind_planned_batch {
                         p, blocked, waits, cx,
                     )
                 })
-                .expect("the live send path lends the planner to finish filling")
             }
         }
     };

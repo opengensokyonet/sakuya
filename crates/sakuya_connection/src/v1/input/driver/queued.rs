@@ -208,7 +208,10 @@ macro_rules! __v1_receive_queue {
         pub struct ReceiveLinkRoles<'a> {
             links: ::nitori_driver::structure::ChildRef<
                 'a,
-                ::nitori_driver::structure::SlotVec<$crate::clock::LinkIdOf<$choices>>,
+                <::nitori_driver::structure::SlotVec<
+                    $crate::clock::LinkIdOf<$choices>,
+                    $crate::kind::LinkPath<$choices, $parts>,
+                > as ::nitori_driver::structure::ChildEntry>::Storage,
                 $crate::kind::LinkPath<$choices, $parts>,
                 ::nitori_driver::call::PartsOf<$q>,
             >,
@@ -376,8 +379,7 @@ macro_rules! __v1_bind_receive_queue {
         impl $crate::v1::input::driver::ReceiveQueuePhases<$choices> for $loan {
             fn reset_received(&mut self, waker: &::core::task::Waker) -> bool {
                 self.reset_signal(|reset| reset.received(waker))
-                    .expect("the receive call runs at a live logical path")
-                    && self.reset_has_paths(|live| live).expect("the receive call has a connection")
+                    && self.reset_has_paths(|live| live)
             }
 
             fn drain_for_reset(&mut self) {
@@ -387,12 +389,11 @@ macro_rules! __v1_bind_receive_queue {
                         closing.notify_close();
                     }
                     closing.begin_draining();
-                }).expect("the receive call has a connection");
+                });
             }
 
             fn validation_ready(&mut self, waker: &::core::task::Waker) -> bool {
                 self.queue(|queue| $crate::v1::input::driver::check_queued_validation::<$choices>(queue, waker))
-                    .expect("the receive call runs at a live logical path")
             }
 
             fn poll_input(&mut self, cx: &mut ::core::task::Context<'_>) -> ::core::task::Poll<
@@ -403,7 +404,7 @@ macro_rules! __v1_bind_receive_queue {
             > {
                 self.poll_queue(|queue| $crate::v1::input::driver::poll_path_input::<
                     $choices, $parts, ::nitori_driver::need::EmptyPos,
-                >(queue, cx)).expect("the receive call runs at a live logical path")
+                >(queue, cx))
             }
 
             fn judge<'a>(
@@ -419,18 +420,17 @@ macro_rules! __v1_bind_receive_queue {
             > {
                 self.judge_candidate(|inputs| $crate::v1::input::driver::judge_candidate::<
                     $choices, ::nitori_driver::need::EmptyPos,
-                >(inputs, access, route)).expect("the receive call runs at a live logical path")
+                >(inputs, access, route))
             }
 
             fn hold_candidate(&mut self, candidate: $crate::v1::input::driver::ReceiveCandidate<$choices>) {
-                self.queue(|queue| $crate::v1::input::driver::hold_receive_candidate::<$choices>(queue, candidate))
-                    .expect("the receive call runs at a live logical path");
+                self.queue(|queue| $crate::v1::input::driver::hold_receive_candidate::<$choices>(queue, candidate));
             }
         }
 
         impl $crate::v1::input::driver::ReceiveOutcomePhases<$choices, $parts> for $loan {
             fn receive_is_closing(&mut self) -> bool {
-                self.close_written(|written| written).expect("the receive call has a connection")
+                self.close_written(|written| written)
             }
 
             fn report_drop(
@@ -441,12 +441,11 @@ macro_rules! __v1_bind_receive_queue {
             ) {
                 self.events(|sink| $crate::v1::input::driver::report_receive_drop::<$choices, $parts>(
                     sink, at, level, reason,
-                )).expect("the receive call has a connection");
+                ));
             }
 
             fn hold_packet(&mut self, packet: $crate::v1::input::driver::ReceivePacket<$choices>) {
-                self.queue(|queue| $crate::v1::input::driver::hold_packet(queue, packet))
-                    .expect("the receive call runs at a live logical path");
+                self.queue(|queue| $crate::v1::input::driver::hold_packet(queue, packet));
             }
 
             fn write_receive_close(
@@ -456,26 +455,25 @@ macro_rules! __v1_bind_receive_queue {
                 self.closing(|mut closing| {
                     use $crate::v1::close::roles_driver::CloseDisposition;
                     closing.write_reason(reason)
-                }).expect("the receive call has a connection")
+                })
             }
 
             fn notify_receive_close(&mut self) {
                 self.closing(|mut closing| {
                     use $crate::v1::close::roles_driver::CloseDisposition;
                     closing.notify_close();
-                }).expect("the receive call has a connection");
+                });
             }
 
             fn begin_receive_close(&mut self) {
                 self.closing(|mut closing| {
                     use $crate::v1::close::roles_driver::CloseDisposition;
                     closing.begin_closing();
-                }).expect("the receive call has a connection");
+                });
             }
 
             fn stop_input(&mut self) {
-                self.queue($crate::v1::input::driver::stop_receive_input::<$choices>)
-                    .expect("the receive call runs at a live logical path");
+                self.queue($crate::v1::input::driver::stop_receive_input::<$choices>);
             }
         }
     };

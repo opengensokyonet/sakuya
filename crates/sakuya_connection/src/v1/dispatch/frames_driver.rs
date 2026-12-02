@@ -234,10 +234,9 @@ macro_rules! __v1_frame_operations {
                             type Root = $crate::kind::Connection<$choices, $parts>;
                             <ConfirmHandshake as ScopedOperation<$q, Root>>::lend(
                                 root, &KeyAddress::here(), context, |mut confirmation| {
-                                    let changed = confirmation.mark(|state| state.confirm().is_some()).unwrap_or(false);
+                                    let changed = confirmation.mark(|state| state.confirm().is_some());
                                     if changed {
-                                        confirmation.notify(|mut firing| firing.fire(()))
-                                            .flatten().expect("the root confirmation reactions have loans");
+                                        confirmation.notify(|mut firing| firing.fire(())).expect("the root confirmation reactions have loans");
                                     }
                                     changed
                                 },
@@ -331,7 +330,6 @@ macro_rules! __v1_bind_frame_operations {
                 >,
             ) -> Result<(), $crate::v1::ack::AckError> {
                 self.acknowledge(|loan| $ack(loan, frame, packet))
-                    .expect("ACK processing has a logical path")
             }
 
             fn crypto(
@@ -347,12 +345,11 @@ macro_rules! __v1_bind_frame_operations {
                         &mut loan, frame, packet,
                     )
                 })
-                .expect("CRYPTO processing has a logical path")
             }
 
             fn handshake_done(&mut self, at: $crate::clock::InstantOf<$choices>) {
                 use $crate::v1::events::{ConnectionEvents, ConnectionState};
-                if self.confirm(|changed| changed).unwrap_or(false) {
+                if self.confirm(|changed| changed) {
                     self.confirm_report(|sink| {
                         if let Some(events) = sink.active::<$crate::clock::InstantOf<$choices>>() {
                             events.connection_state(at, ConnectionState::HandshakeConfirmed);
@@ -396,7 +393,6 @@ macro_rules! __v1_bind_frame_operations {
                 issued: $crate::connection_id::NewConnectionId,
             ) -> Result<(), $crate::connection_id::violation::NewConnectionIdViolationError> {
                 self.ids(|mut loan| loan.receive_new_id(issued))
-                    .expect("the destination IDs have a logical path")
             }
 
             fn retire_id(
@@ -408,7 +404,6 @@ macro_rules! __v1_bind_frame_operations {
                 >,
             ) -> Result<(), $crate::connection_id::local::RetiredByPeerViolationError> {
                 self.ids(|mut loan| loan.receive_retire_id(sequence, packet))
-                    .expect("the local IDs have a logical path")
             }
 
             fn path_challenge(
@@ -442,12 +437,11 @@ macro_rules! __v1_bind_frame_operations {
                     >,
                 ) -> R,
             ) -> Option<R> {
-                self.stream_fields(|loan| f(loan.set, loan.publisher))
+                Some(self.stream_fields(|loan| f(loan.set, loan.publisher)))
             }
 
             fn send_intents_changed(&mut self) {
-                self.notify_streams(|()| ())
-                    .expect("the stream publisher has root reactions");
+                self.notify_streams(|()| ());
             }
         }
     };

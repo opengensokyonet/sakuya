@@ -517,9 +517,9 @@ macro_rules! __v1_bind_feedback_operations {
                             fields.set, fields.publisher, feedback,
                         )
                     })
-                }).expect("the live logical path lends stream feedback");
+                });
                 if changed {
-                    self.intents_changed(|mut firing| firing.fire(())).flatten()
+                    self.intents_changed(|mut firing| firing.fire(()))
                         .expect("the connection has its send intent reactions");
                 }
             }
@@ -536,8 +536,7 @@ macro_rules! __v1_bind_feedback_operations {
             ) {
                 use $crate::v1::feedback::FeedbackAction;
                 // This feedback retains its live logical path for the whole batch.
-                let action = self.sources(|mut sources| sources.return_feedback(feedback, space))
-                    .expect("the logical path has its surviving frame sources");
+                let action = self.sources(|mut sources| sources.return_feedback(feedback, space));
                 match action {
                     FeedbackAction::None => {}
                     FeedbackAction::RestoreAck(before) => {
@@ -545,14 +544,14 @@ macro_rules! __v1_bind_feedback_operations {
                             $crate::v1::feedback::restore_ack_fields::<$choices>(
                                 fields.obligations, fields.timers, fields.waker, space, before,
                             )
-                        }).expect("the logical path has its ACK obligations");
+                        });
                         if changed {
-                            self.ack_changed(|mut firing| firing.fire(())).flatten()
+                            self.ack_changed(|mut firing| firing.fire(()))
                                 .expect("the logical path has its ACK pending reactions");
                         }
                     }
                     FeedbackAction::SendIntentsChanged => {
-                        self.intents_changed(|mut firing| firing.fire(())).flatten()
+                        self.intents_changed(|mut firing| firing.fire(()))
                             .expect("the connection has its send intent reactions");
                     }
                 }
@@ -655,7 +654,7 @@ macro_rules! __v1_bind_single_feedback_dispatch {
                 loan.v1(|fields| {
                     ::nitori_driver::driver::ShortContribution::<$family, Source>::HANDLE
                         .dispatch(fields, item, arg)
-                }).expect("the logical path has its v1 feedback loan");
+                });
             }
         }
 
