@@ -3,11 +3,14 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
+    call::{Composition, PartsOf},
     capability::{
         CompositionContributions, Contribute, ContributionsOf, DispatchBranch, EachByPart, EachRun,
     },
+    component::PartSequenceOf,
     driver::ShortContribution,
-    need::{Mut, Need, Pos, View},
+    export_needs,
+    need::{Mut, Pos, View},
 };
 use nitori_hetero::list::{
     Concat, FullList, HeadTail, List1, List2, List3, List4, List5, List6, List7, NonEmpty,
@@ -24,7 +27,9 @@ use crate::{
     v1::component_events::LocalTransportParametersSent,
 };
 
-use super::{LocalTransportParameters, PartSlots, send_configured_parameters};
+use super::{
+    LocalTransportParameters, PartSlots, ResumePartParameters, send_configured_parameters,
+};
 
 /// The contributions that write the protocol parts' local parameters.
 #[derive(nitori_driver::id::Numbered)]
@@ -33,6 +38,7 @@ pub struct LocalParameterWriters;
 /// The contribution of a part that keeps [`LocalTransportParameters`].
 pub struct WritePartParameters<O>(PhantomData<fn() -> O>);
 
+#[export_needs(export)]
 impl<O> Contribute<LocalParameterWriters> for WritePartParameters<O>
 where
     O: ParametersPart<TransportParameterSpace> + 'static,
@@ -58,6 +64,22 @@ impl<P: ParameterParts> WritingParameters<P> {
             slots: P::empty(),
             sent: None,
         }
+    }
+
+    /// Accumulate the declared writers' slots while checking protocol coverage.
+    pub fn with_declared_writers<Q>(
+        write: impl FnOnce(&mut Self),
+    ) -> (
+        TransportParameterSlots<P>,
+        Option<Happened<LocalTransportParametersSent>>,
+    )
+    where
+        Q: CompositionContributions<LocalParameterWriters>,
+        ContributionsOf<Q, LocalParameterWriters>: ParameterWriterCoverage<P>,
+    {
+        let mut writing = Self::new();
+        write(&mut writing);
+        writing.finish()
     }
 
     fn finish(
@@ -127,9 +149,9 @@ where
     ContributionsOf<Q, LocalParameterWriters>:
         ParameterWriterCoverage<P> + EachByPart<Loan, WritingParameters<P>>,
 {
-    let mut writing = WritingParameters::<P>::new();
-    ContributionsOf::<Q, LocalParameterWriters>::each(&mut loan, &mut writing);
-    writing.finish()
+    WritingParameters::<P>::with_declared_writers::<Q>(|writing| {
+        ContributionsOf::<Q, LocalParameterWriters>::each(&mut loan, writing);
+    })
 }
 
 /// The concrete parameter-writer loan selected by a handshake composition.
@@ -146,40 +168,205 @@ pub trait WriteLocalParameters<P: ParametersOf<TransportParameterSpace>>: 'stati
     );
 }
 
-/// The named parameter-writer loan taken by the handshake.
-#[doc(hidden)]
-pub struct ParameterWriters<P, Q>(PhantomData<fn() -> (P, Q)>);
-
-impl<P, Q> Need for ParameterWriters<P, Q>
-where
-    P: ParametersOf<TransportParameterSpace> + 'static,
-    Q: WriteLocalParameters<P>,
-{
-    type View<'a, I: Pos> = Q::Loan<'a>;
-}
-
-/// Selects the sole parameter-writer field for a v1-only composition.
+/// Binds one short branch for every declared parameter writer.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_parameter_writers {
-    ($composition:ty, $parts:ty) => {
-        impl $crate::v1::parameters::WriteLocalParameters<$parts> for $composition {
-            type Loan<'a> =
-                &'a mut $crate::v1::parameters::LocalTransportParameters<$crate::v1::Part>;
+    ($composition:ty, $parts:ty, $choices:ty) => {
+        $crate::__v1_parameter_writers!($composition, $parts, $choices;
+            [$crate::v1::Part] local_transport_parameters,
+        );
+    };
+    ($composition:ty, $parts:ty, $choices:ty; $([$part:ty] $field:ident),+ $(,)?) => {
+        $crate::__v1_bind_parameter_contributions! {
+            HandshakeParameterWriters, ParameterWriterLoan,
+            $composition, $parts, $choices, LocalParameterWriters;
+            [$(
+                [$part] => [WritePartParameters<$part>] {
+                    $field: [LocalTransportParameters<$part>]
+                }
+            ),+];
+            impl $crate::v1::parameters::WriteLocalParameters<$parts> for $composition {
+                type Loan<'a> = ParameterWriterLoan<'a>;
 
-            fn write_parameters(
-                writers: Self::Loan<'_>,
-            ) -> (
-                ::sakuya_wire_v1::transport_parameters::TransportParameterSlots<$parts>,
-                Option<
-                    $crate::component_event::Happened<
-                        $crate::v1::component_events::LocalTransportParametersSent,
+                fn write_parameters(
+                    writers: Self::Loan<'_>,
+                ) -> (
+                    ::sakuya_wire_v1::transport_parameters::TransportParameterSlots<$parts>,
+                    Option<
+                        $crate::component_event::Happened<
+                            $crate::v1::component_events::LocalTransportParametersSent,
+                        >,
                     >,
-                >,
-            ) {
-                $crate::v1::parameters::write_declared_parameters::<$parts, Self, _>(writers)
+                ) {
+                    use ::nitori_driver::{capability::ContributionOf, driver::ShortContribution};
+
+                    $crate::v1::parameters::WritingParameters::<$parts>::with_declared_writers::<Self>(
+                        |writing| {
+                            let remaining = writers;
+                            $(
+                                let ((), remaining) = remaining.next(|local| {
+                                    type Owner = DriverPart<$part, ParameterChoices, ParameterProtocol>;
+                                    type Writer = ContributionOf<Owner, LocalParameterWriters, ParameterComposition>;
+                                    ShortContribution::<LocalParameterWriters, Writer>::HANDLE.each(local, writing);
+                                });
+                            )+
+                            let _ = remaining;
+                        },
+                    )
+                }
             }
         }
+    };
+}
+
+/// A parameter contribution occupies its owner's slot unless its type is `()`.
+#[doc(hidden)]
+pub trait ParameterContributionSlot {
+    /// Prepend an active branch to the already checked tail.
+    type WithBranch<Owner, Tail: List>: List;
+}
+
+impl ParameterContributionSlot for () {
+    type WithBranch<Owner, Tail: List> = Tail;
+}
+
+impl<O> ParameterContributionSlot for WritePartParameters<O> {
+    type WithBranch<Owner, Tail: List> = Tail::Prepended<(Owner, Self)>;
+}
+
+impl<O, Policy> ParameterContributionSlot for ResumePartParameters<O, Policy> {
+    type WithBranch<Owner, Tail: List> = Tail::Prepended<(Owner, Self)>;
+}
+
+/// Pairs the real contribution list with its owners, omitting empty slots.
+#[doc(hidden)]
+pub trait ParameterContributionBranches<Owners: List>: List {
+    /// The active owner and contribution pairs in composition part order.
+    type Branches: List;
+}
+
+impl ParameterContributionBranches<List0> for List0 {
+    type Branches = List0;
+}
+
+macro_rules! contribution_branches {
+    (empty $empty:path) => {};
+    (segment $krate:ident::list::$shape:ident; $rest:ident $tail:ident;
+        $(($contribution:ident $field:ident))+
+    ) => {
+        impl<Owners: NonEmpty, $($contribution,)+ $rest: FullList>
+            ParameterContributionBranches<Owners> for $krate::list::$shape<$($contribution,)+ $rest>
+        where
+            Self: NonEmpty<Head: ParameterContributionSlot, Tail: ParameterContributionBranches<Owners::Tail>>,
+        {
+            type Branches = <<Self as NonEmpty>::Head as ParameterContributionSlot>::WithBranch<
+                Owners::Head,
+                <<Self as NonEmpty>::Tail as ParameterContributionBranches<Owners::Tail>>::Branches,
+            >;
+        }
+    };
+}
+
+for_list_shapes!(contribution_branches);
+
+/// Checks a parameter plan's named active branches against the composition.
+#[doc(hidden)]
+pub fn check_parameter_contributions<Q, F, Branches>()
+where
+    Q: Composition + CompositionContributions<F>,
+    Branches: List,
+    ContributionsOf<Q, F>:
+        ParameterContributionBranches<PartSequenceOf<PartsOf<Q>>, Branches = Branches>,
+{
+}
+
+/// Connects a parameter phase to the declared contributions in an existing root row.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_bind_parameter_contributions {
+    (
+        $plan:ident, $loan:ident, $composition:ty, $parts:ty, $choices:ty, $family:ident;
+        [$([$part:ty] => [$($source:tt)+] { $($field:ident: [$($state:tt)+]),+ }),+];
+        $consumer:item
+    ) => {
+        /// The parameter phase bound by the composition.
+        #[doc(hidden)]
+        pub struct $plan;
+        const _: () = {
+            use ::nitori_driver::{
+                call::BindLoan,
+                capability::PartNeeds,
+                driver::ScopedOperation,
+                need::{SequentialNeeds, View},
+                nitori_hetero::List,
+                structure::KeyAddress,
+            };
+            #[allow(unused_imports, reason = "each phase binds one contribution family")]
+            use $crate::{
+                clock::ConnectionChoices,
+                part::DriverPart,
+                v1::parameters::{
+                    LocalParameterResumers, LocalParameterWriters, LocalTransportParameters,
+                    PartResumedParametersPolicy, ResumePartParameters, WritePartParameters,
+                    __nitori_Contribute_ResumePartParameters, __nitori_Contribute_WritePartParameters,
+                },
+            };
+
+            type ParameterComposition = $composition;
+            type ParameterChoices = $choices;
+            type ParameterProtocol = $parts;
+            type ParameterRoot = $crate::kind::Connection<ParameterChoices, ParameterProtocol>;
+            type ParameterClock = <ParameterChoices as ConnectionChoices>::Clock;
+
+            const _: fn() = $crate::v1::parameters::check_parameter_contributions::<
+                ParameterComposition, $family,
+                List![$((DriverPart<$part, ParameterChoices, ParameterProtocol>, $($source)+)),+],
+            >;
+
+            type ParameterNeeds = SequentialNeeds<List![
+                $(PartNeeds<$family, ParameterComposition, DriverPart<$part, ParameterChoices, ParameterProtocol>>),+
+            ]>;
+            type $loan<'a> = View<'a, ParameterNeeds,
+                <$plan as BindLoan<ParameterComposition, ParameterRoot, ParameterNeeds>>::Position>;
+
+            ::nitori_driver::__migration_lend! {
+                tree {
+                    [$plan] on [ParameterRoot] needs [SequentialNeeds<List![
+                        $(PartNeeds<$family, ParameterComposition, DriverPart<$part, ParameterChoices, ParameterProtocol>>),+
+                    ]>];
+                    layout {
+                        impl for ParameterComposition: ParameterRoot, ParameterClock,
+                            $crate::kind::ConnectionPriority,
+                            List![$(PartContribution<DriverPart<$part, ParameterChoices, ParameterProtocol>, $family, $($source)+>),+];
+                        parts [$(DriverPart<$part, ParameterChoices, ParameterProtocol>),+];
+                        views { ParameterRootView for ParameterRoot; }
+                    }
+                    fields [
+                        $(DriverPart<$part, ParameterChoices, ParameterProtocol>: [
+                            ParameterRoot: [$($field: $($state)+),+],
+                        ]),+
+                    ];
+                }
+            }
+
+            impl ScopedOperation<ParameterComposition, ParameterRoot> for $plan {
+                type View<'a> = $loan<'a>;
+
+                fn lend<R>(
+                    root: ::nitori_driver::call::RootMut<'_, ParameterComposition>,
+                    at: &KeyAddress<ParameterRoot, ParameterRoot>,
+                    context: &mut ::nitori_driver::call::ContextOf<ParameterComposition>,
+                    f: impl for<'a> FnOnce(Self::View<'a>) -> R,
+                ) -> Option<R> {
+                    <Self as BindLoan<ParameterComposition, ParameterRoot, ParameterNeeds>>::bind(
+                        root, at, context, f,
+                    )
+                }
+            }
+
+            $consumer
+        };
     };
 }
 

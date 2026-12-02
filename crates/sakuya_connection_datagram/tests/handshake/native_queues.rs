@@ -15,7 +15,10 @@ use sakuya_wire::parts::{Lookup, list};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
 
-use super::native_feedback::{LayerView, NativeFeedback as NativeChoices, RootView};
+use super::native_feedback::{
+    HandshakeParameterResumers, HandshakeParameterWriters, LayerView,
+    NativeFeedback as NativeChoices, RootView,
+};
 use super::*;
 
 type ProtocolParts = List![v1::Part, datagram::Part];
@@ -66,7 +69,7 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
     driver
         .operate_named()
         .update_peer_parameters(&root, |mut phases| {
-            phases.parameters(|parameters| {
+            phases.parameters(|nitori_driver::nitori_hetero::list_pat![parameters, _]| {
                 let _ = parameters.remember(slots_with_datagram_limit(100));
             });
             phases
@@ -101,7 +104,7 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
     driver
         .operate_named()
         .update_peer_parameters(&root, |mut phases| {
-            phases.parameters(|parameters| {
+            phases.parameters(|nitori_driver::nitori_hetero::list_pat![parameters, _]| {
                 assert!(parameters.settle_received().is_some());
             });
             phases
@@ -171,9 +174,10 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
 
     let write = |driver: &mut Driver<NativeChoices>| {
         driver
-            .operate(&KeyAddress::here(), |writers| {
-                <NativeChoices as WriteLocalParameters<ProtocolParts>>::write_parameters(writers)
-            })
+            .run_scoped::<Root, HandshakeParameterWriters, _>(
+                &KeyAddress::here(),
+                <NativeChoices as WriteLocalParameters<ProtocolParts>>::write_parameters,
+            )
             .unwrap()
             .expect("the root exists")
     };
@@ -219,10 +223,10 @@ fn the_native_server_rejects_early_data_if_its_datagram_limit_fell() {
         );
 
         let accepted = driver
-            .operate(&KeyAddress::here(), |root| {
+            .run_scoped::<Root, HandshakeParameterResumers, _>(&KeyAddress::here(), |resumers| {
                 let mut resuming = ResumingParameters::new(&remembered, None);
                 <NativeChoices as ResumeLocalParameters<ProtocolParts>>::resume_parameters(
-                    root,
+                    resumers,
                     &mut resuming,
                 );
                 resuming.accepted()

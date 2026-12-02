@@ -218,47 +218,22 @@ where
     }
 }
 
-/// Declares the root key discard and the firing phases chosen by the composition.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_discard_handshake_phases {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty, $plan:ident, $loan:ident, $discarded:ty, $output_changed:ty)
-    ) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [DiscardHandshakeState] [::core::option::Option<bool>]
-                    on [$crate::kind::Connection<$choices, $parts>] {
-                        |root, at, context| {
-                            let view = <$q as ::nitori_driver::driver::OperationView<
-                                $crate::kind::Connection<$choices, $parts>
-                            >>::view(root, at, context)?;
-                            Some($crate::v1::keys::discard_handshake_fields::<$choices, $parts>(
-                                view.handshake_keys,
-                                view.crypto_sender,
-                                view.events,
-                                || view.clock.now(),
-                            ))
-                        }
-                    }
-                scoped [$plan] [$loan<'a>] on [$crate::kind::Connection<$choices, $parts>] {
-                    phases {
-                        discard_state => [DiscardHandshakeState],
-                        notify_discarded => [$discarded],
-                        notify_output_changed => [$output_changed],
-                    }
-                }
-            ]
-        }
-    };
-}
-
 /// Binds the stages of the Handshake key discard reaction.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_discard_handshake {
-    ($q:ty, $choices:ty, $parts:ty, $plan:ty, $loan:ident) => {
+    ($q:ty, $choices:ty, $parts:ty, $plan:ident, $loan:ident) => {
+        $crate::__v1_bind_live_root!($q, $crate::kind::Connection<$choices, $parts>, $plan, $loan);
+        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::Connection<$choices, $parts>> for $plan {
+            const DEPTH: usize = 1 + {
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                use ::nitori_driver::driver::PlanDepth;
+                let discard = <FireHandshakeKeysDiscarded as PlanDepth<$q, Root>>::DEPTH;
+                let output = <FireCryptoOutputChanged as PlanDepth<$q, Root>>::DEPTH;
+                if discard > output { discard } else { output }
+            };
+        }
+
         impl $crate::v1::keys::DiscardHandshakePlans<$choices, $parts> for $q {
             type Plan = $plan;
         }
@@ -267,16 +242,22 @@ macro_rules! __v1_bind_discard_handshake {
             fn discard(&mut self) -> ::core::option::Option<bool> {
                 // This reaction runs at the live root. The inner option is whether
                 // the keys had already been discarded.
-                self.discard_state(|discarded| discarded)
+                self.lend::<DiscardHandshakeState, _>(
+                    |::nitori_driver::nitori_hetero::list_pat![keys, sender, events, clock]| {
+                        $crate::v1::keys::discard_handshake_fields::<$choices, $parts>(
+                            keys, sender, events, || clock.now(),
+                        )
+                    },
+                )
             }
 
             fn keys_discarded(&mut self) -> ::core::option::Option<()> {
-                self.notify_discarded(|mut firing| firing.fire(()))
+                self.lend::<FireHandshakeKeysDiscarded, _>(|mut firing| firing.fire(()))
             }
 
             fn crypto_output_changed(&mut self) {
                 // This notification shares the live root and batch with the discard.
-                self.notify_output_changed(|mut firing| firing.fire(()))
+                self.lend::<FireCryptoOutputChanged, _>(|mut firing| firing.fire(()))
                     .expect("the root must lend its CRYPTO output reaction");
             }
         }

@@ -97,12 +97,7 @@ macro_rules! reset_bindings {
             FireAmplificationCreditChanged
         );
         sakuya_connection::__v1_bind_frame_operations!(DriverChoices, $choices, $parts; ack acknowledge_v1, challenge v1::dispatch::path_driver::receive_path_challenge::<$choices, $parts>, response v1::dispatch::path_driver::receive_path_response::<$choices, $parts>);
-        sakuya_connection::__v1_bind_key_generation_reaction!(
-            DriverChoices,
-            $choices,
-            $parts,
-            V1Row<Root>
-        );
+
         sakuya_connection::__v1_bind_peer_parameter_reactions!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_peer_recovery_timers!(
             [pub(self)] DriverChoices,

@@ -105,7 +105,9 @@ macro_rules! native_stream_set {
                     self.driver
                         .operate_named()
                         .change_peer_parameters(&KeyAddress::here(), |mut loan| {
-                            let changed = loan.parameters(|fields| change(fields.parameters));
+                            let changed = loan.parameters(
+                                |nitori_driver::nitori_hetero::list_pat![parameters, _]| change(parameters),
+                            );
                             if changed {
                                 loan.known(|mut firing| firing.fire(())).unwrap();
                             }

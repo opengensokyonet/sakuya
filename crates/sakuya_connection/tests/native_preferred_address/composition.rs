@@ -131,12 +131,7 @@ sakuya_connection::__v1_bind_path_validation_frames!(
     FireAmplificationCreditChanged
 );
 sakuya_connection::__v1_bind_frame_operations!(MigrationChoices, MigrationClient, Parts; ack acknowledge_v1, challenge v1::dispatch::path_driver::receive_path_challenge::<MigrationClient, Parts>, response v1::dispatch::path_driver::receive_path_response::<MigrationClient, Parts>);
-sakuya_connection::__v1_bind_key_generation_reaction!(
-    MigrationChoices,
-    MigrationClient,
-    Parts,
-    V1Row<Root>
-);
+
 sakuya_connection::__v1_bind_peer_parameter_reactions!(MigrationChoices, MigrationClient, Parts);
 mod client_peer_recovery_timers {
     use super::*;
@@ -239,7 +234,7 @@ sakuya_connection::__v1_bind_link_connection_id_operations!(
     MigrationClient,
     Parts
 );
-sakuya_connection::__v1_parameter_writers!(MigrationChoices, Parts);
+sakuya_connection::__v1_parameter_writers!(MigrationChoices, Parts, MigrationClient);
 sakuya_connection::__v1_bind_link_path_migration!(
     MigrationChoices,
     MigrationClient,
@@ -318,11 +313,11 @@ driver::__migration_composition!(
             generation_changed [NotifyReceiveGeneration], initial_discarded [NotifyReceiveInitialDiscarded], crypto_output_changed [NotifyReceiveCryptoOutput],
             initial_installed [NotifyReceiveInitialInstalled], send_keys_changed [NotifyReceiveSendKeys]),
         [sakuya_connection::__v1_receive_retry_reaction](MigrationClient, Parts),
-        [sakuya_connection::__v1_handshake_fields](MigrationChoices, MigrationClient, Parts),
-        [sakuya_connection::__v1_handshake_fields](v1_writers, MigrationChoices, MigrationClient, Parts),
+
+
         [sakuya_connection::__v1_handshake_root_phases](local_parameters_sent, MigrationClient, Parts),
         [sakuya_connection::__v1_confirmation_operations](MigrationChoices, MigrationClient, Parts, DiscardHandshakePlan),
-        [sakuya_connection::__v1_discard_handshake_phases](MigrationChoices, MigrationClient, Parts, DiscardHandshakePlan, DiscardHandshakeLoan, FireHandshakeKeysDiscarded, FireCryptoOutputChanged),
+
         [sakuya_connection::__v1_recovery_timers](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_recovery_refresh_reactions](MigrationChoices, MigrationClient, Parts, RecoveryView<'a>),
         [sakuya_connection::__v1_space_retirement_operations](MigrationChoices, MigrationClient, Parts, V1Row<Path>),
@@ -336,22 +331,7 @@ driver::__migration_composition!(
         [sakuya_connection::__v1_closing_reactions](MigrationClient, Parts, V1Row<Root>, RootView<'a>),
         [sakuya_connection::__v1_link_end_operations](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_wake_held_inputs](MigrationChoices, MigrationClient, Parts),
-        [sakuya_connection::__v1_handshake_root_phases](MigrationChoices, MigrationClient, Parts, V1Row<Root>;
-            fire_closing => [FireClosing],
-            send_keys_changed => [FireSendKeysChanged],
-            keys_installed_handshake => [FireHandshakeKeysInstalled],
-            keys_installed_zero_rtt => [FireZeroRttKeysInstalled],
-            keys_installed_one_rtt => [FireOneRttKeysInstalled],
-            keys_discarded_zero_rtt => [FireZeroRttKeysDiscarded],
-            parameter_writers => [HandshakeParameterWriters],
-            local_parameters_sent => [FireLocalTransportParametersSent],
-            peer_parameters_known => [FirePeerTransportParametersKnown],
-            crypto_output_changed => [FireCryptoOutputChanged],
-            early_rejected => [FireZeroRttRejected],
-            confirmed => [FireHandshakeConfirmed],
-            handshake_done_changed => [FireHandshakeDonePendingChanged],
-            new_token_changed => [FireNewTokenPendingChanged],
-        ),
+
         [sakuya_connection::__v1_established_construction](MigrationChoices, MigrationClient, Parts, V1Row<EstablishedNode>, EstablishedStorage),
         [sakuya_connection::__v1_connection_components](DriverPart<v1::Part, MigrationClient, Parts>, Root, V1Row<Root>, RootView<'a>),
         [sakuya_connection::__v1_connection_components](events, DriverPart<v1::Part, MigrationClient, Parts>, Root, V1Row<Root>, RootView<'a>, TestClock),

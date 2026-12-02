@@ -195,8 +195,8 @@ mod stream_set {
         driver
             .operate_named()
             .publish_peer_parameters(&KeyAddress::here(), |mut phases| {
-                phases.parameters(|fields| {
-                    assert!(fields.parameters.receive(parameters.known).is_some());
+                phases.parameters(|nitori_driver::nitori_hetero::list_pat![peer, _]| {
+                    assert!(peer.receive(parameters.known).is_some());
                 });
                 phases.known(|mut firing| firing.fire(()));
             })

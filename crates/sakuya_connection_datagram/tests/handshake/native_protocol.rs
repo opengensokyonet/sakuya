@@ -1,90 +1,38 @@
 //! Construction, parameter and protocol-family bindings for native fixtures.
 
-// The protocol's parameter writers and resumers share one root loan. The
-// driver still selects their contributions in protocol order.
 macro_rules! bind_datagram_parameters {
-    ($driver:ty, $choices:ty, $parts:ty) => {
+    ($driver:ty, $choices:ty, $parts:ty, First) => {
+        bind_datagram_parameters!(@bind $driver, $choices, $parts;
+            [v1::Part, V1Policy] local_transport_parameters, resumed_parameters_policy;
+            [datagram::Part, DatagramPolicy] datagram_local_transport_parameters, datagram_resumed_parameters_policy;
+        );
+    };
+    ($driver:ty, $choices:ty, $parts:ty, Second) => {
+        bind_datagram_parameters!(@bind $driver, $choices, $parts;
+            [datagram::Part, DatagramPolicy] datagram_local_transport_parameters, datagram_resumed_parameters_policy;
+            [v1::Part, V1Policy] local_transport_parameters, resumed_parameters_policy;
+        );
+    };
+    (@bind $driver:ty, $choices:ty, $parts:ty; $([$part:ty, $policy:ty] $local:ident, $field:ident;)+) => {
         type V1Policy = v1::common_choices::ResumedParametersPolicyOf<$choices>;
         type DatagramPolicy = datagram::DatagramResumedParametersPolicyOf<$choices>;
 
-        impl v1::parameters::LocalParametersFor<v1::Part> for RootView<'_> {
-            fn local_parameters(
-                &mut self,
-            ) -> &mut v1::parameters::LocalTransportParameters<v1::Part> {
-                self.local_transport_parameters
-            }
-        }
-        impl v1::parameters::LocalParametersFor<datagram::Part> for RootView<'_> {
-            fn local_parameters(
-                &mut self,
-            ) -> &mut v1::parameters::LocalTransportParameters<datagram::Part> {
-                self.datagram_local_transport_parameters
-            }
-        }
-        impl v1::parameters::ResumptionParametersFor<v1::Part, V1Policy> for RootView<'_> {
-            fn resumption_parameters(
-                &mut self,
-            ) -> v1::parameters::ParameterResumptionLoan<'_, v1::Part, V1Policy> {
-                v1::parameters::ParameterResumptionLoan {
-                    local: self.local_transport_parameters,
-                    policy: &mut *self.resumed_parameters_policy,
-                }
-            }
-        }
-        impl v1::parameters::ResumptionParametersFor<datagram::Part, DatagramPolicy>
-            for RootView<'_>
-        {
-            fn resumption_parameters(
-                &mut self,
-            ) -> v1::parameters::ParameterResumptionLoan<'_, datagram::Part, DatagramPolicy> {
-                v1::parameters::ParameterResumptionLoan {
-                    local: self.datagram_local_transport_parameters,
-                    policy: &mut *self.datagram_resumed_parameters_policy,
-                }
-            }
-        }
-        impl v1::parameters::WriteLocalParameters<$parts> for $driver {
-            type Loan<'a> = RootView<'a>;
-
-            fn write_parameters(
-                writers: Self::Loan<'_>,
-            ) -> (
-                sakuya_wire_v1::transport_parameters::TransportParameterSlots<$parts>,
-                Option<
-                    sakuya_connection::component_event::Happened<
-                        v1::component_events::LocalTransportParametersSent,
-                    >,
-                >,
-            ) {
-                v1::parameters::write_declared_parameters::<$parts, Self, _>(writers)
-            }
-        }
-        impl v1::parameters::ResumeLocalParameters<$parts> for $driver {
-            type Loan<'a> = RootView<'a>;
-
-            fn resume_parameters(
-                resumers: Self::Loan<'_>,
-                resuming: &mut v1::parameters::ResumingParameters<'_>,
-            ) {
-                v1::parameters::resume_declared_parameters::<Self, _>(resumers, resuming);
-            }
-        }
+        sakuya_connection::__v1_parameter_writers!(
+            $driver, $parts, $choices; $([$part] $local),+
+        );
+        sakuya_connection::__v1_parameter_resumers!(
+            $driver, $parts, $choices; $([$part, $policy] $local, $field;)+
+        );
     };
 }
 
 macro_rules! datagram_parameters {
     (operations [$($callback:tt)+] ($($state:tt)*) ($driver:ty, $choices:ty, $parts:ty)) => {
-        sakuya_connection::__v1_handshake_fields! {
-            @fields [$($callback)+] [$($state)*] [$driver, $choices, $parts] {
-                HandshakeParameterWriters: [RootView<'a>] => (view => view)
-                HandshakeParameterResumers: [RootView<'a>] => (view => view)
-                EditPeerParameters: [&'a mut v1::parameters::PeerTransportParameters<
-                    sakuya_wire_v1::transport_parameters::TransportParameterSlots<$parts>
-                >] => (view => view.peer_transport_parameters)
-            } [
+        $($callback)+! {
+            $($state)* => [
                 scoped update_peer_parameters [UpdatePeerParameters] [UpdatePeerParametersLoan<'a>] on [Root] {
                     phases {
-                        parameters => [EditPeerParameters],
+                        parameters => [HandshakePeerParameters],
                         notify => [FirePeerTransportParametersKnown],
                     }
                 }

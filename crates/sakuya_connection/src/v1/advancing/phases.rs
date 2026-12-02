@@ -179,131 +179,6 @@ pub trait ResumptionInputs {
     fn resume_parameters(&mut self, resuming: &mut ResumingParameters<'_>);
 }
 
-/// Declares the independent field loans of a connection's handshake.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_handshake_fields {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)) => {
-        $crate::__v1_handshake_fields! {
-            @fields [$($callback)+] [$($state)*] [$q, $choices, $parts] {
-                HandshakeLocalParameters: [$crate::v1::advancing::phases::LocalParametersFields<'a>]
-                    => (view => $crate::v1::advancing::phases::LocalParametersFields {
-                        first: view.first_local_connection_id,
-                        destination: view.initial_destination_connection_ids,
-                        parameters: view.local_transport_parameters,
-                    })
-                HandshakePeerIds: [$crate::v1::advancing::phases::PeerIdFields<'a>]
-                    => (view => $crate::v1::advancing::phases::PeerIdFields {
-                        chosen: view.peer_handshake_connection_id,
-                        initial: view.initial_destination_connection_ids,
-                    })
-                HandshakePeerParameters: [$crate::v1::advancing::phases::PeerParametersFields<'a, $parts>]
-                    => (view => $crate::v1::advancing::phases::PeerParametersFields {
-                        parameters: view.peer_transport_parameters,
-                        limits: view.recovery_peer_limits,
-                    })
-                HandshakeEvents: [$crate::v1::advancing::phases::HandshakeEventFields<'a, $choices, $parts>]
-                    => (view => $crate::v1::advancing::phases::HandshakeEventFields {
-                        events: view.events,
-                        clock: view.clock,
-                    })
-                InstallHandshakeKeys: [$crate::v1::advancing::phases::HandshakeKeyFields<'a, $choices, $parts>]
-                    => (view => $crate::v1::advancing::phases::HandshakeKeyFields {
-                        backend: view.packet_protection,
-                        keys: view.handshake_keys,
-                        events: view.events,
-                        clock: view.clock,
-                    })
-                InstallEarlyKeys: [$crate::v1::advancing::phases::EarlyKeyFields<'a, $choices, $parts>]
-                    => (view => $crate::v1::advancing::phases::EarlyKeyFields {
-                        backend: view.packet_protection,
-                        keys: view.own_zero_rtt_keys,
-                        events: view.events,
-                        clock: view.clock,
-                    })
-                InstallApplicationKeys: [$crate::v1::advancing::phases::ApplicationKeyFields<'a, $choices, $parts>]
-                    => (view => $crate::v1::advancing::phases::ApplicationKeyFields {
-                        backend: view.packet_protection,
-                        keys: view.keys,
-                        events: view.events,
-                        clock: view.clock,
-                    })
-                CompleteClientKeys: [$crate::v1::advancing::phases::ClientKeyFields<'a, $choices>]
-                    => (view => $crate::v1::advancing::phases::ClientKeyFields {
-                        backend: view.packet_protection,
-                        keys: view.keys,
-                        early: view.own_zero_rtt_keys,
-                    })
-                HandshakeHandle: [&'a mut $crate::v1::application_handles::connection::ConnectionHandleStateOf<$choices, $parts>]
-                    => (view => view.handle_state)
-                HandshakeCompletion: [$crate::v1::advancing::phases::HandshakeCompletionFields<'a, $choices, $parts>]
-                    => (view => $crate::v1::advancing::phases::HandshakeCompletionFields {
-                        exporter: view.connection_exporter,
-                        handle: view.handle_state,
-                    })
-                HandshakeConfirmationState: [&'a mut $crate::v1::confirmation::HandshakeConfirmation]
-                    => (view => view.handshake_confirmation)
-                HandshakeSideState: [&'a mut <<$choices as $crate::v1::common_choices::V1Choices>::Side as $crate::v1::Side>::Own]
-                    => (view => view.side_state)
-                HandshakeNewTokens: [&'a mut <<$choices as $crate::v1::common_choices::V1Choices>::Side as $crate::v1::state_choices::StateSide>::NewTokens]
-                    => (view => view.new_tokens)
-            } [
-                scoped [HandshakeActivePeer] [Option<$crate::v1::connection_ids::PeerOf<$choices>>]
-                    on [$crate::kind::Connection<$choices, $parts>] {
-                    |root, _at, _context| {
-                        use ::nitori_driver::driver::child_storage_ref;
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        type LinkPath = $crate::kind::LinkPath<$choices, $parts>;
-                        Some(child_storage_ref::<Root, Path, _, _>(&root).iter().find_map(|(_, path)| {
-                            child_storage_ref::<Path, LinkPath, _, _>(path).iter().find_map(|(link, path)| {
-                                (path.data.role == $crate::role::LinkPathRole::Active).then(|| link.peer.clone())
-                            })
-                        }))
-                    }
-                }
-            ]
-        }
-    };
-    (operations [$($callback:tt)+] ($($state:tt)*) (v1_writers, $q:ty, $choices:ty, $parts:ty)) => {
-        $crate::__v1_handshake_fields! {
-            @fields [$($callback)+] [$($state)*] [$q, $choices, $parts] {
-                HandshakeParameterWriters: [<$q as $crate::v1::parameters::WriteLocalParameters<$parts>>::Loan<'a>]
-                    => (view => view.local_transport_parameters)
-            }
-        }
-    };
-    (operations [$($callback:tt)+] ($($state:tt)*) (v1_resumers, $q:ty, $choices:ty, $parts:ty)) => {
-        $crate::__v1_handshake_fields! {
-            @fields [$($callback)+] [$($state)*] [$q, $choices, $parts] {
-                HandshakeParameterResumers: [<$q as $crate::v1::parameters::ResumeLocalParameters<$parts>>::Loan<'a>]
-                    => (view => $crate::v1::parameters::ParameterResumptionLoan {
-                        local: view.local_transport_parameters,
-                        policy: view.resumed_parameters_policy,
-                    })
-            }
-        }
-    };
-    (@fields [$($callback:tt)+] [$($state:tt)*] [$q:ty, $choices:ty, $parts:ty] {
-        $($marker:ident: [$loan:ty] => ($view:ident => $fields:expr))*
-    } $([$($rest:tt)*])?) => {
-        $($callback)+! {
-            $($state)* => [
-                $(
-                    scoped [$marker] [$loan] on [$crate::kind::Connection<$choices, $parts>] {
-                        |root, at, context| {
-                            type Kind = $crate::kind::Connection<$choices, $parts>;
-                            let $view = <$q as ::nitori_driver::driver::OperationView<Kind>>::view(root, at, context)?;
-                            Some($fields)
-                        }
-                    }
-                )*
-                $($($rest)*)?
-            ]
-        }
-    };
-}
-
 /// Selects the operation that supplies a native handshake's named phases.
 pub trait HandshakePlans<T, P>: Composition<Priority = ConnectionPriority>
 where
@@ -333,53 +208,73 @@ pub type HandshakeLoan<'a, Q, T, P> =
 #[macro_export]
 macro_rules! __v1_bind_handshake_phases {
     ($q:ty, $choices:ty, $parts:ty $(, $server:ident)?) => {
+        $crate::__v1_bind_handshake_inputs!($q, $choices, $parts);
+        $crate::__v1_bind_live_root!(
+            $q, $crate::kind::Connection<$choices, $parts>, HandshakeRootPlan, HandshakeRootLoan
+        );
+
         impl $crate::v1::advancing::phases::HandshakePlans<$choices, $parts> for $q {
-            type Plan = HandshakeRootPhases;
+            type Plan = HandshakeRootPlan;
         }
 
         impl $crate::v1::advancing::phases::HandshakeInputs<$choices, $parts> for HandshakeRootLoan<'_> {
+            $crate::__v1_bind_handshake_phases! { @direct
+                with_crypto_input => HandshakeCryptoInput: &mut $crate::v1::crypto::CryptoReceiver<$crate::v1::CryptoReceiveBufferOf<$choices>>,
+                with_crypto_output => HandshakeCryptoOutput: &mut $crate::v1::crypto::send::CryptoSender<$crate::v1::CryptoSendBufferOf<$choices>>,
+                with_handle => HandshakeHandle: &mut $crate::v1::application_handles::connection::ConnectionHandleStateOf<$choices, $parts>,
+                with_confirmation => HandshakeConfirmationState: &mut $crate::v1::confirmation::HandshakeConfirmation,
+                with_side_state => HandshakeSideState: &mut <<$choices as $crate::v1::common_choices::V1Choices>::Side as $crate::v1::Side>::Own,
+                with_new_tokens => HandshakeNewTokens: &mut <<$choices as $crate::v1::common_choices::V1Choices>::Side as $crate::v1::state_choices::StateSide>::NewTokens,
+                with_requests => HandshakeRequests: $crate::v1::advancing::phases::HandshakeRequests<'_, $choices, $parts>,
+                with_close_record => HandshakeCloseRecord: &mut $crate::v1::close::CloseReasonRecord<$crate::v1::CloseCauseOf<$choices, $parts>>,
+            }
             $crate::__v1_bind_handshake_phases! { @fields
-                with_crypto_input => crypto_input: &mut $crate::v1::crypto::CryptoReceiver<$crate::v1::CryptoReceiveBufferOf<$choices>>,
-                with_crypto_output => crypto_output: &mut $crate::v1::crypto::send::CryptoSender<$crate::v1::CryptoSendBufferOf<$choices>>,
-                with_local_parameters => local_parameters: $crate::v1::advancing::phases::LocalParametersFields<'_>,
-                with_peer_ids => peer_ids: $crate::v1::advancing::phases::PeerIdFields<'_>,
-                with_peer_parameters => peer_parameters: $crate::v1::advancing::phases::PeerParametersFields<'_, $parts>,
-                with_events => events: $crate::v1::advancing::phases::HandshakeEventFields<'_, $choices, $parts>,
-                with_handshake_keys => handshake_keys: $crate::v1::advancing::phases::HandshakeKeyFields<'_, $choices, $parts>,
-                with_early_keys => early_keys: $crate::v1::advancing::phases::EarlyKeyFields<'_, $choices, $parts>,
-                with_application_keys => application_keys: $crate::v1::advancing::phases::ApplicationKeyFields<'_, $choices, $parts>,
-                with_client_keys => client_keys: $crate::v1::advancing::phases::ClientKeyFields<'_, $choices>,
-                with_handle => handle: &mut $crate::v1::application_handles::connection::ConnectionHandleStateOf<$choices, $parts>,
-                with_completion => completion: $crate::v1::advancing::phases::HandshakeCompletionFields<'_, $choices, $parts>,
-                with_confirmation => confirmation: &mut $crate::v1::confirmation::HandshakeConfirmation,
-                with_side_state => side_state: &mut <<$choices as $crate::v1::common_choices::V1Choices>::Side as $crate::v1::Side>::Own,
-                with_new_tokens => new_tokens: &mut <<$choices as $crate::v1::common_choices::V1Choices>::Side as $crate::v1::state_choices::StateSide>::NewTokens,
-                with_requests => requests: $crate::v1::advancing::phases::HandshakeRequests<'_, $choices, $parts>,
-                with_close_record => record_close: &mut $crate::v1::close::CloseReasonRecord<$crate::v1::CloseCauseOf<$choices, $parts>>,
+                with_local_parameters => HandshakeLocalParameters:
+                    $crate::v1::advancing::phases::LocalParametersFields<'_> => [$crate::v1::advancing::phases::LocalParametersFields] { first, destination, parameters },
+                with_peer_ids => HandshakePeerIds:
+                    $crate::v1::advancing::phases::PeerIdFields<'_> => [$crate::v1::advancing::phases::PeerIdFields] { chosen, initial },
+                with_peer_parameters => HandshakePeerParameters:
+                    $crate::v1::advancing::phases::PeerParametersFields<'_, $parts> => [$crate::v1::advancing::phases::PeerParametersFields] { parameters, limits },
+                with_events => HandshakeEvents:
+                    $crate::v1::advancing::phases::HandshakeEventFields<'_, $choices, $parts> => [$crate::v1::advancing::phases::HandshakeEventFields] { events, clock },
+                with_handshake_keys => InstallHandshakeKeys:
+                    $crate::v1::advancing::phases::HandshakeKeyFields<'_, $choices, $parts> => [$crate::v1::advancing::phases::HandshakeKeyFields] { backend, keys, events, clock },
+                with_early_keys => InstallEarlyKeys:
+                    $crate::v1::advancing::phases::EarlyKeyFields<'_, $choices, $parts> => [$crate::v1::advancing::phases::EarlyKeyFields] { backend, keys, events, clock },
+                with_application_keys => InstallApplicationKeys:
+                    $crate::v1::advancing::phases::ApplicationKeyFields<'_, $choices, $parts> => [$crate::v1::advancing::phases::ApplicationKeyFields] { backend, keys, events, clock },
+                with_client_keys => CompleteClientKeys:
+                    $crate::v1::advancing::phases::ClientKeyFields<'_, $choices> => [$crate::v1::advancing::phases::ClientKeyFields] { backend, keys, early },
+                with_completion => HandshakeCompletion:
+                    $crate::v1::advancing::phases::HandshakeCompletionFields<'_, $choices, $parts> => [$crate::v1::advancing::phases::HandshakeCompletionFields] { exporter, handle },
             }
             $crate::__v1_bind_handshake_phases! { @reactions
-                notify_crypto_output => crypto_output_changed,
-                notify_peer_parameters => peer_parameters_known,
-                notify_handshake_keys => keys_installed_handshake,
-                notify_early_keys => keys_installed_zero_rtt,
-                notify_application_keys => keys_installed_one_rtt,
-                notify_early_keys_discarded => keys_discarded_zero_rtt,
-                notify_send_keys => send_keys_changed,
-                notify_early_rejected => early_rejected,
-                notify_confirmed => confirmed,
-                notify_handshake_done => handshake_done_changed,
-                notify_new_token => new_token_changed,
-                notify_close_written => fire_closing,
+                notify_crypto_output => FireCryptoOutputChanged,
+                notify_peer_parameters => FirePeerTransportParametersKnown,
+                notify_handshake_keys => FireHandshakeKeysInstalled,
+                notify_early_keys => FireZeroRttKeysInstalled,
+                notify_application_keys => FireOneRttKeysInstalled,
+                notify_early_keys_discarded => FireZeroRttKeysDiscarded,
+                notify_send_keys => FireSendKeysChanged,
+                notify_early_rejected => FireZeroRttRejected,
+                notify_confirmed => FireHandshakeConfirmed,
+                notify_handshake_done => FireHandshakeDonePendingChanged,
+                notify_new_token => FireNewTokenPendingChanged,
+                notify_close_written => FireClosing,
             }
 
             fn active_peer(&mut self) -> Option<$crate::v1::connection_ids::PeerOf<$choices>> {
-                HandshakeRootLoan::active_peer(self, core::convert::identity)
+                self.lend::<HandshakeActivePeer, _>(|paths| {
+                    paths.iter().find_map(|(_, ::nitori_driver::nitori_hetero::list_pat![role, link])| {
+                        (**role == $crate::role::LinkPathRole::Active).then(|| link.peer.clone())
+                    })
+                })
             }
         }
 
         impl $crate::v1::advancing::phases::ParameterInputs<$parts> for HandshakeRootLoan<'_> {
             fn write_parameters(&mut self) -> $crate::v1::advancing::phases::WrittenParameters<$parts> {
-                let (slots, published) = self.parameter_writers(
+                let (slots, published) = self.lend::<HandshakeParameterWriters, _>(
                     <$q as $crate::v1::parameters::WriteLocalParameters<$parts>>::write_parameters,
                 );
                 $crate::v1::advancing::phases::WrittenParameters {
@@ -389,27 +284,34 @@ macro_rules! __v1_bind_handshake_phases {
             }
 
             $crate::__v1_bind_handshake_phases! { @reactions
-                notify_local_parameters => local_parameters_sent,
+                notify_local_parameters => FireLocalTransportParametersSent,
             }
         }
 
         $($crate::__v1_bind_handshake_phases!(@server $server; $q, $parts);)?
     };
-    (@fields $($method:ident => $phase:ident: $loan:ty),+ $(,)?) => {$(
-        fn $method<R>(&mut self, f: impl FnOnce($loan) -> R) -> R {
-            self.$phase(f)
+    (@direct $($method:ident => $plan:ident : $view:ty),+ $(,)?) => {$(
+        fn $method<R>(&mut self, f: impl FnOnce($view) -> R) -> R {
+            self.lend::<$plan, _>(f)
         }
     )+};
-    (@reactions $($method:ident => $phase:ident),+ $(,)?) => {$(
+    (@fields $($method:ident => $plan:ident : $view:ty => [$($constructor:tt)+] { $($field:ident),+ }),+ $(,)?) => {$(
+        fn $method<R>(&mut self, f: impl FnOnce($view) -> R) -> R {
+            self.lend::<$plan, _>(|::nitori_driver::nitori_hetero::list_pat![$($field),+]| {
+                f($($constructor)+ { $($field),+ })
+            })
+        }
+    )+};
+    (@reactions $($method:ident => $plan:ty),+ $(,)?) => {$(
         fn $method(&mut self) {
-            // The handshake borrows the live root in this batch.
-            self.$phase(|mut firing| firing.fire(())).expect("the handshake root must lend its reaction");
+            self.lend::<$plan, _>(|mut firing| firing.fire(()))
+                .expect("the handshake root must lend its reaction");
         }
     )+};
     (@server server; $q:ty, $parts:ty) => {
         impl $crate::v1::advancing::phases::ResumptionInputs for HandshakeRootLoan<'_> {
             fn resume_parameters(&mut self, resuming: &mut $crate::v1::parameters::ResumingParameters<'_>) {
-                self.parameter_resumers(|fields| {
+                self.lend::<HandshakeParameterResumers, _>(|fields| {
                     <$q as $crate::v1::parameters::ResumeLocalParameters<$parts>>::resume_parameters(fields, resuming);
                 });
             }

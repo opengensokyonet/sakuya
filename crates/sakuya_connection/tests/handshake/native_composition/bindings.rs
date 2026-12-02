@@ -107,12 +107,7 @@ macro_rules! bind_v1_plans {
             FireValidationTimingChanged,
             FireAmplificationCreditChanged
         );
-        sakuya_connection::__v1_bind_key_generation_reaction!(
-            $driver,
-            $choices,
-            $protocol,
-            V1Row<Root>
-        );
+
         sakuya_connection::__v1_bind_peer_parameter_reactions!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_peer_recovery_timers!(
             [$vis]
@@ -204,7 +199,7 @@ macro_rules! bind_v1_plans {
         sakuya_connection::__v1_bind_root_crypto_contents!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_connection_id_receive_operations!($choices, $protocol);
         sakuya_connection::__v1_bind_link_connection_id_operations!($driver, $choices, $protocol);
-        sakuya_connection::__v1_parameter_writers!($driver, $protocol);
+        sakuya_connection::__v1_parameter_writers!($driver, $protocol, $choices);
         sakuya_connection::__v1_bind_link_path_migration!(
             $driver,
             $choices,

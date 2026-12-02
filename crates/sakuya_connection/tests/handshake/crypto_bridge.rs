@@ -453,8 +453,8 @@ mod authenticated_initial {
         driver
             .operate_named()
             .install_handshake_keys(&root, |mut phases| {
-                phases.keys(|fields| {
-                    let _ = fields.keys.install(keys);
+                phases.keys(|nitori_hetero::list_pat![_, handshake, _, _]| {
+                    let _ = handshake.install(keys);
                 });
                 phases.installed(|mut firing| firing.fire(()));
             })

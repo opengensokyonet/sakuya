@@ -14,12 +14,16 @@ mod local_driver;
 mod parts;
 mod resume_driver;
 pub use driver::LocalTransportParametersArgs;
+#[doc(hidden)]
+pub use local_driver::__nitori_Contribute_WritePartParameters;
 pub use local_driver::{LocalParameterWriters, WriteLocalParameters, WritePartParameters};
 #[doc(hidden)]
 pub use local_driver::{
-    LocalParametersFor, ParameterParts, ParameterWriterCoverage, ParameterWriters,
-    WritingParameters, write_declared_parameters,
+    LocalParametersFor, ParameterParts, ParameterWriterCoverage, WritingParameters,
+    check_parameter_contributions, write_declared_parameters,
 };
+#[doc(hidden)]
+pub use resume_driver::__nitori_Contribute_ResumePartParameters;
 pub use resume_driver::{
     LocalParameterResumers, RememberedParameterLimits, ResumeLocalParameters, ResumePartParameters,
     ResumingParameters,
@@ -27,7 +31,7 @@ pub use resume_driver::{
 
 #[doc(hidden)]
 pub use resume_driver::{
-    ParameterResumers, ParameterResumptionLoan, ResumptionParametersFor, resume_declared_parameters,
+    ParameterResumptionLoan, ResumptionParametersFor, resume_declared_parameters,
 };
 
 use core::{convert::Infallible, fmt, marker::PhantomData};

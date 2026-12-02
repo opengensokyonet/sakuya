@@ -198,12 +198,7 @@ sakuya_connection::__v1_bind_path_validation_frames!(
     FireAmplificationCreditChanged
 );
 sakuya_connection::__v1_bind_frame_operations!(ClientDriver, ClientChoices, Parts; ack acknowledge_v1, challenge v1::dispatch::path_driver::receive_path_challenge::<ClientChoices, Parts>, response v1::dispatch::path_driver::receive_path_response::<ClientChoices, Parts>);
-sakuya_connection::__v1_bind_key_generation_reaction!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    ClientV1Row<ClientRoot>
-);
+
 sakuya_connection::__v1_bind_peer_parameter_reactions!(ClientDriver, ClientChoices, Parts);
 mod client_peer_recovery_timers {
     use super::*;
@@ -302,7 +297,7 @@ sakuya_connection::__v1_bind_seal_close!(ClientChoices, Parts);
 sakuya_connection::__v1_bind_root_crypto_contents!(ClientDriver, ClientChoices, Parts);
 sakuya_connection::__v1_bind_connection_id_receive_operations!(ClientChoices, Parts);
 sakuya_connection::__v1_bind_link_connection_id_operations!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_parameter_writers!(ClientDriver, Parts);
+sakuya_connection::__v1_parameter_writers!(ClientDriver, Parts, ClientChoices);
 sakuya_connection::__v1_bind_link_path_migration!(
     ClientDriver,
     ClientChoices,
@@ -366,11 +361,11 @@ driver::__migration_composition!(
             generation_changed [NotifyReceiveGeneration], initial_discarded [NotifyReceiveInitialDiscarded], crypto_output_changed [NotifyReceiveCryptoOutput],
             initial_installed [NotifyReceiveInitialInstalled], send_keys_changed [NotifyReceiveSendKeys]),
         [sakuya_connection::__v1_receive_retry_reaction](ClientChoices, Parts),
-        [sakuya_connection::__v1_handshake_fields](ClientDriver, ClientChoices, Parts),
-        [sakuya_connection::__v1_handshake_fields](v1_writers, ClientDriver, ClientChoices, Parts),
+
+
         [sakuya_connection::__v1_handshake_root_phases](local_parameters_sent, ClientChoices, Parts),
         [sakuya_connection::__v1_confirmation_operations](ClientDriver, ClientChoices, Parts, DiscardHandshakePlan, [receive::observe_receive_share]),
-        [sakuya_connection::__v1_discard_handshake_phases](ClientDriver, ClientChoices, Parts, DiscardHandshakePlan, DiscardHandshakeLoan, FireHandshakeKeysDiscarded, FireCryptoOutputChanged),
+
         [sakuya_connection::__v1_recovery_timers](ClientDriver, ClientChoices, Parts),
         [sakuya_connection::__v1_recovery_refresh_reactions](ClientDriver, ClientChoices, Parts, ClientRecoveryView<'a>),
         [sakuya_connection::__v1_space_retirement_operations](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientLogicalPath>),
@@ -384,22 +379,7 @@ driver::__migration_composition!(
         [sakuya_connection::__v1_closing_reactions](ClientChoices, Parts, ClientV1Row<ClientRoot>, ClientRootView<'a>, [receive::observe_receive_share]),
         [sakuya_connection::__v1_link_end_operations](ClientDriver, ClientChoices, Parts),
         [sakuya_connection::__v1_wake_held_inputs](ClientDriver, ClientChoices, Parts),
-        [sakuya_connection::__v1_handshake_root_phases](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientRoot>;
-            fire_closing => [FireClosing],
-            send_keys_changed => [FireSendKeysChanged],
-            keys_installed_handshake => [FireHandshakeKeysInstalled],
-            keys_installed_zero_rtt => [FireZeroRttKeysInstalled],
-            keys_installed_one_rtt => [FireOneRttKeysInstalled],
-            keys_discarded_zero_rtt => [FireZeroRttKeysDiscarded],
-            parameter_writers => [HandshakeParameterWriters],
-            local_parameters_sent => [FireLocalTransportParametersSent],
-            peer_parameters_known => [FirePeerTransportParametersKnown],
-            crypto_output_changed => [FireCryptoOutputChanged],
-            early_rejected => [FireZeroRttRejected],
-            confirmed => [FireHandshakeConfirmed],
-            handshake_done_changed => [FireHandshakeDonePendingChanged],
-            new_token_changed => [FireNewTokenPendingChanged],
-        ),
+
         [receive::observe_receive_share](ClientRootView<'a>),
         [sakuya_connection::__v1_established_construction](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientEstablished>, ClientEstablishedStorage),
         [sakuya_connection::__v1_connection_components](DriverPart<v1::Part, ClientChoices, Parts>, ClientRoot, ClientV1Row<ClientRoot>, ClientRootView<'a>),
@@ -653,12 +633,7 @@ mod server {
         FireAmplificationCreditChanged
     );
     sakuya_connection::__v1_bind_frame_operations!(ServerDriver, ServerChoices, Parts; ack acknowledge_v1, challenge v1::dispatch::path_driver::receive_path_challenge::<ServerChoices, Parts>, response v1::dispatch::path_driver::receive_path_response::<ServerChoices, Parts>);
-    sakuya_connection::__v1_bind_key_generation_reaction!(
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        ServerV1Row<ServerRoot>
-    );
+
     sakuya_connection::__v1_bind_peer_parameter_reactions!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_peer_recovery_timers!(
         ServerDriver,
@@ -758,7 +733,7 @@ mod server {
     sakuya_connection::__v1_bind_root_crypto_contents!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_connection_id_receive_operations!(ServerChoices, Parts);
     sakuya_connection::__v1_bind_link_connection_id_operations!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_parameter_writers!(ServerDriver, Parts);
+    sakuya_connection::__v1_parameter_writers!(ServerDriver, Parts, ServerChoices);
     sakuya_connection::__v1_parameter_resumers!(ServerDriver, Parts, ServerChoices);
     sakuya_connection::__v1_bind_link_path_migration!(
         ServerDriver,
@@ -839,17 +814,17 @@ mod server {
                 generation_changed [NotifyReceiveGeneration], initial_discarded [NotifyReceiveInitialDiscarded], crypto_output_changed [NotifyReceiveCryptoOutput],
                 initial_installed [NotifyReceiveInitialInstalled], send_keys_changed [NotifyReceiveSendKeys]),
             [sakuya_connection::__v1_receive_retry_reaction](ServerChoices, Parts),
-            [sakuya_connection::__v1_handshake_fields](ServerDriver, ServerChoices, Parts),
-            [sakuya_connection::__v1_handshake_fields](v1_writers, ServerDriver, ServerChoices, Parts),
+
+
             [sakuya_connection::__v1_handshake_root_phases](local_parameters_sent, ServerChoices, Parts),
             [sakuya_connection::__v1_confirmation_operations](ServerDriver, ServerChoices, Parts, DiscardHandshakePlan),
-            [sakuya_connection::__v1_discard_handshake_phases](ServerDriver, ServerChoices, Parts, DiscardHandshakePlan, DiscardHandshakeLoan, FireHandshakeKeysDiscarded, FireCryptoOutputChanged),
+
             [sakuya_connection::__v1_recovery_timers](ServerDriver, ServerChoices, Parts),
             [sakuya_connection::__v1_recovery_refresh_reactions](ServerDriver, ServerChoices, Parts, ServerRecoveryView<'a>),
             [sakuya_connection::__v1_space_retirement_operations](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerLogicalPath>),
             [sakuya_connection::__v1_path_validation_reactions](ServerChoices, Parts, UpdateValidationTimingPlan),
             [sakuya_connection::__v1_established_notices](ServerChoices, Parts),
-            [sakuya_connection::__v1_handshake_fields](v1_resumers, ServerDriver, ServerChoices, Parts),
+
             [sakuya_connection::__v1_root_crypto_contents](ServerDriver, ServerChoices, Parts),
             [sakuya_connection::__v1_connection_id_receive_operations](ServerDriver, ServerChoices, Parts, ServerLogicalPathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
             [sakuya_connection::__v1_link_connection_id_operations](ServerDriver, ServerChoices, Parts),
@@ -858,23 +833,7 @@ mod server {
             [sakuya_connection::__v1_closing_reactions](ServerChoices, Parts, ServerV1Row<ServerRoot>, ServerRootView<'a>),
             [sakuya_connection::__v1_link_end_operations](ServerDriver, ServerChoices, Parts),
             [sakuya_connection::__v1_wake_held_inputs](ServerDriver, ServerChoices, Parts),
-            [sakuya_connection::__v1_handshake_root_phases](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerRoot>;
-                fire_closing => [FireClosing],
-                send_keys_changed => [FireSendKeysChanged],
-                keys_installed_handshake => [FireHandshakeKeysInstalled],
-                keys_installed_zero_rtt => [FireZeroRttKeysInstalled],
-                keys_installed_one_rtt => [FireOneRttKeysInstalled],
-                keys_discarded_zero_rtt => [FireZeroRttKeysDiscarded],
-                parameter_writers => [HandshakeParameterWriters],
-                local_parameters_sent => [FireLocalTransportParametersSent],
-                peer_parameters_known => [FirePeerTransportParametersKnown],
-                crypto_output_changed => [FireCryptoOutputChanged],
-                early_rejected => [FireZeroRttRejected],
-                confirmed => [FireHandshakeConfirmed],
-                handshake_done_changed => [FireHandshakeDonePendingChanged],
-                new_token_changed => [FireNewTokenPendingChanged],
-                parameter_resumers => [HandshakeParameterResumers],
-            ),
+
             [sakuya_connection::__v1_established_construction](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerEstablished>, ServerEstablishedStorage),
             [sakuya_connection::__v1_connection_components](DriverPart<v1::Part, ServerChoices, Parts>, ServerRoot, ServerV1Row<ServerRoot>, ServerRootView<'a>),
             [sakuya_connection::__v1_connection_components](events, DriverPart<v1::Part, ServerChoices, Parts>, ServerRoot, ServerV1Row<ServerRoot>, ServerRootView<'a>, TestClock),

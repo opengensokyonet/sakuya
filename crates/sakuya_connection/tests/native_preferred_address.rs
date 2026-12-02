@@ -227,7 +227,9 @@ fn client(
             if let Some(token) = handshake_token {
                 params.set(ResetTokenParameter::new(token));
             }
-            phases.record(|fields| assert!(fields.parameters.receive(params.known).is_some()));
+            phases.record(|nitori_driver::nitori_hetero::list_pat![peer, _]| {
+                assert!(peer.receive(params.known).is_some());
+            });
             phases.notify(|mut firing| firing.fire(())).unwrap();
         })
         .unwrap()

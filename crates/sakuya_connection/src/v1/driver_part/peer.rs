@@ -97,70 +97,16 @@ macro_rules! __v1_key_generation_reaction {
     (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)) => {
         $($callback)+! {
             $($state)* => [
-                scoped [RefreshKeyRetirement] [::nitori_driver::need::View<'a,
-                    <$crate::v1::operations::UpdateKeyRetirement<$choices, $parts> as
-                        ::nitori_driver::react::Reaction<$crate::v1::operations::OneRttGenerationChanged>>::Needs,
-                    ::nitori_driver::need::EmptyPos,
-                >] on [$crate::kind::Connection<$choices, $parts>] {
-                    |root, _at, context| {
-                        let root = root.into_parts();
-                        use ::nitori_driver::{
-                            driver::{child_storage_ref, root_context, waker_source},
-                            nitori_hetero::list,
-                            };
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        type Link = $crate::kind::LinkPath<$choices, $parts>;
-                        type Recovery = $crate::kind::Recovery<$choices, $parts>;
-                        let waker = waker_source(&root).component(&root.data.keys);
-                        let ::nitori_driver::nitori_hetero::list_pat![_, _, paths] = root.children.into_read();
-                        let rtts = paths.iter()
-                            .flat_map(|(_, path)| child_storage_ref::<Path, Link, _, _>(path).iter())
-                            .filter_map(|(_, link)| child_storage_ref::<Link, Recovery, _, _>(link).as_ref())
-                            .map(|recovery| &recovery.data.rtt)
-                            .collect();
-                        let clock = root_context::<$q>(context).clock;
-                        Some(list![
-                            &mut root.data.keys, &root.data.recovery_thresholds, &root.data.idle_timeout,
-                            rtts, list![&mut root.data.timers, waker, clock],
-                        ])
-                    }
-                }
                 reaction [FirePreviousKeyDiscarded] [PreviousKeyDiscardedFiring]
                     point [$crate::v1::keys::PreviousKeyDiscarded<$crate::clock::InstantOf<$choices>>]
                     on [$crate::kind::Connection<$choices, $parts>] from_scoped {}
                 reaction [FireOneRttGenerationChanged] [OneRttGenerationFiring]
                     point [$crate::v1::operations::OneRttGenerationChanged]
                     on [$crate::kind::Connection<$choices, $parts>] from_scoped {
-                        [$crate::v1::operations::UpdateKeyRetirement<$choices, $parts>]
+                        [$crate::v1::operations::UpdateKeyRetirement<$choices, $parts, $q>]
                             with [RefreshKeyRetirement]
                     }
             ]
         }
-    };
-}
-
-/// Connects the previous-generation rearm projection to its reaction.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_key_generation_reaction {
-    ($q:ty, $choices:ty, $parts:ty, $row:ty) => {
-        $crate::__v1_bind_reaction_plan!(
-            $q, $crate::kind::Connection<$choices, $parts>, RefreshKeyRetirement,
-            ::nitori_driver::nitori_hetero::List![
-                ::nitori_driver::need::Mut<<$row as $crate::v1::ConnectionRootSlots>::keys>,
-                ::nitori_driver::need::Ref<<$row as $crate::v1::ConnectionRootSlots>::recovery_thresholds>,
-                ::nitori_driver::need::Ref<<$row as $crate::v1::ConnectionRootSlots>::idle_timeout>,
-                $crate::v1::operations::RetirementRtts<$choices, $parts>,
-                ::nitori_driver::nitori_hetero::List![
-                    ::nitori_driver::need::Mut<::nitori_driver_timer::TimerTable<
-                        <$choices as $crate::clock::ConnectionChoices>::Clock,
-                        $crate::kind::ConnectionPriority,
-                    >>,
-                    ::nitori_driver::need::WakerOf<<$row as $crate::v1::ConnectionRootSlots>::keys>,
-                    ::nitori_driver::need::Clock<<$choices as $crate::clock::ConnectionChoices>::Clock>,
-                ]
-            ]
-        );
     };
 }

@@ -9,7 +9,8 @@ use nitori_driver::{
         CompositionContributions, Contribute, ContributionsOf, DispatchBranch, EachByPart, EachRun,
     },
     driver::ShortContribution,
-    need::{Mut, Need, Pos, View},
+    export_needs,
+    need::{Mut, Pos, View},
 };
 use nitori_hetero::list::{list, list_pat};
 use sakuya_wire::parts::List;
@@ -69,6 +70,7 @@ impl<'a> ResumingParameters<'a> {
     }
 }
 
+#[export_needs(export)]
 impl<O, Policy> Contribute<LocalParameterResumers> for ResumePartParameters<O, Policy>
 where
     O: ParametersPart<TransportParameterSpace> + 'static,
@@ -172,31 +174,45 @@ pub trait ResumeLocalParameters<P>: 'static {
     fn resume_parameters(resumers: Self::Loan<'_>, resuming: &mut ResumingParameters<'_>);
 }
 
-/// The named loan taken by the server to settle its parameters on resumption.
-#[doc(hidden)]
-pub struct ParameterResumers<P, Q>(PhantomData<fn() -> (P, Q)>);
-
-impl<P: 'static, Q: ResumeLocalParameters<P>> Need for ParameterResumers<P, Q> {
-    type View<'a, I: Pos> = Q::Loan<'a>;
-}
-
-/// Selects the v1 resumption fields for a v1-only composition.
+/// Binds one short branch for every declared parameter resumption policy.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_parameter_resumers {
     ($composition:ty, $parts:ty, $choices:ty) => {
-        impl $crate::v1::parameters::ResumeLocalParameters<$parts> for $composition {
-            type Loan<'a> = $crate::v1::parameters::ParameterResumptionLoan<
-                'a,
-                $crate::v1::Part,
-                $crate::v1::common_choices::ResumedParametersPolicyOf<$choices>,
-            >;
+        $crate::__v1_parameter_resumers!($composition, $parts, $choices;
+            [$crate::v1::Part, $crate::v1::common_choices::ResumedParametersPolicyOf<$choices>]
+                local_transport_parameters, resumed_parameters_policy;
+        );
+    };
+    ($composition:ty, $parts:ty, $choices:ty; $([$part:ty, $policy:ty] $local:ident, $field:ident;)+) => {
+        $crate::__v1_bind_parameter_contributions! {
+            HandshakeParameterResumers, ParameterResumerLoan,
+            $composition, $parts, $choices, LocalParameterResumers;
+            [$(
+                [$part] => [ResumePartParameters<$part, $policy>] {
+                    $local: [LocalTransportParameters<$part>],
+                    $field: [PartResumedParametersPolicy<$part, $policy>]
+                }
+            ),+];
+            impl $crate::v1::parameters::ResumeLocalParameters<$parts> for $composition {
+                type Loan<'a> = ParameterResumerLoan<'a>;
 
-            fn resume_parameters(
-                resumers: Self::Loan<'_>,
-                resuming: &mut $crate::v1::parameters::ResumingParameters<'_>,
-            ) {
-                $crate::v1::parameters::resume_declared_parameters::<Self, _>(resumers, resuming);
+                fn resume_parameters(
+                    resumers: Self::Loan<'_>,
+                    resuming: &mut $crate::v1::parameters::ResumingParameters<'_>,
+                ) {
+                    use ::nitori_driver::{capability::ContributionOf, driver::ShortContribution};
+
+                    let remaining = resumers;
+                    $(
+                        let ((), remaining) = remaining.next(|fields| {
+                            type Owner = DriverPart<$part, ParameterChoices, ParameterProtocol>;
+                            type Resumer = ContributionOf<Owner, LocalParameterResumers, ParameterComposition>;
+                            ShortContribution::<LocalParameterResumers, Resumer>::HANDLE.each(fields, resuming);
+                        });
+                    )+
+                    let _ = remaining;
+                }
             }
         }
     };

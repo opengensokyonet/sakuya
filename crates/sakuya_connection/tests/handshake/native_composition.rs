@@ -58,7 +58,7 @@ macro_rules! native_composition {
         crate::native_composition::native_composition! {
             @compose $fixture
             side [client, ClientZeroRttKeysOperation]
-            root_phases []
+
             side_operations [
                 [sakuya_connection::__v1_connection_components](
                     client_zero_rtt, sakuya_connection::part::DriverPart<sakuya_connection::v1::Part, $choices, $protocol>,
@@ -72,9 +72,9 @@ macro_rules! native_composition {
         crate::native_composition::native_composition! {
             @compose $fixture
             side [server, ServerZeroRttKeysOperation]
-            root_phases [parameter_resumers => [HandshakeParameterResumers],]
+
             side_operations [
-                [sakuya_connection::__v1_handshake_fields](v1_resumers, $driver, $choices, $protocol),
+
             ]
         }
     };
@@ -87,7 +87,7 @@ macro_rules! native_composition {
         recovery [$(($recovery:ident, $recovery_component:ident))?]
         operations { $($operations:tt)* }]
         side [$side:ident, $zero_rtt:ident]
-        root_phases [$($root_phases:tt)*]
+
         side_operations [$($side_operations:tt)*]
     ) => {
         mod $module {
@@ -173,11 +173,11 @@ macro_rules! native_composition {
                         generation_changed [NotifyReceiveGeneration], initial_discarded [NotifyReceiveInitialDiscarded], crypto_output_changed [NotifyReceiveCryptoOutput],
                         initial_installed [NotifyReceiveInitialInstalled], send_keys_changed [NotifyReceiveSendKeys]),
                     [sakuya_connection::__v1_receive_retry_reaction]($choices, $protocol),
-                    [sakuya_connection::__v1_handshake_fields]($driver, $choices, $protocol),
-                    [sakuya_connection::__v1_handshake_fields](v1_writers, $driver, $choices, $protocol),
+
+
                     [sakuya_connection::__v1_handshake_root_phases](local_parameters_sent, $choices, $protocol),
                     [sakuya_connection::__v1_confirmation_operations]($driver, $choices, $protocol, DiscardHandshakePlan),
-                    [sakuya_connection::__v1_discard_handshake_phases]($driver, $choices, $protocol, DiscardHandshakePlan, DiscardHandshakeLoan, FireHandshakeKeysDiscarded, FireCryptoOutputChanged),
+
                     [sakuya_connection::__v1_recovery_timers]($driver, $choices, $protocol),
                     [sakuya_connection::__v1_recovery_refresh_reactions]($driver, $choices, $protocol, RecoveryView<'a>),
                     [sakuya_connection::__v1_space_retirement_operations]($driver, $choices, $protocol, V1Row<Path>),
@@ -191,23 +191,7 @@ macro_rules! native_composition {
                     [sakuya_connection::__v1_closing_reactions]($choices, $protocol, V1Row<Root>, RootView<'a>),
                     [sakuya_connection::__v1_link_end_operations]($driver, $choices, $protocol),
                     [sakuya_connection::__v1_wake_held_inputs]($driver, $choices, $protocol),
-                    [sakuya_connection::__v1_handshake_root_phases]($driver, $choices, $protocol, V1Row<Root>;
-                        fire_closing => [FireClosing],
-                        send_keys_changed => [FireSendKeysChanged],
-                        keys_installed_handshake => [FireHandshakeKeysInstalled],
-                        keys_installed_zero_rtt => [FireZeroRttKeysInstalled],
-                        keys_installed_one_rtt => [FireOneRttKeysInstalled],
-                        keys_discarded_zero_rtt => [FireZeroRttKeysDiscarded],
-                        parameter_writers => [HandshakeParameterWriters],
-                        local_parameters_sent => [FireLocalTransportParametersSent],
-                        peer_parameters_known => [FirePeerTransportParametersKnown],
-                        crypto_output_changed => [FireCryptoOutputChanged],
-                        early_rejected => [FireZeroRttRejected],
-                        confirmed => [FireHandshakeConfirmed],
-                        handshake_done_changed => [FireHandshakeDonePendingChanged],
-                        new_token_changed => [FireNewTokenPendingChanged],
-                        $($root_phases)*
-                    ),
+
                     [sakuya_connection::__v1_established_construction]($driver, $choices, $protocol, V1Row<Layer>, EstablishedStorage),
                     [sakuya_connection::__v1_connection_components](DriverPart<v1::Part, $choices, $protocol>, Root, V1Row<Root>, RootView<'a>),
                     [sakuya_connection::__v1_connection_components](events, DriverPart<v1::Part, $choices, $protocol>, Root, V1Row<Root>, RootView<'a>, TestClock),

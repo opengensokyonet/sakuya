@@ -32,7 +32,7 @@ use crate::{
 
 use super::phases::{HandshakeInputs, HandshakeNeeds, HandshakePlans};
 
-/// Declares the root loans shared by the client's and server's handshake.
+/// Declares the notification for publishing local transport parameters.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_handshake_root_phases {
@@ -45,76 +45,6 @@ macro_rules! __v1_handshake_root_phases {
                 reaction [FireLocalTransportParametersSent] [LocalTransportParametersSentFiring]
                     point [$crate::v1::component_events::LocalTransportParametersSent]
                     on [$crate::kind::Connection<$choices, $parts>] from_scoped {}
-            ]
-        }
-    };
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($composition:ty, $choices:ty, $parts:ty, $row:ty;
-            $($phase:ident => [$plan:ty] $(needs [$needs:ty])?),* $(,)?)
-    ) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [HandshakeCryptoInput] [&'a mut <$row as $crate::v1::ConnectionRootSlots>::crypto_receiver]
-                    on [$crate::kind::Connection<$choices, $parts>] {
-                    |root, at, context| {
-                        type Kind = $crate::kind::Connection<$choices, $parts>;
-                        let view = <$composition as ::nitori_driver::driver::OperationView<Kind>>::view(root, at, context)?;
-                        Some(view.crypto_receiver)
-                    }
-                }
-                scoped [HandshakeCryptoOutput] [&'a mut <$row as $crate::v1::ConnectionRootSlots>::crypto_sender]
-                    on [$crate::kind::Connection<$choices, $parts>] {
-                    |root, at, context| {
-                        type Kind = $crate::kind::Connection<$choices, $parts>;
-                        let view = <$composition as ::nitori_driver::driver::OperationView<Kind>>::view(root, at, context)?;
-                        Some(view.crypto_sender)
-                    }
-                }
-                scoped [HandshakeCloseRecord] [&'a mut <$row as $crate::v1::ConnectionRootSlots>::close_reason]
-                    on [$crate::kind::Connection<$choices, $parts>] {
-                    |root, at, context| {
-                        type Kind = $crate::kind::Connection<$choices, $parts>;
-                        let view = <$composition as ::nitori_driver::driver::OperationView<Kind>>::view(root, at, context)?;
-                        Some(view.close_reason)
-                    }
-                }
-                scoped [HandshakeRequests] [::nitori_driver::need::RequestBox<'a,
-                    ::nitori_driver::request::NodeRequest<
-                        $crate::kind::Connection<$choices, $parts>,
-                        $crate::kind::Connection<$choices, $parts>,
-                    >,
-                >] on [$crate::kind::Connection<$choices, $parts>] {
-                    |root, at, context| {
-                        type Kind = $crate::kind::Connection<$choices, $parts>;
-                        let view = <$composition as ::nitori_driver::driver::OperationView<Kind>>::view(root, at, context)?;
-                        Some(view.requests)
-                    }
-                }
-                scoped [HandshakeRootPhases] [HandshakeRootLoan<'a>]
-                    on [$crate::kind::Connection<$choices, $parts>] {
-                    phases {
-                        crypto_input => [HandshakeCryptoInput],
-                        crypto_output => [HandshakeCryptoOutput],
-                        record_close => [HandshakeCloseRecord],
-                        local_parameters => [HandshakeLocalParameters],
-                        peer_ids => [HandshakePeerIds],
-                        peer_parameters => [HandshakePeerParameters],
-                        events => [HandshakeEvents],
-                        handshake_keys => [InstallHandshakeKeys],
-                        early_keys => [InstallEarlyKeys],
-                        application_keys => [InstallApplicationKeys],
-                        client_keys => [CompleteClientKeys],
-                        handle => [HandshakeHandle],
-                        completion => [HandshakeCompletion],
-                        confirmation => [HandshakeConfirmationState],
-                        side_state => [HandshakeSideState],
-                        new_tokens => [HandshakeNewTokens],
-                        active_peer => [HandshakeActivePeer],
-                        requests => [HandshakeRequests],
-                        $($phase => [$plan] $(needs [$needs])?,)*
-                    }
-                }
             ]
         }
     };

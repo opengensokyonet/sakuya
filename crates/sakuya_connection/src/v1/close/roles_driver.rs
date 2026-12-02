@@ -179,20 +179,6 @@ macro_rules! __v1_close_operations {
     ) => {
         $($callback)+! {
             $($state)* => [
-                scoped [WriteConnectionClose] [&'a mut $crate::v1::close::CloseReasonRecord<
-                    $crate::v1::CloseCauseOf<$choices, $parts>
-                >] on [$crate::kind::Connection<$choices, $parts>] {
-                    |root, _at, _context| { let root = root.into_parts(); Some(&mut root.data.close_reason) }
-                }
-                scoped [ReadCloseDisposition] [$crate::v1::close::roles_driver::Disposition]
-                    on [$crate::kind::Connection<$choices, $parts>] {
-                    |root, _at, _context| {
-                        let root = root.into_parts();
-                        $crate::v1::close::roles_driver::disposition::<$choices, $parts>(
-                            &root.data.close_reason, root.data.datagram_acceptance,
-                        )
-                    }
-                }
                 scoped [ReadCloseDeadline] [$crate::clock::InstantOf<$choices>]
                     on [$crate::kind::Connection<$choices, $parts>] {
                     |root, _at, context| {
@@ -279,11 +265,6 @@ macro_rules! __v1_close_operations {
                         Some(kind_operation_context::<$q, Over, _>(&context).requests)
                     }
                 }
-                scoped [ApplicationCloseRequest] [&'a $crate::v1::close_request::CloseRequestCell<
-                    $crate::v1::ApplicationErrorOf<$choices>
-                >] on [$crate::kind::Connection<$choices, $parts>] {
-                    |root, _at, _context| { let root = root.into_parts(); Some(&root.data.close_request) }
-                }
                 scoped apply_application_close [ApplyApplicationClose] [ApplicationCloseLoan<'a>]
                     on [$crate::kind::Connection<$choices, $parts>] {
                     phases { request => [ApplicationCloseRequest], closing => [ClosingBatch] }
@@ -291,7 +272,7 @@ macro_rules! __v1_close_operations {
                 scoped begin_closing [ClosingBatch] [ClosingLoan<'a>]
                     on [$crate::kind::Connection<$choices, $parts>] {
                     phases {
-                        record => [WriteConnectionClose],
+                        record => [HandshakeCloseRecord],
                         notify => [FireClosing],
                         disposition => [ReadCloseDisposition],
                         deadline => [ReadCloseDeadline],
@@ -331,7 +312,13 @@ macro_rules! __v1_bind_close_operations {
             }
 
             fn begin_closing(&mut self) {
-                let disposition = self.disposition(|disposition| disposition);
+                let disposition = self.disposition(|::nitori_driver::nitori_hetero::list_pat![record, acceptance]| {
+                    $crate::v1::close::roles_driver::disposition::<$choices, $parts>(record, *acceptance)
+                });
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                let disposition = ::nitori_driver::driver::expect_live_plan::<Root, ReadCloseDisposition, _>(
+                    disposition, "scoped phase",
+                );
                 self.apply_close_period(disposition);
             }
 

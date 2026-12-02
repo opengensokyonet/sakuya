@@ -82,12 +82,7 @@ macro_rules! reset_feedback {
 macro_rules! reset_branches {
     ($choices:ty, $parts:ty, $v1_position:tt) => {
         use sakuya_connection::part::DriverPart;
-        use v1::parameters::{
-            LocalParametersFor, LocalTransportParameters, ParameterResumptionLoan,
-            PartResumedParametersPolicy, ResumeLocalParameters, ResumingParameters,
-            ResumptionParametersFor, WriteLocalParameters, resume_declared_parameters,
-            write_declared_parameters,
-        };
+        use v1::parameters::{LocalTransportParameters, PartResumedParametersPolicy};
 
         pub struct NoResetFeedback;
         impl nitori_driver::capability::BranchOwner for NoResetFeedback {
@@ -113,65 +108,7 @@ macro_rules! reset_branches {
             }
         }
 
-        type V1Policy = v1::common_choices::ResumedParametersPolicyOf<$choices>;
-        type ResetPolicy = reset_stream_at::ResetStreamAtResumedParametersPolicyOf<$choices>;
-
-        struct ParameterFields<'a> {
-            v1: &'a mut LocalTransportParameters<v1::Part>,
-            reset_stream_at: &'a mut LocalTransportParameters<reset_stream_at::Part>,
-        }
-
-        impl LocalParametersFor<v1::Part> for ParameterFields<'_> {
-            fn local_parameters(&mut self) -> &mut LocalTransportParameters<v1::Part> {
-                self.v1
-            }
-        }
-
-        impl LocalParametersFor<reset_stream_at::Part> for ParameterFields<'_> {
-            fn local_parameters(&mut self) -> &mut LocalTransportParameters<reset_stream_at::Part> {
-                self.reset_stream_at
-            }
-        }
-
-        impl WriteLocalParameters<$parts> for DriverChoices {
-            type Loan<'a> = ParameterFields<'a>;
-
-            fn write_parameters(writers: Self::Loan<'_>)
-                -> (
-                    sakuya_wire_v1::transport_parameters::TransportParameterSlots<$parts>,
-                    Option<sakuya_connection::component_event::Happened<v1::component_events::LocalTransportParametersSent>>,
-                ) {
-                write_declared_parameters::<$parts, Self, _>(writers)
-            }
-        }
-
-        struct ResumptionFields<'a> {
-            v1: ParameterResumptionLoan<'a, v1::Part, V1Policy>,
-            reset_stream_at: ParameterResumptionLoan<'a, reset_stream_at::Part, ResetPolicy>,
-        }
-
-        impl ResumptionParametersFor<v1::Part, V1Policy> for ResumptionFields<'_> {
-            fn resumption_parameters(&mut self) -> ParameterResumptionLoan<'_, v1::Part, V1Policy> {
-                ParameterResumptionLoan { local: self.v1.local, policy: self.v1.policy }
-            }
-        }
-
-        impl ResumptionParametersFor<reset_stream_at::Part, ResetPolicy> for ResumptionFields<'_> {
-            fn resumption_parameters(&mut self) -> ParameterResumptionLoan<'_, reset_stream_at::Part, ResetPolicy> {
-                ParameterResumptionLoan {
-                    local: self.reset_stream_at.local,
-                    policy: self.reset_stream_at.policy,
-                }
-            }
-        }
-
-        impl ResumeLocalParameters<$parts> for DriverChoices {
-            type Loan<'a> = ResumptionFields<'a>;
-
-            fn resume_parameters(resumers: Self::Loan<'_>, resuming: &mut ResumingParameters<'_>) {
-                resume_declared_parameters::<Self, _>(resumers, resuming);
-            }
-        }
+        bind_reset_parameters!($choices, $parts, $v1_position);
 
         impl sakuya_connection::frame_source::driver::FrameWritePlans<$parts> for DriverChoices {
             type Loan<'a> = v1::send::V1FrameWriterLoan<'a, $choices, $parts>;
@@ -253,6 +190,32 @@ macro_rules! reset_branches {
     };
 }
 
+macro_rules! bind_reset_parameters {
+    ($choices:ty, $parts:ty, 0) => {
+        bind_reset_parameters!(@bind $choices, $parts;
+            [v1::Part, V1Policy] local_transport_parameters, resumed_parameters_policy;
+            [reset_stream_at::Part, ResetPolicy] reset_stream_at_local_transport_parameters, reset_stream_at_resumed_parameters_policy;
+        );
+    };
+    ($choices:ty, $parts:ty, 1) => {
+        bind_reset_parameters!(@bind $choices, $parts;
+            [reset_stream_at::Part, ResetPolicy] reset_stream_at_local_transport_parameters, reset_stream_at_resumed_parameters_policy;
+            [v1::Part, V1Policy] local_transport_parameters, resumed_parameters_policy;
+        );
+    };
+    (@bind $choices:ty, $parts:ty; $([$part:ty, $policy:ty] $local:ident, $field:ident;)+) => {
+        type V1Policy = v1::common_choices::ResumedParametersPolicyOf<$choices>;
+        type ResetPolicy = reset_stream_at::ResetStreamAtResumedParametersPolicyOf<$choices>;
+
+        sakuya_connection::__v1_parameter_writers!(
+            DriverChoices, $parts, $choices; $([$part] $local),+
+        );
+        sakuya_connection::__v1_parameter_resumers!(
+            DriverChoices, $parts, $choices; $([$part, $policy] $local, $field;)+
+        );
+    };
+}
+
 macro_rules! reset_parameters_operations {
     (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty)) => {
         $($callback)+! { $($state)* => [
@@ -272,30 +235,6 @@ macro_rules! reset_parameters_operations {
                         mut reset_stream_at_resumed_parameters_policy: PartResumedParametersPolicy<reset_stream_at::Part, ResetPolicy>,
                     }
                 }
-            scoped [HandshakeParameterWriters] [ParameterFields<'a>] on [Root] {
-                |root, _at, _context| {
-                    let root = root.into_parts();
-                    Some(ParameterFields {
-                        v1: &mut root.data.local_transport_parameters,
-                        reset_stream_at: &mut root.data.reset_stream_at_local_transport_parameters,
-                    })
-                }
-            }
-            scoped [HandshakeParameterResumers] [ResumptionFields<'a>] on [Root] {
-                |root, _at, _context| {
-                    let root = root.into_parts();
-                    Some(ResumptionFields {
-                        v1: ParameterResumptionLoan {
-                            local: &mut root.data.local_transport_parameters,
-                            policy: &mut root.data.resumed_parameters_policy,
-                        },
-                        reset_stream_at: ParameterResumptionLoan {
-                            local: &mut root.data.reset_stream_at_local_transport_parameters,
-                            policy: &mut root.data.reset_stream_at_resumed_parameters_policy,
-                        },
-                    })
-                }
-            }
             scoped change_peer_parameters [ChangePeerParameters] [ChangePeerParametersLoan<'a>] on [Root] {
                 phases {
                     parameters => [HandshakePeerParameters],

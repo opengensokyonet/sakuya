@@ -9,43 +9,6 @@ macro_rules! __v1_closing_reactions {
     ) => {
         $($callback)+! {
             $($state)* => [
-                call [$crate::v1::operations::UpdateHandleCloseReason<$choices, $parts>] [CloseHandleLoan]
-                    needs [<$crate::v1::operations::UpdateHandleCloseReason<$choices, $parts> as
-                        ::nitori_driver::react::Reaction<$crate::v1::component_events::CloseReasonWritten>>::Needs]
-                    on [$crate::kind::Connection<$choices, $parts>] from [$view] {
-                        borrow CloseHandleValues {
-                            mut handle_state: <$row as $crate::v1::ConnectionRootSlots>::handle_state,
-                            ref close_reason: <$row as $crate::v1::ConnectionRootSlots>::close_reason,
-                        }
-                    }
-                call [$crate::v1::operations::CancelHandshake] [CancelHandshakeLoan]
-                    needs [<$crate::v1::operations::CancelHandshake as
-                        ::nitori_driver::react::Reaction<$crate::v1::component_events::CloseReasonWritten>>::Needs]
-                    on [$crate::kind::Connection<$choices, $parts>] from [$view] {
-                        borrow CancelHandshakeValues {
-                            ref handshake_cancellation: <$row as $crate::v1::ConnectionRootSlots>::handshake_cancellation,
-                        }
-                    }
-                call [$crate::v1::operations::ReleaseExporter<$crate::v1::operations::ExporterOf<$choices>>] [ReleaseExporterLoan]
-                    needs [<$crate::v1::operations::ReleaseExporter<$crate::v1::operations::ExporterOf<$choices>> as
-                        ::nitori_driver::react::Reaction<$crate::v1::component_events::CloseReasonWritten>>::Needs]
-                    on [$crate::kind::Connection<$choices, $parts>] from [$view] {
-                        borrow ReleaseExporterValues {
-                            mut connection_exporter: <$row as $crate::v1::ConnectionRootSlots>::connection_exporter,
-                        }
-                    }
-                call [$crate::v1::operations::ReportCloseReason<$choices, $parts>] [ReportCloseLoan]
-                    needs [<$crate::v1::operations::ReportCloseReason<$choices, $parts> as
-                        ::nitori_driver::react::Reaction<$crate::v1::component_events::CloseReasonWritten>>::Needs]
-                    on [$crate::kind::Connection<$choices, $parts>] from [$view] {
-                        borrow ReportCloseValues {
-                            mut events: <$row as $crate::v1::ConnectionRootSlots>::events,
-                            ref close_reason: <$row as $crate::v1::ConnectionRootSlots>::close_reason,
-                            ref clock: ::nitori_driver::need::LentClock<
-                                <$choices as $crate::clock::ConnectionChoices>::Clock,
-                            >,
-                        }
-                    }
                 scoped [WakeClosingPaths] [::nitori_driver::need::View<'a,
                     $crate::v1::operations::PreferredAddressWake<$choices>,
                     ::nitori_driver::need::EmptyPos,
@@ -101,10 +64,10 @@ macro_rules! __v1_closing_reactions {
     (reactions [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty)) => {
         $($callback)+! {
             $($state)* => [
-                [$crate::v1::operations::UpdateHandleCloseReason<$choices, $parts>] with [$crate::v1::operations::UpdateHandleCloseReason<$choices, $parts>]
-                [$crate::v1::operations::CancelHandshake] with [$crate::v1::operations::CancelHandshake]
-                [$crate::v1::operations::ReleaseExporter<$crate::v1::operations::ExporterOf<$choices>>] with [$crate::v1::operations::ReleaseExporter<$crate::v1::operations::ExporterOf<$choices>>]
-                [$crate::v1::operations::ReportCloseReason<$choices, $parts>] with [$crate::v1::operations::ReportCloseReason<$choices, $parts>]
+                [$crate::v1::operations::UpdateHandleCloseReason<$choices, $parts>] with [CloseHandleInputs]
+                [$crate::v1::operations::CancelHandshake] with [CancelHandshakeInputs]
+                [$crate::v1::operations::ReleaseExporter<$crate::v1::operations::ExporterOf<$choices>>] with [ReleaseExporterInputs]
+                [$crate::v1::operations::ReportCloseReason<$choices, $parts>] with [ReportCloseInputs]
                 [$crate::v1::operations::WakePreferredAddressMigration<$choices>] with [WakeClosingPaths]
                 [$crate::v1::operations::RefreshSendStrategy<$choices, $parts>] with [RefreshClosingStrategy]
             ]
@@ -164,14 +127,6 @@ macro_rules! __v1_confirmation_operations {
     ) => {
         $($callback)+! {
             $($state)* => [
-                scoped [MarkHandshakeConfirmed] [&'a mut $crate::v1::confirmation::HandshakeConfirmation]
-                    on [$crate::kind::Connection<$choices, $parts>] {
-                        |root, at, context| {
-                            use ::nitori_driver::driver::OperationView;
-                            type Root = $crate::kind::Connection<$choices, $parts>;
-                            Some(<$q as OperationView<Root>>::view(root, at, context)?.handshake_confirmation)
-                        }
-                    }
                 reaction [FireHandshakeConfirmed] [HandshakeConfirmedFiring]
                     point [$crate::v1::component_events::HandshakeConfirmed]
                     on [$crate::kind::Connection<$choices, $parts>] from_scoped shares {
@@ -181,7 +136,7 @@ macro_rules! __v1_confirmation_operations {
                 scoped confirm_handshake [ConfirmHandshake] [ConfirmHandshakeLoan<'a>]
                     on [$crate::kind::Connection<$choices, $parts>] {
                         phases {
-                            mark => [MarkHandshakeConfirmed],
+                            mark => [HandshakeConfirmationState],
                             notify => [FireHandshakeConfirmed],
                         }
                     }

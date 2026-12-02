@@ -286,7 +286,7 @@ where
                 ReactsTo<NodeEnding<kind::LinkPath<T, P>>, ReturnEndingLink<T, P, L::Composition>>,
                 ReactsTo<NodeEnding<kind::LinkPath<T, P>>, kind::ReleaseLinkEntry<T, P>>,
                 ReactsTo<IdleDeadlineChanged, RefreshIdleTimeout<T>>,
-                ReactsTo<OneRttGenerationChanged, UpdateKeyRetirement<T, P>>,
+                ReactsTo<OneRttGenerationChanged, UpdateKeyRetirement<T, P, L::Composition>>,
                 ReactsTo<CloseReasonWritten, UpdateHandleCloseReason<T, P>>,
                 ReactsTo<CloseReasonWritten, CancelHandshake>,
                 ReactsTo<CloseReasonWritten, ReleaseExporter<ExporterOf<T>>>,
