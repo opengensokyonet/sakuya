@@ -453,10 +453,7 @@ macro_rules! __v1_bind_ack_loss_report {
                 Under<HandshakeConfirmation, List![
                     Mut<DriverStreamSetOf<Choices, Protocol>>, $(Mut<$field_ty>),*
                 ]>,
-                Under<HandshakeConfirmation, List![
-                    OwnAddress<KeyAddress<Root, Link>>,
-                    Mut<DriverLinkPathPlannerOf<Choices, Protocol>>,
-                ]>,
+                Under<HandshakeConfirmation, Mut<DriverLinkPathPlannerOf<Choices, Protocol>>>,
             ]
         }
     };
@@ -603,7 +600,7 @@ macro_rules! __v1_bind_ack_loss_report {
                 root, &at, context,
                 |list_pat![journals, receive, ids, side, crypto, tokens, obligations, timers, waker, publisher, layer, mut planners]| {
                     let feedback = $crate::__v1_bind_ack_loss_report! {
-                        @fields $choices, $parts; [path, receive, ids, side, crypto, tokens,
+                        @fields [path, receive, ids, side, crypto, tokens,
                             obligations, timers, waker, publisher, layer, planners]; [$($field),*]
                     };
                     consume(journals, feedback)
@@ -634,7 +631,7 @@ macro_rules! __v1_bind_ack_loss_report {
                     |list_pat![journals, receive, ids, side, crypto, tokens, obligations, timers, waker,
                         publisher, layer, mut planners, rejection, peer, thresholds, rtt]| {
                         let feedback = $crate::__v1_bind_ack_loss_report! {
-                            @fields $choices, $parts; [path, receive, ids, side, crypto, tokens,
+                            @fields [path, receive, ids, side, crypto, tokens,
                                 obligations, timers, waker, publisher, layer, planners]; [$($field),*]
                         };
                         consume($crate::v1::sending::give_up_driver::GiveUpDatagrams {
@@ -649,14 +646,12 @@ macro_rules! __v1_bind_ack_loss_report {
             const DEPTH: usize = 0;
         }
     };
-    (@fields $choices:ty, $parts:ty; [$path:ident, $receive:ident, $ids:ident, $side:ident, $crypto:ident,
+    (@fields [$path:ident, $receive:ident, $ids:ident, $side:ident, $crypto:ident,
         $tokens:ident, $obligations:ident, $timers:ident, $waker:ident, $publisher:ident, $layer:ident, $planners:ident];
         [$($field:ident),*]
     ) => {{
-        use ::nitori_driver::{driver::child_key_step, nitori_hetero::list_pat};
+        use ::nitori_driver::nitori_hetero::list_pat;
         use $crate::v1::feedback::{V1AckFeedbackFields, V1FeedbackFields, V1StreamFeedbackFields};
-        type Root = $crate::kind::Connection<$choices, $parts>;
-        type Path = $crate::kind::LogicalPath<$choices, $parts>;
         let (streams, $($field,)*) = match $layer {
             Some(list_pat![set, $($field),*]) => (Some(V1StreamFeedbackFields { set, publisher: $publisher }), $(Some($field),)*),
             None => (None, $($crate::__v1_bind_ack_loss_report!(@none $field),)*),
@@ -667,10 +662,8 @@ macro_rules! __v1_bind_ack_loss_report {
             ack: V1AckFeedbackFields { obligations: $obligations, timers: $timers, waker: $waker },
             streams,
             $($field,)*
-            planners: $planners.iter_mut().map(|(_, list_pat![address, planner])| {
-                let path = child_key_step::<Root, Path, _>(address.route())
-                    .expect("the planner has a logical path");
-                (path.key == $path, &mut **planner)
+            planners: $planners.iter_mut().map(|(list_pat![path, _], planner)| {
+                (path == $path, &mut **planner)
             }).collect(),
         }
     }};

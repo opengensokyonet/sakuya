@@ -567,7 +567,7 @@ macro_rules! __v1_bind_send_work {
             work: &mut LinkPathSendLoan<'_>,
             now: $crate::clock::InstantOf<$choices>,
         ) -> Result<(), $crate::v1::aead_usage::AeadLimitReachedError> {
-            use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
+            use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::list_pat};
             use $crate::v1::{
                 close::roles_driver::close_rtt_estimate,
                 sending::key_update_driver::{SendKeyUpdateFields, report_send_key_update},
@@ -584,7 +584,7 @@ macro_rules! __v1_bind_send_work {
                     >(rtt)))
                 },
             );
-            let Some(prepared) = prepared else { return Ok(()); };
+            let prepared = expect_live_plan::<Link, PrepareSendingKey, _>(prepared, "send batch");
             if let Some(updated) = prepared? {
                 // The key update and notification share the live send batch.
                 work.key_changes(|mut firing| firing.fire(updated.peer_delay));

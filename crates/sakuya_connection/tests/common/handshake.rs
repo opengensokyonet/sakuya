@@ -373,20 +373,20 @@ pub(crate) mod watch {
     use sakuya_connection::v1::common_choices::CommonSide;
 
     /// The part that notes what the tests look at; it has nothing else.
-    pub struct Part;
-    impl LogicalPathKeyShare for Part {
-        type Fields = List0;
+    pub struct Part<F = List0>(core::marker::PhantomData<fn() -> F>);
+    impl<F: sakuya_wire::parts::list::List> LogicalPathKeyShare for Part<F> {
+        type Fields = F;
     }
-    impl<L> sakuya_connection::error::ConnectionErrorPart<L> for Part {
+    impl<L, F> sakuya_connection::error::ConnectionErrorPart<L> for Part<F> {
         type ConnectionError = core::convert::Infallible;
     }
-    impl sakuya_stream_sets::resets::StreamResetsPart for Part {
+    impl<F> sakuya_stream_sets::resets::StreamResetsPart for Part<F> {
         type Fold<Prev: sakuya_stream_sets::resets::StreamResets> = Prev;
     }
-    impl ParametersPart<TransportParameterSpace> for Part {
+    impl<F> ParametersPart<TransportParameterSpace> for Part<F> {
         type Parameters = List0;
     }
-    impl sakuya_connection::send_strategy::SendIntentPart for Part {
+    impl<F> sakuya_connection::send_strategy::SendIntentPart for Part<F> {
         type SendIntents = Sum0;
         type FrameSources = List0;
 
@@ -394,8 +394,8 @@ pub(crate) mod watch {
             match *intent {}
         }
     }
-    impl<T: sakuya_connection::clock::ConnectionChoices, L: LogicalPathKeys, V>
-        sakuya_connection::frame_source::DriverContentPart<T, L, V, ()> for Part
+    impl<T: sakuya_connection::clock::ConnectionChoices, L: LogicalPathKeys, V, F>
+        sakuya_connection::frame_source::DriverContentPart<T, L, V, ()> for Part<F>
     {
         fn pending<J>(
             _: &sakuya_connection::take::Lineage<'_, V>,
@@ -405,11 +405,11 @@ pub(crate) mod watch {
         ) {
         }
     }
-    impl<T, L> sakuya_connection::frame_source::EstablishedSourceComponentsPart<T, L> for Part {
+    impl<T, L, F> sakuya_connection::frame_source::EstablishedSourceComponentsPart<T, L> for Part<F> {
         type Components = List0;
     }
-    impl<K: sakuya_connection::frame_source::PacketKind>
-        sakuya_connection::frame_source::FrameSourcePart<K> for Part
+    impl<K: sakuya_connection::frame_source::PacketKind, F>
+        sakuya_connection::frame_source::FrameSourcePart<K> for Part<F>
     {
         fn item(intent: &Sum0) -> Option<Sum0> {
             match *intent {}
@@ -418,7 +418,7 @@ pub(crate) mod watch {
 
     const NO_FRAME_TYPES: FrameTypeValues = FrameTypeValues::new(&[]);
 
-    impl FrameSetPart for Part {
+    impl<F> FrameSetPart for Part<F> {
         type Run<D> = Sum0;
         type Kind = Sum0;
         type TypeValue = Sum0;
@@ -445,7 +445,7 @@ pub(crate) mod watch {
             match type_value {}
         }
     }
-    impl<T: ConnectionChoices, L> FrameDispatch<T, L, ()> for Part
+    impl<T: ConnectionChoices, L, F> FrameDispatch<T, L, ()> for Part<F>
     where
         for<'v> L: LineageLists<'v, T>,
     {
@@ -459,7 +459,7 @@ pub(crate) mod watch {
         }
     }
 
-    impl<L> FrameFieldsErrorPart<L> for Part {
+    impl<L, F> FrameFieldsErrorPart<L> for Part<F> {
         fn fields_error(error: Sum0) -> core::convert::Infallible {
             match error {}
         }
@@ -764,26 +764,26 @@ pub(crate) mod watch {
 
     macro_rules! none {
         ($($lv:ident),*) => {$(
-            impl<T: v1::Choices, L> LayerShare<T, L, layer::$lv> for Part {
+            impl<T: v1::Choices, L, F> LayerShare<T, L, layer::$lv> for Part<F> {
                 type Data = List0;
                 type Calls = List0;
             }
         )*};
     }
     none!(LinkEntry, Recovery);
-    impl<T: v1::Choices, L> LayerShare<T, L, layer::LinkPath> for Part {
+    impl<T: v1::Choices, L, F> LayerShare<T, L, layer::LinkPath> for Part<F> {
         type Data = List![RoleSetter];
         type Calls = List0;
     }
-    impl<T: v1::Choices, L> LayerShare<T, L, layer::Established> for Part {
+    impl<T: v1::Choices, L, F> LayerShare<T, L, layer::Established> for Part<F> {
         type Data = List![StreamsWatch];
         type Calls = List0;
     }
-    impl<T: v1::Choices, L> LayerShare<T, L, layer::Connection> for Part {
+    impl<T: v1::Choices, L, F> LayerShare<T, L, layer::Connection> for Part<F> {
         type Data = List![Watch];
         type Calls = List0;
     }
-    impl<T: v1::Choices, L> LayerShare<T, L, layer::LogicalPath> for Part {
+    impl<T: v1::Choices, L, F> LayerShare<T, L, layer::LogicalPath> for Part<F> {
         type Data = List![SpaceWatch, ConnectionIdsWatch];
         type Calls = List0;
     }

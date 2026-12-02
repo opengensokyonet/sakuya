@@ -167,6 +167,7 @@ where
         match item {
             Sum1::V0(intent) => packet.supply::<_, S>(
                 &mut DatagramWriter::<T, P, I, S> {
+                    // Established is an optional child of the connection, so there is at most one queue row.
                     queues: queues.iter_mut().next().map(|(_, queues)| &mut **queues),
                     publisher,
                     positions: PhantomData,

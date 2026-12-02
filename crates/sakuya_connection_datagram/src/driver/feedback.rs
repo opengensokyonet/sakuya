@@ -54,6 +54,7 @@ where
         feedback: SummaryFeedback<'_, Sum1<DatagramSummary>>,
         _: A,
     ) {
+        // Established is an optional child of the connection, so there is at most one queue row.
         Self::return_feedback(
             queues.iter_mut().next().map(|(_, queue)| &mut **queue),
             feedback,

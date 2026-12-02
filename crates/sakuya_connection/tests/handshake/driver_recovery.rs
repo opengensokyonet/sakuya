@@ -10,7 +10,7 @@ use sakuya_connection::{
         Connection, ConnectionPriority, ConnectionRequest, LinkPath, LinkPathRequest,
         LinkPathStart, LogicalPath, Recovery, RecoveryStart,
     },
-    layer::NodeKey,
+    layer::{LogicalPathKey, NodeKey},
     part::DriverPartsOf,
     role::LinkPathRole,
     share::SoleLogicalPath,
@@ -169,31 +169,31 @@ impl<V> RecoveryFactory<TestLink> for RecordingFactory<V> {
     }
 }
 
-type TestPeers<'a> = OtherCongestionParts<'a, SoleLogicalPath, TestLinkId, PacedNewReno<Duration>>;
+type TestPeers<'a, K> = OtherCongestionParts<'a, K, TestLinkId, PacedNewReno<Duration>>;
 
-impl<'p, V> LendCongestion<Duration, TestPeers<'p>> for RecordingFactory<V>
+impl<'p, V, K: LogicalPathKey> LendCongestion<Duration, TestPeers<'p, K>> for RecordingFactory<V>
 where
-    NewRenoRecoveryFactory<V>: LendCongestion<Duration, TestPeers<'p>>,
+    NewRenoRecoveryFactory<V>: LendCongestion<Duration, TestPeers<'p, K>>,
 {
-    type Part = <NewRenoRecoveryFactory<V> as LendCongestion<Duration, TestPeers<'p>>>::Part;
+    type Part = <NewRenoRecoveryFactory<V> as LendCongestion<Duration, TestPeers<'p, K>>>::Part;
     type SentState =
-        <NewRenoRecoveryFactory<V> as LendCongestion<Duration, TestPeers<'p>>>::SentState;
+        <NewRenoRecoveryFactory<V> as LendCongestion<Duration, TestPeers<'p, K>>>::SentState;
     type LossState =
-        <NewRenoRecoveryFactory<V> as LendCongestion<Duration, TestPeers<'p>>>::LossState;
+        <NewRenoRecoveryFactory<V> as LendCongestion<Duration, TestPeers<'p, K>>>::LossState;
     type Access<'a>
-        = <NewRenoRecoveryFactory<V> as LendCongestion<Duration, TestPeers<'p>>>::Access<'a>
+        = <NewRenoRecoveryFactory<V> as LendCongestion<Duration, TestPeers<'p, K>>>::Access<'a>
     where
         Self: 'a,
-        TestPeers<'p>: 'a;
+        TestPeers<'p, K>: 'a;
 
     fn lend<'a>(
         &'a mut self,
         this: &'a mut Self::Part,
-        others: &'a TestPeers<'p>,
+        others: &'a TestPeers<'p, K>,
     ) -> Self::Access<'a> {
         let mut peers = Vec::new();
         others.each(|key, _, _| {
-            let NodeKey::Recovery(SoleLogicalPath, peer) = key else {
+            let NodeKey::Recovery(_, peer) = key else {
                 panic!("congestion peers are recovery nodes");
             };
             peers.push(peer.clone());
@@ -719,3 +719,7 @@ mod close_roles;
 #[cfg(feature = "test-util")]
 #[path = "driver_recovery/link_admission.rs"]
 mod link_admission;
+
+#[cfg(feature = "test-util")]
+#[path = "driver_recovery/send_recovery.rs"]
+mod send_recovery;
