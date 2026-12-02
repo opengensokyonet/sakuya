@@ -57,9 +57,6 @@ macro_rules! __v1_connection_components {
                 recovery_peer_limits => [RecoveryPeerLimitsOperation, RecoveryPeerLimitsLoan, RecoveryPeerLimitsFields]
                 ack_range_limit => [AckRangeLimitOperation, AckRangeLimitLoan, AckRangeLimitFields]
                 close_reason => [CloseReasonOperation, CloseReasonLoan, CloseReasonFields]
-                handle_state => [HandleStateOperation, HandleStateLoan, HandleStateFields] {
-                    ref close_reason: <$row as $crate::v1::ConnectionRootSlots>::close_reason,
-                }
                 immediate_close_policy => [ImmediateClosePolicyOperation, ImmediateClosePolicyLoan, ImmediateClosePolicyFields]
                 close_request => [CloseRequestOperation, CloseRequestLoan, CloseRequestFields]
                 datagram_acceptance => [DatagramAcceptanceOperation, DatagramAcceptanceLoan, DatagramAcceptanceFields]
@@ -98,22 +95,6 @@ macro_rules! __v1_connection_components {
                 events => [ConnectionEventsOperation, ConnectionEventsLoan, ConnectionEventsFields] {
                     ref clock: ::nitori_driver::need::LentClock<$clock>,
                 }
-            ]
-        }
-    };
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        (established, $owner:ty, $kind:ty, $row:ty, $view:ty, $root_row:ty)
-    ) => {
-        $crate::__v1_connection_components! {
-            @declare [$($callback)+] [$($state)*]
-            [$owner; $kind; $row; $view; EstablishedSlots]
-            [
-                established_lifecycle => [EstablishedLifecycleOperation, EstablishedLifecycleLoan, EstablishedLifecycleFields] {
-                    mut parent.handle_state: <$root_row as $crate::v1::ConnectionRootSlots>::handle_state,
-                    ref parent.close_reason: <$root_row as $crate::v1::ConnectionRootSlots>::close_reason,
-                }
-                // The stream set publishes intent changes while ending.
             ]
         }
     };

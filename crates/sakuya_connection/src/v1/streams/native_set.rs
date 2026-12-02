@@ -41,6 +41,7 @@ use super::{
 };
 
 mod end;
+mod loans;
 #[doc(hidden)]
 pub use crate::v1::send_planning::core_driver::WakeLinkPlanners;
 
@@ -53,10 +54,8 @@ mod send;
 use peer_reset_support::{PeerResetReaderLoan, ReadersOf, ReadingOf, read_peer_reset_support};
 pub(in crate::v1) use position::AckDelayExponentOffset;
 pub use position::StreamSetPositions;
-pub use receive::{
-    StreamFramePhases, StreamFrameTarget, receive_stream_reset, receive_stream_reset_fields,
-};
-pub use refresh::{RefreshStreamSetFromPeer, RefreshStreamSetPlans};
+pub use receive::receive_stream_reset_fields;
+pub use refresh::RefreshStreamSetFromPeer;
 pub(in crate::v1) use send::supply_stream_frame;
 
 /// The established layer's stream set, with positions for peer limits and send intents.
@@ -143,13 +142,6 @@ type Intake<T, P> = <StreamSetFamilyOf<T> as ComponentPublishing<
     SendTypes<T, P>,
     StreamIntent<SendParametersOf<T>>,
 >>::Intake;
-type Inputs<T, P> = ::nitori_driver::nitori_hetero::List![
-    Ref<LocalTransportParameters<Part>>,
-    Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-    Ref<StreamSetConfig<StreamSetConfigOf<T>>>,
-    Ref<ConnectionEventSink<EventsOf<T, P>>>,
-    Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
-];
 
 impl<T, P, O, L, Peer: 'static, Intent: 'static> Build<O, L, kind::Established<T, P>>
     for DriverStreamSet<StreamsOf<T, P>, Peer, Intent>
@@ -182,7 +174,13 @@ where
             Intake = Intake<T, P>,
         >,
 {
-    type BuildNeeds = Inputs<T, P>;
+    type BuildNeeds = ::nitori_driver::nitori_hetero::List![
+        Ref<LocalTransportParameters<Part>>,
+        Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+        Ref<StreamSetConfig<StreamSetConfigOf<T>>>,
+        Ref<ConnectionEventSink<EventsOf<T, P>>>,
+        Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+    ];
 
     fn build<I: Pos>(
         _: &mut (),

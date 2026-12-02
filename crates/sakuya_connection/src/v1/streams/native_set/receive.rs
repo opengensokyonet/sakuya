@@ -17,52 +17,6 @@ use crate::{
 
 use super::{DriverStreamSetOf, StreamSetPositions};
 
-/// The selected established layer and the root's send publisher.
-#[doc(hidden)]
-pub struct StreamFrameTarget<'a, S, P> {
-    pub set: Option<&'a mut S>,
-    pub publisher: &'a mut SendStrategyPublisher<P>,
-}
-
-/// Short-borrow the frame target, then run the composition's ordered reactions.
-#[doc(hidden)]
-pub trait StreamFramePhases<S, P> {
-    fn stream_frame<R>(&mut self, f: impl FnOnce(StreamFrameTarget<'_, S, P>) -> R) -> R;
-    fn send_intents_changed(&mut self);
-}
-
-/// Deliver an extension's reset frame. A missing established layer gives
-/// `None`; the receiving part decides what this means for that frame.
-pub fn receive_stream_reset<T, P>(
-    phases: &mut impl StreamFramePhases<DriverStreamSetOf<T, P>, PublisherOf<T, P>>,
-    frame: <StreamResetsOfParts<P> as StreamResets>::ResetFrame,
-) -> Option<Result<(), StreamSetFrameErrorOf<StreamResetsOfParts<P>>>>
-where
-    T: Choices,
-    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
-            CloseCauseOf<T, P>,
-            SendTypes<T, P>,
-            StreamResetsOfParts<P>,
-            SendParameters = SendParametersOf<T>,
-        > + 'static,
-{
-    let (received, changed) = phases.stream_frame(|target| {
-        Some(receive_stream_reset_fields::<T, P>(
-            target.set?,
-            target.publisher,
-            frame,
-        ))
-    })?;
-    if changed {
-        phases.send_intents_changed();
-    }
-    Some(received)
-}
-
 /// Apply a reset using the named established stream set and root publisher.
 /// The result includes whether the publisher's reaction should run after this borrow.
 #[doc(hidden)]

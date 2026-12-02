@@ -47,7 +47,6 @@ macro_rules! bind_v1_plans {
         );
         sakuya_connection::__v1_bind_recovery_loss_phases!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_early_data_reactions!($driver, $choices, $protocol);
-        sakuya_connection::__v1_bind_established_notices!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_recovery_feedback!(
             $driver,
             $choices,
@@ -92,9 +91,10 @@ macro_rules! bind_v1_plans {
             $protocol,
             DisableActiveMigration,
             ReceiveBatch,
-            ReceiveLoan<'_>
+            ReceiveLoan;
+            frames [ReceiveV1FrameDispatch]
         );
-        sakuya_connection::__v1_bind_frame_crypto_operations!($choices, $protocol);
+        sakuya_connection::__v1_bind_frame_crypto_operations!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_frame_operations!(
             $driver, $choices, $protocol;
             ack acknowledge_v1,
@@ -161,12 +161,13 @@ macro_rules! bind_v1_plans {
             one_rtt,
             FirePreviousKeyDiscarded
         );
+        sakuya_connection::__v1_bind_handle_lifecycle!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_stream_set_end!(
             $driver,
             $choices,
             $protocol,
             StreamSetOperation,
-            FireEstablishedSendIntentsChanged
+            FireEstablishedSendIntentsChanged,
         );
         sakuya_connection::__v1_bind_ack_timer!(
             AckObligationsOperation,

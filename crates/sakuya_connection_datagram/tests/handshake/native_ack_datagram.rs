@@ -36,6 +36,7 @@ use sakuya_wire_v1::{
     transport_parameters::TransportParameterSlots,
 };
 
+use super::super::native_feedback::ReceiveBatch;
 use super::*;
 
 type Summary = FeedbackSummaryOf<ServerChoices, ProtocolParts>;
@@ -255,8 +256,7 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
         .unwrap();
     advance_to(ms(15));
     let outcome = driver
-        .operate_named()
-        .receive_packet(&path, |mut phases| {
+        .run_scoped::<Path, ReceiveBatch, _>(&path, |mut phases| {
             receive_packet::<ServerChoices, ProtocolParts, _, _>(&mut phases, packet, |_| true)
         })
         .unwrap()

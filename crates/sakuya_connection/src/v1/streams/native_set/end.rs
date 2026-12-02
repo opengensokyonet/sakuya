@@ -1,137 +1,108 @@
 //! Run the ending stream set and its ordered notifications in one driver batch.
 
-/// Bind the established stream set and run its SendIntentsChanged shares after the local loan.
+/// Lends the ending stream set, then publishes any change after the local loan.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_stream_set_end {
-    ($q:ty, $choices:ty, $parts:ty, $plan:ident, $fire:ty) => {
+    ($q:ty, $choices:ty, $parts:ty, $plan:ident, $fire:ty $(,)?) => {
         struct $plan;
+        struct WakeEstablishedPlanners;
 
-        impl
-            ::nitori_driver::call::BindComponent<
-                $q,
-                $crate::kind::Established<$choices, $parts>,
-                $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
-                $crate::v1::streams::native_set::DriverStreamSetOf<$choices, $parts>,
-            > for $plan
-        {
-            fn bind<R>(
-                mut root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    $crate::kind::Connection<$choices, $parts>,
-                    $crate::kind::Established<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(
-                    ::nitori_driver::component::ComponentView<
-                        'a,
-                        $crate::v1::streams::native_set::DriverStreamSetOf<$choices, $parts>,
-                        $crate::v1::streams::native_set::EndStreamSetNeeds<
-                            $crate::v1::CloseCauseOf<$choices, $parts>,
-                            $crate::v1::send_planning::PublisherOf<$choices, $parts>,
-                        >,
-                        ::nitori_driver::need::EmptyPos,
-                    >,
-                ) -> R,
-            ) -> ::core::option::Option<R> {
-                use ::nitori_driver::{
-                    component::ComponentView,
-                    driver::{OperationView, ScopedOperation},
-                };
-                type Established = $crate::kind::Established<$choices, $parts>;
-                let mut changed = false;
-                let result = {
-                    let view =
-                        <$q as OperationView<Established>>::view(root.reborrow(), at, context)?;
-                    f(ComponentView {
-                        state: view.stream_set,
-                        needs: $crate::v1::streams::native_set::EndStreamSetFields {
-                            record: &*view.parent.close_reason,
-                            publisher: view.parent.send_strategy_publisher,
-                            changed: &mut changed,
-                        },
+        $crate::__v1_bind_stream_inputs! { $q, $choices, $parts;
+            EndStreamSetInputs on Layer: [List![
+                Mut<DriverStreamSetOf<Choices, Protocol>>,
+                Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
+                Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>,
+            ]];
+            EndPlannerInputs on Layer: [Under<
+                HandshakeConfirmation, Mut<DriverLinkPathPlannerOf<Choices, Protocol>>
+            >];
+        }
+
+        const _: () = {
+            use ::nitori_driver::{
+                call::{BindComponent, BindLoan, ContextOf, RootMut},
+                component::ComponentView,
+                driver::{PlanDepth, ScopedOperation},
+                need::{EmptyPos, Mut, Ref},
+                nitori_hetero::{List, list_pat},
+                structure::KeyAddress,
+            };
+            use $crate::v1::{
+                CloseCauseOf,
+                close::CloseReasonRecord,
+                operations::PlannerFields,
+                send_planning::{DriverLinkPathPlannerOf, PublisherOf, SendStrategyPublisher},
+                streams::native_set::{DriverStreamSetOf, EndStreamSetFields, EndStreamSetNeeds},
+            };
+            type Q = $q;
+            type Root = $crate::kind::Connection<$choices, $parts>;
+            type Layer = $crate::kind::Established<$choices, $parts>;
+            type Owner = $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>;
+            type Set = DriverStreamSetOf<$choices, $parts>;
+            type Record = CloseReasonRecord<CloseCauseOf<$choices, $parts>>;
+            type Publisher = SendStrategyPublisher<PublisherOf<$choices, $parts>>;
+
+            impl PlanDepth<Q, Layer> for WakeEstablishedPlanners {
+                const DEPTH: usize = 0;
+            }
+
+            impl BindLoan<Q, Layer, PlannerFields<$choices, $parts>> for WakeEstablishedPlanners {
+                fn bind<R>(
+                    root: RootMut<'_, Q>,
+                    at: &KeyAddress<Root, Layer>,
+                    context: &mut ContextOf<Q>,
+                    f: impl for<'a> FnOnce(Vec<&'a mut DriverLinkPathPlannerOf<$choices, $parts>>) -> R,
+                ) -> Option<R> {
+                    EndPlannerInputs::bind(root, at, context, |mut planners| {
+                        f(planners.iter_mut().map(|(_, planner)| &mut **planner).collect())
                     })
-                };
-                if changed {
-                    // The ending established node remains attached until this callback returns.
-                    <$fire as ScopedOperation<$q, Established>>::lend(
-                        root,
+                }
+            }
+
+            impl BindComponent<Q, Layer, Owner, Set> for $plan {
+                fn bind<R>(
+                    mut root: RootMut<'_, Q>,
+                    at: &KeyAddress<Root, Layer>,
+                    context: &mut ContextOf<Q>,
+                    f: impl for<'a> FnOnce(
+                        ComponentView<
+                            'a,
+                            Set,
+                            EndStreamSetNeeds<CloseCauseOf<$choices, $parts>, PublisherOf<$choices, $parts>>,
+                            EmptyPos,
+                        >,
+                    ) -> R,
+                ) -> Option<R> {
+                    let mut changed = false;
+                    let result = <EndStreamSetInputs as BindLoan<
+                        Q,
+                        Layer,
+                        List![Mut<Set>, Ref<Record>, Mut<Publisher>,],
+                    >>::bind(
+                        root.reborrow(),
                         at,
                         context,
-                        |mut firing| firing.fire(()),
-                    )
-                    .flatten()
-                    .expect("the ending stream set must lend its send-intent reaction");
-                }
-                Some(result)
-            }
-        }
-    };
-}
-
-/// Declare the planner loan and the complete SendIntentsChanged runner on Established.
-///
-/// List the reaction providers in composition order. The v1 provider is
-/// `[__v1_stream_set_end_reactions](Choices, Parts, PlannerPlan)`.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_stream_set_end_reactions {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty, $planners:ident, $fire:ident, $firing:ident,
-            shares { $($shares:tt)* })
-    ) => {
-        impl ::nitori_driver::call::BindLoan<
-            $q, $crate::kind::Established<$choices, $parts>,
-            <$crate::v1::streams::native_set::WakeLinkPlanners<$choices, $parts> as
-                ::nitori_driver::react::Reaction<$crate::v1::component_events::SendIntentsChanged>
-            >::Needs,
-        > for $planners {
-            fn bind<R>(
-                root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    $crate::kind::Connection<$choices, $parts>,
-                    $crate::kind::Established<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(::std::vec::Vec<&'a mut
-                    $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>
-                >) -> R,
-            ) -> ::core::option::Option<R> {
-                <Self as ::nitori_driver::driver::ScopedOperation<
-                    $q, $crate::kind::Established<$choices, $parts>,
-                >>::lend(root, at, context, f)
-            }
-        }
-
-        $($callback)+! {
-            $($state)* => [
-                scoped [$planners] [::std::vec::Vec<&'a mut
-                    $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>
-                >] on [$crate::kind::Established<$choices, $parts>] {
-                    |root, _at, _context| {
-                        use ::nitori_driver::driver::child_storage;
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        type Over = $crate::kind::LinkPath<$choices, $parts>;
-                        Some(child_storage::<Root, Path, _, _>(root.into_parts()).iter_mut()
-                            .flat_map(|(_, path)| child_storage::<Path, Over, _, _>(path).iter_mut()
-                                .map(|(_, link)| &mut link.data.planner))
-                            .collect())
+                        |list_pat![state, record, publisher]| {
+                            f(ComponentView {
+                                state,
+                                needs: EndStreamSetFields {
+                                    record, publisher, changed: &mut changed,
+                                },
+                            })
+                        },
+                    )?;
+                    if changed {
+                        // The ending layer is still attached while its notifications run.
+                        <$fire as ScopedOperation<Q, Layer>>::lend(
+                            root, at, context, |mut firing| firing.fire(()),
+                        )
+                        .flatten()
+                        .expect("the ending stream set can lend its send-intent reaction");
                     }
+                    Some(result)
                 }
-                reaction [$fire] [$firing] point [$crate::v1::component_events::SendIntentsChanged]
-                    on [$crate::kind::Established<$choices, $parts>] from_scoped shares {
-                        $($shares)*
-                    }
-            ]
-        }
-    };
-    (reactions [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty, $planners:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                [$crate::v1::streams::native_set::WakeLinkPlanners<$choices, $parts>] with [$planners]
-            ]
-        }
+            }
+        };
     };
 }

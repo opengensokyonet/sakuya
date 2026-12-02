@@ -26,6 +26,7 @@ use crate::{
 
 use super::driver::live_spaces;
 
+/// The maximum number of ACK ranges retained in a receive journal.
 #[derive(Numbered)]
 pub struct AckRangeLimit(pub MaxAckRanges);
 

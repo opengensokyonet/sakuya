@@ -47,64 +47,83 @@ macro_rules! datagram_established {
             $($state)* => [
                 build child [BuildEstablished] on [Layer] {
                     |root, _at, start, args, context| {
-                        use nitori_driver::{
-                            call::PartsOf, component::{Build, part_args}, driver::OperationView,
-                            need::EmptyPos, structure::KeyAddress,
-                        };
-                        use sakuya_connection::part::DriverPart;
-                        use sakuya_wire::parts::list_pat;
-
-                        type ComposedParts = PartsOf<$driver>;
-                        type V1Owner = DriverPart<v1::Part, $choices, $parts>;
-                        type DatagramOwner = DriverPart<datagram::Part, $choices, $parts>;
-                        let parent = <$driver as OperationView<Root>>::view(root, &KeyAddress::here(), context)?;
+                        let mut root = root;
                         datagram_established!(@build $order, {
-                            let established = <<
-                                V1Row<Layer> as v1::EstablishedSlots
-                            >::established_lifecycle as Build<V1Owner, ComposedParts, Layer>>::build::<EmptyPos>(
-                                start,
-                                part_args::<V1Owner, ComposedParts>(args).expect("v1 part is declared"),
-                                args,
-                                list![parent.handle_state],
-                            );
-                            let stream_set: <V1Row<Layer> as v1::EstablishedSlots>::stream_set =
-                                v1::streams::native_set::build_stream_set::<$choices, $parts, _, _>(
-                                    parent.local_transport_parameters,
-                                    parent.peer_transport_parameters,
-                                    parent.stream_set_config,
-                                    parent.events,
-                                    parent.send_strategy,
-                                    |slots| v1::streams::native_set::peer_reset_support::read_peer_reset_support::<$driver, _, _>(slots),
-                                );
-                            (established, stream_set)
-                        }, parent, start, args, ComposedParts, DatagramOwner, $choices, $parts)
+                            sakuya_connection::__v1_build_established_values!(
+                                $driver, $choices, $parts, V1Row<Layer>;
+                                root.reborrow(), start, args, context
+                            )?
+                        }, {
+                            datagram_established!(@queues $driver, $choices, $parts; root.reborrow(), start, args, context)?
+                        })
                     }
                 }
             ]
         }
     };
-    (@build First, $v1:block, $parent:ident, $start:ident, $args:ident, $all:ty, $owner:ty, $choices:ty, $parts:ty) => {{
+    (@build First, $v1:block, $datagram:block) => {{
         let (established, streams) = $v1;
-        let queues = datagram_established!(@queues $parent, $start, $args, $all, $owner, $choices, $parts);
+        let queues = $datagram;
         Some(LayerStorage::from_fields(established, streams, queues))
     }};
-    (@build Second, $v1:block, $parent:ident, $start:ident, $args:ident, $all:ty, $owner:ty, $choices:ty, $parts:ty) => {{
-        let queues = datagram_established!(@queues $parent, $start, $args, $all, $owner, $choices, $parts);
+    (@build Second, $v1:block, $datagram:block) => {{
+        let queues = $datagram;
         let (established, streams) = $v1;
         Some(LayerStorage::from_fields(queues, established, streams))
     }};
-    (@queues $parent:ident, $start:ident, $args:ident, $all:ty, $owner:ty, $choices:ty, $parts:ty) => {{
-        let list_pat![queues] =
-            <datagram::driver::BuildDatagramQueues<$choices, $parts> as Build<$owner, $all, Layer>>::build::<EmptyPos>(
-                $start,
-                part_args::<$owner, $all>($args).expect("DATAGRAM part is declared"),
-                $args,
-                list![
-                    &*$parent.peer_transport_parameters, &*$parent.datagram_queues_config, &*$parent.events,
-                    &mut *$parent.send_strategy
-                ],
+    (@queues $driver:ty, $choices:ty, $parts:ty; $root:expr, $start:expr, $args:expr, $context:expr) => {{
+        use nitori_driver::{
+            call::{BindLoan, PartsOf},
+            component::{Build, part_args},
+            need::{EmptyPos, Mut, Ref},
+            nitori_hetero::{List, list_pat},
+            structure::KeyAddress,
+        };
+        use sakuya_connection::{
+            part::DriverPart,
+            v1::{
+                EventsOf,
+                events::ConnectionEventSink,
+                parameters::PeerTransportParameters,
+                send_planning::{SendStrategyCore, SendStrategyOf},
+            },
+        };
+        use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
+
+        type Q = $driver;
+        type DatagramOwner = DriverPart<datagram::Part, $choices, $parts>;
+        type DriverParts = PartsOf<Q>;
+        struct BuildDatagramInputs;
+        nitori_driver::__migration_lend! {
+            tree {
+                [BuildDatagramInputs] on [Root] needs [List![
+                    Ref<PeerTransportParameters<TransportParameterSlots<$parts>>>,
+                    Ref<datagram::DatagramQueuesConfig<datagram::DatagramQueuesConfigOf<$choices>>>,
+                    Ref<ConnectionEventSink<EventsOf<$choices, $parts>>>,
+                    Mut<SendStrategyCore<SendStrategyOf<$choices, $parts>>>,
+                ]];
+                layout {
+                    impl for Q: Root, nitori_driver::call::ClockOf<Q>, sakuya_connection::kind::ConnectionPriority;
+                    parts [DriverPart<v1::Part, $choices, $parts>, DatagramOwner];
+                    views { RootView for Root; }
+                }
+                fields [DriverPart<v1::Part, $choices, $parts>: [Root: [
+                    peer_transport_parameters: PeerTransportParameters<TransportParameterSlots<$parts>>,
+                    events: ConnectionEventSink<EventsOf<$choices, $parts>>,
+                    send_strategy: SendStrategyCore<SendStrategyOf<$choices, $parts>>,
+                ]], DatagramOwner: [Root: [
+                    datagram_queues_config: datagram::DatagramQueuesConfig<datagram::DatagramQueuesConfigOf<$choices>>,
+                ]]];
+            }
+        }
+        let own = part_args::<DatagramOwner, DriverParts>($args).expect("DATAGRAM part is declared");
+        BuildDatagramInputs::bind($root, &KeyAddress::here(), $context, |inputs| {
+            let list_pat![queues] = <datagram::driver::BuildDatagramQueues<$choices, $parts> as
+                Build<DatagramOwner, DriverParts, Layer>>::build::<EmptyPos>(
+                $start, own, $args, inputs,
             );
-        queues
+            queues
+        })
     }};
 }
 
@@ -124,17 +143,11 @@ macro_rules! datagram_protocol_operations {
     (@operations [$($callback:tt)+] [$($state:tt)*] [$q:ty, $choices:ty, $parts:ty] [$($peer:tt)*]) => {
         $($callback)+! {
             $($state)* => [
-                scoped dispatch_frames [ReceiveFrameDispatch] [ReceiveFrameDispatchLoan<'a>] on [Path] {
-                    phases { v1 => [ReceiveV1FrameDispatch], datagram => [ReceiveDatagramFrame] }
-                }
                 scoped return_feedback [V1FeedbackDispatch] [V1FeedbackDispatchLoan<'a>] on [Path] {
                     phases { v1 => [V1FrameFeedbackBatch], datagram => [ReturnDatagramFeedback] }
                 }
                 scoped [V1EarlyFeedbackDispatch] [V1EarlyFeedbackDispatchLoan<'a>] on [Path] {
                     phases { v1 => [V1EarlyFeedbackBatch] }
-                }
-                scoped [RefreshPeerStreams] [RefreshPeerStreamsLoan<'a>] on [Root] {
-                    phases { notify => [FireSendIntentsChanged] }
                 }
                 reaction [FirePeerTransportParametersKnown] [PeerParametersKnownFiring]
                     point [v1::component_events::PeerTransportParametersKnown]
@@ -193,58 +206,24 @@ macro_rules! bind_datagram_dispatch {
             sakuya_connection::share::LinkPathIdentifierOf<$choices, $parts>,
         >;
         type NativeFrameResult = Result<(), sakuya_connection::error::ConnectionErrorOf<$parts>>;
-        type FrameReceiver<O> = nitori_driver::capability::ContributionOf<
-            O, sakuya_connection::dispatch::FrameReceivers, $q,
-        >;
         type NativeFrameRun = <$parts as sakuya_wire_v1::frame::set::FrameSet>::Run<Bytes>;
+        sakuya_connection::__v1_bind_frame_dispatch!(
+            $q, $choices, $parts; ReceiveFrameDispatch, ReceiveFrameDispatchLoan
+        );
+        sakuya_connection::__v1_bind_core_receive_branch!(
+            $q, $choices, $parts; V1ReceiveBranch, ReceiveFrameDispatchLoan
+        );
+        datagram::__datagram_bind_receive_branch!(
+            $q, $choices, $parts, DatagramPosition; DatagramReceiveBranch, ReceiveFrameDispatchLoan
+        );
+        const _: fn() = v1::receive::dispatch_driver::check_frame_contributions::<
+            $q,
+            protocol_branch_order!($order;
+                v1::dispatch::frames_driver::ReceiveV1Frames<$choices, $parts, $q>,
+                datagram::driver::ReceiveDatagram<$choices, $parts, DatagramPosition>, ()
+            ),
+        >;
 
-        pub(super) struct V1ReceiveBranch;
-        impl nitori_driver::capability::BranchOwner for V1ReceiveBranch {
-            type Part = v1::Part;
-        }
-
-        pub(super) struct DatagramReceiveBranch;
-        impl nitori_driver::capability::BranchOwner for DatagramReceiveBranch {
-            type Part = datagram::Part;
-        }
-
-        impl<'packet> nitori_driver::capability::DispatchBranch<
-            ReceiveFrameDispatchLoan<'_>, sakuya_wire_v1::frame::FrameRun<Bytes>,
-            (&'packet NativeFrameFacts, bool), NativeFrameResult,
-        > for V1ReceiveBranch {
-            fn run(
-                loan: &mut ReceiveFrameDispatchLoan<'_>, frame: sakuya_wire_v1::frame::FrameRun<Bytes>,
-                arg: (&'packet NativeFrameFacts, bool),
-            ) -> NativeFrameResult {
-                type Plan = <$q as v1::dispatch::frames_driver::V1FramePlans<$choices, $parts>>::Plan;
-                // Both borrows address the same live logical path as the dispatch.
-                loan.v1(|view| {
-                    <Plan as nitori_driver::driver::ScopedOperation<$q, Path>>::lend(
-                        view.root, &view.path, view.context, |fields| {
-                            nitori_driver::driver::ShortContribution::<
-                                sakuya_connection::dispatch::FrameReceivers, FrameReceiver<V1Owner>,
-                            >::HANDLE.dispatch(fields, frame, arg)
-                        },
-                    ).expect("the logical path has its v1 frame fields")
-                })
-            }
-        }
-        impl<'packet> nitori_driver::capability::DispatchBranch<
-            ReceiveFrameDispatchLoan<'_>, sakuya_wire_datagram::DatagramFrame<Bytes>,
-            (&'packet NativeFrameFacts, bool), NativeFrameResult,
-        > for DatagramReceiveBranch {
-            fn run(
-                loan: &mut ReceiveFrameDispatchLoan<'_>, frame: sakuya_wire_datagram::DatagramFrame<Bytes>,
-                arg: (&'packet NativeFrameFacts, bool),
-            ) -> NativeFrameResult {
-                // The frame dispatch already holds an operation on this live logical path.
-                loan.datagram(|fields| {
-                    nitori_driver::driver::ShortContribution::<
-                        sakuya_connection::dispatch::FrameReceivers, FrameReceiver<DatagramOwner>,
-                    >::HANDLE.dispatch(fields, frame, arg)
-                })
-            }
-        }
         impl v1::receive::dispatch_driver::ReceiveFramePlans<$choices, $parts> for $q {
             type Needs = nitori_driver::driver::ScopedNeed<$q, Path, ReceiveFrameDispatch>;
             type Branches = protocol_branch_order!($order; V1ReceiveBranch, DatagramReceiveBranch);

@@ -39,7 +39,6 @@ macro_rules! bind_native_datagram {
         bind_datagram_send!($driver, $choices, $parts, $v1_row);
         sakuya_connection::__v1_bind_recovery_loss_phases!($driver, $choices, $parts);
         sakuya_connection::__v1_bind_early_data_reactions!($driver, $choices, $parts);
-        sakuya_connection::__v1_bind_established_notices!($driver, $choices, $parts);
         sakuya_connection::__v1_bind_recovery_feedback!(
             $driver,
             $choices,
@@ -81,9 +80,10 @@ macro_rules! bind_native_datagram {
             $parts,
             DisableActiveMigration,
             ReceiveBatch,
-            ReceiveLoan<'_>
+            ReceiveLoan;
+            frames [ReceiveFrameDispatch]
         );
-        sakuya_connection::__v1_bind_frame_crypto_operations!($choices, $parts);
+        sakuya_connection::__v1_bind_frame_crypto_operations!($driver, $choices, $parts);
         sakuya_connection::__v1_bind_path_validation_frames!(
             $driver,
             $choices,
@@ -145,12 +145,13 @@ macro_rules! bind_native_datagram {
             one_rtt,
             FirePreviousKeyDiscarded
         );
+        sakuya_connection::__v1_bind_handle_lifecycle!($driver, $choices, $parts);
         sakuya_connection::__v1_bind_stream_set_end!(
             $driver,
             $choices,
             $parts,
             StreamSetOperation,
-            FireEstablishedSendIntentsChanged
+            FireEstablishedSendIntentsChanged,
         );
         sakuya_connection::__v1_bind_ack_timer!(
             AckObligationsOperation,

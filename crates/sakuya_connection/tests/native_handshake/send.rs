@@ -8,7 +8,7 @@ use std::{
 
 use super::{ClientChoices as SendClient, ClientDriver as SendChoices, protected_initial};
 use sakuya_test_support::connection_driver::{
-    ClientLogicalPathView, ClientRecoveryView, ClientRootView, ClosingPathPlan,
+    ClientLogicalPathView, ClientRecoveryView, ClientRootView, ClosingPathPlan, ReceiveBatch,
 };
 
 use super::common::{self, Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
@@ -358,8 +358,7 @@ fn the_native_send_call_writes_the_planned_ack_and_crypto_in_one_initial() {
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     let packet = protected_initial::initial_packet(&TestLink(link), Role::Server, false);
     let received = driver
-        .operate_named()
-        .receive_packet(&path, |mut phases| {
+        .run_scoped::<Path, ReceiveBatch, _>(&path, |mut phases| {
             receive_packet::<SendClient, Parts, In<0>, In<0>>(&mut phases, packet, |_| true)
         })
         .unwrap()

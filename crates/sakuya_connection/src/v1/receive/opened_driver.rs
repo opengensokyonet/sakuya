@@ -2,7 +2,6 @@
 
 use core::time::Duration;
 
-use nitori_driver::need::{Mut, Ref};
 use nitori_hetero::sum::Alternative;
 
 use crate::{
@@ -17,7 +16,6 @@ use crate::{
         key_phase::KeyPhaseNumbers,
         key_update::check_peer_update,
         keys::OneRttKeys,
-        recovery::timeout_driver::RecoveryPeerLimits,
         state_choices::StateMakerChoices,
     },
 };
@@ -59,18 +57,6 @@ pub fn report_packet<T, P>(
 /// The receive generations selected by the choices' packet protection backend.
 #[doc(hidden)]
 pub type ReceiveKeys<T> = OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>;
-
-/// The root key state and the peer delay used when notifying a promotion.
-#[doc(hidden)]
-pub type PromoteReceiveKey<T> =
-    ::nitori_driver::nitori_hetero::List![Mut<ReceiveKeys<T>>, Ref<RecoveryPeerLimits>,];
-
-/// The fields to report a successful key change after checking the peer.
-#[doc(hidden)]
-pub type ReportReceiveKey<T, P> = ::nitori_driver::nitori_hetero::List![
-    Mut<AeadUsage>,
-    Mut<ConnectionEventSink<EventsOf<T, P>>>,
-];
 
 /// The independent phases needed before dispatching a packet's frames.
 #[doc(hidden)]

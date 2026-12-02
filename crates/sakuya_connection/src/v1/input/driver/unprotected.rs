@@ -238,7 +238,6 @@ macro_rules! __v1_bind_receive_retry_recovery {
             RetryRecoveryInputs on Path: [List![
                 Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
                 Under<KeyPhaseNumbers, List![
-                    OwnAddress<KeyAddress<Root, Recovery>>,
                     Mut<RecoveryRtt<RttOf<Choices, Protocol>>>,
                     Mut<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>,
                     Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
@@ -248,6 +247,38 @@ macro_rules! __v1_bind_receive_retry_recovery {
                 ]>,
             ]];
         }
+        /// Sequential Retry work on the receiving logical path.
+        #[doc(hidden)]
+        pub struct ReceiveRetryRecovery;
+
+        impl ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LogicalPath<$choices, $parts>>
+            for ReceiveRetryRecovery
+        {
+            type View<'a> = $loan<'a>;
+
+            fn lend<R>(
+                mut root: ::nitori_driver::call::RootMut<'_, $q>,
+                at: &::nitori_driver::structure::KeyAddress<
+                    $crate::kind::Connection<$choices, $parts>, $crate::kind::LogicalPath<$choices, $parts>,
+                >,
+                context: &mut ::nitori_driver::call::ContextOf<$q>,
+                run: impl for<'a> FnOnce(Self::View<'a>) -> R,
+            ) -> Option<R> {
+                use ::nitori_driver::driver::ScopedOperation;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                let path = <ReadReceivePathKey as ScopedOperation<$q, Path>>::lend(
+                    root.reborrow(), at, context, |key| key,
+                )?;
+                Some(run($loan { root, path, context }))
+            }
+        }
+
+        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::LogicalPath<$choices, $parts>>
+            for ReceiveRetryRecovery
+        {
+            const DEPTH: usize = 0;
+        }
+
         /// Short borrow used to restart recovery after Retry in the selected path.
         pub struct $loan<'a> {
             root: ::nitori_driver::call::RootMut<'a, $q>,
@@ -265,7 +296,6 @@ macro_rules! __v1_bind_receive_retry_recovery {
                 let at = KeyAddress::<Root, Root>::child::<Path, _>(self.path.clone());
                 Plan::lend(self.root.reborrow(), &at, self.context, f)
             }
-
 
             fn recovery(&self, over: &$crate::clock::LinkIdOf<$choices>) -> ::nitori_driver::structure::KeyAddress<
                 $crate::kind::Connection<$choices,$parts>,$crate::kind::Recovery<$choices,$parts>> {
@@ -291,18 +321,10 @@ macro_rules! __v1_bind_receive_retry_recovery {
                 run: impl FnOnce(::nitori_driver::need::View<'_,
                     $crate::v1::recovery::retry_driver::RecoveryState<$choices,$parts>,::nitori_driver::need::EmptyPos>) -> R,
             ) -> Option<R> {
-                use ::nitori_driver::{driver::child_key_step, nitori_hetero::{list, list_pat}};
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
+                use ::nitori_driver::nitori_hetero::{list, list_pat};
                 self.lend::<RetryRecoveryInputs, _>(|list_pat![factory, mut rows]| {
-                    rows.iter_mut().find_map(|(_, list_pat![address, rtt, congestion, pmtu, flight, detection, pto, ecn])| {
-                        let path = child_key_step::<Root, Path, _>(address.route())?;
-                        let link = child_key_step::<Path, Link, _>(path.below)?;
-                        (link.key == over).then_some((rtt, congestion, pmtu, flight, detection, pto, ecn))
-                    }).map(|(rtt, congestion, pmtu, flight, detection, pto, ecn)| {
-                        run(list![factory, rtt, congestion, pmtu, flight, detection, pto, ecn])
-                    })
+                    let list_pat![rtt, congestion, pmtu, flight, detection, pto, ecn] = rows.get_mut(over)?;
+                    Some(run(list![factory, rtt, congestion, pmtu, flight, detection, pto, ecn]))
                 }).flatten()
             }
             $crate::__v1_bind_receive_retry_recovery!(@method $q,$choices,$parts,loss_time,$loss,peer:$crate::v1::recovery::projection::RecoveryPeerLimits);
@@ -317,35 +339,12 @@ macro_rules! __v1_bind_receive_retry_recovery {
     (@payload $value:ident) => { $value };
     (@method $q:ty,$choices:ty,$parts:ty,$method:ident,$runner:ty $(,$arg:ident:$ty:ty)?) => {
         fn $method(&mut self, over: &$crate::clock::LinkIdOf<$choices> $(,$arg:$ty)?) {
-            // The address comes from recoveries captured in this same Retry batch.
+            // Recovery was just reset on this link in the same Retry batch.
             let at = self.recovery(over);
             <$runner as ::nitori_driver::driver::ScopedOperation<$q,$crate::kind::Recovery<$choices,$parts>>>::lend(
                 self.root.reborrow(),&at,self.context,|mut run| run.fire($crate::__v1_bind_receive_retry_recovery!(@payload $($arg)?)),
             ).flatten().expect(concat!("the Retry recovery must lend its ", stringify!($method), " reaction"));
         }
-    };
-}
-
-/// Lend a Retry's recovery restart from its current logical path.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_receive_retry_recovery {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($choices:ty, $parts:ty, $loan:ident)
-    ) => {
-        $($callback)+! { $($state)* => [
-            scoped [ReceiveRetryRecovery] [$loan<'a>]
-                on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    use ::nitori_driver::driver::child_key_step;
-                    type Root = $crate::kind::Connection<$choices, $parts>;
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let path = child_key_step::<Root, Path, _>(at.route())?.key.clone();
-                    Some($loan { root, path, context })
-                }
-            }
-        ] }
     };
 }
 

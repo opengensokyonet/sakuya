@@ -23,7 +23,9 @@ macro_rules! __v1_bind_path_inputs {
                 role::LinkPathRole,
                 share::PathKey,
                 v1::{
-                    CloseCauseOf, EventsOf, MakerChoices, Part as V1, Side,
+                    CloseCauseOf, CryptoReceiveBufferOf, CryptoSendBufferOf, EventsOf, MakerChoices,
+                    Part as V1, Side,
+                    aead_usage::AeadUsage,
                     amplification::AntiAmplification,
                     close::CloseReasonRecord,
                     common_choices::V1Choices,
@@ -33,6 +35,7 @@ macro_rules! __v1_bind_path_inputs {
                         ConnectionIdsOf, InitialDestinationConnectionIds, LocalConnectionIdUsedByPeer,
                         PeerHandshakeConnectionId,
                     },
+                    crypto::{CryptoReceiver, send::CryptoSender},
                     ecn::LinkPathEcnState,
                     events::ConnectionEventSink,
                     input::LogicalPathInput,
@@ -43,20 +46,22 @@ macro_rules! __v1_bind_path_inputs {
                     loss_detection::RecoveryLossDetection,
                     migration::rules::{ConnectionMigrationOf, LinkPathMigrationOf},
                     operations::{
-                        ConnectionRecoveryFactory, LossTimer, PathAckObligations, PathReceiveJournals,
+                        AckRangeLimit, ConnectionRecoveryFactory, LossTimer, PathAckObligations, PathReceiveJournals,
                         PathResetSignal, RecoveryCongestion, RecoveryPmtu, RecoveryRtt, RecoveryThresholds,
                     },
                     parameters::{LocalTransportParameters, PeerTransportParameters},
                     path_validation::PathValidationOf,
+                    path_response::PendingPathResponse,
                     pto::ProbeTimeout,
                     recovery::{
                         CongestionPartOf, LinkPathCongestionState, PmtuOf, RecoveryFactoryOf,
                         RecoveryPeerLimits, RttOf, projection::{CongestionTimer, FeedbackJournals as PathSendJournalsOf},
                     },
                     send::PendingProbePings,
-                    send_planning::DriverLinkPathPlannerOf,
+                    send_planning::{DriverLinkPathPlannerOf, PublisherOf, SendStrategyPublisher},
                     spaces::PacketNumbers,
                     state_choices::{AckObligationOf, StateMakerChoices, StateSide},
+                    streams::native_set::DriverStreamSetOf,
                     zero_rtt_rejection::ZeroRttRejection,
                 },
             };
@@ -65,6 +70,7 @@ macro_rules! __v1_bind_path_inputs {
             type Choices = $choices;
             type Protocol = $parts;
             type Root = $crate::kind::Connection<Choices, Protocol>;
+            type Established = $crate::kind::Established<Choices, Protocol>;
             type Entry = $crate::kind::LinkEntry<Choices, Protocol>;
             type Path = $crate::kind::LogicalPath<Choices, Protocol>;
             type Link = $crate::kind::LinkPath<Choices, Protocol>;
@@ -88,6 +94,7 @@ macro_rules! __v1_bind_path_inputs {
                             parts [V1Owner, TimerPart];
                             views {
                                 RootView for Root;
+                                EstablishedView for Established under Root;
                                 EntryView for Entry under Root key LinkIdOf<Choices>;
                                 PathView for Path under Root key PathKey<Protocol>;
                                 LinkView for Link under Path key LinkIdOf<Choices>;
@@ -109,6 +116,8 @@ macro_rules! __v1_bind_path_inputs {
                                 recovery_factory: ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>,
                                 recovery_thresholds: RecoveryThresholds,
                                 idle_timeout: IdleTimeout<InstantOf<Choices>>,
+                                aead_usage: AeadUsage,
+                                ack_range_limit: AckRangeLimit,
                                 initial_keys: InitialKeys<Crypto>,
                                 handshake_keys: HandshakeKeys<Crypto>,
                                 own_zero_rtt_keys: OwnZeroRttKeysOf<Choices>,
@@ -119,6 +128,12 @@ macro_rules! __v1_bind_path_inputs {
                                 packet_protection: PacketProtectionBackend<Crypto>,
                                 side_state: <SideChoice as Side>::Own,
                                 new_tokens: <SideChoice as StateSide>::NewTokens,
+                                crypto_receiver: CryptoReceiver<CryptoReceiveBufferOf<Choices>>,
+                                crypto_sender: CryptoSender<CryptoSendBufferOf<Choices>>,
+                                send_strategy_publisher: SendStrategyPublisher<PublisherOf<Choices, Protocol>>,
+                            ],
+                            Established: [
+                                stream_set: DriverStreamSetOf<Choices, Protocol>,
                             ],
                             Entry: [
                                 link_clone: LinkClone<Transport>,
@@ -142,6 +157,7 @@ macro_rules! __v1_bind_path_inputs {
                                 migration: LinkPathMigrationOf<Choices>,
                                 local_connection_id_used_by_peer: LocalConnectionIdUsedByPeer,
                                 path_validation: PathValidationOf<Choices>,
+                                pending_path_response: PendingPathResponse,
                                 planner: DriverLinkPathPlannerOf<Choices, Protocol>,
                                 pending_probe_pings: PendingProbePings,
                             ],

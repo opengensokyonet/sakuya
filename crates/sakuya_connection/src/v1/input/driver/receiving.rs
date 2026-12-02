@@ -548,84 +548,63 @@ macro_rules! __v1_bind_receive_root_reactions {
     };
 }
 
-/// Compose the short receive borrows into the plan selected by the call.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_receive_path_batch {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        (
-            $choices:ty, $parts:ty, $plan:ident, $loan:ident;
-            frames [$frames:ty], migration [$migration:ty], address [$address:ty],
-            admission [$admission:ty], retry_feedback [$retry_feedback:ty],
-            retry_recovery [$retry_recovery:ty], retry_received [$retry_received:ty],
-            generation_changed [$generation:ty], initial_discarded [$initial_discarded:ty],
-            crypto_output_changed [$crypto_output:ty],
-            initial_installed [$initial_installed:ty], send_keys_changed [$send_keys:ty]
-        )
-    ) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped receive_packet [$plan] [$loan<'a>] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    phases {
-                        reset_signal => [ReadReceiveReset],
-                        reset_has_paths => [HasReceiveResetPaths],
-                        queue => [BorrowReceiveQueue],
-                        poll_queue => [PollReceiveQueue],
-                        judge_candidate => [JudgeReceiveQueueCandidate],
-                        closing => [ReceiveClosing],
-                        close_written => [ReadReceiveClosed],
-                        events => [BorrowReceiveEvents],
-                        clock_read => [ReadReceiveClock],
-                        link_role_read => [ReadReceiveLinkRole],
-                        path_key_read => [ReadReceivePathKey],
-                        open_packet => [BorrowIncomingPacketOpening],
-                        read_journal => [ReadIncomingPacketJournal],
-                        retire_early => [BeginReceiveEarlyRetirement],
-                        learn_peer => [BorrowIncomingPeerId],
-                        destinations_changed => [FireDestinationConnectionIdsChanged],
-                        check_address => [$address],
-                        key_phases => [BorrowPacketKeyPhases],
-                        receive_generation => [BorrowReceiveGeneration],
-                        generation_changed => [$generation],
-                        generation_events => [BorrowReceiveGenerationEvents],
-                        frames => [$frames],
-                        record_packet => [RecordIncomingPacket],
-                        ack_changed => [FireAckPendingChanged],
-                        borrow_idle => [BorrowReceiveIdle],
-                        idle_changed => [NotifyReceiveIdle],
-                        discard_initial => [DiscardReceivedInitial],
-                        initial_discarded => [$initial_discarded],
-                        crypto_output_changed => [$crypto_output],
-                        account_link => [AccountReceivedLink],
-                        closing_datagram => [ClosingPathPlan],
-                        migration => [$migration],
-                        admission => [$admission],
-                        validate_unprotected_fields => [ValidateReceiveUnprotected],
-                        retry_journals => [BorrowRetryJournals],
-                        retry_feedback => [$retry_feedback],
-                        retry_decision => [DecideReceiveRetry],
-                        retry_install => [InstallReceiveRetry],
-                        retry_recovery => [$retry_recovery],
-                        initial_installed => [$initial_installed],
-                        announce_retry => [$retry_received],
-                        send_keys_changed => [$send_keys],
-                    }
-                }
-            ]
-        }
-    };
-}
-
 /// Select the receive plan for the composition and bind each of its phases.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_receive_path {
-    ($q:ty, $choices:ty, $parts:ty, $disable_active_migration:ty, $plan:ty, $loan:ty) => {
+    (
+        $q:ty, $choices:ty, $parts:ty, $disable_active_migration:ty, $plan:ident, $loan:ident;
+        frames [$frames:ty]
+    ) => {
+        // Packets can skip phases, and successive frames can borrow the same fields again.
+        $crate::__v1_bind_receive_path! { @batch $q, $choices, $parts; $plan, $loan;
+            reset_signal => [ReadReceiveReset],
+            reset_has_paths => [HasReceiveResetPaths],
+            queue => [BorrowReceiveQueue],
+            poll_queue => [PollReceiveQueue],
+            judge_candidate => [JudgeReceiveQueueCandidate],
+            closing => [ReceiveClosing],
+            close_written => [ReadReceiveClosed],
+            events => [BorrowReceiveEvents],
+            clock_read => [ReadReceiveClock],
+            link_role_read => [ReadReceiveLinkRole],
+            path_key_read => [ReadReceivePathKey],
+            open_packet => [BorrowIncomingPacketOpening],
+            read_journal => [ReadIncomingPacketJournal],
+            retire_early => [BeginReceiveEarlyRetirement],
+            learn_peer => [BorrowIncomingPeerId],
+            destinations_changed => [FireDestinationConnectionIdsChanged],
+            check_address => [CheckReceiveAddress],
+            key_phases => [BorrowPacketKeyPhases],
+            receive_generation => [BorrowReceiveGeneration],
+            generation_changed => [NotifyReceiveGeneration],
+            generation_events => [BorrowReceiveGenerationEvents],
+            frames => [$frames],
+            record_packet => [RecordIncomingPacket],
+            ack_changed => [FireAckPendingChanged],
+            borrow_idle => [BorrowReceiveIdle],
+            idle_changed => [NotifyReceiveIdle],
+            discard_initial => [DiscardReceivedInitial],
+            initial_discarded => [NotifyReceiveInitialDiscarded],
+            crypto_output_changed => [NotifyReceiveCryptoOutput],
+            account_link => [AccountReceivedLink],
+            closing_datagram => [ClosingPathPlan],
+            migration => [ReceiveMigration],
+            admission => [AdmitReceiveLink],
+            validate_unprotected_fields => [ValidateReceiveUnprotected],
+            retry_journals => [BorrowRetryJournals],
+            retry_feedback => [V1FeedbackDispatch],
+            retry_decision => [DecideReceiveRetry],
+            retry_install => [InstallReceiveRetry],
+            retry_recovery => [ReceiveRetryRecovery],
+            initial_installed => [NotifyReceiveInitialInstalled],
+            announce_retry => [NotifyReceiveRetry],
+            send_keys_changed => [NotifyReceiveSendKeys],
+        }
         $crate::__v1_receive_link_accounting!($q, $choices, $parts);
-        $crate::__v1_bind_receive_queue!($loan, $q, $choices, $parts);
-        $crate::__v1_bind_receive_packet!($loan, $q, $choices, $parts);
-        $crate::__v1_bind_receive_retry!($loan, $q, $choices, $parts);
+        $crate::__v1_bind_receive_queue!($loan<'_>, $q, $choices, $parts);
+        $crate::__v1_bind_receive_packet!($loan<'_>, $q, $choices, $parts);
+        $crate::__v1_bind_receive_retry!($loan<'_>, $q, $choices, $parts);
 
         impl $crate::v1::input::driver::ReceivePathPlans<$choices, $parts, $disable_active_migration>
             for $q
@@ -633,7 +612,7 @@ macro_rules! __v1_bind_receive_path {
             type Plan = $plan;
         }
 
-        impl $crate::v1::input::driver::ReceivePathPhases<$choices, $parts> for $loan {
+        impl $crate::v1::input::driver::ReceivePathPhases<$choices, $parts> for $loan<'_> {
             fn receive_now(&mut self) -> $crate::clock::InstantOf<$choices> {
                 self.clock_read(|clock| clock.now())
             }
@@ -709,5 +688,48 @@ macro_rules! __v1_bind_receive_path {
                 }));
             }
         }
+    };
+    (@batch $q:ty, $choices:ty, $parts:ty; $plan:ident, $loan:ident;
+        $($name:ident => [$phase:ty]),+ $(,)?
+    ) => {
+        $crate::__v1_bind_frame_dispatch!(@scope $q, $choices, $parts; [] $plan, $loan);
+
+        impl $loan<'_> {
+            $(
+                #[doc = concat!("Runs the `", stringify!($name), "` phase with a short loan.")]
+                pub fn $name<R>(
+                    &mut self,
+                    run: impl for<'a> FnOnce(<$phase as ::nitori_driver::driver::ScopedOperation<
+                        $q, $crate::kind::LogicalPath<$choices, $parts>,
+                    >>::View<'a>) -> R,
+                ) -> R {
+                    use ::nitori_driver::driver::{ScopedOperation, expect_live_plan};
+                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                    let result = <$phase as ScopedOperation<$q, Path>>::lend(
+                        self.root.reborrow(), &self.path, self.context, run,
+                    );
+                    expect_live_plan::<Path, $phase, _>(result, "receive batch")
+                }
+            )+
+        }
+
+        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::LogicalPath<$choices, $parts>>
+            for $plan
+        {
+            const DEPTH: usize = {
+                use ::nitori_driver::driver::PlanDepth;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                let deepest = 0;
+                $(
+                    let depth = <$phase as PlanDepth<$q, Path>>::DEPTH;
+                    let deepest = if depth > deepest { depth } else { deepest };
+                )+
+                deepest + 1
+            };
+        }
+
+        const _: usize = <$plan as ::nitori_driver::driver::PlanDepth<
+            $q, $crate::kind::LogicalPath<$choices, $parts>,
+        >>::DEPTH;
     };
 }

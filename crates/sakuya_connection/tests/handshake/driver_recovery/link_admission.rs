@@ -79,8 +79,7 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
     };
     let request = |driver: &mut Driver<DriverChoices>| {
         driver
-            .operate_named()
-            .receive_packet(&path, |mut phases| {
+            .run_scoped::<Path, views::ReceiveBatch, _>(&path, |mut phases| {
                 use sakuya_connection::v1::input::driver::ReceivePathPhases;
                 phases.request_link_path(TestLink(candidate.clone()), scid, ms(0))
             })

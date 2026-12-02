@@ -188,102 +188,33 @@ where
     })
 }
 
-/// Fields that a packet may borrow separately from its reactions.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_receive_packet_fields {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty, $root_row:ty, $path_row:ty)
-    ) => {
-        $($callback)+! { $($state)* => [
-            scoped [BorrowIncomingPacketOpening] [::nitori_driver::need::View<'a,
-                $crate::v1::receive::packet_driver::OpenPacketNeeds<$choices>, ::nitori_driver::need::EmptyPos,
-            >] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(::nitori_driver::nitori_hetero::list![
-                        &*view.parent.initial_keys,
-                        &*view.parent.handshake_keys,
-                        &*view.parent.keys,
-                        &*view.parent.own_zero_rtt_keys,
-                        &*view.receive_journals,
-                        &*view.key_phase_numbers,
-                        &*view.parent.peer_handshake_connection_id,
-                        view.parent.aead_usage,
-                    ])
-                }
-            }
-            scoped [ReadIncomingPacketJournal] [&'a <$path_row as $crate::v1::LogicalPathSlots>::receive_journals]
-                on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(&*view.receive_journals)
-                }
-            }
-            scoped [BorrowIncomingPeerId] [::nitori_driver::need::View<'a,
-                $crate::v1::receive::packet_driver::NotePeerConnectionId<$choices>, ::nitori_driver::need::EmptyPos,
-            >] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(::nitori_driver::nitori_hetero::list![
-                        view.parent.peer_handshake_connection_id, view.connection_ids,
-                    ])
-                }
-            }
-            scoped [BorrowPacketKeyPhases] [&'a mut <$path_row as $crate::v1::LogicalPathSlots>::key_phase_numbers]
-                on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(view.key_phase_numbers)
-                }
-            }
-            scoped [BorrowReceiveGeneration] [::nitori_driver::need::View<'a,
-                $crate::v1::receive::opened_driver::PromoteReceiveKey<$choices>, ::nitori_driver::need::EmptyPos,
-            >] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(::nitori_driver::nitori_hetero::list![view.parent.keys, &*view.parent.recovery_peer_limits])
-                }
-            }
-            scoped [BorrowReceiveGenerationEvents] [::nitori_driver::need::View<'a,
-                $crate::v1::receive::opened_driver::ReportReceiveKey<$choices, $parts>,
-                ::nitori_driver::need::EmptyPos,
-            >] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(::nitori_driver::nitori_hetero::list![view.parent.aead_usage, view.parent.events])
-                }
-            }
-            scoped [RecordIncomingPacket] [::nitori_driver::need::View<'a,
-                $crate::v1::receive::record_driver::JournalNeeds<$choices>, ::nitori_driver::need::EmptyPos,
-            >] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(::nitori_driver::nitori_hetero::list![
-                        view.receive_journals,
-                        &*view.parent.ack_range_limit,
-                        view.ack_obligations,
-                        ::nitori_driver::nitori_hetero::list![view.parent.timers, view.wakers.ack_obligations],
-                    ])
-                }
-            }
-        ] }
-    };
-}
-
 /// Bind the packet steps to the fields and reactions of the declared receive plan.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_receive_packet {
     ($loan:ty, $q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            BorrowIncomingPacketOpening on Path: [List![
+                Ref<InitialKeys<Crypto>>, Ref<HandshakeKeys<Crypto>>,
+                Ref<OneRttKeys<Crypto, InstantOf<Choices>>>, Ref<OwnZeroRttKeysOf<Choices>>,
+                Ref<PathReceiveJournals<InstantOf<Choices>>>, Ref<KeyPhaseNumbers>,
+                Ref<PeerHandshakeConnectionId>, Mut<AeadUsage>,
+            ]];
+            ReadIncomingPacketJournal on Path: [Ref<PathReceiveJournals<InstantOf<Choices>>>];
+            BorrowIncomingPeerId on Path: [List![Mut<PeerHandshakeConnectionId>, Mut<ConnectionIdsOf<Choices>>]];
+            BorrowPacketKeyPhases on Path: [Mut<KeyPhaseNumbers>];
+            BorrowReceiveGeneration on Path: [List![Mut<OneRttKeys<Crypto, InstantOf<Choices>>>, Ref<RecoveryPeerLimits>]];
+            BorrowReceiveGenerationEvents on Path: [List![Mut<AeadUsage>, Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>]];
+            RecordIncomingPacket on Path: [List![
+                Mut<PathReceiveJournals<InstantOf<Choices>>>, Ref<AckRangeLimit>, Mut<PathAckObligationsOf<Choices>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<PathAckObligationsOf<Choices>>,
+            ]];
+            DiscardReceivedInitial on Path: [List![
+                Mut<InitialKeys<Crypto>>, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
+            ]];
+        }
         $crate::__v1_bind_early_retirement!($q, $choices, $parts; BeginReceiveEarlyRetirement on Path);
 
         impl $crate::v1::receive::opened_driver::ReceiveKeyPhases<$choices, $parts> for $loan {
@@ -430,9 +361,12 @@ macro_rules! __v1_bind_receive_packet {
                 admission: ::sakuya_recovery_v1::receive_journals::Admission,
                 facts: &$crate::dispatch::PacketFacts,
             ) -> $crate::v1::receive::record_driver::RecordedPacket {
-                self.record_packet(|inputs| $crate::v1::receive::record_driver::record_packet::<
-                    $choices, ::nitori_driver::need::EmptyPos,
-                >(inputs, packet, admission, facts))
+                use ::nitori_driver::nitori_hetero::{list, list_pat};
+                self.record_packet(|list_pat![journals, max_ranges, acks, timers, waker]| {
+                    $crate::v1::receive::record_driver::record_packet::<$choices, ::nitori_driver::need::EmptyPos>(
+                        list![journals, max_ranges, acks, list![timers, waker]], packet, admission, facts,
+                    )
+                })
             }
 
             fn ack_pending_changed(&mut self) {
@@ -464,32 +398,6 @@ macro_rules! __v1_bind_receive_packet {
                 }
             }
         }
-    };
-}
-
-/// Borrow the root's Initial discard fields.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_receive_key_fields {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty, $root_row:ty)
-    ) => {
-        $($callback)+! { $($state)* => [
-            scoped [DiscardReceivedInitial] [::nitori_driver::nitori_hetero::List![
-                &'a mut <$root_row as $crate::v1::ConnectionRootSlots>::initial_keys,
-                &'a mut <$root_row as $crate::v1::ConnectionRootSlots>::crypto_sender,
-                &'a mut <$root_row as $crate::v1::ConnectionRootSlots>::events,
-            ]] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(::nitori_driver::nitori_hetero::list![
-                        view.parent.initial_keys, view.parent.crypto_sender, view.parent.events,
-                    ])
-                }
-            }
-        ] }
     };
 }
 

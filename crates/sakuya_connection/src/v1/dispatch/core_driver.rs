@@ -28,9 +28,15 @@ use super::{immediate_close, receive_crypto_bytes};
 /// The CRYPTO fields and the recovery policy reached by an arriving frame.
 #[doc(hidden)]
 pub trait ReceiveCryptoPhases<T: Choices, P: LogicalPathKeys> {
-    fn input(&mut self) -> &mut crate::v1::crypto::CryptoReceiver<CryptoReceiveBufferOf<T>>;
+    fn with_input<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::v1::crypto::CryptoReceiver<CryptoReceiveBufferOf<T>>) -> R,
+    ) -> R;
     fn answer_duplicate_initial(&mut self, path: &LinkPathIdentifierOf<T, P>) -> bool;
-    fn output(&mut self) -> &mut crate::v1::crypto::send::CryptoSender<CryptoSendBufferOf<T>>;
+    fn with_output<R>(
+        &mut self,
+        f: impl FnOnce(&mut crate::v1::crypto::send::CryptoSender<CryptoSendBufferOf<T>>) -> R,
+    ) -> R;
     fn output_changed(&mut self);
 }
 
@@ -45,16 +51,11 @@ where
     T: Choices,
     P: LogicalPathKeys + StreamResetsOf + 'static,
 {
-    let duplicate_initial = receive_crypto_bytes(
-        needs.input(),
-        <T::Side as CommonSide>::ROLE,
-        packet.level(),
-        frame,
-    )?;
+    let duplicate_initial = needs.with_input(|input| {
+        receive_crypto_bytes(input, <T::Side as CommonSide>::ROLE, packet.level(), frame)
+    })?;
     if duplicate_initial && needs.answer_duplicate_initial(packet.link_path()) {
-        needs
-            .output()
-            .lost(CryptoLevel::Initial, VarInt::ZERO, usize::MAX);
+        needs.with_output(|output| output.lost(CryptoLevel::Initial, VarInt::ZERO, usize::MAX));
         needs.output_changed();
     }
     Ok(())
@@ -93,98 +94,148 @@ pub fn receive_new_token<T: Choices>(
     <T::Side as Side>::on_new_token(own, frame.into_token());
 }
 
-/// Runs the matching recovery's duplicate-Initial policy in tree order.
-#[doc(hidden)]
-pub fn answer_duplicate_initial<T, P>(
-    factory: &mut crate::v1::recovery::projection::ConnectionRecoveryFactory<
-        crate::v1::recovery::RecoveryFactoryOf<T, P>,
-    >,
-    path: &LinkPathIdentifierOf<T, P>,
-    members: &mut [crate::v1::recovery::projection::RecoveryMember<'_, T, P>],
-) -> bool
-where
-    T: Choices,
-    P: LogicalPathKeys,
-    crate::v1::recovery::RecoveryFactoryOf<T, P>:
-        for<'a> sakuya_recovery_v1::factory::LendCongestion<
-                InstantOf<T>,
-                crate::v1::recovery::OthersOf<'a, T, P>,
-                Part = crate::v1::recovery::CongestionPartOf<T, P>,
-            >,
-{
-    use crate::v1::recovery::congestion_driver::lend_congestion;
-    use sakuya_recovery_v1::pto::PtoPolicy;
-
-    let mut answer = false;
-    for index in 0..members.len() {
-        let nitori_driver::nitori_hetero::list_pat![key, link, _, _] = &members[index];
-        if P::link_path_identifier(key, link) == *path {
-            let (key, link) = (key.clone(), link.clone());
-            answer = lend_congestion::<T, P, _>(factory, &key, &link, members, |mut access| {
-                access.on_duplicate_initial_crypto()
-            });
-        }
-    }
-    answer
-}
-
-/// Declares the receive-side CRYPTO projection at a logical path.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_frame_crypto_operations {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [ReceiveV1Crypto] [ReceiveV1CryptoLoan<'a>]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] {
-                        phases { changed => [NotifyReceiveCryptoOutput], }
-                    }
-            ]
-        }
-    };
-}
-
 /// Binds CRYPTO and the named recovery policy to the frame receive plan.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_frame_crypto_operations {
-    ($choices:ty, $parts:ty) => {
+    ($q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_frame_dispatch!($q, $choices, $parts; ReceiveV1Crypto, ReceiveV1CryptoLoan);
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            ReceiveFrameCryptoInput on Path: [Mut<CryptoReceiver<CryptoReceiveBufferOf<Choices>>>];
+            ReceiveFrameCryptoOutput on Path: [Mut<CryptoSender<CryptoSendBufferOf<Choices>>>];
+            ReceiveFrameCryptoRecoveries on Path: [Under<HandshakeConfirmation, List![
+                OwnAddress<KeyAddress<Root, Recovery>>, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
+            ]>];
+            AnswerDuplicateInitial on Recovery: [List![
+                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
+                Under<HandshakeConfirmation, List![
+                    Mut<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>,
+                    Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
+                    OwnAddress<KeyAddress<Root, Recovery>>,
+                ]>,
+            ]];
+        }
+
+        impl ReceiveV1CryptoLoan<'_> {
+            fn lend_path<Plan, R>(
+                &mut self,
+                run: impl for<'a> FnOnce(Plan::View<'a>) -> R,
+            ) -> R
+            where
+                Plan: ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LogicalPath<$choices, $parts>>,
+            {
+                use ::nitori_driver::driver::expect_live_plan;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                let result = Plan::lend(self.root.reborrow(), &self.path, self.context, run);
+                expect_live_plan::<Path, Plan, _>(result, "CRYPTO frame")
+            }
+
+            fn recovery_keys(
+                at: &::nitori_driver::structure::KeyAddress<
+                    $crate::kind::Connection<$choices, $parts>,
+                    $crate::kind::Recovery<$choices, $parts>,
+                >,
+            ) -> (
+                &$crate::share::PathKey<$parts>,
+                &$crate::clock::LinkIdOf<$choices>,
+            ) {
+                use ::nitori_driver::driver::child_key_step;
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                type Link = $crate::kind::LinkPath<$choices, $parts>;
+                let path = child_key_step::<Root, Path, _>(at.route())
+                    .expect("a recovery belongs to a path");
+                let link = child_key_step::<Path, Link, _>(path.below)
+                    .expect("a recovery belongs to a link path");
+                (path.key, link.key)
+            }
+        }
+
         impl $crate::v1::dispatch::core_driver::ReceiveCryptoPhases<$choices, $parts>
-            for ReceiveV1CryptoLoan<'_> {
-            fn input(&mut self) -> &mut $crate::v1::crypto::CryptoReceiver<
-                $crate::v1::CryptoReceiveBufferOf<$choices>,
-            > {
-                &mut self.root.data_mut().crypto_receiver
+            for ReceiveV1CryptoLoan<'_>
+        {
+            fn with_input<R>(
+                &mut self,
+                f: impl FnOnce(
+                    &mut $crate::v1::crypto::CryptoReceiver<
+                        $crate::v1::CryptoReceiveBufferOf<$choices>,
+                    >,
+                ) -> R,
+            ) -> R {
+                self.lend_path::<ReceiveFrameCryptoInput, _>(f)
             }
 
-            fn answer_duplicate_initial(&mut self, id: &$crate::share::LinkPathIdentifierOf<$choices, $parts>) -> bool {
-                use ::nitori_driver::{nitori_hetero::{list, list_pat}};
-                let root = self.root.reborrow().into_parts();
-                let list_pat![_, _, paths] = root.children.into_mut();
-                let mut members = Vec::new();
-                for (key, path) in paths.iter_mut() {
-                    let list_pat![links] = path.children.into_mut();
-                    for (over, link) in links.iter_mut() {
-                        let list_pat![recovery] = link.children.into_mut();
-                        if let Some(recovery) = recovery.as_mut() {
-                            members.push(list![key.clone(), over.clone(), &mut recovery.data.congestion, &recovery.data.rtt]);
+            fn answer_duplicate_initial(
+                &mut self,
+                id: &$crate::share::LinkPathIdentifierOf<$choices, $parts>,
+            ) -> bool {
+                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
+                use ::sakuya_recovery_v1::pto::PtoPolicy;
+                use $crate::{
+                    share::LogicalPathKeys,
+                    v1::recovery::projection::{CongestionPeer, SelectedCongestion},
+                };
+                type Recovery = $crate::kind::Recovery<$choices, $parts>;
+
+                let address = self.lend_path::<ReceiveFrameCryptoRecoveries, _>(|members| {
+                    members.iter().find_map(|(_, list_pat![at, _])| {
+                        let (path, link) = Self::recovery_keys(at);
+                        (<$parts as LogicalPathKeys>::link_path_identifier(path, link) == *id)
+                            .then(|| at.clone())
+                    })
+                });
+                let Some(address) = address else {
+                    return false;
+                };
+
+                <AnswerDuplicateInitial as ScopedOperation<$q, Recovery>>::lend(
+                    self.root.reborrow(),
+                    &address,
+                    self.context,
+                    |list_pat![factory, mut members]| {
+                        let (mut own, peers) = members.split_own();
+                        let (_, list_pat![current, _, _]) = own
+                            .iter_mut()
+                            .next()
+                            .expect("the selected recovery belongs to the congestion group");
+                        let peers = peers
+                            .iter()
+                            .map(|(_, list_pat![part, rtt, at])| {
+                                let (path, link) = Self::recovery_keys(at);
+                                CongestionPeer {
+                                    path: path.clone(),
+                                    link: link.clone(),
+                                    part,
+                                    rtt,
+                                }
+                            })
+                            .collect();
+                        SelectedCongestion::<$choices, $parts> {
+                            factory,
+                            current,
+                            peers,
                         }
-                    }
-                }
-                $crate::v1::dispatch::core_driver::answer_duplicate_initial::<$choices, $parts>(
-                    &mut root.data.recovery_factory, id, &mut members,
+                        .lend(|mut access| access.on_duplicate_initial_crypto())
+                    },
                 )
+                .unwrap_or(false)
             }
 
-            fn output(&mut self) -> &mut $crate::v1::crypto::send::CryptoSender<
-                $crate::v1::CryptoSendBufferOf<$choices>,
-            > {
-                &mut self.root.data_mut().crypto_sender
+            fn with_output<R>(
+                &mut self,
+                f: impl FnOnce(
+                    &mut $crate::v1::crypto::send::CryptoSender<
+                        $crate::v1::CryptoSendBufferOf<$choices>,
+                    >,
+                ) -> R,
+            ) -> R {
+                self.lend_path::<ReceiveFrameCryptoOutput, _>(f)
             }
 
             fn output_changed(&mut self) {
                 // This notification shares the live connection batch with the CRYPTO write.
-                self.changed(|mut firing| firing.fire(())).expect("the connection must lend its CRYPTO output reaction");
+                self.lend_path::<NotifyReceiveCryptoOutput, _>(|mut firing| firing.fire(()))
+                    .expect("the connection must lend its CRYPTO output reaction");
             }
         }
     };

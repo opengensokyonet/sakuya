@@ -63,7 +63,7 @@ pub type PathInput<T> =
 pub struct WakeValidation<T>(PhantomData<fn() -> T>);
 
 impl<T: Choices> Reaction<PathValidationConcluded> for WakeValidation<T> {
-    type Needs = Mut<PathInput<T>>;
+    type Needs = Mut<LogicalPathInput<T::Link, T::Receiver>>;
 
     fn run<I: Pos>(input: View<'_, Self::Needs, I>, _: ()) {
         if !input.validation_changed {
@@ -221,43 +221,43 @@ wake_for!(KeysDiscarded<ZeroRtt>);
 #[macro_export]
 macro_rules! __v1_wake_held_inputs {
     (operations [$($callback:tt)+] ($($state:tt)*) ($composition:ty, $choices:ty, $parts:ty)) => {
-        impl ::nitori_driver::call::BindLoan<
-            $composition,
-            $crate::kind::Connection<$choices, $parts>,
-            $crate::v1::input::driver::WakeHeldInputsNeed<$choices>,
-        > for WakeHeldInputsPlan {
-            fn bind<R>(
-                root: ::nitori_driver::call::RootMut<'_, $composition>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$composition>,
-                    $crate::kind::Connection<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$composition>,
-                f: impl for<'a> FnOnce(::nitori_driver::need::View<
-                    'a, $crate::v1::input::driver::WakeHeldInputsNeed<$choices>,
-                    ::nitori_driver::need::EmptyPos,
-                >) -> R,
-            ) -> Option<R> {
-                <Self as ::nitori_driver::driver::ScopedOperation<
-                    $composition, $crate::kind::Connection<$choices, $parts>,
-                >>::lend(root, at, context, f)
-            }
+        #[doc(hidden)]
+        pub struct WakeHeldInputsPlan;
+
+        $crate::__v1_bind_path_inputs! { $composition, $choices, $parts;
+            WakeHeldInputQueues on Root: [Under<HandshakeConfirmation, Mut<LogicalPathInput<Transport, Receiver>>>];
         }
+
+        const _: () = {
+            use ::nitori_driver::{
+                call::{BindLoan, ContextOf, RootMut},
+                driver::{PlanDepth, ScopedOperation},
+                structure::KeyAddress,
+            };
+            use $crate::v1::input::driver::{PathInput, WakeHeldInputsNeed};
+            type Q = $composition;
+            type Root = $crate::kind::Connection<$choices, $parts>;
+
+            impl PlanDepth<Q, Root> for WakeHeldInputsPlan {
+                const DEPTH: usize = 0;
+            }
+
+            impl BindLoan<Q, Root, WakeHeldInputsNeed<$choices>> for WakeHeldInputsPlan {
+                fn bind<R>(
+                    root: RootMut<'_, Q>,
+                    at: &KeyAddress<Root, Root>,
+                    context: &mut ContextOf<Q>,
+                    f: impl for<'a> FnOnce(Vec<&'a mut PathInput<$choices>>) -> R,
+                ) -> Option<R> {
+                    <WakeHeldInputQueues as ScopedOperation<Q, Root>>::lend(root, at, context, |mut paths| {
+                        f(paths.iter_mut().map(|(_, input)| &mut **input).collect())
+                    })
+                }
+            }
+        };
 
         $($callback)+! {
             $($state)* => [
-                scoped [WakeHeldInputsPlan] [::nitori_driver::need::View<'a,
-                    $crate::v1::input::driver::WakeHeldInputsNeed<$choices>,
-                    ::nitori_driver::need::EmptyPos,
-                >] on [$crate::kind::Connection<$choices, $parts>] {
-                    |root, _at, _context| {
-                        use ::nitori_driver::driver::child_storage;
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        Some(child_storage::<Root, Path, _, _>(root.into_parts()).iter_mut()
-                            .map(|(_, path)| &mut path.data.path_input).collect())
-                    }
-                }
                 reaction [FireInitialKeysInstalled] [InitialKeysInstalledFiring]
                     point [$crate::v1::component_events::KeysInstalled<$crate::v1::component_events::level::Initial>]
                     on [$crate::kind::Connection<$choices, $parts>] from_scoped {

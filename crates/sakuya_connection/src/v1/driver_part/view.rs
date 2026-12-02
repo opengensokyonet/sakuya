@@ -564,10 +564,12 @@ pub mod operations {
         ObserveDescendantContents, SendIntentsUnfulfilled, UpdatePlannerRole,
     };
     pub use crate::v1::spaces::ack_driver::{PathAckObligations, StartAckTimer};
-    pub use crate::v1::spaces::receive_journals_driver::PathReceiveJournals;
+    pub use crate::v1::spaces::receive_journals_driver::{AckRangeLimit, PathReceiveJournals};
     pub use crate::v1::{
         advancing::{cancel_driver::CancelHandshake, exporter_driver::ReleaseExporter},
-        application_handles::connection::{ExporterOf, driver::UpdateHandleCloseReason},
+        application_handles::connection::{
+            ExporterOf, driver::UpdateHandleCloseReason, established_driver::EstablishedLifecycle,
+        },
         events::driver::ReportCloseReason,
         preferred_address::driver::{
             LearnPreferredAddressId, PreferredAddressLearning, PreferredAddressLearningPhases,

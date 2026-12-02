@@ -10,10 +10,6 @@ macro_rules! __v1_peer_parameter_reactions {
     ) => {
         $($callback)+! {
             $($state)* => [
-                scoped [RefreshPeerStreams] [RefreshPeerStreamsLoan<'a>]
-                    on [$crate::kind::Connection<$choices, $parts>] {
-                        phases { notify => [FireSendIntentsChanged], }
-                    }
                 reaction [FirePeerTransportParametersKnown] [PeerParametersKnownFiring]
                     point [$crate::v1::component_events::PeerTransportParametersKnown]
                     on [$crate::kind::Connection<$choices, $parts>] from_scoped shares {
@@ -42,51 +38,27 @@ macro_rules! __v1_peer_parameter_reactions {
 #[macro_export]
 macro_rules! __v1_bind_peer_parameter_reactions {
     ($q:ty, $choices:ty, $parts:ty) => {
-        impl
-            $crate::v1::streams::native_set::RefreshStreamSetPlans<
-                ::sakuya_wire_v1::transport_parameters::TransportParameterSlots<$parts>,
-                $crate::v1::streams::native_set::DriverStreamSetOf<$choices, $parts>,
-                $crate::v1::send_planning::PublisherOf<$choices, $parts>,
-            > for $q
-        {
-            type Needs = ::nitori_driver::driver::ScopedNeed<
+        $crate::__v1_bind_stream_inputs! { $q, $choices, $parts;
+            RefreshPeerStreams on Root: [SequentialNeeds<List![
+                List![
+                    Ref<PeerTransportParameters<TransportParameterSlots<Protocol>>>,
+                    Under<HandshakeConfirmation, Mut<DriverStreamSetOf<Choices, Protocol>>>,
+                    Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>,
+                ],
+                Under<HandshakeConfirmation, Mut<DriverLinkPathPlannerOf<Choices, Protocol>>>,
+            ]>];
+        }
+        const _: fn() = || {
+            use ::nitori_driver::{driver::check_reactions, nitori_hetero::List};
+            use $crate::v1::{component_events::SendIntentsChanged, operations::WakeLinkPlanners};
+            // The stream refresh runs this runner after releasing its stream-set inputs.
+            check_reactions::<
                 $q,
                 $crate::kind::Connection<$choices, $parts>,
-                RefreshPeerStreams,
-            >;
-
-            fn with_fields<I: ::nitori_driver::need::Pos, R>(
-                loan: &mut ::nitori_driver::need::View<'_, Self::Needs, I>,
-                f: impl FnOnce(
-                    &$crate::v1::parameters::PeerTransportParameters<
-                        ::sakuya_wire_v1::transport_parameters::TransportParameterSlots<$parts>,
-                    >,
-                    Option<
-                        &mut $crate::v1::streams::native_set::DriverStreamSetOf<$choices, $parts>,
-                    >,
-                    &mut $crate::v1::send_planning::SendStrategyPublisher<
-                        $crate::v1::send_planning::PublisherOf<$choices, $parts>,
-                    >,
-                ) -> R,
-            ) -> R {
-                let root = loan.root.reborrow().into_parts();
-                let ::nitori_driver::nitori_hetero::list_pat![established, _, _] =
-                    root.children.into_mut();
-                f(
-                    &root.data.peer_transport_parameters,
-                    established.as_mut().map(|node| &mut node.data.stream_set),
-                    &mut root.data.send_strategy_publisher,
-                )
-            }
-
-            fn send_intents_changed<I: ::nitori_driver::need::Pos>(
-                loan: &mut ::nitori_driver::need::View<'_, Self::Needs, I>,
-            ) {
-                // Peer parameters are being handled on the live root in this batch.
-                loan.notify(|mut run| run.fire(()))
-                    .expect("peer parameters have a root send-intent notification");
-            }
-        }
+                SendIntentsChanged,
+        List![WakeLinkPlanners<$choices, $parts>],
+            >();
+        };
     };
 }
 

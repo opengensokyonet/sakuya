@@ -5,24 +5,34 @@ use sakuya_wire_v1::frame::PATH_DATA_LEN;
 use crate::{
     clock::{InstantOf, LinkIdOf},
     dispatch::DispatchFacts,
-    share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
+    share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::Choices,
 };
 
-/// The path's link keys and the phases that may borrow a selected link.
+/// The link that accepted a response and whether its next challenge is due.
+#[doc(hidden)]
+pub struct AcceptedPathResponse<T: Choices> {
+    /// The link whose challenge was answered.
+    pub link: LinkIdOf<T>,
+    /// Whether validation now needs to send a minimum-size challenge.
+    pub challenge_due: bool,
+}
+
+/// Short loans for selecting a link and processing its validation notices.
 #[doc(hidden)]
 pub trait PathValidationFramePhases<T: Choices, P: LogicalPathKeys> {
-    fn path_key(&self) -> &PathKey<P>;
-    fn link_keys(&mut self) -> Vec<LinkIdOf<T>>;
-    fn echo(&mut self, link: &LinkIdOf<T>, data: [u8; PATH_DATA_LEN]);
+    fn queue_echo(
+        &mut self,
+        data: [u8; PATH_DATA_LEN],
+        received_over: &LinkPathIdentifierOf<T, P>,
+    ) -> Option<LinkIdOf<T>>;
     fn response_pending(&mut self, link: &LinkIdOf<T>);
     fn accept_response(
         &mut self,
-        link: &LinkIdOf<T>,
         data: [u8; PATH_DATA_LEN],
-        here: bool,
+        received_over: &LinkPathIdentifierOf<T, P>,
         at: InstantOf<T>,
-    ) -> Option<bool>;
+    ) -> Option<AcceptedPathResponse<T>>;
     fn validation_timing_changed(&mut self, link: &LinkIdOf<T>);
     fn validate_link(&mut self, link: &LinkIdOf<T>);
     fn validation_concluded(&mut self, link: &LinkIdOf<T>);
@@ -38,11 +48,8 @@ pub fn receive_path_challenge<T, P>(
     T: Choices,
     P: LogicalPathKeys + 'static,
 {
-    for link in needs.link_keys() {
-        if P::link_path_identifier(needs.path_key(), &link) == *packet.link_path() {
-            needs.echo(&link, data);
-            needs.response_pending(&link);
-        }
+    if let Some(link) = needs.queue_echo(data, packet.link_path()) {
+        needs.response_pending(&link);
     }
 }
 
@@ -56,18 +63,18 @@ pub fn receive_path_response<T, P>(
     T: Choices,
     P: LogicalPathKeys + 'static,
 {
-    for link in needs.link_keys() {
-        let here = P::link_path_identifier(needs.path_key(), &link) == *packet.link_path();
-        let Some(due) = needs.accept_response(&link, data, here, packet.at()) else {
-            continue;
-        };
-        needs.validation_timing_changed(&link);
-        needs.validate_link(&link);
-        needs.validation_concluded(&link);
-        if due {
-            needs.challenge_pending(&link);
-        }
+    let Some(AcceptedPathResponse {
+        link,
+        challenge_due,
+    }) = needs.accept_response(data, packet.link_path(), packet.at())
+    else {
         return;
+    };
+    needs.validation_timing_changed(&link);
+    needs.validate_link(&link);
+    needs.validation_concluded(&link);
+    if challenge_due {
+        needs.challenge_pending(&link);
     }
 }
 
@@ -97,13 +104,29 @@ pub fn accept_path_echo<T: Choices>(
 #[macro_export]
 macro_rules! __v1_bind_path_validation_frames {
     ($q:ty, $choices:ty, $parts:ty, $timing:ty, $credit:ty) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            PathChallengeFields on Path: [List![
+                OwnKey<PathKey<Protocol>>, Under<KeyPhaseNumbers, Mut<PendingPathResponse>>,
+            ]];
+            PathResponseFields on Path: [List![
+                OwnKey<PathKey<Protocol>>, Under<KeyPhaseNumbers, Mut<PathValidationOf<Choices>>>,
+            ]];
+            PathResponseCredit on Path: [Under<HandshakeConfirmation, List![
+                Mut<AntiAmplification>, Mut<LinkFacts>,
+            ]>];
+            ConcludedPathInput on Link: [Mut<LogicalPathInput<Transport, Receiver>>];
+        }
+
         /// The phase selected for PATH_CHALLENGE and PATH_RESPONSE.
         pub struct ReceivePathValidationFrames;
 
         /// Each operation borrows its fields at the selected link in this batch.
         pub struct PathValidationFrameLoan<'a> {
             root: ::nitori_driver::call::RootMut<'a, $q>,
-            path: $crate::share::PathKey<$parts>,
+            path: ::nitori_driver::structure::KeyAddress<
+                $crate::kind::Connection<$choices, $parts>,
+                $crate::kind::LogicalPath<$choices, $parts>,
+            >,
             context: &'a mut ::nitori_driver::call::ContextOf<$q>,
         }
 
@@ -144,14 +167,10 @@ macro_rules! __v1_bind_path_validation_frames {
                 context: &mut ::nitori_driver::call::ContextOf<$q>,
                 run: impl for<'a> FnOnce(Self::View<'a>) -> R,
             ) -> Option<R> {
-                use ::nitori_driver::driver::child_key_step;
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
                 ::nitori_driver::structure::resolve_node(&root, at.route())?;
-                let path = child_key_step::<Root, Path, _>(at.route())?.key.clone();
                 Some(run(PathValidationFrameLoan {
                     root,
-                    path,
+                    path: at.clone(),
                     context,
                 }))
             }
@@ -165,12 +184,14 @@ macro_rules! __v1_bind_path_validation_frames {
                 $crate::kind::Connection<$choices, $parts>,
                 $crate::kind::LinkPath<$choices, $parts>,
             > {
-                use ::nitori_driver::structure::KeyAddress;
+                use ::nitori_driver::{driver::child_key_step, structure::KeyAddress};
                 type Root = $crate::kind::Connection<$choices, $parts>;
                 type Path = $crate::kind::LogicalPath<$choices, $parts>;
                 type Link = $crate::kind::LinkPath<$choices, $parts>;
+                let path = child_key_step::<Root, Path, _>(self.path.route())
+                    .expect("the live logical path has a key");
                 KeyAddress::<Root, Root>::below::<Path, _, _>(
-                    self.path.clone(),
+                    path.key.clone(),
                     KeyAddress::<Path, Path>::child::<Link, _>(over.clone()),
                 )
             }
@@ -179,87 +200,58 @@ macro_rules! __v1_bind_path_validation_frames {
         impl $crate::v1::dispatch::path_driver::PathValidationFramePhases<$choices, $parts>
             for PathValidationFrameLoan<'_>
         {
-            fn path_key(&self) -> &$crate::share::PathKey<$parts> {
-                &self.path
-            }
-
-            fn link_keys(&mut self) -> Vec<$crate::clock::LinkIdOf<$choices>> {
-                use ::nitori_driver::driver::child_storage_ref;
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
-                let paths = child_storage_ref::<Root, Path, _, _>(&self.root);
-                paths
-                    .find(&self.path)
-                    .and_then(|handle| paths.get(handle))
-                    .map(|path| {
-                        child_storage_ref::<Path, Link, _, _>(path)
-                            .iter()
-                            .map(|(key, _)| key.clone())
-                            .collect()
-                    })
-                    .unwrap_or_default()
-            }
-
-            fn echo(
+            fn queue_echo(
                 &mut self,
-                over: &$crate::clock::LinkIdOf<$choices>,
                 data: [u8; ::sakuya_wire_v1::frame::PATH_DATA_LEN],
-            ) {
-                use ::nitori_driver::driver::OperationView;
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
-                let at = self.validation_link_at(over);
-                if let Some(view) =
-                    <$q as OperationView<Link>>::view(self.root.reborrow(), &at, self.context)
-                {
-                    $crate::v1::dispatch::path_driver::queue_path_echo(
-                        view.pending_path_response,
-                        data,
-                    );
-                }
+                received_over: &$crate::share::LinkPathIdentifierOf<$choices, $parts>,
+            ) -> Option<$crate::clock::LinkIdOf<$choices>> {
+                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
+                use $crate::{share::LogicalPathKeys, v1::dispatch::path_driver::queue_path_echo};
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                <PathChallengeFields as ScopedOperation<$q, Path>>::lend(
+                    self.root.reborrow(), &self.path, self.context, |list_pat![path, mut rows]| {
+                        let (over, response) = rows.iter_mut().find(|(over, _)| {
+                            <$parts as LogicalPathKeys>::link_path_identifier(&path, *over) == *received_over
+                        })?;
+                        queue_path_echo(response, data);
+                        Some(over.clone())
+                    },
+                ).flatten()
             }
 
             fn response_pending(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
-                use ::nitori_driver::driver::{OperationView, ShortReaction};
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
                 let at = self.validation_link_at(over);
-                if let Some(view) =
-                    <$q as OperationView<Link>>::view(self.root.reborrow(), &at, self.context)
-                {
-                    ShortReaction::<PathResponsePendingChangedReaction>::HANDLE.fire(
-                        PathResponsePendingChangedLoan::from_fields(view.planner),
-                        (),
-                    );
-                }
+                $crate::__v1_bind_path_validation_frames!(@planner
+                    $q, $choices, $parts, self, at; response
+                );
             }
 
             fn accept_response(
                 &mut self,
-                over: &$crate::clock::LinkIdOf<$choices>,
                 data: [u8; ::sakuya_wire_v1::frame::PATH_DATA_LEN],
-                here: bool,
+                received_over: &$crate::share::LinkPathIdentifierOf<$choices, $parts>,
                 at: $crate::clock::InstantOf<$choices>,
-            ) -> Option<bool> {
-                use ::nitori_driver::driver::OperationView;
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
-                let address = self.validation_link_at(over);
-                let view = <$q as OperationView<Link>>::view(
-                    self.root.reborrow(),
-                    &address,
-                    self.context,
-                )?;
-                $crate::v1::dispatch::path_driver::accept_path_echo::<$choices>(
-                    view.path_validation,
-                    data,
-                    here,
-                    at,
-                )
+            ) -> Option<$crate::v1::dispatch::path_driver::AcceptedPathResponse<$choices>> {
+                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
+                use $crate::{
+                    share::LogicalPathKeys,
+                    v1::dispatch::path_driver::{AcceptedPathResponse, accept_path_echo},
+                };
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                <PathResponseFields as ScopedOperation<$q, Path>>::lend(
+                    self.root.reborrow(), &self.path, self.context, |list_pat![path, mut rows]| {
+                        rows.iter_mut().find_map(|(over, validation)| {
+                            let here = <$parts as LogicalPathKeys>::link_path_identifier(&path, over) == *received_over;
+                            let challenge_due = accept_path_echo::<$choices>(validation, data, here, at)?;
+                            Some(AcceptedPathResponse { link: over.clone(), challenge_due })
+                        })
+                    },
+                ).flatten()
             }
 
             fn validation_timing_changed(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
                 use ::nitori_driver::driver::ScopedOperation;
                 type Link = $crate::kind::LinkPath<$choices, $parts>;
-                // The outstanding challenge was just resolved on this live link path.
                 let at = self.validation_link_at(over);
                 <$timing as ScopedOperation<$q, Link>>::lend(
                     self.root.reborrow(),
@@ -273,21 +265,21 @@ macro_rules! __v1_bind_path_validation_frames {
 
             fn validate_link(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
                 use ::nitori_driver::{
-                    driver::{OperationView, ScopedOperation},
+                    driver::ScopedOperation,
+                    nitori_hetero::list_pat,
                     structure::KeyAddress,
                 };
                 type Root = $crate::kind::Connection<$choices, $parts>;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
                 type Entry = $crate::kind::LinkEntry<$choices, $parts>;
-                let at = KeyAddress::<Root, Root>::child::<Entry, _>(over.clone());
-                // The response matched a live link path, which owns an entry with this key.
-                let view =
-                    <$q as OperationView<Entry>>::view(self.root.reborrow(), &at, self.context)
-                        .expect("the responding link path must have a link entry");
-                if $crate::v1::dispatch::path_driver::validate_path_response_link(
-                    view.anti_amplification,
-                    view.link_facts,
-                ) {
-                    // The entry was just borrowed to apply this validation.
+                let changed = <PathResponseCredit as ScopedOperation<$q, Path>>::lend(
+                    self.root.reborrow(), &self.path, self.context, |mut entries| {
+                        let list_pat![credit, facts] = entries.get_mut(over)?;
+                        Some($crate::v1::dispatch::path_driver::validate_path_response_link(credit, facts))
+                    },
+                ).flatten().expect("the responding link path must have a link entry");
+                if changed {
+                    let at = KeyAddress::<Root, Root>::child::<Entry, _>(over.clone());
                     <$credit as ScopedOperation<$q, Entry>>::lend(
                         self.root.reborrow(),
                         &at,
@@ -300,33 +292,82 @@ macro_rules! __v1_bind_path_validation_frames {
             }
 
             fn validation_concluded(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
-                use ::nitori_driver::driver::{OperationView, ShortReaction};
+                use ::nitori_driver::driver::{ScopedOperation, ShortReaction};
                 type Link = $crate::kind::LinkPath<$choices, $parts>;
                 let at = self.validation_link_at(over);
-                if let Some(view) =
-                    <$q as OperationView<Link>>::view(self.root.reborrow(), &at, self.context)
-                {
-                    ShortReaction::<PathValidationConcludedReaction>::HANDLE.fire(
-                        PathValidationConcludedLoan::from_fields(view.parent.path_input),
-                        (),
-                    );
-                }
+                <ConcludedPathInput as ScopedOperation<$q, Link>>::lend(
+                    self.root.reborrow(), &at, self.context, |input| {
+                        ShortReaction::<PathValidationConcludedReaction>::HANDLE.fire(
+                            PathValidationConcludedLoan::from_fields(input), (),
+                        );
+                    },
+                );
             }
 
             fn challenge_pending(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
-                use ::nitori_driver::driver::{OperationView, ShortReaction};
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
                 let at = self.validation_link_at(over);
-                if let Some(view) =
-                    <$q as OperationView<Link>>::view(self.root.reborrow(), &at, self.context)
-                {
-                    ShortReaction::<PathChallengePendingChangedReaction>::HANDLE.fire(
-                        PathChallengePendingChangedLoan::from_fields(view.planner),
-                        (),
-                    );
-                }
+                $crate::__v1_bind_path_validation_frames!(@planner
+                    $q, $choices, $parts, self, at; challenge
+                );
             }
         }
+
+        $crate::__v1_bind_path_validation_frames!(@bind_planner
+            $q, $choices, $parts;
+            [SequentialNeeds<List![Fire<PathResponsePendingChanged>, Fire<PathChallengePendingChanged>]>]
+        );
+    };
+    (@planner $q:ty, $choices:ty, $parts:ty, $loan:ident, $at:ident; $point:ident) => {{
+        use ::nitori_driver::{call::BindLoan, need::{Fire, SequentialNeeds}, nitori_hetero::List};
+        use $crate::v1::component_events::{PathChallengePendingChanged, PathResponsePendingChanged};
+        type Link = $crate::kind::LinkPath<$choices, $parts>;
+        type Needs = SequentialNeeds<List![Fire<PathResponsePendingChanged>, Fire<PathChallengePendingChanged>]>;
+        <NotifyValidationFramePlanner as BindLoan<$q, Link, Needs>>::bind(
+            $loan.root.reborrow(), &$at, $loan.context, |notices| {
+                $crate::__v1_bind_path_validation_frames!(@notify notices; $point);
+            },
+        );
+    }};
+    (@notify $notices:ident; response) => { $notices.next(|mut firing| firing.fire(())) };
+    (@notify $notices:ident; challenge) => { $notices.skip().next(|mut firing| firing.fire(())) };
+    (@bind_planner $q:ty, $choices:ty, $parts:ty; [$($needs:tt)*]) => {
+        struct NotifyValidationFramePlanner;
+        const _: () = {
+            use ::nitori_driver::{need::{Fire, SequentialNeeds}, nitori_hetero::List};
+            use $crate::{
+                clock::LinkIdOf,
+                share::PathKey,
+                v1::{
+                    component_events::{PathChallengePendingChanged, PathResponsePendingChanged},
+                    operations::{WakeLinkPlanner, __nitori_Reaction_WakeLinkPlanner},
+                    send_planning::DriverLinkPathPlannerOf,
+                },
+            };
+            type Q = $q;
+            type Root = $crate::kind::Connection<$choices, $parts>;
+            type Path = $crate::kind::LogicalPath<$choices, $parts>;
+            type Link = $crate::kind::LinkPath<$choices, $parts>;
+            type V1 = $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>;
+            ::nitori_driver::__migration_lend! {
+                tree {
+                    [NotifyValidationFramePlanner] on [Link] needs [$($needs)*];
+                    layout {
+                        impl for Q: Root, ::nitori_driver::call::ClockOf<Q>, $crate::kind::ConnectionPriority;
+                        parts [V1];
+                        views {
+                            RootView for Root;
+                            PathView for Path under Root key PathKey<$parts>;
+                            LinkView for Link under Path key LinkIdOf<$choices>;
+                        }
+                    }
+                    fields [V1: [Link: [planner: DriverLinkPathPlannerOf<$choices, $parts>]]];
+                    reactions [V1: [Link: [
+                        PathResponsePendingChanged => WakeLinkPlanner<$choices, $parts>,
+                        PathChallengePendingChanged => WakeLinkPlanner<$choices, $parts>,
+                    ]]];
+                }
+            }
+        };
     };
 }
 

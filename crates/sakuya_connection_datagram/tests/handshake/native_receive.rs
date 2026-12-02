@@ -21,7 +21,8 @@ use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::frame::set::Frames;
 
 use super::native_feedback::{
-    Binding, LayerView, NativeFeedback as NativeChoices, PathView, RootView, queue_binding,
+    Binding, LayerView, NativeFeedback as NativeChoices, PathView, ReceiveFrameDispatch, RootView,
+    queue_binding,
 };
 use super::*;
 
@@ -75,8 +76,7 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
     );
     let dispatch = |driver: &mut Driver<NativeChoices>, bytes: Bytes, closing: bool| {
         driver
-            .operate_named()
-            .dispatch_frames(&path, |mut receivers| {
+            .run_scoped::<Path, ReceiveFrameDispatch, _>(&path, |mut receivers| {
                 let mut frames = Frames::new(bytes, PhantomData::<ProtocolParts>);
                 let frame = frames
                     .next()

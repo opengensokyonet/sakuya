@@ -4,6 +4,8 @@ mod feedback;
 mod receiving;
 mod sending;
 pub use feedback::DatagramFrameFeedback;
+#[doc(hidden)]
+pub use receiving::__nitori_Contribute_ReceiveDatagram;
 pub use receiving::{ReceiveDatagram, infer_datagram_receiver};
 pub use sending::{DatagramWriteFields, DatagramWriter, WriteDatagram, infer_datagram_writer};
 
@@ -18,7 +20,7 @@ use nitori_driver::{
     capability::{CompositionContributions, Contribute, ContributionsOf},
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
-    need::{Mut, Need, Pos, Ref, View},
+    need::{Members, Mut, Need, Pos, Ref, Under, View},
     react::Reaction,
 };
 use sakuya_connection::{
@@ -33,6 +35,7 @@ use sakuya_connection::{
         application_handles::connection::ConnectionHandleStateOf,
         close::CloseReasonRecord,
         component_events::PeerTransportParametersKnown,
+        confirmation::HandshakeConfirmation,
         events::{ConnectionEventSink, ConnectionEvents, PartEventSum, SharedEvents},
         parameters::PeerTransportParameters,
         send::SendTypes,
@@ -87,7 +90,6 @@ impl<Q: 'static> Need for OptionalDatagramQueues<Q> {
     type View<'a, I: Pos> = Option<&'a mut DriverDatagramQueues<Q>>;
 }
 
-type PeerParameters<P> = PeerTransportParameters<TransportParameterSlots<P>>;
 type StrategyCore<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;
 type ConfiguredQueues<T> = DatagramQueuesConfig<DatagramQueuesConfigOf<T>>;
 type Queues<T, P> = DatagramQueuesOf<T, P>;
@@ -139,34 +141,6 @@ pub fn keep_datagram_remains<T, P>(
     };
     let remains = queues.0.remains();
     store.keep(id, remains);
-}
-
-/// The peer's parameters and the established layer, if one still exists.
-#[doc(hidden)]
-pub struct DatagramPeerNeeds<T, P>(PhantomData<fn() -> (T, P)>);
-
-/// Fields projected together by the root parameter reaction.
-#[doc(hidden)]
-pub struct DatagramPeerFields<'a, T, P>
-where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-{
-    pub parameters: &'a PeerParameters<P>,
-    pub queues: Option<&'a mut DriverDatagramQueues<Queues<T, P>>>,
-}
-
-impl<T, P> Need for DatagramPeerNeeds<T, P>
-where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace> + 'static,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: 'static,
-{
-    type View<'a, I: Pos> = DatagramPeerFields<'a, T, P>;
 }
 
 /// Slot-dependent operations on DATAGRAM queues. Their positions are
@@ -339,12 +313,12 @@ where
         >,
 {
     type BuildNeeds = List![
-        Ref<PeerParameters<P>>,
-        Ref<ConfiguredQueues<T>>,
+        Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+        Ref<DatagramQueuesConfig<DatagramQueuesConfigOf<T>>>,
         Ref<ConnectionEventSink<EventsOf<T, P>>>,
-        Mut<StrategyCore<T, P>>,
+        Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
     ];
-    type Output = List![DriverDatagramQueues<Queues<T, P>>];
+    type Output = List![DriverDatagramQueues<DatagramQueuesOf<T, P>>];
 
     fn build<I: Pos>(
         _: &mut (),
@@ -420,13 +394,16 @@ where
             Contributions: QueueBindings<Bound: BoundDatagramQueues<T, P>>,
         >,
 {
-    type Needs = DatagramPeerNeeds<T, P>;
+    type Needs = List![
+        Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+        Under<HandshakeConfirmation, Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>>,
+    ];
 
-    fn run<I: Pos>(fields: View<'_, Self::Needs, I>, _: ()) {
+    fn run<I: Pos>(list_pat![parameters, mut queues]: View<'_, Self::Needs, I>, _: ()) {
         type Q<L> = <L as DriverComposition>::Composition;
-        if let Some(slots) = fields.parameters.known() {
+        if let Some(slots) = parameters.known() {
             let peer = Bound::<Q<L>>::peer(slots);
-            if let Some(queues) = fields.queues {
+            if let Some((_, queues)) = queues.iter_mut().next() {
                 queues.0.peer_transport_parameters_known(peer);
             }
         }

@@ -202,8 +202,7 @@ fn the_native_client_takes_only_its_first_valid_retry() {
             .unwrap();
         assert!(
             driver
-                .operate_named()
-                .receive_packet(&path, |mut phases| {
+                .run_scoped::<Path, views::ReceiveBatch, _>(&path, |mut phases| {
                     receive_unprotected::<ClientChoices, ProtocolParts, _>(
                         &mut phases,
                         packet,
@@ -601,8 +600,9 @@ fn a_closing_client_link_seals_one_initial_datagram() {
     assert!(poll_close(&mut driver, &mut batch).is_pending());
 
     driver
-        .operate_named()
-        .receive_packet(&path, |mut phases| phases.note_closing_datagram(&link))
+        .run_scoped::<Path, views::ReceiveBatch, _>(&path, |mut phases| {
+            phases.note_closing_datagram(&link)
+        })
         .unwrap()
         .unwrap();
     assert!(poll_close(&mut driver, &mut batch).is_ready());

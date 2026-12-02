@@ -180,156 +180,134 @@ where
     }
 }
 
-/// Declares the announcement, established-layer borrow, and send-intent notification.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __reset_stream_at_receive_operations {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [ResetStreamAtAnnouncement] [&'a ::sakuya_connection::v1::parameters::LocalTransportParameters<$crate::Part>]
-                    on [::sakuya_connection::kind::LogicalPath<$choices, $parts>] {
-                    |root, _at, _context| {
-                        let root = root.into_parts();
-                        Some(&root.data.reset_stream_at_local_transport_parameters)
-                    }
-                }
-                scoped [ResetStreamAtEstablished] [Option<$crate::ResetStreamAtFields<'a, $choices, $parts>>]
-                    on [::sakuya_connection::kind::LogicalPath<$choices, $parts>] {
-                    |root, _at, _context| {
-                        let root = root.into_parts();
-                        use ::nitori_driver::nitori_hetero::list_pat;
-                        let list_pat![layers, _, _] = root.children.into_mut();
-                        Some(layers.as_mut().map(|layer| $crate::ResetStreamAtFields {
-                            stream_set: &mut layer.data.stream_set,
-                            publisher: &mut root.data.send_strategy_publisher,
-                        }))
-                    }
-                }
-                scoped [ReceiveResetStreamAtBatch] [ReceiveResetStreamAtLoan<'a>]
-                    on [::sakuya_connection::kind::LogicalPath<$choices, $parts>] {
-                    phases {
-                        announcement => [ResetStreamAtAnnouncement],
-                        streams => [ResetStreamAtEstablished],
-                        intents_changed => [ResetStreamAtSendIntents],
-                    }
-                }
-            ]
-        }
-    };
-}
-
-/// Binds the reset extension's static phases to the composition's root notification.
+/// Lend the reset inputs in the order required by frame processing.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __reset_stream_at_bind_receive_operations {
     ($q:ty, $choices:ty, $parts:ty, $send_intents:ty) => {
-        struct ResetStreamAtSendIntents;
-
-        impl
-            ::nitori_driver::driver::ScopedOperation<
-                $q,
-                ::sakuya_connection::kind::LogicalPath<$choices, $parts>,
-            > for ResetStreamAtSendIntents
-        {
-            type View<'a> = <$send_intents as ::nitori_driver::driver::ScopedOperation<
-                $q,
-                ::sakuya_connection::kind::Connection<$choices, $parts>,
-            >>::View<'a>;
-
-            fn lend<R>(
-                root: ::nitori_driver::call::RootMut<'_, $q>,
-                _: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$q>,
-                    ::sakuya_connection::kind::LogicalPath<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(Self::View<'a>) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::{driver::ScopedOperation, structure::KeyAddress};
-                type Root = ::sakuya_connection::kind::Connection<$choices, $parts>;
-                <$send_intents as ScopedOperation<$q, Root>>::lend(
-                    root,
-                    &KeyAddress::here(),
-                    context,
-                    f,
-                )
-            }
+        $crate::__reset_stream_at_bind_receive_operations! {
+            @bind [$q, $choices, $parts, $send_intents] [SequentialNeeds<List![
+                Ref<LocalTransportParameters<Part>>,
+                List![
+                    Under<HandshakeConfirmation, Mut<DriverStreamSetOf<Choices, Protocol>>>,
+                    Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>,
+                ],
+            ]>]
         }
+    };
+    (@bind [$q:ty, $choices:ty, $parts:ty, $send_intents:ty] [$($needs:tt)+]) => {
+        ::sakuya_connection::__v1_bind_frame_dispatch!(
+            $q, $choices, $parts; ReceiveResetStreamAtBatch, ReceiveResetStreamAtLoan
+        );
+        const _: () = {
+            use ::nitori_driver::{
+                call::{BindLoan, ContextOf, RootMut},
+                driver::{PlanDepth, ScopedOperation, expect_live_plan},
+                need::{Mut, Ref, SequentialNeeds, Under},
+                nitori_hetero::{List, list_pat},
+                structure::KeyAddress,
+            };
+            use ::sakuya_connection::{
+                clock::{ConnectionChoices, LinkIdOf},
+                part::DriverPart,
+                share::PathKey,
+                v1::{
+                    self, confirmation::HandshakeConfirmation,
+                    parameters::LocalTransportParameters,
+                    send_planning::{PublisherOf, SendStrategyPublisher},
+                    streams::native_set::DriverStreamSetOf,
+                },
+            };
+            use $crate::Part;
+            type Q = $q;
+            type Choices = $choices;
+            type Protocol = $parts;
+            type Root = ::sakuya_connection::kind::Connection<Choices, Protocol>;
+            type Established = ::sakuya_connection::kind::Established<Choices, Protocol>;
+            type Entry = ::sakuya_connection::kind::LinkEntry<Choices, Protocol>;
+            type Path = ::sakuya_connection::kind::LogicalPath<Choices, Protocol>;
+            type V1Owner = DriverPart<v1::Part, Choices, Protocol>;
+            type ResetOwner = DriverPart<Part, Choices, Protocol>;
+            type Needs = $($needs)+;
+            type Receiver = $crate::ReceiveResetStreamAt<Choices, Protocol, Q>;
+            type Plan = $crate::ResetStreamAtPlan<Choices, Protocol>;
 
-        impl
-            ::nitori_driver::driver::PlanDepth<
-                $q,
-                ::sakuya_connection::kind::LogicalPath<$choices, $parts>,
-            > for ResetStreamAtSendIntents
-        {
-            const DEPTH: usize = 1 + <$send_intents as ::nitori_driver::driver::PlanDepth<
-                $q,
-                ::sakuya_connection::kind::Connection<$choices, $parts>,
-            >>::DEPTH;
-        }
-
-        impl $crate::ResetStreamAtInputs<$parts> for ReceiveResetStreamAtLoan<'_> {
-            fn receive(
-                &mut self,
-                frame: ::sakuya_wire_reset_stream_at::ResetStreamAtFrame,
-                closing: bool,
-            ) -> Result<(), ::sakuya_connection::error::ConnectionErrorOf<$parts>> {
-                type Receiver = $crate::ReceiveResetStreamAt<$choices, $parts, $q>;
-                // Dispatch is on a live logical path with its declared parameter fields.
-                self.announcement(Receiver::check_announcement)?;
-                // The logical path lives independently of the optional established layer.
-                let Some((received, changed)) = self
-                    .streams(|fields| fields.map(|fields| Receiver::receive_fields(fields, frame)))
-                else {
-                    return Receiver::missing_streams(closing);
-                };
-                if changed {
-                    // The receiving path's root is live until this operation returns.
-                    self.intents_changed(|mut firing| firing.fire(())).expect(
-                        "the connection root must lend RESET_STREAM_AT's send-intent reaction plan",
-                    );
+            struct ReceiveResetStreamAtFields;
+            ::nitori_driver::__migration_lend! {
+                tree {
+                    [ReceiveResetStreamAtFields] on [Path] needs [$($needs)+];
+                    layout {
+                        impl for Q: Root, <Choices as ConnectionChoices>::Clock,
+                            ::sakuya_connection::kind::ConnectionPriority;
+                        parts [V1Owner, ResetOwner];
+                        views {
+                            RootView for Root;
+                            EstablishedView for Established under Root;
+                            EntryView for Entry under Root key LinkIdOf<Choices>;
+                            PathView for Path under Root key PathKey<Protocol>;
+                        }
+                    }
+                    fields [V1Owner: [
+                        Root: [
+                            handshake_confirmation: HandshakeConfirmation,
+                            send_strategy_publisher: SendStrategyPublisher<PublisherOf<Choices, Protocol>>,
+                        ],
+                        Established: [stream_set: DriverStreamSetOf<Choices, Protocol>],
+                    ], ResetOwner: [Root: [reset_stream_at_local_transport_parameters: LocalTransportParameters<Part>]]];
                 }
-                received
             }
-        }
 
-        impl
-            ::nitori_driver::driver::ScopedOperation<
-                $q,
-                ::sakuya_connection::kind::LogicalPath<$choices, $parts>,
-            > for $crate::ResetStreamAtPlan<$choices, $parts>
-        {
-            type View<'a> = ReceiveResetStreamAtLoan<'a>;
-
-            fn lend<R>(
-                root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$q>,
-                    ::sakuya_connection::kind::LogicalPath<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(Self::View<'a>) -> R,
-            ) -> Option<R> {
-                <ReceiveResetStreamAtBatch as ::nitori_driver::driver::ScopedOperation<
-                    $q,
-                    ::sakuya_connection::kind::LogicalPath<$choices, $parts>,
-                >>::lend(root, at, context, f)
+            impl $crate::ResetStreamAtInputs<Protocol> for ReceiveResetStreamAtLoan<'_> {
+                fn receive(
+                    &mut self,
+                    frame: ::sakuya_wire_reset_stream_at::ResetStreamAtFrame,
+                    closing: bool,
+                ) -> Result<(), ::sakuya_connection::error::ConnectionErrorOf<Protocol>> {
+                    let result = <ReceiveResetStreamAtFields as BindLoan<Q, Path, Needs>>::bind(
+                        self.root.reborrow(), &self.path, self.context, |sequence| {
+                            let (announced, sequence) = sequence.next(Receiver::check_announcement);
+                            announced?;
+                            let (received, _) = sequence.next(|list_pat![streams, publisher]| {
+                                streams.map(|stream_set| Receiver::receive_fields(
+                                    $crate::ResetStreamAtFields { stream_set, publisher }, frame,
+                                ))
+                            });
+                            Ok(received)
+                        },
+                    );
+                    let Some((received, changed)) =
+                        expect_live_plan::<Path, ReceiveResetStreamAtFields, _>(result, "RESET_STREAM_AT frame")?
+                    else {
+                        return Receiver::missing_streams(closing);
+                    };
+                    if changed {
+                        // The frame loan keeps the root live. The N5 reaction still uses its old runner.
+                        <$send_intents as ScopedOperation<Q, Root>>::lend(
+                            self.root.reborrow(), &KeyAddress::here(), self.context, |mut firing| firing.fire(()),
+                        ).flatten().expect(
+                            "the connection root must lend RESET_STREAM_AT's send-intent reaction plan",
+                        );
+                    }
+                    received
+                }
             }
-        }
 
-        impl
-            ::nitori_driver::driver::PlanDepth<
-                $q,
-                ::sakuya_connection::kind::LogicalPath<$choices, $parts>,
-            > for $crate::ResetStreamAtPlan<$choices, $parts>
-        {
-            const DEPTH: usize =
-                <ReceiveResetStreamAtBatch as ::nitori_driver::driver::PlanDepth<
-                    $q,
-                    ::sakuya_connection::kind::LogicalPath<$choices, $parts>,
-                >>::DEPTH;
-        }
+            impl ScopedOperation<Q, Path> for Plan {
+                type View<'a> = ReceiveResetStreamAtLoan<'a>;
+
+                fn lend<R>(
+                    root: RootMut<'_, Q>,
+                    at: &KeyAddress<Root, Path>,
+                    context: &mut ContextOf<Q>,
+                    f: impl for<'a> FnOnce(Self::View<'a>) -> R,
+                ) -> Option<R> {
+                    <ReceiveResetStreamAtBatch as ScopedOperation<Q, Path>>::lend(root, at, context, f)
+                }
+            }
+            impl PlanDepth<Q, Path> for Plan {
+                const DEPTH: usize = 1 + <$send_intents as PlanDepth<Q, Root>>::DEPTH;
+            }
+        };
     };
 }
 
@@ -337,7 +315,7 @@ macro_rules! __reset_stream_at_bind_receive_operations {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __reset_stream_at_bind_receive_branch {
-    ($q:ty, $choices:ty, $parts:ty, $loan:ident, $phase:ident) => {
+    ($q:ty, $choices:ty, $parts:ty, $loan:ident) => {
         struct ReceiveResetStreamAtBranch;
         impl ::nitori_driver::capability::BranchOwner for ReceiveResetStreamAtBranch {
             type Part = $crate::Part;
@@ -368,14 +346,24 @@ macro_rules! __reset_stream_at_bind_receive_branch {
                     bool,
                 ),
             ) -> Result<(), ::sakuya_connection::error::ConnectionErrorOf<$parts>> {
+                use ::nitori_driver::driver::{
+                    ScopedOperation, ShortContribution, expect_live_plan,
+                };
                 type Family = ::sakuya_connection::dispatch::FrameReceivers;
                 type Owner = ::sakuya_connection::part::DriverPart<$crate::Part, $choices, $parts>;
                 type Contribution = ::nitori_driver::capability::ContributionOf<Owner, Family, $q>;
-                // Dispatch already holds the operation on this live logical path.
-                loan.$phase(|receiver| {
-                    ::nitori_driver::driver::ShortContribution::<Family, Contribution>::HANDLE
-                        .dispatch(receiver, frame, arg)
-                })
+                type Path = ::sakuya_connection::kind::LogicalPath<$choices, $parts>;
+                type Plan = $crate::ResetStreamAtPlan<$choices, $parts>;
+                let result = <Plan as ScopedOperation<$q, Path>>::lend(
+                    loan.root.reborrow(),
+                    &loan.path,
+                    loan.context,
+                    |receiver| {
+                        ShortContribution::<Family, Contribution>::HANDLE
+                            .dispatch(receiver, frame, arg)
+                    },
+                );
+                expect_live_plan::<Path, Plan, _>(result, "RESET_STREAM_AT frame")
             }
         }
     };

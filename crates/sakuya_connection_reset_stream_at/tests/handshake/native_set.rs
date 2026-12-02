@@ -214,7 +214,6 @@ macro_rules! native_stream_set {
                 let root = KeyAddress::<Root, Root>::here();
                 let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
                 let mut fixture = Fixture { driver: driver(true) };
-                fixture.establish();
                 fixture.driver
                     .operate(
                         &root, |RootView { requests, .. }| requests.push(NodeRequest::new(
@@ -228,15 +227,14 @@ macro_rules! native_stream_set {
                     ReceivedProtection::OneRtt { key_generation: 0 },
                     cid(&SERVER_CID), ms(0), link(),
                 );
-                let dispatch = |fixture: &mut Fixture, bytes: Bytes| -> Result<(), ConnectionErrorOf<Parts>> {
+                let dispatch = |fixture: &mut Fixture, bytes: Bytes, closing| -> Result<(), ConnectionErrorOf<Parts>> {
                     let mut frames = Frames::new(bytes, PhantomData::<Parts>);
                     let frame = frames.next().unwrap().unwrap();
                     assert!(frames.next().is_none());
                     fixture.driver
-                        .operate_named()
-                        .dispatch_frame(&path, |mut loan| {
+                        .run_scoped::<Path, DispatchResetFrames, _>(&path, |mut loan| {
                             use v1::receive::dispatch_driver::ReceiveFramePlans;
-                            DriverChoices::dispatch::<nitori_driver::need::EmptyPos>(&mut loan, frame, &facts, false)
+                            DriverChoices::dispatch::<nitori_driver::need::EmptyPos>(&mut loan, frame, &facts, closing)
                         })
                         .unwrap()
                         .unwrap()
@@ -255,7 +253,7 @@ macro_rules! native_stream_set {
                 let mut bytes = Vec::new();
                 write_reset_stream_at_frame(&mut bytes, reset);
                 let reset = Bytes::from(bytes);
-                let error = dispatch(&mut fixture, reset.clone()).unwrap_err();
+                let error = dispatch(&mut fixture, reset.clone(), false).unwrap_err();
                 assert!(matches!(
                     uninject::<reset_stream_at::ResetStreamAtConnectionErrorOf<Parts>, _, _>(error.0),
                     Ok(reset_stream_at::ConnectionError::NotAnnounced)
@@ -268,7 +266,15 @@ macro_rules! native_stream_set {
                     })
                     .unwrap()
                     .unwrap();
-                dispatch(&mut fixture, reset).unwrap();
+                let error = dispatch(&mut fixture, reset.clone(), false).unwrap_err();
+                assert!(matches!(
+                    uninject::<reset_stream_at::ResetStreamAtConnectionErrorOf<Parts>, _, _>(error.0),
+                    Ok(reset_stream_at::ConnectionError::NoEstablishedLayer)
+                ));
+                dispatch(&mut fixture, reset.clone(), true).unwrap();
+
+                fixture.establish();
+                dispatch(&mut fixture, reset, false).unwrap();
                 let prefix = b"ok";
                 let data = StreamFrame::new(
                     VarIntField::shortest(stream), None, Bytes::from_static(prefix), false,
@@ -278,7 +284,7 @@ macro_rules! native_stream_set {
                 .into();
                 let mut bytes = Vec::new();
                 write_stream_frame(&mut bytes, data);
-                dispatch(&mut fixture, Bytes::from(bytes)).unwrap();
+                dispatch(&mut fixture, Bytes::from(bytes), false).unwrap();
 
                 fixture.with_streams(|streams, publisher| {
                     let streams = Fixture::lent(streams);

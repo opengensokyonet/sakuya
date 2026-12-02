@@ -134,11 +134,17 @@ macro_rules! reset_branches {
         reset_feedback!($choices, $parts, $v1_position; v1::feedback::EarlyFrameFeedback,
             V1EarlyFeedbackDispatch, V1EarlyFeedbackDispatchLoan, V1EarlyFeedbackBranch);
 
+        sakuya_connection::__v1_bind_frame_dispatch!(
+            DriverChoices, $choices, $parts; DispatchResetFrames, DispatchResetFramesLoan
+        );
+        sakuya_connection::__v1_bind_core_receive_branch!(
+            DriverChoices, $choices, $parts; ReceiveV1Branch, DispatchResetFramesLoan
+        );
         reset_stream_at::__reset_stream_at_bind_receive_operations!(
             DriverChoices, $choices, $parts, FireSendIntentsChanged
         );
         reset_stream_at::__reset_stream_at_bind_receive_branch!(
-            DriverChoices, $choices, $parts, DispatchResetFramesLoan, reset_stream_at
+            DriverChoices, $choices, $parts, DispatchResetFramesLoan
         );
 
         type FrameFacts = sakuya_connection::dispatch::DispatchFacts<
@@ -147,31 +153,14 @@ macro_rules! reset_branches {
         >;
         type FrameResult = Result<(), sakuya_connection::error::ConnectionErrorOf<$parts>>;
 
-        struct ReceiveV1Branch;
-        impl nitori_driver::capability::BranchOwner for ReceiveV1Branch {
-            type Part = v1::Part;
-        }
-
-        impl nitori_driver::capability::DispatchBranch<
-            DispatchResetFramesLoan<'_>,
-            sakuya_wire_v1::frame::FrameRun<bytes::Bytes>,
-            (&FrameFacts, bool),
-            FrameResult,
-        > for ReceiveV1Branch {
-            fn run(
-                loan: &mut DispatchResetFramesLoan<'_>,
-                frame: sakuya_wire_v1::frame::FrameRun<bytes::Bytes>,
-                arg: (&FrameFacts, bool),
-            ) -> FrameResult {
-                type Family = sakuya_connection::dispatch::FrameReceivers;
-                type Receiver = nitori_driver::capability::ContributionOf<DriverPart<v1::Part, $choices, $parts>, Family, DriverChoices>;
-                // The frame dispatch already runs on the receiving logical path.
-                loan.v1(|fields| {
-                    nitori_driver::driver::ShortContribution::<Family, Receiver>::HANDLE
-                        .dispatch(fields, frame, arg)
-                })
-            }
-        }
+        const _: fn() = v1::receive::dispatch_driver::check_frame_contributions::<
+            DriverChoices,
+            reset_part_order!($v1_position,
+                v1::dispatch::frames_driver::ReceiveV1Frames<$choices, $parts, DriverChoices>,
+                reset_stream_at::ReceiveResetStreamAt<$choices, $parts, DriverChoices>,
+                ()
+            ),
+        >;
 
         impl v1::receive::dispatch_driver::ReceiveFramePlans<$choices, $parts> for DriverChoices {
             type Needs = nitori_driver::driver::ScopedNeed<Self, Path, DispatchResetFrames>;
@@ -239,19 +228,6 @@ macro_rules! reset_parameters_operations {
                 phases {
                     parameters => [HandshakePeerParameters],
                     known => [FirePeerTransportParametersKnown],
-                }
-            }
-        ] }
-    };
-}
-
-macro_rules! reset_frame_operations {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty)) => {
-        $($callback)+! { $($state)* => [
-            scoped dispatch_frame [DispatchResetFrames] [DispatchResetFramesLoan<'a>] on [Path] {
-                phases {
-                    v1 => [RunV1Frame],
-                    reset_stream_at => [ReceiveResetStreamAtBatch],
                 }
             }
         ] }

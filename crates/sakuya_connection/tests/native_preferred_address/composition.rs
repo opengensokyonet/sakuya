@@ -78,7 +78,6 @@ sakuya_connection::__v1_bind_send_notices!(MigrationChoices, MigrationClient, Pa
 sakuya_connection::__v1_bind_send_work!(MigrationChoices, MigrationClient, Parts, v1::recovery::SentStateOf<MigrationClient, Parts>, v1::recovery::LossStateOf<MigrationClient, Parts>, (driver::nitori_hetero::position::In<0>, driver::nitori_hetero::position::In<0>));
 sakuya_connection::__v1_bind_recovery_loss_phases!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_early_data_reactions!(MigrationChoices, MigrationClient, Parts);
-sakuya_connection::__v1_bind_established_notices!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_recovery_feedback!(
     MigrationChoices,
     MigrationClient,
@@ -126,10 +125,11 @@ sakuya_connection::__v1_bind_receive_path!(
     Parts,
     DisableActiveMigration,
     ReceiveBatch,
-    ReceiveLoan<'_>
+    ReceiveLoan;
+    frames [ReceiveV1FrameDispatch]
 );
 sakuya_connection::__v1_bind_receive_frames!(MigrationChoices, MigrationClient, Parts);
-sakuya_connection::__v1_bind_frame_crypto_operations!(MigrationClient, Parts);
+sakuya_connection::__v1_bind_frame_crypto_operations!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_path_validation_frames!(
     MigrationChoices,
     MigrationClient,
@@ -198,12 +198,13 @@ sakuya_connection::__v1_bind_key_timer!(
     one_rtt,
     FirePreviousKeyDiscarded
 );
+sakuya_connection::__v1_bind_handle_lifecycle!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_stream_set_end!(
     MigrationChoices,
     MigrationClient,
     Parts,
     StreamSetOperation,
-    FireEstablishedSendIntentsChanged
+    FireEstablishedSendIntentsChanged,
 );
 sakuya_connection::__v1_bind_ack_timer!(
     AckObligationsOperation,
@@ -300,20 +301,7 @@ driver::__migration_composition!(
         [sakuya_connection::__v1_early_data_reactions](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_recovery_feedback_reactions](MigrationClient, Parts, MigrationChoices),
         [sakuya_connection::__v1_recovery_loss_phases](MigrationClient, Parts, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
-        [sakuya_connection::__v1_receive_packet_fields](MigrationChoices, MigrationClient, Parts, V1Row<Root>, V1Row<Path>),
-        [sakuya_connection::__v1_receive_key_fields](MigrationChoices, MigrationClient, Parts, V1Row<Root>),
         [sakuya_connection::__v1_receive_idle_notification](MigrationClient, Parts, V1Row<Root>, PathView<'a>),
-        [sakuya_connection::__v1_receive_retry_recovery](MigrationClient, Parts, RetryRecoveryLoan),
-        [sakuya_connection::__v1_receive_v1_frame_fields](MigrationChoices, MigrationClient, Parts),
-        [sakuya_connection::__v1_frame_crypto_operations](MigrationClient, Parts),
-        [sakuya_connection::__v1_frame_operations](MigrationChoices, MigrationClient, Parts; ack [AckOperation], crypto [ReceiveV1Crypto], ids [ReceiveConnectionIds], challenge [ReceivePathValidationFrames], response [ReceivePathValidationFrames], stream_notice [FireSendIntentsChanged]),
-        [sakuya_connection::__v1_receive_path_batch](MigrationClient, Parts, ReceiveBatch, ReceiveLoan;
-            frames [ReceiveV1FrameDispatch], migration [ReceiveMigration], address [CheckReceiveAddress], admission [AdmitReceiveLink],
-            retry_feedback [V1FeedbackDispatch], retry_recovery [ReceiveRetryRecovery], retry_received [NotifyReceiveRetry],
-            generation_changed [NotifyReceiveGeneration], initial_discarded [NotifyReceiveInitialDiscarded], crypto_output_changed [NotifyReceiveCryptoOutput],
-            initial_installed [NotifyReceiveInitialInstalled], send_keys_changed [NotifyReceiveSendKeys]),
-
-
         [sakuya_connection::__v1_handshake_root_phases](local_parameters_sent, MigrationClient, Parts),
         [sakuya_connection::__v1_confirmation_operations](MigrationChoices, MigrationClient, Parts, DiscardHandshakePlan),
 
@@ -334,7 +322,6 @@ driver::__migration_composition!(
         [sakuya_connection::__v1_connection_components](DriverPart<v1::Part, MigrationClient, Parts>, Root, V1Row<Root>, RootView<'a>),
         [sakuya_connection::__v1_connection_components](events, DriverPart<v1::Part, MigrationClient, Parts>, Root, V1Row<Root>, RootView<'a>, TestClock),
         [sakuya_connection::__v1_connection_components](timer, nitori_driver_timer::Part<MigrationChoices>, Root, RootView<'a>, TestClock),
-        [sakuya_connection::__v1_connection_components](established, DriverPart<v1::Part, MigrationClient, Parts>, EstablishedNode, V1Row<EstablishedNode>, EstablishedView<'a>, V1Row<Root>),
         [sakuya_connection::__v1_connection_components](client_zero_rtt, DriverPart<v1::Part, MigrationClient, Parts>, Root, V1Row<Root>, RootView<'a>),
         [sakuya_connection::__v1_connection_components](logical_path, DriverPart<v1::Part, MigrationClient, Parts>, Path, V1Row<Path>, PathView<'a>),
         [sakuya_connection::__v1_connection_components](link_path, DriverPart<v1::Part, MigrationClient, Parts>, LinkNode, V1Row<LinkNode>, LinkView<'a>),

@@ -41,7 +41,6 @@ macro_rules! reset_bindings {
         sakuya_connection::__v1_bind_send_work!(DriverChoices, $choices, $parts, v1::recovery::SentStateOf<$choices, $parts>, v1::recovery::LossStateOf<$choices, $parts>, (nitori_driver::nitori_hetero::position::In<$v1_position>, nitori_driver::nitori_hetero::position::In<0>));
         sakuya_connection::__v1_bind_recovery_loss_phases!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_early_data_reactions!(DriverChoices, $choices, $parts);
-        sakuya_connection::__v1_bind_established_notices!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_recovery_feedback!(
             DriverChoices,
             $choices,
@@ -86,10 +85,11 @@ macro_rules! reset_bindings {
                 nitori_driver::nitori_hetero::position::Next<nitori_driver::nitori_hetero::position::In<2>>,
             >,
             ReceiveBatch,
-            ReceiveLoan<'_>
+            ReceiveLoan;
+            frames [DispatchResetFrames]
         );
 
-        sakuya_connection::__v1_bind_frame_crypto_operations!($choices, $parts);
+        sakuya_connection::__v1_bind_frame_crypto_operations!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_path_validation_frames!(
             DriverChoices,
             $choices,
@@ -151,12 +151,13 @@ macro_rules! reset_bindings {
             one_rtt,
             FirePreviousKeyDiscarded
         );
+        sakuya_connection::__v1_bind_handle_lifecycle!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_stream_set_end!(
             DriverChoices,
             $choices,
             $parts,
             StreamSetOperation,
-            FireEstablishedSendIntentsChanged
+            FireEstablishedSendIntentsChanged,
         );
         sakuya_connection::__v1_bind_ack_timer!(
             AckObligationsOperation,

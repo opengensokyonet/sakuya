@@ -215,97 +215,6 @@ where
     }
 }
 
-/// Declares the v1 branches that borrow the connection or its optional established layer.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_frame_operations {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty;
-            ack [$ack:ty], crypto [$crypto:ty], ids [$ids:ty],
-            challenge [$challenge:ty], response [$response:ty], stream_notice [$stream_notice:ty])
-    ) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [ConfirmV1FrameHandshake] [bool]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] {
-                        |root, _at, context| {
-                            use ::nitori_driver::{driver::ScopedOperation, structure::KeyAddress};
-                            type Root = $crate::kind::Connection<$choices, $parts>;
-                            <ConfirmHandshake as ScopedOperation<$q, Root>>::lend(
-                                root, &KeyAddress::here(), context, |mut confirmation| {
-                                    let changed = confirmation.mark(|state| state.confirm().is_some());
-                                    if changed {
-                                        confirmation.notify(|mut firing| firing.fire(())).expect("the root confirmation reactions have loans");
-                                    }
-                                    changed
-                                },
-                            )
-                        }
-                    }
-                scoped [ReportV1FrameHandshake] [&'a mut $crate::v1::events::ConnectionEventSink<
-                    $crate::v1::EventsOf<$choices, $parts>,
-                >] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    |root, _at, _context| { let root = root.into_parts(); Some(&mut root.data.events) }
-                }
-                scoped [StoreV1FrameToken] [&'a mut <<$choices as $crate::v1::common_choices::V1Choices>::Side as $crate::v1::Side>::Own]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] {
-                        |root, _at, _context| { let root = root.into_parts(); Some(&mut root.data.side_state) }
-                    }
-                scoped [BorrowV1FrameStreams] [$crate::v1::dispatch::frames_driver::V1StreamFrameLoan<'a, $choices, $parts>]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] {
-                        |root, _at, _context| {
-                            let root = root.into_parts();
-                            use ::nitori_driver::nitori_hetero::list_pat;
-                            let list_pat![established, _, _] = root.children.into_mut();
-                            let layer = established.as_mut()?;
-                            Some($crate::v1::dispatch::frames_driver::V1StreamFrameLoan {
-                                set: &mut layer.data.stream_set,
-                                publisher: &mut root.data.send_strategy_publisher,
-                            })
-                        }
-                    }
-                scoped [NotifyV1FrameStreamChange] [()] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    |root, _at, context| {
-                        use ::nitori_driver::{driver::ScopedOperation, structure::KeyAddress};
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        <$stream_notice as ScopedOperation<$q, Root>>::lend(
-                            root, &KeyAddress::here(), context, |mut firing| firing.fire(()),
-                        ).flatten()
-                    }
-                }
-                scoped [RunV1Frame] [V1FrameLoan<'a>] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    phases {
-                        acknowledge => [$ack],
-                        receive_crypto => [$crypto],
-                        confirm => [ConfirmV1FrameHandshake],
-                        confirm_report => [ReportV1FrameHandshake],
-                        token => [StoreV1FrameToken],
-                        ids => [$ids],
-                        challenge => [$challenge],
-                        response => [$response],
-                        stream_fields => [BorrowV1FrameStreams],
-                        notify_streams => [NotifyV1FrameStreamChange],
-                    }
-                }
-            ]
-        }
-    };
-}
-
-/// An established stream set and its disjoint root publisher.
-#[doc(hidden)]
-pub struct V1StreamFrameLoan<'a, T, P>
-where
-    T: Choices,
-    P: ConnectionErrorsOf + StreamSetPositions,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-{
-    pub set: &'a mut DriverStreamSetOf<T, P>,
-    pub publisher: &'a mut SendStrategyPublisher<PublisherOf<T, P>>,
-}
-
 /// Binds the decoded v1 alternatives to their independent loans.
 #[doc(hidden)]
 #[macro_export]
@@ -314,8 +223,46 @@ macro_rules! __v1_bind_frame_operations {
         $q:ty, $choices:ty, $parts:ty;
         ack $ack:path, challenge $challenge:path, response $response:path
     ) => {
+        $crate::__v1_bind_frame_dispatch!($q, $choices, $parts; RunV1Frame, V1FrameLoan);
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            ConfirmV1FrameHandshake on Path: [Mut<HandshakeConfirmation>];
+            ReportV1FrameHandshake on Path: [Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>];
+            StoreV1FrameToken on Path: [Mut<<SideChoice as Side>::Own>];
+            BorrowV1FrameStreams on Path: [List![
+                Under<HandshakeConfirmation, Mut<DriverStreamSetOf<Choices, Protocol>>>,
+                Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>,
+            ]];
+        }
+
         impl $crate::v1::dispatch::frames_driver::V1FramePlans<$choices, $parts> for $q {
             type Plan = RunV1Frame;
+        }
+
+        impl V1FrameLoan<'_> {
+            fn lend_path<Plan, R>(
+                &mut self,
+                run: impl for<'a> FnOnce(Plan::View<'a>) -> R,
+            ) -> R
+            where
+                Plan: ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LogicalPath<$choices, $parts>>,
+            {
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                let result = Plan::lend(self.root.reborrow(), &self.path, self.context, run);
+                ::nitori_driver::driver::expect_live_plan::<Path, Plan, _>(result, "v1 frame")
+            }
+
+            fn lend_root<Plan, R>(
+                &mut self,
+                run: impl for<'a> FnOnce(Plan::View<'a>) -> R,
+            ) -> R
+            where
+                Plan: ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::Connection<$choices, $parts>>,
+            {
+                use ::nitori_driver::{driver::expect_live_plan, structure::KeyAddress};
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                let result = Plan::lend(self.root.reborrow(), &KeyAddress::here(), self.context, run);
+                expect_live_plan::<Root, Plan, _>(result, "v1 frame")
+            }
         }
 
         impl $crate::v1::dispatch::frames_driver::V1FramePhases<$choices, $parts>
@@ -329,7 +276,7 @@ macro_rules! __v1_bind_frame_operations {
                     $crate::share::LinkPathIdentifierOf<$choices, $parts>,
                 >,
             ) -> Result<(), $crate::v1::ack::AckError> {
-                self.acknowledge(|loan| $ack(loan, frame, packet))
+                self.lend_path::<AckOperation, _>(|loan| $ack(loan, frame, packet))
             }
 
             fn crypto(
@@ -340,7 +287,7 @@ macro_rules! __v1_bind_frame_operations {
                     $crate::share::LinkPathIdentifierOf<$choices, $parts>,
                 >,
             ) -> Result<(), $crate::v1::error::V1ConnectionErrorOf<$parts>> {
-                self.receive_crypto(|mut loan| {
+                self.lend_path::<ReceiveV1Crypto, _>(|mut loan| {
                     $crate::v1::dispatch::core_driver::receive_crypto::<$choices, $parts>(
                         &mut loan, frame, packet,
                     )
@@ -349,8 +296,10 @@ macro_rules! __v1_bind_frame_operations {
 
             fn handshake_done(&mut self, at: $crate::clock::InstantOf<$choices>) {
                 use $crate::v1::events::{ConnectionEvents, ConnectionState};
-                if self.confirm(|changed| changed) {
-                    self.confirm_report(|sink| {
+                if self.lend_path::<ConfirmV1FrameHandshake, _>(|state| state.confirm().is_some()) {
+                    self.lend_root::<FireHandshakeConfirmed, _>(|mut firing| firing.fire(()))
+                        .expect("the root confirmation reactions have loans");
+                    self.lend_path::<ReportV1FrameHandshake, _>(|sink| {
                         if let Some(events) = sink.active::<$crate::clock::InstantOf<$choices>>() {
                             events.connection_state(at, ConnectionState::HandshakeConfirmed);
                         }
@@ -364,26 +313,18 @@ macro_rules! __v1_bind_frame_operations {
                     ::bytes::Bytes,
                 >,
             ) {
-                use ::nitori_driver::{driver::ScopedOperation, structure::KeyAddress};
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                <ClosingBatch as ScopedOperation<$q, Root>>::lend(
-                    self.root.reborrow(),
-                    &KeyAddress::here(),
-                    self.context,
-                    |mut loan| {
-                        $crate::v1::dispatch::core_driver::receive_peer_close::<$choices, $parts>(
-                            &mut loan, frame,
-                        );
-                    },
-                )
-                .expect("a received peer close has a connection");
+                self.lend_root::<ClosingBatch, _>(|mut loan| {
+                    $crate::v1::dispatch::core_driver::receive_peer_close::<$choices, $parts>(
+                        &mut loan, frame,
+                    );
+                });
             }
 
             fn new_token(
                 &mut self,
                 frame: ::sakuya_wire_v1::frame::new_token::NewTokenFrame<::bytes::Bytes>,
             ) {
-                self.token(|own| {
+                self.lend_path::<StoreV1FrameToken, _>(|own| {
                     $crate::v1::dispatch::core_driver::receive_new_token::<$choices>(own, frame)
                 });
             }
@@ -392,7 +333,7 @@ macro_rules! __v1_bind_frame_operations {
                 &mut self,
                 issued: $crate::connection_id::NewConnectionId,
             ) -> Result<(), $crate::connection_id::violation::NewConnectionIdViolationError> {
-                self.ids(|mut loan| loan.receive_new_id(issued))
+                self.lend_path::<ReceiveConnectionIds, _>(|mut loan| loan.receive_new_id(issued))
             }
 
             fn retire_id(
@@ -403,7 +344,7 @@ macro_rules! __v1_bind_frame_operations {
                     $crate::share::LinkPathIdentifierOf<$choices, $parts>,
                 >,
             ) -> Result<(), $crate::connection_id::local::RetiredByPeerViolationError> {
-                self.ids(|mut loan| loan.receive_retire_id(sequence, packet))
+                self.lend_path::<ReceiveConnectionIds, _>(|mut loan| loan.receive_retire_id(sequence, packet))
             }
 
             fn path_challenge(
@@ -414,7 +355,7 @@ macro_rules! __v1_bind_frame_operations {
                     $crate::share::LinkPathIdentifierOf<$choices, $parts>,
                 >,
             ) {
-                self.challenge(|loan| $challenge(loan, frame.data(), packet));
+                self.lend_path::<ReceivePathValidationFrames, _>(|loan| $challenge(loan, frame.data(), packet));
             }
 
             fn path_response(
@@ -425,7 +366,7 @@ macro_rules! __v1_bind_frame_operations {
                     $crate::share::LinkPathIdentifierOf<$choices, $parts>,
                 >,
             ) {
-                self.response(|loan| $response(loan, frame.data(), packet));
+                self.lend_path::<ReceivePathValidationFrames, _>(|loan| $response(loan, frame.data(), packet));
             }
 
             fn streams<R>(
@@ -437,11 +378,15 @@ macro_rules! __v1_bind_frame_operations {
                     >,
                 ) -> R,
             ) -> Option<R> {
-                Some(self.stream_fields(|loan| f(loan.set, loan.publisher)))
+                use ::nitori_driver::nitori_hetero::list_pat;
+                self.lend_path::<BorrowV1FrameStreams, _>(|list_pat![set, publisher]| {
+                    set.map(|set| f(set, publisher))
+                })
             }
 
             fn send_intents_changed(&mut self) {
-                self.notify_streams(|()| ());
+                self.lend_root::<FireSendIntentsChanged, _>(|mut firing| firing.fire(()))
+                    .expect("the root send-intent reactions have loans");
             }
         }
     };

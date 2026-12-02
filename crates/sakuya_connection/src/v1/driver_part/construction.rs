@@ -216,38 +216,86 @@ macro_rules! __v1_established_construction {
             $($state)* => [
                 build child [BuildEstablished] on [$crate::kind::Established<$choices, $parts>] {
                     |root, _at, start, args, context| {
-                        use ::nitori_driver::{
-                            call::PartsOf, component::Build, driver::OperationView,
-                            need::EmptyPos, structure::KeyAddress,
-                        };
-
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        type Kind = $crate::kind::Established<$choices, $parts>;
-                        type Owner = $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>;
-                        type DriverParts = PartsOf<$composition>;
-
-                        let parent = <$composition as OperationView<Root>>::view(
-                            root, &KeyAddress::here(), context,
+                        let (established, streams) = $crate::__v1_build_established_values!(
+                            $composition, $choices, $parts, $row; root, start, args, context
                         )?;
-                        let established = <<
-                            $row as $crate::v1::EstablishedSlots
-                        >::established_lifecycle as Build<Owner, DriverParts, Kind>>::build::<EmptyPos>(
-                            start,
-                            ::nitori_driver::component::part_args::<Owner, DriverParts>(args)
-                                .expect("the composition declares the v1 part"),
-                            args,
-                            ::nitori_driver::nitori_hetero::list![parent.handle_state],
-                        );
-                        // Read peer support through the composition’s reset-parameter readers.
-                        let streams: <$row as $crate::v1::EstablishedSlots>::stream_set =
-                            $crate::v1::streams::native_set::build_stream_set::<$choices, $parts, _, _>(
-                                parent.local_transport_parameters, parent.peer_transport_parameters,
-                                parent.stream_set_config, parent.events, parent.send_strategy, |slots| $crate::v1::streams::native_set::peer_reset_support::read_peer_reset_support::<$composition, _, _>(slots),
-                            );
                         Some($storage::from_fields(established, streams))
                     }
                 }
             ]
         }
     };
+}
+
+/// Builds the v1 components of a new established layer from the root.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_build_established_values {
+    ($q:ty, $choices:ty, $parts:ty, $row:ty; $root:expr, $start:expr, $args:expr, $context:expr) => {{
+        $crate::__v1_bind_stream_inputs! { $q, $choices, $parts;
+            BuildEstablishedInputs on Root: [List![
+                Mut<ConnectionHandleStateOf<Choices, Protocol>>,
+                Ref<LocalTransportParameters<V1>>,
+                Ref<PeerTransportParameters<TransportParameterSlots<Protocol>>>,
+                Ref<StreamSetConfig<StreamSetConfigOf<Choices>>>,
+                Ref<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
+                Mut<SendStrategyCore<SendStrategyOf<Choices, Protocol>>>,
+            ]];
+        }
+        use ::nitori_driver::{
+            call::{BindLoan, PartsOf},
+            component::{Build, part_args},
+            need::{EmptyPos, Mut, Ref},
+            nitori_hetero::{List, list, list_pat},
+            structure::KeyAddress,
+        };
+        use ::sakuya_wire_v1::transport_parameters::TransportParameterSlots;
+        use $crate::v1::{
+            EventsOf, Part as V1, StreamSetConfigOf,
+            application_handles::connection::ConnectionHandleStateOf,
+            events::ConnectionEventSink,
+            parameters::{LocalTransportParameters, PeerTransportParameters},
+            send_planning::{SendStrategyCore, SendStrategyOf},
+            streams::StreamSetConfig,
+        };
+        type Q = $q;
+        type Root = $crate::kind::Connection<$choices, $parts>;
+        type Layer = $crate::kind::Established<$choices, $parts>;
+        type Owner = $crate::part::DriverPart<V1, $choices, $parts>;
+        type DriverParts = PartsOf<Q>;
+        let own =
+            part_args::<Owner, DriverParts>($args).expect("the composition declares the v1 part");
+        <BuildEstablishedInputs as BindLoan<
+            Q,
+            Root,
+            List![
+                Mut<ConnectionHandleStateOf<$choices, $parts>>,
+                Ref<LocalTransportParameters<V1>>,
+                Ref<PeerTransportParameters<TransportParameterSlots<$parts>>>,
+                Ref<StreamSetConfig<StreamSetConfigOf<$choices>>>,
+                Ref<ConnectionEventSink<EventsOf<$choices, $parts>>>,
+                Mut<SendStrategyCore<SendStrategyOf<$choices, $parts>>>,
+            ],
+        >>::bind(
+            $root,
+            &KeyAddress::here(),
+            $context,
+            |list_pat![handle, local, peer, config, events, core]| {
+                let established =
+                    <<$row as $crate::v1::EstablishedSlots>::established_lifecycle as Build<
+                        Owner,
+                        DriverParts,
+                        Layer,
+                    >>::build::<EmptyPos>($start, own, $args, list![handle]);
+                let streams = <<$row as $crate::v1::EstablishedSlots>::stream_set as Build<
+                    Owner,
+                    DriverParts,
+                    Layer,
+                >>::build::<EmptyPos>(
+                    $start, own, $args, list![local, peer, config, events, core]
+                );
+                (established, streams)
+            },
+        )
+    }};
 }

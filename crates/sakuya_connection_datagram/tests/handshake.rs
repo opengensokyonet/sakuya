@@ -336,8 +336,7 @@ mod locked_datagram {
                 link(),
             );
             driver
-                .operate_named()
-                .dispatch_frames(&path, |mut receivers| {
+                .run_scoped::<Path, ReceiveFrameDispatch, _>(&path, |mut receivers| {
                     let packet = Bytes::from_static(&[0x01, 0x31, 0x01, 0xaa]);
                     let mut frames = Frames::new(packet, PhantomData::<ProtocolParts>);
                     let ping = frames.next().unwrap().unwrap();

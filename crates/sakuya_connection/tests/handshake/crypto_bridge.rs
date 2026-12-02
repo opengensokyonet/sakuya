@@ -526,8 +526,7 @@ mod authenticated_initial {
 
         let receive = |driver: &mut Driver<ClientBridge>, packet, permits| {
             driver
-                .operate_named()
-                .receive_packet(&path, |mut needs| {
+                .run_scoped::<Path, views::ReceiveBatch, _>(&path, |mut needs| {
                     receive_packet::<CapturedClient, ProtocolParts, _, _>(
                         &mut needs,
                         packet,

@@ -6,24 +6,27 @@ use bytes::Bytes;
 use nitori_driver::nitori_hetero::{List, list_pat};
 use nitori_driver::{
     capability::{Contribute, DispatchRun},
-    need::{Pos, Ref, View},
+    need::{Members, Mut, Pos, Ref, Under, View},
 };
 use sakuya_connection::{
     clock::InstantOf,
     dispatch::{DispatchFacts, FrameReceivers},
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     share::{LinkPathIdentifierOf, LogicalPathKeys},
-    v1::{Choices, CloseCauseOf, parameters::LocalTransportParameters, send::SendTypes},
+    v1::{
+        Choices, CloseCauseOf, confirmation::HandshakeConfirmation,
+        parameters::LocalTransportParameters, send::SendTypes,
+    },
 };
 use sakuya_wire::parts::{Alternative, PartsError};
 use sakuya_wire_datagram::DatagramFrame;
 
 use crate::{
     ConnectionError, DatagramChoices, DatagramIntent, DatagramQueues, DatagramQueuesFamilyOf,
-    DatagramSide, Part, Urgency, check_announced, deliver_received_datagram,
+    DatagramQueuesOf, DatagramSide, Part, Urgency, check_announced, deliver_received_datagram,
 };
 
-use super::{OptionalDatagramQueues, Queues};
+use super::{DriverDatagramQueues, Queues};
 use sakuya_connection::v1::send_planning::{ComponentPublishing, HostSendStrategyTypes};
 
 /// The DATAGRAM contribution to [`FrameReceivers`]. `I` is the inferred
@@ -39,6 +42,7 @@ where
     ReceiveDatagram(PhantomData)
 }
 
+#[nitori_driver::export_needs(export)]
 impl<T, P, I> Contribute<FrameReceivers> for ReceiveDatagram<T, P, I>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
@@ -49,7 +53,7 @@ where
 {
     type Needs = List![
         Ref<LocalTransportParameters<Part>>,
-        OptionalDatagramQueues<Queues<T, P>>,
+        Under<HandshakeConfirmation, Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>>,
     ];
 }
 
@@ -73,7 +77,7 @@ where
     Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
 {
     fn dispatch_run<J: Pos>(
-        list_pat![announced, queues]: View<'_, Self::Needs, J>,
+        list_pat![announced, mut queues]: View<'_, Self::Needs, J>,
         frame: DatagramFrame<Bytes>,
         (packet, closing): (
             &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
@@ -82,7 +86,7 @@ where
     ) -> Result<(), ConnectionErrorOf<P>> {
         let put_error = |error| PartsError(P::ConnectionErrors::inject(error));
         check_announced(announced, &frame).map_err(put_error)?;
-        let queues = queues.map(|queues| &mut queues.0);
+        let queues = queues.iter_mut().next().map(|(_, queues)| &mut queues.0);
         deliver_received_datagram::<_, SendTypes<T, P>, _>(queues, closing, packet.level(), frame)
             .map_err(put_error)
     }
