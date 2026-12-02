@@ -5,20 +5,20 @@ mod receiving;
 mod sending;
 pub use feedback::DatagramFrameFeedback;
 pub use receiving::{ReceiveDatagram, infer_datagram_receiver};
-pub use sending::{DatagramWriter, WriteDatagram, infer_datagram_writer};
+pub use sending::{DatagramWriteFields, DatagramWriter, WriteDatagram, infer_datagram_writer};
 
 use core::marker::PhantomData;
 
-use frunk_core::{
-    HList, hlist,
-    hlist::{HCons, HNil},
-    hlist_pat,
+use nitori_driver::nitori_hetero::{
+    List, list,
+    list::{FullList, List0, NonEmpty, for_list_shapes},
+    list_pat,
 };
 use nitori_driver::{
-    capability::{Capability, Contribute, Contributed, ContributionNeeds},
+    capability::{CompositionContributions, Contribute, ContributionsOf},
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
-    need::{At, AtTarget, Cap, ExactlyOne, Members, Mut, Pos, Ref, Under, View},
+    need::{Mut, Need, Pos, Ref, View},
     react::Reaction,
 };
 use sakuya_connection::{
@@ -32,7 +32,7 @@ use sakuya_connection::{
         Choices, CloseCauseOf, EventsOf, SharedEventsOf,
         application_handles::connection::ConnectionHandleStateOf,
         close::CloseReasonRecord,
-        component_events::{PeerTransportParametersKnown, SendIntentsChanged},
+        component_events::PeerTransportParametersKnown,
         events::{ConnectionEventSink, ConnectionEvents, PartEventSum, SharedEvents},
         parameters::PeerTransportParameters,
         send::SendTypes,
@@ -51,8 +51,8 @@ use sakuya_wire_v1::{
 use super::{
     DatagramChoices, DatagramEvent, DatagramEventSink, DatagramIntent, DatagramLayerRemainsOf,
     DatagramQueues, DatagramQueuesConfig, DatagramQueuesConfigOf, DatagramQueuesFacts,
-    DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramQueuesRemainsOf, DatagramSide,
-    MaxDatagramFrameSize, Part, Selector, Urgency,
+    DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramQueuesRemainsOf, DatagramSide, Lookup,
+    MaxDatagramFrameSize, Part, Urgency,
 };
 
 /// The contribution that locates the DATAGRAM parameter, intent and event.
@@ -64,14 +64,7 @@ pub struct DatagramQueueBinding;
 pub struct DatagramQueueContribution<B>(PhantomData<fn() -> B>);
 
 impl<B: 'static> Contribute<DatagramQueueBinding> for DatagramQueueContribution<B> {
-    type Needs = Cap<Self>;
-}
-
-impl<B: 'static> Capability for DatagramQueueContribution<B> {
-    type Needs = HNil;
-    type Object<'t, I: Pos> = ();
-
-    fn assemble<'t, I: Pos>(_: View<'t, Self::Needs, I>) -> Self::Object<'t, I> {}
+    type Needs = List0;
 }
 
 /// The DATAGRAM queues owned by an established layer in the driver.
@@ -86,14 +79,95 @@ impl<X> Numbered for DriverDatagramQueues<X> {
     type Number = <number::DriverDatagramQueues as Numbered>::Number;
 }
 
-impl<X> AtTarget for DriverDatagramQueues<X> {
-    type Count = ExactlyOne;
+/// Borrow the queues of the current established layer when one exists.
+#[doc(hidden)]
+pub struct OptionalDatagramQueues<Q>(PhantomData<fn() -> Q>);
+
+impl<Q: 'static> Need for OptionalDatagramQueues<Q> {
+    type View<'a, I: Pos> = Option<&'a mut DriverDatagramQueues<Q>>;
 }
 
 type PeerParameters<P> = PeerTransportParameters<TransportParameterSlots<P>>;
 type StrategyCore<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;
 type ConfiguredQueues<T> = DatagramQueuesConfig<DatagramQueuesConfigOf<T>>;
 type Queues<T, P> = DatagramQueuesOf<T, P>;
+
+/// The ending phase before notifying the rest of the connection.
+#[doc(hidden)]
+pub struct DatagramEndNeeds<T, P>(PhantomData<fn() -> (T, P)>);
+
+/// The publisher fields and the follow-up requested by the component.
+#[doc(hidden)]
+pub struct DatagramEndFields<'a, T, P>
+where
+    T: Choices,
+    P: ConnectionErrorsOf,
+    SendTypes<T, P>: HostSendStrategyTypes,
+{
+    pub record: &'a CloseReasonRecord<CloseCauseOf<T, P>>,
+    pub publish: &'a mut SendStrategyPublisher<PublisherOf<T, P>>,
+    pub ended: &'a mut Option<bool>,
+}
+
+impl<T, P> Need for DatagramEndNeeds<T, P>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    PublisherOf<T, P>: 'static,
+{
+    type View<'a, I: Pos> = DatagramEndFields<'a, T, P>;
+}
+
+/// Save the ending layer's remaining datagrams after notifying send planners.
+#[doc(hidden)]
+pub fn keep_datagram_remains<T, P>(
+    queues: &mut DriverDatagramQueues<Queues<T, P>>,
+    handle: &ConnectionHandleStateOf<T, P>,
+    store: &mut DatagramQueuesRemainsOf<T>,
+) where
+    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
+    P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
+    Queues<T, P>:
+        DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>, Remains = DatagramLayerRemainsOf<T>>,
+{
+    let Some(id) = handle.latest_layer() else {
+        debug_assert!(false, "the queues ended before their layer was built");
+        return;
+    };
+    let remains = queues.0.remains();
+    store.keep(id, remains);
+}
+
+/// The peer's parameters and the established layer, if one still exists.
+#[doc(hidden)]
+pub struct DatagramPeerNeeds<T, P>(PhantomData<fn() -> (T, P)>);
+
+/// Fields projected together by the root parameter reaction.
+#[doc(hidden)]
+pub struct DatagramPeerFields<'a, T, P>
+where
+    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
+    P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
+{
+    pub parameters: &'a PeerParameters<P>,
+    pub queues: Option<&'a mut DriverDatagramQueues<Queues<T, P>>>,
+}
+
+impl<T, P> Need for DatagramPeerNeeds<T, P>
+where
+    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
+    P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace> + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
+    Queues<T, P>: 'static,
+{
+    type View<'a, I: Pos> = DatagramPeerFields<'a, T, P>;
+}
 
 /// Slot-dependent operations on DATAGRAM queues. Their positions are
 /// inferred by [`infer_queue_binding`].
@@ -144,7 +218,7 @@ where
                 DatagramIntent<Urgency>,
             >>::Intake,
         >,
-    TransportParameterSlots<P>: Selector<Option<MaxDatagramFrameSize>, Ip>,
+    TransportParameterSlots<P>: Lookup<Option<MaxDatagramFrameSize>, Ip>,
     PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, Ii>,
     <SharedEventsOf<T, P> as SharedEvents>::PartEvents: PartEventSum<DatagramEvent, Ie>,
 {
@@ -167,12 +241,12 @@ where
                 DatagramIntent<Urgency>,
             >>::Intake,
         >,
-    TransportParameterSlots<P>: Selector<Option<MaxDatagramFrameSize>, Ip>,
+    TransportParameterSlots<P>: Lookup<Option<MaxDatagramFrameSize>, Ip>,
     PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, Ii>,
     <SharedEventsOf<T, P> as SharedEvents>::PartEvents: PartEventSum<DatagramEvent, Ie>,
 {
     fn peer(slots: &TransportParameterSlots<P>) -> MaxDatagramFrameSize {
-        Selector::<Option<MaxDatagramFrameSize>, Ip>::get(slots).unwrap_or_default()
+        Lookup::<Option<MaxDatagramFrameSize>, Ip>::get(slots).unwrap_or_default()
     }
 
     fn build(
@@ -216,16 +290,29 @@ trait QueueBindings {
     type Bound;
 }
 
-impl<Tail: QueueBindings> QueueBindings for HCons<HNil, Tail> {
-    type Bound = Tail::Bound;
-}
+macro_rules! queue_bindings {
+    (empty $empty:path) => {};
+    (segment $root:ident::list::$shape:ident; $tail:ident $remaining:ident;
+        ($first:ident $value:ident) $(($item:ident $field:ident))*
+    ) => {
+        impl<$($item,)* $tail: FullList> QueueBindings
+            for $root::list::$shape<(), $($item,)* $tail>
+        where
+            Self: NonEmpty<Tail: QueueBindings>,
+        {
+            type Bound = <<Self as NonEmpty>::Tail as QueueBindings>::Bound;
+        }
 
-impl<B, Tail> QueueBindings for HCons<Cap<DatagramQueueContribution<B>>, Tail> {
-    type Bound = B;
+        impl<Binding, $($item,)* $tail: FullList> QueueBindings
+            for $root::list::$shape<DatagramQueueContribution<Binding>, $($item,)* $tail>
+        {
+            type Bound = Binding;
+        }
+    };
 }
+for_list_shapes!(queue_bindings);
 
-type Bindings<Q> = Contributed<DatagramQueueBinding, Q>;
-type Bound<Q> = <<Q as ContributionNeeds<DatagramQueueBinding>>::Needs as QueueBindings>::Bound;
+type Bound<Q> = <ContributionsOf<Q, DatagramQueueBinding> as QueueBindings>::Bound;
 
 /// Build the extension's queues in the established layer.
 #[doc(hidden)]
@@ -246,32 +333,31 @@ where
     EventsOf<T, P>: 'static,
     SendStrategyOf<T, P>: 'static,
     L: PartList<L> + DriverComposition,
-    L::Composition: ContributionNeeds<
+    L::Composition: CompositionContributions<
             DatagramQueueBinding,
-            Needs: QueueBindings<Bound: BoundDatagramQueues<T, P>>,
+            Contributions: QueueBindings<Bound: BoundDatagramQueues<T, P>>,
         >,
 {
-    type BuildNeeds = HList![
-        Bindings<L::Composition>,
+    type BuildNeeds = List![
         Ref<PeerParameters<P>>,
         Ref<ConfiguredQueues<T>>,
         Ref<ConnectionEventSink<EventsOf<T, P>>>,
         Mut<StrategyCore<T, P>>,
     ];
-    type Output = HList![DriverDatagramQueues<Queues<T, P>>];
+    type Output = List![DriverDatagramQueues<Queues<T, P>>];
 
     fn build<I: Pos>(
         _: &mut (),
         _: &<Part as ConnectionPart<T, P, L>>::Args,
         _: &ArgsOf<L>,
-        hlist_pat![_, parameters, config, events, core]: View<'_, Self::BuildNeeds, I>,
+        list_pat![parameters, config, events, core]: View<'_, Self::BuildNeeds, I>,
     ) -> Self::Output {
         type Q<L> = <L as DriverComposition>::Composition;
         let peer = parameters
             .slots()
             .map(Bound::<Q<L>>::peer)
             .unwrap_or_default();
-        hlist![DriverDatagramQueues(Bound::<Q<L>>::build(
+        list![DriverDatagramQueues(Bound::<Q<L>>::build(
             peer, config, events, core
         ))]
     }
@@ -292,41 +378,28 @@ where
         + 'static,
     PublisherOf<T, P>: 'static,
     L: PartList<L> + DriverComposition,
-    L::Composition: ContributionNeeds<
+    L::Composition: CompositionContributions<
             DatagramQueueBinding,
-            Needs: QueueBindings<Bound: BoundDatagramQueues<T, P>>,
+            Contributions: QueueBindings<Bound: BoundDatagramQueues<T, P>>,
         >,
 {
-    type Needs = HList![
-        Bindings<L::Composition>,
-        Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
-        Ref<ConnectionHandleStateOf<T, P>>,
-        Mut<DatagramQueuesRemainsOf<T>>,
-        Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
-        Cap<SendIntentsChanged>,
-    ];
+    type Needs = DatagramEndNeeds<T, P>;
 
     fn end<I: Pos>(
-        hlist_pat![queues, _, record, handle, remains, publish, mut changed]: ComponentView<
-            '_,
-            Self,
-            Self::Needs,
-            I,
-        >,
+        ComponentView {
+            state: queues,
+            needs,
+        }: ComponentView<'_, Self, Self::Needs, I>,
         cause: EndCause<'_, EstablishedEnd>,
     ) {
         type Q<L> = <L as DriverComposition>::Composition;
-        if let Some(end) = record.established_end(cause) {
-            Bound::<Q<L>>::end(&mut queues.0, publish.publisher_mut(), end);
-            if publish.take_changed().is_some() {
-                changed.fire(());
-            }
-        }
-        let Some(id) = handle.latest_layer() else {
-            debug_assert!(false, "the queues ended before their layer was built");
-            return;
+        let changed = if let Some(end) = needs.record.established_end(cause) {
+            Bound::<Q<L>>::end(&mut queues.0, needs.publish.publisher_mut(), end);
+            needs.publish.take_changed().is_some()
+        } else {
+            false
         };
-        remains.keep(id, queues.0.remains());
+        *needs.ended = Some(changed);
     }
 }
 
@@ -342,25 +415,18 @@ where
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
     Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
     L: DriverComposition + 'static,
-    L::Composition: ContributionNeeds<
+    L::Composition: CompositionContributions<
             DatagramQueueBinding,
-            Needs: QueueBindings<Bound: BoundDatagramQueues<T, P>>,
+            Contributions: QueueBindings<Bound: BoundDatagramQueues<T, P>>,
         >,
 {
-    type Needs = HList![
-        Bindings<L::Composition>,
-        Ref<PeerParameters<P>>,
-        Under<
-            ConfiguredQueues<T>,
-            At<DriverDatagramQueues<Queues<T, P>>, Mut<DriverDatagramQueues<Queues<T, P>>>>,
-        >,
-    ];
+    type Needs = DatagramPeerNeeds<T, P>;
 
-    fn run<I: Pos>(hlist_pat![_, parameters, mut queues]: View<'_, Self::Needs, I>, _: ()) {
+    fn run<I: Pos>(fields: View<'_, Self::Needs, I>, _: ()) {
         type Q<L> = <L as DriverComposition>::Composition;
-        if let Some(slots) = parameters.known() {
+        if let Some(slots) = fields.parameters.known() {
             let peer = Bound::<Q<L>>::peer(slots);
-            for (_, queues) in queues.iter_mut() {
+            if let Some(queues) = fields.queues {
                 queues.0.peer_transport_parameters_known(peer);
             }
         }

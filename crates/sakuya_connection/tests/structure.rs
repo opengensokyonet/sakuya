@@ -18,7 +18,7 @@ use sakuya_connection::{
     share::SoleLogicalPath,
 };
 use sakuya_link::{BindingId, LinkId};
-use sakuya_wire::parts::HList;
+use sakuya_wire::parts::{List, list};
 
 const PATH: SoleLogicalPath = SoleLogicalPath;
 
@@ -29,9 +29,9 @@ fn link() -> LinkId<(), ()> {
 /// A connection of the parts `L` with one link path over `first`.
 macro_rules! connection {
     ($($part:ty),*; $first:expr) => {
-        <Mine as sakuya_connection::composition::Composition<Mine, HList![$($part),*]>>::connection(
+        <Mine as sakuya_connection::composition::Composition<Mine, List![$($part),*]>>::connection(
             TestClock,
-            frunk_core::hlist![$(nothing::<$part>()),*],
+            list![$(nothing::<$part>()),*],
             LogicalPathArgs { path: PATH },
             LinkPathArgs {
                 path: PATH,
@@ -44,11 +44,11 @@ macro_rules! connection {
     };
 }
 
-sakuya_connection::composition!(impl for Mine: Mine, HList![a::Part]);
-sakuya_connection::composition!(impl Send for Mine: Mine, HList![a::Part, b::Part]);
-sakuya_connection::composition!(impl for Mine: Mine, HList![b::Part, a::Part]);
-sakuya_connection::composition!(impl for Mine: Mine, HList![c::Part, a::Part]);
-sakuya_connection::composition!(impl for Mine: Mine, HList![a::Part, d::Part]);
+sakuya_connection::composition!(impl for Mine: Mine, List![a::Part]);
+sakuya_connection::composition!(impl Send for Mine: Mine, List![a::Part, b::Part]);
+sakuya_connection::composition!(impl for Mine: Mine, List![b::Part, a::Part]);
+sakuya_connection::composition!(impl for Mine: Mine, List![c::Part, a::Part]);
+sakuya_connection::composition!(impl for Mine: Mine, List![a::Part, d::Part]);
 
 fn reset() {
     take_log();
@@ -277,7 +277,8 @@ fn child_nodes_are_built_moved_and_ended() {
     );
     let log = take_log();
     assert!(
-        log.iter().any(|l| l == "recovery ended with HCons { head: Rtt(10ms), tail: HCons { head: Window(1000), tail: HNil } }"),
+        log.iter()
+            .any(|l| l == "recovery ended with List2(Rtt(10ms), Window(1000), List0)"),
         "{log:?}",
     );
 }

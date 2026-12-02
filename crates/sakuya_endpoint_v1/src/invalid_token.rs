@@ -207,7 +207,7 @@ mod tests {
         packet_key::PacketKey,
     };
     use sakuya_var_int::VarInt;
-    use sakuya_wire::{header::codec::read_long_header, parts::HList};
+    use sakuya_wire::{header::codec::read_long_header, parts::List};
     use sakuya_wire_v1 as v1;
     use sakuya_wire_v1::connection_id::ConnectionId;
     use sakuya_wire_v1::{
@@ -272,7 +272,7 @@ mod tests {
         assert!(token.is_empty());
         assert_eq!(number, PacketNumber::ZERO);
 
-        let mut frames = Frames::new(payload.as_slice(), PhantomData::<HList![v1::Part]>);
+        let mut frames = Frames::new(payload.as_slice(), PhantomData::<List![v1::Part]>);
         let Some(FrameRun::ConnectionClose(close)) =
             frames.next().map(|frame| frame.unwrap().extract())
         else {

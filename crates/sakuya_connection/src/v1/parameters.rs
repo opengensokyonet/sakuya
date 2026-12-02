@@ -11,19 +11,31 @@
 
 mod driver;
 mod local_driver;
+mod parts;
 mod resume_driver;
 pub use driver::LocalTransportParametersArgs;
 pub use local_driver::{LocalParameterWriters, WriteLocalParameters, WritePartParameters};
+#[doc(hidden)]
+pub use local_driver::{
+    LocalParametersFor, ParameterParts, ParameterWriterCoverage, ParameterWriters,
+    WritingParameters, write_declared_parameters,
+};
 pub use resume_driver::{
-    LocalParameterResumers, RememberedParameterLimits, ResumePartParameters, ResumingParameters,
+    LocalParameterResumers, RememberedParameterLimits, ResumeLocalParameters, ResumePartParameters,
+    ResumingParameters,
 };
 
-use core::{convert::Infallible, fmt, marker::PhantomData, ops::Add};
+#[doc(hidden)]
+pub use resume_driver::{
+    ParameterResumers, ParameterResumptionLoan, ResumptionParametersFor, resume_declared_parameters,
+};
+
+use core::{convert::Infallible, fmt, marker::PhantomData};
 
 use bytes::Bytes;
 use kasen_handshake::extension::alpn::ProtocolName;
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{CNil, Coproduct, HCons, HNil, PartsError, Selector};
+use sakuya_wire::parts::{List, List0, Lookup, PartsError};
 use sakuya_wire_v1::transport_parameters::{
     TransportParameterSlots, TransportParameterSpace,
     codec::read_remembered_transport_parameters,
@@ -351,10 +363,10 @@ where
 /// A part that defines no parameters has none to send.
 impl<P, V> SendLocalTransportParametersPart<V, NoParameters> for P
 where
-    P: ParametersPart<TransportParameterSpace, Parameters = HNil>,
+    P: ParametersPart<TransportParameterSpace, Parameters = List0>,
 {
     fn send_local(_: &mut Lineage<'_, V>) -> PartSlots<P> {
-        HNil
+        List0
     }
 }
 
@@ -369,25 +381,6 @@ where
 pub trait SendLocalTransportParameters<V, Is>: ParametersOf<TransportParameterSpace> {
     /// The slots of every part, as sent.
     fn send_local(lineage: &mut Lineage<'_, V>) -> TransportParameterSlots<Self>;
-}
-
-impl<V> SendLocalTransportParameters<V, HNil> for HNil {
-    fn send_local(_: &mut Lineage<'_, V>) -> HNil {
-        HNil
-    }
-}
-
-impl<P, Ps, V, I, Is> SendLocalTransportParameters<V, HCons<I, Is>> for HCons<P, Ps>
-where
-    P: SendLocalTransportParametersPart<V, I>,
-    Ps: SendLocalTransportParameters<V, Is>,
-    HCons<P, Ps>: ParametersOf<TransportParameterSpace>,
-    PartSlots<P>: Add<TransportParameterSlots<Ps>, Output = TransportParameterSlots<HCons<P, Ps>>>,
-{
-    fn send_local(lineage: &mut Lineage<'_, V>) -> TransportParameterSlots<Self> {
-        let own = P::send_local(lineage);
-        own + Ps::send_local(lineage)
-    }
 }
 
 // ---- resumption ----
@@ -539,7 +532,7 @@ pub trait ResumeLocalTransportParametersPart<V, I>:
 /// A part that defines no parameters has nothing to settle, and accepts.
 impl<P, V> ResumeLocalTransportParametersPart<V, NoParameters> for P
 where
-    P: ParametersPart<TransportParameterSpace, Parameters = HNil>,
+    P: ParametersPart<TransportParameterSpace, Parameters = List0>,
 {
     fn resume_local(_: &mut Lineage<'_, V>, _: &Bytes, _: Option<&ProtocolName<Bytes>>) -> bool {
         true
@@ -566,48 +559,11 @@ pub trait ResumeLocalTransportParameters<V, Is>: ParametersOf<TransportParameter
     ) -> bool;
 }
 
-impl<V> ResumeLocalTransportParameters<V, HNil> for HNil {
-    fn resume_local(_: &mut Lineage<'_, V>, _: &Bytes, _: Option<&ProtocolName<Bytes>>) -> bool {
-        true
-    }
-}
-
-impl<P, Ps, V, I, Is> ResumeLocalTransportParameters<V, HCons<I, Is>> for HCons<P, Ps>
-where
-    P: ResumeLocalTransportParametersPart<V, I>,
-    Ps: ResumeLocalTransportParameters<V, Is>,
-    HCons<P, Ps>: ParametersOf<TransportParameterSpace>,
-{
-    fn resume_local(
-        lineage: &mut Lineage<'_, V>,
-        remembered: &Bytes,
-        application_protocol: Option<&ProtocolName<Bytes>>,
-    ) -> bool {
-        let own = P::resume_local(lineage, remembered, application_protocol);
-        // every part settles its own, whatever the others decide
-        let rest = Ps::resume_local(lineage, remembered, application_protocol);
-        own && rest
-    }
-}
-
 /// Slots that take, slot by slot, the parameter of other slots of the same
 /// types where those hold one.
 pub trait OverlaySlots {
     /// Each slot of `over` that holds a parameter replaces this one's.
     fn overlay(&mut self, over: &Self);
-}
-
-impl OverlaySlots for HNil {
-    fn overlay(&mut self, _: &HNil) {}
-}
-
-impl<H: Clone, T: OverlaySlots> OverlaySlots for HCons<Option<H>, T> {
-    fn overlay(&mut self, over: &Self) {
-        if let Some(parameter) = &over.head {
-            self.head = Some(parameter.clone());
-        }
-        self.tail.overlay(&over.tail);
-    }
 }
 
 /// What the part `P` settles its configured parameters to on a resumption,
@@ -657,7 +613,7 @@ pub fn resume_part<P, V, I, Ip, Pol>(
 ) -> bool
 where
     P: ParametersPart<TransportParameterSpace>,
-    HCons<P, HNil>: ParametersOf<
+    List![P]: ParametersOf<
             TransportParameterSpace,
             Parameters = <P as ParametersPart<TransportParameterSpace>>::Parameters,
         >,
@@ -697,14 +653,14 @@ fn resumed_configuration<P, Pol>(
 ) -> (PartSlots<P>, bool)
 where
     P: ParametersPart<TransportParameterSpace>,
-    HCons<P, HNil>: ParametersOf<TransportParameterSpace, Parameters = P::Parameters>,
+    List![P]: ParametersOf<TransportParameterSpace, Parameters = P::Parameters>,
     PartSlots<P>: Clone + OverlaySlots,
     Pol: ResumedParametersPolicy<PartSlots<P>>,
 {
     // Parameters of other parts are unknown to this list and discarded.
     let mut source = remembered.clone();
     let remembered =
-        read_remembered_transport_parameters::<HCons<P, HNil>, _>(&mut source, PhantomData).ok();
+        read_remembered_transport_parameters::<List![P], _>(&mut source, PhantomData).ok();
     settle_resumed(
         remembered.as_ref(),
         configured,
@@ -768,13 +724,13 @@ pub trait ZeroRttLimitSlots<Is> {
 
 impl<S, Ia, Id, Ibl, Ibr, Iu, Isb, Isu> ZeroRttLimitSlots<(Ia, Id, Ibl, Ibr, Iu, Isb, Isu)> for S
 where
-    S: Selector<Option<ActiveConnectionIdLimit>, Ia>
-        + Selector<Option<InitialMaxData>, Id>
-        + Selector<Option<InitialMaxStreamDataBidiLocal>, Ibl>
-        + Selector<Option<InitialMaxStreamDataBidiRemote>, Ibr>
-        + Selector<Option<InitialMaxStreamDataUni>, Iu>
-        + Selector<Option<InitialMaxStreamsBidi>, Isb>
-        + Selector<Option<InitialMaxStreamsUni>, Isu>,
+    S: Lookup<Option<ActiveConnectionIdLimit>, Ia>
+        + Lookup<Option<InitialMaxData>, Id>
+        + Lookup<Option<InitialMaxStreamDataBidiLocal>, Ibl>
+        + Lookup<Option<InitialMaxStreamDataBidiRemote>, Ibr>
+        + Lookup<Option<InitialMaxStreamDataUni>, Iu>
+        + Lookup<Option<InitialMaxStreamsBidi>, Isb>
+        + Lookup<Option<InitialMaxStreamsUni>, Isu>,
 {
     fn lowered_limit(remembered: &Self, sent: &Self) -> Option<LoweredLimit<ZeroRttLimit>> {
         fn lowered<P, I, S>(
@@ -784,10 +740,10 @@ where
         ) -> Option<LoweredLimit<ZeroRttLimit>>
         where
             P: Copy + Default + Ord + Into<VarInt>,
-            S: Selector<Option<P>, I>,
+            S: Lookup<Option<P>, I>,
         {
-            let remembered = Selector::<Option<P>, I>::get(remembered).unwrap_or_default();
-            let sent = Selector::<Option<P>, I>::get(sent).unwrap_or_default();
+            let remembered = Lookup::<Option<P>, I>::get(remembered).unwrap_or_default();
+            let sent = Lookup::<Option<P>, I>::get(sent).unwrap_or_default();
             (sent < remembered).then(|| LoweredLimit {
                 limit,
                 remembered: remembered.into(),
@@ -893,7 +849,7 @@ pub trait AcceptedZeroRttParametersPart<Full, S, I>: ConnectionErrorPart<Full> {
 /// A part that defines no parameters has nothing to check.
 impl<P, Full, S> AcceptedZeroRttParametersPart<Full, S, NoParameters> for P
 where
-    P: ParametersPart<TransportParameterSpace, Parameters = HNil> + ConnectionErrorPart<Full>,
+    P: ParametersPart<TransportParameterSpace, Parameters = List0> + ConnectionErrorPart<Full>,
 {
     fn check_accepted(_: &S, _: &S) -> Result<(), P::ConnectionError> {
         Ok(())
@@ -914,26 +870,6 @@ pub trait AcceptedZeroRttParametersIn<Full, S, Is>: ConnectionErrorsIn<Full> {
         remembered: &S,
         received: &S,
     ) -> Result<(), <Self as ConnectionErrorsIn<Full>>::ConnectionErrors>;
-}
-
-impl<Full, S> AcceptedZeroRttParametersIn<Full, S, HNil> for HNil {
-    fn check_accepted(_: &S, _: &S) -> Result<(), CNil> {
-        Ok(())
-    }
-}
-
-impl<Full, S, P, Ps, I, Is> AcceptedZeroRttParametersIn<Full, S, HCons<I, Is>> for HCons<P, Ps>
-where
-    P: AcceptedZeroRttParametersPart<Full, S, I>,
-    Ps: AcceptedZeroRttParametersIn<Full, S, Is>,
-{
-    fn check_accepted(
-        remembered: &S,
-        received: &S,
-    ) -> Result<(), <Self as ConnectionErrorsIn<Full>>::ConnectionErrors> {
-        P::check_accepted(remembered, received).map_err(Coproduct::Inl)?;
-        Ps::check_accepted(remembered, received).map_err(Coproduct::Inr)
-    }
 }
 
 /// The checks of a composition's list of parts, on a client whose 0-RTT
@@ -1038,9 +974,9 @@ pub(super) fn check_initial_source<S, I>(
     chosen: Option<ConnectionId>,
 ) -> Result<(), PeerTransportParametersError>
 where
-    S: Selector<Option<InitialSourceConnectionId>, I>,
+    S: Lookup<Option<InitialSourceConnectionId>, I>,
 {
-    let received = Selector::<Option<InitialSourceConnectionId>, I>::get(slots)
+    let received = Lookup::<Option<InitialSourceConnectionId>, I>::get(slots)
         .ok_or(PeerTransportParametersError::InitialSourceConnectionIdAbsent)?
         .get();
     ensure!(
@@ -1061,17 +997,17 @@ pub(super) fn check_server_destination<S, Io, Ir>(
     retry_source: Option<ConnectionId>,
 ) -> Result<(), PeerTransportParametersError>
 where
-    S: Selector<Option<OriginalDestinationConnectionId>, Io>
-        + Selector<Option<RetrySourceConnectionId>, Ir>,
+    S: Lookup<Option<OriginalDestinationConnectionId>, Io>
+        + Lookup<Option<RetrySourceConnectionId>, Ir>,
 {
-    let received = Selector::<Option<OriginalDestinationConnectionId>, Io>::get(slots)
+    let received = Lookup::<Option<OriginalDestinationConnectionId>, Io>::get(slots)
         .ok_or(PeerTransportParametersError::OriginalDestinationConnectionIdAbsent)?
         .get();
     ensure!(
         received == original,
         OriginalDestinationConnectionIdMismatchSnafu { received }
     );
-    let stated = Selector::<Option<RetrySourceConnectionId>, Ir>::get(slots).map(|id| id.get());
+    let stated = Lookup::<Option<RetrySourceConnectionId>, Ir>::get(slots).map(|id| id.get());
     match (retry_source, stated) {
         (None, None) => Ok(()),
         (None, Some(received)) => RetrySourceConnectionIdWithoutRetrySnafu { received }.fail(),
@@ -1092,7 +1028,7 @@ where
 #[cfg(any(test, feature = "test-util"))]
 pub mod resume_tests {
     use bytes::Bytes;
-    use sakuya_wire::parts::HList;
+    use sakuya_wire::parts::List;
     use sakuya_wire_v1::parameters::ParametersPart;
     use sakuya_wire_v1::{
         role::Role,
@@ -1130,13 +1066,13 @@ pub mod resume_tests {
     pub fn encoded<P>(slots: PartSlots<P>) -> Bytes
     where
         P: ParametersPart<TransportParameterSpace>,
-        HList![P]: sakuya_wire_v1::parameters::ParametersOf<
+        List![P]: sakuya_wire_v1::parameters::ParametersOf<
                 TransportParameterSpace,
                 Parameters = <P as ParametersPart<TransportParameterSpace>>::Parameters,
             >,
     {
         let mut parameters =
-            sakuya_wire_v1::transport_parameters::TransportParameters::<Bytes, HList![P]>::new();
+            sakuya_wire_v1::transport_parameters::TransportParameters::<Bytes, List![P]>::new();
         parameters.known = slots;
         let mut encoded = Vec::new();
         write_transport_parameters(&mut encoded, parameters, Role::Server)
@@ -1157,7 +1093,7 @@ pub mod resume_tests {
         P: ParametersPart<TransportParameterSpace>,
         PartSlots<P>: Clone,
         for<'a> P: ResumeLocalTransportParametersPart<
-                HList![
+                List![
                     &'a mut LocalTransportParameters<P>,
                     &'a mut PartResumedParametersPolicy<P, Picks<PartSlots<P>>>
                 ],
@@ -1168,7 +1104,8 @@ pub mod resume_tests {
         let mut policy = PartResumedParametersPolicy::new(Picks(decision, None));
         let taken = TakenPositions::default();
         let accepted = {
-            let mut lineage = Lineage::new(frunk_core::hlist![&mut local, &mut policy], &taken);
+            let mut lineage =
+                Lineage::new(nitori_hetero::list::list![&mut local, &mut policy], &taken);
             P::resume_local(&mut lineage, remembered, None)
         };
         let settled = local.configured().expect("still configured").clone();
@@ -1182,7 +1119,7 @@ mod tests {
 
     use bytes::{Buf, BufMut};
     use sakuya_var_int::VarInt;
-    use sakuya_wire::parts::{Coprod, CoprodInjector, Coproduct, HList};
+    use sakuya_wire::parts::{Alternative, In, Next, Sum, Sum2, list};
     use sakuya_wire_v1::parameters::{
         KeyedParameter, ParametersPart, TrailingBytesError, ValueSource, codec::ReadParametersError,
     };
@@ -1204,6 +1141,7 @@ mod tests {
         error::{
             ConnectionErrorPart, TransportParameterValueErrorPart, TransportParameterValueErrorsOf,
         },
+        part::position::ParameterPosition,
         v1::{
             Part,
             advancing::parameters::read_transport_parameters_error,
@@ -1244,7 +1182,8 @@ mod tests {
         fn write_value<B: BufMut>(&self, _: &mut B) {}
     }
 
-    /// An extension with a transport parameter of its own, after version 1.
+    /// An extension with a transport parameter of its own.
+    #[derive(nitori_driver::id::Numbered)]
     struct Extension;
 
     /// The extension's error: the value of its parameter broke the rule of
@@ -1253,7 +1192,7 @@ mod tests {
     struct ExtensionValueError {
         id: VarInt,
         #[expect(dead_code, reason = "the tests match the ID only")]
-        source: PartsError<Coprod![TrailingBytesError]>,
+        source: PartsError<Sum![TrailingBytesError]>,
     }
 
     impl<L> ConnectionErrorPart<L> for Extension {
@@ -1265,13 +1204,13 @@ mod tests {
     }
 
     impl ParametersPart<TransportParameterSpace> for Extension {
-        type Parameters = HList![Flag];
+        type Parameters = List![Flag];
     }
 
-    impl<L> TransportParameterValueErrorPart<Coprod![TrailingBytesError], L> for Extension {
+    impl<L> TransportParameterValueErrorPart<Sum![TrailingBytesError], L> for Extension {
         fn value_error(
             id: VarInt,
-            source: PartsError<Coprod![TrailingBytesError]>,
+            source: PartsError<Sum![TrailingBytesError]>,
         ) -> ExtensionValueError {
             ExtensionValueError { id, source }
         }
@@ -1282,7 +1221,7 @@ mod tests {
     fn read_error<L, Iv>(encoding: &[u8]) -> ConnectionErrorOf<L>
     where
         L: TransportParameterValueErrorsOf,
-        L::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Iv>,
+        L::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Iv>,
     {
         let mut source = encoding;
         match read_transport_parameters(&mut source, Role::Server, PhantomData::<L>) {
@@ -1293,11 +1232,12 @@ mod tests {
 
     /// The read failure in version 1's error, which closes with
     /// TRANSPORT_PARAMETER_ERROR.
-    fn v1_read_failure<Rest>(
-        error: PartsError<Coproduct<ConnectionError, Rest>>,
-    ) -> ReadTransportParametersError {
-        let PartsError(Coproduct::Inl(error)) = error else {
-            panic!("not version 1's error");
+    fn v1_read_failure<S>(error: PartsError<S>) -> ReadTransportParametersError
+    where
+        S: Alternative<ConnectionError, In<0>>,
+    {
+        let Some(error) = sakuya_wire::parts::take(error.0) else {
+            panic!("version 1's error is not at the head");
         };
         assert_eq!(error.code(), TransportErrorCode::TRANSPORT_PARAMETER_ERROR);
         match error {
@@ -1306,17 +1246,17 @@ mod tests {
         }
     }
 
-    type V1Alone = HList![Part];
-    type WithExtension = HList![Part, Extension];
+    type V1Alone = List![Part];
+    type WithExtension = List![Part, Extension];
 
     #[test]
     fn local_parameters_are_settled_when_sent() {
-        let mut local = LocalTransportParameters::<Extension>::Configured(frunk_core::hlist![None]);
+        let mut local = LocalTransportParameters::<Extension>::Configured(list![None]);
         assert_eq!(local.sent(), None);
-        drop(local.send_with(|_| frunk_core::hlist![Some(Flag)]));
+        drop(local.send_with(|_| list![Some(Flag)]));
         assert_eq!(
             (local.sent(), local.configured()),
-            (Some(&frunk_core::hlist![Some(Flag)]), None)
+            (Some(&list![Some(Flag)]), None)
         );
     }
 
@@ -1344,7 +1284,7 @@ mod tests {
         let error = read_error::<WithExtension, _>(&[EXTENSION_ID as u8, 0x01, 0x00]);
         assert!(matches!(
             error,
-            PartsError(Coproduct::Inr(Coproduct::Inl(ExtensionValueError { id, .. })))
+            PartsError(Sum2::V1(ExtensionValueError { id, .. }))
                 if id == VarInt::from_u32(EXTENSION_ID)
         ));
         // the value of a parameter of version 1 stays version 1's
@@ -1366,6 +1306,18 @@ mod tests {
 
     #[test]
     fn the_initial_source_connection_id_states_the_peers() {
+        // The sixteenth v1 slot can move within a segment as parts are added.
+        type Offset = List![(), (), (), (), (), (), (), (), (), (), (), (), (), (), ()];
+        fn position<P, I>()
+        where
+            P: ParametersOf<TransportParameterSpace> + ParameterPosition<Part, Offset, Index = I>,
+            TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, I>,
+        {
+        }
+        position::<V1Alone, Next<Next<In<5>>>>();
+        position::<WithExtension, Next<Next<In<4>>>>();
+        position::<List![Extension, Part], Next<Next<In<5>>>>();
+
         let mut parameters = TransportParameters::<&[u8]>::new();
         assert!(matches!(
             check_initial_source::<_, _>(&parameters.known, Some(id(1))),
@@ -1438,7 +1390,7 @@ mod tests {
             },
         };
 
-        use sakuya_wire::parts::{Coproduct, HList, PartsError};
+        use sakuya_wire::parts::List;
         use sakuya_wire_v1::transport_error::TransportErrorCode;
 
         use super::super::{
@@ -1600,13 +1552,13 @@ mod tests {
         fn a_lowered_limit_fails_version_1s_check_of_accepted_0_rtt() {
             let remembered = limits(10).known;
             for (received, (limit, was, now)) in each_lowered().iter().zip(LOWERED) {
-                let error = <HList![Part] as AcceptedZeroRttParameters<_>>::check_accepted(
+                let error = <List![Part] as AcceptedZeroRttParameters<_>>::check_accepted(
                     &remembered,
                     received,
                 )
                 .expect_err("a limit is lowered");
                 // version 1 alone: its error is the only one
-                let PartsError(Coproduct::Inl(error)) = error;
+                let error = error.0.extract();
                 assert_eq!(error.code(), TransportErrorCode::PROTOCOL_VIOLATION);
                 assert!(matches!(
                     error,
@@ -1616,7 +1568,7 @@ mod tests {
             }
             for received in [limits(10).known, limits(20).known] {
                 assert!(
-                    <HList![Part] as AcceptedZeroRttParameters<_>>::check_accepted(
+                    <List![Part] as AcceptedZeroRttParameters<_>>::check_accepted(
                         &remembered,
                         &received,
                     )

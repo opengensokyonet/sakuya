@@ -1,15 +1,8 @@
 //! Admit a link through the native migration policy and node requests.
 
-use nitori_driver::need::Ref;
 use sakuya_connection::{
     kind::LinkEntry,
-    v1::{
-        link::{LinkClone, LinkFacts},
-        migration::{
-            SwitchTiming,
-            rules::native::{RequestLinkPath, request_link_path},
-        },
-    },
+    v1::migration::{SwitchTiming, rules::native::request_link_path},
 };
 
 use super::*;
@@ -34,8 +27,8 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
     .into_driver_inputs();
     let mut driver = Driver::<DriverChoices>::new(
         TestClock,
-        hlist![start],
-        hlist![args, ()],
+        list![start],
+        list![args, ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
@@ -43,27 +36,24 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
     let active = link();
     let candidate = link();
     driver
-        .operate::<Root, HList![Requests<NodeRequest<Root, Root>>], _, _, _>(
-            &root,
-            |hlist_pat![requests]| {
-                requests.push(NodeRequest::new(
-                    root.clone(),
-                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-                ));
-                requests.push(NodeRequest::new(
-                    root.clone(),
-                    ConnectionRequest::AddLinkPath {
-                        path: SoleLogicalPath,
-                        link: active.clone(),
-                        start: LinkPathStart {
-                            link: Some(TestLink(active.clone())),
-                            role: LinkPathRole::Active,
-                            peer_switched_local_id: false,
-                        },
+        .operate(&root, |RootView { requests, .. }| {
+            requests.push(NodeRequest::new(
+                root.clone(),
+                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+            ));
+            requests.push(NodeRequest::new(
+                root.clone(),
+                ConnectionRequest::AddLinkPath {
+                    path: SoleLogicalPath,
+                    link: active.clone(),
+                    start: LinkPathStart {
+                        link: Some(TestLink(active.clone())),
+                        role: LinkPathRole::Active,
+                        peer_switched_local_id: false,
                     },
-                ));
-            },
-        )
+                },
+            ));
+        })
         .unwrap()
         .unwrap();
 
@@ -75,30 +65,33 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
             KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
         );
         driver
-            .operate::<LinkNode, Ref<LinkPathRole<Duration>>, _, _, _>(&at, |role| *role)
+            .operate(&at, |LinkPathView { role, .. }| *role)
             .unwrap()
     };
     let candidate_entry = |driver: &mut Driver<DriverChoices>| {
         driver
-            .operate::<Entry, HList![Ref<LinkClone<TestLink>>, Ref<LinkFacts>], _, _, _>(
+            .operate(
                 &entry,
-                |hlist_pat![link, facts]| (link.0.id().clone(), facts.validation),
+                |LinkEntryView {
+                     link_clone: link,
+                     link_facts: facts,
+                     ..
+                 }| (link.0.id().clone(), facts.validation),
             )
             .unwrap()
     };
     let request = |driver: &mut Driver<DriverChoices>| {
         driver
-            .operate::<Path, RequestLinkPath<RecordingChoices, ProtocolParts>, _, _, _>(
-                &path,
-                |needs| {
-                    request_link_path::<RecordingChoices, ProtocolParts, _, _>(
-                        needs,
-                        TestLink(candidate.clone()),
-                        scid,
-                        ms(0),
+            .operate_named()
+            .request_link_path(&path, |mut phases| {
+                use nitori_hetero::position::{In, Next};
+                type DisableActiveMigration = Next<Next<In<2>>>;
+                phases.run(|fields| {
+                    request_link_path::<RecordingChoices, ProtocolParts, DisableActiveMigration>(
+                        fields, TestLink(candidate.clone()), scid, ms(0),
                     )
-                },
-            )
+                }).unwrap()
+            })
             .unwrap()
             .unwrap()
     };

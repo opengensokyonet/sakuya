@@ -75,7 +75,7 @@ use sakuya_stream_v1::{
         urgency::Urgency,
     },
 };
-use sakuya_wire::parts::Selector;
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_datagram::{DatagramFrame, MaxDatagramFrameSize};
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
@@ -926,7 +926,7 @@ where
             Handle = LockedDatagramQueuesHandle<CloseCauseOf<T, L>, K, D, H, E>,
         >,
     H: SendIntentHandle<DatagramIntent<Urgency>, AnyActiveLinkPath, Outcome = K>,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Established:
         GetAt<ConnectionHandleStateOf<T, L>, Ie> + GetAt<DatagramQueuesOf<T, L>, Iq>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,

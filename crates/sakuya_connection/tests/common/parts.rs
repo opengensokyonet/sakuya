@@ -19,7 +19,6 @@ use std::{
     time::Duration,
 };
 
-use frunk_core::{hlist, hlist_pat};
 use nitori_call::{LentAccess, LentCall, ReceiverFamily, call};
 use sakuya_connection::{
     call::{CallBundle, CallKind, NodeCallFamily, NodeLoan},
@@ -34,7 +33,7 @@ use sakuya_connection::{
     take::{GetAt, Take, TakeEach},
 };
 use sakuya_stream_v1::connection::AbortCause;
-use sakuya_wire::parts::{HList, HNil};
+use sakuya_wire::parts::{List, List0, Sum0, list, list_pat};
 
 use super::{Mine, TestLink, log, ms};
 
@@ -89,7 +88,7 @@ macro_rules! no_parameters {
             sakuya_wire_v1::transport_parameters::TransportParameterSpace,
         > for $part
         {
-            type Parameters = HNil;
+            type Parameters = sakuya_wire::parts::List0;
         }
     )*};
 }
@@ -100,10 +99,10 @@ no_parameters!(a::Part, b::Part, c::Part, d::Part);
 macro_rules! no_summaries {
     ($($part:ty),*) => {$(
         impl sakuya_connection::send_strategy::SendIntentPart for $part {
-            type SendIntents = sakuya_wire::parts::CNil;
-            type FrameSources = HNil;
+            type SendIntents = Sum0;
+            type FrameSources = List0;
 
-            fn intent_item(intent: &sakuya_wire::parts::CNil) -> sakuya_wire::parts::CNil {
+            fn intent_item(intent: &Sum0) -> Sum0 {
                 match *intent {}
             }
         }
@@ -114,7 +113,7 @@ macro_rules! no_summaries {
                 _: &sakuya_connection::take::Lineage<'_, V>,
                 _: &LinkPathIdentifierOf<T, L>,
                 _: &mut sakuya_connection::send_strategy::DriverContent<J>,
-                _: impl Fn(sakuya_wire::parts::CNil) -> J,
+                _: impl Fn(Sum0) -> J,
             ) {
             }
         }
@@ -125,8 +124,8 @@ no_summaries!(a::Part, b::Part, c::Part, d::Part);
 macro_rules! no_share {
     ($part:ty: $($lv:ident),*) => {$(
         impl<L> LayerShare<Mine, L, layer::$lv> for $part {
-            type Data = HNil;
-            type Calls = HNil;
+            type Data = List0;
+            type Calls = List0;
         }
     )*};
 }
@@ -137,7 +136,7 @@ pub mod a {
     /// The stand-in part.
     pub struct Part;
     impl LogicalPathKeyShare for Part {
-        type Fields = HNil;
+        type Fields = List0;
     }
 
     /// Why the connection closes; only the first reason stays.
@@ -217,7 +216,7 @@ pub mod a {
     where
         for<'v> L: LineageLists<'v, Mine>,
         for<'v> <L as LineageLists<'v, Mine>>::Connection:
-            GetAt<Idle, I> + TakeEach<'v, HList![Idle, Record], J>,
+            GetAt<Idle, I> + TakeEach<'v, List![Idle, Record], J>,
     {
         const DEADLINE: bool = true;
         fn deadline<'v>(lineage: &LineageOf<'v, Mine, L, layer::Connection>) -> Option<Duration> {
@@ -228,8 +227,8 @@ pub mod a {
             _: &mut OtherNodes<'v, Mine, L, B>,
             now: Duration,
         ) -> Option<RequestOf<Mine, L>> {
-            let (hlist_pat![mut idle, mut record], mut rest) =
-                Take::<HList![Idle, Record], J>::take(lineage);
+            let (list_pat![mut idle, mut record], mut rest) =
+                Take::<List![Idle, Record], J>::take(lineage);
             idle.0 = None;
             if let Some(written) = record.write("idle") {
                 rest.publish(written);
@@ -303,7 +302,7 @@ pub mod a {
     where
         for<'v> L: LineageLists<'v, Mine>,
         for<'v> <L as LineageLists<'v, Mine>>::LinkPath:
-            GetAt<Role, I> + GetAt<Record, J> + TakeEach<'v, HList![Role], K>,
+            GetAt<Role, I> + GetAt<Record, J> + TakeEach<'v, List![Role], K>,
     {
         const DEADLINE: bool = true;
         fn subscribes(out: &mut EventSubscriptions) {
@@ -335,7 +334,7 @@ pub mod a {
             if lineage.get::<Record, J>().0.is_none() || *lineage.get::<Role, I>() != Role::Active {
                 return None;
             }
-            let (hlist_pat![mut role], mut rest) = Take::<HList![Role], K>::take(lineage);
+            let (list_pat![mut role], mut rest) = Take::<List![Role], K>::take(lineage);
             *role = Role::Draining(now + ms(30));
             rest.publish(Happened::<RoleChanged>::new());
             let NodeKey::LinkPath(path, link) = others.here().clone() else {
@@ -356,7 +355,7 @@ pub mod a {
         for<'v> L: LineageLists<'v, Mine>
     {
     }
-    impl<L> Build<Mine, L, layer::Recovery, ()> for HList![Rtt, Window]
+    impl<L> Build<Mine, L, layer::Recovery, ()> for List![Rtt, Window]
     where
         for<'v> L: LineageLists<'v, Mine>,
     {
@@ -368,7 +367,7 @@ pub mod a {
                 c.set(c.get() + 1);
                 c.get()
             });
-            hlist![Rtt(ms(10 * n as u64)), Window(1000 * n as u32)]
+            list![Rtt(ms(10 * n as u64)), Window(1000 * n as u32)]
         }
         fn end<'v, B: CallBundle>(
             self,
@@ -441,26 +440,26 @@ pub mod a {
     }
 
     impl<L> LayerShare<Mine, L, layer::Connection> for Part {
-        type Data = HList![Record, Idle, Closer];
-        type Calls = HList![WatchKind];
+        type Data = List![Record, Idle, Closer];
+        type Calls = List![WatchKind];
     }
     impl<L> LayerShare<Mine, L, layer::LinkEntry> for Part {
-        type Data = HList![Credit];
-        type Calls = HNil;
+        type Data = List![Credit];
+        type Calls = List0;
     }
     no_share!(Part: LogicalPath);
     impl<L> LayerShare<Mine, L, layer::LinkPath> for Part {
-        type Data = HList![Role];
-        type Calls = HList![SendKind];
+        type Data = List![Role];
+        type Calls = List![SendKind];
     }
     impl<L> LayerShare<Mine, L, layer::Established> for Part {
-        type Data = HList![Streams];
-        type Calls = HNil;
+        type Data = List![Streams];
+        type Calls = List0;
     }
     impl<L> LayerShare<Mine, L, layer::Recovery> for Part {
-        type Data = HList![Rtt, Window];
-        type Units = HList![HList![Rtt, Window]];
-        type Calls = HNil;
+        type Data = List![Rtt, Window];
+        type Units = List![List![Rtt, Window]];
+        type Calls = List0;
     }
 
     // ---- the watch call: does what the test commands ----
@@ -599,7 +598,7 @@ pub mod b {
     /// The second stand-in part.
     pub struct Part;
     impl LogicalPathKeyShare for Part {
-        type Fields = HNil;
+        type Fields = List0;
     }
 
     /// Counts how often it saw `a`'s record change.
@@ -620,7 +619,7 @@ pub mod b {
     where
         for<'v> L: LineageLists<'v, Mine>,
         for<'v> <L as LineageLists<'v, Mine>>::Connection:
-            GetAt<super::a::Record, I> + TakeEach<'v, HList![Seen], J>,
+            GetAt<super::a::Record, I> + TakeEach<'v, List![Seen], J>,
     {
         fn subscribes(out: &mut EventSubscriptions) {
             out.add::<super::a::RecordWritten>();
@@ -632,7 +631,7 @@ pub mod b {
             _: Duration,
         ) -> Option<RequestOf<Mine, L>> {
             let reason = lineage.get::<super::a::Record, I>().0;
-            let (hlist_pat![mut seen], _) = Take::<HList![Seen], J>::take(lineage);
+            let (list_pat![mut seen], _) = Take::<List![Seen], J>::take(lineage);
             seen.0 += 1;
             log(format!("b saw the record: {reason:?}"));
             None
@@ -640,8 +639,8 @@ pub mod b {
     }
 
     impl<L> LayerShare<Mine, L, layer::Connection> for Part {
-        type Data = HList![Seen];
-        type Calls = HNil;
+        type Data = List![Seen];
+        type Calls = List0;
     }
     no_share!(Part: LinkEntry, LogicalPath, LinkPath, Established, Recovery);
 }
@@ -653,7 +652,7 @@ pub mod c {
 
     pub struct Part;
     impl LogicalPathKeyShare for Part {
-        type Fields = HNil;
+        type Fields = List0;
     }
 
     #[derive(Debug, Default)]
@@ -694,7 +693,7 @@ pub mod c {
     impl<L, J> DataComponent<Mine, L, layer::Connection, J> for Ping
     where
         for<'v> L: LineageLists<'v, Mine>,
-        for<'v> <L as LineageLists<'v, Mine>>::Connection: TakeEach<'v, HList![Ping], J>,
+        for<'v> <L as LineageLists<'v, Mine>>::Connection: TakeEach<'v, List![Ping], J>,
     {
         fn subscribes(out: &mut EventSubscriptions) {
             out.add::<Ponged>().add::<NodeStarted<layer::Connection>>();
@@ -705,7 +704,7 @@ pub mod c {
             _: &mut OtherNodes<'v, Mine, L, B>,
             _: Duration,
         ) -> Option<RequestOf<Mine, L>> {
-            let (hlist_pat![mut ping], mut rest) = Take::<HList![Ping], J>::take(lineage);
+            let (list_pat![mut ping], mut rest) = Take::<List![Ping], J>::take(lineage);
             ping.0 += 1;
             rest.publish(Happened::<Pinged>::new());
             None
@@ -714,7 +713,7 @@ pub mod c {
     impl<L, J> DataComponent<Mine, L, layer::Connection, J> for Pong
     where
         for<'v> L: LineageLists<'v, Mine>,
-        for<'v> <L as LineageLists<'v, Mine>>::Connection: TakeEach<'v, HList![Pong], J>,
+        for<'v> <L as LineageLists<'v, Mine>>::Connection: TakeEach<'v, List![Pong], J>,
     {
         fn subscribes(out: &mut EventSubscriptions) {
             out.add::<Pinged>();
@@ -725,15 +724,15 @@ pub mod c {
             _: &mut OtherNodes<'v, Mine, L, B>,
             _: Duration,
         ) -> Option<RequestOf<Mine, L>> {
-            let (hlist_pat![mut pong], mut rest) = Take::<HList![Pong], J>::take(lineage);
+            let (list_pat![mut pong], mut rest) = Take::<List![Pong], J>::take(lineage);
             pong.0 += 1;
             rest.publish(Happened::<Ponged>::new());
             None
         }
     }
     impl<L> LayerShare<Mine, L, layer::Connection> for Part {
-        type Data = HList![Ping, Pong];
-        type Calls = HNil;
+        type Data = List![Ping, Pong];
+        type Calls = List0;
     }
     no_share!(Part: LinkEntry, LogicalPath, LinkPath, Established, Recovery);
 }
@@ -748,7 +747,7 @@ pub mod d {
 
     pub struct Part;
     impl LogicalPathKeyShare for Part {
-        type Fields = HNil;
+        type Fields = List0;
     }
 
     /// Logs which of its events reached it.
@@ -904,12 +903,12 @@ pub mod d {
     }
 
     impl<L> LayerShare<Mine, L, layer::Connection> for Part {
-        type Data = HList![Hub, Timer, Inbox];
-        type Calls = HNil;
+        type Data = List![Hub, Timer, Inbox];
+        type Calls = List0;
     }
     impl<L> LayerShare<Mine, L, layer::LinkPath> for Part {
-        type Data = HList![PathWatch];
-        type Calls = HNil;
+        type Data = List![PathWatch];
+        type Calls = List0;
     }
     no_share!(Part: LinkEntry, LogicalPath, Established, Recovery);
 }

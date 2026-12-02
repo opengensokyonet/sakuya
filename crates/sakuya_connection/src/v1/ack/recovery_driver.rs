@@ -2,11 +2,10 @@
 
 use core::{ops::RangeInclusive, time::Duration};
 
-use frunk_core::{HList, hlist_pat};
-use nitori_driver::need::{At, Cap, Members, Mut, OwnKey, Plus, PlusView, Pos, Ref, Under};
-use sakuya_link::Link;
+use nitori_driver::need::{EmptyPos, Mut, View};
 use sakuya_recovery_v1::{
     factory::LendCongestion,
+    packet_number_space::PacketNumberSpaceKind,
     pmtu::PmtuPolicy,
     rtt::{RttEstimator, RttSample},
 };
@@ -15,32 +14,21 @@ use sakuya_wire_v1::packet_number::PacketNumber;
 use crate::{
     clock::{InstantOf, LinkIdOf},
     dispatch::DispatchFacts,
-    role::LinkPathRole,
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     v1::{
         Choices, EventsOf,
-        component_events::{CongestionChanged, PmtuConcluded},
-        confirmation::HandshakeConfirmation,
         ecn::LinkPathEcnState,
         events::{ConnectionEventSink, ConnectionEvents, LostPacket, RecoveryMetrics},
-        link::LinkClone,
-        loss_detection::{
-            DeclaredBatch, LossFacts, driver::RecoveryLossDetection, timer::LossTimeChanged,
-        },
-        pto::{
-            ProbeTimeout,
-            driver::{ProbeTimeoutInputsChanged, RecoveryThresholds},
-        },
+        loss_detection::{DeclaredBatch, LossFacts, driver::RecoveryLossDetection},
+        pto::{ProbeTimeout, driver::RecoveryThresholds},
         recovery::{
             CongestionPartOf, LinkPathCongestionState, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
             congestion_driver::{CongestionNeeds, lend_congestion},
             datagram_size_limits,
             driver::RecoveryRtt,
-            pacing_driver::CongestionDeadlineChanged,
-            pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu},
+            pmtu_driver::RecoveryPmtu,
             timeout_driver::RecoveryPeerLimits,
         },
-        spaces::driver::PacketNumbers,
     },
 };
 
@@ -54,34 +42,68 @@ type Pmtu<T, P> = Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>;
 type Ecn<T> = Mut<LinkPathEcnState<InstantOf<T>>>;
 type Flight<T> = Mut<LinkPathCongestionState<InstantOf<T>>>;
 type Detection<T, P> = Mut<RecoveryLossDetection<T, P>>;
-type Report<T, P> = Mut<ConnectionEventSink<EventsOf<T, P>>>;
+/// Data needed to sample the current recovery and determine its link limit.
+#[doc(hidden)]
+pub struct AckRecoverySample<'a, T: Choices, P: LogicalPathKeys>
+where
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    pub path: PathKey<P>,
+    pub link: LinkIdOf<T>,
+    pub link_limit: Option<usize>,
+    pub thresholds: &'a RecoveryThresholds,
+    pub rtt: &'a mut RecoveryRtt<RttOf<T, P>>,
+    pub state: &'a mut LinkPathCongestionState<InstantOf<T>>,
+    pub pmtu: &'a mut RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>,
+}
 
-type LinkDetails<T, P> = HList![
-    At<PacketNumbers, OwnKey<PathKey<P>>>,
-    At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
-    At<HandshakeConfirmation, Under<HandshakeConfirmation, HList![
-        OwnKey<LinkIdOf<T>>,
-        Ref<LinkClone<<T as crate::clock::ConnectionChoices>::Link>>
-    ]>>,
-    Ref<RecoveryThresholds>,
-];
-type Sample<T, P> = HList![LinkDetails<T, P>, Rtt<T, P>, Flight<T>, Pmtu<T, P>];
-type Settle<T, P> = HList![CongestionNeeds<T, P>, Flight<T>, Pmtu<T, P>, Ecn<T>, Detection<T, P>];
-type Conclude<T, P> = HList![Rtt<T, P>, Flight<T>, Pmtu<T, P>, Mut<ProbeTimeout<InstantOf<T>>>];
-pub(super) type RecoveryNeeds<T, P> = HList![
-    Sample<T, P>,
-    Settle<T, P>,
-    Conclude<T, P>,
-    Report<T, P>,
-    Cap<LossTimeChanged>,
-    Cap<ProbeTimeoutInputsChanged>,
-    Cap<CongestionDeadlineChanged>,
-    Cap<CongestionChanged>,
-    Cap<PmtuDeadlineChanged>,
-    Cap<PmtuConcluded>,
-];
+#[doc(hidden)]
+pub type AckRecoverySettle<T, P> =
+    ::nitori_hetero::List![CongestionNeeds<T, P>, Flight<T>, Pmtu<T, P>, Ecn<T>, Detection<T, P>];
+#[doc(hidden)]
+pub type AckRecoveryConclude<T, P> =
+    ::nitori_hetero::List![Rtt<T, P>, Flight<T>, Pmtu<T, P>, Mut<ProbeTimeout<InstantOf<T>>>];
 
-pub(super) type Apply<T, P> = Plus<RecoveryNeeds<T, P>>;
+/// Short loans used while settling an ACK on one matching recovery.
+#[doc(hidden)]
+pub trait AckRecoveryPhases<T: Choices, P: LogicalPathKeys + 'static>
+where
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+    EventsOf<T, P>: 'static,
+{
+    fn loss_detection(&mut self) -> &mut RecoveryLossDetection<T, P>;
+    fn sample(&mut self) -> AckRecoverySample<'_, T, P>;
+    fn with_settle<R>(
+        &mut self,
+        settle: impl for<'a> FnOnce(View<'a, AckRecoverySettle<T, P>, EmptyPos>) -> R,
+    ) -> R;
+    fn conclude(&mut self) -> View<'_, AckRecoveryConclude<T, P>, EmptyPos>;
+    fn loss_time_changed(&mut self, peer: RecoveryPeerLimits);
+    fn probe_timeout_inputs_changed(&mut self, peer: RecoveryPeerLimits);
+    fn congestion_deadline_changed(&mut self, limit: Option<usize>);
+    fn congestion_changed(&mut self);
+    fn pmtu_deadline_changed(&mut self);
+    fn pmtu_concluded(&mut self);
+    fn events(&mut self) -> &mut ConnectionEventSink<EventsOf<T, P>>;
+}
+
+/// Apply the deferred ACK's ECN accounting and PMTU packet sizes together.
+#[doc(hidden)]
+pub fn settle_lost_pmtu<T: Choices, P: LogicalPathKeys>(
+    ecn: &mut LinkPathEcnState<InstantOf<T>>,
+    pmtu: &mut RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>,
+    space: PacketNumberSpaceKind,
+    marked: u64,
+    acked: Vec<usize>,
+    lost: Vec<usize>,
+    at: InstantOf<T>,
+) -> bool {
+    ecn.on_lost(space, marked);
+    pmtu.policy
+        .on_packets(acked.into_iter(), lost.into_iter(), at)
+}
 
 pub(super) struct RecoveryFacts<'a, I, P, S> {
     pub(super) packet: &'a DispatchFacts<I, P>,
@@ -102,8 +124,8 @@ pub(super) struct DeferredLoss<I, P> {
 type FactsOf<'a, T, P, S> = RecoveryFacts<'a, InstantOf<T>, LinkPathIdentifierOf<T, P>, S>;
 type DeferredOf<T, P> = DeferredLoss<InstantOf<T>, LinkPathIdentifierOf<T, P>>;
 
-pub(super) fn settle_recovery<T, P, C, S, Ls, I>(
-    mut needs: PlusView<'_, RecoveryNeeds<T, P>, I>,
+pub(super) fn settle_recovery<T, P, C, S, Ls>(
+    needs: &mut impl AckRecoveryPhases<T, P>,
     facts: &FactsOf<'_, T, P, C>,
     ecn_attributed: &mut bool,
 ) -> Option<DeferredOf<T, P>>
@@ -113,7 +135,6 @@ where
     EventsOf<T, P>: 'static,
     S: 'static,
     Ls: Clone + 'static,
-    I: Pos,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
             InstantOf<T>,
             OthersOf<'a, T, P>,
@@ -125,28 +146,23 @@ where
     let at = facts.packet.at();
     let space = facts.ack.space;
     // Check that the recovery still has this space before taking an RTT sample.
-    let settled = {
-        let hlist_pat![_, _, _, _, detection] = needs.take::<Settle<T, P>, _>();
-        RecoveryAck::take(
-            detection.0.get_mut(space)?,
-            at,
-            facts.ranges,
-            &facts.packets.newly_marked,
-        )
-    };
+    let settled = RecoveryAck::take(
+        needs.loss_detection().0.get_mut(space)?,
+        at,
+        facts.ranges,
+        &facts.packets.newly_marked,
+    );
     let (identifier, loss_facts) = {
-        let hlist_pat![
-            hlist_pat![path, link, entries, thresholds],
+        let AckRecoverySample {
+            path,
+            link,
+            link_limit,
+            thresholds,
             rtt,
             state,
-            pmtu
-        ] = needs.take::<Sample<T, P>, _>();
+            pmtu,
+        } = needs.sample();
         let identifier = P::link_path_identifier(&path, &link);
-        let link_limit = entries.iter().find_map(|(_, hlist_pat![id, value])| {
-            (id == &link)
-                .then(|| value.0.max_datagram_size().ok())
-                .flatten()
-        });
         let rtt_sampled = if let Some((_, sent_at)) = facts
             .packets
             .largest_sent
@@ -180,44 +196,45 @@ where
         (identifier, loss_facts)
     };
     let newly_acked = settled.newly_acked();
-    let (batch, window, mut pmtu_changed) = {
-        let hlist_pat![
-            hlist_pat![factory, path, link, mut members],
+    let (batch, window, mut pmtu_changed) = needs.with_settle(
+        |::nitori_driver::nitori_hetero::list_pat![
+            ::nitori_driver::nitori_hetero::list_pat![factory, path, link, mut members],
             state,
             pmtu,
             ecn,
             detection
-        ] = needs.take::<Settle<T, P>, _>();
-        let detection = detection
-            .0
-            .get_mut(space)
-            .expect("the ACK's recovery space is still live");
-        let ecn_counts = facts
-            .packets
-            .ecn_counts
-            .filter(|_| !*ecn_attributed && ecn.marks_for(space));
-        *ecn_attributed |= ecn_counts.is_some();
-        let newly_marked = settled.newly_marked();
-        let result =
-            lend_congestion::<T, P, _>(factory, &path, &link, &mut members, |mut access| {
-                settled.settle::<T::Link>(
-                    RecoveryAckState {
-                        state,
-                        detection,
-                        pmtu: &mut pmtu.policy,
-                        ecn,
-                    },
-                    &mut access,
-                    &loss_facts,
-                    &facts.ack,
-                    ecn_counts,
-                )
-            });
-        ecn.on_acknowledged(space, newly_marked);
-        result
-    };
+        ]| {
+            let detection = detection
+                .0
+                .get_mut(space)
+                .expect("the ACK's recovery space is still live");
+            let ecn_counts = facts
+                .packets
+                .ecn_counts
+                .filter(|_| !*ecn_attributed && ecn.marks_for(space));
+            *ecn_attributed |= ecn_counts.is_some();
+            let newly_marked = settled.newly_marked();
+            let result =
+                lend_congestion::<T, P, _>(factory, &path, &link, &mut members, |mut access| {
+                    settled.settle::<T::Link>(
+                        RecoveryAckState {
+                            state,
+                            detection,
+                            pmtu: &mut pmtu.policy,
+                            ecn,
+                        },
+                        &mut access,
+                        &loss_facts,
+                        &facts.ack,
+                        ecn_counts,
+                    )
+                });
+            ecn.on_acknowledged(space, newly_marked);
+            result
+        },
+    );
     let (deferred, metrics) = {
-        let hlist_pat![rtt, state, pmtu, pto] = needs.take::<Conclude<T, P>, _>();
+        let ::nitori_driver::nitori_hetero::list_pat![rtt, state, pmtu, pto] = needs.conclude();
         if batch.as_ref().is_some_and(|batch| batch.persistent) {
             rtt.0.on_persistent_congestion();
         }
@@ -261,20 +278,16 @@ where
         };
         (deferred, metrics)
     };
-    needs.take::<Cap<LossTimeChanged>, _>().fire(facts.peer);
-    needs
-        .take::<Cap<ProbeTimeoutInputsChanged>, _>()
-        .fire(facts.peer);
-    needs
-        .take::<Cap<CongestionDeadlineChanged>, _>()
-        .fire(facts.peer.max_udp_payload);
-    needs.take::<Cap<CongestionChanged>, _>().fire(());
+    needs.loss_time_changed(facts.peer);
+    needs.probe_timeout_inputs_changed(facts.peer);
+    needs.congestion_deadline_changed(facts.peer.max_udp_payload);
+    needs.congestion_changed();
     if pmtu_changed {
-        needs.take::<Cap<PmtuDeadlineChanged>, _>().fire(());
-        needs.take::<Cap<PmtuConcluded>, _>().fire(());
+        needs.pmtu_deadline_changed();
+        needs.pmtu_concluded();
     }
     if facts.ack.report_metrics
-        && let Some(events) = needs.take::<Report<T, P>, _>().active()
+        && let Some(events) = needs.events().active()
     {
         for number in deferred.iter().flat_map(|lost| &lost.batch.numbers) {
             events.packet_lost(

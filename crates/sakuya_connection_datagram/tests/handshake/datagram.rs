@@ -12,6 +12,7 @@ use sakuya_connection_datagram::{
     owned::OwnedDatagramQueuesConfig,
     send::{DatagramSettlement, DatagramState, DatagramTicketCredential},
 };
+use sakuya_test_support::handshake_state::{index, noted};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 
 use super::*;
@@ -29,7 +30,7 @@ thread_local! {
 fn datagram_args(role: Role) -> DatagramConnectionArgs<OwnedDatagramQueuesConfig> {
     let size = ANNOUNCES.with(|announces| announces.get()[index(role)]);
     DatagramConnectionArgs {
-        transport_parameters: frunk_core::hlist![
+        transport_parameters: sakuya_wire::parts::list![
             (size > 0).then(|| MaxDatagramFrameSize::new(VarInt::from_u32(size)))
         ],
         queues: OwnedDatagramQueuesConfig {

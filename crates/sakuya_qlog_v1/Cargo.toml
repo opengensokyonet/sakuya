@@ -8,6 +8,7 @@ description = "qlog for sakuya's connections: a connection's events written as o
 
 [dependencies]
 nitori_clock.workspace = true
+nitori_hetero.workspace = true
 sakuya_connection.workspace = true
 sakuya_recovery_v1.workspace = true
 sakuya_stream_v1.workspace = true

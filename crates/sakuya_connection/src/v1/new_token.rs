@@ -24,10 +24,10 @@ use core::fmt;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
 use bytes::Bytes;
+use nitori_hetero::list::Lookup;
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_var_int::{VarInt, VarIntWidth};
-use sakuya_wire::parts::Selector;
 use sakuya_wire_v1::frame::new_token::NewTokenFrame;
 
 use super::{
@@ -224,7 +224,7 @@ where
     T: Choices<Side = Server<Tls, Ti>>,
     Server<Tls, Ti>: super::Side<Start = ServerOnlyStart<Ti>>,
     L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: Selector<ConnectionArgs<T, L>, I>,
+    ConnectionArgsOf<T, L>: Lookup<ConnectionArgs<T, L>, I>,
 {
     fn build<'v>(
         _: &mut ParentsOf<'v, T, L, layer::Connection>,

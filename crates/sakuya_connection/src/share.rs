@@ -1,16 +1,19 @@
 //! What each part holds in each layer, and the flat views of a node's data.
 //!
-//! A composition is a list of parts (`HList![v1::Part, datagram::Part]`).
+//! A composition is a list of parts (`sakuya_wire::parts::List![v1::Part, datagram::Part]`).
 //! Every part writes a [`LayerShare`] for every layer: the data components
 //! it keeps in each node of that layer and the kinds of calls it runs there,
-//! `HNil` where it has none. A node's data is the list of the parts' data in
+//! `List0` where it has none. A node's data is the list of the parts' data in
 //! the order of the list; a lend sees it flat, after the data of the nodes
 //! above, each node's its own list ([`LineageLists`]).
-use core::{fmt::Debug, ops::Add};
+use core::fmt::Debug;
 
-use frunk_core::indices::{Here, There};
-use frunk_core::traits::{ToMut, ToRef};
-use sakuya_wire::parts::{HCons, HNil};
+use nitori_hetero::{
+    list::{
+        At, Concat, FullList, HeadTail, List, List0, List1, NonEmpty, ToMut, ToRef, for_list_shapes,
+    },
+    position::{In, Next},
+};
 
 use crate::clock::LinkIdOf;
 use crate::layer::{
@@ -40,7 +43,7 @@ pub trait LayerShare<T, L, Lv> {
     /// facts, and what a part's components there need otherwise they read
     /// from the nodes above. A value only one call or component uses once
     /// is wrapped in an `Option` and taken out when it is built.
-    type Args = HNil;
+    type Args = List0;
     /// What the part keeps after the connection ended, as a value; by
     /// default nothing.
     ///
@@ -53,44 +56,71 @@ pub trait LayerShare<T, L, Lv> {
     ///
     /// [`DataComponent::remains`]: crate::component::DataComponent::remains
     /// [`ConnectionDriver::lend`]: crate::driver::ConnectionDriver::lend
-    type Remains: Default = HNil;
+    type Remains: Default = List0;
 }
 
 /// A list of components, each a unit of its own.
-pub trait SingleUnits {
+pub trait SingleUnits: List {
     /// One list of one component for each component.
-    type Units;
+    type Units: List;
 }
-impl SingleUnits for HNil {
-    type Units = HNil;
+impl SingleUnits for List0 {
+    type Units = List0;
 }
-impl<X, Xs: SingleUnits> SingleUnits for HCons<X, Xs> {
-    type Units = HCons<HCons<X, HNil>, Xs::Units>;
+type First<L> = <L as NonEmpty>::Head;
+type Rest<L> = <L as NonEmpty>::Tail;
+type Prepend<L, X> = <L as List>::Prepended<X>;
+
+macro_rules! single_units {
+    (empty $empty:path) => {};
+    (segment $krate:ident::list::$shape:ident; $r:ident $tail:ident; $(($ty:ident $value:ident))+) => {
+        impl<$($ty,)+ $r: FullList> SingleUnits for $krate::list::$shape<$($ty,)+ $r>
+        where
+            Self: NonEmpty<Tail: SingleUnits>,
+        {
+            type Units = Prepend<<Rest<Self> as SingleUnits>::Units, List1<First<Self>>>;
+        }
+    };
 }
+for_list_shapes!(single_units);
 
 /// The shares of a list of parts in the layer `Lv`; `Full` is the whole list.
 pub trait LayerShares<T, Full, Lv> {
     /// The data of a node: each part's data, in the order of the list.
-    type Data;
+    type Data: List;
     /// What the parts need given when a node is built: each part's list,
     /// in the order of the list.
-    type Args;
+    type Args: List;
     /// What the parts keep after the connection ended: each part's, in the
     /// order of the list.
-    type Remains: Default + frunk_core::hlist::HList;
+    type Remains: Default + List;
 }
-impl<T, Full, Lv> LayerShares<T, Full, Lv> for HNil {
-    type Data = HNil;
-    type Args = HNil;
-    type Remains = HNil;
+impl<T, Full, Lv> LayerShares<T, Full, Lv> for List0 {
+    type Data = List0;
+    type Args = List0;
+    type Remains = List0;
 }
-impl<T, Full, Lv, P: LayerShare<T, Full, Lv>, Ps: LayerShares<T, Full, Lv>> LayerShares<T, Full, Lv>
-    for HCons<P, Ps>
-{
-    type Data = HCons<P::Data, Ps::Data>;
-    type Args = HCons<P::Args, Ps::Args>;
-    type Remains = HCons<P::Remains, Ps::Remains>;
+type PartData<T, Full, Lv, P> = <P as LayerShare<T, Full, Lv>>::Data;
+type PartArgs<T, Full, Lv, P> = <P as LayerShare<T, Full, Lv>>::Args;
+type PartRemains<T, Full, Lv, P> = <P as LayerShare<T, Full, Lv>>::Remains;
+type SharesRemains<T, Full, Lv, L> = <L as LayerShares<T, Full, Lv>>::Remains;
+
+macro_rules! layer_shares {
+    (empty $empty:path) => {};
+    (segment $krate:ident::list::$shape:ident; $r:ident $tail:ident; $(($ty:ident $value:ident))+) => {
+        impl<T, Full, Lv, $($ty,)+ $r: FullList> LayerShares<T, Full, Lv>
+            for $krate::list::$shape<$($ty,)+ $r>
+        where
+            Self: NonEmpty<Head: LayerShare<T, Full, Lv>, Tail: LayerShares<T, Full, Lv>>,
+            Prepend<SharesRemains<T, Full, Lv, Rest<Self>>, PartRemains<T, Full, Lv, First<Self>>>: Default,
+        {
+            type Data = Prepend<<Rest<Self> as LayerShares<T, Full, Lv>>::Data, PartData<T, Full, Lv, First<Self>>>;
+            type Args = Prepend<<Rest<Self> as LayerShares<T, Full, Lv>>::Args, PartArgs<T, Full, Lv, First<Self>>>;
+            type Remains = Prepend<SharesRemains<T, Full, Lv, Rest<Self>>, PartRemains<T, Full, Lv, First<Self>>>;
+        }
+    };
 }
+for_list_shapes!(layer_shares);
 
 /// What the connection node is built from: the list the parts declare in
 /// the connection layer, one for each part in the order of the list of
@@ -113,17 +143,51 @@ pub trait FindArgs<A, I> {
     fn find_args_mut(&mut self) -> &mut A;
 }
 
-impl<A, H: ContainsArgs<A>, Tail> FindArgs<A, Here> for HCons<H, Tail> {
-    fn find_args_mut(&mut self) -> &mut A {
-        self.head.args_mut()
-    }
+macro_rules! find_args {
+    (empty $empty:path) => {};
+    (segment $krate:ident::list::$shape:ident; $r:ident $tail:ident; $($slots:tt)+) => {
+        find_args!(@positions [$krate $shape $r] [] [0 1 2 3 4 5 6]; $($slots)+);
+    };
+    (@positions [$krate:ident $shape:ident $r:ident] [$($mapped:tt)*]
+        [$index:literal $($indexes:literal)*]; ($ty:ident $value:ident) $($slots:tt)*
+    ) => {
+        find_args!(@positions [$krate $shape $r] [$($mapped)* ($ty $index)] [$($indexes)*]; $($slots)*);
+    };
+    (@positions [$krate:ident $shape:ident $r:ident] [$(($ty:ident $index:literal))+] [$($indexes:literal)*];) => {
+        find_args!(@implement [$krate $shape $r] [$($ty),+]; $(($ty $index))+);
+    };
+    (@implement [$krate:ident $shape:ident $r:ident] $types:tt; $($slot:tt)+) => {
+        $(find_args!(@one [$krate $shape $r] $types; $slot);)+
+    };
+    (@one [$krate:ident $shape:ident $r:ident] [$($types:ident),+]; ($ty:ident $index:literal)) => {
+        impl<Argument, $($types,)+ $r: FullList> FindArgs<Argument, In<$index>>
+            for $krate::list::$shape<$($types,)+ $r>
+        where
+            $ty: ContainsArgs<Argument>,
+        {
+            fn find_args_mut(&mut self) -> &mut Argument {
+                <Self as At<In<$index>>>::at_mut(self).args_mut()
+            }
+        }
+    };
 }
+for_list_shapes!(find_args);
 
-impl<A, H, Tail: FindArgs<A, I>, I> FindArgs<A, There<I>> for HCons<H, Tail> {
-    fn find_args_mut(&mut self) -> &mut A {
-        self.tail.find_args_mut()
-    }
+macro_rules! find_args_tail {
+    (empty $empty:path) => {};
+    (segment $krate:ident::list::$shape:ident; $r:ident $tail:ident; $(($ty:ident $value:ident))+) => {
+        impl<Argument, I, $($ty,)+ $r: FullList + FindArgs<Argument, I>> FindArgs<Argument, Next<I>>
+            for $krate::list::$shape<$($ty,)+ $r>
+        {
+            fn find_args_mut(&mut self) -> &mut Argument {
+                let Self($($value,)+ $tail) = self;
+                $(let _ = $value;)+
+                $tail.find_args_mut()
+            }
+        }
+    };
 }
+for_list_shapes!(find_args_tail);
 
 /// What the parts `L` keep after the connection ended: each part's, in the
 /// order of the list.
@@ -143,22 +207,15 @@ pub trait FlatMut<'a> {
     /// Borrow every component.
     fn flat_mut(&'a mut self) -> Self::Out;
 }
-impl<'a> FlatMut<'a> for HNil {
-    type Out = HNil;
-    #[inline]
-    fn flat_mut(&'a mut self) -> HNil {
-        HNil
-    }
-}
-impl<'a, S: ToMut<'a> + 'a, Ss: FlatMut<'a> + 'a> FlatMut<'a> for HCons<S, Ss>
+impl<'a, L: ToMut<'a>> FlatMut<'a> for L
 where
-    <S as ToMut<'a>>::Output: Add<Ss::Out>,
+    L::Output: Flatten<Mutable>,
 {
-    type Out = <<S as ToMut<'a>>::Output as Add<Ss::Out>>::Output;
+    type Out = <L::Output as Flatten<Mutable>>::Output;
+
     #[inline]
     fn flat_mut(&'a mut self) -> Self::Out {
-        let HCons { head, tail } = self;
-        head.to_mut() + tail.flat_mut()
+        self.to_mut().flatten()
     }
 }
 
@@ -170,37 +227,91 @@ pub trait FlatRef<'a> {
     /// Borrow every component.
     fn flat_ref(&'a self) -> Self::Out;
 }
-impl<'a> FlatRef<'a> for HNil {
-    type Out = HNil;
-    #[inline]
-    fn flat_ref(&'a self) -> HNil {
-        HNil
-    }
-}
-impl<'a, S: ToRef<'a> + 'a, Ss: FlatRef<'a> + 'a> FlatRef<'a> for HCons<S, Ss>
+impl<'a, L: ToRef<'a>> FlatRef<'a> for L
 where
-    <S as ToRef<'a>>::Output: Add<Ss::Out>,
+    L::Output: Flatten<Shared>,
 {
-    type Out = <<S as ToRef<'a>>::Output as Add<Ss::Out>>::Output;
+    type Out = <L::Output as Flatten<Shared>>::Output;
+
     #[inline]
     fn flat_ref(&'a self) -> Self::Out {
-        self.head.to_ref() + self.tail.flat_ref()
+        self.to_ref().flatten()
     }
 }
+
+#[doc(hidden)]
+pub enum Mutable {}
+#[doc(hidden)]
+pub enum Shared {}
+
+#[doc(hidden)]
+pub trait BorrowedRow<Mode> {
+    type Output: List;
+    fn borrow_row(self) -> Self::Output;
+}
+
+impl<'a, L: ToMut<'a>> BorrowedRow<Mutable> for &'a mut L {
+    type Output = L::Output;
+    fn borrow_row(self) -> Self::Output {
+        self.to_mut()
+    }
+}
+
+impl<'a, L: ToRef<'a>> BorrowedRow<Shared> for &'a L {
+    type Output = L::Output;
+    fn borrow_row(self) -> Self::Output {
+        self.to_ref()
+    }
+}
+
+#[doc(hidden)]
+pub trait Flatten<Mode> {
+    type Output: List;
+    fn flatten(self) -> Self::Output;
+}
+
+impl<Mode> Flatten<Mode> for List0 {
+    type Output = List0;
+    fn flatten(self) -> List0 {
+        List0
+    }
+}
+
+type Flattened<Mode, L> = <L as Flatten<Mode>>::Output;
+type Row<Mode, L> = <L as BorrowedRow<Mode>>::Output;
+
+macro_rules! flatten_rows {
+    (empty $empty:path) => {};
+    (segment $krate:ident::list::$shape:ident; $r:ident $tail:ident; $(($ty:ident $value:ident))+) => {
+        impl<Mode, $($ty,)+ $r: FullList> Flatten<Mode> for $krate::list::$shape<$($ty,)+ $r>
+        where
+            Self: NonEmpty<Head: BorrowedRow<Mode>, Tail: Flatten<Mode>>,
+            Row<Mode, First<Self>>: Concat<Flattened<Mode, Rest<Self>>>,
+        {
+            type Output = <Row<Mode, First<Self>> as Concat<Flattened<Mode, Rest<Self>>>>::Output;
+
+            fn flatten(self) -> Self::Output {
+                let HeadTail { head, tail } = self.pop_head();
+                head.borrow_row().concat(tail.flatten())
+            }
+        }
+    };
+}
+for_list_shapes!(flatten_rows);
 
 /// What a part adds to the key of a logical path.
 ///
 /// A part whose logical paths need no key of their own, as QUIC version 1
-/// with its one logical path, adds `HNil`.
+/// with its one logical path, adds `List0`.
 pub trait LogicalPathKeyShare {
     /// The fields the part adds, as a list.
-    type Fields;
+    type Fields: List;
 }
 
 /// The key of a logical path, from the fields the parts add.
 pub trait LogicalPathKeys {
     /// The fields of all parts, joined.
-    type Fields;
+    type Fields: List;
     /// The key: [`SoleLogicalPath`] when no part adds a field, otherwise the
     /// list of fields.
     type Key: LogicalPathKey;
@@ -216,8 +327,8 @@ pub trait LogicalPathKeys {
         link: &Id,
     ) -> Self::LinkPathIdentifier<Id>;
 }
-impl LogicalPathKeys for HNil {
-    type Fields = HNil;
+impl LogicalPathKeys for List0 {
+    type Fields = List0;
     type Key = SoleLogicalPath;
     type LinkPathIdentifier<Id: Clone + Eq + Debug + 'static> = Id;
     fn link_path_identifier<Id: Clone + Eq + Debug + 'static>(
@@ -227,22 +338,34 @@ impl LogicalPathKeys for HNil {
         link.clone()
     }
 }
-impl<P: LogicalPathKeyShare, Ps: LogicalPathKeys> LogicalPathKeys for HCons<P, Ps>
-where
-    P::Fields: Add<Ps::Fields>,
-    <P::Fields as Add<Ps::Fields>>::Output: KeyOfFields,
-{
-    type Fields = <P::Fields as Add<Ps::Fields>>::Output;
-    type Key = <<P::Fields as Add<Ps::Fields>>::Output as KeyOfFields>::Key;
-    type LinkPathIdentifier<Id: Clone + Eq + Debug + 'static> =
-        <<P::Fields as Add<Ps::Fields>>::Output as KeyOfFields>::LinkPathIdentifier<Id>;
-    fn link_path_identifier<Id: Clone + Eq + Debug + 'static>(
-        path: &Self::Key,
-        link: &Id,
-    ) -> Self::LinkPathIdentifier<Id> {
-        <<P::Fields as Add<Ps::Fields>>::Output as KeyOfFields>::link_path_identifier(path, link)
-    }
+type FieldsOf<L> = <L as LogicalPathKeys>::Fields;
+type PartFields<P> = <P as LogicalPathKeyShare>::Fields;
+type JoinedFields<L> = <PartFields<First<L>> as Concat<FieldsOf<Rest<L>>>>::Output;
+
+macro_rules! logical_path_keys {
+    (empty $empty:path) => {};
+    (segment $krate:ident::list::$shape:ident; $r:ident $tail:ident; $(($ty:ident $value:ident))+) => {
+        impl<$($ty,)+ $r: FullList> LogicalPathKeys for $krate::list::$shape<$($ty,)+ $r>
+        where
+            Self: NonEmpty<Head: LogicalPathKeyShare, Tail: LogicalPathKeys>,
+            PartFields<First<Self>>: Concat<FieldsOf<Rest<Self>>>,
+            JoinedFields<Self>: KeyOfFields,
+        {
+            type Fields = JoinedFields<Self>;
+            type Key = <Self::Fields as KeyOfFields>::Key;
+            type LinkPathIdentifier<Id: Clone + Eq + Debug + 'static> =
+                <Self::Fields as KeyOfFields>::LinkPathIdentifier<Id>;
+
+            fn link_path_identifier<Id: Clone + Eq + Debug + 'static>(
+                path: &Self::Key,
+                link: &Id,
+            ) -> Self::LinkPathIdentifier<Id> {
+                <Self::Fields as KeyOfFields>::link_path_identifier(path, link)
+            }
+        }
+    };
 }
+for_list_shapes!(logical_path_keys);
 
 /// The key of a logical path made of a list of fields.
 pub trait KeyOfFields {
@@ -257,7 +380,7 @@ pub trait KeyOfFields {
         link: &Id,
     ) -> Self::LinkPathIdentifier<Id>;
 }
-impl KeyOfFields for HNil {
+impl KeyOfFields for List0 {
     type Key = SoleLogicalPath;
     type LinkPathIdentifier<Id: Clone + Eq + Debug + 'static> = Id;
     fn link_path_identifier<Id: Clone + Eq + Debug + 'static>(
@@ -267,19 +390,26 @@ impl KeyOfFields for HNil {
         link.clone()
     }
 }
-impl<H, T> KeyOfFields for HCons<H, T>
-where
-    HCons<H, T>: LogicalPathKey,
-{
-    type Key = HCons<H, T>;
-    type LinkPathIdentifier<Id: Clone + Eq + Debug + 'static> = (HCons<H, T>, Id);
-    fn link_path_identifier<Id: Clone + Eq + Debug + 'static>(
-        key: &HCons<H, T>,
-        link: &Id,
-    ) -> (HCons<H, T>, Id) {
-        (key.clone(), link.clone())
-    }
+macro_rules! key_of_fields {
+    (empty $empty:path) => {};
+    (segment $krate:ident::list::$shape:ident; $r:ident $tail:ident; $(($ty:ident $value:ident))+) => {
+        impl<$($ty,)+ $r: FullList> KeyOfFields for $krate::list::$shape<$($ty,)+ $r>
+        where
+            Self: LogicalPathKey,
+        {
+            type Key = Self;
+            type LinkPathIdentifier<Id: Clone + Eq + Debug + 'static> = (Self, Id);
+
+            fn link_path_identifier<Id: Clone + Eq + Debug + 'static>(
+                key: &Self,
+                link: &Id,
+            ) -> Self::LinkPathIdentifier<Id> {
+                (key.clone(), link.clone())
+            }
+        }
+    };
 }
+for_list_shapes!(key_of_fields);
 
 /// The key of the one logical path of a connection whose parts add no field
 /// to it.
@@ -529,7 +659,7 @@ pub trait LayerLineage: Layer {
 }
 impl LayerLineage for Connection {
     type List<'v, T, L: LineageLists<'v, T>> = L::Connection;
-    type Parents<'v, T, L: LineageLists<'v, T>> = HNil;
+    type Parents<'v, T, L: LineageLists<'v, T>> = List0;
     const ABOVE: &'static [usize] = &[];
 }
 impl LayerLineage for LinkEntry {

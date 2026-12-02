@@ -1,6 +1,5 @@
 //! Version 1's shares in the connection's driver.
 
-use frunk_core::{HList, hlist::HNil};
 use nitori_driver::{
     capability::Contribution,
     component::{ArgsOf, Component, Constructors, Group, One, PartList},
@@ -8,6 +7,7 @@ use nitori_driver::{
     react::{NodeEnding, NodeStarted, ReactsTo},
     structure::Share,
 };
+use nitori_hetero::List;
 
 use sakuya_recovery_v1::factory::LendCongestion;
 use sakuya_stream_sets::resets::StreamResetsOf;
@@ -92,7 +92,7 @@ use super::{
         timer::{OneRttGenerationChanged, UpdateKeyRetirement},
     },
     link::{FirstLinkStart, LinkClone, LinkFacts},
-    link_ceiling::driver::WatchLinkCeiling,
+    link_ceiling::driver::{CeilingPlans, WatchLinkCeiling},
     link_end::driver::WatchLinkEnd,
     loss_detection::{
         driver::RecoveryLossDetection,
@@ -124,12 +124,11 @@ use super::{
         },
     },
     recovery::{
-        CongestionPartOf, LinkPathCongestionState, LossStateOf, OthersOf, RecoveryFactoryOf,
-        SentStateOf,
-        driver::{BuildRecovery, ConnectionRecoveryFactory},
+        BuildRecovery, CongestionPartOf, LinkPathCongestionState, LossStateOf, OthersOf,
+        RecoveryFactoryOf, SentStateOf,
+        driver::ConnectionRecoveryFactory,
         feedback_driver::{
-            PacketContentsLost, PrepareProbeDatagrams, ReturnEarlyFrameLosses, ReturnEndingLink,
-            ReturnFrameLosses, ReturnTimedLosses,
+            PrepareProbeDatagrams, ReturnEarlyFrameLosses, ReturnEndingLink, ReturnTimedLosses,
         },
         pacing_driver::{CongestionDeadlineChanged, CongestionTimer, RefreshCongestionTimer},
         pmtu_driver::{PmtuDeadlineChanged, StartPmtuTimer},
@@ -145,13 +144,12 @@ use super::{
         writer_driver::WriteV1Frames,
     },
     send_planning::{
-        ComponentPublishing, HostSendStrategyTypes, LinkPathSendPlannerOf, PublisherOf,
-        SendStrategyOf,
+        BuildSendStrategy, ComponentPublishing, HostSendStrategyTypes, LinkPathSendPlannerOf,
+        PublisherOf, SendStrategyOf,
         core_driver::{
             RefreshSendStrategy, SendKeysChanged, WakeLinkEntryPlanners, WakeLinkPlanner,
             WakeLinkPlanners,
         },
-        driver::BuildSendStrategy,
         link_path_driver::{DriverLinkPathPlannerOf, ObserveDescendantContents, UpdatePlannerRole},
     },
     sending::LinkPathSendingLimits,
@@ -178,13 +176,25 @@ use super::{
     },
 };
 
+mod ack_plan;
 mod calls;
+mod components;
+mod construction;
+mod credit;
+mod early_data;
+mod lifecycle;
+mod path_construction;
+mod peer;
+mod reactions;
+mod recovery_reactions;
+mod retirement;
+pub(super) mod view;
 use calls::V1Calls;
 
 impl<T, P, L> ConnectionPart<T, P, L> for Part
 where
     T: Choices<Clock: 'static>,
-    L: DriverComposition<Composition: 'static>,
+    L: DriverComposition<Composition: 'static, Plans: CeilingPlans<T::Link>>,
     P: V1Calls<T>
         + LogicalPathKeys
         + PartStarts<T, P>
@@ -194,7 +204,7 @@ where
         + StreamResetsOf
         + StreamSetPositions
         + PartPosition<Part, Index: 'static>
-        + SendIntentsOf<SendIntents: sakuya_wire::parts::CoprodInjector<SendIntents, P::Index>>
+        + SendIntentsOf<SendIntents: sakuya_wire::parts::Alternative<SendIntents, P::Index>>
         + 'static,
     FeedbackSummaryOf<T, P>: 'static,
     ConnectionErrorOf<P>: TransportClose,
@@ -213,20 +223,20 @@ where
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
     type Args = DriverConnectionArgs<T, P>;
-    type Contributions = HList![
+    type Contributions = List![
         Contribution<LocalParameterWriters, WritePartParameters<Part>>,
         Contribution<LocalParameterResumers, ResumePartParameters<Part, ResumedParametersPolicyOf<T>>>,
         Contribution<DriverContents, GatherDriverContent<T, P, P::Index>>,
         Contribution<FrameWriters, WriteV1Frames<T, P>>,
-        Contribution<FrameFeedback, ReturnV1FrameFeedback<T, P>>,
-        Contribution<EarlyFrameFeedback, ReturnV1FrameFeedback<T, P>>,
-        Contribution<FrameReceivers, ReceiveV1Frames<T, P, L::Composition, SentStateOf<T, P>, LossStateOf<T, P>>>,
+        Contribution<FrameFeedback, ReturnV1FrameFeedback<T, P, L::Composition>>,
+        Contribution<EarlyFrameFeedback, ReturnV1FrameFeedback<T, P, L::Composition>>,
+        Contribution<FrameReceivers, ReceiveV1Frames<T, P, L::Composition>>,
     ];
-    type Shares = HList![
+    type Shares = List![
         Share<
             kind::Connection<T, P>,
             Constructors<
-                HList![
+                List![
                     One<HandshakeConfirmation>,
                     One<HandshakeCancellation>,
                     One<AntiAmplificationFactor>,
@@ -271,9 +281,9 @@ where
                 ],
             >,
             P::Handshake,
-            HList![
+            List![
                 ReactsTo<NodeStarted<kind::Connection<T, P>>, ConfigurePreferredAddress<T, P>>,
-                ReactsTo<NodeEnding<kind::LinkPath<T, P>>, ReturnEndingLink<T, P>>,
+                ReactsTo<NodeEnding<kind::LinkPath<T, P>>, ReturnEndingLink<T, P, L::Composition>>,
                 ReactsTo<NodeEnding<kind::LinkPath<T, P>>, kind::ReleaseLinkEntry<T, P>>,
                 ReactsTo<IdleDeadlineChanged, RefreshIdleTimeout<T>>,
                 ReactsTo<OneRttGenerationChanged, UpdateKeyRetirement<T, P>>,
@@ -281,18 +291,18 @@ where
                 ReactsTo<CloseReasonWritten, CancelHandshake>,
                 ReactsTo<CloseReasonWritten, ReleaseExporter<ExporterOf<T>>>,
                 ReactsTo<CloseReasonWritten, ReportCloseReason<T, P>>,
-                ReactsTo<ZeroRttRejected, RejectConnectionEarlyData>,
-                ReactsTo<CryptoOutputChanged, ObserveDescendantContents<T, P, L::Composition, HandshakeConfirmation>>,
+                ReactsTo<ZeroRttRejected, RejectConnectionEarlyData<T, P, L::Composition>>,
+                ReactsTo<CryptoOutputChanged, ObserveDescendantContents<T, P, L::Composition>>,
                 ReactsTo<HandshakeDonePendingChanged, WakeLinkPlanners<T, P>>,
                 ReactsTo<NewTokenPendingChanged, WakeLinkPlanners<T, P>>,
                 ReactsTo<NodeStarted<kind::Connection<T, P>>, RefreshSendStrategy<T, P>>,
                 ReactsTo<SendKeysChanged, RefreshSendStrategy<T, P>>,
-                ReactsTo<HandshakeConfirmed, DiscardHandshake<T, P>>,
+                ReactsTo<HandshakeConfirmed, DiscardHandshake<T, P, L::Composition>>,
                 ReactsTo<HandshakeConfirmed, RefreshSendStrategy<T, P>>,
                 ReactsTo<HandshakeConfirmed, WakePreferredAddressMigration<T>>,
                 ReactsTo<CloseReasonWritten, WakePreferredAddressMigration<T>>,
-                ReactsTo<KeysDiscarded<Initial>, RetireDiscardedSpace<T>>,
-                ReactsTo<KeysDiscarded<Handshake>, RetireDiscardedSpace<T>>,
+                ReactsTo<KeysDiscarded<Initial>, RetireDiscardedSpace<T, P, L::Composition>>,
+                ReactsTo<KeysDiscarded<Handshake>, RetireDiscardedSpace<T, P, L::Composition>>,
                 ReactsTo<KeysInstalled<Initial>, WakeHeldInputs<T>>,
                 ReactsTo<KeysInstalled<Handshake>, WakeHeldInputs<T>>,
                 ReactsTo<KeysInstalled<ZeroRtt>, WakeHeldInputs<T>>,
@@ -300,8 +310,8 @@ where
                 ReactsTo<KeysDiscarded<Initial>, WakeHeldInputs<T>>,
                 ReactsTo<KeysDiscarded<Handshake>, WakeHeldInputs<T>>,
                 ReactsTo<KeysDiscarded<ZeroRtt>, WakeHeldInputs<T>>,
-                ReactsTo<PeerTransportParametersKnown, LearnPreferredAddressId<T, P>>,
-                ReactsTo<PeerTransportParametersKnown, RefreshTimersFromPeer<T, P>>,
+                ReactsTo<PeerTransportParametersKnown, LearnPreferredAddressId<T, P, L::Composition>>,
+                ReactsTo<PeerTransportParametersKnown, RefreshTimersFromPeer<T, P, L::Composition>>,
                 ReactsTo<PeerTransportParametersKnown, RefreshStreamSetFromPeer<T, P, L::Composition>>,
                 ReactsTo<SendIntentsChanged, WakeLinkPlanners<T, P>>,
                 ReactsTo<CloseReasonWritten, RefreshSendStrategy<T, P>>,
@@ -309,18 +319,18 @@ where
         >,
         Share<
             kind::LinkEntry<T, P>,
-            HList![LinkClone<T::Link>, LinkFacts, AntiAmplification],
-            HList![WatchLinkCeiling<T::Link>, WatchLinkEnd<T, P>],
-            HList![
-                ReactsTo<AmplificationCreditChanged, RefreshCreditPto<T, P>>,
+            List![LinkClone<T::Link>, LinkFacts, AntiAmplification],
+            List![WatchLinkCeiling<T::Link, <L::Plans as CeilingPlans<T::Link>>::Mode>, WatchLinkEnd<T, P>],
+            List![
+                ReactsTo<AmplificationCreditChanged, RefreshCreditPto<T, P, L::Composition>>,
                 ReactsTo<AmplificationCreditChanged, WakeLinkEntryPlanners<T, P>>,
                 ReactsTo<LinkCeilingChanged, WakeLinkEntryPlanners<T, P>>,
             ],
         >,
-        Share<kind::Established<T, P>, HList![EstablishedLifecycle, DriverStreamSetOf<T, P>]>,
+        Share<kind::Established<T, P>, List![EstablishedLifecycle, DriverStreamSetOf<T, P>]>,
         Share<
             kind::LogicalPath<T, P>,
-            HList![
+            List![
                 LogicalPathInput<T::Link, T::Receiver>,
                 ConnectionIdsOf<T>,
                 KeyPhaseNumbers,
@@ -336,22 +346,21 @@ where
                 PreferredAddressMigration<LinkIdOf<T>>,
             ],
             P::Receive,
-            HList![
+            List![
                 ReactsTo<NodeStarted<kind::LogicalPath<T, P>>, StartAckTimer<T>>,
                 ReactsTo<AckPendingChanged, WakeLinkPlanners<T, P>>,
                 ReactsTo<DestinationConnectionIdsChanged, WakeLinkPlanners<T, P>>,
                 ReactsTo<LocalConnectionIdsChanged, WakeLinkPlanners<T, P>>,
-                ReactsTo<PacketContentsLost<T, P>, ReturnFrameLosses<T, P, L::Composition>>,
                 ReactsTo<EarlyPacketContentsLost<T, P>, ReturnEarlyFrameLosses<T, P, L::Composition>>,
                 ReactsTo<NodeStarted<kind::LogicalPath<T, P>>, RefreshConnectionIdTimer<T>>,
                 ReactsTo<ConnectionIdDeadlinesChanged, RefreshConnectionIdTimer<T>>,
-                ReactsTo<RetirePathSpace, RemovePathSpace<T, P>>,
-                ReactsTo<RejectPathEarlyData, RejectEarlyPackets<T, P>>,
+                ReactsTo<RetirePathSpace, RemovePathSpace<T, P, L::Composition>>,
+                ReactsTo<RejectPathEarlyData, RejectEarlyPackets<T, P, L::Composition>>,
             ],
         >,
         Share<
             kind::LinkPath<T, P>,
-            HList![
+            List![
                 LinkPathRole<InstantOf<T>>,
                 LinkPathExpiry<InstantOf<T>, PacketNumbers>,
                 PendingProbePings,
@@ -365,15 +374,15 @@ where
                 DriverLinkPathPlannerOf<T, P>,
             ],
             P::Send,
-            HList![
+            List![
                 ReactsTo<NodeStarted<kind::LinkPath<T, P>>, UpdateLinkPathExpiry<T, PacketNumbers>>,
                 ReactsTo<LinkPathRoleChanged, UpdateLinkPathExpiry<T, PacketNumbers>>,
-                ReactsTo<LinkPathRoleChanged, UpdatePlannerRole<T, P>>,
+                ReactsTo<LinkPathRoleChanged, UpdatePlannerRole<T, P, L::Composition>>,
                 ReactsTo<ClosePacketChanged, WakeLinkPlanner<T, P>>,
                 ReactsTo<ProbePingsChanged, WakeLinkPlanner<T, P>>,
                 ReactsTo<PathChallengePendingChanged, WakeLinkPlanner<T, P>>,
                 ReactsTo<PathResponsePendingChanged, WakeLinkPlanner<T, P>>,
-                ReactsTo<NodeStarted<kind::LinkPath<T, P>>, AddLinkPathToConnectionIds<T, P>>,
+                ReactsTo<NodeStarted<kind::LinkPath<T, P>>, AddLinkPathToConnectionIds<T, P, L::Composition>>,
                 ReactsTo<NodeStarted<kind::LinkPath<T, P>>, NoteLinkPathStarted<T, P>>,
                 ReactsTo<NodeStarted<kind::LinkPath<T, P>>, AwaitPreferredAddressValidation<T, P>>,
                 ReactsTo<ValidationTimingChanged, UpdateValidationTiming<T, P>>,
@@ -383,7 +392,7 @@ where
         Share<
             kind::Recovery<T, P>,
             Constructors<
-                HList![
+                List![
                     Group<BuildRecovery<T, P>>,
                     One<LinkPathCongestionState<InstantOf<T>>>,
                     One<LinkPathEcnState<InstantOf<T>>>,
@@ -393,8 +402,8 @@ where
                     One<LossTimer<InstantOf<T>>>,
                 ],
             >,
-            HNil,
-            HList![
+            List![],
+            List![
                 ReactsTo<NodeStarted<kind::Recovery<T, P>>, RefreshProbeTimeout<T, P>>,
                 ReactsTo<NodeStarted<kind::Recovery<T, P>>, StartPmtuTimer<T, P>>,
                 ReactsTo<NodeStarted<kind::Recovery<T, P>>, RefreshCongestionTimer<T, P>>,
@@ -403,13 +412,13 @@ where
                 ReactsTo<PmtuDeadlineChanged, StartPmtuTimer<T, P>>,
                 ReactsTo<PmtuConcluded, WakeLinkPlanner<T, P>>,
                 ReactsTo<LossTimeChanged, RefreshLossTimer<T, P>>,
-                ReactsTo<LossTimeExpired<InstantOf<T>>, RecoverTimedOutPath<T, P, SentStateOf<T, P>, LossStateOf<T, P>>>,
-                ReactsTo<TimedPacketsLost<InstantOf<T>>, ReturnTimedLosses<T, P>>,
-                ReactsTo<ProbeTimeoutExpired<InstantOf<T>>, RecoverTimedOutPath<T, P, SentStateOf<T, P>, LossStateOf<T, P>>>,
-                ReactsTo<ProbeRequested<InstantOf<T>>, PrepareProbeDatagrams<T, P>>,
+                ReactsTo<LossTimeExpired<InstantOf<T>>, RecoverTimedOutPath<T, P, SentStateOf<T, P>, LossStateOf<T, P>, L::Composition>>,
+                ReactsTo<TimedPacketsLost<InstantOf<T>>, ReturnTimedLosses<T, P, L::Composition>>,
+                ReactsTo<ProbeTimeoutExpired<InstantOf<T>>, RecoverTimedOutPath<T, P, SentStateOf<T, P>, LossStateOf<T, P>, L::Composition>>,
+                ReactsTo<ProbeRequested<InstantOf<T>>, PrepareProbeDatagrams<T, P, L::Composition>>,
                 ReactsTo<ProbeTimeoutInputsChanged, RefreshProbeTimeout<T, P>>,
-                ReactsTo<RetireRecoverySpace, RemoveRecoverySpace<T, P, SentStateOf<T, P>, LossStateOf<T, P>>>,
-                ReactsTo<RemoveRejectedEarlyData, RemoveRecoverySpace<T, P, SentStateOf<T, P>, LossStateOf<T, P>>>,
+                ReactsTo<RetireRecoverySpace, RemoveRecoverySpace<T, P, SentStateOf<T, P>, LossStateOf<T, P>, L::Composition>>,
+                ReactsTo<RemoveRejectedEarlyData, RemoveRecoverySpace<T, P, SentStateOf<T, P>, LossStateOf<T, P>, L::Composition>>,
             ],
         >,
     ];

@@ -2,10 +2,9 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
     id::Numbered,
-    need::{At, Cap, Clock, Members, Mut, OwnKey, Plus, Pos, Ref, Under, View},
+    need::{Clock, EmptyPos, Mut, Pos, Ref, View},
     react::{Reaction, ReactionPoint},
 };
 use sakuya_link::Link;
@@ -17,16 +16,12 @@ use sakuya_recovery_v1::{
 };
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    clock::{ConnectionChoices, InstantOf},
+    kind,
     share::LogicalPathKeys,
     v1::{
-        Choices,
-        component_events::CongestionChanged,
-        confirmation::HandshakeConfirmation,
-        ecn::LinkPathEcnState,
-        link::LinkClone,
-        loss_detection::{driver::RecoveryLossDetection, timer::LossTimeChanged},
-        pto::{ProbeTimeout, driver::ProbeTimeoutInputsChanged},
+        Choices, ecn::LinkPathEcnState, link::LinkClone,
+        loss_detection::driver::RecoveryLossDetection, pto::ProbeTimeout,
         spaces::retirement_driver::RetiringSpace,
     },
 };
@@ -36,11 +31,12 @@ use super::{
     congestion_driver::{CongestionNeeds, lend_congestion},
     driver::RecoveryRtt,
     max_datagram_size_in_use,
-    pacing_driver::CongestionDeadlineChanged,
     pmtu_driver::RecoveryPmtu,
+    projection::{RecoveryNeeds, RecoveryProjection, RecoveryView},
     timeout_driver::RecoveryPeerLimits,
 };
 
+/// Retire an Initial or Handshake packet number space from this recovery.
 #[derive(Numbered)]
 pub struct RetireRecoverySpace;
 
@@ -48,6 +44,7 @@ impl ReactionPoint for RetireRecoverySpace {
     type Payload<'a> = (RetiringSpace, RecoveryPeerLimits);
 }
 
+/// Remove rejected 0-RTT packets from this recovery's application data space.
 #[derive(Numbered)]
 pub struct RemoveRejectedEarlyData;
 
@@ -55,12 +52,16 @@ impl ReactionPoint for RemoveRejectedEarlyData {
     type Payload<'a> = RecoveryPeerLimits;
 }
 
-pub struct RemoveRecoverySpace<T, P, S, Ls> {
-    choices: PhantomData<fn() -> (T, P)>,
+type RetirementComposition<T, P, Q> = fn() -> (T, P, Q);
+
+/// Remove retired or rejected packets from loss detection and release their bytes in flight.
+pub struct RemoveRecoverySpace<T, P, S, Ls, Q> {
+    choices: PhantomData<RetirementComposition<T, P, Q>>,
     packet_states: PhantomData<fn() -> (S, Ls)>,
 }
 
-type Remove<T, P> = HList![
+/// The recovery, congestion, clock, and link fields borrowed while removing packets.
+pub type Remove<T, P> = ::nitori_driver::nitori_hetero::List![
     Mut<RecoveryLossDetection<T, P>>,
     Mut<LinkPathCongestionState<InstantOf<T>>>,
     Mut<ProbeTimeout<InstantOf<T>>>,
@@ -69,27 +70,41 @@ type Remove<T, P> = HList![
     Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
     CongestionNeeds<T, P>,
     Clock<<T as ConnectionChoices>::Clock>,
-    At<HandshakeConfirmation, Under<HandshakeConfirmation, HList![
-        OwnKey<LinkIdOf<T>>,
-        Ref<LinkClone<<T as ConnectionChoices>::Link>>
-    ]>>,
+    Ref<LinkClone<<T as ConnectionChoices>::Link>>,
 ];
 
-type RemovePackets<T, P> = Plus<
-    HList![
-        Remove<T, P>, Cap<LossTimeChanged>, Cap<CongestionDeadlineChanged>, Cap<CongestionChanged>,
-    ],
->;
+/// The short borrows and notifications used to retire packets from a recovery layer.
+pub trait RetirementPhases<T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static>
+where
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    /// Borrow the packet removal fields, returning `None` when their projection cannot be resolved.
+    fn remove<R>(
+        &mut self,
+        use_fields: impl for<'a> FnOnce(View<'a, Remove<T, P>, EmptyPos>) -> R,
+    ) -> Option<R>;
+    /// Notify loss detection that removing packets may have changed the next loss time.
+    fn loss_time(&mut self, peer: RecoveryPeerLimits);
+    /// Refresh the congestion deadline with the peer's UDP payload limit, if known.
+    fn congestion_deadline(&mut self, limit: Option<usize>);
+    /// Notify listeners after the congestion controller processes the removed bytes in flight.
+    fn congestion_changed(&mut self);
+    /// Recompute the probe timeout after removing rejected early data using the supplied peer limits.
+    fn probe_timeout(&mut self, peer: RecoveryPeerLimits);
+}
 
 enum Removal {
     Retired(RetiringSpace),
     RejectedEarlyData,
 }
 
-impl<T, P, S, Ls> Reaction<RetireRecoverySpace> for RemoveRecoverySpace<T, P, S, Ls>
+impl<T, P, S, Ls, Q> Reaction<RetireRecoverySpace> for RemoveRecoverySpace<T, P, S, Ls, Q>
 where
-    T: Choices,
+    T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
+    Q: RecoveryProjection<kind::Recovery<T, P>, Self>,
+    for<'a> RecoveryView<'a, Q, kind::Recovery<T, P>, Self>: RetirementPhases<T, P>,
     S: 'static,
     Ls: 'static,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
@@ -100,20 +115,22 @@ where
             LossState = Ls,
         >,
 {
-    type Needs = RemovePackets<T, P>;
+    type Needs = RecoveryNeeds<Q, kind::Recovery<T, P>, Self>;
 
     fn run<I: Pos>(
-        needs: View<'_, Self::Needs, I>,
+        mut needs: View<'_, Self::Needs, I>,
         (space, peer): (RetiringSpace, RecoveryPeerLimits),
     ) {
-        Self::remove(needs, Removal::Retired(space), peer);
+        Self::remove(&mut needs, Removal::Retired(space), peer);
     }
 }
 
-impl<T, P, S, Ls> Reaction<RemoveRejectedEarlyData> for RemoveRecoverySpace<T, P, S, Ls>
+impl<T, P, S, Ls, Q> Reaction<RemoveRejectedEarlyData> for RemoveRecoverySpace<T, P, S, Ls, Q>
 where
-    T: Choices,
+    T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
+    Q: RecoveryProjection<kind::Recovery<T, P>, Self>,
+    for<'a> RecoveryView<'a, Q, kind::Recovery<T, P>, Self>: RetirementPhases<T, P>,
     S: 'static,
     Ls: 'static,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
@@ -124,22 +141,20 @@ where
             LossState = Ls,
         >,
 {
-    type Needs = Plus<HList![RemovePackets<T, P>, Cap<ProbeTimeoutInputsChanged>]>;
+    type Needs = RecoveryNeeds<Q, kind::Recovery<T, P>, Self>;
 
-    fn run<I: Pos>(mut needs: View<'_, Self::Needs, I>, peer: RecoveryPeerLimits) {
-        Self::remove(
-            needs.take::<RemovePackets<T, P>, _>(),
-            Removal::RejectedEarlyData,
-            peer,
-        );
-        needs.take::<Cap<ProbeTimeoutInputsChanged>, _>().fire(peer);
+    fn run<I: Pos>(mut phases: View<'_, Self::Needs, I>, peer: RecoveryPeerLimits) {
+        Self::remove(&mut phases, Removal::RejectedEarlyData, peer);
+        phases.probe_timeout(peer);
     }
 }
 
-impl<T, P, S, Ls> RemoveRecoverySpace<T, P, S, Ls>
+impl<T, P, S, Ls, Q> RemoveRecoverySpace<T, P, S, Ls, Q>
 where
-    T: Choices,
+    T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
+    Q: RecoveryProjection<kind::Recovery<T, P>, Self>,
+    for<'a> RecoveryView<'a, Q, kind::Recovery<T, P>, Self>: RetirementPhases<T, P>,
     S: 'static,
     Ls: 'static,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
@@ -150,29 +165,23 @@ where
             LossState = Ls,
         >,
 {
-    fn remove<I: Pos>(
-        mut needs: View<'_, RemovePackets<T, P>, I>,
-        cause: Removal,
-        peer: RecoveryPeerLimits,
-    ) {
-        let changed = {
-            let hlist_pat![
+    fn remove(phases: &mut impl RetirementPhases<T, P>, cause: Removal, peer: RecoveryPeerLimits) {
+        let Some(Some(changed)) = phases.remove(|fields| {
+            let ::nitori_driver::nitori_hetero::list_pat![
                 losses,
                 state,
                 pto,
                 ecn,
                 rtt,
                 pmtu,
-                hlist_pat![factory, path, link, mut members],
+                ::nitori_driver::nitori_hetero::list_pat![factory, path, link, mut members],
                 clock,
-                links
-            ] = needs.take::<Remove<T, P>, _>();
+                over
+            ] = fields;
             let mut retired;
             let detection = match cause {
                 Removal::Retired(space) => {
-                    let Some(detection) = space.take(&mut losses.0) else {
-                        return;
-                    };
+                    let detection = space.take(&mut losses.0)?;
                     pto.reset_backoff();
                     ecn.on_space_retired(space.kind());
                     retired = detection;
@@ -195,12 +204,8 @@ where
                 })
                 .collect();
             if removed.is_empty() {
-                false
+                Some(false)
             } else {
-                let (_, hlist_pat![_, over]) = links
-                    .iter()
-                    .find(|(_, hlist_pat![id, _])| id == &link)
-                    .expect("the parent link path has a link entry");
                 let context = CongestionContext {
                     now: clock.now(),
                     bytes_in_flight: state.bytes_in_flight(),
@@ -215,15 +220,15 @@ where
                 lend_congestion::<T, P, _>(factory, &path, &link, &mut members, |mut access| {
                     access.on_removed(removed.into_iter(), &context);
                 });
-                true
+                Some(true)
             }
+        }) else {
+            return;
         };
-        needs.take::<Cap<LossTimeChanged>, _>().fire(peer);
+        phases.loss_time(peer);
         if changed {
-            needs
-                .take::<Cap<CongestionDeadlineChanged>, _>()
-                .fire(peer.max_udp_payload);
-            needs.take::<Cap<CongestionChanged>, _>().fire(());
+            phases.congestion_deadline(peer.max_udp_payload);
+            phases.congestion_changed();
         }
     }
 }

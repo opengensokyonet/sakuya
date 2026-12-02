@@ -9,9 +9,9 @@ use core::{
 };
 use std::rc::Rc;
 
-use frunk_core::indices::Here;
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_var_int::VarInt;
+use sakuya_wire::parts::{In, list};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 
 use super::*;
@@ -29,7 +29,7 @@ use sakuya_connection::v1::events::PartEventSum;
 use sakuya_connection::{
     frame_source::FrameSource,
     send_strategy::{
-        DatagramLimits, InHead, LinkPathSendPlanner, Observe, SendStrategy,
+        DatagramLimits, LinkPathSendPlanner, Observe, SendStrategy,
         ranked::{KeyIntentTicket, PublisherChange, RankedSendPublisher},
     },
     v1::send_planning::SendStrategyPublisher,
@@ -63,14 +63,14 @@ fn queues_with<E: SharedEvents>(
     events: E,
 ) -> QueuesOf<E>
 where
-    E::PartEvents: PartEventSum<DatagramEvent, Here>,
+    E::PartEvents: PartEventSum<DatagramEvent, In<0>>,
 {
     <QueuesOf<E> as DatagramQueues<(), TestTypes>>::new(
         DatagramQueuesFacts {
             peer: MaxDatagramFrameSize::new(VarInt::from_u32(peer)),
         },
         config,
-        DatagramEventSink::new::<Here>(events),
+        DatagramEventSink::new::<In<0>>(events),
         (),
     )
 }
@@ -134,7 +134,7 @@ fn supply<P: PacketPosition>(
     let out = Rc::new(RefCell::new(Written::default()));
     let packet = OpenPacket::<_, InFlightClass, P>::new(SummaryWriter::new(room, &out), &());
     let closed = matches!(
-        lent(queues).supply_datagram::<_, _, _, _, InHead<Here>>(publisher, key, packet),
+        lent(queues).supply_datagram::<_, _, _, _, (In<0>, In<0>)>(publisher, key, packet),
         Supplied::Closed(_)
     );
     (
@@ -571,7 +571,7 @@ fn an_unfulfilled_datagram_is_published_again_at_once() {
 #[test]
 fn an_unfulfilled_datagram_whose_destination_has_nothing_left_is_withdrawn() {
     let mut publisher = Publisher::default();
-    let mut placed = placed::<_, InHead<Here>>(&mut publisher);
+    let mut placed = placed::<_, (In<0>, In<0>)>(&mut publisher);
     let key = DatagramKey::FIRST;
     let ticket = placed.publish_to(
         DatagramIntent::new(key, 9, Urgency::default()),
@@ -786,7 +786,7 @@ fn the_frame_source_in_a_lineage_goes_through_the_queues() {
     let out = Rc::new(RefCell::new(Written::default()));
     {
         let mut lineage = sakuya_connection::take::Lineage::new(
-            frunk_core::hlist![
+            list![
                 &mut publisher,
                 Some(sakuya_connection::take::ComponentMut::new(
                     &mut queues,
@@ -804,7 +804,7 @@ fn the_frame_source_in_a_lineage_goes_through_the_queues() {
         );
         let packet =
             OpenPacket::<_, InFlightClass, NotLast>::new(SummaryWriter::new(100, &out), &());
-        let _ = source.supply::<_, _, InHead<Here>>(
+        let _ = source.supply::<_, _, (In<0>, In<0>)>(
             &DatagramIntent::new(written_key, 7, Urgency::default()),
             packet,
         );
@@ -825,7 +825,7 @@ fn the_frame_source_in_a_lineage_goes_through_the_queues() {
     let out = Rc::new(RefCell::new(Written::default()));
     {
         let mut lineage = sakuya_connection::take::Lineage::new(
-            frunk_core::hlist![
+            list![
                 &mut publisher,
                 None::<sakuya_connection::take::ComponentMut<'_, Queues>>
             ],
@@ -835,7 +835,7 @@ fn the_frame_source_in_a_lineage_goes_through_the_queues() {
             LineageDatagramFrameSource::<_, Queues, (), TestTypes, _, _, _>::new(&mut lineage);
         let packet =
             OpenPacket::<_, InFlightClass, NotLast>::new(SummaryWriter::new(100, &out), &());
-        let _ = source.supply::<_, _, InHead<Here>>(
+        let _ = source.supply::<_, _, (In<0>, In<0>)>(
             &DatagramIntent::new(again, 5, Urgency::default()),
             packet,
         );

@@ -1,5 +1,5 @@
 #![recursion_limit = "1024"]
-#![feature(impl_trait_in_assoc_type, type_alias_impl_trait)]
+#![feature(impl_trait_in_assoc_type)]
 #![allow(
     dead_code,
     unused_imports,
@@ -9,6 +9,7 @@
 
 use sakuya_test_support::common;
 #[macro_use]
+#[allow(unused_macros, reason = "only the construction fixtures are needed")]
 #[path = "common/handshake.rs"]
 mod fixtures;
 

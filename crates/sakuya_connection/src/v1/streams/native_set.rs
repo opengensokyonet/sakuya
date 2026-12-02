@@ -2,14 +2,13 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
-    capability::{Contributed, ContributionNeeds, EachPart},
+    capability::{CompositionContributions, ContributionsOf, EachByPart},
     component::{ArgsOf, Build, Component, ComponentView, EndCause, Part as DriverPart, PartList},
     id::Numbered,
-    need::{Cap, Mut, Plus, Pos, Ref, View},
+    need::{Mut, Need, Pos, Ref, View},
 };
-use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
+use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsOfParts};
 use sakuya_wire_v1::{
     parameters::ParametersOf,
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},
@@ -26,7 +25,6 @@ use crate::{
         StreamSetFamilyOf,
         close::CloseReasonRecord,
         common_choices::CommonSide,
-        component_events::SendIntentsChanged,
         events::{ConnectionEventSink, ConnectionEvents},
         parameters::{LocalTransportParameters, PeerTransportParameters},
         send::SendTypes,
@@ -42,18 +40,23 @@ use super::{
     send::StreamIntent,
 };
 
+mod end;
+#[doc(hidden)]
+pub use crate::v1::send_planning::core_driver::WakeLinkPlanners;
+
 pub mod peer_reset_support;
 mod position;
 mod receive;
 mod refresh;
 mod send;
 
-use peer_reset_support::{ReadersOf, ReadingOf, read_peer_reset_support};
-pub(in crate::v1) use position::AckDelayExponentSlot;
+use peer_reset_support::{PeerResetReaderLoan, ReadersOf, ReadingOf, read_peer_reset_support};
+pub(in crate::v1) use position::AckDelayExponentOffset;
 pub use position::StreamSetPositions;
-pub(in crate::v1) use receive::StreamFrameTarget;
-pub use receive::{ReceiveStreamFrameNeeds, receive_stream_reset};
-pub(in crate::v1) use refresh::RefreshStreamSetFromPeer;
+pub use receive::{
+    StreamFramePhases, StreamFrameTarget, receive_stream_reset, receive_stream_reset_fields,
+};
+pub use refresh::{RefreshStreamSetFromPeer, RefreshStreamSetPlans};
 pub(in crate::v1) use send::supply_stream_frame;
 
 /// The established layer's stream set, with positions for peer limits and send intents.
@@ -70,10 +73,21 @@ pub type DriverStreamSetOf<T, P> = DriverStreamSet<
     <P as StreamSetPositions>::Intent,
 >;
 
-type Close<T, P> = HList![
-    Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
-    Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
-];
+/// The local loan for ending an established stream set.
+#[doc(hidden)]
+pub struct EndStreamSetNeeds<C, Pub>(PhantomData<fn() -> (C, Pub)>);
+
+/// The root's close reason and publisher, and the notification returned to the binding.
+#[doc(hidden)]
+pub struct EndStreamSetFields<'a, C, Pub> {
+    pub record: &'a CloseReasonRecord<C>,
+    pub publisher: &'a mut SendStrategyPublisher<Pub>,
+    pub changed: &'a mut bool,
+}
+
+impl<C: 'static, Pub: 'static> Need for EndStreamSetNeeds<C, Pub> {
+    type View<'a, I: Pos> = EndStreamSetFields<'a, C, Pub>;
+}
 
 impl<T, P, O, L, Peer: 'static, Intent: 'static> Component<O, L, kind::Established<T, P>>
     for DriverStreamSet<StreamsOf<T, P>, Peer, Intent>
@@ -93,28 +107,19 @@ where
             SendParameters = SendParametersOf<T>,
         >,
 {
-    type Needs = Plus<HList![Close<T, P>, Cap<SendIntentsChanged>]>;
+    type Needs = EndStreamSetNeeds<CloseCauseOf<T, P>, PublisherOf<T, P>>;
 
     fn end<I: Pos>(
-        frunk_core::hlist::HCons {
-            head: state,
-            tail: mut needs,
-        }: ComponentView<'_, Self, Self::Needs, I>,
+        ComponentView { state, needs }: ComponentView<'_, Self, Self::Needs, I>,
         cause: EndCause<'_, EstablishedEnd>,
     ) {
-        let changed = {
-            let hlist_pat![record, publisher] = needs.take::<Close<T, P>, _>();
-            let Some(end) = record.established_end(cause) else {
-                return;
-            };
-            state
-                .streams
-                .layer_ended::<Intent, _>(publisher.publisher_mut(), end);
-            publisher.take_changed().is_some()
+        let Some(end) = needs.record.established_end(cause) else {
+            return;
         };
-        if changed {
-            needs.take::<Cap<SendIntentsChanged>, _>().fire(());
-        }
+        state
+            .streams
+            .layer_ended::<Intent, _>(needs.publisher.publisher_mut(), end);
+        *needs.changed = needs.publisher.take_changed().is_some();
     }
 }
 
@@ -138,13 +143,12 @@ type Intake<T, P> = <StreamSetFamilyOf<T> as ComponentPublishing<
     SendTypes<T, P>,
     StreamIntent<SendParametersOf<T>>,
 >>::Intake;
-type Inputs<T, P, Q> = HList![
+type Inputs<T, P> = ::nitori_driver::nitori_hetero::List![
     Ref<LocalTransportParameters<Part>>,
     Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
     Ref<StreamSetConfig<StreamSetConfigOf<T>>>,
     Ref<ConnectionEventSink<EventsOf<T, P>>>,
     Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
-    Contributed<ReadersOf<P>, Q>,
 ];
 
 impl<T, P, O, L, Peer: 'static, Intent: 'static> Build<O, L, kind::Established<T, P>>
@@ -158,8 +162,9 @@ where
         + 'static,
     O: DriverPart<L>,
     L: PartList<L> + DriverComposition,
-    L::Composition: ContributionNeeds<ReadersOf<P>>,
-    L::Composition: for<'s> EachPart<ReadersOf<P>, ReadingOf<'s, P>>,
+    L::Composition: CompositionContributions<ReadersOf<P>>,
+    ContributionsOf<L::Composition, ReadersOf<P>>:
+        for<'s> EachByPart<PeerResetReaderLoan, ReadingOf<'s, P>>,
     TransportParameterSlots<P>: FlowControlParameterSlots<Peer> + 'static,
     StreamSetFamilyOf<T>:
         ComponentIntake<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>, Intent>,
@@ -177,46 +182,84 @@ where
             Intake = Intake<T, P>,
         >,
 {
-    type BuildNeeds = Inputs<T, P, L::Composition>;
+    type BuildNeeds = Inputs<T, P>;
 
     fn build<I: Pos>(
         _: &mut (),
         _: &O::Args,
         _: &ArgsOf<L>,
-        hlist_pat![local, peer, config, events, core, readers]: View<'_, Self::BuildNeeds, I>,
+        ::nitori_driver::nitori_hetero::list_pat![local, peer, config, events, core]: View<
+            '_,
+            Self::BuildNeeds,
+            I,
+        >,
     ) -> Self {
-        let granted_to_peer = match local {
-            LocalTransportParameters::Sent(sent) => sent,
-            LocalTransportParameters::Configured(configured) => configured,
-        }
-        .flow_control_parameters();
-        // A client's early layer uses the remembered parameters.
-        let peer = peer.slots();
-        let granted_by_peer = peer
-            .map(FlowControlParameterSlots::flow_control_parameters)
-            .unwrap_or_default();
-        let peer_reset_support = peer
-            .map(|slots| read_peer_reset_support(readers, slots))
-            .unwrap_or_default();
-        let intake = if let Some(strategy) = core.strategy_mut() {
-            StreamSetFamilyOf::<T>::intake(strategy)
-        } else {
-            StreamSetFamilyOf::<T>::intake(&mut SendStrategyOf::<T, P>::default())
-        };
-        let facts = StreamSetFacts {
-            role: <T::Side as CommonSide>::ROLE,
-            granted_to_peer,
-            granted_by_peer,
-            peer_reset_support,
-        };
-        Self {
-            streams: StreamsOf::<T, P>::new(
-                facts,
-                config.0.clone(),
-                events.events().shared(),
-                intake,
-            ),
-            positions: PhantomData,
-        }
+        build_stream_set::<T, P, Peer, Intent>(local, peer, config, events, core, |slots| {
+            read_peer_reset_support::<L::Composition, _, _>(slots)
+        })
+    }
+}
+
+/// Constructs the established stream set from its parent's declared inputs.
+#[doc(hidden)]
+pub fn build_stream_set<T, P, Peer, Intent>(
+    local: &LocalTransportParameters<Part>,
+    peer: &PeerTransportParameters<TransportParameterSlots<P>>,
+    config: &StreamSetConfig<StreamSetConfigOf<T>>,
+    events: &ConnectionEventSink<EventsOf<T, P>>,
+    core: &mut SendStrategyCore<SendStrategyOf<T, P>>,
+    read_peer: impl FnOnce(
+        &TransportParameterSlots<P>,
+    ) -> <StreamResetsOfParts<P> as StreamResets>::PeerSupport,
+) -> DriverStreamSet<StreamsOf<T, P>, Peer, Intent>
+where
+    T: Choices,
+    P: LogicalPathKeys
+        + ConnectionErrorsOf
+        + ParametersOf<TransportParameterSpace>
+        + StreamResetsOf
+        + 'static,
+    TransportParameterSlots<P>: FlowControlParameterSlots<Peer> + 'static,
+    StreamSetFamilyOf<T>:
+        ComponentIntake<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>, Intent>,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    SendStrategyOf<T, P>: 'static,
+    EventsOf<T, P>: 'static,
+    StreamsOf<T, P>: 'static
+        + StreamSet<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            Config = StreamSetConfigOf<T>,
+            SendParameters = SendParametersOf<T>,
+            Events = SharedEventsOf<T, P>,
+            Intake = Intake<T, P>,
+        >,
+{
+    let granted_to_peer = match local {
+        LocalTransportParameters::Sent(sent) => sent,
+        LocalTransportParameters::Configured(configured) => configured,
+    }
+    .flow_control_parameters();
+    // A client's early layer uses the remembered parameters.
+    let peer = peer.slots();
+    let granted_by_peer = peer
+        .map(FlowControlParameterSlots::flow_control_parameters)
+        .unwrap_or_default();
+    let peer_reset_support = peer.map(read_peer).unwrap_or_default();
+    let intake = if let Some(strategy) = core.strategy_mut() {
+        StreamSetFamilyOf::<T>::intake(strategy)
+    } else {
+        StreamSetFamilyOf::<T>::intake(&mut SendStrategyOf::<T, P>::default())
+    };
+    let facts = StreamSetFacts {
+        role: <T::Side as CommonSide>::ROLE,
+        granted_to_peer,
+        granted_by_peer,
+        peer_reset_support,
+    };
+    DriverStreamSet {
+        streams: StreamsOf::<T, P>::new(facts, config.0.clone(), events.events().shared(), intake),
+        positions: PhantomData,
     }
 }

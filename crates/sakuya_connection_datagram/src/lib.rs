@@ -50,6 +50,7 @@ extern crate alloc;
 pub mod application;
 pub mod driver;
 mod driver_part;
+
 pub mod locked;
 pub mod owned;
 pub mod send;
@@ -67,7 +68,6 @@ use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsPart}
 use sakuya_wire_v1::frame::write::InFlightClass;
 
 use bytes::{Buf, Bytes};
-use frunk_core::hlist_pat;
 use kasen_handshake::extension::alpn::ProtocolName;
 use nitori_io::SplitTo;
 use sakuya_stream_v1::{
@@ -78,7 +78,7 @@ use sakuya_stream_v1::{
     },
 };
 use sakuya_var_int::{VarInt, VarIntWidth};
-use sakuya_wire::parts::{Coprod, Coproduct, HList, HNil, PartsError, Selector};
+use sakuya_wire::parts::{List, List0, Lookup, PartsError, Sum, Sum1, list, list_pat};
 use sakuya_wire_datagram::{
     DatagramFrame, DatagramTypeValue, FrameType, MaxDatagramFrameSize, codec,
 };
@@ -802,7 +802,7 @@ impl<L> ConnectionErrorPart<L> for Part {
 
 /// The failures of the value of `max_datagram_frame_size`, the one
 /// parameter of the extension.
-type ParameterValueErrors = Coprod![<MaxDatagramFrameSize as KeyedParameter>::ValueError];
+type ParameterValueErrors = Sum![<MaxDatagramFrameSize as KeyedParameter>::ValueError];
 
 /// The one parameter of the extension is one variable-length integer.
 impl<L> TransportParameterValueErrorPart<ParameterValueErrors, L> for Part {
@@ -812,8 +812,9 @@ impl<L> TransportParameterValueErrorPart<ParameterValueErrors, L> for Part {
             <MaxDatagramFrameSize as KeyedParameter>::ID,
             "the extension has one parameter"
         );
-        let PartsError(Coproduct::Inl(source)) = source;
-        ConnectionError::ParameterValue { source }
+        ConnectionError::ParameterValue {
+            source: source.0.extract(),
+        }
     }
 }
 
@@ -826,7 +827,7 @@ impl StreamResetsPart for Part {
 
 /// The extension adds nothing to the key of a logical path.
 impl LogicalPathKeyShare for Part {
-    type Fields = HNil;
+    type Fields = List0;
 }
 
 /// The extension's events are those of its datagrams.
@@ -843,13 +844,13 @@ impl ParametersPart<TransportParameterSpace> for Part {
 
 /// One intent for each datagram, which the DATAGRAM frames write.
 impl SendIntentPart for Part {
-    type SendIntents = Coprod![DatagramIntent<Urgency>];
-    type FrameSources = HList![DatagramFrames];
+    type SendIntents = Sum![DatagramIntent<Urgency>];
+    type FrameSources = List![DatagramFrames];
 
-    fn intent_item(intent: &Coprod![DatagramIntent<Urgency>]) -> FrameSourceItemsOf<'_, Self> {
+    fn intent_item(intent: &Sum![DatagramIntent<Urgency>]) -> FrameSourceItemsOf<'_, Self> {
         match intent {
-            Coproduct::Inl(intent) => Coproduct::Inl(intent),
-            Coproduct::Inr(never) => match *never {},
+            Sum1::V0(intent) => Sum1::V0(intent),
+            Sum1::Next(never) => match *never {},
         }
     }
 }
@@ -863,7 +864,7 @@ impl<T: sakuya_connection::clock::ConnectionChoices, L: LogicalPathKeys, V>
         _: &sakuya_connection::take::Lineage<'_, V>,
         _: &LinkPathIdentifierOf<T, L>,
         _: &mut sakuya_connection::send_strategy::DriverContent<J>,
-        _: impl Fn(Coprod![DatagramIntent<Urgency>]) -> J,
+        _: impl Fn(Sum![DatagramIntent<Urgency>]) -> J,
     ) {
     }
 }
@@ -872,7 +873,7 @@ impl<T: sakuya_connection::clock::ConnectionChoices, L: LogicalPathKeys, V>
 /// as the frames of streams do; they are not probing frames, so a
 /// candidate's packets do not carry them.
 impl<K: PacketKind> FrameSourcePart<K> for Part {
-    fn item(intent: &Coprod![DatagramIntent<Urgency>]) -> Option<FrameSourceItemsOf<'_, Self>> {
+    fn item(intent: &Sum![DatagramIntent<Urgency>]) -> Option<FrameSourceItemsOf<'_, Self>> {
         matches!(
             K::KIND,
             PlannedPacketKind::ZeroRtt | PlannedPacketKind::OneRtt
@@ -888,7 +889,7 @@ impl<K: PacketKind> FrameSourcePart<K> for Part {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatagramConnectionArgs<C, R = UseConfiguredParameters> {
     /// The slots of the extension's transport parameter:
-    /// `hlist![Some(MaxDatagramFrameSize)]` announces it, `hlist![None]` or
+    /// `list![Some(MaxDatagramFrameSize)]` announces it, `list![None]` or
     /// a size of 0 leaves the extension off for the peer.
     pub transport_parameters: PartSlots<Part>,
     /// What the queues of the established layer are configured with.
@@ -903,9 +904,9 @@ pub struct DatagramConnectionArgs<C, R = UseConfiguredParameters> {
 impl<C: Default, R: Default> Default for DatagramConnectionArgs<C, R> {
     fn default() -> Self {
         Self {
-            transport_parameters: frunk_core::hlist![Some(MaxDatagramFrameSize::new(
-                VarInt::from(RECOMMENDED_MAX_DATAGRAM_FRAME_SIZE)
-            ))],
+            transport_parameters: list![Some(MaxDatagramFrameSize::new(VarInt::from(
+                RECOMMENDED_MAX_DATAGRAM_FRAME_SIZE
+            )))],
             queues: C::default(),
             resumed_parameters_policy: R::default(),
         }
@@ -927,13 +928,13 @@ impl<C> PassiveDataComponent for DatagramQueuesConfig<C> {}
 impl<T: Choices<Side: DatagramSide, Host: DatagramChoices>, L> LayerShare<T, L, layer::Connection>
     for Part
 {
-    type Data = HList![
+    type Data = List![
         LocalTransportParameters<Part>,
         PartResumedParametersPolicy<Part, DatagramResumedParametersPolicyOf<T>>,
         DatagramQueuesConfig<DatagramQueuesConfigOf<T>>,
         DatagramQueuesRemainsOf<T>
     ];
-    type Calls = HNil;
+    type Calls = List0;
     type Args =
         DatagramConnectionArgs<DatagramQueuesConfigOf<T>, DatagramResumedParametersPolicyOf<T>>;
     type Remains = DatagramQueuesRemainsOf<T>;
@@ -946,8 +947,8 @@ where
     SendTypes<T, L>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
 {
-    type Data = HList![DatagramQueuesOf<T, L>];
-    type Calls = HNil;
+    type Data = List![DatagramQueuesOf<T, L>];
+    type Calls = List0;
 }
 
 /// The DATAGRAM frame source finds the queues of the established layer.
@@ -957,15 +958,15 @@ where
     SendTypes<T, L>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
 {
-    type Components = HList![DatagramQueuesOf<T, L>];
+    type Components = List![DatagramQueuesOf<T, L>];
 }
 
 macro_rules! no_share {
     ($($lv:ident),*) => {$(
         /// The extension keeps nothing in this layer.
         impl<T: Choices, L> LayerShare<T, L, layer::$lv> for Part {
-            type Data = HNil;
-            type Calls = HNil;
+            type Data = List0;
+            type Calls = List0;
         }
     )*};
 }
@@ -995,7 +996,7 @@ impl<T: Choices<Side: DatagramSide, Host: DatagramChoices>, L>
 /// `remembered` one, each 0 when absent: a server that accepts 0-RTT must
 /// not lower it (RFC 9221 §3).
 fn datagram_limit_kept(remembered: &PartSlots<Part>, sent: &PartSlots<Part>) -> bool {
-    sent.head.unwrap_or_default() >= remembered.head.unwrap_or_default()
+    sent.0.unwrap_or_default() >= remembered.0.unwrap_or_default()
 }
 
 /// The extension holds to its `max_datagram_frame_size`: sending the
@@ -1025,11 +1026,11 @@ where
 /// the one remembered, each 0 when absent (RFC 9221 §3, MUST).
 impl<L, S, J> AcceptedZeroRttParametersPart<L, S, (J,)> for Part
 where
-    S: Selector<Option<MaxDatagramFrameSize>, J>,
+    S: Lookup<Option<MaxDatagramFrameSize>, J>,
 {
     fn check_accepted(remembered: &S, received: &S) -> Result<(), ConnectionError> {
         let size = |slots: &S| {
-            Selector::<Option<MaxDatagramFrameSize>, J>::get(slots)
+            Lookup::<Option<MaxDatagramFrameSize>, J>::get(slots)
                 .map_or(VarInt::ZERO, MaxDatagramFrameSize::get)
         };
         let (remembered, received) = (size(remembered), size(received));
@@ -1049,7 +1050,7 @@ impl<T: Choices<Side: DatagramSide, Host: DatagramChoices>, L, I>
     Build<T, L, layer::Connection, (Part, I)> for DatagramQueuesConfig<DatagramQueuesConfigOf<T>>
 where
     L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: Selector<
+    ConnectionArgsOf<T, L>: Lookup<
             DatagramConnectionArgs<DatagramQueuesConfigOf<T>, DatagramResumedParametersPolicyOf<T>>,
             I,
         >,
@@ -1061,7 +1062,7 @@ where
         let args: &DatagramConnectionArgs<
             DatagramQueuesConfigOf<T>,
             DatagramResumedParametersPolicyOf<T>,
-        > = Selector::get(args);
+        > = Lookup::get(args);
         DatagramQueuesConfig(args.queues.clone())
     }
 }
@@ -1123,7 +1124,7 @@ impl<T, L, I, Ir> DataComponent<T, L, layer::Connection, (Part, I, Ir)>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     L: LineagePartList<T>,
-    RemainsOf<T, L>: Selector<Self, Ir>,
+    RemainsOf<T, L>: Lookup<Self, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<Self, I>,
 {
     fn remains<'v>(
@@ -1131,7 +1132,7 @@ where
         out: &mut RemainsOf<T, L>,
     ) {
         let kept = core::mem::take(&mut *lineage.get_mut::<Self, I>());
-        *Selector::<Self, Ir>::get_mut(out) = kept;
+        *Lookup::<Self, Ir>::get_mut(out) = kept;
     }
 }
 
@@ -1311,7 +1312,7 @@ macro_rules! queues_component {
                         DatagramIntent<Urgency>,
                     >>::Intake,
                 >,
-            TransportParameterSlots<L>: Selector<Option<MaxDatagramFrameSize>, Jm>,
+            TransportParameterSlots<L>: Lookup<Option<MaxDatagramFrameSize>, Jm>,
             for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<PeerTransportParameters<TransportParameterSlots<L>>, Ip>
                 + GetAt<DatagramQueuesConfig<DatagramQueuesConfigOf<T>>, Ic>
                 + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>
@@ -1332,7 +1333,7 @@ macro_rules! queues_component {
                 let peer = parents
                     .get::<PeerTransportParameters<TransportParameterSlots<L>>, Ip>()
                     .slots()
-                    .and_then(|slots| *Selector::<Option<MaxDatagramFrameSize>, Jm>::get(slots))
+                    .and_then(|slots| *Lookup::<Option<MaxDatagramFrameSize>, Jm>::get(slots))
                     .unwrap_or_default();
                 let config = parents
                     .get::<DatagramQueuesConfig<DatagramQueuesConfigOf<T>>, Ic>()
@@ -1417,7 +1418,7 @@ macro_rules! queues_component {
             SendTypes<T, L>: HostSendStrategyTypes,
             DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
             Self: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>, Remains = DatagramLayerRemainsOf<T>>,
-            TransportParameterSlots<L>: Selector<Option<MaxDatagramFrameSize>, Jm>,
+            TransportParameterSlots<L>: Lookup<Option<MaxDatagramFrameSize>, Jm>,
             for<'v> <L as LineageLists<'v, T>>::Established: GetAt<Self, Iq>
                 + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>
                 + GetAt<ConnectionHandleStateOf<T, L>, Ih>
@@ -1438,7 +1439,7 @@ macro_rules! queues_component {
                     .get::<PeerTransportParameters<TransportParameterSlots<L>>, Ip>()
                     .known()
                     .map(|slots| {
-                        Selector::<Option<MaxDatagramFrameSize>, Jm>::get(slots).unwrap_or_default()
+                        Lookup::<Option<MaxDatagramFrameSize>, Jm>::get(slots).unwrap_or_default()
                     })?;
                 lineage
                     .get_mut::<Self, Iq>()
@@ -1527,7 +1528,7 @@ fn check_announced<D: Buf>(
     let has_length = frame.length().is_right();
     let announced = local
         .sent()
-        .and_then(|slots| *Selector::<Option<MaxDatagramFrameSize>, _>::get(slots))
+        .and_then(|slots| *Lookup::<Option<MaxDatagramFrameSize>, _>::get(slots))
         .filter(|limit| limit.get() != VarInt::ZERO);
     let Some(limit) = announced else {
         return NotAnnouncedSnafu { has_length }.fail();
@@ -1591,7 +1592,7 @@ where
         + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>,
     for<'s> NodeData<T, L, layer::Established>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::Established> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![DatagramQueuesOf<T, L>], Iq>,
+        TakeEach<'s, List![DatagramQueuesOf<T, L>], Iq>,
 {
     fn dispatch<'v, B: CallBundle>(
         lineage: &mut LineageOf<'v, T, L, LogicalPath>,
@@ -1600,13 +1601,13 @@ where
         packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
     ) -> Result<(), ConnectionError> {
         check_announced(lineage.get::<LocalTransportParameters<Part>, Il>(), &run)?;
-        let mut queues = others.borrow_established::<HList![DatagramQueuesOf<T, L>], Iq>();
+        let mut queues = others.borrow_established::<List![DatagramQueuesOf<T, L>], Iq>();
         let closing = queues.is_none()
             && lineage
                 .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>()
                 .is_written();
         deliver_received_datagram::<_, SendTypes<T, L>, _>(
-            queues.as_mut().map(|hlist_pat![queues]| &mut **queues),
+            queues.as_mut().map(|list_pat![queues]| &mut **queues),
             closing,
             packet.level(),
             run,

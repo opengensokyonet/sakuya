@@ -19,9 +19,9 @@ use std::sync::{
 };
 
 use bytes::Bytes;
-use frunk_core::Coprod;
 use futures_util::task::AtomicWaker;
 use nitori_clock_tokio::TokioClock;
+use nitori_hetero::sum::get;
 use sakuya_link::{ConnectingLinkBinding, EcnMarking, Link, LinkBinding, OutgoingDatagram};
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
 use tokio::sync::mpsc;
@@ -31,7 +31,7 @@ use super::{
     driving::{Accepting, RouteDatagram, StopSignal},
 };
 
-type Sum = Coprod![UdpLink<TokioClock>];
+type Sum = nitori_hetero::Sum![UdpLink<TokioClock>];
 /// The synchronization of the binding under test, on one thread.
 type Synchronization =
     crate::synchronization::RefCellEndpointSynchronization<std::hash::RandomState>;
@@ -132,7 +132,7 @@ fn a_driver_accepts_routes_and_lets_unused_links_go() {
             .expect("the driver routes");
         assert_eq!(datagram.payload().as_ref(), b"hello");
         let first = datagram.link().id().clone();
-        assert_eq!(first.peer.get::<SocketAddr, _>(), Some(&client_address));
+        assert_eq!(get::<SocketAddr, _, _>(&first.peer), Some(&client_address));
         assert_eq!(first.binding, server_id);
         assert_eq!(
             datagram.link().uses(),
@@ -162,7 +162,7 @@ fn a_driver_accepts_routes_and_lets_unused_links_go() {
         assert_eq!(datagram.payload().as_ref(), b"again");
         assert_ne!(*datagram.link().id(), first);
         assert_eq!(
-            datagram.link().id().peer.get::<SocketAddr, _>(),
+            get::<SocketAddr, _, _>(&datagram.link().id().peer),
             Some(&client_address)
         );
         drop(datagram);

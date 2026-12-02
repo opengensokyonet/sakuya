@@ -2,6 +2,12 @@
 
 pub(super) mod driver;
 
+#[doc(hidden)]
+pub use driver::{
+    IdleDeadlineChanged, IdleFields, IdleNeeds, RefreshIdleTimeout, finish_idle_close,
+    poll_idle_timeout,
+};
+
 use core::{ops::Add, time::Duration};
 
 /// When the connection ends silently for having been idle.

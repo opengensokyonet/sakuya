@@ -40,8 +40,16 @@
 //! [`PendingPmtuProbe`](super::pmtu_probe::PendingPmtuProbe),
 //! [`PathValidation`](super::path_validation::PathValidation)).
 pub(super) mod driver;
+#[doc(hidden)]
+pub use driver::ReturnV1FrameFeedback;
 
 pub use driver::EarlyFrameFeedback;
+#[doc(hidden)]
+pub use driver::{
+    FeedbackAction, RegularFeedback, SurvivingFeedback, V1AckFeedbackFields, V1EarlyFeedbackPlan,
+    V1FeedbackFields, V1FeedbackPlan, V1StreamFeedbackFields, is_stream_feedback,
+    restore_ack_fields, return_stream_feedback_fields,
+};
 
 use kasen_handshake::engine::CryptoLevel;
 use sakuya_recovery_v1::{ack_obligation::AckDue, packet_number_space::PacketNumberSpaceKind};
@@ -77,7 +85,7 @@ use crate::{
 /// the sum of the summaries of [`FrameSources`], in their order.
 ///
 /// `I` is the type of instants.
-pub type FeedbackSummary<I> = frunk_core::Coprod!(
+pub type FeedbackSummary<I> = nitori_hetero::Sum![
     PaddingSummary,
     AckSummary<I>,
     ProbePingSummary,
@@ -98,7 +106,7 @@ pub type FeedbackSummary<I> = frunk_core::Coprod!(
     PmtuProbeSummary,
     PathChallengeSummary,
     NewTokenSummary,
-);
+];
 
 /// The summary of a CRYPTO frame written into a packet: which bytes of
 /// which level it carried.

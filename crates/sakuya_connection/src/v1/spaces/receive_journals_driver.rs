@@ -1,11 +1,11 @@
 //! The first flight's receive journals and the other spaces of a path.
 
-use frunk_core::{HList, hlist::HNil, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{Mut, Pos, Ref, View},
 };
+use nitori_hetero::list::List0;
 use sakuya_recovery_v1::{
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaces},
     receive_journals::{MaxAckRanges, ReceiveJournals},
@@ -51,7 +51,7 @@ where
         _: &mut ConnectionStartOf<T, P>,
         args: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, HNil, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         Self(args.state.max_ack_ranges)
     }
@@ -74,7 +74,7 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type BuildNeeds = HList![
+    type BuildNeeds = ::nitori_driver::nitori_hetero::List![
         Ref<InitialKeys<T::Crypto>>,
         Ref<HandshakeKeys<T::Crypto>>,
         Mut<FirstFlightStart<T>>
@@ -84,7 +84,11 @@ where
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        hlist_pat![initial, handshake, first_flight]: View<'_, Self::BuildNeeds, I>,
+        ::nitori_driver::nitori_hetero::list_pat![initial, handshake, first_flight]: View<
+            '_,
+            Self::BuildNeeds,
+            I,
+        >,
     ) -> Self {
         let mut read = first_flight.take_initial_journals();
         Self(live_spaces(initial, handshake, |space| match space {

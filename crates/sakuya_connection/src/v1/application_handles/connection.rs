@@ -65,8 +65,8 @@ use kasen_handshake::{
     extension::alpn::ProtocolName,
     server::targets::SelectedTarget,
 };
+use nitori_hetero::list::Lookup;
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, ConnectionClosedError, LayerEnd};
-use sakuya_wire::parts::Selector;
 
 use super::established_layer::EstablishedLayerHandle;
 use crate::{
@@ -532,7 +532,7 @@ pub type ConnectionHandleRemainsOf<T, L> =
 /// idle timeout, ends before the state's handler runs; without this end the
 /// state would never learn the reason.
 impl<T, L> Build<T, L, layer::Connection, ()>
-    for frunk_core::HList![
+    for nitori_hetero::List![
         CloseReasonRecord<CloseCauseOf<T, L>>,
         ConnectionHandleStateOf<T, L>
     ]
@@ -544,7 +544,7 @@ where
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
         _: &mut ArgsOf<T, L, layer::Connection>,
     ) -> Self {
-        frunk_core::hlist![CloseReasonRecord::new(), ConnectionHandleState::new()]
+        nitori_hetero::list::list![CloseReasonRecord::new(), ConnectionHandleState::new()]
     }
 
     fn end<'v, B: CallBundle>(
@@ -552,7 +552,7 @@ where
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
         _: &mut OtherNodes<'v, T, L, B>,
     ) {
-        let frunk_core::hlist_pat![record, mut state] = self;
+        let nitori_hetero::list::list_pat![record, mut state] = self;
         match record.reason() {
             Some(reason) => state.connection_closed(reason.clone()),
             // invariant: the connection ends where its reason is written, or
@@ -575,7 +575,7 @@ impl<T, L, I, Ic, Ir> DataComponent<T, L, layer::Connection, (I, Ic, Ir)>
 where
     T: V1Choices,
     L: LineagePartList<T> + ConnectionErrorsOf,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Connection:
         GetAt<Self, I> + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>,
 {
@@ -626,7 +626,7 @@ where
         if let Some(reason) = reason {
             state.connection_closed(reason);
         }
-        *Selector::<ConnectionHandleRemainsOf<T, L>, Ir>::get_mut(out) = state.take_remains();
+        *Lookup::<ConnectionHandleRemainsOf<T, L>, Ir>::get_mut(out) = state.take_remains();
         wake_all(&mut state.wakers);
     }
 }
@@ -650,7 +650,7 @@ where
     T: V1Choices,
     L: LineagePartList<T> + ConnectionErrorsOf,
     S: SharedConnection<Driver: LendNode<T, L>>,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, I>,
 {
     connection.with(|driver| {
@@ -671,7 +671,7 @@ where
             // the connection node is there from the connection's making on
             Ok(None) | Err(NotLent::Absent) => Poll::Pending,
             Err(NotLent::Ended(remains)) => {
-                let kept = Selector::<ConnectionHandleRemainsOf<T, L>, Ir>::get_mut(remains);
+                let kept = Lookup::<ConnectionHandleRemainsOf<T, L>, Ir>::get_mut(remains);
                 match look(kept.ended(), &None) {
                     Some(found) => Poll::Ready(found),
                     None => {
@@ -750,7 +750,7 @@ where
     /// record, the same for every caller.
     pub fn closed<I, Ir>(&self) -> impl Future<Output = CloseReason<CloseCauseOf<T, L>>> + '_
     where
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, I>,
     {
         poll_fn(|cx| poll_kept::<T, L, S, _, I, Ir>(&self.connection, cx, |kept, _| kept.closed()))
@@ -768,7 +768,7 @@ where
     ) -> impl Future<Output = Result<HandshakeFactsOf<T>, ConnectionClosedError<CloseCauseOf<T, L>>>> + '_
     where
         HandshakeFactsOf<T>: Clone,
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, I>,
     {
         poll_fn(|cx| {
@@ -800,7 +800,7 @@ where
         >,
     > + '_
     where
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, I>,
     {
         poll_fn(|cx| {
@@ -841,7 +841,7 @@ where
         >,
     > + '_
     where
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, I>,
     {
         poll_fn(|cx| {
@@ -867,7 +867,7 @@ where
         Output = Result<Option<Arc<ExporterOf<T>>>, ConnectionClosedError<CloseCauseOf<T, L>>>,
     > + '_
     where
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, I>,
     {
         poll_fn(|cx| {

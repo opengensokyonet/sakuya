@@ -48,8 +48,9 @@ use sakuya_connection_reset_stream_at::StreamResetAt;
 use sakuya_link::LinkId;
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
+use sakuya_test_support::handshake_state::{index, noted};
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{HList, HNil};
+use sakuya_wire::parts::{List, list};
 use sakuya_wire_v1::{
     role::Role,
     stream_count::StreamCount,
@@ -63,7 +64,7 @@ use sakuya_wire_v1::{
 };
 
 choices!(
-    ServerChoices,
+    pub ServerChoices,
     v1::Server<ServerEngine, common::TestNewTokenIssuer>,
     common::events::RecordingEvents
 );
@@ -80,6 +81,9 @@ choices!(
 /// extension, each announcing `reset_stream_at` or not.
 #[path = "handshake"]
 mod reliable {
+    #[macro_use]
+    mod native_composition;
+
     mod native_set;
 
     use std::cell::Cell;
@@ -96,7 +100,7 @@ mod reliable {
 
     /// The parts of these connections: version 1, the watch, and the
     /// extension.
-    type Parts = HList![v1::Part, watch::Part, reset_stream_at::Part];
+    type Parts = List![v1::Part, watch::Part, reset_stream_at::Part];
     impl ResetStreamAtChoices for ServerChoices {}
     impl ResetStreamAtChoices for ClientChoices {}
     sakuya_connection::composition!(impl for crate::ServerChoices: crate::ServerChoices, Parts);
@@ -112,47 +116,50 @@ mod reliable {
     fn slots(role: Role) -> ResetStreamAtConnectionArgs {
         let announces = ANNOUNCES.with(|announces| announces.get()[index(role)]);
         ResetStreamAtConnectionArgs {
-            transport_parameters: frunk_core::hlist![announces.then_some(ResetStreamAt)],
+            transport_parameters: list![announces.then_some(ResetStreamAt)],
             resumed_parameters_policy: UseConfiguredParameters,
         }
     }
 
-    harness!(server: [HNil, slots(Role::Server)], client: [HNil, slots(Role::Client)]);
+    harness!(server: [list![], slots(Role::Server)], client: [list![], slots(Role::Client)]);
 
     #[test]
     fn the_driver_builds_reliable_reset_from_its_part_arguments() {
-        use frunk_core::{hlist, hlist_pat};
-        use nitori_driver::{driver::Driver, need::Ref, structure::KeyAddress};
+        use nitori_driver::{driver::Driver, structure::KeyAddress};
         use sakuya_connection::{
             kind::{Connection, ConnectionPriority},
             part::DriverPartsOf,
-            v1::parameters::LocalTransportParameters,
         };
 
-        type ProtocolParts = HList![v1::Part, reset_stream_at::Part];
+        type ProtocolParts = List![v1::Part, reset_stream_at::Part];
         type Root = Connection<ServerChoices, ProtocolParts>;
         type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
         struct DriverChoices;
-        nitori_driver::composition!(impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority);
+        native_reset_composition!(ServerChoices, ProtocolParts, v1_first);
 
         for parameter in [None, Some(ResetStreamAt)] {
             let args = ResetStreamAtConnectionArgs {
-                transport_parameters: hlist![parameter],
+                transport_parameters: list![parameter],
                 resumed_parameters_policy: UseConfiguredParameters,
             };
             let v1 = server_driver_args!(ProtocolParts);
             let (start, v1) = v1.into_driver_inputs();
             let mut driver = Driver::<DriverChoices>::new(
                 TestClock,
-                hlist![start, ()],
-                hlist![v1, args, ()],
+                list![start, ()],
+                list![v1, args, ()],
                 ConnectionPriority::Normal,
             );
-            type Needs = HList![Ref<LocalTransportParameters<reset_stream_at::Part>>];
             driver
-                .operate::<Root, Needs, _, _, _>(&KeyAddress::here(), |hlist_pat![local]| {
-                    assert_eq!(local.configured(), Some(&hlist![parameter]))
-                })
+                .operate(
+                    &KeyAddress::here(),
+                    |RootView {
+                         reset_stream_at_local_transport_parameters: local,
+                         ..
+                     }| {
+                        assert_eq!(local.configured(), Some(&list![parameter]))
+                    },
+                )
                 .unwrap()
                 .unwrap();
         }

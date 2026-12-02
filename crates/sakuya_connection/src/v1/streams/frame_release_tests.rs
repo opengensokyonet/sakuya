@@ -14,10 +14,10 @@ use std::sync::{Arc, Mutex};
 
 use bytes::Bytes;
 use core::task::{Context, Poll, Waker};
+use nitori_hetero::sum::Sum1;
 use sakuya_stream_sets::resets::{Rfc9000StreamResets, StreamResets};
 use sakuya_stream_v1::send_options::{destination::AnyActiveLinkPath, urgency::Urgency};
 use sakuya_var_int::{VarInt, VarIntField};
-use sakuya_wire::parts::Coproduct;
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
     encryption_level::EncryptionLevel,
@@ -151,8 +151,8 @@ fn published_through(publish: &mut RankedSendPublisher<TestTypes>) -> Vec<Stream
         .into_iter()
         .filter_map(|change| match change {
             PublisherChange::Published { intent, .. } => Some(match intent {
-                Coproduct::Inl(Coproduct::Inl(intent)) => intent.key(),
-                Coproduct::Inl(Coproduct::Inr(never)) | Coproduct::Inr(never) => match never {},
+                Sum1::V0(Sum1::V0(intent)) => intent.key(),
+                Sum1::V0(Sum1::Next(never)) | Sum1::Next(never) => match never {},
             }),
             _ => None,
         })

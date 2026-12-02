@@ -99,7 +99,6 @@ use sakuya_stream_v1::{
     connection::{CloseReason, ConnectionClosedError},
     send_options::urgency::Urgency,
 };
-use sakuya_wire::parts::{CNil, Coproduct};
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
 use super::{
@@ -187,60 +186,72 @@ pub trait RankedIntent {
     }
 }
 
-impl RankedIntent for CNil {
-    fn rank(&self) -> SendRank {
-        match *self {}
-    }
+macro_rules! ranked_intent_sum {
+    (empty $sum:path) => {
+        impl RankedIntent for $sum {
+            fn rank(&self) -> SendRank {
+                match *self {}
+            }
 
-    fn urgency(&self) -> Urgency {
-        match *self {}
-    }
+            fn urgency(&self) -> Urgency {
+                match *self {}
+            }
 
-    fn stays_after_writing(&self) -> bool {
-        match *self {}
-    }
+            fn stays_after_writing(&self) -> bool {
+                match *self {}
+            }
 
-    fn exact_datagram_size(&self) -> Option<usize> {
-        match *self {}
-    }
+            fn exact_datagram_size(&self) -> Option<usize> {
+                match *self {}
+            }
+        }
+
+    };
+    (segment $root:tt::sum::$sum:ident; $rest:ident $tail:ident;
+        $(($item:ident $binding:ident $variant:ident))+
+    ) => {
+        impl<$($item: RankedIntent,)+ $rest: sakuya_wire::parts::FullSum + RankedIntent>
+            RankedIntent for $root::sum::$sum<$($item,)+ $rest>
+        {
+            fn rank(&self) -> SendRank {
+                match self {
+                    $(Self::$variant(intent) => intent.rank(),)+
+                    Self::Next(rest) => rest.rank(),
+                }
+            }
+
+            fn urgency(&self) -> Urgency {
+                match self {
+                    $(Self::$variant(intent) => intent.urgency(),)+
+                    Self::Next(rest) => rest.urgency(),
+                }
+            }
+
+            fn is_stream(&self) -> bool {
+                match self {
+                    $(Self::$variant(intent) => intent.is_stream(),)+
+                    Self::Next(rest) => rest.is_stream(),
+                }
+            }
+
+            fn stays_after_writing(&self) -> bool {
+                match self {
+                    $(Self::$variant(intent) => intent.stays_after_writing(),)+
+                    Self::Next(rest) => rest.stays_after_writing(),
+                }
+            }
+
+            fn exact_datagram_size(&self) -> Option<usize> {
+                match self {
+                    $(Self::$variant(intent) => intent.exact_datagram_size(),)+
+                    Self::Next(rest) => rest.exact_datagram_size(),
+                }
+            }
+        }
+    };
 }
 
-impl<H: RankedIntent, T: RankedIntent> RankedIntent for Coproduct<H, T> {
-    fn rank(&self) -> SendRank {
-        match self {
-            Coproduct::Inl(intent) => intent.rank(),
-            Coproduct::Inr(rest) => rest.rank(),
-        }
-    }
-
-    fn urgency(&self) -> Urgency {
-        match self {
-            Coproduct::Inl(intent) => intent.urgency(),
-            Coproduct::Inr(rest) => rest.urgency(),
-        }
-    }
-
-    fn is_stream(&self) -> bool {
-        match self {
-            Coproduct::Inl(intent) => intent.is_stream(),
-            Coproduct::Inr(rest) => rest.is_stream(),
-        }
-    }
-
-    fn stays_after_writing(&self) -> bool {
-        match self {
-            Coproduct::Inl(intent) => intent.stays_after_writing(),
-            Coproduct::Inr(rest) => rest.stays_after_writing(),
-        }
-    }
-
-    fn exact_datagram_size(&self) -> Option<usize> {
-        match self {
-            Coproduct::Inl(intent) => intent.exact_datagram_size(),
-            Coproduct::Inr(rest) => rest.exact_datagram_size(),
-        }
-    }
-}
+sakuya_wire::parts::for_sum_shapes!(ranked_intent_sum);
 
 // ---- tickets ----
 

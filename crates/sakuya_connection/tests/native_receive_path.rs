@@ -18,35 +18,27 @@ mod fixtures;
 #[path = "common/protected_initial.rs"]
 mod protected_initial;
 
-use std::{num::NonZeroUsize, time::Duration};
+use std::num::NonZeroUsize;
 
 use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, events, ms};
 use fixtures::*;
-use frunk_core::{hlist, hlist_pat};
 use kasen_handshake::message::MessageLimits;
-use nitori_driver::{
-    driver::Driver,
-    need::{Ref, Requests, WakerOf},
-    request::NodeRequest,
-    structure::KeyAddress,
-};
-use nitori_driver_timer::TimerTable;
+use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
+use nitori_hetero::list;
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority, ConnectionRequest, LinkPathStart},
     role::LinkPathRole,
     share::SoleLogicalPath,
     v1::{
-        self, CloseCauseOf, Side,
-        advancing::{HandshakeStart, cancel_driver::HandshakeCancellation},
+        self, Side,
+        advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
-        close::CloseReasonRecord,
         close_request::CloseRequestCell,
         connection_ids::FirstLocalConnectionId,
         crypto::CryptoReceiveCapacities,
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
-        idle::IdleTimeout,
         input::InitialPathReceiver,
         link::LinkFacts,
         retry::ContinueOnRetry,
@@ -56,11 +48,10 @@ use sakuya_link::{Link, MIN_DATAGRAM_SIZE};
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::connection_driver::{
-    ClientChoices as ReceiveClient, ClientDriver as ReceiveChoices,
+    ClientChoices as ReceiveClient, ClientDriver as ReceiveChoices, ClientRootView,
     receive::check_confirmation_state,
 };
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::HList;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     protected_packet::ProtectedPacket,
@@ -82,7 +73,7 @@ mod one_rtt;
 
 handshake_args!();
 
-type Parts = HList![v1::Part];
+type Parts = sakuya_wire::parts::List![v1::Part];
 type Root = Connection<ReceiveClient, Parts>;
 
 fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
@@ -104,19 +95,25 @@ fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
     .into_driver_inputs();
     let mut driver = Driver::<ReceiveChoices>::new(
         TestClock,
-        hlist![start],
-        hlist![args, (), ()],
+        list![start],
+        list![args, (), ()],
         ConnectionPriority::Normal,
     );
     let link = TestLink(link());
     let root = KeyAddress::<Root, Root>::here();
     // The tests supply their own packets and install the 1-RTT keys directly.
     driver
-        .operate::<Root, Ref<HandshakeCancellation>, _, _, _>(&root, HandshakeCancellation::cancel)
+        .operate(
+            &root,
+            |ClientRootView {
+                 handshake_cancellation,
+                 ..
+             }| { handshake_cancellation.cancel() },
+        )
         .unwrap()
         .unwrap();
     driver
-        .operate::<Root, Requests<NodeRequest<Root, Root>>, _, _, _>(&root, |requests| {
+        .operate(&root, |ClientRootView { requests, .. }| {
             requests.push(NodeRequest::new(
                 root.clone(),
                 ConnectionRequest::AddLogicalPath(SoleLogicalPath),
@@ -169,16 +166,18 @@ fn the_receive_call_records_the_routed_initial_once() {
     assert!(outer.poll(&mut driver).is_pending());
     assert_eq!(received(), initial);
 
-    type Timers = TimerTable<TestClock, ConnectionPriority>;
-    type Idle = IdleTimeout<Duration>;
-    type CloseRecord = CloseReasonRecord<CloseCauseOf<ReceiveClient, Parts>>;
     let idle = |driver: &mut Driver<ReceiveChoices>| {
         driver
-            .operate::<Root, HList![Ref<Timers>, WakerOf<Idle>, Ref<CloseRecord>], _, _, _>(
+            .operate(
                 &root,
-                |hlist_pat![timers, waker, close]| {
+                |ClientRootView {
+                     timers,
+                     wakers,
+                     close_reason: close,
+                     ..
+                 }| {
                     assert!(!close.is_written());
-                    timers.get(&waker)
+                    timers.get(&wakers.idle_timeout)
                 },
             )
             .unwrap()

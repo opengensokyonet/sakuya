@@ -2,11 +2,10 @@
 
 use core::{marker::PhantomData, time::Duration};
 
-use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
-    need::{At, Cap, Members, Mut, OneAtATime, OwnKey, Plus, Pos, Ref, Under, View},
+    need::{EmptyPos, Mut, Pos, Ref, View},
     react::{Reaction, ReactionPoint},
 };
 use sakuya_link::Link;
@@ -18,7 +17,7 @@ use sakuya_recovery_v1::{
     pto::{ProbeCount, PtoAction, PtoExpiry, PtoPolicy},
     rtt::RttEstimator,
 };
-use sakuya_wire::parts::Selector;
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::packet_number::PacketNumber;
 use sakuya_wire_v1::{
     parameters::ParametersOf,
@@ -29,21 +28,17 @@ use sakuya_wire_v1::{
 };
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    clock::{ConnectionChoices, InstantOf},
     kind,
     part::DriverPart,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, DriverConnectionArgs, Part,
-        component_events::{CongestionChanged, PeerTransportParametersKnown, PmtuConcluded},
-        confirmation::HandshakeConfirmation,
+        component_events::PeerTransportParametersKnown,
         link::LinkClone,
-        loss_detection::{
-            DeclaredBatch, LossFacts, declare_lost, driver::RecoveryLossDetection,
-            timer::LossTimeChanged,
-        },
-        pto::driver::{ProbeTimeoutExpired, ProbeTimeoutInputsChanged, RecoveryThresholds},
+        loss_detection::{DeclaredBatch, LossFacts, declare_lost, driver::RecoveryLossDetection},
+        pto::driver::{ProbeTimeoutExpired, RecoveryThresholds},
         spaces::driver::PacketNumbers,
     },
 };
@@ -53,8 +48,8 @@ use super::{
     congestion_driver::{CongestionNeeds, lend_congestion},
     datagram_size_limits,
     driver::RecoveryRtt,
-    pacing_driver::CongestionDeadlineChanged,
-    pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu},
+    pmtu_driver::RecoveryPmtu,
+    projection::{RecoveryNeeds, RecoveryProjection, RecoveryView},
 };
 
 use super::peer_max_udp_payload_size;
@@ -76,7 +71,7 @@ impl RecoveryPeerLimits {
     where
         P: ParametersOf<TransportParameterSpace>,
         TransportParameterSlots<P>:
-            Selector<Option<MaxUdpPayloadSize>, Iu> + Selector<Option<MaxAckDelay>, Ia>,
+            Lookup<Option<MaxUdpPayloadSize>, Iu> + Lookup<Option<MaxAckDelay>, Ia>,
     {
         Self {
             max_ack_delay: peer_max_ack_delay::<P, Ia>(peer),
@@ -111,32 +106,43 @@ where
 {
 }
 
+type TimerComposition<T, P, Q> = fn() -> (T, P, Q);
+
 /// Reapply the actual peer limits to the live recovery timers.
-pub struct RefreshTimersFromPeer<T, P>(PhantomData<fn() -> (T, P)>);
+pub struct RefreshTimersFromPeer<T, P, Q>(PhantomData<TimerComposition<T, P, Q>>);
 
-type RefreshFromPeer = HList![
-    Cap<LossTimeChanged>,
-    Cap<ProbeTimeoutInputsChanged>,
-    Cap<CongestionDeadlineChanged>
-];
-type LiveRecoveries<T, P> =
-    Under<HandshakeConfirmation, OneAtATime<At<RecoveryRtt<RttOf<T, P>>, Plus<RefreshFromPeer>>>>;
+/// Visits live recoveries in tree order and refreshes each timer in turn.
+pub trait PeerTimerPhases {
+    /// Identifies a live recovery layer for the successive timer updates.
+    type Recovery;
+    /// Reads the peer limits that apply to all recoveries in this update.
+    fn peer(&mut self) -> RecoveryPeerLimits;
+    /// Collects the live recovery addresses in tree order before the first update.
+    fn recoveries(&mut self) -> Vec<Self::Recovery>;
+    /// Rearms the selected recovery's loss timer from its earliest loss time.
+    fn loss_time(&mut self, at: &Self::Recovery, peer: RecoveryPeerLimits);
+    /// Refreshes the selected recovery's probe timeout using the peer's ACK delay limit.
+    fn probe_timeout(&mut self, at: &Self::Recovery, peer: RecoveryPeerLimits);
+    /// Refreshes the congestion deadline using the peer's maximum UDP payload size.
+    fn congestion_deadline(&mut self, at: &Self::Recovery, limit: Option<usize>);
+}
 
-impl<T: Choices, P: LogicalPathKeys + 'static> Reaction<PeerTransportParametersKnown>
-    for RefreshTimersFromPeer<T, P>
+impl<T, P, Q> Reaction<PeerTransportParametersKnown> for RefreshTimersFromPeer<T, P, Q>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    Q: RecoveryProjection<kind::Connection<T, P>, Self>,
+    for<'a> RecoveryView<'a, Q, kind::Connection<T, P>, Self>: PeerTimerPhases,
 {
-    type Needs = HList![Ref<RecoveryPeerLimits>, LiveRecoveries<T, P>];
+    type Needs = RecoveryNeeds<Q, kind::Connection<T, P>, Self>;
 
-    fn run<I: Pos>(hlist_pat![peer, mut recoveries]: View<'_, Self::Needs, I>, _: ()) {
-        recoveries.for_each_mut(|_, mut needs| {
-            needs.take::<Cap<LossTimeChanged>, _>().fire(*peer);
-            needs
-                .take::<Cap<ProbeTimeoutInputsChanged>, _>()
-                .fire(*peer);
-            needs
-                .take::<Cap<CongestionDeadlineChanged>, _>()
-                .fire(peer.max_udp_payload);
-        });
+    fn run<I: Pos>(mut phases: View<'_, Self::Needs, I>, _: ()) {
+        let peer = phases.peer();
+        for at in phases.recoveries() {
+            phases.loss_time(&at, peer);
+            phases.probe_timeout(&at, peer);
+            phases.congestion_deadline(&at, peer.max_udp_payload);
+        }
     }
 }
 
@@ -150,16 +156,23 @@ pub struct TimedPacketsLost<I>(PhantomData<fn() -> I>);
 /// Packets to hand back to the frame sources to fill probe datagrams.
 pub struct ProbeRequested<I>(PhantomData<fn() -> I>);
 
+/// The probe datagrams requested for one PTO expiry on a recovery layer.
 #[derive(Clone, Copy)]
 pub struct ProbePlan<I> {
+    /// The time at which the probe timeout expired.
     pub at: I,
+    /// The packet number spaces whose outstanding contents may be used for probes.
     pub spaces: PacketNumberSpaceSet,
+    /// The number of probe datagrams the congestion controller permitted.
     pub datagrams: ProbeCount,
 }
 
+/// A probe timeout delivered to recovery with the peer limits used to arm it.
 #[derive(Clone, Copy)]
 pub struct ProbeExpiry<I> {
+    /// The expired space, firing time, RTT and backoff observed at expiry.
     pub expiry: PtoExpiry<I>,
+    /// The peer limits in effect when this timeout was armed.
     pub peer: RecoveryPeerLimits,
 }
 
@@ -193,25 +206,31 @@ impl<I: Copy + 'static> ReactionPoint for ProbeRequested<I> {
     type Payload<'a> = ProbePlan<I>;
 }
 
+/// A time-threshold expiry delivered to loss detection on one recovery.
 #[derive(Clone, Copy)]
 pub struct LossExpiry<I> {
+    /// The clock reading used to evaluate which loss times are due.
     pub at: I,
+    /// The peer limits used to evaluate ACK delay and datagram size.
     pub peer: RecoveryPeerLimits,
 }
 
+/// Packets declared lost at one timer expiry, grouped by packet number space.
 #[derive(Clone, Copy)]
 pub struct TimedLosses<'a, I> {
+    /// The time at which the packets were declared lost.
     pub at: I,
     pub(in crate::v1) batches: &'a [(PacketNumberSpaceKind, DeclaredBatch<I>)],
 }
 
 /// The synchronous changes made at a recovery's timeout.
-pub struct RecoverTimedOutPath<T, P, S, Ls> {
-    choices: PhantomData<fn() -> (T, P)>,
+pub struct RecoverTimedOutPath<T, P, S, Ls, Q> {
+    choices: PhantomData<TimerComposition<T, P, Q>>,
     packet_states: PhantomData<fn() -> (S, Ls)>,
 }
 
-type Apply<T, P> = HList![
+/// The congestion, packet-space and link fields needed to apply a recovery timeout.
+pub type Apply<T, P> = ::nitori_driver::nitori_hetero::List![
     CongestionNeeds<T, P>,
     Mut<RecoveryLossDetection<T, P>>,
     Mut<LinkPathCongestionState<InstantOf<T>>>,
@@ -219,20 +238,44 @@ type Apply<T, P> = HList![
     Ref<RecoveryThresholds>,
     Ref<RecoveryRtt<RttOf<T, P>>>,
     Ref<PacketNumbers>,
-    At<HandshakeConfirmation, Under<HandshakeConfirmation, HList![
-        OwnKey<LinkIdOf<T>>,
-        Ref<LinkClone<<T as ConnectionChoices>::Link>>
-    ]>>
+    Ref<LinkClone<<T as ConnectionChoices>::Link>>
 ];
-type ReportLoss<T> = Cap<TimedPacketsLost<InstantOf<T>>>;
-type RttState<T, P> = Mut<RecoveryRtt<RttOf<T, P>>>;
 
-impl<T, P, S, Ls> Reaction<LossTimeExpired<InstantOf<T>>> for RecoverTimedOutPath<T, P, S, Ls>
+/// Reborrows each field after the preceding timeout action has finished.
+pub trait TimeoutPhases<T: Choices, P: LogicalPathKeys + 'static>
+where
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    /// Borrows the fields used to grant probes or declare losses at this timeout.
+    fn apply<R>(
+        &mut self,
+        use_fields: impl for<'a> FnOnce(View<'a, Apply<T, P>, EmptyPos>) -> R,
+    ) -> Option<R>;
+    /// Borrows the RTT estimator to record persistent congestion after loss detection.
+    fn rtt<R>(&mut self, use_rtt: impl FnOnce(&mut RecoveryRtt<RttOf<T, P>>) -> R) -> Option<R>;
+    /// Asks frame sources to prepare the datagrams granted by the PTO policy.
+    fn probe(&mut self, plan: ProbePlan<InstantOf<T>>);
+    /// Reports newly lost packets so their frame contents can be returned.
+    fn timed_losses(&mut self, losses: TimedLosses<'_, InstantOf<T>>);
+    /// Refreshes the congestion deadline with the peer's maximum UDP payload size.
+    fn congestion_deadline(&mut self, limit: Option<usize>);
+    /// Reports the updated congestion state after its deadline has been refreshed.
+    fn congestion_changed(&mut self);
+    /// Refreshes the PMTU deadline when the policy reports a change from a lost size probe.
+    fn pmtu_deadline(&mut self);
+    /// Reports the PMTU policy's updated conclusion.
+    fn pmtu_concluded(&mut self);
+}
+
+impl<T, P, S, Ls, Q> Reaction<LossTimeExpired<InstantOf<T>>> for RecoverTimedOutPath<T, P, S, Ls, Q>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     S: 'static,
     Ls: Clone + 'static,
+    Q: RecoveryProjection<kind::Recovery<T, P>, Self>,
+    for<'a> RecoveryView<'a, Q, kind::Recovery<T, P>, Self>: TimeoutPhases<T, P>,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
             InstantOf<T>,
             OthersOf<'a, T, P>,
@@ -241,22 +284,25 @@ where
             LossState = Ls,
         >,
 {
-    type Needs = TimeoutNeeds<T, P>;
+    type Needs = RecoveryNeeds<Q, kind::Recovery<T, P>, Self>;
 
     fn run<I: Pos>(
         needs: View<'_, Self::Needs, I>,
         LossExpiry { at, peer }: LossExpiry<InstantOf<T>>,
     ) {
-        apply_timeout::<T, P, S, Ls, I>(needs, at, peer, None);
+        apply_timeout::<T, P, S, Ls>(needs, at, peer, None);
     }
 }
 
-impl<T, P, S, Ls> Reaction<ProbeTimeoutExpired<InstantOf<T>>> for RecoverTimedOutPath<T, P, S, Ls>
+impl<T, P, S, Ls, Q> Reaction<ProbeTimeoutExpired<InstantOf<T>>>
+    for RecoverTimedOutPath<T, P, S, Ls, Q>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     S: 'static,
     Ls: Clone + 'static,
+    Q: RecoveryProjection<kind::Recovery<T, P>, Self>,
+    for<'a> RecoveryView<'a, Q, kind::Recovery<T, P>, Self>: TimeoutPhases<T, P>,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
             InstantOf<T>,
             OthersOf<'a, T, P>,
@@ -265,31 +311,18 @@ where
             LossState = Ls,
         >,
 {
-    type Needs = TimeoutNeeds<T, P>;
+    type Needs = RecoveryNeeds<Q, kind::Recovery<T, P>, Self>;
 
     fn run<I: Pos>(
         needs: View<'_, Self::Needs, I>,
         ProbeExpiry { expiry, peer }: ProbeExpiry<InstantOf<T>>,
     ) {
-        apply_timeout::<T, P, S, Ls, I>(needs, expiry.at, peer, Some(expiry));
+        apply_timeout::<T, P, S, Ls>(needs, expiry.at, peer, Some(expiry));
     }
 }
 
-type TimeoutNeeds<T, P> = Plus<
-    HList![
-        Apply<T, P>,
-        RttState<T, P>,
-        ReportLoss<T>,
-        Cap<ProbeRequested<InstantOf<T>>>,
-        Cap<CongestionChanged>,
-        Cap<CongestionDeadlineChanged>,
-        Cap<PmtuConcluded>,
-        Cap<PmtuDeadlineChanged>,
-    ],
->;
-
-fn apply_timeout<T, P, S, Ls, I: Pos>(
-    mut needs: View<'_, TimeoutNeeds<T, P>, I>,
+fn apply_timeout<T, P, S, Ls>(
+    mut phases: impl TimeoutPhases<T, P>,
     at: InstantOf<T>,
     peer: RecoveryPeerLimits,
     probe_expiry: Option<PtoExpiry<InstantOf<T>>>,
@@ -306,21 +339,17 @@ fn apply_timeout<T, P, S, Ls, I: Pos>(
             LossState = Ls,
         >,
 {
-    let (batches, probe, pmtu_changed) = {
-        let hlist_pat![
-            hlist_pat![factory, path, link, mut members],
+    let Some((batches, probe, pmtu_changed)) = phases.apply(|fields| {
+        let ::nitori_driver::nitori_hetero::list_pat![
+            ::nitori_driver::nitori_hetero::list_pat![factory, path, link, mut members],
             detection,
             state,
             pmtu,
             thresholds,
             rtt,
             numbers,
-            links
-        ] = needs.take::<Apply<T, P>, _>();
-        let (_, hlist_pat![_, link_value]) = links
-            .iter()
-            .find(|(_, hlist_pat![id, _])| id == &link)
-            .expect("the parent link path has a link entry");
+            link_value
+        ] = fields;
         let facts = LossFacts {
             now: at,
             rtt: rtt.0.estimate(),
@@ -379,32 +408,108 @@ fn apply_timeout<T, P, S, Ls, I: Pos>(
                 batches
             });
         (batches, probe, pmtu_changed)
+    }) else {
+        return;
     };
     if let Some(plan) = probe {
-        needs
-            .take::<Cap<ProbeRequested<InstantOf<T>>>, _>()
-            .fire(plan);
+        phases.probe(plan);
     }
     for (_, batch) in &batches {
         if batch.persistent {
-            needs
-                .take::<RttState<T, P>, _>()
-                .0
-                .on_persistent_congestion();
+            phases.rtt(|rtt| rtt.0.on_persistent_congestion());
         }
     }
     if batches.iter().any(|(_, batch)| !batch.numbers.is_empty()) {
-        needs.take::<ReportLoss<T>, _>().fire(TimedLosses {
+        phases.timed_losses(TimedLosses {
             at,
             batches: &batches,
         });
     }
-    needs
-        .take::<Cap<CongestionDeadlineChanged>, _>()
-        .fire(peer.max_udp_payload);
-    needs.take::<Cap<CongestionChanged>, _>().fire(());
+    phases.congestion_deadline(peer.max_udp_payload);
+    phases.congestion_changed();
     if pmtu_changed {
-        needs.take::<Cap<PmtuDeadlineChanged>, _>().fire(());
-        needs.take::<Cap<PmtuConcluded>, _>().fire(());
+        phases.pmtu_deadline();
+        phases.pmtu_concluded();
     }
+}
+
+/// Selects the existing recovery timer runners when the root learns the peer's
+/// limits. Addresses are collected before the first callback.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_bind_peer_recovery_timers {
+    ([$vis:vis] $q:ty,$choices:ty,$parts:ty, $plan:ident,$loan:ident,
+        loss_time [$loss:ty], probe_timeout [$pto:ty], congestion_deadline [$deadline:ty]) => {
+        $vis struct $plan;
+        $vis struct $loan<'a> {
+            root: ::nitori_driver::call::RootMut<'a, $q>,
+            context: &'a mut ::nitori_driver::call::ContextOf<$q>,
+        }
+        impl ::nitori_driver::driver::ScopedOperation<$q,$crate::kind::Connection<$choices,$parts>> for $plan {
+            type View<'a> = $loan<'a>;
+            fn lend<R>(root: ::nitori_driver::call::RootMut<'_, $q>,
+                _: &::nitori_driver::structure::KeyAddress<::nitori_driver::call::RootOf<$q>,$crate::kind::Connection<$choices,$parts>>,
+                context: &mut ::nitori_driver::call::ContextOf<$q>, f: impl for<'a> FnOnce($loan<'a>)->R)->Option<R> {
+                Some(f($loan { root,context }))
+            }
+        }
+        impl ::nitori_driver::driver::PlanDepth<$q,$crate::kind::Connection<$choices,$parts>> for $plan {
+            const DEPTH: usize = {
+                type K = $crate::kind::Recovery<$choices,$parts>;
+                let l = <$loss as ::nitori_driver::driver::PlanDepth<$q,K>>::DEPTH;
+                let p = <$pto as ::nitori_driver::driver::PlanDepth<$q,K>>::DEPTH;
+                let d = <$deadline as ::nitori_driver::driver::PlanDepth<$q,K>>::DEPTH;
+                let m = if l > p { l } else { p };
+                1 + if m > d { m } else { d }
+            };
+        }
+        impl $crate::v1::recovery::projection::RecoveryProjection<$crate::kind::Connection<$choices,$parts>,
+            $crate::v1::recovery::projection::RefreshTimersFromPeer<$choices,$parts,$q>> for $q {
+            type Plan = $plan;
+        }
+        impl $crate::v1::recovery::projection::PeerTimerPhases for $loan<'_> {
+            type Recovery = ::nitori_driver::structure::KeyAddress<$crate::kind::Connection<$choices,$parts>,
+                $crate::kind::Recovery<$choices,$parts>>;
+            fn peer(&mut self) -> $crate::v1::recovery::projection::RecoveryPeerLimits { self.root.data().recovery_peer_limits }
+            fn recoveries(&mut self) -> Vec<Self::Recovery> {
+                use ::nitori_driver::structure::KeyAddress;
+                type Root = $crate::kind::Connection<$choices,$parts>;
+                type Path = $crate::kind::LogicalPath<$choices,$parts>;
+                type Link = $crate::kind::LinkPath<$choices,$parts>;
+                type Recovery = $crate::kind::Recovery<$choices,$parts>;
+                let ::nitori_driver::nitori_hetero::list_pat![_,_,paths] = self.root.children();
+                let mut result = Vec::new();
+                for (path_key,path) in paths.iter() {
+                    let ::nitori_driver::nitori_hetero::list_pat![links] = path.children();
+                    for (key,link) in links.iter() {
+                        let ::nitori_driver::nitori_hetero::list_pat![recovery] = link.children();
+                        if recovery.as_ref().is_some() {
+                            result.push(KeyAddress::<Root,Root>::below::<Path,_,_>(path_key.clone(),
+                                KeyAddress::<Path,Path>::below::<Link,_,_>(key.clone(),
+                                    KeyAddress::<Link,Link>::child::<Recovery,_>(()))));
+                        }
+                    }
+                }
+                result
+            }
+            $crate::__v1_bind_peer_recovery_timers!(@fire $q,$choices,$parts,loss_time,$loss,$crate::v1::recovery::projection::RecoveryPeerLimits);
+            $crate::__v1_bind_peer_recovery_timers!(@fire $q,$choices,$parts,probe_timeout,$pto,$crate::v1::recovery::projection::RecoveryPeerLimits);
+            $crate::__v1_bind_peer_recovery_timers!(@fire $q,$choices,$parts,congestion_deadline,$deadline,Option<usize>);
+        }
+    };
+    ($q:ty,$choices:ty,$parts:ty, $plan:ident,$loan:ident,
+        loss_time [$loss:ty], probe_timeout [$pto:ty], congestion_deadline [$deadline:ty]) => {
+        $crate::__v1_bind_peer_recovery_timers!(
+            [pub] $q, $choices, $parts, $plan, $loan,
+            loss_time [$loss], probe_timeout [$pto], congestion_deadline [$deadline]
+        );
+    };
+    (@fire $q:ty,$choices:ty,$parts:ty,$method:ident,$runner:ty,$payload:ty) => {
+        fn $method(&mut self, at: &Self::Recovery, payload: $payload) {
+            // The root scoped batch captured this address from the live recovery store.
+            <$runner as ::nitori_driver::driver::ScopedOperation<$q,$crate::kind::Recovery<$choices,$parts>>>::lend(
+                self.root.reborrow(),at,self.context,|mut run| run.fire(payload),
+            ).flatten().expect(concat!("the live recovery must lend its ", stringify!($method), " reaction"));
+        }
+    };
 }

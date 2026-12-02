@@ -1,12 +1,6 @@
 //! The link watcher runs as a call on the real connection tree.
 
-use frunk_core::{HList, hlist, hlist_pat};
-use nitori_driver::{
-    driver::Driver,
-    need::{Ref, Requests},
-    request::NodeRequest,
-    structure::KeyAddress,
-};
+use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPathStart},
     role::LinkPathRole,
@@ -14,21 +8,25 @@ use sakuya_connection::{
     v1::events::{CloseTrigger, EventInitiator},
 };
 use sakuya_test_support::connection_driver::{
-    ServerChoices, ServerDriver as DriverChoices, ceilings::SeenCeilings,
+    ServerChoices, ServerDriver as DriverChoices, ServerLinkEntryView, ServerRootView,
 };
 
 use super::*;
 
-type ProtocolParts = HList![v1::Part];
+type ProtocolParts = sakuya_wire::parts::List![v1::Part];
 type Root = Connection<ServerChoices, ProtocolParts>;
 type Entry = LinkEntry<ServerChoices, ProtocolParts>;
 
 fn ceilings(driver: &mut Driver<DriverChoices>, link: &common::TestLinkId) -> Option<Vec<usize>> {
     let entry = KeyAddress::<Root, Root>::child::<Entry, _>(link.clone());
     driver
-        .operate::<Entry, HList![Ref<SeenCeilings>], _, _, _>(&entry, |hlist_pat![seen]| {
-            seen.recorded().map(<[usize]>::to_vec)
-        })
+        .operate(
+            &entry,
+            |ServerLinkEntryView {
+                 seen_ceilings: seen,
+                 ..
+             }| { seen.recorded().map(<[usize]>::to_vec) },
+        )
         .unwrap()
         .flatten()
 }
@@ -52,32 +50,34 @@ fn server_with_links(
     .into_driver_inputs();
     let mut driver = Driver::<DriverChoices>::new(
         TestClock,
-        hlist![start],
-        hlist![args, observe_ceilings, ()],
+        nitori_hetero::list![start],
+        nitori_hetero::list![args, observe_ceilings, ()],
         ConnectionPriority::Normal,
     );
-    type Request = Requests<NodeRequest<Root, Root>>;
     driver
-        .operate::<Root, HList![Request], _, _, _>(&KeyAddress::here(), |hlist_pat![requests]| {
-            requests.push(NodeRequest::new(
-                KeyAddress::here(),
-                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-            ));
-            for link in [first, second] {
+        .operate(
+            &KeyAddress::here(),
+            |ServerRootView { requests, .. }| {
                 requests.push(NodeRequest::new(
                     KeyAddress::here(),
-                    ConnectionRequest::AddLinkPath {
-                        path: SoleLogicalPath,
-                        link: link.clone(),
-                        start: LinkPathStart {
-                            link: Some(TestLink(link.clone())),
-                            role: LinkPathRole::Candidate,
-                            peer_switched_local_id: false,
-                        },
-                    },
+                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
                 ));
-            }
-        })
+                for link in [first, second] {
+                    requests.push(NodeRequest::new(
+                        KeyAddress::here(),
+                        ConnectionRequest::AddLinkPath {
+                            path: SoleLogicalPath,
+                            link: link.clone(),
+                            start: LinkPathStart {
+                                link: Some(TestLink(link.clone())),
+                                role: LinkPathRole::Candidate,
+                                peer_switched_local_id: false,
+                            },
+                        },
+                    ));
+                }
+            },
+        )
         .unwrap()
         .unwrap();
     driver
@@ -134,36 +134,7 @@ fn a_link_ceiling_notification_wakes_only_its_own_call() {
 #[cfg(feature = "test-util")]
 #[test]
 fn a_received_datagram_adds_credit_only_on_its_own_link() {
-    use nitori_driver::need::{At, Cap, KeyedBy, Mut, OneView, OwnKey, Plus, Pos};
-    use sakuya_connection::{
-        kind::LogicalPath,
-        v1::{
-            amplification::{
-                AntiAmplification,
-                driver::{CountReceivedDatagram, count_received_datagram},
-            },
-            component_events::AmplificationCreditChanged,
-            link::LinkFacts,
-        },
-    };
-
-    type LinkId = common::TestLinkId;
-    type EntryNeeds = HList![OwnKey<LinkId>, Mut<AntiAmplification>, Mut<LinkFacts>];
-    type Member = At<LinkFacts, Plus<HList![EntryNeeds, Cap<AmplificationCreditChanged>]>>;
-
-    // The one-at-a-time view carries the inner position and key type.
-    // Rebuild just the outer position, which cannot be inferred from View.
-    struct Entries<K, P>(std::marker::PhantomData<fn() -> (K, P)>);
-    impl<K: Clone + PartialEq + 'static, P: Pos> Pos for Entries<K, P> {
-        type Inner = P;
-        type Shape = KeyedBy<K>;
-    }
-    fn count_entries<K: Clone + PartialEq + 'static, P: Pos>(
-        entries: OneView<'_, Member, K, P>,
-        link: &LinkId,
-    ) -> bool {
-        count_received_datagram::<ServerChoices, HList![Entries<K, P>]>(hlist![entries], link, 1200)
-    }
+    use sakuya_connection::kind::LogicalPath;
 
     common::reset_links();
     advance_to(ms(0));
@@ -175,19 +146,24 @@ fn a_received_datagram_adds_credit_only_on_its_own_link() {
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     let count = |driver: &mut Driver<DriverChoices>, link: &common::TestLinkId| {
         driver
-            .operate::<Path, CountReceivedDatagram<ServerChoices>, _, _, _>(
-                &path,
-                |hlist_pat![entries]| count_entries(entries, link),
-            )
+            .operate_named()
+            .receive_packet(&path, |mut phases| {
+                phases
+                    .account_link(|mut entry| entry.count(link, 1200))
+                    .unwrap()
+            })
             .unwrap()
             .unwrap()
     };
     let credit = |driver: &mut Driver<DriverChoices>, link: &common::TestLinkId| {
         let entry = KeyAddress::<Root, Root>::child::<Entry, _>(link.clone());
         driver
-            .operate::<Entry, HList![Ref<AntiAmplification>], _, _, _>(
+            .operate(
                 &entry,
-                |hlist_pat![credit]| credit.credit(AddressValidation::NotValidated),
+                |ServerLinkEntryView {
+                     anti_amplification: credit,
+                     ..
+                 }| credit.credit(AddressValidation::NotValidated),
             )
             .unwrap()
             .unwrap()

@@ -102,8 +102,9 @@ use sakuya_stream_sets::resets::StreamResetsOf;
 use std::{collections::VecDeque, sync::Arc};
 
 use bytes::Bytes;
-use frunk_core::{coproduct::CoproductSelector, hlist_pat};
 use nitori_call::{LentAccess, LentCall, ReceiverFamily, call};
+use nitori_hetero::list::{List, list_pat};
+use nitori_hetero::{list::Lookup, sum::Alternative};
 use nitori_io::SplitTo;
 use sakuya_datagram_routing_v1::{
     claim::{
@@ -126,7 +127,6 @@ use sakuya_recovery_v1::{
     receive_journals::{MaxAckRanges, ReceiveJournals},
 };
 use sakuya_stream_v1::connection::{AbortCause, CloseReason};
-use sakuya_wire::parts::{CoprodInjector, HList, Selector};
 use sakuya_wire_v1::{
     connection_id::{ConnectionId, ConnectionIdLength},
     parameters::ParametersOf,
@@ -944,7 +944,7 @@ where
         + GetAt<RecoveryFactoryOf<T, L>, If>
         + LineageFeedback<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkClone<T::Link>], Ile>,
+        TakeEach<'s, List![LinkClone<T::Link>], Ile>,
     for<'x> NodeData<T, L, layer::Recovery>: FlatMut<'x>,
     for<'x> <NodeData<T, L, layer::Recovery> as FlatMut<'x>>::Out:
         TakeEach<'x, RestartRecoveryTakes<T, L, S, Ls>, Ikr>,
@@ -953,8 +953,8 @@ where
         TakeEach<'s, EstablishedSourceComponentsOfParts<T, L>, Ies>,
     B: CallBundle,
     <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Kind: CoproductSelector<FrameType, Ik>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
+    <L as FrameSet>::Kind: Alternative<FrameType, Ik>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<LogicalPathInput<T::Link, T::Receiver>, Ip>
         + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>
         + GetAt<InitialKeys<T::Crypto>, Ii>
@@ -976,18 +976,18 @@ where
         GetAt<LinkPathRole<InstantOf<T>>, Ir>,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![AntiAmplification, LinkFacts], Ian>,
+        TakeEach<'s, List![AntiAmplification, LinkFacts], Ian>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        GetAt<ClosePacket, Icp> + TakeEach<'s, HList![ClosePacket], Ipl>,
+        GetAt<ClosePacket, Icp> + TakeEach<'s, List![ClosePacket], Ipl>,
     SendTypes<T, L>: HostSendStrategyTypes,
     L: ParametersOf<TransportParameterSpace>,
-    TransportParameterSlots<L>: Selector<Option<MaxAckDelay>, Ima>,
+    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, Ima>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath:
         GetAt<Arc<StatelessResetSignal>, Is> + ReadEach<LinkPathRoleReads<T, L>, Iv>,
     for<'s> NodeData<T, L, layer::Recovery>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::Recovery> as FlatMut<'s>>::Out: GetAt<RttOf<T, L>, Irt>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkPathRole<InstantOf<T>>], Il>,
+        TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Il>,
 {
     type Link = T::Link;
     type Handoff = <T::Receiver as LogicalPathDatagramReceiver<T::Link>>::Handoff;
@@ -1373,7 +1373,7 @@ fn receive_owned<
         + GetAt<RecoveryFactoryOf<T, L>, If>
         + LineageFeedback<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkClone<T::Link>], Ile>,
+        TakeEach<'s, List![LinkClone<T::Link>], Ile>,
     for<'x> NodeData<T, L, layer::Recovery>: FlatMut<'x>,
     for<'x> <NodeData<T, L, layer::Recovery> as FlatMut<'x>>::Out:
         TakeEach<'x, RestartRecoveryTakes<T, L, S, Ls>, Ikr>,
@@ -1381,11 +1381,11 @@ fn receive_owned<
     for<'s> <NodeData<T, L, layer::Established> as FlatMut<'s>>::Out:
         TakeEach<'s, EstablishedSourceComponentsOfParts<T, L>, Ies>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkPathRole<InstantOf<T>>], Il>,
+        TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Il>,
     B: CallBundle,
     <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Kind: CoproductSelector<FrameType, Ik>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
+    <L as FrameSet>::Kind: Alternative<FrameType, Ik>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<LogicalPathInput<T::Link, T::Receiver>, Ip>
         + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>
         + GetAt<InitialKeys<T::Crypto>, Ii>
@@ -1407,9 +1407,9 @@ fn receive_owned<
         GetAt<LinkPathRole<InstantOf<T>>, Ir>,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![AntiAmplification, LinkFacts], Ian>,
+        TakeEach<'s, List![AntiAmplification, LinkFacts], Ian>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        GetAt<ClosePacket, Icp> + TakeEach<'s, HList![ClosePacket], Ipl>,
+        GetAt<ClosePacket, Icp> + TakeEach<'s, List![ClosePacket], Ipl>,
     SendTypes<T, L>: HostSendStrategyTypes,
 {
     let mut datagram = StoppedDatagram::new(datagram, dcid_len);
@@ -1540,7 +1540,7 @@ fn receive_rest<
         + GetAt<RecoveryFactoryOf<T, L>, If>
         + LineageFeedback<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkClone<T::Link>], Ile>,
+        TakeEach<'s, List![LinkClone<T::Link>], Ile>,
     for<'x> NodeData<T, L, layer::Recovery>: FlatMut<'x>,
     for<'x> <NodeData<T, L, layer::Recovery> as FlatMut<'x>>::Out:
         TakeEach<'x, RestartRecoveryTakes<T, L, S, Ls>, Ikr>,
@@ -1548,11 +1548,11 @@ fn receive_rest<
     for<'s> <NodeData<T, L, layer::Established> as FlatMut<'s>>::Out:
         TakeEach<'s, EstablishedSourceComponentsOfParts<T, L>, Ies>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkPathRole<InstantOf<T>>], Il>,
+        TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Il>,
     B: CallBundle,
     <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Kind: CoproductSelector<FrameType, Ik>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
+    <L as FrameSet>::Kind: Alternative<FrameType, Ik>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<LogicalPathInput<T::Link, T::Receiver>, Ip>
         + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>
         + GetAt<InitialKeys<T::Crypto>, Ii>
@@ -1574,9 +1574,9 @@ fn receive_rest<
         GetAt<LinkPathRole<InstantOf<T>>, Ir>,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![AntiAmplification, LinkFacts], Ian>,
+        TakeEach<'s, List![AntiAmplification, LinkFacts], Ian>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        GetAt<ClosePacket, Icp> + TakeEach<'s, HList![ClosePacket], Ipl>,
+        GetAt<ClosePacket, Icp> + TakeEach<'s, List![ClosePacket], Ipl>,
     SendTypes<T, L>: HostSendStrategyTypes,
 {
     let link = datagram.arrival.link().id().clone();
@@ -1730,11 +1730,11 @@ where
     B: CallBundle,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![AntiAmplification, LinkFacts], Ian>,
+        TakeEach<'s, List![AntiAmplification, LinkFacts], Ian>,
 {
     let credit_changed = {
-        let Some(hlist_pat![mut limit, facts]) =
-            others.link_entry::<HList![AntiAmplification, LinkFacts], Ian>(link)
+        let Some(list_pat![mut limit, facts]) =
+            others.link_entry::<List![AntiAmplification, LinkFacts], Ian>(link)
         else {
             return false;
         };
@@ -1821,7 +1821,7 @@ where
     EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
     for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkPathRole<InstantOf<T>>], Il>,
+        TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Il>,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     L: FeedbackSummariesOf + EstablishedSourceComponentsOf<T, L>,
     SendTypes<T, L>: HostSendStrategyTypes,
@@ -1843,7 +1843,7 @@ where
         + GetAt<RecoveryFactoryOf<T, L>, If>
         + LineageFeedback<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkClone<T::Link>], Ile>,
+        TakeEach<'s, List![LinkClone<T::Link>], Ile>,
     for<'x> NodeData<T, L, layer::Recovery>: FlatMut<'x>,
     for<'x> <NodeData<T, L, layer::Recovery> as FlatMut<'x>>::Out:
         TakeEach<'x, RestartRecoveryTakes<T, L, S, Ls>, Ikr>,
@@ -1941,12 +1941,12 @@ fn close_on_failed_validation<T, L, B, Ic, Il, Ie>(
     T: Choices,
     L: LineagePartList<T> + ConnectionErrorsOf,
     B: CallBundle,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath:
         GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>,
     for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkPathRole<InstantOf<T>>], Il>,
+        TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Il>,
 {
     match close {
         PathValidationClose::Silently => {
@@ -1986,7 +1986,7 @@ fn abort_on_failed_validation<T, L, B, Ic, Il>(
         GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>,
     for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkPathRole<InstantOf<T>>], Il>,
+        TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Il>,
 {
     let written = lineage
         .get_mut::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>()
@@ -2013,7 +2013,7 @@ fn validate_by_handshake<T, L, B, Ii, Ian>(
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<InitialKeys<T::Crypto>, Ii>,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![AntiAmplification, LinkFacts], Ian>,
+        TakeEach<'s, List![AntiAmplification, LinkFacts], Ian>,
 {
     if <T::Side as CommonSide>::ROLE != Role::Server
         || !matches!(
@@ -2024,8 +2024,8 @@ fn validate_by_handshake<T, L, B, Ii, Ian>(
         return;
     }
     let mut validated = false;
-    if let Some(hlist_pat![mut limit, mut facts]) =
-        others.link_entry::<HList![AntiAmplification, LinkFacts], Ian>(link)
+    if let Some(list_pat![mut limit, mut facts]) =
+        others.link_entry::<List![AntiAmplification, LinkFacts], Ian>(link)
         && facts.validation == AddressValidation::NotValidated
     {
         facts.validation = AddressValidation::Validated;
@@ -2057,7 +2057,7 @@ fn close_packet_received<T, L, B, Ir, Icp, Ipl>(
     for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out: GetAt<LinkPathRole<InstantOf<T>>, Ir>
         + GetAt<ClosePacket, Icp>
-        + TakeEach<'s, HList![ClosePacket], Ipl>,
+        + TakeEach<'s, List![ClosePacket], Ipl>,
 {
     let NodeKey::LogicalPath(path) = others.here().clone() else {
         unreachable!("a logical path's lend carries its key")
@@ -2075,8 +2075,7 @@ fn close_packet_received<T, L, B, Ir, Icp, Ipl>(
         return;
     }
     let mut changed = None;
-    if let Some(hlist_pat![mut packet]) = others.link_path::<HList![ClosePacket], Ipl>(&path, link)
-    {
+    if let Some(list_pat![mut packet]) = others.link_path::<List![ClosePacket], Ipl>(&path, link) {
         changed = packet.datagram_received();
     }
     if let Some(changed) = changed {
@@ -2158,8 +2157,8 @@ where
     B: CallBundle,
     L: MigrationRules<T, Hm>,
     <T::Link as Link>::Payload: AsMut<[u8]> + Into<Bytes>,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Kind: CoproductSelector<FrameType, Ik>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
+    <L as FrameSet>::Kind: Alternative<FrameType, Ik>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<LogicalPathInput<T::Link, T::Receiver>, Ip>
         + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>
         + GetAt<InitialKeys<T::Crypto>, Ii>
@@ -2177,8 +2176,8 @@ where
         + GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>,
     EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
     for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out: GetAt<LinkPathRole<InstantOf<T>>, Ir>
-        + TakeEach<'s, HList![LinkPathRole<InstantOf<T>>], Il>,
+    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
+        GetAt<LinkPathRole<InstantOf<T>>, Ir> + TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Il>,
 {
     let (level, at, link, destination) = match &input {
         ReceiveInput::Packet(packet) => (
@@ -2395,15 +2394,15 @@ fn drain_on_stateless_reset<'v, T, L, B, Ic, Ir, Is, Iv, Ima, Irt, Il>(
     T: Choices,
     L: LineagePartList<T> + ParametersOf<TransportParameterSpace> + ConnectionErrorsOf,
     B: CallBundle,
-    TransportParameterSlots<L>: Selector<Option<MaxAckDelay>, Ima>,
+    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, Ima>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>
         + GetAt<Arc<StatelessResetSignal>, Is>
         + ReadEach<LinkPathRoleReads<T, L>, Iv>,
     for<'s> NodeData<T, L, layer::Recovery>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::Recovery> as FlatMut<'s>>::Out: GetAt<RttOf<T, L>, Irt>,
     for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out: GetAt<LinkPathRole<InstantOf<T>>, Ir>
-        + TakeEach<'s, HList![LinkPathRole<InstantOf<T>>], Il>,
+    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
+        GetAt<LinkPathRole<InstantOf<T>>, Ir> + TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Il>,
 {
     // registered before the mark is looked at, so that a reset received in
     // between still wakes the call
@@ -2630,7 +2629,7 @@ where
         + GetAt<RecoveryFactoryOf<T, L>, If>
         + LineageFeedback<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkClone<T::Link>], Ile>,
+        TakeEach<'s, List![LinkClone<T::Link>], Ile>,
     for<'x> NodeData<T, L, layer::Recovery>: FlatMut<'x>,
     for<'x> <NodeData<T, L, layer::Recovery> as FlatMut<'x>>::Out:
         TakeEach<'x, RestartRecoveryTakes<T, L, S, Ls>, Ikr>,
@@ -2638,8 +2637,8 @@ where
     for<'s> <NodeData<T, L, layer::Established> as FlatMut<'s>>::Out:
         TakeEach<'s, EstablishedSourceComponentsOfParts<T, L>, Ies>,
     <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Kind: CoproductSelector<FrameType, Ik>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
+    <L as FrameSet>::Kind: Alternative<FrameType, Ik>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<LogicalPathInput<T::Link, T::Receiver>, Ip>
         + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>
         + GetAt<InitialKeys<T::Crypto>, Ii>
@@ -2661,18 +2660,18 @@ where
         GetAt<LinkPathRole<InstantOf<T>>, Ir>,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![AntiAmplification, LinkFacts], Ian>,
+        TakeEach<'s, List![AntiAmplification, LinkFacts], Ian>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        GetAt<ClosePacket, Icp> + TakeEach<'s, HList![ClosePacket], Ipl>,
+        GetAt<ClosePacket, Icp> + TakeEach<'s, List![ClosePacket], Ipl>,
     SendTypes<T, L>: HostSendStrategyTypes,
     L: ParametersOf<TransportParameterSpace>,
-    TransportParameterSlots<L>: Selector<Option<MaxAckDelay>, Ima>,
+    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, Ima>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath:
         GetAt<Arc<StatelessResetSignal>, Is> + ReadEach<LinkPathRoleReads<T, L>, Iv>,
     for<'s> NodeData<T, L, layer::Recovery>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::Recovery> as FlatMut<'s>>::Out: GetAt<RttOf<T, L>, Irt>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkPathRole<InstantOf<T>>], Il>,
+        TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Il>,
     Positions<
         Ip,
         Ic,

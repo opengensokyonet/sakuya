@@ -2,40 +2,39 @@
 
 use core::{marker::PhantomData, time::Duration};
 
-use frunk_core::{HList, hlist::HNil, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
-    need::{
-        At, Cap, Clock, Members, Mut, OneAtATime, OwnKey, Plus, Pos, Ref, Under, View, WakerOf,
-    },
+    need::{Clock, EmptyPos, Mut, Need, Pos, View, WakerOf},
     react::{Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
+use nitori_hetero::list::List0;
 use sakuya_recovery_v1::rtt::{INITIAL_RTT, RttEstimate, RttEstimator};
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    clock::{ConnectionChoices, InstantOf},
     kind::{self, ConnectionPriority},
     part::DriverPart,
-    role::{LinkPathRole, LinkPathRoleChanged},
+    role::LinkPathRole,
     share::LogicalPathKeys,
     v1::{
         Choices, DriverConnectionArgs, Part,
         component_events::{PathChallengePendingChanged, PathValidationConcluded},
         migration::{
             ConnectionMigration, MigrationPolicy, PathChallengeContext,
-            rules::{ConnectionMigrationOf, hold_fallback},
+            rules::ConnectionMigrationOf,
         },
         pto::driver::RecoveryThresholds,
-        recovery::{RttOf, driver::RecoveryRtt},
-        spaces::{DEFAULT_MAX_ACK_DELAY, driver::PacketNumbers},
+        recovery::driver::RecoveryRtt,
+        spaces::DEFAULT_MAX_ACK_DELAY,
         state_choices::MigrationPolicyOf,
     },
 };
 
 use super::{PathValidation, PathValidationOf, pto_of};
 
+#[doc(hidden)]
 pub struct ValidationTimingChanged;
 
 mod number {
@@ -82,23 +81,30 @@ impl ReactionPoint for ValidationTimingChanged {
 type ClockOf<T> = <T as ConnectionChoices>::Clock;
 type Table<T> = TimerTable<ClockOf<T>, ConnectionPriority>;
 type Role<T> = LinkPathRole<InstantOf<T>>;
-type TimerNeeds<T> = HList![
+type TimerNeeds<T> = ::nitori_driver::nitori_hetero::List![
     Mut<Table<T>>,
     WakerOf<PathValidationOf<T>>,
     Clock<ClockOf<T>>
 ];
-type Due<T> = HList![TimerNeeds<T>, Ref<Role<T>>];
-type KeepRole<T> = HList![OwnKey<LinkIdOf<T>>, Mut<Role<T>>];
-type HoldMembers<T> = Under<
-    PacketNumbers,
-    OneAtATime<At<Role<T>, Plus<HList![KeepRole<T>, Cap<LinkPathRoleChanged>]>>>,
->;
-type Hold<T> = HList![
-    Ref<ConnectionMigrationOf<T>>,
-    Ref<RecoveryThresholds>,
-    Clock<ClockOf<T>>,
-    HoldMembers<T>
-];
+#[doc(hidden)]
+pub struct ValidationNeeds<T>(PhantomData<fn() -> T>);
+
+#[doc(hidden)]
+pub struct ValidationFields<'a, T: Choices<Clock: 'static>> {
+    pub timer: View<'a, TimerNeeds<T>, EmptyPos>,
+    pub role: &'a Role<T>,
+    pub notice: &'a mut Option<ValidationNotice<InstantOf<T>>>,
+}
+
+impl<T: Choices<Clock: 'static>> Need for ValidationNeeds<T> {
+    type View<'a, I: Pos> = ValidationFields<'a, T>;
+}
+
+#[doc(hidden)]
+pub enum ValidationNotice<I> {
+    Failed { hold_fallback_at: Option<I> },
+    ChallengeDue,
+}
 
 impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>> for PathValidationOf<T>
 where
@@ -111,7 +117,7 @@ where
         start: &mut kind::LinkPathStart<T::Link, InstantOf<T>>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, HNil, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         let mut validation = Self::default();
         if start.role == LinkPathRole::Candidate {
@@ -128,60 +134,45 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = Plus<
-        HList![
-            Due<T>,
-            Hold<T>,
-            Cap<PathValidationConcluded>,
-            Cap<PathChallengePendingChanged>
-        ],
-    >;
+    type Needs = ValidationNeeds<T>;
 
     fn wake<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>) {
-        let frunk_core::hlist::HCons {
-            head: validation,
-            tail: mut needs,
+        let ComponentView {
+            state: validation,
+            needs,
         } = view;
-        let (failed, challenge, now, active) = {
-            let hlist_pat![hlist_pat![table, waker, clock], role] = needs.take::<Due<T>, _>();
-            if table.get(&waker).is_some() {
-                return;
-            }
-            let Some(armed) = validation.armed else {
-                return;
-            };
-            let now = clock.now().max(armed);
-            let (failed, challenge) =
-                if matches!(role, LinkPathRole::Closing(_) | LinkPathRole::Draining(_)) {
-                    validation.dropped();
-                    (false, false)
-                } else if validation.deadline().is_some_and(|at| at <= now) {
-                    let failed = validation.expired(now);
-                    (failed, validation.is_due())
-                } else {
-                    (false, false)
-                };
-            update_timer::<T>(validation, table, &waker);
-            (failed, challenge, now, *role == LinkPathRole::Active)
+        let ::nitori_driver::nitori_hetero::list_pat![table, waker, clock] = needs.timer;
+        if table.get(&waker).is_some() {
+            return;
+        }
+        let Some(armed) = validation.armed else {
+            return;
         };
+        let now = clock.now().max(armed);
+        let (failed, challenge) = if matches!(
+            needs.role,
+            LinkPathRole::Closing(_) | LinkPathRole::Draining(_)
+        ) {
+            validation.dropped();
+            (false, false)
+        } else if validation.deadline().is_some_and(|at| at <= now) {
+            let failed = validation.expired(now);
+            (failed, validation.is_due())
+        } else {
+            (false, false)
+        };
+        update_timer::<T>(validation, table, &waker);
         if failed {
-            if active {
-                keep_fallback::<T, <<I::Inner as Pos>::Tail as Pos>::Head>(
-                    needs.take::<Hold<T>, _>(),
-                    now,
-                );
-            }
-            needs.take::<Cap<PathValidationConcluded>, _>().fire(());
+            *needs.notice = Some(ValidationNotice::Failed {
+                hold_fallback_at: (*needs.role == LinkPathRole::Active).then_some(now),
+            });
         } else if challenge {
-            needs.take::<Cap<PathChallengePendingChanged>, _>().fire(());
+            *needs.notice = Some(ValidationNotice::ChallengeDue);
         }
     }
 
     fn end<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>, _: EndCause<'_, ()>) {
-        let frunk_core::hlist::HCons {
-            tail: mut needs, ..
-        } = view;
-        let hlist_pat![hlist_pat![table, waker, _], _] = needs.take::<Due<T>, _>();
+        let ::nitori_driver::nitori_hetero::list_pat![table, waker, _] = view.needs.timer;
         table.clear(&waker);
     }
 }
@@ -199,45 +190,54 @@ fn update_timer<T: Choices<Clock: 'static>>(
     }
 }
 
-fn keep_fallback<T: Choices<Clock: 'static>, I: Pos>(
-    hlist_pat![migration, thresholds, clock, mut paths]: View<'_, Hold<T>, I>,
-    at: InstantOf<T>,
-) {
-    let Some(link) = migration.fallback() else {
-        return;
-    };
-    let Some(until) = clock.checked_add(at, thresholds.0.granularity()) else {
-        return;
-    };
-    paths.for_each_mut(|_, mut needs| {
-        let hlist_pat![here, role] = needs.take::<KeepRole<T>, _>();
-        if &here == link && hold_fallback(role, until).is_some() {
-            needs.take::<Cap<LinkPathRoleChanged>, _>().fire(());
-        }
-    });
+#[doc(hidden)]
+pub struct ValidationTimingNeeds<T>(PhantomData<fn() -> T>);
+
+#[doc(hidden)]
+pub struct ValidationTimingFields<'a, T: Choices<Clock: 'static>> {
+    pub validation: &'a mut PathValidationOf<T>,
+    pub migration: &'a ConnectionMigrationOf<T>,
+    pub thresholds: &'a RecoveryThresholds,
+    pub role: &'a Role<T>,
+    pub rtts: ValidationRtts,
+    pub timer: View<'a, TimerNeeds<T>, EmptyPos>,
+    pub hold_fallback_at: &'a mut Option<InstantOf<T>>,
 }
 
-type RecoveryPtos<T, P> = Under<
-    PacketNumbers,
-    At<
-        RecoveryRtt<RttOf<T, P>>,
-        HList![
-            Ref<RecoveryRtt<RttOf<T, P>>>,
-            At<Role<T>, HList![OwnKey<LinkIdOf<T>>, Ref<Role<T>>]>,
-        ],
-    >,
->;
-type Retiming<T, P> = HList![
-    Mut<PathValidationOf<T>>,
-    Ref<ConnectionMigrationOf<T>>,
-    Ref<RecoveryThresholds>,
-    OwnKey<LinkIdOf<T>>,
-    Ref<Role<T>>,
-    RecoveryPtos<T, P>,
-    TimerNeeds<T>,
-];
+impl<T: Choices<Clock: 'static>> Need for ValidationTimingNeeds<T> {
+    type View<'a, I: Pos> = ValidationTimingFields<'a, T>;
+}
 
+#[derive(Default)]
+#[doc(hidden)]
+pub struct ValidationRtts {
+    own: Option<RttEstimate>,
+    active: Option<RttEstimate>,
+}
+
+impl ValidationRtts {
+    pub fn record<I, R: RttEstimator<I>>(&mut self, rtt: &RecoveryRtt<R>, own: bool, active: bool) {
+        let estimate = rtt.0.estimate();
+        if own {
+            self.own = Some(estimate);
+        }
+        if active {
+            self.active = Some(estimate);
+        }
+    }
+}
+
+#[doc(hidden)]
 pub struct UpdateValidationTiming<T, P>(PhantomData<fn() -> (T, P)>);
+
+impl<T, P> UpdateValidationTiming<T, P>
+where
+    T: Choices,
+{
+    pub fn needs_rtt(validation: &PathValidationOf<T>) -> bool {
+        validation.untimed_attempt().is_some()
+    }
+}
 
 impl<T, P> Reaction<ValidationTimingChanged> for UpdateValidationTiming<T, P>
 where
@@ -249,60 +249,42 @@ where
             InstantOf<T>,
         >,
 {
-    type Needs = Plus<HList![Retiming<T, P>, Hold<T>]>;
+    type Needs = ValidationTimingNeeds<T>;
 
-    fn run<I: Pos>(mut needs: View<'_, Self::Needs, I>, max_ack_delay: Option<Duration>) {
-        let abandon_at = {
-            let hlist_pat![
-                validation,
-                migration,
-                thresholds,
-                own_link,
-                own_role,
-                rtts,
-                hlist_pat![table, waker, clock]
-            ] = needs.take::<Retiming<T, P>, _>();
-            let mut hold_until = None;
-            if let Some(attempt) = validation.untimed_attempt() {
-                let delay = max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
-                let granularity = thresholds.0.granularity();
-                let initial_pto = pto_of(&RttEstimate::initial(INITIAL_RTT), granularity, delay);
-                let mut path_pto = None;
-                let mut active_pto = None;
-                for (_, hlist_pat![rtt, hlist_pat![link, role]]) in rtts.iter() {
-                    let pto = pto_of(&rtt.0.estimate(), granularity, delay);
-                    if link == &own_link {
-                        path_pto = Some(pto);
-                    }
-                    if **role == LinkPathRole::Active {
-                        active_pto = Some(pto);
-                    }
-                }
-                let timing = migration.policy().challenge_timing(&PathChallengeContext {
-                    attempt,
-                    path_pto,
-                    active_pto: active_pto.unwrap_or(initial_pto),
-                    initial_pto,
-                });
-                validation.timed_with(
-                    clock.now(),
-                    timing.resend_after.max(path_pto.unwrap_or(initial_pto)),
-                    timing.abandon_after,
-                    |at, by| clock.checked_add(at, by),
-                );
-                if *own_role == LinkPathRole::Active {
-                    hold_until = validation.abandon_at();
-                }
-            }
-            update_timer::<T>(validation, table, &waker);
-            hold_until
-        };
-        if let Some(at) = abandon_at {
-            keep_fallback::<T, <<I::Inner as Pos>::Tail as Pos>::Head>(
-                needs.take::<Hold<T>, _>(),
-                at,
+    fn run<I: Pos>(needs: View<'_, Self::Needs, I>, max_ack_delay: Option<Duration>) {
+        let ValidationTimingFields {
+            validation,
+            migration,
+            thresholds,
+            role,
+            rtts,
+            timer,
+            hold_fallback_at,
+        } = needs;
+        let ::nitori_driver::nitori_hetero::list_pat![table, waker, clock] = timer;
+        if let Some(attempt) = validation.untimed_attempt() {
+            let delay = max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
+            let granularity = thresholds.0.granularity();
+            let initial_pto = pto_of(&RttEstimate::initial(INITIAL_RTT), granularity, delay);
+            let path_pto = rtts.own.map(|rtt| pto_of(&rtt, granularity, delay));
+            let active_pto = rtts.active.map(|rtt| pto_of(&rtt, granularity, delay));
+            let timing = migration.policy().challenge_timing(&PathChallengeContext {
+                attempt,
+                path_pto,
+                active_pto: active_pto.unwrap_or(initial_pto),
+                initial_pto,
+            });
+            validation.timed_with(
+                clock.now(),
+                timing.resend_after.max(path_pto.unwrap_or(initial_pto)),
+                timing.abandon_after,
+                |at, by| clock.checked_add(at, by),
             );
+            if *role == LinkPathRole::Active {
+                *hold_fallback_at = validation.abandon_at();
+            }
         }
+        update_timer::<T>(validation, table, &waker);
     }
 }
 
@@ -317,7 +299,7 @@ where
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, HNil, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         Self::default()
     }
@@ -331,4 +313,262 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
+}
+
+/// Declares the validation timing reaction at one link path.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_path_validation_reactions {
+    (
+        operations [$($callback:tt)+] ($($state:tt)*)
+        ($choices:ty, $parts:ty, $timing:ty)
+    ) => {
+        $($callback)+! {
+            $($state)* => [
+                reaction [FireValidationTimingChanged] [ValidationTimingFiring]
+                    point [$crate::v1::path_validation::ValidationTimingChanged]
+                    on [$crate::kind::LinkPath<$choices, $parts>] from_scoped shares {
+                        [$crate::__v1_path_validation_reactions]($choices, $parts, $timing)
+                    }
+            ]
+        }
+    };
+    (
+        reactions [$($callback:tt)+] ($($state:tt)*)
+        ($choices:ty, $parts:ty, $timing:ty)
+    ) => {
+        $($callback)+! {
+            $($state)* => [
+                [$crate::v1::path_validation::UpdateValidationTiming<$choices, $parts>] with [$timing]
+            ]
+        }
+    };
+}
+
+/// Binds validation and retiming, releasing the current link path before visiting its fallback.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_bind_path_validation {
+    (
+        $q:ty, $choices:ty, $parts:ty, $row:ty,
+        $component:ident, $timing:ident, $role_changed:ty,
+        $concluded:ty, $concluded_loan:ty, $challenge:ty, $challenge_loan:ty $(,)?
+    ) => {
+        #[doc(hidden)]
+        pub struct $component;
+
+        impl
+            ::nitori_driver::call::BindComponent<
+                $q,
+                $crate::kind::LinkPath<$choices, $parts>,
+                $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
+                <$row as $crate::v1::LinkPathSlots>::path_validation,
+            > for $component
+        {
+            fn bind<R>(
+                mut root: ::nitori_driver::call::RootMut<'_, $q>,
+                at: &::nitori_driver::structure::KeyAddress<
+                    ::nitori_driver::call::RootOf<$q>,
+                    $crate::kind::LinkPath<$choices, $parts>,
+                >,
+                context: &mut ::nitori_driver::call::ContextOf<$q>,
+                f: impl for<'a> FnOnce(
+                    ::nitori_driver::component::ComponentView<
+                        'a,
+                        <$row as $crate::v1::LinkPathSlots>::path_validation,
+                        $crate::v1::path_validation::ValidationNeeds<$choices>,
+                        ::nitori_driver::need::EmptyPos,
+                    >,
+                ) -> R,
+            ) -> Option<R> {
+                use ::nitori_driver::{
+                    component::ComponentView,
+                    driver::{OperationView, ShortReaction},
+                    nitori_hetero::list,
+                };
+                use $crate::v1::path_validation::{ValidationFields, ValidationNotice};
+
+                type Kind = $crate::kind::LinkPath<$choices, $parts>;
+                let mut notice = None;
+                let result = {
+                    let view = <$q as OperationView<Kind>>::view(root.reborrow(), at, context)?;
+                    f(ComponentView {
+                        state: view.path_validation,
+                        needs: ValidationFields {
+                            timer: list![
+                                view.parent.parent.timers,
+                                view.wakers.path_validation,
+                                view.clock
+                            ],
+                            role: &*view.role,
+                            notice: &mut notice,
+                        },
+                    })
+                };
+                match notice {
+                    Some(ValidationNotice::Failed { hold_fallback_at }) => {
+                        if let Some(when) = hold_fallback_at {
+                            $timing::hold_fallback(root.reborrow(), at, context, when);
+                        }
+                        let view = <$q as OperationView<Kind>>::view(root.reborrow(), at, context)?;
+                        ShortReaction::<$concluded>::HANDLE
+                            .fire(<$concluded_loan>::from_view(view), ());
+                    }
+                    Some(ValidationNotice::ChallengeDue) => {
+                        let view = <$q as OperationView<Kind>>::view(root.reborrow(), at, context)?;
+                        ShortReaction::<$challenge>::HANDLE
+                            .fire(<$challenge_loan>::from_view(view), ());
+                    }
+                    None => {}
+                }
+                Some(result)
+            }
+        }
+
+        #[doc(hidden)]
+        pub struct $timing;
+
+        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::LinkPath<$choices, $parts>>
+            for $timing
+        {
+            const DEPTH: usize = 1 + <$role_changed as ::nitori_driver::driver::PlanDepth<
+                $q,
+                $crate::kind::LinkPath<$choices, $parts>,
+            >>::DEPTH;
+        }
+
+        impl $timing {
+            fn hold_fallback(
+                mut root: ::nitori_driver::call::RootMut<'_, $q>,
+                at: &::nitori_driver::structure::KeyAddress<
+                    ::nitori_driver::call::RootOf<$q>,
+                    $crate::kind::LinkPath<$choices, $parts>,
+                >,
+                context: &mut ::nitori_driver::call::ContextOf<$q>,
+                when: $crate::clock::InstantOf<$choices>,
+            ) {
+                use ::nitori_driver::{
+                    driver::{OperationView, ScopedOperation, child_key_step},
+                    structure::KeyAddress,
+                };
+
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                type Kind = $crate::kind::LinkPath<$choices, $parts>;
+                let Some(path) = child_key_step::<Root, Path, _>(at.route()) else {
+                    return;
+                };
+                let (fallback, until) = {
+                    let Some(view) =
+                        <$q as OperationView<Kind>>::view(root.reborrow(), at, context)
+                    else {
+                        return;
+                    };
+                    let Some(fallback) = view.parent.migration.fallback() else {
+                        return;
+                    };
+                    let granularity = view.parent.parent.recovery_thresholds.0.granularity();
+                    let Some(until) = view.clock.checked_add(when, granularity) else {
+                        return;
+                    };
+                    (fallback.clone(), until)
+                };
+                let target = KeyAddress::<Root, Root>::below::<Path, _, _>(
+                    path.key.clone(),
+                    KeyAddress::<Path, Path>::child::<Kind, _>(fallback),
+                );
+                let Some(view) =
+                    <$q as OperationView<Kind>>::view(root.reborrow(), &target, context)
+                else {
+                    return;
+                };
+                if $crate::v1::migration::rules::hold_fallback(view.role, until).is_some() {
+                    // The fallback path was just borrowed to change its role.
+                    <$role_changed as ScopedOperation<$q, Kind>>::lend(
+                        root,
+                        &target,
+                        context,
+                        |mut firing| firing.fire(()),
+                    )
+                    .flatten()
+                    .expect("the live node must lend role_changed");
+                }
+            }
+        }
+
+        impl
+            ::nitori_driver::call::BindLoan<
+                $q,
+                $crate::kind::LinkPath<$choices, $parts>,
+                $crate::v1::path_validation::ValidationTimingNeeds<$choices>,
+            > for $timing
+        {
+            fn bind<R>(
+                mut root: ::nitori_driver::call::RootMut<'_, $q>,
+                at: &::nitori_driver::structure::KeyAddress<
+                    ::nitori_driver::call::RootOf<$q>,
+                    $crate::kind::LinkPath<$choices, $parts>,
+                >,
+                context: &mut ::nitori_driver::call::ContextOf<$q>,
+                f: impl for<'a> FnOnce(
+                    $crate::v1::path_validation::ValidationTimingFields<'a, $choices>,
+                ) -> R,
+            ) -> Option<R> {
+                use ::nitori_driver::{
+                    driver::{OperationView, child_key_step, child_storage_ref},
+                    nitori_hetero::list,
+                };
+                use $crate::v1::path_validation::{
+                    UpdateValidationTiming, ValidationRtts, ValidationTimingFields,
+                };
+
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                type Kind = $crate::kind::LinkPath<$choices, $parts>;
+                type Recovery = $crate::kind::Recovery<$choices, $parts>;
+                let path = child_key_step::<Root, Path, _>(at.route())?;
+                let own = child_key_step::<Path, Kind, _>(path.below)?.key;
+                let paths = child_storage_ref::<Root, Path, _, _>(&root);
+                let path = paths.get(paths.find(path.key)?)?;
+                let links = child_storage_ref::<Path, Kind, _, _>(path);
+                let node = links.get(links.find(own)?)?;
+                let mut rtts = ValidationRtts::default();
+                if UpdateValidationTiming::<$choices, $parts>::needs_rtt(&node.data.path_validation)
+                {
+                    for (link, over) in links.iter() {
+                        let recoveries = child_storage_ref::<Kind, Recovery, _, _>(over);
+                        if let Some(recovery) = recoveries.get(()) {
+                            rtts.record::<$crate::clock::InstantOf<$choices>, _>(
+                                &recovery.data.rtt,
+                                link == own,
+                                over.data.role == $crate::role::LinkPathRole::Active,
+                            );
+                        }
+                    }
+                }
+
+                let mut hold_fallback_at = None;
+                let result = {
+                    let view = <$q as OperationView<Kind>>::view(root.reborrow(), at, context)?;
+                    f(ValidationTimingFields {
+                        validation: view.path_validation,
+                        migration: &*view.parent.migration,
+                        thresholds: &*view.parent.parent.recovery_thresholds,
+                        role: &*view.role,
+                        rtts,
+                        timer: list![
+                            view.parent.parent.timers,
+                            view.wakers.path_validation,
+                            view.clock
+                        ],
+                        hold_fallback_at: &mut hold_fallback_at,
+                    })
+                };
+                if let Some(when) = hold_fallback_at {
+                    Self::hold_fallback(root, at, context, when);
+                }
+                Some(result)
+            }
+        }
+    };
 }

@@ -2,30 +2,33 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist, hlist_pat};
+use nitori_hetero::{List, list, list_pat};
+
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
-    need::{At, AtTarget, ExactlyOne, Members, Mut, OwnKey, Pos, Ref, Under, View},
+    need::{AtTarget, ExactlyOne, Mut, Pos, Ref, View},
 };
 use sakuya_recovery_v1::factory::RecoveryFactory;
 
 use crate::{
-    clock::{InstantOf, LinkIdOf},
+    clock::InstantOf,
     kind,
     part::DriverPart,
-    role::LinkPathRole,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
-    v1::{Choices, DriverConnectionArgs, Part, confirmation::HandshakeConfirmation},
+    v1::{Choices, DriverConnectionArgs, Part},
 };
 
 use super::{
     CongestionPartOf, LinkClone, PmtuOf, RecoveryFactoryOf, RttOf, pmtu_driver::RecoveryPmtu,
 };
 
+/// The connection's factory for creating a link's RTT, congestion, and PMTU state.
 pub struct ConnectionRecoveryFactory<F>(pub(super) F);
+/// The RTT estimator belonging to one recovery layer.
 pub struct RecoveryRtt<R>(pub(in crate::v1) R);
+/// The congestion state held by one recovery layer and lent through the recovery factory.
 pub struct RecoveryCongestion<C>(pub(super) C);
 
 mod number {
@@ -85,6 +88,7 @@ where
 {
 }
 
+/// Constructs the RTT, congestion and MTU components for the matching link.
 pub struct BuildRecovery<T, P>(PhantomData<fn() -> (T, P)>);
 
 impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Recovery<T, P>> for BuildRecovery<T, P>
@@ -97,15 +101,11 @@ where
     CongestionPartOf<T, P>: 'static,
     PmtuOf<T, P>: 'static,
 {
-    type BuildNeeds = HList![
+    type BuildNeeds = List![
         Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
-        At<LinkPathRole<InstantOf<T>>, HList![OwnKey<LinkIdOf<T>>]>,
-        At<
-            HandshakeConfirmation,
-            HList![Under<HandshakeConfirmation, HList![OwnKey<LinkIdOf<T>>, Ref<LinkClone<T::Link>>]>],
-        >,
+        Ref<LinkClone<T::Link>>,
     ];
-    type Output = HList![
+    type Output = List![
         RecoveryRtt<RttOf<T, P>>,
         RecoveryCongestion<CongestionPartOf<T, P>>,
         RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>,
@@ -115,14 +115,10 @@ where
         start: &mut kind::RecoveryStart,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        hlist_pat![factory, hlist_pat![wanted], hlist_pat![entries]]: View<'_, Self::BuildNeeds, I>,
+        list_pat![factory, link]: View<'_, Self::BuildNeeds, I>,
     ) -> Self::Output {
-        let (_, hlist_pat![_, link]) = entries
-            .iter()
-            .find(|(_, hlist_pat![key, _])| key == &wanted)
-            .expect("the parent link path has a link entry");
         let (rtt, congestion, pmtu) = factory.0.create(&link.0, start.initial_rtt);
-        hlist![
+        list![
             RecoveryRtt(rtt),
             RecoveryCongestion(congestion),
             RecoveryPmtu::new(pmtu)

@@ -8,7 +8,7 @@ use crate::{
     share::LogicalPathKeys,
     v1::{Choices, CloseCauseOf, DriverConnectionArgs, Part, close::CloseReasonRecord},
 };
-use frunk_core::{HList, hlist_pat};
+
 use nitori_driver::{
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     need::{Mut, Pos, Ref, View},
@@ -29,13 +29,13 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type BuildNeeds = HList![Handle<T, P>];
+    type BuildNeeds = ::nitori_driver::nitori_hetero::List![Handle<T, P>];
 
     fn build<I: Pos>(
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        hlist_pat![handle]: View<'_, Self::BuildNeeds, I>,
+        ::nitori_driver::nitori_hetero::list_pat![handle]: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
         handle.layer_built();
         Self
@@ -49,10 +49,13 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = HList![Handle<T, P>, Ref<CloseReasonRecord<CloseCauseOf<T, P>>>];
+    type Needs = ::nitori_driver::nitori_hetero::List![Handle<T, P>, Ref<CloseReasonRecord<CloseCauseOf<T, P>>>];
 
     fn end<I: Pos>(
-        hlist_pat![_, handle, record]: ComponentView<'_, Self, Self::Needs, I>,
+        ComponentView {
+            needs: ::nitori_driver::nitori_hetero::list_pat![handle, record],
+            ..
+        }: ComponentView<'_, Self, Self::Needs, I>,
         cause: EndCause<'_, EstablishedEnd>,
     ) {
         if let Some(end) = record.established_end(cause) {

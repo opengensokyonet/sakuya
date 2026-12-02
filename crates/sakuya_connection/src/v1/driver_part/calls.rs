@@ -1,18 +1,12 @@
 //! The calls of the native version 1 connection.
 
 use bytes::Bytes;
-use frunk_core::{
-    HList,
-    hlist::{HCons, HNil},
-    indices::{Here, There},
-};
 use kasen_handshake::{
     client::engine::ClientHandshakeSteps,
     server::engine::{ReadFirstClientHelloError, ServerHandshakeSteps},
 };
 
 use crate::{
-    send_strategy::InHead,
     start::FindPartStart,
     v1::{
         Choices, Client, EventsOf, Part, Server, Side,
@@ -24,6 +18,7 @@ use crate::{
         events::PacketEvents,
         handshake_done::HandshakeDoneSource,
         input::driver::ReceiveLogicalPath,
+        keys::{ZeroRttReceiving, ZeroRttSending},
         new_token::NewTokenSource,
         preferred_address::driver::PreferredAddressMigrationCall,
         recovery::{CongestionPartOf, LossStateOf, OthersOf, RecoveryFactoryOf, SentStateOf},
@@ -38,8 +33,9 @@ use kasen_handshake::{
 use sakuya_recovery_v1::factory::LendCongestion;
 
 use crate::clock::InstantOf;
+use sakuya_wire::parts::{In, List, Next};
 
-type Parts = HList![Part];
+type Parts = sakuya_wire::parts::List![Part];
 
 /// The v1 calls available in a protocol list.
 pub trait V1Calls<T> {
@@ -58,40 +54,53 @@ where
     T::Side: HandshakeCall<T>,
     RecoveryFactoryOf<T, Parts>: LendCongestion<InstantOf<T>, OthersOf<'static, T, Parts>, Part = CongestionPartOf<T, Parts>>,
 {
-    type Handshake = HList![<T::Side as HandshakeCall<T>>::Call];
-    type Receive = HList![
-        ReceiveLogicalPath<T, Parts, Here, Here, DisableActiveMigration>,
+    type Handshake = List![<T::Side as HandshakeCall<T>>::Call];
+    type Receive = List![
+        ReceiveLogicalPath<T, Parts, In<0>, In<0>, DisableActiveMigration>,
         PreferredAddressMigrationCall<T, Parts>,
     ];
-    type Send = HList![
-        SendLinkPath<T, Parts, SentStateOf<T, Parts>, LossStateOf<T, Parts>, InHead<Here>, Here>
+    type Send = List![
+        SendLinkPath<T, Parts, SentStateOf<T, Parts>, LossStateOf<T, Parts>, (In<0>, In<0>), In<0>>
     ];
 }
 
 // The extended compositions still assemble their protocol calls separately.
-impl<T, Head, Second, Tail> V1Calls<T> for HCons<Head, HCons<Second, Tail>> {
-    type Handshake = HNil;
-    type Receive = HNil;
-    type Send = HNil;
+macro_rules! extended_calls {
+    (empty $list:path) => {};
+    (segment $root:tt::list::$list:ident; $rest:ident $tail:ident; ($a:ident $first:ident)) => {
+        impl<T, $a, B, C, D, E, F, G, H, R: sakuya_wire::parts::FullList> V1Calls<T>
+            for $root::list::$list<$a, sakuya_wire::parts::List7<B, C, D, E, F, G, H, R>>
+        {
+            type Handshake = List![];
+            type Receive = List![];
+            type Send = List![];
+        }
+    };
+    (segment $root:tt::list::$list:ident; $rest:ident $tail:ident; $(($part:ident $value:ident))+) => {
+        impl<T, $($part,)+ R: sakuya_wire::parts::FullList> V1Calls<T> for $root::list::$list<$($part,)+ R> {
+            type Handshake = List![];
+            type Receive = List![];
+            type Send = List![];
+        }
+    };
 }
 
-type Next2<I> = There<There<I>>;
-type Next4<I> = Next2<Next2<I>>;
-type Next8<I> = Next4<Next4<I>>;
+sakuya_wire::parts::for_list_shapes!(extended_calls);
+
 // The slots are in v1's transport parameter list, ordered by parameter ID.
-type MaxUdpPayloadSize = Next2<There<Here>>;
-type MaxAckDelay = Next8<MaxUdpPayloadSize>;
-type DisableActiveMigration = There<MaxAckDelay>;
-type ActiveConnectionIdLimit = Next2<DisableActiveMigration>;
-type InitialSourceConnectionId = There<ActiveConnectionIdLimit>;
-type RetrySourceConnectionId = There<InitialSourceConnectionId>;
-type InitialMaxData = There<MaxUdpPayloadSize>;
-type InitialMaxStreamDataBidiLocal = There<InitialMaxData>;
-type InitialMaxStreamDataBidiRemote = There<InitialMaxStreamDataBidiLocal>;
-type InitialMaxStreamDataUni = There<InitialMaxStreamDataBidiRemote>;
-type InitialMaxStreamsBidi = There<InitialMaxStreamDataUni>;
-type InitialMaxStreamsUni = There<InitialMaxStreamsBidi>;
-type CheckAcceptedZeroRtt = HList![((
+type MaxUdpPayloadSize = Next<In<0>>;
+type MaxAckDelay = Next<Next<In<1>>>;
+type DisableActiveMigration = Next<Next<In<2>>>;
+type ActiveConnectionIdLimit = Next<Next<In<4>>>;
+type InitialSourceConnectionId = Next<Next<In<5>>>;
+type RetrySourceConnectionId = Next<Next<In<6>>>;
+type InitialMaxData = Next<In<1>>;
+type InitialMaxStreamDataBidiLocal = Next<In<2>>;
+type InitialMaxStreamDataBidiRemote = Next<In<3>>;
+type InitialMaxStreamDataUni = Next<In<4>>;
+type InitialMaxStreamsBidi = Next<In<5>>;
+type InitialMaxStreamsUni = Next<In<6>>;
+type CheckAcceptedZeroRtt = List![((
     ActiveConnectionIdLimit,
     InitialMaxData,
     InitialMaxStreamDataBidiLocal,
@@ -121,16 +130,16 @@ where
             LayerSelection = Option<ProtocolName<Bytes>>,
             HandshakeFacts = ClientHandshakeFacts,
             Exporter = Exporter<Tls::Crypto>,
-        >,
+        > + StateSide<OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttSending<T::Crypto>>,
     Parts: FindPartStart<Part, T, Parts>,
     EventsOf<T, Parts>: PacketEvents<InstantOf<T>, Parts> + 'static,
 {
     type Call = RunClientHandshake<
         T,
         Parts,
-        Here,
+        In<0>,
         InitialSourceConnectionId,
-        Here,
+        In<0>,
         RetrySourceConnectionId,
         MaxUdpPayloadSize,
         MaxAckDelay,
@@ -146,8 +155,10 @@ where
     Tls::Target: 'static,
     Ti: ConnectionNewTokenIssuer<PeerOf<T>> + 'static,
     T::Side: Side<Tls = Tls, Own = HandshakeDoneSource>
-        + StateSide<NewTokens = NewTokenSource<Ti>>
-        + CommonSide<
+        + StateSide<
+            NewTokens = NewTokenSource<Ti>,
+            OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttReceiving<T::Crypto, InstantOf<T>>,
+        > + CommonSide<
             AlertError = Tls::AlertError,
             LayerSelection = SelectedTarget<Tls::Target>,
             HandshakeFacts = ServerHandshakeFacts<Tls::Target>,
@@ -159,7 +170,7 @@ where
     type Call = RunServerHandshake<
         T,
         Parts,
-        Here,
+        In<0>,
         InitialSourceConnectionId,
         Ti,
         MaxUdpPayloadSize,

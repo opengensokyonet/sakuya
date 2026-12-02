@@ -2,15 +2,14 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
     id::Numbered,
-    need::{At, Members, Mut, OwnKey, Plus, Pos, Ref, Under, View},
+    need::{Mut, Need, Pos, Ref, View},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
 
 use crate::{
-    clock::{InstantOf, LinkIdOf},
+    clock::InstantOf,
     error::ConnectionErrorsOf,
     kind,
     send_strategy::SendStrategyTypes,
@@ -26,7 +25,6 @@ use crate::{
         },
         confirmation::HandshakeConfirmation,
         keys::{HandshakeKeys, InitialKeys, OneRttKeys},
-        spaces::driver::PacketNumbers,
         state_choices::{OwnZeroRttKeysOf, StateSide},
     },
 };
@@ -73,9 +71,16 @@ impl ReactionPoint for SendIntentsChanged {
 }
 
 type Planner<T, P> = DriverLinkPathPlannerOf<T, P>;
-type PlannersBelow<A, T, P> = Under<A, At<Planner<T, P>, Mut<Planner<T, P>>>>;
-type Planners<T, P> = PlannersBelow<HandshakeConfirmation, T, P>;
-type State<T, P> = HList![
+/// Borrows the link path planners selected by a wake reaction in tree order.
+pub struct PlannerFields<T, P>(PhantomData<fn() -> (T, P)>);
+impl<T: Choices, P: 'static> Need for PlannerFields<T, P>
+where
+    SendTypes<T, P>: HostSendStrategyTypes,
+    Planner<T, P>: 'static,
+{
+    type View<'a, I: Pos> = Vec<&'a mut Planner<T, P>>;
+}
+type State<T, P> = ::nitori_driver::nitori_hetero::List![
     Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
     Ref<InitialKeys<<T as crate::v1::state_choices::StateMakerChoices>::Crypto>>,
     Ref<HandshakeKeys<<T as crate::v1::state_choices::StateMakerChoices>::Crypto>>,
@@ -84,7 +89,6 @@ type State<T, P> = HList![
     Ref<HandshakeConfirmation>,
     Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
 ];
-type Refresh<T, P> = Plus<HList![State<T, P>, Planners<T, P>]>;
 
 /// Let the sender recheck this link path's changed inputs.
 pub struct WakeLinkPlanner<T, P>(PhantomData<fn() -> (T, P)>);
@@ -97,9 +101,12 @@ where
     Planner<T, P>: 'static,
     E: for<'a> ReactionPoint<Payload<'a> = ()>,
 {
-    type Needs = HList![Mut<Planner<T, P>>];
+    type Needs = ::nitori_driver::nitori_hetero::List![Mut<Planner<T, P>>];
 
-    fn run<I: Pos>(hlist_pat![planner]: View<'_, Self::Needs, I>, _: ()) {
+    fn run<I: Pos>(
+        ::nitori_driver::nitori_hetero::list_pat![planner]: View<'_, Self::Needs, I>,
+        _: (),
+    ) {
         planner.wake();
     }
 }
@@ -110,13 +117,23 @@ pub struct WakeLinkPlanners<T, P>(PhantomData<fn() -> (T, P)>);
 /// Wake the planners that use the logical link that changed.
 pub struct WakeLinkEntryPlanners<T, P>(PhantomData<fn() -> (T, P)>);
 
-type PlannersWithLink<T, P> = At<
-    HandshakeConfirmation,
-    Under<
-        HandshakeConfirmation,
-        At<Planner<T, P>, HList![OwnKey<LinkIdOf<T>>, Mut<Planner<T, P>>]>,
-    >,
->;
+impl<Lk, P, J> crate::v1::link_ceiling::driver::CeilingInputs<Lk>
+    for nitori_driver::driver::MatchedPeers<
+        '_,
+        crate::v1::link::LinkClone<Lk>,
+        super::link_path_driver::DriverLinkPathPlanner<P, J>,
+    >
+where
+    Lk: sakuya_link::Link + 'static,
+{
+    fn observe(&mut self) -> Lk::MaxDatagramSizeChanged {
+        let watch = self.local.0.max_datagram_size_changed();
+        for planner in &mut self.peers {
+            planner.wake();
+        }
+        watch
+    }
+}
 
 impl<T, P, E> Reaction<E> for WakeLinkEntryPlanners<T, P>
 where
@@ -126,13 +143,10 @@ where
     Planner<T, P>: 'static,
     E: for<'a> ReactionPoint<Payload<'a> = ()>,
 {
-    type Needs = HList![OwnKey<LinkIdOf<T>>, PlannersWithLink<T, P>];
-
-    fn run<I: Pos>(hlist_pat![link, mut planners]: View<'_, Self::Needs, I>, _: ()) {
-        for (_, hlist_pat![over, planner]) in planners.iter_mut() {
-            if over == &link {
-                planner.wake();
-            }
+    type Needs = PlannerFields<T, P>;
+    fn run<I: Pos>(planners: View<'_, Self::Needs, I>, _: ()) {
+        for planner in planners {
+            planner.wake();
         }
     }
 }
@@ -146,10 +160,10 @@ macro_rules! wake_planners_for {
             SendTypes<T, P>: HostSendStrategyTypes,
             Planner<T, P>: 'static,
         {
-            type Needs = HList![PlannersBelow<$below, T, P>];
+            type Needs = PlannerFields<T, P>;
 
-            fn run<I: Pos>(hlist_pat![mut planners]: View<'_, Self::Needs, I>, _: ()) {
-                for (_, planner) in planners.iter_mut() {
+            fn run<I: Pos>(planners: View<'_, Self::Needs, I>, _: ()) {
+                for planner in planners {
                     planner.wake();
                 }
             }
@@ -175,9 +189,11 @@ where
     SendStrategyOf<T, P>: 'static,
     Planner<T, P>: 'static,
 {
-    fn update<I: Pos>(mut needs: View<'_, Refresh<T, P>, I>) {
-        let hlist_pat![core, initial, handshake, early, one, confirmed, record] =
-            needs.take::<State<T, P>, _>();
+    fn refresh(
+        ::nitori_driver::nitori_hetero::list_pat![
+            core, initial, handshake, early, one, confirmed, record
+        ]: View<'_, State<T, P>, nitori_driver::need::EmptyPos>,
+    ) -> bool {
         let observed = ToldEvents {
             initial_keys: initial.send().is_some(),
             handshake_keys: handshake.send().is_some(),
@@ -186,38 +202,78 @@ where
             confirmed: *confirmed == HandshakeConfirmation::Confirmed,
             closed: record.is_written(),
         };
-        if core
-            .update::<SendTypes<T, P>>(observed, record.reason())
+        core.update::<SendTypes<T, P>>(observed, record.reason())
             .is_possible()
-        {
-            for (_, planner) in needs.take::<Planners<T, P>, _>().iter_mut() {
-                planner.wake();
-            }
-        }
     }
 }
 
-macro_rules! refresh_for {
+/// The root send strategy and its descendant planners for one ordered reaction.
+#[doc(hidden)]
+pub struct RefreshStrategyLoan<'a, T, P>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes + SendStrategyTypes<CloseCause = CloseCauseOf<T, P>>,
+    SendStrategyOf<T, P>: 'static,
+    Planner<T, P>: 'static,
+{
+    pub state: View<'a, State<T, P>, nitori_driver::need::EmptyPos>,
+    pub planners: Vec<&'a mut Planner<T, P>>,
+}
+
+/// Borrow the send strategy and the planners in connection tree order.
+#[doc(hidden)]
+pub struct RefreshStrategyNeeds<T, P>(PhantomData<fn() -> (T, P)>);
+
+impl<T, P> nitori_driver::need::Need for RefreshStrategyNeeds<T, P>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes + SendStrategyTypes<CloseCause = CloseCauseOf<T, P>>,
+    SendStrategyOf<T, P>: 'static,
+    Planner<T, P>: 'static,
+{
+    type View<'a, I: Pos> = RefreshStrategyLoan<'a, T, P>;
+}
+
+macro_rules! refresh_scoped {
     ($point:ty) => {
         impl<T, P> Reaction<$point> for RefreshSendStrategy<T, P>
         where
             T: Choices,
-            P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+            P: ConnectionErrorsOf + 'static,
             SendTypes<T, P>:
                 HostSendStrategyTypes + SendStrategyTypes<CloseCause = CloseCauseOf<T, P>>,
             SendStrategyOf<T, P>: 'static,
             Planner<T, P>: 'static,
         {
-            type Needs = Refresh<T, P>;
+            type Needs = RefreshStrategyNeeds<T, P>;
 
-            fn run<I: Pos>(needs: View<'_, Self::Needs, I>, _: ()) {
-                Self::update::<I>(needs);
+            fn run<I: Pos>(loan: View<'_, Self::Needs, I>, _: ()) {
+                if Self::refresh(loan.state) {
+                    for planner in loan.planners {
+                        planner.wake();
+                    }
+                }
             }
         }
     };
 }
+impl<T, P> Reaction<NodeStarted<kind::Connection<T, P>>> for RefreshSendStrategy<T, P>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes + SendStrategyTypes<CloseCause = CloseCauseOf<T, P>>,
+    SendStrategyOf<T, P>: 'static,
+    Planner<T, P>: 'static,
+{
+    type Needs = State<T, P>;
 
-refresh_for!(NodeStarted<kind::Connection<T, P>>);
-refresh_for!(SendKeysChanged);
-refresh_for!(HandshakeConfirmed);
-refresh_for!(CloseReasonWritten);
+    fn run<I: Pos>(state: View<'_, Self::Needs, I>, _: ()) {
+        // The root's start fires before any link path can be added.
+        Self::refresh(state);
+    }
+}
+refresh_scoped!(SendKeysChanged);
+refresh_scoped!(HandshakeConfirmed);
+refresh_scoped!(CloseReasonWritten);

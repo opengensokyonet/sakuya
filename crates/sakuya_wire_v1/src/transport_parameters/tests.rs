@@ -42,9 +42,11 @@ use sakuya_var_int::{
     VarInt,
     codec::{ReadVarIntFieldError, write_var_int},
 };
-use sakuya_wire::parts::HList;
+use sakuya_wire::parts::{
+    List, List0, Lookup, PartsError, Sculpt, Selection, Sum3, Sum7, ToRef, list_pat,
+};
 
-type V1 = HList![v1::Part];
+type V1 = List![v1::Part];
 type V1List = TransportParameterList<V1>;
 type ReadError = ReadTransportParametersError;
 
@@ -279,7 +281,7 @@ fn each_parameter_round_trips_alone() {
     fn check<P, I>(parameter: P, value: &[u8])
     where
         P: KeyedParameter<Space = TransportParameterSpace> + Clone + PartialEq + core::fmt::Debug,
-        TransportParameterSlots: sakuya_wire::parts::Selector<Option<P>, I>,
+        TransportParameterSlots: Lookup<Option<P>, I>,
     {
         let mut parameters = TransportParameters::<&[u8]>::new();
         assert_eq!(parameters.set(parameter.clone()), None);
@@ -446,14 +448,21 @@ fn slots_are_set_and_taken_by_type() {
     parameters.set(MaxAckDelay::new(vi(9)).unwrap());
 
     // Several slots at once, in any order, without their positions.
-    type Taken<'a> = HList![&'a Option<MaxAckDelay>, &'a Option<MaxIdleTimeout>];
-    let (taken, _rest): (Taken<'_>, _) = parameters.known.to_ref().sculpt();
-    assert_eq!(taken.head.unwrap().get(), vi(9));
-    assert_eq!(taken.tail.head.unwrap().get(), vi(7));
+    type Taken<'a> = List![&'a Option<MaxAckDelay>, &'a Option<MaxIdleTimeout>];
+    let Selection { selected, .. }: Selection<Taken<'_>, _> = parameters.known.to_ref().sculpt();
+    let list_pat![ack_delay, idle_timeout] = selected;
+    assert_eq!(ack_delay.unwrap().get(), vi(9));
+    assert_eq!(idle_timeout.unwrap().get(), vi(7));
     // All the slots of a part: here the only one.
-    let (all, rest): (TransportParameterSlots<V1>, _) = parameters.known.sculpt();
-    assert_eq!(rest, sakuya_wire::parts::HNil);
-    assert_eq!(all.get::<Option<MaxIdleTimeout>, _>().unwrap().get(), vi(7));
+    let Selection { selected, rest }: Selection<TransportParameterSlots<V1>, _> =
+        parameters.known.sculpt();
+    assert_eq!(rest, List0);
+    assert_eq!(
+        Lookup::<Option<MaxIdleTimeout>, _>::get(&selected)
+            .unwrap()
+            .get(),
+        vi(7)
+    );
 }
 
 #[test]
@@ -625,11 +634,11 @@ fn remembered_parameters_keep_only_the_remembered_slots() {
     assert_eq!(remembered, expected.known);
     // What is kept is what the server sent.
     assert_eq!(
-        remembered.get::<Option<InitialMaxData>, _>(),
+        Lookup::<Option<InitialMaxData>, _>::get(&remembered),
         &Some(InitialMaxData::new(vi(1 << 24)))
     );
     assert_eq!(
-        remembered.get::<Option<DisableActiveMigration>, _>(),
+        Lookup::<Option<DisableActiveMigration>, _>::get(&remembered),
         &Some(DisableActiveMigration)
     );
 }
@@ -882,6 +891,24 @@ fn malformed_values_name_their_parameter() {
     connection_id_parameter::<OriginalDestinationConnectionId>();
     connection_id_parameter::<InitialSourceConnectionId>();
     connection_id_parameter::<RetrySourceConnectionId>();
+
+    // The final parameter is the last alternative of the last segment.
+    let error = read(
+        &tlv(RetrySourceConnectionId::ID.get(), &[0; 21]),
+        Role::Server,
+    )
+    .unwrap_err();
+    let ReadParametersError::InvalidValue {
+        source: PartsError(Sum3::Next(Sum7::Next(Sum7::V6(source)))),
+        ..
+    } = &error
+    else {
+        panic!("{error:?}");
+    };
+    assert!(core::ptr::eq(
+        source,
+        value_error::<RetrySourceConnectionId>(&error)
+    ));
 }
 
 #[test]

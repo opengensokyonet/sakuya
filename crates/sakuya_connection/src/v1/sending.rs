@@ -143,7 +143,8 @@ mod give_up;
 pub mod give_up_driver;
 #[doc(hidden)]
 pub mod handover_driver;
-mod key_update_driver;
+#[doc(hidden)]
+pub mod key_update_driver;
 #[doc(hidden)]
 pub mod packet_plans;
 #[doc(hidden)]
@@ -169,9 +170,10 @@ use sakuya_wire_v1::frame::write::FlightClass;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use frunk_core::hlist_pat;
 use kasen_handshake::engine::CryptoLevel;
 use nitori_call::{LentAccess, LentCall, ReceiverFamily, call};
+use nitori_hetero::list::List;
+use nitori_hetero::list::list_pat;
 use sakuya_link::{EcnMarking, Link, SendAcceptance};
 use sakuya_recovery_v1::{
     congestion::{CongestionContext, CongestionController, RemovedPacket},
@@ -187,7 +189,7 @@ use sakuya_recovery_v1::{
     send_journals::{PacketSendAttempt, SendJournals},
 };
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire::parts::{CoprodInjector, HList, Selector};
+use sakuya_wire::parts::{Alternative, Lookup};
 use sakuya_wire_v1::parameters::ParametersOf;
 use sakuya_wire_v1::{
     role::Role,
@@ -352,7 +354,7 @@ pub trait LinkPathSendingCapability: ReceiverFamily {
 /// stay in what is left, where frame sources find them too: filling reads
 /// them at the start of each datagram and tells the destination connection
 /// ID strategy of a use once a datagram is sealed with content.
-pub type FillTakes<T, L> = HList![
+pub type FillTakes<T, L> = List![
     SendStrategyCore<SendStrategyOf<T, L>>,
     LinkPathPlannerOf<T, L>,
     LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
@@ -366,7 +368,7 @@ pub type FillTakes<T, L> = HList![
 /// What sending the close packet again takes out of the link path's
 /// lineage: the send strategy's core and planner, and the
 /// anti-amplification limit of the logical link.
-pub type ResendTakes<T, L> = HList![
+pub type ResendTakes<T, L> = List![
     SendStrategyCore<SendStrategyOf<T, L>>,
     SendStrategyPublisher<PublisherOf<T, L>>,
     LinkPathPlannerOf<T, L>,
@@ -375,7 +377,7 @@ pub type ResendTakes<T, L> = HList![
 
 /// What filling takes out of what is left to read only: the keys of each
 /// level, which packets are sealed with while the frame sources write.
-pub type FillReadTakes<T> = HList![
+pub type FillReadTakes<T> = List![
     InitialKeys<<T as StateMakerChoices>::Crypto>,
     HandshakeKeys<<T as StateMakerChoices>::Crypto>,
     OwnZeroRttKeysOf<T>,
@@ -405,7 +407,7 @@ pub type FillStreamsRest<'x, T, L, It, Iw> =
 /// parameters, the packet number states of the spaces, the data only this
 /// side has, which gives the token of its Initial packets, whether the
 /// handshake is confirmed, and the link path's role.
-pub type FillReads<T, L> = HList![
+pub type FillReads<T, L> = List![
     LinkClone<<T as crate::clock::ConnectionChoices>::Link>,
     LinkFacts,
     PeerTransportParameters<TransportParameterSlots<L>>,
@@ -419,7 +421,7 @@ pub type FillReads<T, L> = HList![
 /// of congestion control, the fixed state beside it, the datagram size
 /// probing policy, which sees the start of each datagram, and the ECN
 /// state, which gives each datagram its marking.
-pub type FillRecoveryTakes<T, L> = HList![
+pub type FillRecoveryTakes<T, L> = List![
     CongestionPartOf<T, L>,
     LinkPathCongestionState<InstantOf<T>>,
     PmtuOf<T, L>,
@@ -428,7 +430,7 @@ pub type FillRecoveryTakes<T, L> = HList![
 
 /// What settling takes from the link path's recovery layer, with the loss
 /// detection states of the controller's `S` and `Ls`.
-pub type SettleRecoveryTakes<T, L, S, Ls> = HList![
+pub type SettleRecoveryTakes<T, L, S, Ls> = List![
     CongestionPartOf<T, L>,
     LinkPathCongestionState<InstantOf<T>>,
     PacketNumberSpaces<LossDetectionState<InstantOf<T>, S, Ls>>,
@@ -438,7 +440,7 @@ pub type SettleRecoveryTakes<T, L, S, Ls> = HList![
 
 /// What settling reads from the link path's lineage: the link's clone, the
 /// thresholds of loss detection and the peer's transport parameters.
-pub type SettleReads<T, L> = HList![
+pub type SettleReads<T, L> = List![
     LinkClone<<T as crate::clock::ConnectionChoices>::Link>,
     LossThresholds,
     PeerTransportParameters<TransportParameterSlots<L>>,
@@ -716,7 +718,7 @@ where
             LossState = Ls,
         >,
     TransportParameterSlots<L>:
-        Selector<Option<MaxUdpPayloadSize>, Ipp> + Selector<Option<MaxAckDelay>, Ima>,
+        Lookup<Option<MaxUdpPayloadSize>, Ipp> + Lookup<Option<MaxAckDelay>, Ima>,
     for<'v, 's> <L as LineageLists<'v, T>>::LinkPath:
         Reborrow<'s, Out = <L as LineageLists<'s, T>>::LinkPath>,
     EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
@@ -742,7 +744,7 @@ where
         + GetAt<LinkPathRole<InstantOf<T>>, Idr>
         + GetAt<PathValidationOf<T>, Iva>,
     L: ConnectionErrorsOf,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ier>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ier>,
     for<'x> FillKeysRest<'x, T, L, It>: TakeEach<'x, FillReadTakes<T>, Iw>,
     for<'x> FillRest<'x, T, L, It, Iw>:
         AppendEach<<EstablishedSourceComponentsOfParts<T, L> as OptionalRefs>::Optional<'x>>,
@@ -811,10 +813,10 @@ where
         + TakeEach<'x, SettleRecoveryTakes<T, L, S, Ls>, Iq>
         + GetAt<RttOf<T, L>, Irt>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
-    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out: Selector<&'a CongestionPartOf<T, L>, Jx>
-        + Selector<&'a RttOf<T, L>, Jr>
-        + Selector<&'a PmtuOf<T, L>, Jm>
-        + Selector<&'a LinkPathEcnState<InstantOf<T>>, Je>,
+    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out: Lookup<&'a CongestionPartOf<T, L>, Jx>
+        + Lookup<&'a RttOf<T, L>, Jr>
+        + Lookup<&'a PmtuOf<T, L>, Jm>
+        + Lookup<&'a LinkPathEcnState<InstantOf<T>>, Je>,
 {
     type Link = T::Link;
     type Batch = DatagramBatchOf<T, L, S>;
@@ -856,7 +858,7 @@ where
         let now = others.now();
         // what the layer only reads is read without taking it
         let read = others.recovery_ref().map(|flat| {
-            let rtt: &&RttOf<T, L> = Selector::<_, Jr>::get(&flat);
+            let rtt: &&RttOf<T, L> = Lookup::<_, Jr>::get(&flat);
             rtt.estimate()
         });
         // woken when the layer is built
@@ -877,7 +879,7 @@ where
         // the probe timeout without backoff, and whether another link path
         // of the logical path has marked packets outstanding
         let pto = {
-            let hlist_pat![_, thresholds, peer, _] =
+            let list_pat![_, thresholds, peer, _] =
                 Lineage::read_each::<SettleReads<T, L>, Iv>(&*lineage);
             let peer_max_ack_delay =
                 peer_max_ack_delay::<L, Ima>(peer).unwrap_or(DEFAULT_MAX_ACK_DELAY);
@@ -897,7 +899,7 @@ where
                 && *other != link
             {
                 let flat = data.flat_ref();
-                let ecn: &&LinkPathEcnState<InstantOf<T>> = Selector::<_, Je>::get(&flat);
+                let ecn: &&LinkPathEcnState<InstantOf<T>> = Lookup::<_, Je>::get(&flat);
                 hold |= ecn.marked_outstanding() > 0;
             }
         });
@@ -906,7 +908,7 @@ where
         if let Ok(Some(generation)) = prepared
             && <EventsOf<T, L> as ConnectionEvents<InstantOf<T>>>::ENABLED
         {
-            let (hlist_pat![_, _, _, _, _, _, _, mut events], _) =
+            let (list_pat![_, _, _, _, _, _, _, mut events], _) =
                 Take::<FillTakes<T, L>, It>::take(lineage.reborrow());
             if let Some(events) = events.active::<InstantOf<T>>() {
                 // only the sending half moves; the receiving half follows
@@ -948,7 +950,7 @@ where
                 let mut established =
                     EstablishedSourceComponentsOfParts::<T, L>::spread(established);
                 let (
-                    hlist_pat![
+                    list_pat![
                         mut core,
                         mut planner,
                         mut registrar,
@@ -960,7 +962,7 @@ where
                     ],
                     rest,
                 ) = Take::<FillTakes<T, L>, It>::take(lineage.reborrow());
-                let (hlist_pat![initial_keys, handshake_keys, zero_rtt_keys, one_rtt_keys], rest) =
+                let (list_pat![initial_keys, handshake_keys, zero_rtt_keys, one_rtt_keys], rest) =
                     rest.take_read::<FillReadTakes<T>, Iw>();
                 let mut rest = rest.append_optionals::<EstablishedSourceComponentsOfParts<T, L>>(
                     EstablishedSourceComponentsOfParts::<T, L>::reborrow(&mut established),
@@ -1002,7 +1004,7 @@ where
                 }
                 match read {
                     Some(estimate) => others.with_own_recovery::<FillRecoveryTakes<T, L>, Ik, _>(
-                        |hlist_pat![mut part, mut state, mut pmtu, mut ecn], others| {
+                        |list_pat![mut part, mut state, mut pmtu, mut ecn], others| {
                             lend_congestion::<T, L, B, Jx, Jr, _>(
                                 &mut *factory,
                                 &mut *part,
@@ -1057,7 +1059,7 @@ where
                 lineage.publish(discarded);
             }
             if <EventsOf<T, L> as ConnectionEvents<InstantOf<T>>>::ENABLED {
-                let (hlist_pat![_, _, _, _, _, _, _, mut events], _) =
+                let (list_pat![_, _, _, _, _, _, _, mut events], _) =
                     Take::<FillTakes<T, L>, It>::take(lineage.reborrow());
                 if let Some(events) = events.active::<InstantOf<T>>() {
                     for sender in [Role::Client, Role::Server] {
@@ -1098,7 +1100,7 @@ where
                 .is_some();
             let zero_rtt = {
                 let (_, rest) = Take::<FillTakes<T, L>, It>::take(lineage.reborrow());
-                let (hlist_pat![_, _, zero_rtt_keys, _], _) =
+                let (list_pat![_, _, zero_rtt_keys, _], _) =
                     rest.take_read::<FillReadTakes<T>, Iw>();
                 <T::Side as StateSide>::zero_rtt_send_keys(zero_rtt_keys).is_some()
             };
@@ -1144,7 +1146,7 @@ where
                     *lineage.get_mut::<DatagramAcceptance, Ida>() = DatagramAcceptance::Accepted;
                 }
                 let rejected = {
-                    let hlist_pat![_, _, _, rejection] =
+                    let list_pat![_, _, _, rejection] =
                         Lineage::read_each::<SettleReads<T, L>, Iv>(&*lineage);
                     rejection.is_rejected()
                 };
@@ -1300,7 +1302,7 @@ where
     A: CongestionController<InstantOf<T>, SentState = S>
         + Pacer<InstantOf<T>>
         + EcnPolicy<InstantOf<T>>,
-    TransportParameterSlots<L>: Selector<Option<MaxUdpPayloadSize>, Ipp>,
+    TransportParameterSlots<L>: Lookup<Option<MaxUdpPayloadSize>, Ipp>,
     V: ReadEach<FillReads<T, L>, Ir>
         + GetAt<ConnectionIdsOf<T>, Ici>
         + GetAt<PendingPmtuProbe, Ipm>
@@ -1389,7 +1391,7 @@ where
         cx: &mut Context<'_>,
     ) -> DatagramEnd {
         let role = <T::Side as CommonSide>::ROLE;
-        let hlist_pat![
+        let list_pat![
             link,
             facts,
             peer,
@@ -1906,11 +1908,11 @@ where
         GetAt<LinkFacts, Ilf> + TakeEach<'x, ResendTakes<T, L>, Irs>,
 {
     let validation = lineage.get::<LinkFacts, Ilf>().validation;
-    let (hlist_pat![mut core, mut publisher, mut planner, mut amplification], _) =
+    let (list_pat![mut core, mut publisher, mut planner, mut amplification], _) =
         Take::<ResendTakes<T, L>, Irs>::take(lineage.reborrow());
     let mut charged = false;
     let ready = fill_close_copies::<T, L, S>(
-        frunk_core::hlist![&mut core, &mut publisher, &mut planner],
+        nitori_hetero::list::list![&mut core, &mut publisher, &mut planner],
         &datagram,
         facts,
         batch,
@@ -1957,7 +1959,7 @@ where
     T: Choices,
     L: LineagePartList<T> + FeedbackSummariesOf + ParametersOf<TransportParameterSpace>,
     B: CallBundle,
-    TransportParameterSlots<L>: Selector<Option<MaxAckDelay>, Ima>,
+    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, Ima>,
     for<'x> <L as LineageLists<'x, T>>::LinkPath: GetAt<SendJournalsOf<T, L>, Ij>
         + ReadEach<SettleReads<T, L>, Iv>
         + GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, Io>
@@ -1971,7 +1973,7 @@ where
         .get::<SendJournalsOf<T, L>, Ij>()
         .application_data
         .next_packet_number();
-    let hlist_pat![_, thresholds, peer, _] = (*lineage).read_each::<SettleReads<T, L>, Iv>();
+    let list_pat![_, thresholds, peer, _] = (*lineage).read_each::<SettleReads<T, L>, Iv>();
     let peer_max_ack_delay = peer_max_ack_delay::<L, Ima>(peer).unwrap_or(DEFAULT_MAX_ACK_DELAY);
     let granularity = thresholds.granularity();
     prepare_one_rtt_packets::<T::Crypto, _, _, _, Io, Iu, Ihc, Ikp>(lineage, next, now, || {
@@ -2119,7 +2121,7 @@ where
     let mut journals = lineage.get_mut::<SendJournalsOf<T, L>, Ij>();
     let mut accepted = None;
     others.with_own_recovery::<SettleRecoveryTakes<T, L, S, Ls>, Iq, _>(
-        |hlist_pat![_, _, mut detections, _, mut ecn], _| {
+        |list_pat![_, _, mut detections, _, mut ecn], _| {
             if let Some(datagrams) = datagrams.take() {
                 accepted = Some(accept_records(
                     &mut journals,
@@ -2194,7 +2196,7 @@ fn give_up<'v, T, L, B, S, Ls, Ij, If, Iv, Iq, Hf, Ist, Ipp, Ima, Jx, Jr, Jm>(
             LossState = Ls,
         >,
     TransportParameterSlots<L>:
-        Selector<Option<MaxUdpPayloadSize>, Ipp> + Selector<Option<MaxAckDelay>, Ima>,
+        Lookup<Option<MaxUdpPayloadSize>, Ipp> + Lookup<Option<MaxAckDelay>, Ima>,
     for<'x> <L as LineageLists<'x, T>>::LinkPath: GetAt<SendJournalsOf<T, L>, Ij>
         + GetAt<RecoveryFactoryOf<T, L>, If>
         + ReadEach<SettleReads<T, L>, Iv>,
@@ -2210,18 +2212,18 @@ fn give_up<'v, T, L, B, S, Ls, Ij, If, Iv, Iq, Hf, Ist, Ipp, Ima, Jx, Jr, Jm>(
     for<'x> <NodeData<T, L, layer::Recovery> as FlatMut<'x>>::Out:
         TakeEach<'x, SettleRecoveryTakes<T, L, S, Ls>, Iq>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
-    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out: Selector<&'a CongestionPartOf<T, L>, Jx>
-        + Selector<&'a RttOf<T, L>, Jr>
-        + Selector<&'a PmtuOf<T, L>, Jm>,
+    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out: Lookup<&'a CongestionPartOf<T, L>, Jx>
+        + Lookup<&'a RttOf<T, L>, Jr>
+        + Lookup<&'a PmtuOf<T, L>, Jm>,
 {
     let now = others.now();
-    let hlist_pat![_, thresholds, peer, rejection] =
+    let list_pat![_, thresholds, peer, rejection] =
         Lineage::read_each::<SettleReads<T, L>, Iv>(&*lineage);
     let rejected = rejection.is_rejected();
     let granularity = thresholds.granularity();
     let peer_max_ack_delay = peer_max_ack_delay::<L, Ima>(peer).unwrap_or(DEFAULT_MAX_ACK_DELAY);
     let estimate = others.recovery_ref().map(|flat| {
-        let rtt: &&RttOf<T, L> = Selector::<_, Jr>::get(&flat);
+        let rtt: &&RttOf<T, L> = Lookup::<_, Jr>::get(&flat);
         rtt.estimate()
     });
     // as long as a packet declared lost is kept (RFC 9002 §6.1); a link
@@ -2259,7 +2261,7 @@ fn give_up<'v, T, L, B, S, Ls, Ij, If, Iv, Iq, Hf, Ist, Ipp, Ima, Jx, Jr, Jm>(
     *lineage.get_mut::<SendJournalsOf<T, L>, Ij>() = journals;
     if !unaccepted.unsent_probes.is_empty() {
         others.with_own_recovery::<SettleRecoveryTakes<T, L, S, Ls>, Iq, _>(
-            |hlist_pat![_, mut state, _, mut pmtu, _], _| {
+            |list_pat![_, mut state, _, mut pmtu, _], _| {
                 for size in unaccepted.unsent_probes {
                     state.on_pmtu_probe_settled();
                     pmtu.on_probe_failed(size, PmtuProbeFailure::Unsent, now);
@@ -2296,34 +2298,34 @@ fn remove_without_signal<'v, T, L, B, S, Ls, If, Iv, Iq, Ipp, Jx, Jr, Jm>(
             SentState = S,
             LossState = Ls,
         >,
-    TransportParameterSlots<L>: Selector<Option<MaxUdpPayloadSize>, Ipp>,
+    TransportParameterSlots<L>: Lookup<Option<MaxUdpPayloadSize>, Ipp>,
     for<'x> <L as LineageLists<'x, T>>::LinkPath:
         GetAt<RecoveryFactoryOf<T, L>, If> + ReadEach<SettleReads<T, L>, Iv>,
     for<'x> NodeData<T, L, layer::Recovery>: FlatMut<'x>,
     for<'x> <NodeData<T, L, layer::Recovery> as FlatMut<'x>>::Out:
         TakeEach<'x, SettleRecoveryTakes<T, L, S, Ls>, Iq>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
-    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out: Selector<&'a CongestionPartOf<T, L>, Jx>
-        + Selector<&'a RttOf<T, L>, Jr>
-        + Selector<&'a PmtuOf<T, L>, Jm>,
+    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out: Lookup<&'a CongestionPartOf<T, L>, Jx>
+        + Lookup<&'a RttOf<T, L>, Jr>
+        + Lookup<&'a PmtuOf<T, L>, Jm>,
 {
     if removed.is_empty() {
         return;
     }
     let now = others.now();
-    let hlist_pat![link, _, peer, _] = Lineage::read_each::<SettleReads<T, L>, Iv>(&*lineage);
+    let list_pat![link, _, peer, _] = Lineage::read_each::<SettleReads<T, L>, Iv>(&*lineage);
     let link_ceiling = link.0.max_datagram_size().ok();
     let peer_max_udp_payload = peer_max_udp_payload_size::<L, Ipp>(peer);
     let Some((estimate, conclusion)) = others.recovery_ref().map(|flat| {
-        let rtt: &&RttOf<T, L> = Selector::<_, Jr>::get(&flat);
-        let pmtu: &&PmtuOf<T, L> = Selector::<_, Jm>::get(&flat);
+        let rtt: &&RttOf<T, L> = Lookup::<_, Jr>::get(&flat);
+        let pmtu: &&PmtuOf<T, L> = Lookup::<_, Jm>::get(&flat);
         (rtt.estimate(), pmtu.conclusion())
     }) else {
         return;
     };
     let mut factory = lineage.get_mut::<RecoveryFactoryOf<T, L>, If>();
     let removed_any = others.with_own_recovery::<SettleRecoveryTakes<T, L, S, Ls>, Iq, _>(
-        |hlist_pat![mut part, mut state, _, _, _], others| {
+        |list_pat![mut part, mut state, _, _, _], others| {
             for packet in &removed {
                 state.remove_in_flight(packet.bytes);
             }
@@ -2525,7 +2527,7 @@ where
             LossState = Ls,
         >,
     TransportParameterSlots<L>:
-        Selector<Option<MaxUdpPayloadSize>, Ipp> + Selector<Option<MaxAckDelay>, Ima>,
+        Lookup<Option<MaxUdpPayloadSize>, Ipp> + Lookup<Option<MaxAckDelay>, Ima>,
     for<'v, 's> <L as LineageLists<'v, T>>::LinkPath:
         Reborrow<'s, Out = <L as LineageLists<'s, T>>::LinkPath>,
     EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
@@ -2551,7 +2553,7 @@ where
         + GetAt<LinkPathRole<InstantOf<T>>, Idr>
         + GetAt<PathValidationOf<T>, Iva>,
     L: ConnectionErrorsOf,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ier>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ier>,
     for<'x> FillKeysRest<'x, T, L, It>: TakeEach<'x, FillReadTakes<T>, Iw>,
     for<'x> FillRest<'x, T, L, It, Iw>:
         AppendEach<<EstablishedSourceComponentsOfParts<T, L> as OptionalRefs>::Optional<'x>>,
@@ -2620,10 +2622,10 @@ where
         + TakeEach<'x, SettleRecoveryTakes<T, L, S, Ls>, Iq>
         + GetAt<RttOf<T, L>, Irt>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
-    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out: Selector<&'a CongestionPartOf<T, L>, Jx>
-        + Selector<&'a RttOf<T, L>, Jr>
-        + Selector<&'a PmtuOf<T, L>, Jm>
-        + Selector<&'a LinkPathEcnState<InstantOf<T>>, Je>,
+    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out: Lookup<&'a CongestionPartOf<T, L>, Jx>
+        + Lookup<&'a RttOf<T, L>, Jr>
+        + Lookup<&'a PmtuOf<T, L>, Jm>
+        + Lookup<&'a LinkPathEcnState<InstantOf<T>>, Je>,
     Positions<
         Is,
         It,

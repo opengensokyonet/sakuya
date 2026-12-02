@@ -1,12 +1,12 @@
 //! Build the passive state read by link-path frame sources and dispatch.
 
-use frunk_core::hlist::HNil;
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{Pos, View},
     react::ReactionPoint,
 };
+use nitori_hetero::list::List0;
 
 use crate::{clock::InstantOf, kind, part::DriverPart, share::LogicalPathKeys};
 
@@ -55,7 +55,7 @@ macro_rules! passive_link_path_state {
                 _: &mut kind::LinkPathStart<T::Link, InstantOf<T>>,
                 _: &DriverConnectionArgs<T, P>,
                 _: &ArgsOf<L>,
-                _: View<'_, HNil, I>,
+                _: View<'_, List0, I>,
             ) -> Self {
                 Self::default()
             }

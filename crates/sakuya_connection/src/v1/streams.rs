@@ -65,7 +65,7 @@ use sakuya_stream_v1::{
     },
     stream_id_ledger::{ReceivingPartFrameError, SendingPartFrameError},
 };
-use sakuya_wire::parts::Selector;
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::parameters::ParametersOf;
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
@@ -970,31 +970,28 @@ pub trait FlowControlParameterSlots<Is> {
 
 impl<S, Id, Ibl, Ibr, Iu, Isb, Isu> FlowControlParameterSlots<(Id, Ibl, Ibr, Iu, Isb, Isu)> for S
 where
-    S: Selector<Option<InitialMaxData>, Id>
-        + Selector<Option<InitialMaxStreamDataBidiLocal>, Ibl>
-        + Selector<Option<InitialMaxStreamDataBidiRemote>, Ibr>
-        + Selector<Option<InitialMaxStreamDataUni>, Iu>
-        + Selector<Option<InitialMaxStreamsBidi>, Isb>
-        + Selector<Option<InitialMaxStreamsUni>, Isu>,
+    S: Lookup<Option<InitialMaxData>, Id>
+        + Lookup<Option<InitialMaxStreamDataBidiLocal>, Ibl>
+        + Lookup<Option<InitialMaxStreamDataBidiRemote>, Ibr>
+        + Lookup<Option<InitialMaxStreamDataUni>, Iu>
+        + Lookup<Option<InitialMaxStreamsBidi>, Isb>
+        + Lookup<Option<InitialMaxStreamsUni>, Isu>,
 {
     fn flow_control_parameters(&self) -> FlowControlParameters {
         FlowControlParameters {
-            initial_max_data: Selector::<Option<InitialMaxData>, Id>::get(self).unwrap_or_default(),
-            initial_max_stream_data_bidi_local: Selector::<
-                Option<InitialMaxStreamDataBidiLocal>,
-                Ibl,
-            >::get(self)
-            .unwrap_or_default(),
-            initial_max_stream_data_bidi_remote: Selector::<
+            initial_max_data: Lookup::<Option<InitialMaxData>, Id>::get(self).unwrap_or_default(),
+            initial_max_stream_data_bidi_local:
+                Lookup::<Option<InitialMaxStreamDataBidiLocal>, Ibl>::get(self).unwrap_or_default(),
+            initial_max_stream_data_bidi_remote: Lookup::<
                 Option<InitialMaxStreamDataBidiRemote>,
                 Ibr,
             >::get(self)
             .unwrap_or_default(),
-            initial_max_stream_data_uni: Selector::<Option<InitialMaxStreamDataUni>, Iu>::get(self)
+            initial_max_stream_data_uni: Lookup::<Option<InitialMaxStreamDataUni>, Iu>::get(self)
                 .unwrap_or_default(),
-            initial_max_streams_bidi: Selector::<Option<InitialMaxStreamsBidi>, Isb>::get(self)
+            initial_max_streams_bidi: Lookup::<Option<InitialMaxStreamsBidi>, Isb>::get(self)
                 .unwrap_or_default(),
-            initial_max_streams_uni: Selector::<Option<InitialMaxStreamsUni>, Isu>::get(self)
+            initial_max_streams_uni: Lookup::<Option<InitialMaxStreamsUni>, Isu>::get(self)
                 .unwrap_or_default(),
         }
     }
@@ -1300,7 +1297,7 @@ where
 /// What the stream set takes from its layer's lineage to hear of the
 /// peer's transport parameters: itself, and the send strategy's publisher
 /// it is lent.
-type SetAndPublisher<X, T, L> = frunk_core::HList![X, SendStrategyPublisher<PublisherOf<T, L>>];
+type SetAndPublisher<X, T, L> = nitori_hetero::List![X, SendStrategyPublisher<PublisherOf<T, L>>];
 
 /// The stream set has no deadline: the dispatch of frames and the
 /// application change it. It subscribes to the peer's transport parameters
@@ -1353,7 +1350,7 @@ where
     for<'v> <L as LineageLists<'v, T>>::Established: GetAt<X, Is>
         + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>
         + GetAt<PeerTransportParameters<TransportParameterSlots<L>>, Ip>
-        + TakeEach<'v, SetAndPublisher<X, T, L>, frunk_core::HList![Is, In]>,
+        + TakeEach<'v, SetAndPublisher<X, T, L>, nitori_hetero::List![Is, In]>,
 {
     fn subscribes(out: &mut EventSubscriptions) {
         out.add::<PeerTransportParametersKnown>();
@@ -1374,8 +1371,8 @@ where
                     <StreamResetsOfParts<L> as PeerResetSupportFrom<TransportParameterSlots<L>, Jr>>::peer_reset_support(known),
                 )
             })?;
-        let (frunk_core::hlist_pat![mut set, mut publisher], mut rest) =
-            Take::<SetAndPublisher<X, T, L>, frunk_core::HList![Is, In]>::take(lineage);
+        let (nitori_hetero::list::list_pat![mut set, mut publisher], mut rest) =
+            Take::<SetAndPublisher<X, T, L>, nitori_hetero::List![Is, In]>::take(lineage);
         set.peer_transport_parameters_known::<Ij, _>(
             publisher.publisher_mut(),
             granted,

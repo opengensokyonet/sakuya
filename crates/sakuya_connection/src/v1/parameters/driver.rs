@@ -1,12 +1,12 @@
 //! Construct each part's local transport parameters and resumption policy.
 
-use frunk_core::hlist::HNil;
 use nitori_driver::{
     component::{ArgsOf, Component, PartList},
     id::Numbered,
     need::{Pos, View},
     react::ReactionPoint,
 };
+use nitori_hetero::list::List0;
 use sakuya_wire_v1::{
     parameters::{ParametersOf, ParametersPart},
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},
@@ -164,7 +164,7 @@ where
         _: &mut ConnectionStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, HNil, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         Self::NotYet
     }

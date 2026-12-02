@@ -8,30 +8,36 @@ description = "What sakuya's tests and test programs share: test certificates, a
 
 [features]
 connection-driver = [
-    "dep:frunk_core",
+    "handshake-state",
     "dep:nitori_call",
     "dep:nitori_driver",
     "dep:nitori_driver_timer",
-    "dep:sakuya_connection",
+    "dep:nitori_io",
+    "sakuya_connection/test-util",
     "dep:sakuya_datagram_routing_v1",
     "dep:sakuya_packet_protection_ring",
-    "dep:sakuya_recovery_v1",
-    "dep:sakuya_stream_v1",
+    "dep:sakuya_stream_sets",
     "dep:sakuya_var_int",
     "dep:sakuya_wire",
-    "dep:sakuya_wire_v1",
     "nitori_sync/std",
+]
+handshake-state = [
+    "dep:sakuya_connection",
+    "dep:sakuya_recovery_v1",
+    "dep:sakuya_stream_v1",
+    "dep:sakuya_wire_v1",
 ]
 
 [dependencies]
-frunk_core = { workspace = true, optional = true }
 nitori_call = { workspace = true, optional = true, features = ["std"] }
 nitori_driver = { workspace = true, optional = true }
 nitori_driver_timer = { workspace = true, optional = true }
+nitori_io = { workspace = true, optional = true, features = ["std"] }
 sakuya_connection = { workspace = true, optional = true }
 sakuya_datagram_routing_v1 = { workspace = true, optional = true }
 sakuya_packet_protection_ring = { workspace = true, optional = true }
 sakuya_recovery_v1 = { workspace = true, optional = true }
+sakuya_stream_sets = { workspace = true, optional = true }
 sakuya_stream_v1 = { workspace = true, optional = true }
 sakuya_var_int = { workspace = true, optional = true }
 sakuya_wire = { workspace = true, optional = true }
@@ -49,7 +55,6 @@ time.workspace = true
 
 [dev-dependencies]
 bytes.workspace = true
-frunk_core.workspace = true
 futures-util.workspace = true
 nitori_io = { workspace = true, features = ["std"] }
 nitori_sync = { workspace = true, features = ["std"] }

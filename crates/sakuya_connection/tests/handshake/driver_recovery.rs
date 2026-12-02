@@ -1,14 +1,9 @@
 //! Build both recovery layers through the actual version 1 shares.
 use std::{cell::RefCell, fmt::Debug, rc::Rc, time::Duration};
 
-use frunk_core::{HList, hlist, hlist::HNil, hlist_pat};
 use kasen_handshake::message::MessageLimits;
-use nitori_driver::{
-    driver::Driver,
-    need::{Cap, Mut, Plus, Requests},
-    request::NodeRequest,
-    structure::KeyAddress,
-};
+use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
+use nitori_hetero::list;
 use sakuya_connection::{
     clock::ConnectionChoices,
     kind::{
@@ -17,7 +12,7 @@ use sakuya_connection::{
     },
     layer::NodeKey,
     part::DriverPartsOf,
-    role::{LinkPathRole, LinkPathRoleChanged},
+    role::LinkPathRole,
     share::SoleLogicalPath,
     v1::{
         self, MakerChoices,
@@ -243,14 +238,104 @@ impl StateHostChoices<RecordingChoices> for RecordingChoices {
     type MigrationPolicy = common::TestMigrationPolicy;
 }
 
-type ProtocolParts = HList![v1::Part];
+type ProtocolParts = sakuya_wire::parts::List![v1::Part];
 type Root = Connection<RecordingChoices, ProtocolParts>;
 type Path = LogicalPath<RecordingChoices, ProtocolParts>;
 type LinkNode = LinkPath<RecordingChoices, ProtocolParts>;
 type RecoveryNode = Recovery<RecordingChoices, ProtocolParts>;
 type DriverParts = DriverPartsOf<RecordingChoices, ProtocolParts, DriverChoices>;
 struct DriverChoices;
-nitori_driver::composition!(impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority);
+
+macro_rules! recovery_operations {
+    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty)) => {
+        $($callback)+! {
+            $($state)* => [
+                scoped [BorrowTestLinkRole] [&'a mut LinkPathRole<Duration>] on [LinkNode] {
+                    |root, at, context| {
+                        Some(<$q as nitori_driver::driver::OperationView<LinkNode>>::view(root, at, context)?.role)
+                    }
+                }
+                scoped set_link_role [SetLinkRole] [SetLinkRoleLoan<'a>] on [LinkNode] {
+                    phases { role => [BorrowTestLinkRole], changed => [FireLinkPathRoleChanged] }
+                }
+                scoped [BorrowTestInitialKeys] [&'a mut v1::keys::InitialKeys<RingBackend>] on [Root] {
+                    |root, at, context| {
+                        Some(<$q as nitori_driver::driver::OperationView<Root>>::view(root, at, context)?.initial_keys)
+                    }
+                }
+                scoped discard_initial_keys [DiscardInitialKeys] [DiscardInitialKeysLoan<'a>] on [Root] {
+                    phases { keys => [BorrowTestInitialKeys], discarded => [FireInitialKeysDiscarded] }
+                }
+                scoped peer_parameters_known [PeerParametersKnown] [PeerParametersKnownLoan<'a>] on [Root] {
+                    phases { notify => [FirePeerTransportParametersKnown] }
+                }
+                scoped receive_ack [ReceiveAck] [ReceiveAckLoan<'a>] on [Path] {
+                    phases { run => [AckOperation] }
+                }
+                scoped receive_path_validation [ReceivePathValidation] [ReceivePathValidationLoan<'a>] on [Path] {
+                    phases { run => [ReceivePathValidationFrames] }
+                }
+                scoped request_link_path [TestLinkAdmission] [TestLinkAdmissionLoan<'a>] on [Path] {
+                    phases { run => [AdmitReceiveLink] }
+                }
+                scoped evaluate_datagram [TestDatagramConditions] [TestDatagramConditionsLoan<'a>] on [LinkNode] {
+                    phases { run => [LinkPathSendWork] }
+                }
+                scoped [BorrowEarlyDataSeed] [
+                    (&'a mut v1::keys::ZeroRttReceiving<RingBackend, Duration>, &'a mut v1::idle::IdleTimeout<Duration>)
+                ] on [Root] {
+                    |root, at, context| {
+                        let view = <$q as nitori_driver::driver::OperationView<Root>>::view(root, at, context)?;
+                        Some((view.own_zero_rtt_keys, view.idle_timeout))
+                    }
+                }
+                scoped seed_early_data [SeedEarlyData] [SeedEarlyDataLoan<'a>] on [Root] {
+                    phases { fields => [BorrowEarlyDataSeed], installed => [FireZeroRttKeysInstalled] }
+                }
+                scoped begin_zero_rtt_retirement [RetireTestEarlyKeys] [
+                    nitori_driver::need::View<'a,
+                        v1::keys::BeginZeroRttRetirement<RecordingChoices, ProtocolParts>,
+                        nitori_driver::need::EmptyPos,
+                    >
+                ] on [Root] {
+                    |root, _at, context| {
+                        let root = root.into_parts();
+                        use nitori_driver::{
+                            driver::{child_storage_ref, root_context, waker_source},
+                            };
+                        use nitori_hetero::list_pat;
+                        let source = waker_source(&root);
+                        let list_pat![_, _, paths] = root.children.into_read();
+                        let rtts = paths.iter().flat_map(|(_, path)| {
+                            child_storage_ref::<Path, LinkNode, _, _>(path).iter().flat_map(|(_, link)| {
+                                child_storage_ref::<LinkNode, RecoveryNode, _, _>(link).as_ref().into_iter()
+                                    .map(|recovery| &recovery.data.rtt)
+                            })
+                        }).collect();
+                        let data = root.data;
+                        let waker = source.component(&data.own_zero_rtt_keys);
+                        Some(list![
+                            &mut data.own_zero_rtt_keys, &data.recovery_thresholds,
+                            &data.recovery_peer_limits, &data.idle_timeout, rtts,
+                            &mut data.timers, waker, root_context::<$q>(context).clock,
+                        ])
+                    }
+                }
+            ]
+        }
+    };
+}
+crate::native_composition::native_composition! {
+    mod views for DriverChoices, RecordingChoices, ProtocolParts, DriverParts;
+    shares []
+    operations {
+        [crate::native_composition::path_requests](DriverChoices),
+        [recovery_operations](DriverChoices),
+    }
+}
+use views::RootView;
+#[cfg(feature = "test-util")]
+use views::{LinkEntryView, LinkPathView, LogicalPathView, RecoveryView};
 
 #[test]
 fn one_connection_factory_creates_recovery_once_for_each_link_path() {
@@ -271,8 +356,8 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
     let (start, args) = args.into_driver_inputs();
     let mut driver = Driver::<DriverChoices>::new(
         TestClock,
-        hlist![start],
-        hlist![args, ()],
+        list![start],
+        list![args, ()],
         ConnectionPriority::Normal,
     );
     assert_eq!(events.borrow().as_slice(), &[FactoryEvent::Constructed]);
@@ -280,40 +365,41 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
     let first = link();
     let second = link();
     driver
-        .operate::<Root, HList![Requests<NodeRequest<Root, Root>>], _, _, _>(
-            &KeyAddress::here(),
-            |hlist_pat![requests]| {
+        .operate(&KeyAddress::here(), |RootView { requests, .. }| {
+            requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+            ));
+            for (link, role) in [
+                (&first, LinkPathRole::Settling(ms(100))),
+                (&second, LinkPathRole::Active),
+            ] {
                 requests.push(NodeRequest::new(
                     KeyAddress::here(),
-                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-                ));
-                for (link, role) in [
-                    (&first, LinkPathRole::Settling(ms(100))),
-                    (&second, LinkPathRole::Active),
-                ] {
-                    requests.push(NodeRequest::new(
-                        KeyAddress::here(),
-                        ConnectionRequest::AddLinkPath {
-                            path: SoleLogicalPath,
-                            link: link.clone(),
-                            start: LinkPathStart {
-                                link: Some(TestLink(link.clone())),
-                                role,
-                                peer_switched_local_id: false,
-                            },
+                    ConnectionRequest::AddLinkPath {
+                        path: SoleLogicalPath,
+                        link: link.clone(),
+                        start: LinkPathStart {
+                            link: Some(TestLink(link.clone())),
+                            role,
+                            peer_switched_local_id: false,
                         },
-                    ));
-                }
-            },
-        )
+                    },
+                ));
+            }
+        })
         .unwrap()
         .unwrap();
     assert_eq!(events.borrow().as_slice(), &[FactoryEvent::Constructed]);
 
     driver
-        .operate::<Root, HList![Requests<NodeRequest<Root, LinkNode>>], _, _, _>(
+        .operate_named()
+        .path_requests(
             &KeyAddress::here(),
-            |hlist_pat![requests]| {
+            |crate::native_composition::PathRequestsLoan {
+                 link_requests: requests,
+                 ..
+             }| {
                 for (link, initial_rtt) in [
                     (&first, None),
                     (&first, Some(ms(97))),
@@ -355,10 +441,7 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
                 KeyAddress::<LinkNode, LinkNode>::child::<RecoveryNode, _>(()),
             ),
         );
-        assert_eq!(
-            driver.operate::<RecoveryNode, HNil, _, _, _>(&recovery, |_| ()),
-            Ok(Some(())),
-        );
+        assert_eq!(driver.operate(&recovery, |_| ()), Ok(Some(())),);
     }
     let outer = Outer::new();
     assert!(outer.poll(&mut driver).is_pending());
@@ -380,9 +463,13 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
         KeyAddress::<Path, Path>::child::<LinkNode, _>(first),
     );
     driver
-        .operate::<Root, HList![Requests<NodeRequest<Root, LinkNode>>], _, _, _>(
+        .operate_named()
+        .path_requests(
             &KeyAddress::here(),
-            |hlist_pat![requests]| {
+            |crate::native_composition::PathRequestsLoan {
+                 link_requests: requests,
+                 ..
+             }| {
                 requests.push(NodeRequest::new(
                     first_path.clone(),
                     LinkPathRequest::EndRecovery,
@@ -403,55 +490,38 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
         })
         .collect();
     assert_eq!(expiries, [(second, ms(40))]);
-    assert_eq!(
-        driver.operate::<LinkNode, HNil, _, _, _>(&first_path, |_| ()),
-        Ok(Some(()))
-    );
+    assert_eq!(driver.operate(&first_path, |_| ()), Ok(Some(())));
 
-    type UpdateRole = Plus<HList![Mut<LinkPathRole<Duration>>, Cap<LinkPathRoleChanged>]>;
     driver
-        .operate::<LinkNode, UpdateRole, _, _, _>(&first_path, |mut needs| {
-            *needs.take::<Mut<LinkPathRole<Duration>>, _>() = LinkPathRole::Settling(ms(120));
-            needs.take::<Cap<LinkPathRoleChanged>, _>().fire(());
+        .operate_named()
+        .set_link_role(&first_path, |mut phases| {
+            phases
+                .role(|role| *role = LinkPathRole::Settling(ms(120)))
+                .unwrap();
+            phases
+                .changed(|mut firing| firing.fire(()))
+                .flatten()
+                .unwrap();
         })
         .unwrap()
         .unwrap();
 
     advance_to(ms(100));
     assert!(outer.poll(&mut driver).is_pending());
-    assert_eq!(
-        driver.operate::<LinkNode, HNil, _, _, _>(&first_path, |_| ()),
-        Ok(Some(()))
-    );
+    assert_eq!(driver.operate(&first_path, |_| ()), Ok(Some(())));
     advance_to(ms(120));
     assert!(outer.poll(&mut driver).is_pending());
-    assert_eq!(
-        driver.operate::<LinkNode, HNil, _, _, _>(&first_path, |_| ()),
-        Ok(None)
-    );
+    assert_eq!(driver.operate(&first_path, |_| ()), Ok(None));
 }
 
 #[cfg(feature = "test-util")]
 #[test]
 fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge() {
     use PacketNumberSpaceKind::{ApplicationData, Handshake, Initial as InitialSpace};
-    use nitori_driver::need::Ref;
-    use sakuya_connection::v1::{
-        component_events::{KeysDiscarded, level::Initial},
-        keys::InitialKeys,
-        loss_detection::RecoveryLossDetection,
-        pto::ProbeTimeout,
-        recovery::LinkPathCongestionState,
-        spaces::PacketNumbers,
-    };
     use sakuya_recovery_v1::{
         loss_detection::InFlightCharge, packet_number_space::PacketNumberSpaceKind,
     };
     use sakuya_wire_v1::packet_number::PacketNumber;
-
-    type Losses = RecoveryLossDetection<RecordingChoices, ProtocolParts>;
-    type Congestion = LinkPathCongestionState<Duration>;
-    type Pto = ProbeTimeout<Duration>;
 
     common::reset_links();
     advance_to(ms(0));
@@ -469,8 +539,8 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
     .into_driver_inputs();
     let mut driver = Driver::<DriverChoices>::new(
         TestClock,
-        hlist![start],
-        hlist![args, ()],
+        list![start],
+        list![args, ()],
         ConnectionPriority::Normal,
     );
 
@@ -487,76 +557,98 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
             KeyAddress::<LinkNode, LinkNode>::child::<RecoveryNode, _>(()),
         ),
     );
-    type Add = HList![
-        Requests<NodeRequest<Root, Root>>,
-        Requests<NodeRequest<Root, LinkNode>>
-    ];
     driver
-        .operate::<Root, Add, _, _, _>(&KeyAddress::here(), |hlist_pat![root, link_requests]| {
-            root.push(NodeRequest::new(
-                KeyAddress::here(),
-                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-            ));
-            root.push(NodeRequest::new(
-                KeyAddress::here(),
-                ConnectionRequest::AddLinkPath {
-                    path: SoleLogicalPath,
-                    link: link.clone(),
-                    start: LinkPathStart {
-                        link: Some(TestLink(link)),
-                        role: LinkPathRole::Active,
-                        peer_switched_local_id: false,
+        .operate_named()
+        .path_requests(
+            &KeyAddress::here(),
+            |crate::native_composition::PathRequestsLoan {
+                 root_requests: root,
+                 link_requests,
+                 ..
+             }| {
+                root.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                ));
+                root.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AddLinkPath {
+                        path: SoleLogicalPath,
+                        link: link.clone(),
+                        start: LinkPathStart {
+                            link: Some(TestLink(link)),
+                            role: LinkPathRole::Active,
+                            peer_switched_local_id: false,
+                        },
                     },
-                },
-            ));
-            link_requests.push(NodeRequest::new(
-                link_path,
-                LinkPathRequest::AddRecovery(RecoveryStart {
-                    initial_rtt: Some(ms(10)),
-                }),
-            ));
-        })
+                ));
+                link_requests.push(NodeRequest::new(
+                    link_path,
+                    LinkPathRequest::AddRecovery(RecoveryStart {
+                        initial_rtt: Some(ms(10)),
+                    }),
+                ));
+            },
+        )
         .unwrap()
         .unwrap();
 
-    type Seed = HList![Mut<Losses>, Mut<Congestion>, Mut<Pto>];
     driver
-        .operate::<RecoveryNode, Seed, _, _, _>(&recovery, |hlist_pat![losses, congestion, pto]| {
-            // Supply the accounting left by a link that accepted one
-            // packet in each space, without running the packet sender.
-            for (space, bytes) in [(InitialSpace, 1200), (ApplicationData, 300)] {
-                losses.0.get_mut(space).unwrap().accept(
-                    PacketNumber::ZERO,
-                    ms(0),
-                    true,
-                    false,
-                    Some(InFlightCharge {
-                        bytes,
-                        app_limited: false,
-                        sent_state: (),
-                    }),
-                );
-                congestion.add_in_flight(bytes);
-            }
-            pto.expired(ms(0));
-        })
+        .operate(
+            &recovery,
+            |RecoveryView {
+                 loss_detection: losses,
+                 link_path_congestion: congestion,
+                 probe_timeout: pto,
+                 ..
+             }| {
+                // Supply the accounting left by a link that accepted one
+                // packet in each space, without running the packet sender.
+                for (space, bytes) in [(InitialSpace, 1200), (ApplicationData, 300)] {
+                    losses.0.get_mut(space).unwrap().accept(
+                        PacketNumber::ZERO,
+                        ms(0),
+                        true,
+                        false,
+                        Some(InFlightCharge {
+                            bytes,
+                            app_limited: false,
+                            sent_state: (),
+                        }),
+                    );
+                    congestion.add_in_flight(bytes);
+                }
+                pto.expired(ms(0));
+            },
+        )
         .unwrap()
         .unwrap();
 
     let path_spaces = |driver: &mut Driver<DriverChoices>| {
         driver
-            .operate::<Path, HList![Ref<PacketNumbers>], _, _, _>(&path, |hlist_pat![numbers]| {
-                [InitialSpace, Handshake, ApplicationData]
-                    .map(|space| numbers.0.get(space).is_some())
-            })
+            .operate(
+                &path,
+                |LogicalPathView {
+                     packet_numbers: numbers,
+                     ..
+                 }| {
+                    [InitialSpace, Handshake, ApplicationData]
+                        .map(|space| numbers.0.get(space).is_some())
+                },
+            )
             .unwrap()
             .unwrap()
     };
     let recovery_state = |driver: &mut Driver<DriverChoices>| {
         driver
-            .operate::<RecoveryNode, HList![Ref<Losses>, Ref<Congestion>, Ref<Pto>], _, _, _>(
+            .operate(
                 &recovery,
-                |hlist_pat![losses, congestion, pto]| {
+                |RecoveryView {
+                     loss_detection: losses,
+                     link_path_congestion: congestion,
+                     probe_timeout: pto,
+                     ..
+                 }| {
                     (
                         losses.0.get(InitialSpace).is_some(),
                         losses.0.get(Handshake).is_some(),
@@ -572,16 +664,17 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
     assert_eq!(path_spaces(&mut driver), [true, true, true]);
     assert_eq!(recovery_state(&mut driver), (true, true, 1, 1500, 1));
 
-    type Keys = Mut<InitialKeys<RingBackend>>;
-    type Discarded = Cap<KeysDiscarded<Initial>>;
     driver
-        .operate::<Root, Plus<HList![Keys, Discarded]>, _, _, _>(
-            &KeyAddress::here(),
-            |mut needs| {
-                assert!(needs.take::<Keys, _>().discard().is_some());
-                needs.take::<Discarded, _>().fire(());
-            },
-        )
+        .operate_named()
+        .discard_initial_keys(&KeyAddress::here(), |mut phases| {
+            phases
+                .keys(|keys| assert!(keys.discard().is_some()))
+                .unwrap();
+            phases
+                .discarded(|mut firing| firing.fire(()))
+                .flatten()
+                .unwrap();
+        })
         .unwrap()
         .unwrap();
 

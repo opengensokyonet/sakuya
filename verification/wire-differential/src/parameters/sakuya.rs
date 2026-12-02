@@ -7,11 +7,11 @@
 //! order they were read, with their values as read.
 use super::{Params, Preferred};
 use core::marker::PhantomData;
-use sakuya_wire::parts::HList;
-use sakuya_wire_v1::parameters::ParametersOf;
+use sakuya_wire::parts::List;
 use sakuya_wire_datagram::{self as datagram, MaxDatagramFrameSize};
 use sakuya_wire_reset_stream_at as reset_stream_at;
 use sakuya_wire_v1 as v1;
+use sakuya_wire_v1::parameters::ParametersOf;
 use sakuya_wire_v1::{
     role::Role,
     transport_parameters::{
@@ -29,10 +29,10 @@ use sakuya_wire_v1::{
 };
 
 /// The parts the comparisons read with.
-pub type Parts = HList![v1::Part, datagram::Part, reset_stream_at::Part];
+pub type Parts = List![v1::Part, datagram::Part, reset_stream_at::Part];
 
 /// Version 1 alone.
-pub type V1 = HList![v1::Part];
+pub type V1 = List![v1::Part];
 
 /// Parameters read from a byte slice with the parts `Ps`.
 pub type Read<'a, Ps = Parts> = TransportParameters<&'a [u8], Ps>;

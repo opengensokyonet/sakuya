@@ -1,94 +1,97 @@
 //! Receive owned datagrams on a logical path, settling changes between packets.
 
 use bytes::Bytes;
-use frunk_core::{HList, coproduct::CoproductSelector};
+
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
-    call::{CallFamily, CallKind, Composition, LoanHost, LoanNeeds},
-    capability::{ContributionNeeds, DispatchSum},
-    id::Numbered,
-    need::{Clock, Mut, OwnKey, Plus, PlusView, Pos},
+    call::{CallFamily, CallKind, Composition, Declared, LoanHost, LoanNeeds},
+    driver::{ScopedNeed, ScopedOperation},
 };
+use nitori_hetero::sum::Alternative;
 use nitori_io::SplitTo;
 use sakuya_link::Link;
-use sakuya_recovery_v1::{factory::LendCongestion, packet_number_space::PacketNumberSpaceKind};
 use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_stream_v1::connection::{AbortCause, CloseReason};
-use sakuya_wire::parts::{CoprodInjector, Selector};
 use sakuya_wire_v1::{
-    connection_id::ConnectionId,
-    encryption_level::EncryptionLevel,
-    frame::{FrameType, set::FrameSet},
-    transport_parameters::disable_active_migration::DisableActiveMigration,
+    connection_id::ConnectionId, encryption_level::EncryptionLevel, frame::FrameType,
 };
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    dispatch::{DispatchFacts, FrameFieldsErrors, FrameReceivers},
+    dispatch::FrameFieldsErrors,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    feedback::{FeedbackRunOf, FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback},
     kind::{ConnectionPriority, LogicalPath},
-    share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
+    share::LogicalPathKeys,
     start::PartStarts,
     v1::{
-        Choices, EventsOf, OwnZeroRttKeysOf, Part, Side,
-        amplification::driver::{
-            CountReceivedDatagram, ValidateAfterHandshake, count_received_datagram,
-            validate_after_handshake,
-        },
+        Choices, EventsOf,
         common_choices::CommonSide,
         error::{ConnectionError, V1ConnectionErrorOf},
         events::PacketEvents,
-        keys::RetireEarlyKeys,
-        migration::{
-            MigrationPolicy,
-            driver::{CheckAddress, check_address},
-            rules::{
-                PathValidationClose,
-                native::{
-                    ApplyProcessedPacket, ApplyValidation, RequestLinkPath, apply_processed_packet,
-                    apply_validation, request_link_path,
-                },
-            },
-        },
-        new_token::NewTokenIssuance,
-        parameters::PartSlots,
+        migration::rules::PathValidationClose,
         receive::{
             DropReason, OpenedPacket, PacketOutcome, ReceivedPacket,
-            process_driver::{ProcessOpened, ReceivePacketNeeds, process_opened, receive_packet},
+            process_driver::{ReceivePacketPhases, process_opened, receive_packet},
             v1_error,
         },
-        recovery::{CongestionPartOf, OthersOf, RecoveryFactoryOf},
-        state_choices::{MigrationPolicyOf, StateSide},
     },
 };
 
 use super::super::{DatagramPacket, StoppedDatagram, destination_of};
 use super::{
-    FinishReceive, NextOwnedInput, NoteClosingDatagram, PathInput, ReceiveLoopNeeds,
-    ReceiveNextOwnedExt, ReceiveProgress, ReceiveUnprotected, finish_receive,
-    note_closing_datagram, outcome::close_for_receive, receive_unprotected,
+    NextOwnedInput, PathInput, ReceiveNextOwnedExt, ReceiveProgress, ReceiveQueuePhases,
+    ReceiveRetryPhases, finish_receive, outcome::close_for_receive, receive_unprotected,
 };
 
 type LinkOf<T> = <T as ConnectionChoices>::Link;
 type Payload<T> = <LinkOf<T> as Link>::Payload;
 type Packet<T> = ReceivedPacket<Payload<T>, LinkOf<T>>;
 type Arrival<T> = (LinkIdOf<T>, ConnectionId, EncryptionLevel, InstantOf<T>);
-type CountArrival<T> = HList![CountReceivedDatagram<T>];
-type RequestCandidate<T, P> = HList![CheckAddress<T>, RequestLinkPath<T, P>];
 type Outcome<T, P> = Result<PacketOutcome<Payload<T>, LinkOf<T>>, ConnectionErrorOf<P>>;
-type ValidationOutcome<T, P> =
-    HList![ApplyValidation<T, P>, FinishReceive<T, P>, Mut<PathInput<T>>];
-type ReceiveClock<T> = Clock<<T as ConnectionChoices>::Clock>;
-type Operations<T, P, Q> = HList![
-    ReceivePacketNeeds<T, P, Q>, ProcessOpened<T, P, Q>, FinishReceive<T, P>,
-    Plus<RequestCandidate<T, P>>, ReceiveUnprotected<T, P, Q>, Plus<CountArrival<T>>,
-    ApplyProcessedPacket<T, P>, Plus<ValidationOutcome<T, P>>, ValidateAfterHandshake<T>,
-    NoteClosingDatagram<T>, Mut<PathInput<T>>, OwnKey<PathKey<P>>, ReceiveClock<T>,
-];
 
-/// Incoming queues and the work that follows taking an owned packet.
-pub type ReceivePathNeeds<T, P, Q> = ReceiveLoopNeeds<T, P, Plus<Operations<T, P, Q>>>;
+/// The phases used by the routed receive call in a single driver batch.
+#[doc(hidden)]
+pub trait ReceivePathPhases<T, P>:
+    ReceiveQueuePhases<T> + ReceivePacketPhases<T, P> + ReceiveRetryPhases<T, P>
+where
+    T: Choices,
+    P: LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+{
+    fn receive_now(&mut self) -> InstantOf<T>;
+    fn receive_queue<R>(&mut self, run: impl FnOnce(&mut PathInput<T>) -> R) -> R;
+    fn count_arrival(&mut self, over: &LinkIdOf<T>, size: usize) -> bool;
+    fn apply_processed(
+        &mut self,
+        over: &LinkIdOf<T>,
+        destination: ConnectionId,
+        may_move_peer: bool,
+        at: InstantOf<T>,
+    ) -> bool;
+    fn apply_validation(&mut self, at: InstantOf<T>) -> Result<bool, PathValidationClose>;
+    fn request_link_path(
+        &mut self,
+        link: T::Link,
+        destination: ConnectionId,
+        at: InstantOf<T>,
+    ) -> bool;
+    fn validate_after_handshake(&mut self, over: &LinkIdOf<T>);
+    fn note_closing_datagram(&mut self, over: &LinkIdOf<T>);
+}
+
+/// A composition's explicitly declared receive phases.
+#[doc(hidden)]
+pub trait ReceivePathPlans<T, P, D>: Composition<Priority = ConnectionPriority>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+{
+    type Plan: for<'a> ScopedOperation<Self, LogicalPath<T, P>, View<'a>: ReceivePathPhases<T, P>>
+        + 'static;
+}
+
+/// The short loans a logical path's receive operation can take.
+pub type ReceivePathNeeds<T, P, Q, D> =
+    ScopedNeed<Q, LogicalPath<T, P>, <Q as ReceivePathPlans<T, P, D>>::Plan>;
 
 enum Next {
     Wire,
@@ -103,63 +106,29 @@ enum Next {
 pub async fn receive_path<W, T, P, Ie, Ik, D>(host: &mut impl LentAccess<Family = W>)
 where
     W: CallFamily<K = LogicalPath<T, P>>,
-    <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>
-        + ContributionNeeds<FrameReceivers>
-        + ContributionNeeds<FrameFeedback>,
+    <W as CallFamily>::Q: ReceivePathPlans<T, P, D>,
     <W as CallFamily>::C: CallKind<
             <W as CallFamily>::Q,
             <W as CallFamily>::K,
-            Needs = ReceivePathNeeds<T, P, <W as CallFamily>::Q>,
+            Needs = ReceivePathNeeds<T, P, <W as CallFamily>::Q, D>,
         >,
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys
-        + PartStarts<T, P>
-        + FrameFieldsErrors<P>
-        + StreamResetsOf
-        + FeedbackSummariesOf
-        + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
     Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
-    FeedbackSummaryOf<T, P>: 'static,
-    OwnZeroRttKeysOf<T>: RetireEarlyKeys<InstantOf<T>>,
-    <T::Side as Side>::Own: Numbered,
-    <T::Side as StateSide>::NewTokens: Numbered + NewTokenIssuance<<T::Link as Link>::Peer>,
-    MigrationPolicyOf<T>:
-        MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
-    RecoveryFactoryOf<T, P>:
-        for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
-    P::Kind: CoproductSelector<FrameType, Ik>,
-    <P as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, Ie>,
-    PartSlots<Part>: Selector<Option<DisableActiveMigration>, D>,
-    <W as CallFamily>::Q: for<'b> DispatchSum<
-            FrameReceivers,
-            <P as FrameSet>::Run<Bytes>,
-            (
-                &'b DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
-                bool,
-            ),
-            Result<(), ConnectionErrorOf<P>>,
-        >,
-    <W as CallFamily>::Q: for<'s> DispatchSum<
-            FrameFeedback,
-            FeedbackRunOf<'s, FeedbackSummaryOf<T, P>>,
-            (InstantOf<T>, PacketNumberSpaceKind),
-            (),
-        >,
+    P::Kind: Alternative<FrameType, Ik>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
     loop {
         let mut datagram = match host
-            .receive_next_owned::<Plus<Operations<T, P, W::Q>>>()
+            .receive_next_owned::<<W::Q as ReceivePathPlans<T, P, D>>::Plan>()
             .await
         {
             NextOwnedInput::Validation => {
                 let next = host.with(|mut driver| {
-                    let mut needs = driver.needs().take::<Plus<Operations<T, P, W::Q>>, _>();
-                    let now = needs.take::<ReceiveClock<T>, _>().now();
-                    apply_current_validation::<T, P, Ie, _>(
-                        needs.take::<Plus<ValidationOutcome<T, P>>, _>(),
-                        now,
-                    )
+                    let phases = driver.needs();
+                    let now = phases.receive_now();
+                    apply_current_validation::<T, P, Ie>(phases, now)
                 });
                 if matches!(next, Next::Settle | Next::Stop) {
                     host.with(|mut driver| driver.settle(ConnectionPriority::Receive))
@@ -169,14 +138,10 @@ where
             }
             NextOwnedInput::Packet(packet) => {
                 let next = host.with(|mut driver| {
-                    let mut needs = driver.needs().take::<Plus<Operations<T, P, W::Q>>, _>();
+                    let phases = driver.needs();
                     let arrival = arrival_of_packet::<T>(&packet);
-                    let outcome = receive_packet::<T, P, W::Q, _, Ie, Ik, _>(
-                        needs.take::<ReceivePacketNeeds<T, P, W::Q>, _>(),
-                        packet,
-                        |_| true,
-                    );
-                    apply_packet::<T, P, W::Q, Ie, D, _>(&mut needs, outcome, &arrival, None)
+                    let outcome = receive_packet::<T, P, Ie, Ik>(phases, packet, |_| true);
+                    apply_packet::<T, P, Ie>(phases, outcome, &arrival, None)
                 });
                 if matches!(next, Next::Settle | Next::Stop) {
                     host.with(|mut driver| driver.settle(ConnectionPriority::Receive))
@@ -188,14 +153,8 @@ where
                 StoppedDatagram::new(datagram, dcid_len)
             }
             NextOwnedInput::Stopped => {
-                let saved = host.with(|mut driver| {
-                    driver
-                        .needs()
-                        .take::<Plus<Operations<T, P, W::Q>>, _>()
-                        .take::<Mut<PathInput<T>>, _>()
-                        .stopped
-                        .take()
-                });
+                let saved = host
+                    .with(|mut driver| driver.needs().receive_queue(|queue| queue.stopped.take()));
                 let Some(saved) = saved else {
                     continue;
                 };
@@ -204,27 +163,18 @@ where
         };
         loop {
             let next = host.with(|mut driver| {
-                let mut needs = driver.needs().take::<Plus<Operations<T, P, W::Q>>, _>();
+                let phases = driver.needs();
                 let over = datagram.arrival.link().id().clone();
                 if !datagram.counted {
-                    datagram.counted = count_arrival::<T, _>(
-                        needs.take::<Plus<CountArrival<T>>, _>(),
-                        &over,
-                        datagram.size,
-                    );
+                    datagram.counted = phases.count_arrival(&over, datagram.size);
                 }
                 if let Some(opened) = datagram.opened.take() {
                     let arrival = arrival_of_opened::<T>(&opened);
-                    let path = needs.take::<OwnKey<PathKey<P>>, _>();
-                    let outcome = process_opened::<T, P, W::Q, Payload<T>, Ie, Ik, _>(
-                        needs.take::<ProcessOpened<T, P, W::Q>, _>(),
-                        &opened,
-                        &path,
-                        false,
-                        |_| true,
-                    );
-                    return apply_packet::<T, P, W::Q, Ie, D, _>(
-                        &mut needs,
+                    let path = phases.path_key();
+                    let outcome =
+                        process_opened::<T, P, Ie, Ik>(phases, &opened, &path, false, |_| true);
+                    return apply_packet::<T, P, Ie>(
+                        phases,
                         outcome,
                         &arrival,
                         Some(&mut datagram),
@@ -233,21 +183,12 @@ where
                 match datagram.next_packet(<T::Side as CommonSide>::ROLE) {
                     Some(DatagramPacket::Protected(packet)) => {
                         let arrival = arrival_of_packet::<T>(&packet);
-                        let outcome = receive_packet::<T, P, W::Q, _, Ie, Ik, _>(
-                            needs.take::<ReceivePacketNeeds<T, P, W::Q>, _>(),
-                            packet,
-                            |_| true,
-                        );
-                        apply_packet::<T, P, W::Q, Ie, D, _>(
-                            &mut needs,
-                            outcome,
-                            &arrival,
-                            Some(&mut datagram),
-                        )
+                        let outcome = receive_packet::<T, P, Ie, Ik>(phases, packet, |_| true);
+                        apply_packet::<T, P, Ie>(phases, outcome, &arrival, Some(&mut datagram))
                     }
                     Some(DatagramPacket::Unprotected(packet)) => {
-                        if receive_unprotected::<T, P, W::Q, _, _>(
-                            needs.take::<ReceiveUnprotected<T, P, W::Q>, _>(),
+                        if receive_unprotected::<T, P, _>(
+                            phases,
                             packet,
                             &over,
                             datagram.arrival.at(),
@@ -260,14 +201,8 @@ where
                         }
                     }
                     None => {
-                        validate_after_handshake::<T, _>(
-                            needs.take::<ValidateAfterHandshake<T>, _>(),
-                            &over,
-                        );
-                        note_closing_datagram::<T, _>(
-                            needs.take::<NoteClosingDatagram<T>, _>(),
-                            &over,
-                        );
+                        phases.validate_after_handshake(&over);
+                        phases.note_closing_datagram(&over);
                         Next::Done
                     }
                 }
@@ -303,54 +238,24 @@ fn arrival_of_opened<T: Choices>(packet: &OpenedPacket<T::Link>) -> Arrival<T> {
     )
 }
 
-fn apply_packet<T, P, Q, Ie, D, I: Pos>(
-    needs: &mut PlusView<'_, Operations<T, P, Q>, I>,
+fn apply_packet<T, P, Ie>(
+    phases: &mut impl ReceivePathPhases<T, P>,
     outcome: Outcome<T, P>,
     arrival: &Arrival<T>,
     datagram: Option<&mut StoppedDatagram<T::Link>>,
 ) -> Next
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys
-        + PartStarts<T, P>
-        + FrameFieldsErrors<P>
-        + StreamResetsOf
-        + FeedbackSummariesOf
-        + 'static,
-    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
-    Q: ContributionNeeds<FrameReceivers> + ContributionNeeds<FrameFeedback> + 'static,
-    FeedbackSummaryOf<T, P>: 'static,
-    <T::Side as Side>::Own: Numbered,
-    <T::Side as StateSide>::NewTokens: Numbered + NewTokenIssuance<<T::Link as Link>::Peer>,
-    MigrationPolicyOf<T>:
-        MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
-    RecoveryFactoryOf<T, P>:
-        for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
-    <P as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, Ie>,
-    PartSlots<Part>: Selector<Option<DisableActiveMigration>, D>,
+    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
     let (over, destination, level, at) = arrival;
-    match finish_receive::<T, P, _>(
-        needs.take::<FinishReceive<T, P>, _>(),
-        outcome,
-        *level,
-        *at,
-        datagram.is_some(),
-    ) {
+    match finish_receive::<T, P>(phases, outcome, *level, *at, datagram.is_some()) {
         ReceiveProgress::Next => Next::Wire,
         ReceiveProgress::Stop => Next::Stop,
         ReceiveProgress::Processed { may_move_peer } => {
-            let requested = apply_processed_packet::<T, P, _>(
-                needs.take::<ApplyProcessedPacket<T, P>, _>(),
-                over,
-                *destination,
-                may_move_peer,
-                *at,
-            );
-            match apply_current_validation::<T, P, Ie, _>(
-                needs.take::<Plus<ValidationOutcome<T, P>>, _>(),
-                *at,
-            ) {
+            let requested = phases.apply_processed(over, *destination, may_move_peer, *at);
+            match apply_current_validation::<T, P, Ie>(phases, *at) {
                 Next::Wire if requested => Next::Settle,
                 next => next,
             }
@@ -358,17 +263,14 @@ where
         ReceiveProgress::AwaitingLinkPath(opened) => {
             let datagram =
                 datagram.expect("only a packet in an owned datagram can start a link path");
-            match request_candidate::<T, P, D, _>(
-                needs.take::<Plus<RequestCandidate<T, P>>, _>(),
-                &opened,
-            ) {
+            match request_candidate::<T, P>(phases, &opened) {
                 Ok(()) => {
                     datagram.opened = Some(opened);
                     Next::Settle
                 }
                 Err(reason) => {
-                    finish_receive::<T, P, _>(
-                        needs.take::<FinishReceive<T, P>, _>(),
+                    finish_receive::<T, P>(
+                        phases,
                         Ok(PacketOutcome::Dropped(reason)),
                         *level,
                         *at,
@@ -381,34 +283,29 @@ where
     }
 }
 
-fn apply_current_validation<T, P, Ie, I: Pos>(
-    mut needs: PlusView<'_, ValidationOutcome<T, P>, I>,
+fn apply_current_validation<T, P, Ie>(
+    phases: &mut impl ReceivePathPhases<T, P>,
     at: InstantOf<T>,
 ) -> Next
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
-    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
-    <T::Side as StateSide>::NewTokens: Numbered + NewTokenIssuance<<T::Link as Link>::Peer>,
-    MigrationPolicyOf<T>:
-        MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
-    <P as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, Ie>,
+    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
-    needs.take::<Mut<PathInput<T>>, _>().validation_changed = false;
-    let close = match apply_validation::<T, P, _>(needs.take::<ApplyValidation<T, P>, _>(), at) {
+    phases.receive_queue(|queue| queue.validation_changed = false);
+    let close = match phases.apply_validation(at) {
         Ok(true) => return Next::Settle,
         Ok(false) => return Next::Wire,
         Err(close) => close,
     };
-    let finish = needs.take::<FinishReceive<T, P>, _>();
     match close {
-        PathValidationClose::Silently => close_for_receive::<T, P, _>(
-            finish,
+        PathValidationClose::Silently => close_for_receive::<T, P>(
+            phases,
             CloseReason::Aborted(AbortCause::PathValidationFailed),
         ),
         PathValidationClose::NoViablePath => {
-            finish_receive::<T, P, _>(
-                finish,
+            finish_receive::<T, P>(
+                phases,
                 Err(v1_error::<P, Ie>(ConnectionError::NoViablePath)),
                 EncryptionLevel::OneRtt,
                 at,
@@ -419,43 +316,19 @@ where
     Next::Stop
 }
 
-fn count_arrival<T: Choices, I: Pos>(
-    mut needs: PlusView<'_, CountArrival<T>, I>,
-    over: &LinkIdOf<T>,
-    len: usize,
-) -> bool {
-    count_received_datagram::<T, <I::Inner as Pos>::Head>(
-        needs.take::<CountReceivedDatagram<T>, _>(),
-        over,
-        len,
-    )
-}
-
-fn request_candidate<T, P, D, I: Pos>(
-    mut needs: PlusView<'_, RequestCandidate<T, P>, I>,
+fn request_candidate<T, P>(
+    phases: &mut impl ReceivePathPhases<T, P>,
     packet: &OpenedPacket<T::Link>,
 ) -> Result<(), DropReason>
 where
     T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-    MigrationPolicyOf<T>:
-        MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
-    PartSlots<Part>: Selector<Option<DisableActiveMigration>, D>,
+    P: LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
 {
     let arrival = packet.arrival();
-    if !check_address::<T, <I::Inner as Pos>::Head>(
-        needs.take::<CheckAddress<T>, _>(),
-        arrival.link().id(),
-        packet.number().get(),
-    ) {
+    if !phases.allows_address(arrival.link().id(), packet.number().get()) {
         return Err(DropReason::OldLocalAddress);
     }
-    if !request_link_path::<T, P, D, _>(
-        needs.take::<RequestLinkPath<T, P>, _>(),
-        arrival.link().clone(),
-        packet.destination(),
-        arrival.at(),
-    ) {
+    if !phases.request_link_path(arrival.link().clone(), packet.destination(), arrival.at()) {
         return Err(DropReason::LinkPathNotAdmitted);
     }
     Ok(())
@@ -470,34 +343,320 @@ pub struct ReceiveLogicalPath<T, P, Ie, Ik, D>(
 impl<T, P, Q, Ie: 'static, Ik: 'static, D: 'static> CallKind<Q, LogicalPath<T, P>>
     for ReceiveLogicalPath<T, P, Ie, Ik, D>
 where
-    Q: Composition<Priority = ConnectionPriority>
-        + ContributionNeeds<FrameReceivers>
-        + ContributionNeeds<FrameFeedback>,
+    Q: ReceivePathPlans<T, P, D>,
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys
-        + PartStarts<T, P>
-        + FrameFieldsErrors<P>
-        + StreamResetsOf
-        + FeedbackSummariesOf
-        + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
     Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
-    FeedbackSummaryOf<T, P>: 'static,
-    OwnZeroRttKeysOf<T>: RetireEarlyKeys<InstantOf<T>>,
-    <T::Side as Side>::Own: Numbered,
-    <T::Side as StateSide>::NewTokens: Numbered + NewTokenIssuance<<T::Link as Link>::Peer>,
-    MigrationPolicyOf<T>:
-        MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
-    RecoveryFactoryOf<T, P>:
-        for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
-    P::Kind: CoproductSelector<FrameType, Ik>,
-    <P as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, Ie>,
-    PartSlots<Part>: Selector<Option<DisableActiveMigration>, D>,
+    P::Kind: Alternative<FrameType, Ik>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
-    type Needs = ReceivePathNeeds<T, P, Q>;
+    type Needs = ReceivePathNeeds<T, P, Q, D>;
+    type Plan = Declared<Q::Plan>;
     type Op = ReceivePath<T, P, Ie, Ik, D>;
 
     fn start(_: &mut ()) -> Self::Op {
         ReceivePath::new()
     }
+}
+
+/// Account for datagram bytes while borrowing only the matched link entry.
+#[doc(hidden)]
+#[cfg(feature = "test-util")]
+pub fn count_received_on_link(
+    credit: &mut crate::v1::amplification::AntiAmplification,
+    facts: &crate::v1::link::LinkFacts,
+    size: usize,
+) -> bool {
+    use crate::v1::amplification::AddressValidation;
+    credit.received(size);
+    facts.validation == AddressValidation::NotValidated
+}
+
+/// Lift the address limit on the matched link once.
+#[doc(hidden)]
+pub fn validate_received_link(
+    credit: &mut crate::v1::amplification::AntiAmplification,
+    facts: &mut crate::v1::link::LinkFacts,
+) -> bool {
+    use crate::v1::amplification::AddressValidation;
+    if facts.validation != AddressValidation::NotValidated {
+        return false;
+    }
+    facts.validation = AddressValidation::Validated;
+    credit.validated();
+    true
+}
+
+/// A server discards Initial keys when it receives a Handshake packet.
+#[doc(hidden)]
+#[cfg(feature = "test-util")]
+pub fn receive_can_validate_link<T: Choices>(
+    initial: &crate::v1::keys::InitialKeys<
+        <T as crate::v1::state_choices::StateMakerChoices>::Crypto,
+    >,
+) -> bool {
+    <T::Side as CommonSide>::ROLE == sakuya_wire_v1::role::Role::Server
+        && matches!(initial, crate::v1::keys::InitialKeys::Discarded)
+}
+
+/// Accounting at the receive call's runtime link key, followed by the entry's short reaction.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_receive_link_accounting {
+    (
+        operations [$($callback:tt)+] ($($state:tt)*)
+        ($q:ty, $choices:ty, $parts:ty, $credit_changed:ty)
+    ) => {
+        /// The selected logical path's access to related link entries.
+        pub struct ReceiveLinkAccounting<'a> {
+            root: ::nitori_driver::call::RootMut<'a, $q>,
+            context: &'a mut ::nitori_driver::call::ContextOf<$q>,
+        }
+
+        impl ReceiveLinkAccounting<'_> {
+            /// Count an arriving datagram at its entry, if it has been built.
+            pub fn count(&mut self, over: &$crate::clock::LinkIdOf<$choices>, size: usize) -> bool {
+                use ::nitori_driver::driver::{OperationView, ScopedOperation};
+                use ::nitori_driver::structure::KeyAddress;
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                type Entry = $crate::kind::LinkEntry<$choices, $parts>;
+                let at = KeyAddress::<Root, Root>::child::<Entry, _>(over.clone());
+                let Some(view) = <$q as OperationView<Entry>>::view(self.root.reborrow(), &at, self.context) else {
+                    return false;
+                };
+                let changed = $crate::v1::input::driver::count_received_on_link(
+                    view.anti_amplification, view.link_facts, size,
+                );
+                if changed {
+                    // The arrival link's entry was just resolved.
+                    <$credit_changed as ScopedOperation<$q, Entry>>::lend(
+                        self.root.reborrow(), &at, self.context, |mut changed| changed.fire(()),
+                    ).flatten().expect("the live arriving link entry must lend its credit reaction");
+                }
+                true
+            }
+
+            /// Lift a validated server link's receive limit after processing Handshake.
+            pub fn validate_after_handshake(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
+                use ::nitori_driver::driver::{OperationView, ScopedOperation};
+                use ::nitori_driver::structure::KeyAddress;
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                type Entry = $crate::kind::LinkEntry<$choices, $parts>;
+                let Some(root) = <$q as OperationView<Root>>::view(self.root.reborrow(), &KeyAddress::here(), self.context) else {
+                    return;
+                };
+                if !$crate::v1::input::driver::receive_can_validate_link::<$choices>(root.initial_keys) {
+                    return;
+                }
+                let at = KeyAddress::<Root, Root>::child::<Entry, _>(over.clone());
+                let Some(view) = <$q as OperationView<Entry>>::view(self.root.reborrow(), &at, self.context) else {
+                    return;
+                };
+                if $crate::v1::input::driver::validate_received_link(view.anti_amplification, view.link_facts) {
+                    // The validated entry is still live in this batch.
+                    <$credit_changed as ScopedOperation<$q, Entry>>::lend(
+                        self.root.reborrow(), &at, self.context, |mut changed| changed.fire(()),
+                    ).flatten().expect("the live arriving link entry must lend its credit reaction");
+                }
+            }
+        }
+
+        $($callback)+! { $($state)* => [
+            scoped [AccountReceivedLink] [ReceiveLinkAccounting<'a>]
+                on [$crate::kind::LogicalPath<$choices, $parts>] {
+                |root, _at, context| {
+                    Some(ReceiveLinkAccounting { root, context })
+                }
+            }
+        ] }
+    };
+}
+
+/// Use the root's key and Retry reactions from a logical path.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_bind_receive_root_reactions {
+    (
+        $q:ty, $choices:ty, $parts:ty;
+        generation_changed [$generation:ty], initial_discarded [$discarded:ty], retry_received [$retry:ty]
+    ) => {
+        $crate::__v1_receive_close_phase!(@forward $q, $choices, $parts,
+            NotifyReceiveGeneration, $generation
+        );
+        $crate::__v1_receive_close_phase!(@forward $q, $choices, $parts,
+            NotifyReceiveInitialDiscarded, $discarded
+        );
+        $crate::__v1_receive_close_phase!(@forward $q, $choices, $parts,
+            NotifyReceiveRetry, $retry
+        );
+        $crate::__v1_receive_close_phase!(@forward $q, $choices, $parts,
+            NotifyReceiveInitialInstalled, FireInitialKeysInstalled
+        );
+        $crate::__v1_receive_close_phase!(@forward $q, $choices, $parts,
+            NotifyReceiveCryptoOutput, FireCryptoOutputChanged
+        );
+        $crate::__v1_receive_close_phase!(@forward $q, $choices, $parts,
+            NotifyReceiveSendKeys, FireSendKeysChanged
+        );
+    };
+}
+
+/// Compose the short receive borrows into the plan selected by the call.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_receive_path_batch {
+    (
+        operations [$($callback:tt)+] ($($state:tt)*)
+        (
+            $choices:ty, $parts:ty, $plan:ident, $loan:ident;
+            frames [$frames:ty], migration [$migration:ty], address [$address:ty],
+            admission [$admission:ty], retry_feedback [$retry_feedback:ty],
+            retry_recovery [$retry_recovery:ty], retry_received [$retry_received:ty],
+            generation_changed [$generation:ty], initial_discarded [$initial_discarded:ty],
+            crypto_output_changed [$crypto_output:ty],
+            initial_installed [$initial_installed:ty], send_keys_changed [$send_keys:ty]
+        )
+    ) => {
+        $($callback)+! {
+            $($state)* => [
+                scoped receive_packet [$plan] [$loan<'a>] on [$crate::kind::LogicalPath<$choices, $parts>] {
+                    phases {
+                        reset_signal => [ReadReceiveReset],
+                        reset_has_paths => [HasReceiveResetPaths],
+                        queue => [BorrowReceiveQueue],
+                        poll_queue => [PollReceiveQueue],
+                        judge_candidate => [JudgeReceiveQueueCandidate],
+                        closing => [ReceiveClosing],
+                        close_written => [ReadReceiveClosed],
+                        events => [BorrowReceiveEvents],
+                        clock_read => [ReadReceiveClock],
+                        link_role_read => [ReadReceiveLinkRole],
+                        path_key_read => [ReadReceivePathKey],
+                        open_packet => [BorrowIncomingPacketOpening],
+                        read_journal => [ReadIncomingPacketJournal],
+                        retire_early => [BeginReceiveEarlyRetirement],
+                        learn_peer => [BorrowIncomingPeerId],
+                        destinations_changed => [FireDestinationConnectionIdsChanged],
+                        check_address => [$address],
+                        key_phases => [BorrowPacketKeyPhases],
+                        receive_generation => [BorrowReceiveGeneration],
+                        generation_changed => [$generation],
+                        generation_events => [BorrowReceiveGenerationEvents],
+                        frames => [$frames],
+                        record_packet => [RecordIncomingPacket],
+                        ack_changed => [FireAckPendingChanged],
+                        borrow_idle => [BorrowReceiveIdle],
+                        idle_changed => [NotifyReceiveIdle],
+                        discard_initial => [DiscardReceivedInitial],
+                        initial_discarded => [$initial_discarded],
+                        crypto_output_changed => [$crypto_output],
+                        account_link => [AccountReceivedLink],
+                        closing_datagram => [ClosingPathPlan],
+                        migration => [$migration],
+                        admission => [$admission],
+                        validate_unprotected_fields => [ValidateReceiveUnprotected],
+                        retry_journals => [BorrowRetryJournals],
+                        retry_feedback => [$retry_feedback],
+                        retry_decision => [DecideReceiveRetry],
+                        retry_install => [InstallReceiveRetry],
+                        retry_recovery => [$retry_recovery],
+                        initial_installed => [$initial_installed],
+                        announce_retry => [$retry_received],
+                        send_keys_changed => [$send_keys],
+                    }
+                }
+            ]
+        }
+    };
+}
+
+/// Select the receive plan for the composition and bind each of its phases.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_bind_receive_path {
+    ($q:ty, $choices:ty, $parts:ty, $disable_active_migration:ty, $plan:ty, $loan:ty) => {
+        $crate::__v1_bind_receive_queue!($loan, $choices, $parts);
+        $crate::__v1_bind_receive_packet!($loan, $q, $choices, $parts);
+        $crate::__v1_bind_receive_retry!($loan, $q, $choices, $parts);
+
+        impl $crate::v1::input::driver::ReceivePathPlans<$choices, $parts, $disable_active_migration>
+            for $q
+        {
+            type Plan = $plan;
+        }
+
+        impl $crate::v1::input::driver::ReceivePathPhases<$choices, $parts> for $loan {
+            fn receive_now(&mut self) -> $crate::clock::InstantOf<$choices> {
+                self.clock_read(|at| at).expect("the receive call has a clock")
+            }
+
+            fn receive_queue<R>(
+                &mut self,
+                use_queue: impl FnOnce(&mut $crate::v1::input::driver::PathInput<$choices>) -> R,
+            ) -> R {
+                self.queue(use_queue).expect("the receive call runs at a live logical path")
+            }
+
+            fn count_arrival(&mut self, over: &$crate::clock::LinkIdOf<$choices>, size: usize) -> bool {
+                self.account_link(|mut entry| entry.count(over, size)).unwrap_or(false)
+            }
+
+            fn apply_processed(
+                &mut self,
+                over: &$crate::clock::LinkIdOf<$choices>,
+                destination: ::sakuya_wire_v1::connection_id::ConnectionId,
+                may_move_peer: bool,
+                at: $crate::clock::InstantOf<$choices>,
+            ) -> bool {
+                self.migration(|mut fields| $crate::v1::migration::rules::native::apply_processed_packet::<
+                    $choices, $parts,
+                >(&mut fields, over, destination, may_move_peer, at))
+                    .expect("the receive call runs at a live logical path")
+            }
+
+            fn apply_validation(
+                &mut self,
+                at: $crate::clock::InstantOf<$choices>,
+            ) -> Result<bool, $crate::v1::migration::rules::PathValidationClose> {
+                self.migration(|mut fields| $crate::v1::migration::rules::native::apply_validation::<
+                    $choices, $parts,
+                >(&mut fields, at)).expect("the receive call runs at a live logical path")
+            }
+
+            fn request_link_path(
+                &mut self,
+                link: <$choices as $crate::clock::ConnectionChoices>::Link,
+                destination: ::sakuya_wire_v1::connection_id::ConnectionId,
+                at: $crate::clock::InstantOf<$choices>,
+            ) -> bool {
+                self.admission(|fields| $crate::v1::migration::rules::native::request_link_path::<
+                    $choices, $parts, $disable_active_migration,
+                >(fields, link, destination, at)).unwrap_or(false)
+            }
+
+            fn validate_after_handshake(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
+                self.account_link(|mut entry| entry.validate_after_handshake(over));
+            }
+
+            fn note_closing_datagram(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
+                self.closing_datagram(|mut paths| paths.for_each_mut(|key, mut path| {
+                    if key == over {
+                        let changed = {
+                            let arrival = path.arrival();
+                            $crate::v1::input::driver::count_closing_arrival(
+                                arrival.role, arrival.close_packet,
+                            )
+                        };
+                        if changed {
+                            let notify = path.notify();
+                            ::nitori_driver::driver::ShortReaction::<ClosePacketReaction>::HANDLE.fire(
+                                ClosePacketLoan::from_fields(notify.planner), (),
+                            );
+                        }
+                    }
+                }));
+            }
+        }
+    };
 }

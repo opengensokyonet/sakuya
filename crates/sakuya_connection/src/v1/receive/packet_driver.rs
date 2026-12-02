@@ -1,8 +1,8 @@
 //! Open a received packet with the state lent from its logical path.
 
 use bytes::Bytes;
-use frunk_core::{HList, hlist_pat};
-use nitori_driver::need::{Cap, Mut, Plus, Pos, Ref, View};
+
+use nitori_driver::need::{Mut, Pos, Ref, View};
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
@@ -11,7 +11,6 @@ use crate::{
         Choices, OwnZeroRttKeysOf,
         aead_usage::{AeadLimitReachedError, AeadUsage},
         common_choices::CommonSide,
-        component_events::DestinationConnectionIdsChanged,
         connection_ids::{ConnectionIdsOf, PeerHandshakeConnectionId, ResetTokenRegistrarOf},
         key_phase::KeyPhaseNumbers,
         keys::{HandshakeKeys, InitialKeys, OneRttKeys},
@@ -27,7 +26,7 @@ use super::{
 };
 
 /// The keys, journals, and packet protection state of the receiving path.
-pub type OpenPacketNeeds<T> = HList![
+pub type OpenPacketNeeds<T> = ::nitori_driver::nitori_hetero::List![
     Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
     Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
     Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
@@ -41,7 +40,7 @@ pub type OpenPacketNeeds<T> = HList![
 /// Check that a packet belongs to the path and open it, or hold it while
 /// its receive keys are being installed.
 pub fn open_packet<T, P, I>(
-    hlist_pat![
+    ::nitori_driver::nitori_hetero::list_pat![
         initial, handshake, one_rtt, zero_rtt, journals, phases, peer, usage
     ]: View<'_, OpenPacketNeeds<T>, I>,
     received: ReceivedPacket<P, T::Link>,
@@ -93,31 +92,23 @@ where
     }
 }
 
-type LearnPeer<T> = HList![Mut<PeerHandshakeConnectionId>, Mut<ConnectionIdsOf<T>>];
-
 /// The peer's handshake CID and the logical path's destination strategy.
-pub type NotePeerConnectionId<T> = Plus<HList![LearnPeer<T>, Cap<DestinationConnectionIdsChanged>]>;
+pub type NotePeerConnectionId<T> =
+    ::nitori_driver::nitori_hetero::List![Mut<PeerHandshakeConnectionId>, Mut<ConnectionIdsOf<T>>];
 
 /// Use the Source Connection ID of the first Initial packet that opens
-/// as the peer's handshake connection ID.
+/// as the peer's handshake connection ID. Returns whether the destination ID changed.
 pub fn note_peer_connection_id<T: Choices, I: Pos>(
-    mut needs: View<'_, NotePeerConnectionId<T>, I>,
+    ::nitori_driver::nitori_hetero::list_pat![peer, ids]: View<'_, NotePeerConnectionId<T>, I>,
     packet: &OpenedPacket<T::Link>,
-) {
+) -> bool {
     let Some(source) = packet.initial_scid else {
-        return;
+        return false;
     };
-    let hlist_pat![peer, ids] = needs.take::<LearnPeer<T>, _>();
     if peer.get().is_some() {
-        return;
+        return false;
     }
     peer.opened(source);
-    if ids
-        .handshake_connection_id::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>(source)
+    ids.handshake_connection_id::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>(source)
         .is_some()
-    {
-        needs
-            .take::<Cap<DestinationConnectionIdsChanged>, _>()
-            .fire(());
-    }
 }

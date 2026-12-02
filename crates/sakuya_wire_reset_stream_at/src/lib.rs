@@ -16,27 +16,27 @@
 //! ```
 //! use core::marker::PhantomData;
 //! use sakuya_wire::{
-//!     parts::HList,
+//!     parts::{List, uninject},
 //! };
 //! use sakuya_wire_v1::assert_frame_types_disjoint;
 //! use sakuya_wire_v1::frame::set::Frames;
 //! use sakuya_wire_v1 as v1;
 //! use sakuya_wire_reset_stream_at as reset_stream_at;
 //!
-//! type Set = HList![v1::Part, reset_stream_at::Part];
+//! type Set = List![v1::Part, reset_stream_at::Part];
 //! assert_frame_types_disjoint!(Set);
 //!
 //! // RESET_STREAM_AT on stream 4, error code 1, final size 9, reliable size 5.
 //! let payload = [0x24, 0x04, 0x01, 0x09, 0x05];
 //! let mut frames = Frames::new(&payload[..], PhantomData::<Set>);
 //! let Some(Ok(run)) = frames.next() else { panic!() };
-//! let frame: reset_stream_at::ResetStreamAtFrame = run.uninject().ok().unwrap();
+//! let frame: reset_stream_at::ResetStreamAtFrame = uninject(run).ok().unwrap();
 //! assert_eq!(frame.reliable_size().get().get(), 5);
 //! ```
 //!
 //! ```
 //! use core::marker::PhantomData;
-//! use sakuya_wire::parts::HList;
+//! use sakuya_wire::parts::List;
 //! use sakuya_wire_v1::{assert_parameters_distinct, parameters::KeyedParameter as _};
 //! use sakuya_wire_v1::{
 //!     role::Role,
@@ -49,7 +49,7 @@
 //! use sakuya_wire_v1 as v1;
 //! use sakuya_wire_reset_stream_at::{self as reset_stream_at, ResetStreamAt};
 //!
-//! type Parts = HList![reset_stream_at::Part, v1::Part];
+//! type Parts = List![reset_stream_at::Part, v1::Part];
 //! assert_parameters_distinct!(TransportParameterSpace, TransportParameterList<Parts>);
 //!
 //! // reset_stream_at, with its empty value.
@@ -75,7 +75,7 @@ use bytes::{Buf, BufMut, BytesMut};
 use core::ops::RangeInclusive;
 use nitori_io::SplitTo;
 use sakuya_var_int::{VarInt, VarIntField};
-use sakuya_wire::parts::HList;
+use sakuya_wire::parts::List;
 use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass};
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
@@ -106,7 +106,7 @@ const TYPE_VALUE: u32 = 0x24;
 pub struct Part;
 
 impl ParametersPart<TransportParameterSpace> for Part {
-    type Parameters = HList![ResetStreamAt];
+    type Parameters = List![ResetStreamAt];
 }
 
 /// `reset_stream_at`, `0x1d`, as specified by the Internet-Draft
@@ -467,7 +467,7 @@ mod tests {
     };
     use core::marker::PhantomData;
     use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
-    use sakuya_wire::parts::{Coprod, Coproduct, HList, PartsError};
+    use sakuya_wire::parts::{List, PartsError, Sum, Sum1};
     use sakuya_wire_v1::{
         application_error::ApplicationErrorCode,
         encryption_level::EncryptionLevel,
@@ -479,7 +479,7 @@ mod tests {
         transport_error::TransportErrorCode,
     };
 
-    type ReadError = ReadFrameError<Coprod![ReadResetStreamAtFrameError]>;
+    type ReadError = ReadFrameError<Sum![ReadResetStreamAtFrameError]>;
 
     fn frame(final_size: u16, reliable_size: u16) -> Result<ResetStreamAtFrame, ReliableSizeError> {
         ResetStreamAtFrame::new(
@@ -491,7 +491,7 @@ mod tests {
     }
 
     fn read(encoding: &[u8]) -> Result<ResetStreamAtFrame, ReadError> {
-        Frames::new(encoding, PhantomData::<HList![Part]>)
+        Frames::new(encoding, PhantomData::<List![Part]>)
             .next()
             .only_part()
             .expect("the encoding is not empty")
@@ -539,7 +539,7 @@ mod tests {
         assert!(matches!(
             error,
             ReadFrameError::Fields {
-                source: PartsError(Coproduct::Inl(ReadResetStreamAtFrameError::ReliableSizeAboveFinalSize { source })),
+                source: PartsError(Sum1::V0(ReadResetStreamAtFrameError::ReliableSizeAboveFinalSize { source })),
             } if source == expected
         ));
         assert_eq!(error.frame_type(), Some(VarInt::from(0x24u8)));
@@ -556,7 +556,7 @@ mod tests {
         fn fields(encoding: &[u8]) -> ReadResetStreamAtFrameError {
             match read(encoding) {
                 Err(ReadFrameError::Fields {
-                    source: PartsError(Coproduct::Inl(source)),
+                    source: PartsError(Sum1::V0(source)),
                 }) => {
                     assert!(source.is_incomplete());
                     assert_eq!(source.frame_type(), VarInt::from(0x24u8));
@@ -626,7 +626,7 @@ mod transport_parameter_tests {
     use super::ResetStreamAt;
     use core::marker::PhantomData;
     use sakuya_var_int::VarInt;
-    use sakuya_wire::parts::HList;
+    use sakuya_wire::parts::List;
     use sakuya_wire_v1 as v1;
     use sakuya_wire_v1::parameters::{
         KeyedParameter, UnknownParameter, codec::ReadParametersError,
@@ -642,8 +642,8 @@ mod transport_parameter_tests {
         },
     };
 
-    type V1First = HList![v1::Part, super::Part];
-    type ExtensionFirst = HList![super::Part, v1::Part];
+    type V1First = List![v1::Part, super::Part];
+    type ExtensionFirst = List![super::Part, v1::Part];
 
     sakuya_wire_v1::assert_parameters_distinct!(
         TransportParameterSpace,
@@ -714,7 +714,7 @@ mod transport_parameter_tests {
     fn without_the_part_the_parameter_is_unknown() {
         let mut input = &[0x1d, 0x00][..];
         let parameters =
-            read_transport_parameters(&mut input, Role::Client, PhantomData::<HList![v1::Part]>)
+            read_transport_parameters(&mut input, Role::Client, PhantomData::<List![v1::Part]>)
                 .unwrap();
         assert_eq!(
             parameters.unknown,

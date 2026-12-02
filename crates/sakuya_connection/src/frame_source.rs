@@ -30,9 +30,13 @@
 use core::marker::PhantomData;
 use sakuya_wire_v1::frame::write::FlightClassType;
 
+use nitori_hetero::list::{NonEmpty, for_list_shapes};
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
-use sakuya_wire::parts::{CNil, Coproduct, HCons, HNil};
+use sakuya_wire::parts::{
+    FullList, FullSum, List0, List1, List2, List3, List4, List5, List6, List7, Sum0, Sum1, Sum2,
+    Sum3, Sum4, Sum5, Sum6, Sum7,
+};
 
 use crate::{
     clock::{ConnectionChoices, InstantOf},
@@ -224,7 +228,7 @@ pub trait FindFrameSource<T: ConnectionChoices, L, V, H>: FrameSourceKind {
 }
 
 /// The kinds of frame sources a part lists: a list of
-/// [`FrameSourceKind`]s, `HNil` when it has none.
+/// [`FrameSourceKind`]s, `List0` when it has none.
 pub trait FrameSourceKinds {
     /// One item of any of the sources: the sum of their items, in the order
     /// of the list.
@@ -234,14 +238,9 @@ pub trait FrameSourceKinds {
     type Summaries<I>;
 }
 
-impl FrameSourceKinds for HNil {
-    type Items<'a> = CNil;
-    type Summaries<I> = CNil;
-}
-
-impl<K: FrameSourceKind, Ks: FrameSourceKinds> FrameSourceKinds for HCons<K, Ks> {
-    type Items<'a> = Coproduct<K::Item<'a>, Ks::Items<'a>>;
-    type Summaries<I> = Coproduct<K::Summary<I>, Ks::Summaries<I>>;
+impl FrameSourceKinds for List0 {
+    type Items<'a> = Sum0;
+    type Summaries<I> = Sum0;
 }
 
 /// The items of the frame sources the part `P` lists.
@@ -271,11 +270,11 @@ pub trait SupplyFrameSources<T: ConnectionChoices, L, V, S, Hs>: FrameSourceKind
         P: PacketPosition;
 }
 
-impl<T: ConnectionChoices, L, V, S> SupplyFrameSources<T, L, V, S, HNil> for HNil {
+impl<T: ConnectionChoices, L, V, S> SupplyFrameSources<T, L, V, S, List0> for List0 {
     fn supply<W, P>(
         _: &mut Lineage<'_, V>,
         _: InstantOf<T>,
-        item: CNil,
+        item: Sum0,
         _: OpenPacket<W, ClassOfSource, P>,
         _: &W::FillToken,
     ) -> Supplied<W, ClassOfSource, P>
@@ -285,34 +284,6 @@ impl<T: ConnectionChoices, L, V, S> SupplyFrameSources<T, L, V, S, HNil> for HNi
         P: PacketPosition,
     {
         match item {}
-    }
-}
-
-impl<T, L, V, S, K, Ks, H, Ix, Hs> SupplyFrameSources<T, L, V, S, HCons<(H, Ix), Hs>>
-    for HCons<K, Ks>
-where
-    T: ConnectionChoices,
-    K: FindFrameSource<T, L, V, H>,
-    Ks: SupplyFrameSources<T, L, V, S, Hs>,
-    S: InjectSummary<K::Summary<InstantOf<T>>, Ix>,
-{
-    fn supply<W, P>(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        item: Self::Items<'_>,
-        packet: OpenPacket<W, ClassOfSource, P>,
-        fill: &W::FillToken,
-    ) -> Supplied<W, ClassOfSource, P>
-    where
-        W: PacketWriting,
-        W::Attempt: sakuya_recovery_v1::send_journals::PacketSendAttempt<Summary = S>,
-        P: PacketPosition,
-    {
-        match item {
-            Coproduct::Inl(item) => driver::PacketForFrameSource::new(packet, fill)
-                .supply::<_, Ix>(&mut K::find(lineage, now), item),
-            Coproduct::Inr(rest) => Ks::supply(lineage, now, rest, packet, fill),
-        }
     }
 }
 
@@ -349,74 +320,130 @@ pub trait FeedFrameSources<T: ConnectionChoices, L, V, Hs>: FrameSourceKinds {
     );
 }
 
-impl<T: ConnectionChoices, L, V> FeedFrameSources<T, L, V, HNil> for HNil {
-    fn delivered(_: &mut Lineage<'_, V>, _: InstantOf<T>, _: PacketNumberSpaceKind, summary: CNil) {
+impl<T: ConnectionChoices, L, V> FeedFrameSources<T, L, V, List0> for List0 {
+    fn delivered(_: &mut Lineage<'_, V>, _: InstantOf<T>, _: PacketNumberSpaceKind, summary: Sum0) {
         match summary {}
     }
 
-    fn lost(_: &mut Lineage<'_, V>, _: InstantOf<T>, _: PacketNumberSpaceKind, summary: &CNil) {
+    fn lost(_: &mut Lineage<'_, V>, _: InstantOf<T>, _: PacketNumberSpaceKind, summary: &Sum0) {
         match *summary {}
     }
 
-    fn unfulfilled(_: &mut Lineage<'_, V>, _: InstantOf<T>, item: CNil, _: Unfulfilled) {
+    fn unfulfilled(_: &mut Lineage<'_, V>, _: InstantOf<T>, item: Sum0, _: Unfulfilled) {
         match item {}
     }
 }
 
-impl<T, L, V, K, Ks, H, Hs> FeedFrameSources<T, L, V, HCons<H, Hs>> for HCons<K, Ks>
-where
-    T: ConnectionChoices,
-    K: FrameSourceKind,
-    K::Feedback: for<'a> FindFrameSource<
-            T,
-            L,
-            V,
-            H,
-            Item<'a> = K::Item<'a>,
-            Summary<InstantOf<T>> = K::Summary<InstantOf<T>>,
-        >,
-    Ks: FeedFrameSources<T, L, V, Hs>,
-{
-    fn delivered(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        space: PacketNumberSpaceKind,
-        summary: Self::Summaries<InstantOf<T>>,
-    ) {
-        match summary {
-            Coproduct::Inl(summary) => {
-                K::Feedback::find(lineage, now).delivered(space, summary);
-            }
-            Coproduct::Inr(rest) => Ks::delivered(lineage, now, space, rest),
-        }
-    }
+use protocol_sources::FullFrameSourceKinds;
 
-    fn lost(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        space: PacketNumberSpaceKind,
-        summary: &Self::Summaries<InstantOf<T>>,
-    ) {
-        match summary {
-            Coproduct::Inl(summary) => {
-                K::Feedback::find(lineage, now).lost(space, summary);
-            }
-            Coproduct::Inr(rest) => Ks::lost(lineage, now, space, rest),
+macro_rules! frame_source_kinds {
+    ($list:ident, $sum:ident; $(($kind:ident $need:ident $index:ident $variant:ident))+) => {
+        impl<$($kind: FrameSourceKind,)+ R> FrameSourceKinds for $list<$($kind,)+ R>
+        where
+            R: FullFrameSourceKinds,
+        {
+            type Items<'a> = $sum<$($kind::Item<'a>,)+ R::TailItems<'a>>;
+            type Summaries<I> = $sum<$($kind::Summary<I>,)+ R::TailSummaries<I>>;
         }
-    }
 
-    fn unfulfilled(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        item: Self::Items<'_>,
-        cause: Unfulfilled,
-    ) {
-        match item {
-            Coproduct::Inl(item) => K::Feedback::find(lineage, now).unfulfilled(item, cause),
-            Coproduct::Inr(rest) => Ks::unfulfilled(lineage, now, rest, cause),
+        impl<T, L, V, S, $($kind, $need, $index,)+ R, Hs>
+            SupplyFrameSources<T, L, V, S, $list<$(($need, $index),)+ Hs>>
+                for $list<$($kind,)+ R>
+        where
+            T: ConnectionChoices,
+            $($kind: FindFrameSource<T, L, V, $need>,
+              S: InjectSummary<$kind::Summary<InstantOf<T>>, $index>,)+
+            Hs: FullList,
+            R: FullFrameSourceKinds + SupplyFrameSources<T, L, V, S, Hs>,
+            for<'a> R: FrameSourceKinds<Items<'a> = R::TailItems<'a>>,
+        {
+            fn supply<W, P>(
+                lineage: &mut Lineage<'_, V>,
+                now: InstantOf<T>,
+                item: Self::Items<'_>,
+                packet: OpenPacket<W, ClassOfSource, P>,
+                fill: &W::FillToken,
+            ) -> Supplied<W, ClassOfSource, P>
+            where
+                W: PacketWriting,
+                W::Attempt: sakuya_recovery_v1::send_journals::PacketSendAttempt<Summary = S>,
+                P: PacketPosition,
+            {
+                match item {
+                    $($sum::$variant(item) => driver::PacketForFrameSource::new(packet, fill)
+                        .supply::<_, $index>(&mut $kind::find(lineage, now), item),)+
+                    $sum::Next(rest) => R::supply(lineage, now, rest, packet, fill),
+                }
+            }
         }
-    }
+
+        impl<T, L, V, $($kind, $need,)+ R, Hs>
+            FeedFrameSources<T, L, V, $list<$($need,)+ Hs>> for $list<$($kind,)+ R>
+        where
+            T: ConnectionChoices,
+            $($kind: FrameSourceKind,
+              $kind::Feedback: for<'a> FindFrameSource<
+                  T,
+                  L,
+                  V,
+                  $need,
+                  Item<'a> = $kind::Item<'a>,
+                  Summary<InstantOf<T>> = $kind::Summary<InstantOf<T>>,
+              >,)+
+            Hs: FullList,
+            R: FullFrameSourceKinds + FeedFrameSources<T, L, V, Hs>
+                + FrameSourceKinds<Summaries<InstantOf<T>> = R::TailSummaries<InstantOf<T>>>,
+            for<'a> R: FrameSourceKinds<Items<'a> = R::TailItems<'a>>,
+        {
+            fn delivered(
+                lineage: &mut Lineage<'_, V>,
+                now: InstantOf<T>,
+                space: PacketNumberSpaceKind,
+                summary: Self::Summaries<InstantOf<T>>,
+            ) {
+                match summary {
+                    $($sum::$variant(summary) =>
+                        $kind::Feedback::find(lineage, now).delivered(space, summary),)+
+                    $sum::Next(rest) => R::delivered(lineage, now, space, rest),
+                }
+            }
+
+            fn lost(
+                lineage: &mut Lineage<'_, V>,
+                now: InstantOf<T>,
+                space: PacketNumberSpaceKind,
+                summary: &Self::Summaries<InstantOf<T>>,
+            ) {
+                match summary {
+                    $($sum::$variant(summary) =>
+                        $kind::Feedback::find(lineage, now).lost(space, summary),)+
+                    $sum::Next(rest) => R::lost(lineage, now, space, rest),
+                }
+            }
+
+            fn unfulfilled(
+                lineage: &mut Lineage<'_, V>,
+                now: InstantOf<T>,
+                item: Self::Items<'_>,
+                cause: Unfulfilled,
+            ) {
+                match item {
+                    $($sum::$variant(item) =>
+                        $kind::Feedback::find(lineage, now).unfulfilled(item, cause),)+
+                    $sum::Next(rest) => R::unfulfilled(lineage, now, rest, cause),
+                }
+            }
+        }
+    };
 }
+
+frame_source_kinds!(List1, Sum1; (A NA IA V0));
+frame_source_kinds!(List2, Sum2; (A NA IA V0) (B NB IB V1));
+frame_source_kinds!(List3, Sum3; (A NA IA V0) (B NB IB V1) (C NC IC V2));
+frame_source_kinds!(List4, Sum4; (A NA IA V0) (B NB IB V1) (C NC IC V2) (D ND ID V3));
+frame_source_kinds!(List5, Sum5; (A NA IA V0) (B NB IB V1) (C NC IC V2) (D ND ID V3) (E NE IE V4));
+frame_source_kinds!(List6, Sum6; (A NA IA V0) (B NB IB V1) (C NC IC V2) (D ND ID V3) (E NE IE V4) (F NF IF V5));
+frame_source_kinds!(List7, Sum7; (A NA IA V0) (B NB IB V1) (C NC IC V2) (D ND ID V3) (E NE IE V4) (F NF IF V5) (G NG IG V6));
 
 // ---- what the driver's own components have to send ----
 
@@ -458,33 +485,13 @@ pub trait DriverContentOf<T: ConnectionChoices, L: LogicalPathKeys, V, Hs>: Send
     );
 }
 
-impl<T: ConnectionChoices, L: LogicalPathKeys, V> DriverContentOf<T, L, V, HNil> for HNil {
+impl<T: ConnectionChoices, L: LogicalPathKeys, V> DriverContentOf<T, L, V, List0> for List0 {
     fn pending<J>(
         _: &Lineage<'_, V>,
         _: &LinkPathIdentifierOf<T, L>,
         _: &mut DriverContent<J>,
-        _: impl Fn(CNil) -> J,
+        _: impl Fn(Sum0) -> J,
     ) {
-    }
-}
-
-impl<T, L, V, P, Ps, H, Hs> DriverContentOf<T, L, V, HCons<H, Hs>> for HCons<P, Ps>
-where
-    T: ConnectionChoices,
-    L: LogicalPathKeys,
-    P: DriverContentPart<T, L, V, H>,
-    Ps: DriverContentOf<T, L, V, Hs>,
-{
-    fn pending<J>(
-        lineage: &Lineage<'_, V>,
-        link_path: &LinkPathIdentifierOf<T, L>,
-        out: &mut DriverContent<J>,
-        inject: impl Fn(Self::SendIntents) -> J,
-    ) {
-        P::pending(lineage, link_path, out, |intent| {
-            inject(Coproduct::Inl(intent))
-        });
-        Ps::pending(lineage, link_path, out, |rest| inject(Coproduct::Inr(rest)));
     }
 }
 
@@ -492,7 +499,7 @@ where
 
 /// The components of the established layer the part's frame sources find in
 /// a lineage (`EstablishedSourceComponentsPart`): a list of component
-/// types, `HNil` when they find none there.
+/// types, `List0` when they find none there.
 ///
 /// The established layer is no node of a link path's or a logical path's
 /// lineage; a lend that hands frames or their summaries to frame sources
@@ -510,26 +517,39 @@ pub trait EstablishedSourceComponentsPart<T, L> {
 /// parts find in a lineage: each part's, joined in the order of the list
 /// ([`EstablishedSourceComponentsPart`]). `L` is the full list of parts.
 ///
-/// It is implemented for `HNil` and for `HCons<P, Ps>` of a part `P` and a
-/// list of parts `Ps`.
 pub trait EstablishedSourceComponentsOf<T, L> {
     /// The component types, in the order they are appended.
     type Components: OptionalRefs;
 }
 
-impl<T, L> EstablishedSourceComponentsOf<T, L> for HNil {
-    type Components = HNil;
+impl<T, L> EstablishedSourceComponentsOf<T, L> for List0 {
+    type Components = List0;
 }
 
-impl<T, L, P, Ps> EstablishedSourceComponentsOf<T, L> for HCons<P, Ps>
-where
-    P: EstablishedSourceComponentsPart<T, L>,
-    Ps: EstablishedSourceComponentsOf<T, L>,
-    P::Components: AppendEach<Ps::Components>,
-    <P::Components as AppendEach<Ps::Components>>::Out: OptionalRefs,
-{
-    type Components = <P::Components as AppendEach<Ps::Components>>::Out;
+type LocalComponents<T, L, P> =
+    <<P as NonEmpty>::Head as EstablishedSourceComponentsPart<T, L>>::Components;
+type RemainingComponents<T, L, P> =
+    <<P as NonEmpty>::Tail as EstablishedSourceComponentsOf<T, L>>::Components;
+
+macro_rules! established_source_components {
+    (empty $empty:path) => {};
+    (segment $krate:ident::list::$shape:ident; $r:ident $tail:ident; $(($ty:ident $value:ident))+) => {
+        impl<T, L, $($ty,)+ $r: FullList> EstablishedSourceComponentsOf<T, L>
+            for $krate::list::$shape<$($ty,)+ $r>
+        where
+            Self: NonEmpty<
+                Head: EstablishedSourceComponentsPart<T, L>,
+                Tail: EstablishedSourceComponentsOf<T, L>,
+            >,
+            LocalComponents<T, L, Self>: AppendEach<RemainingComponents<T, L, Self>, Out: OptionalRefs>,
+        {
+            type Components = <LocalComponents<T, L, Self> as
+                AppendEach<RemainingComponents<T, L, Self>>>::Out;
+        }
+    };
 }
+
+for_list_shapes!(established_source_components);
 
 /// The components of the established layer the frame sources of the list
 /// of parts `L` of the choices `T` find in a lineage.
@@ -585,33 +605,12 @@ pub trait FrameSourcePart<K: PacketKind>: SendIntentPart {
 #[derive(Debug)]
 pub struct PartsFrameSources<K, L>(PhantomData<fn() -> (K, L)>);
 
-impl<K: PacketKind> FrameSourceSet for PartsFrameSources<K, HNil> {
-    type Intents = CNil;
-    type Item<'a> = CNil;
+impl<K: PacketKind> FrameSourceSet for PartsFrameSources<K, List0> {
+    type Intents = Sum0;
+    type Item<'a> = Sum0;
 
-    fn item(intent: &CNil) -> Option<CNil> {
+    fn item(intent: &Sum0) -> Option<Sum0> {
         match *intent {}
-    }
-}
-
-impl<K: PacketKind, P, Ps> FrameSourceSet for PartsFrameSources<K, HCons<P, Ps>>
-where
-    P: FrameSourcePart<K>,
-    PartsFrameSources<K, Ps>: FrameSourceSet,
-{
-    type Intents = Coproduct<P::SendIntents, <PartsFrameSources<K, Ps> as FrameSourceSet>::Intents>;
-    type Item<'a> = Coproduct<
-        FrameSourceItemsOf<'a, P>,
-        <PartsFrameSources<K, Ps> as FrameSourceSet>::Item<'a>,
-    >;
-
-    fn item(intent: &Self::Intents) -> Option<Self::Item<'_>> {
-        match intent {
-            Coproduct::Inl(intent) => P::item(intent).map(Coproduct::Inl),
-            Coproduct::Inr(rest) => {
-                <PartsFrameSources<K, Ps> as FrameSourceSet>::item(rest).map(Coproduct::Inr)
-            }
-        }
     }
 }
 
@@ -646,13 +645,13 @@ where
         P: PacketPosition;
 }
 
-impl<T: ConnectionChoices, L, K: PacketKind, V, S> PartsFrameSourceDispatch<T, L, K, V, S, HNil>
-    for HNil
+impl<T: ConnectionChoices, L, K: PacketKind, V, S> PartsFrameSourceDispatch<T, L, K, V, S, List0>
+    for List0
 {
     fn supply<W, P>(
         _: &mut Lineage<'_, V>,
         _: InstantOf<T>,
-        item: CNil,
+        item: Sum0,
         _: OpenPacket<W, ClassOfSource, P>,
         _: &W::FillToken,
     ) -> Supplied<W, ClassOfSource, P>
@@ -665,31 +664,4 @@ impl<T: ConnectionChoices, L, K: PacketKind, V, S> PartsFrameSourceDispatch<T, L
     }
 }
 
-impl<T: ConnectionChoices, L, K: PacketKind, V, S, P, Ps, H, Hs>
-    PartsFrameSourceDispatch<T, L, K, V, S, HCons<H, Hs>> for HCons<P, Ps>
-where
-    P: FrameSourcePart<K>,
-    P::FrameSources: SupplyFrameSources<T, L, V, S, H>,
-    Ps: PartsFrameSourceDispatch<T, L, K, V, S, Hs>,
-    PartsFrameSources<K, Ps>: FrameSourceSet,
-{
-    fn supply<W, Q>(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        item: <PartsFrameSources<K, Self> as FrameSourceSet>::Item<'_>,
-        packet: OpenPacket<W, ClassOfSource, Q>,
-        fill: &W::FillToken,
-    ) -> Supplied<W, ClassOfSource, Q>
-    where
-        W: PacketWriting,
-        W::Attempt: sakuya_recovery_v1::send_journals::PacketSendAttempt<Summary = S>,
-        Q: PacketPosition,
-    {
-        match item {
-            Coproduct::Inl(item) => <P::FrameSources as SupplyFrameSources<T, L, V, S, H>>::supply(
-                lineage, now, item, packet, fill,
-            ),
-            Coproduct::Inr(rest) => Ps::supply(lineage, now, rest, packet, fill),
-        }
-    }
-}
+mod protocol_sources;

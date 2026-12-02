@@ -2,7 +2,7 @@
 //! interface.
 
 use super::*;
-use frunk_core::coproduct::Coproduct;
+use nitori_hetero::sum::inject;
 use sakuya_endpoint_v1::address_token::{NewTokenAddress, NewTokenIssuer as _};
 
 #[test]
@@ -14,7 +14,7 @@ fn a_new_token_of_an_initial_dropped_on_a_full_queue_is_accepted_later() {
         let server = server_on(config);
         let mut incoming = server.endpoint.incoming();
         let socket = bind();
-        let peer: PeerOf<Udp> = Coproduct::inject(socket.local_address());
+        let peer: PeerOf<Udp> = inject(socket.local_address());
         let link = within("a link to the server", socket.connect(server.address))
             .await
             .unwrap();

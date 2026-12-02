@@ -48,10 +48,10 @@ use core::{
     task::Poll,
 };
 
-use frunk_core::{HList, hlist_pat};
 use nitori_call::{LentAccess, LentCall, ReceiverFamily, call};
+use nitori_hetero::list::{List, list_pat};
 use sakuya_link::{Link, LinkId};
-use sakuya_wire::parts::Selector;
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{connection_id::ConnectionId, parameters::ParametersOf};
 use sakuya_wire_v1::{
     role::Role,
@@ -179,7 +179,7 @@ where
     T: Choices,
     L: LineagePartList<T> + ParametersOf<TransportParameterSpace> + ConnectionErrorsOf,
     B: CallBundle,
-    TransportParameterSlots<L>: Selector<Option<PreferredAddress>, Ipa>,
+    TransportParameterSlots<L>: Lookup<Option<PreferredAddress>, Ipa>,
     <T::Side as Side>::Own: OwnLinkConnector<T::Link>,
     MigrationPolicyOf<T>:
         MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
@@ -192,10 +192,10 @@ where
         + GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>,
     for<'s> NodeData<T, L, crate::layer::LinkPath>: FlatMut<'s>,
     for<'s> <NodeData<T, L, crate::layer::LinkPath> as FlatMut<'s>>::Out:
-        GetAt<LinkPathRole<InstantOf<T>>, Ir> + TakeEach<'s, HList![LinkPathMigrationOf<T>], Ilm>,
+        GetAt<LinkPathRole<InstantOf<T>>, Ir> + TakeEach<'s, List![LinkPathMigrationOf<T>], Ilm>,
     for<'s> NodeData<T, L, crate::layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, crate::layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkClone<T::Link>], Ilc>,
+        TakeEach<'s, List![LinkClone<T::Link>], Ilc>,
 {
     type Link = T::Link;
     type Error = <ConnectorOf<T> as LinkConnector<T::Link>>::Error;
@@ -226,7 +226,7 @@ where
         let offered = lineage
             .get::<PeerTransportParameters<TransportParameterSlots<L>>, Ipt>()
             .known()
-            .and_then(|slots| *Selector::<Option<PreferredAddress>, Ipa>::get(slots))
+            .and_then(|slots| *Lookup::<Option<PreferredAddress>, Ipa>::get(slots))
             .map(|preferred| preferred.addresses);
         Poll::Ready(offered.filter(|_| !closing && !zero_length && connector))
     }
@@ -258,9 +258,9 @@ where
                     active = Some(over.clone());
                 }
             });
-        let hlist_pat![beside] = loan
+        let list_pat![beside] = loan
             .others
-            .link_entry::<HList![LinkClone<T::Link>], Ilc>(&active?)?;
+            .link_entry::<List![LinkClone<T::Link>], Ilc>(&active?)?;
         let beside = beside.0.clone();
         let own = loan.lineage.get::<<T::Side as Side>::Own, Iown>();
         let connect = own.link_connector()?.connect_beside(&beside, address);
@@ -313,9 +313,9 @@ where
         let NodeKey::LogicalPath(path) = loan.others.here().clone() else {
             unreachable!("a logical path's lend carries its key")
         };
-        if let Some(hlist_pat![mut migration]) = loan
+        if let Some(list_pat![mut migration]) = loan
             .others
-            .link_path::<HList![LinkPathMigrationOf<T>], Ilm>(&path, link)
+            .link_path::<List![LinkPathMigrationOf<T>], Ilm>(&path, link)
         {
             migration.await_validation(SwitchRecovery::New);
         }
@@ -386,7 +386,7 @@ impl<T, L, Ihc, Ipt, Ipa, Icid, Imig, Iown, Ic, Iev, Ir, Ilc, Ilm>
 where
     T: Choices,
     L: LineagePartList<T> + ParametersOf<TransportParameterSpace> + ConnectionErrorsOf,
-    TransportParameterSlots<L>: Selector<Option<PreferredAddress>, Ipa>,
+    TransportParameterSlots<L>: Lookup<Option<PreferredAddress>, Ipa>,
     <T::Side as Side>::Own: OwnLinkConnector<T::Link>,
     MigrationPolicyOf<T>:
         MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
@@ -399,10 +399,10 @@ where
         + GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>,
     for<'s> NodeData<T, L, crate::layer::LinkPath>: FlatMut<'s>,
     for<'s> <NodeData<T, L, crate::layer::LinkPath> as FlatMut<'s>>::Out:
-        GetAt<LinkPathRole<InstantOf<T>>, Ir> + TakeEach<'s, HList![LinkPathMigrationOf<T>], Ilm>,
+        GetAt<LinkPathRole<InstantOf<T>>, Ir> + TakeEach<'s, List![LinkPathMigrationOf<T>], Ilm>,
     for<'s> NodeData<T, L, crate::layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, crate::layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkClone<T::Link>], Ilc>,
+        TakeEach<'s, List![LinkClone<T::Link>], Ilc>,
     Ihc: 'static,
     Ipt: 'static,
     Ipa: 'static,

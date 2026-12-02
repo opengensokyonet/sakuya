@@ -48,8 +48,12 @@
 
 mod driver_part;
 
+#[doc(hidden)]
+pub use driver_part::{
+    ReceiveResetStreamAt, ResetStreamAtFields, ResetStreamAtInputs, ResetStreamAtPlan,
+};
+
 use bytes::{Buf, Bytes};
-use frunk_core::hlist_pat;
 use kasen_handshake::extension::alpn::ProtocolName;
 use nitori_io::SplitTo;
 use sakuya_connection::share::LogicalPathKeys;
@@ -82,7 +86,7 @@ use sakuya_stream_v1::{
     stream_id_ledger::ReceivingPartFrameType,
 };
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{Coprod, Coproduct, HList, HNil, PartsError, Selector};
+use sakuya_wire::parts::{List, List0, Lookup, PartsError, Sum, Sum0, list_pat};
 use sakuya_wire_reset_stream_at::{
     FrameType, ResetStreamAt, ResetStreamAtFrame,
     codec::{self, ReadResetStreamAtFrameError},
@@ -176,8 +180,8 @@ pub type ResetStreamAtResumedParametersPolicyOf<T> =
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ResetStreamAtConnectionArgs<R = UseConfiguredParameters> {
     /// The slots of the extension's transport parameter:
-    /// `hlist![Some(ResetStreamAt)]` announces `reset_stream_at`, which is
-    /// what a composition with the part is for, and `hlist![None]` leaves
+    /// `list![Some(ResetStreamAt)]` announces `reset_stream_at`, which is
+    /// what a composition with the part is for, and `list![None]` leaves
     /// it out.
     pub transport_parameters: PartSlots<Part>,
     /// What decides how the transport parameter goes when a server resumes
@@ -297,10 +301,10 @@ pub struct ResetStreamAtRequest {
 /// `reset_stream_at`.
 impl<S, I> PeerResetSupportFrom<S, I> for ReliableStreamResets
 where
-    S: Selector<Option<ResetStreamAt>, I>,
+    S: Lookup<Option<ResetStreamAt>, I>,
 {
     fn peer_reset_support(slots: &S) -> Option<PeerResetStreamAtSupport> {
-        Selector::<Option<ResetStreamAt>, I>::get(slots)
+        Lookup::<Option<ResetStreamAt>, I>::get(slots)
             .map(PeerResetStreamAtSupport::from_peer_parameter)
     }
 }
@@ -430,9 +434,9 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     fn reset_at(
@@ -536,18 +540,19 @@ impl<L: StreamResetsOf> ConnectionErrorPart<L> for Part {
 }
 
 /// The one parameter of the extension takes no value.
-impl<L: StreamResetsOf> TransportParameterValueErrorPart<Coprod![TrailingBytesError], L> for Part {
+impl<L: StreamResetsOf> TransportParameterValueErrorPart<Sum![TrailingBytesError], L> for Part {
     fn value_error(
         id: VarInt,
-        source: PartsError<Coprod![TrailingBytesError]>,
+        source: PartsError<Sum![TrailingBytesError]>,
     ) -> ResetStreamAtConnectionErrorOf<L> {
         debug_assert_eq!(
             id,
             <ResetStreamAt as sakuya_wire_v1::parameters::KeyedParameter>::ID,
             "the extension has one parameter"
         );
-        let PartsError(Coproduct::Inl(source)) = source;
-        ConnectionError::ParameterValue { source }
+        ConnectionError::ParameterValue {
+            source: source.0.extract(),
+        }
     }
 }
 
@@ -555,7 +560,7 @@ impl<L: StreamResetsOf> TransportParameterValueErrorPart<Coprod![TrailingBytesEr
 
 /// The extension adds nothing to the key of a logical path.
 impl LogicalPathKeyShare for Part {
-    type Fields = HNil;
+    type Fields = List0;
 }
 
 /// The part has no events of its own besides those of the streams.
@@ -573,10 +578,10 @@ impl ParametersPart<TransportParameterSpace> for Part {
 /// The extension has no intents and no frame sources: version 1's streams
 /// write its reset frames.
 impl SendIntentPart for Part {
-    type SendIntents = sakuya_wire::parts::CNil;
-    type FrameSources = HNil;
+    type SendIntents = Sum0;
+    type FrameSources = List0;
 
-    fn intent_item(intent: &sakuya_wire::parts::CNil) -> sakuya_wire::parts::CNil {
+    fn intent_item(intent: &Sum0) -> Sum0 {
         match *intent {}
     }
 }
@@ -589,18 +594,18 @@ impl<T: sakuya_connection::clock::ConnectionChoices, L: LogicalPathKeys, V>
         _: &sakuya_connection::take::Lineage<'_, V>,
         _: &LinkPathIdentifierOf<T, L>,
         _: &mut sakuya_connection::send_strategy::DriverContent<J>,
-        _: impl Fn(sakuya_wire::parts::CNil) -> J,
+        _: impl Fn(Sum0) -> J,
     ) {
     }
 }
 
 /// The extension has no frame source of its own.
 impl<T, L> EstablishedSourceComponentsPart<T, L> for Part {
-    type Components = HNil;
+    type Components = List0;
 }
 
 impl<K: PacketKind> FrameSourcePart<K> for Part {
-    fn item(intent: &sakuya_wire::parts::CNil) -> Option<sakuya_wire::parts::CNil> {
+    fn item(intent: &Sum0) -> Option<Sum0> {
         match *intent {}
     }
 }
@@ -609,11 +614,11 @@ impl<K: PacketKind> FrameSourcePart<K> for Part {
 /// side sends them and their policy on resumption, made from the part's
 /// `Args`.
 impl<T: Choices<Host: ResetStreamAtChoices>, L> LayerShare<T, L, layer::Connection> for Part {
-    type Data = HList![
+    type Data = List![
         LocalTransportParameters<Part>,
         PartResumedParametersPolicy<Part, ResetStreamAtResumedParametersPolicyOf<T>>
     ];
-    type Calls = HNil;
+    type Calls = List0;
     type Args = ResetStreamAtConnectionArgs<ResetStreamAtResumedParametersPolicyOf<T>>;
 }
 
@@ -621,8 +626,8 @@ macro_rules! no_share {
     ($($lv:ident),*) => {$(
         /// The extension keeps nothing in this layer.
         impl<T: Choices, L> LayerShare<T, L, layer::$lv> for Part {
-            type Data = HNil;
-            type Calls = HNil;
+            type Data = List0;
+            type Calls = List0;
         }
     )*};
 }
@@ -651,7 +656,7 @@ impl<T: Choices<Host: ResetStreamAtChoices>, L> ConfigureLocalTransportParameter
 /// Whether `sent` keeps `reset_stream_at` when it is `remembered`: a
 /// server that accepts 0-RTT must not leave it out (§3).
 fn reset_stream_at_kept(remembered: &PartSlots<Part>, sent: &PartSlots<Part>) -> bool {
-    remembered.head.is_none() || sent.head.is_some()
+    remembered.0.is_none() || sent.0.is_some()
 }
 
 /// The extension holds to its parameter: sending the configured one, it
@@ -684,13 +689,13 @@ where
 impl<L, S, J> AcceptedZeroRttParametersPart<L, S, (J,)> for Part
 where
     L: StreamResetsOf,
-    S: Selector<Option<ResetStreamAt>, J>,
+    S: Lookup<Option<ResetStreamAt>, J>,
 {
     fn check_accepted(
         remembered: &S,
         received: &S,
     ) -> Result<(), ResetStreamAtConnectionErrorOf<L>> {
-        let announced = |slots: &S| Selector::<Option<ResetStreamAt>, J>::get(slots).is_some();
+        let announced = |slots: &S| Lookup::<Option<ResetStreamAt>, J>::get(slots).is_some();
         ensure!(
             !announced(remembered) || announced(received),
             ZeroRttExtensionDisabledSnafu
@@ -741,7 +746,7 @@ impl FrameSetPart for Part {
 fn check_announced<R>(local: &LocalTransportParameters<Part>) -> Result<(), ConnectionError<R>> {
     let announced = local
         .sent()
-        .is_some_and(|slots| Selector::<Option<ResetStreamAt>, _>::get(slots).is_some());
+        .is_some_and(|slots| Lookup::<Option<ResetStreamAt>, _>::get(slots).is_some());
     ensure!(announced, NotAnnouncedSnafu);
     Ok(())
 }
@@ -773,7 +778,7 @@ where
         + GetAt<SendStrategyPublisher<PublisherOf<T, L>>, Ii>,
     for<'s> NodeData<T, L, layer::Established>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::Established> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![StreamsOf<T, L>], Is>,
+        TakeEach<'s, List![StreamsOf<T, L>], Is>,
 {
     fn dispatch<'v, B: CallBundle>(
         lineage: &mut LineageOf<'v, T, L, LogicalPath>,
@@ -782,8 +787,8 @@ where
         _: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
     ) -> Result<(), ResetStreamAtConnectionErrorOf<L>> {
         check_announced(lineage.get::<LocalTransportParameters<Part>, Il>())?;
-        let Some(hlist_pat![mut streams]) =
-            others.borrow_established::<HList![StreamsOf<T, L>], Is>()
+        let Some(list_pat![mut streams]) =
+            others.borrow_established::<List![StreamsOf<T, L>], Is>()
         else {
             if lineage
                 .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>()

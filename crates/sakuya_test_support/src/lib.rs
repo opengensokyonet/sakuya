@@ -15,6 +15,10 @@
 //!   feature: the fixtures of `sakuya_connection`'s integration tests and the
 //!   native client and server driver compositions they share, so that each
 //!   composition is proved once here instead of in every test target.
+//! - `handshake_state`, with the `handshake-state` feature: observations
+//!   and controls shared by the legacy handshake fixtures.
+//! - `legacy_handshake`, with the `connection-driver` feature: the legacy
+//!   client shared by the connection's handshake and native driver tests.
 //!
 //! The impairment tests of this package receive the connections' events with
 //! `sakuya_qlog_v1` and read the files back.
@@ -26,9 +30,12 @@
 )]
 #![cfg_attr(
     all(feature = "connection-driver", not(test)),
-    feature(impl_trait_in_assoc_type, yield_expr)
+    feature(impl_trait_in_assoc_type, type_alias_impl_trait, yield_expr)
 )]
 #![warn(missing_docs)]
+
+#[cfg(all(feature = "connection-driver", not(test)))]
+extern crate self as sakuya_test_support;
 
 #[cfg(all(feature = "connection-driver", not(test)))]
 #[path = "../../sakuya_connection/tests/common/mod.rs"]
@@ -40,6 +47,10 @@
 pub mod common;
 #[cfg(all(feature = "connection-driver", not(test)))]
 pub mod connection_driver;
+#[cfg(feature = "handshake-state")]
+pub mod handshake_state;
+#[cfg(all(feature = "connection-driver", not(test)))]
+pub mod legacy_handshake;
 pub mod measure;
 pub mod network;
 pub mod pki;

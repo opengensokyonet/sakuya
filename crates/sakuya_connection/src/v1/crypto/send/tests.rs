@@ -3,8 +3,8 @@
 use core::{marker::PhantomData, num::NonZeroUsize};
 
 use bytes::BytesMut;
+use nitori_hetero::sum::{Sum1, get};
 use sakuya_recovery_v1::send_journals::{DequeSendJournals, SendJournals as _};
-use sakuya_wire::parts::{CNil, Coproduct, HList};
 use sakuya_wire_v1::{
     frame::{FrameRun, set::Frames},
     role::Role,
@@ -149,7 +149,7 @@ fn crypto_frames_written(
     level: CryptoLevel,
     max_len: usize,
 ) -> (Vec<(u64, Vec<u8>)>, Vec<CryptoSummary>, bool) {
-    type Summary = Coproduct<FeedbackSummary<u64>, CNil>;
+    type Summary = Sum1<FeedbackSummary<u64>>;
     let (keys, receiver) = one_rtt_keys();
     let mut journals = DequeSendJournals::<u64, Summary, ()>::new();
     let mut usage = AeadUsage::new();
@@ -175,8 +175,8 @@ fn crypto_frames_written(
         .take_link_path(&())
         .flat_map(|record| record.summaries)
         .filter_map(|summary| match summary {
-            Coproduct::Inl(summary) => summary.get::<CryptoSummary, _>().copied(),
-            Coproduct::Inr(never) => match never {},
+            Sum1::V0(summary) => get::<CryptoSummary, _, _>(&summary).copied(),
+            Sum1::Next(never) => match never {},
         })
         .collect();
     let Some(datagram) = batch.datagrams().next() else {
@@ -186,12 +186,15 @@ fn crypto_frames_written(
     let (opened, _) =
         open_one_rtt(receiver.receive().unwrap(), None, &mut packet, 9, None).unwrap();
     let payload = &packet[opened.payload.clone()];
-    let frames = Frames::new(payload, PhantomData::<HList![sakuya_wire_v1::Part]>)
-        .filter_map(|run| match run.unwrap().extract() {
-            FrameRun::Crypto(frame) => Some((frame.offset().get().get(), frame.data().to_vec())),
-            _ => None,
-        })
-        .collect();
+    let frames = Frames::new(
+        payload,
+        PhantomData::<sakuya_wire::parts::List![sakuya_wire_v1::Part]>,
+    )
+    .filter_map(|run| match run.unwrap().extract() {
+        FrameRun::Crypto(frame) => Some((frame.offset().get().get(), frame.data().to_vec())),
+        _ => None,
+    })
+    .collect();
     (frames, summaries, wrote)
 }
 

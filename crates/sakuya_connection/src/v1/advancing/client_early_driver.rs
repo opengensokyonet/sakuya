@@ -3,13 +3,8 @@
 use core::marker::PhantomData;
 
 use bytes::Bytes;
-use frunk_core::{HList, hlist_pat};
 use kasen_handshake::{client::engine::EarlyDataOffered, extension::alpn::ProtocolName};
-use nitori_driver::{
-    need::{Cap, Clock, Mut, Plus, Pos, Ref, Requests, View},
-    request::NodeRequest,
-    structure::KeyAddress,
-};
+use nitori_driver::{request::NodeRequest, structure::KeyAddress};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     parameters::ParametersOf,
@@ -21,56 +16,29 @@ use sakuya_wire_v1::{
 };
 
 use crate::{
-    clock::ConnectionChoices,
+    clock::InstantOf,
     error::ConnectionErrorsOf,
     kind,
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, EventsOf,
-        application_handles::connection::ConnectionHandleStateOf,
-        close::CloseReasonRecord,
+        Choices, EventsOf,
         common_choices::CommonSide,
-        component_events::{KeysInstalled, PeerTransportParametersKnown, level::ZeroRtt},
-        events::{ConnectionEventSink, ConnectionEvents, KeyChange},
-        keys::{DirectionKeys, PacketProtectionBackend, ZeroRttSending},
-        parameters::PeerTransportParameters,
-        send_planning::core_driver::SendKeysChanged,
-        state_choices::StateMakerChoices,
+        events::{ConnectionEvents, KeyChange},
+        keys::{DirectionKeys, ZeroRttSending},
+        state_choices::StateSide,
     },
 };
 
-type Root<T, P> = kind::Connection<T, P>;
-type Establish<T, P> = Requests<NodeRequest<Root<T, P>, Root<T, P>>>;
-type Record<T, P> = Ref<CloseReasonRecord<CloseCauseOf<T, P>>>;
-type Handle<T, P> = Mut<ConnectionHandleStateOf<T, P>>;
-type Peer<P> = Mut<PeerTransportParameters<TransportParameterSlots<P>>>;
-type EarlyKeys<T, P> = HList![
-    Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
-    Mut<ZeroRttSending<<T as StateMakerChoices>::Crypto>>,
-    Mut<ConnectionEventSink<EventsOf<T, P>>>,
-    Clock<<T as ConnectionChoices>::Clock>,
-];
+use super::phases::HandshakeInputs;
 
-pub(super) type StartClientEarly<T, P> = Plus<
-    HList![
-        Record<T, P>,
-        Handle<T, P>,
-        Peer<P>,
-        Cap<PeerTransportParametersKnown>,
-        EarlyKeys<T, P>,
-        Cap<KeysInstalled<ZeroRtt>>,
-        Cap<SendKeysChanged>,
-        Establish<T, P>,
-    ],
->;
-
-pub(super) fn start_client_early<T, P, I>(
-    mut needs: View<'_, StartClientEarly<T, P>, I>,
+pub(super) fn start_client_early<T, P>(
+    phases: &mut impl HandshakeInputs<T, P>,
     offered: Option<EarlyDataOffered>,
 ) -> bool
 where
     T: Choices<Side: CommonSide<LayerSelection = Option<ProtocolName<Bytes>>>>,
+    T::Side: StateSide<OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttSending<T::Crypto>>,
     P: LogicalPathKeys
         + PartStarts<T, P>
         + ConnectionErrorsOf
@@ -78,9 +46,8 @@ where
         + 'static,
     TransportParameterSlots<P>: 'static,
     EventsOf<T, P>: 'static,
-    I: Pos,
 {
-    let usable = offered.filter(|_| !needs.take::<Record<T, P>, _>().is_written());
+    let usable = offered.filter(|_| phases.with_close_record(|record| !record.is_written()));
     let remembered = usable.and_then(|offered| {
         let mut source = offered.transport_parameters.clone();
         read_remembered_transport_parameters::<P, _>(&mut source, PhantomData)
@@ -88,36 +55,35 @@ where
             .map(|parameters| (offered, parameters))
     });
     let Some((offered, remembered)) = remembered else {
-        needs.take::<Handle<T, P>, _>().no_early_layer();
+        phases.with_handle(|handle| handle.no_early_layer());
         return false;
     };
 
-    let _ = needs.take::<Peer<P>, _>().remember(remembered);
-    needs
-        .take::<Cap<PeerTransportParametersKnown>, _>()
-        .fire(());
-    {
-        let hlist_pat![backend, keys, events, clock] = needs.take::<EarlyKeys<T, P>, _>();
-        let _ = keys.open(DirectionKeys::derive(
-            &backend.0,
+    phases.with_peer_parameters(|fields| {
+        let _ = fields.parameters.remember(remembered);
+    });
+    phases.notify_peer_parameters();
+    phases.with_early_keys(|fields| {
+        let _ = fields.keys.open(DirectionKeys::derive(
+            &fields.backend.0,
             offered.aead,
             &offered.secret.0,
         ));
-        if let Some(events) = events.active() {
+        if let Some(events) = fields.events.active() {
             events.key_updated(
-                clock.now(),
+                fields.clock.now(),
                 KeyChange::new(EncryptionLevel::ZeroRtt, Role::Client),
             );
         }
-    }
-    needs.take::<Cap<KeysInstalled<ZeroRtt>>, _>().fire(());
-    needs.take::<Cap<SendKeysChanged>, _>().fire(());
-    needs
-        .take::<Handle<T, P>, _>()
-        .keep_selection(offered.application_protocol);
-    needs.take::<Establish<T, P>, _>().push(NodeRequest::new(
-        KeyAddress::here(),
-        kind::ConnectionRequest::AddEstablished,
-    ));
+    });
+    phases.notify_early_keys();
+    phases.notify_send_keys();
+    phases.with_handle(|handle| handle.keep_selection(offered.application_protocol));
+    phases.with_requests(|requests| {
+        requests.push(NodeRequest::new(
+            KeyAddress::here(),
+            kind::ConnectionRequest::AddEstablished,
+        ))
+    });
     true
 }

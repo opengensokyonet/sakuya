@@ -2,35 +2,28 @@
 
 use core::{marker::PhantomData, task::Context};
 
-use frunk_core::{hlist, hlist_pat};
-use nitori_driver::{
-    capability::Contributed,
-    driver::Driver,
-    need::{Cap, Mut, Plus, Requests},
-    request::NodeRequest,
-    structure::KeyAddress,
-};
+use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use sakuya_connection::{
-    dispatch::{DispatchFacts, FrameReceivers, ReceivedProtection},
+    dispatch::{DispatchFacts, ReceivedProtection},
     error::ConnectionErrorOf,
-    kind::{Connection, ConnectionPriority, ConnectionRequest, Established, LogicalPath},
+    kind::{Connection, ConnectionPriority, ConnectionRequest},
     part::DriverPartsOf,
     share::SoleLogicalPath,
     v1::{
         CloseCauseOf, SendParametersOf,
         application_handles::established_layer::TryOpenStreamError,
-        component_events::PeerTransportParametersKnown,
-        parameters::{LocalTransportParameters, PeerTransportParameters},
+        parameters::PeerTransportParameters,
         send::SendTypes,
-        send_planning::{PublisherOf, SendStrategyPublisher},
+        send_planning::PublisherOf,
         streams::{
             StreamReaderCredential, StreamSet, StreamWriterCredential, StreamsOf,
-            locked::LockedStreamSetFamily, native_set::DriverStreamSetOf,
+            locked::LockedStreamSetFamily,
         },
     },
 };
 use sakuya_connection_reset_stream_at::{ReliableStreamResets, ResetStreamAtRequest};
 use sakuya_var_int::VarIntField;
+use sakuya_wire::parts::uninject;
 use sakuya_wire_reset_stream_at::{ResetStreamAtFrame, codec::write_reset_stream_at_frame};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -48,7 +41,7 @@ mod build;
 mod refresh;
 
 choices!(
-    ServerChoices,
+    pub ServerChoices,
     v1::Server<ServerEngine, common::TestNewTokenIssuer>,
     common::events::RecordingEvents,
     sakuya_connection::send_strategy::ranked::RankedSendStrategy<I>,
@@ -63,26 +56,21 @@ macro_rules! native_stream_set {
         mod $name {
             use super::*;
 
-            type Parts = HList![$first, $second];
+            type Parts = List![$first, $second];
             type Root = Connection<ServerChoices, Parts>;
-            type Layer = Established<ServerChoices, Parts>;
-            type Streams = DriverStreamSetOf<ServerChoices, Parts>;
-            type Publisher = SendStrategyPublisher<PublisherOf<ServerChoices, Parts>>;
             type Peer = PeerTransportParameters<TransportParameterSlots<Parts>>;
-            type SetNeeds = HList![Mut<Streams>, Mut<Publisher>];
-            type ChangePeer = Plus<HList![Mut<Peer>, Cap<PeerTransportParametersKnown>]>;
 
             type DriverParts = DriverPartsOf<ServerChoices, Parts, DriverChoices>;
             struct DriverChoices;
-            nitori_driver::composition!(impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority);
+            native_reset_composition!(ServerChoices, Parts, $name);
 
             fn driver(announce_reset: bool) -> Driver<DriverChoices> {
                 let ($start_var, $v1) = server_driver_args!(Parts).into_driver_inputs();
                 let $extension = ResetStreamAtConnectionArgs {
-                    transport_parameters: hlist![announce_reset.then_some(ResetStreamAt)],
+                    transport_parameters: list![announce_reset.then_some(ResetStreamAt)],
                     resumed_parameters_policy: UseConfiguredParameters,
                 };
-                Driver::new(TestClock, hlist![$($start),*], hlist![$($args),*, ()], ConnectionPriority::Normal)
+                Driver::new(TestClock, list![$($start),*], list![$($args),*, ()], ConnectionPriority::Normal)
             }
 
             struct Fixture {
@@ -97,7 +85,7 @@ macro_rules! native_stream_set {
                 fn establish(&mut self) {
                     let root = KeyAddress::<Root, Root>::here();
                     self.driver
-                        .operate::<Root, Requests<NodeRequest<Root, Root>>, _, _, _>(&root, |requests| {
+                        .operate(&root, |RootView { requests, .. }| {
                             requests.push(NodeRequest::new(root.clone(), ConnectionRequest::AddEstablished));
                         })
                         .unwrap()
@@ -115,9 +103,11 @@ macro_rules! native_stream_set {
 
                 fn change_peer(&mut self, change: impl FnOnce(&mut Peer) -> bool) {
                     self.driver
-                        .operate::<Root, ChangePeer, _, _, _>(&KeyAddress::here(), |mut needs| {
-                            if change(needs.take::<Mut<Peer>, _>()) {
-                                needs.take::<Cap<PeerTransportParametersKnown>, _>().fire(());
+                        .operate_named()
+                        .change_peer_parameters(&KeyAddress::here(), |mut loan| {
+                            let changed = loan.parameters(|fields| change(fields.parameters)).unwrap();
+                            if changed {
+                                loan.known(|mut firing| firing.fire(())).unwrap().unwrap();
                             }
                         })
                         .unwrap()
@@ -155,9 +145,13 @@ macro_rules! native_stream_set {
                 ) -> R {
                     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
                     self.driver
-                        .operate::<Layer, SetNeeds, _, _, _>(
+                        .operate(
                             &layer,
-                            |hlist_pat![streams, publisher]| op(streams.streams_mut(), publisher.publisher_mut()),
+                            |LayerView {
+                                stream_set,
+                                parent: RootView { send_strategy_publisher, .. },
+                                ..
+                            }| op(stream_set.streams_mut(), send_strategy_publisher.publisher_mut()),
                         )
                         .unwrap()
                         .unwrap()
@@ -215,16 +209,13 @@ macro_rules! native_stream_set {
 
             #[test]
             fn reset_stream_at_is_received_only_after_the_local_parameter_is_sent() {
-                type Path = LogicalPath<ServerChoices, Parts>;
-                type Local = LocalTransportParameters<reset_stream_at::Part>;
-                type Receivers = Contributed<FrameReceivers, DriverChoices>;
                 let root = KeyAddress::<Root, Root>::here();
                 let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
                 let mut fixture = Fixture { driver: driver(true) };
                 fixture.establish();
                 fixture.driver
-                    .operate::<Root, Requests<NodeRequest<Root, Root>>, _, _, _>(
-                        &root, |requests| requests.push(NodeRequest::new(
+                    .operate(
+                        &root, |RootView { requests, .. }| requests.push(NodeRequest::new(
                             root.clone(), ConnectionRequest::AddLogicalPath(SoleLogicalPath),
                         )),
                     )
@@ -240,8 +231,10 @@ macro_rules! native_stream_set {
                     let frame = frames.next().unwrap().unwrap();
                     assert!(frames.next().is_none());
                     fixture.driver
-                        .operate::<Path, Receivers, _, _, _>(&path, |mut receivers| {
-                            receivers.dispatch_sum(frame, (&facts, false))
+                        .operate_named()
+                        .dispatch_frame(&path, |mut loan| {
+                            use v1::receive::dispatch_driver::ReceiveFramePlans;
+                            DriverChoices::dispatch::<nitori_driver::need::EmptyPos>(&mut loan, frame, &facts, false)
                         })
                         .unwrap()
                         .unwrap()
@@ -262,14 +255,14 @@ macro_rules! native_stream_set {
                 let reset = Bytes::from(bytes);
                 let error = dispatch(&mut fixture, reset.clone()).unwrap_err();
                 assert!(matches!(
-                    error.0.uninject::<reset_stream_at::ResetStreamAtConnectionErrorOf<Parts>, _>(),
+                    uninject::<reset_stream_at::ResetStreamAtConnectionErrorOf<Parts>, _, _>(error.0),
                     Ok(reset_stream_at::ConnectionError::NotAnnounced)
                 ));
 
                 fixture.driver
-                    .operate::<Root, Mut<Local>, _, _, _>(&root, |local| {
+                    .operate(&root, |RootView { reset_stream_at_local_transport_parameters: local, .. }| {
                         assert!(local.send_with(|configured| *configured).is_some());
-                        assert_eq!(local.sent(), Some(&hlist![Some(ResetStreamAt)]));
+                        assert_eq!(local.sent(), Some(&list![Some(ResetStreamAt)]));
                     })
                     .unwrap()
                     .unwrap();

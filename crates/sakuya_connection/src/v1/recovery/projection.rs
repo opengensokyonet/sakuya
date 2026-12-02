@@ -1,0 +1,62 @@
+//! Composition-selected loans for recovery operations.
+
+use core::marker::PhantomData;
+use nitori_driver::{
+    call::Composition,
+    driver::{ScopedNeed, ScopedOperation},
+    need::{Need, Pos},
+    structure::NodeKind,
+};
+
+/// The projection used by one recovery operation on its selected node.
+pub trait RecoveryProjection<K: NodeKind, O>: Composition {
+    type Plan: ScopedOperation<Self, K> + 'static;
+}
+
+pub type RecoveryNeeds<Q, K, O> = ScopedNeed<Q, K, <Q as RecoveryProjection<K, O>>::Plan>;
+pub type RecoveryView<'a, Q, K, O> =
+    <<Q as RecoveryProjection<K, O>>::Plan as ScopedOperation<Q, K>>::View<'a>;
+
+/// Fields a component may reborrow while its own state is held.
+pub trait ComponentProjection<C>: 'static {
+    type Loan<'a>;
+}
+
+pub struct ComponentInputs<R, C>(PhantomData<fn() -> (R, C)>);
+
+impl<R: ComponentProjection<C>, C: 'static> Need for ComponentInputs<R, C> {
+    type View<'a, I: Pos> = R::Loan<'a>;
+}
+
+pub use super::{
+    congestion_driver::{CongestionNeeds, RecoveryMember},
+    driver::{ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt},
+    feedback_driver::{
+        EndingLinkPhases, EndingRecords, LossRecords, PacketLossReport, PrepareProbeDatagrams,
+        ProbeDatagramPhases, ReturnEndingLink, ReturnTimedLosses, TimedLossPhases,
+    },
+    pacing_driver::{
+        CongestionDeadlineChanged, CongestionTimer, PacingState, PacingWakeNeeds, Refill,
+        RefreshCongestionTimer, Update,
+    },
+    pmtu_driver::{PmtuDeadlineChanged, PmtuPlans, RecoveryPmtu, StartPmtuTimer},
+    retirement_driver::{
+        Remove, RemoveRecoverySpace, RemoveRejectedEarlyData, RetireRecoverySpace, RetirementPhases,
+    },
+    timeout_driver::{
+        Apply, LossExpiry, LossTimeExpired, PeerTimerPhases, ProbeExpiry, ProbePlan,
+        ProbeRequested, RecoverTimedOutPath, RecoveryPeerLimits, RefreshTimersFromPeer,
+        TimedLosses, TimedPacketsLost, TimeoutPhases,
+    },
+};
+pub use crate::v1::pto::driver::{
+    DeadlineReads, ProbeRearm, ProbeTimeoutExpired, ProbeTimeoutInputsChanged, ProbeWakeNeeds,
+    RefreshProbeTimeout, TimerNeeds as ProbeTimerNeeds, rearm_probe,
+};
+
+pub type FeedbackJournals<T, P> = crate::v1::spaces::send_journals_driver::PathSendJournalsOf<T, P>;
+pub use crate::v1::loss_detection::driver::RecoveryLossDetection;
+pub type EcnOwners<'a, T, P> = Vec<(
+    &'a RecoveryLossDetection<T, P>,
+    &'a mut crate::v1::ecn::LinkPathEcnState<crate::clock::InstantOf<T>>,
+)>;

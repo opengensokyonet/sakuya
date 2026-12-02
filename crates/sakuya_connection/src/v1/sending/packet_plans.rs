@@ -1,11 +1,9 @@
 //! Seal the planned packets into an in-progress datagram.
 
 use bytes::Bytes;
-use frunk_core::{HList, hlist_pat};
-use nitori_driver::{
-    capability::ContributedView,
-    need::{At, Mut, OwnKey, Pos, Ref, View},
-};
+
+use nitori_driver::need::{Mut, OwnKey, Pos, Ref, View};
+use nitori_hetero::sum::Sum;
 use sakuya_recovery_v1::{
     congestion::CongestionController,
     pacing::Pacer,
@@ -20,8 +18,7 @@ use crate::{
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, InjectSummary},
     frame_source::{
         HandshakePacket, InitialPacket, OneRttPacket, OneRttProbePacket, PartsFrameSources,
-        SettlingProbePacket, ZeroRttPacket,
-        driver::{FrameWriteRecorder, FrameWriters},
+        SettlingProbePacket, ZeroRttPacket, driver::FrameWriteRecorder,
     },
     send_strategy::{
         DatagramFillPlan, FrameSourceSet, PacketOverheads, PlannedPacket, PlannedPacketKind,
@@ -88,12 +85,12 @@ where
     P: LogicalPathKeys + FeedbackSummariesOf,
     FeedbackSummaryOf<T, P>: 'static,
     O: SealObserver,
-    PartsFrameSources<InitialPacket, P>: FrameSourceSet,
-    PartsFrameSources<HandshakePacket, P>: FrameSourceSet,
-    PartsFrameSources<ZeroRttPacket, P>: FrameSourceSet,
-    PartsFrameSources<OneRttPacket, P>: FrameSourceSet,
-    PartsFrameSources<OneRttProbePacket, P>: FrameSourceSet,
-    PartsFrameSources<SettlingProbePacket, P>: FrameSourceSet,
+    for<'a> PartsFrameSources<InitialPacket, P>: FrameSourceSet<Item<'a>: Sum>,
+    for<'a> PartsFrameSources<HandshakePacket, P>: FrameSourceSet<Item<'a>: Sum>,
+    for<'a> PartsFrameSources<ZeroRttPacket, P>: FrameSourceSet<Item<'a>: Sum>,
+    for<'a> PartsFrameSources<OneRttPacket, P>: FrameSourceSet<Item<'a>: Sum>,
+    for<'a> PartsFrameSources<OneRttProbePacket, P>: FrameSourceSet<Item<'a>: Sum>,
+    for<'a> PartsFrameSources<SettlingProbePacket, P>: FrameSourceSet<Item<'a>: Sum>,
 {
 }
 
@@ -103,12 +100,12 @@ where
     P: LogicalPathKeys + FeedbackSummariesOf,
     FeedbackSummaryOf<T, P>: 'static,
     O: SealObserver,
-    PartsFrameSources<InitialPacket, P>: FrameSourceSet,
-    PartsFrameSources<HandshakePacket, P>: FrameSourceSet,
-    PartsFrameSources<ZeroRttPacket, P>: FrameSourceSet,
-    PartsFrameSources<OneRttPacket, P>: FrameSourceSet,
-    PartsFrameSources<OneRttProbePacket, P>: FrameSourceSet,
-    PartsFrameSources<SettlingProbePacket, P>: FrameSourceSet,
+    for<'a> PartsFrameSources<InitialPacket, P>: FrameSourceSet<Item<'a>: Sum>,
+    for<'a> PartsFrameSources<HandshakePacket, P>: FrameSourceSet<Item<'a>: Sum>,
+    for<'a> PartsFrameSources<ZeroRttPacket, P>: FrameSourceSet<Item<'a>: Sum>,
+    for<'a> PartsFrameSources<OneRttPacket, P>: FrameSourceSet<Item<'a>: Sum>,
+    for<'a> PartsFrameSources<OneRttProbePacket, P>: FrameSourceSet<Item<'a>: Sum>,
+    for<'a> PartsFrameSources<SettlingProbePacket, P>: FrameSourceSet<Item<'a>: Sum>,
     S: for<'d> WritePacket<P, InitialPacket, Writer<'d, T, P, O>>
         + for<'d> WritePacket<P, HandshakePacket, Writer<'d, T, P, O>>
         + for<'d> WritePacket<P, ZeroRttPacket, Writer<'d, T, P, O>>
@@ -136,16 +133,21 @@ where
 }
 
 /// Keys, packet numbers and journals borrowed for the selected fill.
-pub type PacketStateNeeds<T, P> = HList![
-    At<PacketNumbers, OwnKey<PathKey<P>>>, OwnKey<LinkIdOf<T>>, Ref<PacketNumbers>,
-    Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>, Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-    Ref<OwnZeroRttKeysOf<T>>, Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
-    Mut<PathSendJournalsOf<T, P>>, Mut<AeadUsage>,
+pub type PacketStateNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
+    OwnKey<PathKey<P>>,
+    OwnKey<LinkIdOf<T>>,
+    Ref<PacketNumbers>,
+    Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
+    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+    Ref<OwnZeroRttKeysOf<T>>,
+    Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+    Mut<PathSendJournalsOf<T, P>>,
+    Mut<AeadUsage>,
 ];
 
 /// Keep the current packet state and the header values fixed for this fill.
 pub fn packet_state<'a, T, P, I: Pos>(
-    hlist_pat![
+    ::nitori_driver::nitori_hetero::list_pat![
         path, link, numbers, initial, handshake, early, one_rtt, journals, usage
     ]: View<'a, PacketStateNeeds<T, P>, I>,
     scid: ConnectionId,
@@ -189,7 +191,7 @@ pub fn append_planned_packets<T, P, C, O, Q, Plan, Padding>(
     datagram: &mut Datagram<'_, T, P, C, O>,
     state: PacketState<'_, T, P>,
     plan: &mut Plan,
-    sources: &mut ContributedView<'_, FrameWriters, Q, impl Pos>,
+    sources: &mut Q::Loan<'_>,
     overheads: PacketOverheads,
     pmtu_probe: Option<usize>,
 ) -> FilledPackets
@@ -200,12 +202,18 @@ where
     C: CongestionController<InstantOf<T>> + Pacer<InstantOf<T>>,
     O: SealObserver,
     FeedbackSummaryOf<T, P>: InjectSummary<PaddingSummary, Padding> + 'static,
-    PartsFrameSources<InitialPacket, P>: FrameSourceSet<Intents = P::SendIntents>,
-    PartsFrameSources<HandshakePacket, P>: FrameSourceSet<Intents = P::SendIntents>,
-    PartsFrameSources<ZeroRttPacket, P>: FrameSourceSet<Intents = P::SendIntents>,
-    PartsFrameSources<OneRttPacket, P>: FrameSourceSet<Intents = P::SendIntents>,
-    PartsFrameSources<OneRttProbePacket, P>: FrameSourceSet<Intents = P::SendIntents>,
-    PartsFrameSources<SettlingProbePacket, P>: FrameSourceSet<Intents = P::SendIntents>,
+    for<'a> PartsFrameSources<InitialPacket, P>:
+        FrameSourceSet<Intents = P::SendIntents, Item<'a>: Sum>,
+    for<'a> PartsFrameSources<HandshakePacket, P>:
+        FrameSourceSet<Intents = P::SendIntents, Item<'a>: Sum>,
+    for<'a> PartsFrameSources<ZeroRttPacket, P>:
+        FrameSourceSet<Intents = P::SendIntents, Item<'a>: Sum>,
+    for<'a> PartsFrameSources<OneRttPacket, P>:
+        FrameSourceSet<Intents = P::SendIntents, Item<'a>: Sum>,
+    for<'a> PartsFrameSources<OneRttProbePacket, P>:
+        FrameSourceSet<Intents = P::SendIntents, Item<'a>: Sum>,
+    for<'a> PartsFrameSources<SettlingProbePacket, P>:
+        FrameSourceSet<Intents = P::SendIntents, Item<'a>: Sum>,
     Plan: DatagramFillPlan<SendTypes<T, P>>,
     Q: WriteDatagram<T, P, O>,
 {
@@ -218,7 +226,7 @@ pub(super) fn append_planned_packets_recording<T, P, C, O, Q, Plan, Padding>(
     datagram: &mut Datagram<'_, T, P, C, O>,
     state: PacketState<'_, T, P>,
     plan: &mut Plan,
-    sources: &mut ContributedView<'_, FrameWriters, Q, impl Pos>,
+    sources: &mut Q::Loan<'_>,
     mut overheads: PacketOverheads,
     pmtu_probe: Option<usize>,
     events: Option<&FrameWriteRecorder>,
@@ -230,12 +238,18 @@ where
     C: CongestionController<InstantOf<T>> + Pacer<InstantOf<T>>,
     O: SealObserver,
     FeedbackSummaryOf<T, P>: InjectSummary<PaddingSummary, Padding> + 'static,
-    PartsFrameSources<InitialPacket, P>: FrameSourceSet<Intents = P::SendIntents>,
-    PartsFrameSources<HandshakePacket, P>: FrameSourceSet<Intents = P::SendIntents>,
-    PartsFrameSources<ZeroRttPacket, P>: FrameSourceSet<Intents = P::SendIntents>,
-    PartsFrameSources<OneRttPacket, P>: FrameSourceSet<Intents = P::SendIntents>,
-    PartsFrameSources<OneRttProbePacket, P>: FrameSourceSet<Intents = P::SendIntents>,
-    PartsFrameSources<SettlingProbePacket, P>: FrameSourceSet<Intents = P::SendIntents>,
+    for<'a> PartsFrameSources<InitialPacket, P>:
+        FrameSourceSet<Intents = P::SendIntents, Item<'a>: Sum>,
+    for<'a> PartsFrameSources<HandshakePacket, P>:
+        FrameSourceSet<Intents = P::SendIntents, Item<'a>: Sum>,
+    for<'a> PartsFrameSources<ZeroRttPacket, P>:
+        FrameSourceSet<Intents = P::SendIntents, Item<'a>: Sum>,
+    for<'a> PartsFrameSources<OneRttPacket, P>:
+        FrameSourceSet<Intents = P::SendIntents, Item<'a>: Sum>,
+    for<'a> PartsFrameSources<OneRttProbePacket, P>:
+        FrameSourceSet<Intents = P::SendIntents, Item<'a>: Sum>,
+    for<'a> PartsFrameSources<SettlingProbePacket, P>:
+        FrameSourceSet<Intents = P::SendIntents, Item<'a>: Sum>,
     Plan: DatagramFillPlan<SendTypes<T, P>>,
     Q: WriteDatagram<T, P, O>,
 {
@@ -265,7 +279,7 @@ where
                 result.blocked = true;
                 break;
             };
-            fill_from_sources::<P, $kind, _, _, _>(
+            fill_from_sources::<P, $kind, _, _, Q>(
                 writer.open(),
                 &FILL_TOKEN,
                 &mut $cursor,
@@ -304,7 +318,7 @@ where
             if pmtu_probe.is_some() {
                 writer.mark_pmtu_probe();
             }
-            fill_from_sources::<P, $kind, _, _, _>(
+            fill_from_sources::<P, $kind, _, _, Q>(
                 writer.open(),
                 &FILL_TOKEN,
                 &mut $cursor,

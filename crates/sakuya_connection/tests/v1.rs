@@ -24,8 +24,6 @@ use common::{
     Mine, Outer, TestClock, TestLink, TestReceiver, advance_to, log, ms,
     strategy::take_strategy_events, take_log,
 };
-use frunk_core::coproduct::CoproductSelector;
-use frunk_core::hlist_pat;
 use kasen_handshake::schedule::TrafficSecret;
 use kasen_handshake::{engine::CryptoLevel, message::MessageLimits};
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
@@ -128,7 +126,7 @@ use sakuya_recovery_v1::{
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{
-    CNil, CoprodInjector, CoprodUninjector, Coproduct, HList, HNil, PartsError, Selector,
+    Alternative, List, List0, Lookup, PartsError, Sum0, Sum1, Uninject, list, list_pat, uninject,
 };
 use sakuya_wire_v1::header::VERSION;
 use sakuya_wire_v1::{
@@ -228,7 +226,7 @@ thread_local! {
 }
 
 /// The parts of the tests' connections.
-type Parts = HList![v1::Part, probe::Part];
+type Parts = List![v1::Part, probe::Part];
 sakuya_connection::composition!(impl for Mine: Mine, Parts);
 sakuya_connection::composition!(impl for ClientMine: ClientMine, Parts);
 sakuya_connection::composition!(impl for SpyMine: SpyMine, Parts);
@@ -663,7 +661,7 @@ mod probe {
 
     pub struct Part;
     impl LogicalPathKeyShare for Part {
-        type Fields = HNil;
+        type Fields = List0;
     }
     impl<L> sakuya_connection::error::ConnectionErrorPart<L> for Part {
         type ConnectionError = core::convert::Infallible;
@@ -672,7 +670,7 @@ mod probe {
         type Fold<Prev: sakuya_stream_sets::resets::StreamResets> = Prev;
     }
     impl ParametersPart<TransportParameterSpace> for Part {
-        type Parameters = HNil;
+        type Parameters = List0;
     }
 
     /// The summary of a frame the probe writes, as the tests number it.
@@ -786,15 +784,13 @@ mod probe {
 
     /// The probe sends its fillers, and nothing through the intake.
     impl sakuya_connection::send_strategy::SendIntentPart for Part {
-        type SendIntents = frunk_core::Coprod![FillerIntent];
-        type FrameSources = frunk_core::HList![Frames];
+        type SendIntents = Sum1<FillerIntent>;
+        type FrameSources = List![Frames];
 
-        fn intent_item(
-            intent: &frunk_core::Coprod![FillerIntent],
-        ) -> Coproduct<FillerIntent, CNil> {
+        fn intent_item(intent: &Sum1<FillerIntent>) -> Sum1<FillerIntent> {
             match intent {
-                Coproduct::Inl(filler) => Coproduct::Inl(*filler),
-                Coproduct::Inr(never) => match *never {},
+                Sum1::V0(filler) => Sum1::V0(*filler),
+                Sum1::Next(never) => match *never {},
             }
         }
     }
@@ -806,28 +802,23 @@ mod probe {
             _: &sakuya_connection::take::Lineage<'_, V>,
             _: &LinkPathIdentifierOf<T, L>,
             out: &mut sakuya_connection::send_strategy::DriverContent<J>,
-            inject: impl Fn(frunk_core::Coprod![FillerIntent]) -> J,
+            inject: impl Fn(Sum1<FillerIntent>) -> J,
         ) {
             FILLERS.with(|f| {
-                out.intents.extend(
-                    f.borrow()
-                        .iter()
-                        .map(|filler| inject(Coproduct::Inl(*filler))),
-                );
+                out.intents
+                    .extend(f.borrow().iter().map(|filler| inject(Sum1::V0(*filler))));
             });
         }
     }
     /// The probe's frame source finds nothing in the established layer.
     impl<T, L> sakuya_connection::frame_source::EstablishedSourceComponentsPart<T, L> for Part {
-        type Components = HNil;
+        type Components = List0;
     }
     /// The fillers go in Initial packets only.
     impl<K: sakuya_connection::frame_source::PacketKind>
         sakuya_connection::frame_source::FrameSourcePart<K> for Part
     {
-        fn item(
-            intent: &frunk_core::Coprod![FillerIntent],
-        ) -> Option<Coproduct<FillerIntent, CNil>> {
+        fn item(intent: &Sum1<FillerIntent>) -> Option<Sum1<FillerIntent>> {
             (K::KIND == sakuya_connection::send_strategy::PlannedPacketKind::Initial).then(|| {
                 <Self as sakuya_connection::send_strategy::SendIntentPart>::intent_item(intent)
             })
@@ -838,29 +829,29 @@ mod probe {
 
     /// The probe claims no frames.
     impl FrameSetPart for Part {
-        type Run<D> = CNil;
-        type Kind = CNil;
-        type TypeValue = CNil;
-        type FieldsError = CNil;
+        type Run<D> = Sum0;
+        type Kind = Sum0;
+        type TypeValue = Sum0;
+        type FieldsError = Sum0;
 
         const FRAME_TYPE_VALUES: &'static FrameTypeValues = &NO_FRAME_TYPES;
 
-        fn type_value_of(_: VarInt) -> Option<CNil> {
+        fn type_value_of(_: VarInt) -> Option<Sum0> {
             None
         }
 
-        fn kind_of(type_value: CNil) -> CNil {
+        fn kind_of(type_value: Sum0) -> Sum0 {
             match type_value {}
         }
 
-        fn run_kind<D>(run: &CNil) -> CNil {
+        fn run_kind<D>(run: &Sum0) -> Sum0 {
             match *run {}
         }
 
         fn read_run<S: bytes::Buf + nitori_io::SplitTo>(
             _: &mut S,
-            type_value: CNil,
-        ) -> Result<CNil, CNil> {
+            type_value: Sum0,
+        ) -> Result<Sum0, Sum0> {
             match type_value {}
         }
     }
@@ -871,7 +862,7 @@ mod probe {
         fn dispatch<'v, B: CallBundle>(
             _: &mut LineageOf<'v, T, L, layer::LogicalPath>,
             _: &mut OtherNodes<'v, T, L, B>,
-            run: CNil,
+            run: Sum0,
             _: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
         ) -> Result<(), core::convert::Infallible> {
             match run {}
@@ -879,7 +870,7 @@ mod probe {
     }
 
     impl<L> FrameFieldsErrorPart<L> for Part {
-        fn fields_error(error: CNil) -> core::convert::Infallible {
+        fn fields_error(error: Sum0) -> core::convert::Infallible {
             match error {}
         }
     }
@@ -905,7 +896,7 @@ mod probe {
         for<'v> L: LineageLists<'v, T>,
         L: LogicalPathKeys<Key = SoleLogicalPath>,
         for<'v> <L as LineageLists<'v, T>>::Connection:
-            GetAt<Adder, I> + GetAt<InitialKeys<RingBackend>, J> + TakeEach<'v, HList![Adder], K>,
+            GetAt<Adder, I> + GetAt<InitialKeys<RingBackend>, J> + TakeEach<'v, List![Adder], K>,
     {
         const DEADLINE: bool = true;
         fn subscribes(out: &mut EventSubscriptions) {
@@ -921,7 +912,7 @@ mod probe {
             _: &mut OtherNodes<'v, T, L, B>,
             _: Duration,
         ) -> Option<RequestOf<T, L>> {
-            let (hlist_pat![mut adder], _) = Take::<HList![Adder], K>::take(lineage);
+            let (list_pat![mut adder], _) = Take::<List![Adder], K>::take(lineage);
             let (_, second) = adder.0.take()?;
             Some(StructureRequest::AddLinkPath {
                 args: LinkPathArgs {
@@ -969,7 +960,7 @@ mod probe {
         for<'v> L: LineageLists<'v, T>,
         L: LogicalPathKeys<Key = SoleLogicalPath>,
         for<'v> <L as LineageLists<'v, T>>::Connection:
-            GetAt<Mover, I> + TakeEach<'v, HList![Mover], K>,
+            GetAt<Mover, I> + TakeEach<'v, List![Mover], K>,
     {
         const DEADLINE: bool = true;
         fn deadline<'v>(lineage: &LineageOf<'v, T, L, layer::Connection>) -> Option<Duration> {
@@ -980,7 +971,7 @@ mod probe {
             _: &mut OtherNodes<'v, T, L, B>,
             _: Duration,
         ) -> Option<RequestOf<T, L>> {
-            let (hlist_pat![mut mover], _) = Take::<HList![Mover], K>::take(lineage);
+            let (list_pat![mut mover], _) = Take::<List![Mover], K>::take(lineage);
             let (_, from, to) = mover.0.take()?;
             Some(StructureRequest::MoveRecovery {
                 path: PATH,
@@ -1007,7 +998,7 @@ mod probe {
         for<'v> <Parts as LineageLists<'v, Mine>>::Connection: GetAt<PeerSetter, I>
             + TakeEach<
                 'v,
-                HList![
+                List![
                     PeerSetter,
                     PeerTransportParameters<TransportParameterSlots<Parts>>,
                     IdleTimeout<Duration>
@@ -1026,19 +1017,18 @@ mod probe {
             _: &mut OtherNodes<'v, Mine, Parts, B>,
             now: Duration,
         ) -> Option<RequestOf<Mine, Parts>> {
-            let (hlist_pat![mut setter, mut peer, mut idle], mut rest) =
-                Take::<
-                    HList![
-                        PeerSetter,
-                        PeerTransportParameters<TransportParameterSlots<Parts>>,
-                        IdleTimeout<Duration>
-                    ],
-                    K,
-                >::take(lineage);
+            let (list_pat![mut setter, mut peer, mut idle], mut rest) = Take::<
+                List![
+                    PeerSetter,
+                    PeerTransportParameters<TransportParameterSlots<Parts>>,
+                    IdleTimeout<Duration>
+                ],
+                K,
+            >::take(lineage);
             setter.0 = None;
             let mut slots =
-                TransportParameters::<Vec<u8>, HList![sakuya_wire_v1::Part]>::new().known;
-            *slots.get_mut::<Option<MaxIdleTimeout>, _>() =
+                TransportParameters::<Vec<u8>, List![sakuya_wire_v1::Part]>::new().known;
+            *Lookup::<Option<MaxIdleTimeout>, _>::get_mut(&mut slots) =
                 Some(MaxIdleTimeout::new(VarInt::from_u32(10_000)));
             let known = peer.receive(slots).expect("nothing was remembered");
             rest.publish(known);
@@ -1064,7 +1054,7 @@ mod probe {
     impl<I, K> DataComponent<Mine, Parts, layer::Connection, (I, K)> for CryptoFeeder
     where
         for<'v> <Parts as LineageLists<'v, Mine>>::Connection: GetAt<CryptoFeeder, I>
-            + TakeEach<'v, HList![CryptoFeeder, CryptoReceiver<FragmentedCryptoReceiveBuffer>], K>,
+            + TakeEach<'v, List![CryptoFeeder, CryptoReceiver<FragmentedCryptoReceiveBuffer>], K>,
     {
         const DEADLINE: bool = true;
         fn deadline<'v>(
@@ -1077,8 +1067,8 @@ mod probe {
             _: &mut OtherNodes<'v, Mine, Parts, B>,
             _: Duration,
         ) -> Option<RequestOf<Mine, Parts>> {
-            let (hlist_pat![mut feeder, mut receiver], _) = Take::<
-                HList![CryptoFeeder, CryptoReceiver<FragmentedCryptoReceiveBuffer>],
+            let (list_pat![mut feeder, mut receiver], _) = Take::<
+                List![CryptoFeeder, CryptoReceiver<FragmentedCryptoReceiveBuffer>],
                 K,
             >::take(lineage);
             feeder.0 = None;
@@ -1117,7 +1107,7 @@ mod probe {
     impl<I, K> DataComponent<Mine, Parts, layer::Connection, (I, K)> for CryptoWriter
     where
         for<'v> <Parts as LineageLists<'v, Mine>>::Connection: GetAt<CryptoWriter, I>
-            + TakeEach<'v, HList![CryptoWriter, CryptoSender<OffsetMapCryptoSendBuffer>], K>,
+            + TakeEach<'v, List![CryptoWriter, CryptoSender<OffsetMapCryptoSendBuffer>], K>,
     {
         const DEADLINE: bool = true;
         fn deadline<'v>(
@@ -1130,8 +1120,8 @@ mod probe {
             _: &mut OtherNodes<'v, Mine, Parts, B>,
             _: Duration,
         ) -> Option<RequestOf<Mine, Parts>> {
-            let (hlist_pat![mut writer, mut sender], mut rest) = Take::<
-                HList![CryptoWriter, CryptoSender<OffsetMapCryptoSendBuffer>],
+            let (list_pat![mut writer, mut sender], mut rest) = Take::<
+                List![CryptoWriter, CryptoSender<OffsetMapCryptoSendBuffer>],
                 K,
             >::take(lineage);
             writer.0 = None;
@@ -1297,9 +1287,9 @@ mod probe {
             + sakuya_stream_sets::resets::StreamResetsOf
             + v1::migration::rules::MigrationRules<T, Hm>,
         CloseCauseOf<T, L>: Debug,
-        <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<v1::error::V1ConnectionErrorOf<L>, Ie>
-            + CoprodUninjector<v1::error::V1ConnectionErrorOf<L>, Ie>,
-        <L as FrameSet>::Kind: CoproductSelector<FrameType, Ik>,
+        <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<v1::error::V1ConnectionErrorOf<L>, Ie>
+            + Uninject<v1::error::V1ConnectionErrorOf<L>, Ie>,
+        <L as FrameSet>::Kind: Alternative<FrameType, Ik>,
         v1::EventsOf<T, L>: v1::events::PacketEvents<Duration, L>,
         for<'v> <L as LineageLists<'v, T>>::LogicalPath: GetAt<PacketFeeder, I>
             + GetAt<InitialKeys<RingBackend>, Ii>
@@ -1325,16 +1315,16 @@ mod probe {
             GetAt<LinkPathRole<Duration>, Ir>,
         for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
         for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-            TakeEach<'s, HList![AntiAmplification], Ian>,
+            TakeEach<'s, List![AntiAmplification], Ian>,
         for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out: TakeEach<
                 's,
-                HList![
+                List![
                     v1::connection_ids::LinkPathResetTokenRegistrar<
                         v1::connection_ids::ResetTokenRegistrarOf<T>,
                     >
                 ],
                 Irg,
-            > + TakeEach<'s, HList![LinkPathRole<Duration>], Ilr>,
+            > + TakeEach<'s, List![LinkPathRole<Duration>], Ilr>,
     {
         const DEADLINE: bool = true;
         fn deadline<'v>(lineage: &LineageOf<'v, T, L, layer::LogicalPath>) -> Option<Duration> {
@@ -1484,8 +1474,8 @@ mod probe {
                 }
                 PacketStep::InspectCredit(link) => {
                     let credit = others
-                        .link_entry::<HList![AntiAmplification], Ian>(&link)
-                        .map(|hlist_pat![limit]| limit.credit(AddressValidation::NotValidated));
+                        .link_entry::<List![AntiAmplification], Ian>(&link)
+                        .map(|list_pat![limit]| limit.credit(AddressValidation::NotValidated));
                     log(format!("credit {credit:?}"));
                 }
                 PacketStep::InspectOwed => {
@@ -1544,11 +1534,11 @@ mod probe {
                         lineage.get_mut::<v1::connection_ids::ConnectionIdsOf<T>, Icid>();
                     let ids = all_ids.destination_mut();
                     let mut changed = false;
-                    others.each_link_path::<HList![
+                    others.each_link_path::<List![
                         v1::connection_ids::LinkPathResetTokenRegistrar<
                             v1::connection_ids::ResetTokenRegistrarOf<T>,
                         >
-                    ], Irg>(|_, hlist_pat![mut registrar]| {
+                    ], Irg>(|_, list_pat![mut registrar]| {
                         changed |= ids.on_used(
                             registrar.registrar_mut(),
                             sequence,
@@ -1590,8 +1580,8 @@ mod probe {
                     let NodeKey::LogicalPath(path) = others.here().clone() else {
                         unreachable!("a logical path's lend carries its key")
                     };
-                    let hlist_pat![mut role] =
-                        others.link_path::<HList![LinkPathRole<Duration>], Ilr>(&path, &link)?;
+                    let list_pat![mut role] =
+                        others.link_path::<List![LinkPathRole<Duration>], Ilr>(&path, &link)?;
                     *role = LinkPathRole::Active;
                     // as path validation will, which no event of the
                     // role's covers yet
@@ -1646,7 +1636,7 @@ mod probe {
     ) -> String
     where
         L: ConnectionErrorsOf,
-        L::ConnectionErrors: CoprodUninjector<v1::error::V1ConnectionErrorOf<L>, Ie>,
+        L::ConnectionErrors: Uninject<v1::error::V1ConnectionErrorOf<L>, Ie>,
     {
         match outcome {
             Ok(PacketOutcome::Processed {
@@ -1680,7 +1670,7 @@ mod probe {
                     DropReason::Duplicate { number } => format!("duplicate {}", number.get()),
                 }
             ),
-            Err(PartsError(errors)) => match errors.uninject() {
+            Err(PartsError(errors)) => match uninject(errors) {
                 Ok(error) => format!("error: {error:?}"),
                 Err(_) => "error of another part".into(),
             },
@@ -1711,7 +1701,7 @@ mod probe {
     impl<I, K> DataComponent<Mine, Parts, layer::Connection, (I, K)> for Closer
     where
         for<'v> <Parts as LineageLists<'v, Mine>>::Connection: GetAt<Closer, I>
-            + TakeEach<'v, HList![Closer, CloseReasonRecord<CloseCauseOf<Mine, Parts>>], K>,
+            + TakeEach<'v, List![Closer, CloseReasonRecord<CloseCauseOf<Mine, Parts>>], K>,
     {
         const DEADLINE: bool = true;
         fn deadline<'v>(
@@ -1724,8 +1714,8 @@ mod probe {
             others: &mut OtherNodes<'v, Mine, Parts, B>,
             _: Duration,
         ) -> Option<RequestOf<Mine, Parts>> {
-            let (hlist_pat![mut closer, mut record], mut rest) = Take::<
-                HList![Closer, CloseReasonRecord<CloseCauseOf<Mine, Parts>>],
+            let (list_pat![mut closer, mut record], mut rest) = Take::<
+                List![Closer, CloseReasonRecord<CloseCauseOf<Mine, Parts>>],
                 K,
             >::take(lineage);
             let (_, step) = closer.0.pop_front()?;
@@ -1768,13 +1758,13 @@ mod probe {
         DataComponent<SpyMine, Parts, layer::Connection, (I, K, Ir, (Ji, Jr), (Jl, Kl))> for Lender
     where
         for<'v> <Parts as LineageLists<'v, SpyMine>>::Connection:
-            GetAt<Lender, I> + TakeEach<'v, HList![Lender, RecoveryFactoryOf<SpyMine, Parts>], K>,
+            GetAt<Lender, I> + TakeEach<'v, List![Lender, RecoveryFactoryOf<SpyMine, Parts>], K>,
         for<'x> <NodeData<SpyMine, Parts, layer::Recovery> as FlatMut<'x>>::Out:
-            TakeEach<'x, HList![CongestionPartOf<SpyMine, Parts>], Ir>,
-        for<'a> <NodeData<SpyMine, Parts, layer::Recovery> as FlatRef<'a>>::Out: Selector<&'a CongestionPartOf<SpyMine, Parts>, Ji>
-            + Selector<&'a RttOf<SpyMine, Parts>, Jr>,
+            TakeEach<'x, List![CongestionPartOf<SpyMine, Parts>], Ir>,
+        for<'a> <NodeData<SpyMine, Parts, layer::Recovery> as FlatRef<'a>>::Out: Lookup<&'a CongestionPartOf<SpyMine, Parts>, Ji>
+            + Lookup<&'a RttOf<SpyMine, Parts>, Jr>,
         for<'s> <NodeData<SpyMine, Parts, layer::LinkPath> as FlatMut<'s>>::Out:
-            GetAt<LinkPathRole<Duration>, Jl> + TakeEach<'s, HList![LinkPathRole<Duration>], Kl>,
+            GetAt<LinkPathRole<Duration>, Jl> + TakeEach<'s, List![LinkPathRole<Duration>], Kl>,
     {
         const DEADLINE: bool = true;
         fn deadline<'v>(
@@ -1787,8 +1777,8 @@ mod probe {
             others: &mut OtherNodes<'v, SpyMine, Parts, B>,
             now: Duration,
         ) -> Option<RequestOf<SpyMine, Parts>> {
-            let (hlist_pat![mut lender, mut factory], _) =
-                Take::<HList![Lender, RecoveryFactoryOf<SpyMine, Parts>], K>::take(lineage);
+            let (list_pat![mut lender, mut factory], _) =
+                Take::<List![Lender, RecoveryFactoryOf<SpyMine, Parts>], K>::take(lineage);
             let (_, lend) = lender.0?;
             if now < lend {
                 lender.0 = Some((lend, lend));
@@ -1799,8 +1789,8 @@ mod probe {
                     }
                 });
                 let second = candidate?;
-                let hlist_pat![mut role] =
-                    others.link_path::<HList![LinkPathRole<Duration>], Kl>(&PATH, &second)?;
+                let list_pat![mut role] =
+                    others.link_path::<List![LinkPathRole<Duration>], Kl>(&PATH, &second)?;
                 *role = LinkPathRole::Active;
                 // as path validation will, which no event of the role's
                 // covers yet
@@ -1818,10 +1808,10 @@ mod probe {
                 _ => None,
             })?;
             log("lending the first link path");
-            let lent = others.with_recovery_at::<HList![CongestionPartOf<SpyMine, Parts>], Ir, _>(
+            let lent = others.with_recovery_at::<List![CongestionPartOf<SpyMine, Parts>], Ir, _>(
                 &PATH,
                 &first,
-                |hlist_pat![mut part], rest| {
+                |list_pat![mut part], rest| {
                     lend_congestion::<SpyMine, Parts, B, Ji, Jr, _>(
                         &mut *factory,
                         &mut *part,
@@ -1918,7 +1908,7 @@ mod probe {
             + GetAt<LinkPathRole<Duration>, J>
             + GetAt<LinkFacts, K>
             + GetAt<AntiAmplification, M>
-            + TakeEach<'v, HList![Watcher, LinkPathRole<Duration>], N>,
+            + TakeEach<'v, List![Watcher, LinkPathRole<Duration>], N>,
     {
         const DEADLINE: bool = true;
         fn subscribes(out: &mut EventSubscriptions) {
@@ -1933,8 +1923,8 @@ mod probe {
             _: &mut OtherNodes<'v, T, L, B>,
             now: Duration,
         ) -> Option<RequestOf<T, L>> {
-            let (hlist_pat![mut watcher, mut role], mut rest) =
-                Take::<HList![Watcher, LinkPathRole<Duration>], N>::take(lineage);
+            let (list_pat![mut watcher, mut role], mut rest) =
+                Take::<List![Watcher, LinkPathRole<Duration>], N>::take(lineage);
             watcher.0 = None;
             let changed = if DRAIN.with(Cell::get) {
                 role.drain(now + ms(30))
@@ -2054,7 +2044,7 @@ mod probe {
     /// flight, the probe permits and the backoff whenever they change.
     #[derive(Debug)]
     pub struct Feeder(VecDeque<(Duration, Step)>, bool);
-    type Fed<T> = HList![
+    type Fed<T> = List![
         Feeder,
         LossDetectionOf<T, Parts>,
         LinkPathCongestionState<Duration>,
@@ -2137,7 +2127,7 @@ mod probe {
                 }
                 let thresholds = *lineage.get::<LossThresholds, Ith>();
                 let (
-                    hlist_pat![
+                    list_pat![
                         mut feeder,
                         mut spaces,
                         mut state,
@@ -2324,56 +2314,56 @@ mod probe {
     feeder!(SpyMine);
 
     impl LayerShare<SpyMine, Parts, layer::Connection> for Part {
-        type Data = HList![Adder, Lender];
-        type Calls = HNil;
+        type Data = List![Adder, Lender];
+        type Calls = List0;
     }
     impl LayerShare<Mine, Parts, layer::Connection> for Part {
-        type Data = HList![Adder, PeerSetter, Closer, CryptoFeeder, CryptoWriter, Mover];
-        type Calls = HNil;
+        type Data = List![Adder, PeerSetter, Closer, CryptoFeeder, CryptoWriter, Mover];
+        type Calls = List0;
     }
     impl LayerShare<ClientMine, Parts, layer::Connection> for Part {
-        type Data = HList![Adder];
-        type Calls = HNil;
+        type Data = List![Adder];
+        type Calls = List0;
     }
     impl<T: v1::Choices, L> LayerShare<T, L, layer::LinkEntry> for Part {
-        type Data = HList![EntryEnd];
-        type Calls = HNil;
+        type Data = List![EntryEnd];
+        type Calls = List0;
     }
     impl<T: v1::Choices, L> LayerShare<T, L, layer::LinkPath> for Part {
-        type Data = HList![Watcher];
-        type Calls = HNil;
+        type Data = List![Watcher];
+        type Calls = List0;
     }
     macro_rules! none {
         ($($lv:ident),*) => {$(
             impl<T: v1::Choices, L> LayerShare<T, L, layer::$lv> for Part {
-                type Data = HNil;
-                type Calls = HNil;
+                type Data = List0;
+                type Calls = List0;
             }
         )*};
     }
     impl LayerShare<Mine, Parts, layer::Recovery> for Part {
-        type Data = HList![LayerWatch, Feeder];
-        type Calls = HNil;
+        type Data = List![LayerWatch, Feeder];
+        type Calls = List0;
     }
     impl LayerShare<SpyMine, Parts, layer::Recovery> for Part {
-        type Data = HList![LayerWatch, Feeder];
-        type Calls = HNil;
+        type Data = List![LayerWatch, Feeder];
+        type Calls = List0;
     }
     impl LayerShare<ClientMine, Parts, layer::Recovery> for Part {
-        type Data = HList![LayerWatch, Feeder];
-        type Calls = HNil;
+        type Data = List![LayerWatch, Feeder];
+        type Calls = List0;
     }
     impl LayerShare<Mine, Parts, layer::LogicalPath> for Part {
-        type Data = HList![PacketFeeder];
-        type Calls = HNil;
+        type Data = List![PacketFeeder];
+        type Calls = List0;
     }
     impl LayerShare<SpyMine, Parts, layer::LogicalPath> for Part {
-        type Data = HList![PacketFeeder];
-        type Calls = HNil;
+        type Data = List![PacketFeeder];
+        type Calls = List0;
     }
     impl LayerShare<ClientMine, Parts, layer::LogicalPath> for Part {
-        type Data = HList![PacketFeeder];
-        type Calls = HNil;
+        type Data = List![PacketFeeder];
+        type Calls = List0;
     }
     none!(Established);
 }
@@ -2575,7 +2565,7 @@ macro_rules! connection {
     (@args $t:ty, $args:expr, $first:expr) => {
         <$t as sakuya_connection::composition::Composition<$t, Parts>>::connection(
             TestClock,
-            frunk_core::hlist![$args, HNil],
+            list![$args, List0],
             LogicalPathArgs { path: PATH },
             LinkPathArgs {
                 path: PATH,
@@ -3372,7 +3362,7 @@ fn the_idle_timeout_is_at_least_three_probe_timeouts_of_the_current_rtt() {
 #[test]
 fn sizes_of_the_layers() {
     use core::mem::size_of;
-    type V1 = HList![v1::Part];
+    type V1 = List![v1::Part];
     macro_rules! sizes {
         ($($lv:ident),*) => {$(
             eprintln!(
@@ -3412,7 +3402,7 @@ fn version_1_dispatches_the_frames_it_reads() {
         L: FrameSetDispatch<T, L, Hs>,
     {
     }
-    dispatches::<Mine, HList![v1::Part], _>();
+    dispatches::<Mine, List![v1::Part], _>();
 }
 
 /// What filling leaves of a link path's lineage, where each part finds its
@@ -5135,7 +5125,7 @@ fn a_connection_error_drops_the_rest_of_its_datagram() {
     assert!(
         inspect.starts_with("read \"\", largest None, ranges []")
             && inspect.contains(
-                "reason Some(\"Local(Connection(PartsError(Inl(FrameNotPermitted { source: \
+                "reason Some(\"Local(Connection(PartsError(V0(FrameNotPermitted { source: \
                  NotAtLevel { level: Initial } }))))\")"
             ),
         "{inspect}"
@@ -6955,7 +6945,7 @@ fn content_that_holds_its_place_and_writes_nothing_in_the_last_position_ends_the
 fn frames_of(payload: &[u8]) -> Vec<sakuya_wire_v1::frame::FrameRun<&[u8]>> {
     sakuya_wire_v1::frame::set::Frames::new(
         payload,
-        core::marker::PhantomData::<HList![sakuya_wire_v1::Part]>,
+        core::marker::PhantomData::<List![sakuya_wire_v1::Part]>,
     )
     .map(|run| run.unwrap().extract())
     .collect()

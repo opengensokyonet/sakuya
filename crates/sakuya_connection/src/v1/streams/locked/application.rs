@@ -122,8 +122,8 @@ use crate::{
         },
     },
 };
+use nitori_hetero::list::Lookup;
 use sakuya_stream_v1::connection_send_credit::ConnectionSendFlowController;
-use sakuya_wire::parts::Selector;
 
 #[cfg(test)]
 mod tests;
@@ -1302,7 +1302,7 @@ where
                 StreamResetsOfParts<L>,
                 Handle = LockedStreamSetHandle<CloseCauseOf<T, L>, K, H, Rs, P, E>,
             >,
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Established:
             GetAt<ConnectionHandleStateOf<T, L>, Ie> + GetAt<StreamsOf<T, L>, Is>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
@@ -1339,7 +1339,7 @@ where
             StreamResetsOfParts<L>,
             Handle = LockedStreamSetHandle<CloseCauseOf<T, L>, K, H, Rs, P, E>,
         >,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Established:
         GetAt<ConnectionHandleStateOf<T, L>, Ie> + GetAt<StreamsOf<T, L>, Is>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
@@ -1435,7 +1435,7 @@ where
             StreamResetsOfParts<L>,
             Handle = LockedStreamSetHandle<CloseCauseOf<T, L>, K, H, Rs, P, E>,
         >,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Established:
         GetAt<ConnectionHandleStateOf<T, L>, Ie> + GetAt<StreamsOf<T, L>, Is>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,

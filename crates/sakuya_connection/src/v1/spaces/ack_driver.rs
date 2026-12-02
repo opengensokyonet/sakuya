@@ -2,11 +2,10 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
-    need::{Cap, Clock, EmptyPos, Mut, Plus, Pos, Ref, View, WakerOf},
+    need::{Clock, ComponentWaker, EmptyPos, LentClock, Mut, Need, Pos, Ref, View, WakerOf},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
@@ -73,12 +72,12 @@ impl ReactionPoint for AckPendingChanged {
 pub(in crate::v1) type PathAckObligationsOf<T> =
     PathAckObligations<InstantOf<T>, AckObligationOf<T>>;
 type Timers<C> = TimerTable<C, ConnectionPriority>;
-type TimerNeeds<C, A> = HList![
+type TimerNeeds<C, A> = ::nitori_driver::nitori_hetero::List![
     Mut<Timers<C>>,
     WakerOf<PathAckObligations<<C as MonotonicClock>::Instant, A>>
 ];
 
-pub(in crate::v1) type WriteAckNeeds<T> = HList![
+pub(in crate::v1) type WriteAckNeeds<T> = ::nitori_driver::nitori_hetero::List![
     Mut<PathReceiveJournals<InstantOf<T>>>,
     Mut<PathAckObligationsOf<T>>,
     Mut<KeyPhaseNumbers>,
@@ -87,7 +86,11 @@ pub(in crate::v1) type WriteAckNeeds<T> = HList![
 ];
 
 pub(in crate::v1) fn supply_ack<T, W, Position, S>(
-    hlist_pat![journals, acks, key_phase, timer, clock]: View<'_, WriteAckNeeds<T>, EmptyPos>,
+    ::nitori_driver::nitori_hetero::list_pat![journals, acks, key_phase, timer, clock]: View<
+        '_,
+        WriteAckNeeds<T>,
+        EmptyPos,
+    >,
     space: PacketNumberSpaceKind,
     packet: PacketForFrameSource<'_, W, Position>,
 ) -> Supplied<W, ClassOfSource, Position>
@@ -152,33 +155,30 @@ impl<I: Copy, A: AckObligation<I>> AckFrameState<I> for DriverAckFrameState<'_, 
     }
 }
 
-pub(in crate::v1) type RestoreAck<T> = Plus<
-    HList![
-        HList![Mut<PathAckObligationsOf<T>>, TimerNeeds<<T as crate::clock::ConnectionChoices>::Clock, AckObligationOf<T>>],
-        Cap<AckPendingChanged>,
-    ],
->;
+/// The ACK timer and the change flag owned by its component binding.
+#[doc(hidden)]
+pub struct AckTimerFields<'a, T: Choices> {
+    pub timers: &'a mut Timers<T::Clock>,
+    pub waker: ComponentWaker,
+    pub clock: &'a LentClock<T::Clock>,
+    pub changed: &'a mut bool,
+}
 
-pub(in crate::v1) fn restore_ack<T: Choices<Clock: 'static>, I: Pos>(
-    mut needs: View<'_, RestoreAck<T>, I>,
-    space: PacketNumberSpaceKind,
-    before: AckDue<InstantOf<T>>,
-) {
-    {
-        let hlist_pat![acks, timer] = needs.take::<HList![Mut<PathAckObligationsOf<T>>, TimerNeeds<T::Clock, AckObligationOf<T>>], _>();
-        let Some(ack) = acks.spaces.get_mut(space) else {
-            return;
-        };
-        ack.ack_lost(before);
-        acks.update_timer::<T::Clock>(timer);
-    }
-    needs.take::<Cap<AckPendingChanged>, _>().fire(());
+#[doc(hidden)]
+pub struct AckTimerNeeds<T>(PhantomData<fn() -> T>);
+
+impl<T: Choices<Clock: 'static>> Need for AckTimerNeeds<T> {
+    type View<'a, I: Pos> = AckTimerFields<'a, T>;
 }
 
 impl<I: Copy + Ord + 'static, A: AckObligation<I> + 'static> PathAckObligations<I, A> {
     pub(in crate::v1) fn update_timer<C: MonotonicClock<Instant = I> + 'static>(
         &mut self,
-        hlist_pat![timers, waker]: View<'_, TimerNeeds<C, A>, EmptyPos>,
+        ::nitori_driver::nitori_hetero::list_pat![timers, waker]: View<
+            '_,
+            TimerNeeds<C, A>,
+            EmptyPos,
+        >,
     ) {
         self.armed = self
             .spaces
@@ -200,7 +200,7 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type BuildNeeds = HList![
+    type BuildNeeds = ::nitori_driver::nitori_hetero::List![
         Ref<InitialKeys<T::Crypto>>,
         Ref<HandshakeKeys<T::Crypto>>,
         Mut<FirstFlightStart<T>>,
@@ -212,11 +212,13 @@ where
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        hlist_pat![initial, handshake, first_flight, local, thresholds]: View<
-            '_,
-            Self::BuildNeeds,
-            I,
-        >,
+        ::nitori_driver::nitori_hetero::list_pat![
+            initial,
+            handshake,
+            first_flight,
+            local,
+            thresholds
+        ]: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
         let mut received = first_flight.take_initial_ack_obligation();
         let delay = local
@@ -246,19 +248,16 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs =
-        HList![TimerNeeds<T::Clock, AckObligationOf<T>>, Clock<T::Clock>, Cap<AckPendingChanged>];
+    type Needs = AckTimerNeeds<T>;
 
-    fn wake<I: Pos>(
-        hlist_pat![acks, timer, clock, mut changed]: ComponentView<'_, Self, Self::Needs, I>,
-    ) {
-        if timer.head.get(&timer.tail.head).is_some() {
+    fn wake<I: Pos>(ComponentView { state: acks, needs }: ComponentView<'_, Self, Self::Needs, I>) {
+        if needs.timers.get(&needs.waker).is_some() {
             return;
         }
         let Some(armed) = acks.armed else {
             return;
         };
-        let now = clock.now().max(armed);
+        let now = needs.clock.now().max(armed);
         let mut due = false;
         for (_, ack) in acks.spaces.iter_mut() {
             if ack.due().deadline().is_some_and(|at| at <= now) {
@@ -266,20 +265,85 @@ where
                 due = true;
             }
         }
-        acks.update_timer::<T::Clock>(timer);
-        if due {
-            changed.fire(());
-        }
+        acks.update_timer::<T::Clock>(::nitori_driver::nitori_hetero::list![
+            needs.timers,
+            needs.waker
+        ]);
+        *needs.changed = due;
     }
 
     fn end<I: Pos>(
-        hlist_pat![_, hlist_pat![timers, waker], _, _]: ComponentView<'_, Self, Self::Needs, I>,
+        ComponentView { needs, .. }: ComponentView<'_, Self, Self::Needs, I>,
         _: EndCause<'_, ()>,
     ) {
-        timers.clear(&waker);
+        needs.timers.clear(&needs.waker);
     }
 }
 
+/// Bind the ACK timer and run the change reaction after updating obligations and the timer.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_bind_ack_timer {
+    ($plan:ident, $q:ty, $choices:ty, $parts:ty, $row:ty, $runner:ty) => {
+        struct $plan;
+
+        impl
+            ::nitori_driver::call::BindComponent<
+                $q,
+                $crate::kind::LogicalPath<$choices, $parts>,
+                $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
+                <$row as $crate::v1::LogicalPathSlots>::ack_obligations,
+            > for $plan
+        {
+            fn bind<R>(
+                mut root: ::nitori_driver::call::RootMut<'_, $q>,
+                at: &::nitori_driver::structure::KeyAddress<
+                    ::nitori_driver::call::RootOf<$q>,
+                    $crate::kind::LogicalPath<$choices, $parts>,
+                >,
+                context: &mut ::nitori_driver::call::ContextOf<$q>,
+                f: impl for<'a> FnOnce(
+                    ::nitori_driver::component::ComponentView<
+                        'a,
+                        <$row as $crate::v1::LogicalPathSlots>::ack_obligations,
+                        $crate::v1::spaces::AckTimerNeeds<$choices>,
+                        ::nitori_driver::need::EmptyPos,
+                    >,
+                ) -> R,
+            ) -> Option<R> {
+                use ::nitori_driver::driver::{OperationView, ScopedOperation};
+                type Kind = $crate::kind::LogicalPath<$choices, $parts>;
+                let mut changed = false;
+                let result = {
+                    let view = <$q as OperationView<Kind>>::view(root.reborrow(), at, context)?;
+                    f(::nitori_driver::component::ComponentView {
+                        state: view.ack_obligations,
+                        needs: $crate::v1::spaces::AckTimerFields {
+                            timers: view.parent.timers,
+                            waker: view.wakers.ack_obligations,
+                            clock: view.clock,
+                            changed: &mut changed,
+                        },
+                    })
+                };
+                if changed {
+                    // The ACK timer and notification share the same live path and batch.
+                    <$runner as ScopedOperation<$q, Kind>>::lend(
+                        root,
+                        at,
+                        context,
+                        |mut firing| firing.fire(()),
+                    )
+                    .flatten()
+                    .expect("the path must lend its ACK pending reaction");
+                }
+                Some(result)
+            }
+        }
+    };
+}
+
+/// Arms the ACK deadline when a logical path starts.
 pub struct StartAckTimer<T>(PhantomData<fn() -> T>);
 
 impl<T, P> Reaction<NodeStarted<kind::LogicalPath<T, P>>> for StartAckTimer<T>
@@ -287,9 +351,16 @@ where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
 {
-    type Needs = HList![Mut<PathAckObligationsOf<T>>, TimerNeeds<T::Clock, AckObligationOf<T>>];
+    type Needs = ::nitori_driver::nitori_hetero::List![
+        Mut<PathAckObligationsOf<T>>,
+        Mut<TimerTable<T::Clock, ConnectionPriority>>,
+        WakerOf<PathAckObligationsOf<T>>,
+    ];
 
-    fn run<I: Pos>(hlist_pat![acks, timer]: View<'_, Self::Needs, I>, (): ()) {
-        acks.update_timer::<T::Clock>(timer);
+    fn run<I: Pos>(
+        ::nitori_driver::nitori_hetero::list_pat![acks, timers, waker]: View<'_, Self::Needs, I>,
+        (): (),
+    ) {
+        acks.update_timer::<T::Clock>(::nitori_driver::nitori_hetero::list![timers, waker]);
     }
 }

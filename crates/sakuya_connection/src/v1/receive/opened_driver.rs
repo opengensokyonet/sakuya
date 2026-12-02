@@ -1,8 +1,9 @@
 //! Check and apply packet protection state before dispatching frames.
 
-use frunk_core::HList;
-use nitori_driver::need::{Cap, Mut, Plus, Pos, Ref, View};
-use sakuya_wire::parts::CoprodInjector;
+use core::time::Duration;
+
+use nitori_driver::need::{Mut, Ref};
+use nitori_hetero::sum::Alternative;
 
 use crate::{
     clock::InstantOf,
@@ -15,7 +16,7 @@ use crate::{
         events::{ConnectionEventSink, ConnectionEvents, EventInitiator, KeyChange, PacketEvents},
         key_phase::KeyPhaseNumbers,
         key_update::check_peer_update,
-        keys::{OneRttKeys, timer::OneRttGenerationChanged},
+        keys::OneRttKeys,
         recovery::timeout_driver::RecoveryPeerLimits,
         state_choices::StateMakerChoices,
     },
@@ -27,7 +28,7 @@ use super::{OpenedPacket, ReceiveGeneration, report_received, reserved_bits_set,
 pub fn check_header<T, P, Ie>(packet: &OpenedPacket<T::Link>) -> Result<(), ConnectionErrorOf<P>>
 where
     T: Choices,
-    P: ConnectionErrorsOf<ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, Ie>>,
+    P: ConnectionErrorsOf<ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>>,
 {
     let level = packet.level;
     if reserved_bits_set(level, packet.opened.first_byte) {
@@ -55,32 +56,47 @@ pub fn report_packet<T, P>(
     );
 }
 
-type Generations<T> = Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>;
-type Report<T, P> = Mut<ConnectionEventSink<EventsOf<T, P>>>;
+/// The receive generations selected by the choices' packet protection backend.
+#[doc(hidden)]
+pub type ReceiveKeys<T> = OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>;
 
-/// The key generations of the connection and the phase numbers of this path.
-pub type AcceptKeyGeneration<T, P> = Plus<
-    HList![
-        Generations<T>,
-        Mut<KeyPhaseNumbers>,
-        Ref<RecoveryPeerLimits>,
-        Mut<AeadUsage>,
-        Report<T, P>,
-        Cap<OneRttGenerationChanged>,
-    ],
->;
+/// The root key state and the peer delay used when notifying a promotion.
+#[doc(hidden)]
+pub type PromoteReceiveKey<T> =
+    ::nitori_driver::nitori_hetero::List![Mut<ReceiveKeys<T>>, Ref<RecoveryPeerLimits>,];
+
+/// The fields to report a successful key change after checking the peer.
+#[doc(hidden)]
+pub type ReportReceiveKey<T, P> = ::nitori_driver::nitori_hetero::List![
+    Mut<AeadUsage>,
+    Mut<ConnectionEventSink<EventsOf<T, P>>>,
+];
+
+/// The independent phases needed before dispatching a packet's frames.
+#[doc(hidden)]
+pub trait ReceiveKeyPhases<T: Choices, P> {
+    fn phase_numbers<R>(&mut self, use_numbers: impl FnOnce(&mut KeyPhaseNumbers) -> R) -> R;
+    fn promote_receive_key<R>(
+        &mut self,
+        promote: impl FnOnce(&mut ReceiveKeys<T>, Option<Duration>) -> R,
+    ) -> R;
+    fn receive_key_changed(&mut self, peer_delay: Option<Duration>);
+    fn report_receive_key(
+        &mut self,
+        report: impl FnOnce(&mut AeadUsage, &mut ConnectionEventSink<EventsOf<T, P>>),
+    );
+}
 
 /// Note the first number of a current generation or promote a new one.
 /// The packet has been admitted to the path but its frames are still unread.
-pub fn accept_key_generation<T, P, Ie, I>(
-    mut needs: View<'_, AcceptKeyGeneration<T, P>, I>,
+pub fn accept_key_generation<T, P, Ie>(
+    phases: &mut impl ReceiveKeyPhases<T, P>,
     packet: &OpenedPacket<T::Link>,
 ) -> Result<(), ConnectionErrorOf<P>>
 where
     T: Choices,
-    P: ConnectionErrorsOf<ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, Ie>>,
+    P: ConnectionErrorsOf<ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>>,
     EventsOf<T, P>: 'static,
-    I: Pos,
 {
     let Some((generation, current, lowest)) = packet.one_rtt else {
         return Ok(());
@@ -88,40 +104,39 @@ where
     let number = packet.number();
     match generation {
         ReceiveGeneration::Current if lowest.is_none_or(|lowest| number < lowest) => {
-            needs
-                .take::<Mut<KeyPhaseNumbers>, _>()
-                .received(current, number);
+            phases.phase_numbers(|phases| phases.received(current, number));
         }
         ReceiveGeneration::Next => {
-            let Some((promotion, _)) = needs.take::<Generations<T>, _>().promote_next() else {
+            let Some((promotion, peer_delay)) = phases.promote_receive_key(|keys, peer_delay| {
+                keys.promote_next()
+                    .map(|(promotion, _)| (promotion, peer_delay))
+            }) else {
                 return Ok(());
             };
-            let peer_delay = needs.take::<Ref<RecoveryPeerLimits>, _>().max_ack_delay;
-            needs
-                .take::<Cap<OneRttGenerationChanged>, _>()
-                .fire(peer_delay);
-            check_peer_update(needs.take::<Mut<KeyPhaseNumbers>, _>(), promotion, number)
+            phases.receive_key_changed(peer_delay);
+            phases
+                .phase_numbers(|phases| check_peer_update(phases, promotion, number))
                 .map_err(|source| v1_error::<P, Ie>(ConnectionError::KeyUpdate { source }))?;
-            if promotion.send_updated {
-                needs.take::<Mut<AeadUsage>, _>().send_keys_updated();
-            }
-            if let Some(events) = needs.take::<Report<T, P>, _>().active() {
-                let at = packet.arrival.at();
-                let own = <T::Side as CommonSide>::ROLE;
-                let generation = promotion.generation;
-                let initiator = if promotion.send_updated {
-                    EventInitiator::Remote
-                } else {
-                    EventInitiator::Local
-                };
-                events.key_updated(at, KeyChange::updated(own.peer(), generation, initiator));
+            phases.report_receive_key(|usage, sink| {
                 if promotion.send_updated {
-                    events.key_updated(at, KeyChange::updated(own, generation, initiator));
+                    usage.send_keys_updated();
                 }
-            }
-            needs
-                .take::<Mut<KeyPhaseNumbers>, _>()
-                .promoted(promotion.generation, number);
+                if let Some(events) = sink.active() {
+                    let at = packet.arrival.at();
+                    let own = <T::Side as CommonSide>::ROLE;
+                    let generation = promotion.generation;
+                    let initiator = if promotion.send_updated {
+                        EventInitiator::Remote
+                    } else {
+                        EventInitiator::Local
+                    };
+                    events.key_updated(at, KeyChange::updated(own.peer(), generation, initiator));
+                    if promotion.send_updated {
+                        events.key_updated(at, KeyChange::updated(own, generation, initiator));
+                    }
+                }
+            });
+            phases.phase_numbers(|phases| phases.promoted(promotion.generation, number));
         }
         ReceiveGeneration::Current | ReceiveGeneration::Previous => {}
     }

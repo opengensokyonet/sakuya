@@ -8,8 +8,8 @@ description = "QUIC wire-level value types and header interpretation that every 
 
 [dependencies]
 bytes.workspace = true
-frunk_core.workspace = true
 nitori_io.workspace = true
+nitori_hetero.workspace = true
 snafu.workspace = true
 
 [dev-dependencies]

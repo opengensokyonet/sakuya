@@ -12,8 +12,8 @@ use std::{
     task::Wake,
 };
 
-use frunk_core::{Coprod, coproduct::Coproduct};
 use futures_util::task::AtomicWaker;
+use nitori_hetero::sum::Sum1;
 use sakuya_link::{Link, LinkBinding};
 
 use super::{
@@ -23,7 +23,7 @@ use super::{
 use crate::memory_link::{DialingBinding, MemoryBinding, MemoryLink, MemoryPeer};
 use crate::synchronization::RefCellEndpointSynchronization;
 
-type Sum = Coprod![MemoryLink];
+type Sum = nitori_hetero::Sum![MemoryLink];
 /// The synchronization of the bindings under test, on one thread.
 type Synchronization = RefCellEndpointSynchronization<std::hash::RandomState>;
 
@@ -154,9 +154,9 @@ fn an_accepted_link_is_received_on_and_its_datagram_arrives_on_the_endpoint_link
     };
     assert_eq!(datagram.payload(), b"first");
     let id = datagram.link().id();
-    assert_eq!(*id, member_id.map(Coproduct::Inl, Coproduct::Inl));
-    assert_eq!(id.local, Coproduct::Inl(4433));
-    assert_eq!(id.peer, Coproduct::Inl(peer()));
+    assert_eq!(*id, member_id.map(Sum1::V0, Sum1::V0));
+    assert_eq!(id.local, Sum1::V0(4433));
+    assert_eq!(id.peer, Sum1::V0(peer()));
     assert_eq!(&id.binding, binding.id());
     assert_eq!(
         datagram.link().uses(),

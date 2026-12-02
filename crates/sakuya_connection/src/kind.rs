@@ -27,11 +27,10 @@
 //! driver's, until the connection moves.
 use core::{marker::PhantomData, time::Duration};
 
-use frunk_core::{HList, hlist::HNil, hlist_pat};
 use nitori_driver::{
     driver::{Edit, HandlerFor},
     id::Numbered,
-    need::{Members, OwnKey, Pos, Ref, Requests, Under, View},
+    need::{OwnKey, Pos, Requests, View},
     react::{NodeEnding, Reaction},
     request::{HandleRequest, NodeRequest},
     structure::{AtMostOne, Child, KeyAddress, NodeKind, SlotVec},
@@ -46,7 +45,6 @@ use crate::{
     role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     start::{ConnectionStartOf, PartStarts},
-    v1::confirmation::HandshakeConfirmation,
 };
 
 /// The order in which a connection's driver handles ready work.
@@ -110,7 +108,7 @@ mod numbers {
 impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static> NodeKind
     for Connection<T, L>
 {
-    type Children = HList![
+    type Children = ::nitori_driver::nitori_hetero::List![
         Child<Established<T, L>, AtMostOne>,
         Child<LinkEntry<T, L>, SlotVec<LinkIdOf<T>>>,
         Child<LogicalPath<T, L>, SlotVec<PathKey<L>>>,
@@ -120,28 +118,29 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static> Node
     type Handler = Self;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkEntry<T, L> {
-    type Children = HNil;
+    type Children = ::nitori_driver::nitori_hetero::list::List0;
     /// The connection's clone of the logical link, from the first link
     /// path over it, taken once by the entry's link component.
     type Start = Option<T::Link>;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LogicalPath<T, L> {
-    type Children = HList![Child<LinkPath<T, L>, SlotVec<LinkIdOf<T>>>];
+    type Children =
+        ::nitori_driver::nitori_hetero::List![Child<LinkPath<T, L>, SlotVec<LinkIdOf<T>>>];
     type Request = LogicalPathRequest<LinkIdOf<T>>;
     type Handler = Self;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkPath<T, L> {
-    type Children = HList![Child<Recovery<T, L>, AtMostOne>];
+    type Children = ::nitori_driver::nitori_hetero::List![Child<Recovery<T, L>, AtMostOne>];
     type Start = LinkPathStart<T::Link, InstantOf<T>>;
     type Request = LinkPathRequest;
     type Handler = Self;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Established<T, L> {
-    type Children = HNil;
+    type Children = ::nitori_driver::nitori_hetero::list::List0;
     type EndReason = EstablishedEnd;
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Recovery<T, L> {
-    type Children = HNil;
+    type Children = ::nitori_driver::nitori_hetero::list::List0;
     type Start = RecoveryStart;
 }
 
@@ -208,15 +207,18 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
     /// End the connection: every node, from the bottom up, at once.
     EndConnection,
 }
+/// The link entries used by the connection's existing link paths.
+#[doc(hidden)]
+pub struct LinkPathEntries<Id>(PhantomData<fn() -> Id>);
+
+impl<Id: 'static> nitori_driver::need::Need for LinkPathEntries<Id> {
+    type View<'a, P: Pos> = Vec<&'a Id>;
+}
+
 impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     HandleRequest<Self, ConnectionPriority> for Connection<T, L>
 {
-    // The confirmation anchors the scan at the root. The roles select the
-    // link paths, whose own keys identify the entries they use.
-    type Needs = HList![Under<
-        HandshakeConfirmation,
-        HList![Ref<LinkPathRole<InstantOf<T>>>, OwnKey<LinkIdOf<T>>],
-    >];
+    type Needs = LinkPathEntries<LinkIdOf<T>>;
 
     fn handle<P: HandlerFor<Self, Self, ConnectionPriority>>(
         mut edit: Edit<'_, Self, P>,
@@ -233,9 +235,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 add_link_path(&mut edit, path, link, start);
             }
             ConnectionRequest::ReleaseEntryIfUnused(link) => {
-                let in_use = edit.lend(|hlist_pat![paths]| {
-                    paths.iter().any(|(_, hlist_pat![_, key])| key == &link)
-                });
+                let in_use = edit.lend(|paths| paths.contains(&&link));
                 if !in_use {
                     let _ = edit.end::<LinkEntry<T, L>, _>(&link, ());
                 }
@@ -300,12 +300,15 @@ pub struct ReleaseLinkEntry<T, L>(PhantomData<fn() -> (T, L)>);
 impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     Reaction<NodeEnding<LinkPath<T, L>>> for ReleaseLinkEntry<T, L>
 {
-    type Needs = HList![
+    type Needs = ::nitori_driver::nitori_hetero::List![
         OwnKey<LinkIdOf<T>>,
         Requests<NodeRequest<Connection<T, L>, Connection<T, L>>>
     ];
 
-    fn run<P: Pos>(hlist_pat![link, requests]: View<'_, Self::Needs, P>, _: ()) {
+    fn run<P: Pos>(
+        ::nitori_driver::nitori_hetero::list_pat![link, requests]: View<'_, Self::Needs, P>,
+        _: (),
+    ) {
         requests.push(NodeRequest::new(
             KeyAddress::here(),
             ConnectionRequest::ReleaseEntryIfUnused(link),
@@ -332,7 +335,7 @@ pub enum LogicalPathRequest<Id> {
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, ConnectionPriority>
     for LogicalPath<T, L>
 {
-    type Needs = HNil;
+    type Needs = nitori_hetero::list::List0;
 
     fn handle<P: HandlerFor<Self, Self, ConnectionPriority>>(
         mut edit: Edit<'_, Self, P>,
@@ -360,9 +363,8 @@ pub enum LinkPathRequest {
 }
 
 /// Requests to build the initial logical path, its active link and recovery.
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
-pub type StartInitialPath<T, P> = HList![
+pub type StartInitialPath<T, P> = ::nitori_driver::nitori_hetero::List![
     Requests<NodeRequest<Connection<T, P>, Connection<T, P>>>,
     Requests<NodeRequest<Connection<T, P>, LinkPath<T, P>>>,
 ];
@@ -371,7 +373,11 @@ pub type StartInitialPath<T, P> = HList![
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub fn start_initial_path<T, P, I: Pos>(
-    hlist_pat![root_requests, link_requests]: View<'_, StartInitialPath<T, P>, I>,
+    ::nitori_driver::nitori_hetero::list_pat![root_requests, link_requests]: View<
+        '_,
+        StartInitialPath<T, P>,
+        I,
+    >,
     path: PathKey<P>,
     link: T::Link,
 ) where
@@ -409,7 +415,7 @@ pub fn start_initial_path<T, P, I: Pos>(
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, ConnectionPriority>
     for LinkPath<T, L>
 {
-    type Needs = HNil;
+    type Needs = nitori_hetero::list::List0;
 
     fn handle<P: HandlerFor<Self, Self, ConnectionPriority>>(
         mut edit: Edit<'_, Self, P>,

@@ -15,11 +15,10 @@
 //! call, once the waker was called, and at the first poll after its node
 //! was built.
 use core::any::TypeId;
-use core::ops::Add;
 use core::task::Waker;
 
+use nitori_hetero::list::{List, List0, List1, NonEmpty};
 use sakuya_stream_v1::connection::AbortCause;
-use sakuya_wire::parts::{HCons, HNil, Sculptor};
 
 use crate::{
     call::CallBundle,
@@ -32,6 +31,8 @@ use crate::{
     take::Lineage,
 };
 
+mod lists;
+
 /// The lineage a lend of a node of the layer `Lv` sees.
 pub type LineageOf<'v, T, L, Lv> = Lineage<'v, <Lv as LayerLineage>::List<'v, T, L>>;
 /// The lineage of the nodes above a node of the layer `Lv`.
@@ -42,15 +43,22 @@ pub type ArgsOf<T, L, Lv> = <Lv as Layer>::Args<T, L>;
 pub type RequestOf<T, L> = StructureRequest<PathKey<L>, <T as ConnectionChoices>::Link>;
 
 /// A list of component types, read together.
-pub trait ComponentTypeList {
+pub trait ComponentTypeList: List {
     /// One shared borrow for each component, in order.
-    type Refs<'s>;
+    type Refs<'s>: List;
 }
-impl ComponentTypeList for HNil {
-    type Refs<'s> = HNil;
+impl ComponentTypeList for List0 {
+    type Refs<'s> = List0;
 }
-impl<X: 'static, Xs: ComponentTypeList> ComponentTypeList for HCons<X, Xs> {
-    type Refs<'s> = HCons<&'s X, Xs::Refs<'s>>;
+
+#[doc(hidden)]
+pub trait NonemptyComponentTypeList:
+    ComponentTypeList + NonEmpty<Head: 'static, Tail: ComponentTypeList>
+{
+    fn join_refs<'s>(
+        head: &'s Self::Head,
+        tail: <Self::Tail as ComponentTypeList>::Refs<'s>,
+    ) -> Self::Refs<'s>;
 }
 
 /// A data component of the layer `Lv`.
@@ -199,16 +207,13 @@ where
 /// [`Build`].
 pub struct SingleUnit<H>(core::marker::PhantomData<H>);
 impl<T: ConnectionChoices, L, Lv: LayerLineage, X: Build<T, L, Lv, H>, H>
-    Build<T, L, Lv, SingleUnit<H>> for HCons<X, HNil>
+    Build<T, L, Lv, SingleUnit<H>> for List1<X>
 where
     for<'v> L: LineageLists<'v, T>,
 {
     #[inline]
     fn build<'v>(parents: &mut ParentsOf<'v, T, L, Lv>, args: &mut ArgsOf<T, L, Lv>) -> Self {
-        HCons {
-            head: X::build(parents, args),
-            tail: HNil,
-        }
+        List1(X::build(parents, args), List0)
     }
     #[inline]
     fn end<'v, B: CallBundle>(
@@ -216,7 +221,7 @@ where
         parents: &mut ParentsOf<'v, T, L, Lv>,
         others: &mut OtherNodes<'v, T, L, B>,
     ) {
-        self.head.end(parents, others);
+        self.0.end(parents, others);
     }
 }
 
@@ -226,7 +231,7 @@ where
     for<'v> L: LineageLists<'v, T>,
 {
     /// The units joined.
-    type Flat;
+    type Flat: List;
     /// Build every unit.
     fn build_units<'v>(
         parents: &mut ParentsOf<'v, T, L, Lv>,
@@ -239,52 +244,23 @@ where
         others: &mut OtherNodes<'v, T, L, B>,
     );
 }
-impl<T: ConnectionChoices, L, Lv: LayerLineage> BuildUnits<T, L, Lv, HNil> for HNil
+impl<T: ConnectionChoices, L, Lv: LayerLineage> BuildUnits<T, L, Lv, List0> for List0
 where
     for<'v> L: LineageLists<'v, T>,
 {
-    type Flat = HNil;
+    type Flat = List0;
     #[inline]
-    fn build_units<'v>(_: &mut ParentsOf<'v, T, L, Lv>, _: &mut ArgsOf<T, L, Lv>) -> HNil {
-        HNil
+    fn build_units<'v>(_: &mut ParentsOf<'v, T, L, Lv>, _: &mut ArgsOf<T, L, Lv>) -> List0 {
+        List0
     }
     #[inline]
     fn end_units<'v, B: CallBundle>(
-        _: HNil,
+        _: List0,
         _: &mut ParentsOf<'v, T, L, Lv>,
         _: &mut OtherNodes<'v, T, L, B>,
     ) {
     }
 }
-impl<T: ConnectionChoices, L, Lv: LayerLineage, U, Us, Bh, Iu, Hu>
-    BuildUnits<T, L, Lv, HCons<(Bh, Iu), Hu>> for HCons<U, Us>
-where
-    for<'v> L: LineageLists<'v, T>,
-    U: Build<T, L, Lv, Bh> + Add<Us::Flat>,
-    Us: BuildUnits<T, L, Lv, Hu>,
-    <U as Add<Us::Flat>>::Output: Sculptor<U, Iu, Remainder = Us::Flat>,
-{
-    type Flat = <U as Add<Us::Flat>>::Output;
-    #[inline]
-    fn build_units<'v>(
-        parents: &mut ParentsOf<'v, T, L, Lv>,
-        args: &mut ArgsOf<T, L, Lv>,
-    ) -> Self::Flat {
-        let unit = U::build(parents, args);
-        unit + Us::build_units(parents, args)
-    }
-    #[inline]
-    fn end_units<'v, B: CallBundle>(
-        flat: Self::Flat,
-        parents: &mut ParentsOf<'v, T, L, Lv>,
-        others: &mut OtherNodes<'v, T, L, B>,
-    ) {
-        let (unit, rest) = flat.sculpt();
-        unit.end(parents, others);
-        Us::end_units(rest, parents, others);
-    }
-}
-
 /// Building and ending a node's data: every part's units, in the order of
 /// the list. `Full` is the whole list.
 pub trait BuildNode<T: ConnectionChoices, Full, Lv: LayerLineage, Hp>:
@@ -304,52 +280,22 @@ where
         others: &mut OtherNodes<'v, T, Full, B>,
     );
 }
-impl<T: ConnectionChoices, Full, Lv: LayerLineage> BuildNode<T, Full, Lv, HNil> for HNil
+impl<T: ConnectionChoices, Full, Lv: LayerLineage> BuildNode<T, Full, Lv, List0> for List0
 where
     for<'v> Full: LineageLists<'v, T>,
 {
     #[inline]
-    fn build_node<'v>(_: &mut ParentsOf<'v, T, Full, Lv>, _: &mut ArgsOf<T, Full, Lv>) -> HNil {
-        HNil
+    fn build_node<'v>(_: &mut ParentsOf<'v, T, Full, Lv>, _: &mut ArgsOf<T, Full, Lv>) -> List0 {
+        List0
     }
     #[inline]
     fn end_node<'v, B: CallBundle>(
-        _: HNil,
+        _: List0,
         _: &mut ParentsOf<'v, T, Full, Lv>,
         _: &mut OtherNodes<'v, T, Full, B>,
     ) {
     }
 }
-impl<T: ConnectionChoices, Full, Lv: LayerLineage, P, Ps, Hu, Hp>
-    BuildNode<T, Full, Lv, HCons<Hu, Hp>> for HCons<P, Ps>
-where
-    for<'v> Full: LineageLists<'v, T>,
-    P: LayerShare<T, Full, Lv>,
-    P::Units: BuildUnits<T, Full, Lv, Hu, Flat = P::Data>,
-    Ps: BuildNode<T, Full, Lv, Hp>,
-{
-    #[inline]
-    fn build_node<'v>(
-        parents: &mut ParentsOf<'v, T, Full, Lv>,
-        args: &mut ArgsOf<T, Full, Lv>,
-    ) -> <Self as LayerShares<T, Full, Lv>>::Data {
-        let head = P::Units::build_units(parents, args);
-        HCons {
-            head,
-            tail: Ps::build_node(parents, args),
-        }
-    }
-    #[inline]
-    fn end_node<'v, B: CallBundle>(
-        data: <Self as LayerShares<T, Full, Lv>>::Data,
-        parents: &mut ParentsOf<'v, T, Full, Lv>,
-        others: &mut OtherNodes<'v, T, Full, B>,
-    ) {
-        P::Units::end_units(data.head, parents, others);
-        Ps::end_node(data.tail, parents, others);
-    }
-}
-
 /// The positions of one part's data components in a node, for the
 /// driver's dispatch: a position is counted from the end, and each level
 /// compares it with a constant.
@@ -411,7 +357,7 @@ where
     /// Have each component, in order, write what it keeps after the end.
     fn remains_each<'v>(lineage: &mut LineageOf<'v, T, L, Lv>, out: &mut RemainsOf<T, L>);
 }
-impl<T: ConnectionChoices, L, Lv: LayerLineage> PartPositions<T, L, Lv, HNil> for HNil
+impl<T: ConnectionChoices, L, Lv: LayerLineage> PartPositions<T, L, Lv, List0> for List0
 where
     for<'v> L: LineageLists<'v, T>,
 {
@@ -465,100 +411,6 @@ where
     #[inline(always)]
     fn remains_each<'v>(_: &mut LineageOf<'v, T, L, Lv>, _: &mut RemainsOf<T, L>) {}
 }
-impl<T: ConnectionChoices, L, Lv: LayerLineage, X, Xs, H, Hs> PartPositions<T, L, Lv, HCons<H, Hs>>
-    for HCons<X, Xs>
-where
-    for<'v> L: LineageLists<'v, T>,
-    X: DataComponent<T, L, Lv, H> + 'static,
-    Xs: PartPositions<T, L, Lv, Hs>,
-{
-    const LEN: usize = 1 + Xs::LEN;
-    fn types(out: &mut Vec<TypeId>) {
-        out.push(TypeId::of::<X>());
-        Xs::types(out);
-    }
-    fn deadlines(out: &mut Vec<bool>) {
-        out.push(X::DEADLINE);
-        Xs::deadlines(out);
-    }
-    fn subscribes(out: &mut Vec<EventSubscriptions>) {
-        let mut subscriptions = EventSubscriptions::default();
-        X::subscribes(&mut subscriptions);
-        out.push(subscriptions);
-        Xs::subscribes(out);
-    }
-    fn acts_before_calls(out: &mut Vec<bool>) {
-        out.push(X::ACTS_BEFORE_CALLS);
-        Xs::acts_before_calls(out);
-    }
-    #[inline(always)]
-    fn try_deadline<'v>(
-        lineage: &LineageOf<'v, T, L, Lv>,
-        r: usize,
-        after: usize,
-    ) -> Option<Option<InstantOf<T>>> {
-        if r == Xs::LEN + after {
-            Some(X::deadline(lineage))
-        } else {
-            Xs::try_deadline(lineage, r, after)
-        }
-    }
-    #[inline(always)]
-    fn try_expire<'v, B: CallBundle>(
-        lineage: LineageOf<'v, T, L, Lv>,
-        others: &mut OtherNodes<'v, T, L, B>,
-        r: usize,
-        after: usize,
-        now: InstantOf<T>,
-    ) -> Result<Option<RequestOf<T, L>>, LineageOf<'v, T, L, Lv>> {
-        if r == Xs::LEN + after {
-            Ok(X::expire(lineage, others, now))
-        } else {
-            Xs::try_expire(lineage, others, r, after, now)
-        }
-    }
-    #[inline(always)]
-    fn try_on_events<'v, B: CallBundle>(
-        events: TriggeredEvents<'_>,
-        lineage: LineageOf<'v, T, L, Lv>,
-        others: &mut OtherNodes<'v, T, L, B>,
-        r: usize,
-        after: usize,
-        now: InstantOf<T>,
-    ) -> Result<Option<RequestOf<T, L>>, LineageOf<'v, T, L, Lv>> {
-        if r == Xs::LEN + after {
-            Ok(X::on_events(events, lineage, others, now))
-        } else {
-            Xs::try_on_events(events, lineage, others, r, after, now)
-        }
-    }
-    #[inline(always)]
-    fn try_before_calls<'v, B: CallBundle>(
-        lineage: LineageOf<'v, T, L, Lv>,
-        others: &mut OtherNodes<'v, T, L, B>,
-        r: usize,
-        after: usize,
-        now: InstantOf<T>,
-        waker: &Waker,
-    ) -> Result<Option<RequestOf<T, L>>, LineageOf<'v, T, L, Lv>> {
-        if r == Xs::LEN + after {
-            Ok(X::before_calls(lineage, others, now, waker))
-        } else {
-            Xs::try_before_calls(lineage, others, r, after, now, waker)
-        }
-    }
-    #[inline(always)]
-    fn future_dropped_each<'v>(lineage: &mut LineageOf<'v, T, L, Lv>, cause: AbortCause) {
-        X::future_dropped(lineage, cause);
-        Xs::future_dropped_each(lineage, cause);
-    }
-    #[inline(always)]
-    fn remains_each<'v>(lineage: &mut LineageOf<'v, T, L, Lv>, out: &mut RemainsOf<T, L>) {
-        X::remains(lineage, out);
-        Xs::remains_each(lineage, out);
-    }
-}
-
 /// The positions of a node's data components: every part's, in the order
 /// of the list.
 pub trait NodePositions<T: ConnectionChoices, L, Lv: LayerLineage, Hss>
@@ -606,7 +458,7 @@ where
     /// Have each component, in order, write what it keeps after the end.
     fn remains_each<'v>(lineage: &mut LineageOf<'v, T, L, Lv>, out: &mut RemainsOf<T, L>);
 }
-impl<T: ConnectionChoices, L, Lv: LayerLineage> NodePositions<T, L, Lv, HNil> for HNil
+impl<T: ConnectionChoices, L, Lv: LayerLineage> NodePositions<T, L, Lv, List0> for List0
 where
     for<'v> L: LineageLists<'v, T>,
 {
@@ -652,84 +504,4 @@ where
     fn future_dropped_each<'v>(_: &mut LineageOf<'v, T, L, Lv>, _: AbortCause) {}
     #[inline(always)]
     fn remains_each<'v>(_: &mut LineageOf<'v, T, L, Lv>, _: &mut RemainsOf<T, L>) {}
-}
-impl<T: ConnectionChoices, L, Lv: LayerLineage, S, Ss, Hs, Hss>
-    NodePositions<T, L, Lv, HCons<Hs, Hss>> for HCons<S, Ss>
-where
-    for<'v> L: LineageLists<'v, T>,
-    S: PartPositions<T, L, Lv, Hs>,
-    Ss: NodePositions<T, L, Lv, Hss>,
-{
-    const LEN: usize = S::LEN + Ss::LEN;
-    fn types(out: &mut Vec<TypeId>) {
-        S::types(out);
-        Ss::types(out);
-    }
-    fn deadlines(out: &mut Vec<bool>) {
-        S::deadlines(out);
-        Ss::deadlines(out);
-    }
-    fn subscribes(out: &mut Vec<EventSubscriptions>) {
-        S::subscribes(out);
-        Ss::subscribes(out);
-    }
-    fn acts_before_calls(out: &mut Vec<bool>) {
-        S::acts_before_calls(out);
-        Ss::acts_before_calls(out);
-    }
-    #[inline(always)]
-    fn deadline_from_end<'v>(lineage: &LineageOf<'v, T, L, Lv>, r: usize) -> Option<InstantOf<T>> {
-        match S::try_deadline(lineage, r, Ss::LEN) {
-            Some(deadline) => deadline,
-            None => Ss::deadline_from_end(lineage, r),
-        }
-    }
-    #[inline(always)]
-    fn expire_from_end<'v, B: CallBundle>(
-        lineage: LineageOf<'v, T, L, Lv>,
-        others: &mut OtherNodes<'v, T, L, B>,
-        r: usize,
-        now: InstantOf<T>,
-    ) -> Option<RequestOf<T, L>> {
-        match S::try_expire(lineage, others, r, Ss::LEN, now) {
-            Ok(request) => request,
-            Err(lineage) => Ss::expire_from_end(lineage, others, r, now),
-        }
-    }
-    #[inline(always)]
-    fn on_events_from_end<'v, B: CallBundle>(
-        events: TriggeredEvents<'_>,
-        lineage: LineageOf<'v, T, L, Lv>,
-        others: &mut OtherNodes<'v, T, L, B>,
-        r: usize,
-        now: InstantOf<T>,
-    ) -> Option<RequestOf<T, L>> {
-        match S::try_on_events(events, lineage, others, r, Ss::LEN, now) {
-            Ok(request) => request,
-            Err(lineage) => Ss::on_events_from_end(events, lineage, others, r, now),
-        }
-    }
-    #[inline(always)]
-    fn before_calls_from_end<'v, B: CallBundle>(
-        lineage: LineageOf<'v, T, L, Lv>,
-        others: &mut OtherNodes<'v, T, L, B>,
-        r: usize,
-        now: InstantOf<T>,
-        waker: &Waker,
-    ) -> Option<RequestOf<T, L>> {
-        match S::try_before_calls(lineage, others, r, Ss::LEN, now, waker) {
-            Ok(request) => request,
-            Err(lineage) => Ss::before_calls_from_end(lineage, others, r, now, waker),
-        }
-    }
-    #[inline(always)]
-    fn future_dropped_each<'v>(lineage: &mut LineageOf<'v, T, L, Lv>, cause: AbortCause) {
-        S::future_dropped_each(lineage, cause);
-        Ss::future_dropped_each(lineage, cause);
-    }
-    #[inline(always)]
-    fn remains_each<'v>(lineage: &mut LineageOf<'v, T, L, Lv>, out: &mut RemainsOf<T, L>) {
-        S::remains_each(lineage, out);
-        Ss::remains_each(lineage, out);
-    }
 }

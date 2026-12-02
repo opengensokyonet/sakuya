@@ -9,7 +9,7 @@ fn vi(value: u32) -> VarInt {
 mod three_parts {
     use super::vi;
     use core::marker::PhantomData;
-    use sakuya_wire::parts::{HList, PartsError};
+    use sakuya_wire::parts::{List, PartsError, get};
     use sakuya_wire_datagram as datagram;
     use sakuya_wire_reset_stream_at as reset_stream_at;
     use sakuya_wire_v1 as v1;
@@ -25,9 +25,9 @@ mod three_parts {
         transport_error::TransportErrorCode,
     };
 
-    type Set = HList![v1::Part, reset_stream_at::Part, datagram::Part];
+    type Set = List![v1::Part, reset_stream_at::Part, datagram::Part];
     // The same parts, with version 1 not first.
-    type Reordered = HList![datagram::Part, v1::Part, reset_stream_at::Part];
+    type Reordered = List![datagram::Part, v1::Part, reset_stream_at::Part];
     assert_frame_types_disjoint!(Set);
     assert_frame_types_disjoint!(Reordered);
 
@@ -49,22 +49,20 @@ mod three_parts {
             .unwrap();
         assert_eq!(runs.len(), 5);
         assert!(matches!(
-            runs[0].get::<FrameRun<&[u8]>, _>(),
+            get::<FrameRun<&[u8]>, _, _>(&runs[0]),
             Some(FrameRun::MaxData(frame)) if frame.maximum_data().get() == vi(7)
         ));
-        let frame = runs[1]
-            .get::<reset_stream_at::ResetStreamAtFrame, _>()
-            .unwrap();
+        let frame = get::<reset_stream_at::ResetStreamAtFrame, _, _>(&runs[1]).unwrap();
         assert_eq!(frame.final_size().get(), vi(9));
         assert_eq!(frame.reliable_size().get(), vi(5));
-        let frame = runs[2].get::<datagram::DatagramFrame<&[u8]>, _>().unwrap();
+        let frame = get::<datagram::DatagramFrame<&[u8]>, _, _>(&runs[2]).unwrap();
         assert_eq!(*frame.data(), b"hi");
         assert!(matches!(
-            runs[3].get::<FrameRun<&[u8]>, _>(),
+            get::<FrameRun<&[u8]>, _, _>(&runs[3]),
             Some(FrameRun::Padding(padding)) if padding.len().get() == 3
         ));
         assert!(matches!(
-            runs[4].get::<FrameRun<&[u8]>, _>(),
+            get::<FrameRun<&[u8]>, _, _>(&runs[4]),
             Some(FrameRun::Ping(_))
         ));
     }
@@ -77,16 +75,16 @@ mod three_parts {
         let mut frames = Frames::new(&payload[..], PhantomData::<Reordered>);
         let frame = frames.next().unwrap().unwrap();
         assert!(matches!(
-            frame.get::<FrameRun<&[u8]>, _>(),
+            get::<FrameRun<&[u8]>, _, _>(&frame),
             Some(FrameRun::MaxData(_))
         ));
         let frame = frames.next().unwrap().unwrap();
         assert!(matches!(
-            frame.get::<FrameRun<&[u8]>, _>(),
+            get::<FrameRun<&[u8]>, _, _>(&frame),
             Some(FrameRun::Padding(padding)) if padding.len().get() == 2
         ));
         let frame = frames.next().unwrap().unwrap();
-        assert!(frame.get::<datagram::DatagramFrame<&[u8]>, _>().is_some());
+        assert!(get::<datagram::DatagramFrame<&[u8]>, _, _>(&frame).is_some());
         assert!(frames.next().is_none());
     }
 
@@ -103,7 +101,7 @@ mod three_parts {
             panic!("{error:?}")
         };
         assert!(matches!(
-            sum.get::<datagram::codec::ReadDatagramFrameError, _>(),
+            get::<datagram::codec::ReadDatagramFrameError, _, _>(sum),
             Some(datagram::codec::ReadDatagramFrameError::Data { .. })
         ));
         assert!(error.is_incomplete());
@@ -117,9 +115,7 @@ mod three_parts {
         else {
             panic!("{error:?}")
         };
-        let source = sum
-            .get::<reset_stream_at::codec::ReadResetStreamAtFrameError, _>()
-            .unwrap();
+        let source = get::<reset_stream_at::codec::ReadResetStreamAtFrameError, _, _>(sum).unwrap();
         assert!(matches!(
             source,
             reset_stream_at::codec::ReadResetStreamAtFrameError::ReliableSizeAboveFinalSize { .. }
@@ -138,7 +134,7 @@ mod three_parts {
             panic!("{error:?}")
         };
         assert!(matches!(
-            sum.get::<ReadFieldsError, _>(),
+            get::<ReadFieldsError, _, _>(sum),
             Some(ReadFieldsError::Crypto { .. })
         ));
         assert_eq!(error.frame_type(), Some(vi(0x06)));
@@ -157,13 +153,16 @@ mod three_parts {
         let kind = |value: u32| {
             <Set as FrameSet>::kind_of(<Set as FrameSet>::type_value_of(vi(value)).unwrap())
         };
-        assert_eq!(kind(0x07).get::<FrameType, _>(), Some(&FrameType::NewToken));
         assert_eq!(
-            kind(0x24).get::<reset_stream_at::FrameType, _>(),
+            get::<FrameType, _, _>(&kind(0x07)),
+            Some(&FrameType::NewToken)
+        );
+        assert_eq!(
+            get::<reset_stream_at::FrameType, _, _>(&kind(0x24)),
             Some(&reset_stream_at::FrameType::ResetStreamAt)
         );
         assert_eq!(
-            kind(0x30).get::<datagram::FrameType, _>(),
+            get::<datagram::FrameType, _, _>(&kind(0x30)),
             Some(&datagram::FrameType::Datagram)
         );
         assert_eq!(<Set as FrameSet>::type_value_of(vi(0x1f)), None);
@@ -186,12 +185,8 @@ mod three_parts {
         const { assert!(<Set as FrameSet>::PARTS_DISJOINT) };
         const { assert!(<Reordered as FrameSet>::PARTS_DISJOINT) };
         // Two parts that overlap within the rest of the set.
-        const {
-            assert!(!<HList![v1::Part, datagram::Part, datagram::Part] as FrameSet>::PARTS_DISJOINT)
-        };
+        const { assert!(!<List![v1::Part, datagram::Part, datagram::Part] as FrameSet>::PARTS_DISJOINT) };
         // Two parts that overlap, the first and the last.
-        const {
-            assert!(!<HList![datagram::Part, v1::Part, datagram::Part] as FrameSet>::PARTS_DISJOINT)
-        };
+        const { assert!(!<List![datagram::Part, v1::Part, datagram::Part] as FrameSet>::PARTS_DISJOINT) };
     }
 }

@@ -3,16 +3,12 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use nitori_driver::{driver::OperateError, need::Ref};
+use nitori_driver::driver::OperateError;
 use sakuya_connection::{
     kind::Established,
     v1::{
-        CloseCauseOf,
-        close::{
-            CloseReasonRecord, LocalCloseCause,
-            roles_driver::{BeginClosing, begin_closing},
-        },
-        dispatch::core_driver::{ReceivePeerClose, receive_peer_close},
+        close::{LocalCloseCause, roles_driver::begin_closing},
+        dispatch::core_driver::receive_peer_close,
         spaces::DEFAULT_MAX_ACK_DELAY,
     },
 };
@@ -40,8 +36,8 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
     .into_driver_inputs();
     let mut driver = Driver::<DriverChoices>::new(
         TestClock,
-        hlist![start],
-        hlist![args, ()],
+        list![start],
+        list![args, ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
@@ -56,44 +52,48 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
     let active_at = address(&active);
     let candidate_at = address(&candidate);
     let initial_rtt = ms(10);
-    type Add = HList![
-        Requests<NodeRequest<Root, Root>>,
-        Requests<NodeRequest<Root, LinkNode>>
-    ];
     driver
-        .operate::<Root, Add, _, _, _>(&root, |hlist_pat![root_requests, link_requests]| {
-            root_requests.push(NodeRequest::new(
-                root.clone(),
-                ConnectionRequest::AddEstablished,
-            ));
-            root_requests.push(NodeRequest::new(
-                root.clone(),
-                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-            ));
-            for (link, role) in [
-                (&active, LinkPathRole::Active),
-                (&candidate, LinkPathRole::Candidate),
-            ] {
+        .operate_named()
+        .path_requests(
+            &root,
+            |crate::native_composition::PathRequestsLoan {
+                 root_requests,
+                 link_requests,
+                 ..
+             }| {
                 root_requests.push(NodeRequest::new(
                     root.clone(),
-                    ConnectionRequest::AddLinkPath {
-                        path: SoleLogicalPath,
-                        link: link.clone(),
-                        start: LinkPathStart {
-                            link: Some(TestLink(link.clone())),
-                            role,
-                            peer_switched_local_id: false,
-                        },
-                    },
+                    ConnectionRequest::AddEstablished,
                 ));
-            }
-            link_requests.push(NodeRequest::new(
-                active_at.clone(),
-                LinkPathRequest::AddRecovery(RecoveryStart {
-                    initial_rtt: Some(initial_rtt),
-                }),
-            ));
-        })
+                root_requests.push(NodeRequest::new(
+                    root.clone(),
+                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                ));
+                for (link, role) in [
+                    (&active, LinkPathRole::Active),
+                    (&candidate, LinkPathRole::Candidate),
+                ] {
+                    root_requests.push(NodeRequest::new(
+                        root.clone(),
+                        ConnectionRequest::AddLinkPath {
+                            path: SoleLogicalPath,
+                            link: link.clone(),
+                            start: LinkPathStart {
+                                link: Some(TestLink(link.clone())),
+                                role,
+                                peer_switched_local_id: false,
+                            },
+                        },
+                    ));
+                }
+                link_requests.push(NodeRequest::new(
+                    active_at.clone(),
+                    LinkPathRequest::AddRecovery(RecoveryStart {
+                        initial_rtt: Some(initial_rtt),
+                    }),
+                ));
+            },
+        )
         .unwrap()
         .unwrap();
 
@@ -108,16 +108,10 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
     );
     type Role = LinkPathRole<Duration>;
     let role_at = |driver: &mut Driver<DriverChoices>, path: &KeyAddress<Root, LinkNode>| {
-        driver.operate::<LinkNode, Ref<Role>, _, _, _>(path, |role| *role)
+        driver.operate(path, |LinkPathView { role, .. }| *role)
     };
-    assert_eq!(
-        driver.operate::<Layer, HNil, _, _, _>(&layer, |_| ()),
-        Ok(Some(()))
-    );
-    assert_eq!(
-        driver.operate::<RecoveryNode, HNil, _, _, _>(&recovery, |_| ()),
-        Ok(Some(()))
-    );
+    assert_eq!(driver.operate(&layer, |_| ()), Ok(Some(())));
+    assert_eq!(driver.operate(&recovery, |_| ()), Ok(Some(())));
     assert_eq!(
         role_at(&mut driver, &candidate_at),
         Ok(Some(Role::Candidate))
@@ -126,35 +120,34 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
 
     let at = ms(5);
     advance_to(at);
-    type Record = CloseReasonRecord<CloseCauseOf<RecordingChoices, ProtocolParts>>;
     driver
-        .operate::<Root, Mut<Record>, _, _, _>(&root, |close| {
-            assert!(
-                close
-                    .record(CloseReason::Local(Arc::new(LocalCloseCause::Application(
-                        common::AppClose(42)
-                    ),)))
-                    .is_some()
-            );
-        })
-        .unwrap()
-        .unwrap();
-    driver
-        .operate::<Root, BeginClosing<RecordingChoices, ProtocolParts>, _, _, _>(
+        .operate(
             &root,
-            begin_closing::<RecordingChoices, ProtocolParts, _>,
+            |RootView {
+                 close_reason: close,
+                 ..
+             }| {
+                assert!(
+                    close
+                        .record(CloseReason::Local(Arc::new(LocalCloseCause::Application(
+                            common::AppClose(42)
+                        ),)))
+                        .is_some()
+                );
+            },
         )
         .unwrap()
         .unwrap();
+    driver
+        .operate_named()
+        .begin_closing(&root, |loan| {
+            begin_closing::<RecordingChoices, ProtocolParts>(loan);
+        })
+        .unwrap()
+        .unwrap();
 
-    assert_eq!(
-        driver.operate::<Layer, HNil, _, _, _>(&layer, |_| ()),
-        Ok(None)
-    );
-    assert_eq!(
-        driver.operate::<RecoveryNode, HNil, _, _, _>(&recovery, |_| ()),
-        Ok(None)
-    );
+    assert_eq!(driver.operate(&layer, |_| ()), Ok(None));
+    assert_eq!(driver.operate(&recovery, |_| ()), Ok(None));
     assert_eq!(role_at(&mut driver, &candidate_at), Ok(None));
     // The initial RTT estimate has a variance of half the initial RTT.
     let pto = initial_rtt + initial_rtt / 2 * 4 + DEFAULT_MAX_ACK_DELAY;
@@ -181,10 +174,10 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
     )
     .unwrap();
     driver
-        .operate::<LinkNode, ReceivePeerClose<RecordingChoices, ProtocolParts>, _, _, _>(
-            &active_at,
-            |needs| receive_peer_close::<RecordingChoices, ProtocolParts, _>(needs, peer_close),
-        )
+        .operate_named()
+        .begin_closing(&root, |mut loan| {
+            receive_peer_close::<RecordingChoices, ProtocolParts>(&mut loan, peer_close);
+        })
         .unwrap()
         .unwrap();
     assert_eq!(
@@ -192,11 +185,17 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
         Ok(Some(Role::Draining(deadline)))
     );
     assert_eq!(
-        driver.operate::<Root, Ref<Record>, _, _, _>(&root, |record| matches!(
-            record.reason(),
-            Some(CloseReason::Local(cause))
-                if matches!(&**cause, LocalCloseCause::Application(common::AppClose(42)))
-        )),
+        driver.operate(
+            &root,
+            |RootView {
+                 close_reason: record,
+                 ..
+             }| matches!(
+                record.reason(),
+                Some(CloseReason::Local(cause))
+                    if matches!(&**cause, LocalCloseCause::Application(common::AppClose(42)))
+            )
+        ),
         Ok(Some(true))
     );
     advance_to(deadline);

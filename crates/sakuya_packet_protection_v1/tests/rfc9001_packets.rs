@@ -12,7 +12,7 @@ use sakuya_packet_protection_v1::packet_key::PacketKey;
 use sakuya_packet_protection_v1::retry::verify_retry_integrity_tag;
 use sakuya_var_int::VarInt;
 use sakuya_wire::header::codec::{read_long_header, read_short_header};
-use sakuya_wire::parts::HList;
+use sakuya_wire::parts::List;
 use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::header::SAMPLE_DISTANCE;
 use sakuya_wire_v1::header::codec::read_long_packet;
@@ -59,7 +59,7 @@ macro_rules! backend_tests {
 
 /// The next run of a payload read with the frame set of version 1 alone: a
 /// frame, or a run of PADDING frames.
-fn next_frame<'a>(frames: &mut Frames<&'a [u8], HList![v1::Part]>) -> Option<FrameRun<&'a [u8]>> {
+fn next_frame<'a>(frames: &mut Frames<&'a [u8], List![v1::Part]>) -> Option<FrameRun<&'a [u8]>> {
     frames.next().map(|frame| frame.unwrap().extract())
 }
 
@@ -122,7 +122,7 @@ fn a2_client_initial_end_to_end<B: CryptoBackend>(backend: &B) {
     let payload = open_initial(backend, &protected, &secrets.client, 2);
     assert_eq!(payload.len(), 1162);
 
-    let mut frames = Frames::new(payload.as_slice(), PhantomData::<HList![v1::Part]>);
+    let mut frames = Frames::new(payload.as_slice(), PhantomData::<List![v1::Part]>);
     let Some(FrameRun::Crypto(crypto)) = next_frame(&mut frames) else {
         panic!("the payload starts with a CRYPTO frame")
     };
@@ -143,7 +143,7 @@ fn a2_client_initial_end_to_end<B: CryptoBackend>(backend: &B) {
     );
     let mut input = extension;
     let parameters =
-        read_transport_parameters(&mut input, Role::Client, PhantomData::<HList![v1::Part]>)
+        read_transport_parameters(&mut input, Role::Client, PhantomData::<List![v1::Part]>)
             .unwrap();
     let initial_max_data = parameters.get::<InitialMaxData, _>().unwrap();
     assert_eq!(initial_max_data.get(), VarInt::MAX);
@@ -181,7 +181,7 @@ fn a3_server_initial_end_to_end<B: CryptoBackend>(backend: &B) {
     let secrets = InitialSecrets::derive(backend, &dcid);
     let payload = open_initial(backend, &protected, &secrets.server, 1);
 
-    let mut frames = Frames::new(payload.as_slice(), PhantomData::<HList![v1::Part]>);
+    let mut frames = Frames::new(payload.as_slice(), PhantomData::<List![v1::Part]>);
     let Some(FrameRun::Ack(ack)) = next_frame(&mut frames) else {
         panic!("the payload starts with an ACK frame")
     };
@@ -247,7 +247,7 @@ fn a5_short_header_end_to_end<B: CryptoBackend>(backend: &B) {
     assert_eq!(number.get(), 654_360_564);
     let header_len = header.version_specific_offset() + truncated.encoded_len().get();
     let payload = key.open(number, &mut private, header_len).unwrap();
-    let mut frames = Frames::new(&*payload, PhantomData::<HList![v1::Part]>);
+    let mut frames = Frames::new(&*payload, PhantomData::<List![v1::Part]>);
     assert!(matches!(next_frame(&mut frames), Some(FrameRun::Ping(_))));
     assert!(next_frame(&mut frames).is_none());
 }

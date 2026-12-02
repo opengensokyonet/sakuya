@@ -29,11 +29,11 @@ use core::{
 
 use bytes::Bytes;
 use kasen_handshake::{extension::alpn::ProtocolName, role, server::targets::SelectedTarget};
+use nitori_hetero::list::Lookup;
 use sakuya_stream_v1::{
     connection::{AbortCause, CloseReason, LayerEnd, LayerEndedError},
     send_options::NoSendOptions,
 };
-use sakuya_wire::parts::Selector;
 use snafu::Snafu;
 
 use super::{
@@ -120,7 +120,7 @@ where
     /// the parts keep after the end; the compiler infers them.
     pub fn ended<I, Ir>(&self) -> impl Future<Output = LayerEnd<CloseCauseOf<T, L>>> + '_
     where
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, I>,
     {
         poll_fn(|cx| {
@@ -142,7 +142,7 @@ where
         op: impl for<'v> FnOnce(LineageOf<'v, T, L, layer::Established>, InstantOf<T>) -> R,
     ) -> Result<R, LayerEnd<CloseCauseOf<T, L>>>
     where
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     {
@@ -187,7 +187,7 @@ impl<S> SharedEstablishedLayer<S> {
         T: V1Choices,
         L: LineagePartList<T> + ConnectionErrorsOf,
         S: SharedConnection<Driver: LendNode<T, L>>,
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     {
@@ -209,7 +209,7 @@ impl<S> SharedEstablishedLayer<S> {
         T: V1Choices,
         L: LineagePartList<T> + ConnectionErrorsOf,
         S: SharedConnection<Driver: LendNode<T, L>>,
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     {
@@ -227,7 +227,7 @@ impl<S> SharedEstablishedLayer<S> {
                 (Some(op(LayerReach::Layer(lineage, now))), None)
             });
             let ended = |remains: &mut RemainsOf<T, L>| {
-                Selector::<ConnectionHandleRemainsOf<T, L>, Ir>::get_mut(remains)
+                Lookup::<ConnectionHandleRemainsOf<T, L>, Ir>::get_mut(remains)
                     .ended()
                     .layer_end(id)
                     .unwrap_or_else(unknown_end)

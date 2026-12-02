@@ -43,21 +43,28 @@
 
 pub(super) mod driver;
 
+#[doc(hidden)]
+pub use driver::{
+    UpdateValidationTiming, ValidationFields, ValidationNeeds, ValidationNotice, ValidationRtts,
+    ValidationTimingChanged, ValidationTimingFields, ValidationTimingNeeds,
+};
+
 use crate::share::PathKey;
 use crate::v1::state_choices::StateChoices;
 use alloc::collections::VecDeque;
 use core::time::Duration;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
-use frunk_core::hlist_pat;
 use nitori_crypto::Random;
+use nitori_hetero::list::List;
+use nitori_hetero::list::list_pat;
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind,
     pto::probe_timeout,
     rtt::{INITIAL_RTT, RttEstimate, RttEstimator},
 };
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
-use sakuya_wire::parts::{HList, Selector};
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::parameters::ParametersOf;
 use sakuya_wire_v1::{
     frame::{PATH_DATA_LEN, path_challenge::PathChallengeFrame},
@@ -638,7 +645,7 @@ impl<T, L, Ipv, Ir, Iv, Ima, Irt, Imig, Ilr, Ix>
 where
     T: StateChoices,
     L: LineagePartList<T> + ParametersOf<TransportParameterSpace>,
-    TransportParameterSlots<L>: Selector<Option<MaxAckDelay>, Ima>,
+    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, Ima>,
     super::MigrationPolicyOf<T>: MigrationPolicy<
             <T::Link as sakuya_link::Link>::Local,
             <T::Link as sakuya_link::Link>::Peer,
@@ -652,7 +659,7 @@ where
     for<'s> <NodeData<T, L, layer::Recovery> as FlatMut<'s>>::Out: GetAt<RttOf<T, L>, Irt>,
     for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out: GetAt<LinkPathRole<InstantOf<T>>, Ilr>
-        + TakeEach<'s, HList![LinkPathRole<InstantOf<T>>], Ix>,
+        + TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Ix>,
 {
     const DEADLINE: bool = true;
 
@@ -693,7 +700,7 @@ where
             if role == LinkPathRole::Active
                 && let Some(fallback) = fallback
             {
-                let hlist_pat![_, thresholds, _] =
+                let list_pat![_, thresholds, _] =
                     lineage.read_each::<LinkPathRoleReads<T, L>, Iv>();
                 if let Some(until) = now.checked_add(thresholds.granularity()) {
                     let NodeKey::LinkPath(path, _) = others.here().clone() else {
@@ -721,7 +728,7 @@ where
         let NodeKey::LinkPath(path, link) = others.here().clone() else {
             unreachable!("a link path's lend carries its key")
         };
-        let hlist_pat![peer, thresholds, _] = lineage.read_each::<LinkPathRoleReads<T, L>, Iv>();
+        let list_pat![peer, thresholds, _] = lineage.read_each::<LinkPathRoleReads<T, L>, Iv>();
         let max_ack_delay = peer_max_ack_delay::<L, Ima>(peer).unwrap_or(DEFAULT_MAX_ACK_DELAY);
         let granularity = thresholds.granularity();
         let initial_pto = pto_of(
@@ -801,11 +808,11 @@ pub(crate) fn hold_settling<T, L, B, Ix>(
     B: CallBundle,
     for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkPathRole<InstantOf<T>>], Ix>,
+        TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Ix>,
 {
     let held = others
-        .link_path::<HList![LinkPathRole<InstantOf<T>>], Ix>(path, link)
-        .and_then(|hlist_pat![mut role]| hold_fallback(&mut *role, until));
+        .link_path::<List![LinkPathRole<InstantOf<T>>], Ix>(path, link)
+        .and_then(|list_pat![mut role]| hold_fallback(&mut *role, until));
     if let Some(held) = held {
         others.publish_at(&NodeKey::LinkPath(path.clone(), link.clone()), held);
     }

@@ -3,7 +3,6 @@
 use core::pin::Pin;
 use std::sync::Arc;
 
-use frunk_core::{HList, hlist_pat};
 use futures_util::future::{AbortRegistration, Abortable};
 use kasen_handshake::{
     message::MessageLimits,
@@ -19,14 +18,12 @@ use kasen_handshake::{
 };
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
-    call::{CallFamily, CallKind, Composition, LoanHost, LoanNeeds},
-    capability::{Contributed, ContributionNeeds, EachPart},
-    need::{Cap, Clock, Mut, Ref, Requests},
+    call::{CallFamily, CallKind, Declared, LoanHost, LoanNeeds},
     request::NodeRequest,
     structure::KeyAddress,
 };
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire::parts::{CoprodInjector, Selector};
+use sakuya_wire::parts::{Alternative, Lookup};
 use sakuya_wire_v1::{
     role::Role,
     transport_parameters::{
@@ -37,105 +34,58 @@ use sakuya_wire_v1::{
 };
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
+    clock::InstantOf,
     error::{ConnectionErrorOf, TransportParameterValueErrorsOf},
     kind,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, FindPartStart, part_start},
     v1::{
-        Choices, CloseCauseOf, EventsOf, Part, Side,
+        Choices, EventsOf, Part, Side,
         address_token::ConnectionNewTokenIssuer,
-        application_handles::connection::{ConnectionHandleStateOf, ServerHandshakeFacts},
-        close::{CloseReasonRecord, LocalCloseCause},
+        application_handles::connection::ServerHandshakeFacts,
+        close::LocalCloseCause,
         common_choices::{CommonSide, V1Choices},
-        component_events::{
-            CloseReasonWritten, LocalTransportParametersSent, PeerTransportParametersKnown,
-        },
-        connection_ids::{
-            FirstLocalConnectionId, InitialDestinationConnectionIds, PeerHandshakeConnectionId,
-            PeerOf,
-        },
+        connection_ids::PeerOf,
         error::{ConnectionError, V1ConnectionErrorOf},
-        events::{ConnectionEventSink, EventInitiator, PacketEvents},
+        events::{EventInitiator, PacketEvents},
         handshake_done::HandshakeDoneSource,
+        keys::ZeroRttReceiving,
         new_token::NewTokenSource,
-        parameters::{
-            LocalParameterResumers, LocalParameterWriters, LocalTransportParameters,
-            PeerTransportParameters, ResumingParameters, WriteLocalParameters,
-            check_initial_source,
-        },
+        parameters::{ResumingParameters, check_initial_source},
         receive::v1_error,
         recovery::timeout_driver::RecoveryPeerLimits,
         state_choices::StateSide,
     },
 };
 
-use super::crypto_driver::{HandshakeCrypto, HandshakeNeeds};
-use super::keys_driver::{
-    InstallHandshake, InstallZeroRttReceive, install_handshake, install_zero_rtt_receive,
+use super::crypto_driver::HandshakeCrypto;
+use super::keys_driver::{install_handshake, install_zero_rtt_receive};
+use super::one_rtt_driver::install_one_rtt_send;
+use super::phases::{
+    HandshakeInputs, HandshakeLoan, HandshakeNeeds, HandshakePlans, ParameterInputs,
+    ResumptionInputs,
 };
-use super::one_rtt_driver::{InstallOneRttSend, install_one_rtt_send};
-use super::server_finish_driver::{CompleteServer, complete_server};
+use super::server_finish_driver::complete_server;
 use super::{encode, read_peer, send_local, server_parameters};
 
 type Tls<T> = <<T as V1Choices>::Side as Side>::Tls;
-type Local = HList![
-    Ref<FirstLocalConnectionId>,
-    Ref<InitialDestinationConnectionIds>,
-    Mut<LocalTransportParameters<Part>>
-];
-type Writers<Q> = Contributed<LocalParameterWriters, Q>;
-type Resumers<Q> = Contributed<LocalParameterResumers, Q>;
-type Peer<P> = Mut<PeerTransportParameters<TransportParameterSlots<P>>>;
-type Events<T, P> = HList![
-    Clock<<T as ConnectionChoices>::Clock>,
-    Mut<ConnectionEventSink<EventsOf<T, P>>>
-];
-type Record<T, P> = Mut<CloseReasonRecord<CloseCauseOf<T, P>>>;
-type Root<T, P> = kind::Connection<T, P>;
-type Establish<T, P> = Requests<NodeRequest<Root<T, P>, Root<T, P>>>;
-
-type Rest<T, P, Q, Ti> = HList![
-    Local,
-    Writers<Q>,
-    Resumers<Q>,
-    Cap<LocalTransportParametersSent>,
-    Ref<PeerHandshakeConnectionId>,
-    Peer<P>,
-    Mut<RecoveryPeerLimits>,
-    Cap<PeerTransportParametersKnown>,
-    Events<T, P>,
-    Record<T, P>,
-    Cap<CloseReasonWritten>,
-    InstallHandshake<T, P>,
-    InstallZeroRttReceive<T, P>,
-    Mut<ConnectionHandleStateOf<T, P>>,
-    Establish<T, P>,
-    InstallOneRttSend<T, P>,
-    CompleteServer<T, P, Ti>,
-];
-
-impl<W, T, P, Q, I, Ja, Ti, Iu, Ia, Target> ServerTransport<Target>
-    for HandshakeCrypto<W, T, P, Rest<T, P, Q, Ti>, I, (Ja, Iu, Ia)>
+impl<W, T, P, Q, I, Ja, Iu, Ia, Target> ServerTransport<Target>
+    for HandshakeCrypto<W, T, P, I, (Ja, Iu, Ia)>
 where
-    W: CallFamily<Q = Q>,
-    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<T, Rest<T, P, Q, Ti>>>,
-    Q: Composition
-        + ContributionNeeds<LocalParameterWriters>
-        + ContributionNeeds<LocalParameterResumers>,
+    W: CallFamily<K = kind::Connection<T, P>, Q = Q>,
+    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<Q, T, P>>,
+    Q: HandshakePlans<T, P>,
+    for<'a> HandshakeLoan<'a, Q, T, P>: ResumptionInputs,
     T: Choices,
-    Ti: 'static,
     Iu: 'static,
     Ia: 'static,
     P: LogicalPathKeys + FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
     ConnectionErrorOf<P>: 'static,
-    P::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, I>,
-    TransportParameterSlots<P>: Selector<Option<InitialSourceConnectionId>, Ja>
-        + Selector<Option<MaxUdpPayloadSize>, Iu>
-        + Selector<Option<MaxAckDelay>, Ia>
+    P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>,
+    TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>
+        + Lookup<Option<MaxUdpPayloadSize>, Iu>
+        + Lookup<Option<MaxAckDelay>, Ia>
         + 'static,
-    Q: WriteLocalParameters<P>,
-    Q: for<'s> EachPart<LocalParameterResumers, ResumingParameters<'s>>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {
     type Error = ConnectionErrorOf<P>;
@@ -151,51 +101,55 @@ where
     {
         let slots = read_peer::<P, I>(peer, Role::Client)?;
         view.get_mut().with(|mut driver| {
-            let needs = driver.needs();
-            let chosen = needs.take::<Ref<PeerHandshakeConnectionId>, _>().get();
-            check_initial_source::<_, Ja>(&slots, chosen).map_err(|source| {
-                v1_error::<P, I>(ConnectionError::PeerTransportParameters { source })
+            let phases = driver.needs();
+            phases.with_peer_ids(|fields| {
+                check_initial_source::<_, Ja>(&slots, fields.chosen.get()).map_err(|source| {
+                    v1_error::<P, I>(ConnectionError::PeerTransportParameters { source })
+                })
             })?;
-            {
-                let hlist_pat![clock, events] = needs.take::<Events<T, P>, _>();
-                if let Some(events) = events.active() {
-                    events.parameters_set(clock.now(), EventInitiator::Remote, &slots);
+            phases.with_events(|fields| {
+                if let Some(events) = fields.events.active() {
+                    events.parameters_set(fields.clock.now(), EventInitiator::Remote, &slots);
                 }
-            }
-            let peer = needs.take::<Peer<P>, _>();
-            if peer.receive(slots).is_some() {
-                let limits = RecoveryPeerLimits::read::<P, Iu, Ia>(peer);
-                *needs.take::<Mut<RecoveryPeerLimits>, _>() = limits;
-                needs
-                    .take::<Cap<PeerTransportParametersKnown>, _>()
-                    .fire(());
+            });
+            if phases.with_peer_parameters(|fields| {
+                if fields.parameters.receive(slots).is_none() {
+                    return false;
+                }
+                *fields.limits = RecoveryPeerLimits::read::<P, Iu, Ia>(fields.parameters);
+                true
+            }) {
+                phases.notify_peer_parameters();
             }
             let early_data = resumed.is_some_and(|resumed| {
                 let mut resuming = ResumingParameters::new(
                     &resumed.resumable.transport_parameters,
                     selected.application_protocol.as_ref(),
                 );
-                needs.take::<Resumers<Q>, _>().each_part(&mut resuming);
+                phases.resume_parameters(&mut resuming);
                 resuming.accepted()
             });
-            let sent_v1 = {
-                let hlist_pat![first, destination, local] = needs.take::<Local, _>();
-                send_local(local, |settled| {
-                    server_parameters(settled, *first, *destination)
+            let sent_v1 = phases.with_local_parameters(|fields| {
+                send_local(fields.parameters, |settled| {
+                    server_parameters(settled, *fields.first, *fields.destination)
                 })
-            };
-            let (local, sent_parts) = Q::write_parameters(needs.take::<Writers<Q>, _>());
-            if sent_v1.is_some() || sent_parts.is_some() {
-                needs
-                    .take::<Cap<LocalTransportParametersSent>, _>()
-                    .fire(());
+                .is_some()
+            });
+            let written = phases.write_parameters();
+            if sent_v1 || written.published {
+                phases.notify_local_parameters();
             }
-            let hlist_pat![clock, events] = needs.take::<Events<T, P>, _>();
-            if let Some(events) = events.active() {
-                events.parameters_set(clock.now(), EventInitiator::Local, &local);
-            }
+            phases.with_events(|fields| {
+                if let Some(events) = fields.events.active() {
+                    events.parameters_set(
+                        fields.clock.now(),
+                        EventInitiator::Local,
+                        &written.slots,
+                    );
+                }
+            });
             Ok(Negotiated {
-                local: encode::<P>(local, Role::Server),
+                local: encode::<P>(written.slots, Role::Server),
                 early_data,
             })
         })
@@ -213,9 +167,8 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
     cancellation: AbortRegistration,
 ) where
     W: CallFamily<C = RunServerHandshake<T, P, I, Ja, Ti, Iu, Ia>, K = kind::Connection<T, P>>,
-    <W as CallFamily>::Q: Composition<Priority = kind::ConnectionPriority>
-        + ContributionNeeds<LocalParameterWriters>
-        + ContributionNeeds<LocalParameterResumers>,
+    <W as CallFamily>::Q: HandshakePlans<T, P>,
+    for<'a> HandshakeLoan<'a, <W as CallFamily>::Q, T, P>: ResumptionInputs,
     T: Choices,
     Tls<T>: ServerHandshakeSteps<
             AlertError = <T::Side as CommonSide>::AlertError,
@@ -227,7 +180,10 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
             HandshakeFacts = ServerHandshakeFacts<<Tls<T> as ServerHandshakeSteps>::Target>,
             Exporter = Exporter<<Tls<T> as ServerHandshakeSteps>::Crypto>,
         > + Side<Own = HandshakeDoneSource>
-        + StateSide<NewTokens = NewTokenSource<Ti>>,
+        + StateSide<
+            NewTokens = NewTokenSource<Ti>,
+            OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttReceiving<T::Crypto, InstantOf<T>>,
+        >,
     <T::Side as CommonSide>::AlertError: From<ReadFirstClientHelloError>,
     P: LogicalPathKeys + FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
     I: 'static,
@@ -236,20 +192,17 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
     Ia: 'static,
     Ti: ConnectionNewTokenIssuer<PeerOf<T>> + 'static,
     ConnectionErrorOf<P>: 'static,
-    P::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, I>,
-    TransportParameterSlots<P>: Selector<Option<InitialSourceConnectionId>, Ja>
-        + Selector<Option<MaxUdpPayloadSize>, Iu>
-        + Selector<Option<MaxAckDelay>, Ia>
+    P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>,
+    TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>
+        + Lookup<Option<MaxUdpPayloadSize>, Iu>
+        + Lookup<Option<MaxAckDelay>, Ia>
         + 'static,
-    <W as CallFamily>::Q: WriteLocalParameters<P>,
-    <W as CallFamily>::Q: for<'s> EachPart<LocalParameterResumers, ResumingParameters<'s>>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {
-    type Engine<W, T, P, I, Ja, Ti, Iu, Ia> =
-        HandshakeCrypto<W, T, P, Rest<T, P, <W as CallFamily>::Q, Ti>, I, (Ja, Iu, Ia)>;
+    type Engine<W, T, P, I, Ja, Iu, Ia> = HandshakeCrypto<W, T, P, I, (Ja, Iu, Ia)>;
     let advancing = async {
         let (written, state) = {
-            let mut engine = host.compose(Engine::<W, T, P, I, Ja, Ti, Iu, Ia>::new());
+            let mut engine = host.compose(Engine::<W, T, P, I, Ja, Iu, Ia>::new());
             let first = match first {
                 Some(first) => first,
                 None => read_first_client_hello(&mut engine, limits)
@@ -260,54 +213,39 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
         };
         let aead = written.aead;
         let established = host.with(|mut driver| {
-            let needs = driver.needs();
-            needs
-                .take::<Mut<ConnectionHandleStateOf<T, P>>, _>()
-                .keep_selection(written.selected);
-            install_handshake::<T, P, _>(
-                needs.take::<InstallHandshake<T, P>, _>(),
-                aead,
-                &written.secrets,
-            );
-            install_zero_rtt_receive::<T, P, _>(
-                needs.take::<InstallZeroRttReceive<T, P>, _>(),
-                aead,
-                written.zero_rtt,
-            );
-            needs.take::<Establish<T, P>, _>().push(NodeRequest::new(
-                KeyAddress::here(),
-                kind::ConnectionRequest::AddEstablished,
-            ));
+            let phases = driver.needs();
+            phases.with_handle(|handle| handle.keep_selection(written.selected));
+            install_handshake::<T, P>(phases, aead, &written.secrets);
+            install_zero_rtt_receive::<T, P>(phases, aead, written.zero_rtt);
+            phases.with_requests(|requests| {
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    kind::ConnectionRequest::AddEstablished,
+                ));
+            });
             driver.settle(kind::ConnectionPriority::Normal)
         });
         established.await;
 
         let (send, state) = Tls::<T>::write_server_finished(
             state,
-            &mut host.compose(Engine::<W, T, P, I, Ja, Ti, Iu, Ia>::new()),
+            &mut host.compose(Engine::<W, T, P, I, Ja, Iu, Ia>::new()),
         )
         .await?;
         host.with(|mut driver| {
-            install_one_rtt_send::<T, P, _>(
-                driver.needs().take::<InstallOneRttSend<T, P>, _>(),
-                aead,
-                send,
-            );
+            install_one_rtt_send::<T, P>(driver.needs(), aead, send);
         });
         let (completed, state) = Tls::<T>::read_client_finished(
             state,
-            &mut host.compose(Engine::<W, T, P, I, Ja, Ti, Iu, Ia>::new()),
+            &mut host.compose(Engine::<W, T, P, I, Ja, Iu, Ia>::new()),
         )
         .await?;
         host.with(|mut driver| {
-            complete_server::<T, P, Ti, Tls<T>, _>(
-                driver.needs().take::<CompleteServer<T, P, Ti>, _>(),
-                completed,
-            );
+            complete_server::<T, P, Ti, Tls<T>>(driver.needs(), completed);
         });
         Tls::<T>::write_tickets(
             state,
-            &mut host.compose(Engine::<W, T, P, I, Ja, Ti, Iu, Ia>::new()),
+            &mut host.compose(Engine::<W, T, P, I, Ja, Iu, Ia>::new()),
         )
         .await
     };
@@ -317,10 +255,10 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
     };
     if let Err(error) = result {
         host.with(|mut driver| {
-            let needs = driver.needs();
+            let phases = driver.needs();
             let reason = CloseReason::Local(Arc::new(LocalCloseCause::Handshake(error)));
-            if needs.take::<Record<T, P>, _>().record(reason).is_some() {
-                needs.take::<Cap<CloseReasonWritten>, _>().fire(());
+            if phases.with_close_record(|record| record.record(reason).is_some()) {
+                phases.notify_close_written();
             }
         });
     }
@@ -329,9 +267,8 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
 impl<Q, T, P, I, Ja, Ti, Iu, Ia> CallKind<Q, kind::Connection<T, P>>
     for RunServerHandshake<T, P, I, Ja, Ti, Iu, Ia>
 where
-    Q: Composition<Priority = kind::ConnectionPriority>
-        + ContributionNeeds<LocalParameterWriters>
-        + ContributionNeeds<LocalParameterResumers>,
+    Q: HandshakePlans<T, P>,
+    for<'a> HandshakeLoan<'a, Q, T, P>: ResumptionInputs,
     T: Choices,
     Tls<T>: ServerHandshakeSteps<
             AlertError = <T::Side as CommonSide>::AlertError,
@@ -343,7 +280,10 @@ where
             HandshakeFacts = ServerHandshakeFacts<<Tls<T> as ServerHandshakeSteps>::Target>,
             Exporter = Exporter<<Tls<T> as ServerHandshakeSteps>::Crypto>,
         > + Side<Own = HandshakeDoneSource>
-        + StateSide<NewTokens = NewTokenSource<Ti>>,
+        + StateSide<
+            NewTokens = NewTokenSource<Ti>,
+            OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttReceiving<T::Crypto, InstantOf<T>>,
+        >,
     <T::Side as CommonSide>::AlertError: From<ReadFirstClientHelloError>,
     P: LogicalPathKeys + FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
     I: 'static,
@@ -352,14 +292,15 @@ where
     Ia: 'static,
     Ti: ConnectionNewTokenIssuer<PeerOf<T>> + 'static,
     ConnectionErrorOf<P>: 'static,
-    P::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, I>,
-    TransportParameterSlots<P>: Selector<Option<InitialSourceConnectionId>, Ja>
-        + Selector<Option<MaxUdpPayloadSize>, Iu>
-        + Selector<Option<MaxAckDelay>, Ia>
+    P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>,
+    TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>
+        + Lookup<Option<MaxUdpPayloadSize>, Iu>
+        + Lookup<Option<MaxAckDelay>, Ia>
         + 'static,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {
-    type Needs = HandshakeNeeds<T, Rest<T, P, Q, Ti>>;
+    type Needs = HandshakeNeeds<Q, T, P>;
+    type Plan = Declared<Q::Plan>;
     type Op = Self;
 
     fn start(start: &mut ConnectionStartOf<T, P>) -> Self {

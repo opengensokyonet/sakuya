@@ -35,10 +35,10 @@ use sakuya_wire_v1::{
     transport_parameters::integer::ActiveConnectionIdLimit,
 };
 
+use nitori_hetero::sum::Sum1;
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind, send_journals::PacketSendAttempt,
 };
-use sakuya_wire::parts::{CNil, Coproduct};
 use sakuya_wire_v1::packet_number::PacketNumber;
 
 use super::{
@@ -55,7 +55,7 @@ use crate::{
 
 /// The summary of the frames the checks write: a RETIRE_CONNECTION_ID
 /// frame's, in a sum as a composition's.
-type CheckSummary = Coproduct<Coproduct<RetireConnectionIdSummary, CNil>, CNil>;
+type CheckSummary = Sum1<Sum1<RetireConnectionIdSummary>>;
 
 /// A packet writer with room for anything, that keeps nothing but the
 /// sequence numbers of the frames written, in `written`.
@@ -82,12 +82,9 @@ impl PacketWriting for CheckWriter {
     }
 
     fn frame_written(&mut self, summary: CheckSummary, _: bool, _: bool, _: bool) {
-        match summary {
-            Coproduct::Inl(Coproduct::Inl(summary)) => {
-                self.written.borrow_mut().push(summary.sequence);
-            }
-            Coproduct::Inl(Coproduct::Inr(never)) | Coproduct::Inr(never) => match never {},
-        }
+        self.written
+            .borrow_mut()
+            .push(summary.extract().extract().sequence);
     }
 
     fn close(&mut self) {}

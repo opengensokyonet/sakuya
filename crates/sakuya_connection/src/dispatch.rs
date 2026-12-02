@@ -16,7 +16,12 @@
 //! is summed from the kinds of its frames alone ([`PacketFacts`]), and is
 //! used after every frame of the packet was handled.
 use bytes::Bytes;
-use sakuya_wire::parts::{CNil, Coproduct, HCons, HNil};
+use nitori_hetero::{
+    list::{
+        FullList, List0, List1, List2, List3, List4, List5, List6, List7, NonEmpty, for_list_shapes,
+    },
+    sum::{Sum, Sum0},
+};
 use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -157,9 +162,9 @@ where
     /// # Errors
     ///
     /// The frames break a rule the part enforces; the connection closes.
-    fn dispatch<'v, B: CallBundle>(
+    fn dispatch<'v, Bundle: CallBundle>(
         lineage: &mut LineageOf<'v, T, L, LogicalPath>,
-        others: &mut OtherNodes<'v, T, L, B>,
+        others: &mut OtherNodes<'v, T, L, Bundle>,
         run: Self::Run<Bytes>,
         packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
     ) -> Result<(), Self::ConnectionError>;
@@ -172,29 +177,46 @@ pub trait FrameFieldsErrorPart<L>: FrameSetPart + ConnectionErrorPart<L> {
 }
 
 /// How a frame field error enters the composition's error sum.
-pub trait FrameFieldsErrors<L>: FrameSet + ConnectionErrorsIn<L> {
+pub trait FrameFieldsErrors<L>: FrameSet<FieldsError: Sum> + ConnectionErrorsIn<L> {
     /// The error of the part that claims the frame, at the same position.
     fn fields_error(error: Self::FieldsError) -> <Self as ConnectionErrorsIn<L>>::ConnectionErrors;
 }
 
-impl<L> FrameFieldsErrors<L> for HNil {
-    fn fields_error(error: CNil) -> CNil {
-        match error {}
-    }
+type First<P> = <P as NonEmpty>::Head;
+type Rest<P> = <P as NonEmpty>::Tail;
+type FirstFieldsError<P> = <First<P> as FrameSetPart>::FieldsError;
+type FirstRun<P> = <First<P> as FrameSetPart>::Run<Bytes>;
+type RemainingFieldsErrors<P> = <Rest<P> as FrameSet>::FieldsError;
+type RemainingRuns<P> = <Rest<P> as FrameSet>::Run<Bytes>;
+type RemainingConnectionErrors<L, P> = <Rest<P> as ConnectionErrorsIn<L>>::ConnectionErrors;
+
+macro_rules! frame_fields_errors {
+    (empty $empty:path) => {
+        impl<L> FrameFieldsErrors<L> for $empty {
+            fn fields_error(error: Sum0) -> Sum0 {
+                match error {}
+            }
+        }
+    };
+    (segment $krate:ident::list::$shape:ident; $r:ident $tail:ident; $(($ty:ident $value:ident))+) => {
+        impl<L, $($ty,)+ $r: FullList> FrameFieldsErrors<L> for $krate::list::$shape<$($ty,)+ $r>
+        where
+            Self: NonEmpty<Head: FrameFieldsErrorPart<L>, Tail: FrameFieldsErrors<L>>
+                + FrameSet<FieldsError = <RemainingFieldsErrors<Self> as Sum>::Prepended<FirstFieldsError<Self>>>,
+        {
+            fn fields_error(error: Self::FieldsError) -> Self::ConnectionErrors {
+                match RemainingFieldsErrors::<Self>::split_head(error) {
+                    Ok(error) => RemainingConnectionErrors::<L, Self>::inject_head(
+                        First::<Self>::fields_error(error),
+                    ),
+                    Err(rest) => Rest::<Self>::fields_error(rest).inject_tail(),
+                }
+            }
+        }
+    };
 }
 
-impl<L, P, Ps> FrameFieldsErrors<L> for HCons<P, Ps>
-where
-    P: FrameFieldsErrorPart<L>,
-    Ps: FrameFieldsErrors<L>,
-{
-    fn fields_error(error: Self::FieldsError) -> <Self as ConnectionErrorsIn<L>>::ConnectionErrors {
-        match error {
-            Coproduct::Inl(error) => Coproduct::Inl(P::fields_error(error)),
-            Coproduct::Inr(error) => Coproduct::Inr(Ps::fields_error(error)),
-        }
-    }
-}
+for_list_shapes!(frame_fields_errors);
 
 /// Dispatching a run to the part of a list that read it.
 ///
@@ -210,50 +232,78 @@ where
     /// # Errors
     ///
     /// The part's failure, at the part's position.
-    fn dispatch<'v, B: CallBundle>(
+    fn dispatch<'v, Bundle: CallBundle>(
         lineage: &mut LineageOf<'v, T, L, LogicalPath>,
-        others: &mut OtherNodes<'v, T, L, B>,
+        others: &mut OtherNodes<'v, T, L, Bundle>,
         run: Self::Run<Bytes>,
         packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
     ) -> Result<(), <Self as ConnectionErrorsIn<L>>::ConnectionErrors>;
 }
 
-impl<T: ConnectionChoices, L> FrameSetDispatch<T, L, HNil> for HNil
-where
-    for<'v> L: LineageLists<'v, T>,
-{
-    fn dispatch<'v, B: CallBundle>(
-        _: &mut LineageOf<'v, T, L, LogicalPath>,
-        _: &mut OtherNodes<'v, T, L, B>,
-        run: CNil,
-        _: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
-    ) -> Result<(), CNil> {
-        match run {}
-    }
-}
-
-impl<T: ConnectionChoices, L, P, Ps, H, Hs> FrameSetDispatch<T, L, HCons<H, Hs>> for HCons<P, Ps>
-where
-    for<'v> L: LineageLists<'v, T>,
-    P: FrameDispatch<T, L, H>,
-    Ps: FrameSetDispatch<T, L, Hs>,
-{
-    fn dispatch<'v, B: CallBundle>(
-        lineage: &mut LineageOf<'v, T, L, LogicalPath>,
-        others: &mut OtherNodes<'v, T, L, B>,
-        run: Self::Run<Bytes>,
-        packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
-    ) -> Result<(), <Self as ConnectionErrorsIn<L>>::ConnectionErrors> {
-        match run {
-            Coproduct::Inl(run) => {
-                P::dispatch(lineage, others, run, packet).map_err(Coproduct::Inl)
-            }
-            Coproduct::Inr(run) => {
-                Ps::dispatch(lineage, others, run, packet).map_err(Coproduct::Inr)
+macro_rules! frame_set_dispatch {
+    (empty $empty:path) => {
+        impl<T: ConnectionChoices, L> FrameSetDispatch<T, L, List0> for $empty
+        where
+            for<'v> L: LineageLists<'v, T>,
+        {
+            fn dispatch<'v, Bundle: CallBundle>(
+                _: &mut LineageOf<'v, T, L, LogicalPath>,
+                _: &mut OtherNodes<'v, T, L, Bundle>,
+                run: Sum0,
+                _: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
+            ) -> Result<(), Sum0> {
+                match run {}
             }
         }
-    }
+    };
+    ($shape:ident; $(($ty:ident $need:ident))+) => {
+        impl<T, L, $($ty, $need,)+ R, Hs> FrameSetDispatch<T, L, $shape<$($need,)+ Hs>>
+            for $shape<$($ty,)+ R>
+        where
+            T: ConnectionChoices,
+            for<'v> L: LineageLists<'v, T>,
+            R: FullList,
+            Hs: FullList,
+            $shape<$($need,)+ Hs>: NonEmpty,
+            Self: NonEmpty<
+                    Head: FrameDispatch<T, L, First<$shape<$($need,)+ Hs>>>,
+                    Tail: FrameSetDispatch<T, L, Rest<$shape<$($need,)+ Hs>>>,
+                >
+                + FrameFieldsErrors<L>
+                + FrameSet<Run<Bytes> = <RemainingRuns<Self> as Sum>::Prepended<FirstRun<Self>>>
+                + ConnectionErrorsIn<
+                    L,
+                    ConnectionErrors = <RemainingConnectionErrors<L, Self> as Sum>::Prepended<
+                        <First<Self> as ConnectionErrorPart<L>>::ConnectionError,
+                    >,
+                >,
+            RemainingRuns<Self>: Sum,
+        {
+            fn dispatch<'v, Bundle: CallBundle>(
+                lineage: &mut LineageOf<'v, T, L, LogicalPath>,
+                others: &mut OtherNodes<'v, T, L, Bundle>,
+                run: Self::Run<Bytes>,
+                packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
+            ) -> Result<(), Self::ConnectionErrors> {
+                match RemainingRuns::<Self>::split_head(run) {
+                    Ok(run) => First::<Self>::dispatch(lineage, others, run, packet)
+                        .map_err(RemainingConnectionErrors::<L, Self>::inject_head),
+                    Err(rest) => Rest::<Self>::dispatch(lineage, others, rest, packet)
+                        .map_err(Sum::inject_tail),
+                }
+            }
+        }
+    };
 }
+
+frame_set_dispatch!(empty List0);
+frame_set_dispatch!(List1; (A NA));
+frame_set_dispatch!(List2; (A NA) (B NB));
+frame_set_dispatch!(List3; (A NA) (B NB) (C NC));
+frame_set_dispatch!(List4; (A NA) (B NB) (C NC) (D ND));
+frame_set_dispatch!(List5; (A NA) (B NB) (C NC) (D ND) (E NE));
+frame_set_dispatch!(List6; (A NA) (B NB) (C NC) (D ND) (E NE) (F NF));
+frame_set_dispatch!(List7; (A NA) (B NB) (C NC) (D ND) (E NE) (F NF) (G NG));
 
 /// What the frames of one packet come to, from their kinds alone, once every
 /// frame was handled.

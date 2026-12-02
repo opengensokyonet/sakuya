@@ -1,13 +1,7 @@
 //! Return the packet contents when outgoing datagrams cannot be sent.
 
-use frunk_core::{HList, hlist_pat};
-use nitori_driver::{
-    capability::{Contributed, ContributionNeeds, DispatchSum},
-    need::{At, Cap, Members, Mut, OneAtATime, Plus, Pos, Ref, Under, View},
-};
+use nitori_driver::need::{Pos, Ref, View};
 use sakuya_recovery_v1::{
-    factory::LendCongestion,
-    packet_number_space::PacketNumberSpaceKind,
     pmtu::{PmtuPolicy, PmtuProbeFailure},
     pto::probe_timeout,
     rtt::RttEstimator,
@@ -15,21 +9,16 @@ use sakuya_recovery_v1::{
 
 use crate::{
     clock::InstantOf,
-    feedback::{
-        FeedbackRunOf, FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback,
-    },
-    role::LinkPathRole,
+    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback},
     share::LogicalPathKeys,
     v1::{
         Choices, OwnZeroRttKeysOf,
-        component_events::PmtuConcluded,
         datagram_batch::BatchedDatagram,
         keys::{HandshakeKeys, InitialKeys, OneRttKeys},
         pto::driver::RecoveryThresholds,
         recovery::{
-            CongestionPartOf, LinkPathCongestionState, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
-            driver::RecoveryRtt,
-            pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu},
+            LinkPathCongestionState, PmtuOf, RttOf, driver::RecoveryRtt,
+            feedback_driver::FeedbackPlans, pmtu_driver::RecoveryPmtu,
             timeout_driver::RecoveryPeerLimits,
         },
         send_planning::SendKeyLevels,
@@ -39,45 +28,14 @@ use crate::{
     },
 };
 
-use super::{
-    DatagramBatchOf, SealedPacketOf,
-    accepted_driver::{Retire, remove_retired},
-    discard_before_handover,
-    give_up::give_up_records,
-};
-
-type Recovery<T, P, N> =
-    Under<LinkPathRole<InstantOf<T>>, OneAtATime<At<RecoveryRtt<RttOf<T, P>>, N>>>;
-type ReadRetention<T, P> = HList![
-    Ref<ZeroRttRejection>,
-    Ref<RecoveryPeerLimits>,
-    Ref<RecoveryThresholds>,
-    Under<LinkPathRole<InstantOf<T>>, Ref<RecoveryRtt<RttOf<T, P>>>>,
-];
-type LossContent<T, P, Q> = HList![Mut<PathSendJournalsOf<T, P>>, Contributed<FrameFeedback, Q>];
-type UnsentProbe<T, P> = HList![
-    Mut<LinkPathCongestionState<InstantOf<T>>>,
-    Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
-];
-type SettleRecovery<T, P> = Plus<
-    HList![
-        UnsentProbe<T, P>, Cap<PmtuDeadlineChanged>, Cap<PmtuConcluded>, Plus<Retire<T, P>>,
-    ],
->;
-
-/// Successive borrows for giving up datagrams sealed on this link path.
-pub type GiveUpDatagrams<T, P, Q> = Plus<
-    HList![
-        ReadRetention<T, P>, LossContent<T, P, Q>, Recovery<T, P, SettleRecovery<T, P>>,
-    ],
->;
+use super::{DatagramBatchOf, SealedPacketOf, discard_before_handover, give_up::give_up_records};
 
 /// A sealed datagram that still has its packet records and flight charges.
 pub type PendingDatagram<T, P, S> =
     BatchedDatagram<SealedPacketOf<T, P>, SealedPacketOf<T, P>, SealedPacketOf<T, P>, S>;
 
 /// The current send keys used for pruning a batch before handing it over.
-pub type HandoverKeys<T> = HList![
+pub type HandoverKeys<T> = ::nitori_driver::nitori_hetero::List![
     Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
     Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
     Ref<OwnZeroRttKeysOf<T>>,
@@ -87,7 +45,11 @@ pub type HandoverKeys<T> = HList![
 /// Remove the unsendable datagrams from the batch. The caller settles them
 /// as unaccepted before sending the remaining datagrams.
 pub fn prune_datagrams<T, P, S, I: Pos>(
-    hlist_pat![initial, handshake, early, one_rtt]: View<'_, HandoverKeys<T>, I>,
+    ::nitori_driver::nitori_hetero::list_pat![initial, handshake, early, one_rtt]: View<
+        '_,
+        HandoverKeys<T>,
+        I,
+    >,
     batch: &mut DatagramBatchOf<T, P, S>,
 ) -> impl Iterator<Item = PendingDatagram<T, P, S>> + use<T, P, S, I>
 where
@@ -105,92 +67,145 @@ where
     )
 }
 
-/// Retain a link's unaccepted packet records for possible late feedback.
-/// Return their contents as lost and release their flight charges.
+pub struct GiveUpDatagrams<'a, T: Choices, P: LogicalPathKeys + FeedbackSummariesOf, Q, I: Pos>
+where
+    Q: FeedbackPlans<FrameFeedback, T, P>,
+    FeedbackSummaryOf<T, P>: 'static,
+{
+    pub rejection: &'a ZeroRttRejection,
+    pub peer: RecoveryPeerLimits,
+    pub thresholds: &'a RecoveryThresholds,
+    pub rtt: Option<&'a RecoveryRtt<RttOf<T, P>>>,
+    pub journals: &'a mut PathSendJournalsOf<T, P>,
+    pub feedback: View<'a, <Q as FeedbackPlans<FrameFeedback, T, P>>::Needs, I>,
+}
+
+pub struct UnsentDatagrams<S> {
+    pub removed: Vec<sakuya_recovery_v1::congestion::RemovedPacket<S>>,
+    pub probes: Vec<usize>,
+    pub peer: RecoveryPeerLimits,
+}
+
+/// Retain the records of unaccepted packets and return each summary in
+/// packet order through its protocol part's static feedback branch.
 pub fn give_up_datagrams<T, P, Q, S, I: Pos>(
-    mut needs: View<'_, GiveUpDatagrams<T, P, Q>, I>,
+    mut fields: GiveUpDatagrams<'_, T, P, Q, I>,
     datagrams: impl IntoIterator<Item = PendingDatagram<T, P, S>>,
     now: InstantOf<T>,
-    link_ceiling: Option<usize>,
-) where
+) -> UnsentDatagrams<S>
+where
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + 'static,
+    Q: FeedbackPlans<FrameFeedback, T, P>,
     FeedbackSummaryOf<T, P>: 'static,
-    S: 'static,
-    Q: ContributionNeeds<FrameFeedback> + 'static,
-    RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
-            InstantOf<T>,
-            OthersOf<'a, T, P>,
-            Part = CongestionPartOf<T, P>,
-            SentState = S,
-        >,
-    Q: for<'s> DispatchSum<
-            FrameFeedback,
-            FeedbackRunOf<'s, FeedbackSummaryOf<T, P>>,
-            (InstantOf<T>, PacketNumberSpaceKind),
-            (),
-        >,
 {
-    let (rejected, peer, granularity, estimate) = {
-        let hlist_pat![rejected, peer, thresholds, rtt] = needs.take::<ReadRetention<T, P>, _>();
-        (
-            rejected.is_rejected(),
-            *peer,
-            thresholds.0.granularity(),
-            rtt.iter().next().map(|(_, rtt)| rtt.0.estimate()),
-        )
-    };
+    let peer = fields.peer;
+    let estimate = fields.rtt.map(|rtt| rtt.0.estimate());
+    let granularity = fields.thresholds.0.granularity();
     let delay = peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
     let retain_until = |space| {
         estimate.map_or(now, |estimate| {
-            let pto = probe_timeout(&estimate, granularity, space, delay, 0);
-            now + pto.saturating_mul(3)
+            now + probe_timeout(&estimate, granularity, space, delay, 0).saturating_mul(3)
         })
     };
-    let unaccepted = {
-        let hlist_pat![journals, mut feedback] = needs.take::<LossContent<T, P, Q>, _>();
-
-        give_up_records(
-            &mut journals.0,
-            datagrams,
-            retain_until,
-            rejected,
-            |space, summaries| {
-                for summary in summaries {
-                    feedback.dispatch_sum(SummaryFeedback::Lost(summary).into_run(), (now, space));
-                }
-            },
-        )
-    };
-    let mut unaccepted = Some(unaccepted);
-    needs
-        .take::<Recovery<T, P, SettleRecovery<T, P>>, _>()
-        .for_each_mut(|_, mut needs| {
-            let Some(unaccepted) = unaccepted.take() else {
-                return;
-            };
-            let mut pmtu_changed = false;
-            if !unaccepted.unsent_probes.is_empty() {
-                let hlist_pat![state, pmtu] = needs.take::<UnsentProbe<T, P>, _>();
-                for size in unaccepted.unsent_probes {
-                    state.on_pmtu_probe_settled();
-                    pmtu_changed |=
-                        pmtu.policy
-                            .on_probe_failed(size, PmtuProbeFailure::Unsent, now);
-                }
-            }
-            if pmtu_changed {
-                needs.take::<Cap<PmtuDeadlineChanged>, _>().fire(());
-                needs.take::<Cap<PmtuConcluded>, _>().fire(());
-            }
-            if !unaccepted.removed.is_empty() {
-                remove_retired::<T, P, S, _>(
-                    needs.take::<Plus<Retire<T, P>>, _>(),
-                    unaccepted.removed,
-                    now,
-                    peer.max_udp_payload,
-                    link_ceiling,
+    let unaccepted = give_up_records(
+        &mut fields.journals.0,
+        datagrams,
+        retain_until,
+        fields.rejection.is_rejected(),
+        |space, summaries| {
+            for summary in summaries {
+                Q::dispatch::<I>(
+                    &mut fields.feedback,
+                    SummaryFeedback::Lost(summary).into_run(),
+                    (now, space),
                 );
             }
-        });
+        },
+    );
+    UnsentDatagrams {
+        removed: unaccepted.removed,
+        probes: unaccepted.unsent_probes,
+        peer,
+    }
+}
+
+/// Settle unsent probes before removing congestion charges. A policy change
+/// wakes the PMTU deadline and then announces the new conclusion.
+pub fn settle_unsent_probes<T: Choices, P: LogicalPathKeys>(
+    state: &mut LinkPathCongestionState<InstantOf<T>>,
+    pmtu: &mut RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>,
+    probes: Vec<usize>,
+    now: InstantOf<T>,
+) -> bool {
+    let mut changed = false;
+    for size in probes {
+        state.on_pmtu_probe_settled();
+        changed |= pmtu
+            .policy
+            .on_probe_failed(size, PmtuProbeFailure::Unsent, now);
+    }
+    changed
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_give_up_datagrams {
+    ($phases:expr,$datagrams:expr,$now:expr,$ceiling:expr,$choices:ty,$parts:ty,$q:ty,$sent:ty) => {{
+        let phases = &mut *$phases;
+        // The active send batch retains the link path's logical parent.
+        let unsent = phases
+            .give_up_fields(|fields| {
+                $crate::v1::sending::give_up_driver::give_up_datagrams::<
+                    $choices,
+                    $parts,
+                    $q,
+                    $sent,
+                    ::nitori_driver::need::EmptyPos,
+                >(fields, $datagrams, $now)
+            })
+            .expect("the live send path must lend the unsent datagrams loan");
+        // Notify recovery only when it was present for settlement in this batch.
+        if !unsent.probes.is_empty()
+            && phases
+                .send_recovery(|recovery| {
+                    recovery.map(|recovery| recovery.settle_probes(unsent.probes, $now))
+                })
+                .expect("the live send path must lend its optional recovery fields")
+                == Some(true)
+        {
+            phases
+                .pmtu_deadline_changed(|mut r| r.fire(()))
+                .flatten()
+                .expect("the live node must lend its pmtu_deadline_changed reaction");
+            phases
+                .pmtu_concluded(|mut r| r.fire(()))
+                .flatten()
+                .expect("the live node must lend its pmtu_concluded reaction");
+        }
+        if !unsent.removed.is_empty()
+            && phases
+                .send_recovery(|recovery| {
+                    recovery.map(|recovery| {
+                        recovery.remove_retired(
+                            unsent.removed,
+                            $now,
+                            unsent.peer.max_udp_payload,
+                            $ceiling,
+                        )
+                    })
+                })
+                .expect("the live send path must lend its optional recovery fields")
+                .is_some()
+        {
+            phases
+                .congestion_deadline_changed(|mut r| r.fire(unsent.peer.max_udp_payload))
+                .flatten()
+                .expect("the live node must lend its congestion_deadline_changed reaction");
+            phases
+                .congestion_changed(|mut r| r.fire(()))
+                .flatten()
+                .expect("the live node must lend its congestion_changed reaction");
+        }
+    }};
 }

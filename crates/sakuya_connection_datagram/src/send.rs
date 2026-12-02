@@ -25,7 +25,7 @@ use core::{
     marker::PhantomData,
     task::{Context, Poll, Waker},
 };
-use frunk_core::{HList, hlist_pat};
+use sakuya_wire::parts::{List, list_pat};
 use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass, ToPacketEndFrame};
 use std::sync::{
     Arc, Mutex,
@@ -607,8 +607,8 @@ where
     DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>>,
     PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, Ij> + 'static,
     for<'s> V: Reborrow<'s>,
-    for<'s> <V as Reborrow<'s>>::Out: TakeEach<'s, PublisherTake<SendTypes<T, L>>, HList![Ip]>,
-    for<'s> <<V as Reborrow<'s>>::Out as TakeEach<'s, PublisherTake<SendTypes<T, L>>, HList![Ip]>>::Rest:
+    for<'s> <V as Reborrow<'s>>::Out: TakeEach<'s, PublisherTake<SendTypes<T, L>>, List![Ip]>,
+    for<'s> <<V as Reborrow<'s>>::Out as TakeEach<'s, PublisherTake<SendTypes<T, L>>, List![Ip]>>::Rest:
         GetOptionalAt<DatagramQueuesOf<T, L>, Iq>,
 {
     type Source<'l, 'r>
@@ -648,7 +648,7 @@ type DatagramSourceTypes<Q, Lc, I, Ip, Iq, Ij> = fn() -> (Q, Lc, I, Ip, Iq, Ij);
 
 /// The strategy's publisher, as the DATAGRAM frame source takes it out of
 /// its lineage.
-type PublisherTake<I> = HList![SendStrategyPublisher<StrategyPublisherOf<I>>];
+type PublisherTake<I> = List![SendStrategyPublisher<StrategyPublisherOf<I>>];
 
 impl<V, Q, Lc, I, Ip, Iq, Ij> fmt::Debug
     for LineageDatagramFrameSource<'_, '_, V, Q, Lc, I, Ip, Iq, Ij>
@@ -677,8 +677,8 @@ impl<V, Q, Lc, I, Ip, Iq, Ij> FrameSource
     for LineageDatagramFrameSource<'_, '_, V, Q, Lc, I, Ip, Iq, Ij>
 where
     for<'s> V: Reborrow<'s>,
-    for<'s> <V as Reborrow<'s>>::Out: TakeEach<'s, PublisherTake<I>, HList![Ip]>,
-    for<'s> <<V as Reborrow<'s>>::Out as TakeEach<'s, PublisherTake<I>, HList![Ip]>>::Rest:
+    for<'s> <V as Reborrow<'s>>::Out: TakeEach<'s, PublisherTake<I>, List![Ip]>,
+    for<'s> <<V as Reborrow<'s>>::Out as TakeEach<'s, PublisherTake<I>, List![Ip]>>::Rest:
         GetOptionalAt<Q, Iq>,
     Q: DatagramQueues<Lc, I>,
     I: HostSendStrategyTypes,
@@ -698,8 +698,8 @@ where
         SummaryOf<W>: InjectSummary<DatagramSummary, Idx>,
         R: PacketPosition,
     {
-        let (hlist_pat![mut publisher], mut rest) =
-            Take::<PublisherTake<I>, HList![Ip]>::take(self.lineage.reborrow());
+        let (list_pat![mut publisher], mut rest) =
+            Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
         match rest.get_optional_mut::<Q, Iq>() {
             Some(mut queues) => queues.supply_datagram::<Ij, _, W, R, Idx>(
                 publisher.publisher_mut(),
@@ -711,7 +711,7 @@ where
     }
 
     fn delivered(&mut self, _: PacketNumberSpaceKind, summary: DatagramSummary) {
-        let (_, mut rest) = Take::<PublisherTake<I>, HList![Ip]>::take(self.lineage.reborrow());
+        let (_, mut rest) = Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
         if let Some(mut queues) = rest.get_optional_mut::<Q, Iq>() {
             queues.on_frame_delivered(summary);
         }
@@ -719,7 +719,7 @@ where
 
     /// A lost DATAGRAM is not sent again (RFC 9221 §5.1).
     fn lost(&mut self, _: PacketNumberSpaceKind, summary: &DatagramSummary) {
-        let (_, mut rest) = Take::<PublisherTake<I>, HList![Ip]>::take(self.lineage.reborrow());
+        let (_, mut rest) = Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
         if let Some(mut queues) = rest.get_optional_mut::<Q, Iq>() {
             queues.on_frame_lost(*summary);
         }
@@ -729,8 +729,8 @@ where
     /// published again, with the same ticket, while the destination
     /// degrades, and withdrawn once it has nothing left.
     fn unfulfilled(&mut self, intent: &DatagramIntent<Urgency>, cause: Unfulfilled) {
-        let (hlist_pat![mut publisher], mut rest) =
-            Take::<PublisherTake<I>, HList![Ip]>::take(self.lineage.reborrow());
+        let (list_pat![mut publisher], mut rest) =
+            Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
         if let Some(mut queues) = rest.get_optional_mut::<Q, Iq>() {
             queues.on_intent_unfulfilled::<Ij, _>(publisher.publisher_mut(), intent.key(), cause);
         }

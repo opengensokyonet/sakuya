@@ -7,35 +7,31 @@ use core::{
 
 use bytes::BytesMut;
 use datagram::{
-    DatagramQueues, DatagramQueuesOf,
+    DatagramQueues,
     driver::{
-        BoundDatagramQueues, DatagramQueueBinding, DatagramQueueContribution, DriverDatagramQueues,
-        WriteDatagram, infer_datagram_writer, infer_queue_binding,
+        BoundDatagramQueues, DatagramQueueBinding, DatagramQueueContribution,
+        infer_datagram_writer, infer_queue_binding,
     },
     send::{DatagramKey, DatagramSummary},
 };
-use frunk_core::{coproduct::Coproduct, hlist, hlist_pat, indices::Here};
 use nitori_driver::{
-    capability::PartContribution,
+    capability::{ContributionOf, PartContribution},
     driver::Driver,
-    need::{EmptyPos, Mut, Requests},
+    need::EmptyPos,
     request::NodeRequest,
     structure::KeyAddress,
 };
 use sakuya_connection::{
     feedback::FeedbackSummaryOf,
-    frame_source::{
-        OneRttPacket, PartsFrameSources,
-        driver::{FrameWriters, SupplyFrameNeeds},
-    },
+    frame_source::{OneRttPacket, PartsFrameSources, driver::FrameWriters},
     kind::{
         Connection, ConnectionPriority, ConnectionRequest, Established, LinkPath, LogicalPath,
-        StartInitialPath, start_initial_path,
+        start_initial_path,
     },
     part::{DriverPart, DriverPartsOf},
     send_strategy::{
-        FrameSourceCursor, FrameSourceSet, InHead, InTail, PlannedItem, SendStrategyTypes,
-        SupplyFeedback, ranked::PublisherChange,
+        FrameSourceCursor, FrameSourceSet, PlannedItem, SendStrategyTypes, SupplyFeedback,
+        ranked::PublisherChange,
     },
     share::SoleLogicalPath,
     v1::{
@@ -45,19 +41,17 @@ use sakuya_connection::{
         send_planning::{PublisherOf, SendStrategyPublisher},
         sending::fill_packet_driver::{PacketItems, fill_contributed_packet},
         streams::{
-            StreamSet, StreamWriterCredential,
-            native_set::{DriverStreamSetOf, StreamSetPositions},
-            send::StreamSummary,
+            StreamSet, StreamWriterCredential, native_set::StreamSetPositions, send::StreamSummary,
         },
     },
     write::{OpenPacket, PacketWriting, Supplied},
 };
 use sakuya_recovery_v1::send_journals::PacketSendAttempt;
 use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
+use sakuya_wire::parts::{In, Sum1, Sum2, get};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::{
     frame::write::FlightClass, packet_number::PacketNumber, stream_id::Directionality,
-    transport_parameters::TransportParameterSlots,
 };
 
 // The owned queues publish directly into the ranked publisher, where the
@@ -65,39 +59,53 @@ use sakuya_wire_v1::{
 use super::*;
 use crate::ServerChoices;
 
-type Parts = HList![v1::Part, datagram::Part];
+type Parts = List![v1::Part, datagram::Part];
 type Root = Connection<ServerChoices, Parts>;
 type Path = LogicalPath<ServerChoices, Parts>;
 type LinkNode = LinkPath<ServerChoices, Parts>;
 type LinkAddress = KeyAddress<Root, LinkNode>;
 type Layer = Established<ServerChoices, Parts>;
 type DriverParts = DriverPartsOf<ServerChoices, Parts, NativeSending>;
-type Queues = DriverDatagramQueues<DatagramQueuesOf<ServerChoices, Parts>>;
 type Publisher = SendStrategyPublisher<PublisherOf<ServerChoices, Parts>>;
 type Summary = FeedbackSummaryOf<ServerChoices, Parts>;
 type Sources = PartsFrameSources<OneRttPacket, Parts>;
 type Types = SendTypes<ServerChoices, Parts>;
 type Intents = <Sources as FrameSourceSet>::Intents;
-type Position = InTail<InHead<Here>>;
-type Writer = WriteDatagram<ServerChoices, Parts, Position, Position>;
-const _: Writer = infer_datagram_writer::<ServerChoices, Parts, _, _>();
+type Position = (In<1>, In<0>);
+const _: ContributionOf<
+    DriverPart<datagram::Part, ServerChoices, Parts>,
+    FrameWriters,
+    NativeSending,
+> = infer_datagram_writer::<ServerChoices, Parts, Position, Position>();
 
-type Binding = impl BoundDatagramQueues<ServerChoices, Parts>;
+pub(super) type Binding = impl BoundDatagramQueues<ServerChoices, Parts>;
 
 #[define_opaque(Binding)]
 const _: Binding = infer_queue_binding::<ServerChoices, Parts, _, _, _>();
 
-type Contributions = HList![
+type Contributions = List![
     PartContribution<
         DriverPart<datagram::Part, ServerChoices, Parts>,
         DatagramQueueBinding,
         DatagramQueueContribution<Binding>,
     >,
-    PartContribution<DriverPart<datagram::Part, ServerChoices, Parts>, FrameWriters, Writer>
 ];
-struct NativeSending;
-nitori_driver::composition!(
-    impl for NativeSending: Root, DriverParts, TestClock, ConnectionPriority, Contributions
+macro_rules! capture_writers {
+    (operations [$($callback:tt)+] ($($state:tt)*) ()) => {
+        $($callback)+! {
+            $($state)* => [
+                scoped capture_writers [CaptureWriterOperation] [CaptureWriterLoan<'a>] on [LinkNode] {
+                    phases { writers => [BorrowPlanAndFill] }
+                }
+            ]
+        }
+    };
+}
+
+pub(super) struct NativeSending;
+native_datagram_composition!(
+    NativeSending, ServerChoices, Parts, Contributions;
+    operations [[capture_writers]()]
 );
 
 struct Capture<'a> {
@@ -180,8 +188,8 @@ fn server(established: bool) -> (Driver<NativeSending>, LinkAddress) {
     let (start, v1) = server_driver_args!(Parts).into_driver_inputs();
     let mut driver = Driver::<NativeSending>::new(
         TestClock,
-        hlist![start, ()],
-        hlist![v1, datagram::DatagramConnectionArgs::default(), ()],
+        list![start, ()],
+        list![v1, datagram::DatagramConnectionArgs::default(), ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
@@ -191,7 +199,8 @@ fn server(established: bool) -> (Driver<NativeSending>, LinkAddress) {
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
     );
     driver
-        .operate::<Root, StartInitialPath<ServerChoices, Parts>, _, _, _>(&root, |needs| {
+        .operate_named()
+        .start_initial_path(&root, |needs| {
             start_initial_path::<ServerChoices, Parts, EmptyPos>(
                 needs,
                 SoleLogicalPath,
@@ -201,12 +210,14 @@ fn server(established: bool) -> (Driver<NativeSending>, LinkAddress) {
         .unwrap()
         .unwrap();
 
-    type Slots = TransportParameterSlots<Parts>;
-    type Parameters = PeerTransportParameters<Slots>;
     driver
-        .operate::<Root, HList![Mut<Parameters>, Requests<NodeRequest<Root, Root>>], _, _, _>(
+        .operate(
             &root,
-            |hlist_pat![parameters, requests]| {
+            |RootView {
+                 peer_transport_parameters: parameters,
+                 requests,
+                 ..
+             }| {
                 let mut peer = TransportParameters::<Vec<u8>, Parts>::new();
                 peer.set(MaxDatagramFrameSize::new(VarInt::from_u32(1200)));
                 peer.set(InitialMaxStreamsBidi::new(StreamCount::new(1).unwrap()));
@@ -241,9 +252,17 @@ fn enqueue_datagram(
 ) -> (DatagramKey, Intents) {
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
     driver
-        .operate::<Layer, HList![Mut<Queues>, Mut<Publisher>], _, _, _>(
+        .operate(
             &layer,
-            |hlist_pat![queues, publisher]| {
+            |LayerView {
+                 datagram_queues: queues,
+                 parent:
+                     RootView {
+                         send_strategy_publisher: publisher,
+                         ..
+                     },
+                 ..
+             }| {
                 let key =
                     DatagramQueues::<CloseCauseOf<ServerChoices, Parts>, Types>::send_held::<_, _>(
                         &mut queues.0,
@@ -282,14 +301,19 @@ fn fill(
         &(),
     );
     let (supplied, items) = driver
-        .operate::<LinkNode, SupplyFrameNeeds<NativeSending>, _, _, _>(link, |writers| {
-            fill_contributed_packet::<Parts, NativeSending, OneRttPacket, _, _>(
-                packet,
-                &(),
-                &mut cursor,
-                writers,
-                |_| false,
-            )
+        .operate_named()
+        .capture_writers(link, |mut phases| {
+            phases
+                .writers(|fields| {
+                    fill_contributed_packet::<Parts, NativeSending, OneRttPacket, _, _>(
+                        packet,
+                        &(),
+                        &mut cursor,
+                        fields.writer,
+                        |_| false,
+                    )
+                })
+                .expect("the current link has its frame writers")
         })
         .unwrap()
         .unwrap();
@@ -327,7 +351,7 @@ fn an_active_link_path_supplies_the_queued_datagram_only_with_an_established_lay
     assert!(!closed);
     assert!(matches!(
         summaries.as_slice(),
-        [Coproduct::Inr(Coproduct::Inl(Coproduct::Inl(DatagramSummary { key: sent })))] if *sent == key
+        [Sum2::V1(Sum1::V0(DatagramSummary { key: sent }))] if *sent == key
     ));
 
     // The cursor does not mark the item as last. The shared loop promotes
@@ -344,22 +368,29 @@ fn an_active_link_path_supplies_the_queued_datagram_only_with_an_established_lay
     assert!(closed);
     assert!(matches!(
         summaries.as_slice(),
-        [Coproduct::Inr(Coproduct::Inl(Coproduct::Inl(DatagramSummary { key: sent })))] if *sent == key
+        [Sum2::V1(Sum1::V0(DatagramSummary { key: sent }))] if *sent == key
     ));
 }
 
 #[test]
 fn datagram_and_stream_writers_take_turns_borrowing_the_publisher() {
-    type Streams = DriverStreamSetOf<ServerChoices, Parts>;
     type StreamPosition = <Parts as StreamSetPositions>::Intent;
 
     let (mut driver, active) = server(true);
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
     let (first_key, first) = enqueue_datagram(&mut driver, b"data");
     let (stream_id, stream) = driver
-        .operate::<Layer, HList![Mut<Streams>, Mut<Publisher>], _, _, _>(
+        .operate(
             &layer,
-            |hlist_pat![streams, publisher]| {
+            |LayerView {
+                 stream_set: streams,
+                 parent:
+                     RootView {
+                         send_strategy_publisher: publisher,
+                         ..
+                     },
+                 ..
+             }| {
                 let streams = streams.streams_mut();
                 let stream_id = StreamSet::<_, Types, _>::open_held::<StreamPosition, _>(
                     streams,
@@ -402,16 +433,16 @@ fn datagram_and_stream_writers_take_turns_borrowing_the_publisher() {
     );
     assert_eq!(written, [6, 9, 6]);
     let [
-        Coproduct::Inr(Coproduct::Inl(Coproduct::Inl(DatagramSummary { key: first }))),
-        Coproduct::Inl(v1),
-        Coproduct::Inr(Coproduct::Inl(Coproduct::Inl(DatagramSummary { key: last }))),
+        Sum2::V1(Sum1::V0(DatagramSummary { key: first })),
+        Sum2::V0(v1),
+        Sum2::V1(Sum1::V0(DatagramSummary { key: last })),
     ] = summaries.as_slice()
     else {
         panic!("expected DATAGRAM, STREAM, DATAGRAM summaries");
     };
     assert_eq!((*first, *last), (first_key, last_key));
     assert_eq!(
-        v1.get::<StreamSummary, _>(),
+        get::<StreamSummary, _, _>(v1),
         Some(&StreamSummary {
             stream_id,
             offset: VarInt::ZERO,

@@ -2,7 +2,6 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
@@ -31,6 +30,7 @@ mod number {
     pub struct ConnectionEventSink;
 }
 
+/// Reports the connection’s first close reason to its event sink.
 pub struct ReportCloseReason<T, P>(PhantomData<fn() -> (T, P)>);
 
 impl<T, P> Reaction<CloseReasonWritten> for ReportCloseReason<T, P>
@@ -40,13 +40,16 @@ where
     ConnectionErrorOf<P>: TransportClose,
     EventsOf<T, P>: 'static,
 {
-    type Needs = HList![
+    type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<ConnectionEventSink<EventsOf<T, P>>>,
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
         Clock<<T as ConnectionChoices>::Clock>,
     ];
 
-    fn run<I: Pos>(hlist_pat![sink, record, clock]: View<'_, Self::Needs, I>, _: ()) {
+    fn run<I: Pos>(
+        ::nitori_driver::nitori_hetero::list_pat![sink, record, clock]: View<'_, Self::Needs, I>,
+        _: (),
+    ) {
         if let Some(reason) = record.reason() {
             sink.record_written(clock.now(), || crate::v1::connection_closed_event(reason));
         }
@@ -85,10 +88,13 @@ where
     EventsOf<T, P>: 'static,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = HList![Clock<<T as ConnectionChoices>::Clock>];
+    type Needs = ::nitori_driver::nitori_hetero::List![Clock<<T as ConnectionChoices>::Clock>];
 
     fn end<I: Pos>(
-        hlist_pat![sink, clock]: ComponentView<'_, Self, Self::Needs, I>,
+        ComponentView {
+            state: sink,
+            needs: ::nitori_driver::nitori_hetero::list_pat![clock],
+        }: ComponentView<'_, Self, Self::Needs, I>,
         _: EndCause<'_, ()>,
     ) {
         if <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED {

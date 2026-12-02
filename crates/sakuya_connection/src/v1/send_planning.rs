@@ -19,7 +19,7 @@ use std::sync::Arc;
 use sakuya_link::Link;
 use sakuya_packet_protection_v1::{backend::AEAD_TAG_LEN, packet_number::TruncatedPacketNumber};
 use sakuya_var_int::{VarInt, VarIntWidth};
-use sakuya_wire::parts::{CoprodInjector, Selector};
+use sakuya_wire::parts::{Alternative, Lookup};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     packet_number::PacketNumber,
@@ -98,6 +98,8 @@ use crate::{
 
 pub(super) mod core_driver;
 pub(super) mod driver;
+#[doc(hidden)]
+pub use driver::BuildSendStrategy;
 pub(super) mod link_path_driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
@@ -361,7 +363,7 @@ impl<R: SendIntentPublisher> SendStrategyPublisher<R> {
 /// The core and its publisher are made together: the core as the choices'
 /// strategy makes it by default, and the publisher empty.
 impl<T: Choices, L> Build<T, L, layer::Connection, ()>
-    for frunk_core::HList![
+    for nitori_hetero::List![
         SendStrategyCore<SendStrategyOf<T, L>>,
         SendStrategyPublisher<PublisherOf<T, L>>
     ]
@@ -373,23 +375,30 @@ where
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
         _: &mut ArgsOf<T, L, layer::Connection>,
     ) -> Self {
-        make_strategy::<T, L>()
+        let StrategyComponents {
+            strategy,
+            publisher,
+        } = make_strategy::<T, L>();
+        nitori_hetero::list::list![strategy, publisher]
     }
 }
 
-type StrategyComponents<T, L> = frunk_core::HList![
-    SendStrategyCore<SendStrategyOf<T, L>>,
-    SendStrategyPublisher<PublisherOf<T, L>>,
-];
+struct StrategyComponents<T: Choices, L>
+where
+    SendTypes<T, L>: HostSendStrategyTypes,
+{
+    strategy: SendStrategyCore<SendStrategyOf<T, L>>,
+    publisher: SendStrategyPublisher<PublisherOf<T, L>>,
+}
 
 fn make_strategy<T: Choices, L>() -> StrategyComponents<T, L>
 where
     SendTypes<T, L>: HostSendStrategyTypes,
 {
-    frunk_core::hlist![
-        SendStrategyCore::new(SendStrategyOf::<T, L>::default()),
-        SendStrategyPublisher(PublisherOf::<T, L>::default()),
-    ]
+    StrategyComponents {
+        strategy: SendStrategyCore::new(SendStrategyOf::<T, L>::default()),
+        publisher: SendStrategyPublisher(PublisherOf::<T, L>::default()),
+    }
 }
 
 /// It has no deadline and subscribes to nothing: whatever publishes through
@@ -558,7 +567,7 @@ where
         + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>,
     for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        TakeEach<'s, frunk_core::HList![LinkPathPlannerOf<T, L>], Kp>,
+        TakeEach<'s, nitori_hetero::List![LinkPathPlannerOf<T, L>], Kp>,
 {
     fn subscribes(out: &mut EventSubscriptions) {
         out.add::<KeysInstalled<level::Initial>>()
@@ -605,8 +614,8 @@ where
             .get_mut::<Self, I>()
             .update::<SendTypes<T, L>>(observed, reason.as_ref());
         if change.is_possible() {
-            others.each_link_path::<frunk_core::HList![LinkPathPlannerOf<T, L>], Kp>(
-                |_, frunk_core::hlist_pat![mut planner]| planner.wake(),
+            others.each_link_path::<nitori_hetero::List![LinkPathPlannerOf<T, L>], Kp>(
+                |_, nitori_hetero::list::list_pat![mut planner]| planner.wake(),
             );
         }
         None
@@ -1075,24 +1084,24 @@ impl<
 where
     L: LineagePartList<T> + FeedbackSummariesOf + ParametersOf<TransportParameterSpace>,
     L: ConnectionErrorsOf,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ier>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ier>,
     <SendTypes<T, L> as SendStrategyTypes>::SendIntents: From<<L as SendIntentsOf>::SendIntents>,
     <SendTypes<T, L> as SendStrategyTypes>::FrameSourceId: PartialEq,
     SendTypes<T, L>: SendStrategyTypes<CloseCause = CloseCauseOf<T, L>>,
     for<'v> L: DriverContentOf<T, L, <L as LineageLists<'v, T>>::LinkPath, Hd>,
     SendTypes<T, L>: HostSendStrategyTypes,
     LinkPathSendPlannerOf<T, L>: Observe<DatagramLimits> + Observe<PacketOverheads>,
-    TransportParameterSlots<L>: Selector<Option<MaxUdpPayloadSize>, Ipp>,
+    TransportParameterSlots<L>: Lookup<Option<MaxUdpPayloadSize>, Ipp>,
     CongestionPartOf<T, L>: CongestionController<InstantOf<T>> + Pacer<InstantOf<T>>,
     for<'v> <L as LineageLists<'v, T>>::LinkPath: GetAt<Self, Ip>
         + GetAt<LinkPathRole<InstantOf<T>>, Ir>
         + ReadEach<DatagramLimitsReads<T, L>, Il>
         + ReadEach<PacketOverheadsReads<T, L>, Io>
-        + TakeEach<'v, frunk_core::HList![Self], It>
+        + TakeEach<'v, nitori_hetero::List![Self], It>
         + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>
         + GetAt<PendingPmtuProbe, Ipm>
         + GetAt<HandshakeConfirmation, Ihc>,
-    for<'v> <<L as LineageLists<'v, T>>::LinkPath as TakeEach<'v, frunk_core::HList![Self], It>>::Rest:
+    for<'v> <<L as LineageLists<'v, T>>::LinkPath as TakeEach<'v, nitori_hetero::List![Self], It>>::Rest:
         GetAt<SendStrategyCore<SendStrategyOf<T, L>>, Ik>
             + GetAt<SendStrategyPublisher<PublisherOf<T, L>>, Ipb>
             + LineageFeedback<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>,
@@ -1101,9 +1110,9 @@ where
     for<'s> <NodeData<T, L, layer::Established> as FlatMut<'s>>::Out:
         TakeEach<'s, EstablishedSourceComponentsOfParts<T, L>, Is>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
-    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out: Selector<&'a CongestionPartOf<T, L>, Jc>
-        + Selector<&'a LinkPathCongestionState<InstantOf<T>>, Js>
-        + Selector<&'a PmtuOf<T, L>, Jm>,
+    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out: Lookup<&'a CongestionPartOf<T, L>, Jc>
+        + Lookup<&'a LinkPathCongestionState<InstantOf<T>>, Js>
+        + Lookup<&'a PmtuOf<T, L>, Jm>,
     for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
         GetAt<LinkPathRole<InstantOf<T>>, Kr> + GetAt<Self, Kp>,
@@ -1183,8 +1192,8 @@ where
         // after its events
         let confirmation = *lineage.get::<HandshakeConfirmation, Ihc>();
         let wanted = others.recovery_ref().and_then(|flat| {
-            let state: &&LinkPathCongestionState<InstantOf<T>> = Selector::<_, Js>::get(&flat);
-            let pmtu: &&PmtuOf<T, L> = Selector::<_, Jm>::get(&flat);
+            let state: &&LinkPathCongestionState<InstantOf<T>> = Lookup::<_, Js>::get(&flat);
+            let pmtu: &&PmtuOf<T, L> = Lookup::<_, Jm>::get(&flat);
             PendingPmtuProbe::wanted(
                 role,
                 confirmation,
@@ -1219,8 +1228,8 @@ where
             .cloned();
         // the publisher stays in the rest: the frame sources that take back
         // what the planner ends borrow it there
-        let (frunk_core::hlist_pat![mut planner], mut rest) =
-            Take::<frunk_core::HList![Self], It>::take(lineage);
+        let (nitori_hetero::list::list_pat![mut planner], mut rest) =
+            Take::<nitori_hetero::List![Self], It>::take(lineage);
         let told_anew = planner.role != role
             || planner.limits != Some(limits)
             || planner.overheads != Some(overheads);
@@ -1338,7 +1347,7 @@ pub(super) use super::recovery::{CongestionAllowance, datagram_limits};
 /// What a link path's planner reads from the nodes above it to tell its
 /// strategy what the link path can send: the logical link, its facts and
 /// anti-amplification state, and the peer's transport parameters.
-pub(super) type DatagramLimitsReads<T, L> = frunk_core::HList![
+pub(super) type DatagramLimitsReads<T, L> = nitori_hetero::List![
     LinkClone<<T as crate::clock::ConnectionChoices>::Link>,
     LinkFacts,
     AntiAmplification,
@@ -1359,20 +1368,20 @@ where
     T: Choices,
     L: LineagePartList<T> + ParametersOf<TransportParameterSpace>,
     B: CallBundle,
-    TransportParameterSlots<L>: Selector<Option<MaxUdpPayloadSize>, Ipp>,
+    TransportParameterSlots<L>: Lookup<Option<MaxUdpPayloadSize>, Ipp>,
     CongestionPartOf<T, L>: CongestionController<InstantOf<T>> + Pacer<InstantOf<T>>,
     for<'x> <L as LineageLists<'x, T>>::LinkPath: ReadEach<DatagramLimitsReads<T, L>, Il>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
-    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out: Selector<&'a CongestionPartOf<T, L>, Jc>
-        + Selector<&'a LinkPathCongestionState<InstantOf<T>>, Js>
-        + Selector<&'a PmtuOf<T, L>, Jm>,
+    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out: Lookup<&'a CongestionPartOf<T, L>, Jc>
+        + Lookup<&'a LinkPathCongestionState<InstantOf<T>>, Js>
+        + Lookup<&'a PmtuOf<T, L>, Jm>,
 {
-    let frunk_core::hlist_pat![link, facts, amplification, peer] =
+    let nitori_hetero::list::list_pat![link, facts, amplification, peer] =
         lineage.read_each::<DatagramLimitsReads<T, L>, Il>();
     let recovery = others.recovery_ref().map(|flat| {
-        let controller: &&CongestionPartOf<T, L> = Selector::<_, Jc>::get(&flat);
-        let state: &&LinkPathCongestionState<InstantOf<T>> = Selector::<_, Js>::get(&flat);
-        let pmtu: &&PmtuOf<T, L> = Selector::<_, Jm>::get(&flat);
+        let controller: &&CongestionPartOf<T, L> = Lookup::<_, Jc>::get(&flat);
+        let state: &&LinkPathCongestionState<InstantOf<T>> = Lookup::<_, Js>::get(&flat);
+        let pmtu: &&PmtuOf<T, L> = Lookup::<_, Jm>::get(&flat);
         (
             pmtu.conclusion(),
             CongestionAllowance {
@@ -1402,7 +1411,7 @@ where
 /// connection IDs, the packet number states and the send journals of the
 /// spaces, the keys of each level, and the data only this side has, which
 /// gives the token of its Initial packets.
-pub(super) type PacketOverheadsReads<T, L> = frunk_core::HList![
+pub(super) type PacketOverheadsReads<T, L> = nitori_hetero::List![
     ConnectionIdsOf<T>,
     PacketNumberSpaces<PacketNumberSpaceState>,
     SendJournalsOf<T, L>,
@@ -1487,7 +1496,7 @@ where
     L: LineagePartList<T> + FeedbackSummariesOf,
     for<'x> <L as LineageLists<'x, T>>::LinkPath: ReadEach<PacketOverheadsReads<T, L>, Io>,
 {
-    let frunk_core::hlist_pat![
+    let nitori_hetero::list::list_pat![
         ids, numbers, journals, initial, handshake, zero_rtt, one_rtt, own
     ] = lineage.read_each::<PacketOverheadsReads<T, L>, Io>();
     let keys = SendKeyLevels {

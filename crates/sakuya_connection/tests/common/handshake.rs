@@ -5,7 +5,6 @@
 
 use sakuya_connection::role::LinkPathRoleChanged;
 use std::{
-    cell::{Cell, RefCell},
     fmt::Debug,
     future::Future,
     num::NonZeroUsize,
@@ -104,9 +103,10 @@ use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::packet_number_space::{
     PacketNumberSpaceKind, PacketNumberSpaceState, PacketNumberSpaces,
 };
-use sakuya_stream_v1::connection::{AbortCause, CloseReason, ImmediateClose, LayerEnd};
+use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
+use sakuya_test_support::handshake_state::{Noted, client_poll, note};
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{CNil, HList, HNil};
+use sakuya_wire::parts::{List, List0, Sum0};
 use sakuya_wire_v1::header::VERSION;
 use sakuya_wire_v1::{
     connection_id::{ConnectionId, ConnectionIdLength, NonEmptyCid, StatelessResetToken},
@@ -367,76 +367,6 @@ include!("choices.rs");
 
 // ---- what the tests look at ----
 
-thread_local! {
-    /// What each side's watch noted last: the server's first.
-    pub(crate) static NOTED: RefCell<[Noted; 2]> = RefCell::new([Noted::default(), Noted::default()]);
-    /// The token the client of the next run starts with; empty for none.
-    pub(crate) static CLIENT_TOKEN: RefCell<Bytes> = const { RefCell::new(Bytes::new()) };
-    /// How many of the first datagrams the client of the next run sends
-    /// the link loses, as the network would: they are sent and never
-    /// arrive.
-    pub(crate) static CLIENT_DATAGRAMS_LOST: Cell<usize> = const { Cell::new(0) };
-    /// The datagrams the client of the next run sends that the link loses
-    /// besides those, by their index among all it sends.
-    pub(crate) static CLIENT_DATAGRAMS_LOST_AT: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
-    /// How many of the first datagrams the server of the next run sends
-    /// the link loses.
-    pub(crate) static SERVER_DATAGRAMS_LOST: Cell<usize> = const { Cell::new(0) };
-    /// For how many milliseconds the link of the next run holds the
-    /// datagrams that arrive before the server's connection is made.
-    pub(crate) static FIRST_FLIGHT_DELAY_MS: Cell<u64> = const { Cell::new(0) };
-    /// Whether the server of the next run reads its first flight before
-    /// its connection is made, as an endpoint that decides first does.
-    pub(crate) static SERVER_READS_FIRST: Cell<bool> = const { Cell::new(false) };
-    /// Whether the endpoint of the next run's server validated the
-    /// client's address before the connection, as a Retry would: the
-    /// anti-amplification limit does not hold the server back.
-    pub(crate) static SERVER_ADDRESS_VALIDATED: Cell<bool> = const { Cell::new(false) };
-}
-
-/// What the watch of one side noted.
-#[derive(Debug, Default, Clone)]
-pub(crate) struct Noted {
-    pub(crate) confirmed: bool,
-    pub(crate) initial_keys: String,
-    pub(crate) handshake_keys: String,
-    /// The record of why the connection closed, as it shows.
-    pub(crate) record: Option<String>,
-    /// The alert this side's handshake failed with.
-    pub(crate) alert: Option<u8>,
-    /// The close the peer sent.
-    pub(crate) peer_close: Option<ImmediateClose>,
-    /// What only this side has, as it shows.
-    pub(crate) own: String,
-    /// The exporter the connection keeps, as it shows.
-    pub(crate) exporter: String,
-    /// The packet number spaces the logical path keeps.
-    pub(crate) spaces: Vec<PacketNumberSpaceKind>,
-    /// Whether the established layer was built with its stream set.
-    pub(crate) streams: bool,
-    /// How many of this side's connection IDs the logical path's local
-    /// connection ID strategy keeps active.
-    pub(crate) local_connection_ids: usize,
-    /// How many of the peer's connection IDs the logical path's destination
-    /// connection ID strategy offers for its first link path.
-    pub(crate) offered_connection_ids: usize,
-}
-
-pub(crate) fn index(role: Role) -> usize {
-    match role {
-        Role::Server => 0,
-        Role::Client => 1,
-    }
-}
-
-pub(crate) fn noted(role: Role) -> Noted {
-    NOTED.with(|n| n.borrow()[index(role)].clone())
-}
-
-pub(crate) fn note(role: Role, change: impl FnOnce(&mut Noted)) {
-    NOTED.with(|n| change(&mut n.borrow_mut()[index(role)]));
-}
-
 pub(crate) mod watch {
     use super::*;
     use sakuya_connection::share::LogicalPathKeys;
@@ -445,7 +375,7 @@ pub(crate) mod watch {
     /// The part that notes what the tests look at; it has nothing else.
     pub struct Part;
     impl LogicalPathKeyShare for Part {
-        type Fields = HNil;
+        type Fields = List0;
     }
     impl<L> sakuya_connection::error::ConnectionErrorPart<L> for Part {
         type ConnectionError = core::convert::Infallible;
@@ -454,13 +384,13 @@ pub(crate) mod watch {
         type Fold<Prev: sakuya_stream_sets::resets::StreamResets> = Prev;
     }
     impl ParametersPart<TransportParameterSpace> for Part {
-        type Parameters = HNil;
+        type Parameters = List0;
     }
     impl sakuya_connection::send_strategy::SendIntentPart for Part {
-        type SendIntents = CNil;
-        type FrameSources = HNil;
+        type SendIntents = Sum0;
+        type FrameSources = List0;
 
-        fn intent_item(intent: &CNil) -> CNil {
+        fn intent_item(intent: &Sum0) -> Sum0 {
             match *intent {}
         }
     }
@@ -471,17 +401,17 @@ pub(crate) mod watch {
             _: &sakuya_connection::take::Lineage<'_, V>,
             _: &LinkPathIdentifierOf<T, L>,
             _: &mut sakuya_connection::send_strategy::DriverContent<J>,
-            _: impl Fn(sakuya_wire::parts::CNil) -> J,
+            _: impl Fn(Sum0) -> J,
         ) {
         }
     }
     impl<T, L> sakuya_connection::frame_source::EstablishedSourceComponentsPart<T, L> for Part {
-        type Components = HNil;
+        type Components = List0;
     }
     impl<K: sakuya_connection::frame_source::PacketKind>
         sakuya_connection::frame_source::FrameSourcePart<K> for Part
     {
-        fn item(intent: &CNil) -> Option<CNil> {
+        fn item(intent: &Sum0) -> Option<Sum0> {
             match *intent {}
         }
     }
@@ -489,29 +419,29 @@ pub(crate) mod watch {
     const NO_FRAME_TYPES: FrameTypeValues = FrameTypeValues::new(&[]);
 
     impl FrameSetPart for Part {
-        type Run<D> = CNil;
-        type Kind = CNil;
-        type TypeValue = CNil;
-        type FieldsError = CNil;
+        type Run<D> = Sum0;
+        type Kind = Sum0;
+        type TypeValue = Sum0;
+        type FieldsError = Sum0;
 
         const FRAME_TYPE_VALUES: &'static FrameTypeValues = &NO_FRAME_TYPES;
 
-        fn type_value_of(_: VarInt) -> Option<CNil> {
+        fn type_value_of(_: VarInt) -> Option<Sum0> {
             None
         }
 
-        fn kind_of(type_value: CNil) -> CNil {
+        fn kind_of(type_value: Sum0) -> Sum0 {
             match type_value {}
         }
 
-        fn run_kind<D>(run: &CNil) -> CNil {
+        fn run_kind<D>(run: &Sum0) -> Sum0 {
             match *run {}
         }
 
         fn read_run<S: bytes::Buf + nitori_io::SplitTo>(
             _: &mut S,
-            type_value: CNil,
-        ) -> Result<CNil, CNil> {
+            type_value: Sum0,
+        ) -> Result<Sum0, Sum0> {
             match type_value {}
         }
     }
@@ -522,7 +452,7 @@ pub(crate) mod watch {
         fn dispatch<'v, B: CallBundle>(
             _: &mut LineageOf<'v, T, L, layer::LogicalPath>,
             _: &mut OtherNodes<'v, T, L, B>,
-            run: CNil,
+            run: Sum0,
             _: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
         ) -> Result<(), core::convert::Infallible> {
             match run {}
@@ -530,7 +460,7 @@ pub(crate) mod watch {
     }
 
     impl<L> FrameFieldsErrorPart<L> for Part {
-        fn fields_error(error: CNil) -> core::convert::Infallible {
+        fn fields_error(error: Sum0) -> core::convert::Infallible {
             match error {}
         }
     }
@@ -783,50 +713,14 @@ pub(crate) mod watch {
         }
     }
 
-    /// The role a link path takes, as of the instant it takes it.
-    type RoleAt = fn(Duration) -> LinkPathRole<Duration>;
-
-    thread_local! {
-        /// The role the client's link path takes at the start of the next
-        /// poll.
-        static CLIENT_ROLE: core::cell::Cell<Option<RoleAt>> =
-            const { core::cell::Cell::new(None) };
-    }
-
-    /// Let the client's link path take the role `role` gives at the start
-    /// of its connection's next poll: as if the connection moved it to
-    /// another role and back, which the tests' link cannot make happen.
-    pub fn set_client_role(role: RoleAt) {
-        CLIENT_ROLE.with(|next| next.set(Some(role)));
-        wake_client_setter();
-    }
-
-    thread_local! {
-        /// Whether the client's connection panics at the start of its next
-        /// poll.
-        static CLIENT_PANICS: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
-        /// The waker of the client's role setter, which runs only once it
-        /// is called.
-        static CLIENT_SETTER: core::cell::RefCell<Option<Waker>> =
-            const { core::cell::RefCell::new(None) };
-    }
-
-    /// Wake the client's role setter, so that it runs at the start of the
-    /// next poll.
-    fn wake_client_setter() {
-        CLIENT_SETTER.with(|waker| {
-            if let Some(waker) = waker.borrow().as_ref() {
-                waker.wake_by_ref();
-            }
-        });
-    }
-
-    /// Let the client's connection panic at the start of its next poll, in
-    /// the link path's call before the calls: a panic that unwinds through
-    /// the driver, which the harness catches before it drops the driver.
+    /// Request a panic in the client's next poll.
     pub fn panic_client() {
-        CLIENT_PANICS.with(|next| next.set(true));
-        wake_client_setter();
+        sakuya_test_support::handshake_state::panic_client();
+    }
+
+    /// Set the client's link-path role in its next poll.
+    pub fn set_client_role(role: fn(Duration) -> LinkPathRole<Duration>) {
+        sakuya_test_support::handshake_state::set_client_role(role);
     }
 
     /// In the link path: gives the client's link path the role
@@ -858,16 +752,8 @@ pub(crate) mod watch {
             now: Duration,
             waker: &Waker,
         ) -> Option<RequestOf<T, L>> {
-            if <T::Side as CommonSide>::ROLE == Role::Client {
-                CLIENT_SETTER.with(|setter| *setter.borrow_mut() = Some(waker.clone()));
-            }
             if <T::Side as CommonSide>::ROLE == Role::Client
-                && CLIENT_PANICS.with(core::cell::Cell::take)
-            {
-                panic!("the test's panic in the client's poll");
-            }
-            if <T::Side as CommonSide>::ROLE == Role::Client
-                && let Some(role) = CLIENT_ROLE.with(core::cell::Cell::take)
+                && let Some(role) = client_poll(waker)
             {
                 *lineage.get_mut::<LinkPathRole<Duration>, Ir>() = role(now);
                 lineage.publish(Happened::<LinkPathRoleChanged>::new());
@@ -879,27 +765,27 @@ pub(crate) mod watch {
     macro_rules! none {
         ($($lv:ident),*) => {$(
             impl<T: v1::Choices, L> LayerShare<T, L, layer::$lv> for Part {
-                type Data = HNil;
-                type Calls = HNil;
+                type Data = List0;
+                type Calls = List0;
             }
         )*};
     }
     none!(LinkEntry, Recovery);
     impl<T: v1::Choices, L> LayerShare<T, L, layer::LinkPath> for Part {
-        type Data = HList![RoleSetter];
-        type Calls = HNil;
+        type Data = List![RoleSetter];
+        type Calls = List0;
     }
     impl<T: v1::Choices, L> LayerShare<T, L, layer::Established> for Part {
-        type Data = HList![StreamsWatch];
-        type Calls = HNil;
+        type Data = List![StreamsWatch];
+        type Calls = List0;
     }
     impl<T: v1::Choices, L> LayerShare<T, L, layer::Connection> for Part {
-        type Data = HList![Watch];
-        type Calls = HNil;
+        type Data = List![Watch];
+        type Calls = List0;
     }
     impl<T: v1::Choices, L> LayerShare<T, L, layer::LogicalPath> for Part {
-        type Data = HList![SpaceWatch, ConnectionIdsWatch];
-        type Calls = HNil;
+        type Data = List![SpaceWatch, ConnectionIdsWatch];
+        type Calls = List0;
     }
 }
 
@@ -1013,7 +899,7 @@ macro_rules! connection {
     ($t:ty, $args:expr, $link:expr, [$($before:expr),*] [$($after:expr),*]) => {
         <$t as sakuya_connection::composition::Composition<$t, Parts>>::connection(
             TestClock,
-            frunk_core::hlist![$($before,)* $args $(, $after)*],
+            sakuya_wire::parts::list![$($before,)* $args $(, $after)*],
             LogicalPathArgs { path: PATH },
             LinkPathArgs {
                 path: PATH,
@@ -1193,8 +1079,13 @@ macro_rules! harness {
         server: [$($server_before:expr),*] [$($server:expr),*],
         client: [$($client_before:expr),*] [$($client:expr),*]
     ) => {
-handshake_args!();
-
+        harness!(@client [$($client_before),*] [$($client),*]);
+        harness!(@run [$($server_before),*] [$($server),*]);
+    };
+    (shared_client; server: [$($server:expr),*]) => {
+        harness!(@run [] [$($server),*]);
+    };
+    (@client [$($client_before:expr),*] [$($client:expr),*]) => {
 /// The client's connection of these parts.
 type ClientConnection = impl DrivenFromOutside + LendNode<ClientChoices, Parts> + 'static;
 
@@ -1206,6 +1097,9 @@ fn client_connection(
 ) -> ClientConnection {
     connection!(ClientChoices, args, link, [$($client_before),*] [$($client),*])
 }
+    };
+    (@run [$($server_before:expr),*] [$($server:expr),*]) => {
+handshake_args!();
 
 /// The server's connection of these parts.
 type ServerConnection = impl DrivenFromOutside + LendNode<ServerChoices, Parts> + 'static;
@@ -1257,6 +1151,11 @@ fn handshake(
     clock: &Arc<ManualClock<TlsSynchronization>>,
     mut done: impl FnMut(&Run) -> bool,
 ) -> Run {
+    use sakuya_test_support::handshake_state::{
+        CLIENT_DATAGRAMS_LOST, CLIENT_DATAGRAMS_LOST_AT, CLIENT_TOKEN, FIRST_FLIGHT_DELAY_MS,
+        NOTED, Noted, SERVER_ADDRESS_VALIDATED, SERVER_DATAGRAMS_LOST, SERVER_READS_FIRST,
+    };
+
     NOTED.with(|n| *n.borrow_mut() = [Noted::default(), Noted::default()]);
     common::events::reset();
     common::reset_links();

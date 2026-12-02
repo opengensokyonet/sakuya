@@ -51,10 +51,17 @@ use core::{
     marker::PhantomData,
     task::{Context, Poll},
 };
+use sakuya_wire::parts::{
+    FullList, FullSum, List0, List1, List2, List3, List4, List5, List6, List7, Sum0, Sum1, Sum2,
+    Sum3, Sum4, Sum5, Sum6, Sum7,
+};
 use sakuya_wire_v1::frame::write::{FlightClass, FlightClassType};
 
+use nitori_hetero::{
+    position::{In, Next},
+    sum::{Alternative, Sum, for_sum_shapes},
+};
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire::parts::{CNil, CoprodInjector, Coproduct, HCons, HNil};
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
 pub mod ranked;
@@ -536,8 +543,7 @@ impl PacketOverheads {
 
 // ---- the sum of the parts' intents ----
 
-/// The intents of one part, as a sum (a `Coproduct` ending in `CNil`) of
-/// intent types.
+/// The intents of one part, as a segmented sum of intent types.
 pub trait PartSendIntents {
     /// The keys of the intents, at their positions in the sum.
     type SourceKeys: Eq;
@@ -554,10 +560,10 @@ pub trait PartSendIntents {
     fn only_piggybacks(&self) -> bool;
 }
 
-impl PartSendIntents for CNil {
-    type SourceKeys = CNil;
+impl PartSendIntents for Sum0 {
+    type SourceKeys = Sum0;
 
-    fn source_key(&self) -> CNil {
+    fn source_key(&self) -> Sum0 {
         match *self {}
     }
 
@@ -578,57 +584,65 @@ impl PartSendIntents for CNil {
     }
 }
 
-impl<H, T> PartSendIntents for Coproduct<H, T>
-where
-    H: SendIntent,
-    T: PartSendIntents,
-{
-    type SourceKeys = Coproduct<H::SourceKey, T::SourceKeys>;
+macro_rules! part_send_intents {
+    (empty $empty:path) => {};
+    (segment $krate:ident::sum::$shape:ident; $r:ident $tail:ident;
+        $(($ty:ident $value:ident $variant:ident))+
+    ) => {
+        impl<$($ty: SendIntent,)+ $r> PartSendIntents for $krate::sum::$shape<$($ty,)+ $r>
+        where
+            $r: FullSum + PartSendIntents<SourceKeys: FullSum>,
+        {
+            type SourceKeys = $krate::sum::$shape<$($ty::SourceKey,)+ $r::SourceKeys>;
 
-    fn source_key(&self) -> Self::SourceKeys {
-        match self {
-            Coproduct::Inl(intent) => Coproduct::Inl(intent.source_key()),
-            Coproduct::Inr(rest) => Coproduct::Inr(rest.source_key()),
-        }
-    }
+            fn source_key(&self) -> Self::SourceKeys {
+                match self {
+                    $(Self::$variant($value) => $krate::sum::$shape::$variant($value.source_key()),)+
+                    Self::$tail(rest) => $krate::sum::$shape::$tail(rest.source_key()),
+                }
+            }
 
-    fn min_lengths(&self) -> MinimumLengths {
-        match self {
-            Coproduct::Inl(intent) => intent.min_lengths(),
-            Coproduct::Inr(rest) => rest.min_lengths(),
-        }
-    }
+            fn min_lengths(&self) -> MinimumLengths {
+                match self {
+                    $(Self::$variant($value) => $value.min_lengths(),)+
+                    Self::$tail(rest) => rest.min_lengths(),
+                }
+            }
 
-    fn flight_class(&self) -> FlightClass {
-        match self {
-            Coproduct::Inl(_) => H::Class::FLIGHT_CLASS,
-            Coproduct::Inr(rest) => rest.flight_class(),
-        }
-    }
+            fn flight_class(&self) -> FlightClass {
+                match self {
+                    $(Self::$variant(_) => $ty::Class::FLIGHT_CLASS,)+
+                    Self::$tail(rest) => rest.flight_class(),
+                }
+            }
 
-    fn leads_probe(&self) -> bool {
-        match self {
-            Coproduct::Inl(intent) => intent.leads_probe(),
-            Coproduct::Inr(rest) => rest.leads_probe(),
-        }
-    }
+            fn leads_probe(&self) -> bool {
+                match self {
+                    $(Self::$variant($value) => $value.leads_probe(),)+
+                    Self::$tail(rest) => rest.leads_probe(),
+                }
+            }
 
-    fn only_piggybacks(&self) -> bool {
-        match self {
-            Coproduct::Inl(intent) => intent.only_piggybacks(),
-            Coproduct::Inr(rest) => rest.only_piggybacks(),
+            fn only_piggybacks(&self) -> bool {
+                match self {
+                    $(Self::$variant($value) => $value.only_piggybacks(),)+
+                    Self::$tail(rest) => rest.only_piggybacks(),
+                }
+            }
         }
-    }
+    };
 }
+
+for_sum_shapes!(part_send_intents);
 
 /// What one part sends: its intents and its frame sources. Implemented by
 /// the marker type of the part.
 pub trait SendIntentPart {
-    /// The part's intents: a sum of its intent types; `CNil` when it sends
+    /// The part's intents: a sum of its intent types; `Sum0` when it sends
     /// nothing.
     type SendIntents: PartSendIntents + 'static;
     /// The kinds of the part's frame sources: a list of
-    /// [`FrameSourceKind`](crate::frame_source::FrameSourceKind)s, `HNil`
+    /// [`FrameSourceKind`](crate::frame_source::FrameSourceKind)s, `List0`
     /// when it writes no frames. The part's items and summaries follow from
     /// it, and so does handing each to its source.
     type FrameSources: crate::frame_source::FrameSourceKinds;
@@ -661,71 +675,86 @@ pub trait SendIntentsOf {
     fn only_piggybacks(intent: &Self::SendIntents) -> bool;
 }
 
-impl SendIntentsOf for HNil {
-    type FrameSourceIds = CNil;
-    type SendIntents = CNil;
+impl SendIntentsOf for List0 {
+    type FrameSourceIds = Sum0;
+    type SendIntents = Sum0;
 
-    fn frame_source(intent: &CNil) -> CNil {
+    fn frame_source(intent: &Sum0) -> Sum0 {
         match *intent {}
     }
 
-    fn min_lengths(intent: &CNil) -> MinimumLengths {
+    fn min_lengths(intent: &Sum0) -> MinimumLengths {
         match *intent {}
     }
 
-    fn flight_class(intent: &CNil) -> FlightClass {
+    fn flight_class(intent: &Sum0) -> FlightClass {
         match *intent {}
     }
 
-    fn leads_probe(intent: &CNil) -> bool {
+    fn leads_probe(intent: &Sum0) -> bool {
         match *intent {}
     }
 
-    fn only_piggybacks(intent: &CNil) -> bool {
+    fn only_piggybacks(intent: &Sum0) -> bool {
         match *intent {}
     }
 }
 
-impl<P: SendIntentPart, Ps: SendIntentsOf> SendIntentsOf for HCons<P, Ps> {
-    type FrameSourceIds =
-        Coproduct<<P::SendIntents as PartSendIntents>::SourceKeys, Ps::FrameSourceIds>;
-    type SendIntents = Coproduct<P::SendIntents, Ps::SendIntents>;
+macro_rules! send_intents_of {
+    ($list:ident, $sum:ident; $(($part:ident $binding:ident $variant:ident $slot:literal))+) => {
+        impl<$($part: SendIntentPart,)+ R> SendIntentsOf for $list<$($part,)+ R>
+        where
+            R: FullList + SendIntentsOf<SendIntents: FullSum, FrameSourceIds: FullSum>,
+        {
+            type FrameSourceIds =
+                $sum<$(<$part::SendIntents as PartSendIntents>::SourceKeys,)+ R::FrameSourceIds>;
+            type SendIntents = $sum<$($part::SendIntents,)+ R::SendIntents>;
 
-    fn frame_source(intent: &Self::SendIntents) -> Self::FrameSourceIds {
-        match intent {
-            Coproduct::Inl(intent) => Coproduct::Inl(intent.source_key()),
-            Coproduct::Inr(rest) => Coproduct::Inr(Ps::frame_source(rest)),
-        }
-    }
+            fn frame_source(intent: &Self::SendIntents) -> Self::FrameSourceIds {
+                match intent {
+                    $($sum::$variant($binding) => $sum::$variant($binding.source_key()),)+
+                    $sum::Next(rest) => $sum::Next(R::frame_source(rest)),
+                }
+            }
 
-    fn min_lengths(intent: &Self::SendIntents) -> MinimumLengths {
-        match intent {
-            Coproduct::Inl(intent) => intent.min_lengths(),
-            Coproduct::Inr(rest) => Ps::min_lengths(rest),
-        }
-    }
+            fn min_lengths(intent: &Self::SendIntents) -> MinimumLengths {
+                match intent {
+                    $($sum::$variant($binding) => $binding.min_lengths(),)+
+                    $sum::Next(rest) => R::min_lengths(rest),
+                }
+            }
 
-    fn flight_class(intent: &Self::SendIntents) -> FlightClass {
-        match intent {
-            Coproduct::Inl(intent) => intent.flight_class(),
-            Coproduct::Inr(rest) => Ps::flight_class(rest),
-        }
-    }
+            fn flight_class(intent: &Self::SendIntents) -> FlightClass {
+                match intent {
+                    $($sum::$variant($binding) => $binding.flight_class(),)+
+                    $sum::Next(rest) => R::flight_class(rest),
+                }
+            }
 
-    fn leads_probe(intent: &Self::SendIntents) -> bool {
-        match intent {
-            Coproduct::Inl(intent) => intent.leads_probe(),
-            Coproduct::Inr(rest) => Ps::leads_probe(rest),
-        }
-    }
+            fn leads_probe(intent: &Self::SendIntents) -> bool {
+                match intent {
+                    $($sum::$variant($binding) => $binding.leads_probe(),)+
+                    $sum::Next(rest) => R::leads_probe(rest),
+                }
+            }
 
-    fn only_piggybacks(intent: &Self::SendIntents) -> bool {
-        match intent {
-            Coproduct::Inl(intent) => intent.only_piggybacks(),
-            Coproduct::Inr(rest) => Ps::only_piggybacks(rest),
+            fn only_piggybacks(intent: &Self::SendIntents) -> bool {
+                match intent {
+                    $($sum::$variant($binding) => $binding.only_piggybacks(),)+
+                    $sum::Next(rest) => R::only_piggybacks(rest),
+                }
+            }
         }
-    }
+    };
 }
+
+send_intents_of!(List1, Sum1; (A a V0 0));
+send_intents_of!(List2, Sum2; (A a V0 0) (B b V1 1));
+send_intents_of!(List3, Sum3; (A a V0 0) (B b V1 1) (C c V2 2));
+send_intents_of!(List4, Sum4; (A a V0 0) (B b V1 1) (C c V2 2) (D d V3 3));
+send_intents_of!(List5, Sum5; (A a V0 0) (B b V1 1) (C c V2 2) (D d V3 3) (E e V4 4));
+send_intents_of!(List6, Sum6; (A a V0 0) (B b V1 1) (C c V2 2) (D d V3 3) (E e V4 4) (F f V5 5));
+send_intents_of!(List7, Sum7; (A a V0 0) (B b V1 1) (C c V2 2) (D d V3 3) (E e V4 4) (F f V5 5) (G g V6 6));
 
 /// Putting an intent `J` into a sum of the parts' intents `Self`: into its
 /// part's sum, then at that part's position. `Idx` is the pair of places;
@@ -735,40 +764,63 @@ pub trait InjectSendIntent<J, Idx> {
     fn inject(intent: J) -> Self;
 }
 
-/// The place of a value, such as an intent or a summary, in the part at
-/// the head of a sum of the parts' sums, with `Inner` its place in that
-/// part's own sum.
-#[derive(Debug)]
-pub enum InHead<Inner> {
-    #[doc(hidden)]
-    _Never(PhantomData<Inner>, core::convert::Infallible),
-}
-
-/// The place of a value, such as an intent or a summary, in a later part
-/// of a sum of the parts' sums.
-#[derive(Debug)]
-pub enum InTail<Idx> {
-    #[doc(hidden)]
-    _Never(PhantomData<Idx>, core::convert::Infallible),
-}
-
-impl<J, Head, Tail, Inner> InjectSendIntent<J, InHead<Inner>> for Coproduct<Head, Tail>
+impl<J, S, Outer, Inner> InjectSendIntent<J, (Outer, Inner)> for S
 where
-    Head: CoprodInjector<J, Inner>,
+    S: NestedAlternative<J, Outer, Inner>,
 {
     fn inject(intent: J) -> Self {
-        Coproduct::Inl(Head::inject(intent))
+        S::inject_nested(intent)
     }
 }
 
-impl<J, Head, Tail, Idx> InjectSendIntent<J, InTail<Idx>> for Coproduct<Head, Tail>
-where
-    Tail: InjectSendIntent<J, Idx>,
-{
-    fn inject(intent: J) -> Self {
-        Coproduct::Inr(Tail::inject(intent))
-    }
+pub(crate) trait NestedAlternative<T, Outer, Inner>: Sum {
+    fn inject_nested(value: T) -> Self;
 }
+
+macro_rules! nested_alternative {
+    (empty $empty:path) => {};
+    (segment $krate:ident::sum::$shape:ident; $r:ident $tail:ident;
+        $(($ty:ident $value:ident $variant:ident))+
+    ) => {
+        nested_alternative!(
+            @slots ($krate::sum::$shape [$($ty),+] $r);
+            [0 1 2 3 4 5 6]; $(($ty $variant))+
+        );
+
+        impl<T, Outer, Inner, $($ty,)+ $r> NestedAlternative<T, Next<Outer>, Inner>
+            for $krate::sum::$shape<$($ty,)+ $r>
+        where
+            $r: FullSum + NestedAlternative<T, Outer, Inner>,
+        {
+            fn inject_nested(value: T) -> Self {
+                Self::$tail($r::inject_nested(value))
+            }
+        }
+    };
+    (@slots $sum:tt; [$($unused:literal)*];) => {};
+    (@slots $sum:tt; [$slot:literal $($rest:literal)*];
+        ($head:ident $variant:ident) $(($ty:ident $next:ident))*
+    ) => {
+        nested_alternative!(@slot $sum; $slot; $head $variant);
+        nested_alternative!(@slots $sum; [$($rest)*]; $(($ty $next))*);
+    };
+    (@slot ($krate:ident::sum::$shape:ident [$($ty:ident),+] $r:ident);
+        $slot:literal; $head:ident $variant:ident
+    ) => {
+        impl<T, Inner, $($ty,)+ $r> NestedAlternative<T, In<$slot>, Inner>
+            for $krate::sum::$shape<$($ty,)+ $r>
+        where
+            $r: FullSum,
+            $head: Alternative<T, Inner>,
+        {
+            fn inject_nested(value: T) -> Self {
+                Self::$variant($head::inject(value))
+            }
+        }
+    };
+}
+
+for_sum_shapes!(nested_alternative);
 
 // ---- the strategy's types ----
 

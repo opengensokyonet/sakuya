@@ -47,7 +47,7 @@ use core::{fmt, time::Duration};
 use std::sync::Arc;
 
 use bytes::Bytes;
-use sakuya_wire::parts::Selector;
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{
     connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken},
     parameters::ParametersOf,
@@ -61,7 +61,7 @@ use sakuya_wire_v1::{
     },
 };
 
-use frunk_core::{HList, hlist_pat};
+use nitori_hetero::list::{List, list_pat};
 
 use super::{
     Choices, Side,
@@ -645,7 +645,7 @@ impl<T: Choices, L, Ic, Il, Ia, If, Ix, Id, Ip, Iu>
     Build<T, L, layer::LogicalPath, ((Ic, Il, Ia, If, Ix), (Id, Ip, Iu))> for ConnectionIdsOf<T>
 where
     L: LineagePartList<T>,
-    TransportParameterSlots: Selector<Option<ActiveConnectionIdLimit>, Ia>,
+    TransportParameterSlots: Lookup<Option<ActiveConnectionIdLimit>, Ia>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<DestinationConnectionIdConfig<DestinationConnectionIdConfigOf<T>>, Ic>
         + GetAt<LocalTransportParameters<crate::v1::Part>, Il>
         + GetAt<FirstFlightStart<T>, If>
@@ -662,7 +662,7 @@ where
         let active_limit = local
             .sent()
             .or(local.configured())
-            .and_then(|slots| *Selector::<Option<ActiveConnectionIdLimit>, Ia>::get(slots))
+            .and_then(|slots| *Lookup::<Option<ActiveConnectionIdLimit>, Ia>::get(slots))
             .unwrap_or_default();
         let config = &parents
             .get::<DestinationConnectionIdConfig<DestinationConnectionIdConfigOf<T>>, Ic>()
@@ -700,11 +700,11 @@ where
 
 /// What an event of the destination connection ID strategy takes out of a
 /// lineage: the logical path's connection IDs.
-type RetiringTakes<T> = HList![ConnectionIdsOf<T>];
+type RetiringTakes<T> = List![ConnectionIdsOf<T>];
 
 /// What an event of the local connection ID strategy takes out of a
 /// lineage: the logical path's connection IDs and the connection's issuer.
-type IssuingTakes<T> = HList![
+type IssuingTakes<T> = List![
     ConnectionIdsOf<T>,
     LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>
 ];
@@ -780,7 +780,7 @@ where
         lineage: &mut Lineage<'_, V>,
         issued: NewConnectionId,
     ) -> Result<(), NewConnectionIdViolationError> {
-        let (hlist_pat![mut ids], _) = Take::<RetiringTakes<T>, Is>::take(lineage.reborrow());
+        let (list_pat![mut ids], _) = Take::<RetiringTakes<T>, Is>::take(lineage.reborrow());
         let changed = DestinationConnectionIdStrategy::<
             LinkIdOf<T>,
             InstantOf<T>,
@@ -791,7 +791,7 @@ where
     }
 
     fn link_path_ended(lineage: &mut Lineage<'_, V>, link_path: &LinkIdOf<T>) {
-        let (hlist_pat![mut ids], _) = Take::<RetiringTakes<T>, Is>::take(lineage.reborrow());
+        let (list_pat![mut ids], _) = Take::<RetiringTakes<T>, Is>::take(lineage.reborrow());
         let changed = DestinationConnectionIdStrategy::<
             LinkIdOf<T>,
             InstantOf<T>,
@@ -801,7 +801,7 @@ where
     }
 
     fn issuable(lineage: &mut Lineage<'_, V>, peer_limit: u64) {
-        let (hlist_pat![mut ids, mut issuer], _) =
+        let (list_pat![mut ids, mut issuer], _) =
             Take::<IssuingTakes<T>, Iu>::take(lineage.reborrow());
         let changed =
             LocalConnectionIdStrategy::<
@@ -813,7 +813,7 @@ where
     }
 
     fn zero_rtt_rejected(lineage: &mut Lineage<'_, V>, peer_limit: u64) {
-        let (hlist_pat![mut ids, mut issuer], _) =
+        let (list_pat![mut ids, mut issuer], _) =
             Take::<IssuingTakes<T>, Iu>::take(lineage.reborrow());
         let changed = LocalConnectionIdStrategy::<
             LinkIdOf<T>,
@@ -826,7 +826,7 @@ where
     }
 
     fn handshake_confirmed(lineage: &mut Lineage<'_, V>) {
-        let (hlist_pat![mut ids, mut issuer], _) =
+        let (list_pat![mut ids, mut issuer], _) =
             Take::<IssuingTakes<T>, Iu>::take(lineage.reborrow());
         let changed =
             LocalConnectionIdStrategy::<
@@ -844,7 +844,7 @@ where
         now: InstantOf<T>,
         pto: Duration,
     ) -> Result<(), RetiredByPeerViolationError> {
-        let (hlist_pat![mut ids, mut issuer], _) =
+        let (list_pat![mut ids, mut issuer], _) =
             Take::<IssuingTakes<T>, Iu>::take(lineage.reborrow());
         let changed = LocalConnectionIdStrategy::<
             LinkIdOf<T>,
@@ -863,14 +863,14 @@ where
     }
 
     fn deadline(lineage: &mut Lineage<'_, V>, now: InstantOf<T>) {
-        let (hlist_pat![mut ids], _) = Take::<RetiringTakes<T>, Is>::take(lineage.reborrow());
+        let (list_pat![mut ids], _) = Take::<RetiringTakes<T>, Is>::take(lineage.reborrow());
         let changed = DestinationConnectionIdStrategy::<
             LinkIdOf<T>,
             InstantOf<T>,
             ResetTokenRegistrarOf<T>,
         >::on_deadline(&mut ids.destination, now);
         destination_changed(lineage, changed);
-        let (hlist_pat![mut ids, mut issuer], _) =
+        let (list_pat![mut ids, mut issuer], _) =
             Take::<IssuingTakes<T>, Iu>::take(lineage.reborrow());
         let changed = LocalConnectionIdStrategy::<
             LinkIdOf<T>,
@@ -881,7 +881,7 @@ where
     }
 
     fn used_by_peer(lineage: &mut Lineage<'_, V>, id: &ConnectionId, link_path: &LinkIdOf<T>) {
-        let (hlist_pat![mut ids, mut issuer], _) =
+        let (list_pat![mut ids, mut issuer], _) =
             Take::<IssuingTakes<T>, Iu>::take(lineage.reborrow());
         let changed = LocalConnectionIdStrategy::<
             LinkIdOf<T>,
@@ -938,9 +938,9 @@ impl<T: StateChoices, L, I, H, If, Ip, Ia, It, Ipa>
     DataComponent<T, L, layer::LogicalPath, (I, H, (If, Ip, Ia, It, Ipa))> for ConnectionIdsOf<T>
 where
     L: LineagePartList<T> + ParametersOf<TransportParameterSpace>,
-    TransportParameterSlots<L>: Selector<Option<ActiveConnectionIdLimit>, Ia>
-        + Selector<Option<StatelessResetTokenParameter>, It>
-        + Selector<Option<PreferredAddress>, Ipa>,
+    TransportParameterSlots<L>: Lookup<Option<ActiveConnectionIdLimit>, Ia>
+        + Lookup<Option<StatelessResetTokenParameter>, It>
+        + Lookup<Option<PreferredAddress>, Ipa>,
     for<'v> <L as LineageLists<'v, T>>::LogicalPath: GetAt<Self, I>
         + GetAt<HandshakeConfirmation, If>
         + GetAt<PeerTransportParameters<TransportParameterSlots<L>>, Ip>
@@ -988,7 +988,7 @@ where
         let (limit_told, confirmation_told) = (ids.peer_limit_told, ids.confirmation_told);
         let limit_of = |slots: &TransportParameterSlots<L>| {
             u64::from(
-                (*Selector::<Option<ActiveConnectionIdLimit>, Ia>::get(slots))
+                (*Lookup::<Option<ActiveConnectionIdLimit>, Ia>::get(slots))
                     .unwrap_or_default()
                     .get(),
             )
@@ -1015,11 +1015,11 @@ where
                 .get::<PeerTransportParameters<TransportParameterSlots<L>>, Ip>()
                 .known()
                 .map(|slots| {
-                    let limit = (*Selector::<Option<ActiveConnectionIdLimit>, Ia>::get(slots))
+                    let limit = (*Lookup::<Option<ActiveConnectionIdLimit>, Ia>::get(slots))
                         .unwrap_or_default();
-                    let token = (*Selector::<Option<StatelessResetTokenParameter>, It>::get(slots))
+                    let token = (*Lookup::<Option<StatelessResetTokenParameter>, It>::get(slots))
                         .map(StatelessResetTokenParameter::get);
-                    let preferred = (*Selector::<Option<PreferredAddress>, Ipa>::get(slots))
+                    let preferred = (*Lookup::<Option<PreferredAddress>, Ipa>::get(slots))
                         .filter(|_| <T::Side as CommonSide>::ROLE == Role::Client)
                         .map(|preferred| {
                             NewConnectionId::preferred_address(

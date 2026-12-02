@@ -2,13 +2,14 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist::HNil, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{Mut, Pos, View},
     react::Reaction,
 };
+use nitori_hetero::list::List0;
+use nitori_hetero::list::{List, list_pat};
 
 use crate::{
     kind,
@@ -41,7 +42,7 @@ where
         _: &mut ConnectionStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, HNil, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         Self::NotYet
     }
@@ -61,9 +62,9 @@ where
 pub struct ReleaseExporter<X>(PhantomData<fn() -> X>);
 
 impl<X: 'static> Reaction<CloseReasonWritten> for ReleaseExporter<X> {
-    type Needs = HList![Mut<ConnectionExporter<X>>];
+    type Needs = List![Mut<ConnectionExporter<X>>];
 
-    fn run<I: Pos>(hlist_pat![exporter]: View<'_, Self::Needs, I>, _: ()) {
+    fn run<I: Pos>(list_pat![exporter]: View<'_, Self::Needs, I>, _: ()) {
         *exporter = ConnectionExporter::Released;
     }
 }

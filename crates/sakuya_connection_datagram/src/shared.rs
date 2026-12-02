@@ -32,12 +32,11 @@ use core::{
 use sakuya_connection::v1::common_choices::V1Choices;
 
 use bytes::Bytes;
-use frunk_core::{HList, hlist_pat};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     send_options::{NoSendOptions, destination::AnyActiveLinkPath, urgency::Urgency},
 };
-use sakuya_wire::parts::Selector;
+use sakuya_wire::parts::{List, Lookup, list_pat};
 
 use super::{
     DatagramChoices, DatagramLayerRemains, DatagramLayerRemainsOf, DatagramQueues,
@@ -79,7 +78,7 @@ type ReceivedOf<T> = <<T as V1Choices>::Side as DatagramSide>::Received;
 
 /// What a lend of the layer takes: the queues, and the send strategy's
 /// publisher they are lent.
-type QueuesTakes<T, L> = HList![DatagramQueuesOf<T, L>, SendStrategyPublisher<PublisherOf<T, L>>];
+type QueuesTakes<T, L> = List![DatagramQueuesOf<T, L>, SendStrategyPublisher<PublisherOf<T, L>>];
 
 /// What an operation through the shared connection reaches of the queues
 /// of a layer: the queues and the publisher they are lent, while the layer
@@ -117,9 +116,9 @@ where
     SendTypes<T, L>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
     RemainsOf<T, L>:
-        Selector<ConnectionHandleRemainsOf<T, L>, Ir> + Selector<DatagramQueuesRemainsOf<T>, Irq>,
+        Lookup<ConnectionHandleRemainsOf<T, L>, Ir> + Lookup<DatagramQueuesRemainsOf<T>, Irq>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, HList![Iq, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, List![Iq, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection:
         GetAt<ConnectionHandleStateOf<T, L>, Ic> + GetAt<DatagramQueuesRemainsOf<T>, Ik>,
 {
@@ -128,8 +127,8 @@ where
         let op = op.take().expect("called once");
         match reach {
             LayerReach::Layer(lineage, _) => {
-                let (hlist_pat![mut queues, mut publisher], mut rest) =
-                    Take::<QueuesTakes<T, L>, HList![Iq, In]>::take(lineage);
+                let (list_pat![mut queues, mut publisher], mut rest) =
+                    Take::<QueuesTakes<T, L>, List![Iq, In]>::take(lineage);
                 let result = op(QueuesReach::Queues(&mut queues, publisher.publisher_mut()));
                 if let Some(changed) = publisher.take_changed() {
                     rest.publish(changed);
@@ -141,7 +140,7 @@ where
                 op(QueuesReach::Gone(kept.layer_mut(layer.id()), end))
             }
             LayerReach::Gone(LayerGone::Ended(remains), end) => {
-                let kept = Selector::<DatagramQueuesRemainsOf<T>, Irq>::get_mut(remains);
+                let kept = Lookup::<DatagramQueuesRemainsOf<T>, Irq>::get_mut(remains);
                 op(QueuesReach::Gone(kept.layer_mut(layer.id()), end))
             }
         }
@@ -176,9 +175,9 @@ where
     DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>>,
     DatagramLayerRemainsOf<T>: DatagramLayerRemains,
     RemainsOf<T, L>:
-        Selector<ConnectionHandleRemainsOf<T, L>, Ir> + Selector<DatagramQueuesRemainsOf<T>, Irq>,
+        Lookup<ConnectionHandleRemainsOf<T, L>, Ir> + Lookup<DatagramQueuesRemainsOf<T>, Irq>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, HList![Iq, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, List![Iq, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection:
         GetAt<ConnectionHandleStateOf<T, L>, Ic> + GetAt<DatagramQueuesRemainsOf<T>, Ik>,
 {
@@ -211,9 +210,9 @@ where
     DatagramLayerRemainsOf<T>: DatagramLayerRemains<Received = ReceivedOf<T>>,
     PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, Ij>,
     RemainsOf<T, L>:
-        Selector<ConnectionHandleRemainsOf<T, L>, Ir> + Selector<DatagramQueuesRemainsOf<T>, Irq>,
+        Lookup<ConnectionHandleRemainsOf<T, L>, Ir> + Lookup<DatagramQueuesRemainsOf<T>, Irq>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, HList![Iq, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, List![Iq, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection:
         GetAt<ConnectionHandleStateOf<T, L>, Ic> + GetAt<DatagramQueuesRemainsOf<T>, Ik>,
 {
@@ -286,9 +285,9 @@ where
     DatagramLayerRemainsOf<T>: DatagramLayerRemains,
     PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, Ij>,
     RemainsOf<T, L>:
-        Selector<ConnectionHandleRemainsOf<T, L>, Ir> + Selector<DatagramQueuesRemainsOf<T>, Irq>,
+        Lookup<ConnectionHandleRemainsOf<T, L>, Ir> + Lookup<DatagramQueuesRemainsOf<T>, Irq>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, HList![Iq, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, List![Iq, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection:
         GetAt<ConnectionHandleStateOf<T, L>, Ic> + GetAt<DatagramQueuesRemainsOf<T>, Ik>,
 {
@@ -448,9 +447,9 @@ where
     DatagramLayerRemainsOf<T>: DatagramLayerRemains,
     PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, Ij>,
     RemainsOf<T, L>:
-        Selector<ConnectionHandleRemainsOf<T, L>, Ir> + Selector<DatagramQueuesRemainsOf<T>, Irq>,
+        Lookup<ConnectionHandleRemainsOf<T, L>, Ir> + Lookup<DatagramQueuesRemainsOf<T>, Irq>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, HList![Iq, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, List![Iq, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection:
         GetAt<ConnectionHandleStateOf<T, L>, Ic> + GetAt<DatagramQueuesRemainsOf<T>, Ik>,
     C: CredentialPointer<DatagramTicketCredential>,
@@ -510,9 +509,9 @@ where
     DatagramLayerRemainsOf<T>: DatagramLayerRemains,
     PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, Ij>,
     RemainsOf<T, L>:
-        Selector<ConnectionHandleRemainsOf<T, L>, Ir> + Selector<DatagramQueuesRemainsOf<T>, Irq>,
+        Lookup<ConnectionHandleRemainsOf<T, L>, Ir> + Lookup<DatagramQueuesRemainsOf<T>, Irq>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, HList![Iq, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, List![Iq, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection:
         GetAt<ConnectionHandleStateOf<T, L>, Ic> + GetAt<DatagramQueuesRemainsOf<T>, Ik>,
     C: CredentialPointer<DatagramTicketCredential>,
@@ -578,9 +577,9 @@ where
     DatagramLayerRemainsOf<T>: DatagramLayerRemains,
     PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, Ij>,
     RemainsOf<T, L>:
-        Selector<ConnectionHandleRemainsOf<T, L>, Ir> + Selector<DatagramQueuesRemainsOf<T>, Irq>,
+        Lookup<ConnectionHandleRemainsOf<T, L>, Ir> + Lookup<DatagramQueuesRemainsOf<T>, Irq>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, HList![Iq, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, List![Iq, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection:
         GetAt<ConnectionHandleStateOf<T, L>, Ic> + GetAt<DatagramQueuesRemainsOf<T>, Ik>,
 {

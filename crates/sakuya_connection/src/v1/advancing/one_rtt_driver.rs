@@ -1,88 +1,72 @@
 //! Install the application data keys as the handshake completes.
 
-use frunk_core::{HList, hlist_pat};
 use kasen_handshake::schedule::{OneRttReceiveTrafficSecret, OneRttSendTrafficSecret};
 use nitori_crypto::AeadAlgorithm;
-use nitori_driver::need::{Cap, Clock, Mut, Plus, Pos, Ref, View};
-use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
+use sakuya_wire_v1::{
+    encryption_level::EncryptionLevel, parameters::ParametersOf, role::Role,
+    transport_parameters::TransportParameterSpace,
+};
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
+    error::ConnectionErrorsOf,
+    share::LogicalPathKeys,
+    start::PartStarts,
     v1::{
         Choices, EventsOf,
-        component_events::{KeysInstalled, level::OneRtt},
-        events::{ConnectionEventSink, ConnectionEvents, KeyChange},
-        keys::{OneRttKeys, PacketProtectionBackend},
-        send_planning::core_driver::SendKeysChanged,
-        state_choices::StateMakerChoices,
+        events::{ConnectionEvents, KeyChange},
     },
 };
 
-type OneRttState<T> = Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>;
-type Backend<T> = Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>;
-type Events<T, P> = Mut<ConnectionEventSink<EventsOf<T, P>>>;
-type Time<T> = Clock<<T as ConnectionChoices>::Clock>;
+use super::phases::HandshakeInputs;
 
-type DerivedSend<T, P> = HList![OneRttState<T>, Backend<T>, Events<T, P>, Time<T>];
-type DerivedReceive<T, P> = HList![OneRttState<T>, Events<T, P>, Time<T>];
-
-pub(super) type InstallOneRttSend<T, P> = Plus<
-    HList![
-        DerivedSend<T, P>,
-        Cap<KeysInstalled<OneRtt>>,
-        Cap<SendKeysChanged>,
-    ],
->;
-
-pub(super) type InstallOneRttReceive<T, P> = Plus<
-    HList![
-        DerivedReceive<T, P>,
-        Cap<KeysInstalled<OneRtt>>,
-    ],
->;
-
-pub(super) fn install_one_rtt_send<T, P, I>(
-    mut needs: View<'_, InstallOneRttSend<T, P>, I>,
+pub(super) fn install_one_rtt_send<T, P>(
+    phases: &mut impl HandshakeInputs<T, P>,
     aead: AeadAlgorithm,
     secret: OneRttSendTrafficSecret,
 ) where
     T: Choices,
-    P: 'static,
+    P: LogicalPathKeys
+        + ConnectionErrorsOf
+        + PartStarts<T, P>
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
     EventsOf<T, P>: 'static,
-    I: Pos,
 {
-    {
-        let hlist_pat![keys, backend, events, clock] = needs.take::<DerivedSend<T, P>, _>();
-        let _ = keys.install_send(backend.0.clone(), aead, secret.0);
-        if let Some(events) = events.active() {
+    phases.with_application_keys(|fields| {
+        let _ = fields
+            .keys
+            .install_send(fields.backend.0.clone(), aead, secret.0);
+        if let Some(events) = fields.events.active() {
             events.key_updated(
-                clock.now(),
+                fields.clock.now(),
                 KeyChange::new(EncryptionLevel::OneRtt, Role::Server),
             );
         }
-    }
-    needs.take::<Cap<KeysInstalled<OneRtt>>, _>().fire(());
-    needs.take::<Cap<SendKeysChanged>, _>().fire(());
+    });
+    phases.notify_application_keys();
+    phases.notify_send_keys();
 }
 
-pub(super) fn install_one_rtt_receive<T, P, I>(
-    mut needs: View<'_, InstallOneRttReceive<T, P>, I>,
+pub(super) fn install_one_rtt_receive<T, P>(
+    phases: &mut impl HandshakeInputs<T, P>,
     secret: OneRttReceiveTrafficSecret,
 ) where
     T: Choices,
-    P: 'static,
+    P: LogicalPathKeys
+        + ConnectionErrorsOf
+        + PartStarts<T, P>
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
     EventsOf<T, P>: 'static,
-    I: Pos,
 {
-    {
-        let hlist_pat![keys, events, clock] = needs.take::<DerivedReceive<T, P>, _>();
-        let _ = keys.install_receive(secret.0);
-        if let Some(events) = events.active() {
+    phases.with_application_keys(|fields| {
+        let _ = fields.keys.install_receive(secret.0);
+        if let Some(events) = fields.events.active() {
             events.key_updated(
-                clock.now(),
+                fields.clock.now(),
                 KeyChange::new(EncryptionLevel::OneRtt, Role::Client),
             );
         }
-    }
-    needs.take::<Cap<KeysInstalled<OneRtt>>, _>().fire(());
+    });
+    phases.notify_application_keys();
 }

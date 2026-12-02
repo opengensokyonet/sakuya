@@ -29,15 +29,14 @@
 
 use crate::v1::common_choices::CommonSide;
 use bytes::{Buf, Bytes};
-use frunk_core::hlist_pat;
 use kasen_handshake::engine::CryptoLevel;
+use nitori_hetero::list::{List, Lookup, list_pat};
 use nitori_io::SplitTo;
 use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 use sakuya_stream_v1::connection::{
     ApplicationImmediateClose, CloseReason, ImmediateClose, TransportImmediateClose,
 };
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{HList, Selector};
 use sakuya_wire_v1::parameters::ParametersOf;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -244,9 +243,9 @@ impl<
 where
     L: LineagePartList<T>,
     L: ParametersOf<TransportParameterSpace> + ConnectionErrorsOf + FeedbackSummariesOf,
-    TransportParameterSlots<L>: Selector<Option<MaxAckDelay>, Ima>
-        + Selector<Option<AckDelayExponent>, Ide>
-        + Selector<Option<MaxUdpPayloadSize>, Ipp>,
+    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, Ima>
+        + Lookup<Option<AckDelayExponent>, Ide>
+        + Lookup<Option<MaxUdpPayloadSize>, Ipp>,
     S: 'static,
     Ls: Clone + 'static,
     RecoveryFactoryOf<T, L>: RecoveryFactory<T::Link>
@@ -268,12 +267,12 @@ where
         LineageFeedback<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkClone<T::Link>], Ile>,
+        TakeEach<'s, List![LinkClone<T::Link>], Ile>,
     for<'x> <NodeData<T, L, layer::Recovery> as FlatMut<'x>>::Out:
         TakeEach<'x, AckRecoveryTakes<T, L, S, Ls>, Ik>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
     for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out:
-        Selector<&'a CongestionPartOf<T, L>, Jx> + Selector<&'a RttOf<T, L>, Jr>,
+        Lookup<&'a CongestionPartOf<T, L>, Jx> + Lookup<&'a RttOf<T, L>, Jr>,
     for<'v> <L as LineageLists<'v, T>>::LogicalPath: GetAt<CryptoReceiver<CryptoReceiveBufferOf<T>>, Ic>
         + GetAt<CryptoSender<CryptoSendBufferOf<T>>, Ics>
         + LineageConnectionIdEvents<T, L, Icid>
@@ -281,15 +280,15 @@ where
         + GetAt<HandshakeConfirmation, Ih>
         + GetAt<<T::Side as Side>::Own, Iw>
         + ReadEach<LinkPathRoleReads<T, L>, Iv>,
-    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out: TakeEach<'s, HList![PendingPathResponse], Ipr>
-        + TakeEach<'s, HList![PathValidationOf<T>], Ipv>,
+    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out: TakeEach<'s, List![PendingPathResponse], Ipr>
+        + TakeEach<'s, List![PathValidationOf<T>], Ipv>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![AntiAmplification, LinkFacts], Ian>,
+        TakeEach<'s, List![AntiAmplification, LinkFacts], Ian>,
     for<'s> NodeData<T, L, layer::Recovery>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::Recovery> as FlatMut<'s>>::Out: GetAt<RttOf<T, L>, Irt>,
     for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkPathRole<InstantOf<T>>], Il>,
+        TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Il>,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
     StreamsOf<T, L>: StreamSet<
@@ -303,7 +302,7 @@ where
         GetAt<SendStrategyPublisher<PublisherOf<T, L>>, Ii>,
     L: EstablishedSourceComponentsOf<T, L>,
     for<'s> NodeData<T, L, layer::Established>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::Established> as FlatMut<'s>>::Out: TakeEach<'s, HList![StreamsOf<T, L>], Is>
+    for<'s> <NodeData<T, L, layer::Established> as FlatMut<'s>>::Out: TakeEach<'s, List![StreamsOf<T, L>], Is>
         + TakeEach<'s, EstablishedSourceComponentsOfParts<T, L>, Ies>,
 {
     fn dispatch<'v, B: CallBundle>(
@@ -347,8 +346,8 @@ where
                     unreachable!("a logical path's lend carries its key")
                 };
                 let mut challenged = Vec::new();
-                others.each_link_path::<HList![PendingPathResponse], Ipr>(
-                    |key, hlist_pat![mut pending]| {
+                others.each_link_path::<List![PendingPathResponse], Ipr>(
+                    |key, list_pat![mut pending]| {
                         let NodeKey::LinkPath(each, link) = key else {
                             return;
                         };
@@ -386,7 +385,7 @@ where
                 .context(error::NewConnectionIdSnafu)
             }
             FrameRun::RetireConnectionId(frame) => {
-                let hlist_pat![peer, thresholds, idle] =
+                let list_pat![peer, thresholds, idle] =
                     (*lineage).read_each::<LinkPathRoleReads<T, L>, Iv>();
                 let pto = current_probe_timeout::<T, L, B, Ima, Irt>(peer, thresholds, others)
                     // with no recovery layer, the last one the idle timeout took
@@ -532,9 +531,9 @@ where
         + GetAt<SendStrategyPublisher<PublisherOf<T, L>>, Ii>,
     for<'s> NodeData<T, L, layer::Established>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::Established> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![StreamsOf<T, L>], Is>,
+        TakeEach<'s, List![StreamsOf<T, L>], Is>,
 {
-    let Some(hlist_pat![mut streams]) = others.borrow_established::<HList![StreamsOf<T, L>], Is>()
+    let Some(list_pat![mut streams]) = others.borrow_established::<List![StreamsOf<T, L>], Is>()
     else {
         if lineage
             .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>()
@@ -585,15 +584,15 @@ pub(super) fn drain_link_paths<'v, T, L, B, Iv, Ima, Irt, Il>(
     T: Choices,
     L: LineagePartList<T> + ParametersOf<TransportParameterSpace>,
     B: CallBundle,
-    TransportParameterSlots<L>: Selector<Option<MaxAckDelay>, Ima>,
+    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, Ima>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: ReadEach<LinkPathRoleReads<T, L>, Iv>,
     for<'s> NodeData<T, L, layer::Recovery>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::Recovery> as FlatMut<'s>>::Out: GetAt<RttOf<T, L>, Irt>,
     for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkPathRole<InstantOf<T>>], Il>,
+        TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Il>,
 {
-    let hlist_pat![peer, thresholds, idle] = (*lineage).read_each::<LinkPathRoleReads<T, L>, Iv>();
+    let list_pat![peer, thresholds, idle] = (*lineage).read_each::<LinkPathRoleReads<T, L>, Iv>();
     let pto = current_probe_timeout::<T, L, B, Ima, Irt>(peer, thresholds, others)
         // with no recovery layer, the last one the idle timeout took
         .unwrap_or_else(|| idle.probe_timeout());
@@ -616,10 +615,10 @@ pub(super) fn drain_each_link_path<T, L, B, Il>(
     B: CallBundle,
     for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkPathRole<InstantOf<T>>], Il>,
+        TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Il>,
 {
     let mut drained = Vec::new();
-    others.each_link_path::<HList![LinkPathRole<InstantOf<T>>], Il>(|key, hlist_pat![mut role]| {
+    others.each_link_path::<List![LinkPathRole<InstantOf<T>>], Il>(|key, list_pat![mut role]| {
         if let Some(changed) = role.drain(end) {
             drained.push((key.clone(), changed));
         }
@@ -644,7 +643,8 @@ pub(super) fn crypto_level<R>(level: EncryptionLevel) -> Result<CryptoLevel, Con
 
 #[doc(hidden)]
 pub mod core_driver;
-pub(super) mod frames_driver;
+#[doc(hidden)]
+pub mod frames_driver;
 #[doc(hidden)]
 pub mod path_driver;
 
@@ -702,7 +702,7 @@ fn duplicate_initial_crypto<T, L, B, S, Ls, If, Ik, Jx, Jr, Ics>(
         TakeEach<'x, AckRecoveryTakes<T, L, S, Ls>, Ik>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
     for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out:
-        Selector<&'a CongestionPartOf<T, L>, Jx> + Selector<&'a RttOf<T, L>, Jr>,
+        Lookup<&'a CongestionPartOf<T, L>, Jx> + Lookup<&'a RttOf<T, L>, Jr>,
 {
     let NodeKey::LogicalPath(path) = others.here().clone() else {
         unreachable!("a logical path's lend carries its key")
@@ -721,7 +721,7 @@ fn duplicate_initial_crypto<T, L, B, S, Ls, If, Ik, Jx, Jr, Ics>(
     let answered = others.with_recovery_at::<AckRecoveryTakes<T, L, S, Ls>, Ik, _>(
         &path,
         &link,
-        |hlist_pat![_, mut part, _, _, _, _, _], rest| {
+        |list_pat![_, mut part, _, _, _, _, _], rest| {
             lend_congestion::<T, L, B, Jx, Jr, _>(&mut *factory, &mut *part, rest, |mut access| {
                 access.on_duplicate_initial_crypto()
             })
@@ -770,16 +770,16 @@ fn receive_path_response<T, L, B, Ipv, Ian>(
     B: CallBundle,
     for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![PathValidationOf<T>], Ipv>,
+        TakeEach<'s, List![PathValidationOf<T>], Ipv>,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![AntiAmplification, LinkFacts], Ian>,
+        TakeEach<'s, List![AntiAmplification, LinkFacts], Ian>,
 {
     let NodeKey::LogicalPath(path) = others.here().clone() else {
         unreachable!("a logical path's lend carries its key")
     };
     let mut validated = None;
-    others.each_link_path::<HList![PathValidationOf<T>], Ipv>(|key, hlist_pat![mut validation]| {
+    others.each_link_path::<List![PathValidationOf<T>], Ipv>(|key, list_pat![mut validation]| {
         let NodeKey::LinkPath(each, link) = key else {
             return;
         };
@@ -800,8 +800,8 @@ fn receive_path_response<T, L, B, Ipv, Ian>(
         others.publish_at(&key, Happened::<PathChallengePendingChanged>::new());
     }
     let lifted = others
-        .link_entry::<HList![AntiAmplification, LinkFacts], Ian>(&link)
-        .is_some_and(|hlist_pat![mut limit, mut facts]| {
+        .link_entry::<List![AntiAmplification, LinkFacts], Ian>(&link)
+        .is_some_and(|list_pat![mut limit, mut facts]| {
             let lifted = facts.validation == AddressValidation::NotValidated;
             if lifted {
                 facts.validation = AddressValidation::Validated;

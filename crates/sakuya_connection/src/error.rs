@@ -14,16 +14,17 @@
 //! a sum over the joined list of the parameter types of all the parts,
 //! which [`TransportParameterValueErrorsOf`] takes apart by the length of
 //! each part's list.
-use core::ops::Add;
-
+use nitori_hetero::{
+    list::{FullList, NonEmpty, for_list_shapes},
+    sum::{Sum, Sum0},
+};
+use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{CNil, Coproduct, HCons, HNil, PartsError};
+use sakuya_wire::parts::PartsError;
 use sakuya_wire_v1::parameters::{KeyedParameter, ParameterList, ParametersOf, ParametersPart};
 use sakuya_wire_v1::transport_parameters::{
-    TransportParameterList, TransportParameterSpace, TransportParameterValueErrors,
+    TransportParameterSpace, TransportParameterValueErrors,
 };
-
-use sakuya_stream_sets::resets::StreamResetsOf;
 
 /// The error a part finds in a connection: the failures of its own frames,
 /// components and calls.
@@ -42,24 +43,35 @@ pub trait ConnectionErrorPart<L> {
 /// ([`ConnectionErrorPart::ConnectionError`] for `Full`) in the order of
 /// the parts.
 ///
-/// It is implemented for `HNil` and for `HCons<P, Ps>` of a part `P` and a
-/// list of parts `Ps`.
+/// It is implemented for canonical lists of parts.
 pub trait ConnectionErrorsIn<Full> {
-    /// The sum: a `Coproduct` that ends in `CNil`.
-    type ConnectionErrors;
+    /// The canonical sum.
+    type ConnectionErrors: Sum;
 }
 
-impl<Full> ConnectionErrorsIn<Full> for HNil {
-    type ConnectionErrors = CNil;
+type First<L> = <L as NonEmpty>::Head;
+type Rest<L> = <L as NonEmpty>::Tail;
+
+macro_rules! connection_errors {
+    (empty $empty:path) => {
+        impl<Full> ConnectionErrorsIn<Full> for $empty {
+            type ConnectionErrors = Sum0;
+        }
+    };
+    (segment $krate:ident::list::$shape:ident; $r:ident $tail:ident; $(($ty:ident $value:ident))+) => {
+        impl<Full, $($ty,)+ $r: FullList> ConnectionErrorsIn<Full> for $krate::list::$shape<$($ty,)+ $r>
+        where
+            Self: NonEmpty<Head: ConnectionErrorPart<Full>, Tail: ConnectionErrorsIn<Full>>,
+        {
+            type ConnectionErrors =
+                <<Rest<Self> as ConnectionErrorsIn<Full>>::ConnectionErrors as Sum>::Prepended<
+                    <First<Self> as ConnectionErrorPart<Full>>::ConnectionError,
+                >;
+        }
+    };
 }
 
-impl<Full, P, Ps> ConnectionErrorsIn<Full> for HCons<P, Ps>
-where
-    P: ConnectionErrorPart<Full>,
-    Ps: ConnectionErrorsIn<Full>,
-{
-    type ConnectionErrors = Coproduct<P::ConnectionError, Ps::ConnectionErrors>;
-}
+for_list_shapes!(connection_errors);
 
 /// The errors of a composition's list of parts: the sum of the errors of
 /// its parts ([`ConnectionErrorsIn`] of the list itself).
@@ -67,8 +79,8 @@ where
 /// The errors depend on how the list resets streams, which it also has
 /// ([`StreamResetsOf`]).
 pub trait ConnectionErrorsOf: StreamResetsOf {
-    /// The sum: a `Coproduct` that ends in `CNil`.
-    type ConnectionErrors;
+    /// The canonical sum.
+    type ConnectionErrors: Sum;
 }
 
 impl<L: ConnectionErrorsIn<L> + StreamResetsOf> ConnectionErrorsOf for L {
@@ -84,7 +96,7 @@ pub type ConnectionErrorOf<L> = PartsError<<L as ConnectionErrorsOf>::Connection
 /// list, and `L` the whole list of parts.
 ///
 /// It is implemented by the marker type of each part that defines
-/// transport parameters; every part has it for `CNil`, the sum of a part
+/// transport parameters; every part has it for `Sum0`, the sum of a part
 /// without them. Only a value that breaks a rule of its type goes to the
 /// part that defines the type; a failure of the encoding as a whole, such
 /// as a parameter that appears twice, is an error of version 1, which
@@ -95,8 +107,8 @@ pub trait TransportParameterValueErrorPart<C, L>: ConnectionErrorPart<L> {
     fn value_error(id: VarInt, source: PartsError<C>) -> Self::ConnectionError;
 }
 
-impl<L, P: ConnectionErrorPart<L>> TransportParameterValueErrorPart<CNil, L> for P {
-    fn value_error(_: VarInt, source: PartsError<CNil>) -> P::ConnectionError {
+impl<L, P: ConnectionErrorPart<L>> TransportParameterValueErrorPart<Sum0, L> for P {
+    fn value_error(_: VarInt, source: PartsError<Sum0>) -> P::ConnectionError {
         match source.0 {}
     }
 }
@@ -106,8 +118,7 @@ impl<L, P: ConnectionErrorPart<L>> TransportParameterValueErrorPart<CNil, L> for
 /// by the part whose type claims the parameter
 /// ([`TransportParameterValueErrorPart`]).
 ///
-/// It is implemented for `HNil` and for `HCons<P, Ps>` of a part `P` and a
-/// list of parts `Ps`.
+/// It is implemented for canonical lists of parts.
 pub trait TransportParameterValueErrorsIn<Full>:
     ConnectionErrorsIn<Full> + ParametersOf<TransportParameterSpace>
 {
@@ -121,35 +132,49 @@ pub trait TransportParameterValueErrorsIn<Full>:
     ) -> <Self as ConnectionErrorsIn<Full>>::ConnectionErrors;
 }
 
-impl<Full> TransportParameterValueErrorsIn<Full> for HNil {
-    fn value_error(_: VarInt, source: CNil) -> CNil {
-        match source {}
-    }
+type PartParameters<L> = <First<L> as ParametersPart<TransportParameterSpace>>::Parameters;
+type RemainingConnectionErrors<Full, L> = <Rest<L> as ConnectionErrorsIn<Full>>::ConnectionErrors;
+
+macro_rules! transport_parameter_value_errors {
+    (empty $empty:path) => {
+        impl<Full> TransportParameterValueErrorsIn<Full> for $empty {
+            fn value_error(_: VarInt, source: Sum0) -> Sum0 {
+                match source {}
+            }
+        }
+    };
+    (segment $krate:ident::list::$shape:ident; $r:ident $tail:ident; $(($ty:ident $value:ident))+) => {
+        impl<Full, $($ty,)+ $r: FullList> TransportParameterValueErrorsIn<Full>
+            for $krate::list::$shape<$($ty,)+ $r>
+        where
+            Self: NonEmpty<
+                    Head: ParametersPart<TransportParameterSpace>,
+                    Tail: TransportParameterValueErrorsIn<Full>,
+                > + ParametersOf<TransportParameterSpace>,
+            First<Self>: TransportParameterValueErrorPart<ValueErrorsOfPart<First<Self>>, Full>,
+            PartParameters<Self>: ValueErrorsBefore<
+                TransportParameterValueErrors<Rest<Self>>,
+                Joined = TransportParameterValueErrors<Self>,
+            >,
+        {
+            fn value_error(
+                id: VarInt,
+                source: TransportParameterValueErrors<Self>,
+            ) -> Self::ConnectionErrors {
+                match PartParameters::<Self>::split(source) {
+                    Ok(own) => RemainingConnectionErrors::<Full, Self>::inject_head(
+                        First::<Self>::value_error(id, PartsError(own)),
+                    ),
+                    Err(rest) => <Rest<Self> as TransportParameterValueErrorsIn<Full>>::value_error(
+                        id, rest,
+                    ).inject_tail(),
+                }
+            }
+        }
+    };
 }
 
-impl<Full, P, Ps> TransportParameterValueErrorsIn<Full> for HCons<P, Ps>
-where
-    P: ParametersPart<TransportParameterSpace>
-        + TransportParameterValueErrorPart<ValueErrorsOfPart<P>, Full>,
-    Ps: TransportParameterValueErrorsIn<Full>,
-    P::Parameters: Add<TransportParameterList<Ps>>
-        + ValueErrorsBefore<
-            TransportParameterValueErrors<Ps>,
-            Joined = TransportParameterValueErrors<Self>,
-        >,
-    <P::Parameters as Add<TransportParameterList<Ps>>>::Output:
-        ParameterList<TransportParameterSpace>,
-{
-    fn value_error(
-        id: VarInt,
-        source: TransportParameterValueErrors<Self>,
-    ) -> <Self as ConnectionErrorsIn<Full>>::ConnectionErrors {
-        match P::Parameters::split(source) {
-            Ok(own) => Coproduct::Inl(P::value_error(id, PartsError(own))),
-            Err(rest) => Coproduct::Inr(Ps::value_error(id, rest)),
-        }
-    }
-}
+for_list_shapes!(transport_parameter_value_errors);
 
 /// The errors of a composition's list of parts for a failure of the value
 /// of a transport parameter ([`TransportParameterValueErrorsIn`] of the
@@ -189,32 +214,50 @@ type ValueErrorsOfPart<P> =
 /// lists of the parts are joined.
 pub(crate) trait ValueErrorsBefore<Rest>: ParameterList<TransportParameterSpace> {
     /// The failures of this list, then `Rest`.
-    type Joined;
+    type Joined: Sum;
 
     /// The failure of this list that `joined` is, or the failure of the
     /// types after it.
     fn split(joined: Self::Joined) -> Result<Self::ValueErrors, Rest>;
 }
 
-impl<Rest> ValueErrorsBefore<Rest> for HNil {
-    type Joined = Rest;
+type FirstValueError<L> = <First<L> as KeyedParameter>::ValueError;
+type RemainingValueErrors<L> = <Rest<L> as ParameterList<TransportParameterSpace>>::ValueErrors;
+type RemainingJoined<L, S> = <Rest<L> as ValueErrorsBefore<S>>::Joined;
 
-    fn split(joined: Rest) -> Result<CNil, Rest> {
-        Err(joined)
-    }
-}
+macro_rules! value_errors_before {
+    (empty $empty:path) => {
+        impl<S: Sum> ValueErrorsBefore<S> for $empty {
+            type Joined = S;
 
-impl<H, T, Rest> ValueErrorsBefore<Rest> for HCons<H, T>
-where
-    H: KeyedParameter<Space = TransportParameterSpace>,
-    T: ValueErrorsBefore<Rest>,
-{
-    type Joined = Coproduct<H::ValueError, T::Joined>;
-
-    fn split(joined: Self::Joined) -> Result<Self::ValueErrors, Rest> {
-        match joined {
-            Coproduct::Inl(error) => Ok(Coproduct::Inl(error)),
-            Coproduct::Inr(rest) => T::split(rest).map(Coproduct::Inr),
+            fn split(joined: S) -> Result<Sum0, S> {
+                Err(joined)
+            }
         }
-    }
+    };
+    (segment $krate:ident::list::$shape:ident; $r:ident $tail:ident; $(($ty:ident $value:ident))+) => {
+        impl<S, $($ty,)+ $r: FullList> ValueErrorsBefore<S> for $krate::list::$shape<$($ty,)+ $r>
+        where
+            Self: NonEmpty<
+                    Head: KeyedParameter<Space = TransportParameterSpace>,
+                    Tail: ValueErrorsBefore<S>,
+                >
+                + ParameterList<
+                    TransportParameterSpace,
+                    ValueErrors = <RemainingValueErrors<Self> as Sum>::Prepended<FirstValueError<Self>>,
+                >,
+            RemainingValueErrors<Self>: Sum,
+        {
+            type Joined = <RemainingJoined<Self, S> as Sum>::Prepended<FirstValueError<Self>>;
+
+            fn split(joined: Self::Joined) -> Result<Self::ValueErrors, S> {
+                match RemainingJoined::<Self, S>::split_head(joined) {
+                    Ok(error) => Ok(RemainingValueErrors::<Self>::inject_head(error)),
+                    Err(rest) => Rest::<Self>::split(rest).map(Sum::inject_tail),
+                }
+            }
+        }
+    };
 }
+
+for_list_shapes!(value_errors_before);

@@ -1,6 +1,5 @@
 //! The packet spaces' send journals at a logical path.
 
-use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
@@ -50,13 +49,20 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type BuildNeeds = HList![Ref<InitialKeys<T::Crypto>>, Ref<HandshakeKeys<T::Crypto>>];
+    type BuildNeeds = ::nitori_driver::nitori_hetero::List![
+        Ref<InitialKeys<T::Crypto>>,
+        Ref<HandshakeKeys<T::Crypto>>
+    ];
 
     fn build<I: Pos>(
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        hlist_pat![initial, handshake]: View<'_, Self::BuildNeeds, I>,
+        ::nitori_driver::nitori_hetero::list_pat![initial, handshake]: View<
+            '_,
+            Self::BuildNeeds,
+            I,
+        >,
     ) -> Self {
         Self(live_spaces(initial, handshake, |_| Default::default()))
     }

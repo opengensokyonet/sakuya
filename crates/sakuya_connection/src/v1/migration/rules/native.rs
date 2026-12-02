@@ -2,70 +2,80 @@
 
 mod concluded;
 mod processed;
+mod projections;
+pub use crate::v1::migration::driver::{ArrivalPath, check_address};
 pub use concluded::{ApplyValidation, apply_validation};
-pub use processed::{ApplyProcessedPacket, apply_processed_packet};
-
-use frunk_core::{HList, hlist_pat};
-use nitori_driver::{
-    need::{At, Members, Mut, OwnKey, Plus, PlusView, Pos, Ref, Requests, Under},
-    request::NodeRequest,
-    structure::KeyAddress,
+pub use processed::{
+    ApplyProcessedPacket, MigrationMember, MigrationRequests, RecoveryPath, RecoveryPaths,
+    apply_processed_packet,
 };
+pub use projections::CheckAddress;
+
+use nitori_driver::{need::RequestBox, request::NodeRequest, structure::KeyAddress};
 use sakuya_link::Link;
 
 use crate::{
     kind::{Connection, ConnectionRequest, LinkPathStart, LogicalPath, LogicalPathRequest},
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
-    v1::{Choices, Part, confirmation::HandshakeConfirmation, spaces::driver::PacketNumbers},
+    v1::{Choices, Part},
 };
 
 use super::{
     AddressValidation, AdmittedLinkPath, ConnectionId, ConnectionIdsOf, ConnectionMigrationOf,
     DisableActiveMigration, Gathered, InstantOf, LinkFacts, LinkIdOf, LinkPathMigrationOf,
-    LinkPathRole, LocalConnectionIdUsedByPeer, LocalOf, LocalTransportParameters, MigrationPolicy,
-    MigrationPolicyOf, PeerOf, Selector, admit_path,
+    LinkPathRole, LocalConnectionIdUsedByPeer, LocalOf, LocalTransportParameters, Lookup,
+    MigrationPolicy, MigrationPolicyOf, PeerOf, admit_path,
 };
 
-type Paths<T> = Under<
-    PacketNumbers,
-    HList![
-        OwnKey<LinkIdOf<T>>,
-        Ref<LinkPathRole<InstantOf<T>>>,
-        Ref<LinkPathMigrationOf<T>>,
-        Ref<LocalConnectionIdUsedByPeer>
-    ],
->;
-type Entries<T> = At<
-    HandshakeConfirmation,
-    Under<HandshakeConfirmation, HList![OwnKey<LinkIdOf<T>>, Ref<LinkFacts>]>,
->;
-type AdmissionFacts<T> = HList![
-    Paths<T>,
-    Entries<T>,
-    Ref<ConnectionIdsOf<T>>,
-    Ref<LocalTransportParameters<Part>>
-];
-type Admission<T> = HList![AdmissionFacts<T>, Mut<ConnectionMigrationOf<T>>];
+/// The migration facts of a link path and its matching logical link entry.
+#[doc(hidden)]
+pub struct MigrationPath<'a, T: Choices> {
+    pub link: &'a LinkIdOf<T>,
+    pub role: &'a LinkPathRole<InstantOf<T>>,
+    pub migration: &'a LinkPathMigrationOf<T>,
+    pub used: &'a LocalConnectionIdUsedByPeer,
+    pub entry: Option<&'a LinkFacts>,
+}
 
-/// The arrival path's peers, the link entries and the migration policy.
-pub type AdmitLinkPath<T> = Plus<Admission<T>>;
+impl<T: Choices> MigrationPath<'_, T> {
+    fn gathered(&self) -> Gathered<T> {
+        Gathered {
+            link: self.link.clone(),
+            role: *self.role,
+            since: self.migration.since(),
+            awaits: self.migration.awaits_validation(),
+            used: self.used.get(),
+            validation: self
+                .entry
+                .map_or(AddressValidation::NotValidated, |facts| facts.validation),
+            pto: None,
+        }
+    }
+}
+
+/// The logical path's admission fields. Paths are in child storage order.
+pub struct AdmitLinkPath<'a, T: Choices> {
+    pub paths: Vec<MigrationPath<'a, T>>,
+    pub ids: &'a ConnectionIdsOf<T>,
+    pub parameters: &'a LocalTransportParameters<Part>,
+    pub migration: &'a mut ConnectionMigrationOf<T>,
+}
 
 type Root<T, P> = Connection<T, P>;
-type QueueAdmission<T, P> = HList![
-    OwnKey<PathKey<P>>,
-    Requests<NodeRequest<Root<T, P>, Root<T, P>>>,
-    Requests<NodeRequest<Root<T, P>, LogicalPath<T, P>>>
-];
-type RequestAdmission<T, P> = HList![AdmitLinkPath<T>, QueueAdmission<T, P>];
 
-/// The policy and requests that admit and queue a new candidate link path.
-pub type RequestLinkPath<T, P> = Plus<RequestAdmission<T, P>>;
+/// The admission phase and the two queues of the same driver batch.
+pub struct RequestLinkPath<'a, T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 'static> {
+    pub admission: AdmitLinkPath<'a, T>,
+    pub path: PathKey<P>,
+    pub root_requests: RequestBox<'a, NodeRequest<Root<T, P>, Root<T, P>>>,
+    pub path_requests: RequestBox<'a, NodeRequest<Root<T, P>, LogicalPath<T, P>>>,
+}
 
 /// Queue the candidate and evictions once a packet opened on a new link.
 /// Resume after the driver settles these requests.
-pub fn request_link_path<T, P, D, I: Pos>(
-    mut needs: PlusView<'_, RequestAdmission<T, P>, I>,
+pub fn request_link_path<T, P, D>(
+    fields: RequestLinkPath<'_, T, P>,
     link: T::Link,
     destination: ConnectionId,
     now: InstantOf<T>,
@@ -74,17 +84,17 @@ where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
-    crate::v1::parameters::PartSlots<Part>: Selector<Option<DisableActiveMigration>, D>,
+    crate::v1::parameters::PartSlots<Part>: Lookup<Option<DisableActiveMigration>, D>,
 {
-    let Some(admitted) = admit_link_path::<T, D, _>(
-        needs.take::<AdmitLinkPath<T>, _>(),
-        link.id(),
-        destination,
-        now,
-    ) else {
+    let RequestLinkPath {
+        admission,
+        path,
+        root_requests,
+        path_requests,
+    } = fields;
+    let Some(admitted) = admit_link_path::<T, D>(admission, link.id(), destination, now) else {
         return false;
     };
-    let hlist_pat![path, root_requests, path_requests] = needs.take::<QueueAdmission<T, P>, _>();
     let root = KeyAddress::<Root<T, P>, Root<T, P>>::here();
     let at = KeyAddress::<Root<T, P>, Root<T, P>>::child::<LogicalPath<T, P>, _>(path.clone());
     root_requests.push(NodeRequest::new(
@@ -109,8 +119,8 @@ where
 }
 
 /// Ask the policy about a new link after a packet on it has authenticated.
-pub fn admit_link_path<T, D, I: Pos>(
-    mut needs: PlusView<'_, Admission<T>, I>,
+pub fn admit_link_path<T, D>(
+    fields: AdmitLinkPath<'_, T>,
     link: &LinkIdOf<T>,
     destination: ConnectionId,
     now: InstantOf<T>,
@@ -118,41 +128,21 @@ pub fn admit_link_path<T, D, I: Pos>(
 where
     T: Choices,
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
-    crate::v1::parameters::PartSlots<Part>: Selector<Option<DisableActiveMigration>, D>,
+    crate::v1::parameters::PartSlots<Part>: Lookup<Option<DisableActiveMigration>, D>,
 {
-    let (gathered, zero_length, disabled) = {
-        let hlist_pat![paths, entries, ids, parameters] = needs.take::<AdmissionFacts<T>, _>();
-        let gathered: Vec<_> = paths
-            .iter()
-            .map(|(_, hlist_pat![link, role, migration, used])| {
-                let validation = entries
-                    .iter()
-                    .find(|(_, hlist_pat![over, _])| over == link)
-                    .map_or(
-                        AddressValidation::NotValidated,
-                        |(_, hlist_pat![_, facts])| facts.validation,
-                    );
-                Gathered::<T> {
-                    link: link.clone(),
-                    role: **role,
-                    since: migration.since(),
-                    awaits: migration.awaits_validation(),
-                    used: used.get(),
-                    validation,
-                    pto: None,
-                }
-            })
-            .collect();
-        (
-            gathered,
-            ids.local() == ConnectionId::EMPTY,
-            parameters.sent().is_some_and(|slots| {
-                Selector::<Option<DisableActiveMigration>, D>::get(slots).is_some()
-            }),
-        )
-    };
+    let AdmitLinkPath {
+        paths,
+        ids,
+        parameters,
+        migration,
+    } = fields;
+    let gathered: Vec<_> = paths.iter().map(MigrationPath::gathered).collect();
+    let zero_length = ids.local() == ConnectionId::EMPTY;
+    let disabled = parameters
+        .sent()
+        .is_some_and(|slots| Lookup::<Option<DisableActiveMigration>, D>::get(slots).is_some());
     admit_path::<T>(
-        needs.take::<Mut<ConnectionMigrationOf<T>>, _>(),
+        migration,
         &gathered,
         link,
         destination,

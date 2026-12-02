@@ -21,7 +21,7 @@ use crate::{
 };
 use either::Either;
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
-use sakuya_wire::parts::{Coproduct, PartsError};
+use sakuya_wire::parts::{PartsError, Sum1};
 
 #[test]
 fn type_bits() {
@@ -146,7 +146,7 @@ fn data_ending_beyond_2_62_is_rejected() {
         assert!(
             matches!(
                 error,
-                ReadFrameError::Fields { source: PartsError(Coproduct::Inl(ReadFieldsError::Stream {
+                ReadFrameError::Fields { source: PartsError(Sum1::V0(ReadFieldsError::Stream {
                     source: ReadStreamFrameError::DataEnd {
                         source
                     },

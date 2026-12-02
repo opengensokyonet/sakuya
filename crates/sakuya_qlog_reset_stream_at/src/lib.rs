@@ -53,7 +53,7 @@ mod tests {
 
     use super::*;
     use sakuya_qlog_v1::{QlogParts, json::object};
-    use sakuya_wire::parts::HList;
+    use sakuya_wire::parts::List;
     use sakuya_wire_v1::frame::set::Frames;
 
     /// The frames in `bytes`, written as a `frames` array.
@@ -61,11 +61,11 @@ mod tests {
         let mut buf = Vec::new();
         object(&mut buf, |o| {
             o.array("frames", |a| {
-                for run in Frames::new(bytes, PhantomData::<HList![P::Connection]>) {
+                for run in Frames::new(bytes, PhantomData::<List![P::Connection]>) {
                     let Ok(run) = run else {
                         panic!("the test bytes do not read");
                     };
-                    <HList![P] as QlogParts>::write_run(&run, a);
+                    <List![P] as QlogParts>::write_run(&run, a);
                 }
             });
         });

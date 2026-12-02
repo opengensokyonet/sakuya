@@ -1,9 +1,7 @@
-//! Report and park the results of receiving one packet.
+//! Apply the result of a received packet to the logical path.
 
 use std::sync::Arc;
 
-use frunk_core::HList;
-use nitori_driver::need::{Cap, Mut, Plus, PlusView, Pos, Ref};
 use sakuya_link::Link;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
@@ -14,28 +12,32 @@ use crate::{
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, EventsOf,
-        close::{
-            CloseReasonRecord, LocalCloseCause,
-            roles_driver::{BeginClosing, begin_closing},
-        },
-        component_events::CloseReasonWritten,
-        events::{ConnectionEventSink, ConnectionEvents, PacketEvents},
-        receive::{DropReason, OpenedPacket, PacketOutcome},
+        Choices, CloseCauseOf,
+        close::LocalCloseCause,
+        receive::{DropReason, OpenedPacket, PacketOutcome, ReceivedPacket},
     },
 };
 
-use super::{HeldInput, PathInput};
-
-type Record<T, P> = CloseReasonRecord<CloseCauseOf<T, P>>;
-type Sink<T, P> = Mut<ConnectionEventSink<EventsOf<T, P>>>;
 type ArrivalLink<T> = <T as ConnectionChoices>::Link;
-type ReceiveResult<T, P> =
-    Result<PacketOutcome<<ArrivalLink<T> as Link>::Payload, ArrivalLink<T>>, ConnectionErrorOf<P>>;
-type Finish<T, P> = HList![Mut<PathInput<T>>, Sink<T, P>, Ref<Record<T, P>>, Mut<Record<T, P>>, Cap<CloseReasonWritten>, BeginClosing<T, P>];
 
-/// The input queue, connection's event sink and close state.
-pub type FinishReceive<T, P> = Plus<Finish<T, P>>;
+pub(super) type ReceiveResult<T, P> =
+    Result<PacketOutcome<<ArrivalLink<T> as Link>::Payload, ArrivalLink<T>>, ConnectionErrorOf<P>>;
+
+/// The queue, event sink and separate close phases used to finish a receive.
+#[doc(hidden)]
+pub trait ReceiveOutcomePhases<T, P>
+where
+    T: Choices,
+    P: ConnectionErrorsOf,
+{
+    fn receive_is_closing(&mut self) -> bool;
+    fn report_drop(&mut self, at: InstantOf<T>, level: EncryptionLevel, reason: &DropReason);
+    fn hold_packet(&mut self, packet: ReceivedPacket<<T::Link as Link>::Payload, T::Link>);
+    fn write_receive_close(&mut self, reason: CloseReason<CloseCauseOf<T, P>>) -> bool;
+    fn notify_receive_close(&mut self);
+    fn begin_receive_close(&mut self);
+    fn stop_input(&mut self);
+}
 
 /// What a datagram's receiving call does after settling one packet.
 #[allow(clippy::large_enum_variant)] // the opened packet keeps ownership in the call
@@ -55,8 +57,8 @@ pub enum ReceiveProgress<L: Link> {
 
 /// Keep packets waiting for keys, report drops, and put the connection
 /// into closing immediately after an error.
-pub fn finish_receive<T, P, I: Pos>(
-    mut needs: PlusView<'_, Finish<T, P>, I>,
+pub fn finish_receive<T, P>(
+    phases: &mut impl ReceiveOutcomePhases<T, P>,
     outcome: ReceiveResult<T, P>,
     level: EncryptionLevel,
     at: InstantOf<T>,
@@ -65,36 +67,27 @@ pub fn finish_receive<T, P, I: Pos>(
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
-    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
 {
     let outcome = match outcome {
         Err(error) => {
-            close_for_receive::<T, P, I>(
-                needs,
+            close_for_receive::<T, P>(
+                phases,
                 CloseReason::Local(Arc::new(LocalCloseCause::Connection(error))),
             );
             return ReceiveProgress::Stop;
         }
-        Ok(PacketOutcome::AwaitingLinkPath(_))
-            if !may_build || needs.take::<Ref<Record<T, P>>, _>().is_written() =>
-        {
+        Ok(PacketOutcome::AwaitingLinkPath(_)) if !may_build || phases.receive_is_closing() => {
             PacketOutcome::Dropped(DropReason::NoLinkPath)
         }
         Ok(outcome) => outcome,
     };
     match outcome {
         PacketOutcome::Dropped(reason) => {
-            if <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED
-                && let Some(events) = needs.take::<Sink<T, P>, _>().active::<InstantOf<T>>()
-            {
-                events.packet_dropped(at, Some(level), &reason);
-            }
+            phases.report_drop(at, level, &reason);
             ReceiveProgress::Next
         }
         PacketOutcome::Held(packet) => {
-            needs
-                .take::<Mut<PathInput<T>>, _>()
-                .hold(HeldInput::Packet(packet));
+            phases.hold_packet(packet);
             ReceiveProgress::Next
         }
         PacketOutcome::Closing => ReceiveProgress::Next,
@@ -108,21 +101,36 @@ where
     }
 }
 
-pub(super) fn close_for_receive<T, P, I: Pos>(
-    mut needs: PlusView<'_, Finish<T, P>, I>,
+pub(super) fn close_for_receive<T, P>(
+    phases: &mut impl ReceiveOutcomePhases<T, P>,
     reason: CloseReason<CloseCauseOf<T, P>>,
 ) where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
-    EventsOf<T, P>: 'static,
 {
-    if needs
-        .take::<Mut<Record<T, P>>, _>()
-        .record(reason)
-        .is_some()
-    {
-        needs.take::<Cap<CloseReasonWritten>, _>().fire(());
-        begin_closing::<T, P, _>(needs.take::<BeginClosing<T, P>, _>());
+    if phases.write_receive_close(reason) {
+        phases.notify_receive_close();
+        phases.begin_receive_close();
     }
-    needs.take::<Mut<PathInput<T>>, _>().use_up();
+    phases.stop_input();
+}
+
+/// Report a dropped packet to its connection sink, if packet events are active.
+#[doc(hidden)]
+#[cfg(feature = "test-util")]
+pub fn report_receive_drop<T, P>(
+    sink: &mut crate::v1::events::ConnectionEventSink<crate::v1::EventsOf<T, P>>,
+    at: InstantOf<T>,
+    level: EncryptionLevel,
+    reason: &DropReason,
+) where
+    T: Choices,
+    crate::v1::EventsOf<T, P>: crate::v1::events::PacketEvents<InstantOf<T>, P>,
+{
+    use crate::v1::events::ConnectionEvents;
+    if <crate::v1::EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED
+        && let Some(events) = sink.active::<InstantOf<T>>()
+    {
+        events.packet_dropped(at, Some(level), reason);
+    }
 }

@@ -3,7 +3,7 @@
 use alloc::sync::Arc;
 use core::{fmt, num::NonZeroUsize};
 
-use frunk_core::coproduct::CoprodInjector;
+use nitori_hetero::sum::Alternative;
 use sakuya_datagram_routing_v1::{
     claim::queue::DatagramDeliveryQueueState,
     route::{
@@ -180,8 +180,8 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
     >
     where
         B: AcceptingLinkBinding + ListedBinding<E::Bindings, J>,
-        E::Links: CoprodInjector<B::Link, I>,
-        LocalOf<E>: CoprodInjector<<B::Link as Link>::Local, I>,
+        E::Links: Alternative<B::Link, I>,
+        LocalOf<E>: Alternative<<B::Link as Link>::Local, I>,
     {
         let shared = self.add_binding::<B, I>(binding, declarations)?;
         let driver = BindingDriver::new(
@@ -215,8 +215,8 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
     >
     where
         B: ConnectingLinkBinding + ListedBinding<E::Bindings, J>,
-        E::Links: CoprodInjector<B::Link, I>,
-        LocalOf<E>: CoprodInjector<<B::Link as Link>::Local, I>,
+        E::Links: Alternative<B::Link, I>,
+        LocalOf<E>: Alternative<<B::Link as Link>::Local, I>,
     {
         let shared = self.add_binding::<B, I>(binding, declarations)?;
         let driver = BindingDriver::new(
@@ -234,8 +234,8 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
     ) -> Result<Arc<BindingSharedOf<B, E>>, AddBindingError>
     where
         B: LinkBinding,
-        E::Links: CoprodInjector<B::Link, I>,
-        LocalOf<E>: CoprodInjector<<B::Link as Link>::Local, I>,
+        E::Links: Alternative<B::Link, I>,
+        LocalOf<E>: Alternative<<B::Link as Link>::Local, I>,
     {
         if self.domain.is_closed() {
             return Err(EndpointClosedError).context(AddBindingClosedSnafu);

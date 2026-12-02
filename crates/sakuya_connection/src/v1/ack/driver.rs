@@ -2,17 +2,15 @@
 
 use core::ops::RangeInclusive;
 
-use frunk_core::{HList, hlist_pat};
-use nitori_driver::{
-    capability::{Contributed, ContributionNeeds, DispatchSum},
-    need::{At, Cap, EmptyPos, Mut, OneAtATime, OwnKey, Plus, Pos, Ref, Under, View},
-};
+use nitori_driver::need::{EmptyPos, Mut, Pos, Ref, View};
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
-    factory::LendCongestion, packet_number_space::PacketNumberSpaceState, pmtu::PmtuPolicy,
-    rtt::effective_ack_delay, send_journals::SendJournals,
+    factory::LendCongestion,
+    packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaceState},
+    rtt::effective_ack_delay,
+    send_journals::SendJournals,
 };
-use sakuya_wire::parts::Selector;
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{
     frame::ack::AckFrame,
     packet_number::PacketNumber,
@@ -25,28 +23,23 @@ use sakuya_wire_v1::{
 use snafu::ResultExt as _;
 
 use crate::{
-    clock::{InstantOf, LinkIdOf},
+    clock::InstantOf,
     dispatch::DispatchFacts,
-    feedback::{
-        FeedbackRunOf, FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback,
-    },
-    role::LinkPathRole,
-    share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
+    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback},
+    part::position::ParameterPosition,
+    share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::{
-        Choices, EventsOf,
+        Choices, EventsOf, Part,
         common_choices::CommonSide,
-        component_events::PmtuConcluded,
         confirmation::HandshakeConfirmation,
-        ecn::LinkPathEcnState,
         events::ConnectionEvents,
         key_phase::KeyPhaseNumbers,
         key_update::ack_confirms_send,
         keys::OneRttKeys,
         parameters::PeerTransportParameters,
         recovery::{
-            CongestionPartOf, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
-            driver::RecoveryRtt,
-            pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu},
+            CongestionPartOf, OthersOf, RecoveryFactoryOf,
+            feedback_driver::{FeedbackPlans, LossRecords, LostPacketContents, PacketLossReport},
             timeout_driver::RecoveryPeerLimits,
         },
         spaces::{
@@ -54,6 +47,7 @@ use crate::{
             space_of,
         },
         state_choices::StateMakerChoices,
+        streams::native_set::AckDelayExponentOffset,
         zero_rtt_rejection::ZeroRttRejection,
     },
 };
@@ -64,11 +58,11 @@ use super::{
     error::AckWithOldKeysSnafu,
     packets::AcknowledgedPackets,
     peer_ack_delay_exponent,
-    recovery_driver::{Apply, RecoveryFacts, settle_recovery},
+    recovery_driver::{AckRecoveryPhases, RecoveryFacts, settle_recovery},
 };
 
 /// The journals, early-data boundary and key phase of the acknowledging path.
-pub type ValidateAckNeeds<T, P> = HList![
+pub type ValidateAckNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
     Ref<PathSendJournalsOf<T, P>>,
     Ref<ZeroRttRejection>,
     Ref<KeyPhaseNumbers>,
@@ -78,7 +72,11 @@ pub type ValidateAckNeeds<T, P> = HList![
 /// Check all ranges before settling any packets and confirm the current
 /// sending generation when appropriate. A retired space has no ranges.
 pub fn validate_ack<T, P, I>(
-    hlist_pat![journals, rejected, phases, keys]: View<'_, ValidateAckNeeds<T, P>, I>,
+    ::nitori_driver::nitori_hetero::list_pat![journals, rejected, phases, keys]: View<
+        '_,
+        ValidateAckNeeds<T, P>,
+        I,
+    >,
     frame: &AckFrame,
     packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
 ) -> Result<Option<Vec<RangeInclusive<PacketNumber>>>, AckError>
@@ -108,52 +106,71 @@ where
     Ok(Some(ranges))
 }
 
+/// The ACK delay exponent's slot in the composed transport parameters.
+#[doc(hidden)]
+pub type AckDelayExponentIndex<P> = <P as ParameterPosition<Part, AckDelayExponentOffset>>::Index;
+
 type Journals<T, P> = Mut<PathSendJournalsOf<T, P>>;
-type Feedback<Q> = Contributed<FrameFeedback, Q>;
-type TakeRecords<T, P> = HList![Journals<T, P>, Mut<PacketNumbers>];
-type ReadPeer<P> = HList![
+#[doc(hidden)]
+pub type AckFeedback<T, P, Q> = <Q as FeedbackPlans<FrameFeedback, T, P>>::Needs;
+
+#[doc(hidden)]
+pub type AckRecords<T, P> = ::nitori_hetero::List![Journals<T, P>, Mut<PacketNumbers>];
+#[doc(hidden)]
+pub type AckPeer<P> = ::nitori_hetero::List![
     Ref<HandshakeConfirmation>,
     Ref<RecoveryPeerLimits>,
     Ref<PacketNumbers>,
     Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
 ];
-type AllRecoveries<T, P, N> = Under<PacketNumbers, OneAtATime<At<RecoveryRtt<RttOf<T, P>>, N>>>;
-type ReturnLosses<T, P, Q> = HList![Journals<T, P>, Feedback<Q>];
-type UpdatePmtu<T, P> = HList![
-    At<PacketNumbers, OwnKey<PathKey<P>>>,
-    At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
-    Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
-    Mut<LinkPathEcnState<InstantOf<T>>>,
-];
-type AfterLoss<T, P> = Plus<HList![UpdatePmtu<T, P>, Cap<PmtuDeadlineChanged>, Cap<PmtuConcluded>]>;
 
-/// Successive borrows for ACK validation, packet settlement, and feedback.
-pub type ReceiveAck<T, P, Q> = Plus<
-    HList![
-        ValidateAckNeeds<T, P>,
-        TakeRecords<T, P>,
-        ReadPeer<P>,
-        AllRecoveries<T, P, Apply<T, P>>,
-        Feedback<Q>,
-        ReturnLosses<T, P, Q>,
-        AllRecoveries<T, P, AfterLoss<T, P>>,
-    ],
->;
+/// Short loans for validating, applying and completing an ACK.
+#[doc(hidden)]
+pub trait AckPhases<T, P, Q>
+where
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf + ParametersOf<TransportParameterSpace> + 'static,
+    FeedbackSummaryOf<T, P>: 'static,
+    EventsOf<T, P>: 'static,
+    Q: FeedbackPlans<FrameFeedback, T, P> + 'static,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    type Recovery<'a>: AckRecoveryPhases<T, P>;
+    fn validation(&mut self) -> View<'_, ValidateAckNeeds<T, P>, EmptyPos>;
+    fn records(&mut self) -> View<'_, AckRecords<T, P>, EmptyPos>;
+    fn peer(&mut self) -> View<'_, AckPeer<P>, EmptyPos>;
+    fn recoveries(&mut self, visit: impl for<'a> FnMut(Self::Recovery<'a>));
+    fn with_delivered<R>(
+        &mut self,
+        report: impl for<'a> FnOnce(View<'a, AckFeedback<T, P, Q>, EmptyPos>) -> R,
+    ) -> R;
+    fn lost(&mut self) -> LossRecords<'_, T, P, impl PacketLossReport<T, P> + '_>;
+    fn settle_lost_sizes(
+        &mut self,
+        identifier: &LinkPathIdentifierOf<T, P>,
+        space: PacketNumberSpaceKind,
+        marked: u64,
+        acked: Vec<usize>,
+        lost: Vec<usize>,
+        at: InstantOf<T>,
+    );
+}
 
 /// Acknowledge what was sent on this logical path. Every recovery settles its
 /// state before a delivered frame is returned, followed by the frames lost.
-pub fn receive_ack<T, P, Q, S, Ls, Ide, I: Pos>(
-    mut needs: View<'_, ReceiveAck<T, P, Q>, I>,
+pub fn receive_ack<T, P, Q, S, Ls, Ide>(
+    needs: &mut impl AckPhases<T, P, Q>,
     frame: &AckFrame,
     packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
 ) -> Result<(), AckError>
 where
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + ParametersOf<TransportParameterSpace> + 'static,
-    TransportParameterSlots<P>: Selector<Option<AckDelayExponent>, Ide> + 'static,
+    TransportParameterSlots<P>: Lookup<Option<AckDelayExponent>, Ide> + 'static,
     EventsOf<T, P>: 'static,
     FeedbackSummaryOf<T, P>: 'static,
-    Q: ContributionNeeds<FrameFeedback> + 'static,
+    Q: FeedbackPlans<FrameFeedback, T, P> + 'static,
     S: 'static,
     Ls: Clone + 'static,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
@@ -163,25 +180,14 @@ where
             SentState = S,
             LossState = Ls,
         >,
-    Q: for<'s> DispatchSum<
-            FrameFeedback,
-            FeedbackRunOf<'s, FeedbackSummaryOf<T, P>>,
-            (
-                InstantOf<T>,
-                sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind,
-            ),
-            (),
-        >,
 {
-    let Some(ranges) =
-        validate_ack::<T, P, EmptyPos>(needs.take::<ValidateAckNeeds<T, P>, _>(), frame, packet)?
-    else {
+    let Some(ranges) = validate_ack::<T, P, EmptyPos>(needs.validation(), frame, packet)? else {
         return Ok(());
     };
     let at = packet.at();
     let space = space_of(packet.level());
     let packets = {
-        let hlist_pat![journals, numbers] = needs.take::<TakeRecords<T, P>, _>();
+        let ::nitori_driver::nitori_hetero::list_pat![journals, numbers] = needs.records();
         let journal = journals
             .0
             .get_mut(space)
@@ -189,7 +195,8 @@ where
         AcknowledgedPackets::take(journal, numbers.0.get_mut(space), frame, &ranges, at)
     };
     let (peer, ack_delay, backoff_resets) = {
-        let hlist_pat![confirmation, peer, numbers, parameters] = needs.take::<ReadPeer<P>, _>();
+        let ::nitori_driver::nitori_hetero::list_pat![confirmation, peer, numbers, parameters] =
+            needs.peer();
         let confirmed = *confirmation == HandshakeConfirmation::Confirmed;
         let reported = ack_delay(frame, peer_ack_delay_exponent::<P, Ide>(parameters));
         let delay = effective_ack_delay(
@@ -226,26 +233,31 @@ where
     };
     let mut deferred = Vec::new();
     let mut ecn_attributed = false;
-    needs
-        .take::<AllRecoveries<T, P, Apply<T, P>>, _>()
-        .for_each_mut(|_, recovery| {
-            if let Some(loss) =
-                settle_recovery::<T, P, _, S, Ls, _>(recovery, &facts, &mut ecn_attributed)
-            {
-                deferred.push(loss);
-            }
-        });
-    {
-        let mut feedback = needs.take::<Feedback<Q>, _>();
-        for record in packets.acknowledged {
+    needs.recoveries(|mut recovery| {
+        if let Some(loss) =
+            settle_recovery::<T, P, _, S, Ls>(&mut recovery, &facts, &mut ecn_attributed)
+        {
+            deferred.push(loss);
+        }
+    });
+    let acknowledged = packets.acknowledged;
+    needs.with_delivered(|mut feedback| {
+        for record in acknowledged {
             for summary in record.summaries {
-                feedback.dispatch_sum(SummaryFeedback::Delivered(summary).into_run(), (at, space));
+                Q::dispatch::<EmptyPos>(
+                    &mut feedback,
+                    SummaryFeedback::Delivered(summary).into_run(),
+                    (at, space),
+                );
             }
         }
-    }
+    });
     for loss in deferred {
         let (lost_sizes, marked) = {
-            let hlist_pat![journals, mut feedback] = needs.take::<ReturnLosses<T, P, Q>, _>();
+            let LossRecords {
+                journals,
+                mut report,
+            } = needs.lost();
 
             let journal = journals
                 .0
@@ -262,32 +274,23 @@ where
                     lost_sizes.push(record.bytes);
                 }
                 if !record.content_handed_back {
-                    for summary in &record.summaries {
-                        feedback
-                            .dispatch_sum(SummaryFeedback::Lost(summary).into_run(), (at, space));
-                    }
+                    report.report(LostPacketContents {
+                        at,
+                        space,
+                        summaries: &record.summaries,
+                    });
                 }
             }
             (lost_sizes, marked)
         };
-        let mut sizes = Some((loss.acked_sizes, lost_sizes));
-        needs
-            .take::<AllRecoveries<T, P, AfterLoss<T, P>>, _>()
-            .for_each_mut(|_, mut recovery| {
-                let hlist_pat![path, link, pmtu, ecn] = recovery.take::<UpdatePmtu<T, P>, _>();
-                if P::link_path_identifier(&path, &link) == loss.identifier
-                    && let Some((acked, lost)) = sizes.take()
-                {
-                    ecn.on_lost(space, marked);
-                    if pmtu
-                        .policy
-                        .on_packets(acked.into_iter(), lost.into_iter(), at)
-                    {
-                        recovery.take::<Cap<PmtuDeadlineChanged>, _>().fire(());
-                        recovery.take::<Cap<PmtuConcluded>, _>().fire(());
-                    }
-                }
-            });
+        needs.settle_lost_sizes(
+            &loss.identifier,
+            space,
+            marked,
+            loss.acked_sizes,
+            lost_sizes,
+            at,
+        );
     }
     Ok(())
 }

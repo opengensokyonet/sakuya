@@ -33,7 +33,6 @@ use std::{
 };
 
 use bytes::Bytes;
-use frunk_core::{Coprod, hlist};
 use futures_util::StreamExt as _;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
@@ -99,6 +98,7 @@ use sakuya_test_support::{
 };
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
 use sakuya_var_int::VarInt;
+use sakuya_wire::parts::{List, Sum, list};
 use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength, StatelessResetToken};
 use sakuya_wire_v1::{
     stream_count::StreamCount,
@@ -125,8 +125,8 @@ const DEADLINE: Duration = Duration::from_secs(5);
 struct Udp;
 
 impl EndpointChoices for Udp {
-    type Links = Coprod![UdpLink<TokioClock>];
-    type Bindings = frunk_core::HList![UdpBinding<TokioClock>];
+    type Links = Sum![UdpLink<TokioClock>];
+    type Bindings = List![UdpBinding<TokioClock>];
     type Clock = TokioClock;
     type Crypto = RingBackend;
     type Random = AwsLcBackend;
@@ -195,7 +195,7 @@ type ServerChoices =
 type ClientChoices =
     ClientConnectionChoices<Udp, Mine, ClientStarts, ClientTokens, ContinueOnRetry>;
 
-type Parts = frunk_core::HList![v1::Part];
+type Parts = List![v1::Part];
 
 type Server = AcceptingServer<
     Mine,
@@ -419,7 +419,7 @@ fn server_config() -> ServerConfig<
             handshake: 4096,
         },
         thresholds(),
-        hlist![v1_config!(ServerChoices)],
+        list![v1_config!(ServerChoices)],
         tokens,
         LoadStatelessRetryPolicy::new(
             CapacityFraction::new(1, NonZeroU32::new(2).unwrap()).unwrap(),
@@ -446,7 +446,7 @@ fn client_config(
             one_rtt: 16 * 1024 + 4,
         },
         thresholds(),
-        hlist![v1_config!(ClientChoices)],
+        list![v1_config!(ClientChoices)],
         ClientTokens::new(),
         ContinueOnRetry,
     )

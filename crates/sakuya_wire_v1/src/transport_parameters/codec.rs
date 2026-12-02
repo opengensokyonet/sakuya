@@ -23,7 +23,7 @@ use crate::{role::Role, transport_parameters::InvalidTransportParametersError};
 use bytes::{Buf, BufMut};
 use core::marker::PhantomData;
 use nitori_io::SplitTo;
-use sakuya_wire::parts::HList;
+use sakuya_wire::parts::List;
 
 /// Failures that [`read_transport_parameters`] can produce, for the list of
 /// parts `Ps`, of version 1 alone unless a list is given.
@@ -31,7 +31,7 @@ use sakuya_wire::parts::HList;
 /// Every failure corresponds to the transport error
 /// TRANSPORT_PARAMETER_ERROR
 /// ([`TransportParameterSpace::ERROR_CODE`](crate::parameters::ParameterSpace::ERROR_CODE)).
-pub type ReadTransportParametersError<Ps = HList![crate::Part]> =
+pub type ReadTransportParametersError<Ps = List![crate::Part]> =
     ReadParametersError<ServerOnlyError, TransportParameterValueErrors<Ps>>;
 
 /// Reads the transport parameters that an endpoint in role `sender` sent,

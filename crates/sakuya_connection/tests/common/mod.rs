@@ -890,8 +890,8 @@ impl sakuya_connection::v1::close::ApplicationClose for AppClose {
 /// What the part `P`, which declares nothing the connection node needs, is
 /// given: one per part, so a composition's facts are written by its parts.
 #[allow(clippy::extra_unused_type_parameters)] // the part names the slot
-pub fn nothing<P>() -> sakuya_wire::parts::HNil {
-    sakuya_wire::parts::HNil
+pub fn nothing<P>() -> sakuya_wire::parts::List0 {
+    sakuya_wire::parts::List0
 }
 
 pub fn ms(n: u64) -> Duration {

@@ -17,25 +17,30 @@ use std::{
     time::Duration,
 };
 
-use frunk_core::{HList, hlist, hlist::HNil, hlist_pat};
 use nitori_clock::MonotonicClock;
 use nitori_driver::{
-    component::{ArgsOf, Component, ComponentView, EndCause, PartList},
+    call::{NoNeeds, PartsOf},
+    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList, part_args},
     composition,
-    driver::{Driver, OperateError},
+    driver::{
+        Driver, OperateError, child_key_step, child_storage_ref, kind_operation_context,
+        operation_context,
+    },
     id::Numbered,
-    need::{At, Members, OwnKey, Pos, Ref, Requests, Under, View},
+    need::{EmptyPos, Pos, RequestBox, View},
     react::{NodeEnding, ReactsTo},
     request::NodeRequest,
     structure::{KeyAddress, NodeKind, Share},
 };
+use nitori_driver_timer::TimerTable;
+use nitori_hetero::{List, list, list::List0, list_pat};
 use sakuya_connection::{
     clock::{ConnectionChoices, LinkIdOf},
     kind::{
         self, ConnectionPriority, ConnectionRequest, LinkPathRequest, LinkPathStart,
         LogicalPathRequest, RecoveryStart, ReleaseLinkEntry,
     },
-    part::{ConnectionPart, DriverPart, DriverPartsOf},
+    part::{ConnectionPart, DriverPart},
     role::LinkPathRole,
     share::{LogicalPathKeyShare, PathKey},
     start::PartStart,
@@ -119,9 +124,11 @@ impl ConnectionChoices for Choices {
 }
 
 /// The parts' list, and the kinds of node it makes.
-type Parts = HList![Base];
-type DriverParts = DriverPartsOf<Choices, Parts, Q>;
+type Parts = sakuya_wire::parts::List![Base];
+type DriverParts = List![BasePart, TimerPart];
 type BasePart = DriverPart<Base, Choices, Parts>;
+type TimerPart = nitori_driver_timer::Part<Q>;
+type Timers = TimerTable<Clock, ConnectionPriority>;
 type Conn = kind::Connection<Choices, Parts>;
 type Entry = kind::LinkEntry<Choices, Parts>;
 type Path = kind::LogicalPath<Choices, Parts>;
@@ -135,7 +142,7 @@ type Start = LinkPathStart<TestLink, Duration>;
 
 /// The key of the logical path numbered `n`.
 fn key(n: u32) -> Key {
-    hlist![n]
+    list![n]
 }
 
 /// A new link identity.
@@ -181,23 +188,17 @@ enum Sent {
 /// Submit the batch in one lending. The driver handles it and the requests
 /// its reactions add before returning.
 fn ask(d: &mut Driver<Q>, requests: impl IntoIterator<Item = Sent>) {
-    type Boxes = HList![
-        Requests<NodeRequest<Conn, Conn>>,
-        Requests<NodeRequest<Conn, Path>>,
-        Requests<NodeRequest<Conn, LinkPath>>,
-    ];
-    let out = d.operate::<Conn, Boxes, _, _, _>(
-        &KeyAddress::here(),
-        |hlist_pat![connection, paths, links]| {
+    let out = d
+        .operate_named()
+        .submit_requests(&KeyAddress::here(), |boxes| {
             for request in requests {
                 match request {
-                    Sent::Connection(request) => connection.push(request),
-                    Sent::LogicalPath(request) => paths.push(request),
-                    Sent::LinkPath(request) => links.push(request),
+                    Sent::Connection(request) => boxes.connection.push(request),
+                    Sent::LogicalPath(request) => boxes.paths.push(request),
+                    Sent::LinkPath(request) => boxes.links.push(request),
                 }
             }
-        },
-    );
+        });
     assert_eq!(out, Ok(Some(())), "the requests are submitted at the root");
 }
 
@@ -274,9 +275,9 @@ impl Name for Recovery {
 /// Logs its node's build and end, with the reason.
 #[derive(Numbered)]
 pub struct Logged<K>(PhantomData<fn() -> K>);
-impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>>
-    nitori_driver::component::Build<BasePart, L, K> for Logged<K>
-{
+impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>> Build<BasePart, L, K> for Logged<K> {
+    type BuildNeeds = List0;
+
     fn build<P: Pos>(
         _: &mut K::Start,
         _: &(),
@@ -289,7 +290,12 @@ impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>>
 }
 
 impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>> Component<BasePart, L, K> for Logged<K> {
-    fn end<P: Pos>(_: ComponentView<'_, Self, Self::Needs, P>, cause: EndCause<'_, K::EndReason>) {
+    type Needs = List0;
+
+    fn end<P: Pos>(
+        ComponentView { .. }: ComponentView<'_, Self, Self::Needs, P>,
+        cause: EndCause<'_, K::EndReason>,
+    ) {
         let cause = match cause {
             EndCause::Reason(reason) => format!("{reason:?}"),
             EndCause::Above => "above".into(),
@@ -302,7 +308,9 @@ impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>> Component<BasePart, L
 /// On an entry: notes the tag of the link the entry takes.
 #[derive(Numbered)]
 pub struct EntryStartNote;
-impl<L: PartList<L>> nitori_driver::component::Build<BasePart, L, Entry> for EntryStartNote {
+impl<L: PartList<L>> Build<BasePart, L, Entry> for EntryStartNote {
+    type BuildNeeds = List0;
+
     fn build<P: Pos>(
         start: &mut Option<TestLink>,
         _: &(),
@@ -314,12 +322,16 @@ impl<L: PartList<L>> nitori_driver::component::Build<BasePart, L, Entry> for Ent
     }
 }
 
-impl<L: PartList<L>> Component<BasePart, L, Entry> for EntryStartNote {}
+impl<L: PartList<L>> Component<BasePart, L, Entry> for EntryStartNote {
+    type Needs = List0;
+}
 
 /// On a link path: notes the role and the flag of its start.
 #[derive(Numbered)]
 pub struct PathStartNote;
-impl<L: PartList<L>> nitori_driver::component::Build<BasePart, L, LinkPath> for PathStartNote {
+impl<L: PartList<L>> Build<BasePart, L, LinkPath> for PathStartNote {
+    type BuildNeeds = List0;
+
     fn build<P: Pos>(
         start: &mut Start,
         _: &(),
@@ -334,38 +346,26 @@ impl<L: PartList<L>> nitori_driver::component::Build<BasePart, L, LinkPath> for 
     }
 }
 
-impl<L: PartList<L>> Component<BasePart, L, LinkPath> for PathStartNote {}
+impl<L: PartList<L>> Component<BasePart, L, LinkPath> for PathStartNote {
+    type Needs = List0;
+}
 
 /// On a recovery layer: notes its starting RTT and the link from its entry.
 #[derive(Numbered)]
 pub struct RecoveryStartNote;
-impl<L: PartList<L>> nitori_driver::component::Build<BasePart, L, Recovery> for RecoveryStartNote {
-    type BuildNeeds = HList![
-        At<LinkPathRole<Duration>, HList![OwnKey<Id>]>,
-        At<
-            HandshakeConfirmation,
-            HList![Under<HandshakeConfirmation, HList![OwnKey<Id>, Ref<LinkClone<TestLink>>]>],
-        >,
-    ];
-    fn build<P: Pos>(
-        start: &mut RecoveryStart,
-        _: &(),
-        _: &ArgsOf<L>,
-        hlist_pat![hlist_pat![wanted], hlist_pat![entries]]: View<'_, Self::BuildNeeds, P>,
-    ) -> Self {
-        let (_, hlist_pat![_, link]) = entries
-            .iter()
-            .find(|(_, hlist_pat![key, _])| key == &wanted)
-            .expect("the parent link path has a link entry");
+impl RecoveryStartNote {
+    fn record(start: &RecoveryStart, link: &TestLink) -> Self {
         put(format!(
             "recovery starts {:?} on link {}",
-            start.initial_rtt, link.0.tag
+            start.initial_rtt, link.tag
         ));
         Self
     }
 }
 
-impl<L: PartList<L>> Component<BasePart, L, Recovery> for RecoveryStartNote {}
+impl<L: PartList<L>> Component<BasePart, L, Recovery> for RecoveryStartNote {
+    type Needs = List0;
+}
 
 // ---------------------------------------------------------------- the part
 
@@ -374,39 +374,299 @@ pub struct Base;
 impl PartStart<Choices, Parts> for Base {}
 impl<L> ConnectionPart<Choices, Parts, L> for Base {
     type Args = ();
-    type Shares = HList![
+    type Shares = List![
         Share<
             Conn,
-            HList![Logged<Conn>, HandshakeConfirmation],
-            HNil,
-            HList![ReactsTo<NodeEnding<LinkPath>, ReleaseLinkEntry<Choices, Parts>>],
+            List![Logged<Conn>, HandshakeConfirmation],
+            List0,
+            List![ReactsTo<NodeEnding<LinkPath>, ReleaseLinkEntry<Choices, Parts>>],
         >,
-        Share<Entry, HList![Logged<Entry>, EntryStartNote, LinkClone<TestLink>]>,
-        Share<Path, HList![Logged<Path>]>,
-        Share<LinkPath, HList![Logged<LinkPath>, PathStartNote, LinkPathRole<Duration>]>,
-        Share<Established, HList![Logged<Established>]>,
+        Share<Entry, List![Logged<Entry>, EntryStartNote, LinkClone<TestLink>]>,
+        Share<Path, List![Logged<Path>]>,
+        Share<LinkPath, List![Logged<LinkPath>, PathStartNote, LinkPathRole<Duration>]>,
+        Share<Established, List![Logged<Established>]>,
         Share<
             Recovery,
-            HList![Logged<Recovery>, RecoveryStartNote, LinkPathCongestionState<Duration>, LinkPathEcnState<Duration>],
+            List![Logged<Recovery>, RecoveryStartNote, LinkPathCongestionState<Duration>, LinkPathEcnState<Duration>],
         >,
     ];
 }
 /// The key of a logical path is one number.
 impl LogicalPathKeyShare for Base {
-    type Fields = HList![u32];
+    type Fields = List![u32];
 }
 
-pub struct Q;
-composition!(impl for Q: Conn, DriverParts, Clock, ConnectionPriority);
+struct Q;
+sakuya_connection::__v1_connection_root_handler!(Q, Choices, Parts);
+
+macro_rules! base_share {
+    ([$($callback:tt)+] ($($state:tt)*) (root)) => {
+        $($callback)+! { $($state)* => [logged: Logged<Conn>, confirmation: HandshakeConfirmation] }
+    };
+    ([$($callback:tt)+] ($($state:tt)*) (entry)) => {
+        $($callback)+! { $($state)* => [
+            logged: Logged<Entry>, start_note: EntryStartNote, link_clone: LinkClone<TestLink>,
+        ] }
+    };
+    ([$($callback:tt)+] ($($state:tt)*) (path)) => {
+        $($callback)+! { $($state)* => [logged: Logged<Path>] }
+    };
+    ([$($callback:tt)+] ($($state:tt)*) (link_path)) => {
+        $($callback)+! { $($state)* => [
+            logged: Logged<LinkPath>, start_note: PathStartNote, role: LinkPathRole<Duration>,
+        ] }
+    };
+    ([$($callback:tt)+] ($($state:tt)*) (established)) => {
+        $($callback)+! { $($state)* => [logged: Logged<Established>] }
+    };
+    ([$($callback:tt)+] ($($state:tt)*) (recovery)) => {
+        $($callback)+! { $($state)* => [
+            logged: Logged<Recovery>, start_note: RecoveryStartNote,
+            congestion: LinkPathCongestionState<Duration>, ecn: LinkPathEcnState<Duration>,
+        ] }
+    };
+    ([$($callback:tt)+] ($($state:tt)*) (empty)) => {
+        $($callback)+! { $($state)* => [] }
+    };
+}
+
+struct RequestBoxes<'a> {
+    connection: RequestBox<'a, NodeRequest<Conn, Conn>>,
+    paths: RequestBox<'a, NodeRequest<Conn, Path>>,
+    links: RequestBox<'a, NodeRequest<Conn, LinkPath>>,
+}
+
+macro_rules! topology_operations {
+    (operations [$($callback:tt)+] ($($state:tt)*) ()) => {
+        $($callback)+! {
+            $($state)* => [
+                build root [BuildConnection] on [Conn] {
+                    |start, args| {
+                        let own = part_args::<BasePart, PartsOf<Q>>(args).unwrap();
+                        let logged = <Logged<Conn> as Build<BasePart, PartsOf<Q>, Conn>>::build::<EmptyPos>(
+                            start, own, args, List0,
+                        );
+                        let confirmation = <HandshakeConfirmation as Build<BasePart, PartsOf<Q>, Conn>>::build::<EmptyPos>(
+                            start, own, args, Default::default(),
+                        );
+                        ConnStorage::from_fields(logged, confirmation, Timers::new())
+                    }
+                }
+                component [LoggedConnectionPlan] [LoggedConnectionLoan] owner [BasePart] state [Logged<Conn>]
+                    on [Conn] from [ConnView<'a>] output [list] {
+                        lend LoggedConnectionFields { mut logged: Logged<Conn> }
+                    }
+                component [ConfirmationPlan] [ConfirmationLoan] owner [BasePart] state [HandshakeConfirmation]
+                    on [Conn] from [ConnView<'a>] {
+                        lend ConfirmationFields { mut confirmation: HandshakeConfirmation }
+                    }
+                component [TimerPlan] [TimerLoan] owner [TimerPart] state [Timers]
+                    on [Conn] from [ConnView<'a>] output [list] {
+                        lend TimerFields { mut timers: Timers }
+                    }
+                scoped submit_requests [SubmitRequests] [RequestBoxes<'a>] on [Conn] {
+                    |_root, _at, context| {
+                        let context = operation_context::<Q>(context);
+                        Some(RequestBoxes {
+                            connection: kind_operation_context::<Q, Conn, _>(&context).requests,
+                            paths: kind_operation_context::<Q, Path, _>(&context).requests,
+                            links: kind_operation_context::<Q, LinkPath, _>(&context).requests,
+                        })
+                    }
+                }
+                build child [BuildEstablished] on [Established] {
+                    |_root, _at, start, args, _context| {
+                        let own = part_args::<BasePart, PartsOf<Q>>(args).unwrap();
+                        let logged = <Logged<Established> as Build<BasePart, PartsOf<Q>, Established>>::build::<EmptyPos>(
+                            start, own, args, List0,
+                        );
+                        Some(EstablishedStorage::from_fields(logged))
+                    }
+                }
+                build child [BuildEntry] on [Entry] {
+                    |_root, _at, start, args, _context| {
+                        let own = part_args::<BasePart, PartsOf<Q>>(args).unwrap();
+                        let logged = <Logged<Entry> as Build<BasePart, PartsOf<Q>, Entry>>::build::<EmptyPos>(
+                            start, own, args, List0,
+                        );
+                        let note = <EntryStartNote as Build<BasePart, PartsOf<Q>, Entry>>::build::<EmptyPos>(
+                            start, own, args, List0,
+                        );
+                        let link = <LinkClone<TestLink> as Build<BasePart, PartsOf<Q>, Entry>>::build::<EmptyPos>(
+                            start, own, args, Default::default(),
+                        );
+                        Some(EntryStorage::from_fields(logged, note, link))
+                    }
+                }
+                build child [BuildPath] on [Path] {
+                    |_root, _at, start, args, _context| {
+                        let own = part_args::<BasePart, PartsOf<Q>>(args).unwrap();
+                        let logged = <Logged<Path> as Build<BasePart, PartsOf<Q>, Path>>::build::<EmptyPos>(
+                            start, own, args, List0,
+                        );
+                        Some(PathStorage::from_fields(logged))
+                    }
+                }
+                build child [BuildLinkPath] on [LinkPath] {
+                    |_root, _at, start, args, _context| {
+                        let own = part_args::<BasePart, PartsOf<Q>>(args).unwrap();
+                        let logged = <Logged<LinkPath> as Build<BasePart, PartsOf<Q>, LinkPath>>::build::<EmptyPos>(
+                            start, own, args, List0,
+                        );
+                        let note = <PathStartNote as Build<BasePart, PartsOf<Q>, LinkPath>>::build::<EmptyPos>(
+                            start, own, args, List0,
+                        );
+                        let role = <LinkPathRole<Duration> as Build<BasePart, PartsOf<Q>, LinkPath>>::build::<EmptyPos>(
+                            start, own, args, Default::default(),
+                        );
+                        Some(LinkPathStorage::from_fields(logged, note, role))
+                    }
+                }
+                component [LoggedEstablishedPlan] [LoggedEstablishedLoan] owner [BasePart] state [Logged<Established>]
+                    on [Established] from [EstablishedView<'a>] output [list] {
+                        lend LoggedEstablishedFields { mut logged: Logged<Established> }
+                    }
+                component [LoggedEntryPlan] [LoggedEntryLoan] owner [BasePart] state [Logged<Entry>]
+                    on [Entry] from [EntryView<'a>] output [list] {
+                        lend LoggedEntryFields { mut logged: Logged<Entry> }
+                    }
+                component [EntryNotePlan] [EntryNoteLoan] owner [BasePart] state [EntryStartNote]
+                    on [Entry] from [EntryView<'a>] output [list] {
+                        lend EntryNoteFields { mut start_note: EntryStartNote }
+                    }
+                component [EntryLinkPlan] [EntryLinkLoan] owner [BasePart] state [LinkClone<TestLink>]
+                    on [Entry] from [EntryView<'a>] {
+                        lend EntryLinkFields { mut link_clone: LinkClone<TestLink> }
+                    }
+                component [LoggedPathPlan] [LoggedPathLoan] owner [BasePart] state [Logged<Path>]
+                    on [Path] from [PathView<'a>] output [list] {
+                        lend LoggedPathFields { mut logged: Logged<Path> }
+                    }
+                component [LoggedLinkPathPlan] [LoggedLinkPathLoan] owner [BasePart] state [Logged<LinkPath>]
+                    on [LinkPath] from [LinkPathView<'a>] output [list] {
+                        lend LoggedLinkPathFields { mut logged: Logged<LinkPath> }
+                    }
+                component [PathNotePlan] [PathNoteLoan] owner [BasePart] state [PathStartNote]
+                    on [LinkPath] from [LinkPathView<'a>] output [list] {
+                        lend PathNoteFields { mut start_note: PathStartNote }
+                    }
+                component [LinkRolePlan] [LinkRoleLoan] owner [BasePart] state [LinkPathRole<Duration>]
+                    on [LinkPath] from [LinkPathView<'a>] {
+                        lend LinkRoleFields { mut role: LinkPathRole<Duration> }
+                    }
+                component [LoggedRecoveryPlan] [LoggedRecoveryLoan] owner [BasePart] state [Logged<Recovery>]
+                    on [Recovery] from [RecoveryView<'a>] output [list] {
+                        lend LoggedRecoveryFields { mut logged: Logged<Recovery> }
+                    }
+                component [RecoveryNotePlan] [RecoveryNoteLoan] owner [BasePart] state [RecoveryStartNote]
+                    on [Recovery] from [RecoveryView<'a>] output [list] {
+                        lend RecoveryNoteFields { mut start_note: RecoveryStartNote }
+                    }
+                component [CongestionPlan] [CongestionLoan] owner [BasePart] state [LinkPathCongestionState<Duration>]
+                    on [Recovery] from [RecoveryView<'a>] {
+                        lend CongestionFields { mut congestion: LinkPathCongestionState<Duration> }
+                    }
+                component [EcnPlan] [EcnLoan] owner [BasePart] state [LinkPathEcnState<Duration>]
+                    on [Recovery] from [RecoveryView<'a>] {
+                        lend EcnFields { mut ecn: LinkPathEcnState<Duration> }
+                    }
+                lifecycle ending [EndLinkPath] [EndLinkPathLoan] on [LinkPath] from [LinkPathView<'a>] {
+                    [ReleaseLinkEntry<Choices, Parts>] release ReleaseEntryFields {
+                        clone key: Id,
+                        copy parent.parent.requests: RequestBox<'a, NodeRequest<Conn, Conn>>,
+                    }
+                }
+                build child [BuildRecovery] on [Recovery] {
+                    |root, at, start, args, _context| {
+                        let path = child_key_step::<Conn, Path, _>(at.route())?;
+                        let link = child_key_step::<Path, LinkPath, _>(path.below)?.key;
+                        let entries = child_storage_ref::<Conn, Entry, _, _>(&root);
+                        let entry = entries.find(link).and_then(|at| entries.get(at))
+                            .expect("the parent link path has a link entry");
+                        let own = part_args::<BasePart, PartsOf<Q>>(args).unwrap();
+                        let logged = <Logged<Recovery> as Build<BasePart, PartsOf<Q>, Recovery>>::build::<EmptyPos>(
+                            start, own, args, List0,
+                        );
+                        let note = RecoveryStartNote::record(start, &entry.data.link_clone.0);
+                        let congestion = <LinkPathCongestionState<Duration> as Build<BasePart, PartsOf<Q>, Recovery>>::build::<EmptyPos>(
+                            start, own, args, Default::default(),
+                        );
+                        let ecn = <LinkPathEcnState<Duration> as Build<BasePart, PartsOf<Q>, Recovery>>::build::<EmptyPos>(
+                            start, own, args, Default::default(),
+                        );
+                        Some(RecoveryStorage::from_fields(logged, note, congestion, ecn))
+                    }
+                }
+                children entries [ListEntries] [EntryKeys] on [Conn] via []
+                    children [Entry, Id] [ReadEntry] {}
+                children paths [ListPaths] [PathKeys] on [Conn] via []
+                    children [Path, Key] [ReadPath] {}
+                children link_paths [ListLinkPaths] [LinkPathKeys] on [Path] via [[Conn => Path]]
+                    children [LinkPath, Id] [ReadLinkPath] {}
+            ]
+        }
+    };
+}
+
+composition! {
+    impl for Q: Conn, DriverParts, Clock, ConnectionPriority;
+    root_view ConnView, ConnWakers from ConnStorage {
+        [base_share](root), [nitori_driver_timer::__timer_root_view](Q),
+    }
+    operations TopologyOperations {
+        [topology_operations](),
+        [nitori_driver_timer::__timer_operations](Q),
+    }
+    node_views {
+        EntryView, EntryWakers for [Entry] from EntryStorage via [[Conn => Entry; ConnView]] {
+            [base_share](entry), [base_share](empty),
+        }
+        PathView, PathWakers for [Path] from PathStorage via [[Conn => Path; ConnView]] {
+            [base_share](path), [base_share](empty),
+        }
+        LinkPathView, LinkPathWakers for [LinkPath] from LinkPathStorage key [Id]
+            via [[Conn => Path; ConnView] [Path => LinkPath; PathView]] {
+                [base_share](link_path), [base_share](empty),
+            }
+        EstablishedView, EstablishedWakers for [Established] from EstablishedStorage
+            via [[Conn => Established; ConnView]] {
+                [base_share](established), [base_share](empty),
+            }
+        RecoveryView, RecoveryWakers for [Recovery] from RecoveryStorage
+            via [[Conn => Path; ConnView] [Path => LinkPath; PathView] [LinkPath => Recovery; LinkPathView]] {
+                [base_share](recovery), [base_share](empty),
+            }
+    }
+    component_rows TopologyRows {
+        ConnStorage for [Conn] {
+            [base_share](root), [nitori_driver_timer::__timer_root_view](Q),
+        }
+        EntryStorage for [Entry] { [base_share](entry), [base_share](empty) }
+        PathStorage for [Path] { [base_share](path), [base_share](empty) }
+        LinkPathStorage for [LinkPath] { [base_share](link_path), [base_share](empty) }
+        EstablishedStorage for [Established] { [base_share](established), [base_share](empty) }
+        RecoveryStorage for [Recovery] { [base_share](recovery), [base_share](empty) }
+    }
+    kind_tables TopologyPack, TopologyTables {
+        connection: Conn [(), ()] handler [ConnectionRootHandler]
+            components [LoggedConnectionPlan, ConfirmationPlan, TimerPlan],
+        established: Established [(), ()]
+            components [LoggedEstablishedPlan] build [BuildEstablished],
+        entry: Entry [(), ()]
+            components [LoggedEntryPlan, EntryNotePlan, EntryLinkPlan] build [BuildEntry],
+        path: Path [(), ()] handler [NoNeeds]
+            components [LoggedPathPlan] build [BuildPath],
+        link_path: LinkPath [(), EndLinkPath] handler [NoNeeds]
+            components [LoggedLinkPathPlan, PathNotePlan, LinkRolePlan] build [BuildLinkPath],
+        recovery: Recovery [(), ()]
+            components [LoggedRecoveryPlan, RecoveryNotePlan, CongestionPlan, EcnPlan] build [BuildRecovery],
+    }
+    root_build [BuildConnection]
+}
 
 fn driver() -> Driver<Q> {
     log();
-    let d = Driver::<Q>::new(
-        Clock,
-        hlist![()],
-        hlist![(), ()],
-        ConnectionPriority::Normal,
-    );
+    let d = Driver::<Q>::new(Clock, list![()], list![(), ()], ConnectionPriority::Normal);
     assert_eq!(log(), ["build Connection"], "the connection is the root");
     d
 }
@@ -415,10 +675,10 @@ fn driver() -> Driver<Q> {
 
 /// The links of the connection's entries, in order.
 fn entries(d: &mut Driver<Q>) -> Vec<Id> {
-    type Entries = HList![Under<Logged<Conn>, At<Logged<Entry>, OwnKey<Id>>>];
     let mut out = d
-        .operate::<Conn, Entries, _, _, _>(&KeyAddress::here(), |hlist_pat![entries]| {
-            entries.iter().map(|(_, id)| id.clone()).collect::<Vec<_>>()
+        .operate_named()
+        .entries(&KeyAddress::here(), |entries| {
+            entries.keys().cloned().collect::<Vec<_>>()
         })
         .unwrap()
         .unwrap();
@@ -429,17 +689,20 @@ fn entries(d: &mut Driver<Q>) -> Vec<Id> {
 /// Whether the connection has its established layer.
 fn has_established(d: &mut Driver<Q>) -> bool {
     let at = KeyAddress::<Conn, Conn>::child::<Established, _>(());
-    d.operate::<Established, HNil, _, _, _>(&at, |_| ())
+    d.operate(&at, |EstablishedView { .. }| ())
         .unwrap()
         .is_some()
 }
 
 /// The numbers of the connection's logical paths, in order.
 fn paths(d: &mut Driver<Q>) -> Vec<u32> {
-    type Paths = HList![Under<Logged<Conn>, At<Logged<Path>, OwnKey<Key>>>];
     let mut out = d
-        .operate::<Conn, Paths, _, _, _>(&KeyAddress::here(), |hlist_pat![paths]| {
-            paths.iter().map(|(_, key)| key.head).collect::<Vec<_>>()
+        .operate_named()
+        .paths(&KeyAddress::here(), |paths| {
+            paths
+                .keys()
+                .map(|list_pat![number]| *number)
+                .collect::<Vec<_>>()
         })
         .unwrap()
         .unwrap();
@@ -450,12 +713,10 @@ fn paths(d: &mut Driver<Q>) -> Vec<u32> {
 /// The link paths of the logical path `k` as `(link, has a recovery
 /// layer)`, in order of the links.
 fn link_paths(d: &mut Driver<Q>, k: u32) -> Vec<(Id, bool)> {
-    type Links = HList![Under<Logged<Path>, At<Logged<LinkPath>, OwnKey<Id>>>];
     let at = KeyAddress::<Conn, Conn>::child::<Path, _>(key(k));
     let links = d
-        .operate::<Path, Links, _, _, _>(&at, |hlist_pat![links]| {
-            links.iter().map(|(_, id)| id.clone()).collect::<Vec<_>>()
-        })
+        .operate_named()
+        .link_paths(&at, |links| links.keys().cloned().collect::<Vec<_>>())
         .unwrap()
         .unwrap_or_default();
     let mut out = links
@@ -468,10 +729,7 @@ fn link_paths(d: &mut Driver<Q>, k: u32) -> Vec<(Id, bool)> {
                     KeyAddress::child::<Recovery, _>(()),
                 ),
             );
-            let recovery = d
-                .operate::<Recovery, HNil, _, _, _>(&at, |_| ())
-                .unwrap()
-                .is_some();
+            let recovery = d.operate(&at, |RecoveryView { .. }| ()).unwrap().is_some();
             (id, recovery)
         })
         .collect::<Vec<_>>();
@@ -1005,7 +1263,7 @@ fn ending_the_connection_ends_every_node_from_the_bottom_up_and_the_driver() {
         Poll::Ready(()),
         "the driver is done"
     );
-    let ended = d.operate::<Conn, HNil, _, _, _>(&KeyAddress::here(), |_| ());
+    let ended = d.operate(&KeyAddress::here(), |ConnView { .. }| ());
     assert_eq!(ended, Err(OperateError::Ended));
     assert_eq!(
         log(),

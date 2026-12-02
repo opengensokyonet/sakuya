@@ -2,27 +2,26 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist::HNil, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
-    need::{Cap, Clock, EmptyPos, Mut, Plus, Pos, Ref, View, WakerOf},
+    need::{Clock, EmptyPos, Mut, Need, Pos, Ref, View, WakerOf},
     react::{Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
+use nitori_hetero::{list::List0, list_pat};
 use sakuya_recovery_v1::factory::LendCongestion;
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
+    clock::{ConnectionChoices, InstantOf, MonotonicClock},
     kind::{self, ConnectionPriority},
     part::DriverPart,
     share::LogicalPathKeys,
     v1::{
         Choices, DriverConnectionArgs, Part,
-        pto::driver::ProbeTimeoutInputsChanged,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf,
-            timeout_driver::{LossExpiry, LossTimeExpired, RecoveryPeerLimits},
+            timeout_driver::{LossExpiry, RecoveryPeerLimits},
         },
     },
 };
@@ -50,6 +49,7 @@ impl<I> Numbered for LossTimer<I> {
     type Number = <number::LossTimer as Numbered>::Number;
 }
 
+/// The earliest loss deadline may have changed.
 pub struct LossTimeChanged;
 
 impl Numbered for LossTimeChanged {
@@ -62,13 +62,77 @@ impl ReactionPoint for LossTimeChanged {
 
 type ClockOf<T> = <T as ConnectionChoices>::Clock;
 type Table<T> = TimerTable<ClockOf<T>, ConnectionPriority>;
-type Update<T, P> = HList![
+type Update<T, P> = ::nitori_driver::nitori_hetero::List![
     Mut<Table<T>>,
     WakerOf<LossTimer<InstantOf<T>>>,
     Clock<ClockOf<T>>,
     Ref<RecoveryLossDetection<T, P>>
 ];
-type Expire<T> = Cap<LossTimeExpired<InstantOf<T>>>;
+/// The loss timer's local fields and the post-callback result.
+#[doc(hidden)]
+pub struct LossTimerNeeds<T, P>(PhantomData<fn() -> (T, P)>);
+
+impl<T, P> Need for LossTimerNeeds<T, P>
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    type View<'a, I: Pos> = LossTimerFields<'a, T, P>;
+}
+
+#[doc(hidden)]
+pub struct LossTimerFields<'a, T, P>
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    timer: View<'a, Update<T, P>, EmptyPos>,
+    wake: &'a mut Option<LossTimerWake<InstantOf<T>>>,
+}
+
+/// The peer limits and an optional expiry to process before rearming the timer.
+#[doc(hidden)]
+pub struct LossTimerWake<I> {
+    pub peer: RecoveryPeerLimits,
+    pub expiry: Option<LossExpiry<I>>,
+}
+
+impl<I: 'static> LossTimer<I> {
+    /// Assembles the component's short loan and its result slot.
+    #[doc(hidden)]
+    pub fn component_view<'a, T, P>(
+        &'a mut self,
+        timer: View<'a, Update<T, P>, EmptyPos>,
+        wake: &'a mut Option<LossTimerWake<I>>,
+    ) -> ComponentView<'a, Self, LossTimerNeeds<T, P>, EmptyPos>
+    where
+        T: Choices<Clock: MonotonicClock<Instant = I> + 'static>,
+        P: LogicalPathKeys + 'static,
+        RecoveryFactoryOf<T, P>:
+            LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+    {
+        ComponentView {
+            state: self,
+            needs: LossTimerFields { timer, wake },
+        }
+    }
+
+    /// Reschedules the timer using the losses that remain after the wake reactions.
+    #[doc(hidden)]
+    pub fn rearm<T, P>(&mut self, timer: View<'_, Update<T, P>, EmptyPos>, peer: RecoveryPeerLimits)
+    where
+        T: Choices<Clock: MonotonicClock<Instant = I> + 'static>,
+        P: LogicalPathKeys + 'static,
+        RecoveryFactoryOf<T, P>:
+            LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+    {
+        update::<T, P>(self, timer, peer);
+    }
+}
 
 impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Recovery<T, P>> for LossTimer<InstantOf<T>>
 where
@@ -81,7 +145,7 @@ where
         _: &mut kind::RecoveryStart,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, HNil, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         Self { armed: None }
     }
@@ -96,43 +160,35 @@ where
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
-    type Needs = Plus<HList![Update<T, P>, Expire<T>, Cap<ProbeTimeoutInputsChanged>]>;
+    type Needs = LossTimerNeeds<T, P>;
 
     fn wake<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>) {
-        let frunk_core::hlist::HCons {
-            head: timer,
-            tail: mut needs,
+        let ComponentView {
+            state: timer,
+            needs,
         } = view;
         let Some(armed) = timer.armed else {
             return;
         };
-        let due = {
-            let hlist_pat![table, waker, clock, losses] = needs.take::<Update<T, P>, _>();
-            if table.get(&waker).is_some() {
-                return;
-            }
-            let at = clock.now().max(armed.at);
-            deadline::<T, P>(losses)
-                .filter(|due| *due <= at)
-                .map(|_| at)
-        };
-        if let Some(at) = due {
-            needs.take::<Expire<T>, _>().fire(LossExpiry {
+        let list_pat![table, waker, clock, losses] = needs.timer;
+        if table.get(&waker).is_some() {
+            return;
+        }
+        let at = clock.now().max(armed.at);
+        let expiry = deadline::<T, P>(losses)
+            .filter(|due| *due <= at)
+            .map(|_| LossExpiry {
                 at,
                 peer: armed.peer,
             });
-            needs
-                .take::<Cap<ProbeTimeoutInputsChanged>, _>()
-                .fire(armed.peer);
-        }
-        update::<T, P>(timer, needs.take::<Update<T, P>, _>(), armed.peer);
+        *needs.wake = Some(LossTimerWake {
+            peer: armed.peer,
+            expiry,
+        });
     }
 
     fn end<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>, _: EndCause<'_, ()>) {
-        let frunk_core::hlist::HCons {
-            tail: mut needs, ..
-        } = view;
-        let hlist_pat![table, waker, _, _] = needs.take::<Update<T, P>, _>();
+        let list_pat![table, waker, _, _] = view.needs.timer;
         table.clear(&waker);
     }
 }
@@ -153,7 +209,11 @@ where
 
 fn update<T, P>(
     timer: &mut LossTimer<InstantOf<T>>,
-    hlist_pat![table, waker, _, losses]: View<'_, Update<T, P>, EmptyPos>,
+    ::nitori_driver::nitori_hetero::list_pat![table, waker, _, losses]: View<
+        '_,
+        Update<T, P>,
+        EmptyPos,
+    >,
     peer: RecoveryPeerLimits,
 ) where
     T: Choices<Clock: 'static>,
@@ -169,7 +229,13 @@ fn update<T, P>(
     }
 }
 
+/// Rearms recovery after an outstanding packet changes the loss deadline.
 pub struct RefreshLossTimer<T, P>(PhantomData<fn() -> (T, P)>);
+
+/// The loss state and deadline fields required for a refresh.
+#[doc(hidden)]
+pub type RefreshLossNeeds<T, P> =
+    ::nitori_driver::nitori_hetero::List![Mut<LossTimer<InstantOf<T>>>, Update<T, P>];
 
 impl<T, P> Reaction<LossTimeChanged> for RefreshLossTimer<T, P>
 where
@@ -178,9 +244,93 @@ where
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
-    type Needs = HList![Mut<LossTimer<InstantOf<T>>>, Update<T, P>];
+    type Needs = RefreshLossNeeds<T, P>;
 
-    fn run<I: Pos>(hlist_pat![timer, needs]: View<'_, Self::Needs, I>, peer: RecoveryPeerLimits) {
+    fn run<I: Pos>(
+        ::nitori_driver::nitori_hetero::list_pat![timer, needs]: View<'_, Self::Needs, I>,
+        peer: RecoveryPeerLimits,
+    ) {
         update::<T, P>(timer, needs, peer);
     }
+}
+
+/// Binds the loss timer, then handles expiry and rearms it within the same batch.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_bind_loss_timer {
+    (
+        $q:ty, $choices:ty, $parts:ty, $row:ty, $plan:ident,
+        $expire:ty, $probe_inputs:ty $(,)?
+    ) => {
+        #[doc(hidden)]
+        pub struct $plan;
+
+        impl ::nitori_driver::call::BindComponent<
+            $q,
+            $crate::kind::Recovery<$choices, $parts>,
+            $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
+            <$row as $crate::v1::RecoverySlots>::loss_timer,
+        > for $plan {
+            fn bind<R>(
+                mut root: ::nitori_driver::call::RootMut<'_, $q>,
+                at: &::nitori_driver::structure::KeyAddress<
+                    ::nitori_driver::call::RootOf<$q>,
+                    $crate::kind::Recovery<$choices, $parts>,
+                >,
+                context: &mut ::nitori_driver::call::ContextOf<$q>,
+                f: impl for<'a> FnOnce(
+                    ::nitori_driver::component::ComponentView<
+                        'a,
+                        <$row as $crate::v1::RecoverySlots>::loss_timer,
+                        <<$row as $crate::v1::RecoverySlots>::loss_timer as
+                            ::nitori_driver::component::Component<
+                                $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
+                                ::nitori_driver::call::PartsOf<$q>,
+                                $crate::kind::Recovery<$choices, $parts>,
+                            >>::Needs,
+                        ::nitori_driver::need::EmptyPos,
+                    >,
+                ) -> R,
+            ) -> Option<R> {
+                use ::nitori_driver::driver::{OperationView, ScopedOperation};
+                type Kind = $crate::kind::Recovery<$choices, $parts>;
+                let mut wake = None;
+                let result = {
+                    let view = <$q as OperationView<Kind>>::view(root.reborrow(), at, context)?;
+                    f(view.loss_timer.component_view::<$choices, $parts>(
+                        ::nitori_driver::nitori_hetero::list![
+                            view.parent.parent.parent.timers,
+                            view.wakers.loss_timer,
+                            view.clock,
+                            &*view.loss_detection,
+                        ],
+                        &mut wake,
+                    ))
+                };
+                if let Some(wake) = wake {
+                    // The wake holds a live recovery. Reactions only enqueue tree updates.
+                    if let Some(expiry) = wake.expiry {
+                        <$expire as ScopedOperation<$q, Kind>>::lend(
+                            root.reborrow(), at, context, |mut reaction| reaction.fire(expiry),
+                        ).flatten().expect("the live recovery must lend its loss-expiry reaction");
+                        <$probe_inputs as ScopedOperation<$q, Kind>>::lend(
+                            root.reborrow(), at, context, |mut reaction| reaction.fire(wake.peer),
+                        ).flatten().expect("the live recovery must lend its probe-input reaction");
+                    }
+                    let view = <$q as OperationView<Kind>>::view(root, at, context)
+                        .expect("the live recovery must lend its loss timer to rearm");
+                    view.loss_timer.rearm::<$choices, $parts>(
+                        ::nitori_driver::nitori_hetero::list![
+                            view.parent.parent.parent.timers,
+                            view.wakers.loss_timer,
+                            view.clock,
+                            &*view.loss_detection,
+                        ],
+                        wake.peer,
+                    );
+                }
+                Some(result)
+            }
+        }
+    };
 }

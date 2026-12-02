@@ -14,7 +14,7 @@
 //!
 //! ```
 //! use core::marker::PhantomData;
-//! use sakuya_wire::parts::HList;
+//! use sakuya_wire::parts::List;
 //! use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 //! use sakuya_wire_v1::{
 //!     frame::{
@@ -30,7 +30,7 @@
 //! };
 //! use sakuya_wire_v1 as v1;
 //!
-//! let set = PhantomData::<HList![v1::Part]>;
+//! let set = PhantomData::<List![v1::Part]>;
 //! let mut output = Vec::new();
 //! let maximum_data = VarIntField::shortest(VarInt::from(1_000_000u32));
 //! let max_data = Frame::<&[u8]>::MaxData(MaxDataFrame::new(maximum_data));

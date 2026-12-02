@@ -1,18 +1,11 @@
 //! Read the current datagram limits from a link path and its own link entry.
 
-use nitori_driver::need::Ref;
 use sakuya_connection::{
     dispatch::{DispatchFacts, ReceivedProtection},
     kind::LinkEntry,
     v1::{
-        amplification::{AntiAmplification, AntiAmplificationFactor},
-        dispatch::path_driver::{
-            ReceivePathChallenge, ReceivePathResponse, receive_path_challenge,
-            receive_path_response,
-        },
-        link::LinkFacts,
-        path_response::PendingPathResponse,
-        sending::conditions_driver::{EvaluateDatagramNeeds, evaluate_datagram},
+        amplification::AntiAmplificationFactor,
+        dispatch::path_driver::{receive_path_challenge, receive_path_response},
     },
 };
 
@@ -36,8 +29,8 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
     .into_driver_inputs();
     let mut driver = Driver::<DriverChoices>::new(
         TestClock,
-        hlist![start],
-        hlist![args, ()],
+        list![start],
+        list![args, ()],
         ConnectionPriority::Normal,
     );
 
@@ -52,40 +45,44 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
     };
     common::set_link_ceiling(&active, 1350);
     common::set_link_ceiling(&candidate, 1450);
-    type Add = HList![
-        Requests<NodeRequest<Root, Root>>,
-        Requests<NodeRequest<Root, LinkNode>>
-    ];
     driver
-        .operate::<Root, Add, _, _, _>(&root, |hlist_pat![root_requests, link_requests]| {
-            root_requests.push(NodeRequest::new(
-                root.clone(),
-                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-            ));
-            for (link, role) in [
-                (&active, LinkPathRole::Active),
-                (&candidate, LinkPathRole::Candidate),
-            ] {
+        .operate_named()
+        .path_requests(
+            &root,
+            |crate::native_composition::PathRequestsLoan {
+                 root_requests,
+                 link_requests,
+                 ..
+             }| {
                 root_requests.push(NodeRequest::new(
                     root.clone(),
-                    ConnectionRequest::AddLinkPath {
-                        path: SoleLogicalPath,
-                        link: link.clone(),
-                        start: LinkPathStart {
-                            link: Some(TestLink(link.clone())),
-                            role,
-                            peer_switched_local_id: false,
-                        },
-                    },
+                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
                 ));
-            }
-            link_requests.push(NodeRequest::new(
-                address(&active),
-                LinkPathRequest::AddRecovery(RecoveryStart {
-                    initial_rtt: Some(ms(10)),
-                }),
-            ));
-        })
+                for (link, role) in [
+                    (&active, LinkPathRole::Active),
+                    (&candidate, LinkPathRole::Candidate),
+                ] {
+                    root_requests.push(NodeRequest::new(
+                        root.clone(),
+                        ConnectionRequest::AddLinkPath {
+                            path: SoleLogicalPath,
+                            link: link.clone(),
+                            start: LinkPathStart {
+                                link: Some(TestLink(link.clone())),
+                                role,
+                                peer_switched_local_id: false,
+                            },
+                        },
+                    ));
+                }
+                link_requests.push(NodeRequest::new(
+                    address(&active),
+                    LinkPathRequest::AddRecovery(RecoveryStart {
+                        initial_rtt: Some(ms(10)),
+                    }),
+                ));
+            },
+        )
         .unwrap()
         .unwrap();
 
@@ -93,19 +90,27 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
     for (link, received) in [(&active, 400), (&candidate, 800)] {
         let entry = KeyAddress::<Root, Root>::child::<Entry, _>(link.clone());
         driver
-            .operate::<Entry, Mut<AntiAmplification>, _, _, _>(&entry, |credit| {
-                credit.received(received);
-            })
+            .operate(
+                &entry,
+                |LinkEntryView {
+                     anti_amplification: credit,
+                     ..
+                 }| {
+                    credit.received(received);
+                },
+            )
             .unwrap()
             .unwrap();
     }
 
     let mut conditions = |link: &TestLinkId| {
         driver
-            .operate::<LinkNode, EvaluateDatagramNeeds<RecordingChoices, ProtocolParts>, _, _, _>(
-                &address(link),
-                |needs| evaluate_datagram::<RecordingChoices, ProtocolParts, _>(needs, ms(0)),
-            )
+            .operate_named()
+            .evaluate_datagram(&address(link), |mut phases| {
+                phases
+                    .run(|mut work| sakuya_connection::__v1_evaluate_datagram!(&mut work, ms(0)))
+                    .flatten()
+            })
             .unwrap()
             .expect("the link path exists")
             .expect("the link entry exists")
@@ -142,22 +147,27 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
     );
     for challenge in [*b"older___", *b"latest__"] {
         driver
-            .operate::<Path, ReceivePathChallenge<RecordingChoices, ProtocolParts>, _, _, _>(
-                &path,
-                |needs| {
-                    receive_path_challenge::<RecordingChoices, ProtocolParts, _>(
-                        needs, challenge, &packet,
-                    );
-                },
-            )
+            .operate_named()
+            .receive_path_validation(&path, |mut phases| {
+                phases
+                    .run(|loan| {
+                        receive_path_challenge::<RecordingChoices, ProtocolParts>(
+                            loan, challenge, &packet,
+                        );
+                    })
+                    .unwrap();
+            })
             .unwrap()
             .unwrap();
     }
     let mut pending = |link| {
         driver
-            .operate::<LinkNode, Ref<PendingPathResponse>, _, _, _>(
+            .operate(
                 &address(link),
-                PendingPathResponse::data,
+                |LinkPathView {
+                     pending_path_response,
+                     ..
+                 }| pending_path_response.data(),
             )
             .unwrap()
             .unwrap()
@@ -166,23 +176,30 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
     assert_eq!(pending(&candidate), Some(*b"latest__"));
 
     driver
-        .operate::<Path, ReceivePathResponse<RecordingChoices, ProtocolParts>, _, _, _>(
-            &path,
-            |needs| {
-                receive_path_response::<RecordingChoices, ProtocolParts, _>(
-                    needs,
-                    *b"latest__",
-                    &packet,
-                );
-            },
-        )
+        .operate_named()
+        .receive_path_validation(&path, |mut phases| {
+            phases
+                .run(|loan| {
+                    receive_path_response::<RecordingChoices, ProtocolParts>(
+                        loan,
+                        *b"latest__",
+                        &packet,
+                    );
+                })
+                .unwrap();
+        })
         .unwrap()
         .unwrap();
     for link in [active, candidate] {
         let entry = KeyAddress::<Root, Root>::child::<Entry, _>(link);
         assert_eq!(
             driver
-                .operate::<Entry, Ref<LinkFacts>, _, _, _>(&entry, |facts| facts.validation)
+                .operate(
+                    &entry,
+                    |LinkEntryView {
+                         link_facts: facts, ..
+                     }| facts.validation
+                )
                 .unwrap(),
             Some(AddressValidation::NotValidated)
         );

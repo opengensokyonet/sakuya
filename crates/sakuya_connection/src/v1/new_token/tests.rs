@@ -4,8 +4,8 @@
 use core::{cell::Cell, marker::PhantomData, num::NonZeroUsize};
 
 use bytes::BytesMut;
+use nitori_hetero::sum::{Sum1, get};
 use sakuya_recovery_v1::send_journals::{DequeSendJournals, SendJournals as _};
-use sakuya_wire::parts::{CNil, Coproduct, HList};
 use sakuya_wire_v1::{
     frame::{FrameRun, set::Frames},
     role::Role,
@@ -46,7 +46,7 @@ fn written<S>(source: &mut S, room: usize) -> (Vec<Bytes>, Vec<NewTokenSummary>)
 where
     S: for<'a> FrameSource<Item<'a> = (), Summary = NewTokenSummary, Class = InFlightClass>,
 {
-    type Summary = Coproduct<FeedbackSummary<u64>, CNil>;
+    type Summary = Sum1<FeedbackSummary<u64>>;
     let (keys, receiver) = one_rtt_keys();
     let mut journals = DequeSendJournals::<u64, Summary, ()>::new();
     let mut usage = AeadUsage::new();
@@ -68,8 +68,8 @@ where
         .take_link_path(&())
         .flat_map(|record| record.summaries)
         .filter_map(|summary| match summary {
-            Coproduct::Inl(summary) => summary.get::<NewTokenSummary, _>().copied(),
-            Coproduct::Inr(never) => match never {},
+            Sum1::V0(summary) => get::<NewTokenSummary, _, _>(&summary).copied(),
+            Sum1::Next(never) => match never {},
         })
         .collect();
     let Some(datagram) = batch.datagrams().next() else {
@@ -79,12 +79,15 @@ where
     let (opened, _) =
         open_one_rtt(receiver.receive().unwrap(), None, &mut packet, 9, None).unwrap();
     let payload = &packet[opened.payload.clone()];
-    let tokens = Frames::new(payload, PhantomData::<HList![sakuya_wire_v1::Part]>)
-        .filter_map(|run| match run.unwrap().extract() {
-            FrameRun::NewToken(frame) => Some(Bytes::copy_from_slice(frame.token())),
-            _ => None,
-        })
-        .collect();
+    let tokens = Frames::new(
+        payload,
+        PhantomData::<sakuya_wire::parts::List![sakuya_wire_v1::Part]>,
+    )
+    .filter_map(|run| match run.unwrap().extract() {
+        FrameRun::NewToken(frame) => Some(Bytes::copy_from_slice(frame.token())),
+        _ => None,
+    })
+    .collect();
     (tokens, summaries)
 }
 

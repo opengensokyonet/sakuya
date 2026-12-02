@@ -12,10 +12,7 @@ use std::{
     task::Wake,
 };
 
-use frunk_core::{
-    Coprod,
-    coproduct::{CoprodInjector, Coproduct},
-};
+use nitori_hetero::sum::{Alternative, Sum, Sum2};
 use sakuya_link::{BindingId, Link, LinkId};
 use sakuya_wire::parts::PartsError;
 
@@ -25,10 +22,10 @@ use crate::memory_link::MemoryLink;
 struct First;
 struct Second;
 
-type Two = Coprod![MemoryLink<First>, MemoryLink<Second>];
+type Two = Sum![MemoryLink<First>, MemoryLink<Second>];
 
 /// The identity of a link of `Two`: both members have the same ends.
-type TwoId = LinkId<Coprod![u16, u16], Coprod![SocketAddr, SocketAddr]>;
+type TwoId = LinkId<Sum![u16, u16], Sum![SocketAddr, SocketAddr]>;
 
 fn peer() -> SocketAddr {
     SocketAddr::from(([192, 0, 2, 7], 50000))
@@ -36,7 +33,7 @@ fn peer() -> SocketAddr {
 
 fn endpoint_link<L, I>(member: L) -> EndpointLink<Two>
 where
-    Two: CoprodInjector<L, I>,
+    Two: Alternative<L, I>,
 {
     LinkCore::from_member(Two::inject(member)).endpoint_link()
 }
@@ -68,13 +65,10 @@ fn the_identity_is_the_members_with_its_ends_injected() {
     let link = endpoint_link(member);
 
     let id: &TwoId = link.id();
-    let expected = expected.map(
-        |local| Coproduct::Inr(Coproduct::Inl(local)),
-        |peer| Coproduct::Inr(Coproduct::Inl(peer)),
-    );
+    let expected = expected.map(Sum2::V1, Sum2::V1);
     assert_eq!(*id, expected);
-    assert_eq!(id.local, Coproduct::Inr(Coproduct::Inl(4433)));
-    assert_eq!(id.peer, Coproduct::Inr(Coproduct::Inl(peer())));
+    assert_eq!(id.local, Sum2::V1(4433));
+    assert_eq!(id.peer, Sum2::V1(peer()));
     assert_eq!(id.binding, binding);
     assert_eq!(*link.clone().id(), *id);
 }
@@ -113,7 +107,7 @@ fn the_end_of_a_member_is_injected() {
     let received = poll_once(pin!(link.recv()));
     assert!(matches!(
         received,
-        Poll::Ready(Err(PartsError(Coproduct::Inr(Coproduct::Inl(())))))
+        Poll::Ready(Err(PartsError(Sum2::V1(()))))
     ));
 }
 

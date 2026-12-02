@@ -2,46 +2,46 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist::HNil, hlist_pat};
 use nitori_driver::{
-    capability::{Contributed, ContributionNeeds, DispatchSum},
+    capability::BranchParts,
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
-    need::{At, Cap, Clock, Mut, OneAtATime, OwnKey, Plus, Pos, Ref, Under, View},
+    need::{Need, Pos, View},
     react::{NodeEnding, Reaction, ReactionPoint},
 };
+use nitori_hetero::list::List0;
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
     factory::LendCongestion,
     packet_number_space::PacketNumberSpaceKind,
     pmtu::PmtuPolicy,
-    send_journals::{SendJournals, SentPacketState},
+    send_journals::{SendJournals, SentPacketRecord, SentPacketState},
 };
 
+use sakuya_wire_v1::packet_number::PacketNumber;
+
 use crate::{
-    clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    feedback::{
-        FeedbackRunOf, FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback,
-    },
+    clock::{InstantOf, LinkIdOf},
+    feedback::{FeedbackRunOf, FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
     kind,
     part::DriverPart,
     share::{LogicalPathKeys, PathKey},
     v1::{
         Choices, DriverConnectionArgs, Part,
-        component_events::{PacketsLost, PmtuConcluded, ProbePingsChanged},
+        component_events::{PacketsLost, ProbePingsChanged},
         ecn::LinkPathEcnState,
         feedback::driver::EarlyFrameFeedback,
         loss_detection::driver::RecoveryLossDetection,
         send::PendingProbePings,
-        spaces::{driver::PacketNumbers, send_journals_driver::PathSendJournalsOf},
+        spaces::send_journals_driver::PathSendJournalsOf,
         zero_rtt_rejection::driver::EarlyPacketContentsLost,
     },
 };
 
 use super::{
-    CongestionPartOf, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
-    driver::RecoveryRtt,
-    pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu},
+    CongestionPartOf, OthersOf, PmtuOf, RecoveryFactoryOf,
+    pmtu_driver::RecoveryPmtu,
+    projection::{RecoveryNeeds, RecoveryProjection, RecoveryView},
     timeout_driver::{ProbePlan, ProbeRequested, TimedLosses, TimedPacketsLost},
 };
 
@@ -62,14 +62,9 @@ impl<I: Copy, S> Clone for LostPacketContents<'_, I, S> {
 }
 impl<I: Copy, S> Copy for LostPacketContents<'_, I, S> {}
 
-/// A recovery layer settled a packet as lost and is returning its summaries.
-pub struct PacketContentsLost<T, P>(PhantomData<fn() -> (T, P)>);
-
 mod number {
     #[derive(nitori_driver::id::Numbered)]
     pub struct PacketsLost;
-    #[derive(nitori_driver::id::Numbered)]
-    pub struct PacketContentsLost;
     #[derive(nitori_driver::id::Numbered)]
     pub struct PendingProbePings;
     #[derive(nitori_driver::id::Numbered)]
@@ -83,71 +78,39 @@ impl ReactionPoint for PacketsLost {
     type Payload<'a> = ();
 }
 
-impl<T, P> Numbered for PacketContentsLost<T, P> {
-    type Number = <number::PacketContentsLost as Numbered>::Number;
-}
-impl<T, P> ReactionPoint for PacketContentsLost<T, P>
-where
-    T: Choices,
-    P: FeedbackSummariesOf + 'static,
-    FeedbackSummaryOf<T, P>: 'static,
-{
-    type Payload<'a> = LostPacketContents<'a, InstantOf<T>, FeedbackSummaryOf<T, P>>;
+/// The short static feedback loan selected by a composition.
+#[doc(hidden)]
+pub trait FeedbackPlans<F, T: Choices, P: FeedbackSummariesOf> {
+    /// The business-facing view for a single feedback batch.
+    type Needs: Need;
+
+    /// The branches in protocol-part order.
+    type Branches: BranchParts<Parts = P>;
+
+    /// Dispatch one summary by its protocol-part position.
+    fn dispatch<I: Pos>(
+        loan: &mut View<'_, Self::Needs, I>,
+        feedback: FeedbackRunOf<'_, FeedbackSummaryOf<T, P>>,
+        arg: (InstantOf<T>, PacketNumberSpaceKind),
+    );
 }
 
-/// Return the frames of a lost packet to the contributors that supplied them.
-#[allow(clippy::type_complexity)]
-pub struct ReturnFrameLosses<T, P, Q>(PhantomData<fn() -> (T, P, Q)>);
-
-impl<T, P, Q> Reaction<PacketContentsLost<T, P>> for ReturnFrameLosses<T, P, Q>
-where
-    T: Choices,
-    P: FeedbackSummariesOf + 'static,
-    FeedbackSummaryOf<T, P>: 'static,
-    Q: ContributionNeeds<FrameFeedback> + 'static,
-    Q: for<'s> DispatchSum<
-            FrameFeedback,
-            FeedbackRunOf<'s, FeedbackSummaryOf<T, P>>,
-            (InstantOf<T>, PacketNumberSpaceKind),
-            (),
-        >,
-{
-    type Needs = HList![Contributed<FrameFeedback, Q>];
-
-    fn run<I: Pos>(
-        hlist_pat![mut feedback]: View<'_, Self::Needs, I>,
-        LostPacketContents {
-            at,
-            space,
-            summaries,
-        }: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
-    ) {
-        for summary in summaries {
-            feedback.dispatch_sum(SummaryFeedback::Lost(summary).into_run(), (at, space));
-        }
-    }
-}
+type FeedbackComposition<T, P, Q> = fn() -> (T, P, Q);
 
 /// Return rejected early-data frames only to the sources that survive.
-#[allow(clippy::type_complexity)]
-pub struct ReturnEarlyFrameLosses<T, P, Q>(PhantomData<fn() -> (T, P, Q)>);
+pub struct ReturnEarlyFrameLosses<T, P, Q>(PhantomData<FeedbackComposition<T, P, Q>>);
 
 impl<T, P, Q> Reaction<EarlyPacketContentsLost<T, P>> for ReturnEarlyFrameLosses<T, P, Q>
 where
     T: Choices,
     P: FeedbackSummariesOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,
-    Q: for<'s> DispatchSum<
-            EarlyFrameFeedback,
-            FeedbackRunOf<'s, FeedbackSummaryOf<T, P>>,
-            (InstantOf<T>, PacketNumberSpaceKind),
-            (),
-        >,
+    Q: FeedbackPlans<EarlyFrameFeedback, T, P> + 'static,
 {
-    type Needs = HList![Contributed<EarlyFrameFeedback, Q>];
+    type Needs = <Q as FeedbackPlans<EarlyFrameFeedback, T, P>>::Needs;
 
     fn run<I: Pos>(
-        hlist_pat![mut feedback]: View<'_, Self::Needs, I>,
+        mut feedback: View<'_, Self::Needs, I>,
         LostPacketContents {
             at,
             space,
@@ -155,156 +118,241 @@ where
         }: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
     ) {
         for summary in summaries {
-            feedback.dispatch_sum(SummaryFeedback::Lost(summary).into_run(), (at, space));
+            <Q as FeedbackPlans<EarlyFrameFeedback, T, P>>::dispatch::<I>(
+                &mut feedback,
+                SummaryFeedback::Lost(summary).into_run(),
+                (at, space),
+            );
         }
     }
 }
 
-pub struct ReturnTimedLosses<T, P>(PhantomData<fn() -> (T, P)>);
+/// Reports frame losses while retaining the packet summaries for a late ACK.
+pub struct ReturnTimedLosses<T, P, Q>(PhantomData<FeedbackComposition<T, P, Q>>);
 
-pub struct ReturnEndingLink<T, P>(PhantomData<fn() -> (T, P)>);
+/// Returns the ending link path's outstanding packet contents and releases their ECN credit.
+pub struct ReturnEndingLink<T, P, Q>(PhantomData<FeedbackComposition<T, P, Q>>);
 
-type EndingLink<T, P> = HList![
-    At<PacketNumbers, OwnKey<PathKey<P>>>, OwnKey<LinkIdOf<T>>,
-    Mut<PathSendJournalsOf<T, P>>, Clock<<T as ConnectionChoices>::Clock>, Cap<PacketContentsLost<T, P>>,
-];
-type EcnOwners<T, P> = Under<
-    PacketNumbers,
-    OneAtATime<
-        At<
-            RecoveryRtt<RttOf<T, P>>,
-            HList![
-                Ref<RecoveryLossDetection<T, P>>,
-                Mut<LinkPathEcnState<InstantOf<T>>>
-            ],
-        >,
-    >,
->;
+/// Reports loss while the packet's journal record still owns its summaries.
+pub trait PacketLossReport<T: Choices, P: FeedbackSummariesOf> {
+    /// Returns this packet's frame summaries to their sources in frame order.
+    fn report(&mut self, contents: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>);
+}
 
-impl<T, P> Reaction<NodeEnding<kind::LinkPath<T, P>>> for ReturnEndingLink<T, P>
+impl<T, P, F> PacketLossReport<T, P> for F
 where
+    T: Choices,
+    P: FeedbackSummariesOf,
+    F: for<'a> FnMut(LostPacketContents<'a, InstantOf<T>, FeedbackSummaryOf<T, P>>),
+{
+    fn report(&mut self, contents: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>) {
+        self(contents);
+    }
+}
+
+/// The journals and disjoint reaction fields used while a record is borrowed.
+pub struct LossRecords<'a, T: Choices, P: LogicalPathKeys + FeedbackSummariesOf, R>
+where
+    FeedbackSummaryOf<T, P>: 'static,
+{
+    /// The logical path's send journals, grouped by packet number space.
+    pub journals: &'a mut PathSendJournalsOf<T, P>,
+    /// The loss reporter for the fields that can be borrowed alongside the journal.
+    pub report: R,
+}
+
+/// Identifies the ending link path and the time used to report all its packet losses.
+pub struct EndingRecords<T: Choices, P: LogicalPathKeys> {
+    /// The logical path whose journals contain the packets.
+    pub path: PathKey<P>,
+    /// The link on which the ending path sent its packets.
+    pub over: LinkIdOf<T>,
+    /// The time at which the link path ends.
+    pub at: InstantOf<T>,
+}
+
+/// The separate loans used to return contents and release ECN credit when a link path ends.
+pub trait EndingLinkPhases<T: Choices, P: LogicalPathKeys + FeedbackSummariesOf + 'static>
+where
+    FeedbackSummaryOf<T, P>: 'static,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    /// Reads the ending path's keys and the time to attach to its loss reports.
+    fn ending(&mut self) -> Option<EndingRecords<T, P>>;
+    /// Lets the callback remove the ending link's packets from the logical path's journals.
+    fn journals<R>(
+        &mut self,
+        use_journals: impl FnOnce(&mut PathSendJournalsOf<T, P>) -> R,
+    ) -> Option<R>;
+    /// Reports a removed packet after releasing the journal. The live path must lend the report plan.
+    fn report(
+        &mut self,
+        contents: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
+    ) -> Option<()>;
+    /// Visits each live recovery on this logical path to release ECN credit for the removed packets.
+    fn ecn_owners(
+        &mut self,
+        each: impl FnMut(&RecoveryLossDetection<T, P>, &mut LinkPathEcnState<InstantOf<T>>),
+    );
+}
+
+impl<T, P, Q> Reaction<NodeEnding<kind::LinkPath<T, P>>> for ReturnEndingLink<T, P, Q>
+where
+    Q: RecoveryProjection<kind::LinkPath<T, P>, Self>,
+    for<'a> RecoveryView<'a, Q, kind::LinkPath<T, P>, Self>: EndingLinkPhases<T, P>,
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + FeedbackSummariesOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
-    type Needs = Plus<HList![EndingLink<T, P>, EcnOwners<T, P>]>;
+    type Needs = RecoveryNeeds<Q, kind::LinkPath<T, P>, Self>;
 
     fn run<I: Pos>(mut needs: View<'_, Self::Needs, I>, _: ()) {
-        let marked = {
-            let hlist_pat![path, over, journals, clock, mut report] =
-                needs.take::<EndingLink<T, P>, _>();
-            let identifier = P::link_path_identifier(&path, &over);
-            let at = clock.now();
-            let mut marked = Vec::new();
-            for (space, journals) in journals.0.iter_mut() {
-                let mut numbers = Vec::new();
-                for record in journals.take_link_path(&identifier) {
-                    if record.ecn != EcnMarking::NotEct
-                        && matches!(record.state, SentPacketState::Sent(_))
-                    {
-                        numbers.push(record.number);
-                    }
-                    if !record.content_handed_back {
-                        report.fire(LostPacketContents {
-                            at,
-                            space,
-                            summaries: &record.summaries,
-                        });
-                    }
-                }
-                if !numbers.is_empty() {
-                    numbers.sort_unstable();
-                    marked.push((space, numbers));
-                }
+        // NodeEnding runs before the selected link path is removed. Its
+        // logical parent stays live until every ending reaction returns.
+        let EndingRecords { path, over, at } =
+            needs.ending().expect("the ending link path lends its keys");
+        let identifier = P::link_path_identifier(&path, &over);
+        let mut marked = Vec::new();
+        for space in PacketNumberSpaceKind::ALL {
+            let records = needs
+                .journals(|path| {
+                    path.0
+                        .get_mut(space)
+                        .map(|journals| journals.take_link_path(&identifier).collect::<Vec<_>>())
+                })
+                .expect("the ending link path's logical parent lends its journals");
+            let Some(records) = records else {
+                continue;
+            };
+            let numbers = return_ending_records(records, at, space, |lost| needs.report(lost))
+                .expect("the ending link path lends its packet loss report");
+            if !numbers.is_empty() {
+                marked.push((space, numbers));
             }
-            marked
-        };
+        }
         if marked.is_empty() {
             return;
         }
         // A moved recovery layer can still have ECN credit for these packets.
-        needs
-            .take::<EcnOwners<T, P>, _>()
-            .for_each_mut(|_, hlist_pat![detections, ecn]| {
-                for (space, numbers) in &marked {
-                    if let Some(detection) = detections.0.get(*space) {
-                        let kept = detection
-                            .outstanding()
-                            .filter(|packet| numbers.binary_search(&packet.number).is_ok())
-                            .count();
-                        ecn.on_link_path_ended(*space, u64::try_from(kept).unwrap_or(u64::MAX));
-                    }
+        needs.ecn_owners(|detections, ecn| {
+            for (space, numbers) in &marked {
+                if let Some(detection) = detections.0.get(*space) {
+                    let kept = detection
+                        .outstanding()
+                        .filter(|packet| numbers.binary_search(&packet.number).is_ok())
+                        .count();
+                    ecn.on_link_path_ended(*space, u64::try_from(kept).unwrap_or(u64::MAX));
                 }
-            });
+            }
+        });
     }
 }
 
-type Transfer<T, P> = HList![
-    Mut<PathSendJournalsOf<T, P>>,
-    Mut<LinkPathEcnState<InstantOf<T>>>,
-    Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
-    Cap<PacketContentsLost<T, P>>,
-];
+fn return_ending_records<I: Copy, S, Path>(
+    records: Vec<SentPacketRecord<I, S, Path>>,
+    at: I,
+    space: PacketNumberSpaceKind,
+    mut report: impl FnMut(LostPacketContents<'_, I, S>) -> Option<()>,
+) -> Option<Vec<PacketNumber>> {
+    let mut marked = Vec::new();
+    for record in records {
+        if record.ecn != EcnMarking::NotEct && matches!(record.state, SentPacketState::Sent(_)) {
+            marked.push(record.number);
+        }
+        if !record.content_handed_back {
+            report(LostPacketContents {
+                at,
+                space,
+                summaries: &record.summaries,
+            })?;
+        }
+    }
+    marked.sort_unstable();
+    Some(marked)
+}
 
-impl<T, P> Reaction<TimedPacketsLost<InstantOf<T>>> for ReturnTimedLosses<T, P>
+/// The journal, ECN and PMTU operations used when a timer declares packets lost.
+pub trait TimedLossPhases<T: Choices, P: LogicalPathKeys + FeedbackSummariesOf>
 where
+    FeedbackSummaryOf<T, P>: 'static,
+{
+    /// Borrows the send journals and the reporter for a retained packet's summaries.
+    fn records(&mut self) -> LossRecords<'_, T, P, impl PacketLossReport<T, P> + '_>;
+    /// Borrows the path's ECN state to account for newly lost marked packets.
+    fn ecn(&mut self) -> &mut LinkPathEcnState<InstantOf<T>>;
+    /// Borrows the recovery's PMTU policy to report losses of ordinary packets.
+    fn pmtu(&mut self) -> &mut RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>;
+    /// Refreshes the PMTU deadline when the policy reports a change from ordinary packet losses.
+    fn pmtu_deadline(&mut self);
+    /// Reports the PMTU conclusion after its deadline has been updated.
+    fn pmtu_concluded(&mut self);
+    /// Notifies observers after packet contents and MTU feedback have been processed.
+    fn packets_lost(&mut self);
+}
+
+impl<T, P, Q> Reaction<TimedPacketsLost<InstantOf<T>>> for ReturnTimedLosses<T, P, Q>
+where
+    Q: RecoveryProjection<kind::Recovery<T, P>, Self>,
+    for<'a> RecoveryView<'a, Q, kind::Recovery<T, P>, Self>: TimedLossPhases<T, P>,
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,
 {
-    type Needs = Plus<
-        HList![
-            Transfer<T, P>,
-            Cap<PmtuDeadlineChanged>,
-            Cap<PmtuConcluded>,
-            Cap<PacketsLost>,
-        ],
-    >;
+    type Needs = RecoveryNeeds<Q, kind::Recovery<T, P>, Self>;
 
     fn run<I: Pos>(
         mut needs: View<'_, Self::Needs, I>,
         TimedLosses { at, batches }: TimedLosses<'_, InstantOf<T>>,
     ) {
-        let pmtu_changed = {
-            let hlist_pat![journals, ecn, pmtu, mut return_content] =
-                needs.take::<Transfer<T, P>, _>();
-            let mut lost_sizes = Vec::new();
-            for (space, batch) in batches {
-                let Some(journals) = journals.0.get_mut(*space) else {
+        let mut lost_sizes = Vec::new();
+        for (space, batch) in batches {
+            {
+                let fields = needs.records();
+                let Some(journals) = fields.journals.0.get_mut(*space) else {
                     continue;
                 };
                 journals.discard_expired(at);
-                let mut marked = 0;
-                for &number in &batch.numbers {
-                    let Some(record) = journals.declare_lost(number, batch.retain_until) else {
-                        continue;
-                    };
-                    marked += u64::from(record.ecn != EcnMarking::NotEct);
-                    if !record.pmtu_probe {
-                        lost_sizes.push(record.bytes);
-                    }
-                    if !record.content_handed_back {
-                        return_content.fire(LostPacketContents {
-                            at,
-                            space: *space,
-                            summaries: &record.summaries,
-                        });
-                    }
-                }
-                ecn.on_lost(*space, marked);
             }
-            !lost_sizes.is_empty()
-                && pmtu
-                    .policy
-                    .on_packets(core::iter::empty(), lost_sizes.into_iter(), at)
-        };
-        if pmtu_changed {
-            needs.take::<Cap<PmtuDeadlineChanged>, _>().fire(());
-            needs.take::<Cap<PmtuConcluded>, _>().fire(());
+            let mut marked = 0;
+            for &number in &batch.numbers {
+                let LossRecords {
+                    journals,
+                    mut report,
+                } = needs.records();
+                let Some(record) = journals
+                    .0
+                    .get_mut(*space)
+                    .and_then(|space| space.declare_lost(number, batch.retain_until))
+                else {
+                    continue;
+                };
+                marked += u64::from(record.ecn != EcnMarking::NotEct);
+                if !record.pmtu_probe {
+                    lost_sizes.push(record.bytes);
+                }
+                if !record.content_handed_back {
+                    report.report(LostPacketContents {
+                        at,
+                        space: *space,
+                        summaries: &record.summaries,
+                    });
+                }
+            }
+            needs.ecn().on_lost(*space, marked);
         }
-        needs.take::<Cap<PacketsLost>, _>().fire(());
+        let pmtu_changed = !lost_sizes.is_empty()
+            && needs
+                .pmtu()
+                .policy
+                .on_packets(core::iter::empty(), lost_sizes.into_iter(), at);
+        if pmtu_changed {
+            needs.pmtu_deadline();
+            needs.pmtu_concluded();
+        }
+        needs.packets_lost();
     }
 }
 
@@ -331,7 +379,7 @@ where
         _: &mut kind::LinkPathStart<T::Link, InstantOf<T>>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, HNil, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         Self::default()
     }
@@ -346,17 +394,31 @@ where
 {
 }
 
-pub struct PrepareProbeDatagrams<T, P>(PhantomData<fn() -> (T, P)>);
+/// Returns outstanding frame contents for probe datagrams and requests their PINGs.
+pub struct PrepareProbeDatagrams<T, P, Q>(PhantomData<FeedbackComposition<T, P, Q>>);
 
-type ProbeData<T, P> = HList![Mut<PathSendJournalsOf<T, P>>, Cap<PacketContentsLost<T, P>>,];
-
-impl<T, P> Reaction<ProbeRequested<InstantOf<T>>> for PrepareProbeDatagrams<T, P>
+/// The loans used to return probe contents and schedule probe PINGs.
+pub trait ProbeDatagramPhases<T: Choices, P: LogicalPathKeys + FeedbackSummariesOf>
 where
+    FeedbackSummaryOf<T, P>: 'static,
+{
+    /// Borrows the send journals and reporter for the oldest eligible packet's contents.
+    fn records(&mut self) -> LossRecords<'_, T, P, impl PacketLossReport<T, P> + '_>;
+    /// Borrows the PINGs queued for probe datagrams on this link path.
+    fn pings(&mut self) -> &mut PendingProbePings;
+    /// Notifies observers after the requested PINGs have been queued.
+    fn pings_changed(&mut self);
+}
+
+impl<T, P, Q> Reaction<ProbeRequested<InstantOf<T>>> for PrepareProbeDatagrams<T, P, Q>
+where
+    Q: RecoveryProjection<kind::Recovery<T, P>, Self>,
+    for<'a> RecoveryView<'a, Q, kind::Recovery<T, P>, Self>: ProbeDatagramPhases<T, P>,
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,
 {
-    type Needs = Plus<HList![ProbeData<T, P>, Mut<PendingProbePings>, Cap<ProbePingsChanged>]>;
+    type Needs = RecoveryNeeds<Q, kind::Recovery<T, P>, Self>;
 
     fn run<I: Pos>(
         mut needs: View<'_, Self::Needs, I>,
@@ -366,27 +428,79 @@ where
             datagrams,
         }: ProbePlan<InstantOf<T>>,
     ) {
-        {
-            let hlist_pat![journals, mut return_content] = needs.take::<ProbeData<T, P>, _>();
-            for space in spaces.iter() {
-                let Some(journals) = journals.0.get_mut(space) else {
-                    continue;
+        for space in spaces.iter() {
+            for _ in 0..datagrams.get() {
+                let LossRecords {
+                    journals,
+                    mut report,
+                } = needs.records();
+                let Some(record) = journals
+                    .0
+                    .get_mut(space)
+                    .and_then(SendJournals::hand_back_oldest_ack_eliciting_content)
+                else {
+                    break;
                 };
-                for _ in 0..datagrams.get() {
-                    let Some(record) = journals.hand_back_oldest_ack_eliciting_content() else {
-                        break;
-                    };
-                    return_content.fire(LostPacketContents {
-                        at,
-                        space,
-                        summaries: &record.summaries,
-                    });
-                }
+                report.report(LostPacketContents {
+                    at,
+                    space,
+                    summaries: &record.summaries,
+                });
             }
         }
-        let _ = needs
-            .take::<Mut<PendingProbePings>, _>()
-            .probe(spaces.iter(), datagrams);
-        needs.take::<Cap<ProbePingsChanged>, _>().fire(());
+        let _ = needs.pings().probe(spaces.iter(), datagrams);
+        needs.pings_changed();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sakuya_recovery_v1::send_journals::{DequeSendJournals, PacketSendAttempt};
+
+    #[test]
+    fn ending_records_release_the_journal_before_returning_non_clone_summaries() {
+        struct Summary(u8);
+        let mut journals = DequeSendJournals::<u64, Summary, u8>::new();
+        let space = PacketNumberSpaceKind::ApplicationData;
+        for (link, summary) in [(1, 0), (1, 1), (2, 2), (1, 3)] {
+            let mut attempt = journals.start_attempt(link);
+            attempt.record_frame(Summary(summary), true, true);
+            let packet = attempt.seal(1200, false, EcnMarking::Ect0).unwrap();
+            journals.sent(packet, 1);
+        }
+        assert_eq!(
+            journals
+                .hand_back_oldest_ack_eliciting_content()
+                .unwrap()
+                .number,
+            PacketNumber::ZERO
+        );
+        let records = journals.take_link_path(&1).collect();
+        let mut returned = Vec::new();
+        let marked = return_ending_records(records, 5, space, |lost| {
+            assert_eq!(lost.at, 5);
+            assert_eq!(lost.space, space);
+            returned.push(lost.summaries[0].0);
+            if returned.len() == 1 {
+                let number = PacketNumber::new(2).unwrap();
+                assert_eq!(
+                    journals
+                        .take_acknowledged(&(number..=number))
+                        .next()
+                        .unwrap()
+                        .summaries[0]
+                        .0,
+                    2
+                );
+            }
+            Some(())
+        })
+        .unwrap();
+        assert_eq!(returned, [1, 3]);
+        assert_eq!(
+            marked.iter().map(|pn| pn.get()).collect::<Vec<_>>(),
+            [0, 1, 3]
+        );
     }
 }

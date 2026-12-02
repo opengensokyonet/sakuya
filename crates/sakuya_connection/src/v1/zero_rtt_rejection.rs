@@ -41,7 +41,8 @@
 use crate::v1::state_choices::StateChoices;
 use core::ops::RangeInclusive;
 
-use frunk_core::hlist_pat;
+use nitori_hetero::list::List;
+use nitori_hetero::list::list_pat;
 use sakuya_link::Link;
 use sakuya_recovery_v1::{
     congestion::{CongestionContext, CongestionController, RemovedPacket},
@@ -52,7 +53,7 @@ use sakuya_recovery_v1::{
     rtt::RttEstimator,
     send_journals::SendJournals,
 };
-use sakuya_wire::parts::{HList, Selector};
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::parameters::ParametersOf;
 use sakuya_wire_v1::{
     packet_number::PacketNumber,
@@ -91,6 +92,12 @@ use crate::{
 };
 
 pub(super) mod driver;
+#[doc(hidden)]
+pub use driver::{
+    EarlyPacketContentsLost, RejectConnectionEarlyData, RejectConnectionEarlyDataPhases,
+    RejectEarlyDataPlans, RejectEarlyPacketPhases, RejectEarlyPackets, RejectPathEarlyData,
+    RejectedEarlyPackets, take_rejected_early_packets,
+};
 
 /// Whether the server rejected this client's 0-RTT, as a logical path
 /// keeps it (`ZeroRttRejection`); see the [module documentation](self).
@@ -141,7 +148,7 @@ where
 
 /// What a rejected 0-RTT takes from the recovery layer of each link path,
 /// with the loss detection states of the controller's `S` and `Ls`.
-type RejectionRecoveryTakes<T, L, S, Ls> = HList![
+type RejectionRecoveryTakes<T, L, S, Ls> = List![
     RttOf<T, L>,
     CongestionPartOf<T, L>,
     PmtuOf<T, L>,
@@ -181,7 +188,7 @@ where
             SentState = S,
             LossState = Ls,
         >,
-    TransportParameterSlots<L>: Selector<Option<MaxUdpPayloadSize>, Ipp>,
+    TransportParameterSlots<L>: Lookup<Option<MaxUdpPayloadSize>, Ipp>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<Self, I>
         + GetAt<SendJournalsOf<T, L>, Ij>
         + GetAt<RecoveryFactoryOf<T, L>, If>
@@ -189,13 +196,13 @@ where
         + LineageFeedback<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkClone<T::Link>], Il>,
+        TakeEach<'s, List![LinkClone<T::Link>], Il>,
     for<'x> NodeData<T, L, layer::Recovery>: FlatMut<'x>,
     for<'x> <NodeData<T, L, layer::Recovery> as FlatMut<'x>>::Out:
         TakeEach<'x, RejectionRecoveryTakes<T, L, S, Ls>, Ik>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
     for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out:
-        Selector<&'a CongestionPartOf<T, L>, Jx> + Selector<&'a RttOf<T, L>, Jr>,
+        Lookup<&'a CongestionPartOf<T, L>, Jx> + Lookup<&'a RttOf<T, L>, Jr>,
 {
     fn subscribes(out: &mut EventSubscriptions) {
         out.add::<ZeroRttRejected>();
@@ -251,13 +258,13 @@ where
         );
         for link in links {
             let link_limit = others
-                .link_entry::<HList![LinkClone<T::Link>], Il>(&link)
-                .and_then(|hlist_pat![clone]| clone.0.max_datagram_size().ok());
+                .link_entry::<List![LinkClone<T::Link>], Il>(&link)
+                .and_then(|list_pat![clone]| clone.0.max_datagram_size().ok());
             let mut factory = lineage.get_mut::<RecoveryFactoryOf<T, L>, If>();
             let removed = others.with_recovery_at::<RejectionRecoveryTakes<T, L, S, Ls>, Ik, _>(
                 &path,
                 &link,
-                |hlist_pat![rtt, mut part, pmtu, mut state, mut detections, mut ecn], rest| {
+                |list_pat![rtt, mut part, pmtu, mut state, mut detections, mut ecn], rest| {
                     // every marked packet of the space outstanding is a
                     // 0-RTT packet
                     ecn.on_zero_rtt_rejected();

@@ -1,35 +1,19 @@
-//! Update the credit for a logical link and refresh its recovery timers.
+//! Update a logical link's credit and the recovery timers that depend on it.
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist_pat};
-use nitori_driver::{
-    id::Numbered,
-    need::{At, Cap, OneAtATime, OwnKey, Pos, Ref, Under, View},
-    react::{Reaction, ReactionPoint},
-};
-
 use crate::{
-    clock::{InstantOf, LinkIdOf},
-    role::LinkPathRole,
     share::LogicalPathKeys,
     v1::{
-        Choices,
-        component_events::AmplificationCreditChanged,
-        confirmation::HandshakeConfirmation,
-        pto::driver::ProbeTimeoutInputsChanged,
-        recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
+        Choices, component_events::AmplificationCreditChanged,
+        recovery::timeout_driver::RecoveryPeerLimits,
     },
 };
-
-use nitori_driver::need::PlusView;
-use nitori_driver::need::{Mut, Plus};
-use sakuya_wire_v1::role::Role;
-
-use crate::v1::link::LinkFacts;
-use crate::v1::{common_choices::CommonSide, keys::InitialKeys, state_choices::StateMakerChoices};
-
-use super::{AddressValidation, AntiAmplification};
+use nitori_driver::{
+    id::Numbered,
+    need::{Need, Pos, View},
+    react::{Reaction, ReactionPoint},
+};
 
 mod number {
     #[derive(nitori_driver::id::Numbered)]
@@ -44,102 +28,74 @@ impl ReactionPoint for AmplificationCreditChanged {
     type Payload<'a> = ();
 }
 
+/// The composition's ordered recoveries whose parent link matches this entry.
+#[doc(hidden)]
+pub trait CreditPtoPlans<T: Choices, P: LogicalPathKeys> {
+    type Needs: Need;
+    fn peer_limits<I: Pos>(loan: &mut View<'_, Self::Needs, I>) -> RecoveryPeerLimits;
+    /// Fire ProbeTimeoutInputsChanged on each matching recovery in tree order.
+    fn refresh_matching<I: Pos>(loan: &mut View<'_, Self::Needs, I>, peer: RecoveryPeerLimits);
+}
+
+type CreditPtoComposition<T, P, Q> = fn() -> (T, P, Q);
+
 /// Refresh every recovery whose link's credit changed.
-pub struct RefreshCreditPto<T, P>(PhantomData<fn() -> (T, P)>);
+pub struct RefreshCreditPto<T, P, Q>(PhantomData<CreditPtoComposition<T, P, Q>>);
 
-type Over<T> = OwnKey<LinkIdOf<T>>;
-type Recoveries<T, P> = Under<
-    HandshakeConfirmation,
-    OneAtATime<
-        At<
-            RecoveryRtt<RttOf<T, P>>,
-            HList![
-                At<LinkPathRole<InstantOf<T>>, Over<T>>,
-                Cap<ProbeTimeoutInputsChanged>
-            ],
-        >,
-    >,
->;
-
-impl<T: Choices, P: LogicalPathKeys + 'static> Reaction<AmplificationCreditChanged>
-    for RefreshCreditPto<T, P>
+impl<T, P, Q> Reaction<AmplificationCreditChanged> for RefreshCreditPto<T, P, Q>
+where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    Q: CreditPtoPlans<T, P> + 'static,
 {
-    type Needs = HList![Over<T>, Ref<RecoveryPeerLimits>, Recoveries<T, P>];
+    type Needs = Q::Needs;
 
-    fn run<I: Pos>(hlist_pat![changed, peer, mut recoveries]: View<'_, Self::Needs, I>, _: ()) {
-        recoveries.for_each_mut(|_, hlist_pat![link, mut refresh]| {
-            if link == changed {
-                refresh.fire(*peer);
-            }
-        });
+    fn run<I: Pos>(mut loan: View<'_, Self::Needs, I>, _: ()) {
+        let peer = Q::peer_limits::<I>(&mut loan);
+        Q::refresh_matching::<I>(&mut loan, peer);
     }
 }
 
-type Entry<T> = HList![Over<T>, Mut<AntiAmplification>, Mut<LinkFacts>];
-type Entries<T> = Under<
-    HandshakeConfirmation,
-    OneAtATime<At<LinkFacts, Plus<HList![Entry<T>, Cap<AmplificationCreditChanged>]>>>,
->;
-
-/// The entries that may count a datagram from the path's logical links.
-pub type CountReceivedDatagram<T> = HList![Entries<T>];
-
-/// Count the entire datagram against its entry, even if its packets do not
-/// open. Returns false when the link does not have an entry yet.
-pub fn count_received_datagram<T: Choices, I: Pos>(
-    hlist_pat![mut entries]: View<'_, CountReceivedDatagram<T>, I>,
-    over: &LinkIdOf<T>,
-    size: usize,
-) -> bool {
-    let mut counted = false;
-    entries.for_each_mut(|_, mut needs| {
-        let hlist_pat![entry, credit, facts] = needs.take::<Entry<T>, _>();
-        if &entry == over {
-            counted = true;
-            credit.received(size);
-            if facts.validation == AddressValidation::NotValidated {
-                needs.take::<Cap<AmplificationCreditChanged>, _>().fire(());
-            }
-        }
-    });
-    counted
-}
-
-type InitialRead<T> = Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>;
-
-/// The entries accessible when a link proves its address is valid.
-pub type ValidateLink<T> = HList![Entries<T>];
-
-type HandshakeValidation<T> = HList![InitialRead<T>, ValidateLink<T>];
-
-/// The Initial keys and entries needed to lift a server's address limit.
-pub type ValidateAfterHandshake<T> = Plus<HandshakeValidation<T>>;
-
-/// A server that processed a Handshake packet no longer limits this link.
-pub fn validate_after_handshake<T: Choices, I: Pos>(
-    mut needs: PlusView<'_, HandshakeValidation<T>, I>,
-    over: &LinkIdOf<T>,
-) {
-    if <T::Side as CommonSide>::ROLE == Role::Server
-        && matches!(needs.take::<InitialRead<T>, _>(), InitialKeys::Discarded)
-    {
-        validate_link::<T, <<I::Inner as Pos>::Tail as Pos>::Head>(
-            needs.take::<ValidateLink<T>, _>(),
-            over,
-        );
-    }
-}
-
-pub(in crate::v1) fn validate_link<T: Choices, I: Pos>(
-    hlist_pat![mut entries]: View<'_, ValidateLink<T>, I>,
-    over: &LinkIdOf<T>,
-) {
-    entries.for_each_mut(|_, mut needs| {
-        let hlist_pat![entry, credit, facts] = needs.take::<Entry<T>, _>();
-        if &entry == over && facts.validation == AddressValidation::NotValidated {
-            facts.validation = AddressValidation::Validated;
-            credit.validated();
-            needs.take::<Cap<AmplificationCreditChanged>, _>().fire(());
-        }
-    });
+/// Fire the declared PTO runner at every recovery reached through the changed logical link.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_refresh_credit_recoveries {
+    ($q:ty, $choices:ty, $parts:ty, $runner:ty, $root:expr, $context:expr, $link:expr, $peer:expr) => {{
+        use ::nitori_driver::{
+            driver::{ScopedOperation, child_storage_ref},
+            structure::KeyAddress,
+        };
+        type Root = $crate::kind::Connection<$choices, $parts>;
+        type Path = $crate::kind::LogicalPath<$choices, $parts>;
+        type LinkPath = $crate::kind::LinkPath<$choices, $parts>;
+        type Recovery = $crate::kind::Recovery<$choices, $parts>;
+        let mut root = ($root).reborrow();
+        let context = &mut *$context;
+        let changed = $link;
+        let peer = $peer;
+        let recoveries: Vec<_> = child_storage_ref::<Root, Path, _, _>(&root)
+            .iter()
+            .filter_map(|(key, path)| {
+                let links = child_storage_ref::<Path, LinkPath, _, _>(path);
+                let link = links.get(links.find(changed)?)?;
+                child_storage_ref::<LinkPath, Recovery, _, _>(link).as_ref()?;
+                Some(KeyAddress::<Root, Root>::below::<Path, _, _>(
+                    key.clone(),
+                    KeyAddress::<Path, Path>::below::<LinkPath, _, _>(
+                        changed.clone(),
+                        KeyAddress::<LinkPath, LinkPath>::child::<Recovery, _>(()),
+                    ),
+                ))
+            })
+            .collect();
+        recoveries.iter().try_for_each(|at| {
+            <$runner as ScopedOperation<$q, Recovery>>::lend(
+                root.reborrow(),
+                at,
+                context,
+                |mut firing| firing.fire(peer),
+            )
+            .flatten()
+        })
+    }};
 }

@@ -17,7 +17,7 @@ use core::marker::PhantomData;
 use nitori_io::{SplitTo, error::IncompleteError};
 use sakuya_var_int::{VarInt, codec::read_var_int};
 use sakuya_wire::{
-    parts::{Coproduct, ErrorCoproduct, PartsError},
+    parts::{ErrorSum, PartsError},
     source::read_payload,
 };
 use snafu::{IntoError, ResultExt, Snafu};
@@ -164,7 +164,7 @@ impl<A, C> ReadParametersError<A, C> {
     pub fn value_error<P>(&self) -> Option<&P::ValueError>
     where
         P: KeyedParameter,
-        C: ErrorCoproduct,
+        C: ErrorSum,
     {
         match self {
             Self::InvalidValue { id, source } if *id == P::ID => {
@@ -174,9 +174,8 @@ impl<A, C> ReadParametersError<A, C> {
         }
     }
 
-    /// This failure, of the rest of a list, as a failure of the list with
-    /// the type `H` before the rest.
-    pub(super) fn after<H>(self) -> ReadParametersError<A, Coproduct<H, C>> {
+    /// Re-embeds an invalid value's error in a larger sum.
+    pub(super) fn map_value_errors<N>(self, map: impl FnOnce(C) -> N) -> ReadParametersError<A, N> {
         match self {
             Self::Id { source } => ReadParametersError::Id { source },
             Self::Length { id, source } => ReadParametersError::Length { id, source },
@@ -185,7 +184,7 @@ impl<A, C> ReadParametersError<A, C> {
             Self::NotAdmitted { source } => ReadParametersError::NotAdmitted { source },
             Self::InvalidValue { id, source } => ReadParametersError::InvalidValue {
                 id,
-                source: PartsError(Coproduct::Inr(source.0)),
+                source: PartsError(map(source.0)),
             },
         }
     }

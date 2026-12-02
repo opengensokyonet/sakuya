@@ -6,12 +6,8 @@ use bytes::Buf;
 use core::{fmt::Display, marker::PhantomData, num::NonZeroUsize, ops::Range};
 use either::Either;
 use nitori_io::SplitTo;
-use sakuya_wire::parts::HList;
-use sakuya_wire_v1::{
-    connection_id::{NonEmptyCid, StatelessResetToken},
-    frame::NoLength,
-    };
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
+use sakuya_wire::parts::{List, uninject};
 use sakuya_wire_datagram::{self as datagram, DatagramFrame, codec::write_datagram_frame};
 use sakuya_wire_reset_stream_at::{
     self as reset_stream_at, ResetStreamAtFrame, codec::write_reset_stream_at_frame,
@@ -50,13 +46,17 @@ use sakuya_wire_v1::{
     stream_id::{Directionality, StreamId},
     transport_error::TransportErrorCode,
 };
+use sakuya_wire_v1::{
+    connection_id::{NonEmptyCid, StatelessResetToken},
+    frame::NoLength,
+};
 
 /// The frame set of the differential comparison: version 1, DATAGRAM and
 /// RESET_STREAM_AT.
-pub type Full = HList![v1::Part, datagram::Part, reset_stream_at::Part];
+pub type Full = List![v1::Part, datagram::Part, reset_stream_at::Part];
 
 /// The frame set of version 1 alone.
-pub type V1Only = HList![v1::Part];
+pub type V1Only = List![v1::Part];
 
 assert_frame_types_disjoint!(Full);
 assert_frame_types_disjoint!(V1Only);
@@ -79,9 +79,9 @@ pub trait SakuyaSet: FrameSet {
 
 impl SakuyaSet for Full {
     fn run<D>(item: Self::Run<D>) -> Run<D> {
-        match item.uninject::<FrameRun<D>, _>() {
+        match uninject::<FrameRun<D>, _, _>(item) {
             Ok(run) => Run::V1(run),
-            Err(rest) => match rest.uninject::<DatagramFrame<D>, _>() {
+            Err(rest) => match uninject::<DatagramFrame<D>, _, _>(rest) {
                 Ok(frame) => Run::Datagram(frame),
                 Err(rest) => Run::ResetStreamAt(rest.extract()),
             },

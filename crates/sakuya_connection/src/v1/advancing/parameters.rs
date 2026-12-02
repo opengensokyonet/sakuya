@@ -1,7 +1,7 @@
 //! Version 1's connection errors for peer transport parameters.
 
 use sakuya_stream_sets::resets::StreamResetsOf;
-use sakuya_wire::parts::{CoprodInjector, PartsError};
+use sakuya_wire::parts::{Alternative, PartsError};
 use sakuya_wire_v1::{
     parameters::codec::ReadParametersError,
     transport_parameters::codec::ReadTransportParametersError,
@@ -42,7 +42,7 @@ pub(in crate::v1) fn read_transport_parameters_error<L, Iv>(
 ) -> ConnectionErrorOf<L>
 where
     L: TransportParameterValueErrorsOf,
-    L::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Iv>,
+    L::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Iv>,
 {
     let source = match error {
         ReadParametersError::Id { source } => ReadParametersError::Id { source },

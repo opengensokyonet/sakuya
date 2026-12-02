@@ -2,19 +2,20 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist_pat};
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
+    call::Composition,
     component::{ArgsOf, Component, PartList},
+    driver::{ScopedNeed, ScopedOperation},
     id::Numbered,
-    need::{Cap, Clock, Mut, Plus, Pos, View},
+    need::{Pos, View},
     react::{Reaction, ReactionPoint},
 };
 use sakuya_packet_protection_v1::backend::CryptoBackend;
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
+    clock::InstantOf,
     error::ConnectionErrorsOf,
     kind,
     part::DriverPart,
@@ -24,19 +25,18 @@ use crate::{
         Choices, DriverConnectionArgs, EventsOf, Part,
         aead_usage::AeadUsage,
         component_events::{
-            CryptoOutputChanged, HandshakeConfirmed, KeysDiscarded, KeysInstalled,
+            HandshakeConfirmed, KeysDiscarded, KeysInstalled,
             level::{Handshake, Initial, OneRtt, ZeroRtt},
         },
         crypto::send::CryptoSender,
         events::{ConnectionEventSink, ConnectionEvents, KeyChange},
         key_phase::KeyPhaseNumbers,
-        state_choices::{CryptoSendBufferOf, StateMakerChoices},
+        state_choices::CryptoSendBufferOf,
     },
 };
 
 use super::InitialKeys;
 use super::{HandshakeKeys, OneRttKeys, PacketProtectionBackend};
-use crate::v1::send_planning::core_driver::SendKeysChanged;
 
 mod numbers {
     use super::Numbered;
@@ -130,87 +130,160 @@ impl<B> Numbered for PacketProtectionBackend<B> {
     type Number = <numbers::PacketProtectionBackend as Numbered>::Number;
 }
 
-/// Discard the Handshake keys and the remaining Handshake CRYPTO output
-/// at confirmation (RFC 9001 §4.9.2).
-pub struct DiscardHandshake<T, P>(PhantomData<fn() -> (T, P)>);
-
-type HandshakeState<T> = HList![
-    Mut<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-    Mut<CryptoSender<CryptoSendBufferOf<T>>>
-];
-type Events<T, P> = HList![
-    Clock<<T as ConnectionChoices>::Clock>,
-    Mut<ConnectionEventSink<EventsOf<T, P>>>
-];
-
-type InitialState<T> = HList![
-    Mut<InitialKeys<<T as StateMakerChoices>::Crypto>>,
-    Mut<CryptoSender<CryptoSendBufferOf<T>>>
-];
-
-pub(in crate::v1) type DiscardInitial<T, P> = Plus<
-    HList![
-        InitialState<T>,
-        Mut<ConnectionEventSink<EventsOf<T, P>>>,
-        Cap<KeysDiscarded<Initial>>,
-        Cap<CryptoOutputChanged>,
-        Cap<SendKeysChanged>,
-    ],
->;
-
-pub(in crate::v1) fn discard_initial<T, P, I>(
-    mut needs: View<'_, DiscardInitial<T, P>, I>,
+/// Discard the Initial keys and remaining CRYPTO, and report the discarded keys.
+#[doc(hidden)]
+pub fn discard_initial_fields<T, P>(
+    keys: &mut InitialKeys<T::Crypto>,
+    crypto: &mut CryptoSender<CryptoSendBufferOf<T>>,
+    events: &mut ConnectionEventSink<EventsOf<T, P>>,
     at: InstantOf<T>,
-) where
-    T: Choices,
-    P: ConnectionErrorsOf + 'static,
-    EventsOf<T, P>: 'static,
-    I: Pos,
-{
-    let hlist_pat![keys, crypto] = needs.take::<InitialState<T>, _>();
-    if keys.discard().is_none() {
-        return;
-    }
-    let output_changed = crypto.discard(CryptoLevel::Initial).is_some();
-    let sink = needs.take::<Mut<ConnectionEventSink<EventsOf<T, P>>>, _>();
-    report_discarded(sink, at, EncryptionLevel::Initial);
-    needs.take::<Cap<KeysDiscarded<Initial>>, _>().fire(());
-    if output_changed {
-        needs.take::<Cap<CryptoOutputChanged>, _>().fire(());
-    }
-    needs.take::<Cap<SendKeysChanged>, _>().fire(());
-}
-
-impl<T, P> Reaction<HandshakeConfirmed> for DiscardHandshake<T, P>
+) -> Option<bool>
 where
     T: Choices,
     P: ConnectionErrorsOf + 'static,
-    EventsOf<T, P>: 'static,
 {
-    type Needs = Plus<
-        HList![
-            HandshakeState<T>,
-            Events<T, P>,
-            Cap<KeysDiscarded<Handshake>>,
-            Cap<CryptoOutputChanged>
-        ],
-    >;
+    let _ = keys.discard()?;
+    let output_changed = crypto.discard(CryptoLevel::Initial).is_some();
+    report_discarded(events, at, EncryptionLevel::Initial);
+    Some(output_changed)
+}
 
-    fn run<I: Pos>(mut needs: View<'_, Self::Needs, I>, _: ()) {
-        let hlist_pat![keys, crypto] = needs.take::<HandshakeState<T>, _>();
-        if keys.discard().is_none() {
+/// Discard the Handshake keys and remaining CRYPTO, and report the discarded keys.
+#[doc(hidden)]
+pub fn discard_handshake_fields<T, P>(
+    keys: &mut HandshakeKeys<T::Crypto>,
+    crypto: &mut CryptoSender<CryptoSendBufferOf<T>>,
+    events: &mut ConnectionEventSink<EventsOf<T, P>>,
+    at: impl FnOnce() -> InstantOf<T>,
+) -> Option<bool>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + 'static,
+{
+    let _ = keys.discard()?;
+    let output_changed = crypto.discard(CryptoLevel::Handshake).is_some();
+    report_discarded(events, at(), EncryptionLevel::Handshake);
+    Some(output_changed)
+}
+
+/// The separately borrowed steps of discarding Handshake keys.
+#[doc(hidden)]
+pub trait DiscardHandshakePhases {
+    /// Update the keys, CRYPTO sender and key event sink.
+    fn discard(&mut self) -> Option<bool>;
+
+    /// Fire Handshake keys discarded after releasing the discarded fields.
+    fn keys_discarded(&mut self) -> Option<()>;
+
+    /// Fire CRYPTO output changed after releasing the sender.
+    fn crypto_output_changed(&mut self);
+}
+
+/// The root's declared plan for discarding Handshake keys.
+#[doc(hidden)]
+pub trait DiscardHandshakePlans<T, P>: Composition
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    type Plan: for<'a> ScopedOperation<Self, kind::Connection<T, P>, View<'a>: DiscardHandshakePhases>
+        + 'static;
+}
+
+type HandshakeDiscardTypes<T, P, Q> = fn() -> (T, P, Q);
+
+/// Discard the Handshake keys and remaining CRYPTO output at confirmation (RFC 9001 §4.9.2).
+#[doc(hidden)]
+pub struct DiscardHandshake<T, P, Q>(PhantomData<HandshakeDiscardTypes<T, P, Q>>);
+
+impl<T, P, Q> Reaction<HandshakeConfirmed> for DiscardHandshake<T, P, Q>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    Q: DiscardHandshakePlans<T, P>,
+{
+    type Needs = ScopedNeed<Q, kind::Connection<T, P>, Q::Plan>;
+
+    fn run<I: Pos>(mut phases: View<'_, Self::Needs, I>, _: ()) {
+        let Some(output_changed) = phases.discard() else {
             return;
-        }
-        let output_changed = crypto.discard(CryptoLevel::Handshake).is_some();
-        {
-            let hlist_pat![clock, events] = needs.take::<Events<T, P>, _>();
-            report_discarded(events, clock.now(), EncryptionLevel::Handshake);
-        }
-        needs.take::<Cap<KeysDiscarded<Handshake>>, _>().fire(());
+        };
+        // Both notifications use the root that is currently running this reaction.
+        phases
+            .keys_discarded()
+            .expect("the root must lend its Handshake keys-discarded reaction");
         if output_changed {
-            needs.take::<Cap<CryptoOutputChanged>, _>().fire(());
+            phases.crypto_output_changed();
         }
     }
+}
+
+/// Declares the root key discard and the firing phases chosen by the composition.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_discard_handshake_phases {
+    (
+        operations [$($callback:tt)+] ($($state:tt)*)
+        ($q:ty, $choices:ty, $parts:ty, $plan:ident, $loan:ident, $discarded:ty, $output_changed:ty)
+    ) => {
+        $($callback)+! {
+            $($state)* => [
+                scoped [DiscardHandshakeState] [::core::option::Option<bool>]
+                    on [$crate::kind::Connection<$choices, $parts>] {
+                        |root, at, context| {
+                            let view = <$q as ::nitori_driver::driver::OperationView<
+                                $crate::kind::Connection<$choices, $parts>
+                            >>::view(root, at, context)?;
+                            Some($crate::v1::keys::discard_handshake_fields::<$choices, $parts>(
+                                view.handshake_keys,
+                                view.crypto_sender,
+                                view.events,
+                                || view.clock.now(),
+                            ))
+                        }
+                    }
+                scoped [$plan] [$loan<'a>] on [$crate::kind::Connection<$choices, $parts>] {
+                    phases {
+                        discard_state => [DiscardHandshakeState],
+                        notify_discarded => [$discarded],
+                        notify_output_changed => [$output_changed],
+                    }
+                }
+            ]
+        }
+    };
+}
+
+/// Binds the stages of the Handshake key discard reaction.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_bind_discard_handshake {
+    ($q:ty, $choices:ty, $parts:ty, $plan:ty, $loan:ident) => {
+        impl $crate::v1::keys::DiscardHandshakePlans<$choices, $parts> for $q {
+            type Plan = $plan;
+        }
+
+        impl $crate::v1::keys::DiscardHandshakePhases for $loan<'_> {
+            fn discard(&mut self) -> ::core::option::Option<bool> {
+                // This reaction runs at the live root. The inner option is whether
+                // the keys had already been discarded.
+                self.discard_state(|discarded| discarded)
+                    .expect("the root must lend its Handshake discard state")
+            }
+
+            fn keys_discarded(&mut self) -> ::core::option::Option<()> {
+                self.notify_discarded(|mut firing| firing.fire(()))
+                    .flatten()
+            }
+
+            fn crypto_output_changed(&mut self) {
+                // This notification shares the live root and batch with the discard.
+                self.notify_output_changed(|mut firing| firing.fire(()))
+                    .flatten()
+                    .expect("the root must lend its CRYPTO output reaction");
+            }
+        }
+    };
 }
 
 fn report_discarded<I: Copy, E: ConnectionEvents<I>>(

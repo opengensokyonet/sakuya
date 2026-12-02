@@ -46,7 +46,7 @@ use sakuya_wire_v1::{
     stream_id::{Directionality, StreamId},
 };
 
-use frunk_core::{HList, hlist_pat};
+use nitori_hetero::list::{List, list_pat};
 
 use super::{StreamSet, StreamsOf};
 use crate::v1::{SendParametersOf, StreamSetFamilyOf};
@@ -461,7 +461,7 @@ type StreamSourceTypes<X, Lc, I, Rs, F, Ip, Is, Ij> = fn() -> (X, Lc, I, Rs, F, 
 
 /// The strategy's publisher, as a frame source of the streams takes it out
 /// of its lineage.
-type PublisherTake<I> = HList![SendStrategyPublisher<StrategyPublisherOf<I>>];
+type PublisherTake<I> = List![SendStrategyPublisher<StrategyPublisherOf<I>>];
 
 impl<V, X, Lc, I, Rs, F, Ip, Is, Ij> core::fmt::Debug
     for LineageStreamFrameSource<'_, '_, V, X, Lc, I, Rs, F, Ip, Is, Ij>
@@ -491,8 +491,8 @@ impl<V, X, Lc, I, Rs, F, Ip, Is, Ij> FrameSource
     for LineageStreamFrameSource<'_, '_, V, X, Lc, I, Rs, F, Ip, Is, Ij>
 where
     for<'s> V: Reborrow<'s>,
-    for<'s> <V as Reborrow<'s>>::Out: TakeEach<'s, PublisherTake<I>, HList![Ip]>,
-    for<'s> <<V as Reborrow<'s>>::Out as TakeEach<'s, PublisherTake<I>, HList![Ip]>>::Rest:
+    for<'s> <V as Reborrow<'s>>::Out: TakeEach<'s, PublisherTake<I>, List![Ip]>,
+    for<'s> <<V as Reborrow<'s>>::Out as TakeEach<'s, PublisherTake<I>, List![Ip]>>::Rest:
         GetOptionalAt<X, Is>,
     X: StreamSet<Lc, I, Rs>,
     I: HostSendStrategyTypes,
@@ -514,8 +514,8 @@ where
         SummaryOf<W>: InjectSummary<F::FrameSummary, Idx>,
         Q: PacketPosition,
     {
-        let (hlist_pat![mut publisher], mut rest) =
-            Take::<PublisherTake<I>, HList![Ip]>::take(self.lineage.reborrow());
+        let (list_pat![mut publisher], mut rest) =
+            Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
         match rest.get_optional_mut::<X, Is>() {
             Some(mut set) => F::supply::<X, Lc, I, Rs, Ij, W, Q, Idx>(
                 &mut *set,
@@ -528,8 +528,8 @@ where
     }
 
     fn delivered(&mut self, _: PacketNumberSpaceKind, summary: F::FrameSummary) {
-        let (hlist_pat![mut publisher], mut rest) =
-            Take::<PublisherTake<I>, HList![Ip]>::take(self.lineage.reborrow());
+        let (list_pat![mut publisher], mut rest) =
+            Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
         if let Some(mut set) = rest.get_optional_mut::<X, Is>() {
             set.on_frame_delivered::<Ij, _>(publisher.publisher_mut(), F::set_summary(summary));
         }
@@ -539,8 +539,8 @@ where
     }
 
     fn lost(&mut self, _: PacketNumberSpaceKind, summary: &F::FrameSummary) {
-        let (hlist_pat![mut publisher], mut rest) =
-            Take::<PublisherTake<I>, HList![Ip]>::take(self.lineage.reborrow());
+        let (list_pat![mut publisher], mut rest) =
+            Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
         if let Some(mut set) = rest.get_optional_mut::<X, Is>() {
             set.on_frame_lost::<Ij, _>(publisher.publisher_mut(), F::set_summary(*summary));
         }
@@ -550,8 +550,8 @@ where
     }
 
     fn unfulfilled(&mut self, item: F::Item<'_>, cause: Unfulfilled) {
-        let (hlist_pat![mut publisher], mut rest) =
-            Take::<PublisherTake<I>, HList![Ip]>::take(self.lineage.reborrow());
+        let (list_pat![mut publisher], mut rest) =
+            Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
         if let Some(mut set) = rest.get_optional_mut::<X, Is>() {
             set.on_intent_unfulfilled::<Ij, _>(publisher.publisher_mut(), F::key(item), cause);
         }
@@ -625,8 +625,8 @@ macro_rules! stream_frame_kinds {
             StreamsOf<T, L>: StreamSet<CloseCauseOf<T, L>, SendTypes<T, L>, StreamResetsOfParts<L>, SendParameters = SendParametersOf<T>>,
             PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, Ij> + 'static,
             for<'s> V: Reborrow<'s>,
-            for<'s> <V as Reborrow<'s>>::Out: TakeEach<'s, PublisherTake<SendTypes<T, L>>, HList![Ip]>,
-            for<'s> <<V as Reborrow<'s>>::Out as TakeEach<'s, PublisherTake<SendTypes<T, L>>, HList![Ip]>>::Rest:
+            for<'s> <V as Reborrow<'s>>::Out: TakeEach<'s, PublisherTake<SendTypes<T, L>>, List![Ip]>,
+            for<'s> <<V as Reborrow<'s>>::Out as TakeEach<'s, PublisherTake<SendTypes<T, L>>, List![Ip]>>::Rest:
                 GetOptionalAt<StreamsOf<T, L>, Is>,
         {
             type Source<'l, 'r>

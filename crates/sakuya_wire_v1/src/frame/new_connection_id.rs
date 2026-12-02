@@ -237,7 +237,7 @@ mod tests {
     use crate::frame::tests::ReadOneFrame as _;
     use crate::frame::{Frame, tests::assert_round_trip};
     use sakuya_var_int::{VarInt, VarIntField};
-    use sakuya_wire::parts::{Coproduct, PartsError};
+    use sakuya_wire::parts::{PartsError, Sum1};
 
     const TOKEN: [u8; 16] = *b"0123456789abcdef";
 
@@ -267,7 +267,7 @@ mod tests {
         let mut input = encoding;
         match input.read_one_frame() {
             Err(ReadFrameError::Fields {
-                source: PartsError(Coproduct::Inl(ReadFieldsError::NewConnectionId { source, .. })),
+                source: PartsError(Sum1::V0(ReadFieldsError::NewConnectionId { source, .. })),
             }) => source,
             other => panic!("{other:?}"),
         }

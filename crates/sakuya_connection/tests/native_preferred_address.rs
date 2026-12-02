@@ -8,6 +8,8 @@
 )]
 
 mod common;
+#[path = "native_preferred_address/composition.rs"]
+mod composition;
 #[macro_use]
 #[allow(
     unused_macros,
@@ -31,42 +33,37 @@ use std::{
 
 use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, events, ms};
+use composition::{LinkView, PathView, RootView};
 use fixtures::*;
-use frunk_core::{HList, hlist, hlist_pat};
 use kasen_handshake::message::MessageLimits;
-use nitori_driver::{
-    driver::Driver,
-    need::{Cap, Mut, Plus, Ref, Requests},
-    request::NodeRequest,
-    structure::KeyAddress,
+use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
+use nitori_hetero::{
+    List, list,
+    position::{In, Next},
 };
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_id::DestinationConnectionIdStrategy,
     kind::{
-        Connection, ConnectionPriority, ConnectionRequest, LinkPath, LinkPathStart, LogicalPath,
+        Connection, ConnectionPriority, ConnectionRequest, Established, LinkEntry, LinkPath,
+        LinkPathStart, LogicalPath, Recovery,
     },
-    part::DriverPartsOf,
+    part::DriverPart,
     role::LinkPathRole,
     share::SoleLogicalPath,
     v1::{
-        self, CloseCauseOf, Side,
+        self, Side,
         advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
-        close::{CloseReasonRecord, LocalCloseCause},
+        close::LocalCloseCause,
         close_request::CloseRequestCell,
-        component_events::{CloseReasonWritten, HandshakeConfirmed, PeerTransportParametersKnown},
-        confirmation::HandshakeConfirmation,
-        connection_ids::{ConnectionIdsOf, FirstLocalConnectionId, ResetTokenRegistrarOf},
+        connection_ids::{FirstLocalConnectionId, ResetTokenRegistrarOf},
         crypto::CryptoReceiveCapacities,
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
         input::InitialPathReceiver,
         link::LinkFacts,
         link_connector::LinkConnector,
-        migration::rules::LinkPathMigrationOf,
-        parameters::PeerTransportParameters,
-        path_validation::PathValidationOf,
         retry::ContinueOnRetry,
     },
 };
@@ -79,7 +76,7 @@ use sakuya_wire_v1::{
     role::Role,
     stream_count::StreamCount,
     transport_parameters::{
-        TransportParameterSlots, TransportParameters,
+        TransportParameters,
         integer::{
             ActiveConnectionIdLimit, InitialMaxData, InitialMaxStreamDataBidiLocal,
             InitialMaxStreamDataBidiRemote, InitialMaxStreamsBidi, MaxIdleTimeout,
@@ -95,19 +92,23 @@ const PREFERRED_ID: &[u8; 8] = b"prefer01";
 const PREFERRED_TOKEN: [u8; 16] = [0x2b; 16];
 
 choices!(
-    MigrationClient,
+    pub MigrationClient,
     v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, TestConnector>,
     events::RecordingEvents
 );
 
-type Parts = HList![v1::Part];
+type Parts = sakuya_wire::parts::List![v1::Part];
 type Root = Connection<MigrationClient, Parts>;
 type Path = LogicalPath<MigrationClient, Parts>;
 type LinkNode = LinkPath<MigrationClient, Parts>;
-type DriverParts = DriverPartsOf<MigrationClient, Parts, MigrationChoices>;
+type Entry = LinkEntry<MigrationClient, Parts>;
+type EstablishedNode = Established<MigrationClient, Parts>;
+type RecoveryNode = Recovery<MigrationClient, Parts>;
+type V1Part = DriverPart<v1::Part, MigrationClient, Parts>;
+type DriverParts = List![V1Part, nitori_driver_timer::Part<MigrationChoices>];
+type DisableActiveMigration = Next<Next<In<2>>>;
 
 struct MigrationChoices;
-nitori_driver::composition!(impl for MigrationChoices: Root, DriverParts, TestClock, ConnectionPriority);
 
 #[derive(Default)]
 struct ConnectControl {
@@ -119,9 +120,9 @@ struct ConnectControl {
 }
 
 #[derive(Clone, Default)]
-struct TestConnector(Rc<RefCell<ConnectControl>>);
+pub struct TestConnector(Rc<RefCell<ConnectControl>>);
 
-struct ConnectAttempt(Rc<RefCell<ConnectControl>>);
+pub struct ConnectAttempt(Rc<RefCell<ConnectControl>>);
 
 impl LinkConnector<TestLink> for TestConnector {
     type Error = &'static str;
@@ -188,13 +189,13 @@ fn client(
     .into_driver_inputs();
     let mut driver = Driver::<MigrationChoices>::new(
         TestClock,
-        hlist![start],
-        hlist![args, ()],
+        list![start],
+        list![args, ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
     driver
-        .operate::<Root, Requests<NodeRequest<Root, Root>>, _, _, _>(&root, |requests| {
+        .operate(&root, |RootView { requests, .. }| {
             requests.push(NodeRequest::new(
                 root.clone(),
                 ConnectionRequest::AddLogicalPath(SoleLogicalPath),
@@ -214,26 +215,26 @@ fn client(
         })
         .unwrap()
         .unwrap();
-    type Peer = Mut<PeerTransportParameters<TransportParameterSlots<Parts>>>;
     driver
-        .operate::<Root, Plus<HList![Peer, Cap<PeerTransportParametersKnown>]>, _, _, _>(
-            &root,
-            |mut needs| {
-                let mut params = TransportParameters::<Vec<u8>>::new();
-                params.set(PreferredAddress {
-                    addresses,
-                    connection_id: NonEmptyCid::new(cid(PREFERRED_ID)).unwrap(),
-                    stateless_reset_token: StatelessResetToken::new(PREFERRED_TOKEN),
-                });
-                if let Some(token) = handshake_token {
-                    params.set(ResetTokenParameter::new(token));
-                }
-                assert!(needs.take::<Peer, _>().receive(params.known).is_some());
-                needs
-                    .take::<Cap<PeerTransportParametersKnown>, _>()
-                    .fire(());
-            },
-        )
+        .operate_named()
+        .learn_peer_parameters(&root, |mut phases| {
+            let mut params = TransportParameters::<Vec<u8>>::new();
+            params.set(PreferredAddress {
+                addresses,
+                connection_id: NonEmptyCid::new(cid(PREFERRED_ID)).unwrap(),
+                stateless_reset_token: StatelessResetToken::new(PREFERRED_TOKEN),
+            });
+            if let Some(token) = handshake_token {
+                params.set(ResetTokenParameter::new(token));
+            }
+            phases
+                .record(|fields| assert!(fields.parameters.receive(params.known).is_some()))
+                .unwrap();
+            phases
+                .notify(|mut firing| firing.fire(()))
+                .flatten()
+                .unwrap();
+        })
         .unwrap()
         .unwrap();
     (driver, original)
@@ -241,29 +242,34 @@ fn client(
 
 fn confirm(driver: &mut Driver<MigrationChoices>) {
     driver
-        .operate::<Root, Plus<HList![Mut<HandshakeConfirmation>, Cap<HandshakeConfirmed>]>, _, _, _>(
-            &KeyAddress::here(),
-            |mut needs| {
-                assert!(needs.take::<Mut<HandshakeConfirmation>, _>().confirm().is_some());
-                needs.take::<Cap<HandshakeConfirmed>, _>().fire(());
-            },
-        )
+        .operate_named()
+        .confirm_handshake(&KeyAddress::here(), |mut phases| {
+            phases
+                .mark(|confirmation| assert!(confirmation.confirm().is_some()))
+                .unwrap();
+            phases
+                .notify(|mut firing| firing.fire(()))
+                .flatten()
+                .unwrap();
+        })
         .unwrap()
         .unwrap();
 }
 
 fn close(driver: &mut Driver<MigrationChoices>) {
-    type Cause = CloseCauseOf<MigrationClient, Parts>;
     driver
-        .operate::<Root, Plus<HList![Mut<CloseReasonRecord<Cause>>, Cap<CloseReasonWritten>]>, _, _, _>(
-            &KeyAddress::here(),
-            |mut needs| {
-                let reason =
-                    CloseReason::Local(Arc::new(LocalCloseCause::Application(common::AppClose(7))));
-                assert!(needs.take::<Mut<CloseReasonRecord<Cause>>, _>().record(reason).is_some());
-                needs.take::<Cap<CloseReasonWritten>, _>().fire(());
-            },
-        )
+        .operate_named()
+        .begin_closing(&KeyAddress::here(), |mut phases| {
+            let reason =
+                CloseReason::Local(Arc::new(LocalCloseCause::Application(common::AppClose(7))));
+            phases
+                .record(|record| assert!(record.record(reason).is_some()))
+                .unwrap();
+            phases
+                .notify(|mut firing| firing.fire(()))
+                .flatten()
+                .unwrap();
+        })
         .unwrap()
         .unwrap();
 }
@@ -277,27 +283,35 @@ fn link_path(
         KeyAddress::<Path, Path>::child::<LinkNode, _>(id.clone()),
     );
     driver
-        .operate::<LinkNode, HList![
-            Ref<LinkPathRole<Duration>>,
-            Ref<PathValidationOf<MigrationClient>>,
-            Ref<LinkPathMigrationOf<MigrationClient>>,
-        ], _, _, _>(&path, |hlist_pat![role, validation, migration]| {
-            (*role, validation.is_due(), migration.awaits_validation())
-        })
+        .operate(
+            &path,
+            |LinkView {
+                 role,
+                 path_validation: validation,
+                 migration,
+                 ..
+             }| { (*role, validation.is_due(), migration.awaits_validation()) },
+        )
         .unwrap()
 }
 
 fn preferred_id_is_offered(driver: &mut Driver<MigrationChoices>, link: &TestLinkId) -> bool {
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     driver
-        .operate::<Path, Ref<ConnectionIdsOf<MigrationClient>>, _, _, _>(&path, |ids| {
-            DestinationConnectionIdStrategy::<
-                TestLinkId,
-                Duration,
-                ResetTokenRegistrarOf<MigrationClient>,
-            >::offer(ids.destination(), link)
-            .any(|offered| offered.sequence == 1 && offered.id == cid(PREFERRED_ID))
-        })
+        .operate(
+            &path,
+            |PathView {
+                 connection_ids: ids,
+                 ..
+             }| {
+                DestinationConnectionIdStrategy::<
+                    TestLinkId,
+                    Duration,
+                    ResetTokenRegistrarOf<MigrationClient>,
+                >::offer(ids.destination(), link)
+                .any(|offered| offered.sequence == 1 && offered.id == cid(PREFERRED_ID))
+            },
+        )
         .unwrap()
         .unwrap()
 }

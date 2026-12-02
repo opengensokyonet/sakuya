@@ -230,21 +230,19 @@ where
     }
 }
 
-/// The intent a sum of intents holds, as its `Debug` form shows it inside
-/// the `Inl` and `Inr` of the sum.
+/// The intent the sum holds, without the branch labels in its `Debug` form.
 fn intent_label(debug: &str) -> String {
     let mut label = debug;
-    loop {
-        if let Some(inner) = label
-            .strip_prefix("Inl(")
-            .or_else(|| label.strip_prefix("Inr("))
-            .and_then(|inner| inner.strip_suffix(')'))
-        {
-            label = inner;
-        } else {
-            return label.to_owned();
-        }
+    while let Some((variant, inner)) = label.split_once('(')
+        && matches!(
+            variant,
+            "V0" | "V1" | "V2" | "V3" | "V4" | "V5" | "V6" | "Next"
+        )
+        && let Some(inner) = inner.strip_suffix(')')
+    {
+        label = inner;
     }
+    label.to_owned()
 }
 
 impl<I: SendStrategyTypes> Observe<DatagramLimits> for EventLoggingPlanner<I> {

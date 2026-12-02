@@ -170,7 +170,7 @@ mod tests {
     use super::*;
     use crate::json::object;
 
-    type Parts = sakuya_wire::parts::HList![sakuya_connection::v1::Part];
+    type Parts = sakuya_wire::parts::List![sakuya_connection::v1::Part];
 
     #[test]
     fn a_long_header_has_the_length_of_its_length_field() {

@@ -1,87 +1,68 @@
 //! Write the first ClientHello through the native driver.
 
-use frunk_core::{
-    coproduct::Coproduct,
-    hlist,
-    hlist::Selector,
-    hlist_pat,
-    indices::{Here, There},
-};
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
-    capability::Contributed,
     driver::Driver,
-    need::{Cap, EmptyPos, Mut, Plus, Ref, Requests},
+    need::EmptyPos,
     request::NodeRequest,
     structure::{KeyAddress, Share},
 };
+use nitori_hetero::{List, list::List0};
 use sakuya_connection::{
     kind::{
         Connection, ConnectionPriority, ConnectionRequest, Established, LinkPath, LinkPathStart,
-        LogicalPath, StartInitialPath, start_initial_path,
+        LogicalPath, start_initial_path,
     },
     part::{ConnectionPart, DriverPartsOf},
     send_strategy::{DatagramFillPlan, PlannedDatagram, PlannedPacketKind, SendStrategyTypes},
     share::SoleLogicalPath,
     start::PartStart,
     v1::{
-        CloseCauseOf,
         advancing::client_driver::RunClientHandshake,
-        close::CloseReasonRecord,
-        component_events::CloseReasonWritten,
-        crypto::{CryptoLevelMoveError, CryptoReceiver, send::CryptoSender},
+        crypto::CryptoLevelMoveError,
         keys::HandshakeKeys,
-        parameters::{LocalTransportParameters, NoParameters},
-        send::{CryptoIntent, SendTypes, pending_driver::DriverContents},
-        send_planning::{
-            DriverLinkPathPlannerOf, PathOverheadNeeds, PublisherOf, SendStrategyCore,
-            SendStrategyOf, SendStrategyPublisher, path_packet_overheads, poll_datagram_plan,
-        },
-        sending::conditions_driver::{EvaluateDatagramNeeds, evaluate_datagram},
-        state_choices::{CryptoReceiveBufferOf, CryptoSendBufferOf},
+        parameters::NoParameters,
+        send::{CryptoIntent, SendTypes},
+        send_planning::{path_packet_overheads, poll_datagram_plan},
     },
 };
+use sakuya_wire::parts::{Alternative, In, Next, Sum2};
 use sakuya_wire_v1::transport_parameters::connection_id::InitialSourceConnectionId;
 
 use super::*;
 
-type ProtocolParts = HList![v1::Part, watch::Part];
+type ProtocolParts = sakuya_wire::parts::List![v1::Part, watch::Part];
 type Root = Connection<ClientChoices, ProtocolParts>;
 type Layer = Established<ClientChoices, ProtocolParts>;
 type DriverParts = DriverPartsOf<ClientChoices, ProtocolParts, ClientHelloChoices>;
 
 impl PartStart<ClientChoices, ProtocolParts> for watch::Part {}
 
-type Next2<I> = There<There<I>>;
-type Next4<I> = Next2<Next2<I>>;
-type Next8<I> = Next4<Next4<I>>;
-type MaxUdp = Next2<There<Here>>;
-type MaxAck = Next8<Next2<There<Here>>>;
-type Slot14 = Next8<Next4<Next2<Here>>>;
-type InitialSource = There<Slot14>;
-type RetrySource = There<InitialSource>;
-
-// Only v1 supplies parameters in this test composition. The source
-// connection IDs are slots 15 and 16; the original destination is slot 0.
-// ZeroRttLimitSlots takes the active CID limit and the six flow limits.
-type Check = HList![
+// The 17 v1 slots start with a three-item segment followed by two
+// seven-item segments. The watch part contributes no parameters.
+type MaxUdp = Next<In<0>>;
+type MaxAck = Next<Next<In<1>>>;
+type Slot14 = Next<Next<In<4>>>;
+type InitialSource = Next<Next<In<5>>>;
+type RetrySource = Next<Next<In<6>>>;
+type Check = sakuya_wire::parts::List![
     ((
         Slot14,
-        Next4<Here>,
-        Next4<There<Here>>,
-        Next4<Next2<Here>>,
-        Next4<Next2<There<Here>>>,
-        Next8<Here>,
-        Next8<There<Here>>,
+        Next<In<1>>,
+        Next<In<2>>,
+        Next<In<3>>,
+        Next<In<4>>,
+        Next<In<5>>,
+        Next<In<6>>,
     ),),
     NoParameters
 ];
 type ClientHandshake = RunClientHandshake<
     ClientChoices,
     ProtocolParts,
-    Here,
+    In<0>,
     InitialSource,
-    Here,
+    In<0>,
     RetrySource,
     MaxUdp,
     MaxAck,
@@ -90,13 +71,38 @@ type ClientHandshake = RunClientHandshake<
 
 impl<L> ConnectionPart<ClientChoices, ProtocolParts, L> for watch::Part {
     type Args = ();
-    type Shares = HList![Share<Root, HNil, HList![ClientHandshake]>];
+    type Shares = List![Share<Root, List0, List![ClientHandshake], List0>];
 }
 
 struct ClientHelloChoices;
-nitori_driver::composition!(
-    impl for ClientHelloChoices: Root, DriverParts, TestClock, ConnectionPriority
-);
+macro_rules! client_operations {
+    (operations [$($callback:tt)+] ($($state:tt)*) ()) => {
+        $($callback)+! {
+            $($state)* => [
+                scoped inspect_send [InspectSend] [InspectSendLoan<'a>] on [LinkNode] {
+                    phases { work => [LinkPathSendWork], }
+                }
+                scoped write_close [WriteTestClose] [WriteTestCloseLoan<'a>] on [Root] {
+                    phases {
+                        record => [HandshakeCloseRecord],
+                        notify => [FireClosing],
+                    }
+                }
+            ]
+        }
+    };
+}
+
+crate::native_composition::native_composition! {
+    mod views for ClientHelloChoices, ClientChoices, ProtocolParts, DriverParts;
+    side client;
+    protocol_empty [watch::Part];
+    shares [[crate::native_composition::empty_share]]
+    content_empty [sakuya_connection::part::DriverPart<watch::Part, ClientChoices, ProtocolParts>];
+    operations {
+        [client_operations](),
+    }
+}
 
 fn client_driver() -> Driver<ClientHelloChoices> {
     common::reset_links();
@@ -116,8 +122,8 @@ fn client_driver() -> Driver<ClientHelloChoices> {
     .into_driver_inputs();
     Driver::<ClientHelloChoices>::new(
         TestClock,
-        hlist![start, ()],
-        hlist![args, (), ()],
+        nitori_hetero::list![start, ()],
+        nitori_hetero::list![args, (), ()],
         ConnectionPriority::Normal,
     )
 }
@@ -125,10 +131,7 @@ fn client_driver() -> Driver<ClientHelloChoices> {
 #[test]
 fn the_native_client_takes_only_its_first_valid_retry() {
     use bytes::BytesMut;
-    use sakuya_connection::v1::{
-        connection_ids::InitialDestinationConnectionIds,
-        input::driver::{ReceiveUnprotected, receive_unprotected},
-    };
+    use sakuya_connection::v1::input::driver::receive_unprotected;
     use sakuya_packet_protection_v1::retry::compute_retry_integrity_tag;
     use sakuya_wire_v1::{
         connection_id::ConnectionIdLength, header::codec::write_retry_packet_without_tag,
@@ -141,7 +144,8 @@ fn the_native_client_takes_only_its_first_valid_retry() {
     type Path = LogicalPath<ClientChoices, ProtocolParts>;
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     driver
-        .operate::<Root, StartInitialPath<ClientChoices, ProtocolParts>, _, _, _>(&root, |needs| {
+        .operate_named()
+        .start_initial_path(&root, |needs| {
             start_initial_path::<ClientChoices, ProtocolParts, EmptyPos>(
                 needs,
                 SoleLogicalPath,
@@ -150,29 +154,36 @@ fn the_native_client_takes_only_its_first_valid_retry() {
         })
         .unwrap()
         .unwrap();
-    use sakuya_connection::v1::spaces::{PathSendJournals, SendJournalsOf};
     use sakuya_recovery_v1::{
         packet_number_space::PacketNumberSpaceKind::Initial, send_journals::SendJournals,
     };
     use sakuya_wire_v1::packet_number::PacketNumber;
-    type Journals = PathSendJournals<SendJournalsOf<ClientChoices, ProtocolParts>>;
     assert_eq!(
-        driver.operate::<Path, Mut<Journals>, _, _, _>(&path, |journals| {
-            journals
-                .journals_mut()
-                .get(Initial)
-                .unwrap()
-                .next_packet_number()
-        }),
+        driver.operate(
+            &path,
+            |views::LogicalPathView {
+                 send_journals: journals,
+                 ..
+             }| {
+                journals
+                    .journals_mut()
+                    .get(Initial)
+                    .unwrap()
+                    .next_packet_number()
+            }
+        ),
         Ok(Some(PacketNumber::ZERO))
     );
     let original = cid(&CLIENT_DCID);
     let source = cid(&SERVER_CID);
     let retry_source = |driver: &mut Driver<ClientHelloChoices>| {
         driver
-            .operate::<Root, Ref<InitialDestinationConnectionIds>, _, _, _>(
+            .operate(
                 &root,
-                InitialDestinationConnectionIds::retry_source,
+                |views::RootView {
+                     initial_destination_connection_ids,
+                     ..
+                 }| { initial_destination_connection_ids.retry_source() },
             )
             .unwrap()
             .unwrap()
@@ -189,9 +200,21 @@ fn the_native_client_takes_only_its_first_valid_retry() {
             .next()
             .unwrap()
             .unwrap();
-        assert!(driver.operate::<Path, ReceiveUnprotected<ClientChoices, ProtocolParts, ClientHelloChoices>, _, _, _>(
-            &path, |needs| receive_unprotected::<ClientChoices, ProtocolParts, ClientHelloChoices, _, _>(needs, packet, &over, ms(10)),
-        ).unwrap().unwrap().is_continue());
+        assert!(
+            driver
+                .operate_named()
+                .receive_packet(&path, |mut phases| {
+                    receive_unprotected::<ClientChoices, ProtocolParts, _>(
+                        &mut phases,
+                        packet,
+                        &over,
+                        ms(10),
+                    )
+                })
+                .unwrap()
+                .unwrap()
+                .is_continue()
+        );
     };
     receive(&mut driver, source, false);
     assert_eq!(retry_source(&mut driver), None);
@@ -215,7 +238,8 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
     );
     driver
-        .operate::<Root, StartInitialPath<ClientChoices, ProtocolParts>, _, _, _>(&root, |needs| {
+        .operate_named()
+        .start_initial_path(&root, |needs| {
             start_initial_path::<ClientChoices, ProtocolParts, EmptyPos>(
                 needs,
                 SoleLogicalPath,
@@ -231,27 +255,18 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
             KeyAddress::<LinkNode, LinkNode>::child::<RecoveryNode, _>(()),
         ),
     );
-    assert_eq!(
-        driver.operate::<RecoveryNode, HNil, _, _, _>(&recovery, |_| ()),
-        Ok(Some(()))
-    );
+    assert_eq!(driver.operate(&recovery, |_| ()), Ok(Some(())));
 
-    type Needs = HList![
-        Ref<CryptoSender<CryptoSendBufferOf<ClientChoices>>>,
-        Ref<LocalTransportParameters<v1::Part>>,
-        Ref<HandshakeKeys<RingBackend>>,
-        Ref<CloseReasonRecord<CloseCauseOf<ClientChoices, ProtocolParts>>>,
-    ];
     let observe = |driver: &mut Driver<ClientHelloChoices>| {
         driver
-            .operate::<Root, Needs, _, _, _>(
+            .operate(
                 &KeyAddress::here(),
-                |hlist_pat![sender, parameters, handshake, closed]| {
+                |views::RootView { crypto_sender: sender, local_transport_parameters: parameters, handshake_keys: handshake, close_reason: closed, .. }| {
                     assert!(matches!(handshake, HandshakeKeys::NotYet));
                     let source_id = parameters
                         .sent()
                         .and_then(|slots| {
-                            *Selector::<Option<InitialSourceConnectionId>, _>::get(slots)
+                            *sakuya_wire::parts::Lookup::<Option<InitialSourceConnectionId>, _>::get(slots)
                         })
                         .map(InitialSourceConnectionId::get);
                     (
@@ -269,106 +284,139 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
     assert!(Outer::new().poll(&mut driver).is_pending());
     assert_eq!(observe(&mut driver), (true, Some(first_id), false));
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
-    assert_eq!(
-        driver.operate::<Layer, HNil, _, _, _>(&layer, |_| ()),
-        Ok(None)
-    );
+    assert_eq!(driver.operate(&layer, |_| ()), Ok(None));
 
     let limits = driver
-        .operate::<LinkNode, EvaluateDatagramNeeds<ClientChoices, ProtocolParts>, _, _, _>(
-            &link_path,
-            |needs| evaluate_datagram::<ClientChoices, ProtocolParts, _>(needs, ms(0)),
-        )
+        .operate_named()
+        .inspect_send(&link_path, |mut phases| {
+            phases
+                .work(|mut work| sakuya_connection::__v1_evaluate_datagram!(&mut work, ms(0)))
+                .unwrap()
+        })
         .unwrap()
         .unwrap()
         .expect("the initial link still has an entry")
         .limits;
-    type PlannerNeeds = HList![
-        Mut<DriverLinkPathPlannerOf<ClientChoices, ProtocolParts>>,
-        Mut<SendStrategyCore<SendStrategyOf<ClientChoices, ProtocolParts>>>,
-        Mut<SendStrategyPublisher<PublisherOf<ClientChoices, ProtocolParts>>>,
-        Contributed<DriverContents, ClientHelloChoices>,
-        PathOverheadNeeds<ClientChoices, ProtocolParts>,
-    ];
     driver
-        .operate::<LinkNode, PlannerNeeds, _, _, _>(
-            &link_path,
-            |hlist_pat![planner, core, publisher, contents, header]| {
-                let max_len = limits.capacity_for(sakuya_wire_v1::frame::write::FlightClass::AckOnly);
-                let (_, overheads) =
-                    path_packet_overheads::<ClientChoices, ProtocolParts, EmptyPos>(header, max_len);
-                assert!(overheads.initial.is_some());
-                assert!(overheads.expands_every_initial);
-                assert!(overheads.handshake.is_none());
-                let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-                let Poll::Ready(PlannedDatagram::Fill(plan)) =
-                    poll_datagram_plan::<ClientChoices, ProtocolParts, ClientHelloChoices>(
-                        planner, core, publisher, contents, limits, overheads, &mut cx,
-                    )
-                else {
-                    panic!("ClientHello should make an Initial datagram ready");
-                };
-                let first = plan.leading_content().expect("the plan has a first frame");
-                assert_eq!(first.packet, PlannedPacketKind::Initial);
-                type Types = SendTypes<ClientChoices, ProtocolParts>;
-                let crypto = Coproduct::Inl(Coproduct::inject(CryptoIntent::new(
-                    CryptoLevel::Initial,
-                    VarInt::ZERO,
-                )));
-                assert!(first.source == Types::frame_source(&crypto));
-            },
-        )
+        .operate_named()
+        .inspect_send(&link_path, |mut phases| {
+            phases
+                .work(|mut work| {
+                    let max_len =
+                        limits.capacity_for(sakuya_wire_v1::frame::write::FlightClass::AckOnly);
+                    let (_, overheads) = work
+                        .header_sizes(|header| {
+                            path_packet_overheads::<ClientChoices, ProtocolParts, EmptyPos>(
+                                header, max_len,
+                            )
+                        })
+                        .unwrap();
+                    assert!(overheads.initial.is_some());
+                    assert!(overheads.expands_every_initial);
+                    assert!(overheads.handshake.is_none());
+                    work.plan_fields(|fields| {
+                        let writer = fields.writer;
+                        let nitori_hetero::list_pat![journals, acks, _, _, _] = &writer.ack;
+                        let contents = nitori_hetero::list![
+                            &**acks,
+                            &**journals,
+                            &*writer.crypto,
+                            &*writer.own,
+                            &*writer.tokens,
+                            &*writer.ids,
+                            &*writer.probe_pings,
+                            &*writer.response,
+                            &*writer.pmtu_probe,
+                            &*writer.validation,
+                            fields.close
+                        ];
+                        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                        let Poll::Ready(PlannedDatagram::Fill(plan)) =
+                            poll_datagram_plan::<ClientChoices, ProtocolParts, ClientHelloChoices>(
+                                fields.planner,
+                                fields.core,
+                                writer.publisher,
+                                contents,
+                                limits,
+                                overheads,
+                                &mut cx,
+                            )
+                        else {
+                            panic!("ClientHello should make an Initial datagram ready");
+                        };
+                        let first = plan.leading_content().expect("the plan has a first frame");
+                        assert_eq!(first.packet, PlannedPacketKind::Initial);
+                        type Types = SendTypes<ClientChoices, ProtocolParts>;
+                        let crypto = Sum2::V0(<v1::send::SendIntents as Alternative<
+                            CryptoIntent,
+                            _,
+                        >>::inject(
+                            CryptoIntent::new(CryptoLevel::Initial, VarInt::ZERO),
+                        ));
+                        assert!(first.source == Types::frame_source(&crypto));
+                    })
+                    .unwrap();
+                })
+                .unwrap();
+        })
         .unwrap()
         .expect("the active link path exists");
 }
 
 #[test]
 fn closing_wakes_the_waiting_handshake_and_stops_it_reading_crypto() {
-    type Record = CloseReasonRecord<CloseCauseOf<ClientChoices, ProtocolParts>>;
-    type Crypto = CryptoReceiver<CryptoReceiveBufferOf<ClientChoices>>;
     let mut driver = client_driver();
     let outer = Outer::new();
     assert!(outer.poll(&mut driver).is_pending());
 
     let wakes = outer.wakes();
     driver
-        .operate::<Root, Plus<HList![Mut<Record>, Cap<CloseReasonWritten>]>, _, _, _>(
-            &KeyAddress::here(),
-            |mut needs| {
-                assert!(
-                    needs
-                        .take::<Mut<Record>, _>()
-                        .record(CloseReason::IdleTimeout)
-                        .is_some()
-                );
-                needs.take::<Cap<CloseReasonWritten>, _>().fire(());
-            },
-        )
+        .operate_named()
+        .write_close(&KeyAddress::here(), |mut phases| {
+            phases
+                .record(|record| {
+                    assert!(record.record(CloseReason::IdleTimeout).is_some());
+                })
+                .unwrap();
+            phases.notify(|mut firing| firing.fire(())).unwrap();
+        })
         .unwrap()
         .expect("the root exists");
     assert!(outer.wakes() > wakes);
     assert!(outer.poll(&mut driver).is_pending());
 
     driver
-        .operate::<Root, Mut<Crypto>, _, _, _>(&KeyAddress::here(), |receiver| {
-            receiver
-                .receive_frame(
-                    CryptoLevel::Initial,
-                    VarInt::ZERO,
-                    Bytes::from_static(&[2, 0, 0, 1]),
-                )
-                .unwrap();
-        })
+        .operate(
+            &KeyAddress::here(),
+            |views::RootView {
+                 crypto_receiver: receiver,
+                 ..
+             }| {
+                receiver
+                    .receive_frame(
+                        CryptoLevel::Initial,
+                        VarInt::ZERO,
+                        Bytes::from_static(&[2, 0, 0, 1]),
+                    )
+                    .unwrap();
+            },
+        )
         .unwrap()
         .expect("the root exists");
     assert!(outer.poll(&mut driver).is_pending());
     driver
-        .operate::<Root, Mut<Crypto>, _, _, _>(&KeyAddress::here(), |receiver| {
-            assert!(matches!(
-                receiver.move_input_to(CryptoLevel::Handshake),
-                Err(CryptoLevelMoveError::UnreadBytes { .. })
-            ));
-        })
+        .operate(
+            &KeyAddress::here(),
+            |views::RootView {
+                 crypto_receiver: receiver,
+                 ..
+             }| {
+                assert!(matches!(
+                    receiver.move_input_to(CryptoLevel::Handshake),
+                    Err(CryptoLevelMoveError::UnreadBytes { .. })
+                ));
+            },
+        )
         .unwrap()
         .expect("the root exists");
 }
@@ -378,18 +426,17 @@ fn an_application_close_ends_the_client_before_its_first_flight() {
     use std::task::{Context, Waker};
 
     use nitori_driver::driver::OperateError;
-    use sakuya_connection::v1::close_request::{
-        ApplicationCloseNeeds, CloseRequestCell, poll_application_close,
-    };
 
     let mut driver = client_driver();
     let root = KeyAddress::<Root, Root>::here();
-    type Sender = CryptoSender<CryptoSendBufferOf<ClientChoices>>;
-    type Close = CloseRequestCell<common::AppClose>;
     driver
-        .operate::<Root, HList![Ref<Sender>, Ref<Close>], _, _, _>(
+        .operate(
             &root,
-            |hlist_pat![sender, close]| {
+            |views::RootView {
+                 crypto_sender: sender,
+                 close_request: close,
+                 ..
+             }| {
                 assert!(!sender.has_unsent(CryptoLevel::Initial));
                 close.request(common::AppClose(42));
             },
@@ -399,16 +446,11 @@ fn an_application_close_ends_the_client_before_its_first_flight() {
 
     let mut cx = Context::from_waker(Waker::noop());
     driver
-        .operate::<Root, ApplicationCloseNeeds<ClientChoices, ProtocolParts>, _, _, _>(
-            &root,
-            |needs| poll_application_close::<ClientChoices, ProtocolParts, _>(needs, &mut cx),
-        )
+        .operate_named()
+        .apply_application_close(&root, |mut phases| phases.poll_application_close(&mut cx))
         .unwrap()
         .expect("the application close was consumed at the root");
-    assert_eq!(
-        driver.operate::<Root, HNil, _, _, _>(&root, |_| ()),
-        Err(OperateError::Ended)
-    );
+    assert_eq!(driver.operate(&root, |_| ()), Err(OperateError::Ended));
     assert_eq!(Outer::new().poll(&mut driver), Poll::Ready(()));
     assert!(common::take_sent().is_empty());
 }
@@ -421,17 +463,10 @@ fn a_closing_client_link_seals_one_initial_datagram() {
         feedback::{FeedbackSummaryOf, InjectSummary},
         v1::{
             close::LocalCloseCause,
-            close_packet::{
-                ClosePacket,
-                seal_driver::{SealCloseNeeds, seal_close},
-            },
+            close_packet::seal_driver::seal_close,
             feedback::ProbePingSummary,
-            input::driver::{NoteClosingDatagram, note_closing_datagram},
-            sending::{
-                DatagramBatchOf,
-                close_copies_driver::{FillCloseCopies, poll_close_copies},
-            },
-            spaces::{PathSendJournals, SendJournalsOf},
+            input::driver::ReceivePathPhases,
+            sending::{DatagramBatchOf, close_copies_driver::poll_close_copies},
         },
     };
     use sakuya_link::EcnMarking;
@@ -454,11 +489,14 @@ fn a_closing_client_link_seals_one_initial_datagram() {
         SoleLogicalPath,
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
     );
-    type Record = CloseReasonRecord<CloseCauseOf<ClientChoices, ProtocolParts>>;
     driver
-        .operate::<Root, HList![Mut<Record>, Requests<NodeRequest<Root, Root>>], _, _, _>(
+        .operate(
             &root,
-            |hlist_pat![close, requests]| {
+            |views::RootView {
+                 close_reason: close,
+                 requests,
+                 ..
+             }| {
                 let cause = LocalCloseCause::Application(common::AppClose(42));
                 assert!(close.record(CloseReason::Local(Arc::new(cause))).is_some());
                 requests.push(NodeRequest::new(
@@ -482,39 +520,50 @@ fn a_closing_client_link_seals_one_initial_datagram() {
         .unwrap()
         .unwrap();
 
-    type Journals = PathSendJournals<SendJournalsOf<ClientChoices, ProtocolParts>>;
     type Summary = FeedbackSummaryOf<ClientChoices, ProtocolParts>;
     let next = driver
-        .operate::<Path, Mut<Journals>, _, _, _>(&path, |journals| {
-            let initial = journals.journals_mut().get_mut(Initial).unwrap();
-            let mut attempt = initial.start_attempt(link.clone());
-            assert_eq!(attempt.packet_number(), PacketNumber::ZERO);
-            attempt.record_frame(Summary::inject_summary(ProbePingSummary), true, true);
-            let sealed = attempt
-                .seal(MIN_DATAGRAM_SIZE, false, EcnMarking::NotEct)
-                .unwrap();
-            initial.sent(sealed, ms(0));
-            initial.next_packet_number()
-        })
+        .operate(
+            &path,
+            |views::LogicalPathView {
+                 send_journals: journals,
+                 ..
+             }| {
+                let initial = journals.journals_mut().get_mut(Initial).unwrap();
+                let mut attempt = initial.start_attempt(link.clone());
+                assert_eq!(attempt.packet_number(), PacketNumber::ZERO);
+                attempt.record_frame(Summary::inject_summary(ProbePingSummary), true, true);
+                let sealed = attempt
+                    .seal(MIN_DATAGRAM_SIZE, false, EcnMarking::NotEct)
+                    .unwrap();
+                initial.sent(sealed, ms(0));
+                initial.next_packet_number()
+            },
+        )
         .unwrap()
         .unwrap();
 
     let seal = |driver: &mut Driver<ClientHelloChoices>| {
         driver
-            .operate::<LinkNode, SealCloseNeeds<ClientChoices, ProtocolParts>, _, _, _>(
-                &link_path,
-                |needs| seal_close::<ClientChoices, ProtocolParts, _>(needs, ms(1)),
-            )
+            .operate_named()
+            .seal_close(&link_path, |mut phases| {
+                seal_close::<ClientChoices, ProtocolParts>(&mut phases, ms(1))
+            })
             .unwrap()
             .expect("the closing link path exists")
     };
     let stored = |driver: &mut Driver<ClientHelloChoices>| {
         driver
-            .operate::<LinkNode, Ref<ClosePacket>, _, _, _>(&link_path, |close| {
-                close
-                    .sealed()
-                    .map(|sealed| (sealed.packet_number(Initial), sealed.datagram().clone()))
-            })
+            .operate(
+                &link_path,
+                |views::LinkPathView {
+                     close_packet: close,
+                     ..
+                 }| {
+                    close
+                        .sealed()
+                        .map(|sealed| (sealed.packet_number(Initial), sealed.datagram().clone()))
+                },
+            )
             .unwrap()
             .unwrap()
     };
@@ -539,13 +588,25 @@ fn a_closing_client_link_seals_one_initial_datagram() {
     let mut batch = Batch::new(core::num::NonZeroUsize::MIN);
     let poll_close = |driver: &mut Driver<ClientHelloChoices>, batch: &mut Batch| {
         driver
-            .operate::<LinkNode, FillCloseCopies<ClientChoices, ProtocolParts>, _, _, _>(
-                &link_path,
-                |needs| {
-                    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
-                    poll_close_copies::<ClientChoices, ProtocolParts, (), _>(needs, batch, &mut cx)
-                },
-            )
+            .operate_named()
+            .inspect_send(&link_path, |mut phases| {
+                phases
+                    .work(|mut work| {
+                        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+                        let filled = work
+                            .amplify(|fields| {
+                                poll_close_copies::<ClientChoices, ProtocolParts, ()>(
+                                    fields, batch, &mut cx,
+                                )
+                            })
+                            .unwrap();
+                        if filled.credit_changed {
+                            work.amplification_credit_changed(|mut firing| firing.fire(()));
+                        }
+                        filled.ready
+                    })
+                    .unwrap()
+            })
             .unwrap()
             .unwrap()
     };
@@ -555,9 +616,8 @@ fn a_closing_client_link_seals_one_initial_datagram() {
     assert!(poll_close(&mut driver, &mut batch).is_pending());
 
     driver
-        .operate::<Path, NoteClosingDatagram<ClientChoices>, _, _, _>(&path, |needs| {
-            note_closing_datagram::<ClientChoices, _>(needs, &link);
-        })
+        .operate_named()
+        .receive_packet(&path, |mut phases| phases.note_closing_datagram(&link))
         .unwrap()
         .unwrap();
     assert!(poll_close(&mut driver, &mut batch).is_ready());

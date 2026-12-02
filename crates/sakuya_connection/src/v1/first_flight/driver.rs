@@ -1,6 +1,5 @@
 //! Passing the first flight from the start to the root and initial path.
 
-use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Component, PartList},
     id::Numbered,
@@ -223,7 +222,7 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type BuildNeeds = HList![
+    type BuildNeeds = ::nitori_driver::nitori_hetero::List![
         Mut<InitialPathReceiver<T::Receiver>>,
         Ref<LogicalPathReceivingLimits>,
         Mut<FirstFlightStart<T>>
@@ -232,7 +231,11 @@ where
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        hlist_pat![receiver, limits, first_flight]: View<'_, Self::BuildNeeds, I>,
+        ::nitori_driver::nitori_hetero::list_pat![receiver, limits, first_flight]: View<
+            '_,
+            Self::BuildNeeds,
+            I,
+        >,
     ) -> Self {
         initial_path_input::<T>(receiver.take(), *limits, first_flight)
     }
@@ -283,12 +286,12 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type BuildNeeds = HList![Mut<FirstLinkStart>];
+    type BuildNeeds = ::nitori_driver::nitori_hetero::List![Mut<FirstLinkStart>];
     fn build<I: Pos>(
         _: &mut Option<T::Link>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        hlist_pat![first_link]: View<'_, Self::BuildNeeds, I>,
+        ::nitori_driver::nitori_hetero::list_pat![first_link]: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
         first_link.take_facts().unwrap_or_else(|| Self {
             validation: T::Side::later_link_validation(),
@@ -313,12 +316,19 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type BuildNeeds = HList![Ref<AntiAmplificationFactor>, Mut<FirstFlightStart<T>>];
+    type BuildNeeds = ::nitori_driver::nitori_hetero::List![
+        Ref<AntiAmplificationFactor>,
+        Mut<FirstFlightStart<T>>
+    ];
     fn build<I: Pos>(
         _: &mut Option<T::Link>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        hlist_pat![factor, first_flight]: View<'_, Self::BuildNeeds, I>,
+        ::nitori_driver::nitori_hetero::list_pat![factor, first_flight]: View<
+            '_,
+            Self::BuildNeeds,
+            I,
+        >,
     ) -> Self {
         Self::with_received(*factor, first_flight.take_received_bytes())
     }

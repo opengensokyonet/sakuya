@@ -8,7 +8,7 @@ use crate::frame::{
     tests::{assert_round_trip, check_max, length_field, short, vi, wide},
 };
 use sakuya_var_int::{VarInt, VarIntWidth};
-use sakuya_wire::parts::{Coproduct, PartsError};
+use sakuya_wire::parts::{PartsError, Sum1};
 
 #[test]
 fn round_trips() {
@@ -42,7 +42,7 @@ fn data_ending_beyond_2_62_is_rejected() {
     let mut input = encoding.as_slice();
     assert!(matches!(
         input.read_one_frame(),
-        Err(ReadFrameError::Fields { source: PartsError(Coproduct::Inl(ReadFieldsError::Crypto {
+        Err(ReadFrameError::Fields { source: PartsError(Sum1::V0(ReadFieldsError::Crypto {
             source: ReadCryptoFrameError::DataEnd { source },
             ..
         })) }) if source == expected

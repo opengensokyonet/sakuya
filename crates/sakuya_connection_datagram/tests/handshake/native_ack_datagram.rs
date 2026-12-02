@@ -3,22 +3,15 @@
 use bytes::BytesMut;
 use datagram::{DatagramLayerRemains, send::DatagramSummary};
 use kasen_handshake::engine::CryptoLevel;
-use nitori_driver::need::{EmptyPos, Ref};
+use nitori_driver::need::EmptyPos;
 use sakuya_connection::{
     feedback::FeedbackSummaryOf,
-    kind::{StartInitialPath, start_initial_path},
+    kind::start_initial_path,
     send_strategy::AnyActiveLinkPath,
     v1::{
-        crypto::CryptoReceiver,
-        keys::{DirectionKeys, InitialKeys},
+        keys::DirectionKeys,
         parameters::PeerTransportParameters,
-        receive::{
-            PacketOutcome, ReceivedPacket,
-            process_driver::{ReceivePacketNeeds, receive_packet},
-        },
-        send_planning::{PublisherOf, SendStrategyPublisher},
-        spaces::{PathSendJournals, SendJournalsOf},
-        state_choices::CryptoReceiveBufferOf,
+        receive::{PacketOutcome, ReceivedPacket, process_driver::receive_packet},
     },
     write::{NotLast, OpenPacket, PacketWriting},
 };
@@ -29,6 +22,7 @@ use sakuya_recovery_v1::{
 };
 use sakuya_stream_v1::connection::{CloseReason, LayerEnd};
 use sakuya_var_int::{VarIntField, VarIntWidth};
+use sakuya_wire::parts::{Lookup, Sum1, Sum2};
 use sakuya_wire_v1::{
     connection_id::ConnectionIdLength,
     frame::{
@@ -45,8 +39,6 @@ use sakuya_wire_v1::{
 use super::*;
 
 type Summary = FeedbackSummaryOf<ServerChoices, ProtocolParts>;
-type Publisher = SendStrategyPublisher<PublisherOf<ServerChoices, ProtocolParts>>;
-type Journals = PathSendJournals<SendJournalsOf<ServerChoices, ProtocolParts>>;
 
 struct DatagramWrite<'a> {
     bytes: &'a mut BytesMut,
@@ -131,17 +123,14 @@ fn initial_with_crypto_and_ack(
 #[test]
 fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
     type Slots = TransportParameterSlots<ProtocolParts>;
-    type Peer = PeerTransportParameters<Slots>;
-    type Crypto = CryptoReceiver<CryptoReceiveBufferOf<ServerChoices>>;
-    type Receive = ReceivePacketNeeds<ServerChoices, ProtocolParts, NativeChoices>;
 
     common::reset_links();
     advance_to(ms(0));
     let (start, args) = server_driver_args!(ProtocolParts).into_driver_inputs();
     let mut driver = Driver::<NativeChoices>::new(
         TestClock,
-        hlist![start, ()],
-        hlist![args, datagram_args(), ()],
+        list![start, ()],
+        list![args, datagram_args(), ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
@@ -149,7 +138,8 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
     let link = TestLink(link());
     driver
-        .operate::<Root, StartInitialPath<ServerChoices, ProtocolParts>, _, _, _>(&root, |needs| {
+        .operate_named()
+        .start_initial_path(&root, |needs| {
             start_initial_path::<ServerChoices, ProtocolParts, EmptyPos>(
                 needs,
                 SoleLogicalPath,
@@ -159,11 +149,15 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
         .unwrap()
         .unwrap();
     driver
-        .operate::<Root, HList![Mut<Peer>, Requests<NodeRequest<Root, Root>>], _, _, _>(
+        .operate(
             &root,
-            |hlist_pat![peer, requests]| {
+            |RootView {
+                 peer_transport_parameters: peer,
+                 requests,
+                 ..
+             }| {
                 let mut slots = Slots::default();
-                *Selector::<Option<MaxDatagramFrameSize>, _>::get_mut(&mut slots) =
+                *Lookup::<Option<MaxDatagramFrameSize>, _>::get_mut(&mut slots) =
                     Some(MaxDatagramFrameSize::new(VarInt::from_u32(1200)));
                 *peer = PeerTransportParameters::Known(slots);
                 requests.push(NodeRequest::new(
@@ -179,9 +173,17 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
     let mut summaries = Vec::new();
     let key =
         driver
-            .operate::<Layer, HList![Mut<Queues>, Mut<Publisher>], _, _, _>(
+            .operate(
                 &layer,
-                |hlist_pat![queues, publisher]| {
+                |LayerView {
+                     datagram_queues: queues,
+                     parent:
+                         RootView {
+                             send_strategy_publisher: publisher,
+                             ..
+                         },
+                     ..
+                 }| {
                     let publisher = publisher.publisher_mut();
                     let key = DatagramQueues::<Cause, QueueTypes>::send_held::<_, _>(
                         &mut queues.0,
@@ -214,40 +216,48 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
     assert_eq!(&bytes[..], b"\x31\x04data");
     assert!(matches!(
         summaries.as_slice(),
-        [Coproduct::Inr(Coproduct::Inl(Coproduct::Inl(DatagramSummary { key: sent })))]
+        [Sum2::V1(Sum1::V0(DatagramSummary { key: sent }))]
             if *sent == key
     ));
     // The fixture puts the genuine summary in the Initial journal to exercise
     // Initial ACK dispatch. A DATAGRAM frame is never sent on that wire level.
     let acknowledged = driver
-        .operate::<Path, Mut<Journals>, _, _, _>(&path, |journals| {
-            let journal = journals.journals_mut().get_mut(Initial).unwrap();
-            let mut attempt = journal.start_attempt(link.id().clone());
-            let number = attempt.packet_number();
-            attempt.record_frame(summaries.pop().unwrap(), true, true);
-            let sealed = attempt
-                .seal(MIN_DATAGRAM_SIZE, false, EcnMarking::NotEct)
-                .unwrap();
-            journal.sent(sealed, ms(1));
-            number
-        })
+        .operate(
+            &path,
+            |PathView {
+                 send_journals: journals,
+                 ..
+             }| {
+                let journal = journals.journals_mut().get_mut(Initial).unwrap();
+                let mut attempt = journal.start_attempt(link.id().clone());
+                let number = attempt.packet_number();
+                attempt.record_frame(summaries.pop().unwrap(), true, true);
+                let sealed = attempt
+                    .seal(MIN_DATAGRAM_SIZE, false, EcnMarking::NotEct)
+                    .unwrap();
+                journal.sent(sealed, ms(1));
+                number
+            },
+        )
         .unwrap()
         .unwrap();
     let crypto = b"initial CRYPTO";
     let packet = driver
-        .operate::<Root, Ref<InitialKeys<RingBackend>>, _, _, _>(&root, |keys| {
-            initial_with_crypto_and_ack(keys.receive().unwrap(), &link, acknowledged, crypto)
-        })
+        .operate(
+            &root,
+            |RootView {
+                 initial_keys: keys, ..
+             }| {
+                initial_with_crypto_and_ack(keys.receive().unwrap(), &link, acknowledged, crypto)
+            },
+        )
         .unwrap()
         .unwrap();
     advance_to(ms(15));
     let outcome = driver
-        .operate::<Path, Receive, _, _, _>(&path, |needs| {
-            receive_packet::<ServerChoices, ProtocolParts, NativeChoices, _, _, _, _>(
-                needs,
-                packet,
-                |_| true,
-            )
+        .operate_named()
+        .receive_packet(&path, |mut phases| {
+            receive_packet::<ServerChoices, ProtocolParts, _, _>(&mut phases, packet, |_| true)
         })
         .unwrap()
         .unwrap()
@@ -260,18 +270,32 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
         }
     ));
     driver
-        .operate::<Root, Mut<Crypto>, _, _, _>(&root, |receiver| {
-            assert_eq!(receiver.reading(), CryptoLevel::Initial);
-            let mut received = Vec::new();
-            assert_eq!(receiver.read_into(&mut received), crypto.len());
-            assert_eq!(received.as_slice(), crypto);
-        })
+        .operate(
+            &root,
+            |RootView {
+                 crypto_receiver: receiver,
+                 ..
+             }| {
+                assert_eq!(receiver.reading(), CryptoLevel::Initial);
+                let mut received = Vec::new();
+                assert_eq!(receiver.read_into(&mut received), crypto.len());
+                assert_eq!(received.as_slice(), crypto);
+            },
+        )
         .unwrap()
         .unwrap();
     driver
-        .operate::<Layer, HList![Mut<Queues>, Mut<Publisher>], _, _, _>(
+        .operate(
             &layer,
-            |hlist_pat![queues, publisher]| {
+            |LayerView {
+                 datagram_queues: queues,
+                 parent:
+                     RootView {
+                         send_strategy_publisher: publisher,
+                         ..
+                     },
+                 ..
+             }| {
                 DatagramQueues::<Cause, QueueTypes>::layer_ended::<_, _>(
                     &mut queues.0,
                     publisher.publisher_mut(),

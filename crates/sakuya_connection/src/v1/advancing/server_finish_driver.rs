@@ -1,80 +1,49 @@
 //! Finish the server's handshake in the connection driver.
 
-use frunk_core::{HList, hlist_pat};
 use kasen_handshake::{
     schedule::Exporter,
     server::engine::{ServerHandshakeCompleted, ServerHandshakeSteps},
 };
-use nitori_driver::need::{Cap, Clock, Members, Mut, OwnKey, Plus, Pos, Ref, Under, View};
+use sakuya_wire_v1::{parameters::ParametersOf, transport_parameters::TransportParameterSpace};
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf, LinkIdOf},
     error::ConnectionErrorsOf,
-    role::LinkPathRole,
+    share::LogicalPathKeys,
+    start::PartStarts,
     v1::{
-        Choices, EventsOf,
+        Choices, EventsOf, Side,
         address_token::ConnectionNewTokenIssuer,
-        application_handles::connection::{
-            ConnectionHandleStateOf, ExporterOf, ServerHandshakeFacts,
-        },
+        application_handles::connection::ServerHandshakeFacts,
         common_choices::CommonSide,
-        component_events::{
-            HandshakeConfirmed, HandshakeDonePendingChanged, NewTokenPendingChanged,
-        },
-        confirmation::HandshakeConfirmation,
         connection_ids::PeerOf,
-        events::{ConnectionEventSink, ConnectionEvents, ConnectionState},
+        events::{ConnectionEvents, ConnectionState},
         handshake_done::HandshakeDoneSource,
         new_token::NewTokenSource,
+        state_choices::StateSide,
     },
 };
 
-use super::{
-    ConnectionExporter,
-    one_rtt_driver::{InstallOneRttReceive, install_one_rtt_receive},
-};
+use super::{one_rtt_driver::install_one_rtt_receive, phases::HandshakeInputs};
 
-type Events<T, P> = HList![
-    Clock<<T as ConnectionChoices>::Clock>,
-    Mut<ConnectionEventSink<EventsOf<T, P>>>
-];
-type Links<T> =
-    Under<HandshakeConfirmation, HList![Ref<LinkPathRole<InstantOf<T>>>, OwnKey<LinkIdOf<T>>]>;
-type Keep<T, P> = HList![
-    Mut<ConnectionExporter<ExporterOf<T>>>,
-    Mut<ConnectionHandleStateOf<T, P>>
-];
-
-pub(super) type CompleteServer<T, P, Ti> = Plus<
-    HList![
-        InstallOneRttReceive<T, P>,
-        Events<T, P>,
-        Mut<HandshakeConfirmation>,
-        Cap<HandshakeConfirmed>,
-        Mut<HandshakeDoneSource>,
-        Cap<HandshakeDonePendingChanged>,
-        Links<T>,
-        Mut<NewTokenSource<Ti>>,
-        Cap<NewTokenPendingChanged>,
-        Keep<T, P>,
-    ],
->;
-
-pub(super) fn complete_server<T, P, Ti, E, I>(
-    mut needs: View<'_, CompleteServer<T, P, Ti>, I>,
+pub(super) fn complete_server<T, P, Ti, E>(
+    phases: &mut impl HandshakeInputs<T, P>,
     completed: ServerHandshakeCompleted<E::Crypto, E::Target>,
 ) where
     T: Choices<
         Side: CommonSide<
             Exporter = Exporter<E::Crypto>,
             HandshakeFacts = ServerHandshakeFacts<E::Target>,
-        >,
+        > + Side<Own = HandshakeDoneSource>
+                  + StateSide<NewTokens = NewTokenSource<Ti>>,
     >,
-    P: ConnectionErrorsOf + 'static,
+    P: LogicalPathKeys
+        + PartStarts<T, P>
+        + ConnectionErrorsOf
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
     E: ServerHandshakeSteps<Crypto: 'static, Target: 'static>,
     Ti: ConnectionNewTokenIssuer<PeerOf<T>> + 'static,
     EventsOf<T, P>: 'static,
-    I: Pos,
 {
     let ServerHandshakeCompleted {
         one_rtt_receive,
@@ -82,48 +51,34 @@ pub(super) fn complete_server<T, P, Ti, E, I>(
         selected,
         resumed,
     } = completed;
-    install_one_rtt_receive::<T, P, _>(
-        needs.take::<InstallOneRttReceive<T, P>, _>(),
-        one_rtt_receive,
-    );
-    {
-        let hlist_pat![clock, events] = needs.take::<Events<T, P>, _>();
-        if let Some(events) = events.active() {
-            let now = clock.now();
+    install_one_rtt_receive::<T, P>(phases, one_rtt_receive);
+    phases.with_events(|fields| {
+        if let Some(events) = fields.events.active() {
+            let now = fields.clock.now();
             let chosen = selected.application_protocol.as_ref();
             events.alpn_information(now, chosen.map(|name| name.name().as_ref()));
             events.connection_state(now, ConnectionState::HandshakeComplete);
             events.connection_state(now, ConnectionState::HandshakeConfirmed);
         }
+    });
+    if phases.with_confirmation(|confirmation| confirmation.confirm().is_some()) {
+        phases.notify_confirmed();
     }
-    if needs
-        .take::<Mut<HandshakeConfirmation>, _>()
-        .confirm()
-        .is_some()
+    if phases.with_side_state(|state| state.due().is_some()) {
+        phases.notify_handshake_done();
+    }
+    let peer = phases.active_peer();
+    if peer
+        .as_ref()
+        .is_some_and(|peer| phases.with_new_tokens(|tokens| tokens.issue(peer).is_some()))
     {
-        needs.take::<Cap<HandshakeConfirmed>, _>().fire(());
+        phases.notify_new_token();
     }
-    if needs.take::<Mut<HandshakeDoneSource>, _>().due().is_some() {
-        needs.take::<Cap<HandshakeDonePendingChanged>, _>().fire(());
-    }
-    let peer = needs
-        .take::<Links<T>, _>()
-        .iter()
-        .find_map(|(_, hlist_pat![role, link])| {
-            (**role == LinkPathRole::Active).then(|| link.peer.clone())
-        });
-    if peer.as_ref().is_some_and(|peer| {
-        needs
-            .take::<Mut<NewTokenSource<Ti>>, _>()
-            .issue(peer)
-            .is_some()
-    }) {
-        needs.take::<Cap<NewTokenPendingChanged>, _>().fire(());
-    }
-    let hlist_pat![export, handle] = needs.take::<Keep<T, P>, _>();
-    export.hold(exporter);
-    handle.handshake_completed(
-        ServerHandshakeFacts { selected, resumed },
-        export.exporter().cloned(),
-    );
+    phases.with_completion(|fields| {
+        fields.exporter.hold(exporter);
+        fields.handle.handshake_completed(
+            ServerHandshakeFacts { selected, resumed },
+            fields.exporter.exporter().cloned(),
+        );
+    });
 }

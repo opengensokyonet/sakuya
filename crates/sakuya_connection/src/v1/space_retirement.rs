@@ -32,7 +32,8 @@
 //! accepted yet is not outstanding: the sending call removes it from the
 //! bytes in flight without a signal when the link accepts it or gives it
 //! up.
-use frunk_core::hlist_pat;
+use nitori_hetero::list::List;
+use nitori_hetero::list::list_pat;
 use sakuya_link::Link;
 use sakuya_recovery_v1::{
     congestion::{CongestionContext, CongestionController, RemovedPacket},
@@ -43,7 +44,7 @@ use sakuya_recovery_v1::{
     receive_journals::ReceiveJournals,
     rtt::RttEstimator,
 };
-use sakuya_wire::parts::{HList, Selector};
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::parameters::ParametersOf;
 use sakuya_wire_v1::transport_parameters::{
     TransportParameterSlots, TransportParameterSpace, integer::MaxUdpPayloadSize,
@@ -100,7 +101,7 @@ where
 
 /// What retiring a space takes from the recovery layer of each link path,
 /// with the loss detection states of the controller's `S` and `Ls`.
-type RetirementRecoveryTakes<T, L, S, Ls> = HList![
+type RetirementRecoveryTakes<T, L, S, Ls> = List![
     RttOf<T, L>,
     CongestionPartOf<T, L>,
     PmtuOf<T, L>,
@@ -142,7 +143,7 @@ where
             SentState = S,
             LossState = Ls,
         >,
-    TransportParameterSlots<L>: Selector<Option<MaxUdpPayloadSize>, Ipp>,
+    TransportParameterSlots<L>: Lookup<Option<MaxUdpPayloadSize>, Ipp>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<InitialKeys<T::Crypto>, Ii>
         + GetAt<HandshakeKeys<T::Crypto>, Ih>
         + GetAt<PacketNumberSpaces<PacketNumberSpaceState>, In>
@@ -153,13 +154,13 @@ where
         + GetAt<PeerTransportParameters<TransportParameterSlots<L>>, Ip>,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkClone<T::Link>], Il>,
+        TakeEach<'s, List![LinkClone<T::Link>], Il>,
     for<'x> NodeData<T, L, layer::Recovery>: FlatMut<'x>,
     for<'x> <NodeData<T, L, layer::Recovery> as FlatMut<'x>>::Out:
         TakeEach<'x, RetirementRecoveryTakes<T, L, S, Ls>, Ik>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
     for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out:
-        Selector<&'a CongestionPartOf<T, L>, Jx> + Selector<&'a RttOf<T, L>, Jr>,
+        Lookup<&'a CongestionPartOf<T, L>, Jx> + Lookup<&'a RttOf<T, L>, Jr>,
 {
     fn subscribes(out: &mut EventSubscriptions) {
         out.add::<KeysDiscarded<level::Initial>>()
@@ -224,7 +225,7 @@ fn retire<'v, T, L, B, S, Ls, In, Ir, Ia, Ij, If, Ip, Ipp, Il, Ik, Jx, Jr>(
             SentState = S,
             LossState = Ls,
         >,
-    TransportParameterSlots<L>: Selector<Option<MaxUdpPayloadSize>, Ipp>,
+    TransportParameterSlots<L>: Lookup<Option<MaxUdpPayloadSize>, Ipp>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<PacketNumberSpaces<PacketNumberSpaceState>, In>
         + GetAt<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ir>
         + GetAt<AckObligationsOf<T>, Ia>
@@ -233,13 +234,13 @@ fn retire<'v, T, L, B, S, Ls, In, Ir, Ia, Ij, If, Ip, Ipp, Il, Ik, Jx, Jr>(
         + GetAt<PeerTransportParameters<TransportParameterSlots<L>>, Ip>,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkClone<T::Link>], Il>,
+        TakeEach<'s, List![LinkClone<T::Link>], Il>,
     for<'x> NodeData<T, L, layer::Recovery>: FlatMut<'x>,
     for<'x> <NodeData<T, L, layer::Recovery> as FlatMut<'x>>::Out:
         TakeEach<'x, RetirementRecoveryTakes<T, L, S, Ls>, Ik>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
     for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out:
-        Selector<&'a CongestionPartOf<T, L>, Jx> + Selector<&'a RttOf<T, L>, Jr>,
+        Lookup<&'a CongestionPartOf<T, L>, Jx> + Lookup<&'a RttOf<T, L>, Jr>,
 {
     let NodeKey::LogicalPath(path) = others.here().clone() else {
         unreachable!("a logical path's lend carries its key")
@@ -256,13 +257,13 @@ fn retire<'v, T, L, B, S, Ls, In, Ir, Ia, Ij, If, Ip, Ipp, Il, Ik, Jx, Jr>(
     );
     for link in links {
         let link_limit = others
-            .link_entry::<HList![LinkClone<T::Link>], Il>(&link)
-            .and_then(|hlist_pat![clone]| clone.0.max_datagram_size().ok());
+            .link_entry::<List![LinkClone<T::Link>], Il>(&link)
+            .and_then(|list_pat![clone]| clone.0.max_datagram_size().ok());
         let mut factory = lineage.get_mut::<RecoveryFactoryOf<T, L>, If>();
         let removed = others.with_recovery_at::<RetirementRecoveryTakes<T, L, S, Ls>, Ik, _>(
             &path,
             &link,
-            |hlist_pat![
+            |list_pat![
                 rtt,
                 mut part,
                 pmtu,

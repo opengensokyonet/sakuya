@@ -4,8 +4,8 @@
 use alloc::vec::Vec;
 use core::{fmt, task::Waker};
 
-use frunk_core::coproduct::CoprodInjector;
 use hashbrown::HashMap;
+use nitori_hetero::sum::Alternative;
 use nitori_sync::SharedState as _;
 use sakuya_link::{Link, LinkBinding};
 
@@ -55,8 +55,8 @@ impl<B: LinkBinding, M: LinkSum, Y: EndpointSynchronization> BindingShared<B, M,
     /// `I`.
     pub(crate) fn new<I>(binding: B) -> Self
     where
-        M: CoprodInjector<B::Link, I>,
-        M::Local: CoprodInjector<<B::Link as Link>::Local, I>,
+        M: Alternative<B::Link, I>,
+        M::Local: Alternative<<B::Link as Link>::Local, I>,
     {
         let local = M::Local::inject(binding.local().clone());
         Self {

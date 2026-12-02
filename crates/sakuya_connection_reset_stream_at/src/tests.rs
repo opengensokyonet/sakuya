@@ -1,6 +1,6 @@
 use core::marker::PhantomData;
 
-use sakuya_wire::parts::HList;
+use sakuya_wire::parts::{List, Sum2, list};
 use sakuya_wire_v1::parameters::codec::ReadParametersError;
 use sakuya_wire_v1::{role::Role, transport_parameters::codec::read_transport_parameters};
 
@@ -18,12 +18,12 @@ trait SameAs<B> {}
 
 impl<A> SameAs<A> for A {}
 
-type WithExtension = HList![v1::Part, Part];
+type WithExtension = List![v1::Part, Part];
 
 #[test]
 fn a_composition_with_the_extension_resets_reliably() {
     same_type::<StreamResetsOfParts<WithExtension>, ReliableStreamResets>();
-    same_type::<StreamResetsOfParts<HList![Part, v1::Part]>, ReliableStreamResets>();
+    same_type::<StreamResetsOfParts<List![Part, v1::Part]>, ReliableStreamResets>();
 }
 
 /// Without `reset_stream_at` among the parameters this side sent, a
@@ -31,15 +31,15 @@ fn a_composition_with_the_extension_resets_reliably() {
 /// FRAME_ENCODING_ERROR, for the frame's type.
 #[test]
 fn a_reset_stream_at_without_the_parameter_announced_is_a_frame_encoding_error() {
-    let not_sent = LocalTransportParameters::Configured(frunk_core::hlist![Some(ResetStreamAt)]);
-    let left_out = LocalTransportParameters::Sent(frunk_core::hlist![None]);
+    let not_sent = LocalTransportParameters::Configured(list![Some(ResetStreamAt)]);
+    let left_out = LocalTransportParameters::Sent(list![None]);
     for local in [not_sent, left_out] {
         let error = check_announced::<OnResetStreamError>(&local).expect_err("not announced");
         assert!(matches!(error, ConnectionError::NotAnnounced));
         assert_eq!(error.code(), TransportErrorCode::FRAME_ENCODING_ERROR);
         assert_eq!(error.frame_type(), Some(VarInt::from_u32(0x24)));
     }
-    let announced = LocalTransportParameters::Sent(frunk_core::hlist![Some(ResetStreamAt)]);
+    let announced = LocalTransportParameters::Sent(list![Some(ResetStreamAt)]);
     assert!(check_announced::<OnResetStreamError>(&announced).is_ok());
 }
 
@@ -63,9 +63,7 @@ fn a_peer_parameter_with_a_value_is_a_transport_parameter_error() {
     assert_eq!(error.code(), TransportErrorCode::TRANSPORT_PARAMETER_ERROR);
     assert!(matches!(
         error,
-        PartsError(Coproduct::Inr(Coproduct::Inl(
-            ConnectionError::ParameterValue { .. }
-        )))
+        PartsError(Sum2::V1(ConnectionError::ParameterValue { .. }))
     ));
 }
 
@@ -73,12 +71,12 @@ fn a_peer_parameter_with_a_value_is_a_transport_parameter_error() {
 /// RESET_STREAM_AT.
 #[test]
 fn the_peer_allows_reset_stream_at_with_its_parameter() {
-    let announced = frunk_core::hlist![Some(ResetStreamAt)];
+    let announced = list![Some(ResetStreamAt)];
     assert!(
         <ReliableStreamResets as PeerResetSupportFrom<_, _>>::peer_reset_support(&announced)
             .is_some()
     );
-    let left_out: HList![Option<ResetStreamAt>] = frunk_core::hlist![None];
+    let left_out: List![Option<ResetStreamAt>] = list![None];
     assert!(
         <ReliableStreamResets as PeerResetSupportFrom<_, _>>::peer_reset_support(&left_out)
             .is_none()
@@ -91,8 +89,8 @@ fn the_peer_allows_reset_stream_at_with_its_parameter() {
 fn a_resumed_reset_stream_at_is_not_left_out() {
     use sakuya_connection::v1::parameters::{ResumedParametersDecision, resume_tests::*};
 
-    let announced = frunk_core::hlist![Some(ResetStreamAt)];
-    let left_out = frunk_core::hlist![None];
+    let announced = list![Some(ResetStreamAt)];
+    let left_out = list![None];
     let cases = [
         (announced, announced, true),
         (announced, left_out, false),
@@ -140,7 +138,7 @@ fn a_remembered_reset_stream_at_left_out_fails_the_check_of_accepted_0_rtt() {
         assert!(check(parameters(remembered), parameters(received)).is_ok());
     }
     let error = check(parameters(true), parameters(false)).expect_err("left out");
-    let PartsError(Coproduct::Inr(Coproduct::Inl(error))) = error else {
+    let PartsError(Sum2::V1(error)) = error else {
         panic!("not the extension's error");
     };
     assert!(matches!(error, ConnectionError::ZeroRttExtensionDisabled));

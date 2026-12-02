@@ -3,12 +3,16 @@
 use core::marker::PhantomData;
 
 use bytes::Bytes;
-use frunk_core::{HList, hlist::HCons, hlist::HNil, hlist_pat};
 use kasen_handshake::extension::alpn::ProtocolName;
 use nitori_driver::{
-    capability::{Contribute, EachRun},
-    need::{Mut, Pos, View},
+    capability::{
+        CompositionContributions, Contribute, ContributionsOf, DispatchBranch, EachByPart, EachRun,
+    },
+    driver::ShortContribution,
+    need::{Mut, Need, Pos, View},
 };
+use nitori_hetero::list::{list, list_pat};
+use sakuya_wire::parts::List;
 use sakuya_wire_v1::{
     parameters::{ParametersOf, ParametersPart},
     transport_parameters::TransportParameterSpace,
@@ -71,7 +75,7 @@ where
     PartSlots<O>: 'static,
     Policy: 'static,
 {
-    type Needs = HList![
+    type Needs = List![
         Mut<LocalTransportParameters<O>>,
         Mut<PartResumedParametersPolicy<O, Policy>>
     ];
@@ -81,12 +85,12 @@ impl<O, Policy> EachRun<LocalParameterResumers, ResumingParameters<'_>>
     for ResumePartParameters<O, Policy>
 where
     O: RememberedParameterLimits + 'static,
-    HCons<O, HNil>: ParametersOf<TransportParameterSpace, Parameters = O::Parameters>,
+    List![O]: ParametersOf<TransportParameterSpace, Parameters = O::Parameters>,
     PartSlots<O>: Clone + OverlaySlots + 'static,
     Policy: ResumedParametersPolicy<PartSlots<O>> + 'static,
 {
     fn each_run<I: Pos>(
-        hlist_pat![local, policy]: View<'_, Self::Needs, I>,
+        list_pat![local, policy]: View<'_, Self::Needs, I>,
         resuming: &mut ResumingParameters<'_>,
     ) {
         let Some(configured) = local.configured() else {
@@ -103,4 +107,97 @@ where
         local.settle_configured(|_| settled);
         resuming.accepted &= accepted;
     }
+}
+
+/// The fields a part lends to its parameter resumption policy.
+#[doc(hidden)]
+pub struct ParameterResumptionLoan<'a, O: ParametersPart<TransportParameterSpace>, Policy> {
+    /// The parameters this part may settle before sending.
+    pub local: &'a mut LocalTransportParameters<O>,
+    /// The policy that decides what to send on resumption.
+    pub policy: &'a mut PartResumedParametersPolicy<O, Policy>,
+}
+
+/// A server loan that can shorten its borrow to one part's resumption fields.
+#[doc(hidden)]
+pub trait ResumptionParametersFor<O: ParametersPart<TransportParameterSpace>, Policy> {
+    /// Borrow the parameters and policy until this part has resumed.
+    fn resumption_parameters(&mut self) -> ParameterResumptionLoan<'_, O, Policy>;
+}
+
+impl<O, Policy> ResumptionParametersFor<O, Policy> for ParameterResumptionLoan<'_, O, Policy>
+where
+    O: ParametersPart<TransportParameterSpace>,
+{
+    fn resumption_parameters(&mut self) -> ParameterResumptionLoan<'_, O, Policy> {
+        ParameterResumptionLoan {
+            local: self.local,
+            policy: self.policy,
+        }
+    }
+}
+
+impl<Loan, O, Policy> DispatchBranch<Loan, (), &mut ResumingParameters<'_>, ()>
+    for ResumePartParameters<O, Policy>
+where
+    O: RememberedParameterLimits + 'static,
+    List![O]: ParametersOf<TransportParameterSpace, Parameters = O::Parameters>,
+    PartSlots<O>: Clone + OverlaySlots + 'static,
+    Policy: ResumedParametersPolicy<PartSlots<O>> + 'static,
+    Loan: ResumptionParametersFor<O, Policy>,
+{
+    fn run(loan: &mut Loan, (): (), resuming: &mut ResumingParameters<'_>) {
+        let ParameterResumptionLoan { local, policy } = loan.resumption_parameters();
+        ShortContribution::<LocalParameterResumers, Self>::HANDLE
+            .each(list![local, policy], resuming);
+    }
+}
+
+/// Runs every declared resumption policy in composition part order.
+#[doc(hidden)]
+pub fn resume_declared_parameters<Q, Loan>(mut loan: Loan, resuming: &mut ResumingParameters<'_>)
+where
+    Q: CompositionContributions<LocalParameterResumers>,
+    ContributionsOf<Q, LocalParameterResumers>: for<'s> EachByPart<Loan, ResumingParameters<'s>>,
+{
+    ContributionsOf::<Q, LocalParameterResumers>::each(&mut loan, resuming);
+}
+
+/// The concrete parameter resumption loan selected by a server composition.
+pub trait ResumeLocalParameters<P>: 'static {
+    /// The named parameters and policies lent to the resumption phase.
+    type Loan<'a>;
+
+    /// Let all of the composition's parts settle their local parameters.
+    fn resume_parameters(resumers: Self::Loan<'_>, resuming: &mut ResumingParameters<'_>);
+}
+
+/// The named loan taken by the server to settle its parameters on resumption.
+#[doc(hidden)]
+pub struct ParameterResumers<P, Q>(PhantomData<fn() -> (P, Q)>);
+
+impl<P: 'static, Q: ResumeLocalParameters<P>> Need for ParameterResumers<P, Q> {
+    type View<'a, I: Pos> = Q::Loan<'a>;
+}
+
+/// Selects the v1 resumption fields for a v1-only composition.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_parameter_resumers {
+    ($composition:ty, $parts:ty, $choices:ty) => {
+        impl $crate::v1::parameters::ResumeLocalParameters<$parts> for $composition {
+            type Loan<'a> = $crate::v1::parameters::ParameterResumptionLoan<
+                'a,
+                $crate::v1::Part,
+                $crate::v1::common_choices::ResumedParametersPolicyOf<$choices>,
+            >;
+
+            fn resume_parameters(
+                resumers: Self::Loan<'_>,
+                resuming: &mut $crate::v1::parameters::ResumingParameters<'_>,
+            ) {
+                $crate::v1::parameters::resume_declared_parameters::<Self, _>(resumers, resuming);
+            }
+        }
+    };
 }

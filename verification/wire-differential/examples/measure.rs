@@ -2,7 +2,7 @@
 //! parameters with many distinct unknown IDs, and ACK frames with as many
 //! ranges as a payload of a given size holds.
 use core::marker::PhantomData;
-use sakuya_wire::parts::HList;
+use sakuya_wire::parts::List;
 use sakuya_wire_v1 as v1;
 use sakuya_wire_v1::frame::{FrameRun, ack::AckRange, set::Frames};
 use std::time::Instant;
@@ -55,7 +55,7 @@ fn main() {
     for size in [1200usize, 65527] {
         let (bytes, ranges) = ack_frame(size);
         let start = Instant::now();
-        let mut frames = Frames::new(bytes.as_slice(), PhantomData::<HList![v1::Part]>);
+        let mut frames = Frames::new(bytes.as_slice(), PhantomData::<List![v1::Part]>);
         let run = frames
             .next()
             .expect("one item")

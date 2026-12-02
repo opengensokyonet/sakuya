@@ -59,7 +59,7 @@ use sakuya_link::LinkId;
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{HList, HNil};
+use sakuya_wire::parts::{List, Sum, list};
 use sakuya_wire_v1::{
     role::Role,
     stream_count::StreamCount,
@@ -73,7 +73,7 @@ use sakuya_wire_v1::{
 };
 
 choices!(
-    ServerChoices,
+    pub ServerChoices,
     v1::Server<ServerEngine, common::TestNewTokenIssuer>,
     DatagramEventSink
 );
@@ -89,7 +89,7 @@ choices!(
 /// The receiver of these connections' events, which keeps the events of
 /// the datagrams too.
 type DatagramEventSink =
-    common::events::RecordingEvents<frunk_core::Coprod![sakuya_connection_datagram::DatagramEvent]>;
+    common::events::RecordingEvents<Sum![sakuya_connection_datagram::DatagramEvent]>;
 
 impl DatagramChoices for ServerChoices {}
 
@@ -105,7 +105,7 @@ impl DatagramChoices for ClientChoices {}
 mod datagram {
     use super::*;
 
-    type Parts = HList![watch::Part, v1::Part, sakuya_connection_datagram::Part];
+    type Parts = List![watch::Part, v1::Part, sakuya_connection_datagram::Part];
     sakuya_connection::composition!(impl for crate::ServerChoices: crate::ServerChoices, Parts);
     sakuya_connection::composition!(impl for crate::ClientChoices: crate::ClientChoices, Parts);
 
@@ -113,8 +113,8 @@ mod datagram {
     macro_rules! datagram_harness {
         () => {
             harness!(
-                server: [HNil] [datagram_args(Role::Server)],
-                client: [HNil] [datagram_args(Role::Client)]
+                server: [list![]] [datagram_args(Role::Server)],
+                client: [list![]] [datagram_args(Role::Client)]
             );
         };
     }
@@ -128,6 +128,16 @@ mod datagram {
 /// publish through the strategy's intake.
 #[path = "handshake"]
 mod locked_datagram {
+    #[macro_use]
+    mod native_composition;
+    #[macro_use]
+    mod native_fill;
+    #[macro_use]
+    mod native_loss;
+    #[macro_use]
+    mod native_protocol;
+    use native_composition::PartRows;
+
     #[path = "native_feedback.rs"]
     mod native_feedback;
     #[path = "native_queues.rs"]
@@ -152,11 +162,10 @@ mod locked_datagram {
 
     /// The receiver of these connections' events, which keeps the events
     /// of the datagrams too.
-    type DatagramEventSink =
-        common::events::RecordingEvents<frunk_core::Coprod![datagram::DatagramEvent]>;
+    type DatagramEventSink = common::events::RecordingEvents<Sum![datagram::DatagramEvent]>;
 
     choices!(
-        ServerChoices,
+        pub ServerChoices,
         v1::Server<ServerEngine, common::TestNewTokenIssuer>,
         DatagramEventSink
     );
@@ -177,7 +186,7 @@ mod locked_datagram {
 
     /// The parts of these connections: version 1, the extension, and the
     /// watch.
-    type Parts = HList![v1::Part, datagram::Part, watch::Part];
+    type Parts = List![v1::Part, datagram::Part, watch::Part];
     sakuya_connection::composition!(impl for ServerChoices: ServerChoices, Parts);
     sakuya_connection::composition!(impl for ClientChoices: ClientChoices, Parts);
 
@@ -187,9 +196,9 @@ mod locked_datagram {
         DatagramConnectionArgs::default()
     }
 
-    harness!(server: [datagram_args(), HNil], client: [datagram_args(), HNil]);
+    harness!(server: [datagram_args(), list![]], client: [datagram_args(), list![]]);
 
-    type DatagramFirst = HList![datagram::Part, v1::Part];
+    type DatagramFirst = List![datagram::Part, v1::Part];
     type QueueBinding = impl BoundDatagramQueues<ServerChoices, DatagramFirst>;
 
     #[define_opaque(QueueBinding)]
@@ -202,15 +211,10 @@ mod locked_datagram {
             marker::PhantomData,
             task::{Context, Waker},
         };
-        use datagram::{
-            DatagramQueues, DatagramQueuesOf,
-            driver::{DriverDatagramQueues, ReceiveDatagram, infer_datagram_receiver},
-        };
-        use frunk_core::{coproduct::Coproduct, hlist, hlist_pat, indices::Here};
+        use datagram::{DatagramQueues, driver::infer_datagram_receiver};
         use nitori_driver::{
-            capability::{Contributed, PartContribution},
+            capability::{ContributionOf, PartContribution},
             driver::Driver,
-            need::{Mut, Ref, Requests},
             request::NodeRequest,
             structure::KeyAddress,
         };
@@ -219,8 +223,9 @@ mod locked_datagram {
             kind::{Connection, ConnectionPriority, ConnectionRequest, Established, LogicalPath},
             part::{DriverPart, DriverPartsOf},
             share::SoleLogicalPath,
-            v1::{CloseCauseOf, parameters::LocalTransportParameters, send::SendTypes},
+            v1::{CloseCauseOf, send::SendTypes},
         };
+        use sakuya_wire::parts::{In, Sum2};
         use sakuya_wire_v1::frame::{FrameRun, set::Frames};
 
         type ProtocolParts = DatagramFirst;
@@ -228,26 +233,48 @@ mod locked_datagram {
         type Path = LogicalPath<ServerChoices, ProtocolParts>;
         type Layer = Established<ServerChoices, ProtocolParts>;
         type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
-        type Queues = DriverDatagramQueues<DatagramQueuesOf<ServerChoices, ProtocolParts>>;
-        type Receiver = ReceiveDatagram<ServerChoices, ProtocolParts, Here>;
-        const _: Receiver = infer_datagram_receiver::<ServerChoices, ProtocolParts, _>();
-        type Dispatch = HList![Contributed<FrameReceivers, DriverChoices>];
-        type FrameContributions = HList![
+        const _: ContributionOf<
+            DriverPart<datagram::Part, ServerChoices, ProtocolParts>,
+            FrameReceivers,
+            DriverChoices,
+        > = infer_datagram_receiver::<ServerChoices, ProtocolParts, In<0>>();
+        type FrameContributions = List![
             PartContribution<
                 DriverPart<datagram::Part, ServerChoices, ProtocolParts>,
                 DatagramQueueBinding,
                 DatagramQueueContribution<QueueBinding>,
             >,
-            PartContribution<
-                DriverPart<datagram::Part, ServerChoices, ProtocolParts>,
-                FrameReceivers,
-                Receiver,
-            >
         ];
-        struct DriverChoices;
-        nitori_driver::composition!(
-            impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority,
-            FrameContributions
+        pub(super) struct DriverChoices;
+        native_datagram_composition!(
+            DriverChoices, ServerChoices, ProtocolParts, FrameContributions, Second;
+            root [
+                [datagram::__datagram_connection_root_view](ServerChoices),
+                [sakuya_connection::__v1_connection_root_view](V1Row<Root>)
+            ];
+            layer [
+                [datagram::__datagram_connection_node_view](established, ServerChoices, ProtocolParts),
+                [sakuya_connection::__v1_connection_node_view](established, V1Row<Layer>)
+            ];
+            path [
+                [datagram::__datagram_connection_node_view](empty),
+                [sakuya_connection::__v1_connection_node_view](logical_path, V1Row<Path>)
+            ];
+            link_entry [
+                [datagram::__datagram_connection_node_view](empty),
+                [sakuya_connection::__v1_connection_node_view](link_entry, V1Row<NativeLinkEntry>)
+            ];
+            link_path [
+                [datagram::__datagram_connection_node_view](empty),
+                [sakuya_connection::__v1_connection_node_view](link_path, V1Row<NativeLinkPath>)
+            ];
+            recovery [
+                [datagram::__datagram_connection_node_view](empty),
+                [sakuya_connection::__v1_connection_node_view](recovery, V1Row<NativeRecovery>, planner_reactions)
+            ];
+            operations [];
+            root_components [DatagramLocalParameters, DatagramResumptionPolicy, DatagramQueuesConfig, DatagramQueuesRemains] [];
+            layer_components [DatagramQueuesComponent] []
         );
 
         #[test]
@@ -260,19 +287,19 @@ mod locked_datagram {
             let (start, v1) = v1.into_driver_inputs();
             let mut driver = Driver::<DriverChoices>::new(
                 TestClock,
-                hlist![(), start],
-                hlist![datagram, v1, ()],
+                list![(), start],
+                list![datagram, v1, ()],
                 ConnectionPriority::Normal,
             );
-            type Needs = HList![
-                Ref<LocalTransportParameters<datagram::Part>>,
-                Ref<LocalTransportParameters<v1::Part>>,
-                Ref<datagram::DatagramQueuesConfig<LockedDatagramQueuesConfig>>,
-            ];
             driver
-                .operate::<Root, Needs, _, _, _>(
+                .operate(
                     &KeyAddress::here(),
-                    |hlist_pat![datagram, v1, config]| {
+                    |RootView {
+                         datagram_local_transport_parameters: datagram,
+                         local_transport_parameters: v1,
+                         datagram_queues_config: config,
+                         ..
+                     }| {
                         assert_eq!(datagram.configured(), Some(&datagram_parameters));
                         assert_eq!(v1.configured(), Some(&v1_parameters));
                         assert_eq!(config.0.receive.bytes, 1234);
@@ -283,20 +310,23 @@ mod locked_datagram {
             let root = KeyAddress::<Root, Root>::here();
             let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
             let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
-            type Setup = HList![
-                Mut<LocalTransportParameters<datagram::Part>>,
-                Requests<NodeRequest<Root, Root>>
-            ];
             driver
-                .operate::<Root, Setup, _, _, _>(&root, |hlist_pat![local, requests]| {
-                    assert!(local.send_with(|configured| *configured).is_some());
-                    for request in [
-                        ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-                        ConnectionRequest::AddEstablished,
-                    ] {
-                        requests.push(NodeRequest::new(root.clone(), request));
-                    }
-                })
+                .operate(
+                    &root,
+                    |RootView {
+                         datagram_local_transport_parameters: local,
+                         requests,
+                         ..
+                     }| {
+                        assert!(local.send_with(|configured| *configured).is_some());
+                        for request in [
+                            ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                            ConnectionRequest::AddEstablished,
+                        ] {
+                            requests.push(NodeRequest::new(root.clone(), request));
+                        }
+                    },
+                )
                 .unwrap()
                 .unwrap();
             let facts = DispatchFacts::new(
@@ -306,37 +336,59 @@ mod locked_datagram {
                 link(),
             );
             driver
-                .operate::<Path, Dispatch, _, _, _>(&path, |hlist_pat![mut receivers]| {
+                .operate_named()
+                .dispatch_frames(&path, |mut receivers| {
                     let packet = Bytes::from_static(&[0x01, 0x31, 0x01, 0xaa]);
                     let mut frames = Frames::new(packet, PhantomData::<ProtocolParts>);
                     let ping = frames.next().unwrap().unwrap();
-                    assert!(matches!(
+                    assert!(matches!(ping, Sum2::V1(FrameRun::Ping(_))));
+                    <DriverChoices as v1::receive::dispatch_driver::ReceiveFramePlans<
+                        ServerChoices,
+                        ProtocolParts,
+                    >>::dispatch::<nitori_driver::need::EmptyPos>(
+                        &mut receivers,
                         ping,
-                        Coproduct::Inr(Coproduct::Inl(FrameRun::Ping(_)))
-                    ));
-                    receivers.dispatch_sum(ping, (&facts, false)).unwrap();
+                        &facts,
+                        false,
+                    )
+                    .unwrap();
                     let datagram = frames.next().unwrap().unwrap();
-                    assert!(matches!(datagram, Coproduct::Inl(_)));
-                    receivers.dispatch_sum(datagram, (&facts, false)).unwrap();
+                    assert!(matches!(datagram, Sum2::V0(_)));
+                    <DriverChoices as v1::receive::dispatch_driver::ReceiveFramePlans<
+                        ServerChoices,
+                        ProtocolParts,
+                    >>::dispatch::<nitori_driver::need::EmptyPos>(
+                        &mut receivers,
+                        datagram,
+                        &facts,
+                        false,
+                    )
+                    .unwrap();
                     assert!(frames.next().is_none());
                 })
                 .unwrap()
                 .unwrap();
             driver
-                .operate::<Layer, Mut<Queues>, _, _, _>(&layer, |queues| {
-                    let mut cx = Context::from_waker(Waker::noop());
-                    let mut receive = || {
-                        DatagramQueues::<
-                            CloseCauseOf<ServerChoices, ProtocolParts>,
-                            SendTypes<ServerChoices, ProtocolParts>,
-                        >::poll_receive(&mut queues.0, &mut cx)
-                    };
-                    let Poll::Ready(Ok(received)) = receive() else {
-                        panic!("the DATAGRAM receiver did not queue its payload");
-                    };
-                    assert_eq!(received.into_bytes(), Bytes::from_static(&[0xaa]));
-                    assert!(receive().is_pending());
-                })
+                .operate(
+                    &layer,
+                    |LayerView {
+                         datagram_queues: queues,
+                         ..
+                     }| {
+                        let mut cx = Context::from_waker(Waker::noop());
+                        let mut receive = || {
+                            DatagramQueues::<
+                                CloseCauseOf<ServerChoices, ProtocolParts>,
+                                SendTypes<ServerChoices, ProtocolParts>,
+                            >::poll_receive(&mut queues.0, &mut cx)
+                        };
+                        let Poll::Ready(Ok(received)) = receive() else {
+                            panic!("the DATAGRAM receiver did not queue its payload");
+                        };
+                        assert_eq!(received.into_bytes(), Bytes::from_static(&[0xaa]));
+                        assert!(receive().is_pending());
+                    },
+                )
                 .unwrap()
                 .unwrap();
         }

@@ -22,9 +22,9 @@ use std::{
 };
 
 use futures_util::task::AtomicWaker;
+use nitori_hetero::list::List0;
 use sakuya_link::Link;
 use sakuya_stream_v1::connection::AbortCause;
-use sakuya_wire::parts::HNil;
 use smallvec::SmallVec;
 
 use crate::{
@@ -1205,7 +1205,7 @@ where
         recorded: &mut Recorded,
     ) {
         let data = <L as BuildNode<T, L, Connection, BwOf<Q>>>::build_node(
-            &mut Lineage::new(HNil, &self.lineage_taken),
+            &mut Lineage::new(List0, &self.lineage_taken),
             args,
         );
         self.lineage_taken.clear();
@@ -1694,7 +1694,7 @@ where
             );
             <L as BuildNode<T, L, Connection, BwOf<Q>>>::end_node(
                 node.data,
-                &mut Lineage::new(HNil, &self.lineage_taken),
+                &mut Lineage::new(List0, &self.lineage_taken),
                 &mut others,
             );
         }

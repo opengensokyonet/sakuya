@@ -3,9 +3,9 @@
 
 use core::time::Duration;
 
-use frunk_core::hlist;
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
+use nitori_hetero::list::list;
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_wire_v1::header::KeyPhase;
 
@@ -76,7 +76,7 @@ impl Sending {
         let mut asked = false;
         let result = {
             let mut lineage = Lineage::new(
-                hlist![
+                list![
                     &mut self.keys,
                     &mut self.usage,
                     &mut self.confirmation,
@@ -106,7 +106,7 @@ impl Sending {
         at: Duration,
     ) -> Result<(), AckWithOldKeysError> {
         let taken = TakenPositions::default();
-        let mut lineage = Lineage::new(hlist![&mut self.keys, &mut self.numbers], &taken);
+        let mut lineage = Lineage::new(list![&mut self.keys, &mut self.numbers], &taken);
         ack_received::<RingBackend, _, _, _, _>(&mut lineage, opened_with, pn(largest), at)
     }
 

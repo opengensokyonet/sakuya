@@ -148,7 +148,7 @@ mod tests {
         stream_id::Directionality,
     };
     use sakuya_var_int::{VarInt, VarIntField};
-    use sakuya_wire::parts::{Coproduct, PartsError};
+    use sakuya_wire::parts::{PartsError, Sum1};
 
     #[test]
     fn round_trips_both_directionalities() {
@@ -187,7 +187,7 @@ mod tests {
         assert_eq!(error.frame_type(), Some(VarInt::from(type_value_of(true))));
         assert!(matches!(
             error,
-            ReadFrameError::Fields { source: PartsError(Coproduct::Inl(ReadFieldsError::MaxStreams {
+            ReadFrameError::Fields { source: PartsError(Sum1::V0(ReadFieldsError::MaxStreams {
                 source: ReadMaxStreamsFrameError::StreamCount {
                     source
                 },

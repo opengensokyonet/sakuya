@@ -16,11 +16,8 @@ choices!(
 
 /// The parts of the tests' connections: version 1, and the part that notes
 /// what the tests look at.
-type Parts = HList![v1::Part, watch::Part];
-sakuya_connection::composition!(impl for ServerChoices: ServerChoices, Parts);
-sakuya_connection::composition!(impl for ClientChoices: ClientChoices, Parts);
-
-harness!(server: [HNil], client: [HNil]);
+type Parts = sakuya_wire::parts::List![v1::Part, watch::Part];
+handshake_args!();
 
 #[derive(nitori_driver::id::Numbered)]
 pub struct HandshakeWatchNumber;

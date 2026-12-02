@@ -10,18 +10,16 @@ use std::{rc::Rc, sync::atomic::Ordering};
 use bytes::BytesMut;
 use sakuya_recovery_v1::send_journals::PacketSendAttempt;
 
+use nitori_hetero::{position::In, sum::Sum1};
 use sakuya_stream_v1::{
     connection::{CloseReason, ConnectionClosedError},
     send_options::urgency::Urgency,
 };
-use sakuya_wire::parts::{CNil, Coproduct};
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, packet_number::PacketNumber};
 
 use super::{super::*, waker};
 use crate::{
-    send_strategy::{
-        InHead, IntentTicketResize, IntentTicketWithdraw, SendIntentHandle, SendIntentIntake,
-    },
+    send_strategy::{IntentTicketResize, IntentTicketWithdraw, SendIntentHandle, SendIntentIntake},
     write::{ClassOfSource, NotLast, OpenPacket, PacketWriting, Supplied},
 };
 
@@ -99,12 +97,13 @@ impl RankedIntent for TestIntent {
     }
 }
 
-type Intents = Coproduct<Coproduct<TestIntent, CNil>, CNil>;
+type Intents = Sum1<Sum1<TestIntent>>;
 
 fn inner(intent: &Intents) -> &TestIntent {
     match intent {
-        Coproduct::Inl(Coproduct::Inl(intent)) => intent,
-        Coproduct::Inl(Coproduct::Inr(never)) | Coproduct::Inr(never) => match *never {},
+        Sum1::V0(Sum1::V0(intent)) => intent,
+        Sum1::V0(Sum1::Next(never)) => match *never {},
+        Sum1::Next(never) => match *never {},
     }
 }
 
@@ -154,7 +153,7 @@ type Planner = RankedLinkPathSendPlanner<TestTypes>;
 type Publisher = RankedSendPublisher<TestTypes>;
 type Handle = <RankedSendIntake<TestTypes> as SendIntentIntake<AnyActiveLinkPath>>::Handle<
     TestIntent,
-    InHead<frunk_core::indices::Here>,
+    (In<0>, In<0>),
 >;
 
 fn limits(window: usize) -> DatagramLimits {

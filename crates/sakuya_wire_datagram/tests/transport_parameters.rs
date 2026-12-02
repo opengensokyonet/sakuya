@@ -2,7 +2,7 @@
 //! through the public interface.
 use core::marker::PhantomData;
 use sakuya_var_int::{VarInt, codec::write_var_int};
-use sakuya_wire::parts::HList;
+use sakuya_wire::parts::{List, Lookup};
 use sakuya_wire_v1 as v1;
 use sakuya_wire_v1::parameters::KeyedParameter;
 use sakuya_wire_v1::transport_parameters::{
@@ -59,20 +59,20 @@ fn remembered_parameters_of_extensions() {
             )
             .unwrap();
             assert_eq!(
-                remembered.get::<Option<ResetStreamAt>, _>(),
+                Lookup::<Option<ResetStreamAt>, _>::get(&remembered),
                 &Some(ResetStreamAt)
             );
             assert_eq!(
-                remembered.get::<Option<MaxDatagramFrameSize>, _>(),
+                Lookup::<Option<MaxDatagramFrameSize>, _>::get(&remembered),
                 &Some(MaxDatagramFrameSize::new(vi(1200)))
             );
             assert_eq!(
-                remembered.get::<Option<InitialMaxData>, _>(),
+                Lookup::<Option<InitialMaxData>, _>::get(&remembered),
                 &Some(InitialMaxData::new(vi(7)))
             );
-            assert_eq!(remembered.get::<Option<MaxAckDelay>, _>(), &None);
+            assert_eq!(Lookup::<Option<MaxAckDelay>, _>::get(&remembered), &None);
         }};
     }
-    check!(HList![v1::Part, reset_stream_at::Part, datagram::Part]);
-    check!(HList![datagram::Part, v1::Part, reset_stream_at::Part]);
+    check!(List![v1::Part, reset_stream_at::Part, datagram::Part]);
+    check!(List![datagram::Part, v1::Part, reset_stream_at::Part]);
 }

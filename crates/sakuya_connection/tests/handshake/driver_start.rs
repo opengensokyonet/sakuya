@@ -1,36 +1,29 @@
-use super::*;
-use sakuya_test_support::connection_driver::ServerChoices;
-use sakuya_test_support::connection_driver::ServerDriver;
-
-use frunk_core::{hlist, hlist_pat};
-use kasen_handshake::engine::CryptoLevel;
-use nitori_driver::{
-    driver::Driver,
-    need::{Mut, Ref, Requests},
-    request::NodeRequest,
-    structure::KeyAddress,
+use sakuya_test_support::legacy_handshake::{
+    ClientChoices as LegacyClientChoices, Parts as LegacyParts, client_connection,
 };
+
+use super::*;
+use sakuya_test_support::connection_driver::{
+    ServerChoices, ServerDriver, ServerLinkEntryView, ServerLogicalPathView, ServerRootView,
+};
+
+use kasen_handshake::engine::CryptoLevel;
+use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use sakuya_connection::{
     kind::{
         Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPathStart, LogicalPath,
     },
     share::SoleLogicalPath,
     v1::{
-        amplification::AntiAmplification,
-        connection_ids::PeerHandshakeConnectionId,
-        crypto::CryptoReceiver,
-        first_flight::{FirstFlightReadState, FirstFlightStart, read_first_flight},
-        input::LogicalPathInput,
+        first_flight::{FirstFlightReadState, read_first_flight},
         key_phase::KeyPhaseNumbers,
-        link::LinkFacts,
-        state_choices::CryptoReceiveBufferOf,
     },
 };
 use sakuya_datagram_routing_v1::claim::queue::{DatagramDeliveryPoster, DatagramDeliveryQueue};
 
 #[test]
 fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_path() {
-    type ProtocolParts = HList![v1::Part];
+    type ProtocolParts = sakuya_wire::parts::List![v1::Part];
     type Root = Connection<ServerChoices, ProtocolParts>;
     type Entry = LinkEntry<ServerChoices, ProtocolParts>;
     type Path = LogicalPath<ServerChoices, ProtocolParts>;
@@ -40,7 +33,7 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
     let clock = tls_clock();
     let client_dcid = cid(&CLIENT_DCID);
     let (client_routing, client_receiver) = Routing::new(&[client_dcid]);
-    let client_args = args::<ClientChoices, Parts>(
+    let client_args = args::<LegacyClientChoices, LegacyParts>(
         HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
         AddressValidation::Validated,
@@ -94,22 +87,22 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
     assert!(start.first_client_hello.is_some());
     let mut driver = Driver::<ServerDriver>::new(
         TestClock,
-        hlist![start],
-        hlist![args, false, ()],
+        nitori_hetero::list![start],
+        nitori_hetero::list![args, false, ()],
         ConnectionPriority::Normal,
     );
     assert!(!receiver_poster.is_closed());
 
     let later_link = link();
-    type RootNeeds = HList![
-        Mut<CryptoReceiver<CryptoReceiveBufferOf<ServerChoices>>>,
-        Mut<FirstFlightStart<ServerChoices>>,
-        Requests<NodeRequest<Root, Root>>,
-    ];
     driver
-        .operate::<Root, RootNeeds, _, _, _>(
+        .operate(
             &KeyAddress::here(),
-            |hlist_pat![crypto, first, requests]| {
+            |ServerRootView {
+                 crypto_receiver: crypto,
+                 first_flight: first,
+                 requests,
+                 ..
+             }| {
                 // A fresh receiver would still wait for data at offset zero.
                 let following = b"after the ClientHello";
                 crypto
@@ -152,9 +145,13 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
     for (link, credit) in [(server_link, flight_bytes as u64 * 3), (later_link, 0)] {
         let address = KeyAddress::<Root, Root>::child::<Entry, _>(link);
         driver
-            .operate::<Entry, HList![Ref<AntiAmplification>, Ref<LinkFacts>], _, _, _>(
+            .operate(
                 &address,
-                |hlist_pat![limit, facts]| {
+                |ServerLinkEntryView {
+                     anti_amplification: limit,
+                     link_facts: facts,
+                     ..
+                 }| {
                     assert_eq!(limit.credit(facts.validation), Some(credit));
                 },
             )
@@ -164,27 +161,32 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
 
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     driver
-        .operate::<Path, HList![
-            Ref<LogicalPathInput<TestLink, TestReceiver>>,
-            Ref<KeyPhaseNumbers>
-        ], _, _, _>(&path, |hlist_pat![_, key_phase]| {
-            assert_eq!(*key_phase, KeyPhaseNumbers::new())
-        })
+        .operate(
+            &path,
+            |ServerLogicalPathView {
+                 path_input: _,
+                 key_phase_numbers: key_phase,
+                 ..
+             }| { assert_eq!(*key_phase, KeyPhaseNumbers::new()) },
+        )
         .unwrap()
         .expect("the first logical path kept its input");
     assert!(!receiver_poster.is_closed());
-    type Ending = HList![
-        Ref<PeerHandshakeConnectionId>,
-        Requests<NodeRequest<Root, Root>>
-    ];
     driver
-        .operate::<Root, Ending, _, _, _>(&KeyAddress::here(), |hlist_pat![peer, requests]| {
-            assert_eq!(peer.get(), Some(cid(&CLIENT_CID)));
-            requests.push(NodeRequest::new(
-                KeyAddress::here(),
-                ConnectionRequest::EndLogicalPath(SoleLogicalPath),
-            ));
-        })
+        .operate(
+            &KeyAddress::here(),
+            |ServerRootView {
+                 peer_handshake_connection_id: peer,
+                 requests,
+                 ..
+             }| {
+                assert_eq!(peer.get(), Some(cid(&CLIENT_CID)));
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::EndLogicalPath(SoleLogicalPath),
+                ));
+            },
+        )
         .unwrap()
         .unwrap();
     assert!(receiver_poster.is_closed(), "the path owned the receiver");

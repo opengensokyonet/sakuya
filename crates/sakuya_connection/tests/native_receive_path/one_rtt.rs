@@ -2,8 +2,7 @@
 
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::HashAlgorithm;
-use nitori_driver::need::Mut;
-use sakuya_connection::v1::keys::{DirectionKeys, OneRttKeys};
+use sakuya_connection::v1::keys::DirectionKeys;
 use sakuya_packet_protection_v1::initial::INITIAL_AEAD;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_test_support::connection_driver::receive::{
@@ -25,8 +24,6 @@ use sakuya_wire_v1::{
 
 use super::*;
 
-type Reason = CloseReasonRecord<CloseCauseOf<ReceiveClient, Parts>>;
-
 fn established_connection() -> (
     Driver<ReceiveChoices>,
     Routing,
@@ -38,12 +35,8 @@ fn established_connection() -> (
     let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
     let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
     let wire_keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &receive);
-    type Needs = HList![
-        Mut<OneRttKeys<RingBackend, Duration>>,
-        Requests<NodeRequest<Root, Root>>
-    ];
     driver
-        .operate::<Root, Needs, _, _, _>(&root, |hlist_pat![keys, requests]| {
+        .operate(&root, |ClientRootView { keys, requests, .. }| {
             let _ = keys.install(RingBackend, INITIAL_AEAD, send, receive);
             requests.push(NodeRequest::new(
                 root.clone(),
@@ -119,9 +112,12 @@ fn a_stream_frame_after_the_peer_close_reaches_the_still_present_stream_set() {
     assert!(Outer::new().poll(&mut driver).is_pending());
     assert!(take_watched_stream().is_none());
     assert_eq!(
-        driver.operate::<Root, Ref<Reason>, _, _, _>(&KeyAddress::here(), |r| {
-            matches!(r.reason(), Some(CloseReason::Peer(_)))
-        }),
+        driver.operate(
+            &KeyAddress::here(),
+            |ClientRootView { close_reason, .. }| {
+                matches!(close_reason.reason(), Some(CloseReason::Peer(_)))
+            }
+        ),
         Ok(Some(true))
     );
     assert!(saw_complete_stream(id));

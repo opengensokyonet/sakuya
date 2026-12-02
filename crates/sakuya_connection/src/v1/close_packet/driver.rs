@@ -1,12 +1,12 @@
 //! The starting close state and the policy for sealing a close packet.
 
-use frunk_core::hlist::HNil;
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{Pos, View},
     react::ReactionPoint,
 };
+use nitori_hetero::list::List0;
 
 use crate::{
     clock::InstantOf,
@@ -58,7 +58,7 @@ where
         _: &mut kind::LinkPathStart<T::Link, InstantOf<T>>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, HNil, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         Self::Unsealed
     }
@@ -85,7 +85,7 @@ where
         _: &mut ConnectionStartOf<T, P>,
         args: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, HNil, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         Self::new(args.immediate_close_policy.clone())
     }

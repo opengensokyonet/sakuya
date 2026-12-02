@@ -27,7 +27,6 @@ use std::{
 };
 
 use bytes::Bytes;
-use frunk_core::{Coprod, hlist};
 use futures_util::StreamExt as _;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
@@ -60,6 +59,10 @@ use kasen_handshake::{
 use nitori_clock_tokio::TokioClock;
 use nitori_crypto::{NamedGroup, SignatureScheme, SigningKey as _};
 use nitori_crypto_aws_lc::{AwsLcBackend, Ed25519SigningKey};
+use nitori_hetero::{
+    list::{List, list},
+    sum::Sum,
+};
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use sakuya_connection::connection_id::local::{
     ConnectionIdIssuer, IssuedConnectionId, LocalConnectionIdStrategy, NewConnectionIdIntent,
@@ -131,11 +134,11 @@ const DEADLINE: Duration = Duration::from_secs(5);
 /// The endpoints of the tests: UDP on tokio.
 struct Udp;
 
-type Links = Coprod![UdpLink<TokioClock>];
+type Links = Sum![UdpLink<TokioClock>];
 
 impl EndpointChoices for Udp {
     type Links = Links;
-    type Bindings = frunk_core::HList![UdpBinding<TokioClock>];
+    type Bindings = List![UdpBinding<TokioClock>];
     type Clock = TokioClock;
     type Crypto = RingBackend;
     type Random = AwsLcBackend;
@@ -205,7 +208,7 @@ type ServerChoices =
 type ClientChoices =
     ClientConnectionChoices<Udp, Mine, ClientStarts, ClientTokens, ContinueOnRetry>;
 
-type Parts = frunk_core::HList![v1::Part];
+type Parts = List![v1::Part];
 sakuya_connection::composition!(impl for Mine: ServerChoices, Parts);
 sakuya_connection::composition!(impl for Mine: ClientChoices, Parts);
 
@@ -679,7 +682,7 @@ fn server_config_with<Tk>(
     server_config_on(
         ServerStarts::new(false),
         tokens,
-        hlist![v1_config!(ServerChoices)],
+        list![v1_config!(ServerChoices)],
     )
 }
 
@@ -693,7 +696,7 @@ fn resuming_server_config<Tk>(
     server_config_on(
         starts,
         tokens,
-        hlist![v1_config_flowing!(ServerChoices, max_data)],
+        list![v1_config_flowing!(ServerChoices, max_data)],
     )
 }
 
@@ -708,7 +711,7 @@ fn resuming_server_config_with_limit<Tk>(
     server_config_on(
         starts,
         tokens,
-        hlist![v1_config_flowing!(
+        list![v1_config_flowing!(
             ServerChoices,
             max_data,
             connection_id_limit
@@ -719,7 +722,7 @@ fn resuming_server_config_with_limit<Tk>(
 fn server_config_on<Tk>(
     starts: ServerStarts,
     tokens: Tk,
-    versions: frunk_core::HList![sakuya_endpoint_v1::v1::ConnectionConfig<ServerChoices, Parts>],
+    versions: List![sakuya_endpoint_v1::v1::ConnectionConfig<ServerChoices, Parts>],
 ) -> ServerConfig<ServerChoices, Parts, ServerStarts, Tk, LoadStatelessRetryPolicy> {
     ServerConfig::new(
         starts,
@@ -750,7 +753,7 @@ fn client_config_with(
     client_config_on(
         ClientStarts::new(labels),
         thresholds,
-        hlist![v1_config!(ClientChoices)],
+        list![v1_config!(ClientChoices)],
     )
 }
 
@@ -761,7 +764,7 @@ fn resuming_client_config(
     client_config_on(
         starts,
         thresholds(),
-        hlist![v1_config_flowing!(ClientChoices, 16 << 20)],
+        list![v1_config_flowing!(ClientChoices, 16 << 20)],
     )
 }
 
@@ -778,7 +781,7 @@ fn eager_resuming_client_config(
             one_rtt: 16 * 1024 + 4,
         },
         thresholds(),
-        hlist![v1_config_flowing!(EagerClientChoices, 16 << 20)],
+        list![v1_config_flowing!(EagerClientChoices, 16 << 20)],
         ClientTokens::new(),
         ContinueOnRetry,
     )
@@ -788,7 +791,7 @@ fn eager_resuming_client_config(
 fn client_config_on(
     starts: ClientStarts,
     thresholds: LossThresholds,
-    versions: frunk_core::HList![sakuya_endpoint_v1::v1::ConnectionConfig<ClientChoices, Parts>],
+    versions: List![sakuya_endpoint_v1::v1::ConnectionConfig<ClientChoices, Parts>],
 ) -> ClientConfig<ClientChoices, Parts, ClientStarts, ClientTokens, ContinueOnRetry> {
     ClientConfig::new(
         starts,

@@ -54,7 +54,6 @@ use sakuya_stream_v1::{
     send::{finish::CloseError, write::WriteError},
 };
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{HList, HNil};
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 use sakuya_wire_v1::header::VERSION;
 use sakuya_wire_v1::{
@@ -69,3 +68,6 @@ use sakuya_wire_v1::{
         },
     },
 };
+
+#[path = "native_composition.rs"]
+mod native_composition;

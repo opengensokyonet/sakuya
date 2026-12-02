@@ -48,7 +48,6 @@ use core::{
 use sakuya_stream_sets::resets::StreamResetsOf;
 
 use bytes::Bytes;
-use frunk_core::coproduct::CoproductTaker;
 use kasen_handshake::{
     engine::{CryptoLevel, HandshakeError},
     message::MessageLimits,
@@ -64,7 +63,7 @@ use sakuya_recovery_v1::{
     receive_journals::{MaxAckRanges, ReceiveJournals},
 };
 use sakuya_stream_v1::connection::ImmediateClose;
-use sakuya_wire::{header::codec::read_long_header, parts::CoprodInjector};
+use sakuya_wire::{header::codec::read_long_header, parts::Alternative};
 use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -583,8 +582,8 @@ where
     CryptoReceiveBufferOf<T>: Unpin,
     <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
     L: FrameFieldsErrors<L> + StreamResetsOf,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Run<Bytes>: CoproductTaker<FrameRun<Bytes>, Iv>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
+    <L as FrameSet>::Run<Bytes>: Alternative<FrameRun<Bytes>, Iv>,
 {
     for datagram in taken {
         let dcid_len = state.start.dcid_len;
@@ -645,8 +644,8 @@ where
     T: Choices<Side = Server<Tls, Ti>>,
     <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
     L: FrameFieldsErrors<L> + StreamResetsOf,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Run<Bytes>: CoproductTaker<FrameRun<Bytes>, Iv>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
+    <L as FrameSet>::Run<Bytes>: Alternative<FrameRun<Bytes>, Iv>,
 {
     let Some(scid) = first_packet_scid(datagram.payload().as_ref()) else {
         return Ok(());
@@ -740,8 +739,8 @@ where
     T: Choices<Side = Server<Tls, Ti>>,
     P: AsMut<[u8]> + Into<Bytes>,
     L: FrameFieldsErrors<L> + StreamResetsOf,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Run<Bytes>: CoproductTaker<FrameRun<Bytes>, Iv>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
+    <L as FrameSet>::Run<Bytes>: Alternative<FrameRun<Bytes>, Iv>,
 {
     let level = EncryptionLevel::Initial;
     // invariant: the keys and the space's journals and obligation are
@@ -887,7 +886,7 @@ where
 fn connection<L, Ie>(error: V1ConnectionErrorOf<L>) -> ReadFirstFlightError<ConnectionErrorOf<L>>
 where
     L: ConnectionErrorsOf,
-    L::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
+    L::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
 {
     ReadFirstFlightError::Connection {
         source: v1_error::<L, Ie>(error),

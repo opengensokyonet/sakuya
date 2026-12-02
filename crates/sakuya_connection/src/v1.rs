@@ -67,6 +67,11 @@ pub mod crypto;
 pub mod datagram_batch;
 pub mod dispatch;
 mod driver_part;
+#[doc(hidden)]
+pub use driver_part::view::{
+    ConnectionRootSlots, EstablishedSlots, LinkEntrySlots, LinkPathSlots, LogicalPathSlots,
+    RecoverySlots, operations,
+};
 pub mod ecn;
 pub mod error;
 pub mod events;
@@ -93,6 +98,10 @@ mod path_send_state;
 pub mod path_validation;
 pub mod pmtu_probe;
 pub mod preferred_address;
+#[doc(hidden)]
+pub use preferred_address::driver::{PreferredAddressLoan, PreferredAddressPlan};
+mod part;
+pub use part::Part;
 pub mod pto;
 pub mod receive;
 pub mod recovery;
@@ -120,10 +129,11 @@ use crate::role::LinkPathRoleChanged;
 use crate::share::{ContainsArgs, FindArgs};
 pub use connection_start::{ConnectionStart, DriverConnectionArgs};
 use core::{fmt::Debug, num::NonZeroUsize, time::Duration};
+use nitori_hetero::list::{List, List0};
 use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsPart};
 
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{Coproduct, HList, HNil, PartsError, Selector};
+use sakuya_wire::parts::{Lookup, PartsError};
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
     parameters::{ParametersOf, ParametersPart, codec::ReadParametersError},
@@ -245,13 +255,9 @@ use sakuya_recovery_v1::{
 };
 use sakuya_stream_v1::connection::{AbortCause, CloseReason};
 
-/// QUIC version 1, one part of a composition.
-#[derive(Debug, nitori_driver::id::Numbered)]
-pub struct Part;
-
 /// Version 1 has one logical path and adds nothing to its key.
 impl LogicalPathKeyShare for Part {
-    type Fields = HNil;
+    type Fields = List0;
 }
 
 /// The part has no events of its own besides those of the streams.
@@ -282,25 +288,30 @@ impl StreamResetsPart for Part {
 /// type is a failure of reading the peer's transport parameters, as any
 /// other failure of their encoding is.
 ///
-/// The impl is written for any sum that is not `CNil`, so that it stays
-/// apart from the impl every part has for `CNil`; only the sum of the
-/// failures of version 1's own types meets its bound.
-impl<H, T, L: StreamResetsOf> TransportParameterValueErrorPart<Coproduct<H, T>, L> for Part
-where
-    PartsError<Coproduct<H, T>>: Into<PartsError<TransportParameterValueErrors>>,
-{
-    fn value_error(
-        id: VarInt,
-        source: PartsError<Coproduct<H, T>>,
-    ) -> error::V1ConnectionErrorOf<L> {
-        error::ConnectionError::ReadTransportParameters {
-            source: ReadParametersError::InvalidValue {
-                id,
-                source: source.into(),
-            },
+macro_rules! v1_parameter_value_errors {
+    (empty $sum:path) => {};
+    (segment $root:tt::sum::$sum:ident; $rest:ident $tail:ident;
+        $(($item:ident $value:ident $variant:ident))+
+    ) => {
+        impl<L: StreamResetsOf, $($item,)+ $rest: sakuya_wire::parts::FullSum>
+            TransportParameterValueErrorPart<$root::sum::$sum<$($item,)+ $rest>, L>
+            for Part
+        where
+            PartsError<$root::sum::$sum<$($item,)+ $rest>>: Into<PartsError<TransportParameterValueErrors>>,
+        {
+            fn value_error(
+                id: VarInt,
+                source: PartsError<$root::sum::$sum<$($item,)+ $rest>>,
+            ) -> error::V1ConnectionErrorOf<L> {
+                error::ConnectionError::ReadTransportParameters {
+                    source: ReadParametersError::InvalidValue { id, source: source.into() },
+                }
+            }
         }
-    }
+    };
 }
+
+sakuya_wire::parts::for_sum_shapes!(v1_parameter_value_errors);
 
 pub use self::common_choices::{
     ApplicationErrorOf, Client, CloseCauseOf, EventsConfigOf, EventsOf, ImmediateClosePolicyOf,
@@ -549,7 +560,7 @@ where
             streams::send::StreamIntent<SendParametersOf<T>>,
         >,
 {
-    type Data = HList![
+    type Data = List![
         InitialKeys<T::Crypto>,
         HandshakeKeys<T::Crypto>,
         OneRttKeys<T::Crypto, InstantOf<T>>,
@@ -594,67 +605,67 @@ where
     /// The core of the send strategy and its publisher are made together, and
     /// so are the record of why the connection closed and the state of the
     /// connection handle.
-    type Units = HList![
-        HList![InitialKeys<T::Crypto>],
-        HList![HandshakeKeys<T::Crypto>],
-        HList![OneRttKeys<T::Crypto, InstantOf<T>>],
-        HList![OwnZeroRttKeysOf<T>],
-        HList![AeadUsage],
-        HList![CryptoReceiver<CryptoReceiveBufferOf<T>>],
-        HList![CryptoSender<CryptoSendBufferOf<T>>],
-        HList![AntiAmplificationFactor],
-        HList![FirstLinkStart],
-        HList![IdleTimeout<InstantOf<T>>],
+    type Units = List![
+        List![InitialKeys<T::Crypto>],
+        List![HandshakeKeys<T::Crypto>],
+        List![OneRttKeys<T::Crypto, InstantOf<T>>],
+        List![OwnZeroRttKeysOf<T>],
+        List![AeadUsage],
+        List![CryptoReceiver<CryptoReceiveBufferOf<T>>],
+        List![CryptoSender<CryptoSendBufferOf<T>>],
+        List![AntiAmplificationFactor],
+        List![FirstLinkStart],
+        List![IdleTimeout<InstantOf<T>>],
         // it settles the preferred address of the parameters this side
         // sends, which the next takes
-        HList![LocalConnectionIdIssuer<T::ConnectionIdIssuer>],
-        HList![LocalTransportParameters<Part>],
-        HList![PartResumedParametersPolicy<
+        List![LocalConnectionIdIssuer<T::ConnectionIdIssuer>],
+        List![LocalTransportParameters<Part>],
+        List![PartResumedParametersPolicy<
             Part,
             ResumedParametersPolicyOf<T>,
         >],
-        HList![PeerTransportParameters<TransportParameterSlots<L>>],
-        HList![RecoveryFactoryOf<T, L>],
-        HList![LossThresholds],
-        HList![MaxAckRanges],
-        HList![HandshakeConfirmation],
-        HList![CloseReasonRecord<CloseCauseOf<T, L>>, ConnectionHandleStateOf<T, L>],
-        HList![CloseRequestCell<ApplicationErrorOf<T>>],
-        HList![DatagramAcceptance],
-        HList![InitialPathReceiver<T::Receiver>],
-        HList![LogicalPathReceivingLimits],
-        HList![FirstFlightStart<T>],
-        HList![
+        List![PeerTransportParameters<TransportParameterSlots<L>>],
+        List![RecoveryFactoryOf<T, L>],
+        List![LossThresholds],
+        List![MaxAckRanges],
+        List![HandshakeConfirmation],
+        List![CloseReasonRecord<CloseCauseOf<T, L>>, ConnectionHandleStateOf<T, L>],
+        List![CloseRequestCell<ApplicationErrorOf<T>>],
+        List![DatagramAcceptance],
+        List![InitialPathReceiver<T::Receiver>],
+        List![LogicalPathReceivingLimits],
+        List![FirstFlightStart<T>],
+        List![
             SendStrategyCore<SendStrategyOf<T, L>>,
             SendStrategyPublisher<PublisherOf<T, L>>
         ],
-        HList![DestinationConnectionIdConfig<DestinationConnectionIdConfigOf<T>>],
-        HList![ConnectionResetTokenRegistry<T::ResetTokenRegistry>],
-        HList![FirstLocalConnectionId],
-        HList![InitialDestinationConnectionIds],
-        HList![PeerHandshakeConnectionId],
-        HList![PacketProtectionBackend<T::Crypto>],
-        HList![LinkPathSendingLimits],
-        HList![ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>],
-        HList![<T::Side as Side>::Own],
-        HList![<T::Side as StateSide>::NewTokens],
-        HList![ConnectionExporter<<T::Side as CommonSide>::Exporter>],
-        HList![StreamSetConfig<StreamSetConfigOf<T>>],
-        HList![events::ConnectionEventSink<EventsOf<T, L>>],
+        List![DestinationConnectionIdConfig<DestinationConnectionIdConfigOf<T>>],
+        List![ConnectionResetTokenRegistry<T::ResetTokenRegistry>],
+        List![FirstLocalConnectionId],
+        List![InitialDestinationConnectionIds],
+        List![PeerHandshakeConnectionId],
+        List![PacketProtectionBackend<T::Crypto>],
+        List![LinkPathSendingLimits],
+        List![ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>],
+        List![<T::Side as Side>::Own],
+        List![<T::Side as StateSide>::NewTokens],
+        List![ConnectionExporter<<T::Side as CommonSide>::Exporter>],
+        List![StreamSetConfig<StreamSetConfigOf<T>>],
+        List![events::ConnectionEventSink<EventsOf<T, L>>],
     ];
-    type Calls = HList![<T::Side as Side>::Advancing];
+    type Calls = List![<T::Side as Side>::Advancing];
     type Args = ConnectionArgs<T, L>;
     /// What the connection handle's state keeps.
     type Remains = ConnectionHandleRemainsOf<T, L>;
 }
 impl<T: Choices, L> LayerShare<T, L, layer::LinkEntry> for Part {
-    type Data = HList![LinkClone<T::Link>, LinkFacts, AntiAmplification];
-    type Calls = HList![LinkCeilingWatchingKind, LinkEndWatchingKind];
+    type Data = List![LinkClone<T::Link>, LinkFacts, AntiAmplification];
+    type Calls = List![LinkCeilingWatchingKind, LinkEndWatchingKind];
 }
 impl<T: Choices, L: FeedbackSummariesOf + LogicalPathKeys + 'static>
     LayerShare<T, L, layer::LogicalPath> for Part
 {
-    type Data = HList![
+    type Data = List![
         PacketNumberSpaces<PacketNumberSpaceState>,
         PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>,
         AckObligationsOf<T>,
@@ -667,7 +678,7 @@ impl<T: Choices, L: FeedbackSummariesOf + LogicalPathKeys + 'static>
         zero_rtt_rejection::ZeroRttRejection,
         migration::rules::ConnectionMigrationOf<T>,
     ];
-    type Calls = HList![
+    type Calls = List![
         LogicalPathReceivingKind,
         preferred_address::PreferredAddressMigratingKind
     ];
@@ -676,7 +687,7 @@ impl<T: Choices, L> LayerShare<T, L, layer::LinkPath> for Part
 where
     SendTypes<T, L>: HostSendStrategyTypes,
 {
-    type Data = HList![
+    type Data = List![
         LinkPathPlannerOf<T, L>,
         LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
         LinkPathRole<InstantOf<T>>,
@@ -688,7 +699,7 @@ where
         connection_ids::LocalConnectionIdUsedByPeer,
         path_validation::PathValidationOf<T>,
     ];
-    type Calls = HList![LinkPathSendingKind];
+    type Calls = List![LinkPathSendingKind];
 }
 /// The established layer holds the stream set.
 impl<T: Choices, L: ConnectionErrorsOf> LayerShare<T, L, layer::Established> for Part
@@ -699,8 +710,8 @@ where
             streams::send::StreamIntent<SendParametersOf<T>>,
         >,
 {
-    type Data = HList![StreamsOf<T, L>];
-    type Calls = HNil;
+    type Data = List![StreamsOf<T, L>];
+    type Calls = List0;
 }
 /// The frame sources of the streams find the stream set of the established
 /// layer.
@@ -712,7 +723,7 @@ where
             streams::send::StreamIntent<SendParametersOf<T>>,
         >,
 {
-    type Components = HList![StreamsOf<T, L>];
+    type Components = List![StreamsOf<T, L>];
 }
 /// The loss detection state comes before the probe timeout: its time
 /// threshold is dispatched first (RFC 9002 §6.2.1, Appendix A.8).
@@ -720,7 +731,7 @@ impl<T: Choices, L: LogicalPathKeys> LayerShare<T, L, layer::Recovery> for Part
 where
     RecoveryFactoryOf<T, L>: for<'s> LendCongestion<InstantOf<T>, OthersOf<'s, T, L>>,
 {
-    type Data = HList![
+    type Data = List![
         RttOf<T, L>,
         CongestionPartOf<T, L>,
         PmtuOf<T, L>,
@@ -730,14 +741,14 @@ where
         ProbeTimeout<InstantOf<T>>,
     ];
     /// The factory makes the first three together.
-    type Units = HList![
-        HList![RttOf<T, L>, CongestionPartOf<T, L>, PmtuOf<T, L>],
-        HList![LinkPathCongestionState<InstantOf<T>>],
-        HList![LinkPathEcnState<InstantOf<T>>],
-        HList![LossDetectionOf<T, L>],
-        HList![ProbeTimeout<InstantOf<T>>],
+    type Units = List![
+        List![RttOf<T, L>, CongestionPartOf<T, L>, PmtuOf<T, L>],
+        List![LinkPathCongestionState<InstantOf<T>>],
+        List![LinkPathEcnState<InstantOf<T>>],
+        List![LossDetectionOf<T, L>],
+        List![ProbeTimeout<InstantOf<T>>],
     ];
-    type Calls = HNil;
+    type Calls = List0;
 }
 
 /// Version 1's facts among the facts of the connection node.
@@ -746,14 +757,14 @@ fn own_args<T: Choices, L, I>(
 ) -> &mut ConnectionArgs<T, L>
 where
     L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: Selector<ConnectionArgs<T, L>, I>,
+    ConnectionArgsOf<T, L>: Lookup<ConnectionArgs<T, L>, I>,
 {
     args.get_mut()
 }
 
 /// The maximum idle timeout among version 1's transport parameters:
 /// `None` when it is absent or zero.
-fn max_idle_timeout<S: Selector<Option<MaxIdleTimeout>, I>, I>(slots: &S) -> Option<Duration> {
+fn max_idle_timeout<S: Lookup<Option<MaxIdleTimeout>, I>, I>(slots: &S) -> Option<Duration> {
     let millis = u64::from(slots.get().as_ref()?.get());
     Some(Duration::from_millis(millis)).filter(|timeout| !timeout.is_zero())
 }
@@ -772,7 +783,7 @@ fn current_probe_timeout<'v, 's, T: Choices, L, B: CallBundle, Ima, Ir>(
 where
     for<'x> L: LineageLists<'x, T>,
     L: ParametersOf<TransportParameterSpace>,
-    TransportParameterSlots<L>: Selector<Option<MaxAckDelay>, Ima>,
+    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, Ima>,
     NodeData<T, L, layer::Recovery>: FlatMut<'s>,
     <NodeData<T, L, layer::Recovery> as FlatMut<'s>>::Out: GetAt<RttOf<T, L>, Ir>,
 {
@@ -815,7 +826,7 @@ where
 impl<T: Choices, L, I> Build<T, L, layer::Connection, (I,)> for InitialKeys<T::Crypto>
 where
     L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: Selector<ConnectionArgs<T, L>, I>,
+    ConnectionArgsOf<T, L>: Lookup<ConnectionArgs<T, L>, I>,
 {
     fn build<'v>(
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
@@ -1267,7 +1278,7 @@ impl<T: Choices, L, I, Ic, J, Jc, Iv, Ima, Ir, Iev>
 where
     L: LineagePartList<T> + ConnectionErrorsOf,
     L: ParametersOf<TransportParameterSpace>,
-    TransportParameterSlots<L>: Selector<Option<MaxAckDelay>, Ima>,
+    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, Ima>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, I>
         + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>
         + GetAt<events::ConnectionEventSink<EventsOf<T, L>>, Iev>
@@ -1356,7 +1367,7 @@ where
             .get::<OneRttKeys<T::Crypto, InstantOf<T>>, I>()
             .previous_awaits_deadline()
         {
-            let frunk_core::hlist_pat![peer, thresholds, idle] =
+            let nitori_hetero::list::list_pat![peer, thresholds, idle] =
                 lineage.read_each::<OneRttKeysReads<T, L>, Iv>();
             let pto = current_probe_timeout::<T, L, B, Ima, Ir>(peer, thresholds, others)
                 // with no recovery layer, the last one the idle timeout took
@@ -1393,7 +1404,7 @@ impl<T: Choices, L, I, Ic, J, Jc, Iv, Iev, Ima, Ir>
 where
     L: LineagePartList<T> + ConnectionErrorsOf,
     L: ParametersOf<TransportParameterSpace>,
-    TransportParameterSlots<L>: Selector<Option<MaxAckDelay>, Ima>,
+    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, Ima>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ZeroRttReceiving<T::Crypto, InstantOf<T>>, I>
         + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>
         + ReadEach<OneRttKeysReads<T, L>, Iv>
@@ -1451,7 +1462,7 @@ where
             .get::<ZeroRttReceiving<T::Crypto, InstantOf<T>>, I>()
             .awaits_deadline()
         {
-            let frunk_core::hlist_pat![peer, thresholds, idle] =
+            let nitori_hetero::list::list_pat![peer, thresholds, idle] =
                 lineage.read_each::<OneRttKeysReads<T, L>, Iv>();
             let pto = current_probe_timeout::<T, L, B, Ima, Ir>(peer, thresholds, others)
                 // with no recovery layer, the last one the idle timeout took
@@ -1504,7 +1515,7 @@ fn discard_zero_rtt<T, L, I, Iev>(
 /// What the 1-RTT keys and a server's 0-RTT keys read to measure the
 /// current probe timeout, besides the RTT estimates; they subscribe to no
 /// event of these.
-type OneRttKeysReads<T, L> = HList![
+type OneRttKeysReads<T, L> = List![
     PeerTransportParameters<TransportParameterSlots<L>>,
     LossThresholds,
     IdleTimeout<InstantOf<T>>
@@ -1518,7 +1529,7 @@ impl<T: Choices, L, I> Build<T, L, layer::Connection, (I,)>
     for CryptoReceiver<CryptoReceiveBufferOf<T>>
 where
     L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: Selector<ConnectionArgs<T, L>, I>,
+    ConnectionArgsOf<T, L>: Lookup<ConnectionArgs<T, L>, I>,
 {
     fn build<'v>(
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
@@ -1866,7 +1877,7 @@ impl PassiveDataComponent for FirstLinkStart {}
 impl<T: Choices, L, I> Build<T, L, layer::Connection, (I,)> for InitialPathReceiver<T::Receiver>
 where
     L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: Selector<ConnectionArgs<T, L>, I>,
+    ConnectionArgsOf<T, L>: Lookup<ConnectionArgs<T, L>, I>,
 {
     fn build<'v>(
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
@@ -1882,7 +1893,7 @@ impl<R> PassiveDataComponent for InitialPathReceiver<R> {}
 impl<T: Choices, L, I> Build<T, L, layer::Connection, (I,)> for LogicalPathReceivingLimits
 where
     L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: Selector<ConnectionArgs<T, L>, I>,
+    ConnectionArgsOf<T, L>: Lookup<ConnectionArgs<T, L>, I>,
 {
     fn build<'v>(
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
@@ -1903,7 +1914,7 @@ impl PassiveDataComponent for LogicalPathReceivingLimits {}
 impl<T: Choices, L, I> Build<T, L, layer::Connection, (I,)> for LinkPathSendingLimits
 where
     L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: Selector<ConnectionArgs<T, L>, I>,
+    ConnectionArgsOf<T, L>: Lookup<ConnectionArgs<T, L>, I>,
 {
     fn build<'v>(
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
@@ -1936,7 +1947,7 @@ impl<T: Choices, L, I> Build<T, L, layer::Connection, (I,)>
     for ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>
 where
     L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: Selector<ConnectionArgs<T, L>, I>,
+    ConnectionArgsOf<T, L>: Lookup<ConnectionArgs<T, L>, I>,
 {
     fn build<'v>(
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
@@ -1957,7 +1968,7 @@ impl<P> PassiveDataComponent for ConnectionImmediateClosePolicy<P> {}
 impl<T: Choices, L, I> Build<T, L, layer::Connection, (I,)> for FirstFlightStart<T>
 where
     L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: Selector<ConnectionArgs<T, L>, I>,
+    ConnectionArgsOf<T, L>: Lookup<ConnectionArgs<T, L>, I>,
 {
     fn build<'v>(
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
@@ -2009,7 +2020,7 @@ where
     for<'v> <L as LineageLists<'v, T>>::Connection:
         GetAt<events::ConnectionEventSink<EventsOf<T, L>>, Iev>,
     TransportParameterSlots<L>:
-        Selector<Option<MaxIdleTimeout>, Is> + Selector<Option<MaxAckDelay>, Ima>,
+        Lookup<Option<MaxIdleTimeout>, Is> + Lookup<Option<MaxAckDelay>, Ima>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<IdleTimeout<InstantOf<T>>, Ii>
         + ReadEach<IdleTimeoutReads<L>, Iv>
         + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>,
@@ -2046,7 +2057,7 @@ where
         others: &mut OtherNodes<'v, T, L, B>,
         _: InstantOf<T>,
     ) -> Option<RequestOf<T, L>> {
-        let frunk_core::hlist_pat![local, peer, thresholds] =
+        let nitori_hetero::list::list_pat![local, peer, thresholds] =
             lineage.read_each::<IdleTimeoutReads<L>, Iv>();
         let pto = current_probe_timeout::<T, L, B, Ima, Ir>(peer, thresholds, others);
         let local = local
@@ -2071,7 +2082,7 @@ where
 
 /// What the idle timeout reads besides itself, the RTT estimates and the
 /// record of why the connection closed.
-type IdleTimeoutReads<L> = HList![
+type IdleTimeoutReads<L> = List![
     LocalTransportParameters<Part>,
     PeerTransportParameters<TransportParameterSlots<L>>,
     LossThresholds
@@ -2104,13 +2115,13 @@ impl<T: V1Choices, L, P, I> Build<T, L, layer::Connection, (P, I)> for LocalTran
 where
     L: LineagePartList<T>,
     P: ConfigureLocalTransportParametersPart<T, L>,
-    ConnectionArgsOf<T, L>: Selector<<P as LayerShare<T, L, layer::Connection>>::Args, I>,
+    ConnectionArgsOf<T, L>: Lookup<<P as LayerShare<T, L, layer::Connection>>::Args, I>,
 {
     fn build<'v>(
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
         args: &mut ArgsOf<T, L, layer::Connection>,
     ) -> Self {
-        let args = Selector::<<P as LayerShare<T, L, layer::Connection>>::Args, I>::get(args);
+        let args = Lookup::<<P as LayerShare<T, L, layer::Connection>>::Args, I>::get(args);
         LocalTransportParameters::Configured(P::configured(args))
     }
 }
@@ -2122,13 +2133,13 @@ impl<T: V1Choices, L, P, Pol, I> Build<T, L, layer::Connection, (P, I)>
 where
     L: LineagePartList<T>,
     P: ConfigureLocalTransportParametersPart<T, L, ResumedParametersPolicy = Pol>,
-    ConnectionArgsOf<T, L>: Selector<<P as LayerShare<T, L, layer::Connection>>::Args, I>,
+    ConnectionArgsOf<T, L>: Lookup<<P as LayerShare<T, L, layer::Connection>>::Args, I>,
 {
     fn build<'v>(
         _: &mut ParentsOf<'v, T, L, layer::Connection>,
         args: &mut ArgsOf<T, L, layer::Connection>,
     ) -> Self {
-        let args = Selector::<<P as LayerShare<T, L, layer::Connection>>::Args, I>::get(args);
+        let args = Lookup::<<P as LayerShare<T, L, layer::Connection>>::Args, I>::get(args);
         PartResumedParametersPolicy::new(P::resumed_parameters_policy(args))
     }
 }
@@ -2377,7 +2388,7 @@ where
             others.with_recovery_at::<LinkPathEndRecoveryTakes<T, L>, Ik, _>(
                 &path,
                 &other,
-                |frunk_core::hlist_pat![detections, mut ecn], _| {
+                |nitori_hetero::list::list_pat![detections, mut ecn], _| {
                     for (space, numbers) in &marked {
                         let Some(detection) = detections.get(*space) else {
                             continue;
@@ -2399,7 +2410,7 @@ where
 /// What the end of a link path takes from the recovery layer of each other
 /// link path of its logical path: the loss detection states and the ECN
 /// state.
-type LinkPathEndRecoveryTakes<T, L> = HList![LossDetectionOf<T, L>, LinkPathEcnState<InstantOf<T>>];
+type LinkPathEndRecoveryTakes<T, L> = List![LossDetectionOf<T, L>, LinkPathEcnState<InstantOf<T>>];
 
 /// The role's end time is its deadline: when it comes the link path ends.
 /// It subscribes to its own change, which other components make, to the
@@ -2423,7 +2434,7 @@ impl<T: Choices, L, I, Ic, Iv, Ima, Ir>
 where
     L: LineagePartList<T>,
     L: ParametersOf<TransportParameterSpace> + ConnectionErrorsOf,
-    TransportParameterSlots<L>: Selector<Option<MaxAckDelay>, Ima>,
+    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, Ima>,
     for<'v> <L as LineageLists<'v, T>>::LinkPath: GetAt<LinkPathRole<InstantOf<T>>, I>
         + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>
         + ReadEach<LinkPathRoleReads<T, L>, Iv>,
@@ -2467,7 +2478,7 @@ where
                     return Some(StructureRequest::EndLinkPath { path, link });
                 }
                 LinkPathRole::Active | LinkPathRole::Settling(_) => {
-                    let frunk_core::hlist_pat![peer, thresholds, idle] =
+                    let nitori_hetero::list::list_pat![peer, thresholds, idle] =
                         lineage.read_each::<LinkPathRoleReads<T, L>, Iv>();
                     let pto = current_probe_timeout::<T, L, B, Ima, Ir>(peer, thresholds, others)
                         // with no recovery layer, the last one the idle timeout took
@@ -2506,7 +2517,7 @@ where
 /// What a link path's role reads to enter `Closing`, besides the record of
 /// why the connection closed and the RTT estimates; it subscribes to no
 /// event of these.
-type LinkPathRoleReads<T, L> = HList![
+type LinkPathRoleReads<T, L> = List![
     PeerTransportParameters<TransportParameterSlots<L>>,
     LossThresholds,
     IdleTimeout<InstantOf<T>>

@@ -20,12 +20,13 @@ use bytes::Bytes;
 use core::{error::Error, fmt};
 use kasen_handshake::{alert::CallsForAlert, engine::HandshakeError};
 use nitori_driver::component::EndCause;
+use nitori_hetero::sum::{FullSum, for_sum_shapes};
 use sakuya_stream_v1::connection::{
     AbortCause, ApplicationImmediateClose, CloseReason, ImmediateClose, LayerEnd,
     TransportImmediateClose,
 };
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{CNil, Coproduct, PartsError};
+use sakuya_wire::parts::PartsError;
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode, encryption_level::EncryptionLevel,
     transport_error::TransportErrorCode,
@@ -137,43 +138,54 @@ impl<C: TransportClose> TransportClose for PartsError<C> {
     }
 }
 
-/// A sum of errors closes as the error it holds.
-impl<H: TransportClose, T: TransportClose> TransportClose for Coproduct<H, T> {
-    fn code(&self) -> TransportErrorCode {
-        match self {
-            Self::Inl(error) => error.code(),
-            Self::Inr(rest) => rest.code(),
+macro_rules! transport_close_sum {
+    (empty $empty:path) => {
+        impl TransportClose for $empty {
+            fn code(&self) -> TransportErrorCode {
+                match *self {}
+            }
+
+            fn frame_type(&self) -> Option<VarInt> {
+                match *self {}
+            }
         }
-    }
-    fn frame_type(&self) -> Option<VarInt> {
-        match self {
-            Self::Inl(error) => error.frame_type(),
-            Self::Inr(rest) => rest.frame_type(),
+    };
+    (segment $krate:ident::sum::$shape:ident; $r:ident $tail:ident; $(($ty:ident $value:ident $variant:ident))+) => {
+        impl<$($ty: TransportClose,)+ $r: FullSum + TransportClose> TransportClose
+            for $krate::sum::$shape<$($ty,)+ $r>
+        {
+            fn code(&self) -> TransportErrorCode {
+                match self {
+                    $(Self::$variant($value) => $value.code(),)+
+                    Self::$tail(rest) => rest.code(),
+                }
+            }
+
+            fn frame_type(&self) -> Option<VarInt> {
+                match self {
+                    $(Self::$variant($value) => $value.frame_type(),)+
+                    Self::$tail(rest) => rest.frame_type(),
+                }
+            }
+
+            fn reason_phrase(&self) -> Bytes {
+                match self {
+                    $(Self::$variant($value) => $value.reason_phrase(),)+
+                    Self::$tail(rest) => rest.reason_phrase(),
+                }
+            }
+
+            fn immediate_close(&self) -> TransportImmediateClose {
+                match self {
+                    $(Self::$variant($value) => $value.immediate_close(),)+
+                    Self::$tail(rest) => rest.immediate_close(),
+                }
+            }
         }
-    }
-    fn reason_phrase(&self) -> Bytes {
-        match self {
-            Self::Inl(error) => error.reason_phrase(),
-            Self::Inr(rest) => rest.reason_phrase(),
-        }
-    }
-    fn immediate_close(&self) -> TransportImmediateClose {
-        match self {
-            Self::Inl(error) => error.immediate_close(),
-            Self::Inr(rest) => rest.immediate_close(),
-        }
-    }
+    };
 }
 
-/// The end of a sum holds no error.
-impl TransportClose for CNil {
-    fn code(&self) -> TransportErrorCode {
-        match *self {}
-    }
-    fn frame_type(&self) -> Option<VarInt> {
-        match *self {}
-    }
-}
+for_sum_shapes!(transport_close_sum);
 
 /// The error of a part that has none never closes anything.
 impl TransportClose for core::convert::Infallible {

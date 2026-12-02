@@ -2,17 +2,13 @@ use core::{cell::RefCell, future::Future, pin::pin};
 use sakuya_wire_v1::frame::write::FlightClass;
 use std::rc::Rc;
 
-use frunk_core::indices::Here;
-
-use sakuya_wire::parts::{CNil, Coproduct};
+use sakuya_wire::parts::{In, Sum1};
 use sakuya_wire_v1::packet_number::PacketNumber;
 
 use super::*;
 use bytes::BytesMut;
 use sakuya_connection::{
-    send_strategy::{
-        FrameSourceSet, InHead, IntentState, SendStrategyTypes, ranked::RankedSendStrategy,
-    },
+    send_strategy::{FrameSourceSet, IntentState, SendStrategyTypes, ranked::RankedSendStrategy},
     v1::send_planning::HostSendStrategyTypes,
     write::{Last, NotLast},
 };
@@ -36,17 +32,18 @@ impl DatagramSide for TestSide {
 }
 
 /// The summaries of a composition of the extension alone.
-pub(crate) type Summary = Coproduct<Coproduct<DatagramSummary, CNil>, CNil>;
+pub(crate) type Summary = Sum1<Sum1<DatagramSummary>>;
 
 // ---- the strategy types of the extension alone ----
 
 /// The sum of intents of a composition of the extension alone.
-pub(crate) type Intents = Coproduct<Coproduct<DatagramIntent<Urgency>, CNil>, CNil>;
+pub(crate) type Intents = Sum1<Sum1<DatagramIntent<Urgency>>>;
 
 pub(crate) fn inner(intent: &Intents) -> &DatagramIntent<Urgency> {
     match intent {
-        Coproduct::Inl(Coproduct::Inl(intent)) => intent,
-        Coproduct::Inl(Coproduct::Inr(never)) | Coproduct::Inr(never) => match *never {},
+        Sum1::V0(Sum1::V0(intent)) => intent,
+        Sum1::V0(Sum1::Next(never)) => match *never {},
+        Sum1::Next(never) => match *never {},
     }
 }
 
@@ -176,8 +173,9 @@ impl sakuya_recovery_v1::send_journals::PacketSendAttempt for NoAttempt {
 /// The datagram summary of `summary`.
 pub(crate) fn datagram_summary(summary: Summary) -> DatagramSummary {
     match summary {
-        Coproduct::Inl(Coproduct::Inl(summary)) => summary,
-        Coproduct::Inl(Coproduct::Inr(never)) | Coproduct::Inr(never) => match never {},
+        Sum1::V0(Sum1::V0(summary)) => summary,
+        Sum1::V0(Sum1::Next(never)) => match never {},
+        Sum1::Next(never) => match never {},
     }
 }
 
@@ -195,7 +193,7 @@ fn write<P: PacketPosition>(
 ) -> (Written, bool, bool) {
     let out = Rc::default();
     let packet = OpenPacket::<_, InFlightClass, P>::new(SummaryWriter::new(room, &out), &());
-    let (supplied, written) = write_datagram::<_, _, InHead<Here>>(
+    let (supplied, written) = write_datagram::<_, _, (In<0>, In<0>)>(
         Bytes::from_static(payload),
         packet,
         DatagramSummary {

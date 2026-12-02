@@ -2,38 +2,33 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist::HNil, hlist_pat};
 use nitori_driver::{
+    call::Composition,
     component::{ArgsOf, Build, Component, PartList},
+    driver::{ScopedNeed, ScopedOperation},
     id::Numbered,
-    need::{At, Cap, Mut, OneAtATime, Plus, Pos, Ref, Under, View, WakerOf},
+    need::{ComponentWaker, Pos, View},
     react::{Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
-use sakuya_recovery_v1::{
-    factory::LendCongestion,
-    packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaces},
-};
+use nitori_hetero::list::List0;
+use sakuya_recovery_v1::packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaces};
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
+    clock::InstantOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     kind::{self, ConnectionPriority},
     part::DriverPart,
     share::LogicalPathKeys,
+    start::PartStarts,
     v1::{
         Choices, DriverConnectionArgs, Part,
         component_events::{
-            AckPendingChanged, KeysDiscarded, ZeroRttRejected,
+            KeysDiscarded, ZeroRttRejected,
             level::{Handshake, Initial},
         },
-        confirmation::HandshakeConfirmation,
         keys::{HandshakeKeys, InitialKeys},
-        pto::driver::ProbeTimeoutInputsChanged,
-        recovery::{
-            CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf, driver::RecoveryRtt,
-            retirement_driver::RetireRecoverySpace, timeout_driver::RecoveryPeerLimits,
-        },
+        recovery::timeout_driver::RecoveryPeerLimits,
         space_retirement::PacketNumberSpaceRetirement,
         zero_rtt_rejection::ZeroRttRejection,
     },
@@ -47,12 +42,15 @@ use super::{
 /// The two packet number spaces that can be retired.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RetiringSpace {
+    /// The space retired when the Initial keys are fully discarded.
     Initial,
+    /// The space retired when the Handshake keys are fully discarded.
     Handshake,
 }
 
 impl RetiringSpace {
-    pub(in crate::v1) fn kind(self) -> PacketNumberSpaceKind {
+    /// The corresponding packet number space.
+    pub fn kind(self) -> PacketNumberSpaceKind {
         match self {
             Self::Initial => PacketNumberSpaceKind::Initial,
             Self::Handshake => PacketNumberSpaceKind::Handshake,
@@ -67,6 +65,8 @@ impl RetiringSpace {
     }
 }
 
+/// Retire one packet number space on this logical path, using the
+/// peer recovery limits carried by the firing.
 #[derive(Numbered)]
 pub struct RetirePathSpace;
 
@@ -74,101 +74,194 @@ impl ReactionPoint for RetirePathSpace {
     type Payload<'a> = (RetiringSpace, RecoveryPeerLimits);
 }
 
+/// The root's packet space retirement phases.
+#[doc(hidden)]
+pub trait RetireDiscardedSpacePhases {
+    /// Read peer limits if the keys are fully discarded.
+    fn discarded_peer(&mut self, space: RetiringSpace) -> Option<RecoveryPeerLimits>;
+
+    /// Fire the retirement point on each logical path in storage order.
+    fn retire_paths(&mut self, space: RetiringSpace, peer: RecoveryPeerLimits);
+}
+
+/// Read peer limits if the level has no keys left, including receiving keys.
+#[doc(hidden)]
+pub fn discarded_space_peer<T: Choices>(
+    initial: &InitialKeys<T::Crypto>,
+    handshake: &HandshakeKeys<T::Crypto>,
+    peer: &RecoveryPeerLimits,
+    space: RetiringSpace,
+) -> Option<RecoveryPeerLimits> {
+    let discarded = match space {
+        RetiringSpace::Initial => matches!(initial, InitialKeys::Discarded),
+        RetiringSpace::Handshake => matches!(handshake, HandshakeKeys::Discarded),
+    };
+    discarded.then_some(*peer)
+}
+
+/// The composition's declared plans for packet-space retirement.
+#[doc(hidden)]
+pub trait SpaceRetirementPlans<T, P>: Composition
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    type RootPlan: for<'a> ScopedOperation<Self, kind::Connection<T, P>, View<'a>: RetireDiscardedSpacePhases>
+        + 'static;
+    type PathPlan: for<'a> ScopedOperation<Self, kind::LogicalPath<T, P>, View<'a>: RemovePathSpacePhases>
+        + 'static;
+}
+
+type SpaceRetirementTypes<T, P, Q> = fn() -> (T, P, Q);
+
 /// Retire a space on every logical path when its keys are fully discarded.
-pub struct RetireDiscardedSpace<T>(PhantomData<fn() -> T>);
+#[doc(hidden)]
+pub struct RetireDiscardedSpace<T, P, Q>(PhantomData<SpaceRetirementTypes<T, P, Q>>);
 
-type EachPath = Under<HandshakeConfirmation, OneAtATime<At<PacketNumbers, Cap<RetirePathSpace>>>>;
+macro_rules! retire_discarded_space {
+    ($level:ty, $space:ident) => {
+        impl<T, P, Q> Reaction<KeysDiscarded<$level>> for RetireDiscardedSpace<T, P, Q>
+        where
+            T: Choices,
+            P: LogicalPathKeys + PartStarts<T, P> + 'static,
+            Q: SpaceRetirementPlans<T, P>,
+        {
+            type Needs = ScopedNeed<Q, kind::Connection<T, P>, Q::RootPlan>;
 
-impl<T: Choices> Reaction<KeysDiscarded<Initial>> for RetireDiscardedSpace<T> {
-    type Needs = HList![
-        Ref<InitialKeys<T::Crypto>>,
-        Ref<RecoveryPeerLimits>,
-        EachPath
-    ];
-
-    fn run<I: Pos>(hlist_pat![keys, peer, mut paths]: View<'_, Self::Needs, I>, _: ()) {
-        if matches!(keys, InitialKeys::Discarded) {
-            paths.for_each_mut(|_, mut retire| retire.fire((RetiringSpace::Initial, *peer)));
+            fn run<I: Pos>(mut phases: View<'_, Self::Needs, I>, _: ()) {
+                let space = RetiringSpace::$space;
+                if let Some(peer) = phases.discarded_peer(space) {
+                    phases.retire_paths(space, peer);
+                }
+            }
         }
-    }
+    };
 }
 
-impl<T: Choices> Reaction<KeysDiscarded<Handshake>> for RetireDiscardedSpace<T> {
-    type Needs = HList![
-        Ref<HandshakeKeys<T::Crypto>>,
-        Ref<RecoveryPeerLimits>,
-        EachPath
-    ];
+retire_discarded_space!(Initial, Initial);
+retire_discarded_space!(Handshake, Handshake);
 
-    fn run<I: Pos>(hlist_pat![keys, peer, mut paths]: View<'_, Self::Needs, I>, _: ()) {
-        if matches!(keys, HandshakeKeys::Discarded) {
-            paths.for_each_mut(|_, mut retire| retire.fire((RetiringSpace::Handshake, *peer)));
-        }
-    }
+/// The fields cleared together when a packet number space retires.
+#[doc(hidden)]
+pub struct RetiredSpaceFields<'a, T, P>
+where
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf,
+    FeedbackSummaryOf<T, P>: 'static,
+{
+    pub numbers: &'a mut PacketNumbers,
+    pub received: &'a mut PathReceiveJournals<InstantOf<T>>,
+    pub sent: &'a mut PathSendJournalsOf<T, P>,
+    pub acks: &'a mut PathAckObligationsOf<T>,
+    pub timers: &'a mut TimerTable<T::Clock, ConnectionPriority>,
+    pub ack_waker: ComponentWaker,
 }
 
-pub struct RemovePathSpace<T, P>(PhantomData<fn() -> (T, P)>);
-
-type Recoveries<T, P, N> = Under<PacketNumbers, OneAtATime<At<RecoveryRtt<RttOf<T, P>>, Cap<N>>>>;
-
-type PathSpaces<T, P> = HList![
-    Mut<PacketNumbers>,
-    Mut<PathReceiveJournals<InstantOf<T>>>,
-    Mut<PathSendJournalsOf<T, P>>,
-    Mut<PathAckObligationsOf<T>>,
-    HList![
-        Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-        WakerOf<PathAckObligationsOf<T>>
-    ],
-];
-
-impl<T, P> Reaction<RetirePathSpace> for RemovePathSpace<T, P>
+impl<T, P> RetiredSpaceFields<'_, T, P>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + FeedbackSummariesOf + 'static,
+    P: LogicalPathKeys + FeedbackSummariesOf,
     FeedbackSummaryOf<T, P>: 'static,
-    RecoveryFactoryOf<T, P>:
-        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
-    type Needs = Plus<
-        HList![
-            Ref<PacketNumbers>,
-            Recoveries<T, P, RetireRecoverySpace>,
-            PathSpaces<T, P>,
-            Recoveries<T, P, ProbeTimeoutInputsChanged>,
-            Cap<AckPendingChanged>,
-        ],
-    >;
+    /// Clear the retired space from the logical path and update the ACK deadline.
+    pub fn clear(self, space: RetiringSpace) {
+        space.take(&mut self.numbers.0);
+        space.take(&mut self.received.0);
+        space.take(&mut self.sent.0);
+        space.take(&mut self.acks.spaces);
+        self.acks
+            .update_timer::<T::Clock>(::nitori_driver::nitori_hetero::list![
+                self.timers,
+                self.ack_waker
+            ]);
+    }
+}
+
+/// The independently borrowed stages of retiring a space on one logical path.
+#[doc(hidden)]
+pub trait RemovePathSpacePhases {
+    /// Check that the packet number space still exists.
+    fn space_exists(&mut self, space: RetiringSpace) -> bool;
+
+    /// Fire RetireRecoverySpace in link-path storage order for present recovery nodes.
+    fn retire_recoveries(&mut self, space: RetiringSpace, peer: RecoveryPeerLimits);
+
+    /// Clear the space and update the ACK timer through RetiredSpaceFields.
+    fn clear_space(&mut self, space: RetiringSpace);
+
+    /// Fire ProbeTimeoutInputsChanged in link-path storage order for present recovery nodes.
+    fn refresh_probe_timeouts(&mut self, peer: RecoveryPeerLimits);
+
+    /// Fire AckPendingChanged after the ACK fields have been released.
+    fn ack_pending_changed(&mut self);
+}
+
+/// Retire a logical path's recovery state and packet number space.
+#[doc(hidden)]
+pub struct RemovePathSpace<T, P, Q>(PhantomData<SpaceRetirementTypes<T, P, Q>>);
+
+impl<T, P, Q> Reaction<RetirePathSpace> for RemovePathSpace<T, P, Q>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    Q: SpaceRetirementPlans<T, P>,
+{
+    type Needs = ScopedNeed<Q, kind::LogicalPath<T, P>, Q::PathPlan>;
 
     fn run<I: Pos>(
-        mut needs: View<'_, Self::Needs, I>,
+        mut phases: View<'_, Self::Needs, I>,
         (space, peer): (RetiringSpace, RecoveryPeerLimits),
     ) {
-        if needs
-            .take::<Ref<PacketNumbers>, _>()
-            .0
-            .get(space.kind())
-            .is_none()
-        {
+        if !phases.space_exists(space) {
             return;
         }
-        needs
-            .take::<Recoveries<T, P, RetireRecoverySpace>, _>()
-            .for_each_mut(|_, mut retire| retire.fire((space, peer)));
-        {
-            let hlist_pat![numbers, received, sent, acks, timer] =
-                needs.take::<PathSpaces<T, P>, _>();
-            space.take(&mut numbers.0);
-            space.take(&mut received.0);
-            space.take(&mut sent.0);
-            space.take(&mut acks.spaces);
-            acks.update_timer::<<T as ConnectionChoices>::Clock>(timer);
-        }
-        needs
-            .take::<Recoveries<T, P, ProbeTimeoutInputsChanged>, _>()
-            .for_each_mut(|_, mut refresh| refresh.fire(peer));
-        needs.take::<Cap<AckPendingChanged>, _>().fire(());
+        phases.retire_recoveries(space, peer);
+        phases.clear_space(space);
+        phases.refresh_probe_timeouts(peer);
+        phases.ack_pending_changed();
     }
+}
+
+/// Declares the local phases of space retirement. The composition chooses the
+/// separately fired recovery and ACK reaction plans.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_retiring_space_fields {
+    (
+        operations [$($callback:tt)+] ($($state:tt)*)
+        ($q:ty, $choices:ty, $parts:ty, $row:ty, $check:ident, $clear:ident)
+    ) => {
+        $($callback)+! {
+            $($state)* => [
+                scoped [$check] [&'a <$row as
+                    $crate::v1::LogicalPathSlots>::packet_numbers]
+                    on [$crate::kind::LogicalPath<$choices, $parts>] {
+                        |root, at, context| {
+                            let view = <$q as ::nitori_driver::driver::OperationView<
+                                $crate::kind::LogicalPath<$choices, $parts>
+                            >>::view(root, at, context)?;
+                            Some(&*view.packet_numbers)
+                        }
+                    }
+                scoped [$clear] [$crate::v1::spaces::RetiredSpaceFields<'a, $choices, $parts>]
+                    on [$crate::kind::LogicalPath<$choices, $parts>] {
+                        |root, at, context| {
+                            let view = <$q as ::nitori_driver::driver::OperationView<
+                                $crate::kind::LogicalPath<$choices, $parts>
+                            >>::view(root, at, context)?;
+                            Some($crate::v1::spaces::RetiredSpaceFields {
+                                numbers: view.packet_numbers,
+                                received: view.receive_journals,
+                                sent: view.send_journals,
+                                acks: view.ack_obligations,
+                                timers: view.parent.timers,
+                                ack_waker: view.wakers.ack_obligations,
+                            })
+                        }
+                    }
+            ]
+        }
+    };
 }
 
 mod number {
@@ -208,7 +301,7 @@ where
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, HNil, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         Self
     }
@@ -235,7 +328,7 @@ where
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, HNil, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         Self::NotRejected
     }

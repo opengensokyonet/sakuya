@@ -49,7 +49,6 @@ use std::{
 };
 
 use bytes::Bytes;
-use frunk_core::{Coprod, coproduct::Coproduct, hlist};
 use futures_util::{Stream as _, StreamExt as _};
 use kasen_handshake::{
     cipher_suite::CipherSuite,
@@ -80,6 +79,10 @@ use kasen_handshake::{
 use nitori_clock_tokio::TokioClock;
 use nitori_crypto::{NamedGroup, SignatureScheme, SigningKey as _};
 use nitori_crypto_aws_lc::{AwsLcBackend, Ed25519SigningKey};
+use nitori_hetero::{
+    list::{List, list},
+    sum::{Sum, Sum1},
+};
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use nitori_sync::MutexSynchronization;
 use sakuya_connection::prelude::*;
@@ -159,11 +162,11 @@ const BATCH: usize = 8;
 /// The endpoints of the tests: UDP on tokio.
 struct Udp;
 
-type Links = Coprod![UdpLink<TokioClock>];
+type Links = Sum![UdpLink<TokioClock>];
 
 impl EndpointChoices for Udp {
     type Links = Links;
-    type Bindings = frunk_core::HList![UdpBinding<TokioClock>];
+    type Bindings = List![UdpBinding<TokioClock>];
     type Clock = TokioClock;
     type Crypto = RingBackend;
     type Random = AwsLcBackend;
@@ -247,7 +250,7 @@ type ServerChoices =
 type ClientChoices =
     ClientConnectionChoices<Udp, Mine, ClientStarts, ClientTokens, ContinueOnRetry>;
 
-type Parts = frunk_core::HList![v1::Part];
+type Parts = List![v1::Part];
 sakuya_connection::composition!(impl for Mine: ServerChoices, Parts);
 sakuya_connection::composition!(impl for Mine: ClientChoices, Parts);
 
@@ -476,7 +479,7 @@ fn server_config(
             handshake: 4096,
         },
         thresholds(),
-        hlist![v1_config!(ServerChoices)],
+        list![v1_config!(ServerChoices)],
         AeadAddressTokens::new(
             AwsLcBackend,
             AddressTokenKey::generate(&AwsLcBackend).unwrap(),
@@ -507,7 +510,7 @@ fn client_config() -> ClientConfig<ClientChoices, Parts, ClientStarts, ClientTok
             one_rtt: 16 * 1024 + 4,
         },
         thresholds(),
-        hlist![v1_config!(ClientChoices)],
+        list![v1_config!(ClientChoices)],
         ClientTokens::new(),
         ContinueOnRetry,
     )
@@ -850,7 +853,7 @@ async fn backend(
     let mut next = 0xbbbb_0000_0000_0000_u64;
     while let Some(item) = incoming.next().await {
         let Incoming::Terminable(mut half) = item;
-        let Coproduct::Inl(SocketAddr::V4(relay_side)) = half.facts().peer else {
+        let Sum1::V0(SocketAddr::V4(relay_side)) = half.facts().peer else {
             panic!("the Relay forwards from an IPv4 socket");
         };
         let ids: Vec<ConnectionId> = (0..BATCH as u64).map(|n| counted(next + n)).collect();

@@ -15,7 +15,7 @@
 //! ```
 //! use core::marker::PhantomData;
 //! use sakuya_wire::{
-//!     parts::HList,
+//!     parts::{List, get, uninject},
 //! };
 //! use sakuya_wire_v1::assert_frame_types_disjoint;
 //! use sakuya_wire_v1::{
@@ -24,23 +24,23 @@
 //! use sakuya_wire_v1 as v1;
 //! use sakuya_wire_datagram as datagram;
 //!
-//! type Set = HList![v1::Part, datagram::Part];
+//! type Set = List![v1::Part, datagram::Part];
 //! assert_frame_types_disjoint!(Set);
 //!
 //! // A DATAGRAM frame with a Length field, then PING.
 //! let payload = [0x31, 0x02, b'h', b'i', 0x01];
 //! let mut frames = Frames::new(&payload[..], PhantomData::<Set>);
 //! let Some(Ok(run)) = frames.next() else { panic!() };
-//! let Ok(frame) = run.uninject::<datagram::DatagramFrame<&[u8]>, _>() else { panic!() };
+//! let Ok(frame) = uninject::<datagram::DatagramFrame<&[u8]>, _, _>(run) else { panic!() };
 //! assert_eq!(*frame.data(), b"hi");
 //! assert_eq!(frame.encoded_len(), 4);
 //! let Some(Ok(run)) = frames.next() else { panic!() };
-//! assert!(matches!(run.get::<FrameRun<&[u8]>, _>(), Some(FrameRun::Ping(_))));
+//! assert!(matches!(get::<FrameRun<&[u8]>, _, _>(&run), Some(FrameRun::Ping(_))));
 //! ```
 //!
 //! ```
 //! use core::marker::PhantomData;
-//! use sakuya_wire::parts::HList;
+//! use sakuya_wire::parts::List;
 //! use sakuya_var_int::VarInt;
 //! use sakuya_wire_v1::assert_parameters_distinct;
 //! use sakuya_wire_v1::{
@@ -55,7 +55,7 @@
 //! use sakuya_wire_v1 as v1;
 //! use sakuya_wire_datagram::{self as datagram, MaxDatagramFrameSize};
 //!
-//! type Parts = HList![v1::Part, datagram::Part];
+//! type Parts = List![v1::Part, datagram::Part];
 //! assert_parameters_distinct!(TransportParameterSpace, TransportParameterList<Parts>);
 //!
 //! // initial_max_data 7, then max_datagram_frame_size 65535.
@@ -80,7 +80,7 @@ use core::ops::RangeInclusive;
 use either::Either;
 use nitori_io::SplitTo;
 use sakuya_var_int::{VarInt, VarIntWidth};
-use sakuya_wire::parts::HList;
+use sakuya_wire::parts::List;
 use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass, ToPacketEndFrame};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -111,7 +111,7 @@ mod type_value {
 pub struct Part;
 
 impl ParametersPart<TransportParameterSpace> for Part {
-    type Parameters = HList![MaxDatagramFrameSize];
+    type Parameters = List![MaxDatagramFrameSize];
 }
 
 /// `max_datagram_frame_size`, `0x20` ([RFC 9221 §3]): the largest DATAGRAM
@@ -685,7 +685,7 @@ mod tests {
     use core::marker::PhantomData;
     use either::Either;
     use sakuya_var_int::{VarInt, VarIntWidth};
-    use sakuya_wire::parts::{Coprod, Coproduct, HList, PartsError};
+    use sakuya_wire::parts::{List, PartsError, Sum, Sum1};
     use sakuya_wire_v1::frame::{LengthError, NoLength};
     use sakuya_wire_v1::{
         encryption_level::EncryptionLevel,
@@ -695,10 +695,10 @@ mod tests {
         role::Role,
     };
 
-    type ReadError = ReadFrameError<Coprod![super::codec::ReadDatagramFrameError]>;
+    type ReadError = ReadFrameError<Sum![super::codec::ReadDatagramFrameError]>;
 
     fn read<'a>(encoding: &mut &'a [u8]) -> Result<DatagramFrame<&'a [u8]>, ReadError> {
-        let mut frames = Frames::new(*encoding, PhantomData::<HList![super::Part]>);
+        let mut frames = Frames::new(*encoding, PhantomData::<List![super::Part]>);
         let item = frames.next().only_part();
         *encoding = frames.into_remainder();
         item.expect("the encoding is not empty")
@@ -925,14 +925,12 @@ mod tests {
         assert!(matches!(
             read(&mut input),
             Err(ReadFrameError::Fields {
-                source: PartsError(Coproduct::Inl(
-                    super::codec::ReadDatagramFrameError::Data { .. }
-                )),
+                source: PartsError(Sum1::V0(super::codec::ReadDatagramFrameError::Data { .. })),
             })
         ));
         let mut input = &[0x31][..];
         let Err(ReadFrameError::Fields {
-            source: PartsError(Coproduct::Inl(source)),
+            source: PartsError(Sum1::V0(source)),
         }) = read(&mut input)
         else {
             panic!()
@@ -946,7 +944,7 @@ mod transport_parameter_tests {
     use super::MaxDatagramFrameSize;
     use core::marker::PhantomData;
     use sakuya_var_int::VarInt;
-    use sakuya_wire::parts::{HList, Sculptor, Selector};
+    use sakuya_wire::parts::{List, Lookup, Sculpt, Selection};
     use sakuya_wire_v1 as v1;
     use sakuya_wire_v1::parameters::{
         KeyedParameter, ParametersOf, ReadValueError, UnknownParameter, codec::ReadParametersError,
@@ -963,8 +961,8 @@ mod transport_parameter_tests {
         },
     };
 
-    type V1First = HList![v1::Part, super::Part];
-    type DatagramFirst = HList![super::Part, v1::Part];
+    type V1First = List![v1::Part, super::Part];
+    type DatagramFirst = List![super::Part, v1::Part];
 
     sakuya_wire_v1::assert_parameters_distinct!(
         TransportParameterSpace,
@@ -989,9 +987,9 @@ mod transport_parameter_tests {
     where
         Ps: ParametersOf<TransportParameterSpace>,
         TransportParameterSlots<Ps>: Clone
-            + Selector<Option<MaxDatagramFrameSize>, I>
-            + Selector<Option<InitialMaxData>, J>
-            + Sculptor<TransportParameterSlots<HList![v1::Part]>, K>,
+            + Lookup<Option<MaxDatagramFrameSize>, I>
+            + Lookup<Option<InitialMaxData>, J>
+            + Sculpt<TransportParameterSlots<List![v1::Part]>, K>,
     {
         // The last byte is `disable_active_migration` without its length.
         let mut input = &ENCODING[..16];
@@ -1011,14 +1009,23 @@ mod transport_parameter_tests {
             )]
         );
         // Version 1 takes all its slots at once, wherever its part is.
-        let (version_1, _rest) = Sculptor::sculpt(parameters.known.clone());
-        let version_1: TransportParameterSlots<HList![v1::Part]> = version_1;
+        let Selection {
+            selected: version_1,
+            ..
+        } = Sculpt::sculpt(parameters.known.clone());
+        let version_1: TransportParameterSlots<List![v1::Part]> = version_1;
         assert_eq!(
-            version_1.get::<Option<MaxAckDelay>, _>().unwrap().get(),
+            Lookup::<Option<MaxAckDelay>, _>::get(&version_1)
+                .as_ref()
+                .unwrap()
+                .get(),
             VarInt::from(9u8)
         );
         assert_eq!(
-            version_1.get::<Option<InitialMaxData>, _>().unwrap().get(),
+            Lookup::<Option<InitialMaxData>, _>::get(&version_1)
+                .as_ref()
+                .unwrap()
+                .get(),
             VarInt::from(7u8)
         );
         let mut written = Vec::new();
@@ -1051,7 +1058,7 @@ mod transport_parameter_tests {
     fn without_the_part_the_parameter_is_unknown() {
         let mut input = &ENCODING[..9];
         let parameters =
-            read_transport_parameters(&mut input, Role::Client, PhantomData::<HList![v1::Part]>)
+            read_transport_parameters(&mut input, Role::Client, PhantomData::<List![v1::Part]>)
                 .unwrap();
         assert_eq!(
             parameters.unknown,
@@ -1124,7 +1131,7 @@ mod transport_parameter_tests {
     #[test]
     fn three_parts_compose() {
         use sakuya_wire_reset_stream_at::{self as reset_stream_at, ResetStreamAt};
-        type Parts = HList![reset_stream_at::Part, v1::Part, super::Part];
+        type Parts = List![reset_stream_at::Part, v1::Part, super::Part];
         sakuya_wire_v1::assert_parameters_distinct!(
             TransportParameterSpace,
             TransportParameterList<Parts>

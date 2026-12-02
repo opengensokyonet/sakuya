@@ -29,7 +29,23 @@ mod fixtures;
 static ALLOCATOR: sakuya_test_support::measure::CountingAllocator =
     sakuya_test_support::measure::CountingAllocator;
 
-include!("handshake/fixtures.rs");
+include!("handshake/fixture_imports.rs");
+
+use sakuya_test_support::{
+    handshake_state::{
+        CLIENT_DATAGRAMS_LOST, CLIENT_DATAGRAMS_LOST_AT, CLIENT_TOKEN, FIRST_FLIGHT_DELAY_MS,
+        Noted, SERVER_ADDRESS_VALIDATED, SERVER_DATAGRAMS_LOST, SERVER_READS_FIRST, noted,
+    },
+    legacy_handshake::{ClientChoices, ClientConnection, Parts, client_connection, watch},
+};
+
+choices!(
+    ServerChoices,
+    v1::Server<ServerEngine, common::TestNewTokenIssuer>,
+    common::events::RecordingEvents
+);
+sakuya_connection::composition!(impl for ServerChoices: ServerChoices, Parts);
+harness!(shared_client; server: [common::nothing::<watch::Part>()]);
 
 #[path = "handshake/driver_ack_timer.rs"]
 mod driver_ack_timer;
@@ -510,7 +526,12 @@ fn a_connection_dropped_before_its_first_poll_records_nothing() {
         &routing,
         first_local(&CLIENT_CID, 0xc1),
     );
-    let connection = connection!(ClientChoices, args, link(), [][HNil]);
+    let connection = connection!(
+        ClientChoices,
+        args,
+        link(),
+        [][common::nothing::<watch::Part>()]
+    );
     drop(connection);
     // the connection never started: no close without a start
     assert_eq!(common::events::recorded(Role::Client), []);
@@ -1622,11 +1643,11 @@ mod locked_set {
         LockedStreamSetFamily
     );
     /// The parts of these connections, as of the others.
-    type Parts = HList![v1::Part, watch::Part];
+    type Parts = sakuya_wire::parts::List![v1::Part, watch::Part];
     sakuya_connection::composition!(impl for ServerChoices: ServerChoices, Parts);
     sakuya_connection::composition!(impl for ClientChoices: ClientChoices, Parts);
 
-    harness!(server: [HNil], client: [HNil]);
+    harness!(server: [common::nothing::<watch::Part>()], client: [common::nothing::<watch::Part>()]);
 
     exchange_measurement!(measure_exchanges_on_the_locked_stream_set);
 

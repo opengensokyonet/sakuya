@@ -227,12 +227,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3f9eec918d3f24069decb9af1554cad7c880e2da24a9afd88aca000531ab82c1"
 
 [[package]]
-name = "frunk_core"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bd3c9ba2e323e8b19e77f15873f60974a7d82f89b80e50c53be44b8b92927c1"
-
-[[package]]
 name = "fs_extra"
 version = "1.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -509,10 +503,10 @@ name = "nitori_driver"
 version = "0.0.0"
 source = "git+https://github.com/opengensokyonet/nitori?rev=31e9d9daabb3a901f3dc6721a5d3567665d59300#31e9d9daabb3a901f3dc6721a5d3567665d59300"
 dependencies = [
- "frunk_core",
  "nitori_call",
  "nitori_clock",
  "nitori_driver_macros",
+ "nitori_hetero",
  "snafu",
 ]
 
@@ -535,6 +529,11 @@ dependencies = [
  "nitori_clock",
  "nitori_driver",
 ]
+
+[[package]]
+name = "nitori_hetero"
+version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=31e9d9daabb3a901f3dc6721a5d3567665d59300#31e9d9daabb3a901f3dc6721a5d3567665d59300"
 
 [[package]]
 name = "nitori_id"
@@ -815,7 +814,6 @@ name = "sakuya_connection"
 version = "0.0.0"
 dependencies = [
  "bytes",
- "frunk_core",
  "futures-util",
  "kasen_handshake",
  "nitori_call",
@@ -824,6 +822,7 @@ dependencies = [
  "nitori_crypto_aws_lc",
  "nitori_driver",
  "nitori_driver_timer",
+ "nitori_hetero",
  "nitori_io",
  "nitori_sync",
  "sakuya_clock",
@@ -849,7 +848,6 @@ name = "sakuya_connection_datagram"
 version = "0.0.0"
 dependencies = [
  "bytes",
- "frunk_core",
  "futures-util",
  "kasen_handshake",
  "nitori_call",
@@ -857,6 +855,7 @@ dependencies = [
  "nitori_crypto",
  "nitori_crypto_aws_lc",
  "nitori_driver",
+ "nitori_driver_timer",
  "nitori_io",
  "nitori_sync",
  "sakuya_connection",
@@ -881,7 +880,6 @@ name = "sakuya_connection_reset_stream_at"
 version = "0.0.0"
 dependencies = [
  "bytes",
- "frunk_core",
  "futures-util",
  "kasen_handshake",
  "nitori_call",
@@ -889,6 +887,7 @@ dependencies = [
  "nitori_crypto",
  "nitori_crypto_aws_lc",
  "nitori_driver",
+ "nitori_driver_timer",
  "nitori_io",
  "nitori_sync",
  "sakuya_connection",
@@ -931,7 +930,6 @@ name = "sakuya_endpoint_v1"
 version = "0.0.0"
 dependencies = [
  "bytes",
- "frunk_core",
  "futures-util",
  "hashbrown 0.17.1",
  "kasen_handshake",
@@ -940,6 +938,7 @@ dependencies = [
  "nitori_clock_tokio",
  "nitori_crypto",
  "nitori_crypto_aws_lc",
+ "nitori_hetero",
  "nitori_io",
  "nitori_sync",
  "sakuya_connection",
@@ -965,12 +964,12 @@ name = "sakuya_interop"
 version = "0.0.0"
 dependencies = [
  "bytes",
- "frunk_core",
  "futures-util",
  "kasen_handshake",
  "nitori_clock_tokio",
  "nitori_crypto",
  "nitori_crypto_aws_lc",
+ "nitori_hetero",
  "nitori_io",
  "nitori_sync",
  "rustls-pki-types",
@@ -1003,7 +1002,7 @@ name = "sakuya_link"
 version = "0.0.0"
 dependencies = [
  "bytes",
- "frunk_core",
+ "nitori_hetero",
  "nitori_id",
  "nitori_io",
 ]
@@ -1070,6 +1069,7 @@ name = "sakuya_qlog_v1"
 version = "0.0.0"
 dependencies = [
  "nitori_clock",
+ "nitori_hetero",
  "sakuya_connection",
  "sakuya_recovery_v1",
  "sakuya_stream_v1",
@@ -1163,7 +1163,6 @@ name = "sakuya_test_support"
 version = "0.0.0"
 dependencies = [
  "bytes",
- "frunk_core",
  "futures-util",
  "kasen_handshake",
  "nitori_call",
@@ -1226,7 +1225,7 @@ name = "sakuya_wire"
 version = "0.0.0"
 dependencies = [
  "bytes",
- "frunk_core",
+ "nitori_hetero",
  "nitori_io",
  "snafu",
 ]
@@ -1263,7 +1262,7 @@ version = "0.0.0"
 dependencies = [
  "bytes",
  "either",
- "frunk_core",
+ "nitori_hetero",
  "nitori_io",
  "sakuya_var_int",
  "sakuya_wire",

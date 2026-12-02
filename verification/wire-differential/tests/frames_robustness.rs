@@ -4,14 +4,12 @@
 use bytes::Bytes;
 use either::Either;
 use proptest::{collection::vec, prelude::*};
-use sakuya_wire::parts::HList;
-use sakuya_wire_v1::{
-    connection_id::{NonEmptyCid, StatelessResetToken},
-    };
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
+use sakuya_wire::parts::List;
 use sakuya_wire_datagram::{DatagramFrame, codec::write_datagram_frame};
 use sakuya_wire_reset_stream_at::{ResetStreamAtFrame, codec::write_reset_stream_at_frame};
 use sakuya_wire_v1 as v1;
+use sakuya_wire_v1::connection_id::{NonEmptyCid, StatelessResetToken};
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
     frame::{
@@ -275,7 +273,7 @@ proptest! {
 fn a_failure_ends_the_iteration() {
     // PING, then MAX_DATA cut short.
     let payload = [0x01, 0x10, 0x40];
-    let mut frames = Frames::new(&payload[..], PhantomData::<HList![v1::Part]>);
+    let mut frames = Frames::new(&payload[..], PhantomData::<List![v1::Part]>);
     assert!(frames.next().unwrap().is_ok());
     let error = frames.next().unwrap().unwrap_err();
     assert!(error.is_incomplete());

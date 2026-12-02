@@ -1,12 +1,12 @@
 //! Cancel the native handshake after the connection records why it closed.
 
-use frunk_core::{HList, hlist_pat};
 use futures_util::future::{AbortHandle, AbortRegistration};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     need::{Pos, Ref, View},
     react::Reaction,
 };
+use nitori_hetero::list::{List, list_pat};
 
 use crate::{
     kind,
@@ -87,9 +87,9 @@ where
 pub struct CancelHandshake;
 
 impl Reaction<CloseReasonWritten> for CancelHandshake {
-    type Needs = HList![Ref<HandshakeCancellation>];
+    type Needs = List![Ref<HandshakeCancellation>];
 
-    fn run<I: Pos>(hlist_pat![cancellation]: View<'_, Self::Needs, I>, _: ()) {
+    fn run<I: Pos>(list_pat![cancellation]: View<'_, Self::Needs, I>, _: ()) {
         cancellation.cancel();
     }
 }

@@ -3,13 +3,13 @@
 use core::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
-use frunk_core::{HList, hlist::HNil, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
     need::{Mut, Pos, Ref, View},
     react::Reaction,
 };
+use nitori_hetero::list::List0;
 use sakuya_stream_v1::connection::{AbortCause, CloseReason};
 
 use crate::{
@@ -90,7 +90,7 @@ where
         _: &mut ConnectionStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, HNil, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         Self::new()
     }
@@ -104,10 +104,13 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = HList![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>];
+    type Needs = ::nitori_driver::nitori_hetero::List![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>];
 
     fn end<I: Pos>(
-        hlist_pat![state, record]: ComponentView<'_, Self, Self::Needs, I>,
+        ComponentView {
+            state,
+            needs: ::nitori_driver::nitori_hetero::list_pat![record],
+        }: ComponentView<'_, Self, Self::Needs, I>,
         cause: EndCause<'_, ()>,
     ) {
         let reason = record.reason().cloned().or_else(|| {
@@ -127,17 +130,21 @@ where
     }
 }
 
+/// Updates the connection handle after the first close reason is recorded.
 pub struct UpdateHandleCloseReason<T, P>(PhantomData<fn() -> (T, P)>);
 
 impl<T: Choices, P: ConnectionErrorsOf + 'static> Reaction<CloseReasonWritten>
     for UpdateHandleCloseReason<T, P>
 {
-    type Needs = HList![
+    type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<ConnectionHandleStateOf<T, P>>,
         Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
     ];
 
-    fn run<I: Pos>(hlist_pat![state, record]: View<'_, Self::Needs, I>, _: ()) {
+    fn run<I: Pos>(
+        ::nitori_driver::nitori_hetero::list_pat![state, record]: View<'_, Self::Needs, I>,
+        _: (),
+    ) {
         if let Some(reason) = record.reason() {
             state.connection_closed(reason.clone());
         }

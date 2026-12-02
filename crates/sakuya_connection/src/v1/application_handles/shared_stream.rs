@@ -34,6 +34,7 @@ use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsOfPar
 
 use bytes::{Buf, BufMut};
 use kasen_handshake::role;
+use nitori_hetero::list::Lookup;
 use nitori_io::{ChunkSegment, Read, ReadChunk, ReadSegment};
 use sakuya_stream_v1::{
     connection::LayerEndedError,
@@ -44,7 +45,6 @@ use sakuya_stream_v1::{
     },
     send_options::{NoSendOptions, destination::AnyActiveLinkPath},
 };
-use sakuya_wire::parts::Selector;
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
     stream_id::{Directionality, StreamId},
@@ -59,7 +59,7 @@ use super::{
     },
     stream::{AllAcknowledgedError, StreamRead, StreamReader, StreamWrite, StreamWriter},
 };
-use frunk_core::{HList, hlist_pat};
+use nitori_hetero::list::{List, list_pat};
 
 use crate::{
     driver::LendNode,
@@ -323,7 +323,7 @@ impl<T, L, S: Clone, I, Ro>
 
 /// What a lend of the layer takes to open, accept and hand back: the stream
 /// set, and the send strategy's publisher it is lent.
-pub type HeldSetTakes<T, L> = HList![StreamsOf<T, L>, SendStrategyPublisher<PublisherOf<T, L>>];
+pub type HeldSetTakes<T, L> = List![StreamsOf<T, L>, SendStrategyPublisher<PublisherOf<T, L>>];
 
 /// The sending capability the handle of an established layer opens and
 /// accepts, at the places `I`.
@@ -358,15 +358,15 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     layer
         .lend_layer::<T, L, _, Ie, Ic, Ir>(|lineage, _| {
-            let (hlist_pat![mut set, mut publisher], mut rest) =
-                Take::<HeldSetTakes<T, L>, HList![Is, In]>::take(lineage);
+            let (list_pat![mut set, mut publisher], mut rest) =
+                Take::<HeldSetTakes<T, L>, List![Is, In]>::take(lineage);
             let result = op(&mut set, publisher.publisher_mut());
             if let Some(changed) = publisher.take_changed() {
                 rest.publish(changed);
@@ -402,9 +402,9 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
                 SendParameters = SendParametersOf<T>,
             >,
         PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>
-            + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+            + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     {
         let _ = with_held_set::<T, L, S, _, Ie, Ic, Ir, Is, In, I>(layer, |set, publish| {
@@ -430,9 +430,9 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
                 SendParameters = SendParametersOf<T>,
             >,
         PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>
-            + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+            + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     {
         let _ = with_held_set::<T, L, S, _, Ie, Ic, Ir, Is, In, I>(layer, |set, publish| {
@@ -460,9 +460,9 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
                 SendParameters = SendParametersOf<T>,
             >,
         PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>
-            + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+            + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     {
         StreamWriter::new(SharedStreamSend::new(
@@ -492,9 +492,9 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
                 SendParameters = SendParametersOf<T>,
             >,
         PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>
-            + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+            + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
         A: LayerSelection,
     {
@@ -526,9 +526,9 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
                 SendParameters = SendParametersOf<T>,
             >,
         PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>
-            + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+            + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     {
         with_held_set::<T, L, S, _, Ie, Ic, Ir, Is, In, I>(self.reach(), |set, publish| {
@@ -558,9 +558,9 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
                 SendParameters = SendParametersOf<T>,
             >,
         PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-        RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
         for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>
-            + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+            + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
         for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     {
         with_held_set::<T, L, S, _, Ie, Ic, Ir, Is, In, I>(self.reach(), |set, _| {
@@ -600,9 +600,9 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     A: LayerSelection,
 {
@@ -690,9 +690,9 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     A: LayerSelection,
 {
@@ -771,9 +771,9 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     /// Lend the layer once to `op`, with the stream set, the publisher it
@@ -830,9 +830,9 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     /// Lend the layer once to `op`, as [`SharedStreamSend::with_held`]
@@ -873,9 +873,9 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     type Parameters = SendParametersOf<T>;
@@ -944,9 +944,9 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     type CloseCause = CloseCauseOf<T, L>;
@@ -974,9 +974,9 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     type Error = SharedReadErrorOf<T, L>;
@@ -1024,9 +1024,9 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     type Chunk = <HeldSetOf<T, L> as StreamSet<
@@ -1090,9 +1090,9 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Selector<ConnectionHandleRemainsOf<T, L>, Ir>,
+    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
     for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, HList![Is, In]>,
+        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     /// Whether a STREAM frame of the stream arrived in a 0-RTT packet and

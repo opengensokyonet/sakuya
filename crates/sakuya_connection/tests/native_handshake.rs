@@ -19,32 +19,31 @@ mod protected_initial;
 #[path = "native_handshake/send.rs"]
 mod send;
 
-use std::{future::Future, num::NonZeroUsize, task::Poll, time::Duration};
+use std::{future::Future, num::NonZeroUsize, task::Poll};
 
 use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, events, ms};
 use fixtures::*;
-use frunk_core::{hlist, hlist_pat};
 use kasen_handshake::message::MessageLimits;
 use nitori_driver::{
-    driver::Driver,
-    need::{Ref, Requests},
+    call::{ContextOf, RootMut},
+    driver::{Driver, ScopedOperation, kind_operation_context, operation_context},
+    need::{EmptyPos, View},
     request::NodeRequest,
     structure::KeyAddress,
 };
+use nitori_hetero::{list, list_pat};
 use sakuya_connection::{
     kind::{
         Connection, ConnectionPriority, ConnectionRequest, Established, LinkPath, LinkPathRequest,
-        LinkPathStart, LogicalPath, RecoveryStart,
+        LinkPathStart, LogicalPath, RecoveryStart, StartInitialPath,
     },
     role::LinkPathRole,
     share::SoleLogicalPath,
     v1::{
-        self, CloseCauseOf, Side,
-        advancing::{ConnectionExporter, HandshakeStart},
+        self, Side,
+        advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
-        application_handles::connection::ExporterOf,
-        close::CloseReasonRecord,
         close_request::CloseRequestCell,
         confirmation::HandshakeConfirmation,
         connection_ids::FirstLocalConnectionId,
@@ -62,10 +61,10 @@ use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::connection_driver::{
-    ClientChoices, ClientDriver, ServerChoices, ServerDriver,
+    ClientChoices, ClientDriver, ClientEstablishedView, ClientRootView, ServerChoices,
+    ServerDriver, ServerEstablishedView, ServerRootView,
 };
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{HList, HNil};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     role::Role,
@@ -81,26 +80,49 @@ use sakuya_wire_v1::{
 
 handshake_args!();
 
-type Parts = HList![v1::Part];
+type Parts = sakuya_wire::parts::List![v1::Part];
 type ClientRoot = Connection<ClientChoices, Parts>;
 type ServerRoot = Connection<ServerChoices, Parts>;
 
+// The server fixture does not expose this operation through ServerOperations.
+struct ServerInitialPath;
+
+impl ScopedOperation<ServerDriver, ServerRoot> for ServerInitialPath {
+    type View<'a> = View<'a, StartInitialPath<ServerChoices, Parts>, EmptyPos>;
+
+    fn lend<R>(
+        _: RootMut<'_, ServerDriver>,
+        _: &KeyAddress<ServerRoot, ServerRoot>,
+        context: &mut ContextOf<ServerDriver>,
+        f: impl for<'a> FnOnce(Self::View<'a>) -> R,
+    ) -> Option<R> {
+        let context = operation_context::<ServerDriver>(context);
+        let root = kind_operation_context::<ServerDriver, ServerRoot, _>(&context);
+        let link =
+            kind_operation_context::<ServerDriver, LinkPath<ServerChoices, Parts>, _>(&context);
+        Some(f(list![root.requests, link.requests]))
+    }
+}
+
 macro_rules! add_initial_path {
-    ($driver:expr, $root:ty, $choices:ty, $link:expr) => {{
+    (@operate client, $driver:expr, $at:expr, $enqueue:expr) => {
+        $driver.operate_named().start_initial_path($at, $enqueue)
+    };
+    (@operate server, $driver:expr, $at:expr, $enqueue:expr) => {
+        $driver.run_scoped::<ServerRoot, ServerInitialPath, _>($at, $enqueue)
+    };
+    ($side:ident, $driver:expr, $root:ty, $choices:ty, $link:expr) => {{
         type Path = LogicalPath<$choices, Parts>;
         type LinkNode = LinkPath<$choices, Parts>;
-        type Needs = HList![
-            Requests<NodeRequest<$root, $root>>,
-            Requests<NodeRequest<$root, LinkNode>>
-        ];
+
         let root = KeyAddress::<$root, $root>::here();
         let link = $link.clone();
         let active = KeyAddress::<$root, $root>::below::<Path, _, _>(
             SoleLogicalPath,
             KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
         );
-        $driver
-            .operate::<$root, Needs, _, _, _>(&root, |hlist_pat![root_requests, link_requests]| {
+        add_initial_path!(@operate $side, $driver, &root, |needs| {
+                let list_pat![root_requests, link_requests] = needs;
                 root_requests.push(NodeRequest::new(
                     root.clone(),
                     ConnectionRequest::AddLogicalPath(SoleLogicalPath),
@@ -121,25 +143,25 @@ macro_rules! add_initial_path {
                     active,
                     LinkPathRequest::AddRecovery(RecoveryStart::default()),
                 ));
-            })
+        })
             .unwrap()
             .expect("the connection root exists");
     }};
 }
 
 macro_rules! handshake_complete {
-    ($driver:expr, $root:ty, $choices:ty, $role:expr) => {{
-        type Needs = HList![
-            Ref<OneRttKeys<RingBackend, Duration>>,
-            Ref<ConnectionExporter<ExporterOf<$choices>>>,
-            Ref<HandshakeConfirmation>,
-            Ref<CloseReasonRecord<CloseCauseOf<$choices, Parts>>>
-        ];
+    ($driver:expr, $root:ty, $view:ident, $role:expr) => {{
         let root = KeyAddress::<$root, $root>::here();
         $driver
-            .operate::<$root, Needs, _, _, _>(
+            .operate(
                 &root,
-                |hlist_pat![keys, exporter, confirmation, close]| {
+                |$view {
+                     keys,
+                     connection_exporter: exporter,
+                     handshake_confirmation: confirmation,
+                     close_reason: close,
+                     ..
+                 }| {
                     assert!(
                         !close.is_written(),
                         "{:?} closed: {:?}",
@@ -192,11 +214,11 @@ fn both_native_connections_complete_a_handshake_over_the_link() {
     .into_driver_inputs();
     let mut client = Driver::<ClientDriver>::new(
         TestClock,
-        hlist![client_start],
-        hlist![client_args, (), ()],
+        list![client_start],
+        list![client_args, (), ()],
         ConnectionPriority::Normal,
     );
-    add_initial_path!(client, ClientRoot, ClientChoices, client_link);
+    add_initial_path!(client, client, ClientRoot, ClientChoices, client_link);
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
 
@@ -237,11 +259,11 @@ fn both_native_connections_complete_a_handshake_over_the_link() {
     assert!(server_start.first_client_hello.is_some());
     let mut server = Driver::<ServerDriver>::new(
         TestClock,
-        hlist![server_start],
-        hlist![server_args, false, ()],
+        list![server_start],
+        list![server_args, false, ()],
         ConnectionPriority::Normal,
     );
-    add_initial_path!(server, ServerRoot, ServerChoices, server_link);
+    add_initial_path!(server, server, ServerRoot, ServerChoices, server_link);
 
     // Drain each side's accepted datagrams before polling the other side.
     // Their TestLinks share the same thread-local send log.
@@ -252,8 +274,8 @@ fn both_native_connections_complete_a_handshake_over_the_link() {
         poll_and_deliver(&server_outer, &mut server, &client_routing, &client_link);
         poll_and_deliver(&client_outer, &mut client, &server_routing, &server_link);
 
-        let client_done = handshake_complete!(client, ClientRoot, ClientChoices, Role::Client);
-        let server_done = handshake_complete!(server, ServerRoot, ServerChoices, Role::Server);
+        let client_done = handshake_complete!(client, ClientRoot, ClientRootView, Role::Client);
+        let server_done = handshake_complete!(server, ServerRoot, ServerRootView, Role::Server);
         if client_done && server_done {
             let client_layer = KeyAddress::<ClientRoot, ClientRoot>::child::<
                 Established<ClientChoices, Parts>,
@@ -264,17 +286,11 @@ fn both_native_connections_complete_a_handshake_over_the_link() {
                 _,
             >(());
             assert_eq!(
-                client.operate::<Established<ClientChoices, Parts>, HNil, _, _, _>(
-                    &client_layer,
-                    |_| ()
-                ),
+                client.operate(&client_layer, |ClientEstablishedView { .. }| ()),
                 Ok(Some(()))
             );
             assert_eq!(
-                server.operate::<Established<ServerChoices, Parts>, HNil, _, _, _>(
-                    &server_layer,
-                    |_| ()
-                ),
+                server.operate(&server_layer, |ServerEstablishedView { .. }| ()),
                 Ok(Some(()))
             );
             for role in [Role::Client, Role::Server] {

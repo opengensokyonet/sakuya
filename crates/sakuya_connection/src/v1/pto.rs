@@ -12,6 +12,7 @@ use crate::share::LogicalPathKeys;
 use crate::v1::state_choices::{StateChoices, StateMakerChoices, StateSide};
 use core::{ops::Add, time::Duration};
 
+use nitori_hetero::list::List;
 use sakuya_recovery_v1::{
     factory::{LendCongestion, RecoveryFactory},
     loss::LossThresholds,
@@ -24,7 +25,7 @@ use sakuya_recovery_v1::{
     rtt::{RttEstimate, RttEstimator},
     send_journals::SendJournals,
 };
-use sakuya_wire::parts::{HList, Selector};
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::parameters::ParametersOf;
 use sakuya_wire_v1::transport_parameters::{
     TransportParameterSlots, TransportParameterSpace,
@@ -313,7 +314,7 @@ where
             LossState = Ls,
         >,
     TransportParameterSlots<L>:
-        Selector<Option<MaxUdpPayloadSize>, Ipp> + Selector<Option<MaxAckDelay>, Ima>,
+        Lookup<Option<MaxUdpPayloadSize>, Ipp> + Lookup<Option<MaxAckDelay>, Ima>,
     for<'v> <L as LineageLists<'v, T>>::Recovery: GetAt<ProbeTimeout<InstantOf<T>>, Ipt>
         + ReadEach<ProbeTimeoutReads<T, L, S, Ls>, Ir>
         + ReadEach<LossFactsReads<T, L>, If>
@@ -326,7 +327,7 @@ where
         + GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
     for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out:
-        Selector<&'a CongestionPartOf<T, L>, Jx> + Selector<&'a RttOf<T, L>, Jr>,
+        Lookup<&'a CongestionPartOf<T, L>, Jx> + Lookup<&'a RttOf<T, L>, Jr>,
 {
     const DEADLINE: bool = true;
     fn subscribes(out: &mut EventSubscriptions) {
@@ -355,11 +356,11 @@ where
     ) -> Option<RequestOf<T, L>> {
         let reads = lineage.read_each::<ProbeTimeoutReads<T, L, S, Ls>, Ir>();
         let (_, expired_space) = earliest::<T, L, S, Ls, Ima>(reads)?;
-        let frunk_core::hlist_pat![_, _, _, _, _, _, _, _, _, _, numbers] = reads;
+        let nitori_hetero::list::list_pat![_, _, _, _, _, _, _, _, _, _, numbers] = reads;
         let numbers = numbers.clone();
         let facts = loss_facts::<T, L, Ipp, Ima, _, If>(&lineage, now);
         let (
-            frunk_core::hlist_pat![
+            nitori_hetero::list::list_pat![
                 mut pto, mut factory, mut part, mut rtt, mut spaces, mut state, mut journals, mut pings, mut pmtu, mut ecn
             ],
             mut rest,
@@ -511,7 +512,7 @@ where
     ) -> Option<RequestOf<T, L>> {
         let reads = lineage.read_each::<ProbeTimeoutReads<T, L, S, Ls>, Ir>();
         let probes = probes_with_nothing_outstanding::<T, L, S, Ls>(reads);
-        let pto = reads.head;
+        let pto = reads.0;
         let since = match (probes, pto.anti_deadlock_since()) {
             (true, None) => Some(now),
             (false, Some(_)) => None,
@@ -525,7 +526,7 @@ where
 }
 
 /// What the probe timeout's expiry takes out of a recovery layer's lineage.
-type ProbeTimeoutTakes<T, L, S, Ls> = HList![
+type ProbeTimeoutTakes<T, L, S, Ls> = List![
     ProbeTimeout<InstantOf<T>>,
     RecoveryFactoryOf<T, L>,
     CongestionPartOf<T, L>,
@@ -540,7 +541,7 @@ type ProbeTimeoutTakes<T, L, S, Ls> = HList![
 
 /// What the probe timeout reads: its deadline and its handler look at
 /// these.
-type ProbeTimeoutReads<T, L, S, Ls> = HList![
+type ProbeTimeoutReads<T, L, S, Ls> = List![
     ProbeTimeout<InstantOf<T>>,
     PacketNumberSpaces<LossDetectionState<InstantOf<T>, S, Ls>>,
     RttOf<T, L>,
@@ -571,7 +572,8 @@ where
     S: 'static,
     Ls: 'static,
 {
-    let frunk_core::hlist_pat![_, detection, _, _, confirmation, _, _, _, _, _, numbers] = reads;
+    let nitori_hetero::list::list_pat![_, detection, _, _, confirmation, _, _, _, _, _, numbers] =
+        reads;
     !<T::Side as StateSide>::peer_validates_address_implicitly()
         && *confirmation != HandshakeConfirmation::Confirmed
         && numbers
@@ -592,9 +594,9 @@ where
     L: ParametersOf<TransportParameterSpace> + LogicalPathKeys + 'static,
     S: 'static,
     Ls: 'static,
-    TransportParameterSlots<L>: Selector<Option<MaxAckDelay>, Ima>,
+    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, Ima>,
 {
-    let frunk_core::hlist_pat![
+    let nitori_hetero::list::list_pat![
         pto,
         spaces,
         rtt,

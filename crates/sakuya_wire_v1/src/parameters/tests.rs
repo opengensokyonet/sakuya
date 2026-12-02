@@ -14,7 +14,7 @@ use sakuya_var_int::{
     VarInt,
     codec::{read_var_int, write_var_int},
 };
-use sakuya_wire::parts::{HList, HNil};
+use sakuya_wire::parts::{List, List0, list};
 use snafu::ResultExt;
 
 struct Space;
@@ -82,17 +82,17 @@ struct First;
 struct Second;
 
 impl ParametersPart<Space> for First {
-    type Parameters = HList![Size];
+    type Parameters = List![Size];
 }
 
 impl ParametersPart<Space> for Second {
-    type Parameters = HList![Flag];
+    type Parameters = List![Flag];
 }
 
-type Both = <HList![Second, First] as ParametersOf<Space>>::Parameters;
+type Both = <List![Second, First] as ParametersOf<Space>>::Parameters;
 
 crate::assert_parameters_distinct!(Space, Both);
-crate::assert_parameters_distinct!(Space, HNil);
+crate::assert_parameters_distinct!(Space, List0);
 
 #[test]
 fn a_space_of_its_own_reads_and_writes() {
@@ -105,6 +105,10 @@ fn a_space_of_its_own_reads_and_writes() {
         Some(&Size(VarInt::from(300u16)))
     );
     assert_eq!(parameters.get::<Flag, _>(), Some(&Flag));
+    assert_eq!(
+        parameters.known,
+        list![Some(Flag), Some(Size(VarInt::from(300u16)))],
+    );
     assert_eq!(
         parameters.unknown,
         [UnknownParameter::new(VarInt::from(0x40u8), &[0xee][..])]
@@ -124,11 +128,11 @@ fn a_space_of_its_own_reads_and_writes() {
 #[test]
 fn the_empty_list_keeps_every_parameter_as_unknown() {
     let mut input = &[0x06, 0x01, 0x05, 0x08, 0x00][..];
-    let parameters = read_parameters(&mut input, (), PhantomData::<(Space, HNil)>).unwrap();
-    assert_eq!(parameters.known, HNil);
+    let parameters = read_parameters(&mut input, (), PhantomData::<(Space, List0)>).unwrap();
+    assert_eq!(parameters.known, List0);
     assert_eq!(parameters.unknown.len(), 2);
     let mut input = &[0x06, 0x00, 0x06, 0x00][..];
-    let error = read_parameters(&mut input, (), PhantomData::<(Space, HNil)>).unwrap_err();
+    let error = read_parameters(&mut input, (), PhantomData::<(Space, List0)>).unwrap_err();
     assert!(matches!(error, ReadParametersError::Duplicate { .. }));
 }
 
@@ -142,7 +146,7 @@ fn many_distinct_unknown_parameters_and_a_repeat_after_them() {
         write_var_int(&mut encoding, VarInt::from(0u8));
     }
     let mut input = &encoding[..];
-    let parameters = read_parameters(&mut input, (), PhantomData::<(Space, HNil)>).unwrap();
+    let parameters = read_parameters(&mut input, (), PhantomData::<(Space, List0)>).unwrap();
     assert_eq!(parameters.unknown.len(), ids.len());
     assert_eq!(parameters.validate(()), Ok(()));
 
@@ -152,13 +156,13 @@ fn many_distinct_unknown_parameters_and_a_repeat_after_them() {
         write_var_int(&mut encoding, repeated);
         write_var_int(&mut encoding, VarInt::from(0u8));
         let mut input = &encoding[..];
-        let error = read_parameters(&mut input, (), PhantomData::<(Space, HNil)>).unwrap_err();
+        let error = read_parameters(&mut input, (), PhantomData::<(Space, List0)>).unwrap_err();
         let ReadParametersError::Duplicate { source } = error else {
             panic!("expected a duplicate, got {error:?}");
         };
         assert_eq!(source.id(), repeated);
 
-        let mut parameters = Parameters::<Space, HNil, &[u8]>::new();
+        let mut parameters = Parameters::<Space, List0, &[u8]>::new();
         parameters.unknown = ids
             .iter()
             .chain([&repeated])

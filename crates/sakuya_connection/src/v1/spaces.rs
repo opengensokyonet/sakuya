@@ -12,12 +12,19 @@
 //! retention ended.
 
 pub(super) mod ack_driver;
+#[doc(hidden)]
+pub use ack_driver::{AckTimerFields, AckTimerNeeds};
 pub(super) mod driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub use driver::PacketNumbers;
 pub(super) mod receive_journals_driver;
 pub(super) mod retirement_driver;
+#[doc(hidden)]
+pub use retirement_driver::{
+    RemovePathSpace, RemovePathSpacePhases, RetireDiscardedSpace, RetireDiscardedSpacePhases,
+    RetirePathSpace, RetiredSpaceFields, RetiringSpace, SpaceRetirementPlans, discarded_space_peer,
+};
 pub(super) mod send_journals_driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
@@ -33,7 +40,7 @@ use sakuya_recovery_v1::{
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaceState, PacketNumberSpaces},
     receive_journals::ReceiveJournals,
 };
-use sakuya_wire::parts::Selector;
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 use sakuya_wire_v1::parameters::ParametersOf;
 use sakuya_wire_v1::transport_parameters::{
@@ -107,7 +114,7 @@ where
 
 /// The `max_ack_delay` among version 1's transport parameters: its default
 /// when absent.
-fn max_ack_delay<S: Selector<Option<MaxAckDelay>, I>, I>(slots: &S) -> Duration {
+fn max_ack_delay<S: Lookup<Option<MaxAckDelay>, I>, I>(slots: &S) -> Duration {
     slots
         .get()
         .as_ref()
@@ -126,7 +133,7 @@ pub(super) fn peer_max_ack_delay<L, I>(
 ) -> Option<Duration>
 where
     L: ParametersOf<TransportParameterSpace>,
-    TransportParameterSlots<L>: Selector<Option<MaxAckDelay>, I>,
+    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, I>,
 {
     peer.known().map(max_ack_delay)
 }
@@ -196,7 +203,7 @@ where
     T: Choices<Host: StateHostChoices<T, AckObligation = X>>,
     X: AckObligation<InstantOf<T>>,
     L: LineagePartList<T>,
-    TransportParameterSlots: Selector<Option<MaxAckDelay>, Is>,
+    TransportParameterSlots: Lookup<Option<MaxAckDelay>, Is>,
     for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<InitialKeys<T::Crypto>, Ii>
         + GetAt<HandshakeKeys<T::Crypto>, Ih>
         + GetAt<FirstFlightStart<T>, If>

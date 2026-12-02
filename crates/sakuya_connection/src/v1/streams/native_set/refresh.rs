@@ -2,10 +2,9 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
-    capability::{Contributed, ContributionNeeds, EachPart},
-    need::{Cap, Members, Mut, Plus, Pos, Ref, Under, View},
+    capability::{CompositionContributions, ContributionsOf, EachByPart},
+    need::{Need, Pos, View},
     react::Reaction,
 };
 use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
@@ -19,8 +18,7 @@ use crate::{
     share::LogicalPathKeys,
     v1::{
         Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
-        component_events::{PeerTransportParametersKnown, SendIntentsChanged},
-        confirmation::HandshakeConfirmation,
+        component_events::PeerTransportParametersKnown,
         parameters::PeerTransportParameters,
         send::SendTypes,
         send_planning::{
@@ -33,21 +31,30 @@ use crate::{
 
 use super::{
     DriverStreamSetOf, StreamSetPositions,
-    peer_reset_support::{ReadersOf, ReadingOf, read_peer_reset_support},
+    peer_reset_support::{PeerResetReaderLoan, ReadersOf, ReadingOf, read_peer_reset_support},
 };
 
-/// Once the peer's parameters are known, give every established layer's
-/// stream set the peer's flow control limits and what it allows the resets,
-/// and hand on what that changed in the send intents.
-#[allow(clippy::type_complexity)]
-pub struct RefreshStreamSetFromPeer<T, P, Q>(PhantomData<fn() -> (T, P, Q)>);
+type StreamRefreshComposition<T, P, Q> = fn() -> (T, P, Q);
 
-type Refresh<T, P, Q> = HList![
-    Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-    Contributed<ReadersOf<P>, Q>,
-    Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
-    Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
-];
+/// Once the peer's parameters are known, give the established layer's
+/// stream set, if present, the peer's flow control limits and what it allows the resets,
+/// and hand on what that changed in the send intents.
+pub struct RefreshStreamSetFromPeer<T, P, Q>(PhantomData<StreamRefreshComposition<T, P, Q>>);
+
+/// The parameter, optional established stream set and publisher phase of the root reaction.
+#[doc(hidden)]
+pub trait RefreshStreamSetPlans<Slots, S, Pub> {
+    type Needs: Need;
+    fn with_fields<I: Pos, R>(
+        loan: &mut View<'_, Self::Needs, I>,
+        f: impl FnOnce(
+            &PeerTransportParameters<Slots>,
+            Option<&mut S>,
+            &mut SendStrategyPublisher<Pub>,
+        ) -> R,
+    ) -> R;
+    fn send_intents_changed<I: Pos>(loan: &mut View<'_, Self::Needs, I>);
+}
 
 impl<T, P, Q> Reaction<PeerTransportParametersKnown> for RefreshStreamSetFromPeer<T, P, Q>
 where
@@ -58,8 +65,13 @@ where
         + StreamResetsOf
         + StreamSetPositions
         + 'static,
-    Q: ContributionNeeds<ReadersOf<P>>,
-    Q: for<'s> EachPart<ReadersOf<P>, ReadingOf<'s, P>>,
+    Q: CompositionContributions<ReadersOf<P>>
+        + RefreshStreamSetPlans<
+            TransportParameterSlots<P>,
+            DriverStreamSetOf<T, P>,
+            PublisherOf<T, P>,
+        > + 'static,
+    ContributionsOf<Q, ReadersOf<P>>: for<'s> EachByPart<PeerResetReaderLoan, ReadingOf<'s, P>>,
     TransportParameterSlots<P>: FlowControlParameterSlots<P::Peer> + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
@@ -72,18 +84,16 @@ where
             SendParameters = SendParametersOf<T>,
         >,
 {
-    type Needs = Plus<HList![Refresh<T, P, Q>, Cap<SendIntentsChanged>]>;
+    type Needs = Q::Needs;
 
     fn run<I: Pos>(mut needs: View<'_, Self::Needs, I>, _: ()) {
-        let changed = {
-            let hlist_pat![parameters, readers, mut sets, publisher] =
-                needs.take::<Refresh<T, P, Q>, _>();
+        let changed = Q::with_fields::<I, _>(&mut needs, |parameters, set, publisher| {
             let Some(slots) = parameters.known() else {
-                return;
+                return false;
             };
             let granted = slots.flow_control_parameters();
-            let support = read_peer_reset_support(readers, slots);
-            for (_, set) in sets.iter_mut() {
+            let support = read_peer_reset_support::<Q, _, _>(slots);
+            if let Some(set) = set {
                 set.streams_mut()
                     .peer_transport_parameters_known::<P::Intent, _>(
                         publisher.publisher_mut(),
@@ -92,9 +102,9 @@ where
                     );
             }
             publisher.take_changed().is_some()
-        };
+        });
         if changed {
-            needs.take::<Cap<SendIntentsChanged>, _>().fire(());
+            Q::send_intents_changed::<I>(&mut needs);
         }
     }
 }

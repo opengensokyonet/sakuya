@@ -56,7 +56,8 @@
 use crate::v1::common_choices::CommonSide;
 use core::{ops::RangeInclusive, time::Duration};
 
-use frunk_core::hlist_pat;
+use nitori_hetero::list::List;
+use nitori_hetero::list::list_pat;
 use sakuya_link::Link;
 use sakuya_recovery_v1::{
     congestion::InFlightPacket,
@@ -69,7 +70,7 @@ use sakuya_recovery_v1::{
     rtt::{RttEstimator, RttSample, effective_ack_delay},
     send_journals::SendJournals,
 };
-use sakuya_wire::parts::{HList, Selector};
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::parameters::ParametersOf;
 use sakuya_wire_v1::{
     frame::ack::{AckFrame, EcnCounts},
@@ -89,7 +90,8 @@ use congestion::{AckCongestionFacts, RecoveryAck, RecoveryAckState};
 pub use error::AckError;
 #[doc(hidden)]
 pub mod driver;
-mod recovery_driver;
+#[doc(hidden)]
+pub mod recovery_driver;
 use error::{
     AckWithOldKeysSnafu, RejectedZeroRttPacketAcknowledgedSnafu, UnsentPacketAcknowledgedSnafu,
 };
@@ -140,7 +142,7 @@ use crate::{
 /// What receiving an ACK frame reads from the connection node: the
 /// thresholds of loss detection, whether the handshake is confirmed, and
 /// the peer's transport parameters.
-pub type AckReads<L> = HList![
+pub type AckReads<L> = List![
     LossThresholds,
     HandshakeConfirmation,
     PeerTransportParameters<TransportParameterSlots<L>>,
@@ -149,7 +151,7 @@ pub type AckReads<L> = HList![
 
 /// What receiving an ACK frame takes from the recovery layer of each link
 /// path, with the loss detection states of the controller's `S` and `Ls`.
-pub type AckRecoveryTakes<T, L, S, Ls> = HList![
+pub type AckRecoveryTakes<T, L, S, Ls> = List![
     RttOf<T, L>,
     CongestionPartOf<T, L>,
     PmtuOf<T, L>,
@@ -229,9 +231,9 @@ where
             SentState = S,
             LossState = Ls,
         >,
-    TransportParameterSlots<L>: Selector<Option<AckDelayExponent>, Ide>
-        + Selector<Option<MaxAckDelay>, Ima>
-        + Selector<Option<MaxUdpPayloadSize>, Ipp>,
+    TransportParameterSlots<L>: Lookup<Option<AckDelayExponent>, Ide>
+        + Lookup<Option<MaxAckDelay>, Ima>
+        + Lookup<Option<MaxUdpPayloadSize>, Ipp>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<SendJournalsOf<T, L>, Ij>
         + GetAt<PacketNumberSpaces<PacketNumberSpaceState>, In>
         + GetAt<RecoveryFactoryOf<T, L>, If>
@@ -250,13 +252,13 @@ where
         TakeEach<'s, EstablishedSourceComponentsOfParts<T, L>, Is>,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkClone<T::Link>], Il>,
+        TakeEach<'s, List![LinkClone<T::Link>], Il>,
     for<'x> NodeData<T, L, layer::Recovery>: FlatMut<'x>,
     for<'x> <NodeData<T, L, layer::Recovery> as FlatMut<'x>>::Out:
         TakeEach<'x, AckRecoveryTakes<T, L, S, Ls>, Ik>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
     for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out:
-        Selector<&'a CongestionPartOf<T, L>, Jx> + Selector<&'a RttOf<T, L>, Jr>,
+        Lookup<&'a CongestionPartOf<T, L>, Jx> + Lookup<&'a RttOf<T, L>, Jr>,
 {
     let space = space_of(packet.level());
     let at = packet.at();
@@ -274,7 +276,7 @@ where
         return Ok(());
     };
     check_acknowledged_ranges(frame, space, next, &ranges, || {
-        let hlist_pat![_, _, _, rejection] = (*lineage).read_each::<AckReads<L>, Ir>();
+        let list_pat![_, _, _, rejection] = (*lineage).read_each::<AckReads<L>, Ir>();
         rejection
     })?;
     // the frames of the Application Data space come in 1-RTT packets only:
@@ -314,7 +316,7 @@ where
     // the counts are of the one link path marking for the space
     let mut ecn_attributed = false;
 
-    let hlist_pat![thresholds, confirmation, peer, _] = (*lineage).read_each::<AckReads<L>, Ir>();
+    let list_pat![thresholds, confirmation, peer, _] = (*lineage).read_each::<AckReads<L>, Ir>();
     let thresholds = *thresholds;
     let confirmed = *confirmation == HandshakeConfirmation::Confirmed;
     let peer_max_ack_delay = peer_max_ack_delay::<L, Ima>(peer);
@@ -361,8 +363,8 @@ where
     for link in links {
         let identifier = L::link_path_identifier(&path, &link);
         let link_limit = others
-            .link_entry::<HList![LinkClone<T::Link>], Il>(&link)
-            .and_then(|hlist_pat![clone]| clone.0.max_datagram_size().ok());
+            .link_entry::<List![LinkClone<T::Link>], Il>(&link)
+            .and_then(|list_pat![clone]| clone.0.max_datagram_size().ok());
         let sample_sent_at = largest_sent
             .as_ref()
             .filter(|(of, _)| eliciting && *of == identifier)
@@ -371,7 +373,7 @@ where
         let batch = others.with_recovery_at::<AckRecoveryTakes<T, L, S, Ls>, Ik, _>(
             &path,
             &link,
-            |hlist_pat![
+            |list_pat![
                 mut rtt,
                 mut part,
                 mut pmtu,
@@ -538,7 +540,7 @@ where
         let concluded = others.with_recovery_at::<AckRecoveryTakes<T, L, S, Ls>, Ik, _>(
             &path,
             &link,
-            |hlist_pat![_, _, mut pmtu, _, _, _, mut ecn], _| {
+            |list_pat![_, _, mut pmtu, _, _, _, mut ecn], _| {
                 ecn.on_lost(space, marked_lost);
                 pmtu.on_packets(acked_sizes.into_iter(), lost_sizes.into_iter(), at)
             },
@@ -631,11 +633,11 @@ fn reported_counts(counts: EcnCounts) -> ReceivedEcnCounts {
 fn peer_ack_delay_exponent<L, I>(peer: &PeerTransportParameters<TransportParameterSlots<L>>) -> u64
 where
     L: ParametersOf<TransportParameterSpace>,
-    TransportParameterSlots<L>: Selector<Option<AckDelayExponent>, I>,
+    TransportParameterSlots<L>: Lookup<Option<AckDelayExponent>, I>,
 {
     let exponent = peer
         .known()
-        .and_then(|slots| *Selector::<Option<AckDelayExponent>, I>::get(slots))
+        .and_then(|slots| *Lookup::<Option<AckDelayExponent>, I>::get(slots))
         .unwrap_or_default();
     exponent.get().get()
 }

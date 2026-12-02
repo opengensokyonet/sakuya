@@ -31,9 +31,6 @@ use crate::v1::common_args::{CommonConnectionArgs, common_args};
 use crate::v1::common_choices::CommonSide;
 use crate::v1::common_choices::V1Choices;
 mod driver;
-#[cfg(feature = "test-util")]
-#[doc(hidden)]
-pub use driver::{ApplicationCloseNeeds, poll_application_close};
 
 use alloc::sync::Arc;
 use core::{
@@ -276,6 +273,22 @@ where
     }
     unknown_to_peer.then_some(StructureRequest::EndConnection)
 }
+/// Apply an application error after the application's request cell was released.
+#[doc(hidden)]
+pub fn apply_application_close<T, P>(
+    mut closing: impl super::close::roles_driver::CloseDisposition<T, P>,
+    error: ApplicationErrorOf<T>,
+) where
+    T: Choices,
+    P: ConnectionErrorsOf,
+{
+    let reason = CloseReason::Local(Arc::new(LocalCloseCause::Application(error)));
+    if closing.write_reason(reason) {
+        closing.notify_close();
+        closing.begin_closing();
+    }
+}
+
 /// Whether a link has accepted a datagram of the connection: whether the
 /// peer can know of the connection.
 ///

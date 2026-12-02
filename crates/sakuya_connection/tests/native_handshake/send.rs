@@ -1,7 +1,5 @@
 //! Fill and send a protected Initial through the native link-path call.
 
-use frunk_core::{coproduct::CoproductSelector, indices::Here};
-
 use std::{
     num::{NonZeroU64, NonZeroUsize},
     task::{Context, Waker},
@@ -9,53 +7,46 @@ use std::{
 };
 
 use super::{ClientChoices as SendClient, ClientDriver as SendChoices, protected_initial};
+use sakuya_test_support::connection_driver::{
+    ClientLogicalPathView, ClientRecoveryView, ClientRootView, ClosePacketLoan, ClosePacketReaction,
+};
 
 use super::common::{self, Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
 use super::fixtures::*;
 use bytes::{Bytes, BytesMut};
-use frunk_core::hlist;
 use kasen_handshake::{engine::CryptoLevel, message::MessageLimits, schedule::TrafficSecret};
 use nitori_crypto::HashAlgorithm;
 use nitori_driver::{
-    driver::Driver,
-    need::{Cap, EmptyPos, Mut, Plus, Ref},
+    driver::{Driver, ReactionLoan},
+    need::EmptyPos,
     structure::KeyAddress,
 };
+use nitori_hetero::list;
 use sakuya_connection::{
-    kind::{
-        Connection, ConnectionPriority, LinkPath, LogicalPath, Recovery, StartInitialPath,
-        start_initial_path,
-    },
+    kind::{Connection, ConnectionPriority, LinkPath, LogicalPath, Recovery, start_initial_path},
     share::SoleLogicalPath,
     v1::{
-        self, CloseCauseOf, Side,
-        advancing::{HandshakeStart, cancel_driver::HandshakeCancellation},
+        self, Side,
+        advancing::{
+            HandshakeStart,
+            phases::{HandshakeInputs, HandshakePlans},
+        },
         aead_usage::{AeadUsage, KeyUpdateThreshold},
         amplification::{AddressValidation, AntiAmplificationFactor},
-        close::{CloseReasonRecord, LocalCloseCause},
-        close_request::{ApplicationCloseNeeds, CloseRequestCell, poll_application_close},
-        component_events::{CryptoOutputChanged, HandshakeConfirmed},
-        confirmation::HandshakeConfirmation,
+        close::LocalCloseCause,
+        close_request::CloseRequestCell,
         connection_ids::FirstLocalConnectionId,
-        crypto::{CryptoReceiveCapacities, send::CryptoSender},
+        crypto::CryptoReceiveCapacities,
         error::ConnectionError,
         feedback::{AckSummary, CryptoSummary},
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
         input::InitialPathReceiver,
-        input::driver::{NoteClosingDatagram, note_closing_datagram},
-        key_phase::KeyPhaseNumbers,
-        keys::{DirectionKeys, HandshakeKeys, InitialKeys, LevelKeys, OneRttKeys},
+        keys::{DirectionKeys, InitialKeys, LevelKeys},
         link::LinkFacts,
-        receive::{
-            PacketOutcome,
-            process_driver::{ReceivePacketNeeds, receive_packet},
-        },
+        operations::count_closing_arrival,
+        receive::{PacketOutcome, process_driver::receive_packet},
         retry::ContinueOnRetry,
-        send_planning::SendKeysChanged,
-        sending::LinkPathSendingLimits,
-        spaces::{PacketNumbers, PathSendJournals, SendJournalsOf},
-        state_choices::CryptoSendBufferOf,
     },
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
@@ -69,7 +60,7 @@ use sakuya_recovery_v1::{
 };
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{HList, HNil};
+use sakuya_wire::parts::{In, Sum1, get};
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
     header::TypeFields,
@@ -88,12 +79,11 @@ use sakuya_wire_v1::{
 
 handshake_args!();
 
-type Parts = HList![v1::Part];
+type Parts = sakuya_wire::parts::List![v1::Part];
 type Root = Connection<SendClient, Parts>;
 type Path = LogicalPath<SendClient, Parts>;
 type LinkNode = LinkPath<SendClient, Parts>;
-type Sender = CryptoSender<CryptoSendBufferOf<SendClient>>;
-type Journals = PathSendJournals<SendJournalsOf<SendClient, Parts>>;
+type HandshakePhases = <SendChoices as HandshakePlans<SendClient, Parts>>::Plan;
 
 fn client_sender() -> (Driver<SendChoices>, common::TestLinkId) {
     common::reset_links();
@@ -113,25 +103,36 @@ fn client_sender() -> (Driver<SendChoices>, common::TestLinkId) {
     args.max_datagrams_per_send = NonZeroUsize::MIN;
     let mut driver = Driver::<SendChoices>::new(
         TestClock,
-        hlist![start],
-        hlist![args, (), ()],
+        list![start],
+        list![args, (), ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
     // The tests supply their own CRYPTO output and keys.
     driver
-        .operate::<Root, Ref<HandshakeCancellation>, _, _, _>(&root, HandshakeCancellation::cancel)
+        .operate(
+            &root,
+            |ClientRootView {
+                 handshake_cancellation,
+                 ..
+             }| { handshake_cancellation.cancel() },
+        )
         .unwrap()
         .unwrap();
     assert_eq!(
-        driver.operate::<Root, Ref<LinkPathSendingLimits>, _, _, _>(&root, |limits| {
-            limits.max_datagrams_per_send
-        }),
+        driver.operate(
+            &root,
+            |ClientRootView {
+                 link_path_sending_limits,
+                 ..
+             }| { link_path_sending_limits.max_datagrams_per_send }
+        ),
         Ok(Some(NonZeroUsize::MIN)),
     );
     let link = link();
     driver
-        .operate::<Root, StartInitialPath<SendClient, Parts>, _, _, _>(&root, |needs| {
+        .operate_named()
+        .start_initial_path(&root, |needs| {
             start_initial_path::<SendClient, Parts, EmptyPos>(
                 needs,
                 SoleLogicalPath,
@@ -184,13 +185,19 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         ),
     );
     assert_eq!(
-        driver.operate::<Recovery<SendClient, Parts>, HNil, _, _, _>(&recovery, |_| ()),
+        driver.operate(&recovery, |ClientRecoveryView { .. }| ()),
         Ok(Some(())),
     );
     driver
-        .operate::<Root, Mut<Sender>, _, _, _>(&root, |sender| {
-            let _ = sender.write(Bytes::from_static(CRYPTO)).unwrap();
-        })
+        .operate(
+            &root,
+            |ClientRootView {
+                 crypto_sender: sender,
+                 ..
+             }| {
+                let _ = sender.write(Bytes::from_static(CRYPTO)).unwrap();
+            },
+        )
         .unwrap()
         .unwrap();
 
@@ -212,104 +219,119 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
 
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     driver
-        .operate::<Path, Mut<Journals>, _, _, _>(&path, |journals| {
-            let initial = journals
-                .journals_mut()
-                .get_mut(PacketNumberSpaceKind::Initial)
-                .unwrap();
-            let records: Vec<_> = initial
-                .take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::ZERO))
-                .collect();
-            let [record] = records.as_slice() else {
-                panic!("the first Initial is in the sent journal");
-            };
-            assert!(!record.content_handed_back);
-            assert_eq!(record.number, PacketNumber::ZERO);
-            assert_eq!(record.link_path, link);
-            assert!(matches!(record.state, SentPacketState::Sent(at) if at == now));
-        })
+        .operate(
+            &path,
+            |ClientLogicalPathView {
+                 send_journals: journals,
+                 ..
+             }| {
+                let initial = journals
+                    .journals_mut()
+                    .get_mut(PacketNumberSpaceKind::Initial)
+                    .unwrap();
+                let records: Vec<_> = initial
+                    .take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::ZERO))
+                    .collect();
+                let [record] = records.as_slice() else {
+                    panic!("the first Initial is in the sent journal");
+                };
+                assert!(!record.content_handed_back);
+                assert_eq!(record.number, PacketNumber::ZERO);
+                assert_eq!(record.link_path, link);
+                assert!(matches!(record.state, SentPacketState::Sent(at) if at == now));
+            },
+        )
         .unwrap()
         .unwrap();
 
     // This second write comes after the send call exhausted its plan and parked.
-    type NotifyOutput = Plus<HList![Mut<Sender>, Cap<CryptoOutputChanged>]>;
     driver
-        .operate::<Root, NotifyOutput, _, _, _>(&root, |mut needs| {
-            let _ = needs
-                .take::<Mut<Sender>, _>()
-                .write(Bytes::from_static(CRYPTO))
-                .unwrap();
-            needs.take::<Cap<CryptoOutputChanged>, _>().fire(());
+        .run_scoped::<Root, HandshakePhases, _>(&root, |mut phases| {
+            phases.with_crypto_output(|sender| {
+                let _ = sender.write(Bytes::from_static(CRYPTO)).unwrap();
+            });
+            phases.notify_crypto_output();
         })
         .unwrap()
         .unwrap();
     assert!(Outer::new().poll(&mut driver).is_pending());
     assert_eq!(common::take_sent().len(), 1);
 
-    type Keys = OneRttKeys<RingBackend, Duration>;
-    type Configure = HList![Mut<Keys>, Mut<AeadUsage>];
     driver
-        .operate::<Root, Configure, _, _, _>(&root, |frunk_core::hlist_pat![keys, usage]| {
-            let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
-            let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
-            let _ = keys.install(RingBackend, INITIAL_AEAD, send, receive);
-            *usage = AeadUsage::with_threshold(KeyUpdateThreshold {
-                after_packets: Some(NonZeroU64::MIN),
-            });
-            usage.sealed();
-        })
+        .operate(
+            &root,
+            |ClientRootView {
+                 keys,
+                 aead_usage: usage,
+                 ..
+             }| {
+                let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
+                let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
+                let _ = keys.install(RingBackend, INITIAL_AEAD, send, receive);
+                *usage = AeadUsage::with_threshold(KeyUpdateThreshold {
+                    after_packets: Some(NonZeroU64::MIN),
+                });
+                usage.sealed();
+            },
+        )
         .unwrap()
         .unwrap();
     assert_eq!(
-        driver.operate::<Root, Ref<Keys>, _, _, _>(&root, |keys| {
+        driver.operate(&root, |ClientRootView { keys, .. }| {
             keys.send().unwrap().generation().generation()
         }),
         Ok(Some(0)),
     );
-    type Confirm = Plus<HList![Mut<HandshakeConfirmation>, Cap<HandshakeConfirmed>]>;
     driver
-        .operate::<Root, Confirm, _, _, _>(&root, |mut needs| {
-            assert!(
-                needs
-                    .take::<Mut<HandshakeConfirmation>, _>()
-                    .confirm()
-                    .is_some()
-            );
-            needs.take::<Cap<HandshakeConfirmed>, _>().fire(());
+        .operate_named()
+        .confirm_handshake(&root, |mut phases| {
+            phases
+                .mark(|confirmation| assert!(confirmation.confirm().is_some()))
+                .unwrap();
+            phases
+                .notify(|mut firing| firing.fire(()))
+                .flatten()
+                .unwrap();
         })
         .unwrap()
         .unwrap();
     assert!(Outer::new().poll(&mut driver).is_pending());
-    type InspectKeys = HList![Ref<Keys>, Ref<AeadUsage>];
     assert_eq!(
-        driver.operate::<Root, InspectKeys, _, _, _>(
+        driver.operate(
             &root,
-            |frunk_core::hlist_pat![keys, usage]| {
+            |ClientRootView {
+                 keys, aead_usage, ..
+             }| {
                 (
                     keys.send().unwrap().generation().generation(),
-                    usage.sealed_with_current(),
+                    aead_usage.sealed_with_current(),
                 )
             }
         ),
         Ok(Some((1, 0))),
     );
     assert_eq!(
-        driver
-            .operate::<Path, Ref<KeyPhaseNumbers>, _, _, _>(&path, |phases| phases.lowest_sent(1)),
+        driver.operate(
+            &path,
+            |ClientLogicalPathView {
+                 key_phase_numbers, ..
+             }| { key_phase_numbers.lowest_sent(1) }
+        ),
         Ok(Some(Some(PacketNumber::ZERO))),
     );
 
     let close = driver
-        .operate::<Root, Ref<CloseRequestCell<common::AppClose>>, _, _, _>(&root, |cell| {
-            cell.clone()
+        .operate(&root, |ClientRootView { close_request, .. }| {
+            close_request.clone()
         })
         .unwrap()
         .unwrap();
     close.request(common::AppClose(42));
     let mut close_poll = Context::from_waker(Waker::noop());
     driver
-        .operate::<Root, ApplicationCloseNeeds<SendClient, Parts>, _, _, _>(&root, |needs| {
-            poll_application_close::<SendClient, Parts, _>(needs, &mut close_poll);
+        .operate_named()
+        .apply_application_close(&root, |mut phases| {
+            phases.poll_application_close(&mut close_poll);
         })
         .unwrap()
         .unwrap();
@@ -318,8 +340,15 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
     assert_eq!(first_close.len(), 1);
 
     driver
-        .operate::<Path, NoteClosingDatagram<SendClient>, _, _, _>(&path, |needs| {
-            note_closing_datagram::<SendClient, _>(needs, &link);
+        .operate_named()
+        .note_closing_datagram_in_path(&path, |mut paths| {
+            paths.for_each_mut(|key, mut member| {
+                let arrival = member.arrival();
+                if key == &link && count_closing_arrival(arrival.role, arrival.close_packet) {
+                    let loan = ClosePacketLoan::from_fields(member.notify().planner);
+                    ReactionLoan::<ClosePacketReaction>::from_fields(loan).fire(());
+                }
+            });
         })
         .unwrap()
         .unwrap();
@@ -335,16 +364,10 @@ fn the_native_send_call_writes_the_planned_ack_and_crypto_in_one_initial() {
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     let packet = protected_initial::initial_packet(&TestLink(link), Role::Server, false);
     let received = driver
-        .operate::<Path, ReceivePacketNeeds<SendClient, Parts, SendChoices>, _, _, _>(
-            &path,
-            |needs| {
-                receive_packet::<SendClient, Parts, SendChoices, _, Here, Here, _>(
-                    needs,
-                    packet,
-                    |_| true,
-                )
-            },
-        )
+        .operate_named()
+        .receive_packet(&path, |mut phases| {
+            receive_packet::<SendClient, Parts, In<0>, In<0>>(&mut phases, packet, |_| true)
+        })
         .unwrap()
         .unwrap()
         .unwrap();
@@ -356,9 +379,15 @@ fn the_native_send_call_writes_the_planned_ack_and_crypto_in_one_initial() {
         }
     ));
     driver
-        .operate::<Root, Mut<Sender>, _, _, _>(&root, |sender| {
-            let _ = sender.write(Bytes::from_static(CRYPTO)).unwrap();
-        })
+        .operate(
+            &root,
+            |ClientRootView {
+                 crypto_sender: sender,
+                 ..
+             }| {
+                let _ = sender.write(Bytes::from_static(CRYPTO)).unwrap();
+            },
+        )
         .unwrap()
         .unwrap();
 
@@ -378,35 +407,35 @@ fn the_native_send_call_writes_the_planned_ack_and_crypto_in_one_initial() {
     assert!(payload[8 + CRYPTO.len()..].iter().all(|&byte| byte == 0));
 
     driver
-        .operate::<Path, Mut<Journals>, _, _, _>(&path, |journals| {
-            let mut records = journals
-                .journals_mut()
-                .get_mut(PacketNumberSpaceKind::Initial)
-                .unwrap()
-                .take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::ZERO));
-            let record = records.next().expect("the Initial is in the sent journal");
-            let [
-                sakuya_wire::parts::Coproduct::Inl(ack),
-                sakuya_wire::parts::Coproduct::Inl(crypto),
-                ..,
-            ] = record.summaries.as_slice()
-            else {
-                panic!("the packet journal starts with v1 frame summaries");
-            };
-            assert_eq!(
-                ack.get::<AckSummary<Duration>, _>()
-                    .map(|summary| summary.largest),
-                Some(PacketNumber::ZERO),
-            );
-            assert_eq!(
-                crypto.get::<CryptoSummary, _>(),
-                Some(&CryptoSummary {
-                    level: CryptoLevel::Initial,
-                    offset: VarInt::ZERO,
-                    len: CRYPTO.len()
-                }),
-            );
-        })
+        .operate(
+            &path,
+            |ClientLogicalPathView {
+                 send_journals: journals,
+                 ..
+             }| {
+                let mut records = journals
+                    .journals_mut()
+                    .get_mut(PacketNumberSpaceKind::Initial)
+                    .unwrap()
+                    .take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::ZERO));
+                let record = records.next().expect("the Initial is in the sent journal");
+                let [Sum1::V0(ack), Sum1::V0(crypto), ..] = record.summaries.as_slice() else {
+                    panic!("the packet journal starts with v1 frame summaries");
+                };
+                assert_eq!(
+                    get::<AckSummary<Duration>, _, _>(ack).map(|summary| summary.largest),
+                    Some(PacketNumber::ZERO),
+                );
+                assert_eq!(
+                    get::<CryptoSummary, _, _>(crypto),
+                    Some(&CryptoSummary {
+                        level: CryptoLevel::Initial,
+                        offset: VarInt::ZERO,
+                        len: CRYPTO.len()
+                    }),
+                );
+            },
+        )
         .unwrap()
         .unwrap();
 }
@@ -416,14 +445,6 @@ fn sending_the_first_handshake_packet_retires_initial_state() {
     let (mut driver, _) = client_sender();
     let root = KeyAddress::<Root, Root>::here();
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
-    type Install = Mut<HandshakeKeys<RingBackend>>;
-    type Configure = Plus<HList![Mut<Sender>, Install, Cap<SendKeysChanged>]>;
-    type Observe = HList![
-        Ref<InitialKeys<RingBackend>>,
-        Ref<HandshakeKeys<RingBackend>>,
-        Ref<Sender>,
-    ];
-
     let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
     let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
     let keys = LevelKeys {
@@ -431,26 +452,32 @@ fn sending_the_first_handshake_packet_retires_initial_state() {
         receive: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &receive),
     };
     driver
-        .operate::<Root, Configure, _, _, _>(&root, |mut needs| {
-            {
-                let sender = needs.take::<Mut<Sender>, _>();
+        .run_scoped::<Root, HandshakePhases, _>(&root, |mut phases| {
+            phases.with_crypto_output(|sender| {
                 let _ = sender.write(Bytes::from_static(b"initial")).unwrap();
                 sender.move_output_to(CryptoLevel::Handshake);
                 let _ = sender.write(Bytes::from_static(b"handshake")).unwrap();
                 assert!(sender.has_unsent(CryptoLevel::Initial));
                 assert!(sender.has_unsent(CryptoLevel::Handshake));
-            }
-            let _ = needs.take::<Install, _>().install(keys);
-            needs.take::<Cap<SendKeysChanged>, _>().fire(());
+            });
+            phases.with_handshake_keys(|fields| {
+                let _ = fields.keys.install(keys);
+            });
+            phases.notify_send_keys();
         })
         .unwrap()
         .unwrap();
 
     let inspect = |driver: &mut Driver<SendChoices>| {
         driver
-            .operate::<Root, Observe, _, _, _>(
+            .operate(
                 &root,
-                |frunk_core::hlist_pat![initial, handshake, sender]| {
+                |ClientRootView {
+                     initial_keys: initial,
+                     handshake_keys: handshake,
+                     crypto_sender: sender,
+                     ..
+                 }| {
                     (
                         matches!(initial, InitialKeys::Discarded),
                         handshake.send().is_some(),
@@ -464,13 +491,19 @@ fn sending_the_first_handshake_packet_retires_initial_state() {
     };
     let spaces = |driver: &mut Driver<SendChoices>| {
         driver
-            .operate::<Path, Ref<PacketNumbers>, _, _, _>(&path, |numbers| {
-                [
-                    PacketNumberSpaceKind::Initial,
-                    PacketNumberSpaceKind::Handshake,
-                ]
-                .map(|space| numbers.0.get(space).is_some())
-            })
+            .operate(
+                &path,
+                |ClientLogicalPathView {
+                     packet_numbers: numbers,
+                     ..
+                 }| {
+                    [
+                        PacketNumberSpaceKind::Initial,
+                        PacketNumberSpaceKind::Handshake,
+                    ]
+                    .map(|space| numbers.0.get(space).is_some())
+                },
+            )
             .unwrap()
             .unwrap()
     };
@@ -502,21 +535,26 @@ fn a_ceiling_change_closes_a_connection_without_a_viable_path() {
     common::report_link_ceiling_changed(&link);
     assert!(outer.poll(&mut driver).is_pending());
 
-    type Reason = CloseReasonRecord<CloseCauseOf<SendClient, Parts>>;
     let root = KeyAddress::<Root, Root>::here();
     assert_eq!(
-        driver.operate::<Root, Ref<Reason>, _, _, _>(&root, |record| {
-            let Some(CloseReason::Local(cause)) = record.reason() else {
-                return false;
-            };
-            let LocalCloseCause::Connection(error) = &**cause else {
-                return false;
-            };
-            matches!(
-                CoproductSelector::<_, Here>::get(&error.0),
-                Some(ConnectionError::NoViablePath)
-            )
-        }),
+        driver.operate(
+            &root,
+            |ClientRootView {
+                 close_reason: record,
+                 ..
+             }| {
+                let Some(CloseReason::Local(cause)) = record.reason() else {
+                    return false;
+                };
+                let LocalCloseCause::Connection(error) = &**cause else {
+                    return false;
+                };
+                matches!(
+                    get::<_, In<0>, _>(&error.0),
+                    Some(ConnectionError::NoViablePath)
+                )
+            }
+        ),
         Ok(Some(true)),
     );
     let sent = common::take_sent();

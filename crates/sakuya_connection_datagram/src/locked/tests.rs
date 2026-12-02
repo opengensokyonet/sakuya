@@ -11,10 +11,9 @@ use core::{
 use sakuya_wire_v1::frame::write::InFlightClass;
 use std::{rc::Rc, sync::Barrier};
 
-use frunk_core::indices::Here;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{CNil, Coproduct};
+use sakuya_wire::parts::{In, Sum1, list};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::frame::NoLength;
 
@@ -31,9 +30,8 @@ use sakuya_connection::v1::send_planning::SendStrategyPublisher;
 use sakuya_connection::{
     frame_source::FrameSource,
     send_strategy::{
-        DatagramFillPlan, DatagramLimits, FrameSourceCursor, InHead, LinkPathRoleKind,
-        LinkPathSendPlanner, Observe, PacketOverheads, PlannedDatagram, PlannedPacket,
-        SendStrategy,
+        DatagramFillPlan, DatagramLimits, FrameSourceCursor, LinkPathRoleKind, LinkPathSendPlanner,
+        Observe, PacketOverheads, PlannedDatagram, PlannedPacket, SendStrategy,
         ranked::{
             CellIntentTicket, RankedLinkPathSendPlanner, RankedSendIntake, RankedSendPublisher,
             RankedSendStrategy,
@@ -127,7 +125,7 @@ fn queues_with<E: SharedEvents + Clone + 'static>(
     events: E,
 ) -> (QueuesOf<E>, Core, HandleOf<E>)
 where
-    E::PartEvents: PartEventSum<DatagramEvent, Here>,
+    E::PartEvents: PartEventSum<DatagramEvent, In<0>>,
 {
     let mut core = Core::new();
     let _ = core.send_keys_available(sakuya_wire_v1::encryption_level::EncryptionLevel::OneRtt);
@@ -136,8 +134,8 @@ where
             peer: MaxDatagramFrameSize::new(VarInt::from_u32(peer)),
         },
         config,
-        DatagramEventSink::new::<Here>(events),
-        PlacedIntakeHandle::new::<InHead<Here>>(core.intake()),
+        DatagramEventSink::new::<In<0>>(events),
+        PlacedIntakeHandle::new::<(In<0>, In<0>)>(core.intake()),
     );
     let handle = HandleOf {
         queues: lent(&mut queues).handle(),
@@ -453,7 +451,7 @@ fn supply_next(
             before();
             let supplied = item.supply(packet, |intent, open| {
                 lent(queues)
-                    .supply_datagram::<_, _, _, _, InHead<Here>>(
+                    .supply_datagram::<_, _, _, _, (In<0>, In<0>)>(
                         &mut Publisher::default(),
                         intent.key(),
                         open.into_source_class::<InFlightClass>(&()),
@@ -611,7 +609,7 @@ fn an_unfulfilled_datagram_is_published_again_at_once() {
     let packet = OpenPacket::<_, ClassOfSource, NotLast>::new(SummaryWriter::new(1500, &out), &());
     let taken = sakuya_connection::take::TakenPositions::default();
     let mut lineage = sakuya_connection::take::Lineage::new(
-        frunk_core::hlist![
+        list![
             &mut publisher,
             Some(sakuya_connection::take::ComponentMut::new(
                 &mut queues,
@@ -764,16 +762,16 @@ impl SharedEvents for Recording {
     fn stream_data_moved(&self, _: &sakuya_connection::v1::events::StreamDataMoved) {
         panic!("the datagram queues give no events of streams");
     }
-    type PartEvents = Coproduct<DatagramEvent, CNil>;
+    type PartEvents = Sum1<DatagramEvent>;
     fn part_event(&self, event: Self::PartEvents) {
         let recorded = match event {
-            Coproduct::Inl(DatagramEvent::DataMoved { length, from, to }) => {
+            Sum1::V0(DatagramEvent::DataMoved { length, from, to }) => {
                 RecordedDatagram::Moved(length, from, to)
             }
-            Coproduct::Inl(DatagramEvent::Dropped { length, dropped }) => {
+            Sum1::V0(DatagramEvent::Dropped { length, dropped }) => {
                 RecordedDatagram::Dropped(length, dropped)
             }
-            Coproduct::Inr(never) => match never {},
+            Sum1::Next(never) => match never {},
         };
         lock(&self.0).push(recorded);
     }

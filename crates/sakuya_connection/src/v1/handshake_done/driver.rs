@@ -1,12 +1,12 @@
 //! Construct the driver state specific to a client or a server.
 
-use frunk_core::hlist::HNil;
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{Pos, View},
     react::ReactionPoint,
 };
+use nitori_hetero::list::List0;
 
 use crate::{
     kind,
@@ -62,7 +62,7 @@ where
         start: &mut ConnectionStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, HNil, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         Self::take_start(&mut part_start::<Part, T, P>(start).side)
     }
@@ -92,7 +92,7 @@ where
         _: &mut ConnectionStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, HNil, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         Self::NotDue
     }

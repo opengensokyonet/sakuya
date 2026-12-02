@@ -151,7 +151,6 @@ impl StreamResets for ExtensionTestResets {
 
 #[cfg(test)]
 mod tests {
-    use frunk_core::HList;
     use sakuya_stream_sets::resets::{Rfc9000StreamResets, StreamResetsOfParts};
 
     use crate::v1;
@@ -169,6 +168,7 @@ mod tests {
 
     #[test]
     fn version_1_alone_resets_as_rfc_9000() {
-        same_type::<StreamResetsOfParts<HList![v1::Part]>, Rfc9000StreamResets>();
+        same_type::<StreamResetsOfParts<sakuya_wire::parts::List![v1::Part]>, Rfc9000StreamResets>(
+        );
     }
 }

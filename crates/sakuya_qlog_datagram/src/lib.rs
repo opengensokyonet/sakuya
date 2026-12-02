@@ -79,7 +79,7 @@ mod tests {
 
     use sakuya_qlog_v1::{QlogParts, json::object};
     use sakuya_var_int::VarInt;
-    use sakuya_wire::parts::HList;
+    use sakuya_wire::parts::List;
     use sakuya_wire_v1::frame::set::Frames;
 
     use super::*;
@@ -89,11 +89,11 @@ mod tests {
         let mut buf = Vec::new();
         object(&mut buf, |o| {
             o.array("frames", |a| {
-                for run in Frames::new(bytes, PhantomData::<HList![P::Connection]>) {
+                for run in Frames::new(bytes, PhantomData::<List![P::Connection]>) {
                     let Ok(run) = run else {
                         panic!("the test bytes do not read");
                     };
-                    <HList![P] as QlogParts>::write_run(&run, a);
+                    <List![P] as QlogParts>::write_run(&run, a);
                 }
             });
         });
@@ -123,13 +123,13 @@ mod tests {
     #[test]
     fn carried_length() {
         use core::marker::PhantomData;
-        use sakuya_wire::parts::{Coproduct, HList};
+        use sakuya_wire::parts::{List, Sum1};
         use sakuya_wire_v1::frame::set::Frames;
         let bytes = [0x31, 2, 0xaa, 0xbb];
-        let run = Frames::new(&bytes[..], PhantomData::<HList![ConnectionPart]>)
+        let run = Frames::new(&bytes[..], PhantomData::<List![ConnectionPart]>)
             .next()
             .unwrap();
-        let Ok(Coproduct::Inl(run)) = run else {
+        let Ok(Sum1::V0(run)) = run else {
             panic!("the test bytes do not read");
         };
         assert_eq!(
@@ -183,7 +183,7 @@ mod tests {
     /// part of qlog's writer of each part, in the order of the list.
     #[test]
     fn each_part_writes_the_slots_of_its_parameters() {
-        use sakuya_wire::parts::HList;
+        use sakuya_wire::parts::List;
         use sakuya_wire_v1::transport_parameters::{TransportParameters, integer::MaxIdleTimeout};
 
         use sakuya_qlog_v1::QlogParameterSlots;
@@ -198,11 +198,11 @@ mod tests {
             }};
         }
         assert_eq!(
-            written!(HList![V1, Part], HList![V1, ConnectionPart]),
+            written!(List![V1, Part], List![V1, ConnectionPart]),
             r#"{"max_idle_timeout":30000,"max_datagram_frame_size":1200}"#
         );
         assert_eq!(
-            written!(HList![Part, V1], HList![ConnectionPart, V1]),
+            written!(List![Part, V1], List![ConnectionPart, V1]),
             r#"{"max_datagram_frame_size":1200,"max_idle_timeout":30000}"#
         );
     }

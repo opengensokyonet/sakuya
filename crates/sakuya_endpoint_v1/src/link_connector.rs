@@ -27,7 +27,7 @@ use core::{
 
 use sakuya_connection::v1::link_connector::LinkConnector;
 use sakuya_link::Link as _;
-use sakuya_wire::parts::ErrorCoproduct;
+use sakuya_wire::parts::ErrorSum;
 
 use self::sum::{ConnectingBindingSum, DisplayCoproduct};
 use crate::{
@@ -131,7 +131,7 @@ impl<Es: DisplayCoproduct> fmt::Display for EndpointLinkConnectError<Es> {
     }
 }
 
-impl<Es: DisplayCoproduct + ErrorCoproduct + fmt::Debug> Error for EndpointLinkConnectError<Es> {
+impl<Es: DisplayCoproduct + ErrorSum + fmt::Debug> Error for EndpointLinkConnectError<Es> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::NoBinding | Self::UnaddressablePeer => None,
@@ -147,7 +147,7 @@ pub(crate) mod sum {
     use alloc::sync::Arc;
     use core::{fmt, future::Future, net::SocketAddr};
 
-    use frunk_core::coproduct::{CNil, Coproduct};
+    use nitori_hetero::sum::{FullSum, Sum0, for_sum_shapes};
     use sakuya_link::ConnectingLinkBinding;
 
     use super::{EndpointClosedError, EndpointLinkConnectError};
@@ -158,7 +158,7 @@ pub(crate) mod sum {
     };
 
     /// A sum of the shared states of bindings that connect, whose links are
-    /// in the sum `M`: a `Coproduct` of them that ends in `CNil`.
+    /// in the sum `M`.
     pub trait ConnectingBindingSum<M: LinkSum> {
         /// The sum of the members' reasons for taking no link.
         type ConnectError: DisplayCoproduct;
@@ -174,48 +174,70 @@ pub(crate) mod sum {
     }
 
     /// The sum of no binding, which holds nothing.
-    impl<M: LinkSum> ConnectingBindingSum<M> for CNil {
-        type ConnectError = CNil;
+    impl<M: LinkSum> ConnectingBindingSum<M> for Sum0 {
+        type ConnectError = Sum0;
         type Connect =
-            core::future::Pending<Result<EndpointLink<M>, EndpointLinkConnectError<CNil>>>;
+            core::future::Pending<Result<EndpointLink<M>, EndpointLinkConnectError<Sum0>>>;
 
         fn connect_beside(&self, _: &M::Local, _: SocketAddr) -> Self::Connect {
             match *self {}
         }
     }
 
-    /// The sum of a binding type that connects and further ones.
-    impl<M, B, T, Y> ConnectingBindingSum<M> for Coproduct<Arc<BindingShared<B, M, Y>>, T>
-    where
-        M: LinkSum,
-        Y: EndpointSynchronization,
-        B: ConnectingLinkBinding,
-        B::Remote: TryFrom<SocketAddr>,
-        B::ConnectError: fmt::Display,
-        T: ConnectingBindingSum<M>,
-    {
-        type ConnectError = Coproduct<B::ConnectError, T::ConnectError>;
-        type Connect = impl Future<
-            Output = Result<EndpointLink<M>, EndpointLinkConnectError<Self::ConnectError>>,
-        >;
+    macro_rules! binding_connections {
+        (empty $empty:path) => {};
+        (segment $krate:ident::sum::$segment:ident; $rest:ident Next;
+            $(($binding:ident $value:ident $variant:ident))+) => {
+            impl<M, Y, $($binding,)+ $rest> ConnectingBindingSum<M>
+                for $krate::sum::$segment<$(Arc<BindingShared<$binding, M, Y>>,)+ $rest>
+            where
+                M: LinkSum,
+                Y: EndpointSynchronization,
+                $($binding: ConnectingLinkBinding<Remote: TryFrom<SocketAddr>, ConnectError: fmt::Display>,)+
+                $rest: FullSum + ConnectingBindingSum<M, ConnectError: FullSum>,
+            {
+                type ConnectError = $krate::sum::$segment<$($binding::ConnectError,)+ $rest::ConnectError>;
+                type Connect = impl Future<
+                    Output = Result<EndpointLink<M>, EndpointLinkConnectError<Self::ConnectError>>,
+                >;
 
-        fn connect_beside(&self, local: &M::Local, peer: SocketAddr) -> Self::Connect {
-            let connect = match self {
-                Coproduct::Inl(shared) => Coproduct::Inl(connect_member(shared, local, peer)),
-                Coproduct::Inr(rest) => Coproduct::Inr(rest.connect_beside(local, peer)),
-            };
-            async move {
-                match connect {
-                    Coproduct::Inl(connect) => connect
-                        .await
-                        .map_err(|error| error.map_binding(Coproduct::Inl)),
-                    Coproduct::Inr(connect) => connect
-                        .await
-                        .map_err(|error| error.map_binding(Coproduct::Inr)),
+                fn connect_beside(&self, local: &M::Local, peer: SocketAddr) -> Self::Connect {
+                    enum Call<$($binding,)+ $rest> {
+                        $($variant($binding),)+
+                        Tail($rest),
+                    }
+
+                    let connect = match self {
+                        $(Self::$variant(shared) => Call::$variant(connect_member(shared, local, peer)),)+
+                        Self::Next(rest) => Call::Tail(rest.connect_beside(local, peer)),
+                    };
+                    async move {
+                        match connect {
+                            $(Call::$variant(connect) => connect.await.map_err(
+                                |error| error.map_binding($krate::sum::$segment::$variant)
+                            ),)+
+                            Call::Tail(connect) => connect.await.map_err(
+                                |error| error.map_binding($krate::sum::$segment::Next)
+                            ),
+                        }
+                    }
                 }
             }
-        }
+
+            impl<$($binding: fmt::Display,)+ $rest: FullSum + DisplayCoproduct>
+                DisplayCoproduct for $krate::sum::$segment<$($binding,)+ $rest>
+            {
+                fn fmt_member(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                    match self {
+                        $(Self::$variant(reason) => fmt::Display::fmt(reason, f),)+
+                        Self::Next(rest) => rest.fmt_member(f),
+                    }
+                }
+            }
+        };
     }
+
+    for_sum_shapes!(binding_connections);
 
     /// The taking of a link from `local` to `peer` on the binding of
     /// `shared`.
@@ -252,25 +274,15 @@ pub(crate) mod sum {
         }
     }
 
-    /// A sum of reasons that show: a `Coproduct` of them that ends in
-    /// `CNil`.
+    /// A sum of reasons that can each be displayed.
     pub trait DisplayCoproduct {
         /// Shows the reason this sum holds, as it shows.
         fn fmt_member(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result;
     }
 
-    impl DisplayCoproduct for CNil {
+    impl DisplayCoproduct for Sum0 {
         fn fmt_member(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
             match *self {}
-        }
-    }
-
-    impl<H: fmt::Display, T: DisplayCoproduct> DisplayCoproduct for Coproduct<H, T> {
-        fn fmt_member(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            match self {
-                Self::Inl(reason) => fmt::Display::fmt(reason, f),
-                Self::Inr(rest) => rest.fmt_member(f),
-            }
         }
     }
 }

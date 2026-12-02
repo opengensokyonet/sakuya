@@ -201,7 +201,7 @@ mod tests {
     use crate::frame::tests::ReadOneFrame as _;
     use crate::frame::{Frame, tests::assert_round_trip};
     use sakuya_var_int::VarIntWidth;
-    use sakuya_wire::parts::{Coproduct, PartsError};
+    use sakuya_wire::parts::{PartsError, Sum1};
 
     #[test]
     fn round_trips() {
@@ -233,7 +233,7 @@ mod tests {
         assert!(matches!(
             input.read_one_frame(),
             Err(ReadFrameError::Fields {
-                source: PartsError(Coproduct::Inl(ReadFieldsError::NewToken {
+                source: PartsError(Sum1::V0(ReadFieldsError::NewToken {
                     source: ReadNewTokenFrameError::Empty {
                         source: EmptyTokenError
                     },

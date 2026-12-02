@@ -36,7 +36,7 @@ use sakuya_stream_v1::{
     send_buffer::{SendMarker, StreamSendBuffer},
     stream_id_ledger::ReceivingPartFrameType,
 };
-use sakuya_wire::parts::{HCons, HNil};
+use sakuya_wire::parts::{FullList, for_list_shapes};
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode, frame::reset_stream::ResetStreamFrame,
     stream_id::StreamId,
@@ -274,21 +274,31 @@ pub trait StreamResetsPart {
 
 /// The reset kind of a list of parts: RFC 9000's, as each part of the list
 /// changes it, the last part first ([`StreamResetsPart`]).
-///
-/// It is implemented for `HNil` and for `HCons<P, Ps>` of a part `P` and a
-/// list of parts `Ps`.
 pub trait StreamResetsOf {
     /// The reset kind.
     type StreamResets: StreamResets;
 }
 
-impl StreamResetsOf for HNil {
-    type StreamResets = Rfc9000StreamResets;
+macro_rules! stream_resets_of {
+    (empty $list:path) => {
+        impl StreamResetsOf for $list {
+            type StreamResets = Rfc9000StreamResets;
+        }
+    };
+    (segment $root:tt::list::$list:ident; $rest:ident $tail:ident; $(($item:ident $value:ident))+) => {
+        impl<$($item: StreamResetsPart,)+ $rest: FullList + StreamResetsOf> StreamResetsOf
+            for $root::list::$list<$($item,)+ $rest>
+        {
+            type StreamResets = stream_resets_of!(@fold $rest::StreamResets; $($item),+);
+        }
+    };
+    (@fold $rest:ty;) => { $rest };
+    (@fold $rest:ty; $head:ident $(, $item:ident)*) => {
+        $head::Fold<stream_resets_of!(@fold $rest; $($item),*)>
+    };
 }
 
-impl<P: StreamResetsPart, Ps: StreamResetsOf> StreamResetsOf for HCons<P, Ps> {
-    type StreamResets = P::Fold<Ps::StreamResets>;
-}
+for_list_shapes!(stream_resets_of);
 
 /// The reset kind of the list of parts `L`.
 pub type StreamResetsOfParts<L> = <L as StreamResetsOf>::StreamResets;

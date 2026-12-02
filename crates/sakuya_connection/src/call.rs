@@ -13,7 +13,7 @@ use core::{marker::PhantomData, ops::ControlFlow, pin::Pin, task::Context};
 use std::task::Poll;
 
 use nitori_call::{LentCall, LentSlot, Operation, ReceiverFamily, Start};
-use sakuya_wire::parts::{HCons, HNil};
+use nitori_hetero::list::{FullList, List, List0, for_list_shapes};
 
 use crate::{
     clock::ConnectionChoices,
@@ -184,7 +184,7 @@ where
         cx: &mut Context<'_>,
     ) -> Result<CallStep<RequestOf<T, L>>, NodeLoan<'v, T, L, Lv, B>>;
 }
-impl<T: ConnectionChoices, L, Lv: LayerLineage, B: CallBundle> PollAt<T, L, Lv, B> for HNil
+impl<T: ConnectionChoices, L, Lv: LayerLineage, B: CallBundle> PollAt<T, L, Lv, B> for List0
 where
     for<'v> L: LineageLists<'v, T>,
 {
@@ -199,51 +199,14 @@ where
         Err(loan)
     }
 }
-impl<T, L, Lv, B, X, Xs> PollAt<T, L, Lv, B> for HCons<CallSlot<X>, Xs>
-where
-    T: ConnectionChoices,
-    for<'v> L: LineageLists<'v, T>,
-    Lv: LayerLineage,
-    B: CallBundle,
-    X: NodeCall<T, L, Lv, B>,
-    Xs: PollAt<T, L, Lv, B> + CallCount,
-{
-    #[inline(always)]
-    fn try_poll<'v>(
-        &mut self,
-        r: usize,
-        after: usize,
-        loan: NodeLoan<'v, T, L, Lv, B>,
-        cx: &mut Context<'_>,
-    ) -> Result<CallStep<RequestOf<T, L>>, NodeLoan<'v, T, L, Lv, B>> {
-        if r != Xs::COUNT + after {
-            return self.tail.try_poll(r, after, loan, cx);
-        }
-        let Some(call) = self.head.call.as_mut() else {
-            return Ok(CallStep::Finished);
-        };
-        if X::no_longer_needed(&loan.lineage) {
-            self.head.call = None;
-            return Ok(CallStep::Finished);
-        }
-        let step = call.as_mut().poll_lent(loan, cx);
-        if let CallStep::Finished = step {
-            self.head.call = None;
-        }
-        Ok(step)
-    }
-}
-
 /// The number of calls in a list of call slots.
 pub trait CallCount {
     /// How many.
     const COUNT: usize;
 }
-impl CallCount for HNil {
+
+impl CallCount for List0 {
     const COUNT: usize = 0;
-}
-impl<X, Xs: CallCount> CallCount for HCons<CallSlot<X>, Xs> {
-    const COUNT: usize = 1 + Xs::COUNT;
 }
 
 /// Starting a part's calls in a new node of the layer `Lv`.
@@ -260,44 +223,8 @@ where
     /// What each call subscribes to, in order.
     fn subscribes(out: &mut Vec<EventSubscriptions>);
 }
-impl<T: ConnectionChoices, L, Lv: LayerLineage> PartCalls<T, L, Lv, HNil> for HNil
-where
-    for<'v> L: LineageLists<'v, T>,
-{
-    type Calls<B: CallBundle> = HNil;
-    const LEN: usize = 0;
-    fn start_all<B: CallBundle>(_: &mut ArgsOf<T, L, Lv>) -> HNil {
-        HNil
-    }
-    fn subscribes(_: &mut Vec<EventSubscriptions>) {}
-}
-impl<T: ConnectionChoices, L, Lv: LayerLineage, K, Ks, H, Hs> PartCalls<T, L, Lv, HCons<H, Hs>>
-    for HCons<K, Ks>
-where
-    for<'v> L: LineageLists<'v, T>,
-    K: CallKind<T, L, Lv, H>,
-    Ks: PartCalls<T, L, Lv, Hs>,
-{
-    type Calls<B: CallBundle> = HCons<CallSlot<K::Call<B>>, Ks::Calls<B>>;
-    const LEN: usize = 1 + Ks::LEN;
-    fn start_all<B: CallBundle>(args: &mut ArgsOf<T, L, Lv>) -> Self::Calls<B> {
-        HCons {
-            head: CallSlot {
-                call: Some(Box::pin(K::start::<B>(args))),
-            },
-            tail: Ks::start_all::<B>(args),
-        }
-    }
-    fn subscribes(out: &mut Vec<EventSubscriptions>) {
-        let mut subscriptions = EventSubscriptions::default();
-        K::subscribes(&mut subscriptions);
-        out.push(subscriptions);
-        Ks::subscribes(out);
-    }
-}
 
-/// The calls of a node of the layer `Lv`: every part's, in the order of the
-/// list.
+/// The calls of a node of the layer `Lv`: every part's, in the order of the list.
 pub trait NodeCalls<T: ConnectionChoices, L, Lv: LayerLineage, Hss>
 where
     for<'v> L: LineageLists<'v, T>,
@@ -318,19 +245,88 @@ where
         cx: &mut Context<'_>,
     ) -> CallStep<RequestOf<T, L>>;
 }
-impl<T: ConnectionChoices, L, Lv: LayerLineage> NodeCalls<T, L, Lv, HNil> for HNil
+
+/// The storage for a tail of a part's call table. Its segments stay full.
+#[doc(hidden)]
+pub trait FullPartCalls<T: ConnectionChoices, L, Lv: LayerLineage, Hs>:
+    PartCalls<T, L, Lv, Hs>
 where
     for<'v> L: LineageLists<'v, T>,
 {
-    type Calls<B: CallBundle> = HNil;
+    type FullCalls<B: CallBundle>: FullList + PollAt<T, L, Lv, B> + CallCount;
+    fn start_full<B: CallBundle>(args: &mut ArgsOf<T, L, Lv>) -> Self::FullCalls<B>;
+}
+
+impl<T: ConnectionChoices, L, Lv: LayerLineage> FullPartCalls<T, L, Lv, List0> for List0
+where
+    for<'v> L: LineageLists<'v, T>,
+{
+    type FullCalls<B: CallBundle> = List0;
+    fn start_full<B: CallBundle>(_: &mut ArgsOf<T, L, Lv>) -> List0 {
+        List0
+    }
+}
+
+/// The storage for a tail of a node's call table. Its segments stay full.
+#[doc(hidden)]
+pub trait FullNodeCalls<T: ConnectionChoices, L, Lv: LayerLineage, Hss>:
+    NodeCalls<T, L, Lv, Hss>
+where
+    for<'v> L: LineageLists<'v, T>,
+{
+    type FullCalls<B: CallBundle>: FullList;
+    fn start_full<B: CallBundle>(args: &mut ArgsOf<T, L, Lv>) -> Self::FullCalls<B>;
+    fn poll_full<'v, B: CallBundle>(
+        calls: &mut Self::FullCalls<B>,
+        r: usize,
+        loan: NodeLoan<'v, T, L, Lv, B>,
+        cx: &mut Context<'_>,
+    ) -> CallStep<RequestOf<T, L>>;
+}
+
+impl<T: ConnectionChoices, L, Lv: LayerLineage> FullNodeCalls<T, L, Lv, List0> for List0
+where
+    for<'v> L: LineageLists<'v, T>,
+{
+    type FullCalls<B: CallBundle> = List0;
+    fn start_full<B: CallBundle>(_: &mut ArgsOf<T, L, Lv>) -> List0 {
+        List0
+    }
+    fn poll_full<'v, B: CallBundle>(
+        calls: &mut List0,
+        r: usize,
+        loan: NodeLoan<'v, T, L, Lv, B>,
+        cx: &mut Context<'_>,
+    ) -> CallStep<RequestOf<T, L>> {
+        Self::poll_from_end(calls, r, loan, cx)
+    }
+}
+
+impl<T: ConnectionChoices, L, Lv: LayerLineage> PartCalls<T, L, Lv, List0> for List0
+where
+    for<'v> L: LineageLists<'v, T>,
+{
+    type Calls<B: CallBundle> = List0;
     const LEN: usize = 0;
-    fn start_all<B: CallBundle>(_: &mut ArgsOf<T, L, Lv>) -> HNil {
-        HNil
+    fn start_all<B: CallBundle>(_: &mut ArgsOf<T, L, Lv>) -> List0 {
+        List0
+    }
+    fn subscribes(_: &mut Vec<EventSubscriptions>) {}
+}
+
+impl<T: ConnectionChoices, L, Lv: LayerLineage> NodeCalls<T, L, Lv, List0> for List0
+where
+    for<'v> L: LineageLists<'v, T>,
+{
+    type Calls<B: CallBundle> = List0;
+    const LEN: usize = 0;
+    fn start_all<B: CallBundle>(_: &mut ArgsOf<T, L, Lv>) -> List0 {
+        List0
     }
     fn subscribes(_: &mut Vec<EventSubscriptions>) {}
     #[inline(always)]
     fn poll_from_end<'v, B: CallBundle>(
-        _: &mut HNil,
+        _: &mut List0,
         _: usize,
         _: NodeLoan<'v, T, L, Lv, B>,
         _: &mut Context<'_>,
@@ -338,40 +334,186 @@ where
         unreachable!("a position beyond the node's calls")
     }
 }
-impl<T: ConnectionChoices, L, Lv: LayerLineage, P, Ps, Hs, Hss> NodeCalls<T, L, Lv, HCons<Hs, Hss>>
-    for HCons<P, Ps>
-where
-    for<'v> L: LineageLists<'v, T>,
-    P: LayerShare<T, L, Lv>,
-    P::Calls: PartCalls<T, L, Lv, Hs>,
-    Ps: NodeCalls<T, L, Lv, Hss>,
-{
-    type Calls<B: CallBundle> =
-        HCons<<P::Calls as PartCalls<T, L, Lv, Hs>>::Calls<B>, Ps::Calls<B>>;
-    const LEN: usize = <P::Calls as PartCalls<T, L, Lv, Hs>>::LEN + Ps::LEN;
-    fn start_all<B: CallBundle>(args: &mut ArgsOf<T, L, Lv>) -> Self::Calls<B> {
-        HCons {
-            head: <P::Calls as PartCalls<T, L, Lv, Hs>>::start_all::<B>(args),
-            tail: Ps::start_all::<B>(args),
+
+macro_rules! call_tables {
+    (empty $empty:path) => {};
+    (segment $krate:ident::list::$shape:ident; $rest:ident $tail:ident; $($slots:tt)+) => {
+        call_tables!(@positions $krate $shape $rest $tail [Pa Pb Pc Pd Pe Pf Pg] []; $($slots)+);
+    };
+    (@positions $krate:ident $shape:ident $rest:ident $tail:ident
+        [$pos:ident $($positions:ident)*] [$($mapped:tt)*]; ($slot:ident $value:ident) $($slots:tt)*
+    ) => {
+        call_tables!(@positions $krate $shape $rest $tail
+            [$($positions)*] [$($mapped)* ($slot $value $pos)]; $($slots)*);
+    };
+    (@positions $krate:ident $shape:ident $rest:ident $tail:ident
+        [$($positions:ident)*] [$(($slot:ident $value:ident $pos:ident))+];
+    ) => {
+        impl<$($slot,)+ $rest: FullList + CallCount> CallCount
+            for $krate::list::$shape<$(CallSlot<$slot>,)+ $rest>
+        {
+            const COUNT: usize = Self::LEN;
         }
-    }
-    fn subscribes(out: &mut Vec<EventSubscriptions>) {
-        <P::Calls as PartCalls<T, L, Lv, Hs>>::subscribes(out);
-        Ps::subscribes(out);
-    }
-    #[inline(always)]
-    fn poll_from_end<'v, B: CallBundle>(
-        calls: &mut Self::Calls<B>,
-        r: usize,
-        loan: NodeLoan<'v, T, L, Lv, B>,
-        cx: &mut Context<'_>,
-    ) -> CallStep<RequestOf<T, L>> {
-        match calls.head.try_poll(r, Ps::LEN, loan, cx) {
-            Ok(step) => step,
-            Err(loan) => Ps::poll_from_end::<B>(&mut calls.tail, r, loan, cx),
+
+        impl<T, L, Lv, Bundle, $($slot,)+ $rest> PollAt<T, L, Lv, Bundle>
+            for $krate::list::$shape<$(CallSlot<$slot>,)+ $rest>
+        where
+            T: ConnectionChoices,
+            for<'v> L: LineageLists<'v, T>,
+            Lv: LayerLineage,
+            Bundle: CallBundle,
+            $($slot: NodeCall<T, L, Lv, Bundle>,)+
+            $rest: FullList + PollAt<T, L, Lv, Bundle> + CallCount,
+        {
+            #[inline(always)]
+            fn try_poll<'v>(
+                &mut self,
+                r: usize,
+                after: usize,
+                loan: NodeLoan<'v, T, L, Lv, Bundle>,
+                cx: &mut Context<'_>,
+            ) -> Result<CallStep<RequestOf<T, L>>, NodeLoan<'v, T, L, Lv, Bundle>> {
+                let Self($($value,)+ $tail) = self;
+                let mut position = Self::COUNT + after;
+                $(
+                    position -= 1;
+                    if r == position {
+                        let Some(call) = $value.call.as_mut() else {
+                            return Ok(CallStep::Finished);
+                        };
+                        if $slot::no_longer_needed(&loan.lineage) {
+                            $value.call = None;
+                            return Ok(CallStep::Finished);
+                        }
+                        let step = call.as_mut().poll_lent(loan, cx);
+                        if let CallStep::Finished = step {
+                            $value.call = None;
+                        }
+                        return Ok(step);
+                    }
+                )+
+                $tail.try_poll(r, after, loan, cx)
+            }
         }
-    }
+
+        impl<T: ConnectionChoices, L, Lv: LayerLineage, $($slot, $pos,)+ $rest, TailPositions>
+            PartCalls<T, L, Lv, $krate::list::$shape<$($pos,)+ TailPositions>>
+            for $krate::list::$shape<$($slot,)+ $rest>
+        where
+            for<'v> L: LineageLists<'v, T>,
+            $($slot: CallKind<T, L, Lv, $pos>,)+
+            $rest: FullList + FullPartCalls<T, L, Lv, TailPositions>,
+            TailPositions: FullList,
+        {
+            type Calls<Bundle: CallBundle> =
+                $krate::list::$shape<$(CallSlot<$slot::Call<Bundle>>,)+ $rest::FullCalls<Bundle>>;
+            const LEN: usize = <Self as List>::LEN;
+            fn start_all<Bundle: CallBundle>(args: &mut ArgsOf<T, L, Lv>) -> Self::Calls<Bundle> {
+                $krate::list::$shape(
+                    $(CallSlot { call: Some(Box::pin($slot::start::<Bundle>(args))) },)+
+                    $rest::start_full::<Bundle>(args),
+                )
+            }
+            fn subscribes(out: &mut Vec<EventSubscriptions>) {
+                $(
+                    let mut subscriptions = EventSubscriptions::default();
+                    $slot::subscribes(&mut subscriptions);
+                    out.push(subscriptions);
+                )+
+                $rest::subscribes(out);
+            }
+        }
+
+        impl<T: ConnectionChoices, L, Lv: LayerLineage, $($slot, $pos,)+ $rest, TailPositions>
+            NodeCalls<T, L, Lv, $krate::list::$shape<$($pos,)+ TailPositions>>
+            for $krate::list::$shape<$($slot,)+ $rest>
+        where
+            for<'v> L: LineageLists<'v, T>,
+            $($slot: LayerShare<T, L, Lv>, $slot::Calls: PartCalls<T, L, Lv, $pos>,)+
+            $rest: FullList + FullNodeCalls<T, L, Lv, TailPositions>,
+            TailPositions: FullList,
+        {
+            type Calls<Bundle: CallBundle> = $krate::list::$shape<
+                $(<$slot::Calls as PartCalls<T, L, Lv, $pos>>::Calls<Bundle>,)+
+                $rest::FullCalls<Bundle>,
+            >;
+            const LEN: usize =
+                <$rest as NodeCalls<T, L, Lv, TailPositions>>::LEN $(+ <$slot::Calls as PartCalls<T, L, Lv, $pos>>::LEN)+;
+            fn start_all<Bundle: CallBundle>(args: &mut ArgsOf<T, L, Lv>) -> Self::Calls<Bundle> {
+                $krate::list::$shape(
+                    $(<$slot::Calls as PartCalls<T, L, Lv, $pos>>::start_all::<Bundle>(args),)+
+                    $rest::start_full::<Bundle>(args),
+                )
+            }
+            fn subscribes(out: &mut Vec<EventSubscriptions>) {
+                $(<$slot::Calls as PartCalls<T, L, Lv, $pos>>::subscribes(out);)+
+                $rest::subscribes(out);
+            }
+            #[inline(always)]
+            fn poll_from_end<'v, Bundle: CallBundle>(
+                calls: &mut Self::Calls<Bundle>,
+                r: usize,
+                loan: NodeLoan<'v, T, L, Lv, Bundle>,
+                cx: &mut Context<'_>,
+            ) -> CallStep<RequestOf<T, L>> {
+                let $krate::list::$shape($($value,)+ $tail) = calls;
+                let mut after = <Self as NodeCalls<T, L, Lv, $krate::list::$shape<$($pos,)+ TailPositions>>>::LEN;
+                $(
+                    after -= <$slot::Calls as PartCalls<T, L, Lv, $pos>>::LEN;
+                    let loan = match $value.try_poll(r, after, loan, cx) {
+                        Ok(step) => return step,
+                        Err(loan) => loan,
+                    };
+                )+
+                $rest::poll_full($tail, r, loan, cx)
+            }
+        }
+
+        call_tables!(@full $krate $shape $rest [$(($slot $pos))+]);
+    };
+    (@full $krate:ident List7 $rest:ident [$(($slot:ident $pos:ident))+]) => {
+        impl<T: ConnectionChoices, L, Lv: LayerLineage, $($slot, $pos,)+ $rest, TailPositions>
+            FullPartCalls<T, L, Lv, $krate::list::List7<$($pos,)+ TailPositions>>
+            for $krate::list::List7<$($slot,)+ $rest>
+        where
+            for<'v> L: LineageLists<'v, T>,
+            $($slot: CallKind<T, L, Lv, $pos>,)+
+            $rest: FullList + FullPartCalls<T, L, Lv, TailPositions>,
+            TailPositions: FullList,
+        {
+            type FullCalls<Bundle: CallBundle> = Self::Calls<Bundle>;
+            fn start_full<Bundle: CallBundle>(args: &mut ArgsOf<T, L, Lv>) -> Self::FullCalls<Bundle> {
+                Self::start_all::<Bundle>(args)
+            }
+        }
+
+        impl<T: ConnectionChoices, L, Lv: LayerLineage, $($slot, $pos,)+ $rest, TailPositions>
+            FullNodeCalls<T, L, Lv, $krate::list::List7<$($pos,)+ TailPositions>>
+            for $krate::list::List7<$($slot,)+ $rest>
+        where
+            for<'v> L: LineageLists<'v, T>,
+            $($slot: LayerShare<T, L, Lv>, $slot::Calls: PartCalls<T, L, Lv, $pos>,)+
+            $rest: FullList + FullNodeCalls<T, L, Lv, TailPositions>,
+            TailPositions: FullList,
+        {
+            type FullCalls<Bundle: CallBundle> = Self::Calls<Bundle>;
+            fn start_full<Bundle: CallBundle>(args: &mut ArgsOf<T, L, Lv>) -> Self::FullCalls<Bundle> {
+                Self::start_all::<Bundle>(args)
+            }
+            fn poll_full<'v, Bundle: CallBundle>(
+                calls: &mut Self::FullCalls<Bundle>,
+                r: usize,
+                loan: NodeLoan<'v, T, L, Lv, Bundle>,
+                cx: &mut Context<'_>,
+            ) -> CallStep<RequestOf<T, L>> {
+                Self::poll_from_end(calls, r, loan, cx)
+            }
+        }
+    };
+    (@full $krate:ident $shape:ident $rest:ident [$($slots:tt)*]) => {};
 }
+
+for_list_shapes!(call_tables);
 
 /// What the calls of each layer infer their takes by, as one type with a
 /// member for each layer.

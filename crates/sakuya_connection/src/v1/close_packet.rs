@@ -52,7 +52,8 @@ use sakuya_wire_v1::frame::write::AckOnlyClass;
 use std::sync::Arc;
 
 use bytes::{Bytes, BytesMut};
-use frunk_core::hlist_pat;
+use nitori_hetero::list::Lookup;
+use nitori_hetero::list::{List, list_pat};
 use sakuya_link::{EcnMarking, Link as _};
 use sakuya_packet_protection_v1::backend::CryptoBackend;
 use sakuya_recovery_v1::{
@@ -61,7 +62,6 @@ use sakuya_recovery_v1::{
 };
 use sakuya_stream_v1::connection::{CloseReason, ImmediateClose, TransportImmediateClose};
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
-use sakuya_wire::parts::{HList, Selector};
 use sakuya_wire_v1::{connection_id::ConnectionId, parameters::ParametersOf};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -587,7 +587,7 @@ where
 
 /// What sealing takes out of the link path's lineage first, which nothing
 /// reads: the connection's close policy and the count of the AEAD's usage.
-type SealTakes<T> = HList![
+type SealTakes<T> = List![
     ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>,
     AeadUsage,
 ];
@@ -597,7 +597,7 @@ type SealTakes<T> = HList![
 /// handshake is confirmed, the data only this side has, which gives the
 /// token of its Initial packets, and the state the connection handle
 /// reads, which tells whether the application took the early layer.
-type SealReads<T, L> = HList![
+type SealReads<T, L> = List![
     InitialKeys<<T as StateMakerChoices>::Crypto>,
     HandshakeKeys<<T as StateMakerChoices>::Crypto>,
     OwnZeroRttKeysOf<T>,
@@ -612,7 +612,7 @@ type SealReads<T, L> = HList![
 /// What a sealed close packet takes then: itself, and the connection IDs
 /// and the registrar of the link path's reset tokens, which learn of the
 /// connection ID's use.
-type SealedTakes<T> = HList![
+type SealedTakes<T> = List![
     ClosePacket,
     ConnectionIdsOf<T>,
     LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
@@ -646,7 +646,7 @@ where
         + ConnectionErrorsOf,
     ConnectionErrorOf<L>: TransportClose,
     ImmediateClosePolicyOf<T>: ImmediateClosePolicy<CloseCauseOf<T, L>>,
-    TransportParameterSlots<L>: Selector<Option<MaxUdpPayloadSize>, Ipp>,
+    TransportParameterSlots<L>: Lookup<Option<MaxUdpPayloadSize>, Ipp>,
     SendTypes<T, L>: HostSendStrategyTypes,
     for<'v, 's> <L as LineageLists<'v, T>>::LinkPath:
         Reborrow<'s, Out = <L as LineageLists<'s, T>>::LinkPath>,
@@ -726,7 +726,7 @@ where
                 *slot = (*slot).max(number);
             }
         });
-        let frunk_core::hlist_pat![link_clone, facts, amplification, peer] =
+        let nitori_hetero::list::list_pat![link_clone, facts, amplification, peer] =
             lineage.read_each::<DatagramLimitsReads<T, L>, Il>();
         let max_len = datagram_limits(
             link_clone.0.max_datagram_size().ok(),
@@ -760,10 +760,10 @@ where
             events: PhantomData,
         };
         let sealed = {
-            let (hlist_pat![mut policy, mut usage], rest) =
+            let (list_pat![mut policy, mut usage], rest) =
                 Take::<SealTakes<T>, It>::take(lineage.reborrow());
             let (
-                hlist_pat![
+                list_pat![
                     initial,
                     handshake,
                     zero_rtt,
@@ -825,7 +825,7 @@ where
             }
         }
 
-        let (hlist_pat![mut packet, mut ids, mut registrar], mut rest) =
+        let (list_pat![mut packet, mut ids, mut registrar], mut rest) =
             Take::<SealedTakes<T>, Is>::take(lineage);
         let chosen = DatagramConnectionId::<_, _, _, InstantOf<T>>::choose_first(
             ids.destination(),

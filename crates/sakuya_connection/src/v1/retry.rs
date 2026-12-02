@@ -24,7 +24,7 @@
 use core::{ops::Range, time::Duration};
 
 use bytes::Bytes;
-use frunk_core::hlist_pat;
+use nitori_hetero::list::list_pat;
 use sakuya_packet_protection_v1::{
     backend::CryptoBackend,
     initial::{INITIAL_AEAD, InitialSecrets},
@@ -69,7 +69,7 @@ use crate::{
     share::{FlatMut, LineageLists, LineagePartList, NodeData},
     take::{GetAt, TakeEach},
 };
-use sakuya_wire::parts::HList;
+use nitori_hetero::list::List;
 
 /// A valid Retry, as the client's [`ClientRetryPolicy`] sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -255,7 +255,7 @@ pub fn retry_initial_keys<B: CryptoBackend>(backend: &B, source: &ConnectionId) 
 /// What starting over the recovery state takes from a link path's
 /// recovery layer, with the loss detection states of the controller's `S`
 /// and `Ls`.
-pub(super) type RestartRecoveryTakes<T, L, S, Ls> = HList![
+pub(super) type RestartRecoveryTakes<T, L, S, Ls> = List![
     RttOf<T, L>,
     CongestionPartOf<T, L>,
     PmtuOf<T, L>,
@@ -313,7 +313,7 @@ where
         + LineageFeedback<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![LinkClone<T::Link>], Il>,
+        TakeEach<'s, List![LinkClone<T::Link>], Il>,
     for<'x> NodeData<T, L, layer::Recovery>: FlatMut<'x>,
     for<'x> <NodeData<T, L, layer::Recovery> as FlatMut<'x>>::Out:
         TakeEach<'x, RestartRecoveryTakes<T, L, S, Ls>, Ik>,
@@ -355,7 +355,7 @@ where
     if !go_on(lineage, initial_rtt) {
         return false;
     }
-    let Some(hlist_pat![clone]) = others.link_entry::<HList![LinkClone<T::Link>], Il>(link) else {
+    let Some(list_pat![clone]) = others.link_entry::<List![LinkClone<T::Link>], Il>(link) else {
         return true;
     };
     let clone = clone.0.clone();
@@ -363,7 +363,7 @@ where
     let restarted = others.with_recovery_at::<RestartRecoveryTakes<T, L, S, Ls>, Ik, _>(
         &path,
         link,
-        |hlist_pat![
+        |list_pat![
             mut rtt,
             mut part,
             mut pmtu,

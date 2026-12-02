@@ -3,13 +3,8 @@
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 use bytes::Bytes;
-use frunk_core::{hlist, hlist_pat};
 use kasen_handshake::engine::CryptoLevel;
-use nitori_driver::{
-    driver::Driver,
-    need::{Mut, Ref},
-    structure::KeyAddress,
-};
+use nitori_driver::{driver::Driver, structure::KeyAddress};
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority},
     part::DriverPartsOf,
@@ -23,7 +18,9 @@ use sakuya_connection::{
 };
 use sakuya_var_int::VarInt;
 
-use sakuya_test_support::connection_driver::{ServerChoices, ServerDriver as ServerBridge};
+use sakuya_test_support::connection_driver::{
+    ServerChoices, ServerDriver as ServerBridge, ServerRootView,
+};
 
 use super::*;
 
@@ -36,13 +33,34 @@ choices!(
     ObservedCryptoSendBuffer
 );
 
-type ProtocolParts = HList![v1::Part];
+type ProtocolParts = sakuya_wire::parts::List![v1::Part];
 type ClientRoot = Connection<CapturedClient, ProtocolParts>;
-type ServerRoot = Connection<ServerChoices, ProtocolParts>;
 type ClientParts = DriverPartsOf<CapturedClient, ProtocolParts, ClientBridge>;
 
 struct ClientBridge;
-nitori_driver::composition!(impl for ClientBridge: ClientRoot, ClientParts, TestClock, ConnectionPriority);
+macro_rules! bridge_operations {
+    (operations [$($callback:tt)+] ($($state:tt)*) ()) => {
+        $($callback)+! {
+            $($state)* => [
+                scoped install_handshake_keys [InstallTestHandshakeKeys] [InstallTestHandshakeKeysLoan<'a>] on [Root] {
+                    phases {
+                        keys => [InstallHandshakeKeys],
+                        installed => [FireHandshakeKeysInstalled],
+                    }
+                }
+            ]
+        }
+    };
+}
+
+crate::native_composition::native_composition! {
+    mod views for ClientBridge, CapturedClient, ProtocolParts, ClientParts;
+    side client;
+    shares []
+    operations {
+        [bridge_operations](),
+    }
+}
 
 struct CapturedFrame {
     level: CryptoLevel,
@@ -181,8 +199,8 @@ fn captured_client() -> (Driver<ClientBridge>, CryptoCapture) {
     CryptoCapture::during_build(|| {
         Driver::<ClientBridge>::new(
             TestClock,
-            hlist![start],
-            hlist![client_args, ()],
+            nitori_hetero::list![start],
+            nitori_hetero::list![client_args, ()],
             ConnectionPriority::Normal,
         )
     })
@@ -190,23 +208,23 @@ fn captured_client() -> (Driver<ClientBridge>, CryptoCapture) {
 
 #[test]
 fn crypto_capture_preserves_levels_and_offsets_across_driver_deliveries() {
-    type Sender = CryptoSender<ObservedCryptoSendBuffer>;
-    type Receiver = CryptoReceiver<CryptoReceiveBufferOf<ServerChoices>>;
-
     let (mut client, capture) = captured_client();
     let (start, server_args) = server_driver_args!(ProtocolParts).into_driver_inputs();
     let mut server = Driver::<ServerBridge>::new(
         TestClock,
-        hlist![start],
-        hlist![server_args, false, ()],
+        nitori_hetero::list![start],
+        nitori_hetero::list![server_args, false, ()],
         ConnectionPriority::Normal,
     );
 
     let write = |client: &mut Driver<ClientBridge>, level, bytes| {
         client
-            .operate::<ClientRoot, HList![Mut<Sender>], _, _, _>(
+            .operate(
                 &KeyAddress::here(),
-                |hlist_pat![sender]| {
+                |views::RootView {
+                     crypto_sender: sender,
+                     ..
+                 }| {
                     sender.move_output_to(level);
                     assert!(sender.write(Bytes::from_static(bytes)).is_ok());
                 },
@@ -216,9 +234,12 @@ fn crypto_capture_preserves_levels_and_offsets_across_driver_deliveries() {
     };
     let deliver = |server: &mut Driver<ServerBridge>| {
         server
-            .operate::<ServerRoot, HList![Mut<Receiver>], _, _, _>(
+            .operate(
                 &KeyAddress::here(),
-                |hlist_pat![receiver]| capture.deliver(receiver),
+                |ServerRootView {
+                     crypto_receiver: receiver,
+                     ..
+                 }| capture.deliver(receiver),
             )
             .unwrap()
             .expect("the server root exists")
@@ -232,17 +253,23 @@ fn crypto_capture_preserves_levels_and_offsets_across_driver_deliveries() {
     assert_eq!(deliver(&mut server), 0);
 
     let first_unsent = client
-        .operate::<ClientRoot, HList![Ref<Sender>], _, _, _>(
+        .operate(
             &KeyAddress::here(),
-            |hlist_pat![sender]| sender.first_unsent(CryptoLevel::Initial),
+            |views::RootView {
+                 crypto_sender: sender,
+                 ..
+             }| sender.first_unsent(CryptoLevel::Initial),
         )
         .unwrap();
     assert_eq!(first_unsent, Some(Some(VarInt::ZERO)));
 
     server
-        .operate::<ServerRoot, HList![Mut<Receiver>], _, _, _>(
+        .operate(
             &KeyAddress::here(),
-            |hlist_pat![peer]| {
+            |ServerRootView {
+                 crypto_receiver: peer,
+                 ..
+             }| {
                 for (level, expected) in [
                     (CryptoLevel::Initial, &b"abcd"[..]),
                     (CryptoLevel::Handshake, &b"ef"[..]),
@@ -263,33 +290,23 @@ fn crypto_capture_preserves_levels_and_offsets_across_driver_deliveries() {
 #[cfg(feature = "test-util")]
 mod authenticated_initial {
     use bytes::BytesMut;
-    use nitori_driver::{
-        need::{Cap, EmptyPos, Plus, Requests, WakerOf},
-        request::NodeRequest,
-    };
-    use nitori_driver_timer::TimerTable;
+    use nitori_driver::{need::EmptyPos, request::NodeRequest};
     use sakuya_connection::{
         dispatch::DispatchFacts,
         kind::{ConnectionRequest, LinkPathStart, LogicalPath},
         part::DriverPart,
         share::SoleLogicalPath,
         v1::{
-            close::CloseReasonRecord,
-            component_events::{KeysInstalled, level::Handshake},
-            connection_ids::PeerHandshakeConnectionId,
             events::DropReason,
-            idle::IdleTimeout,
             input::{
-                HeldInput, LogicalPathInput,
-                driver::{NextInput, PollPathInput, hold_packet, poll_path_input},
+                HeldInput,
+                driver::{NextInput, hold_packet, poll_path_input},
             },
-            keys::{HandshakeKeys, LevelKeys},
+            keys::LevelKeys,
             receive::{
                 Opening, PacketOutcome, ReceivedPacket,
-                packet_driver::{
-                    NotePeerConnectionId, OpenPacketNeeds, note_peer_connection_id, open_packet,
-                },
-                process_driver::{ReceivePacketNeeds, receive_packet},
+                packet_driver::{note_peer_connection_id, open_packet},
+                process_driver::receive_packet,
             },
         },
     };
@@ -350,20 +367,16 @@ mod authenticated_initial {
     #[test]
     fn installing_handshake_keys_wakes_the_path_with_a_held_packet() {
         type Path = LogicalPath<CapturedClient, ProtocolParts>;
-        type Input = LogicalPathInput<TestLink, <CapturedClient as v1::MakerChoices>::Receiver>;
         let (mut driver, _capture) = captured_client();
         let root = KeyAddress::<ClientRoot, ClientRoot>::here();
         let path = KeyAddress::<ClientRoot, ClientRoot>::child::<Path, _>(SoleLogicalPath);
         driver
-            .operate::<ClientRoot, HList![Requests<NodeRequest<ClientRoot, ClientRoot>>], _, _, _>(
-                &root,
-                |hlist_pat![requests]| {
-                    requests.push(NodeRequest::new(
-                        root.clone(),
-                        ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-                    ));
-                },
-            )
+            .operate(&root, |views::RootView { requests, .. }| {
+                requests.push(NodeRequest::new(
+                    root.clone(),
+                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                ));
+            })
             .unwrap()
             .unwrap();
 
@@ -400,10 +413,15 @@ mod authenticated_initial {
             panic!("the fixture made a protected Handshake packet");
         };
         driver
-            .operate::<Path, HList![Mut<Input>], _, _, _>(&path, |hlist_pat![input]| {
-                let arrival = ArrivalFacts::new(TestLink(link()), ms(0), None);
-                hold_packet(input, ReceivedPacket::new(packet, arrival));
-            })
+            .operate(
+                &path,
+                |views::LogicalPathView {
+                     path_input: input, ..
+                 }| {
+                    let arrival = ArrivalFacts::new(TestLink(link()), ms(0), None);
+                    hold_packet(input, ReceivedPacket::new(packet, arrival));
+                },
+            )
             .unwrap()
             .unwrap();
 
@@ -411,24 +429,36 @@ mod authenticated_initial {
         let poll = |driver: &mut Driver<ClientBridge>| {
             outer.poll(&mut std::future::poll_fn(|cx| {
                 driver
-                    .operate::<Path, PollPathInput<CapturedClient, ProtocolParts>, _, _, _>(
-                        &path,
-                        |needs| {
-                            poll_path_input::<CapturedClient, ProtocolParts, EmptyPos>(needs, cx)
-                        },
-                    )
+                    .operate(&path, |view: views::LogicalPathView<'_>| {
+                        let root = view.parent;
+
+                        poll_path_input::<CapturedClient, ProtocolParts, EmptyPos>(
+                            nitori_hetero::list![
+                                view.path_input,
+                                &*root.initial_keys,
+                                &*root.handshake_keys,
+                                &*root.keys,
+                                &*root.own_zero_rtt_keys,
+                                root.events,
+                            ],
+                            cx,
+                        )
+                    })
                     .unwrap()
                     .unwrap()
             }))
         };
         assert!(poll(&mut driver).is_pending());
         let wakes_before = outer.wakes();
-        type Keys = Mut<HandshakeKeys<RingBackend>>;
-        type Installed = Cap<KeysInstalled<Handshake>>;
         driver
-            .operate::<ClientRoot, Plus<HList![Keys, Installed]>, _, _, _>(&root, |mut needs| {
-                let _ = needs.take::<Keys, _>().install(keys);
-                needs.take::<Installed, _>().fire(());
+            .operate_named()
+            .install_handshake_keys(&root, |mut phases| {
+                phases
+                    .keys(|fields| {
+                        let _ = fields.keys.install(keys);
+                    })
+                    .unwrap();
+                phases.installed(|mut firing| firing.fire(())).unwrap();
             })
             .unwrap()
             .unwrap();
@@ -438,9 +468,20 @@ mod authenticated_initial {
             panic!("the waiting path did not return its held Handshake packet");
         };
         let opened = driver
-            .operate::<Path, OpenPacketNeeds<CapturedClient>, _, _, _>(&path, |needs| {
+            .operate(&path, |view: views::LogicalPathView<'_>| {
+                let root = view.parent;
+
                 open_packet::<CapturedClient, _, EmptyPos>(
-                    needs,
+                    nitori_hetero::list![
+                        &*root.initial_keys,
+                        &*root.handshake_keys,
+                        &*root.keys,
+                        &*root.own_zero_rtt_keys,
+                        &*view.receive_journals,
+                        &*view.key_phase_numbers,
+                        &*root.peer_handshake_connection_id,
+                        root.aead_usage,
+                    ],
                     packet,
                     Some(LinkPathRole::Active),
                 )
@@ -457,8 +498,6 @@ mod authenticated_initial {
     #[test]
     fn the_native_driver_opens_dispatches_and_records_an_initial_once() {
         type Path = LogicalPath<CapturedClient, ProtocolParts>;
-        type Receiver = CryptoReceiver<CryptoReceiveBufferOf<CapturedClient>>;
-        type CloseRecord = CloseReasonRecord<CloseCauseOf<CapturedClient, ProtocolParts>>;
         let crypto = b"initial CRYPTO";
         common::events::reset();
         let (mut driver, _capture) = captured_client();
@@ -466,36 +505,33 @@ mod authenticated_initial {
         let path = KeyAddress::<ClientRoot, ClientRoot>::child::<Path, _>(SoleLogicalPath);
         let link = TestLink(link());
         driver
-            .operate::<ClientRoot, HList![Requests<NodeRequest<ClientRoot, ClientRoot>>], _, _, _>(
-                &root,
-                |hlist_pat![requests]| {
-                    requests.push(NodeRequest::new(
-                        root.clone(),
-                        ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-                    ));
-                    requests.push(NodeRequest::new(
-                        root.clone(),
-                        ConnectionRequest::AddLinkPath {
-                            path: SoleLogicalPath,
-                            link: link.id().clone(),
-                            start: LinkPathStart {
-                                link: Some(link.clone()),
-                                role: LinkPathRole::Active,
-                                peer_switched_local_id: false,
-                            },
+            .operate(&root, |views::RootView { requests, .. }| {
+                requests.push(NodeRequest::new(
+                    root.clone(),
+                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                ));
+                requests.push(NodeRequest::new(
+                    root.clone(),
+                    ConnectionRequest::AddLinkPath {
+                        path: SoleLogicalPath,
+                        link: link.id().clone(),
+                        start: LinkPathStart {
+                            link: Some(link.clone()),
+                            role: LinkPathRole::Active,
+                            peer_switched_local_id: false,
                         },
-                    ));
-                },
-            )
+                    },
+                ));
+            })
             .unwrap()
             .unwrap();
 
-        type Receive = ReceivePacketNeeds<CapturedClient, ProtocolParts, ClientBridge>;
         let receive = |driver: &mut Driver<ClientBridge>, packet, permits| {
             driver
-                .operate::<Path, Receive, _, _, _>(&path, |needs| {
-                    receive_packet::<CapturedClient, ProtocolParts, ClientBridge, _, _, _, _>(
-                        needs,
+                .operate_named()
+                .receive_packet(&path, |mut needs| {
+                    receive_packet::<CapturedClient, ProtocolParts, _, _>(
+                        &mut needs,
                         packet,
                         |opened| {
                             assert_eq!(opened.level(), EncryptionLevel::Initial);
@@ -510,18 +546,25 @@ mod authenticated_initial {
         };
         let peer_id = |driver: &mut Driver<ClientBridge>| {
             driver
-                .operate::<ClientRoot, HList![Ref<PeerHandshakeConnectionId>], _, _, _>(
+                .operate(
                     &root,
-                    |hlist_pat![peer]| peer.get(),
+                    |views::RootView {
+                         peer_handshake_connection_id: peer,
+                         ..
+                     }| peer.get(),
                 )
                 .unwrap()
                 .expect("the root exists")
         };
         let read_crypto = |driver: &mut Driver<ClientBridge>| {
             driver
-                .operate::<ClientRoot, HList![Mut<Receiver>, Ref<CloseRecord>], _, _, _>(
+                .operate(
                     &root,
-                    |hlist_pat![receiver, close]| {
+                    |views::RootView {
+                         crypto_receiver: receiver,
+                         close_reason: close,
+                         ..
+                     }| {
                         assert!(!close.is_written());
                         assert_eq!(receiver.reading(), CryptoLevel::Initial);
                         let mut bytes = Vec::new();
@@ -551,14 +594,11 @@ mod authenticated_initial {
         assert_eq!(peer_id(&mut driver), None);
         assert!(read_crypto(&mut driver).is_empty());
 
-        type IdleTimer = IdleTimeout<Duration>;
-        type Timers = TimerTable<TestClock, ConnectionPriority>;
         let idle_deadline = |driver: &mut Driver<ClientBridge>| {
             driver
-                .operate::<ClientRoot, HList![Ref<Timers>, WakerOf<IdleTimer>], _, _, _>(
-                    &root,
-                    |hlist_pat![timers, idle]| timers.get(&idle),
-                )
+                .operate(&root, |views::RootView { timers, wakers, .. }| {
+                    timers.get(&wakers.idle_timeout)
+                })
                 .unwrap()
                 .expect("the root exists")
         };

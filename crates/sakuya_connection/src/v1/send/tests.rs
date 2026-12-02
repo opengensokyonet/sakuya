@@ -1,13 +1,15 @@
 //! What writing an ACK frame does to the state of the logical path it is
 //! written for.
 
-use frunk_core::hlist;
+use nitori_hetero::{
+    list::list,
+    sum::{Alternative, Sum1},
+};
 use sakuya_recovery_v1::ack_obligation::Rfc9000AckObligation;
 use sakuya_wire_v1::frame::write::AckOnlyClass;
 
 use super::*;
 use crate::{take::TakenPositions, v1::feedback::FeedbackSummary};
-use sakuya_wire::parts::CNil;
 
 type Instant = core::time::Duration;
 
@@ -47,7 +49,7 @@ impl Components {
     fn ack_written(&mut self, space: PacketNumberSpaceKind, largest: u64) {
         let taken = TakenPositions::default();
         let mut lineage = Lineage::new(
-            hlist![&mut self.journals, &mut self.obligations, &mut self.numbers],
+            list![&mut self.journals, &mut self.obligations, &mut self.numbers],
             &taken,
         );
         let mut state =
@@ -113,7 +115,6 @@ fn ack_frame_written(received: Received, max_len: usize) -> (AckFrame, usize) {
 
     use bytes::BytesMut;
     use sakuya_recovery_v1::send_journals::{DequeSendJournals, SendJournals as _};
-    use sakuya_wire::parts::HList;
     use sakuya_wire_v1::{
         frame::{FrameRun, set::Frames},
         role::Role,
@@ -126,8 +127,7 @@ fn ack_frame_written(received: Received, max_len: usize) -> (AckFrame, usize) {
     };
 
     let (sender, receiver) = one_rtt_keys();
-    let mut journals =
-        DequeSendJournals::<u64, Coproduct<FeedbackSummary<Instant>, CNil>, ()>::new();
+    let mut journals = DequeSendJournals::<u64, Sum1<FeedbackSummary<Instant>>, ()>::new();
     let mut usage = AeadUsage::new();
     let mut accounts = Accounts::new();
     let mut batch = Batch::new(NonZeroUsize::MIN);
@@ -151,7 +151,10 @@ fn ack_frame_written(received: Received, max_len: usize) -> (AckFrame, usize) {
     let (opened, _) =
         open_one_rtt(receiver.receive().unwrap(), None, &mut packet, 9, None).unwrap();
     let payload = &packet[opened.payload.clone()];
-    let mut frames = Frames::new(payload, PhantomData::<HList![sakuya_wire_v1::Part]>);
+    let mut frames = Frames::new(
+        payload,
+        PhantomData::<sakuya_wire::parts::List![sakuya_wire_v1::Part]>,
+    );
     let Some(FrameRun::Ack(frame)) = frames.next().map(|run| run.unwrap().extract()) else {
         panic!("the packet starts with an ACK frame: {payload:?}")
     };

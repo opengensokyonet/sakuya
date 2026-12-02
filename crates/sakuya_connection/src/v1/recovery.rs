@@ -19,14 +19,22 @@
 //! [`OtherCongestionParts`], and uses what is lent.
 pub(super) mod congestion_driver;
 pub(super) mod driver;
+#[doc(hidden)]
+pub mod projection;
+#[doc(hidden)]
+pub use driver::BuildRecovery;
 pub(super) mod feedback_driver;
-pub use feedback_driver::{LostPacketContents, PacketContentsLost, ReturnFrameLosses};
+#[doc(hidden)]
+pub use feedback_driver::FeedbackPlans;
+pub use feedback_driver::LostPacketContents;
+mod loss_plans;
 pub(super) mod pacing_driver;
 pub(super) mod pmtu_driver;
 pub(super) mod retirement_driver;
 #[doc(hidden)]
 pub mod retry_driver;
 pub(super) mod timeout_driver;
+mod timer_plans;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub use timeout_driver::RecoveryPeerLimits;
@@ -43,6 +51,7 @@ use nitori_driver::{
     id::Numbered,
     need::{Pos, View},
 };
+use nitori_hetero::list::List;
 use sakuya_link::Link;
 use sakuya_recovery_v1::{
     congestion::{CongestionContext, CongestionController},
@@ -52,7 +61,7 @@ use sakuya_recovery_v1::{
     pto::ProbeCount,
     rtt::{RttEstimate, RttEstimator},
 };
-use sakuya_wire::parts::{HList, Selector};
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::parameters::ParametersOf;
 use sakuya_wire_v1::transport_parameters::{
     TransportParameterSlots, TransportParameterSpace, integer::MaxUdpPayloadSize,
@@ -158,7 +167,7 @@ where
 /// The factory makes the three for the link path over the link in the
 /// entry above, with the initial RTT the layer is built with.
 impl<T, L, R, C, P, If, Il> Build<T, L, layer::Recovery, (ChosenRecoveryParts, If, Il)>
-    for HList![R, C, P]
+    for List![R, C, P]
 where
     T: StateChoices,
     L: LineagePartList<T>,
@@ -176,7 +185,7 @@ where
         let (rtt, congestion, pmtu) = parents
             .get_mut::<RecoveryFactoryOf<T, L>, If>()
             .create(&link, args.initial_rtt);
-        frunk_core::hlist![rtt, congestion, pmtu]
+        nitori_hetero::list::list![rtt, congestion, pmtu]
     }
 }
 
@@ -229,14 +238,14 @@ where
     X: 'static,
     RecoveryFactoryOf<T, L>: RecoveryFactory<T::Link, CongestionPart = X>
         + for<'s> LendCongestion<InstantOf<T>, OthersOf<'s, T, L>, Part = X>,
-    TransportParameterSlots<L>: Selector<Option<MaxUdpPayloadSize>, Ipp>,
+    TransportParameterSlots<L>: Lookup<Option<MaxUdpPayloadSize>, Ipp>,
     for<'v> <L as LineageLists<'v, T>>::Recovery: GetAt<RecoveryFactoryOf<T, L>, If>
         + GetAt<X, Ix>
         + ReadEach<LossFactsReads<T, L>, Iq>
-        + TakeEach<'v, HList![RecoveryFactoryOf<T, L>, X], It>,
+        + TakeEach<'v, List![RecoveryFactoryOf<T, L>, X], It>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
     for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out:
-        Selector<&'a X, Jx> + Selector<&'a RttOf<T, L>, Jr>,
+        Lookup<&'a X, Jx> + Lookup<&'a RttOf<T, L>, Jr>,
 {
     const DEADLINE: bool = true;
     fn deadline<'v>(lineage: &LineageOf<'v, T, L, layer::Recovery>) -> Option<InstantOf<T>> {
@@ -248,7 +257,7 @@ where
         others: &mut OtherNodes<'v, T, L, B>,
         now: InstantOf<T>,
     ) -> Option<RequestOf<T, L>> {
-        let frunk_core::hlist_pat![_, rtt, pmtu, peer, link] =
+        let nitori_hetero::list::list_pat![_, rtt, pmtu, peer, link] =
             lineage.read_each::<LossFactsReads<T, L>, Iq>();
         let rtt = rtt.estimate();
         let size = max_datagram_size_in_use(
@@ -256,8 +265,8 @@ where
             peer_max_udp_payload_size::<L, Ipp>(peer),
             link.0.max_datagram_size().ok(),
         );
-        let (frunk_core::hlist_pat![mut factory, mut part], mut rest) =
-            Take::<HList![RecoveryFactoryOf<T, L>, X], It>::take(lineage);
+        let (nitori_hetero::list::list_pat![mut factory, mut part], mut rest) =
+            Take::<List![RecoveryFactoryOf<T, L>, X], It>::take(lineage);
         let refilled = lend_congestion::<T, L, B, Jx, Jr, _>(
             &mut *factory,
             &mut *part,
@@ -348,7 +357,7 @@ where
         + for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, L>, Part = CongestionPartOf<T, L>>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
     for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out:
-        Selector<&'a CongestionPartOf<T, L>, Ix> + Selector<&'a RttOf<T, L>, Ir>,
+        Lookup<&'a CongestionPartOf<T, L>, Ix> + Lookup<&'a RttOf<T, L>, Ir>,
 {
     let layers = RecoveryLayers::<T, L, B, Ix, Ir> {
         others,
@@ -410,13 +419,13 @@ where
     B: CallBundle,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
     for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out:
-        Selector<&'a CongestionPartOf<T, L>, Ix> + Selector<&'a RttOf<T, L>, Ir>,
+        Lookup<&'a CongestionPartOf<T, L>, Ix> + Lookup<&'a RttOf<T, L>, Ir>,
 {
     fn each(&self, each: &mut EachPart<'_, PathKey<L>, LinkIdOf<T>, CongestionPartOf<T, L>>) {
         self.others.each_recovery(|key, data| {
             let flat = data.flat_ref();
-            let part: &&CongestionPartOf<T, L> = Selector::<_, Ix>::get(&flat);
-            let rtt: &&RttOf<T, L> = Selector::<_, Ir>::get(&flat);
+            let part: &&CongestionPartOf<T, L> = Lookup::<_, Ix>::get(&flat);
+            let rtt: &&RttOf<T, L> = Lookup::<_, Ir>::get(&flat);
             each(key, part, rtt.estimate());
         });
     }
@@ -671,7 +680,7 @@ pub(super) fn peer_max_udp_payload_size<L, I>(
 ) -> Option<usize>
 where
     L: ParametersOf<TransportParameterSpace>,
-    TransportParameterSlots<L>: Selector<Option<MaxUdpPayloadSize>, I>,
+    TransportParameterSlots<L>: Lookup<Option<MaxUdpPayloadSize>, I>,
 {
     const DEFAULT: u64 = 65527;
     let slots = peer.known()?;

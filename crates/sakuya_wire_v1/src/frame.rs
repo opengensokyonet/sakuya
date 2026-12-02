@@ -87,8 +87,8 @@
 //!
 //! [`Frames`](set::Frames) walks a packet payload held by a byte slice or
 //! `Bytes`, item by item; for a set of version 1 alone, the set is
-//! `HList![v1::Part]`, whose item is a `Coproduct` of a [`FrameRun`] and
-//! `CNil`, taken out with `extract`. A [`FrameRun`] is one frame of any type
+//! `List![v1::Part]`, whose item is a one-alternative sum with a
+//! [`FrameRun`] taken out with `extract`. A [`FrameRun`] is one frame of any type
 //! but PADDING, or consecutive PADDING frames as one [`padding::PaddingRun`],
 //! whose length is the number of PADDING frames. [`Frame`] is one frame as it
 //! is encoded, with a [`padding::PaddingFrame`] for PADDING; a [`Frame`]
@@ -130,7 +130,7 @@
 //! ```
 //! use core::marker::PhantomData;
 //! use either::Either;
-//! use sakuya_wire::parts::HList;
+//! use sakuya_wire::parts::List;
 //! use sakuya_var_int::VarIntWidth;
 //! use sakuya_wire_v1::{
 //!     frame::{FrameRun, set::Frames},
@@ -140,7 +140,7 @@
 //! // PING, then a STREAM frame with LEN and FIN on stream 4, whose Stream ID
 //! // takes two bytes.
 //! let payload = [0x01, 0x0b, 0x40, 0x04, 0x02, b'h', b'i'];
-//! let mut frames = Frames::new(&payload[..], PhantomData::<HList![v1::Part]>);
+//! let mut frames = Frames::new(&payload[..], PhantomData::<List![v1::Part]>);
 //! let Some(Ok(run)) = frames.next() else { panic!() };
 //! assert!(matches!(run.extract(), FrameRun::Ping(_)));
 //! let Some(Ok(run)) = frames.next() else { panic!() };

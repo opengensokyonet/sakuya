@@ -2,13 +2,13 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist::HNil, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
     need::{Clock, Mut, OwnKey, Pos, View},
     react::{NodeStarted, Reaction},
 };
+use nitori_hetero::list::List0;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
@@ -25,41 +25,34 @@ use super::{
 
 mod opened {
     use super::*;
-    use nitori_driver::need::{Members, Ref, Under};
     use sakuya_link::Link;
 
-    use crate::{
-        role::LinkPathRole,
-        v1::{MigrationPolicyOf, spaces::driver::PacketNumbers},
-    };
+    use crate::{role::LinkPathRole, v1::MigrationPolicyOf};
 
-    /// State used to check an opened packet's local address on this path.
-    pub type CheckAddress<T> = HList![
-        Mut<ConnectionMigrationOf<T>>,
-        Under<PacketNumbers, HList![
-            OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>, Mut<LinkPathMigrationOf<T>>,
-        ]>,
-    ];
+    /// The path columns used to check an authenticated packet's address.
+    #[doc(hidden)]
+    pub struct ArrivalPath<'a, T: Choices> {
+        pub link: &'a LinkIdOf<T>,
+        pub role: &'a LinkPathRole<InstantOf<T>>,
+        pub migration: &'a mut LinkPathMigrationOf<T>,
+    }
 
     /// Update the arrival path's packet number and apply the old-address policy.
-    pub fn check_address<T, I: Pos>(
-        hlist_pat![migration, mut paths]: View<'_, CheckAddress<T>, I>,
+    pub fn check_address<T: Choices>(
+        migration: &mut ConnectionMigrationOf<T>,
+        paths: &mut [ArrivalPath<'_, T>],
         link: &LinkIdOf<T>,
         number: u64,
     ) -> bool
     where
-        T: Choices,
         MigrationPolicyOf<T>: super::super::MigrationPolicy<
                 <T::Link as Link>::Local,
                 <T::Link as Link>::Peer,
                 InstantOf<T>,
             >,
     {
-        let built = if let Some((_, hlist_pat![_, _, path])) = paths
-            .iter_mut()
-            .find(|(_, hlist_pat![over, _, _])| over == link)
-        {
-            path.received(number);
+        let built = if let Some(path) = paths.iter_mut().find(|path| path.link == link) {
+            path.migration.received(number);
             true
         } else {
             false
@@ -69,13 +62,13 @@ mod opened {
         }
         let largest = paths
             .iter()
-            .find(|(_, hlist_pat![_, role, _])| **role == LinkPathRole::Active)
-            .and_then(|(_, hlist_pat![_, _, path])| path.largest_received());
+            .find(|path| *path.role == LinkPathRole::Active)
+            .and_then(|path| path.migration.largest_received());
         migration.opened_on_old_local::<InstantOf<T>>(link, number, built, largest)
     }
 }
 
-pub use opened::{CheckAddress, check_address};
+pub use opened::{ArrivalPath, check_address};
 
 mod number {
     #[derive(nitori_driver::id::Numbered)]
@@ -97,7 +90,7 @@ where
         _: &mut kind::LinkPathStart<T::Link, InstantOf<T>>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        _: View<'_, HNil, I>,
+        _: View<'_, List0, I>,
     ) -> Self {
         Self::default()
     }
@@ -110,27 +103,36 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = HList![Mut<ConnectionMigrationOf<T>>, OwnKey<LinkIdOf<T>>];
+    type Needs =
+        ::nitori_driver::nitori_hetero::List![Mut<ConnectionMigrationOf<T>>, OwnKey<LinkIdOf<T>>];
 
     fn end<I: Pos>(
-        hlist_pat![_, migration, link]: ComponentView<'_, Self, Self::Needs, I>,
+        ComponentView {
+            needs: ::nitori_driver::nitori_hetero::list_pat![migration, link],
+            ..
+        }: ComponentView<'_, Self, Self::Needs, I>,
         _: EndCause<'_, ()>,
     ) {
         migration.link_path_ended(&link);
     }
 }
 
+/// Record when the link path entered its initial role so migration can
+/// account for how long it has held that role.
 pub struct NoteLinkPathStarted<T, P>(PhantomData<fn() -> (T, P)>);
 
 impl<T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static>
     Reaction<NodeStarted<kind::LinkPath<T, P>>> for NoteLinkPathStarted<T, P>
 {
-    type Needs = HList![
+    type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<LinkPathMigrationOf<T>>,
         Clock<<T as ConnectionChoices>::Clock>
     ];
 
-    fn run<I: Pos>(hlist_pat![migration, clock]: View<'_, Self::Needs, I>, _: ()) {
+    fn run<I: Pos>(
+        ::nitori_driver::nitori_hetero::list_pat![migration, clock]: View<'_, Self::Needs, I>,
+        _: (),
+    ) {
         migration.started(clock.now());
     }
 }

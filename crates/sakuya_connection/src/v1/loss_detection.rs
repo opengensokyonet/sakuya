@@ -26,6 +26,7 @@ use crate::v1::common_choices::V1Choices;
 use crate::v1::state_choices::{StateChoices, StateHostChoices};
 use core::{ops::Add, ops::Sub, time::Duration};
 
+use nitori_hetero::list::List;
 use sakuya_link::{EcnMarking, Link};
 use sakuya_recovery_v1::{
     congestion::{CongestionContext, CongestionController, InFlightPacket, RemovedPacket},
@@ -41,7 +42,7 @@ use sakuya_recovery_v1::{
     rtt::{RttEstimate, RttEstimator},
     send_journals::SendJournals,
 };
-use sakuya_wire::parts::{HList, Selector};
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::parameters::ParametersOf;
 use sakuya_wire_v1::{
     packet_number::PacketNumber,
@@ -289,7 +290,7 @@ where
             LossState = Ls,
         >,
     TransportParameterSlots<L>:
-        Selector<Option<MaxUdpPayloadSize>, Ipp> + Selector<Option<MaxAckDelay>, Ima>,
+        Lookup<Option<MaxUdpPayloadSize>, Ipp> + Lookup<Option<MaxAckDelay>, Ima>,
     for<'v> <L as LineageLists<'v, T>>::Recovery: GetAt<Self, Id>
         + GetAt<PacketNumberSpaces<PacketNumberSpaceState>, In>
         + ReadEach<LossFactsReads<T, L>, If>
@@ -299,7 +300,7 @@ where
             + GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>,
     for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
     for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out:
-        Selector<&'a CongestionPartOf<T, L>, Jx> + Selector<&'a RttOf<T, L>, Jr>,
+        Lookup<&'a CongestionPartOf<T, L>, Jx> + Lookup<&'a RttOf<T, L>, Jr>,
 {
     const DEADLINE: bool = true;
     fn deadline<'v>(lineage: &LineageOf<'v, T, L, layer::Recovery>) -> Option<InstantOf<T>> {
@@ -319,7 +320,7 @@ where
             .get::<PacketNumberSpaces<PacketNumberSpaceState>, In>()
             .clone();
         let (
-            frunk_core::hlist_pat![
+            nitori_hetero::list::list_pat![
                 mut factory,
                 mut part,
                 mut rtt,
@@ -446,7 +447,7 @@ where
 /// with the loss detection states `D`: the factory, the stored part of
 /// congestion control, the RTT estimate, `D`, the fixed congestion state,
 /// the logical path's send journals, the probing policy and the ECN state.
-pub(super) type LossTakes<T, L, D> = HList![
+pub(super) type LossTakes<T, L, D> = List![
     RecoveryFactoryOf<T, L>,
     CongestionPartOf<T, L>,
     RttOf<T, L>,
@@ -507,7 +508,7 @@ where
 }
 
 /// The components of a recovery layer's lineage that [`loss_facts`] reads.
-pub(super) type LossFactsReads<T, L> = HList![
+pub(super) type LossFactsReads<T, L> = List![
     LossThresholds,
     RttOf<T, L>,
     PmtuOf<T, L>,
@@ -525,10 +526,10 @@ where
     T: StateChoices,
     L: ParametersOf<TransportParameterSpace> + LogicalPathKeys + 'static,
     TransportParameterSlots<L>:
-        Selector<Option<MaxUdpPayloadSize>, Ipp> + Selector<Option<MaxAckDelay>, Ima>,
+        Lookup<Option<MaxUdpPayloadSize>, Ipp> + Lookup<Option<MaxAckDelay>, Ima>,
     V: ReadEach<LossFactsReads<T, L>, If>,
 {
-    let frunk_core::hlist_pat![thresholds, rtt, pmtu, peer, link] =
+    let nitori_hetero::list::list_pat![thresholds, rtt, pmtu, peer, link] =
         lineage.read_each::<LossFactsReads<T, L>, If>();
     let limits = datagram_size_limits(
         pmtu.conclusion(),

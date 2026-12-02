@@ -29,7 +29,6 @@ use std::{
 
 use bytes::Bytes;
 use core::future::poll_fn;
-use frunk_core::coproduct::CoproductTaker;
 use futures_util::Stream;
 use kasen_handshake::{clock::Clock as _, server::engine::FirstClientHello};
 use nitori_clock::MonotonicClock as _;
@@ -66,7 +65,7 @@ use sakuya_recovery_v1::loss::GranularityBelowClockError;
 use sakuya_stream_v1::connection::TransportImmediateClose;
 use sakuya_wire::header::codec::read_long_header;
 use sakuya_wire::{
-    parts::{CoprodInjector, Selector},
+    parts::{Alternative, Lookup},
     version::Version,
 };
 use sakuya_wire_v1::connection_id::ConnectionId;
@@ -539,14 +538,14 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     >
     where
         <S::Parts as PartConfigs<S::Choices, ConnectionPartsOf<S::Parts>>>::Configs:
-            Selector<V1ConnectionConfig<S::Choices, ConnectionPartsOf<S::Parts>>, Ic>,
+            Lookup<V1ConnectionConfig<S::Choices, ConnectionPartsOf<S::Parts>>, Ic>,
         CryptoReceiveBufferOf<S::Choices>: Unpin,
         PayloadOf<E>: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
         ConnectionPartsOf<S::Parts>:
             FrameFieldsErrors<ConnectionPartsOf<S::Parts>> + StreamResetsOf,
         <ConnectionPartsOf<S::Parts> as ConnectionErrorsOf>::ConnectionErrors:
-            CoprodInjector<V1ConnectionErrorOf<ConnectionPartsOf<S::Parts>>, Ie>,
-        <ConnectionPartsOf<S::Parts> as FrameSet>::Run<Bytes>: CoproductTaker<FrameRun<Bytes>, Iv>,
+            Alternative<V1ConnectionErrorOf<ConnectionPartsOf<S::Parts>>, Ie>,
+        <ConnectionPartsOf<S::Parts> as FrameSet>::Run<Bytes>: Alternative<FrameRun<Bytes>, Iv>,
     {
         if !self.has_initial {
             self = match self.initial_arrived().await {
@@ -559,9 +558,10 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         let flight = core::mem::replace(&mut self.flight, IncomingFlight::Taken(Vec::new()));
         let (mut state, taken) = match flight {
             IncomingFlight::Taken(datagrams) => {
-                let v1 = Selector::<V1ConnectionConfig<S::Choices, ConnectionPartsOf<S::Parts>>, Ic>::get(
-                    &self.config.parts,
-                );
+                let v1 =
+                    Lookup::<V1ConnectionConfig<S::Choices, ConnectionPartsOf<S::Parts>>, Ic>::get(
+                        &self.config.parts,
+                    );
                 let mut state = Box::new(FirstFlightReadState::new(
                     &self.domain.crypto,
                     &self.client_dcid,

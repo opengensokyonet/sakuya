@@ -4,7 +4,7 @@ use core::fmt;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
 use bytes::{Buf, BufMut};
-use frunk_core::coproduct::{CNil, Coproduct};
+use nitori_hetero::sum::{FullSum, Sum0, Sum1, Sum2, Sum3, Sum4, Sum5, Sum6, Sum7};
 use nitori_io::SplitTo;
 
 /// The address of a link's peer, as a transport that tells its network layer
@@ -48,21 +48,10 @@ impl PeerAddress for SocketAddr {
     }
 }
 
-impl<H: PeerAddress, T: PeerAddress> PeerAddress for Coproduct<H, T> {
-    type NetworkAddress = Coproduct<H::NetworkAddress, T::NetworkAddress>;
+impl PeerAddress for Sum0 {
+    type NetworkAddress = Sum0;
 
-    fn network_address(&self) -> Option<Self::NetworkAddress> {
-        match self {
-            Self::Inl(head) => head.network_address().map(Coproduct::Inl),
-            Self::Inr(tail) => tail.network_address().map(Coproduct::Inr),
-        }
-    }
-}
-
-impl PeerAddress for CNil {
-    type NetworkAddress = CNil;
-
-    fn network_address(&self) -> Option<CNil> {
+    fn network_address(&self) -> Option<Sum0> {
         match *self {}
     }
 }
@@ -93,9 +82,8 @@ pub trait PeerAddressCodec: PeerAddress + Sized {
 /// The bytes of a sum of peer address types: one byte, the position of the
 /// member in the sum, then the member's own bytes.
 ///
-/// A sum is its first member `H` and the sum `T` of the rest, so the
-/// position is counted down the sum, and `T` is a sum or [`CNil`] itself.
-/// This is the tail of such a sum.
+/// The position counts members across segment boundaries. This trait
+/// encodes and decodes the segment and all segments after it.
 pub trait PeerAddressTailCodec: PeerAddressCodec {
     /// Writes the position of the member this value is, counted from
     /// `index` for the first member of this tail, then the member.
@@ -111,41 +99,78 @@ pub trait PeerAddressTailCodec: PeerAddressCodec {
     fn read_member<S: Buf + SplitTo>(index: u8, src: &mut S) -> Result<Self, PeerAddressReadError>;
 }
 
-impl<H: PeerAddressCodec, T: PeerAddressTailCodec> PeerAddressCodec for Coproduct<H, T> {
-    fn write_peer(&self, dst: &mut impl BufMut) {
-        self.write_member(0, dst);
-    }
+macro_rules! peer_address_segment {
+    ($sum:ident, $width:literal; $(($variant:ident, $index:literal, $member:ident)),+ $(,)?) => {
+        impl<$($member: PeerAddress,)+ R: FullSum + PeerAddress> PeerAddress for $sum<$($member,)+ R>
+        where
+            R::NetworkAddress: FullSum,
+        {
+            type NetworkAddress = $sum<$($member::NetworkAddress,)+ R::NetworkAddress>;
 
-    fn read_peer<S: Buf + SplitTo>(src: &mut S) -> Result<Self, PeerAddressReadError> {
-        if !src.has_remaining() {
-            return Err(PeerAddressReadError::Incomplete);
-        }
-        let index = src.get_u8();
-        Self::read_member(index, src)
-    }
-}
-
-impl<H: PeerAddressCodec, T: PeerAddressTailCodec> PeerAddressTailCodec for Coproduct<H, T> {
-    fn write_member(&self, index: u8, dst: &mut impl BufMut) {
-        match self {
-            Self::Inl(head) => {
-                dst.put_u8(index);
-                head.write_peer(dst);
+            fn network_address(&self) -> Option<Self::NetworkAddress> {
+                match self {
+                    $(Self::$variant(member) => member.network_address().map($sum::$variant),)+
+                    Self::Next(rest) => rest.network_address().map($sum::Next),
+                }
             }
-            // invariant: a sum has far fewer than 256 members.
-            Self::Inr(tail) => tail.write_member(index + 1, dst),
         }
-    }
 
-    fn read_member<S: Buf + SplitTo>(index: u8, src: &mut S) -> Result<Self, PeerAddressReadError> {
-        match index.checked_sub(1) {
-            None => H::read_peer(src).map(Coproduct::Inl),
-            Some(index) => T::read_member(index, src).map(Coproduct::Inr),
+        impl<$($member: PeerAddressCodec,)+ R: FullSum + PeerAddressTailCodec>
+            PeerAddressCodec for $sum<$($member,)+ R>
+        where
+            R::NetworkAddress: FullSum,
+        {
+            fn write_peer(&self, dst: &mut impl BufMut) {
+                self.write_member(0, dst);
+            }
+
+            fn read_peer<S: Buf + SplitTo>(src: &mut S) -> Result<Self, PeerAddressReadError> {
+                if !src.has_remaining() {
+                    return Err(PeerAddressReadError::Incomplete);
+                }
+                let index = src.get_u8();
+                Self::read_member(index, src)
+            }
         }
-    }
+
+        impl<$($member: PeerAddressCodec,)+ R: FullSum + PeerAddressTailCodec>
+            PeerAddressTailCodec for $sum<$($member,)+ R>
+        where
+            R::NetworkAddress: FullSum,
+        {
+            fn write_member(&self, index: u8, dst: &mut impl BufMut) {
+                match self {
+                    $(Self::$variant(member) => {
+                        dst.put_u8(index + $index);
+                        member.write_peer(dst);
+                    })+
+                    // The token format reserves one byte for the member number.
+                    Self::Next(rest) => rest.write_member(index + $width, dst),
+                }
+            }
+
+            fn read_member<S: Buf + SplitTo>(
+                index: u8,
+                src: &mut S,
+            ) -> Result<Self, PeerAddressReadError> {
+                match index {
+                    $($index => $member::read_peer(src).map(Self::$variant),)+
+                    _ => R::read_member(index - $width, src).map(Self::Next),
+                }
+            }
+        }
+    };
 }
 
-impl PeerAddressCodec for CNil {
+peer_address_segment!(Sum1, 1; (V0, 0, A));
+peer_address_segment!(Sum2, 2; (V0, 0, A), (V1, 1, B));
+peer_address_segment!(Sum3, 3; (V0, 0, A), (V1, 1, B), (V2, 2, C));
+peer_address_segment!(Sum4, 4; (V0, 0, A), (V1, 1, B), (V2, 2, C), (V3, 3, D));
+peer_address_segment!(Sum5, 5; (V0, 0, A), (V1, 1, B), (V2, 2, C), (V3, 3, D), (V4, 4, E));
+peer_address_segment!(Sum6, 6; (V0, 0, A), (V1, 1, B), (V2, 2, C), (V3, 3, D), (V4, 4, E), (V5, 5, F));
+peer_address_segment!(Sum7, 7; (V0, 0, A), (V1, 1, B), (V2, 2, C), (V3, 3, D), (V4, 4, E), (V5, 5, F), (V6, 6, G));
+
+impl PeerAddressCodec for Sum0 {
     fn write_peer(&self, _: &mut impl BufMut) {
         match *self {}
     }
@@ -155,7 +180,7 @@ impl PeerAddressCodec for CNil {
     }
 }
 
-impl PeerAddressTailCodec for CNil {
+impl PeerAddressTailCodec for Sum0 {
     fn write_member(&self, _: u8, _: &mut impl BufMut) {
         match *self {}
     }
@@ -260,9 +285,8 @@ impl core::error::Error for PeerAddressReadError {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use frunk_core::coproduct::Coproduct::{Inl, Inr};
 
-    type Sum = Coproduct<SocketAddr, Coproduct<SocketAddr, CNil>>;
+    type Sum = Sum2<SocketAddr, SocketAddr>;
 
     fn addr(text: &str) -> SocketAddr {
         text.parse().unwrap()
@@ -281,8 +305,8 @@ mod tests {
 
     #[test]
     fn different_members_of_a_sum_differ_in_network_address() {
-        let a: Sum = Inl(addr("198.51.100.7:50000"));
-        let b: Sum = Inr(Inl(addr("198.51.100.7:50000")));
+        let a: Sum = Sum2::V0(addr("198.51.100.7:50000"));
+        let b: Sum = Sum2::V1(addr("198.51.100.7:50000"));
         assert!(same_network_address(&a, &a.clone()));
         assert!(!same_network_address(&a, &b));
     }
@@ -296,13 +320,33 @@ mod tests {
             assert_eq!(SocketAddr::read_peer(&mut src), Ok(addr(text)));
             assert!(src.is_empty());
         }
-        let second: Sum = Inr(Inl(addr("198.51.100.7:50000")));
+        let second: Sum = Sum2::V1(addr("198.51.100.7:50000"));
         let mut bytes = Vec::new();
         second.write_peer(&mut bytes);
         assert_eq!(bytes[0], 1);
         let mut src = &bytes[..];
         let read = Sum::read_peer(&mut src).unwrap();
-        assert!(matches!(read, Inr(Inl(a)) if a == addr("198.51.100.7:50000")));
+        assert!(matches!(read, Sum2::V1(a) if a == addr("198.51.100.7:50000")));
+        assert!(src.is_empty());
+
+        type Segmented = Sum1<
+            SocketAddr,
+            Sum7<
+                SocketAddr,
+                SocketAddr,
+                SocketAddr,
+                SocketAddr,
+                SocketAddr,
+                SocketAddr,
+                SocketAddr,
+            >,
+        >;
+        let last: Segmented = Sum1::Next(Sum7::V6(addr("198.51.100.7:50000")));
+        bytes.clear();
+        last.write_peer(&mut bytes);
+        assert_eq!(bytes[0], 7);
+        let mut src = &bytes[..];
+        assert_eq!(Segmented::read_peer(&mut src), Ok(last));
         assert!(src.is_empty());
     }
 

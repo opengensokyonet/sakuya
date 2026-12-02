@@ -19,7 +19,7 @@ use crate::{
 };
 use core::{num::NonZeroUsize, ops::RangeInclusive};
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
-use sakuya_wire::parts::{Coprod, Coproduct, PartsError};
+use sakuya_wire::parts::{PartsError, Sum, Sum1};
 
 fn pn(value: u64) -> PacketNumber {
     PacketNumber::new(value).unwrap()
@@ -59,7 +59,7 @@ fn write(frame: AckFrame) -> Vec<u8> {
     written
 }
 
-type ReadError = ReadFrameError<Coprod![ReadFieldsError]>;
+type ReadError = ReadFrameError<Sum![ReadFieldsError]>;
 
 /// The failure of reading the ACK frame `encoding`, of either type, and what
 /// it left unread.
@@ -76,11 +76,11 @@ fn read_error(encoding: &[u8]) -> (ReadAckFrameError, &[u8]) {
     let (error, input) = read_frame_error(encoding);
     match error {
         ReadFrameError::Fields {
-            source: PartsError(Coproduct::Inl(ReadFieldsError::Ack { source })),
+            source: PartsError(Sum1::V0(ReadFieldsError::Ack { source })),
         } if encoding[0] == 0x02 => (source, input),
         ReadFrameError::Fields {
             source:
-                PartsError(Coproduct::Inl(ReadFieldsError::AckEcn {
+                PartsError(Sum1::V0(ReadFieldsError::AckEcn {
                     source: ReadAckFrameEcnError::Ack { source },
                 })),
         } if encoding[0] == 0x03 => (source, input),
@@ -291,7 +291,7 @@ fn reading_reports_the_field_that_is_cut_short() {
         assert!(error.is_incomplete());
         assert!(rest.is_empty());
         let ReadFrameError::Fields {
-            source: PartsError(Coproduct::Inl(ReadFieldsError::AckEcn { source })),
+            source: PartsError(Sum1::V0(ReadFieldsError::AckEcn { source })),
         } = error
         else {
             panic!("{encoding:02x?}: {error:?}")

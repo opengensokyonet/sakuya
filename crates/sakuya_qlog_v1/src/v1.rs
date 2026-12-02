@@ -403,7 +403,7 @@ pub(crate) mod tests {
     use core::marker::PhantomData;
 
     use sakuya_var_int::VarInt;
-    use sakuya_wire::parts::HList;
+    use sakuya_wire::parts::List;
     use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken as Token};
     use sakuya_wire_v1::frame::set::Frames;
 
@@ -416,11 +416,11 @@ pub(crate) mod tests {
         let mut buf = Vec::new();
         object(&mut buf, |o| {
             o.array("frames", |a| {
-                for run in Frames::new(bytes, PhantomData::<HList![P::Connection]>) {
+                for run in Frames::new(bytes, PhantomData::<List![P::Connection]>) {
                     let Ok(run) = run else {
                         panic!("the test bytes do not read");
                     };
-                    <HList![P] as QlogParts>::write_run(&run, a);
+                    <List![P] as QlogParts>::write_run(&run, a);
                 }
             });
         });
@@ -492,12 +492,12 @@ pub(crate) mod tests {
         );
         let run = Frames::new(
             &bytes[..],
-            PhantomData::<HList![sakuya_connection::v1::Part]>,
+            PhantomData::<List![sakuya_connection::v1::Part]>,
         )
         .next()
         .unwrap()
         .unwrap();
-        let sakuya_wire::parts::Coproduct::Inl(run) = run;
+        let run = run.extract();
         match <sakuya_connection::v1::Part as QlogPart>::carried_data(&run) {
             Some(CarriedData::Stream {
                 stream_id,

@@ -1,13 +1,14 @@
 //! Construct the 0-RTT keys and time the retirement of the receiving keys.
 
-use frunk_core::{HList, hlist::HNil, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
-    need::{Cap, Clock, Mut, Plus, Pos, View, WakerOf},
+    need::{Clock, Mut, Pos, Ref, View, WakerOf},
 };
 use nitori_driver_timer::TimerTable;
+use nitori_hetero::list::List0;
 use sakuya_packet_protection_v1::backend::CryptoBackend;
+use sakuya_recovery_v1::rtt::RttEstimator;
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
 
 use crate::{
@@ -19,22 +20,16 @@ use crate::{
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, DriverConnectionArgs, EventsOf, Part,
-        component_events::{KeysDiscarded, level::ZeroRtt},
         events::{ConnectionEventSink, ConnectionEvents, KeyChange},
         state_choices::StateMakerChoices,
     },
 };
 
-use super::timer::retirement_delay;
+use super::timer::{KeyRetirementNeeds, RetirementRtts, retirement_delay};
 use crate::v1::{
-    OwnZeroRttKeysOf,
-    confirmation::HandshakeConfirmation,
-    idle::IdleTimeout,
-    pto::driver::RecoveryThresholds,
-    recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
+    OwnZeroRttKeysOf, idle::IdleTimeout, pto::driver::RecoveryThresholds,
+    recovery::timeout_driver::RecoveryPeerLimits,
 };
-use nitori_driver::need::{Members, Ref, Under};
-use sakuya_recovery_v1::rtt::RttEstimator;
 
 use super::{ZeroRttReceiving, ZeroRttSending};
 
@@ -67,7 +62,7 @@ macro_rules! early_keys {
                 _: &mut ConnectionStartOf<T, P>,
                 _: &DriverConnectionArgs<T, P>,
                 _: &ArgsOf<L>,
-                _: View<'_, HNil, I>,
+                _: View<'_, List0, I>,
             ) -> Self {
                 Self::$start
             }
@@ -90,58 +85,47 @@ where
 
 type Table<T> = TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>;
 type ReceiveKeys<T> = ZeroRttReceiving<<T as StateMakerChoices>::Crypto, InstantOf<T>>;
-type Time<T> = HList![
-    Mut<Table<T>>,
-    WakerOf<ReceiveKeys<T>>,
-    Clock<<T as ConnectionChoices>::Clock>
-];
-
 impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for ReceiveKeys<T>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-    EventsOf<T, P>: 'static,
 {
-    type Needs = Plus<
-        HList![
-            Time<T>,
-            Mut<ConnectionEventSink<EventsOf<T, P>>>,
-            Cap<KeysDiscarded<ZeroRtt>>,
-        ],
-    >;
+    type Needs = KeyRetirementNeeds<T, InstantOf<T>>;
 
-    fn wake<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>) {
-        let frunk_core::hlist::HCons {
-            head: keys,
-            tail: mut needs,
-        } = view;
+    fn wake<I: Pos>(ComponentView { state: keys, needs }: ComponentView<'_, Self, Self::Needs, I>) {
         let Some(deadline) = keys.deadline() else {
             return;
         };
-        let at = {
-            let hlist_pat![table, waker, clock] = needs.take::<Time<T>, _>();
-            if table.get(&waker).is_some() {
-                return;
-            }
-            clock.now().max(deadline)
-        };
+        if needs.timers.get(&needs.waker).is_some() {
+            return;
+        }
+        let at = needs.clock.now().max(deadline);
         if keys.discard().is_some() {
-            let sink = needs.take::<Mut<ConnectionEventSink<EventsOf<T, P>>>, _>();
-            if let Some(events) = sink.active() {
-                events.key_discarded(at, KeyChange::new(EncryptionLevel::ZeroRtt, Role::Client));
-            }
-            needs.take::<Cap<KeysDiscarded<ZeroRtt>>, _>().fire(());
+            *needs.retired = Some(at);
         }
     }
 
-    fn end<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>, _: EndCause<'_, ()>) {
-        let frunk_core::hlist::HCons {
-            tail: mut needs, ..
-        } = view;
-        let hlist_pat![table, waker, _] = needs.take::<Time<T>, _>();
-        table.clear(&waker);
+    fn end<I: Pos>(
+        ComponentView { needs, .. }: ComponentView<'_, Self, Self::Needs, I>,
+        _: EndCause<'_, ()>,
+    ) {
+        needs.timers.clear(&needs.waker);
+    }
+}
+
+/// Report retirement of the server's 0-RTT receiving keys before notifying reactors.
+#[doc(hidden)]
+pub fn report_zero_rtt_discarded<T, P>(
+    sink: &mut ConnectionEventSink<EventsOf<T, P>>,
+    at: InstantOf<T>,
+) where
+    T: Choices,
+    P: ConnectionErrorsOf,
+{
+    if let Some(events) = sink.active() {
+        events.key_discarded(at, KeyChange::new(EncryptionLevel::ZeroRtt, Role::Client));
     }
 }
 
@@ -168,12 +152,12 @@ impl<B: CryptoBackend, I> RetireEarlyKeys<I> for ZeroRttSending<B> {
 }
 
 /// The keys and the current PTO of each recovery layer.
-pub type BeginZeroRttRetirement<T, P> = HList![
+pub type BeginZeroRttRetirement<T, P> = ::nitori_driver::nitori_hetero::List![
     Mut<OwnZeroRttKeysOf<T>>,
     Ref<RecoveryThresholds>,
     Ref<RecoveryPeerLimits>,
     Ref<IdleTimeout<InstantOf<T>>>,
-    Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+    RetirementRtts<T, P>,
     Mut<Table<T>>,
     WakerOf<OwnZeroRttKeysOf<T>>,
     Clock<<T as ConnectionChoices>::Clock>,
@@ -182,11 +166,9 @@ pub type BeginZeroRttRetirement<T, P> = HList![
 /// On the first opened 1-RTT packet, keep the server's 0-RTT receive keys
 /// for three current PTOs (RFC 9001 §4.9.3).
 pub fn begin_zero_rtt_retirement<T, P, I>(
-    hlist_pat![keys, thresholds, peer, idle, rtts, table, waker, clock]: View<
-        '_,
-        BeginZeroRttRetirement<T, P>,
-        I,
-    >,
+    ::nitori_driver::nitori_hetero::list_pat![
+        keys, thresholds, peer, idle, rtts, table, waker, clock
+    ]: View<'_, BeginZeroRttRetirement<T, P>, I>,
 ) where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
@@ -196,7 +178,7 @@ pub fn begin_zero_rtt_retirement<T, P, I>(
     let deadline = keys.begin_retirement(|| {
         let now = clock.now();
         let delay = retirement_delay(
-            rtts.iter().map(|(_, rtt)| rtt.0.estimate()),
+            rtts.into_iter().map(|rtt| rtt.0.estimate()),
             thresholds.0.granularity(),
             peer.max_ack_delay,
             idle.probe_timeout(),

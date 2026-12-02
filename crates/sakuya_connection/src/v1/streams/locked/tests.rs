@@ -12,8 +12,8 @@ use crate::{
     },
     v1::streams::StreamSetFrameError,
 };
+use nitori_hetero::sum::{Sum1, get};
 use sakuya_var_int::{VarInt, VarIntField};
-use sakuya_wire::parts::{CNil, Coproduct};
 use sakuya_wire_v1::frame::write::FlightClass;
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
@@ -45,13 +45,12 @@ type TestSet = LockedStreamSet<(), TestTicket, TestPublish, Rfc9000StreamResets>
 // ---- the strategy types the set is lent the publisher of ----
 
 /// The sum of intents of the tests: the stream intents alone.
-pub(in crate::v1::streams) type TestIntents =
-    Coproduct<Coproduct<StreamIntent<Urgency>, CNil>, CNil>;
+pub(in crate::v1::streams) type TestIntents = Sum1<Sum1<StreamIntent<Urgency>>>;
 
 fn inner(intent: &TestIntents) -> &StreamIntent<Urgency> {
     match intent {
-        Coproduct::Inl(Coproduct::Inl(intent)) => intent,
-        Coproduct::Inl(Coproduct::Inr(never)) | Coproduct::Inr(never) => match *never {},
+        Sum1::V0(Sum1::V0(intent)) => intent,
+        Sum1::V0(Sum1::Next(never)) | Sum1::Next(never) => match *never {},
     }
 }
 
@@ -820,7 +819,6 @@ where
 
     use bytes::BytesMut;
     use sakuya_recovery_v1::send_journals::{DequeSendJournals, SendJournals as _};
-    use sakuya_wire::parts::{CNil, Coproduct};
     use sakuya_wire_v1::frame::{FrameRun, set::Frames};
 
     use crate::v1::{
@@ -834,7 +832,7 @@ where
     // a 1-RTT packet takes 26 bytes beyond its frames here
     let max_len = 26 + room;
     let (sender, receiver) = one_rtt_keys();
-    let mut journals = DequeSendJournals::<u64, Coproduct<FeedbackSummary<u64>, CNil>, ()>::new();
+    let mut journals = DequeSendJournals::<u64, Sum1<FeedbackSummary<u64>>, ()>::new();
     let mut usage = AeadUsage::new();
     let mut accounts = Accounts::new();
     let mut batch = Batch::new(NonZeroUsize::MIN);
@@ -860,8 +858,8 @@ where
         .take_link_path(&())
         .flat_map(|record| record.summaries)
         .filter_map(|summary| match summary {
-            Coproduct::Inl(summary) => summary.get::<StreamSummary, _>().copied(),
-            Coproduct::Inr(never) => match never {},
+            Sum1::V0(summary) => get::<StreamSummary, _, _>(&summary).copied(),
+            Sum1::Next(never) => match never {},
         })
         .collect();
     let Some(datagram) = batch.datagrams().next() else {
@@ -917,7 +915,7 @@ where
 }
 
 /// The frame set the tests read what the set wrote with: version 1's.
-type TestFrameSet = sakuya_wire::parts::HList![sakuya_wire_v1::Part];
+type TestFrameSet = sakuya_wire::parts::List![sakuya_wire_v1::Part];
 
 fn options() -> SendOptions<Urgency, AnyActiveLinkPath> {
     SendOptions::new(Urgency::default(), AnyActiveLinkPath)

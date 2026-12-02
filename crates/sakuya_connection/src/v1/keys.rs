@@ -19,10 +19,22 @@
 //! publishes.
 
 pub(super) mod driver;
+#[doc(hidden)]
+pub use driver::{
+    DiscardHandshake, DiscardHandshakePhases, DiscardHandshakePlans, discard_handshake_fields,
+    discard_initial_fields,
+};
 mod early_driver;
 #[doc(hidden)]
-pub use early_driver::{BeginZeroRttRetirement, RetireEarlyKeys, begin_zero_rtt_retirement};
+pub use early_driver::{
+    BeginZeroRttRetirement, RetireEarlyKeys, begin_zero_rtt_retirement, report_zero_rtt_discarded,
+};
 pub(super) mod timer;
+#[doc(hidden)]
+pub use timer::{
+    DiscardedPreviousKey, KeyRetirementFields, KeyRetirementNeeds, PreviousKeyDiscarded,
+    RetirementRtts,
+};
 
 use core::fmt;
 

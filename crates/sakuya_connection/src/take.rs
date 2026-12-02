@@ -12,9 +12,10 @@
 //! list of parts is concrete; generic code passes them on as type
 //! parameters.
 
-use frunk_core::hlist::HList;
-pub use frunk_core::indices::{Here, There};
-use sakuya_wire::parts::{HCons, HNil};
+use nitori_hetero::{
+    list::{At, Concat, List, List0},
+    position::In,
+};
 
 use core::{
     any::TypeId,
@@ -31,20 +32,19 @@ use crate::{
     tree::NodeAddr,
 };
 
+mod segments;
+
 /// What is left in a view where a component was taken out.
 #[derive(Debug)]
 pub struct TakenOut;
 
-/// The value of a position in a list: [`Here`] is 0, [`There`] one more.
-pub trait Position {
-    /// The position.
+/// The ordinal of a position in a canonically segmented list.
+pub trait PositionIndex<L> {
+    /// The position, counting from the beginning of the list.
     const VALUE: usize;
 }
-impl Position for Here {
-    const VALUE: usize = 0;
-}
-impl<I: Position> Position for There<I> {
-    const VALUE: usize = 1 + I::VALUE;
+impl<L: At<In<INDEX>>, const INDEX: usize> PositionIndex<L> for In<INDEX> {
+    const VALUE: usize = INDEX;
 }
 
 /// How many positions of a lineage are recorded: a node has at most 64,
@@ -226,17 +226,13 @@ impl<X: ?Sized + core::fmt::Debug> core::fmt::Debug for ComponentMut<'_, X> {
 
 /// The mutable borrows, for `'a`, of a list of component types, each as a
 /// [`ComponentMut`].
-pub trait RefsOf<'a> {
+pub trait RefsOf<'a>: List {
     /// One `ComponentMut<'a, _>` for each component, in order.
-    type Out;
+    type Out: List;
 }
-impl<'a> RefsOf<'a> for HNil {
-    type Out = HNil;
+impl<'a> RefsOf<'a> for List0 {
+    type Out = List0;
 }
-impl<'a, X: 'a, Xs: RefsOf<'a>> RefsOf<'a> for HCons<X, Xs> {
-    type Out = HCons<ComponentMut<'a, X>, Xs::Out>;
-}
-
 /// A list from which the component `X` can be taken for `'a`, at position
 /// `I`.
 #[diagnostic::on_unimplemented(
@@ -252,36 +248,6 @@ pub trait TakeAt<'a, X: 'a, I> {
     /// Move the borrow of `X` out.
     fn take_at(self) -> (&'a mut X, Self::Rest);
 }
-impl<'a, X: 'a, T> TakeAt<'a, X, Here> for HCons<&'a mut X, T> {
-    type Rest = HCons<TakenOut, T>;
-    const AT: usize = 0;
-    #[inline]
-    fn take_at(self) -> (&'a mut X, HCons<TakenOut, T>) {
-        (
-            self.head,
-            HCons {
-                head: TakenOut,
-                tail: self.tail,
-            },
-        )
-    }
-}
-impl<'a, X: 'a, H, T: TakeAt<'a, X, I>, I> TakeAt<'a, X, There<I>> for HCons<H, T> {
-    type Rest = HCons<H, T::Rest>;
-    const AT: usize = 1 + T::AT;
-    #[inline]
-    fn take_at(self) -> (&'a mut X, Self::Rest) {
-        let (item, tail) = self.tail.take_at();
-        (
-            item,
-            HCons {
-                head: self.head,
-                tail,
-            },
-        )
-    }
-}
-
 /// A list from which the components `U` (a list of component types) can be
 /// taken for `'a`, at the positions `Is`.
 pub trait TakeEach<'a, U: RefsOf<'a>, Is> {
@@ -293,27 +259,12 @@ pub trait TakeEach<'a, U: RefsOf<'a>, Is> {
     #[allow(private_interfaces)]
     fn take_each(self, sink: Sink<'a>) -> (U::Out, Self::Rest);
 }
-impl<'a, V> TakeEach<'a, HNil, HNil> for V {
+impl<'a, V> TakeEach<'a, List0, List0> for V {
     type Rest = V;
     #[inline]
     #[allow(private_interfaces)]
-    fn take_each(self, _: Sink<'a>) -> (HNil, V) {
-        (HNil, self)
-    }
-}
-impl<'a, V, X: 'a, Us: RefsOf<'a>, I, Is> TakeEach<'a, HCons<X, Us>, HCons<I, Is>> for V
-where
-    V: TakeAt<'a, X, I>,
-    V::Rest: TakeEach<'a, Us, Is>,
-{
-    type Rest = <V::Rest as TakeEach<'a, Us, Is>>::Rest;
-    #[inline]
-    #[allow(private_interfaces)]
-    fn take_each(self, sink: Sink<'a>) -> (HCons<ComponentMut<'a, X>, Us::Out>, Self::Rest) {
-        let (head, rest) = self.take_at();
-        let head = ComponentMut::new(head, sink, V::AT);
-        let (tail, rest) = rest.take_each(sink);
-        (HCons { head, tail }, rest)
+    fn take_each(self, _: Sink<'a>) -> (List0, V) {
+        (List0, self)
     }
 }
 
@@ -328,25 +279,12 @@ pub trait ReadEach<U: ComponentTypeList, Is> {
     /// Read the components, in the order of `U`.
     fn read_each(&self) -> U::Refs<'_>;
 }
-impl<V> ReadEach<HNil, HNil> for V {
+impl<V> ReadEach<List0, List0> for V {
     #[inline]
-    fn read_each(&self) -> HNil {
-        HNil
+    fn read_each(&self) -> List0 {
+        List0
     }
 }
-impl<V, X: 'static, Xs: ComponentTypeList, I, Is> ReadEach<HCons<X, Xs>, HCons<I, Is>> for V
-where
-    V: GetAt<X, I> + ReadEach<Xs, Is>,
-{
-    #[inline]
-    fn read_each(&self) -> HCons<&X, Xs::Refs<'_>> {
-        HCons {
-            head: self.get_at(),
-            tail: <V as ReadEach<Xs, Is>>::read_each(self),
-        }
-    }
-}
-
 /// A list that holds a borrow of the component `X`, at position `I`.
 #[diagnostic::on_unimplemented(
     message = "the component `{X}` is not in this view",
@@ -360,29 +298,6 @@ pub trait GetAt<X, I> {
     /// Change `X`, through a list that already holds it mutably.
     fn get_at_mut(&mut self) -> &mut X;
 }
-impl<X, T> GetAt<X, Here> for HCons<&mut X, T> {
-    const AT: usize = 0;
-    #[inline]
-    fn get_at(&self) -> &X {
-        self.head
-    }
-    #[inline]
-    fn get_at_mut(&mut self) -> &mut X {
-        self.head
-    }
-}
-impl<X, H, T: GetAt<X, I>, I> GetAt<X, There<I>> for HCons<H, T> {
-    const AT: usize = 1 + T::AT;
-    #[inline]
-    fn get_at(&self) -> &X {
-        self.tail.get_at()
-    }
-    #[inline]
-    fn get_at_mut(&mut self) -> &mut X {
-        self.tail.get_at_mut()
-    }
-}
-
 /// A list that holds, at position `I`, a borrow of the component `X` that
 /// may be absent (`GetOptionalAt`): an element a lend appends to a lineage
 /// from a node outside it, such as the established layer's stream set,
@@ -397,21 +312,6 @@ pub trait GetOptionalAt<X, I> {
     /// Change `X`, if it is there.
     fn get_optional_at_mut(&mut self) -> Option<ComponentMut<'_, X>>;
 }
-impl<X, T> GetOptionalAt<X, Here> for HCons<Option<ComponentMut<'_, X>>, T> {
-    const AT: usize = 0;
-    #[inline]
-    fn get_optional_at_mut(&mut self) -> Option<ComponentMut<'_, X>> {
-        self.head.as_mut().map(ComponentMut::reborrow)
-    }
-}
-impl<X, H, T: GetOptionalAt<X, I>, I> GetOptionalAt<X, There<I>> for HCons<H, T> {
-    const AT: usize = 1 + T::AT;
-    #[inline]
-    fn get_optional_at_mut(&mut self) -> Option<ComponentMut<'_, X>> {
-        self.tail.get_optional_at_mut()
-    }
-}
-
 /// A list with the list `Ys` appended at its end (`AppendEach`).
 pub trait AppendEach<Ys> {
     /// The list with the elements of `Ys` last, in their order.
@@ -419,21 +319,11 @@ pub trait AppendEach<Ys> {
     /// Put the elements of `last` at the end.
     fn append_each(self, last: Ys) -> Self::Out;
 }
-impl<Ys> AppendEach<Ys> for HNil {
-    type Out = Ys;
-    #[inline]
-    fn append_each(self, last: Ys) -> Ys {
-        last
-    }
-}
-impl<Ys, H, T: AppendEach<Ys>> AppendEach<Ys> for HCons<H, T> {
-    type Out = HCons<H, T::Out>;
+impl<L: List + Concat<Ys>, Ys: List> AppendEach<Ys> for L {
+    type Out = <L as Concat<Ys>>::Output;
     #[inline]
     fn append_each(self, last: Ys) -> Self::Out {
-        HCons {
-            head: self.head,
-            tail: self.tail.append_each(last),
-        }
+        self.concat(last)
     }
 }
 
@@ -453,47 +343,20 @@ pub trait OptionalRefs: for<'a> RefsOf<'a> + 'static {
     /// that appends them for one frame after another passes on each time.
     fn reborrow<'s, 'a: 's>(refs: &'s mut Self::Optional<'a>) -> Self::Optional<'s>;
 }
-impl OptionalRefs for HNil {
-    type Optional<'a> = HNil;
+impl OptionalRefs for List0 {
+    type Optional<'a> = List0;
     #[inline]
-    fn spread<'a>(_: Option<<Self as RefsOf<'a>>::Out>) -> HNil
+    fn spread<'a>(_: Option<<Self as RefsOf<'a>>::Out>) -> List0
     where
         Self: 'a,
     {
-        HNil
+        List0
     }
     #[inline]
-    fn reborrow<'s, 'a: 's>(_: &'s mut HNil) -> HNil {
-        HNil
+    fn reborrow<'s, 'a: 's>(_: &'s mut List0) -> List0 {
+        List0
     }
 }
-impl<X: 'static, Xs: OptionalRefs> OptionalRefs for HCons<X, Xs> {
-    type Optional<'a> = HCons<Option<ComponentMut<'a, X>>, Xs::Optional<'a>>;
-    #[inline]
-    fn spread<'a>(refs: Option<<Self as RefsOf<'a>>::Out>) -> Self::Optional<'a>
-    where
-        Self: 'a,
-    {
-        match refs {
-            Some(HCons { head, tail }) => HCons {
-                head: Some(head),
-                tail: Xs::spread(Some(tail)),
-            },
-            None => HCons {
-                head: None,
-                tail: Xs::spread(None),
-            },
-        }
-    }
-    #[inline]
-    fn reborrow<'s, 'a: 's>(refs: &'s mut Self::Optional<'a>) -> Self::Optional<'s> {
-        HCons {
-            head: refs.head.as_mut().map(ComponentMut::reborrow),
-            tail: Xs::reborrow(&mut refs.tail),
-        }
-    }
-}
-
 /// The lineage list `V` with the borrows of the components `U` (a list of
 /// component types), each of which may be absent, appended last for `'s`.
 pub type WithOptionals<'s, V, U> = <V as AppendEach<<U as OptionalRefs>::Optional<'s>>>::Out;
@@ -511,44 +374,13 @@ pub trait Reborrow<'s> {
     /// Borrow every element again.
     fn reborrow(&'s mut self) -> Self::Out;
 }
-impl<'s> Reborrow<'s> for HNil {
-    type Out = HNil;
+impl<'s> Reborrow<'s> for List0 {
+    type Out = List0;
     #[inline]
-    fn reborrow(&'s mut self) -> HNil {
-        HNil
+    fn reborrow(&'s mut self) -> List0 {
+        List0
     }
 }
-impl<'s, X: 's, T: Reborrow<'s>> Reborrow<'s> for HCons<&mut X, T> {
-    type Out = HCons<&'s mut X, T::Out>;
-    #[inline]
-    fn reborrow(&'s mut self) -> Self::Out {
-        HCons {
-            head: &mut *self.head,
-            tail: self.tail.reborrow(),
-        }
-    }
-}
-impl<'s, X: 's, T: Reborrow<'s>> Reborrow<'s> for HCons<Option<ComponentMut<'_, X>>, T> {
-    type Out = HCons<Option<ComponentMut<'s, X>>, T::Out>;
-    #[inline]
-    fn reborrow(&'s mut self) -> Self::Out {
-        HCons {
-            head: self.head.as_mut().map(ComponentMut::reborrow),
-            tail: self.tail.reborrow(),
-        }
-    }
-}
-impl<'s, T: Reborrow<'s>> Reborrow<'s> for HCons<TakenOut, T> {
-    type Out = HCons<TakenOut, T::Out>;
-    #[inline]
-    fn reborrow(&'s mut self) -> Self::Out {
-        HCons {
-            head: TakenOut,
-            tail: self.tail.reborrow(),
-        }
-    }
-}
-
 /// A node's data and the data of the nodes above it, one list for each
 /// node: what a call, an expiry or a handler of events is lent first.
 ///
@@ -664,24 +496,13 @@ pub(crate) trait ShareEach {
     /// Make every borrow shared.
     fn share_each(self) -> Self::Out;
 }
-impl ShareEach for HNil {
-    type Out = HNil;
+impl ShareEach for List0 {
+    type Out = List0;
     #[inline]
-    fn share_each(self) -> HNil {
-        HNil
+    fn share_each(self) -> List0 {
+        List0
     }
 }
-impl<'a, X, T: ShareEach> ShareEach for HCons<ComponentMut<'a, X>, T> {
-    type Out = HCons<&'a X, T::Out>;
-    #[inline]
-    fn share_each(self) -> Self::Out {
-        HCons {
-            head: &*self.head.value,
-            tail: self.tail.share_each(),
-        }
-    }
-}
-
 impl<'r, V> Lineage<'r, V> {
     /// Take the components `U` out to read them only, as shared borrows in
     /// the order of `U`, with the rest of the view, which can then be taken
@@ -705,7 +526,7 @@ impl<'r, V> Lineage<'r, V> {
 /// Take named components out of a view.
 ///
 /// `U` is the list of component types, as in
-/// `Take::<HList![Pto, Rtt], _>::take(lineage)`; the components come back as
+/// `Take::<List![Pto, Rtt], _>::take(lineage)`; the components come back as
 /// mutable borrows in that order, with the rest of the view.
 pub trait Take<'a, U: RefsOf<'a>, Is>: Sized {
     /// What is left of the view.
@@ -763,9 +584,9 @@ impl<'a, X: 'a, S: TakeAt<'a, X, I>, R, I> TakeAt<'a, X, InHeadNode<I>> for Node
         )
     }
 }
-impl<'a, X: 'a, S: HList, R: TakeAt<'a, X, I>, I> TakeAt<'a, X, InTailNodes<I>> for NodeCons<S, R> {
+impl<'a, X: 'a, S: List, R: TakeAt<'a, X, I>, I> TakeAt<'a, X, InTailNodes<I>> for NodeCons<S, R> {
     type Rest = NodeCons<S, R::Rest>;
-    const AT: usize = <S as HList>::LEN + R::AT;
+    const AT: usize = S::LEN + R::AT;
     #[inline]
     fn take_at(self) -> (&'a mut X, Self::Rest) {
         let (item, tail) = self.tail.take_at();
@@ -789,8 +610,8 @@ impl<X, S: GetAt<X, I>, R, I> GetAt<X, InHeadNode<I>> for NodeCons<S, R> {
         self.head.get_at_mut()
     }
 }
-impl<X, S: HList, R: GetAt<X, I>, I> GetAt<X, InTailNodes<I>> for NodeCons<S, R> {
-    const AT: usize = <S as HList>::LEN + R::AT;
+impl<X, S: List, R: GetAt<X, I>, I> GetAt<X, InTailNodes<I>> for NodeCons<S, R> {
+    const AT: usize = S::LEN + R::AT;
     #[inline]
     fn get_at(&self) -> &X {
         self.tail.get_at()
@@ -807,8 +628,8 @@ impl<X, S: GetOptionalAt<X, I>, R, I> GetOptionalAt<X, InHeadNode<I>> for NodeCo
         self.head.get_optional_at_mut()
     }
 }
-impl<X, S: HList, R: GetOptionalAt<X, I>, I> GetOptionalAt<X, InTailNodes<I>> for NodeCons<S, R> {
-    const AT: usize = <S as HList>::LEN + R::AT;
+impl<X, S: List, R: GetOptionalAt<X, I>, I> GetOptionalAt<X, InTailNodes<I>> for NodeCons<S, R> {
+    const AT: usize = S::LEN + R::AT;
     #[inline]
     fn get_optional_at_mut(&mut self) -> Option<ComponentMut<'_, X>> {
         self.tail.get_optional_at_mut()
@@ -854,8 +675,7 @@ impl<'s, S: Reborrow<'s>, R: Reborrow<'s>> Reborrow<'s> for NodeCons<S, R> {
 
 #[cfg(test)]
 mod tests {
-    use frunk_core::{hlist, hlist_pat};
-    use sakuya_wire::parts::HList;
+    use nitori_hetero::list::{List, list, list_pat};
 
     use super::*;
 
@@ -863,9 +683,9 @@ mod tests {
     fn a_reborrowed_lineage_is_there_again_after_a_take() {
         let (mut a, mut b) = (1u8, 2u16);
         let mut taken = TakenPositions::default();
-        let mut lineage = Lineage::new(hlist![&mut a, &mut b], &taken);
+        let mut lineage = Lineage::new(list![&mut a, &mut b], &taken);
         {
-            let (hlist_pat![mut b], _) = Take::<HList![u16], _>::take(lineage.reborrow());
+            let (list_pat![mut b], _) = Take::<List![u16], _>::take(lineage.reborrow());
             *b += 1;
         }
         *lineage.get_mut::<u8, _>() += 1;

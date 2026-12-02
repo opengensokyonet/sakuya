@@ -99,7 +99,7 @@ use nitori_crypto::AeadAlgorithm;
 use nitori_io::{Read, ReadSegment, Write, WriteSegment};
 use sakuya_link::Link;
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire::parts::{CoprodInjector, Selector};
+use sakuya_wire::parts::{Alternative, Lookup};
 use sakuya_wire_v1::parameters::ParametersOf;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -182,6 +182,8 @@ mod crypto_driver;
 mod keys_driver;
 mod one_rtt_driver;
 pub(super) mod parameters;
+#[doc(hidden)]
+pub mod phases;
 #[doc(hidden)]
 pub mod server_driver;
 mod server_finish_driver;
@@ -616,7 +618,7 @@ macro_rules! crypto_capabilities {
             T: Choices,
             L: LineagePartList<T> + ConnectionErrorsOf,
             B: CallBundle,
-            <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Iv>,
+            <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Iv>,
             for<'x> <L as LineageLists<'x, T>>::Connection:
                 GetAt<CryptoReceiver<CryptoReceiveBufferOf<T>>, Icr>,
         {
@@ -648,7 +650,7 @@ macro_rules! crypto_capabilities {
             T: Choices,
             L: LineagePartList<T> + ConnectionErrorsOf,
             B: CallBundle,
-            <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Iv>,
+            <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Iv>,
             for<'x> <L as LineageLists<'x, T>>::Connection:
                 GetAt<CryptoSender<CryptoSendBufferOf<T>>, Ics>,
         {
@@ -683,7 +685,7 @@ macro_rules! crypto_capabilities {
             T: Choices,
             L: LineagePartList<T> + ConnectionErrorsOf,
             B: CallBundle,
-            <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Iv>,
+            <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Iv>,
             for<'x> <L as LineageLists<'x, T>>::Connection:
                 GetAt<CryptoSender<CryptoSendBufferOf<T>>, Ics>,
         {
@@ -717,7 +719,7 @@ fn read_peer<L, Iv>(
 ) -> Result<TransportParameterSlots<L>, ConnectionErrorOf<L>>
 where
     L: TransportParameterValueErrorsOf,
-    L::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Iv>,
+    L::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Iv>,
 {
     let mut source = peer;
     read_transport_parameters(&mut source, sender, PhantomData::<L>)
@@ -963,9 +965,9 @@ where
     T: Choices,
     L: LineagePartList<T> + TransportParameterValueErrorsOf,
     B: CallBundle,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Iv>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Iv>,
     EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
-    TransportParameterSlots<L>: Selector<Option<InitialSourceConnectionId>, Ja>,
+    TransportParameterSlots<L>: Lookup<Option<InitialSourceConnectionId>, Ja>,
     for<'x> L: SendLocalTransportParameters<<L as LineageLists<'x, T>>::Connection, Ils>
         + ResumeLocalTransportParameters<<L as LineageLists<'x, T>>::Connection, Irs>,
     for<'x> <L as LineageLists<'x, T>>::Connection: GetAt<LocalTransportParameters<crate::v1::Part>, Ilt>
@@ -1121,9 +1123,9 @@ where
     Tls::AlertError: 'static,
     L: LineagePartList<T> + TransportParameterValueErrorsOf,
     B: CallBundle,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Iv>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Iv>,
     EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
-    TransportParameterSlots<L>: Selector<Option<InitialSourceConnectionId>, Ja>,
+    TransportParameterSlots<L>: Lookup<Option<InitialSourceConnectionId>, Ja>,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
     SendTypes<T, L>: HostSendStrategyTypes,
@@ -1427,10 +1429,10 @@ where
     Tls: ServerHandshakeSteps + 'static,
     Tls::AlertError: 'static,
     L: LineagePartList<T> + TransportParameterValueErrorsOf,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Iv>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Iv>,
     EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
-    TransportParameterSlots<L>: Selector<Option<InitialSourceConnectionId>, Ja>,
-    ConnectionArgsOf<T, L>: Selector<ConnectionArgs<T, L>, Ia>,
+    TransportParameterSlots<L>: Lookup<Option<InitialSourceConnectionId>, Ja>,
+    ConnectionArgsOf<T, L>: Lookup<ConnectionArgs<T, L>, Ia>,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
     SendTypes<T, L>: HostSendStrategyTypes,
@@ -1514,7 +1516,7 @@ where
         ServerAdvancing<Tls>,
     >;
     fn start<B: CallBundle>(args: &mut ArgsOf<T, L, Connection>) -> Self::Call<B> {
-        let args = Selector::<ConnectionArgs<T, L>, Ia>::get_mut(args);
+        let args = Lookup::<ConnectionArgs<T, L>, Ia>::get_mut(args);
         // invariant: the connection node is built once, and only this call
         // takes the start
         let (engine, limits) = args
@@ -1641,11 +1643,11 @@ where
     T: Choices,
     L: LineagePartList<T> + TransportParameterValueErrorsOf,
     B: CallBundle,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Iv>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Iv>,
     EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
-    TransportParameterSlots<L>: Selector<Option<InitialSourceConnectionId>, Ja>
-        + Selector<Option<OriginalDestinationConnectionId>, Jo>
-        + Selector<Option<RetrySourceConnectionId>, Jr>,
+    TransportParameterSlots<L>: Lookup<Option<InitialSourceConnectionId>, Ja>
+        + Lookup<Option<OriginalDestinationConnectionId>, Jo>
+        + Lookup<Option<RetrySourceConnectionId>, Jr>,
     for<'x> L: SendLocalTransportParameters<<L as LineageLists<'x, T>>::Connection, Ils>,
     for<'x> <L as LineageLists<'x, T>>::Connection: GetAt<LocalTransportParameters<crate::v1::Part>, Ilt>
         + GetAt<PeerTransportParameters<TransportParameterSlots<L>>, Ipt>
@@ -1795,11 +1797,11 @@ where
     Lc: 'static,
     L: LineagePartList<T> + TransportParameterValueErrorsOf + AcceptedZeroRttParameters<Izp>,
     B: CallBundle,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Iv>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Iv>,
     EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
-    TransportParameterSlots<L>: Selector<Option<InitialSourceConnectionId>, Ja>
-        + Selector<Option<OriginalDestinationConnectionId>, Jo>
-        + Selector<Option<RetrySourceConnectionId>, Jr>,
+    TransportParameterSlots<L>: Lookup<Option<InitialSourceConnectionId>, Ja>
+        + Lookup<Option<OriginalDestinationConnectionId>, Jo>
+        + Lookup<Option<RetrySourceConnectionId>, Jr>,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
     SendTypes<T, L>: HostSendStrategyTypes,
@@ -2125,12 +2127,12 @@ where
     Rp: ClientRetryPolicy + 'static,
     Lc: 'static,
     L: LineagePartList<T> + TransportParameterValueErrorsOf + AcceptedZeroRttParameters<Izp>,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Iv>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Iv>,
     EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
-    TransportParameterSlots<L>: Selector<Option<InitialSourceConnectionId>, Ja>
-        + Selector<Option<OriginalDestinationConnectionId>, Jo>
-        + Selector<Option<RetrySourceConnectionId>, Jr>,
-    ConnectionArgsOf<T, L>: Selector<ConnectionArgs<T, L>, Ia>,
+    TransportParameterSlots<L>: Lookup<Option<InitialSourceConnectionId>, Ja>
+        + Lookup<Option<OriginalDestinationConnectionId>, Jo>
+        + Lookup<Option<RetrySourceConnectionId>, Jr>,
+    ConnectionArgsOf<T, L>: Lookup<ConnectionArgs<T, L>, Ia>,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
     SendTypes<T, L>: HostSendStrategyTypes,
@@ -2210,7 +2212,7 @@ where
         ClientAdvancing<Tls>,
     >;
     fn start<B: CallBundle>(args: &mut ArgsOf<T, L, Connection>) -> Self::Call<B> {
-        let args = Selector::<ConnectionArgs<T, L>, Ia>::get_mut(args);
+        let args = Lookup::<ConnectionArgs<T, L>, Ia>::get_mut(args);
         // invariant: the connection node is built once, and only this call
         // takes the start
         let (engine, _) = args

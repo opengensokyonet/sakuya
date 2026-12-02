@@ -1,10 +1,10 @@
 //! Locate v1's flow-control parameters and stream intent in a protocol list.
 
-use frunk_core::indices::{Here, There};
+use nitori_hetero::position::{In, Next};
+use sakuya_wire::parts::List;
 
 use crate::{
-    part::{FirstParameterPosition, position::PartPosition},
-    send_strategy::{InHead, InTail},
+    part::position::{ParameterPosition, PartPosition},
     v1::Part,
 };
 
@@ -16,43 +16,34 @@ pub trait StreamSetPositions {
     type Intent: 'static;
 }
 
-type Next2<I> = There<There<I>>;
-type Next4<I> = Next2<Next2<I>>;
-type InitialMaxData<I> = Next4<I>;
-type InitialMaxStreamDataBidiLocal<I> = There<InitialMaxData<I>>;
-type InitialMaxStreamDataBidiRemote<I> = There<InitialMaxStreamDataBidiLocal<I>>;
-type InitialMaxStreamDataUni<I> = There<InitialMaxStreamDataBidiRemote<I>>;
-type InitialMaxStreamsBidi<I> = There<InitialMaxStreamDataUni<I>>;
-type InitialMaxStreamsUni<I> = There<InitialMaxStreamsBidi<I>>;
-pub(in crate::v1) type AckDelayExponentSlot<P> =
-    There<InitialMaxStreamsUni<<P as FirstParameterPosition<Part>>::Index>>;
+type InitialMaxDataOffset = List![(), (), (), ()];
+type InitialMaxStreamDataBidiLocalOffset = <InitialMaxDataOffset as List>::Prepended<()>;
+type InitialMaxStreamDataBidiRemoteOffset =
+    <InitialMaxStreamDataBidiLocalOffset as List>::Prepended<()>;
+type InitialMaxStreamDataUniOffset = <InitialMaxStreamDataBidiRemoteOffset as List>::Prepended<()>;
+type InitialMaxStreamsBidiOffset = <InitialMaxStreamDataUniOffset as List>::Prepended<()>;
+type InitialMaxStreamsUniOffset = <InitialMaxStreamsBidiOffset as List>::Prepended<()>;
+pub(in crate::v1) type AckDelayExponentOffset = <InitialMaxStreamsUniOffset as List>::Prepended<()>;
+
+type ParameterSlot<P, Offset> = <P as ParameterPosition<Part, Offset>>::Index;
 
 impl<P> StreamSetPositions for P
 where
-    P: FirstParameterPosition<Part> + PartPosition<Part>,
-    <P as FirstParameterPosition<Part>>::Index: 'static,
-    <P as PartPosition<Part>>::Index: StreamIntentAt,
+    P: PartPosition<Part, Index: 'static>
+        + ParameterPosition<Part, InitialMaxDataOffset>
+        + ParameterPosition<Part, InitialMaxStreamDataBidiLocalOffset>
+        + ParameterPosition<Part, InitialMaxStreamDataBidiRemoteOffset>
+        + ParameterPosition<Part, InitialMaxStreamDataUniOffset>
+        + ParameterPosition<Part, InitialMaxStreamsBidiOffset>
+        + ParameterPosition<Part, InitialMaxStreamsUniOffset>,
 {
     type Peer = (
-        InitialMaxData<<P as FirstParameterPosition<Part>>::Index>,
-        InitialMaxStreamDataBidiLocal<<P as FirstParameterPosition<Part>>::Index>,
-        InitialMaxStreamDataBidiRemote<<P as FirstParameterPosition<Part>>::Index>,
-        InitialMaxStreamDataUni<<P as FirstParameterPosition<Part>>::Index>,
-        InitialMaxStreamsBidi<<P as FirstParameterPosition<Part>>::Index>,
-        InitialMaxStreamsUni<<P as FirstParameterPosition<Part>>::Index>,
+        ParameterSlot<P, InitialMaxDataOffset>,
+        ParameterSlot<P, InitialMaxStreamDataBidiLocalOffset>,
+        ParameterSlot<P, InitialMaxStreamDataBidiRemoteOffset>,
+        ParameterSlot<P, InitialMaxStreamDataUniOffset>,
+        ParameterSlot<P, InitialMaxStreamsBidiOffset>,
+        ParameterSlot<P, InitialMaxStreamsUniOffset>,
     );
-    type Intent = <<P as PartPosition<Part>>::Index as StreamIntentAt>::Index;
-}
-
-/// Turn the outer part index into the index in the sum of the parts' sums.
-pub trait StreamIntentAt {
-    type Index: 'static;
-}
-
-impl StreamIntentAt for Here {
-    type Index = InHead<There<Next4<Here>>>;
-}
-
-impl<I: StreamIntentAt> StreamIntentAt for There<I> {
-    type Index = InTail<I::Index>;
+    type Intent = (<P as PartPosition<Part>>::Index, Next<In<1>>);
 }

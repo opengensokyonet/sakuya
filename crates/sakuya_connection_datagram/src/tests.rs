@@ -5,8 +5,9 @@ use sakuya_wire_v1::{role::Role, transport_parameters::codec::read_transport_par
 
 use super::*;
 use sakuya_connection::{error::TransportParameterValueErrorsOf, v1};
+use sakuya_wire::parts::{List, Sum2};
 
-type WithExtension = HList![v1::Part, Part];
+type WithExtension = List![v1::Part, Part];
 
 fn size(value: u32) -> MaxDatagramFrameSize {
     MaxDatagramFrameSize::new(VarInt::from_u32(value))
@@ -70,9 +71,9 @@ fn the_payload_limit_is_counted_with_the_length_field() {
 /// frame's type (RFC 9221 §3).
 #[test]
 fn a_datagram_without_the_parameter_announced_is_a_protocol_violation() {
-    let not_sent = LocalTransportParameters::Configured(frunk_core::hlist![Some(size(1200))]);
-    let left_out = LocalTransportParameters::Sent(frunk_core::hlist![None]);
-    let zero = LocalTransportParameters::Sent(frunk_core::hlist![Some(size(0))]);
+    let not_sent = LocalTransportParameters::Configured(list![Some(size(1200))]);
+    let left_out = LocalTransportParameters::Sent(list![None]);
+    let zero = LocalTransportParameters::Sent(list![Some(size(0))]);
     for local in [not_sent, left_out, zero] {
         for (frame, frame_type) in [(with_length(b"hi"), 0x31u32), (without_length(b"hi"), 0x30)] {
             let error = check_announced(&local, &frame).expect_err("not announced");
@@ -88,7 +89,7 @@ fn a_datagram_without_the_parameter_announced_is_a_protocol_violation() {
 #[test]
 fn a_datagram_larger_than_announced_is_a_protocol_violation() {
     // 1 + 1 + 4 bytes with a Length field, 1 + 4 without
-    let six = LocalTransportParameters::Sent(frunk_core::hlist![Some(size(6))]);
+    let six = LocalTransportParameters::Sent(list![Some(size(6))]);
     assert!(check_announced(&six, &with_length(b"four")).is_ok());
     assert!(check_announced(&six, &without_length(b"four")).is_ok());
     let error = check_announced(&six, &with_length(b"fives")).expect_err("larger");
@@ -130,9 +131,7 @@ fn a_peer_parameter_that_cannot_be_read_is_a_transport_parameter_error() {
         assert_eq!(error.code(), TransportErrorCode::TRANSPORT_PARAMETER_ERROR);
         assert!(matches!(
             error,
-            PartsError(Coproduct::Inr(Coproduct::Inl(
-                ConnectionError::ParameterValue { .. }
-            )))
+            PartsError(Sum2::V1(ConnectionError::ParameterValue { .. }))
         ));
     }
 }
@@ -141,10 +140,7 @@ fn a_peer_parameter_that_cannot_be_read_is_a_transport_parameter_error() {
 #[test]
 fn the_part_announces_the_recommended_size_by_default() {
     let args = DatagramConnectionArgs::<()>::default();
-    assert_eq!(
-        args.transport_parameters,
-        frunk_core::hlist![Some(size(65535))]
-    );
+    assert_eq!(args.transport_parameters, list![Some(size(65535))]);
 }
 
 /// A server's datagram tells whether it came in a 0-RTT packet, and reads
@@ -175,7 +171,7 @@ fn a_server_datagram_tells_whether_it_came_in_0_rtt() {
 fn a_resumed_max_datagram_frame_size_is_not_lowered() {
     use sakuya_connection::v1::parameters::{ResumedParametersDecision, resume_tests::*};
 
-    let remembered = encoded::<Part>(frunk_core::hlist![Some(size(1200))]);
+    let remembered = encoded::<Part>(list![Some(size(1200))]);
     let cases = [
         (Some(size(1199)), false),
         (None, false),
@@ -183,7 +179,7 @@ fn a_resumed_max_datagram_frame_size_is_not_lowered() {
         (Some(size(65535)), true),
     ];
     for (configured, accepted) in cases {
-        let configured = frunk_core::hlist![configured];
+        let configured = list![configured];
         let outcome = resume::<Part, _>(
             configured,
             ResumedParametersDecision::UseConfigured,
@@ -192,20 +188,20 @@ fn a_resumed_max_datagram_frame_size_is_not_lowered() {
         assert_eq!((outcome.0, outcome.1), (accepted, configured));
     }
     // nothing remembered: any value, or none, is not lower
-    let none = encoded::<Part>(frunk_core::hlist![None]);
+    let none = encoded::<Part>(list![None]);
     for configured in [None, Some(size(0))] {
-        let configured = frunk_core::hlist![configured];
+        let configured = list![configured];
         let (accepted, ..) =
             resume::<Part, _>(configured, ResumedParametersDecision::UseConfigured, &none);
         assert!(accepted);
     }
     let (accepted, settled, _) = resume::<Part, _>(
-        frunk_core::hlist![Some(size(100))],
+        list![Some(size(100))],
         ResumedParametersDecision::UseRemembered,
         &remembered,
     );
     assert!(accepted);
-    assert_eq!(settled, frunk_core::hlist![Some(size(1200))]);
+    assert_eq!(settled, list![Some(size(1200))]);
 }
 
 /// A client whose 0-RTT the server accepted checks that
@@ -235,7 +231,7 @@ fn a_lowered_max_datagram_frame_size_fails_the_check_of_accepted_0_rtt() {
     for (received, lowered_to) in [(Some(1199), 1199), (None, 0)] {
         let error = check(parameters(Some(1200), 10), parameters(received, 10))
             .expect_err("max_datagram_frame_size is lowered");
-        let PartsError(Coproduct::Inr(Coproduct::Inl(error))) = error else {
+        let PartsError(Sum2::V1(error)) = error else {
             panic!("not the extension's error");
         };
         assert_eq!(error.code(), TransportErrorCode::PROTOCOL_VIOLATION);
@@ -250,7 +246,7 @@ fn a_lowered_max_datagram_frame_size_fails_the_check_of_accepted_0_rtt() {
         check(parameters(Some(1200), 10), parameters(Some(1000), 9)).expect_err("both are lowered");
     assert!(matches!(
         error,
-        PartsError(Coproduct::Inl(
+        PartsError(Sum2::V0(
             v1::error::ConnectionError::ZeroRttLimitLowered { .. }
         ))
     ));

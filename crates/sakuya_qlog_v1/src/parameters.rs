@@ -12,7 +12,7 @@
 //! connection has parameter types ([`QlogParameterList`]) and leaves the
 //! rest to the next part.
 
-use sakuya_wire::parts::{HCons, HNil};
+use nitori_hetero::list::{FullList, HeadTail, List, List0, NonEmpty, ToRef, for_list_shapes};
 use sakuya_wire_v1::parameters::ParametersPart;
 use sakuya_wire_v1::transport_parameters::TransportParameterSpace;
 
@@ -26,46 +26,24 @@ pub trait QlogParameter<H> {
     fn write(parameter: &H, data: &mut ObjectWriter<'_>);
 }
 
-/// A list of parameter types, those of one part of a connection, whose
-/// slots lead the slots `S`: the part of qlog's writer `Q` writes each of
-/// them it holds ([`QlogParameter`]), and the slots after them are
-/// [`Rest`](Self::Rest).
-///
-/// It is implemented for `HNil`, which leads with no slot, and for
-/// `HCons<H, Hs>` over slots `HCons<Option<H>, T>` whose tail `T` the
-/// list `Hs` leads.
-pub trait QlogParameterList<Q, S> {
-    /// The slots after those of the list.
-    type Rest;
+/// A list of parameter types whose slots lead the list of slot references
+/// `S`. The part of qlog's writer `Q` writes each parameter these slots
+/// hold ([`QlogParameter`]) and returns the remaining slot references.
+pub trait QlogParameterList<Q, S: List> {
+    /// The canonical list of references to the slots after those of the
+    /// part.
+    type Rest: List;
 
     /// Writes the parameters the leading slots of `slots` hold into
-    /// `data`, in the order of the slots, and gives the slots after them.
-    fn write_leading<'s>(slots: &'s S, data: &mut ObjectWriter<'_>) -> &'s Self::Rest;
+    /// `data`, in the order of the slots, and returns the rest.
+    fn write_leading(slots: S, data: &mut ObjectWriter<'_>) -> Self::Rest;
 }
 
-impl<Q, S> QlogParameterList<Q, S> for HNil {
+impl<Q, S: List> QlogParameterList<Q, S> for List0 {
     type Rest = S;
 
-    fn write_leading<'s>(slots: &'s S, _: &mut ObjectWriter<'_>) -> &'s S {
+    fn write_leading(slots: S, _: &mut ObjectWriter<'_>) -> S {
         slots
-    }
-}
-
-impl<Q, H, Hs, T> QlogParameterList<Q, HCons<Option<H>, T>> for HCons<H, Hs>
-where
-    Q: QlogParameter<H>,
-    Hs: QlogParameterList<Q, T>,
-{
-    type Rest = Hs::Rest;
-
-    fn write_leading<'s>(
-        slots: &'s HCons<Option<H>, T>,
-        data: &mut ObjectWriter<'_>,
-    ) -> &'s Self::Rest {
-        if let Some(parameter) = &slots.head {
-            Q::write(parameter, data);
-        }
-        Hs::write_leading(&slots.tail, data)
     }
 }
 
@@ -84,18 +62,80 @@ pub trait QlogParameterSlots<S> {
 type PartParameters<Q> =
     <<Q as QlogPart>::Connection as ParametersPart<TransportParameterSpace>>::Parameters;
 
-impl QlogParameterSlots<HNil> for HNil {
-    fn write_parameters(_: &HNil, _: &mut ObjectWriter<'_>) {}
+trait WriteParameterReferences<S> {
+    fn write_references(slots: S, data: &mut ObjectWriter<'_>);
 }
 
-impl<Q, Qs, S> QlogParameterSlots<S> for HCons<Q, Qs>
+impl WriteParameterReferences<List0> for List0 {
+    fn write_references(_: List0, _: &mut ObjectWriter<'_>) {}
+}
+
+type TailOf<L> = <L as NonEmpty>::Tail;
+
+macro_rules! write_parameters {
+    (empty $empty:path) => {};
+    (segment $krate:ident::list::$shape:ident; $rest:ident $tail:ident;
+     ($first:ident $head:ident) $(($item:ident $value:ident))*) => {
+        impl<'s, Q, S, $first, $($item,)* $rest: FullList> QlogParameterList<Q, S>
+            for $krate::list::$shape<$first, $($item,)* $rest>
+        where
+            Q: QlogParameter<$first>,
+            $first: 's,
+            Self: NonEmpty,
+            S: NonEmpty<Head = &'s Option<$first>>,
+            TailOf<Self>: QlogParameterList<Q, S::Tail>,
+        {
+            type Rest = <TailOf<Self> as QlogParameterList<Q, S::Tail>>::Rest;
+
+            fn write_leading(slots: S, data: &mut ObjectWriter<'_>) -> Self::Rest {
+                let HeadTail { head, tail } = slots.pop_head();
+                if let Some(parameter) = head {
+                    Q::write(parameter, data);
+                }
+                TailOf::<Self>::write_leading(tail, data)
+            }
+        }
+
+        impl<S, $first, $($item,)* $rest: FullList> WriteParameterReferences<S>
+            for $krate::list::$shape<$first, $($item,)* $rest>
+        where
+            $first: QlogPart<Connection: ParametersPart<TransportParameterSpace>>,
+            Self: NonEmpty,
+            S: List,
+            PartParameters<$first>: QlogParameterList<$first, S>,
+            TailOf<Self>: WriteParameterReferences<
+                <PartParameters<$first> as QlogParameterList<$first, S>>::Rest
+            >,
+        {
+            fn write_references(slots: S, data: &mut ObjectWriter<'_>) {
+                let rest = PartParameters::<$first>::write_leading(slots, data);
+                TailOf::<Self>::write_references(rest, data);
+            }
+        }
+    };
+}
+
+for_list_shapes!(write_parameters);
+
+trait WriteParameterSlots<Q> {
+    fn write_slots(self, data: &mut ObjectWriter<'_>);
+}
+
+impl<'s, Q, S> WriteParameterSlots<Q> for &'s S
 where
-    Q: QlogPart<Connection: ParametersPart<TransportParameterSpace>>,
-    PartParameters<Q>: QlogParameterList<Q, S>,
-    Qs: QlogParameterSlots<<PartParameters<Q> as QlogParameterList<Q, S>>::Rest>,
+    S: ToRef<'s>,
+    Q: WriteParameterReferences<S::Output>,
+{
+    fn write_slots(self, data: &mut ObjectWriter<'_>) {
+        Q::write_references(self.to_ref(), data);
+    }
+}
+
+impl<Q: List, S> QlogParameterSlots<S> for Q
+where
+    for<'s> &'s S: WriteParameterSlots<Q>,
 {
     fn write_parameters(slots: &S, data: &mut ObjectWriter<'_>) {
-        let rest = PartParameters::<Q>::write_leading(slots, data);
-        Qs::write_parameters(rest, data);
+        slots.write_slots(data);
     }
 }

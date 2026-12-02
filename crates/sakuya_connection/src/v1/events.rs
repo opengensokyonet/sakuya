@@ -32,16 +32,18 @@ pub(super) mod driver;
 
 use core::{fmt, net::SocketAddr, time::Duration};
 
+use nitori_hetero::{
+    list::{FullList, NonEmpty, for_list_shapes},
+    position::In,
+    sum::{Alternative, Sum, Sum0},
+};
 use sakuya_packet_protection_v1::{
     header_protection::HeaderProtectionError, packet_key::OpenPacketError,
 };
 use sakuya_stream_v1::{
     connection::ImmediateClose, receive::ReceiveStreamState, send::SendStreamState,
 };
-use sakuya_wire::{
-    parts::{CNil, Coproduct, HCons, HNil},
-    version::Version,
-};
+use sakuya_wire::version::Version;
 use sakuya_wire_v1::header::VERSION;
 use sakuya_wire_v1::packet_number::PacketNumber;
 use sakuya_wire_v1::{connection_id::ConnectionId, parameters::ParametersOf};
@@ -53,7 +55,6 @@ use sakuya_wire_v1::{
 };
 
 use crate::clock::InstantOf;
-use crate::take::{Here, There};
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 
 use super::{
@@ -217,20 +218,30 @@ pub trait SharedEventsPart {
     type SharedEvent;
 }
 
-/// The sum of the events of a list of parts: a [`Coproduct`] of each
-/// part's [`SharedEventsPart::SharedEvent`], in the order of the list.
+/// The canonical sum of the parts' events in list order.
 pub trait SharedEventsOfParts {
     /// The sum.
-    type PartEvents;
+    type PartEvents: Sum;
 }
 
-impl SharedEventsOfParts for HNil {
-    type PartEvents = CNil;
+macro_rules! shared_events_of_parts {
+    (empty $empty:path) => {
+        impl SharedEventsOfParts for $empty {
+            type PartEvents = Sum0;
+        }
+    };
+    (segment $krate:ident::list::$shape:ident; $r:ident $tail:ident; $(($ty:ident $value:ident))+) => {
+        impl<$($ty,)+ $r: FullList> SharedEventsOfParts for $krate::list::$shape<$($ty,)+ $r>
+        where
+            Self: NonEmpty<Head: SharedEventsPart, Tail: SharedEventsOfParts>,
+        {
+            type PartEvents = <<<Self as NonEmpty>::Tail as SharedEventsOfParts>::PartEvents as Sum>
+                ::Prepended<<<Self as NonEmpty>::Head as SharedEventsPart>::SharedEvent>;
+        }
+    };
 }
 
-impl<P: SharedEventsPart, Ps: SharedEventsOfParts> SharedEventsOfParts for HCons<P, Ps> {
-    type PartEvents = Coproduct<P::SharedEvent, Ps::PartEvents>;
-}
+for_list_shapes!(shared_events_of_parts);
 
 /// The sum of the events of the list of parts `L`.
 pub type PartEventsOf<L> = <L as SharedEventsOfParts>::PartEvents;
@@ -243,18 +254,9 @@ pub trait PartEventSum<V, Idx>: Sized {
     fn inject(event: V) -> Option<Self>;
 }
 
-impl<V, Tail> PartEventSum<V, Here> for Coproduct<V, Tail> {
+impl<V, Idx, S: Alternative<V, Idx>> PartEventSum<V, Idx> for S {
     fn inject(event: V) -> Option<Self> {
-        Some(Coproduct::Inl(event))
-    }
-}
-
-impl<V, Head, Tail, Idx> PartEventSum<V, There<Idx>> for Coproduct<Head, Tail>
-where
-    Tail: PartEventSum<V, Idx>,
-{
-    fn inject(event: V) -> Option<Self> {
-        Tail::inject(event).map(Coproduct::Inr)
+        Some(<Self as Alternative<V, Idx>>::inject(event))
     }
 }
 
@@ -263,7 +265,7 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NoPartEvents {}
 
-impl<V> PartEventSum<V, Here> for NoPartEvents {
+impl<V> PartEventSum<V, In<0>> for NoPartEvents {
     fn inject(_: V) -> Option<Self> {
         None
     }

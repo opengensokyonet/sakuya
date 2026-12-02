@@ -1,10 +1,7 @@
 //! Receive the frames that advance the handshake through the driver.
 
 use bytes::Bytes;
-use frunk_core::{HList, hlist_pat};
 use kasen_handshake::engine::CryptoLevel;
-use nitori_driver::need::{At, Cap, Mut, OneAtATime, Plus, PlusView, Pos, Under};
-use sakuya_recovery_v1::{factory::LendCongestion, pto::PtoPolicy};
 use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_var_int::VarInt;
@@ -19,135 +16,73 @@ use crate::{
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, CryptoReceiveBufferOf, CryptoSendBufferOf, EventsOf, Side,
-        close::{
-            CloseReasonRecord,
-            roles_driver::{BeginClosing, begin_draining},
-        },
+        Choices, CloseCauseOf, CryptoReceiveBufferOf, CryptoSendBufferOf, Side,
+        close::roles_driver::CloseDisposition,
         common_choices::{CommonSide, V1Choices},
-        component_events::{CloseReasonWritten, CryptoOutputChanged, HandshakeConfirmed},
-        confirmation::HandshakeConfirmation,
-        crypto::{CryptoReceiver, send::CryptoSender},
         error::V1ConnectionErrorOf,
-        events::{ConnectionEventSink, ConnectionEvents, ConnectionState},
-        recovery::{
-            CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf,
-            congestion_driver::{CongestionNeeds, lend_congestion},
-            driver::RecoveryRtt,
-        },
-        spaces::driver::PacketNumbers,
     },
 };
 
 use super::{immediate_close, receive_crypto_bytes};
 
-type CryptoInput<T> = Mut<CryptoReceiver<CryptoReceiveBufferOf<T>>>;
-type CryptoOutput<T> = Mut<CryptoSender<CryptoSendBufferOf<T>>>;
-type RecoveryPaths<T, P> =
-    Under<PacketNumbers, OneAtATime<At<RecoveryRtt<RttOf<T, P>>, CongestionNeeds<T, P>>>>;
-type CryptoSteps<T, P> =
-    HList![CryptoInput<T>, RecoveryPaths<T, P>, CryptoOutput<T>, Cap<CryptoOutputChanged>];
+/// The CRYPTO fields and the recovery policy reached by an arriving frame.
+#[doc(hidden)]
+pub trait ReceiveCryptoPhases<T: Choices, P: LogicalPathKeys> {
+    fn input(&mut self) -> &mut crate::v1::crypto::CryptoReceiver<CryptoReceiveBufferOf<T>>;
+    fn answer_duplicate_initial(&mut self, path: &LinkPathIdentifierOf<T, P>) -> bool;
+    fn output(&mut self) -> &mut crate::v1::crypto::send::CryptoSender<CryptoSendBufferOf<T>>;
+    fn output_changed(&mut self);
+}
 
-/// The CRYPTO streams and recovery policy for receiving one CRYPTO frame.
-pub type ReceiveCrypto<T, P> = Plus<CryptoSteps<T, P>>;
-
-/// Receive the frame's data at its level. On duplicate Initial CRYPTO,
-/// the server can resupply its unacknowledged bytes under the current PTO policy.
-pub fn receive_crypto<T, P, I: Pos>(
-    mut needs: PlusView<'_, CryptoSteps<T, P>, I>,
+/// Receive a frame's data at its level. A duplicate Initial can make the
+/// server resupply its unacknowledged bytes under the arriving link's PTO policy.
+pub fn receive_crypto<T, P>(
+    needs: &mut impl ReceiveCryptoPhases<T, P>,
     frame: CryptoFrame<Bytes>,
     packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
 ) -> Result<(), V1ConnectionErrorOf<P>>
 where
     T: Choices,
     P: LogicalPathKeys + StreamResetsOf + 'static,
-    RecoveryFactoryOf<T, P>:
-        for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
 {
     let duplicate_initial = receive_crypto_bytes(
-        needs.take::<CryptoInput<T>, _>(),
+        needs.input(),
         <T::Side as CommonSide>::ROLE,
         packet.level(),
         frame,
     )?;
-    if duplicate_initial {
-        let mut answer = false;
-        needs.take::<RecoveryPaths<T, P>, _>().for_each_mut(
-            |_, hlist_pat![factory, path, link, mut others]| {
-                if P::link_path_identifier(&path, &link) == *packet.link_path() {
-                    answer = lend_congestion::<T, P, _>(
-                        factory,
-                        &path,
-                        &link,
-                        &mut others,
-                        |mut access| access.on_duplicate_initial_crypto(),
-                    );
-                }
-            },
-        );
-        if answer {
-            needs
-                .take::<CryptoOutput<T>, _>()
-                .lost(CryptoLevel::Initial, VarInt::ZERO, usize::MAX);
-            needs.take::<Cap<CryptoOutputChanged>, _>().fire(());
-        }
+    if duplicate_initial && needs.answer_duplicate_initial(packet.link_path()) {
+        needs
+            .output()
+            .lost(CryptoLevel::Initial, VarInt::ZERO, usize::MAX);
+        needs.output_changed();
     }
     Ok(())
 }
 
-type Confirm = Mut<HandshakeConfirmation>;
-type Events<T, P> = Mut<ConnectionEventSink<EventsOf<T, P>>>;
-type Done<T, P> = HList![Confirm, Cap<HandshakeConfirmed>, Events<T, P>];
-
-/// Confirmation and its reactions, taken before reporting the new state.
-pub type ReceiveHandshakeDone<T, P> = Plus<Done<T, P>>;
-
-/// Confirm a client's handshake once from HANDSHAKE_DONE.
-pub fn receive_handshake_done<T, P, I: Pos>(
-    mut needs: PlusView<'_, Done<T, P>, I>,
-    at: InstantOf<T>,
-) where
-    T: Choices,
-    P: 'static,
-    EventsOf<T, P>: 'static,
-{
-    if needs.take::<Confirm, _>().confirm().is_some() {
-        needs.take::<Cap<HandshakeConfirmed>, _>().fire(());
-        if let Some(events) = needs.take::<Events<T, P>, _>().active() {
-            events.connection_state(at, ConnectionState::HandshakeConfirmed);
-        }
-    }
-}
-
-type Record<T, P> = Mut<CloseReasonRecord<CloseCauseOf<T, P>>>;
-type PeerClose<T, P> = HList![Record<T, P>, Cap<CloseReasonWritten>, BeginClosing<T, P>];
-
-/// The first close reason and the roles a peer close affects.
-pub type ReceivePeerClose<T, P> = Plus<PeerClose<T, P>>;
-
-/// Take the peer's CONNECTION_CLOSE and begin draining, even after a local close.
-pub fn receive_peer_close<T, P, I: Pos>(
-    needs: PlusView<'_, PeerClose<T, P>, I>,
+/// Receive a peer close and begin draining, even after a local close.
+pub fn receive_peer_close<T, P>(
+    needs: &mut impl CloseDisposition<T, P>,
     frame: ConnectionCloseFrame<Bytes>,
 ) where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
 {
-    close_from_peer::<T, P, I>(needs, CloseReason::Peer(immediate_close(frame)));
+    close_from_peer::<T, P>(needs, CloseReason::Peer(immediate_close(frame)));
 }
 
-pub(in crate::v1) fn close_from_peer<T, P, I: Pos>(
-    mut needs: PlusView<'_, PeerClose<T, P>, I>,
+/// Record a peer or stateless close and drain all paths.
+pub fn close_from_peer<T, P>(
+    needs: &mut impl CloseDisposition<T, P>,
     reason: CloseReason<CloseCauseOf<T, P>>,
 ) where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
 {
-    let written = needs.take::<Record<T, P>, _>().record(reason);
-    if written.is_some() {
-        needs.take::<Cap<CloseReasonWritten>, _>().fire(());
+    if needs.write_reason(reason) {
+        needs.notify_close();
     }
-    begin_draining::<T, P, _>(needs.take::<BeginClosing<T, P>, _>());
+    needs.begin_draining();
 }
 
 /// Store a received NEW_TOKEN with the local client's supplied token sink.
@@ -156,4 +91,102 @@ pub fn receive_new_token<T: Choices>(
     frame: NewTokenFrame<Bytes>,
 ) {
     <T::Side as Side>::on_new_token(own, frame.into_token());
+}
+
+/// Runs the matching recovery's duplicate-Initial policy in tree order.
+#[doc(hidden)]
+pub fn answer_duplicate_initial<T, P>(
+    factory: &mut crate::v1::recovery::projection::ConnectionRecoveryFactory<
+        crate::v1::recovery::RecoveryFactoryOf<T, P>,
+    >,
+    path: &LinkPathIdentifierOf<T, P>,
+    members: &mut [crate::v1::recovery::projection::RecoveryMember<'_, T, P>],
+) -> bool
+where
+    T: Choices,
+    P: LogicalPathKeys,
+    crate::v1::recovery::RecoveryFactoryOf<T, P>:
+        for<'a> sakuya_recovery_v1::factory::LendCongestion<
+                InstantOf<T>,
+                crate::v1::recovery::OthersOf<'a, T, P>,
+                Part = crate::v1::recovery::CongestionPartOf<T, P>,
+            >,
+{
+    use crate::v1::recovery::congestion_driver::lend_congestion;
+    use sakuya_recovery_v1::pto::PtoPolicy;
+
+    let mut answer = false;
+    for index in 0..members.len() {
+        let nitori_driver::nitori_hetero::list_pat![key, link, _, _] = &members[index];
+        if P::link_path_identifier(key, link) == *path {
+            let (key, link) = (key.clone(), link.clone());
+            answer = lend_congestion::<T, P, _>(factory, &key, &link, members, |mut access| {
+                access.on_duplicate_initial_crypto()
+            });
+        }
+    }
+    answer
+}
+
+/// Declares the receive-side CRYPTO projection at a logical path.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_frame_crypto_operations {
+    (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty)) => {
+        $($callback)+! {
+            $($state)* => [
+                scoped [ReceiveV1Crypto] [ReceiveV1CryptoLoan<'a>]
+                    on [$crate::kind::LogicalPath<$choices, $parts>] {
+                        phases { changed => [NotifyReceiveCryptoOutput], }
+                    }
+            ]
+        }
+    };
+}
+
+/// Binds CRYPTO and the named recovery policy to the frame receive plan.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_bind_frame_crypto_operations {
+    ($choices:ty, $parts:ty) => {
+        impl $crate::v1::dispatch::core_driver::ReceiveCryptoPhases<$choices, $parts>
+            for ReceiveV1CryptoLoan<'_> {
+            fn input(&mut self) -> &mut $crate::v1::crypto::CryptoReceiver<
+                $crate::v1::CryptoReceiveBufferOf<$choices>,
+            > {
+                &mut self.root.data_mut().crypto_receiver
+            }
+
+            fn answer_duplicate_initial(&mut self, id: &$crate::share::LinkPathIdentifierOf<$choices, $parts>) -> bool {
+                use ::nitori_driver::{nitori_hetero::{list, list_pat}};
+                let root = self.root.reborrow().into_parts();
+                let list_pat![_, _, paths] = root.children.into_mut();
+                let mut members = Vec::new();
+                for (key, path) in paths.iter_mut() {
+                    let list_pat![links] = path.children.into_mut();
+                    for (over, link) in links.iter_mut() {
+                        let list_pat![recovery] = link.children.into_mut();
+                        if let Some(recovery) = recovery.as_mut() {
+                            members.push(list![key.clone(), over.clone(), &mut recovery.data.congestion, &recovery.data.rtt]);
+                        }
+                    }
+                }
+                $crate::v1::dispatch::core_driver::answer_duplicate_initial::<$choices, $parts>(
+                    &mut root.data.recovery_factory, id, &mut members,
+                )
+            }
+
+            fn output(&mut self) -> &mut $crate::v1::crypto::send::CryptoSender<
+                $crate::v1::CryptoSendBufferOf<$choices>,
+            > {
+                &mut self.root.data_mut().crypto_sender
+            }
+
+            fn output_changed(&mut self) {
+                // This notification shares the live connection batch with the CRYPTO write.
+                self.changed(|mut firing| firing.fire(()))
+                    .flatten().expect("the connection must lend its CRYPTO output reaction");
+            }
+        }
+    };
 }

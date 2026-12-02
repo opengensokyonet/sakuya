@@ -2,11 +2,11 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
     component::{Component, ComponentView, EndCause, PartList},
+    driver::{PreparedReaction, ReactionPlan},
     id::Numbered,
-    need::{Cap, Clock, EmptyPos, Mut, Pos, View, WakerOf},
+    need::{Clock, EmptyPos, Mut, Pos, View, WakerOf},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
@@ -15,7 +15,7 @@ use sakuya_recovery_v1::pmtu::PmtuPolicy;
 use crate::{
     clock::{ConnectionChoices, InstantOf},
     kind::{self, ConnectionPriority},
-    part::DriverPart,
+    part::{DriverComposition, DriverPart},
     share::LogicalPathKeys,
     v1::{Choices, DriverConnectionArgs, Part, component_events::PmtuConcluded},
 };
@@ -52,7 +52,8 @@ impl ReactionPoint for PmtuConcluded {
 }
 
 type Timers<T> = TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>;
-type TimerNeeds<T, M> = HList![Mut<Timers<T>>, WakerOf<RecoveryPmtu<M, InstantOf<T>>>];
+type TimerNeeds<T, M> =
+    ::nitori_driver::nitori_hetero::List![Mut<Timers<T>>, WakerOf<RecoveryPmtu<M, InstantOf<T>>>];
 
 impl<M, I> RecoveryPmtu<M, I> {
     pub(super) fn new(policy: M) -> Self {
@@ -64,7 +65,11 @@ impl<M, I> RecoveryPmtu<M, I> {
 
     pub(in crate::v1) fn update_timer<T>(
         &mut self,
-        hlist_pat![timers, waker]: View<'_, TimerNeeds<T, M>, EmptyPos>,
+        ::nitori_driver::nitori_hetero::list_pat![timers, waker]: View<
+            '_,
+            TimerNeeds<T, M>,
+            EmptyPos,
+        >,
     ) where
         T: Choices<Clock: crate::clock::MonotonicClock<Instant = I> + 'static>,
         I: Copy + 'static,
@@ -79,21 +84,30 @@ impl<M, I> RecoveryPmtu<M, I> {
     }
 }
 
+/// The ordered reactions run when PMTU probing changes the conclusion.
+pub trait PmtuPlans {
+    /// The reactions notified when the PMTU policy changes its datagram size conclusion.
+    type Concluded: ReactionPlan<Point = PmtuConcluded> + 'static;
+}
+
 impl<T, P, L, M> Component<DriverPart<Part, T, P>, L, kind::Recovery<T, P>>
     for RecoveryPmtu<M, InstantOf<T>>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
-    L: PartList<L>,
+    L: PartList<L> + DriverComposition<Plans: PmtuPlans>,
     M: PmtuPolicy<T::Link> + 'static,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = HList![TimerNeeds<T, M>, Clock<T::Clock>, Cap<PmtuConcluded>];
+    type Needs = ::nitori_driver::nitori_hetero::List![TimerNeeds<T, M>, Clock<T::Clock>, PreparedReaction<<L::Plans as PmtuPlans>::Concluded>];
 
     fn wake<I: Pos>(
-        hlist_pat![pmtu, timer, clock, mut concluded]: ComponentView<'_, Self, Self::Needs, I>,
+        ComponentView {
+            state: pmtu,
+            needs: ::nitori_driver::nitori_hetero::list_pat![timer, clock, mut concluded],
+        }: ComponentView<'_, Self, Self::Needs, I>,
     ) {
-        if timer.head.get(&timer.tail.head).is_some() {
+        if timer.0.get(&timer.1).is_some() {
             return;
         }
         let Some(armed) = pmtu.armed else {
@@ -109,7 +123,15 @@ where
     }
 
     fn end<I: Pos>(
-        hlist_pat![_, hlist_pat![timers, waker], _, _]: ComponentView<'_, Self, Self::Needs, I>,
+        ComponentView {
+            needs:
+                ::nitori_driver::nitori_hetero::list_pat![
+                    ::nitori_driver::nitori_hetero::list_pat![timers, waker],
+                    _,
+                    _
+                ],
+            ..
+        }: ComponentView<'_, Self, Self::Needs, I>,
         _: EndCause<'_, ()>,
     ) {
         timers.clear(&waker);
@@ -124,13 +146,17 @@ where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
 {
-    type Needs = HList![Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>, TimerNeeds<T, PmtuOf<T, P>>];
+    type Needs = ::nitori_driver::nitori_hetero::List![Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>, TimerNeeds<T, PmtuOf<T, P>>];
 
-    fn run<I: Pos>(hlist_pat![pmtu, timer]: View<'_, Self::Needs, I>, (): ()) {
+    fn run<I: Pos>(
+        ::nitori_driver::nitori_hetero::list_pat![pmtu, timer]: View<'_, Self::Needs, I>,
+        (): (),
+    ) {
         pmtu.update_timer::<T>(timer);
     }
 }
 
+/// The PMTU policy's next probing deadline may have changed.
 pub struct PmtuDeadlineChanged;
 
 impl Numbered for PmtuDeadlineChanged {
@@ -145,9 +171,12 @@ where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
 {
-    type Needs = HList![Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>, TimerNeeds<T, PmtuOf<T, P>>];
+    type Needs = ::nitori_driver::nitori_hetero::List![Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>, TimerNeeds<T, PmtuOf<T, P>>];
 
-    fn run<I: Pos>(hlist_pat![pmtu, timer]: View<'_, Self::Needs, I>, (): ()) {
+    fn run<I: Pos>(
+        ::nitori_driver::nitori_hetero::list_pat![pmtu, timer]: View<'_, Self::Needs, I>,
+        (): (),
+    ) {
         pmtu.update_timer::<T>(timer);
     }
 }

@@ -1,16 +1,6 @@
 //! Reject application data through the real client connection's reaction.
 
-use nitori_driver::need::Cap;
-use sakuya_connection::{
-    feedback::InjectSummary,
-    v1::{
-        component_events::ZeroRttRejected,
-        feedback::ProbePingSummary,
-        loss_detection::RecoveryLossDetection,
-        spaces::{PathSendJournals, SendJournalsOf},
-        zero_rtt_rejection::ZeroRttRejection,
-    },
-};
+use sakuya_connection::{feedback::InjectSummary, v1::feedback::ProbePingSummary};
 use sakuya_link::{EcnMarking, MIN_DATAGRAM_SIZE};
 use sakuya_recovery_v1::{
     congestion::{
@@ -26,27 +16,31 @@ use super::*;
 
 #[test]
 fn rejecting_early_data_clears_only_its_records_and_keeps_pto_backoff() {
-    type Journals = PathSendJournals<SendJournalsOf<ClientChoices, ProtocolParts>>;
-    type Losses = RecoveryLossDetection<ClientChoices, ProtocolParts>;
-    type Flight = HList![Mut<Losses>, Mut<InFlight>];
-    type State = HList![Ref<Losses>, Ref<InFlight>, Ref<Pto>];
-
     let (mut driver, link, recovery) = client_with_recovery();
     let root = KeyAddress::<Root, Root>::here();
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     let record = |driver: &mut Driver<DriverChoices>, space, size, sent_at| {
         driver
-            .operate::<Path, Mut<Journals>, _, _, _>(&path, |all| {
-                let journal = all.journals_mut().get_mut(space).unwrap();
-                let mut attempt = journal.start_attempt(link.clone());
-                let number = attempt.packet_number();
-                attempt.record_frame(InjectSummary::inject_summary(ProbePingSummary), true, true);
-                let sealed = attempt.seal(size, false, EcnMarking::NotEct).unwrap();
-                if let Some(at) = sent_at {
-                    journal.sent(sealed, at);
-                }
-                number
-            })
+            .operate(
+                &path,
+                |LogicalPathView {
+                     send_journals: all, ..
+                 }| {
+                    let journal = all.journals_mut().get_mut(space).unwrap();
+                    let mut attempt = journal.start_attempt(link.clone());
+                    let number = attempt.packet_number();
+                    attempt.record_frame(
+                        InjectSummary::inject_summary(ProbePingSummary),
+                        true,
+                        true,
+                    );
+                    let sealed = attempt.seal(size, false, EcnMarking::NotEct).unwrap();
+                    if let Some(at) = sent_at {
+                        journal.sent(sealed, at);
+                    }
+                    number
+                },
+            )
             .unwrap()
             .unwrap()
     };
@@ -55,9 +49,13 @@ fn rejecting_early_data_clears_only_its_records_and_keeps_pto_backoff() {
     let mut cubic = Cubic::new(CubicConfig::RECOMMENDED, MIN_DATAGRAM_SIZE);
     let mut accept = |driver: &mut Driver<DriverChoices>, space, number, bytes, now| {
         driver
-            .operate::<RecoveryNode, Flight, _, _, _>(
+            .operate(
                 &recovery,
-                |hlist_pat![losses, congestion]| {
+                |RecoveryView {
+                     loss_detection: losses,
+                     link_path_congestion: congestion,
+                     ..
+                 }| {
                     congestion.add_in_flight(bytes);
                     let sent_state = cubic.on_packet_sealed(&SealedPacket {
                         bytes,
@@ -83,9 +81,14 @@ fn rejecting_early_data_clears_only_its_records_and_keeps_pto_backoff() {
     };
     let state = |driver: &mut Driver<DriverChoices>| {
         driver
-            .operate::<RecoveryNode, State, _, _, _>(
+            .operate(
                 &recovery,
-                |hlist_pat![losses, congestion, pto]| {
+                |RecoveryView {
+                     loss_detection: losses,
+                     link_path_congestion: congestion,
+                     probe_timeout: pto,
+                     ..
+                 }| {
                     (
                         losses.0.get(Initial).unwrap().outstanding().len(),
                         losses.0.get(ApplicationData).unwrap().outstanding().len(),
@@ -99,7 +102,13 @@ fn rejecting_early_data_clears_only_its_records_and_keeps_pto_backoff() {
     };
     let reject = |driver: &mut Driver<DriverChoices>| {
         driver
-            .operate::<Root, Cap<ZeroRttRejected>, _, _, _>(&root, |mut rejected| rejected.fire(()))
+            .operate_named()
+            .reject_early_data(&root, |mut phases| {
+                phases
+                    .reject(|mut firing| firing.fire(()))
+                    .flatten()
+                    .unwrap();
+            })
             .unwrap()
             .unwrap();
     };
@@ -110,7 +119,12 @@ fn rejecting_early_data_clears_only_its_records_and_keeps_pto_backoff() {
     accept(&mut driver, Initial, initial, 1200, ms(0));
     accept(&mut driver, ApplicationData, early, 300, ms(0));
     driver
-        .operate::<RecoveryNode, Mut<Pto>, _, _, _>(&recovery, |pto| pto.expired(ms(0)))
+        .operate(
+            &recovery,
+            |RecoveryView {
+                 probe_timeout: pto, ..
+             }| pto.expired(ms(0)),
+        )
         .unwrap()
         .unwrap();
 
@@ -119,16 +133,21 @@ fn rejecting_early_data_clears_only_its_records_and_keeps_pto_backoff() {
     reject(&mut driver);
     assert_eq!(state(&mut driver), (1, 0, 1200, 1));
     driver
-        .operate::<Path, Mut<Journals>, _, _, _>(&path, |all| {
-            assert!(
-                all.journals_mut()
-                    .get_mut(ApplicationData)
-                    .unwrap()
-                    .take_link_path(&link)
-                    .next()
-                    .is_none()
-            );
-        })
+        .operate(
+            &path,
+            |LogicalPathView {
+                 send_journals: all, ..
+             }| {
+                assert!(
+                    all.journals_mut()
+                        .get_mut(ApplicationData)
+                        .unwrap()
+                        .take_link_path(&link)
+                        .next()
+                        .is_none()
+                );
+            },
+        )
         .unwrap()
         .unwrap();
 
@@ -138,9 +157,13 @@ fn rejecting_early_data_clears_only_its_records_and_keeps_pto_backoff() {
     reject(&mut driver);
     assert_eq!(state(&mut driver), (1, 1, 1600, 1));
     driver
-        .operate::<Path, HList![Ref<ZeroRttRejection>, Mut<Journals>], _, _, _>(
+        .operate(
             &path,
-            |hlist_pat![rejection, all]| {
+            |LogicalPathView {
+                 zero_rtt_rejection: rejection,
+                 send_journals: all,
+                 ..
+             }| {
                 assert_eq!(rejection.rejected_in(&(early..=sealed)), Some(early));
                 assert_eq!(rejection.rejected_in(&(sealed..=later)), Some(sealed));
                 assert_eq!(rejection.rejected_in(&(later..=later)), None);

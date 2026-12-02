@@ -3,9 +3,8 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    capability::{ContributedView, EachPart},
+    capability::{CompositionContributions, ContributionsOf, EachByPart},
     id::Numbered,
-    need::Pos,
 };
 use sakuya_stream_sets::resets::{StreamResets, StreamResetsOfParts};
 use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
@@ -41,17 +40,25 @@ impl<S, R> ReadingPeerResetSupport<'_, S, R> {
     }
 }
 
-pub(super) fn read_peer_reset_support<S, R: Default, Q>(
-    mut readers: ContributedView<'_, PeerResetSupportReaders<S, R>, Q, impl Pos>,
-    slots: &S,
-) -> R
+/// The reader family only needs the parameters already held in its argument.
+#[doc(hidden)]
+pub struct PeerResetReaderLoan;
+
+/// Collect the peer's reset support in composition part order.
+#[doc(hidden)]
+pub fn read_peer_reset_support<Q, S, R: Default>(slots: &S) -> R
 where
-    Q: for<'a> EachPart<PeerResetSupportReaders<S, R>, ReadingPeerResetSupport<'a, S, R>>,
+    Q: CompositionContributions<PeerResetSupportReaders<S, R>>,
+    ContributionsOf<Q, PeerResetSupportReaders<S, R>>:
+        for<'a> EachByPart<PeerResetReaderLoan, ReadingPeerResetSupport<'a, S, R>>,
 {
     let mut reading = ReadingPeerResetSupport {
         slots,
         support: R::default(),
     };
-    readers.each_part(&mut reading);
+    <ContributionsOf<Q, PeerResetSupportReaders<S, R>>>::each(
+        &mut PeerResetReaderLoan,
+        &mut reading,
+    );
     reading.support
 }

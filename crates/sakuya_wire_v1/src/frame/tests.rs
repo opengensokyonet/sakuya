@@ -45,24 +45,24 @@ use sakuya_var_int::{
     VarInt, VarIntField, VarIntWidth,
     codec::{read_var_int, write_var_int_field},
 };
-use sakuya_wire::parts::{Coprod, Coproduct, HList, PartsError};
+use sakuya_wire::parts::{List, PartsError, Sum, Sum1};
 
 /// The frame set of version 1 alone.
-pub(crate) const V1: PhantomData<HList![crate::Part]> = PhantomData;
+pub(crate) const V1: PhantomData<List![crate::Part]> = PhantomData;
 
 /// Reading one frame of version 1 from a memory source: its Frame Type, then
 /// its fields with `read_fields`, which takes one PADDING frame at a time.
 pub(crate) trait ReadOneFrame: Sized {
     /// Reads one frame from the start of the source. Bytes read before a
     /// failure stay consumed.
-    fn read_one_frame(&mut self) -> Result<Frame<Self>, ReadFrameError<Coprod![ReadFieldsError]>>;
+    fn read_one_frame(&mut self) -> Result<Frame<Self>, ReadFrameError<Sum![ReadFieldsError]>>;
 }
 
 impl<S: Buf + SplitTo> ReadOneFrame for S {
-    fn read_one_frame(&mut self) -> Result<Frame<Self>, ReadFrameError<Coprod![ReadFieldsError]>> {
+    fn read_one_frame(&mut self) -> Result<Frame<Self>, ReadFrameError<Sum![ReadFieldsError]>> {
         let frame_type = read_frame_type(self, V1)?.extract();
         read_fields(self, frame_type).map_err(|error| ReadFrameError::Fields {
-            source: PartsError(Coproduct::Inl(error)),
+            source: PartsError(Sum1::V0(error)),
         })
     }
 }
@@ -562,7 +562,7 @@ fn truncated_frames_are_terminal() {
     assert!(matches!(
         error,
         ReadFrameError::Fields {
-            source: PartsError(Coproduct::Inl(ReadFieldsError::MaxStreamData { .. }))
+            source: PartsError(Sum1::V0(ReadFieldsError::MaxStreamData { .. }))
         }
     ));
     assert!(error.is_incomplete());
@@ -570,7 +570,7 @@ fn truncated_frames_are_terminal() {
 }
 
 /// The failure of reading `encoding`, which ends within a field.
-fn cut_short(encoding: &[u8]) -> ReadFrameError<Coprod![ReadFieldsError]> {
+fn cut_short(encoding: &[u8]) -> ReadFrameError<Sum![ReadFieldsError]> {
     let mut input = encoding;
     let error = input.read_one_frame().unwrap_err();
     assert!(error.is_incomplete(), "{encoding:02x?}: {error:?}");
@@ -815,7 +815,7 @@ fn a_field_cut_short_is_named_by_its_variant() {
     for (encoding, expected) in cases {
         let error = cut_short(encoding);
         let ReadFrameError::Fields {
-            source: PartsError(Coproduct::Inl(source)),
+            source: PartsError(Sum1::V0(source)),
         } = &error
         else {
             panic!("{encoding:02x?}: {error:?}")
@@ -1012,7 +1012,7 @@ fn failures_give_the_frame_type_value() {
         assert_eq!(error.frame_type(), Some(vi(value)), "{value:#x}");
         assert_eq!(error.transport_error_code(), Code::FRAME_ENCODING_ERROR);
         let ReadFrameError::Fields {
-            source: PartsError(Coproduct::Inl(error)),
+            source: PartsError(Sum1::V0(error)),
         } = error
         else {
             panic!("{value:#x}: {error:?}")

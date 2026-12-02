@@ -1,7 +1,7 @@
 //! Borrow a recovery's congestion state alongside the other recoveries.
 
-use frunk_core::{HList, hlist_pat};
-use nitori_driver::need::{At, Members, Mut, OwnKey, Ref, Under};
+use core::marker::PhantomData;
+use nitori_driver::need::{Need, Pos};
 use sakuya_recovery_v1::{
     factory::LendCongestion,
     rtt::{RttEstimate, RttEstimator},
@@ -10,9 +10,8 @@ use sakuya_recovery_v1::{
 use crate::{
     clock::{InstantOf, LinkIdOf},
     layer::NodeKey,
-    role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
-    v1::{Choices, confirmation::HandshakeConfirmation, spaces::driver::PacketNumbers},
+    v1::Choices,
 };
 
 use super::{
@@ -24,20 +23,17 @@ use super::{
 type Factory<T, P> = ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>;
 type Congestion<T, P> = RecoveryCongestion<CongestionPartOf<T, P>>;
 type Rtt<T, P> = RecoveryRtt<RttOf<T, P>>;
-type LogicalKey<P> = At<PacketNumbers, OwnKey<PathKey<P>>>;
-type LinkKey<T> = At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>;
+/// The current recovery and all live congestion parts, in tree order.
+pub struct CongestionNeeds<T, P>(PhantomData<fn() -> (T, P)>);
 
-pub(in crate::v1) type CongestionNeeds<T, P> = HList![
-    Mut<Factory<T, P>>,
-    LogicalKey<P>,
-    LinkKey<T>,
-    Under<HandshakeConfirmation, At<Congestion<T, P>, HList![
-        LogicalKey<P>,
-        LinkKey<T>,
-        Mut<Congestion<T, P>>,
-        Ref<Rtt<T, P>>
-    ]>>,
-];
+impl<T: Choices, P: LogicalPathKeys + 'static> Need for CongestionNeeds<T, P> {
+    type View<'a, I: Pos> = nitori_hetero::List![
+        &'a mut Factory<T, P>,
+        PathKey<P>,
+        LinkIdOf<T>,
+        Vec<RecoveryMember<'a, T, P>>
+    ];
+}
 
 struct Peer<'a, K, Id, C> {
     key: NodeKey<K, Id>,
@@ -55,7 +51,8 @@ impl<K, Id, C> EachCongestionPart<K, Id, C> for CongestionPeers<'_, K, Id, C> {
     }
 }
 
-type RecoveryMember<'a, T, P> = HList![
+/// A recovery's logical path and link keys, congestion state, and RTT estimator.
+pub type RecoveryMember<'a, T, P> = ::nitori_driver::nitori_hetero::List![
     PathKey<P>,
     LinkIdOf<T>,
     &'a mut Congestion<T, P>,
@@ -67,7 +64,7 @@ pub(in crate::v1) fn lend_congestion<'v, T, P, R>(
     factory: &mut Factory<T, P>,
     path: &PathKey<P>,
     link: &LinkIdOf<T>,
-    members: &mut impl Members<RecoveryMember<'v, T, P>>,
+    members: &mut [RecoveryMember<'v, T, P>],
     use_access: impl for<'a> FnOnce(
         <RecoveryFactoryOf<T, P> as LendCongestion<InstantOf<T>, OthersOf<'a, T, P>>>::Access<'a>,
     ) -> R,
@@ -80,7 +77,7 @@ where
 {
     let mut peers = Vec::with_capacity(members.len().saturating_sub(1));
     let mut this = None;
-    for (_, hlist_pat![key, over, part, rtt]) in members.iter_mut() {
+    for ::nitori_driver::nitori_hetero::list_pat![key, over, part, rtt] in members {
         if key == path && over == link {
             this = Some(&mut part.0);
         } else {

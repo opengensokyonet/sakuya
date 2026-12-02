@@ -19,11 +19,11 @@
 //! values it claims ([`FrameTypeValues`]).
 //!
 //! The frame set of a connection is the list of the parts it uses, such as
-//! `HList![v1::Part, datagram::Part]` (see [`parts`](sakuya_wire::parts)), and the
-//! list implements [`FrameSet`]. What the set reads is a `Coproduct` of what
+//! `List![v1::Part, datagram::Part]` (see [`parts`](sakuya_wire::parts)), and the
+//! list implements [`FrameSet`]. What the set reads is a sum of what
 //! the parts read, with one variant per part in the order of the list, ending
-//! in `CNil`; the kinds and the failures of reading fields are sums in the
-//! same way. A set of version 1 alone is the list `HList![v1::Part]`. A
+//! in `Sum0`; the kinds and the failures of reading fields are sums in the
+//! same way. A set of version 1 alone is the list `List![v1::Part]`. A
 //! caller takes the item of a part out of the sum by its type, with `get`,
 //! `uninject` or `extract`, and does not depend on the position of the part
 //! in the list. Reading an item reads its Frame Type
@@ -42,21 +42,21 @@
 //! code that reads with the set is built.
 //!
 //! ```compile_fail
-//! use sakuya_wire::parts::HList;
+//! use sakuya_wire::parts::List;
 //! use sakuya_wire_v1::assert_frame_types_disjoint;
 //! use sakuya_wire_v1 as v1;
 //!
 //! // Version 1 twice claims every value twice.
-//! assert_frame_types_disjoint!(HList![v1::Part, v1::Part]);
+//! assert_frame_types_disjoint!(List![v1::Part, v1::Part]);
 //! ```
 //!
 //! ```compile_fail
 //! use core::marker::PhantomData;
-//! use sakuya_wire::parts::HList;
+//! use sakuya_wire::parts::List;
 //! use sakuya_wire_v1::frame::set::Frames;
 //! use sakuya_wire_v1 as v1;
 //!
-//! let mut frames = Frames::new(&[0x01][..], PhantomData::<HList![v1::Part, v1::Part]>);
+//! let mut frames = Frames::new(&[0x01][..], PhantomData::<List![v1::Part, v1::Part]>);
 //! let _ = frames.next();
 //! ```
 //!
@@ -75,13 +75,13 @@
 //!
 //! ```
 //! use core::marker::PhantomData;
-//! use sakuya_wire::parts::HList;
+//! use sakuya_wire::parts::List;
 //! use sakuya_wire_v1::{
 //!     frame::{FrameRun, set::Frames},
 //! };
 //! use sakuya_wire_v1 as v1;
 //!
-//! type Set = HList![v1::Part];
+//! type Set = List![v1::Part];
 //!
 //! // PING, then three PADDING frames.
 //! let payload = [0x01, 0x00, 0x00, 0x00];
@@ -105,7 +105,10 @@ use bytes::Buf;
 use core::{iter::FusedIterator, marker::PhantomData, ops::RangeInclusive};
 use nitori_io::SplitTo;
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{CNil, Coproduct, HCons, HNil, PartsError};
+use sakuya_wire::parts::{
+    FullList, FullSum, List0, List1, List2, List3, List4, List5, List6, List7, PartsError, Sum0,
+    Sum1, Sum2, Sum3, Sum4, Sum5, Sum6, Sum7, for_sum_shapes,
+};
 
 pub mod codec;
 
@@ -196,15 +199,13 @@ pub trait FrameSetPart {
     ) -> Result<Self::Run<S>, Self::FieldsError>;
 }
 
-/// A frame set: a list of parts, `HNil` or `HCons<P, Ps>` of parts `P` and
-/// the set `Ps`, such as `HList![v1::Part, datagram::Part]`.
+/// A frame set: a list of parts such as `List![v1::Part, datagram::Part]`.
 ///
 /// [`Frames`] reads a set: it looks the Frame Type up with
 /// [`type_value_of`](Self::type_value_of) and reads the rest with
 /// [`read_run`](Self::read_run). A run, a kind, a claimed Frame Type value
-/// or a failure of the set is a
-/// `Coproduct` of those of the parts, one variant per part in the order of
-/// the list, ending in `CNil`; the empty set has none of them.
+/// or a failure of the set is a sum with one alternative per part in list
+/// order. The empty set has no alternatives.
 pub trait FrameSet {
     /// A run of this set, the item of [`Frames`]: what the part that claims
     /// a Frame Type reads as one item ([`FrameSetPart::Run`]). `D` is the
@@ -249,85 +250,171 @@ pub trait FrameSet {
     ) -> Result<Self::Run<S>, Self::FieldsError>;
 }
 
-impl FrameSet for HNil {
-    type Run<D> = CNil;
-    type Kind = CNil;
-    type TypeValue = CNil;
-    type FieldsError = CNil;
+impl FrameSet for List0 {
+    type Run<D> = Sum0;
+    type Kind = Sum0;
+    type TypeValue = Sum0;
+    type FieldsError = Sum0;
 
     const FRAME_TYPE_VALUES: &'static FrameTypeValues = &FrameTypeValues::new(&[]);
 
     const PARTS_DISJOINT: bool = true;
 
-    fn type_value_of(_value: VarInt) -> Option<CNil> {
+    fn type_value_of(_value: VarInt) -> Option<Sum0> {
         None
     }
 
-    fn kind_of(type_value: CNil) -> CNil {
+    fn kind_of(type_value: Sum0) -> Sum0 {
         match type_value {}
     }
 
-    fn run_kind<D>(run: &CNil) -> CNil {
+    fn run_kind<D>(run: &Sum0) -> Sum0 {
         match *run {}
     }
 
-    fn read_run<S: Buf + SplitTo>(_source: &mut S, type_value: CNil) -> Result<CNil, CNil> {
+    fn read_run<S: Buf + SplitTo>(_source: &mut S, type_value: Sum0) -> Result<Sum0, Sum0> {
         match type_value {}
     }
 }
 
-impl<P: FrameSetPart, Ps: FrameSet> FrameSet for HCons<P, Ps> {
-    type Run<D> = Coproduct<P::Run<D>, Ps::Run<D>>;
-    type Kind = Coproduct<P::Kind, Ps::Kind>;
-    type TypeValue = Coproduct<P::TypeValue, Ps::TypeValue>;
-    type FieldsError = Coproduct<P::FieldsError, Ps::FieldsError>;
+mod frame_sets {
+    use super::*;
 
-    const FRAME_TYPE_VALUES: &'static FrameTypeValues =
-        &FrameTypeValues::join(P::FRAME_TYPE_VALUES, Ps::FRAME_TYPE_VALUES);
+    // A list tail is empty or starts with a full segment. Its run has the
+    // same guarantee for every payload type.
+    pub trait FrameSetTail:
+        FullList + FrameSet<Kind: FullSum, TypeValue: FullSum, FieldsError: FullSum>
+    {
+        type TailRun<D>: FullSum;
 
-    const PARTS_DISJOINT: bool =
-        Ps::PARTS_DISJOINT && P::FRAME_TYPE_VALUES.is_disjoint(Ps::FRAME_TYPE_VALUES);
+        fn tail_run_kind<D>(run: &Self::TailRun<D>) -> Self::Kind;
 
-    fn type_value_of(value: VarInt) -> Option<Self::TypeValue> {
-        // Evaluated when the function is generated for a concrete set, so a
-        // set whose parts overlap does not build. Each cell of the list
-        // checks its part against the rest.
+        #[allow(clippy::type_complexity)]
+        fn read_tail_run<S: Buf + SplitTo>(
+            source: &mut S,
+            type_value: Self::TypeValue,
+        ) -> Result<Self::TailRun<S>, Self::FieldsError>;
+    }
+
+    impl FrameSetTail for List0 {
+        type TailRun<D> = Sum0;
+
+        fn tail_run_kind<D>(run: &Sum0) -> Sum0 {
+            Self::run_kind::<D>(run)
+        }
+
+        fn read_tail_run<S: Buf + SplitTo>(source: &mut S, type_value: Sum0) -> Result<Sum0, Sum0> {
+            Self::read_run(source, type_value)
+        }
+    }
+
+    macro_rules! frame_sets {
+    (@values $rest:ident;) => { $rest::FRAME_TYPE_VALUES };
+    (@values $rest:ident; $head:ident $(, $part:ident)*) => {
         const {
-            assert!(
-                P::FRAME_TYPE_VALUES.is_disjoint(Ps::FRAME_TYPE_VALUES),
-                "two parts of the frame set claim the same Frame Type value"
-            );
+            &FrameTypeValues::join(
+                $head::FRAME_TYPE_VALUES,
+                frame_sets!(@values $rest; $($part),*),
+            )
         }
-        P::type_value_of(value)
-            .map(Coproduct::Inl)
-            .or_else(|| Ps::type_value_of(value).map(Coproduct::Inr))
-    }
+    };
 
-    fn kind_of(type_value: Self::TypeValue) -> Self::Kind {
-        match type_value {
-            Coproduct::Inl(type_value) => Coproduct::Inl(P::kind_of(type_value)),
-            Coproduct::Inr(type_value) => Coproduct::Inr(Ps::kind_of(type_value)),
+    (@disjoint $rest:ident;) => { $rest::PARTS_DISJOINT };
+    (@disjoint $rest:ident; $head:ident $(, $part:ident)*) => {
+        $head::FRAME_TYPE_VALUES.is_disjoint(frame_sets!(@values $rest; $($part),*))
+            && frame_sets!(@disjoint $rest; $($part),*)
+    };
+
+    ($list:ident $sum:ident; $(($part:ident $variant:ident))+) => {
+        impl<$($part: FrameSetPart,)+ R: FrameSetTail> FrameSet for $list<$($part,)+ R> {
+            type Run<P> = $sum<$($part::Run<P>,)+ R::TailRun<P>>;
+            type Kind = $sum<$($part::Kind,)+ R::Kind>;
+            type TypeValue = $sum<$($part::TypeValue,)+ R::TypeValue>;
+            type FieldsError = $sum<$($part::FieldsError,)+ R::FieldsError>;
+
+            const FRAME_TYPE_VALUES: &'static FrameTypeValues =
+                frame_sets!(@values R; $($part),+);
+
+            const PARTS_DISJOINT: bool = frame_sets!(@disjoint R; $($part),+);
+
+            fn type_value_of(value: VarInt) -> Option<Self::TypeValue> {
+                const {
+                    assert!(
+                        Self::PARTS_DISJOINT,
+                        "two parts of the frame set claim the same Frame Type value"
+                    );
+                }
+                $(
+                    if let Some(kind) = $part::type_value_of(value) {
+                        return Some($sum::$variant(kind));
+                    }
+                )+
+                R::type_value_of(value).map($sum::Next)
+            }
+
+            fn kind_of(type_value: Self::TypeValue) -> Self::Kind {
+                match type_value {
+                    $($sum::$variant(value) => $sum::$variant($part::kind_of(value)),)+
+                    $sum::Next(value) => $sum::Next(R::kind_of(value)),
+                }
+            }
+
+            fn run_kind<P>(run: &Self::Run<P>) -> Self::Kind {
+                match run {
+                    $($sum::$variant(run) => $sum::$variant($part::run_kind(run)),)+
+                    $sum::Next(run) => $sum::Next(R::tail_run_kind::<P>(run)),
+                }
+            }
+
+            fn read_run<S: Buf + SplitTo>(
+                source: &mut S,
+                type_value: Self::TypeValue,
+            ) -> Result<Self::Run<S>, Self::FieldsError> {
+                match type_value {
+                    $(
+                        $sum::$variant(value) => $part::read_run(source, value)
+                            .map($sum::$variant)
+                            .map_err($sum::$variant),
+                    )+
+                    $sum::Next(value) => R::read_tail_run(source, value)
+                        .map($sum::Next)
+                        .map_err($sum::Next),
+                }
+            }
         }
-    }
+    };
+}
 
-    fn run_kind<D>(run: &Self::Run<D>) -> Self::Kind {
-        match run {
-            Coproduct::Inl(run) => Coproduct::Inl(P::run_kind(run)),
-            Coproduct::Inr(run) => Coproduct::Inr(Ps::run_kind(run)),
+    frame_sets!(List1 Sum1; (A V0));
+    frame_sets!(List2 Sum2; (A V0) (B V1));
+    frame_sets!(List3 Sum3; (A V0) (B V1) (C V2));
+    frame_sets!(List4 Sum4; (A V0) (B V1) (C V2) (D V3));
+    frame_sets!(List5 Sum5; (A V0) (B V1) (C V2) (D V3) (E V4));
+    frame_sets!(List6 Sum6; (A V0) (B V1) (C V2) (D V3) (E V4) (F V5));
+    frame_sets!(List7 Sum7; (A V0) (B V1) (C V2) (D V3) (E V4) (F V5) (G V6));
+
+    impl<A, B, C, D, E, F, G, R> FrameSetTail for List7<A, B, C, D, E, F, G, R>
+    where
+        A: FrameSetPart,
+        B: FrameSetPart,
+        C: FrameSetPart,
+        D: FrameSetPart,
+        E: FrameSetPart,
+        F: FrameSetPart,
+        G: FrameSetPart,
+        R: FrameSetTail,
+    {
+        type TailRun<P> = <Self as FrameSet>::Run<P>;
+
+        fn tail_run_kind<P>(run: &Self::TailRun<P>) -> Self::Kind {
+            Self::run_kind::<P>(run)
         }
-    }
 
-    fn read_run<S: Buf + SplitTo>(
-        source: &mut S,
-        type_value: Self::TypeValue,
-    ) -> Result<Self::Run<S>, Self::FieldsError> {
-        match type_value {
-            Coproduct::Inl(type_value) => P::read_run(source, type_value)
-                .map(Coproduct::Inl)
-                .map_err(Coproduct::Inl),
-            Coproduct::Inr(type_value) => Ps::read_run(source, type_value)
-                .map(Coproduct::Inr)
-                .map_err(Coproduct::Inr),
+        fn read_tail_run<S: Buf + SplitTo>(
+            source: &mut S,
+            type_value: Self::TypeValue,
+        ) -> Result<Self::TailRun<S>, Self::FieldsError> {
+            Self::read_run(source, type_value)
         }
     }
 }
@@ -348,7 +435,7 @@ pub trait FrameFieldsError {
     fn transport_error_code(&self) -> TransportErrorCode;
 }
 
-impl FrameKind for CNil {
+impl FrameKind for Sum0 {
     fn can_appear_in(self, _level: EncryptionLevel) -> bool {
         match self {}
     }
@@ -370,44 +457,7 @@ impl FrameKind for CNil {
     }
 }
 
-impl<H: FrameKind, T: FrameKind> FrameKind for Coproduct<H, T> {
-    fn can_appear_in(self, level: EncryptionLevel) -> bool {
-        match self {
-            Self::Inl(kind) => kind.can_appear_in(level),
-            Self::Inr(kind) => kind.can_appear_in(level),
-        }
-    }
-
-    fn is_ack_eliciting(self) -> bool {
-        match self {
-            Self::Inl(kind) => kind.is_ack_eliciting(),
-            Self::Inr(kind) => kind.is_ack_eliciting(),
-        }
-    }
-
-    fn counts_in_flight(self) -> bool {
-        match self {
-            Self::Inl(kind) => kind.counts_in_flight(),
-            Self::Inr(kind) => kind.counts_in_flight(),
-        }
-    }
-
-    fn is_probing(self) -> bool {
-        match self {
-            Self::Inl(kind) => kind.is_probing(),
-            Self::Inr(kind) => kind.is_probing(),
-        }
-    }
-
-    fn receivable_by(self, role: Role) -> bool {
-        match self {
-            Self::Inl(kind) => kind.receivable_by(role),
-            Self::Inr(kind) => kind.receivable_by(role),
-        }
-    }
-}
-
-impl FrameFieldsError for CNil {
+impl FrameFieldsError for Sum0 {
     fn frame_type(&self) -> VarInt {
         match *self {}
     }
@@ -421,28 +471,78 @@ impl FrameFieldsError for CNil {
     }
 }
 
-impl<H: FrameFieldsError, T: FrameFieldsError> FrameFieldsError for Coproduct<H, T> {
-    fn frame_type(&self) -> VarInt {
-        match self {
-            Self::Inl(error) => error.frame_type(),
-            Self::Inr(error) => error.frame_type(),
-        }
-    }
+macro_rules! impl_frame_sum {
+    (empty $sum:path) => {};
+    (segment $root:tt::sum::$segment:ident; $rest:ident $tail:ident;
+        $(($item:ident $value:ident $variant:ident))+
+    ) => {
+        impl<$($item: FrameKind,)+ $rest: FullSum + FrameKind>
+            FrameKind for $root::sum::$segment<$($item,)+ $rest>
+        {
+            fn can_appear_in(self, level: EncryptionLevel) -> bool {
+                match self {
+                    $(Self::$variant(kind) => kind.can_appear_in(level),)+
+                    Self::$tail(kind) => kind.can_appear_in(level),
+                }
+            }
 
-    fn is_incomplete(&self) -> bool {
-        match self {
-            Self::Inl(error) => error.is_incomplete(),
-            Self::Inr(error) => error.is_incomplete(),
-        }
-    }
+            fn is_ack_eliciting(self) -> bool {
+                match self {
+                    $(Self::$variant(kind) => kind.is_ack_eliciting(),)+
+                    Self::$tail(kind) => kind.is_ack_eliciting(),
+                }
+            }
 
-    fn transport_error_code(&self) -> TransportErrorCode {
-        match self {
-            Self::Inl(error) => error.transport_error_code(),
-            Self::Inr(error) => error.transport_error_code(),
+            fn counts_in_flight(self) -> bool {
+                match self {
+                    $(Self::$variant(kind) => kind.counts_in_flight(),)+
+                    Self::$tail(kind) => kind.counts_in_flight(),
+                }
+            }
+
+            fn is_probing(self) -> bool {
+                match self {
+                    $(Self::$variant(kind) => kind.is_probing(),)+
+                    Self::$tail(kind) => kind.is_probing(),
+                }
+            }
+
+            fn receivable_by(self, role: Role) -> bool {
+                match self {
+                    $(Self::$variant(kind) => kind.receivable_by(role),)+
+                    Self::$tail(kind) => kind.receivable_by(role),
+                }
+            }
         }
-    }
+
+        impl<$($item: FrameFieldsError,)+ $rest: FullSum + FrameFieldsError>
+            FrameFieldsError for $root::sum::$segment<$($item,)+ $rest>
+        {
+            fn frame_type(&self) -> VarInt {
+                match self {
+                    $(Self::$variant(error) => error.frame_type(),)+
+                    Self::$tail(error) => error.frame_type(),
+                }
+            }
+
+            fn is_incomplete(&self) -> bool {
+                match self {
+                    $(Self::$variant(error) => error.is_incomplete(),)+
+                    Self::$tail(error) => error.is_incomplete(),
+                }
+            }
+
+            fn transport_error_code(&self) -> TransportErrorCode {
+                match self {
+                    $(Self::$variant(error) => error.transport_error_code(),)+
+                    Self::$tail(error) => error.transport_error_code(),
+                }
+            }
+        }
+    };
 }
+
+for_sum_shapes!(impl_frame_sum);
 
 impl<C: FrameFieldsError> FrameFieldsError for PartsError<C> {
     fn frame_type(&self) -> VarInt {
@@ -474,17 +574,17 @@ pub trait OnlyPart {
 }
 
 #[cfg(any(test, feature = "test-util"))]
-impl<F, Er> OnlyPart for Result<Coproduct<F, CNil>, Er> {
+impl<F, Er> OnlyPart for Result<Sum1<F>, Er> {
     type Narrowed = Result<F, Er>;
 
     fn only_part(self) -> Result<F, Er> {
-        self.map(Coproduct::extract)
+        self.map(Sum1::extract)
     }
 }
 
 /// The item of [`Frames`].
 #[cfg(any(test, feature = "test-util"))]
-impl<F, Er> OnlyPart for Option<Result<Coproduct<F, CNil>, Er>> {
+impl<F, Er> OnlyPart for Option<Result<Sum1<F>, Er>> {
     type Narrowed = Option<Result<F, Er>>;
 
     fn only_part(self) -> Option<Result<F, Er>> {
@@ -571,11 +671,11 @@ impl FrameTypeValues {
 /// reports a set whose parts overlap.
 ///
 /// ```
-/// use sakuya_wire::parts::HList;
+/// use sakuya_wire::parts::List;
 /// use sakuya_wire_v1::assert_frame_types_disjoint;
 /// use sakuya_wire_v1 as v1;
 ///
-/// assert_frame_types_disjoint!(HList![v1::Part]);
+/// assert_frame_types_disjoint!(List![v1::Part]);
 /// ```
 #[macro_export]
 macro_rules! assert_frame_types_disjoint {

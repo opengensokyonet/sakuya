@@ -8,59 +8,136 @@ use core::{
 };
 
 use bytes::{Buf, BufMut};
-use frunk_core::{
-    hlist::HCons,
-    indices::{Here, There},
-};
 use kasen_handshake::engine::{CryptoInput, CryptoLevel, CryptoOutput};
 use nitori_call::{Compose, Lent, ReceiverFamily, ViewLoan};
-use nitori_driver::{
-    call::{CallFamily, CallKind, LoanNeeds},
-    need::{Branches, Cap, Mut, Plus},
-};
+use nitori_driver::call::{CallFamily, CallKind, LoanNeeds};
 use nitori_io::{Read, ReadSegment, Write, WriteSegment};
-use sakuya_wire::parts::CoprodInjector;
+use sakuya_wire::parts::Alternative;
+use sakuya_wire_v1::{parameters::ParametersOf, transport_parameters::TransportParameterSpace};
 
 use crate::{
     error::{ConnectionErrorOf, ConnectionErrorsOf},
+    kind,
+    share::LogicalPathKeys,
+    start::PartStarts,
     v1::{
-        Choices, CryptoReceiveBufferOf, CryptoSendBufferOf,
-        component_events::CryptoOutputChanged,
-        crypto::{CryptoReceiver, send::CryptoSender},
+        Choices,
         error::{ConnectionError, V1ConnectionErrorOf},
         receive::v1_error,
     },
 };
 
-type Input<T> = Mut<CryptoReceiver<CryptoReceiveBufferOf<T>>>;
-type Output<T> = Mut<CryptoSender<CryptoSendBufferOf<T>>>;
-type Changed = Cap<CryptoOutputChanged>;
-pub(super) type HandshakeNeeds<T, Rest> =
-    Plus<HCons<Input<T>, HCons<Output<T>, HCons<Changed, Rest>>>>;
+use super::phases::{HandshakeInputs, HandshakeNeeds, HandshakePlans};
+
+/// Declares the root loans shared by the client's and server's handshake.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_handshake_root_phases {
+    (
+        operations [$($callback:tt)+] ($($state:tt)*)
+        (local_parameters_sent, $choices:ty, $parts:ty)
+    ) => {
+        $($callback)+! {
+            $($state)* => [
+                reaction [FireLocalTransportParametersSent] [LocalTransportParametersSentFiring]
+                    point [$crate::v1::component_events::LocalTransportParametersSent]
+                    on [$crate::kind::Connection<$choices, $parts>] from_scoped {}
+            ]
+        }
+    };
+    (
+        operations [$($callback:tt)+] ($($state:tt)*)
+        ($composition:ty, $choices:ty, $parts:ty, $row:ty;
+            $($phase:ident => [$plan:ty] $(needs [$needs:ty])?),* $(,)?)
+    ) => {
+        $($callback)+! {
+            $($state)* => [
+                scoped [HandshakeCryptoInput] [&'a mut <$row as $crate::v1::ConnectionRootSlots>::crypto_receiver]
+                    on [$crate::kind::Connection<$choices, $parts>] {
+                    |root, at, context| {
+                        type Kind = $crate::kind::Connection<$choices, $parts>;
+                        let view = <$composition as ::nitori_driver::driver::OperationView<Kind>>::view(root, at, context)?;
+                        Some(view.crypto_receiver)
+                    }
+                }
+                scoped [HandshakeCryptoOutput] [&'a mut <$row as $crate::v1::ConnectionRootSlots>::crypto_sender]
+                    on [$crate::kind::Connection<$choices, $parts>] {
+                    |root, at, context| {
+                        type Kind = $crate::kind::Connection<$choices, $parts>;
+                        let view = <$composition as ::nitori_driver::driver::OperationView<Kind>>::view(root, at, context)?;
+                        Some(view.crypto_sender)
+                    }
+                }
+                scoped [HandshakeCloseRecord] [&'a mut <$row as $crate::v1::ConnectionRootSlots>::close_reason]
+                    on [$crate::kind::Connection<$choices, $parts>] {
+                    |root, at, context| {
+                        type Kind = $crate::kind::Connection<$choices, $parts>;
+                        let view = <$composition as ::nitori_driver::driver::OperationView<Kind>>::view(root, at, context)?;
+                        Some(view.close_reason)
+                    }
+                }
+                scoped [HandshakeRequests] [::nitori_driver::need::RequestBox<'a,
+                    ::nitori_driver::request::NodeRequest<
+                        $crate::kind::Connection<$choices, $parts>,
+                        $crate::kind::Connection<$choices, $parts>,
+                    >,
+                >] on [$crate::kind::Connection<$choices, $parts>] {
+                    |root, at, context| {
+                        type Kind = $crate::kind::Connection<$choices, $parts>;
+                        let view = <$composition as ::nitori_driver::driver::OperationView<Kind>>::view(root, at, context)?;
+                        Some(view.requests)
+                    }
+                }
+                scoped [HandshakeRootPhases] [HandshakeRootLoan<'a>]
+                    on [$crate::kind::Connection<$choices, $parts>] {
+                    phases {
+                        crypto_input => [HandshakeCryptoInput],
+                        crypto_output => [HandshakeCryptoOutput],
+                        record_close => [HandshakeCloseRecord],
+                        local_parameters => [HandshakeLocalParameters],
+                        peer_ids => [HandshakePeerIds],
+                        peer_parameters => [HandshakePeerParameters],
+                        events => [HandshakeEvents],
+                        handshake_keys => [InstallHandshakeKeys],
+                        early_keys => [InstallEarlyKeys],
+                        application_keys => [InstallApplicationKeys],
+                        client_keys => [CompleteClientKeys],
+                        handle => [HandshakeHandle],
+                        completion => [HandshakeCompletion],
+                        confirmation => [HandshakeConfirmationState],
+                        side_state => [HandshakeSideState],
+                        new_tokens => [HandshakeNewTokens],
+                        active_peer => [HandshakeActivePeer],
+                        requests => [HandshakeRequests],
+                        $($phase => [$plan] $(needs [$needs])?,)*
+                    }
+                }
+            ]
+        }
+    };
+}
 
 /// The engine's family adapts the current driver loan at each access.
 #[allow(clippy::type_complexity)]
-pub(super) struct HandshakeCrypto<W, T, P, Rest, I, Transport>(
-    PhantomData<fn() -> (W, T, P, Rest, I, Transport)>,
+pub(super) struct HandshakeCrypto<W, T, P, I, Transport>(
+    PhantomData<fn() -> (W, T, P, I, Transport)>,
 );
 
-impl<W, T, P, Rest, I, Transport> HandshakeCrypto<W, T, P, Rest, I, Transport> {
+impl<W, T, P, I, Transport> HandshakeCrypto<W, T, P, I, Transport> {
     pub(super) fn new() -> Self {
         Self(PhantomData)
     }
 }
 
-impl<W: CallFamily, T, P, Rest, I, Transport> ReceiverFamily
-    for HandshakeCrypto<W, T, P, Rest, I, Transport>
-{
+impl<W: CallFamily, T, P, I, Transport> ReceiverFamily for HandshakeCrypto<W, T, P, I, Transport> {
     type ReceiverView<'v>
         = ViewLoan<'v, W>
     where
         Self: 'v;
 }
 
-impl<W: CallFamily, T, P, Rest, I, Transport> Compose<Lent<W>>
-    for HandshakeCrypto<W, T, P, Rest, I, Transport>
+impl<W: CallFamily, T, P, I, Transport> Compose<Lent<W>>
+    for HandshakeCrypto<W, T, P, I, Transport>
 {
     type Family = Self;
 
@@ -72,13 +149,16 @@ impl<W: CallFamily, T, P, Rest, I, Transport> Compose<Lent<W>>
     }
 }
 
-impl<W, T, P, Rest, I, Transport> Read for HandshakeCrypto<W, T, P, Rest, I, Transport>
+impl<W, T, P, I, Transport> Read for HandshakeCrypto<W, T, P, I, Transport>
 where
     T: Choices,
-    P: ConnectionErrorsOf,
-    W: CallFamily,
-    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<T, Rest>>,
-    Rest: Branches,
+    P: ConnectionErrorsOf
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
+    W: CallFamily<K = kind::Connection<T, P>, Q: HandshakePlans<T, P>>,
+    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<W::Q, T, P>>,
 {
     type Error = ConnectionErrorOf<P>;
     type Metadata = ();
@@ -94,8 +174,7 @@ where
         view.get_mut().with(|mut driver| {
             driver
                 .needs()
-                .take::<Input<T>, Here>()
-                .poll_read(cx, destination)
+                .with_crypto_input(|receiver| receiver.poll_read(cx, destination))
                 .map(|count| {
                     Ok(NonZeroUsize::new(count).map(|count| ReadSegment {
                         count,
@@ -106,13 +185,16 @@ where
     }
 }
 
-impl<W, T, P, Rest, I, Transport> CryptoInput for HandshakeCrypto<W, T, P, Rest, I, Transport>
+impl<W, T, P, I, Transport> CryptoInput for HandshakeCrypto<W, T, P, I, Transport>
 where
     T: Choices,
-    P: ConnectionErrorsOf<ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, I>>,
-    W: CallFamily,
-    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<T, Rest>>,
-    Rest: Branches,
+    P: ConnectionErrorsOf<ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>>
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
+    W: CallFamily<K = kind::Connection<T, P>, Q: HandshakePlans<T, P>>,
+    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<W::Q, T, P>>,
 {
     type LevelError = ConnectionErrorOf<P>;
 
@@ -126,20 +208,22 @@ where
         view.get_mut().with(|mut driver| {
             driver
                 .needs()
-                .take::<Input<T>, Here>()
-                .move_input_to(level)
+                .with_crypto_input(|receiver| receiver.move_input_to(level))
                 .map_err(|source| v1_error::<P, I>(ConnectionError::CryptoLevelMove { source }))
         })
     }
 }
 
-impl<W, T, P, Rest, I, Transport> Write<()> for HandshakeCrypto<W, T, P, Rest, I, Transport>
+impl<W, T, P, I, Transport> Write<()> for HandshakeCrypto<W, T, P, I, Transport>
 where
     T: Choices,
-    P: ConnectionErrorsOf<ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, I>>,
-    W: CallFamily,
-    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<T, Rest>>,
-    Rest: Branches,
+    P: ConnectionErrorsOf<ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>>
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
+    W: CallFamily<K = kind::Connection<T, P>, Q: HandshakePlans<T, P>>,
+    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<W::Q, T, P>>,
 {
     type Error = ConnectionErrorOf<P>;
     type Report = ();
@@ -156,22 +240,24 @@ where
         Poll::Ready(view.get_mut().with(|mut driver| {
             let needs = driver.needs();
             let (len, _) = needs
-                .take::<Output<T>, There<Here>>()
-                .write_from(input)
+                .with_crypto_output(|sender| sender.write_from(input))
                 .map_err(|source| v1_error::<P, I>(ConnectionError::CryptoDataEnd { source }))?;
-            needs.take::<Changed, There<There<Here>>>().fire(());
+            needs.notify_crypto_output();
             Ok(NonZeroUsize::new(len).map(|count| WriteSegment { count, report: () }))
         }))
     }
 }
 
-impl<W, T, P, Rest, I, Transport> CryptoOutput for HandshakeCrypto<W, T, P, Rest, I, Transport>
+impl<W, T, P, I, Transport> CryptoOutput for HandshakeCrypto<W, T, P, I, Transport>
 where
     T: Choices,
-    P: ConnectionErrorsOf<ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<P>, I>>,
-    W: CallFamily,
-    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<T, Rest>>,
-    Rest: Branches,
+    P: ConnectionErrorsOf<ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>>
+        + LogicalPathKeys
+        + PartStarts<T, P>
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
+    W: CallFamily<K = kind::Connection<T, P>, Q: HandshakePlans<T, P>>,
+    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<W::Q, T, P>>,
 {
     fn move_output_to<'v>(view: Pin<&mut Self::ReceiverView<'v>>, level: CryptoLevel)
     where
@@ -180,8 +266,7 @@ where
         view.get_mut().with(|mut driver| {
             driver
                 .needs()
-                .take::<Output<T>, There<Here>>()
-                .move_output_to(level);
+                .with_crypto_output(|sender| sender.move_output_to(level));
         });
     }
 }

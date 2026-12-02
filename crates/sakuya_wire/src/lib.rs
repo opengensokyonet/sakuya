@@ -16,7 +16,7 @@
 //!   removed under the version-independent rules: header form, version,
 //!   connection IDs, and Version Negotiation packets.
 //! - [`parts`]: the lists of parts that compose a frame set or a set of
-//!   parameters, and the sums of what each part gives, types of `frunk_core`.
+//!   parameters, and the sums of what each part gives, types of `nitori_hetero`.
 //! - [`source`]: reading from a source that holds a whole format in memory.
 //!
 //! The variable-length integers of [RFC 9000] are in the package

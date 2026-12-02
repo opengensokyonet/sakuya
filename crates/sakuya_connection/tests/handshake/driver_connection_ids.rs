@@ -1,42 +1,33 @@
-use sakuya_test_support::connection_driver::{ServerChoices, ServerDriver};
+use sakuya_test_support::connection_driver::{
+    ServerChoices, ServerDriver, ServerLogicalPathView, ServerRootView,
+};
 
 use super::*;
 
-use frunk_core::{hlist, hlist::Selector, hlist_pat};
-use nitori_driver::{
-    driver::Driver,
-    need::{Mut, Ref, Requests},
-    request::NodeRequest,
-    structure::KeyAddress,
-};
+use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use sakuya_connection::{
     connection_id::local::ConnectionIdIssuer,
     kind::{Connection, ConnectionPriority, ConnectionRequest, LogicalPath},
     part::DriverPartsOf,
     share::SoleLogicalPath,
-    v1::{
-        connection_ids::{ConnectionIdsOf, LocalConnectionIdIssuer},
-        parameters::LocalTransportParameters,
-    },
+    v1::connection_ids::LocalConnectionIdIssuer,
 };
 use sakuya_wire_v1::{
     connection_id::{NonEmptyCid, StatelessResetToken},
     transport_parameters::preferred_address::{PreferredAddress, PreferredAddressFamilies},
 };
 
-type ProtocolParts = HList![v1::Part];
+type ProtocolParts = sakuya_wire::parts::List![v1::Part];
 type ServerRoot = Connection<ServerChoices, ProtocolParts>;
 type ServerPath = LogicalPath<ServerChoices, ProtocolParts>;
-type ClientRoot = Connection<ClientChoices, ProtocolParts>;
 type ClientDriverParts = DriverPartsOf<ClientChoices, ProtocolParts, ClientDriver>;
 struct ClientDriver;
-nitori_driver::composition!(impl for ClientDriver: ClientRoot, ClientDriverParts, TestClock, ConnectionPriority);
-
-type Needs = HList![
-    Ref<FirstLocalConnectionId>,
-    Mut<LocalConnectionIdIssuer<common::TestConnectionIdIssuer>>,
-    Ref<LocalTransportParameters<v1::Part>>,
-];
+crate::native_composition::native_composition! {
+    mod client for ClientDriver, ClientChoices, ProtocolParts, ClientDriverParts;
+    side client;
+    shares []
+    operations {}
+}
 
 fn configure_preferred_address<T: v1::Choices>(
     args: &mut v1::ConnectionArgs<T, ProtocolParts>,
@@ -46,8 +37,9 @@ fn configure_preferred_address<T: v1::Choices>(
         connection_id: NonEmptyCid::new(cid(&[0xaa; 8])).unwrap(),
         stateless_reset_token: StatelessResetToken::new([0xbb; 16]),
     };
-    *Selector::<Option<PreferredAddress>, _>::get_mut(&mut args.common.transport_parameters) =
-        Some(preferred);
+    *sakuya_wire::parts::Lookup::<Option<PreferredAddress>, _>::get_mut(
+        &mut args.common.transport_parameters,
+    ) = Some(preferred);
     preferred
 }
 
@@ -68,18 +60,24 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
         let (start, args) = args.into_driver_inputs();
         let mut driver = Driver::<ServerDriver>::new(
             TestClock,
-            hlist![start],
-            hlist![args, false, ()],
+            nitori_hetero::list![start],
+            nitori_hetero::list![args, false, ()],
             ConnectionPriority::Normal,
         );
 
         driver
-            .operate::<ServerRoot, Needs, _, _, _>(
+            .operate(
                 &KeyAddress::here(),
-                |hlist_pat![first_local, issuer, local]| {
+                |ServerRootView {
+                     first_local_connection_id: first_local,
+                     local_connection_id_issuer: issuer,
+                     local_transport_parameters: local,
+                     ..
+                 }| {
                     assert_eq!(*first_local, first);
-                    let advertised =
-                        Selector::<Option<PreferredAddress>, _>::get(local.configured().unwrap());
+                    let advertised = sakuya_wire::parts::Lookup::<Option<PreferredAddress>, _>::get(
+                        local.configured().unwrap(),
+                    );
                     let expected = expects_preferred.then(|| PreferredAddress {
                         connection_id: NonEmptyCid::new(cid(&[0xc1; 8])).unwrap(),
                         stateless_reset_token: StatelessResetToken::new([0xd1; 16]),
@@ -97,11 +95,10 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
             .unwrap()
             .unwrap();
 
-        type RequestsOfRoot = HList![Requests<NodeRequest<ServerRoot, ServerRoot>>];
         driver
-            .operate::<ServerRoot, RequestsOfRoot, _, _, _>(
+            .operate(
                 &KeyAddress::here(),
-                |hlist_pat![requests]| {
+                |ServerRootView { requests, .. }| {
                     requests.push(NodeRequest::new(
                         KeyAddress::here(),
                         ConnectionRequest::AddLogicalPath(SoleLogicalPath),
@@ -111,23 +108,28 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
             .unwrap()
             .unwrap();
         let path = KeyAddress::<ServerRoot, ServerRoot>::child::<ServerPath, _>(SoleLogicalPath);
-        type Ids = HList![Ref<ConnectionIdsOf<ServerChoices>>];
         driver
-            .operate::<ServerPath, Ids, _, _, _>(&path, |hlist_pat![ids]| {
-                assert_eq!(ids.local(), first.id());
-                let actual: Vec<_> = ids.local_strategy().inner().active().collect();
-                if expects_preferred {
-                    assert_eq!(
-                        actual,
-                        [
-                            (0, NonEmptyCid::new(first.id()).unwrap()),
-                            (1, NonEmptyCid::new(cid(&[0xc1; 8])).unwrap()),
-                        ],
-                    );
-                } else {
-                    assert!(actual.is_empty());
-                }
-            })
+            .operate(
+                &path,
+                |ServerLogicalPathView {
+                     connection_ids: ids,
+                     ..
+                 }| {
+                    assert_eq!(ids.local(), first.id());
+                    let actual: Vec<_> = ids.local_strategy().inner().active().collect();
+                    if expects_preferred {
+                        assert_eq!(
+                            actual,
+                            [
+                                (0, NonEmptyCid::new(first.id()).unwrap()),
+                                (1, NonEmptyCid::new(cid(&[0xc1; 8])).unwrap()),
+                            ],
+                        );
+                    } else {
+                        assert!(actual.is_empty());
+                    }
+                },
+            )
             .unwrap()
             .unwrap();
     }
@@ -152,19 +154,26 @@ fn a_client_omits_a_configured_preferred_address() {
     let (start, args) = args.into_driver_inputs();
     let mut driver = Driver::<ClientDriver>::new(
         TestClock,
-        hlist![start],
-        hlist![args, ()],
+        nitori_hetero::list![start],
+        nitori_hetero::list![args, ()],
         ConnectionPriority::Normal,
     );
 
     driver
-        .operate::<ClientRoot, Needs, _, _, _>(
+        .operate(
             &KeyAddress::here(),
-            |hlist_pat![first_local, issuer, local]| {
+            |client::RootView {
+                 first_local_connection_id: first_local,
+                 local_connection_id_issuer: issuer,
+                 local_transport_parameters: local,
+                 ..
+             }| {
                 assert_eq!(*first_local, first);
                 assert!(
-                    Selector::<Option<PreferredAddress>, _>::get(local.configured().unwrap())
-                        .is_none()
+                    sakuya_wire::parts::Lookup::<Option<PreferredAddress>, _>::get(
+                        local.configured().unwrap()
+                    )
+                    .is_none()
                 );
                 assert_eq!(issuer.issuer_mut().issue().id.as_bytes(), &[0xc1; 8]);
             },

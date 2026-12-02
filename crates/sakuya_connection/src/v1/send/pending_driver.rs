@@ -2,19 +2,25 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, coproduct::CoprodInjector, hlist_pat};
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
-    capability::{Contribute, EachRun},
+    call::{Composition, PartsOf},
+    capability::{BranchOwner, BranchParts, Contribute, DispatchBranch, EachByPart, EachRun},
+    component::PartSequenceOf,
+    driver::ShortContribution,
     id::Numbered,
-    need::{Pos, Ref, View},
+    need::{EmptyPos, Pos, Ref, View},
+};
+use nitori_hetero::{
+    list::{List, list_pat},
+    sum,
 };
 use sakuya_recovery_v1::{
     ack_obligation::{AckDue, AckObligation},
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaces},
     receive_journals::ReceiveJournals,
 };
-use sakuya_wire::parts::Coproduct;
+use sakuya_wire::parts::Alternative;
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
@@ -55,7 +61,7 @@ pub struct GatherDriverContent<T, P, I>(PhantomData<fn() -> (T, P, I)>);
 /// Find version 1's intents in the composition's intent sum.
 pub const fn infer_driver_content<T, P, I>() -> GatherDriverContent<T, P, I>
 where
-    P: SendIntentsOf<SendIntents: CoprodInjector<SendIntents, I>>,
+    P: SendIntentsOf<SendIntents: Alternative<SendIntents, I>>,
 {
     GatherDriverContent(PhantomData)
 }
@@ -88,13 +94,12 @@ impl<T: Choices> PendingFrames<'_, T> {
                 continue;
             };
             if let Some(shortest) = self.journals.get(space).and_then(shortest_ack_frame) {
-                out.intents
-                    .push(inject(Coproduct::inject(make(space, shortest))));
+                out.intents.push(inject(sum::inject(make(space, shortest))));
             }
         }
         for space in self.probe_pings.spaces() {
             out.intents
-                .push(inject(Coproduct::inject(ProbePingIntent::new(space))));
+                .push(inject(sum::inject(ProbePingIntent::new(space))));
         }
         for retirement in DestinationConnectionIdStrategy::<
             LinkIdOf<T>,
@@ -102,21 +107,18 @@ impl<T: Choices> PendingFrames<'_, T> {
             crate::v1::connection_ids::ResetTokenRegistrarOf<T>,
         >::waiting_retirements(self.ids.destination())
         {
-            out.intents.push(inject(Coproduct::inject(retirement)));
+            out.intents.push(inject(sum::inject(retirement)));
         }
         if <T::Side as Side>::handshake_done_waiting(self.side) {
-            out.intents
-                .push(inject(Coproduct::inject(HandshakeDoneIntent)));
+            out.intents.push(inject(sum::inject(HandshakeDoneIntent)));
         }
         if let Some(tokens) = <T::Side as StateSide>::new_token_waiting(self.new_tokens) {
-            out.intents.push(inject(Coproduct::inject(tokens)));
+            out.intents.push(inject(sum::inject(tokens)));
         }
         for level in CRYPTO_LEVELS {
             if let Some(first_unsent) = self.crypto.first_unsent(level) {
-                out.intents.push(inject(Coproduct::inject(CryptoIntent::new(
-                    level,
-                    first_unsent,
-                ))));
+                out.intents
+                    .push(inject(sum::inject(CryptoIntent::new(level, first_unsent))));
             }
         }
         for disclosure in LocalConnectionIdStrategy::<
@@ -125,19 +127,18 @@ impl<T: Choices> PendingFrames<'_, T> {
             LocalConnectionIdRegistrationOf<T>,
         >::waiting_disclosures(self.ids.local_strategy())
         {
-            out.intents.push(inject(Coproduct::inject(disclosure)));
+            out.intents.push(inject(sum::inject(disclosure)));
         }
         if let Some(data) = self.path_response.data() {
             out.intents
-                .push(inject(Coproduct::inject(PathResponseIntent::new(data))));
+                .push(inject(sum::inject(PathResponseIntent::new(data))));
         }
         if let Some(size) = self.pmtu_probe.size() {
             out.intents
-                .push(inject(Coproduct::inject(PmtuProbeIntent::new(size))));
+                .push(inject(sum::inject(PmtuProbeIntent::new(size))));
         }
         if self.validation.is_due() {
-            out.intents
-                .push(inject(Coproduct::inject(PathChallengeIntent)));
+            out.intents.push(inject(sum::inject(PathChallengeIntent)));
         }
         if let Some(sealed) = self.close.sealed() {
             out.close = Some(CloseResendFacts {
@@ -148,7 +149,7 @@ impl<T: Choices> PendingFrames<'_, T> {
 }
 
 type V1<T> = <T as crate::v1::common_choices::V1Choices>::Side;
-type Needs<T> = HList![
+type Needs<T> = List![
     Ref<PathAckObligationsOf<T>>,
     Ref<PathReceiveJournals<InstantOf<T>>>,
     Ref<CryptoSender<CryptoSendBufferOf<T>>>,
@@ -169,10 +170,10 @@ impl<T: Choices, P, I> Contribute<DriverContents> for GatherDriverContent<T, P, 
 impl<T: Choices, P, I> EachRun<DriverContents, DriverContent<P::SendIntents>>
     for GatherDriverContent<T, P, I>
 where
-    P: SendIntentsOf<SendIntents: CoprodInjector<SendIntents, I>>,
+    P: SendIntentsOf<SendIntents: Alternative<SendIntents, I>>,
 {
     fn each_run<J: Pos>(
-        hlist_pat![
+        list_pat![
             obligations,
             journals,
             crypto,
@@ -202,4 +203,31 @@ where
         }
         .gather(out, P::SendIntents::inject);
     }
+}
+
+/// Fields read by version 1's pending-content contribution.
+#[doc(hidden)]
+pub type GatherV1Content<'a, T> = View<'a, Needs<T>, EmptyPos>;
+
+impl<T, P, I> BranchOwner for GatherDriverContent<T, P, I> {
+    type Part = crate::part::DriverPart<crate::v1::Part, T, P>;
+}
+
+impl<T, P, I> DispatchBranch<GatherV1Content<'_, T>, (), &mut DriverContent<P::SendIntents>, ()>
+    for GatherDriverContent<T, P, I>
+where
+    T: Choices,
+    P: SendIntentsOf<SendIntents: Alternative<SendIntents, I>>,
+{
+    fn run(loan: &mut GatherV1Content<'_, T>, (): (), content: &mut DriverContent<P::SendIntents>) {
+        ShortContribution::<DriverContents, Self>::HANDLE.each(*loan, content);
+    }
+}
+
+/// Pending-content loans and branch order declared by a native composition.
+#[doc(hidden)]
+pub trait DriverContentPlans<J>: Composition {
+    type Loan<'a>;
+    type Branches: BranchParts<Parts = PartSequenceOf<PartsOf<Self>>>
+        + for<'a> EachByPart<Self::Loan<'a>, DriverContent<J>>;
 }

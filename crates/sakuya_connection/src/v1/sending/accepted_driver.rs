@@ -1,90 +1,63 @@
 //! Settle an accepted datagram batch through the native link path.
 
-use frunk_core::{HList, hlist_pat};
-use nitori_driver::need::{At, Cap, Mut, OneAtATime, Plus, PlusView, Pos, Ref, Under, View};
 use sakuya_link::SendAcceptance;
-use sakuya_recovery_v1::{
-    congestion::{CongestionContext, CongestionController, RemovedPacket},
-    factory::LendCongestion,
-    pmtu::PmtuPolicy,
-    rtt::RttEstimator,
-};
+use sakuya_recovery_v1::{congestion::RemovedPacket, factory::LendCongestion};
 
+use super::{DatagramBatchOf, accepted::accept_records};
 use crate::{
     clock::InstantOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
-    role::LinkPathRole,
     share::LogicalPathKeys,
     v1::{
         Choices,
         close_request::DatagramAcceptance,
-        component_events::CongestionChanged,
         ecn::LinkPathEcnState,
-        idle::{IdleTimeout, driver::IdleDeadlineChanged},
+        idle::IdleTimeout,
         loss_detection::driver::RecoveryLossDetection,
-        path_validation::{PathValidationOf, driver::ValidationTimingChanged},
-        pto::driver::ProbeTimeoutInputsChanged,
+        path_validation::PathValidationOf,
         recovery::{
-            CongestionPartOf, LinkPathCongestionState, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
-            congestion_driver::{CongestionNeeds, lend_congestion},
-            driver::RecoveryRtt,
-            max_datagram_size_in_use,
-            pacing_driver::CongestionDeadlineChanged,
-            pmtu_driver::RecoveryPmtu,
-            timeout_driver::RecoveryPeerLimits,
+            CongestionPartOf, OthersOf, RecoveryFactoryOf, timeout_driver::RecoveryPeerLimits,
         },
         spaces::{driver::PacketNumbers, send_journals_driver::PathSendJournalsOf},
         zero_rtt_rejection::ZeroRttRejection,
     },
 };
 
-use super::{DatagramBatchOf, accepted::accept_records};
+type AcceptedRecovery<'a, T, P> = (
+    &'a mut RecoveryLossDetection<T, P>,
+    &'a mut LinkPathEcnState<InstantOf<T>>,
+);
 
-type Recoveries<T, P, N> =
-    Under<LinkPathRole<InstantOf<T>>, OneAtATime<At<RecoveryRtt<RttOf<T, P>>, N>>>;
-type ForRecords<T, P> = HList![
-    Mut<RecoveryLossDetection<T, P>>,
-    Mut<LinkPathEcnState<InstantOf<T>>>
-];
-type RecordNeeds<T, P> = HList![Mut<PathSendJournalsOf<T, P>>, Recoveries<T, P, ForRecords<T, P>>];
-type RemoveNeeds<T, P> = HList![
-    CongestionNeeds<T, P>,
-    Mut<LinkPathCongestionState<InstantOf<T>>>,
-    Ref<RecoveryRtt<RttOf<T, P>>>,
-    Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
-];
-pub(super) type Retire<T, P> =
-    HList![RemoveNeeds<T, P>, Cap<CongestionDeadlineChanged>, Cap<CongestionChanged>];
-type NoteAccepted<T> = HList![
-    Mut<DatagramAcceptance>,
-    Mut<PacketNumbers>,
-    Mut<PathValidationOf<T>>
-];
-type SettleDeadlines<T, P> =
-    Recoveries<T, P, Plus<HList![Cap<ProbeTimeoutInputsChanged>, Plus<Retire<T, P>>]>>;
+pub struct AcceptDatagrams<'a, T: Choices, P: LogicalPathKeys + FeedbackSummariesOf>
+where
+    FeedbackSummaryOf<T, P>: 'static,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    pub rejection: &'a ZeroRttRejection,
+    pub peer: RecoveryPeerLimits,
+    pub journals: &'a mut PathSendJournalsOf<T, P>,
+    pub recovery: Option<AcceptedRecovery<'a, T, P>>,
+    pub first: &'a mut DatagramAcceptance,
+    pub numbers: &'a mut PacketNumbers,
+    pub validation: &'a mut PathValidationOf<T>,
+    pub idle: &'a mut IdleTimeout<InstantOf<T>>,
+}
 
-/// Borrows used to settle a send receipt and refresh the associated timers.
-pub type AcceptDatagrams<T, P> = Plus<
-    HList![
-        HList![Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>],
-        RecordNeeds<T, P>,
-        NoteAccepted<T>,
-        Mut<IdleTimeout<InstantOf<T>>>,
-        Cap<IdleDeadlineChanged>,
-        Cap<ValidationTimingChanged>,
-        SettleDeadlines<T, P>,
-    ],
->;
+pub struct AcceptedDatagrams<S> {
+    pub ack_eliciting: bool,
+    pub retired: Vec<RemovedPacket<S>>,
+    pub peer: RecoveryPeerLimits,
+}
 
-/// Consume just the prefix accepted by the link. A packet whose space was
-/// retired after sealing releases its flight charge without signalling loss.
-pub fn accept_datagrams<T, P, S, Ls, I: Pos>(
-    mut needs: View<'_, AcceptDatagrams<T, P>, I>,
+/// Consume the accepted prefix and record it before notifying the idle and
+/// validation timers. Retired charges are released before refreshing PTO.
+pub fn accept_datagrams<T, P, S, Ls>(
+    fields: AcceptDatagrams<'_, T, P>,
     batch: &mut DatagramBatchOf<T, P, S>,
     acceptance: SendAcceptance<InstantOf<T>>,
-    now: InstantOf<T>,
-    link_ceiling: Option<usize>,
-) where
+) -> AcceptedDatagrams<S>
+where
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,
@@ -98,111 +71,126 @@ pub fn accept_datagrams<T, P, S, Ls, I: Pos>(
             LossState = Ls,
         >,
 {
-    let hlist_pat![rejection, peer] =
-        needs.take::<HList![Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>], _>();
-    let rejected = rejection.is_rejected();
-    let peer = *peer;
-    let at = acceptance.at;
-    let accepted = {
-        let hlist_pat![journals, mut recoveries] = needs.take::<RecordNeeds<T, P>, _>();
-        let mut datagrams = Some(batch.take_accepted(acceptance.count.get()));
-        let mut accepted = None;
-        recoveries.for_each_mut(|_, hlist_pat![detections, ecn]| {
-            if let Some(datagrams) = datagrams.take() {
-                accepted = Some(accept_records(
-                    &mut journals.0,
-                    Some(&mut detections.0),
-                    Some(ecn),
-                    datagrams,
-                    at,
-                    rejected,
-                ));
-            }
-        });
-        accepted.unwrap_or_else(|| {
-            accept_records::<_, _, _, _, S, Ls>(
-                &mut journals.0,
-                None,
-                None,
-                datagrams.expect("without a recovery the flight is still here"),
-                at,
-                rejected,
-            )
-        })
-    };
-    {
-        let hlist_pat![first, numbers, validation] = needs.take::<NoteAccepted<T>, _>();
-        *first = DatagramAcceptance::Accepted;
-        accepted.mark_numbers(&mut numbers.0);
-        validation.accepted(at);
-    }
+    let (detections, ecn) = fields
+        .recovery
+        .map(|(loss, ecn)| (&mut loss.0, ecn))
+        .unzip();
+    let accepted = accept_records(
+        &mut fields.journals.0,
+        detections,
+        ecn,
+        batch.take_accepted(acceptance.count.get()),
+        acceptance.at,
+        fields.rejection.is_rejected(),
+    );
+    *fields.first = DatagramAcceptance::Accepted;
+    accepted.mark_numbers(&mut fields.numbers.0);
+    fields.validation.accepted(acceptance.at);
     if accepted.ack_eliciting {
-        needs
-            .take::<Mut<IdleTimeout<InstantOf<T>>>, _>()
-            .ack_eliciting_sent(at);
-        needs.take::<Cap<IdleDeadlineChanged>, _>().fire(());
+        fields.idle.ack_eliciting_sent(acceptance.at);
     }
-    needs
-        .take::<Cap<ValidationTimingChanged>, _>()
-        .fire(peer.max_ack_delay);
-    let mut retired = Some(accepted.retired);
-    needs
-        .take::<SettleDeadlines<T, P>, _>()
-        .for_each_mut(|_, mut recovery| {
-            if let Some(retired) = retired.take()
-                && !retired.is_empty()
-            {
-                remove_retired::<T, P, S, _>(
-                    recovery.take::<Plus<Retire<T, P>>, _>(),
-                    retired,
-                    now,
-                    peer.max_udp_payload,
-                    link_ceiling,
-                );
-            }
-            recovery
-                .take::<Cap<ProbeTimeoutInputsChanged>, _>()
-                .fire(peer);
-        });
+    AcceptedDatagrams {
+        ack_eliciting: accepted.ack_eliciting,
+        retired: accepted.retired,
+        peer: fields.peer,
+    }
 }
 
-pub(super) fn remove_retired<T, P, S, I: Pos>(
-    mut needs: PlusView<'_, Retire<T, P>, I>,
-    removed: Vec<RemovedPacket<S>>,
-    now: InstantOf<T>,
-    peer: Option<usize>,
-    ceiling: Option<usize>,
-) where
-    T: Choices,
-    P: LogicalPathKeys + 'static,
-    RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
-            InstantOf<T>,
-            OthersOf<'a, T, P>,
-            Part = CongestionPartOf<T, P>,
-            SentState = S,
-        >,
-{
-    {
-        let hlist_pat![
-            hlist_pat![factory, path, link, mut others],
-            state,
-            rtt,
-            pmtu
-        ] = needs.take::<RemoveNeeds<T, P>, _>();
-        for packet in &removed {
-            state.remove_in_flight(packet.bytes);
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_accept_datagram_fields {
+    (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty, $plan:ident)) => {
+        $($callback)+! { $($state)* => [
+            scoped [$plan] [$crate::v1::sending::accepted_driver::AcceptDatagrams<'a, $choices, $parts>]
+                on [$crate::kind::LinkPath<$choices, $parts>] {
+                |root, at, _context| {
+                    let root = root.into_parts();
+                    use ::nitori_driver::driver::child_key_step;
+                    type Root = $crate::kind::Connection<$choices, $parts>;
+                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                    type Link = $crate::kind::LinkPath<$choices, $parts>;
+                    let path = child_key_step::<Root, Path, _>(at.route())?;
+                    let over = child_key_step::<Path, Link, _>(path.below)?.key;
+                    let ::nitori_driver::nitori_hetero::list_pat![_, _, paths] = root.children.into_mut();
+                    let path = paths.get_key_mut(path.key)?;
+                    let ::nitori_driver::nitori_hetero::list_pat![links] = path.children.into_mut();
+                    let link = links.get_key_mut(over)?;
+                    let ::nitori_driver::nitori_hetero::list_pat![recoveries] = link.children.into_mut();
+                    Some($crate::v1::sending::accepted_driver::AcceptDatagrams {
+                        rejection: &path.data.zero_rtt_rejection,
+                        peer: root.data.recovery_peer_limits,
+                        journals: &mut path.data.send_journals,
+                        recovery: recoveries.get_mut(()).map(|node| (&mut node.data.loss_detection, &mut node.data.ecn)),
+                        first: &mut root.data.datagram_acceptance,
+                        numbers: &mut path.data.packet_numbers,
+                        validation: &mut link.data.path_validation,
+                        idle: &mut root.data.idle_timeout,
+                    })
+                }
+            }
+        ] }
+    };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_accept_datagrams {
+    ($phases:expr,$batch:expr,$receipt:expr,$now:expr,$ceiling:expr,$choices:ty,$parts:ty,$sent:ty,$loss:ty) => {{
+        let phases = &mut *$phases;
+        // The call is running on the selected link path within this batch.
+        let accepted = phases
+            .accept_fields(|fields| {
+                $crate::v1::sending::accepted_driver::accept_datagrams::<
+                    $choices,
+                    $parts,
+                    $sent,
+                    $loss,
+                >(fields, $batch, $receipt)
+            })
+            .expect("the live send path must lend its acceptance fields");
+        if accepted.ack_eliciting {
+            phases
+                .idle_deadline_changed(|mut r| r.fire(()))
+                .flatten()
+                .expect("the live node must lend its idle_deadline_changed reaction");
         }
-        let context = CongestionContext {
-            now,
-            bytes_in_flight: state.bytes_in_flight(),
-            rtt: rtt.0.estimate(),
-            rtt_sampled: false,
-            max_datagram_size: max_datagram_size_in_use(pmtu.policy.conclusion(), peer, ceiling),
-        };
-        lend_congestion::<T, P, _>(factory, &path, &link, &mut others, |mut access| {
-            access.on_removed(removed.into_iter(), &context);
-        });
-    }
-    needs.take::<Cap<CongestionDeadlineChanged>, _>().fire(peer);
-    needs.take::<Cap<CongestionChanged>, _>().fire(());
+        phases
+            .validation_timing_changed(|mut r| r.fire(accepted.peer.max_ack_delay))
+            .flatten()
+            .expect("the live node must lend its validation_timing_changed reaction");
+        if !accepted.retired.is_empty()
+            && phases
+                .send_recovery(|recovery| {
+                    recovery.map(|recovery| {
+                        recovery.remove_retired(
+                            accepted.retired,
+                            $now,
+                            accepted.peer.max_udp_payload,
+                            $ceiling,
+                        )
+                    })
+                })
+                .expect("the live send path must lend its optional recovery fields")
+                .is_some()
+        {
+            phases
+                .congestion_deadline_changed(|mut r| r.fire(accepted.peer.max_udp_payload))
+                .flatten()
+                .expect("the live node must lend its congestion_deadline_changed reaction");
+            phases
+                .congestion_changed(|mut r| r.fire(()))
+                .flatten()
+                .expect("the live node must lend its congestion_changed reaction");
+        }
+        // Accepting datagrams is also valid before a recovery child exists.
+        phases
+            .probe_timeout_inputs_changed(|reaction| {
+                if let Some(mut reaction) = reaction {
+                    reaction
+                        .fire(accepted.peer)
+                        .expect("the live recovery must lend its probe-input reaction");
+                }
+            })
+            .expect("the live send path must lend its optional probe-input reaction");
+    }};
 }

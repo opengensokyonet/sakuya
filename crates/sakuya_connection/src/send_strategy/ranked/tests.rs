@@ -5,11 +5,11 @@ use std::sync::{
 };
 use std::task::Wake;
 
+use nitori_hetero::{List, sum::Sum2};
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind::{
     self, ApplicationData, Handshake, Initial,
 };
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire::parts::{HCons, HNil};
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
 use super::*;
@@ -28,12 +28,15 @@ use crate::{
     },
 };
 
-type Parts = HCons<Part, HCons<datagram_double::TestDatagramPart, HNil>>;
+type Parts = List![Part, datagram_double::TestDatagramPart];
 
 /// A part that stands for one an extension adds, whose intents are
 /// datagrams of application data written whole, as DATAGRAM's are.
 mod datagram_double {
-    use frunk_core::{Coprod, HList, coproduct::Coproduct};
+    use nitori_hetero::{
+        list::List,
+        sum::{Sum, Sum1},
+    };
     use sakuya_stream_v1::send_options::urgency::Urgency;
     use sakuya_var_int::{VarInt, VarIntWidth};
     use sakuya_wire_v1::frame::write::InFlightClass;
@@ -105,20 +108,20 @@ mod datagram_double {
     }
 
     impl SendIntentPart for TestDatagramPart {
-        type SendIntents = Coprod![TestDatagramIntent];
-        type FrameSources = HList![TestDatagramFrames];
+        type SendIntents = Sum![TestDatagramIntent];
+        type FrameSources = List![TestDatagramFrames];
 
-        fn intent_item(intent: &Coprod![TestDatagramIntent]) -> FrameSourceItemsOf<'_, Self> {
+        fn intent_item(intent: &Sum![TestDatagramIntent]) -> FrameSourceItemsOf<'_, Self> {
             match intent {
-                Coproduct::Inl(intent) => Coproduct::Inl(intent),
-                Coproduct::Inr(never) => match *never {},
+                Sum1::V0(intent) => Sum1::V0(intent),
+                Sum1::Next(never) => match *never {},
             }
         }
     }
 
     /// The datagrams go in 0-RTT and 1-RTT packets of an active link path.
     impl<K: PacketKind> FrameSourcePart<K> for TestDatagramPart {
-        fn item(intent: &Coprod![TestDatagramIntent]) -> Option<FrameSourceItemsOf<'_, Self>> {
+        fn item(intent: &Sum![TestDatagramIntent]) -> Option<FrameSourceItemsOf<'_, Self>> {
             matches!(
                 K::KIND,
                 PlannedPacketKind::ZeroRtt | PlannedPacketKind::OneRtt
@@ -305,11 +308,12 @@ trait Head {
     fn head(self) -> FrameSourceId;
 }
 
-impl<T> Head for frunk_core::coproduct::Coproduct<SendItem, T> {
+impl<T> Head for Sum2<SendItem, T> {
     fn head(self) -> FrameSourceId {
         match self {
-            frunk_core::coproduct::Coproduct::Inl(item) => test_frame_source(&item),
-            frunk_core::coproduct::Coproduct::Inr(_) => panic!("expected a v1 frame source"),
+            Sum2::V0(item) => test_frame_source(&item),
+            Sum2::V1(_) => panic!("expected a v1 frame source"),
+            Sum2::Next(never) => match never {},
         }
     }
 }
@@ -901,7 +905,7 @@ fn pacing_allows_zero_rtt_stream_and_one_rtt_stream_after_ack() {
 #[test]
 fn pacing_gives_a_whole_datagram_the_first_supply_then_allows_stream() {
     use datagram_double::TestDatagramIntent;
-    use frunk_core::coproduct::Coproduct::{Inl, Inr};
+    use nitori_hetero::sum::Sum1;
 
     for urgency in [Urgency::default(), Urgency::new(7).unwrap()] {
         for wrote in [0, 350] {
@@ -917,13 +921,13 @@ fn pacing_gives_a_whole_datagram_the_first_supply_then_allows_stream() {
             let mut plan = ready(&mut planner, &mut core, &content, &waker);
             assert!(matches!(
                 plan.leading_content().unwrap().source,
-                Inr(Inl(_))
+                Sum2::V1(Sum1::V0(_))
             ));
             let Some(PlannedPacket::OneRtt(mut cursor)) = plan.next_packet() else {
                 panic!("expected a 1-RTT packet")
             };
             let item = cursor.next().unwrap();
-            assert!(matches!(item.item, Inr(Inl(_))));
+            assert!(matches!(item.item, Sum2::V1(Sum1::V0(_))));
             if wrote == 0 {
                 assert_eq!(ticket.withdraw(), IntentWithdrawReport::Withdrawn);
             }

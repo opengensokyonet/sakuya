@@ -8,6 +8,8 @@ use nitori_driver::{
     need::{Pos, View},
 };
 
+use nitori_hetero::{List, list};
+
 use crate::{
     kind,
     part::DriverPart,
@@ -36,6 +38,7 @@ impl<R> Numbered for SendStrategyPublisher<R> {
     type Number = <number::SendStrategyPublisher as Numbered>::Number;
 }
 
+/// Constructs the send strategy and publisher together.
 pub struct BuildSendStrategy<T, P>(PhantomData<fn() -> (T, P)>);
 
 impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for BuildSendStrategy<T, P>
@@ -48,7 +51,10 @@ where
     PublisherOf<T, P>: 'static,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Output = StrategyComponents<T, P>;
+    type Output = List![
+        SendStrategyCore<SendStrategyOf<T, P>>,
+        SendStrategyPublisher<PublisherOf<T, P>>,
+    ];
 
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
@@ -56,7 +62,11 @@ where
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self::Output {
-        super::make_strategy::<T, P>()
+        let StrategyComponents {
+            strategy,
+            publisher,
+        } = super::make_strategy::<T, P>();
+        list![strategy, publisher]
     }
 }
 

@@ -3,7 +3,7 @@
 use core::task::{Context, Poll};
 
 use bytes::Bytes;
-use frunk_core::{HList, hlist_pat};
+use nitori_hetero::list::{List, list_pat};
 
 use crate::{
     feedback::FeedbackSummariesOf,
@@ -21,14 +21,14 @@ use crate::{
 
 use super::DatagramBatchOf;
 
-type PlannerParts<'a, T, P> = HList![
+type PlannerParts<'a, T, P> = List![
     &'a mut SendStrategyCore<SendStrategyOf<T, P>>,
     &'a mut SendStrategyPublisher<PublisherOf<T, P>>,
     &'a mut LinkPathPlannerOf<T, P>,
 ];
 
 pub(super) fn fill_close_copies<T, P, S>(
-    hlist_pat![core, publisher, planner]: PlannerParts<'_, T, P>,
+    list_pat![core, publisher, planner]: PlannerParts<'_, T, P>,
     datagram: &Bytes,
     facts: CloseResendFacts,
     batch: &mut DatagramBatchOf<T, P, S>,

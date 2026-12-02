@@ -4,40 +4,30 @@ use std::{
     task::{Context, Waker},
 };
 
-use datagram::{DatagramQueues, DatagramQueuesOf, driver::DriverDatagramQueues};
-use frunk_core::{hlist, hlist::Selector, hlist_pat};
-use nitori_driver::{
-    driver::Driver,
-    need::{Cap, Mut, Plus, Ref, Requests},
-    request::NodeRequest,
-    structure::KeyAddress,
-};
+use datagram::DatagramQueues;
+use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority, ConnectionRequest, Established},
-    v1::{
-        CloseCauseOf, component_events::PeerTransportParametersKnown,
-        parameters::PeerTransportParameters, send::SendTypes,
-    },
+    v1::{CloseCauseOf, send::SendTypes},
 };
 use sakuya_var_int::VarInt;
+use sakuya_wire::parts::{Lookup, list};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
 
-use super::native_feedback::NativeFeedback as NativeChoices;
+use super::native_feedback::{LayerView, NativeFeedback as NativeChoices, RootView};
 use super::*;
 
-type ProtocolParts = HList![v1::Part, datagram::Part];
+type ProtocolParts = List![v1::Part, datagram::Part];
 type Root = Connection<ServerChoices, ProtocolParts>;
 type Layer = Established<ServerChoices, ProtocolParts>;
 type Slots = TransportParameterSlots<ProtocolParts>;
-type Parameters = PeerTransportParameters<Slots>;
-type Queues = DriverDatagramQueues<DatagramQueuesOf<ServerChoices, ProtocolParts>>;
 type Cause = CloseCauseOf<ServerChoices, ProtocolParts>;
 type QueueTypes = SendTypes<ServerChoices, ProtocolParts>;
 
 fn slots_with_datagram_limit(size: u32) -> Slots {
     let mut slots = Slots::default();
-    *Selector::<Option<MaxDatagramFrameSize>, _>::get_mut(&mut slots) =
+    *Lookup::<Option<MaxDatagramFrameSize>, _>::get_mut(&mut slots) =
         Some(MaxDatagramFrameSize::new(VarInt::from_u32(size)));
     slots
 }
@@ -47,36 +37,44 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
     let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
     let mut driver = Driver::<NativeChoices>::new(
         TestClock,
-        hlist![start, ()],
-        hlist![v1, datagram_args(), ()],
+        list![start, ()],
+        list![v1, datagram_args(), ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
     let request_layer = |driver: &mut Driver<NativeChoices>, request| {
         driver
-            .operate::<Root, HList![Requests<NodeRequest<Root, Root>>], _, _, _>(
-                &root,
-                |hlist_pat![requests]| requests.push(NodeRequest::new(root.clone(), request)),
-            )
+            .operate(&root, |RootView { requests, .. }| {
+                requests.push(NodeRequest::new(root.clone(), request))
+            })
             .unwrap()
             .unwrap();
     };
     let peer_limit = |driver: &mut Driver<NativeChoices>| {
         driver
-            .operate::<Layer, HList![Ref<Queues>], _, _, _>(&layer, |hlist_pat![queues]| {
-                DatagramQueues::<Cause, QueueTypes>::limits(&queues.0).peer
-            })
+            .operate(
+                &layer,
+                |LayerView {
+                     datagram_queues: queues,
+                     ..
+                 }| { DatagramQueues::<Cause, QueueTypes>::limits(&queues.0).peer },
+            )
             .unwrap()
     };
 
-    type Update = Plus<HList![Mut<Parameters>, Cap<PeerTransportParametersKnown>]>;
     driver
-        .operate::<Root, Update, _, _, _>(&root, |mut view| {
-            let _ = view
-                .take::<Mut<Parameters>, _>()
-                .remember(slots_with_datagram_limit(100));
-            view.take::<Cap<PeerTransportParametersKnown>, _>().fire(());
+        .operate_named()
+        .update_peer_parameters(&root, |mut phases| {
+            phases
+                .parameters(|parameters| {
+                    let _ = parameters.remember(slots_with_datagram_limit(100));
+                })
+                .expect("the root exists");
+            phases
+                .notify(|mut firing| firing.fire(()))
+                .flatten()
+                .expect("peer reactions run");
         })
         .unwrap()
         .unwrap();
@@ -86,25 +84,35 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
     assert_eq!(peer_limit(&mut driver), Some(97));
 
     driver
-        .operate::<Root, HList![Mut<Parameters>], _, _, _>(&root, |hlist_pat![parameters]| {
-            assert!(
-                parameters
-                    .receive(slots_with_datagram_limit(1200))
-                    .is_none()
-            );
-        })
+        .operate(
+            &root,
+            |RootView {
+                 peer_transport_parameters: parameters,
+                 ..
+             }| {
+                assert!(
+                    parameters
+                        .receive(slots_with_datagram_limit(1200))
+                        .is_none()
+                );
+            },
+        )
         .unwrap()
         .unwrap();
     assert_eq!(peer_limit(&mut driver), Some(97));
 
     driver
-        .operate::<Root, Update, _, _, _>(&root, |mut view| {
-            assert!(
-                view.take::<Mut<Parameters>, _>()
-                    .settle_received()
-                    .is_some()
-            );
-            view.take::<Cap<PeerTransportParametersKnown>, _>().fire(());
+        .operate_named()
+        .update_peer_parameters(&root, |mut phases| {
+            phases
+                .parameters(|parameters| {
+                    assert!(parameters.settle_received().is_some());
+                })
+                .expect("the root exists");
+            phases
+                .notify(|mut firing| firing.fire(()))
+                .flatten()
+                .expect("peer reactions run");
         })
         .unwrap()
         .unwrap();
@@ -113,9 +121,15 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
     let receiver = Outer::new();
     let mut wait = poll_fn(|cx| {
         driver
-            .operate::<Layer, HList![Mut<Queues>], _, _, _>(&layer, |hlist_pat![queues]| {
-                DatagramQueues::<Cause, QueueTypes>::poll_receive(&mut queues.0, cx)
-            })
+            .operate(
+                &layer,
+                |LayerView {
+                     datagram_queues: queues,
+                     ..
+                 }| {
+                    DatagramQueues::<Cause, QueueTypes>::poll_receive(&mut queues.0, cx)
+                },
+            )
             .unwrap()
             .expect("the original queues exist")
     });
@@ -128,12 +142,18 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
     );
     assert_eq!(peer_limit(&mut driver), Some(1197));
     let fresh = driver
-        .operate::<Layer, HList![Mut<Queues>], _, _, _>(&layer, |hlist_pat![queues]| {
-            DatagramQueues::<Cause, QueueTypes>::poll_receive(
-                &mut queues.0,
-                &mut Context::from_waker(Waker::noop()),
-            )
-        })
+        .operate(
+            &layer,
+            |LayerView {
+                 datagram_queues: queues,
+                 ..
+             }| {
+                DatagramQueues::<Cause, QueueTypes>::poll_receive(
+                    &mut queues.0,
+                    &mut Context::from_waker(Waker::noop()),
+                )
+            },
+        )
         .unwrap()
         .expect("the replacement queues exist");
     assert!(fresh.is_pending());
@@ -141,25 +161,23 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
 
 #[test]
 fn the_native_driver_writes_each_parts_local_parameters_once() {
-    use nitori_driver::capability::Contributed;
-    use sakuya_connection::v1::parameters::{LocalParameterWriters, WriteLocalParameters};
+    use sakuya_connection::v1::parameters::WriteLocalParameters;
     use sakuya_wire_v1::transport_parameters::integer::InitialMaxData;
 
     let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
     let mut datagram = datagram_args();
     let maximum = MaxDatagramFrameSize::new(VarInt::from_u32(4096));
-    datagram.transport_parameters = hlist![Some(maximum)];
+    datagram.transport_parameters = list![Some(maximum)];
     let mut driver = Driver::<NativeChoices>::new(
         TestClock,
-        hlist![start, ()],
-        hlist![v1, datagram, ()],
+        list![start, ()],
+        list![v1, datagram, ()],
         ConnectionPriority::Normal,
     );
 
-    type Writers = HList![Contributed<LocalParameterWriters, NativeChoices>];
     let write = |driver: &mut Driver<NativeChoices>| {
         driver
-            .operate::<Root, Writers, _, _, _>(&KeyAddress::here(), |hlist_pat![writers]| {
+            .operate(&KeyAddress::here(), |writers| {
                 <NativeChoices as WriteLocalParameters<ProtocolParts>>::write_parameters(writers)
             })
             .unwrap()
@@ -169,11 +187,11 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
     let (first, sent) = write(&mut driver);
     assert!(sent.is_some());
     assert_eq!(
-        *Selector::<Option<MaxDatagramFrameSize>, _>::get(&first),
+        *Lookup::<Option<MaxDatagramFrameSize>, _>::get(&first),
         Some(maximum)
     );
     assert_eq!(
-        *Selector::<Option<InitialMaxData>, _>::get(&first),
+        *Lookup::<Option<InitialMaxData>, _>::get(&first),
         Some(InitialMaxData::new(VarInt::from_u32(65_536)))
     );
     let (again, sent) = write(&mut driver);
@@ -183,8 +201,7 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
 
 #[test]
 fn the_native_server_rejects_early_data_if_its_datagram_limit_fell() {
-    use nitori_driver::capability::Contributed;
-    use sakuya_connection::v1::parameters::{LocalParameterResumers, ResumingParameters};
+    use sakuya_connection::v1::parameters::{ResumeLocalParameters, ResumingParameters};
     use sakuya_wire_v1::transport_parameters::{
         TransportParameters, codec::write_transport_parameters,
     };
@@ -199,19 +216,21 @@ fn the_native_server_rejects_early_data_if_its_datagram_limit_fell() {
 
         let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
         let mut datagram = datagram_args();
-        datagram.transport_parameters = hlist![Some(configured)];
+        datagram.transport_parameters = list![Some(configured)];
         let mut driver = Driver::<NativeChoices>::new(
             TestClock,
-            hlist![start, ()],
-            hlist![v1, datagram, ()],
+            list![start, ()],
+            list![v1, datagram, ()],
             ConnectionPriority::Normal,
         );
 
-        type Resumers = HList![Contributed<LocalParameterResumers, NativeChoices>];
         let accepted = driver
-            .operate::<Root, Resumers, _, _, _>(&KeyAddress::here(), |hlist_pat![mut resumers]| {
+            .operate(&KeyAddress::here(), |root| {
                 let mut resuming = ResumingParameters::new(&remembered, None);
-                resumers.each_part(&mut resuming);
+                <NativeChoices as ResumeLocalParameters<ProtocolParts>>::resume_parameters(
+                    root,
+                    &mut resuming,
+                );
                 resuming.accepted()
             })
             .unwrap()

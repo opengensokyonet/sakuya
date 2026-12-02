@@ -11,7 +11,6 @@ use core::{
 use std::rc::Rc;
 
 use bytes::{Bytes, BytesMut};
-use frunk_core::Coprod;
 use sakuya_connection::{
     send_strategy::{
         AnyActiveLinkPath, FrameSourceSet, IntentPublisher, IntentTicketResize,
@@ -38,7 +37,7 @@ use sakuya_connection_reset_stream_at::{ReliableStreamResets, ResetStreamAtReque
 use sakuya_stream_reset_stream_at::{receive::OnResetStreamError, send::PeerResetStreamAtSupport};
 use sakuya_stream_v1::{send_options::urgency::Urgency, stream_end::ResetCodeChangeError};
 use sakuya_var_int::{VarInt, VarIntField};
-use sakuya_wire::parts::{CNil, Coproduct, HList};
+use sakuya_wire::parts::{List, Sum1, Sum2, uninject};
 use sakuya_wire_reset_stream_at::{ResetStreamAt, ResetStreamAtFrame};
 use sakuya_wire_v1 as v1;
 use sakuya_wire_v1::{
@@ -65,12 +64,13 @@ use sakuya_wire_v1::{
 // ---- the strategy types the set is lent the publisher of ----
 
 /// The sum of intents of the tests: the stream intents alone.
-type TestIntents = Coproduct<Coproduct<StreamIntent<Urgency>, CNil>, CNil>;
+type TestIntents = Sum1<Sum1<StreamIntent<Urgency>>>;
 
 fn inner(intent: &TestIntents) -> &StreamIntent<Urgency> {
     match intent {
-        Coproduct::Inl(Coproduct::Inl(intent)) => intent,
-        Coproduct::Inl(Coproduct::Inr(never)) | Coproduct::Inr(never) => match *never {},
+        Sum1::V0(Sum1::V0(intent)) => intent,
+        Sum1::V0(Sum1::Next(never)) => match *never {},
+        Sum1::Next(never) => match *never {},
     }
 }
 
@@ -263,7 +263,7 @@ fn context() -> Context<'static> {
 // ---- what the set writes ----
 
 /// The summaries of the frames the tests have the set write.
-type Summary = Coproduct<Coprod![StreamSummary, ResetStreamSummary], CNil>;
+type Summary = Sum1<Sum2<StreamSummary, ResetStreamSummary>>;
 
 /// What a [`SummaryWriter`] wrote: its bytes, once it is dropped, and the
 /// frames' summaries.
@@ -381,11 +381,11 @@ fn written(set: &mut ReliableSet, key: StreamIntentKey, room: usize) -> Vec<Read
     let mut read = Vec::new();
     for run in Frames::new(
         &bytes[..],
-        PhantomData::<HList![v1::Part, sakuya_wire_reset_stream_at::Part]>,
+        PhantomData::<List![v1::Part, sakuya_wire_reset_stream_at::Part]>,
     ) {
         let run = run.expect("the set writes frames that read");
         let summary = summaries.next().expect("a summary for each frame");
-        read.push(match run.uninject::<FrameRun<&[u8]>, _>() {
+        read.push(match uninject::<FrameRun<&[u8]>, _, _>(run) {
             Ok(FrameRun::Stream(frame)) => {
                 let read = Read::Stream {
                     stream: frame.stream_id().get(),
@@ -395,7 +395,7 @@ fn written(set: &mut ReliableSet, key: StreamIntentKey, room: usize) -> Vec<Read
                 };
                 assert_eq!(
                     summary,
-                    Coproduct::Inl(Coproduct::Inl(StreamSummary {
+                    Sum1::V0(Sum2::V0(StreamSummary {
                         stream_id: frame.stream_id().get(),
                         offset: frame.data_offset(),
                         len: frame.data().len(),
@@ -409,11 +409,11 @@ fn written(set: &mut ReliableSet, key: StreamIntentKey, room: usize) -> Vec<Read
                 let frame: ResetStreamAtFrame = other.extract();
                 assert_eq!(
                     summary,
-                    Coproduct::Inl(Coproduct::Inr(Coproduct::Inl(ResetStreamSummary {
+                    Sum1::V0(Sum2::V1(ResetStreamSummary {
                         stream_id: frame.stream_id().get(),
                         final_size: frame.final_size().get(),
                         reliable_size: frame.reliable_size().get(),
-                    })))
+                    }))
                 );
                 Read::ResetStreamAt {
                     stream: frame.stream_id().get(),

@@ -18,9 +18,9 @@ use sakuya_wire_v1::frame::write::InFlightClass;
 use std::collections::VecDeque;
 
 use bytes::Bytes;
+use nitori_hetero::list::Lookup;
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
-use sakuya_wire::parts::Selector;
 use sakuya_wire_v1::frame::handshake_done::HandshakeDoneFrame;
 
 use super::link_connector::{LinkConnector, OwnLinkConnector};
@@ -289,7 +289,7 @@ where
     T: Choices<Side = Client<Tls, Tk, Rp, Lc>>,
     Client<Tls, Tk, Rp, Lc>: super::Side<Start = ClientOnlyStart<Tk, Rp, Lc>>,
     L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: Selector<ConnectionArgs<T, L>, I>,
+    ConnectionArgsOf<T, L>: Lookup<ConnectionArgs<T, L>, I>,
 {
     fn build<'v>(
         _: &mut ParentsOf<'v, T, L, layer::Connection>,

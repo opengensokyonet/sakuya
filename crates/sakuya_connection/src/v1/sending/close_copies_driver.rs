@@ -2,13 +2,8 @@
 
 use core::task::{Context, Poll};
 
-use frunk_core::{HList, hlist, hlist_pat};
-use nitori_driver::need::{
-    At, Cap, Members, Mut, OneAtATime, OwnKey, Plus, PlusView, Pos, Ref, Under,
-};
-
+use super::{DatagramBatchOf, close_copies::fill_close_copies};
 use crate::{
-    clock::LinkIdOf,
     feedback::FeedbackSummariesOf,
     send_strategy::CloseResendFacts,
     share::LogicalPathKeys,
@@ -16,8 +11,6 @@ use crate::{
         Choices,
         amplification::{AddressValidation, AntiAmplification},
         close_packet::ClosePacket,
-        component_events::AmplificationCreditChanged,
-        confirmation::HandshakeConfirmation,
         link::LinkFacts,
         send::SendTypes,
         send_planning::{
@@ -27,93 +20,102 @@ use crate::{
     },
 };
 
-use super::{DatagramBatchOf, close_copies::fill_close_copies};
+pub struct FillCloseCopies<'a, T: Choices, P>
+where
+    SendTypes<T, P>: HostSendStrategyTypes,
+{
+    pub core: &'a mut SendStrategyCore<SendStrategyOf<T, P>>,
+    pub publisher: &'a mut SendStrategyPublisher<PublisherOf<T, P>>,
+    pub planner: &'a mut DriverLinkPathPlannerOf<T, P>,
+    pub packet: &'a ClosePacket,
+    pub entry: Option<(&'a LinkFacts, &'a mut AntiAmplification)>,
+}
 
-type Entry<T> = HList![OwnKey<LinkIdOf<T>>, Ref<LinkFacts>, Mut<AntiAmplification>];
-type Credit<T> = At<HandshakeConfirmation, Under<HandshakeConfirmation, Entry<T>>>;
-type CreditChanged<T> = At<
-    HandshakeConfirmation,
-    Under<
-        HandshakeConfirmation,
-        OneAtATime<At<LinkFacts, HList![OwnKey<LinkIdOf<T>>, Cap<AmplificationCreditChanged>]>>,
-    >,
->;
-type Fill<T, P> = HList![
-    Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
-    Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
-    Mut<DriverLinkPathPlannerOf<T, P>>,
-    Ref<ClosePacket>,
-    Credit<T>,
-];
-type Steps<T, P> = HList![OwnKey<LinkIdOf<T>>, Fill<T, P>, CreditChanged<T>];
+pub struct CloseCopiesFilled {
+    pub ready: Poll<()>,
+    pub credit_changed: bool,
+}
 
-/// The planner, sealed close, and credit of the corresponding link entry.
-pub type FillCloseCopies<T, P> = Plus<Steps<T, P>>;
-
-/// Fill a batch from the sealed close packet, as permitted by the planner
-/// and the current anti-amplification credit. The close uses no send record.
-pub fn poll_close_copies<T, P, S, I: Pos>(
-    mut needs: PlusView<'_, Steps<T, P>, I>,
+/// Fill close copies using only this link's credit. Notify the matching entry
+/// after releasing these fields when the unvalidated address was charged.
+pub fn poll_close_copies<T, P, S>(
+    fields: FillCloseCopies<'_, T, P>,
     batch: &mut DatagramBatchOf<T, P, S>,
     cx: &mut Context<'_>,
-) -> Poll<()>
+) -> CloseCopiesFilled
 where
     T: Choices,
-    P: LogicalPathKeys + FeedbackSummariesOf + 'static,
+    P: LogicalPathKeys + FeedbackSummariesOf,
     SendTypes<T, P>: HostSendStrategyTypes,
-    DriverLinkPathPlannerOf<T, P>: 'static,
-    SendStrategyOf<T, P>: 'static,
-    PublisherOf<T, P>: 'static,
 {
-    let link = needs.take::<OwnKey<LinkIdOf<T>>, _>();
-    let mut charged = false;
-    let ready = {
-        let hlist_pat![core, publisher, planner, packet, mut credit] =
-            needs.take::<Fill<T, P>, _>();
-        let Some(planner) = planner.live_mut() else {
-            return Poll::Pending;
-        };
-        let Some(sealed) = packet.sealed() else {
-            planner.keep_waker(cx.waker());
-            return Poll::Pending;
-        };
-        let Some((_, hlist_pat![_, facts, credit])) = credit
-            .iter_mut()
-            .find(|(_, hlist_pat![id, _, _])| id == &link)
-        else {
-            return Poll::Pending;
-        };
-        let validation = facts.validation;
-        fill_close_copies::<T, P, S>(
-            hlist![core, publisher, planner],
-            sealed.datagram(),
-            CloseResendFacts {
-                datagrams_received: sealed.datagrams_received(),
-            },
-            batch,
-            cx,
-            |len| {
-                let len_u64 = u64::try_from(len).unwrap_or(u64::MAX);
-                if credit
-                    .credit(validation)
-                    .is_some_and(|credit| credit < len_u64)
-                {
-                    return false;
-                }
-                credit.sent(len);
-                charged |= validation == AddressValidation::NotValidated;
-                true
-            },
-        )
+    let mut filled = CloseCopiesFilled {
+        ready: Poll::Pending,
+        credit_changed: false,
     };
-    if charged {
-        needs
-            .take::<CreditChanged<T>, _>()
-            .for_each_mut(|_, hlist_pat![over, mut changed]| {
-                if over == link {
-                    changed.fire(());
+    let Some(planner) = fields.planner.live_mut() else {
+        return filled;
+    };
+    let Some(sealed) = fields.packet.sealed() else {
+        planner.keep_waker(cx.waker());
+        return filled;
+    };
+    let Some((facts, credit)) = fields.entry else {
+        return filled;
+    };
+    let validation = facts.validation;
+    filled.ready = fill_close_copies::<T, P, S>(
+        nitori_hetero::list![fields.core, fields.publisher, planner],
+        sealed.datagram(),
+        CloseResendFacts {
+            datagrams_received: sealed.datagrams_received(),
+        },
+        batch,
+        cx,
+        |len| {
+            let len_u64 = u64::try_from(len).unwrap_or(u64::MAX);
+            if credit
+                .credit(validation)
+                .is_some_and(|available| available < len_u64)
+            {
+                return false;
+            }
+            credit.sent(len);
+            filled.credit_changed |= validation == AddressValidation::NotValidated;
+            true
+        },
+    );
+    filled
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_close_copy_fields {
+    (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty, $plan:ident)) => {
+        $($callback)+! { $($state)* => [
+            scoped [$plan] [$crate::v1::sending::close_copies_driver::FillCloseCopies<'a, $choices, $parts>]
+                on [$crate::kind::LinkPath<$choices, $parts>] {
+                |root, at, _context| {
+                    let root = root.into_parts();
+                    use ::nitori_driver::driver::child_key_step;
+                    type Root = $crate::kind::Connection<$choices, $parts>;
+                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                    type Link = $crate::kind::LinkPath<$choices, $parts>;
+                    let path = child_key_step::<Root, Path, _>(at.route())?;
+                    let over = child_key_step::<Path, Link, _>(path.below)?.key;
+                    let ::nitori_driver::nitori_hetero::list_pat![_, entries, paths] = root.children.into_mut();
+                    let path = paths.get_key_mut(path.key)?;
+                    let ::nitori_driver::nitori_hetero::list_pat![links] = path.children.into_mut();
+                    let path = links.get_key_mut(over)?;
+                    let entry = entries.find(over).and_then(|handle| entries.get_mut(handle));
+                    Some($crate::v1::sending::close_copies_driver::FillCloseCopies {
+                        core: &mut root.data.send_strategy,
+                        publisher: &mut root.data.send_strategy_publisher,
+                        planner: &mut path.data.planner,
+                        packet: &path.data.close_packet,
+                        entry: entry.map(|node| (&node.data.link_facts, &mut node.data.anti_amplification)),
+                    })
                 }
-            });
-    }
-    ready
+            }
+        ] }
+    };
 }

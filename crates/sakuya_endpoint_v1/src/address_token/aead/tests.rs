@@ -1,8 +1,8 @@
 use std::{net::SocketAddr, time::Duration};
 
 use bytes::{Buf, BufMut};
-use frunk_core::coproduct::{CNil, Coproduct};
 use nitori_crypto_aws_lc::AwsLcBackend;
+use nitori_hetero::sum::Sum2;
 use nitori_io::SplitTo;
 use sakuya_link::{PeerAddress, PeerAddressCodec, PeerAddressReadError};
 use sakuya_wire_v1::connection_id::ConnectionId;
@@ -216,14 +216,14 @@ fn an_ipv6_address_round_trips() {
 }
 
 /// A peer address sum of two socket-address transports.
-type Two = Coproduct<SocketAddr, Coproduct<SocketAddr, CNil>>;
+type Two = Sum2<SocketAddr, SocketAddr>;
 
 fn first(text: &str) -> Two {
-    Coproduct::Inl(text.parse().unwrap())
+    Sum2::V0(text.parse().unwrap())
 }
 
 fn second(text: &str) -> Two {
-    Coproduct::Inr(Coproduct::Inl(text.parse().unwrap()))
+    Sum2::V1(text.parse().unwrap())
 }
 
 #[test]
@@ -289,10 +289,10 @@ impl PeerAddressCodec for Relayed {
 
 #[test]
 fn a_mixed_endpoint_binds_its_udp_member_and_not_its_relayed_one() {
-    type Mixed = Coproduct<SocketAddr, Coproduct<Relayed, CNil>>;
+    type Mixed = Sum2<SocketAddr, Relayed>;
     let tokens = tokens();
-    let udp: Mixed = Coproduct::Inl(peer());
-    let relayed: Mixed = Coproduct::Inr(Coproduct::Inl(Relayed(7)));
+    let udp: Mixed = Sum2::V0(peer());
+    let relayed: Mixed = Sum2::V1(Relayed(7));
     assert!(AddressTokens::<Mixed>::binds(&tokens, &udp));
     assert!(!AddressTokens::<Mixed>::binds(&tokens, &relayed));
     let token = tokens.issue_retry(&udp, &odcid(), start()).unwrap();
@@ -308,11 +308,11 @@ fn a_mixed_endpoint_binds_its_udp_member_and_not_its_relayed_one() {
 
 #[test]
 fn the_new_token_issuer_binds_the_peers_the_tokens_do() {
-    type Mixed = Coproduct<SocketAddr, Coproduct<Relayed, CNil>>;
+    type Mixed = Sum2<SocketAddr, Relayed>;
     let tokens = tokens();
     let issuer = AddressTokens::<Mixed>::new_token_issuer(&tokens);
-    let udp: Mixed = Coproduct::Inl(peer());
-    let relayed: Mixed = Coproduct::Inr(Coproduct::Inl(Relayed(7)));
+    let udp: Mixed = Sum2::V0(peer());
+    let relayed: Mixed = Sum2::V1(Relayed(7));
     for each in [udp, relayed] {
         assert_eq!(
             NewTokenIssuer::<Mixed>::binds(&issuer, &each),
@@ -332,13 +332,13 @@ impl kasen_handshake::clock::Clock for At {
 
 #[test]
 fn a_dated_issuer_issues_a_token_of_its_clock_to_a_peer_it_binds() {
-    type Mixed = Coproduct<SocketAddr, Coproduct<Relayed, CNil>>;
+    type Mixed = Sum2<SocketAddr, Relayed>;
     let tokens = tokens();
     let dated = DatedNewTokenIssuer::new(
         AddressTokens::<Mixed>::new_token_issuer(&tokens),
         At(start()),
     );
-    let udp: Mixed = Coproduct::Inl(peer());
+    let udp: Mixed = Sum2::V0(peer());
     let token = ConnectionNewTokenIssuer::issue(&dated, &udp).expect("a token for UDP");
     let TokenOutcome::NewToken(valid) = tokens.validate(&token, &udp, start()) else {
         panic!("not a valid NEW_TOKEN token");
@@ -348,7 +348,7 @@ fn a_dated_issuer_issues_a_token_of_its_clock_to_a_peer_it_binds() {
         start() + AddressTokenLifetimes::default().new_token,
         "dated by the issuer's clock"
     );
-    let relayed: Mixed = Coproduct::Inr(Coproduct::Inl(Relayed(7)));
+    let relayed: Mixed = Sum2::V1(Relayed(7));
     assert_eq!(ConnectionNewTokenIssuer::issue(&dated, &relayed), None);
 }
 

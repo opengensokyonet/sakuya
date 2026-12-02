@@ -13,6 +13,10 @@ use core::{marker::PhantomData, time::Duration};
 use sakuya_wire_v1::frame::write::{AckOnlyClass, FlightClass, InFlightClass};
 
 use kasen_handshake::engine::CryptoLevel;
+use nitori_hetero::{
+    list::List,
+    sum::{Sum, Sum4, Sum6, Sum7},
+};
 use sakuya_recovery_v1::{
     ack_obligation::{AckDue, AckObligation},
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaces},
@@ -21,7 +25,6 @@ use sakuya_recovery_v1::{
 };
 use sakuya_stream_v1::send_options::{destination::Unfulfilled, urgency::Urgency};
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
-use sakuya_wire::parts::Coproduct;
 use sakuya_wire_v1::connection_id::{ConnectionId, StatelessResetToken};
 use sakuya_wire_v1::frame::{
     ack::{AckFrame, EcnCounts},
@@ -467,7 +470,7 @@ pub struct RetireConnectionIdSummary {
 /// [`Urgency`]: the list of parts does not depend on the choices, so a
 /// composition whose [`SendParameters`](super::streams::StreamSetFamily::SendParameters) are
 /// others has no place for its stream intents yet.
-pub type SendIntents = frunk_core::Coprod!(
+pub type SendIntents = Sum![
     AckIntent,
     ProbePingIntent,
     RetireConnectionIdIntent,
@@ -479,7 +482,7 @@ pub type SendIntents = frunk_core::Coprod!(
     PmtuProbeIntent,
     PathChallengeIntent,
     NewTokenIntent,
-);
+];
 
 /// The kinds of version 1's frame sources: PADDING, which the packet
 /// writer writes, the ACK frames of each packet number space, the PING of
@@ -492,7 +495,7 @@ pub type SendIntents = frunk_core::Coprod!(
 /// size probe ([`pmtu_probe`](super::pmtu_probe)), the PATH_CHALLENGE
 /// frames ([`path_validation`](super::path_validation)) and a server's
 /// NEW_TOKEN frames ([`new_token`](super::new_token)).
-pub type FrameSources = frunk_core::HList![
+pub type FrameSources = List![
     PaddingFrames,
     AckFrames,
     ProbePingFrames,
@@ -574,52 +577,19 @@ fn carries_path_frames(kind: PlannedPacketKind) -> bool {
     )
 }
 
-/// A value at the place a list of `_` counts in a sum: as many `Inr` as
-/// there are `_`, then `Inl`.
-macro_rules! at_place {
-    ([] $value:expr) => {
-        Coproduct::Inl($value)
-    };
-    ([_ $($rest:tt)*] $value:expr) => {
-        Coproduct::Inr(at_place!([$($rest)*] $value))
-    };
-}
-
-/// A pattern of the value at the place a list of `_` counts in a sum.
-macro_rules! place_pattern {
-    ([] $pattern:pat) => {
-        Coproduct::Inl($pattern)
-    };
-    ([_ $($rest:tt)*] $pattern:pat) => {
-        Coproduct::Inr(place_pattern!([$($rest)*] $pattern))
-    };
-}
-
-/// A pattern of the rest of a sum after as many places as there are `_`.
-macro_rules! rest_pattern {
-    ([] $pattern:pat) => {
-        $pattern
-    };
-    ([_ $($rest:tt)*] $pattern:pat) => {
-        Coproduct::Inr(rest_pattern!([$($rest)*] $pattern))
-    };
-}
-
 /// The item of [`FrameSources`] for the intent of the streams.
 fn stream_item(intent: &StreamIntent<Urgency>) -> SendItem {
     match intent.key() {
-        StreamIntentKey::Stream(id) => at_place!([_ _ _ _ _ _] (id, intent.urgency())),
-        StreamIntentKey::ResetStream(id) => at_place!([_ _ _ _ _ _ _] id),
-        StreamIntentKey::StopSending(id) => at_place!([_ _ _ _ _ _ _ _] id),
-        StreamIntentKey::MaxData => at_place!([_ _ _ _ _ _ _ _ _] ()),
-        StreamIntentKey::MaxStreamData(id) => at_place!([_ _ _ _ _ _ _ _ _ _] id),
-        StreamIntentKey::MaxStreams(directionality) => {
-            at_place!([_ _ _ _ _ _ _ _ _ _ _] directionality)
-        }
-        StreamIntentKey::DataBlocked => at_place!([_ _ _ _ _ _ _ _ _ _ _ _] ()),
-        StreamIntentKey::StreamDataBlocked(id) => at_place!([_ _ _ _ _ _ _ _ _ _ _ _ _] id),
+        StreamIntentKey::Stream(id) => Sum6::Next(Sum7::V0((id, intent.urgency()))),
+        StreamIntentKey::ResetStream(id) => Sum6::Next(Sum7::V1(id)),
+        StreamIntentKey::StopSending(id) => Sum6::Next(Sum7::V2(id)),
+        StreamIntentKey::MaxData => Sum6::Next(Sum7::V3(())),
+        StreamIntentKey::MaxStreamData(id) => Sum6::Next(Sum7::V4(id)),
+        StreamIntentKey::MaxStreams(directionality) => Sum6::Next(Sum7::V5(directionality)),
+        StreamIntentKey::DataBlocked => Sum6::Next(Sum7::V6(())),
+        StreamIntentKey::StreamDataBlocked(id) => Sum6::Next(Sum7::Next(Sum7::V0(id))),
         StreamIntentKey::StreamsBlocked(directionality) => {
-            at_place!([_ _ _ _ _ _ _ _ _ _ _ _ _ _] directionality)
+            Sum6::Next(Sum7::Next(Sum7::V1(directionality)))
         }
     }
 }
@@ -630,28 +600,18 @@ impl SendIntentPart for Part {
 
     fn intent_item(intent: &SendIntents) -> SendItem {
         match intent {
-            place_pattern!([] ack) => at_place!([_] ack.space),
-            place_pattern!([_] ping) => at_place!([_ _] ping.space),
-            place_pattern!([_ _] retire) => at_place!([_ _ _] retire.sequence),
-            place_pattern!([_ _ _] HandshakeDoneIntent) => at_place!([_ _ _ _] ()),
-            place_pattern!([_ _ _ _] crypto) => at_place!([_ _ _ _ _] crypto.level),
-            place_pattern!([_ _ _ _ _] stream) => stream_item(stream),
-            place_pattern!([_ _ _ _ _ _] new) => {
-                at_place!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _] new.sequence())
-            }
-            place_pattern!([_ _ _ _ _ _ _] response) => {
-                at_place!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] response.data())
-            }
-            place_pattern!([_ _ _ _ _ _ _ _] probe) => {
-                at_place!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] probe.size())
-            }
-            place_pattern!([_ _ _ _ _ _ _ _ _] PathChallengeIntent) => {
-                at_place!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] ())
-            }
-            place_pattern!([_ _ _ _ _ _ _ _ _ _] _) => {
-                at_place!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] ())
-            }
-            rest_pattern!([_ _ _ _ _ _ _ _ _ _ _] never) => match *never {},
+            Sum4::V0(ack) => Sum6::V1(ack.space),
+            Sum4::V1(ping) => Sum6::V2(ping.space),
+            Sum4::V2(retire) => Sum6::V3(retire.sequence),
+            Sum4::V3(HandshakeDoneIntent) => Sum6::V4(()),
+            Sum4::Next(Sum7::V0(crypto)) => Sum6::V5(crypto.level),
+            Sum4::Next(Sum7::V1(stream)) => stream_item(stream),
+            Sum4::Next(Sum7::V2(new)) => Sum6::Next(Sum7::Next(Sum7::V2(new.sequence()))),
+            Sum4::Next(Sum7::V3(response)) => Sum6::Next(Sum7::Next(Sum7::V3(response.data()))),
+            Sum4::Next(Sum7::V4(probe)) => Sum6::Next(Sum7::Next(Sum7::V4(probe.size()))),
+            Sum4::Next(Sum7::V5(PathChallengeIntent)) => Sum6::Next(Sum7::Next(Sum7::V5(()))),
+            Sum4::Next(Sum7::V6(_)) => Sum6::Next(Sum7::Next(Sum7::V6(()))),
+            Sum4::Next(Sum7::Next(never)) => match *never {},
         }
     }
 }
@@ -659,22 +619,16 @@ impl SendIntentPart for Part {
 impl<K: PacketKind> FrameSourcePart<K> for Part {
     fn item(intent: &SendIntents) -> Option<SendItem> {
         let carried = match intent {
-            place_pattern!([] ack) => carries(K::KIND, ack.space, true),
-            place_pattern!([_] ping) => carries(K::KIND, ping.space, false),
-            place_pattern!([_ _] _) | place_pattern!([_ _ _] HandshakeDoneIntent) => {
+            Sum4::V0(ack) => carries(K::KIND, ack.space, true),
+            Sum4::V1(ping) => carries(K::KIND, ping.space, false),
+            Sum4::V2(_) | Sum4::V3(HandshakeDoneIntent) => K::KIND == PlannedPacketKind::OneRtt,
+            Sum4::Next(Sum7::V0(crypto)) => crypto_level(K::KIND) == Some(crypto.level),
+            Sum4::Next(Sum7::V1(_)) | Sum4::Next(Sum7::V2(_)) => carries_streams(K::KIND),
+            Sum4::Next(Sum7::V3(_)) | Sum4::Next(Sum7::V5(_)) => carries_path_frames(K::KIND),
+            Sum4::Next(Sum7::V4(_)) | Sum4::Next(Sum7::V6(_)) => {
                 K::KIND == PlannedPacketKind::OneRtt
             }
-            place_pattern!([_ _ _ _] crypto) => crypto_level(K::KIND) == Some(crypto.level),
-            place_pattern!([_ _ _ _ _] _) | place_pattern!([_ _ _ _ _ _] _) => {
-                carries_streams(K::KIND)
-            }
-            place_pattern!([_ _ _ _ _ _ _] _) | place_pattern!([_ _ _ _ _ _ _ _ _] _) => {
-                carries_path_frames(K::KIND)
-            }
-            place_pattern!([_ _ _ _ _ _ _ _] _) | place_pattern!([_ _ _ _ _ _ _ _ _ _] _) => {
-                K::KIND == PlannedPacketKind::OneRtt
-            }
-            rest_pattern!([_ _ _ _ _ _ _ _ _ _ _] never) => match *never {},
+            Sum4::Next(Sum7::Next(never)) => match *never {},
         };
         carried.then(|| <Self as SendIntentPart>::intent_item(intent))
     }
@@ -683,27 +637,27 @@ impl<K: PacketKind> FrameSourcePart<K> for Part {
 #[cfg(test)]
 pub(crate) fn test_frame_source(item: &SendItem) -> FrameSourceId {
     match item {
-        place_pattern!([] never) => match *never {},
-        place_pattern!([_] space) => FrameSourceId::Ack(*space),
-        place_pattern!([_ _] space) => FrameSourceId::ProbePing(*space),
-        place_pattern!([_ _ _] _) => FrameSourceId::RetireConnectionId,
-        place_pattern!([_ _ _ _] ()) => FrameSourceId::HandshakeDone,
-        place_pattern!([_ _ _ _ _] level) => FrameSourceId::Crypto(*level),
-        place_pattern!([_ _ _ _ _ _] _) => FrameSourceId::Stream,
-        place_pattern!([_ _ _ _ _ _ _] _) => FrameSourceId::ResetStream,
-        place_pattern!([_ _ _ _ _ _ _ _] _) => FrameSourceId::StopSending,
-        place_pattern!([_ _ _ _ _ _ _ _ _] ()) => FrameSourceId::MaxData,
-        place_pattern!([_ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::MaxStreamData,
-        place_pattern!([_ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::MaxStreams,
-        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _] ()) => FrameSourceId::DataBlocked,
-        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::StreamDataBlocked,
-        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::StreamsBlocked,
-        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::NewConnectionId,
-        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::PathResponse,
-        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] _) => FrameSourceId::PmtuProbe,
-        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] ()) => FrameSourceId::PathChallenge,
-        place_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] ()) => FrameSourceId::NewToken,
-        rest_pattern!([_ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ _] never) => match *never {},
+        Sum6::V0(never) => match *never {},
+        Sum6::V1(space) => FrameSourceId::Ack(*space),
+        Sum6::V2(space) => FrameSourceId::ProbePing(*space),
+        Sum6::V3(_) => FrameSourceId::RetireConnectionId,
+        Sum6::V4(()) => FrameSourceId::HandshakeDone,
+        Sum6::V5(level) => FrameSourceId::Crypto(*level),
+        Sum6::Next(Sum7::V0(_)) => FrameSourceId::Stream,
+        Sum6::Next(Sum7::V1(_)) => FrameSourceId::ResetStream,
+        Sum6::Next(Sum7::V2(_)) => FrameSourceId::StopSending,
+        Sum6::Next(Sum7::V3(())) => FrameSourceId::MaxData,
+        Sum6::Next(Sum7::V4(_)) => FrameSourceId::MaxStreamData,
+        Sum6::Next(Sum7::V5(_)) => FrameSourceId::MaxStreams,
+        Sum6::Next(Sum7::V6(())) => FrameSourceId::DataBlocked,
+        Sum6::Next(Sum7::Next(Sum7::V0(_))) => FrameSourceId::StreamDataBlocked,
+        Sum6::Next(Sum7::Next(Sum7::V1(_))) => FrameSourceId::StreamsBlocked,
+        Sum6::Next(Sum7::Next(Sum7::V2(_))) => FrameSourceId::NewConnectionId,
+        Sum6::Next(Sum7::Next(Sum7::V3(_))) => FrameSourceId::PathResponse,
+        Sum6::Next(Sum7::Next(Sum7::V4(_))) => FrameSourceId::PmtuProbe,
+        Sum6::Next(Sum7::Next(Sum7::V5(()))) => FrameSourceId::PathChallenge,
+        Sum6::Next(Sum7::Next(Sum7::V6(()))) => FrameSourceId::NewToken,
+        Sum6::Next(Sum7::Next(Sum7::Next(never))) => match *never {},
     }
 }
 
@@ -1488,6 +1442,8 @@ where
 }
 
 pub(super) mod writer_driver;
+#[doc(hidden)]
+pub use writer_driver::{V1FrameWriterLoan, WriteV1Frames};
 
 #[cfg(test)]
 mod tests;

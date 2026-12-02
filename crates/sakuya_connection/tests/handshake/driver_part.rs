@@ -1,33 +1,19 @@
 use super::*;
-use sakuya_test_support::connection_driver::ServerChoices;
-use sakuya_test_support::connection_driver::ServerDriver as DriverChoices;
+use sakuya_test_support::connection_driver::{
+    ServerChoices, ServerDriver as DriverChoices, ServerEstablishedView, ServerRootView,
+};
 
-use frunk_core::{hlist, hlist_pat};
-use nitori_driver::{
-    driver::Driver,
-    need::{Ref, Requests},
-    request::NodeRequest,
-    structure::KeyAddress,
-};
-use sakuya_connection::{
-    kind::{Connection, ConnectionPriority, ConnectionRequest, Established},
-    v1::application_handles::connection::ConnectionHandleStateOf,
-};
+use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
+use sakuya_connection::kind::{Connection, ConnectionPriority, ConnectionRequest, Established};
 
 #[test]
 fn the_driver_builds_version_1_from_its_part_arguments() {
     use core::num::NonZeroU64;
 
-    use frunk_core::{hlist, hlist_pat};
-    use nitori_driver::{driver::Driver, need::Ref, structure::KeyAddress};
-    use sakuya_connection::{
-        clock::InstantOf,
-        v1::{
-            aead_usage::{AeadUsage, KeyUpdateThreshold},
-            confirmation::HandshakeConfirmation,
-            keys::{HandshakeKeys, OneRttKeys, PacketProtectionBackend},
-            parameters::LocalTransportParameters,
-        },
+    use sakuya_connection::v1::{
+        aead_usage::{AeadUsage, KeyUpdateThreshold},
+        confirmation::HandshakeConfirmation,
+        keys::{HandshakeKeys, OneRttKeys},
     };
 
     let mut args = server_driver_args!(ProtocolParts);
@@ -41,31 +27,23 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
     let (start, args) = args.into_driver_inputs();
     let mut driver = Driver::<DriverChoices>::new(
         TestClock,
-        hlist![start],
-        hlist![args, false, ()],
+        nitori_hetero::list![start],
+        nitori_hetero::list![args, false, ()],
         ConnectionPriority::Normal,
     );
-    type Needs = HList![
-        Ref<HandshakeConfirmation>,
-        Ref<AntiAmplificationFactor>,
-        Ref<LocalTransportParameters<v1::Part>>,
-        Ref<HandshakeKeys<RingBackend>>,
-        Ref<OneRttKeys<RingBackend, InstantOf<ServerChoices>>>,
-        Ref<PacketProtectionBackend<RingBackend>>,
-        Ref<AeadUsage>,
-    ];
     driver
-        .operate::<Root, Needs, _, _, _>(
+        .operate(
             &KeyAddress::here(),
-            |hlist_pat![
-                confirmation,
-                amplification,
-                local,
-                handshake,
-                application,
-                backend,
-                usage
-            ]| {
+            |ServerRootView {
+                 handshake_confirmation: confirmation,
+                 anti_amplification_factor: amplification,
+                 local_transport_parameters: local,
+                 handshake_keys: handshake,
+                 keys: application,
+                 packet_protection: backend,
+                 aead_usage: usage,
+                 ..
+             }| {
                 assert_eq!(*confirmation, HandshakeConfirmation::NotConfirmed);
                 assert_eq!(*amplification, factor);
                 assert_eq!(local.configured(), Some(&parameters));
@@ -79,43 +57,46 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
         .unwrap();
 }
 
-type ProtocolParts = HList![v1::Part];
+type ProtocolParts = sakuya_wire::parts::List![v1::Part];
 type Root = Connection<ServerChoices, ProtocolParts>;
 
 fn driver() -> Driver<DriverChoices> {
     let (start, args) = server_driver_args!(ProtocolParts).into_driver_inputs();
-    let args = hlist![args, false, ()];
-    Driver::<DriverChoices>::new(TestClock, hlist![start], args, ConnectionPriority::Normal)
+    let args = nitori_hetero::list![args, false, ()];
+    Driver::<DriverChoices>::new(
+        TestClock,
+        nitori_hetero::list![start],
+        args,
+        ConnectionPriority::Normal,
+    )
 }
 
 #[test]
 fn the_driver_tracks_the_identity_of_an_established_layer_across_rebuild() {
     type Layer = Established<ServerChoices, ProtocolParts>;
-    type HandleState = ConnectionHandleStateOf<ServerChoices, ProtocolParts>;
     let mut driver = driver();
     let root = KeyAddress::<Root, Root>::here();
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
 
     let latest_layer = |driver: &mut Driver<DriverChoices>| {
         driver
-            .operate::<Root, HList![Ref<HandleState>], _, _, _>(&root, |hlist_pat![state]| {
-                state.latest_layer()
-            })
+            .operate(
+                &root,
+                |ServerRootView {
+                     handle_state: state,
+                     ..
+                 }| { state.latest_layer() },
+            )
             .unwrap()
             .expect("the root exists")
     };
-    let layer_exists = |driver: &mut Driver<DriverChoices>| {
-        driver
-            .operate::<Layer, HList![], _, _, _>(&layer, |_| ())
-            .unwrap()
-            .is_some()
-    };
+    let layer_exists =
+        |driver: &mut Driver<DriverChoices>| driver.operate(&layer, |_| ()).unwrap().is_some();
     let request_layer = |driver: &mut Driver<DriverChoices>, request| {
         driver
-            .operate::<Root, HList![Requests<NodeRequest<Root, Root>>], _, _, _>(
-                &root,
-                |hlist_pat![requests]| requests.push(NodeRequest::new(root.clone(), request)),
-            )
+            .operate(&root, |ServerRootView { requests, .. }| {
+                requests.push(NodeRequest::new(root.clone(), request))
+            })
             .unwrap()
             .expect("the request was lent at the root");
     };
@@ -136,11 +117,6 @@ fn the_driver_tracks_the_identity_of_an_established_layer_across_rebuild() {
 #[cfg(feature = "test-util")]
 #[test]
 fn the_root_transfers_its_first_close_reason_to_the_retained_handle_state() {
-    use nitori_driver::need::Mut;
-    use sakuya_connection::v1::close::CloseReasonRecord;
-
-    type HandleState = ConnectionHandleStateOf<ServerChoices, ProtocolParts>;
-    type Reason = CloseReasonRecord<CloseCauseOf<ServerChoices, ProtocolParts>>;
     let root = KeyAddress::<Root, Root>::here();
 
     // The same keeps slot is observable outside the tree whether the
@@ -148,27 +124,39 @@ fn the_root_transfers_its_first_close_reason_to_the_retained_handle_state() {
     for (write_reason, request_end) in [(true, true), (true, false), (false, false)] {
         let mut driver = driver();
         let retained = driver
-            .operate::<Root, Mut<HandleState>, _, _, _>(&root, |state| state.retain_after_end())
+            .operate(
+                &root,
+                |ServerRootView {
+                     handle_state: state,
+                     ..
+                 }| state.retain_after_end(),
+            )
             .unwrap()
             .unwrap();
         assert!(retained.closed().is_none());
 
         if write_reason {
             driver
-                .operate::<Root, Mut<Reason>, _, _, _>(&root, |record| {
-                    assert!(record.record(CloseReason::IdleTimeout).is_some());
-                    assert!(
-                        record
-                            .record(CloseReason::Aborted(AbortCause::DriverDropped))
-                            .is_none()
-                    );
-                })
+                .operate(
+                    &root,
+                    |ServerRootView {
+                         close_reason: record,
+                         ..
+                     }| {
+                        assert!(record.record(CloseReason::IdleTimeout).is_some());
+                        assert!(
+                            record
+                                .record(CloseReason::Aborted(AbortCause::DriverDropped))
+                                .is_none()
+                        );
+                    },
+                )
                 .unwrap()
                 .unwrap();
         }
         if request_end {
             driver
-                .operate::<Root, Requests<NodeRequest<Root, Root>>, _, _, _>(&root, |requests| {
+                .operate(&root, |ServerRootView { requests, .. }| {
                     requests.push(NodeRequest::new(
                         root.clone(),
                         ConnectionRequest::EndConnection,
@@ -192,41 +180,27 @@ fn the_root_transfers_its_first_close_reason_to_the_retained_handle_state() {
 #[cfg(feature = "test-util")]
 mod stream_set {
     use super::*;
-    use nitori_driver::need::{Cap, Mut, Plus};
     use sakuya_connection::v1::{
         application_handles::established_layer::TryOpenStreamError,
-        component_events::PeerTransportParametersKnown,
-        parameters::PeerTransportParameters,
         send::SendTypes,
-        send_planning::{PublisherOf, SendStrategyPublisher},
-        streams::{StreamSet, StreamsOf, native_set::DriverStreamSetOf},
+        streams::{StreamSet, StreamsOf},
     };
     use sakuya_stream_sets::resets::StreamResetsOfParts;
-    use sakuya_wire_v1::{
-        stream_id::{Directionality, StreamId},
-        transport_parameters::TransportParameterSlots,
-    };
+    use sakuya_wire_v1::stream_id::{Directionality, StreamId};
 
     type Layer = Established<ServerChoices, ProtocolParts>;
-    type Streams = DriverStreamSetOf<ServerChoices, ProtocolParts>;
-    type Peer = PeerTransportParameters<TransportParameterSlots<ProtocolParts>>;
-    type Publisher = SendStrategyPublisher<PublisherOf<ServerChoices, ProtocolParts>>;
-
     fn receive_bidirectional_limit(driver: &mut Driver<DriverChoices>, limit: u64) {
-        type Receive = Plus<HList![Mut<Peer>, Cap<PeerTransportParametersKnown>]>;
         let mut parameters = TransportParameters::<Vec<u8>, ProtocolParts>::new();
         parameters.set(InitialMaxStreamsBidi::new(StreamCount::new(limit).unwrap()));
         driver
-            .operate::<Root, Receive, _, _, _>(&KeyAddress::here(), |mut needs| {
-                assert!(
-                    needs
-                        .take::<Mut<Peer>, _>()
-                        .receive(parameters.known)
-                        .is_some()
-                );
-                needs
-                    .take::<Cap<PeerTransportParametersKnown>, _>()
-                    .fire(());
+            .operate_named()
+            .publish_peer_parameters(&KeyAddress::here(), |mut phases| {
+                phases
+                    .parameters(|fields| {
+                        assert!(fields.parameters.receive(parameters.known).is_some());
+                    })
+                    .unwrap();
+                phases.known(|mut firing| firing.fire(())).unwrap();
             })
             .unwrap()
             .unwrap();
@@ -235,7 +209,7 @@ mod stream_set {
     fn establish(driver: &mut Driver<DriverChoices>) {
         let root = KeyAddress::<Root, Root>::here();
         driver
-            .operate::<Root, Requests<NodeRequest<Root, Root>>, _, _, _>(&root, |requests| {
+            .operate(&root, |ServerRootView { requests, .. }| {
                 requests.push(NodeRequest::new(
                     root.clone(),
                     ConnectionRequest::AddEstablished,
@@ -250,9 +224,17 @@ mod stream_set {
     ) -> Result<StreamId, TryOpenStreamError<CloseCauseOf<ServerChoices, ProtocolParts>>> {
         let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
         driver
-            .operate::<Layer, HList![Mut<Streams>, Mut<Publisher>], _, _, _>(
+            .operate(
                 &layer,
-                |hlist_pat![streams, publisher]| {
+                |ServerEstablishedView {
+                     stream_set: streams,
+                     parent:
+                         ServerRootView {
+                             send_strategy_publisher: publisher,
+                             ..
+                         },
+                     ..
+                 }| {
                     <StreamsOf<ServerChoices, ProtocolParts> as StreamSet<
                         CloseCauseOf<ServerChoices, ProtocolParts>,
                         SendTypes<ServerChoices, ProtocolParts>,

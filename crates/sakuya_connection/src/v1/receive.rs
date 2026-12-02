@@ -71,8 +71,8 @@ use core::{fmt, marker::PhantomData, ops::Range};
 use sakuya_stream_sets::resets::StreamResetsOf;
 
 use bytes::Bytes;
-use frunk_core::coproduct::CoproductSelector;
 use nitori_crypto::AeadAlgorithm;
+use nitori_hetero::sum::{Alternative, inject};
 use sakuya_link::{ArrivalFacts, EcnCodepoint, Link};
 use sakuya_packet_protection_v1::{
     backend::CryptoBackend,
@@ -84,7 +84,7 @@ use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaces,
     receive_journals::{Admission, MaxAckRanges, ReceiveJournals},
 };
-use sakuya_wire::parts::{CoprodInjector, PartsError};
+use sakuya_wire::parts::PartsError;
 use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -377,8 +377,8 @@ where
     L: MigrationRules<T, Hm>,
     B: CallBundle,
     P: AsMut<[u8]> + Into<Bytes>,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Kind: CoproductSelector<FrameType, Ik>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
+    <L as FrameSet>::Kind: Alternative<FrameType, Ik>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<InitialKeys<T::Crypto>, Ii>
         + GetAt<HandshakeKeys<T::Crypto>, Ih>
         + GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, Io>
@@ -473,8 +473,8 @@ where
     L: LineagePartList<T> + FrameSetDispatch<T, L, Hd> + StreamResetsOf,
     L: MigrationRules<T, Hm>,
     B: CallBundle,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Kind: CoproductSelector<FrameType, Ik>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
+    <L as FrameSet>::Kind: Alternative<FrameType, Ik>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<InitialKeys<T::Crypto>, Ii>
         + GetAt<HandshakeKeys<T::Crypto>, Ih>
         + GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, Io>
@@ -522,7 +522,7 @@ where
     T: Choices,
     L: LineagePartList<T> + ConnectionErrorsOf,
     P: AsMut<[u8]> + Into<Bytes>,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<InitialKeys<T::Crypto>, Ii>
         + GetAt<HandshakeKeys<T::Crypto>, Ih>
         + GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, Io>
@@ -668,8 +668,8 @@ where
     L: LineagePartList<T> + FrameSetDispatch<T, L, Hd> + StreamResetsOf,
     L: MigrationRules<T, Hm>,
     B: CallBundle,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Kind: CoproductSelector<FrameType, Ik>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
+    <L as FrameSet>::Kind: Alternative<FrameType, Ik>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<InitialKeys<T::Crypto>, Ii>
         + GetAt<HandshakeKeys<T::Crypto>, Ih>
         + GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, Io>
@@ -969,7 +969,7 @@ pub(super) fn read_frames<L, Ie, E>(
 ) -> Result<PacketFacts, E>
 where
     L: FrameFieldsErrors<L> + StreamResetsOf,
-    <L as ConnectionErrorsOf>::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
+    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
 {
     let mut packet_facts = PacketFacts::default();
     for run in Frames::new(payload, PhantomData::<L>) {
@@ -1401,7 +1401,7 @@ where
     T: Choices,
     L: LineagePartList<T> + FrameSetDispatch<T, L, Hd> + StreamResetsOf,
     B: CallBundle,
-    <L as FrameSet>::Kind: CoproductSelector<FrameType, Ik>,
+    <L as FrameSet>::Kind: Alternative<FrameType, Ik>,
 {
     read_close_frame::<L, Ik, _>(
         payload,
@@ -1422,13 +1422,13 @@ fn read_close_frame<L, Ik, E>(
 ) -> Result<(), E>
 where
     L: FrameSet + StreamResetsOf,
-    L::Kind: CoproductSelector<FrameType, Ik>,
+    L::Kind: Alternative<FrameType, Ik>,
 {
     for run in Frames::new(payload, PhantomData::<L>) {
         let Ok(run) = run else { break };
         let kind = <L as FrameSet>::run_kind(&run);
         let close = matches!(
-            CoproductSelector::<FrameType, Ik>::get(&kind),
+            Alternative::<FrameType, Ik>::get(&kind),
             Some(FrameType::ConnectionCloseTransport | FrameType::ConnectionCloseApplication)
         );
         if close && permitted(kind, level, role).is_ok() {
@@ -1442,9 +1442,9 @@ where
 pub(super) fn v1_error<L, Ie>(error: V1ConnectionErrorOf<L>) -> ConnectionErrorOf<L>
 where
     L: ConnectionErrorsOf,
-    L::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
+    L::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
 {
-    PartsError(CoprodInjector::inject(error))
+    PartsError(inject::<_, Ie, _>(error))
 }
 
 /// The connection's error for a frame that could not be read: version 1's
@@ -1455,7 +1455,7 @@ fn read_frame_error<L, Ie>(
 ) -> ConnectionErrorOf<L>
 where
     L: FrameFieldsErrors<L> + StreamResetsOf,
-    L::ConnectionErrors: CoprodInjector<V1ConnectionErrorOf<L>, Ie>,
+    L::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
 {
     let source = match error {
         ReadFrameError::FrameType { source } => ReadFrameError::FrameType { source },

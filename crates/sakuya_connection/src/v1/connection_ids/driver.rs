@@ -2,14 +2,13 @@
 
 use core::marker::PhantomData;
 
-use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
     component::{ArgsOf, Component, PartList},
     id::Numbered,
     need::{Mut, Pos, Ref, View},
     react::{NodeStarted, Reaction},
 };
-use sakuya_wire::parts::Selector;
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::transport_parameters::integer::ActiveConnectionIdLimit;
 
 use crate::{
@@ -120,13 +119,20 @@ where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
-    type Needs = HList![
+    type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<LocalConnectionIdIssuer<T::ConnectionIdIssuer>>,
         Ref<FirstLocalConnectionId>,
         Mut<LocalTransportParameters<Part>>,
     ];
 
-    fn run<I: Pos>(hlist_pat![issuer, first_id, local]: View<'_, Self::Needs, I>, _: ()) {
+    fn run<I: Pos>(
+        ::nitori_driver::nitori_hetero::list_pat![issuer, first_id, local]: View<
+            '_,
+            Self::Needs,
+            I,
+        >,
+        _: (),
+    ) {
         let LocalTransportParameters::Configured(slots) = local else {
             unreachable!("the connection has just built its local parameters");
         };
@@ -229,7 +235,7 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type BuildNeeds = HList![
+    type BuildNeeds = ::nitori_driver::nitori_hetero::List![
         Ref<DestinationConnectionIdConfig<DestinationConnectionIdConfigOf<T>>>,
         Ref<LocalTransportParameters<Part>>,
         Ref<FirstLocalConnectionId>,
@@ -242,16 +248,14 @@ where
         _: &mut (),
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        hlist_pat![config, parameters, local, initial, issuer, first, peer]: View<
-            '_,
-            Self::BuildNeeds,
-            I,
-        >,
+        ::nitori_driver::nitori_hetero::list_pat![
+            config, parameters, local, initial, issuer, first, peer
+        ]: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
         let active_limit = parameters
             .sent()
             .or(parameters.configured())
-            .and_then(|slots| *Selector::<Option<ActiveConnectionIdLimit>, _>::get(slots))
+            .and_then(|slots| *Lookup::<Option<ActiveConnectionIdLimit>, _>::get(slots))
             .unwrap_or_default();
         let destination = <DestinationConnectionIdsOf<T> as DestinationConnectionIdStrategy<
             LinkIdOf<T>,

@@ -1,10 +1,10 @@
 //! The error QUIC version 1 finds in a connection.
 use bytes::Bytes;
+use nitori_hetero::sum::Sum0;
 use sakuya_stream_sets::resets::OnResetStreamErrorOf;
 use sakuya_stream_v1::receive::violation::OnResetStreamError;
 use sakuya_stream_v1::receive::violation::ResetStreamViolation;
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::CNil;
 use sakuya_wire_v1::parameters::ParameterSpace;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -73,7 +73,7 @@ pub enum ConnectionError<R = OnResetStreamError> {
     #[snafu(display("frame read failed"))]
     ReadFrame {
         /// The failure.
-        source: ReadFrameError<CNil>,
+        source: ReadFrameError<Sum0>,
     },
     /// The fields of a frame of version 1 could not be read.
     #[snafu(display("frame fields read failed"))]

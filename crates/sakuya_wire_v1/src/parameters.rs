@@ -18,10 +18,10 @@
 //!
 //! QUIC version 1 and each extension define their own parameter types, and
 //! nothing else: a *part* states them as a list of types, such as
-//! `HList![InitialMaxData, MaxAckDelay]`, used as a type only
+//! `List![InitialMaxData, MaxAckDelay]`, used as a type only
 //! ([`ParametersPart`]). The parameters of a connection are those of the
 //! parts it uses: for a list of parts, such as
-//! `HList![v1::Part, datagram::Part]` (see [`parts`](sakuya_wire::parts)),
+//! `List![v1::Part, datagram::Part]` (see [`parts`](sakuya_wire::parts)),
 //! [`ParametersOf`] gives the lists of the parts joined in the order of the
 //! parts, one flat list of parameter types ([`ParameterList`]).
 //!
@@ -29,7 +29,7 @@
 //!
 //! [`Parameters`] holds one slot per parameter type of a list, an `Option`
 //! of the type, in a flat list such as
-//! `HList![Option<InitialMaxData>, Option<MaxAckDelay>]`, and the parameters
+//! `List![Option<InitialMaxData>, Option<MaxAckDelay>]`, and the parameters
 //! that no type of the list claims as [`UnknownParameter`]s. A slot is
 //! `None` for a parameter that was not received, or is not to be sent, which
 //! is distinct from a parameter that states its default value. A caller
@@ -79,13 +79,14 @@ use core::{
     fmt::{self, Debug},
     marker::PhantomData,
     num::{NonZeroU64, NonZeroUsize},
-    ops::Add,
 };
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{CNil, Coproduct, ErrorCoproduct, HCons, HNil, PartsError, Selector};
-use snafu::{IntoError, ResultExt, Snafu};
+use sakuya_wire::parts::{ErrorSum, Lookup};
+use snafu::Snafu;
 
 pub mod codec;
+
+mod list;
 
 #[cfg(test)]
 mod tests;
@@ -353,22 +354,18 @@ impl ParameterIds {
     }
 }
 
-/// A list of parameter types of the space `S`: `HNil`, or `HCons<H, T>` of a
-/// parameter type `H` and a list `T`, such as
-/// `HList![InitialMaxData, MaxAckDelay]`. The list is used as a type only;
+/// A canonical list of parameter types of the space `S`, such as
+/// `List![InitialMaxData, MaxAckDelay]`. The list is used as a type only;
 /// the values are in [`Self::Slots`].
 ///
 /// [`Parameters`] and the functions of [`codec`] work on a list through
-/// this trait; each of its functions handles the first type of the list and
-/// leaves the rest to the rest of the list.
+/// this trait.
 pub trait ParameterList<S: ParameterSpace> {
-    /// One slot per type, in the order of the list: `HNil`, or
-    /// `HCons<Option<H>, T::Slots>`.
+    /// A canonical list with one `Option` slot per type, in list order.
     type Slots;
 
-    /// The sum of the [`KeyedParameter::ValueError`]s of the types: `CNil`,
-    /// or `Coproduct<H::ValueError, T::ValueErrors>`.
-    type ValueErrors: ErrorCoproduct;
+    /// The canonical sum of the [`KeyedParameter::ValueError`]s in list order.
+    type ValueErrors: ErrorSum;
 
     /// The IDs the types claim.
     const IDS: &'static ParameterIds;
@@ -433,127 +430,6 @@ pub trait ParameterList<S: ParameterSpace> {
     fn write<B: BufMut>(slots: &Self::Slots, dst: &mut B);
 }
 
-impl<S: ParameterSpace> ParameterList<S> for HNil {
-    type Slots = HNil;
-    type ValueErrors = CNil;
-
-    const IDS: &'static ParameterIds = &ParameterIds::EMPTY;
-
-    const DISTINCT_AND_UNRESERVED: bool = true;
-
-    fn empty() -> HNil {
-        HNil
-    }
-
-    fn read_into<D: Buf>(
-        _slots: &mut HNil,
-        _id: VarInt,
-        value: D,
-        _context: S::Context,
-    ) -> Result<Option<D>, ReadParametersError<S::AdmitError, CNil>> {
-        Ok(Some(value))
-    }
-
-    fn validate(
-        _slots: &HNil,
-        _context: S::Context,
-    ) -> Result<(), InvalidParametersError<S::AdmitError>> {
-        Ok(())
-    }
-
-    fn retain<K: FnMut(&S::Attributes) -> bool>(_slots: &mut HNil, _keep: &mut K) {}
-
-    fn encoded_len(_slots: &HNil) -> usize {
-        0
-    }
-
-    fn write<B: BufMut>(_slots: &HNil, _dst: &mut B) {}
-}
-
-impl<S, H, T> ParameterList<S> for HCons<H, T>
-where
-    S: ParameterSpace,
-    H: KeyedParameter<Space = S>,
-    T: ParameterList<S>,
-{
-    type Slots = HCons<Option<H>, T::Slots>;
-    type ValueErrors = Coproduct<H::ValueError, T::ValueErrors>;
-
-    const IDS: &'static ParameterIds = &ParameterIds::with(H::ID, T::IDS);
-
-    const DISTINCT_AND_UNRESERVED: bool =
-        T::DISTINCT_AND_UNRESERVED && !T::IDS.contains(H::ID) && !S::RESERVED.contains(H::ID);
-
-    fn empty() -> Self::Slots {
-        HCons {
-            head: None,
-            tail: T::empty(),
-        }
-    }
-
-    fn read_into<D: Buf>(
-        slots: &mut Self::Slots,
-        id: VarInt,
-        value: D,
-        context: S::Context,
-    ) -> Result<Option<D>, ReadParametersError<S::AdmitError, Self::ValueErrors>> {
-        if id != H::ID {
-            return T::read_into(&mut slots.tail, id, value, context)
-                .map_err(ReadParametersError::after);
-        }
-        if slots.head.is_some() {
-            return Err(DuplicateError { id }.into());
-        }
-        S::admit(id, &H::ATTRIBUTES, context).context(NotAdmittedSnafu { id })?;
-        let mut source = ValueSource::new(value);
-        let parameter = H::read_value(&mut source)
-            .and_then(|parameter| {
-                source.finish()?;
-                Ok(parameter)
-            })
-            .map_err(|error| {
-                codec::read_parameters_error::InvalidValueSnafu { id }
-                    .into_error(PartsError(Coproduct::Inl(error)))
-            })?;
-        slots.head = Some(parameter);
-        Ok(None)
-    }
-
-    fn validate(
-        slots: &Self::Slots,
-        context: S::Context,
-    ) -> Result<(), InvalidParametersError<S::AdmitError>> {
-        if let Some(parameter) = &slots.head {
-            S::admit(H::ID, &H::ATTRIBUTES, context).context(NotAdmittedSnafu { id: H::ID })?;
-            ValueLengthError::check(H::ID, parameter.value_len())?;
-        }
-        T::validate(&slots.tail, context)
-    }
-
-    fn retain<K: FnMut(&S::Attributes) -> bool>(slots: &mut Self::Slots, keep: &mut K) {
-        if !keep(&H::ATTRIBUTES) {
-            slots.head = None;
-        }
-        T::retain(&mut slots.tail, keep);
-    }
-
-    fn encoded_len(slots: &Self::Slots) -> usize {
-        let first = slots
-            .head
-            .as_ref()
-            .map_or(0, |parameter| item_len(H::ID, parameter.value_len()));
-        first.saturating_add(T::encoded_len(&slots.tail))
-    }
-
-    fn write<B: BufMut>(slots: &Self::Slots, dst: &mut B) {
-        if let Some(parameter) = &slots.head {
-            dst.put_slice(item_head(H::ID, parameter.value_len()).as_slice());
-            parameter.write_value(dst);
-        }
-        T::write(&slots.tail, dst);
-    }
-}
-
 /// The number of bytes of an item with the ID `id` and a value of
 /// `value_len` bytes.
 fn item_len(id: VarInt, value_len: usize) -> usize {
@@ -578,33 +454,18 @@ fn item_head(id: VarInt, value_len: usize) -> Head<16> {
 /// parameters of the space.
 pub trait ParametersPart<S: ParameterSpace> {
     /// The parameter types of the part, as a list used as a type only, such
-    /// as `HList![InitialMaxData, MaxAckDelay]`.
+    /// as `List![InitialMaxData, MaxAckDelay]`.
     type Parameters: ParameterList<S>;
 }
 
 /// The parameter types of a list of parts in the space `S`: the lists of the
 /// parts ([`ParametersPart::Parameters`]) joined in the order of the parts.
 ///
-/// It is implemented for `HNil` and for `HCons<P, Ps>` of a part `P` and a
-/// list of parts `Ps`, such as `HList![v1::Part, datagram::Part]`.
+/// It is implemented for canonical lists of parts, such as
+/// `List![v1::Part, datagram::Part]`.
 pub trait ParametersOf<S: ParameterSpace> {
     /// The joined list: one flat list of parameter types.
     type Parameters: ParameterList<S>;
-}
-
-impl<S: ParameterSpace> ParametersOf<S> for HNil {
-    type Parameters = HNil;
-}
-
-impl<S, P, Ps> ParametersOf<S> for HCons<P, Ps>
-where
-    S: ParameterSpace,
-    P: ParametersPart<S>,
-    Ps: ParametersOf<S>,
-    P::Parameters: Add<Ps::Parameters>,
-    <P::Parameters as Add<Ps::Parameters>>::Output: ParameterList<S>,
-{
-    type Parameters = <P::Parameters as Add<Ps::Parameters>>::Output;
 }
 
 /// Asserts at compile time that no two types of a list of parameter types
@@ -681,7 +542,7 @@ impl<S: ParameterSpace, L: ParameterList<S>, D> Parameters<S, L, D> {
     /// infers: `parameters.get::<InitialMaxData, _>()`.
     pub fn get<T, I>(&self) -> Option<&T>
     where
-        L::Slots: Selector<Option<T>, I>,
+        L::Slots: Lookup<Option<T>, I>,
     {
         self.known.get().as_ref()
     }
@@ -691,7 +552,7 @@ impl<S: ParameterSpace, L: ParameterList<S>, D> Parameters<S, L, D> {
     pub fn get_or_default<T, I>(&self) -> T
     where
         T: Clone + Default,
-        L::Slots: Selector<Option<T>, I>,
+        L::Slots: Lookup<Option<T>, I>,
     {
         self.get::<T, I>().cloned().unwrap_or_default()
     }
@@ -699,7 +560,7 @@ impl<S: ParameterSpace, L: ParameterList<S>, D> Parameters<S, L, D> {
     /// The slot of the type `T`.
     pub fn slot_mut<T, I>(&mut self) -> &mut Option<T>
     where
-        L::Slots: Selector<Option<T>, I>,
+        L::Slots: Lookup<Option<T>, I>,
     {
         self.known.get_mut()
     }
@@ -708,7 +569,7 @@ impl<S: ParameterSpace, L: ParameterList<S>, D> Parameters<S, L, D> {
     /// held.
     pub fn set<T, I>(&mut self, parameter: T) -> Option<T>
     where
-        L::Slots: Selector<Option<T>, I>,
+        L::Slots: Lookup<Option<T>, I>,
     {
         self.slot_mut::<T, I>().replace(parameter)
     }

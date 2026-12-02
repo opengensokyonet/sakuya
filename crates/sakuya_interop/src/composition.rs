@@ -24,7 +24,6 @@ use std::{
 };
 
 use bytes::Bytes;
-use frunk_core::{Coprod, hlist};
 use kasen_handshake::{
     cipher_suite::CipherSuite,
     client::{
@@ -51,6 +50,10 @@ use kasen_handshake::{
 use nitori_clock_tokio::TokioClock;
 use nitori_crypto::{NamedGroup, Random as _, SignatureScheme, SigningKey};
 use nitori_crypto_aws_lc::{AwsLcBackend, EcdsaSigningKey};
+use nitori_hetero::{
+    list::{List, list},
+    sum::Sum,
+};
 use rustls_pki_types::{PrivateKeyDer, pem::PemObject as _};
 use sakuya_connection::v1;
 use sakuya_connection::v1::aead_usage::KeyUpdateThreshold;
@@ -109,8 +112,8 @@ use crate::{hq, key_log::KeyLogFile, verify::LeafKeyVerifier};
 pub(crate) struct Udp;
 
 impl EndpointChoices for Udp {
-    type Links = Coprod![UdpLink<TokioClock>];
-    type Bindings = frunk_core::HList![UdpBinding<TokioClock>];
+    type Links = Sum![UdpLink<TokioClock>];
+    type Bindings = List![UdpBinding<TokioClock>];
     type Clock = TokioClock;
     type Crypto = RingBackend;
     type Random = AwsLcBackend;
@@ -204,17 +207,17 @@ pub(crate) type ClientChoices =
     ClientConnectionChoices<Udp, InteropChoices, ClientStarts, ClientTokens, ContinueOnRetry>;
 
 /// The parts of the connections: version 1, and the two extensions.
-pub(crate) type Parts = frunk_core::HList![v1::Part, datagram::Part, reset_stream_at::Part];
+pub(crate) type Parts = List![v1::Part, datagram::Part, reset_stream_at::Part];
 /// The endpoint's parts for [`Parts`]: version 1, and the two extensions,
 /// configured with what their connections are given.
-pub(crate) type EndpointParts = frunk_core::HList![
+pub(crate) type EndpointParts = List![
     v1::Part,
     PassThroughPart<datagram::Part>,
     PassThroughPart<reset_stream_at::Part>
 ];
 /// The parts of qlog's writer for [`Parts`]: version 1, and the two
 /// extensions.
-pub(crate) type QlogWriterParts = frunk_core::HList![
+pub(crate) type QlogWriterParts = List![
     v1::Part,
     sakuya_qlog_datagram::Part,
     sakuya_qlog_reset_stream_at::Part
@@ -621,7 +624,7 @@ impl Extensions {
     /// announced, and the default queues.
     fn datagram<C: Default>(self) -> DatagramConnectionArgs<C> {
         DatagramConnectionArgs {
-            transport_parameters: hlist![self.datagram.then(|| {
+            transport_parameters: list![self.datagram.then(|| {
                 sakuya_wire_datagram::MaxDatagramFrameSize::new(VarInt::from(
                     datagram::RECOMMENDED_MAX_DATAGRAM_FRAME_SIZE,
                 ))
@@ -635,7 +638,7 @@ impl Extensions {
     /// when it is announced.
     fn reset_stream_at(self) -> reset_stream_at::ResetStreamAtConnectionArgs {
         reset_stream_at::ResetStreamAtConnectionArgs {
-            transport_parameters: hlist![
+            transport_parameters: list![
                 self.reset_stream_at
                     .then_some(sakuya_wire_reset_stream_at::ResetStreamAt)
             ],
@@ -648,7 +651,7 @@ impl Extensions {
 /// the extensions' from `$extensions`.
 macro_rules! part_configs {
     ($v1:expr, $extensions:expr) => {
-        hlist![$v1, $extensions.datagram(), $extensions.reset_stream_at()]
+        list![$v1, $extensions.datagram(), $extensions.reset_stream_at()]
     };
 }
 

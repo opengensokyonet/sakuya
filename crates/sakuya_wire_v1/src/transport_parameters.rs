@@ -39,7 +39,7 @@
 //!
 //! ```
 //! use core::marker::PhantomData;
-//! use sakuya_wire::parts::HList;
+//! use sakuya_wire::parts::List;
 //! use sakuya_var_int::VarInt;
 //! use sakuya_wire_v1::{
 //!     role::Role,
@@ -62,7 +62,7 @@
 //!
 //! let mut input = encoding.as_slice();
 //! let decoded =
-//!     read_transport_parameters(&mut input, Role::Client, PhantomData::<HList![v1::Part]>)
+//!     read_transport_parameters(&mut input, Role::Client, PhantomData::<List![v1::Part]>)
 //!     .unwrap();
 //! assert_eq!(decoded, parameters);
 //! assert_eq!(decoded.get::<InitialMaxData, _>().unwrap().get(), VarInt::from(1_048_576u32));
@@ -77,7 +77,7 @@
 //! ([`crate::assert_parameters_distinct`]):
 //!
 //! ```compile_fail
-//! use sakuya_wire::parts::HList;
+//! use sakuya_wire::parts::List;
 //! use sakuya_wire_v1::assert_parameters_distinct;
 //! use sakuya_wire_v1::{
 //!     transport_parameters::{TransportParameterList, TransportParameterSpace},
@@ -87,21 +87,21 @@
 //! // Version 1 twice claims every ID twice.
 //! assert_parameters_distinct!(
 //!     TransportParameterSpace,
-//!     TransportParameterList<HList![v1::Part, v1::Part]>
+//!     TransportParameterList<List![v1::Part, v1::Part]>
 //! );
 //! ```
 //!
 //! ```compile_fail
-//! use sakuya_wire::parts::HList;
+//! use sakuya_wire::parts::List;
 //! use sakuya_wire_v1::transport_parameters::TransportParameters;
 //! use sakuya_wire_v1 as v1;
 //!
-//! let _ = TransportParameters::<&[u8], HList![v1::Part, v1::Part]>::new();
+//! let _ = TransportParameters::<&[u8], List![v1::Part, v1::Part]>::new();
 //! ```
 //!
 //! ```compile_fail
 //! use bytes::{Buf, BufMut};
-//! use sakuya_wire::parts::HList;
+//! use sakuya_wire::parts::List;
 //! use sakuya_wire_v1::{
 //!     assert_parameters_distinct,
 //!     parameters::{KeyedParameter, TrailingBytesError, ValueSource},
@@ -139,20 +139,20 @@
 //!     fn write_value<B: BufMut>(&self, _: &mut B) {}
 //! }
 //!
-//! assert_parameters_distinct!(TransportParameterSpace, HList![Reserved]);
+//! assert_parameters_distinct!(TransportParameterSpace, List![Reserved]);
 //! ```
 //!
 //! The check accepts the list of version 1 alone:
 //!
 //! ```
-//! use sakuya_wire::parts::HList;
+//! use sakuya_wire::parts::List;
 //! use sakuya_wire_v1::assert_parameters_distinct;
 //! use sakuya_wire_v1::{
 //!     transport_parameters::{TransportParameterList, TransportParameterSpace},
 //! };
 //! use sakuya_wire_v1 as v1;
 //!
-//! assert_parameters_distinct!(TransportParameterSpace, TransportParameterList<HList![v1::Part]>);
+//! assert_parameters_distinct!(TransportParameterSpace, TransportParameterList<List![v1::Part]>);
 //! ```
 //!
 //! [RFC 9000 §18]: https://www.rfc-editor.org/rfc/rfc9000.html#section-18
@@ -165,7 +165,7 @@ use crate::parameters::{
 use crate::{role::Role, transport_error::TransportErrorCode};
 use core::num::NonZeroU64;
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::HList;
+use sakuya_wire::parts::List;
 use snafu::Snafu;
 
 pub mod codec;
@@ -275,7 +275,7 @@ pub enum RememberedForZeroRtt {
 pub struct ServerOnlyError;
 
 /// The transport parameter types of the list of parts `Ps`, such as
-/// `HList![v1::Part, datagram::Part]`: one flat list, the parameter types
+/// `List![v1::Part, datagram::Part]`: one flat list, the parameter types
 /// of each part in the order of the parts.
 pub type TransportParameterList<Ps> = <Ps as ParametersOf<TransportParameterSpace>>::Parameters;
 
@@ -285,14 +285,14 @@ pub type TransportParameterList<Ps> = <Ps as ParametersOf<TransportParameterSpac
 ///
 /// `D` holds the values of unknown parameters: the type of the source
 /// for parameters that were read, any `Buf` for parameters to write.
-pub type TransportParameters<D, Ps = HList![super::Part]> =
+pub type TransportParameters<D, Ps = List![super::Part]> =
     Parameters<TransportParameterSpace, TransportParameterList<Ps>, D>;
 
 /// The slots of the transport parameter types of the list of parts `Ps`,
 /// of version 1 alone unless a list is given: the type of
 /// [`Parameters::known`]. With `sculpt`, the slots of the parts of a list
 /// are taken out of the slots of a longer list at once.
-pub type TransportParameterSlots<Ps = HList![super::Part]> =
+pub type TransportParameterSlots<Ps = List![super::Part]> =
     <TransportParameterList<Ps> as ParameterList<TransportParameterSpace>>::Slots;
 
 /// Transport parameters that must not be written
@@ -301,7 +301,7 @@ pub type InvalidTransportParametersError = InvalidParametersError<ServerOnlyErro
 
 /// The sum of the failures of reading the value of each transport parameter
 /// type of the list of parts `Ps`.
-pub type TransportParameterValueErrors<Ps = HList![super::Part]> =
+pub type TransportParameterValueErrors<Ps = List![super::Part]> =
     <TransportParameterList<Ps> as ParameterList<TransportParameterSpace>>::ValueErrors;
 
 /// The 17 transport parameters of [RFC 9000 §18.2], in the order of their
@@ -309,7 +309,7 @@ pub type TransportParameterValueErrors<Ps = HList![super::Part]> =
 ///
 /// [RFC 9000 §18.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-18.2
 impl ParametersPart<TransportParameterSpace> for super::Part {
-    type Parameters = HList![
+    type Parameters = List![
         connection_id::OriginalDestinationConnectionId,
         integer::MaxIdleTimeout,
         stateless_reset_token::StatelessResetToken,
@@ -332,7 +332,7 @@ impl ParametersPart<TransportParameterSpace> for super::Part {
 
 crate::assert_parameters_distinct!(
     TransportParameterSpace,
-    TransportParameterList<HList![super::Part]>
+    TransportParameterList<List![super::Part]>
 );
 
 /// A reserved transport parameter ID: one of the form 31 × N + 27

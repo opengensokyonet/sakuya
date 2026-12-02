@@ -1,7 +1,8 @@
 //! The values each protocol part can take when the connection is built.
 
-use frunk_core::hlist::{HCons, HNil};
-use nitori_driver::id::{False, NumberEq, Numbered, True};
+use nitori_hetero::list::{At, FullList, List, List0, NonEmpty, for_list_shapes};
+
+use crate::part::PartPosition;
 
 /// What a protocol part can move into the root's components and calls.
 pub trait PartStart<T, P> {
@@ -16,16 +17,34 @@ pub type ConnectionStartOf<T, P> = <P as PartStarts<T, P>>::Starts;
 /// The starts of the parts `Self` in the full protocol list `P`.
 pub trait PartStarts<T, P> {
     /// The starts in protocol order.
-    type Starts: 'static;
+    type Starts: List + 'static;
 }
 
-impl<T, P> PartStarts<T, P> for HNil {
-    type Starts = HNil;
+impl<T, P> PartStarts<T, P> for List0 {
+    type Starts = List0;
 }
 
-impl<O: PartStart<T, P>, Rest: PartStarts<T, P>, T, P> PartStarts<T, P> for HCons<O, Rest> {
-    type Starts = HCons<O::Start, Rest::Starts>;
+type First<L> = <L as NonEmpty>::Head;
+type Rest<L> = <L as NonEmpty>::Tail;
+type PartStartValue<T, P, O> = <O as PartStart<T, P>>::Start;
+type Starts<T, P, L> = <L as PartStarts<T, P>>::Starts;
+type WithFirstStart<T, P, L> =
+    <Starts<T, P, Rest<L>> as List>::Prepended<PartStartValue<T, P, First<L>>>;
+
+macro_rules! part_starts {
+    (empty $empty:path) => {};
+    (segment $krate:ident::list::$shape:ident; $rest:ident $tail:ident; $(($part:ident $value:ident))+) => {
+        impl<T, P, $($part,)+ $rest: FullList> PartStarts<T, P> for $krate::list::$shape<$($part,)+ $rest>
+        where
+            Self: NonEmpty<Head: PartStart<T, P>, Tail: PartStarts<T, P>>,
+            WithFirstStart<T, P, Self>: 'static,
+        {
+            type Starts = WithFirstStart<T, P, Self>;
+        }
+    };
 }
+
+for_list_shapes!(part_starts);
 
 /// The start of part `O` in the root's start, found by the part's number.
 /// The part must be in the protocol list.
@@ -43,41 +62,13 @@ pub trait FindPartStart<O: PartStart<T, P>, T, P>: PartStarts<T, P> {
     fn find(starts: &mut Self::Starts) -> &mut O::Start;
 }
 
-impl<O, T, P, H, Tail> FindPartStart<O, T, P> for HCons<H, Tail>
+impl<O, T, P, L> FindPartStart<O, T, P> for L
 where
-    O: PartStart<T, P> + Numbered,
-    H: PartStart<T, P> + Numbered,
-    Tail: PartStarts<T, P>,
-    H::Number: NumberEq<O::Number>,
-    <H::Number as NumberEq<O::Number>>::Out: PickStart<O, T, P, H, Tail>,
+    O: PartStart<T, P>,
+    L: PartStarts<T, P> + PartPosition<O>,
+    L::Starts: At<L::Index, Item = O::Start>,
 {
     fn find(starts: &mut Self::Starts) -> &mut O::Start {
-        <<H::Number as NumberEq<O::Number>>::Out as PickStart<O, T, P, H, Tail>>::pick(starts)
-    }
-}
-
-trait PickStart<O: PartStart<T, P>, T, P, H: PartStart<T, P>, Tail: PartStarts<T, P>> {
-    fn pick(starts: &mut HCons<H::Start, Tail::Starts>) -> &mut O::Start;
-}
-
-impl<O, T, P, H, Tail> PickStart<O, T, P, H, Tail> for True
-where
-    O: PartStart<T, P>,
-    H: PartStart<T, P, Start = O::Start>,
-    Tail: PartStarts<T, P>,
-{
-    fn pick(starts: &mut HCons<H::Start, Tail::Starts>) -> &mut O::Start {
-        &mut starts.head
-    }
-}
-
-impl<O, T, P, H, Tail> PickStart<O, T, P, H, Tail> for False
-where
-    O: PartStart<T, P>,
-    H: PartStart<T, P>,
-    Tail: FindPartStart<O, T, P>,
-{
-    fn pick(starts: &mut HCons<H::Start, Tail::Starts>) -> &mut O::Start {
-        Tail::find(&mut starts.tail)
+        starts.at_mut()
     }
 }

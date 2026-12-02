@@ -51,7 +51,7 @@ use sakuya_link::LinkId;
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{HList, HNil};
+use sakuya_wire::parts::{List, Sum, list};
 use sakuya_wire_v1::{
     role::Role,
     stream_count::StreamCount,
@@ -81,7 +81,7 @@ choices!(
 /// The receiver of these connections' events, which keeps the events of
 /// the datagrams too.
 type DatagramEventSink =
-    common::events::RecordingEvents<frunk_core::Coprod![sakuya_connection_datagram::DatagramEvent]>;
+    common::events::RecordingEvents<Sum![sakuya_connection_datagram::DatagramEvent]>;
 
 impl DatagramChoices for ServerChoices {}
 
@@ -94,7 +94,7 @@ impl DatagramChoices for ClientChoices {}
 mod datagram {
     use super::*;
 
-    type Parts = HList![v1::Part, sakuya_connection_datagram::Part, watch::Part];
+    type Parts = List![v1::Part, sakuya_connection_datagram::Part, watch::Part];
     sakuya_connection::composition!(impl for crate::ServerChoices: crate::ServerChoices, Parts);
     sakuya_connection::composition!(impl for crate::ClientChoices: crate::ClientChoices, Parts);
 
@@ -102,8 +102,8 @@ mod datagram {
     macro_rules! datagram_harness {
         () => {
             harness!(
-                server: [datagram_args(Role::Server), HNil],
-                client: [datagram_args(Role::Client), HNil]
+                server: [datagram_args(Role::Server), list![]],
+                client: [datagram_args(Role::Client), list![]]
             );
         };
     }

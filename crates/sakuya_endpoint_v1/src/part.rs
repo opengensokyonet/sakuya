@@ -17,6 +17,7 @@
 
 use core::{fmt, marker::PhantomData};
 
+use nitori_hetero::list::{FullList, List0, for_list_shapes};
 use sakuya_connection::v1::ApplicationErrorOf;
 use sakuya_connection::{
     layer,
@@ -33,7 +34,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_recovery_v1::loss::LossThresholds;
-use sakuya_wire::parts::{HCons, HNil};
 use sakuya_wire_v1::connection_id::ConnectionId;
 
 /// A part of an endpoint: the part of a connection it stands for
@@ -110,14 +110,6 @@ pub trait EndpointMarkers {
     type Connection;
 }
 
-impl EndpointMarkers for HNil {
-    type Connection = HNil;
-}
-
-impl<P: EndpointMarker, Ps: EndpointMarkers> EndpointMarkers for HCons<P, Ps> {
-    type Connection = HCons<P::Connection, Ps::Connection>;
-}
-
 /// The list of parts of the connections an endpoint with the list of parts
 /// `EL` makes.
 pub type ConnectionPartsOf<EL> = <EL as EndpointMarkers>::Connection;
@@ -136,31 +128,50 @@ pub trait PartConfigs<T: v1::Choices, Whole> {
     fn connection_args(configs: Self::Configs, facts: &mut ConnectionFacts<T>) -> Self::Args;
 }
 
-impl<T: v1::Choices, Whole> PartConfigs<T, Whole> for HNil {
-    type Configs = HNil;
-    type Args = HNil;
-
-    fn connection_args(_: HNil, _: &mut ConnectionFacts<T>) -> HNil {
-        HNil
-    }
-}
-
-impl<T, Whole, P, Ps> PartConfigs<T, Whole> for HCons<P, Ps>
-where
-    T: v1::Choices,
-    P: EndpointPart<T, Whole>,
-    Ps: PartConfigs<T, Whole>,
-{
-    type Configs = HCons<P::Config, Ps::Configs>;
-    type Args = HCons<PartConnectionArgsOf<P, T, Whole>, Ps::Args>;
-
-    fn connection_args(configs: Self::Configs, facts: &mut ConnectionFacts<T>) -> Self::Args {
-        HCons {
-            head: P::connection_args(configs.head, facts),
-            tail: Ps::connection_args(configs.tail, facts),
+macro_rules! endpoint_parts {
+    (empty $empty:path) => {
+        impl EndpointMarkers for $empty {
+            type Connection = List0;
         }
-    }
+
+        impl<T: v1::Choices, Whole> PartConfigs<T, Whole> for $empty {
+            type Configs = List0;
+            type Args = List0;
+
+            fn connection_args(_: List0, _: &mut ConnectionFacts<T>) -> List0 {
+                List0
+            }
+        }
+    };
+    (segment $krate:ident::list::$segment:ident; $rest:ident $tail:ident; $(($part:ident $config:ident))+) => {
+        impl<$($part: EndpointMarker,)+ $rest> EndpointMarkers for $krate::list::$segment<$($part,)+ $rest>
+        where
+            $rest: FullList + EndpointMarkers<Connection: FullList>,
+        {
+            type Connection = $krate::list::$segment<$($part::Connection,)+ $rest::Connection>;
+        }
+
+        impl<T, Whole, $($part,)+ $rest> PartConfigs<T, Whole> for $krate::list::$segment<$($part,)+ $rest>
+        where
+            T: v1::Choices,
+            $($part: EndpointPart<T, Whole>,)+
+            $rest: FullList + PartConfigs<T, Whole, Configs: FullList, Args: FullList>,
+        {
+            type Configs = $krate::list::$segment<$($part::Config,)+ $rest::Configs>;
+            type Args = $krate::list::$segment<$(PartConnectionArgsOf<$part, T, Whole>,)+ $rest::Args>;
+
+            fn connection_args(configs: Self::Configs, facts: &mut ConnectionFacts<T>) -> Self::Args {
+                let $krate::list::$segment($($config,)+ $tail) = configs;
+                $krate::list::$segment(
+                    $($part::connection_args($config, facts),)+
+                    $rest::connection_args($tail, facts),
+                )
+            }
+        }
+    };
 }
+
+for_list_shapes!(endpoint_parts);
 
 /// What the endpoint knows about a connection it makes, for the parts to
 /// make their start values from.

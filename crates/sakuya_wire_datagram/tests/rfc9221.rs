@@ -1,7 +1,7 @@
 //! DATAGRAM frames (RFC 9221) in a frame set, through the public interface.
 use core::marker::PhantomData;
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::HList;
+use sakuya_wire::parts::{List, get, uninject};
 use sakuya_wire_datagram as datagram;
 use sakuya_wire_v1 as v1;
 use sakuya_wire_v1::assert_frame_types_disjoint;
@@ -10,7 +10,7 @@ use sakuya_wire_v1::{
     transport_error::TransportErrorCode,
 };
 
-type Set = HList![v1::Part, datagram::Part];
+type Set = List![v1::Part, datagram::Part];
 assert_frame_types_disjoint!(Set);
 
 /// RFC 9221 §4: type 0x30 extends to the end of the packet, type 0x31 has a
@@ -22,12 +22,12 @@ fn a_set_with_datagram_reads_both_types() {
     let Some(Ok(with)) = frames.next() else {
         panic!()
     };
-    let with: datagram::DatagramFrame<&[u8]> = with.uninject().ok().unwrap();
+    let with: datagram::DatagramFrame<&[u8]> = uninject(with).ok().unwrap();
     assert_eq!(*with.data(), b"hi");
     let Some(Ok(without)) = frames.next() else {
         panic!()
     };
-    let without: datagram::DatagramFrame<&[u8]> = without.uninject().ok().unwrap();
+    let without: datagram::DatagramFrame<&[u8]> = uninject(without).ok().unwrap();
     assert_eq!(*without.data(), b"end");
     assert!(frames.next().is_none());
     // RFC 9221 §3 limits the frame, type and Length included, to the
@@ -42,7 +42,7 @@ fn a_set_with_datagram_reads_the_frames_of_version_1() {
     let mut frames = Frames::new(&[0x01][..], PhantomData::<Set>);
     let run = frames.next().unwrap().unwrap();
     assert!(matches!(
-        run.get::<FrameRun<&[u8]>, _>(),
+        get::<FrameRun<&[u8]>, _, _>(&run),
         Some(FrameRun::Ping(_))
     ));
 }
@@ -52,7 +52,7 @@ fn a_set_with_datagram_reads_the_frames_of_version_1() {
 #[test]
 fn a_set_without_datagram_does_not_know_its_types() {
     for (bytes, frame_type) in [(&[0x30][..], 0x30u8), (&[0x31, 0x00], 0x31)] {
-        let error = Frames::new(bytes, PhantomData::<HList![v1::Part]>)
+        let error = Frames::new(bytes, PhantomData::<List![v1::Part]>)
             .next()
             .unwrap()
             .unwrap_err();

@@ -6,7 +6,7 @@
 //! ([`tree`]): the connection, its logical link entries and logical paths,
 //! the link paths of each logical path, and two kinds of child nodes that
 //! come and go, the established layer and the recovery layer
-//! ([`layer`]). A composition is a list of parts (`HList![v1::Part, …]`) and
+//! ([`layer`]). A composition is a list of parts (`sakuya_wire::parts::List![v1::Part, …]`) and
 //! a type of choices; every part has a share in every layer
 //! ([`share::LayerShare`]): its data components ([`component`]) and the
 //! kinds of its calls ([`call`]).

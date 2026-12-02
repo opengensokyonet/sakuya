@@ -5,9 +5,9 @@ use std::{
     time::Duration,
 };
 
-use frunk_core::{HList, hlist, hlist::HNil, hlist_pat};
 use kasen_handshake::message::MessageLimits;
-use nitori_driver::{driver::Driver, need::Requests, request::NodeRequest, structure::KeyAddress};
+use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
+use nitori_hetero::list;
 use sakuya_connection::{
     clock::ConnectionChoices,
     kind::{Connection, ConnectionPriority, ConnectionRequest, LogicalPath},
@@ -119,23 +119,27 @@ impl StateHostChoices<AckChoices> for AckChoices {
     type MigrationPolicy = common::TestMigrationPolicy;
 }
 
-type ProtocolParts = HList![v1::Part];
+type ProtocolParts = sakuya_wire::parts::List![v1::Part];
 type Root = Connection<AckChoices, ProtocolParts>;
 type Path = LogicalPath<AckChoices, ProtocolParts>;
 type DriverParts = DriverPartsOf<AckChoices, ProtocolParts, DriverChoices>;
 
 struct DriverChoices;
-nitori_driver::composition!(impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority);
+crate::native_composition::native_composition! {
+    mod views for DriverChoices, AckChoices, ProtocolParts, DriverParts;
+    shares []
+    operations {}
+}
+use views::RootView;
 
 fn request_path(
     driver: &mut Driver<DriverChoices>,
     request: <Root as nitori_driver::structure::NodeKind>::Request,
 ) {
     driver
-        .operate::<Root, HList![Requests<NodeRequest<Root, Root>>], _, _, _>(
-            &KeyAddress::here(),
-            |hlist_pat![requests]| requests.push(NodeRequest::new(KeyAddress::here(), request)),
-        )
+        .operate(&KeyAddress::here(), |RootView { requests, .. }| {
+            requests.push(NodeRequest::new(KeyAddress::here(), request))
+        })
         .unwrap()
         .unwrap();
 }
@@ -159,8 +163,8 @@ fn a_delayed_ack_expires_at_its_deadline_but_not_after_its_path_ends() {
     .into_driver_inputs();
     let mut driver = Driver::<DriverChoices>::new(
         TestClock,
-        hlist![start],
-        hlist![args, ()],
+        list![start],
+        list![args, ()],
         ConnectionPriority::Normal,
     );
     let outer = Outer::new();
@@ -203,10 +207,7 @@ fn a_delayed_ack_expires_at_its_deadline_but_not_after_its_path_ends() {
         ConnectionRequest::EndLogicalPath(SoleLogicalPath),
     );
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
-    assert_eq!(
-        driver.operate::<Path, HNil, _, _, _>(&path, |_| ()),
-        Ok(None)
-    );
+    assert_eq!(driver.operate(&path, |_| ()), Ok(None));
 
     advance_to(second_deadline);
     assert!(outer.poll(&mut driver).is_pending());

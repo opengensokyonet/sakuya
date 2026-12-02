@@ -1,11 +1,6 @@
 //! Apply movement and destination ID changes from an admitted packet.
 
-use frunk_core::{HList, hlist_pat};
-use nitori_driver::{
-    need::{At, Cap, Members, Mut, OneAtATime, OwnKey, Plus, PlusView, Pos, Ref, Requests, Under},
-    request::NodeRequest,
-    structure::KeyAddress,
-};
+use nitori_driver::{need::RequestBox, request::NodeRequest, structure::KeyAddress};
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind, pto::probe_timeout, rtt::RttEstimator,
 };
@@ -14,72 +9,83 @@ use sakuya_wire_v1::role::Role;
 use crate::{
     clock::CheckedAdd,
     kind::{LinkPath, LinkPathRequest, LogicalPath, LogicalPathRequest, RecoveryStart},
-    role::LinkPathRoleChanged,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
         common_choices::CommonSide,
-        component_events::PathChallengePendingChanged,
-        connection_ids::receive_driver::{RecordUsedId, record_used_id},
         path_validation::PathValidationOf,
         pto::driver::RecoveryThresholds,
         recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
-        spaces::{DEFAULT_MAX_ACK_DELAY, driver::PacketNumbers},
+        spaces::DEFAULT_MAX_ACK_DELAY,
     },
 };
 
 use super::super::{MigrationStep, Switch, SwitchEffects, SwitchLayer, hold_fallback};
 use super::{
-    AddressValidation, Choices, ConnectionId, ConnectionIdsOf, ConnectionMigrationOf, Entries,
-    Gathered, InstantOf, LinkIdOf, LinkPathMigrationOf, LinkPathRole, LocalConnectionIdUsedByPeer,
-    LocalOf, MigrationPolicy, MigrationPolicyOf, Paths, PeerOf, Root,
+    Choices, ConnectionId, ConnectionIdsOf, ConnectionMigrationOf, Gathered, InstantOf, LinkIdOf,
+    LinkPathMigrationOf, LinkPathRole, LocalConnectionIdUsedByPeer, LocalOf, MigrationPath,
+    MigrationPolicy, MigrationPolicyOf, PeerOf, Root,
 };
 
-type Quick<T> = HList![Ref<ConnectionIdsOf<T>>, Paths<T>];
-type PathRole<T> = LinkPathRole<InstantOf<T>>;
-pub(super) type Gather<T, P> = HList![
-    Paths<T>, Entries<T>, Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
-    Under<PacketNumbers, At<RecoveryRtt<RttOf<T, P>>, HList![At<PathRole<T>, OwnKey<LinkIdOf<T>>>, Ref<RecoveryRtt<RttOf<T, P>>>]>>,
-];
-pub(super) type MutateMember<T> = HList![
-    Mut<PathRole<T>>,
-    Mut<LinkPathMigrationOf<T>>,
-    Mut<LocalConnectionIdUsedByPeer>,
-    Mut<PathValidationOf<T>>
-];
-pub(super) type MembersOfPath<T> = Under<
-    PacketNumbers,
-    OneAtATime<
-        At<
-            PathRole<T>,
-            Plus<
-                HList![
-                    OwnKey<LinkIdOf<T>>,
-                    MutateMember<T>,
-                    Cap<LinkPathRoleChanged>,
-                    Cap<PathChallengePendingChanged>
-                ],
-            >,
-        >,
-    >,
->;
-pub(super) type ApplyRequests<T, P> = HList![
-    OwnKey<PathKey<P>>,
-    Requests<NodeRequest<Root<T, P>, LogicalPath<T, P>>>,
-    Requests<NodeRequest<Root<T, P>, LinkPath<T, P>>>,
-];
-pub(super) type Migration<T, P> = HList![
-    Quick<T>, Gather<T, P>, Mut<ConnectionMigrationOf<T>>, MembersOfPath<T>,
-    RecordUsedId<T>, ApplyRequests<T, P>,
-];
+/// Short mutable loan of a link path that can change role.
+#[doc(hidden)]
+pub struct MigrationMember<'a, T: Choices> {
+    pub role: &'a mut LinkPathRole<InstantOf<T>>,
+    pub migration: &'a mut LinkPathMigrationOf<T>,
+    pub used: &'a mut LocalConnectionIdUsedByPeer,
+    pub validation: &'a mut PathValidationOf<T>,
+}
 
-/// Reads, role changes and requests of logical path migration.
-pub type ApplyProcessedPacket<T, P> = Plus<Migration<T, P>>;
+/// Read the optional recovery of this particular link path.
+#[doc(hidden)]
+pub struct RecoveryPath<'a, T: Choices, P: LogicalPathKeys> {
+    pub path: MigrationPath<'a, T>,
+    pub rtt: Option<&'a RecoveryRtt<RttOf<T, P>>>,
+}
+
+/// The recovery inputs in the logical path's child storage order.
+#[doc(hidden)]
+pub struct RecoveryPaths<'a, T: Choices, P: LogicalPathKeys> {
+    pub paths: Vec<RecoveryPath<'a, T, P>>,
+    pub peer: &'a RecoveryPeerLimits,
+    pub thresholds: &'a RecoveryThresholds,
+}
+
+/// The current logical path and its two driver request queues.
+#[doc(hidden)]
+pub struct MigrationRequests<'a, T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 'static> {
+    pub path: PathKey<P>,
+    pub requests: RequestBox<'a, NodeRequest<Root<T, P>, LogicalPath<T, P>>>,
+    pub links: RequestBox<'a, NodeRequest<Root<T, P>, LinkPath<T, P>>>,
+}
+
+/// Independent phases of migration, all belonging to the current driver batch.
+pub trait ApplyProcessedPacket<T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 'static> {
+    fn arrival<R>(
+        &mut self,
+        link: &LinkIdOf<T>,
+        read: impl FnOnce(
+            &ConnectionIdsOf<T>,
+            &LinkPathRole<InstantOf<T>>,
+            &LocalConnectionIdUsedByPeer,
+        ) -> R,
+    ) -> Option<R>;
+    fn recovery_paths(&mut self) -> RecoveryPaths<'_, T, P>;
+    fn migration(&mut self) -> &mut ConnectionMigrationOf<T>;
+    /// The current logical path's link keys in child storage order.
+    fn link_keys(&mut self) -> Vec<LinkIdOf<T>>;
+    fn member(&mut self, link: &LinkIdOf<T>) -> Option<MigrationMember<'_, T>>;
+    fn role_changed(&mut self, link: &LinkIdOf<T>);
+    fn challenge_changed(&mut self, link: &LinkIdOf<T>);
+    /// Apply the ID to the issuer, fire the deadline point, then fire the local ID point if changed.
+    fn record_used_id(&mut self, id: &ConnectionId, over: &LinkIdOf<T>);
+    fn requests(&mut self) -> MigrationRequests<'_, T, P>;
+}
 
 /// Apply the new peer destination ID and any migration after a packet
 /// was processed, returning whether the call must settle its requests.
-pub fn apply_processed_packet<T, P, I: Pos>(
-    mut needs: PlusView<'_, Migration<T, P>, I>,
+pub fn apply_processed_packet<T, P>(
+    phases: &mut impl ApplyProcessedPacket<T, P>,
     link: &LinkIdOf<T>,
     destination: ConnectionId,
     moves: bool,
@@ -91,39 +97,33 @@ where
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
 {
     let moves = moves && <T::Side as CommonSide>::ROLE == Role::Server;
-    let (zero, quick, on_active) = {
-        let hlist_pat![ids, paths] = needs.take::<Quick<T>, _>();
+    let Some((zero, quick, on_active)) = phases.arrival(link, |ids, role, used| {
         let zero = ids.local() == ConnectionId::EMPTY;
-        let Some((_, hlist_pat![_, role, _, used])) = paths
-            .iter()
-            .find(|(_, hlist_pat![over, _, _, _])| over == link)
-        else {
-            return false;
-        };
         let same_id = zero || used.get() == Some(destination);
         let may_switch = matches!(role, LinkPathRole::Candidate | LinkPathRole::Settling(_));
         (
             zero,
             same_id && !(moves && may_switch),
-            **role == LinkPathRole::Active,
+            *role == LinkPathRole::Active,
         )
+    }) else {
+        return false;
     };
     if moves && on_active {
-        let migration = needs.take::<Mut<ConnectionMigrationOf<T>>, _>();
+        let migration = phases.migration();
         if migration.failed_active().is_none() && migration.take_may_await() {
-            needs
-                .take::<MembersOfPath<T>, _>()
-                .for_each_mut(|_, mut needs| {
-                    let _ = needs.take::<MutateMember<T>, _>().tail.head.take_awaiting();
-                });
+            for key in phases.link_keys() {
+                if let Some(path) = phases.member(&key) {
+                    let _ = path.migration.take_awaiting();
+                }
+            }
         }
     }
     if quick {
         return false;
     }
 
-    let (mut paths, granularity) =
-        gather::<T, P, <<I::Inner as Pos>::Tail as Pos>::Head>(needs.take::<Gather<T, P>, _>());
+    let (mut paths, granularity) = gather::<T, P>(phases.recovery_paths());
     let Some(arrival) = paths.iter().position(|path| path.link == *link) else {
         return false;
     };
@@ -135,16 +135,11 @@ where
             .used
             .or_else(|| active.and_then(|index| paths[index].used));
         paths[arrival].used = Some(destination);
-        needs
-            .take::<MembersOfPath<T>, _>()
-            .for_each_mut(|_, mut needs| {
-                if &needs.take::<OwnKey<LinkIdOf<T>>, _>() == link {
-                    let hlist_pat![_, _, used, _] = needs.take::<MutateMember<T>, _>();
-                    used.set(destination);
-                }
-            });
+        if let Some(path) = phases.member(link) {
+            path.used.set(destination);
+        }
         if previous != Some(destination) {
-            record_used_id::<T, _>(needs.take::<RecordUsedId<T>, _>(), &destination, link);
+            phases.record_used_id(&destination, link);
         }
     }
     let active = active.filter(|index| *index != arrival);
@@ -152,7 +147,7 @@ where
     let here = paths[arrival].state();
     let there = active.map(|index| paths[index].state());
     let (step, effects) = {
-        let migration = needs.take::<Mut<ConnectionMigrationOf<T>>, _>();
+        let migration = phases.migration();
         let step = migration.on_processed(
             &here,
             paths[arrival].awaits,
@@ -179,82 +174,54 @@ where
         MigrationStep::Stay => return false,
         MigrationStep::Await(recovery) => {
             let mut recovery = Some(recovery);
-            needs
-                .take::<MembersOfPath<T>, _>()
-                .for_each_mut(|_, mut needs| {
-                    let over = needs.take::<OwnKey<LinkIdOf<T>>, _>();
-                    let hlist_pat![_, migration, _, validation] =
-                        needs.take::<MutateMember<T>, _>();
-                    if &over == link
-                        && let Some(recovery) = recovery.take()
-                    {
-                        migration.await_validation(recovery);
-                    }
-                    if effects.challenge
-                        && (&over == link || effects.active.as_ref() == Some(&over))
-                    {
-                        let _ = validation.challenge_due();
-                        needs.take::<Cap<PathChallengePendingChanged>, _>().fire(());
-                    }
-                });
+            for over in phases.link_keys() {
+                let Some(path) = phases.member(&over) else {
+                    continue;
+                };
+                if &over == link
+                    && let Some(recovery) = recovery.take()
+                {
+                    path.migration.await_validation(recovery);
+                }
+                if effects.challenge && (&over == link || effects.active.as_ref() == Some(&over)) {
+                    let _ = path.validation.challenge_due();
+                    phases.challenge_changed(&over);
+                }
+            }
             return false;
         }
         MigrationStep::Switch(switch) => switch,
     };
-    switch_path::<T, P, I>(&mut needs, switch, effects, now)
+    switch_path::<T, P>(phases, switch, effects, now)
 }
 
-pub(super) fn gather<T, P, I: Pos>(
-    hlist_pat![paths, entries, peer, thresholds, recoveries]: nitori_driver::need::View<
-        '_,
-        Gather<T, P>,
-        I,
-    >,
-) -> (Vec<Gathered<T>>, core::time::Duration)
-where
-    T: Choices,
-    P: LogicalPathKeys + 'static,
-{
-    let granularity = thresholds.0.granularity();
-    let delay = peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
-    let paths = paths
-        .iter()
-        .map(|(_, hlist_pat![link, role, migration, used])| {
-            let validation = entries
-                .iter()
-                .find(|(_, hlist_pat![over, _])| over == link)
-                .map_or(
-                    AddressValidation::NotValidated,
-                    |(_, hlist_pat![_, facts])| facts.validation,
-                );
-            let pto = recoveries
-                .iter()
-                .find(|(_, hlist_pat![over, _])| over == link)
-                .map(|(_, hlist_pat![_, rtt])| {
-                    probe_timeout(
-                        &rtt.0.estimate(),
-                        granularity,
-                        PacketNumberSpaceKind::ApplicationData,
-                        delay,
-                        0,
-                    )
-                });
-            Gathered::<T> {
-                link: link.clone(),
-                role: **role,
-                since: migration.since(),
-                awaits: migration.awaits_validation(),
-                used: used.get(),
-                validation,
-                pto,
-            }
+pub(super) fn gather<T: Choices, P: LogicalPathKeys>(
+    fields: RecoveryPaths<'_, T, P>,
+) -> (Vec<Gathered<T>>, core::time::Duration) {
+    let granularity = fields.thresholds.0.granularity();
+    let delay = fields.peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
+    let paths = fields
+        .paths
+        .into_iter()
+        .map(|path| {
+            let mut gathered = path.path.gathered();
+            gathered.pto = path.rtt.map(|rtt| {
+                probe_timeout(
+                    &rtt.0.estimate(),
+                    granularity,
+                    PacketNumberSpaceKind::ApplicationData,
+                    delay,
+                    0,
+                )
+            });
+            gathered
         })
         .collect();
     (paths, granularity)
 }
 
-pub(super) fn switch_path<T, P, I: Pos>(
-    needs: &mut PlusView<'_, Migration<T, P>, I>,
+pub(super) fn switch_path<T, P>(
+    phases: &mut impl ApplyProcessedPacket<T, P>,
     switch: Switch<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
     effects: SwitchEffects<LinkIdOf<T>>,
     now: InstantOf<T>,
@@ -265,58 +232,52 @@ where
 {
     let Switch { to, from, layer } = switch;
     let mut until = None;
-    needs
-        .take::<MembersOfPath<T>, _>()
-        .for_each_mut(|_, mut needs| {
-            let over = needs.take::<OwnKey<LinkIdOf<T>>, _>();
-            let role = if over == to {
-                Some(LinkPathRole::Active)
-            } else {
-                from.as_ref()
-                    .and_then(|(key, role)| (key == &over).then_some(*role))
-            };
-            let Some(role) = role else {
-                return;
-            };
-            let hlist_pat![current, migration, _, validation] = needs.take::<MutateMember<T>, _>();
-            *current = role;
-            migration.entered_role(now);
-            if over == to {
-                until = validation
-                    .abandon_at()
-                    .and_then(|at| at.checked_add(effects.granularity));
-            }
+    let keys = phases.link_keys();
+    for over in &keys {
+        let role = if over == &to {
+            Some(LinkPathRole::Active)
+        } else {
+            from.as_ref()
+                .and_then(|(key, role)| (key == over).then_some(*role))
+        };
+        let Some(role) = role else { continue };
+        let Some(path) = phases.member(over) else {
+            continue;
+        };
+        *path.role = role;
+        path.migration.entered_role(now);
+        if over == &to {
+            until = path
+                .validation
+                .abandon_at()
+                .and_then(|at| at.checked_add(effects.granularity));
+        }
+        if effects.challenge {
+            let _ = path.validation.challenge_due();
+        }
+    }
+    for over in &keys {
+        if over == &to || from.as_ref().is_some_and(|(key, _)| key == over) {
+            phases.role_changed(over);
             if effects.challenge {
-                let _ = validation.challenge_due();
+                phases.challenge_changed(over);
             }
-        });
-    needs
-        .take::<MembersOfPath<T>, _>()
-        .for_each_mut(|_, mut needs| {
-            let over = needs.take::<OwnKey<LinkIdOf<T>>, _>();
-            if over == to || from.as_ref().is_some_and(|(key, _)| key == &over) {
-                needs.take::<Cap<LinkPathRoleChanged>, _>().fire(());
-                if effects.challenge {
-                    needs.take::<Cap<PathChallengePendingChanged>, _>().fire(());
-                }
-            }
-        });
+        }
+    }
     if let (Some((from, LinkPathRole::Settling(_))), Some(until)) = (&from, until)
         && effects.fallback.as_ref() == Some(from)
+        && phases
+            .member(from)
+            .is_some_and(|path| hold_fallback(path.role, until).is_some())
     {
-        needs
-            .take::<MembersOfPath<T>, _>()
-            .for_each_mut(|_, mut needs| {
-                if &needs.take::<OwnKey<LinkIdOf<T>>, _>() == from {
-                    let hlist_pat![role, _, _, _] = needs.take::<MutateMember<T>, _>();
-                    if hold_fallback(role, until).is_some() {
-                        needs.take::<Cap<LinkPathRoleChanged>, _>().fire(());
-                    }
-                }
-            });
+        phases.role_changed(from);
     }
 
-    let hlist_pat![path, requests, links] = needs.take::<ApplyRequests<T, P>, _>();
+    let MigrationRequests {
+        path,
+        requests,
+        links,
+    } = phases.requests();
     match (layer, from) {
         (SwitchLayer::Keep, _) => false,
         (SwitchLayer::Move, Some((from, _))) => {

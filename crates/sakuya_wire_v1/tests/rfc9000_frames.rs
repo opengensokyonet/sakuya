@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 use either::Either;
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth, codec::write_var_int};
-use sakuya_wire::parts::{Coprod, HList};
+use sakuya_wire::parts::{List, Sum};
 use sakuya_wire_v1::{
     self as v1,
     frame::{
@@ -32,10 +32,10 @@ fn frame(parts: &[&[u8]]) -> Vec<u8> {
     parts.concat()
 }
 
-type ReadError = ReadFrameError<Coprod![ReadFieldsError]>;
+type ReadError = ReadFrameError<Sum![ReadFieldsError]>;
 
 fn read(mut bytes: &[u8]) -> Result<(FrameRun<&[u8]>, usize), ReadError> {
-    let set = PhantomData::<HList![v1::Part]>;
+    let set = PhantomData::<List![v1::Part]>;
     let mut frames = Frames::new(bytes, set);
     let Some(run) = frames.next() else {
         // An empty payload has no item; the Frame Type is what is missing.

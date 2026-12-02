@@ -2,11 +2,10 @@
 
 use core::{marker::PhantomData, time::Duration};
 
-use frunk_core::{HList, hlist_pat};
 use nitori_driver::{
     component::{Component, ComponentView, EndCause, PartList},
     id::Numbered,
-    need::{Cap, Clock, Members, Mut, Pos, Ref, Under, View, WakerOf},
+    need::{Clock, ComponentWaker, LentClock, Mut, Need, Pos, Ref, View, WakerOf},
     react::{Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
@@ -24,7 +23,6 @@ use crate::{
     start::PartStarts,
     v1::{
         Choices, DriverConnectionArgs, Part,
-        confirmation::HandshakeConfirmation,
         idle::IdleTimeout,
         pto::driver::RecoveryThresholds,
         recovery::{RttOf, driver::RecoveryRtt},
@@ -35,12 +33,19 @@ use crate::{
 
 use super::OneRttKeys;
 
+/// The 1-RTT keys moved to a new generation. The payload supplies the
+/// peer's maximum ACK delay for timing the retirement of the previous keys.
 pub struct OneRttGenerationChanged;
+
+/// The previous generation of 1-RTT receiving keys was discarded.
 pub struct PreviousKeyDiscarded<I>(PhantomData<fn() -> I>);
 
+/// The previous receiving generation discarded when its retirement timer expired.
 #[derive(Clone, Copy)]
 pub struct DiscardedPreviousKey<I> {
+    /// The effective retirement time, at or after the armed deadline.
     pub at: I,
+    /// The number of the generation whose receiving keys were discarded.
     pub generation: u64,
 }
 
@@ -67,10 +72,35 @@ impl<I: Copy + 'static> ReactionPoint for PreviousKeyDiscarded<I> {
     type Payload<'a> = DiscardedPreviousKey<I>;
 }
 
+/// The RTT estimators of existing recovery nodes, in storage order.
+#[doc(hidden)]
+pub struct RetirementRtts<T, P>(PhantomData<fn() -> (T, P)>);
+
+impl<T: Choices, P: LogicalPathKeys + 'static> Need for RetirementRtts<T, P> {
+    type View<'a, I: Pos> = Vec<&'a RecoveryRtt<RttOf<T, P>>>;
+}
+
 type ClockOf<T> = <T as ConnectionChoices>::Clock;
 type Table<T> = TimerTable<ClockOf<T>, ConnectionPriority>;
 type Keys<T> = OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>;
-type TimerNeeds<T> = HList![Mut<Table<T>>, WakerOf<Keys<T>>, Clock<ClockOf<T>>];
+type TimerNeeds<T> =
+    ::nitori_driver::nitori_hetero::List![Mut<Table<T>>, WakerOf<Keys<T>>, Clock<ClockOf<T>>];
+
+/// The key timer fields and the payload slot owned by its component binding.
+#[doc(hidden)]
+pub struct KeyRetirementFields<'a, T: Choices, D> {
+    pub timers: &'a mut Table<T>,
+    pub waker: ComponentWaker,
+    pub clock: &'a LentClock<ClockOf<T>>,
+    pub retired: &'a mut Option<D>,
+}
+
+#[doc(hidden)]
+pub struct KeyRetirementNeeds<T, D>(PhantomData<fn() -> (T, D)>);
+
+impl<T: Choices<Clock: 'static>, D: 'static> Need for KeyRetirementNeeds<T, D> {
+    type View<'a, P: Pos> = KeyRetirementFields<'a, T, D>;
+}
 
 impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for Keys<T>
 where
@@ -79,39 +109,133 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = HList![TimerNeeds<T>, Cap<PreviousKeyDiscarded<InstantOf<T>>>];
+    type Needs = KeyRetirementNeeds<T, DiscardedPreviousKey<InstantOf<T>>>;
 
-    fn wake<I: Pos>(
-        hlist_pat![keys, hlist_pat![timers, waker, clock], mut report]: ComponentView<
-            '_,
-            Self,
-            Self::Needs,
-            I,
-        >,
-    ) {
-        if timers.get(&waker).is_some() {
+    fn wake<I: Pos>(ComponentView { state: keys, needs }: ComponentView<'_, Self, Self::Needs, I>) {
+        if needs.timers.get(&needs.waker).is_some() {
             return;
         }
-        if let Some(deadline) = keys.previous_deadline() {
-            let generation = keys.previous_generation();
-            keys.discard_previous();
-            if let Some(generation) = generation {
-                report.fire(DiscardedPreviousKey {
-                    at: clock.now().max(deadline),
-                    generation,
-                });
-            }
-        }
+        let Some(deadline) = keys.previous_deadline() else {
+            return;
+        };
+        let generation = keys.previous_generation();
+        keys.discard_previous();
+        *needs.retired = generation.map(|generation| DiscardedPreviousKey {
+            at: needs.clock.now().max(deadline),
+            generation,
+        });
     }
 
     fn end<I: Pos>(
-        hlist_pat![_, hlist_pat![timers, waker, _], _]: ComponentView<'_, Self, Self::Needs, I>,
+        ComponentView { needs, .. }: ComponentView<'_, Self, Self::Needs, I>,
         _: EndCause<'_, ()>,
     ) {
-        timers.clear(&waker);
+        needs.timers.clear(&needs.waker);
     }
 }
 
+/// Bind a key timer at the root, then report its completed retirement.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_bind_key_timer {
+    ($plan:ident, $q:ty, $choices:ty, $parts:ty, one_rtt, $runner:ty) => {
+        $crate::__v1_bind_key_timer! {
+            @bind [$plan, $q, $choices, $parts, $runner]
+            keys [
+                $crate::v1::keys::OneRttKeys<
+                    <$choices as $crate::v1::state_choices::StateMakerChoices>::Crypto,
+                    $crate::clock::InstantOf<$choices>,
+                >
+            ] [
+                $crate::v1::keys::DiscardedPreviousKey<$crate::clock::InstantOf<$choices>>
+            ]
+        }
+    };
+    ($plan:ident, $q:ty, $choices:ty, $parts:ty, server_zero_rtt, $runner:ty) => {
+        $crate::__v1_bind_key_timer! {
+            @bind [$plan, $q, $choices, $parts, $runner]
+            own_zero_rtt_keys [
+                $crate::v1::keys::ZeroRttReceiving<
+                    <$choices as $crate::v1::state_choices::StateMakerChoices>::Crypto,
+                    $crate::clock::InstantOf<$choices>,
+                >
+            ] [$crate::clock::InstantOf<$choices>]
+        }
+    };
+    (
+        @bind [$plan:ident, $q:ty, $choices:ty, $parts:ty, $runner:ty]
+        $field:ident [$keys:ty] [$payload:ty]
+    ) => {
+        struct $plan;
+
+        impl ::nitori_driver::call::BindComponent<
+            $q,
+            $crate::kind::Connection<$choices, $parts>,
+            $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
+            $keys,
+        > for $plan {
+            fn bind<R>(
+                mut root: ::nitori_driver::call::RootMut<'_, $q>,
+                at: &::nitori_driver::structure::KeyAddress<
+                    ::nitori_driver::call::RootOf<$q>,
+                    $crate::kind::Connection<$choices, $parts>,
+                >,
+                context: &mut ::nitori_driver::call::ContextOf<$q>,
+                f: impl for<'a> FnOnce(
+                    ::nitori_driver::component::ComponentView<
+                        'a, $keys, $crate::v1::keys::KeyRetirementNeeds<$choices, $payload>,
+                        ::nitori_driver::need::EmptyPos,
+                    >,
+                ) -> R,
+            ) -> Option<R> {
+                use ::nitori_driver::driver::{OperationView, ScopedOperation};
+                type Kind = $crate::kind::Connection<$choices, $parts>;
+                let mut retired = None;
+                let result = {
+                    let view = <$q as OperationView<Kind>>::view(root.reborrow(), at, context)?;
+                    f(::nitori_driver::component::ComponentView {
+                        state: view.$field,
+                        needs: $crate::v1::keys::KeyRetirementFields {
+                            timers: view.timers,
+                            waker: view.wakers.$field,
+                            clock: view.clock,
+                            retired: &mut retired,
+                        },
+                    })
+                };
+                if let Some(retired) = retired {
+                    $crate::__v1_bind_key_timer!(
+                        @report $field [$q, Kind, $choices, $parts] [root, at, context, retired]
+                    );
+                    // The root remains live after the key timer callback.
+                    <$runner as ScopedOperation<$q, Kind>>::lend(
+                        root, at, context, |mut firing| {
+                            firing.fire($crate::__v1_bind_key_timer!(@payload $field retired))
+                        },
+                    ).flatten().expect("the root must lend its retired-key reaction");
+                }
+                Some(result)
+            }
+        }
+    };
+    (@report keys [$q:ty, $kind:ty, $choices:ty, $parts:ty]
+        [$root:ident, $at:ident, $context:ident, $retired:ident]
+    ) => {};
+    (@payload keys $retired:ident) => { $retired };
+    (@payload own_zero_rtt_keys $retired:ident) => { () };
+    (@report own_zero_rtt_keys [$q:ty, $kind:ty, $choices:ty, $parts:ty]
+        [$root:ident, $at:ident, $context:ident, $retired:ident]
+    ) => {{
+        let events = <$q as ::nitori_driver::driver::OperationView<$kind>>::view(
+            $root.reborrow(), $at, $context,
+        )?.events;
+        $crate::v1::keys::report_zero_rtt_discarded::<$choices, $parts>(events, $retired);
+    }};
+}
+
+/// Reconcile the previous receiving generation's timer after a key update.
+/// A new deadline uses the longest current PTO, or the idle fallback when
+/// there is no recovery layer.
 pub struct UpdateKeyRetirement<T, P>(PhantomData<fn() -> (T, P)>);
 
 impl<T, P> Reaction<OneRttGenerationChanged> for UpdateKeyRetirement<T, P>
@@ -119,27 +243,27 @@ where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
 {
-    type Needs = HList![
+    type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<Keys<T>>,
         Ref<RecoveryThresholds>,
         Ref<IdleTimeout<InstantOf<T>>>,
-        Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+        RetirementRtts<T, P>,
         TimerNeeds<T>,
     ];
 
     fn run<I: Pos>(
-        hlist_pat![
+        ::nitori_driver::nitori_hetero::list_pat![
             keys,
             thresholds,
             idle,
             rtts,
-            hlist_pat![timers, waker, clock]
+            ::nitori_driver::nitori_hetero::list_pat![timers, waker, clock]
         ]: View<'_, Self::Needs, I>,
         peer_max_ack_delay: Option<Duration>,
     ) {
         if keys.previous_awaits_deadline() {
             let delay = retirement_delay(
-                rtts.iter().map(|(_, rtt)| rtt.0.estimate()),
+                rtts.into_iter().map(|rtt| rtt.0.estimate()),
                 thresholds.0.granularity(),
                 peer_max_ack_delay,
                 idle.probe_timeout(),

@@ -9,7 +9,7 @@
 //!
 //! ```
 //! use core::marker::PhantomData;
-//! use sakuya_wire::parts::HList;
+//! use sakuya_wire::parts::List;
 //! use sakuya_var_int::VarInt;
 //! use sakuya_wire_v1::{
 //!     frame::{ FrameType, set::codec::{ReadFrameError, read_frame_type}, },
@@ -17,7 +17,7 @@
 //! };
 //! use sakuya_wire_v1 as v1;
 //!
-//! let set = PhantomData::<HList![v1::Part]>;
+//! let set = PhantomData::<List![v1::Part]>;
 //! // MAX_DATA, then PING.
 //! let mut input = &[0x10, 0x05, 0x01][..];
 //! let type_value = read_frame_type(&mut input, set).unwrap().extract();

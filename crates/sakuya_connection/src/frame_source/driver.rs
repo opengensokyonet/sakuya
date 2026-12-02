@@ -2,19 +2,14 @@
 
 use core::sync::atomic::{AtomicU8, Ordering};
 
-use nitori_driver::{
-    capability::{Contributed, ContributionNeeds, DispatchSum},
-    id::Numbered,
-    need::{Pos, View},
-};
+use nitori_driver::{capability::BranchParts, id::Numbered};
 
 use crate::{
     feedback::InjectSummary,
-    send_strategy::FrameSourceSet,
     write::{ClassOfSource, OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 
-use super::{FrameSource, PartsFrameSources};
+use super::FrameSource;
 
 /// The contributions that write a composition's planned frames.
 #[derive(Numbered)]
@@ -51,10 +46,6 @@ impl FrameWriteRecorder {
 }
 
 impl FrameWriteEvents {
-    pub(crate) fn is_empty(self) -> bool {
-        self.0 == 0
-    }
-
     pub(crate) fn contains(self, event: FrameWriteEvent) -> bool {
         self.0 & (1 << event as u8) != 0
     }
@@ -134,29 +125,9 @@ impl<'a, W: PacketWriting, P: PacketPosition> PacketForFrameSource<'a, W, P> {
     }
 }
 
-/// The parts' frame writers at the node filling a packet.
-pub type SupplyFrameNeeds<Q> = Contributed<FrameWriters, Q>;
-
-/// Give a planned frame item to its part, preserving the filling code's
-/// packet position.
-pub fn supply_frame<'a, P, Q, K, W, Position, I>(
-    mut writers: View<'_, SupplyFrameNeeds<Q>, I>,
-    item: <PartsFrameSources<K, P> as FrameSourceSet>::Item<'a>,
-    packet: OpenPacket<W, ClassOfSource, Position>,
-    token: &W::FillToken,
-) -> Supplied<W, ClassOfSource, Position>
-where
-    PartsFrameSources<K, P>: FrameSourceSet,
-    Q: ContributionNeeds<FrameWriters>,
-    W: PacketWriting,
-    Position: PacketPosition,
-    I: Pos,
-    Q: for<'f> DispatchSum<
-            FrameWriters,
-            <PartsFrameSources<K, P> as FrameSourceSet>::Item<'a>,
-            PacketForFrameSource<'f, W, Position>,
-            Supplied<W, ClassOfSource, Position>,
-        >,
-{
-    writers.dispatch_sum(item, PacketForFrameSource::new(packet, token))
+/// Frame-writing fields and branches declared by the native composition.
+#[doc(hidden)]
+pub trait FrameWritePlans<P>: 'static {
+    type Loan<'a>;
+    type Branches: BranchParts<Parts = P>;
 }

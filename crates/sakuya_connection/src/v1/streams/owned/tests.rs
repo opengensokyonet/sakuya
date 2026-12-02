@@ -7,11 +7,11 @@ use sakuya_stream_sets::resets::Rfc9000StreamResets;
 
 use alloc::task::Wake;
 use bytes::Bytes;
+use nitori_hetero::sum::Sum1;
 use sakuya_stream_v1::{
     receive::read::ReadError, send::write::WriteError, send_options::urgency::Urgency,
 };
 use sakuya_var_int::{VarInt, VarIntField};
-use sakuya_wire::parts::Coproduct;
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
     encryption_level::EncryptionLevel,
@@ -133,10 +133,8 @@ impl Watched {
             seen.push(match change {
                 PublisherChange::Published { key, intent } => {
                     let intent = match intent {
-                        Coproduct::Inl(Coproduct::Inl(intent)) => intent,
-                        Coproduct::Inl(Coproduct::Inr(never)) | Coproduct::Inr(never) => {
-                            match never {}
-                        }
+                        Sum1::V0(Sum1::V0(intent)) => intent,
+                        Sum1::V0(Sum1::Next(never)) | Sum1::Next(never) => match never {},
                     };
                     self.keys.insert(key, intent.key());
                     Seen::Published(intent)

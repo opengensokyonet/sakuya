@@ -8,10 +8,10 @@ use core::{
     time::Duration,
 };
 
-use frunk_core::{
-    coproduct::{CNil, Coproduct},
-    hlist::{HCons, HNil},
-    indices::{Here, There},
+use nitori_hetero::{
+    list::{FullList, List0, List1, List2, List3, List4, List5, List6, List7},
+    position::{In, Next},
+    sum::{FullSum, Sum0, Sum1, Sum2, Sum3, Sum4, Sum5, Sum6, Sum7},
 };
 
 use nitori_clock::MonotonicClock;
@@ -50,11 +50,11 @@ use crate::{
 /// are given ([`v1::Choices`](sakuya_connection::v1::Choices)); the values
 /// come with the [`EndpointConfig`](crate::config::EndpointConfig).
 pub trait EndpointChoices: 'static {
-    /// The links of the endpoint's bindings, as a sum: a `Coproduct` of
-    /// their link types, such as `Coprod![UdpLink<C>]`.
+    /// The links of the endpoint's bindings, as a sum such as
+    /// `Sum![UdpLink<C>]`.
     type Links: LinkSum<Payload: AsRef<[u8]>, Instant: CheckedAdd<Duration>>;
-    /// The types of the endpoint's bindings, as a list: an `HList` of
-    /// them, such as `HList![UdpBinding<C>]`. A binding is added only when
+    /// The types of the endpoint's bindings, as a list such as
+    /// `List![UdpBinding<C>]`. A binding is added only when
     /// its type is in the list ([`ListedBinding`]); what the endpoint keeps
     /// of each binding is of these types, not erased, so whether it is
     /// `Send` is checked where the endpoint is composed.
@@ -85,34 +85,30 @@ pub trait EndpointChoices: 'static {
     type Synchronization: EndpointSynchronization;
 }
 
-/// The types of an endpoint's bindings, as a list: an `HList` of link
-/// bindings, which ends in `HNil`.
-///
-/// Only the lists of this crate implement it: `HNil` and `HCons`.
+/// The types of an endpoint's bindings, as a canonical heterogeneous list.
 pub trait BindingList: sealed::Sealed + 'static {
     /// What the endpoint keeps of one binding of the list, whose links are
-    /// in the sum `M` and whose state is synchronized by `Y`: a `Coproduct`
-    /// of the bindings' shared states.
+    /// in the sum `M` and whose state is synchronized by `Y`: a sum of
+    /// the bindings' shared states.
     #[doc(hidden)]
     type Shared<M: LinkSum, Y: EndpointSynchronization>;
 }
 
-impl BindingList for HNil {
-    type Shared<M: LinkSum, Y: EndpointSynchronization> = CNil;
+impl BindingList for List0 {
+    type Shared<M: LinkSum, Y: EndpointSynchronization> = Sum0;
 }
 
-impl<H: LinkBinding + 'static, T: BindingList> BindingList for HCons<H, T> {
-    type Shared<M: LinkSum, Y: EndpointSynchronization> =
-        Coproduct<Arc<BindingShared<H, M, Y>>, T::Shared<M, Y>>;
-}
-
-/// What keeps [`BindingList`] to the lists of this crate.
 mod sealed {
+    use super::{EndpointSynchronization, FullSum, LinkSum};
+    use nitori_hetero::list::List;
+
     pub trait Sealed {}
 
-    impl Sealed for frunk_core::hlist::HNil {}
+    impl<L: List> Sealed for L {}
 
-    impl<H, T: Sealed> Sealed for frunk_core::hlist::HCons<H, T> {}
+    pub trait FullBindingList {
+        type Shared<M: LinkSum, Y: EndpointSynchronization>: FullSum;
+    }
 }
 
 /// A binding whose type is in the list `L`, at the index `J`, which is
@@ -125,25 +121,109 @@ pub trait ListedBinding<L: BindingList, J>: LinkBinding + Sized {
     ) -> L::Shared<M, Y>;
 }
 
-impl<B: LinkBinding + 'static, T: BindingList> ListedBinding<HCons<B, T>, Here> for B {
-    fn listed<M: LinkSum, Y: EndpointSynchronization>(
-        shared: Arc<BindingShared<B, M, Y>>,
-    ) -> Coproduct<Arc<BindingShared<B, M, Y>>, T::Shared<M, Y>> {
-        Coproduct::Inl(shared)
+use sealed::FullBindingList;
+
+impl FullBindingList for List0 {
+    type Shared<M: LinkSum, Y: EndpointSynchronization> = Sum0;
+}
+
+trait ListedFullBinding<L: FullBindingList, J>: LinkBinding + Sized {
+    fn listed_full<M: LinkSum, Y: EndpointSynchronization>(
+        shared: Arc<BindingShared<Self, M, Y>>,
+    ) -> L::Shared<M, Y>;
+}
+
+impl<B, J, A0, A1, A2, A3, A4, A5, A6, R> ListedFullBinding<List7<A0, A1, A2, A3, A4, A5, A6, R>, J>
+    for B
+where
+    B: ListedBinding<List7<A0, A1, A2, A3, A4, A5, A6, R>, J>,
+    A0: LinkBinding + 'static,
+    A1: LinkBinding + 'static,
+    A2: LinkBinding + 'static,
+    A3: LinkBinding + 'static,
+    A4: LinkBinding + 'static,
+    A5: LinkBinding + 'static,
+    A6: LinkBinding + 'static,
+    R: FullList + FullBindingList + 'static,
+{
+    fn listed_full<M: LinkSum, Y: EndpointSynchronization>(
+        shared: Arc<BindingShared<Self, M, Y>>,
+    ) -> <List7<A0, A1, A2, A3, A4, A5, A6, R> as FullBindingList>::Shared<M, Y> {
+        B::listed(shared)
     }
 }
 
-impl<B, H, T, J> ListedBinding<HCons<H, T>, There<J>> for B
+macro_rules! listed_slots {
+    ($list:ident, $sum:ident; [$($before:ident),*];) => {};
+    ($list:ident, $sum:ident; [$($before:ident),*]; ($current:ident, $variant:ident, $index:literal)
+     $(($after:ident, $later_variant:ident, $later_index:literal))*) => {
+        impl<$($before,)* $current, $($after,)* R>
+            ListedBinding<$list<$($before,)* $current, $($after,)* R>, In<$index>> for $current
+        where
+            $($before: LinkBinding + 'static,)*
+            $current: LinkBinding + 'static,
+            $($after: LinkBinding + 'static,)*
+            R: FullList + FullBindingList + 'static,
+        {
+            fn listed<M: LinkSum, Y: EndpointSynchronization>(
+                shared: Arc<BindingShared<Self, M, Y>>,
+            ) -> <$list<$($before,)* $current, $($after,)* R> as BindingList>::Shared<M, Y> {
+                $sum::$variant(shared)
+            }
+        }
+
+        listed_slots!($list, $sum; [$($before,)* $current]; $(($after, $later_variant, $later_index))*);
+    };
+}
+
+macro_rules! binding_segment {
+    ($list:ident, $sum:ident; $(($member:ident, $variant:ident, $index:literal))+) => {
+        impl<$($member,)+ R> BindingList for $list<$($member,)+ R>
+        where
+            $($member: LinkBinding + 'static,)+
+            R: FullList + FullBindingList + 'static,
+        {
+            type Shared<M: LinkSum, Y: EndpointSynchronization> =
+                $sum<$(Arc<BindingShared<$member, M, Y>>,)+ R::Shared<M, Y>>;
+        }
+
+        impl<B, J, $($member,)+ R> ListedBinding<$list<$($member,)+ R>, Next<J>> for B
+        where
+            $($member: LinkBinding + 'static,)+
+            R: FullList + FullBindingList + 'static,
+            B: ListedFullBinding<R, J>,
+        {
+            fn listed<M: LinkSum, Y: EndpointSynchronization>(
+                shared: Arc<BindingShared<Self, M, Y>>,
+            ) -> <$list<$($member,)+ R> as BindingList>::Shared<M, Y> {
+                $sum::Next(B::listed_full(shared))
+            }
+        }
+
+        listed_slots!($list, $sum; []; $(($member, $variant, $index))+);
+    };
+}
+
+binding_segment!(List1, Sum1; (A0, V0, 0));
+binding_segment!(List2, Sum2; (A0, V0, 0) (A1, V1, 1));
+binding_segment!(List3, Sum3; (A0, V0, 0) (A1, V1, 1) (A2, V2, 2));
+binding_segment!(List4, Sum4; (A0, V0, 0) (A1, V1, 1) (A2, V2, 2) (A3, V3, 3));
+binding_segment!(List5, Sum5; (A0, V0, 0) (A1, V1, 1) (A2, V2, 2) (A3, V3, 3) (A4, V4, 4));
+binding_segment!(List6, Sum6; (A0, V0, 0) (A1, V1, 1) (A2, V2, 2) (A3, V3, 3) (A4, V4, 4) (A5, V5, 5));
+binding_segment!(List7, Sum7; (A0, V0, 0) (A1, V1, 1) (A2, V2, 2) (A3, V3, 3) (A4, V4, 4) (A5, V5, 5) (A6, V6, 6));
+
+impl<A0, A1, A2, A3, A4, A5, A6, R> FullBindingList for List7<A0, A1, A2, A3, A4, A5, A6, R>
 where
-    B: ListedBinding<T, J>,
-    H: LinkBinding + 'static,
-    T: BindingList,
+    A0: LinkBinding + 'static,
+    A1: LinkBinding + 'static,
+    A2: LinkBinding + 'static,
+    A3: LinkBinding + 'static,
+    A4: LinkBinding + 'static,
+    A5: LinkBinding + 'static,
+    A6: LinkBinding + 'static,
+    R: FullList + FullBindingList + 'static,
 {
-    fn listed<M: LinkSum, Y: EndpointSynchronization>(
-        shared: Arc<BindingShared<B, M, Y>>,
-    ) -> Coproduct<Arc<BindingShared<H, M, Y>>, T::Shared<M, Y>> {
-        Coproduct::Inr(B::listed(shared))
-    }
+    type Shared<M: LinkSum, Y: EndpointSynchronization> = <Self as BindingList>::Shared<M, Y>;
 }
 
 /// What an endpoint of the choices `E` keeps of one of its bindings: the

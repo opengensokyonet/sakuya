@@ -12,7 +12,7 @@
 
 use core::{fmt, num::NonZeroUsize};
 
-use frunk_core::hlist::Selector;
+use nitori_hetero::list::Lookup;
 use sakuya_connection::v1::{
     self as connection,
     crypto::{CryptoCapacityError, CryptoReceiveCapacities},
@@ -221,7 +221,7 @@ where
     /// The configuration of the part `P`.
     pub fn part<P: EndpointPart<T, ConnectionPartsOf<L>>, I>(&self) -> &P::Config
     where
-        L::Configs: Selector<P::Config, I>,
+        L::Configs: Lookup<P::Config, I>,
     {
         self.parts.get()
     }
@@ -229,7 +229,7 @@ where
     /// The configuration of the part `P`, to change.
     pub fn part_mut<P: EndpointPart<T, ConnectionPartsOf<L>>, I>(&mut self) -> &mut P::Config
     where
-        L::Configs: Selector<P::Config, I>,
+        L::Configs: Lookup<P::Config, I>,
     {
         self.parts.get_mut()
     }
@@ -401,7 +401,7 @@ where
     /// The configuration of the part `P`.
     pub fn part<P: EndpointPart<T, ConnectionPartsOf<L>>, I>(&self) -> &P::Config
     where
-        L::Configs: Selector<P::Config, I>,
+        L::Configs: Lookup<P::Config, I>,
     {
         self.parts.get()
     }
@@ -409,7 +409,7 @@ where
     /// The configuration of the part `P`, to change.
     pub fn part_mut<P: EndpointPart<T, ConnectionPartsOf<L>>, I>(&mut self) -> &mut P::Config
     where
-        L::Configs: Selector<P::Config, I>,
+        L::Configs: Lookup<P::Config, I>,
     {
         self.parts.get_mut()
     }

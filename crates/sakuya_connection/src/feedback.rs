@@ -34,32 +34,30 @@ pub use driver::{FeedbackRun, FeedbackRunOf, FrameFeedback, SummaryFeedback};
 
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
-use sakuya_wire::parts::{CNil, CoprodInjector, Coproduct, HCons, HNil};
+use sakuya_wire::parts::{
+    FullList, FullSum, List0, List1, List2, List3, List4, List5, List6, List7, Sum0, Sum1, Sum2,
+    Sum3, Sum4, Sum5, Sum6, Sum7,
+};
+
+mod protocol_feedback;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf},
     frame_source::{FeedFrameSources, FrameSourceKinds},
-    send_strategy::{InHead, InTail, SendIntentPart, SendIntentsOf},
+    send_strategy::{NestedAlternative, SendIntentPart, SendIntentsOf},
     take::Lineage,
 };
 
 /// The summaries of a list of parts: the sum of the summaries of the
 /// frame sources each part lists, in the order of the parts.
 ///
-/// It is implemented for `HNil` and for `HCons<P, Ps>` of a part `P` and a
-/// list of parts `Ps`.
 pub trait FeedbackSummariesOf {
-    /// The sum: a `Coproduct` that ends in `CNil`.
+    /// The segmented sum of the parts' summaries.
     type FeedbackSummaries<I>: FeedbackRun;
 }
 
-impl FeedbackSummariesOf for HNil {
-    type FeedbackSummaries<I> = CNil;
-}
-
-impl<P: SendIntentPart, Ps: FeedbackSummariesOf> FeedbackSummariesOf for HCons<P, Ps> {
-    type FeedbackSummaries<I> =
-        Coproduct<<P::FrameSources as FrameSourceKinds>::Summaries<I>, Ps::FeedbackSummaries<I>>;
+impl FeedbackSummariesOf for List0 {
+    type FeedbackSummaries<I> = Sum0;
 }
 
 /// The summary of one frame of a connection of the choices `T` and the
@@ -67,28 +65,19 @@ impl<P: SendIntentPart, Ps: FeedbackSummariesOf> FeedbackSummariesOf for HCons<P
 pub type FeedbackSummaryOf<T, L> = <L as FeedbackSummariesOf>::FeedbackSummaries<InstantOf<T>>;
 
 /// Putting a summary `S` into a sum of the parts' summaries `Self`: into
-/// its part's sum, then at its place in that sum. `Idx` is the pair of
-/// places, [`InHead`] or [`InTail`]; the compiler infers it.
+/// its part's sum, then at its place in that sum. The compiler infers
+/// the pair of positions.
 pub trait InjectSummary<S, Idx> {
     /// The sum holding `summary`.
     fn inject_summary(summary: S) -> Self;
 }
 
-impl<S, Head, Tail, KIdx> InjectSummary<S, InHead<KIdx>> for Coproduct<Head, Tail>
+impl<S, C, Outer, Inner> InjectSummary<S, (Outer, Inner)> for C
 where
-    Head: CoprodInjector<S, KIdx>,
+    C: NestedAlternative<S, Outer, Inner>,
 {
     fn inject_summary(summary: S) -> Self {
-        Coproduct::Inl(Head::inject(summary))
-    }
-}
-
-impl<S, Head, Tail, Idx> InjectSummary<S, InTail<Idx>> for Coproduct<Head, Tail>
-where
-    Tail: InjectSummary<S, Idx>,
-{
-    fn inject_summary(summary: S) -> Self {
-        Coproduct::Inr(Tail::inject_summary(summary))
+        C::inject_nested(summary)
     }
 }
 
@@ -137,82 +126,23 @@ pub trait PartsSendFeedback<T: ConnectionChoices, L, V, Hs>:
     );
 }
 
-impl<T: ConnectionChoices, L, V> PartsSendFeedback<T, L, V, HNil> for HNil {
-    fn delivered(_: &mut Lineage<'_, V>, _: InstantOf<T>, _: PacketNumberSpaceKind, summary: CNil) {
+impl<T: ConnectionChoices, L, V> PartsSendFeedback<T, L, V, List0> for List0 {
+    fn delivered(_: &mut Lineage<'_, V>, _: InstantOf<T>, _: PacketNumberSpaceKind, summary: Sum0) {
         match summary {}
     }
 
-    fn lost(_: &mut Lineage<'_, V>, _: InstantOf<T>, _: PacketNumberSpaceKind, summary: &CNil) {
+    fn lost(_: &mut Lineage<'_, V>, _: InstantOf<T>, _: PacketNumberSpaceKind, summary: &Sum0) {
         match *summary {}
     }
 
-    fn unfulfilled(_: &mut Lineage<'_, V>, _: InstantOf<T>, intent: &CNil, _: Unfulfilled) {
+    fn unfulfilled(_: &mut Lineage<'_, V>, _: InstantOf<T>, intent: &Sum0, _: Unfulfilled) {
         match *intent {}
-    }
-}
-
-impl<T, L, V, P, Ps, H, Hs> PartsSendFeedback<T, L, V, HCons<H, Hs>> for HCons<P, Ps>
-where
-    T: ConnectionChoices,
-    P: SendIntentPart,
-    P::FrameSources: FeedFrameSources<T, L, V, H>,
-    Ps: PartsSendFeedback<T, L, V, Hs>,
-{
-    fn delivered(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        space: PacketNumberSpaceKind,
-        summary: Self::FeedbackSummaries<InstantOf<T>>,
-    ) {
-        match summary {
-            Coproduct::Inl(summary) => {
-                <P::FrameSources as FeedFrameSources<T, L, V, H>>::delivered(
-                    lineage, now, space, summary,
-                );
-            }
-            Coproduct::Inr(summary) => Ps::delivered(lineage, now, space, summary),
-        }
-    }
-
-    fn lost(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        space: PacketNumberSpaceKind,
-        summary: &Self::FeedbackSummaries<InstantOf<T>>,
-    ) {
-        match summary {
-            Coproduct::Inl(summary) => {
-                <P::FrameSources as FeedFrameSources<T, L, V, H>>::lost(
-                    lineage, now, space, summary,
-                );
-            }
-            Coproduct::Inr(summary) => Ps::lost(lineage, now, space, summary),
-        }
-    }
-
-    fn unfulfilled(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        intent: &Self::SendIntents,
-        cause: Unfulfilled,
-    ) {
-        match intent {
-            Coproduct::Inl(intent) => {
-                <P::FrameSources as FeedFrameSources<T, L, V, H>>::unfulfilled(
-                    lineage,
-                    now,
-                    P::intent_item(intent),
-                    cause,
-                );
-            }
-            Coproduct::Inr(rest) => Ps::unfulfilled(lineage, now, rest, cause),
-        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use sakuya_wire::parts::{CNil, Coproduct};
+    use nitori_hetero::sum::{Sum1, Sum2, Sum3};
 
     use super::InjectSummary;
 
@@ -225,26 +155,21 @@ mod tests {
 
     /// Three parts: the first has two summaries, the second none, the third
     /// one.
-    type Sum = Coproduct<
-        Coproduct<First, Coproduct<Second, CNil>>,
-        Coproduct<CNil, Coproduct<Coproduct<Third, CNil>, CNil>>,
-    >;
+    type Sum = nitori_hetero::Sum![
+        nitori_hetero::Sum![First, Second],
+        nitori_hetero::Sum![],
+        nitori_hetero::Sum![Third]
+    ];
 
     #[test]
     fn a_summary_goes_into_its_part_past_an_empty_part() {
         let sum = Sum::inject_summary(Third);
-        assert!(matches!(
-            sum,
-            Coproduct::Inr(Coproduct::Inr(Coproduct::Inl(Coproduct::Inl(Third))))
-        ));
+        assert!(matches!(sum, Sum3::V2(Sum1::V0(Third))));
     }
 
     #[test]
     fn a_summary_goes_into_its_place_in_the_first_part() {
         let sum = Sum::inject_summary(Second);
-        assert!(matches!(
-            sum,
-            Coproduct::Inl(Coproduct::Inr(Coproduct::Inl(Second)))
-        ));
+        assert!(matches!(sum, Sum3::V0(Sum2::V1(Second))));
     }
 }

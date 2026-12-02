@@ -1,16 +1,9 @@
 //! Refresh live recovery timers when peer transport parameters become known.
 
-use nitori_driver::need::{Ref, WakerOf};
-use nitori_driver_timer::TimerTable;
 use sakuya_connection::{
     kind::LinkEntry,
     v1::{
-        component_events::PeerTransportParametersKnown,
-        confirmation::HandshakeConfirmation,
-        link::LinkFacts,
-        loss_detection::RecoveryLossDetection,
-        pto::ProbeTimeout,
-        recovery::{LinkPathCongestionState, RecoveryPeerLimits},
+        confirmation::HandshakeConfirmation, recovery::RecoveryPeerLimits,
         spaces::DEFAULT_MAX_ACK_DELAY,
     },
 };
@@ -39,22 +32,22 @@ fn known_peer_ack_delay_refreshes_both_active_probe_timeouts() {
     .into_driver_inputs();
     let mut driver = Driver::<DriverChoices>::new(
         TestClock,
-        hlist![start],
-        hlist![args, ()],
+        list![start],
+        list![args, ()],
         ConnectionPriority::Normal,
     );
 
     let root = KeyAddress::<Root, Root>::here();
     let links = [link(), link()];
-    type Add = HList![
-        Mut<HandshakeConfirmation>,
-        Requests<NodeRequest<Root, Root>>,
-        Requests<NodeRequest<Root, LinkNode>>,
-    ];
     driver
-        .operate::<Root, Add, _, _, _>(
+        .operate_named()
+        .path_requests(
             &root,
-            |hlist_pat![confirmation, root_requests, link_requests]| {
+            |crate::native_composition::PathRequestsLoan {
+                 confirmation,
+                 root_requests,
+                 link_requests,
+             }| {
                 // Application Data PTO is eligible only after confirmation.
                 *confirmation = HandshakeConfirmation::Confirmed;
                 root_requests.push(NodeRequest::new(
@@ -94,9 +87,14 @@ fn known_peer_ack_delay_refreshes_both_active_probe_timeouts() {
     let recoveries = links.each_ref().map(|link| {
         let entry = KeyAddress::<Root, Root>::child::<Entry, _>(link.clone());
         driver
-            .operate::<Entry, Mut<LinkFacts>, _, _, _>(&entry, |facts| {
-                facts.validation = AddressValidation::Validated;
-            })
+            .operate(
+                &entry,
+                |LinkEntryView {
+                     link_facts: facts, ..
+                 }| {
+                    facts.validation = AddressValidation::Validated;
+                },
+            )
             .unwrap()
             .unwrap();
         KeyAddress::<Root, Root>::below::<Path, _, _>(
@@ -107,13 +105,15 @@ fn known_peer_ack_delay_refreshes_both_active_probe_timeouts() {
             ),
         )
     });
-    type Losses = RecoveryLossDetection<RecordingChoices, ProtocolParts>;
-    type Congestion = LinkPathCongestionState<Duration>;
     for (index, recovery) in recoveries.iter().enumerate() {
         driver
-            .operate::<RecoveryNode, HList![Mut<Losses>, Mut<Congestion>], _, _, _>(
+            .operate(
                 recovery,
-                |hlist_pat![losses, congestion]| {
+                |RecoveryView {
+                     loss_detection: losses,
+                     link_path_congestion: congestion,
+                     ..
+                 }| {
                     losses.0.get_mut(ApplicationData).unwrap().accept(
                         PacketNumber::try_from(index as u64).unwrap(),
                         ms(0),
@@ -132,22 +132,28 @@ fn known_peer_ack_delay_refreshes_both_active_probe_timeouts() {
             .unwrap();
     }
 
-    type Known = Cap<PeerTransportParametersKnown>;
     let notify = |driver: &mut Driver<DriverChoices>| {
         driver
-            .operate::<Root, Known, _, _, _>(&root, |mut known| known.fire(()))
+            .operate_named()
+            .peer_parameters_known(&root, |mut phases| {
+                phases
+                    .notify(|mut firing| firing.fire(()))
+                    .flatten()
+                    .unwrap();
+            })
             .unwrap()
             .unwrap();
     };
-    type Timers = TimerTable<TestClock, ConnectionPriority>;
-    type Pto = ProbeTimeout<Duration>;
     let deadlines = |driver: &mut Driver<DriverChoices>| {
         recoveries.each_ref().map(|recovery| {
             driver
-                .operate::<RecoveryNode, HList![Ref<Timers>, WakerOf<Pto>], _, _, _>(
-                    recovery,
-                    |hlist_pat![timers, waker]| timers.get(&waker),
-                )
+                .operate(recovery, |view: RecoveryView<'_>| {
+                    view.parent
+                        .parent
+                        .parent
+                        .timers
+                        .get(&view.wakers.probe_timeout)
+                })
                 .unwrap()
                 .unwrap()
         })
@@ -162,13 +168,19 @@ fn known_peer_ack_delay_refreshes_both_active_probe_timeouts() {
 
     let max_ack_delay = ms(75);
     driver
-        .operate::<Root, Mut<RecoveryPeerLimits>, _, _, _>(&root, |limits| {
-            assert_eq!(*limits, RecoveryPeerLimits::default());
-            *limits = RecoveryPeerLimits {
-                max_ack_delay: Some(max_ack_delay),
-                max_udp_payload: Some(1350),
-            };
-        })
+        .operate(
+            &root,
+            |RootView {
+                 recovery_peer_limits: limits,
+                 ..
+             }| {
+                assert_eq!(*limits, RecoveryPeerLimits::default());
+                *limits = RecoveryPeerLimits {
+                    max_ack_delay: Some(max_ack_delay),
+                    max_udp_payload: Some(1350),
+                };
+            },
+        )
         .unwrap()
         .unwrap();
     assert_eq!(deadlines(&mut driver), before);

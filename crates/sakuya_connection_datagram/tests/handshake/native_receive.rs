@@ -5,71 +5,41 @@ use core::{
     task::{Context, Waker},
 };
 
-use datagram::{
-    DatagramQueues, DatagramQueuesOf,
-    driver::{
-        BoundDatagramQueues, DatagramQueueBinding, DatagramQueueContribution, DriverDatagramQueues,
-        ReceiveDatagram, infer_datagram_receiver, infer_queue_binding,
-    },
-};
-use frunk_core::{
-    coproduct::Coproduct,
-    hlist,
-    hlist::Selector,
-    hlist_pat,
-    indices::{Here, There},
-};
+use datagram::{DatagramQueues, driver::infer_datagram_receiver};
 use nitori_driver::{
-    capability::{Contributed, PartContribution},
-    driver::Driver,
-    need::{Mut, Requests},
-    request::NodeRequest,
-    structure::KeyAddress,
+    capability::ContributionOf, driver::Driver, request::NodeRequest, structure::KeyAddress,
 };
 use sakuya_connection::{
     dispatch::{DispatchFacts, FrameReceivers, ReceivedProtection},
     kind::{Connection, ConnectionPriority, ConnectionRequest, Established, LogicalPath},
-    part::{DriverPart, DriverPartsOf},
+    part::DriverPart,
     share::{LinkPathIdentifierOf, SoleLogicalPath},
-    v1::{CloseCauseOf, parameters::LocalTransportParameters, send::SendTypes},
+    v1::{CloseCauseOf, send::SendTypes},
 };
-use sakuya_wire::parts::PartsError;
+use sakuya_wire::parts::{In, Lookup, PartsError, Sum2};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::frame::set::Frames;
 
+use super::native_feedback::{
+    Binding, LayerView, NativeFeedback as NativeChoices, PathView, RootView, queue_binding,
+};
 use super::*;
 
 #[path = "native_ack_datagram.rs"]
 mod ack;
 
-type ProtocolParts = HList![v1::Part, datagram::Part];
+type ProtocolParts = List![v1::Part, datagram::Part];
 type Root = Connection<ServerChoices, ProtocolParts>;
 type Path = LogicalPath<ServerChoices, ProtocolParts>;
 type Layer = Established<ServerChoices, ProtocolParts>;
-type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, NativeChoices>;
-type Queues = DriverDatagramQueues<DatagramQueuesOf<ServerChoices, ProtocolParts>>;
 type Cause = CloseCauseOf<ServerChoices, ProtocolParts>;
 type QueueTypes = SendTypes<ServerChoices, ProtocolParts>;
 type Packet = DispatchFacts<Duration, LinkPathIdentifierOf<ServerChoices, ProtocolParts>>;
-type Binding = impl BoundDatagramQueues<ServerChoices, ProtocolParts>;
-
-#[define_opaque(Binding)]
-fn queue_binding() -> Binding {
-    infer_queue_binding::<ServerChoices, ProtocolParts, _, _, _>()
-}
-
-type DatagramPart = DriverPart<datagram::Part, ServerChoices, ProtocolParts>;
-type Receiver = ReceiveDatagram<ServerChoices, ProtocolParts, There<Here>>;
-const _: Receiver = infer_datagram_receiver::<ServerChoices, ProtocolParts, _>();
-
-type Contributions = HList![
-    PartContribution<DatagramPart, DatagramQueueBinding, DatagramQueueContribution<Binding>>,
-    PartContribution<DatagramPart, FrameReceivers, Receiver>,
-];
-struct NativeChoices;
-nitori_driver::composition!(
-    impl for NativeChoices: Root, DriverParts, TestClock, ConnectionPriority, Contributions
-);
+const _: ContributionOf<
+    DriverPart<datagram::Part, ServerChoices, ProtocolParts>,
+    FrameReceivers,
+    NativeChoices,
+> = infer_datagram_receiver::<ServerChoices, ProtocolParts, In<1>>();
 
 #[test]
 fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logical_path() {
@@ -77,8 +47,8 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
     let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
     let mut driver = Driver::<NativeChoices>::new(
         TestClock,
-        hlist![start, ()],
-        hlist![v1, datagram_args(), ()],
+        list![start, ()],
+        list![v1, datagram_args(), ()],
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
@@ -86,10 +56,9 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
     let request = |driver: &mut Driver<NativeChoices>, request| {
         driver
-            .operate::<Root, HList![Requests<NodeRequest<Root, Root>>], _, _, _>(
-                &root,
-                |hlist_pat![requests]| requests.push(NodeRequest::new(root.clone(), request)),
-            )
+            .operate(&root, |RootView { requests, .. }| {
+                requests.push(NodeRequest::new(root.clone(), request))
+            })
             .unwrap()
             .unwrap();
     };
@@ -106,18 +75,24 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
     );
     let dispatch = |driver: &mut Driver<NativeChoices>, bytes: Bytes, closing: bool| {
         driver
-            .operate::<Path, HList![Contributed<FrameReceivers, NativeChoices>], _, _, _>(
-                &path,
-                |hlist_pat![mut receivers]| {
-                    let mut frames = Frames::new(bytes, PhantomData::<ProtocolParts>);
-                    let frame = frames
-                        .next()
-                        .expect("one encoded frame")
-                        .expect("legal encoding");
-                    assert!(frames.next().is_none());
-                    receivers.dispatch_sum(frame, (&packet, closing))
-                },
-            )
+            .operate_named()
+            .dispatch_frames(&path, |mut receivers| {
+                let mut frames = Frames::new(bytes, PhantomData::<ProtocolParts>);
+                let frame = frames
+                    .next()
+                    .expect("one encoded frame")
+                    .expect("legal encoding");
+                assert!(frames.next().is_none());
+                <NativeChoices as v1::receive::dispatch_driver::ReceiveFramePlans<
+                    ServerChoices,
+                    ProtocolParts,
+                >>::dispatch::<nitori_driver::need::EmptyPos>(
+                    &mut receivers,
+                    frame,
+                    &packet,
+                    closing,
+                )
+            })
             .unwrap()
             .expect("the logical path was added")
     };
@@ -125,22 +100,27 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
     let encoded = Bytes::from_static(b"\x31\x04data");
     assert!(matches!(
         dispatch(&mut driver, encoded.clone(), false),
-        Err(PartsError(Coproduct::Inr(Coproduct::Inl(
+        Err(PartsError(Sum2::V1(
             datagram::ConnectionError::NotAnnounced { has_length: true }
-        ))))
+        )))
     ));
 
     let limit = MaxDatagramFrameSize::new(VarInt::from_u32(8));
-    type Local = LocalTransportParameters<datagram::Part>;
     driver
-        .operate::<Root, HList![Mut<Local>], _, _, _>(&root, |hlist_pat![local]| {
-            let announced = local.send_with(|configured| {
-                let mut sent = *configured;
-                *Selector::<Option<MaxDatagramFrameSize>, _>::get_mut(&mut sent) = Some(limit);
-                sent
-            });
-            assert!(announced.is_some());
-        })
+        .operate(
+            &root,
+            |RootView {
+                 datagram_local_transport_parameters: local,
+                 ..
+             }| {
+                let announced = local.send_with(|configured| {
+                    let mut sent = *configured;
+                    *Lookup::<Option<MaxDatagramFrameSize>, _>::get_mut(&mut sent) = Some(limit);
+                    sent
+                });
+                assert!(announced.is_some());
+            },
+        )
         .unwrap()
         .unwrap();
     dispatch(&mut driver, encoded.clone(), true).unwrap();
@@ -150,29 +130,35 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
     // The eight payload bytes plus the type and length exceed the limit.
     assert!(matches!(
         dispatch(&mut driver, Bytes::from_static(b"\x31\x0812345678"), false),
-        Err(PartsError(Coproduct::Inr(Coproduct::Inl(
+        Err(PartsError(Sum2::V1(
             datagram::ConnectionError::FrameTooLarge {
                 has_length: true,
                 frame_len: 10,
                 limit: observed,
             }
-        )))) if observed == limit
+        ))) if observed == limit
     ));
 
     driver
-        .operate::<Layer, HList![Mut<Queues>], _, _, _>(&layer, |hlist_pat![queues]| {
-            let mut cx = Context::from_waker(Waker::noop());
-            let received =
-                DatagramQueues::<Cause, QueueTypes>::poll_receive(&mut queues.0, &mut cx);
-            let Poll::Ready(Ok(received)) = received else {
-                panic!("the legal DATAGRAM was not delivered: {received:?}");
-            };
-            assert_eq!(received.into_bytes(), Bytes::from_static(b"data"));
-            assert!(
-                DatagramQueues::<Cause, QueueTypes>::poll_receive(&mut queues.0, &mut cx)
-                    .is_pending()
-            );
-        })
+        .operate(
+            &layer,
+            |LayerView {
+                 datagram_queues: queues,
+                 ..
+             }| {
+                let mut cx = Context::from_waker(Waker::noop());
+                let received =
+                    DatagramQueues::<Cause, QueueTypes>::poll_receive(&mut queues.0, &mut cx);
+                let Poll::Ready(Ok(received)) = received else {
+                    panic!("the legal DATAGRAM was not delivered: {received:?}");
+                };
+                assert_eq!(received.into_bytes(), Bytes::from_static(b"data"));
+                assert!(
+                    DatagramQueues::<Cause, QueueTypes>::poll_receive(&mut queues.0, &mut cx)
+                        .is_pending()
+                );
+            },
+        )
         .unwrap()
         .expect("the established layer was added");
 }

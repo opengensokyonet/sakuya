@@ -37,12 +37,13 @@ use crate::v1::common_choices::CommonSide;
 use crate::v1::state_choices::{StateChoices, StateSide};
 use core::time::Duration;
 
-use frunk_core::hlist_pat;
+use nitori_hetero::list::List;
+use nitori_hetero::list::list_pat;
 use sakuya_link::{Link, LinkId};
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind, pto::probe_timeout, rtt::RttEstimator,
 };
-use sakuya_wire::parts::{HList, Selector};
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{connection_id::ConnectionId, parameters::ParametersOf};
 use sakuya_wire_v1::{
     role::Role,
@@ -694,7 +695,7 @@ pub trait MigrationRules<T: StateChoices, H>: LineagePartList<T> + Sized {
 /// What the rules change of a link path: its role, its record of
 /// migration, the local connection ID the peer last used on it, and its
 /// path validation.
-type LinkPathTakes<T> = HList![
+type LinkPathTakes<T> = List![
     LinkPathRole<InstantOf<T>>,
     LinkPathMigrationOf<T>,
     LocalConnectionIdUsedByPeer,
@@ -714,8 +715,8 @@ where
     L: LineagePartList<T> + ParametersOf<TransportParameterSpace>,
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
     <T::Side as StateSide>::NewTokens: NewTokenIssuance<PeerOf<T>>,
-    TransportParameterSlots: Selector<Option<DisableActiveMigration>, Ida>,
-    TransportParameterSlots<L>: Selector<Option<MaxAckDelay>, Ima>,
+    TransportParameterSlots: Lookup<Option<DisableActiveMigration>, Ida>,
+    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, Ima>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<ConnectionMigrationOf<T>, Imig>
         + GetAt<LocalTransportParameters<crate::v1::Part>, Ilt>
         + GetAt<ConnectionIdsOf<T>, Icid>
@@ -729,7 +730,7 @@ where
         + TakeEach<'s, LinkPathTakes<T>, Ix>,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![AntiAmplification, LinkFacts], Ian>,
+        TakeEach<'s, List![AntiAmplification, LinkFacts], Ian>,
     for<'s> NodeData<T, L, layer::Recovery>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::Recovery> as FlatMut<'s>>::Out: GetAt<RttOf<T, L>, Irt>,
 {
@@ -745,7 +746,7 @@ where
             .get::<LocalTransportParameters<crate::v1::Part>, Ilt>()
             .sent()
             .is_some_and(|slots| {
-                Selector::<Option<DisableActiveMigration>, Ida>::get(slots).is_some()
+                Lookup::<Option<DisableActiveMigration>, Ida>::get(slots).is_some()
             });
         let zero_length = zero_length::<T, L, Icid>(lineage);
         admit_path::<T>(
@@ -770,7 +771,7 @@ where
         };
         let built = others
             .link_path::<LinkPathTakes<T>, Ix>(&path, link)
-            .map(|hlist_pat![_, mut migration, _, _]| migration.received(number))
+            .map(|list_pat![_, mut migration, _, _]| migration.received(number))
             .is_some();
         {
             let mut migration = lineage.get_mut::<ConnectionMigrationOf<T>, Imig>();
@@ -790,7 +791,7 @@ where
         let largest = active.and_then(|active| {
             others
                 .link_path::<LinkPathTakes<T>, Ix>(&path, &active)
-                .and_then(|hlist_pat![_, migration, _, _]| migration.largest_received())
+                .and_then(|list_pat![_, migration, _, _]| migration.largest_received())
         });
         lineage
             .get_mut::<ConnectionMigrationOf<T>, Imig>()
@@ -815,7 +816,7 @@ where
         // link path: nothing changes, and the link paths are not gathered
         let zero = zero_length::<T, L, Icid>(lineage);
         let quick = others.link_path::<LinkPathTakes<T>, Ix>(&path, link).map(
-            |hlist_pat![role, _, used, _]| {
+            |list_pat![role, _, used, _]| {
                 let same_id = zero || used.get() == Some(*destination);
                 let may_switch =
                     matches!(*role, LinkPathRole::Candidate | LinkPathRole::Settling(_));
@@ -848,7 +849,7 @@ where
             let previous = gathered[arrival]
                 .used
                 .or_else(|| active.and_then(|active| gathered[active].used));
-            if let Some(hlist_pat![_, _, mut used, _]) =
+            if let Some(list_pat![_, _, mut used, _]) =
                 others.link_path::<LinkPathTakes<T>, Ix>(&path, link)
             {
                 used.set(*destination);
@@ -878,7 +879,7 @@ where
             .get::<ConnectionMigrationOf<T>, Imig>()
             .fallback()
             .cloned();
-        let hlist_pat![_, thresholds, _] = (*lineage).read_each::<LinkPathRoleReads<T, L>, Iv>();
+        let list_pat![_, thresholds, _] = (*lineage).read_each::<LinkPathRoleReads<T, L>, Iv>();
         let effects = SwitchEffects {
             challenge,
             // a link path at another local end did not move the peer: the
@@ -921,7 +922,7 @@ where
         let awaiting = others
             .link_path::<LinkPathTakes<T>, Ix>(&path, link)
             .and_then(|taken| {
-                let hlist_pat![_, mut migration, _, _] = taken;
+                let list_pat![_, mut migration, _, _] = taken;
                 migration.take_awaiting()
             });
         let validated_state = gathered[validated].state();
@@ -1033,7 +1034,7 @@ where
             FailedValidation::End(link) => {
                 // a switch that waited for it waits no more, for what
                 // concludes before it ends
-                if let Some(hlist_pat![_, mut waits, _, _]) =
+                if let Some(list_pat![_, mut waits, _, _]) =
                     others.link_path::<LinkPathTakes<T>, Ix>(&path, &link)
                 {
                     let _ = waits.take_awaiting();
@@ -1081,17 +1082,15 @@ where
             unreachable!("a logical path's lend carries its key")
         };
         let mut concluded = Vec::new();
-        others.each_link_path::<LinkPathTakes<T>, Ix>(
-            |key, hlist_pat![_, _, _, mut validation]| {
-                if let NodeKey::LinkPath(each, link) = key
-                    && *each == path
-                {
-                    while let Some(conclusion) = validation.take_conclusion() {
-                        concluded.push((link.clone(), conclusion));
-                    }
+        others.each_link_path::<LinkPathTakes<T>, Ix>(|key, list_pat![_, _, _, mut validation]| {
+            if let NodeKey::LinkPath(each, link) = key
+                && *each == path
+            {
+                while let Some(conclusion) = validation.take_conclusion() {
+                    concluded.push((link.clone(), conclusion));
                 }
-            },
-        );
+            }
+        });
         let mut close = None;
         for (link, conclusion) in concluded {
             let closes = match conclusion {
@@ -1148,7 +1147,7 @@ where
     T: StateChoices,
     L: LineagePartList<T> + ParametersOf<TransportParameterSpace>,
     B: CallBundle,
-    TransportParameterSlots<L>: Selector<Option<MaxAckDelay>, Ima>,
+    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, Ima>,
     for<'x> <L as LineageLists<'x, T>>::LogicalPath: ReadEach<LinkPathRoleReads<T, L>, Iv>,
     for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out: GetAt<LinkPathRole<InstantOf<T>>, Ir>
@@ -1156,7 +1155,7 @@ where
         + GetAt<LocalConnectionIdUsedByPeer, Icu>,
     for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, HList![AntiAmplification, LinkFacts], Ian>,
+        TakeEach<'s, List![AntiAmplification, LinkFacts], Ian>,
     for<'s> NodeData<T, L, layer::Recovery>: FlatMut<'s>,
     for<'s> <NodeData<T, L, layer::Recovery> as FlatMut<'s>>::Out: GetAt<RttOf<T, L>, Irt>,
 {
@@ -1200,7 +1199,7 @@ where
             gathered[at].used = used.get();
         }
     });
-    let hlist_pat![peer, thresholds, _] = lineage.read_each::<LinkPathRoleReads<T, L>, Iv>();
+    let list_pat![peer, thresholds, _] = lineage.read_each::<LinkPathRoleReads<T, L>, Iv>();
     let max_ack_delay = peer_max_ack_delay::<L, Ima>(peer).unwrap_or(DEFAULT_MAX_ACK_DELAY);
     let granularity = thresholds.granularity();
     others.each_recovery_read::<RttOf<T, L>, Irt>(|key, rtt| {
@@ -1215,8 +1214,8 @@ where
         }
     });
     for each in &mut gathered {
-        if let Some(hlist_pat![_, facts]) =
-            others.link_entry::<HList![AntiAmplification, LinkFacts], Ian>(&each.link)
+        if let Some(list_pat![_, facts]) =
+            others.link_entry::<List![AntiAmplification, LinkFacts], Ian>(&each.link)
         {
             each.validation = facts.validation;
         }
@@ -1259,7 +1258,7 @@ fn apply_step<T, L, B, Ix>(
     match step {
         MigrationStep::Stay => {}
         MigrationStep::Await(recovery) => {
-            if let Some(hlist_pat![_, mut migration, _, _]) =
+            if let Some(list_pat![_, mut migration, _, _]) =
                 others.link_path::<LinkPathTakes<T>, Ix>(path, link)
             {
                 migration.await_validation(recovery);
@@ -1315,12 +1314,12 @@ fn apply_switch<T, L, B, Ix>(
     {
         let until = others
             .link_path::<LinkPathTakes<T>, Ix>(path, &to)
-            .and_then(|hlist_pat![_, _, _, validation]| validation.abandon_at())
+            .and_then(|list_pat![_, _, _, validation]| validation.abandon_at())
             .and_then(|at| at.checked_add(effects.granularity));
         let held = until.and_then(|until| {
             others
                 .link_path::<LinkPathTakes<T>, Ix>(path, from)
-                .and_then(|hlist_pat![mut role, _, _, _]| hold_fallback(&mut *role, until))
+                .and_then(|list_pat![mut role, _, _, _]| hold_fallback(&mut *role, until))
         });
         if let Some(held) = held {
             others.publish_at(&NodeKey::LinkPath(path.clone(), from.clone()), held);
@@ -1359,7 +1358,7 @@ fn enter<T, L, B, Ix>(
         TakeEach<'s, LinkPathTakes<T>, Ix>,
 {
     {
-        let Some(hlist_pat![mut current, mut migration, _, _]) =
+        let Some(list_pat![mut current, mut migration, _, _]) =
             others.link_path::<LinkPathTakes<T>, Ix>(path, link)
         else {
             return;
@@ -1414,7 +1413,7 @@ fn stop_awaiting<T, L, B, Ix, Imig>(
     if migration.failed_active().is_some() || !migration.take_may_await() {
         return;
     }
-    others.each_link_path::<LinkPathTakes<T>, Ix>(|key, hlist_pat![_, mut migration, _, _]| {
+    others.each_link_path::<LinkPathTakes<T>, Ix>(|key, list_pat![_, mut migration, _, _]| {
         if matches!(key, NodeKey::LinkPath(each, _) if each == path) {
             let _ = migration.take_awaiting();
         }
@@ -1437,7 +1436,7 @@ fn challenge<T, L, B, Ix>(
 {
     let due = others
         .link_path::<LinkPathTakes<T>, Ix>(path, link)
-        .map(|hlist_pat![_, _, _, mut validation]| validation.challenge_due());
+        .map(|list_pat![_, _, _, mut validation]| validation.challenge_due());
     if let Some(due) = due {
         others.publish_at(&NodeKey::LinkPath(path.clone(), link.clone()), due);
     }

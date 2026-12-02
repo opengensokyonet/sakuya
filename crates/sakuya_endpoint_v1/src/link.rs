@@ -143,8 +143,8 @@ impl<M: LinkSum> fmt::Debug for LinkCore<M> {
 /// The link of an endpoint: one link of one of its bindings, as a value of
 /// the sum of their link types.
 ///
-/// `M` is the sum of the bindings' link types, a `Coproduct` that ends in
-/// `CNil`, such as `Coprod![UdpLink<C>]` for an endpoint with UDP bindings
+/// `M` is the sum of the bindings' link types, such as `Sum![UdpLink<C>]`
+/// for an endpoint with UDP bindings
 /// only; two bindings of the same type share one member of the sum. Its
 /// [`Local`](Link::Local) and [`Peer`](Link::Peer) are the sums of the
 /// members' ends, its errors and futures the sums of theirs, and its
@@ -262,7 +262,7 @@ impl<M: LinkSum> Link for EndpointLink<M> {
 pub(crate) mod sum {
     use core::{future::Future, hash::Hash, ops::Add, time::Duration};
 
-    use frunk_core::coproduct::{CNil, Coproduct};
+    use nitori_hetero::sum::{FullSum, Sum1, Sum7, for_sum_shapes};
     use sakuya_link::{EcnCodepoint, Link, LinkId, OutgoingDatagram, SendAcceptance};
 
     /// A received datagram without the link it arrived on, which the
@@ -286,7 +286,7 @@ pub(crate) mod sum {
         }
     }
 
-    /// A sum of link types, a `Coproduct` of links that ends in `CNil`:
+    /// A canonical sum of link types:
     /// what [`Link`] asks of a link, with each type the sum of the members'
     /// types, or, for the payload and the instant, the members' common one.
     pub trait LinkSum: Clone {
@@ -339,25 +339,25 @@ pub(crate) mod sum {
     }
 
     /// The sum of one link type: the last member of every sum.
-    impl<H: Link> LinkSum for Coproduct<H, CNil> {
-        type Local = Coproduct<H::Local, CNil>;
-        type Peer = Coproduct<H::Peer, CNil>;
+    impl<H: Link> LinkSum for Sum1<H> {
+        type Local = Sum1<H::Local>;
+        type Peer = Sum1<H::Peer>;
         type Payload = H::Payload;
         type Instant = H::Instant;
-        type RecvError = Coproduct<H::RecvError, CNil>;
+        type RecvError = Sum1<H::RecvError>;
         type Recv<'a>
             = impl Future<Output = Result<Arrived<H::Payload, H::Instant>, Self::RecvError>> + 'a
         where
             Self: 'a;
         type Ended = impl Future<Output = Self::RecvError>;
-        type MaxDatagramSizeError = Coproduct<H::MaxDatagramSizeError, CNil>;
-        type SendError = Coproduct<H::SendError, CNil>;
+        type MaxDatagramSizeError = Sum1<H::MaxDatagramSizeError>;
+        type SendError = Sum1<H::SendError>;
         type Send<'a> =
             impl Future<Output = Result<SendAcceptance<H::Instant>, Self::SendError>> + 'a;
         type MaxDatagramSizeChanged = H::MaxDatagramSizeChanged;
 
         fn injected_id(&self) -> LinkId<Self::Local, Self::Peer> {
-            only(self).id().clone().map(Coproduct::Inl, Coproduct::Inl)
+            only(self).id().clone().map(Sum1::V0, Sum1::V0)
         }
 
         fn may_mark_ecn(&self) -> bool {
@@ -365,25 +365,25 @@ pub(crate) mod sum {
         }
 
         fn max_datagram_size(&self) -> Result<usize, Self::MaxDatagramSizeError> {
-            only(self).max_datagram_size().map_err(Coproduct::Inl)
+            only(self).max_datagram_size().map_err(Sum1::V0)
         }
 
         fn recv(&self) -> Self::Recv<'_> {
             let member = only(self);
             async move {
-                let datagram = member.recv().await.map_err(Coproduct::Inl)?;
+                let datagram = member.recv().await.map_err(Sum1::V0)?;
                 Ok(Arrived::of(datagram))
             }
         }
 
         fn ended(&self) -> Self::Ended {
             let ended = only(self).ended();
-            async move { Coproduct::Inl(ended.await) }
+            async move { Sum1::V0(ended.await) }
         }
 
         fn send<'a>(&self, batch: &'a [OutgoingDatagram]) -> Self::Send<'a> {
             let send = only(self).send(batch);
-            async move { send.await.map_err(Coproduct::Inl) }
+            async move { send.await.map_err(Sum1::V0) }
         }
 
         fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged {
@@ -404,130 +404,187 @@ pub(crate) mod sum {
     }
 
     /// The link a sum of one link type holds: the only value it can.
-    fn only<H>(sum: &Coproduct<H, CNil>) -> &H {
+    fn only<H>(sum: &Sum1<H>) -> &H {
         match sum {
-            Coproduct::Inl(member) => member,
-            Coproduct::Inr(nothing) => match *nothing {},
+            Sum1::V0(member) => member,
+            Sum1::Next(nothing) => match *nothing {},
         }
     }
 
-    /// The sum of a link type and a sum of further ones, whose payload and
-    /// instant are the same as its.
-    impl<H, H2, T> LinkSum for Coproduct<H, Coproduct<H2, T>>
-    where
-        H: Link,
-        Coproduct<H2, T>: LinkSum<Payload = H::Payload, Instant = H::Instant>,
-    {
-        type Local = Coproduct<H::Local, <Coproduct<H2, T> as LinkSum>::Local>;
-        type Peer = Coproduct<H::Peer, <Coproduct<H2, T> as LinkSum>::Peer>;
-        type Payload = H::Payload;
-        type Instant = H::Instant;
-        type RecvError = Coproduct<H::RecvError, <Coproduct<H2, T> as LinkSum>::RecvError>;
-        type Recv<'a>
-            = impl Future<Output = Result<Arrived<H::Payload, H::Instant>, Self::RecvError>> + 'a
-        where
-            Self: 'a;
-        type Ended = impl Future<Output = Self::RecvError>;
-        type MaxDatagramSizeError =
-            Coproduct<H::MaxDatagramSizeError, <Coproduct<H2, T> as LinkSum>::MaxDatagramSizeError>;
-        type SendError = Coproduct<H::SendError, <Coproduct<H2, T> as LinkSum>::SendError>;
-        type Send<'a> =
-            impl Future<Output = Result<SendAcceptance<H::Instant>, Self::SendError>> + 'a;
-        type MaxDatagramSizeChanged = impl Future<Output = ()>;
+    // A recursive tail has a full, nonempty segment. The outer segment can
+    // have any width, including a single member.
+    trait MoreLinks: LinkSum + FullSum {}
 
-        fn injected_id(&self) -> LinkId<Self::Local, Self::Peer> {
-            match self {
-                Coproduct::Inl(member) => member.id().clone().map(Coproduct::Inl, Coproduct::Inl),
-                Coproduct::Inr(rest) => rest.injected_id().map(Coproduct::Inr, Coproduct::Inr),
-            }
-        }
+    impl<A, B, C, D, E, F, G, R: FullSum> MoreLinks for Sum7<A, B, C, D, E, F, G, R> where Self: LinkSum {}
 
-        fn may_mark_ecn(&self) -> bool {
-            match self {
-                Coproduct::Inl(member) => member.may_mark_ecn(),
-                Coproduct::Inr(rest) => rest.may_mark_ecn(),
-            }
-        }
+    macro_rules! link_tail {
+        ($tail:ident) => {
+            match *$tail {}
+        };
+        ($tail:ident; $rest:ident => $operation:expr) => {{
+            let $rest = $tail;
+            $operation
+        }};
+    }
 
-        fn max_datagram_size(&self) -> Result<usize, Self::MaxDatagramSizeError> {
-            match self {
-                Coproduct::Inl(member) => member.max_datagram_size().map_err(Coproduct::Inl),
-                Coproduct::Inr(rest) => rest.max_datagram_size().map_err(Coproduct::Inr),
-            }
-        }
+    macro_rules! link_segment_impl {
+        ($krate:ident::sum::$sum:ident; $first:ident $($other:ident)*;
+         $(($member:ident $variant:ident))+; $($r:ident $rest:ident)?) => {
+            impl<$($member,)+ $($r)?> LinkSum for $krate::sum::$sum<$($member,)+ $($r)?>
+            where
+                $first: Link,
+                $($other: Link<Payload = $first::Payload, Instant = $first::Instant>,)*
+                $($r: MoreLinks<
+                    Payload = $first::Payload,
+                    Instant = $first::Instant,
+                    Local: FullSum,
+                    Peer: FullSum,
+                    RecvError: FullSum,
+                    MaxDatagramSizeError: FullSum,
+                    SendError: FullSum,
+                >,)?
+            {
+                type Local = $krate::sum::$sum<$($member::Local,)+ $($r::Local)?>;
+                type Peer = $krate::sum::$sum<$($member::Peer,)+ $($r::Peer)?>;
+                type Payload = $first::Payload;
+                type Instant = $first::Instant;
+                type RecvError = $krate::sum::$sum<$($member::RecvError,)+ $($r::RecvError)?>;
+                type Recv<'a>
+                    = impl Future<Output = Result<Arrived<Self::Payload, Self::Instant>, Self::RecvError>> + 'a
+                where
+                    Self: 'a;
+                type Ended = impl Future<Output = Self::RecvError>;
+                type MaxDatagramSizeError =
+                    $krate::sum::$sum<$($member::MaxDatagramSizeError,)+ $($r::MaxDatagramSizeError)?>;
+                type SendError = $krate::sum::$sum<$($member::SendError,)+ $($r::SendError)?>;
+                type Send<'a> =
+                    impl Future<Output = Result<SendAcceptance<Self::Instant>, Self::SendError>> + 'a;
+                type MaxDatagramSizeChanged = impl Future<Output = ()>;
 
-        fn recv(&self) -> Self::Recv<'_> {
-            async move {
-                match self {
-                    Coproduct::Inl(member) => {
-                        let datagram = member.recv().await.map_err(Coproduct::Inl)?;
-                        Ok(Arrived::of(datagram))
+                fn injected_id(&self) -> LinkId<Self::Local, Self::Peer> {
+                    match self {
+                        $(Self::$variant(link) => link.id().clone().map($krate::sum::$sum::$variant, $krate::sum::$sum::$variant),)+
+                        Self::Next(tail) => link_tail!(tail $(; $rest => $rest.injected_id().map($krate::sum::$sum::Next, $krate::sum::$sum::Next))?),
                     }
-                    Coproduct::Inr(rest) => rest.recv().await.map_err(Coproduct::Inr),
+                }
+
+                fn may_mark_ecn(&self) -> bool {
+                    match self {
+                        $(Self::$variant(link) => link.may_mark_ecn(),)+
+                        Self::Next(tail) => link_tail!(tail $(; $rest => $rest.may_mark_ecn())?),
+                    }
+                }
+
+                fn max_datagram_size(&self) -> Result<usize, Self::MaxDatagramSizeError> {
+                    match self {
+                        $(Self::$variant(link) => link.max_datagram_size().map_err($krate::sum::$sum::$variant),)+
+                        Self::Next(tail) => link_tail!(tail $(; $rest => $rest.max_datagram_size().map_err($krate::sum::$sum::Next))?),
+                    }
+                }
+
+                fn recv(&self) -> Self::Recv<'_> {
+                    async move {
+                        match self {
+                            $(Self::$variant(link) => {
+                                let datagram = link.recv().await.map_err($krate::sum::$sum::$variant)?;
+                                Ok(Arrived::of(datagram))
+                            })+
+                            Self::Next(tail) => link_tail!(tail $(; $rest => $rest.recv().await.map_err($krate::sum::$sum::Next))?),
+                        }
+                    }
+                }
+
+                fn ended(&self) -> Self::Ended {
+                    enum Call<$($member,)+ $($r)?> {
+                        $($variant($member),)+
+                        $(Tail($r),)?
+                    }
+
+                    let ended = match self {
+                        $(Self::$variant(link) => Call::$variant(link.ended()),)+
+                        Self::Next(tail) => link_tail!(tail $(; $rest => Call::Tail($rest.ended()))?),
+                    };
+                    async move {
+                        match ended {
+                            $(Call::$variant(ended) => $krate::sum::$sum::$variant(ended.await),)+
+                            $(Call::Tail($rest) => $krate::sum::$sum::Next($rest.await),)?
+                        }
+                    }
+                }
+
+                fn send<'a>(&self, batch: &'a [OutgoingDatagram]) -> Self::Send<'a> {
+                    enum Call<$($member,)+ $($r)?> {
+                        $($variant($member),)+
+                        $(Tail($r),)?
+                    }
+
+                    let send = match self {
+                        $(Self::$variant(link) => Call::$variant(link.send(batch)),)+
+                        Self::Next(tail) => link_tail!(tail $(; $rest => Call::Tail($rest.send(batch)))?),
+                    };
+                    async move {
+                        match send {
+                            $(Call::$variant(send) => send.await.map_err($krate::sum::$sum::$variant),)+
+                            $(Call::Tail($rest) => $rest.await.map_err($krate::sum::$sum::Next),)?
+                        }
+                    }
+                }
+
+                fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged {
+                    enum Call<$($member,)+ $($r)?> {
+                        $($variant($member),)+
+                        $(Tail($r),)?
+                    }
+
+                    let changed = match self {
+                        $(Self::$variant(link) => Call::$variant(link.max_datagram_size_changed()),)+
+                        Self::Next(tail) => link_tail!(tail $(; $rest => Call::Tail($rest.max_datagram_size_changed()))?),
+                    };
+                    async move {
+                        match changed {
+                            $(Call::$variant(changed) => changed.await,)+
+                            $(Call::Tail($rest) => $rest.await,)?
+                        }
+                    }
+                }
+
+                fn datagram_size_conclusion(&self) -> usize {
+                    match self {
+                        $(Self::$variant(link) => link.datagram_size_conclusion(),)+
+                        Self::Next(tail) => link_tail!(tail $(; $rest => $rest.datagram_size_conclusion())?),
+                    }
+                }
+
+                fn record_datagram_size_confirmed(&self, size: usize) {
+                    match self {
+                        $(Self::$variant(link) => link.record_datagram_size_confirmed(size),)+
+                        Self::Next(tail) => link_tail!(tail $(; $rest => $rest.record_datagram_size_confirmed(size))?),
+                    }
+                }
+
+                fn record_datagram_size_lowered(&self, size: usize) {
+                    match self {
+                        $(Self::$variant(link) => link.record_datagram_size_lowered(size),)+
+                        Self::Next(tail) => link_tail!(tail $(; $rest => $rest.record_datagram_size_lowered(size))?),
+                    }
                 }
             }
-        }
-
-        fn ended(&self) -> Self::Ended {
-            let ended = match self {
-                Coproduct::Inl(member) => Coproduct::Inl(member.ended()),
-                Coproduct::Inr(rest) => Coproduct::Inr(rest.ended()),
-            };
-            async move {
-                match ended {
-                    Coproduct::Inl(ended) => Coproduct::Inl(ended.await),
-                    Coproduct::Inr(ended) => Coproduct::Inr(ended.await),
-                }
-            }
-        }
-
-        fn send<'a>(&self, batch: &'a [OutgoingDatagram]) -> Self::Send<'a> {
-            let send = match self {
-                Coproduct::Inl(member) => Coproduct::Inl(member.send(batch)),
-                Coproduct::Inr(rest) => Coproduct::Inr(rest.send(batch)),
-            };
-            async move {
-                match send {
-                    Coproduct::Inl(send) => send.await.map_err(Coproduct::Inl),
-                    Coproduct::Inr(send) => send.await.map_err(Coproduct::Inr),
-                }
-            }
-        }
-
-        fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged {
-            let changed = match self {
-                Coproduct::Inl(member) => Coproduct::Inl(member.max_datagram_size_changed()),
-                Coproduct::Inr(rest) => Coproduct::Inr(rest.max_datagram_size_changed()),
-            };
-            async move {
-                match changed {
-                    Coproduct::Inl(changed) => changed.await,
-                    Coproduct::Inr(changed) => changed.await,
-                }
-            }
-        }
-
-        fn datagram_size_conclusion(&self) -> usize {
-            match self {
-                Coproduct::Inl(member) => member.datagram_size_conclusion(),
-                Coproduct::Inr(rest) => rest.datagram_size_conclusion(),
-            }
-        }
-
-        fn record_datagram_size_confirmed(&self, size: usize) {
-            match self {
-                Coproduct::Inl(member) => member.record_datagram_size_confirmed(size),
-                Coproduct::Inr(rest) => rest.record_datagram_size_confirmed(size),
-            }
-        }
-
-        fn record_datagram_size_lowered(&self, size: usize) {
-            match self {
-                Coproduct::Inl(member) => member.record_datagram_size_lowered(size),
-                Coproduct::Inr(rest) => rest.record_datagram_size_lowered(size),
-            }
-        }
+        };
     }
+
+    macro_rules! link_segment {
+        (empty $empty:path) => {};
+        (segment $krate:ident::sum::Sum1; $r:ident Next; ($first:ident $value:ident $variant:ident)) => {
+            link_segment_impl!($krate::sum::Sum1; $first; ($first $variant); $r rest);
+        };
+        (segment $krate:ident::sum::$sum:ident; $r:ident Next;
+         ($first:ident $first_value:ident $first_variant:ident) $(($member:ident $value:ident $variant:ident))+) => {
+            link_segment_impl!($krate::sum::$sum; $first $($member)+; ($first $first_variant) $(($member $variant))+;);
+            link_segment_impl!($krate::sum::$sum; $first $($member)+; ($first $first_variant) $(($member $variant))+; $r rest);
+        };
+    }
+
+    for_sum_shapes!(link_segment);
 }
 
 #[cfg(test)]

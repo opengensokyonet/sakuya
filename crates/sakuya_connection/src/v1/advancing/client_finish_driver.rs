@@ -1,19 +1,14 @@
 //! Complete the client's handshake and settle the early application layer.
 
 use bytes::Bytes;
-use frunk_core::{HList, hlist_pat};
 use kasen_handshake::{
     client::engine::{ClientHandshakeCompleted, ClientHandshakeSteps, EarlyDataOutcome},
     extension::alpn::ProtocolName,
     schedule::Exporter,
 };
 use nitori_crypto::AeadAlgorithm;
-use nitori_driver::{
-    need::{Cap, Clock, Mut, Plus, Pos, Ref, Requests, View},
-    request::NodeRequest,
-    structure::KeyAddress,
-};
-use sakuya_wire::parts::Selector;
+use nitori_driver::{request::NodeRequest, structure::KeyAddress};
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     role::Role,
@@ -24,70 +19,27 @@ use sakuya_wire_v1::{
 };
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
+    clock::InstantOf,
     error::ConnectionErrorOf,
     kind,
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, EventsOf,
-        application_handles::connection::{
-            ClientHandshakeFacts, ConnectionHandleStateOf, ExporterOf,
-        },
-        close::CloseReasonRecord,
+        Choices, EventsOf,
+        application_handles::connection::ClientHandshakeFacts,
         common_choices::CommonSide,
-        component_events::{
-            KeysDiscarded, KeysInstalled, PeerTransportParametersKnown, ZeroRttRejected,
-            level::{OneRtt, ZeroRtt},
-        },
-        events::{ConnectionEventSink, ConnectionEvents, ConnectionState, KeyChange},
-        keys::{OneRttKeys, PacketProtectionBackend, ZeroRttSending},
-        parameters::{AcceptedZeroRttParameters, PeerTransportParameters},
+        events::{ConnectionEvents, ConnectionState, KeyChange},
+        keys::ZeroRttSending,
+        parameters::AcceptedZeroRttParameters,
         recovery::timeout_driver::RecoveryPeerLimits,
-        send_planning::core_driver::SendKeysChanged,
-        state_choices::StateMakerChoices,
+        state_choices::StateSide,
     },
 };
 
-use super::{ConnectionExporter, EarlyLayerFate, keys_installed};
+use super::{EarlyLayerFate, keys_installed, phases::HandshakeInputs};
 
-type Root<T, P> = kind::Connection<T, P>;
-type Establish<T, P> = Requests<NodeRequest<Root<T, P>, Root<T, P>>>;
-type Peer<P> = Mut<PeerTransportParameters<TransportParameterSlots<P>>>;
-type Record<T, P> = Ref<CloseReasonRecord<CloseCauseOf<T, P>>>;
-type Keys<T> = HList![
-    Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
-    Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
-    Mut<ZeroRttSending<<T as StateMakerChoices>::Crypto>>,
-];
-type Events<T, P> = HList![
-    Clock<<T as ConnectionChoices>::Clock>,
-    Mut<ConnectionEventSink<EventsOf<T, P>>>
-];
-type Keep<T, P> = HList![
-    Mut<ConnectionExporter<ExporterOf<T>>>,
-    Mut<ConnectionHandleStateOf<T, P>>
-];
-
-pub(super) type CompleteClient<T, P> = Plus<
-    HList![
-        Peer<P>,
-        Mut<RecoveryPeerLimits>,
-        Keys<T>,
-        Cap<KeysInstalled<OneRtt>>,
-        Cap<KeysDiscarded<ZeroRtt>>,
-        Cap<SendKeysChanged>,
-        Cap<ZeroRttRejected>,
-        Cap<PeerTransportParametersKnown>,
-        Events<T, P>,
-        Keep<T, P>,
-        Record<T, P>,
-        Establish<T, P>,
-    ],
->;
-
-pub(super) fn complete_client<T, P, E, Check, Iu, Ia, I>(
-    mut needs: View<'_, CompleteClient<T, P>, I>,
+pub(super) fn complete_client<T, P, E, Check, Iu, Ia>(
+    phases: &mut impl HandshakeInputs<T, P>,
     aead: AeadAlgorithm,
     completed: ClientHandshakeCompleted<E::Crypto>,
 ) -> Result<bool, ConnectionErrorOf<P>>
@@ -99,12 +51,12 @@ where
             Exporter = Exporter<E::Crypto>,
         >,
     >,
+    T::Side: StateSide<OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttSending<T::Crypto>>,
     P: LogicalPathKeys + PartStarts<T, P> + AcceptedZeroRttParameters<Check> + 'static,
     E: ClientHandshakeSteps<Crypto: 'static>,
     TransportParameterSlots<P>:
-        Selector<Option<MaxUdpPayloadSize>, Iu> + Selector<Option<MaxAckDelay>, Ia> + 'static,
+        Lookup<Option<MaxUdpPayloadSize>, Iu> + Lookup<Option<MaxAckDelay>, Ia> + 'static,
     EventsOf<T, P>: 'static,
-    I: Pos,
 {
     let ClientHandshakeCompleted {
         secrets,
@@ -113,44 +65,50 @@ where
         application_protocol,
         early_data,
     } = completed;
-    let early = match (
-        needs.take::<Peer<P>, _>().remembered_and_received(),
-        early_data,
-    ) {
-        (None, _) => None,
-        (Some((remembered, received)), EarlyDataOutcome::Accepted) => {
-            P::check_accepted(remembered, received)?;
-            Some(EarlyLayerFate::Kept)
-        }
-        (Some(_), EarlyDataOutcome::Rejected | EarlyDataOutcome::NotOffered) => {
-            Some(EarlyLayerFate::Rejected)
-        }
-    };
-    let closed_early = {
-        let hlist_pat![backend, one, early] = needs.take::<Keys<T>, _>();
-        let _ = one.install(backend.0.clone(), aead, secrets.send, secrets.receive);
-        early.close().is_some()
-    };
-    needs.take::<Cap<KeysInstalled<OneRtt>>, _>().fire(());
+    let early = phases.with_peer_parameters(|fields| {
+        Ok(
+            match (fields.parameters.remembered_and_received(), early_data) {
+                (None, _) => None,
+                (Some((remembered, received)), EarlyDataOutcome::Accepted) => {
+                    P::check_accepted(remembered, received)?;
+                    Some(EarlyLayerFate::Kept)
+                }
+                (Some(_), EarlyDataOutcome::Rejected | EarlyDataOutcome::NotOffered) => {
+                    Some(EarlyLayerFate::Rejected)
+                }
+            },
+        )
+    })?;
+
+    let closed_early = phases.with_client_keys(|fields| {
+        let _ = fields.keys.install(
+            fields.backend.0.clone(),
+            aead,
+            secrets.send,
+            secrets.receive,
+        );
+        fields.early.close().is_some()
+    });
+    phases.notify_application_keys();
     if closed_early {
-        needs.take::<Cap<KeysDiscarded<ZeroRtt>>, _>().fire(());
+        phases.notify_early_keys_discarded();
     }
-    needs.take::<Cap<SendKeysChanged>, _>().fire(());
+    phases.notify_send_keys();
     if early == Some(EarlyLayerFate::Rejected) {
-        needs.take::<Cap<ZeroRttRejected>, _>().fire(());
+        phases.notify_early_rejected();
     }
-    let peer = needs.take::<Peer<P>, _>();
-    if peer.settle_received().is_some() {
-        let limits = RecoveryPeerLimits::read::<P, Iu, Ia>(peer);
-        *needs.take::<Mut<RecoveryPeerLimits>, _>() = limits;
-        needs
-            .take::<Cap<PeerTransportParametersKnown>, _>()
-            .fire(());
+    if phases.with_peer_parameters(|fields| {
+        if fields.parameters.settle_received().is_none() {
+            return false;
+        }
+        *fields.limits = RecoveryPeerLimits::read::<P, Iu, Ia>(fields.parameters);
+        true
+    }) {
+        phases.notify_peer_parameters();
     }
-    {
-        let hlist_pat![clock, events] = needs.take::<Events<T, P>, _>();
-        if let Some(events) = events.active() {
-            let now = clock.now();
+    phases.with_events(|fields| {
+        if let Some(events) = fields.events.active() {
+            let now = fields.clock.now();
             if early.is_some() {
                 events.key_discarded(now, KeyChange::new(EncryptionLevel::ZeroRtt, Role::Client));
             }
@@ -159,31 +117,30 @@ where
             events.alpn_information(now, chosen.map(|name| name.name().as_ref()));
             events.connection_state(now, ConnectionState::HandshakeComplete);
         }
-    }
-    {
-        let hlist_pat![kept, state] = needs.take::<Keep<T, P>, _>();
-        kept.hold(exporter);
+    });
+    phases.with_completion(|fields| {
+        fields.exporter.hold(exporter);
         if early != Some(EarlyLayerFate::Kept) {
-            state.keep_selection(application_protocol.clone());
+            fields.handle.keep_selection(application_protocol.clone());
         }
-        state.handshake_completed(
+        fields.handle.handshake_completed(
             ClientHandshakeFacts {
                 identity,
                 application_protocol,
                 early_data,
             },
-            kept.exporter().cloned(),
+            fields.exporter.exporter().cloned(),
         );
-    }
+    });
     let request = match early {
         None => kind::ConnectionRequest::AddEstablished,
-        Some(EarlyLayerFate::Rejected) if !needs.take::<Record<T, P>, _>().is_written() => {
+        Some(EarlyLayerFate::Rejected)
+            if phases.with_close_record(|record| !record.is_written()) =>
+        {
             kind::ConnectionRequest::RebuildEstablished
         }
         Some(EarlyLayerFate::Kept | EarlyLayerFate::Rejected) => return Ok(false),
     };
-    needs
-        .take::<Establish<T, P>, _>()
-        .push(NodeRequest::new(KeyAddress::here(), request));
+    phases.with_requests(|requests| requests.push(NodeRequest::new(KeyAddress::here(), request)));
     Ok(true)
 }

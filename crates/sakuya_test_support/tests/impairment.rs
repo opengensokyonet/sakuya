@@ -39,7 +39,6 @@ use std::{
 };
 
 use bytes::Bytes;
-use frunk_core::{Coprod, hlist};
 use futures_util::StreamExt as _;
 use kasen_handshake::{
     cipher_suite::CipherSuite,
@@ -110,6 +109,7 @@ use sakuya_test_support::{
     verify::{TestRootsVerifier, test_roots_verifier},
 };
 use sakuya_var_int::VarInt;
+use sakuya_wire::parts::{List, Sum, list};
 use sakuya_wire_v1::connection_id::{
     ConnectionId, ConnectionIdLength, NonEmptyCid, StatelessResetToken,
 };
@@ -159,8 +159,8 @@ struct InMemory;
 type Link = MemoryLink<TokioClock>;
 
 impl EndpointChoices for InMemory {
-    type Links = Coprod![Link];
-    type Bindings = frunk_core::HList![sakuya_test_support::network::MemoryBinding<TokioClock>];
+    type Links = Sum![Link];
+    type Bindings = List![sakuya_test_support::network::MemoryBinding<TokioClock>];
     type Clock = TokioClock;
     type Crypto = RingBackend;
     type Random = AwsLcBackend;
@@ -226,7 +226,7 @@ type ServerChoices =
 type ClientChoices =
     ClientConnectionChoices<InMemory, Mine, ClientStarts, ClientTokens, ContinueOnRetry>;
 
-type Parts = frunk_core::HList![v1::Part];
+type Parts = List![v1::Part];
 
 type Server = AcceptingServer<
     Mine,
@@ -447,7 +447,7 @@ fn server_config(
             handshake: 4096,
         },
         thresholds(),
-        hlist![v1_config!(
+        list![v1_config!(
             ServerChoices,
             qlog,
             preferred.map(|addresses| PreferredAddress {
@@ -483,7 +483,7 @@ fn client_config(
             one_rtt: 16 * 1024 + 4,
         },
         thresholds(),
-        hlist![v1_config!(ClientChoices, qlog)],
+        list![v1_config!(ClientChoices, qlog)],
         ClientTokens::new(),
         ContinueOnRetry,
     )

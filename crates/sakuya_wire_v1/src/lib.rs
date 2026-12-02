@@ -76,6 +76,6 @@ pub mod transport_parameters;
 /// ([`FrameSetPart`](frame::set::FrameSetPart)): [`frame::FrameRun`], of the
 /// kinds [`frame::FrameType`].
 ///
-/// A frame set of version 1 alone is the list `HList![v1::Part]`.
+/// A frame set of version 1 alone is the list `List![v1::Part]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Part;

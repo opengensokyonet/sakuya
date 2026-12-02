@@ -1,56 +1,46 @@
 //! Advance the native server from a ClientHello parsed with its first flight.
 
-use frunk_core::{
-    hlist,
-    hlist::Selector,
-    hlist_pat,
-    indices::{Here, There},
-};
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
     driver::Driver,
-    need::{Ref, Requests},
     request::NodeRequest,
     structure::{KeyAddress, Share},
 };
+use nitori_hetero::{List, list::List0};
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority, ConnectionRequest},
     part::{ConnectionPart, DriverPartsOf},
     share::SoleLogicalPath,
     start::PartStart,
     v1::{
-        CloseCauseOf,
         advancing::server_driver::RunServerHandshake,
-        close::CloseReasonRecord,
-        crypto::send::CryptoSender,
         first_flight::{FirstFlightReadState, read_first_flight},
-        parameters::{LocalTransportParameters, PeerTransportParameters},
-        state_choices::CryptoSendBufferOf,
     },
 };
-use sakuya_wire_v1::transport_parameters::{
-    TransportParameterSlots, connection_id::InitialSourceConnectionId,
+use sakuya_wire::parts::{In, Next};
+use sakuya_wire_v1::transport_parameters::connection_id::InitialSourceConnectionId;
+
+use sakuya_test_support::legacy_handshake::{
+    ClientChoices as LegacyClientChoices, Parts as LegacyParts, client_connection,
 };
 
 use super::*;
 
-type ProtocolParts = HList![v1::Part, watch::Part];
+type ProtocolParts = sakuya_wire::parts::List![v1::Part, watch::Part];
 type Root = Connection<ServerChoices, ProtocolParts>;
 type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, ServerHelloChoices>;
 
 impl PartStart<ServerChoices, ProtocolParts> for watch::Part {}
 
-type Next2<I> = There<There<I>>;
-type Next4<I> = Next2<Next2<I>>;
-type Next8<I> = Next4<Next4<I>>;
-type MaxUdp = Next2<There<Here>>;
-type MaxAck = Next8<Next2<There<Here>>>;
-// Only v1 supplies parameters; the initial source CID is slot 15.
-type InitialSource = Next8<Next4<Next2<There<Here>>>>;
+// The 17 v1 slots start with a three-item segment followed by two
+// seven-item segments. The watch part contributes no parameters.
+type MaxUdp = Next<In<0>>;
+type MaxAck = Next<Next<In<1>>>;
+type InitialSource = Next<Next<In<5>>>;
 type ServerHello = RunServerHandshake<
     ServerChoices,
     ProtocolParts,
-    Here,
+    In<0>,
     InitialSource,
     common::TestNewTokenIssuer,
     MaxUdp,
@@ -59,13 +49,17 @@ type ServerHello = RunServerHandshake<
 
 impl<L> ConnectionPart<ServerChoices, ProtocolParts, L> for watch::Part {
     type Args = ();
-    type Shares = HList![Share<Root, HNil, HList![ServerHello]>];
+    type Shares = List![Share<Root, List0, List![ServerHello], List0>];
 }
 
 struct ServerHelloChoices;
-nitori_driver::composition!(
-    impl for ServerHelloChoices: Root, DriverParts, TestClock, ConnectionPriority
-);
+crate::native_composition::native_composition! {
+    mod views for ServerHelloChoices, ServerChoices, ProtocolParts, DriverParts;
+    protocol_empty [watch::Part];
+    shares [[crate::native_composition::empty_share]]
+    content_empty [sakuya_connection::part::DriverPart<watch::Part, ServerChoices, ProtocolParts>];
+    operations {}
+}
 
 #[test]
 fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
@@ -76,7 +70,7 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
     let client_id = cid(&CLIENT_CID);
     let server_id = cid(&SERVER_CID);
     let (client_routing, client_receiver) = Routing::new(&[client_dcid]);
-    let client_args = args::<ClientChoices, Parts>(
+    let client_args = args::<LegacyClientChoices, LegacyParts>(
         HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
         AddressValidation::Validated,
@@ -129,17 +123,17 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
     assert!(start.first_client_hello.is_some());
     let mut driver = Driver::<ServerHelloChoices>::new(
         TestClock,
-        hlist![start, ()],
-        hlist![args, (), ()],
+        nitori_hetero::list![start, ()],
+        nitori_hetero::list![args, (), ()],
         ConnectionPriority::Normal,
     );
 
     // Building the first logical path transfers the pre-read peer CID
     // into the root before the server validates its transport parameters.
     driver
-        .operate::<Root, HList![Requests<NodeRequest<Root, Root>>], _, _, _>(
+        .operate(
             &KeyAddress::here(),
-            |hlist_pat![requests]| {
+            |views::RootView { requests, .. }| {
                 requests.push(NodeRequest::new(
                     KeyAddress::here(),
                     ConnectionRequest::AddLogicalPath(SoleLogicalPath),
@@ -149,30 +143,22 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         .unwrap()
         .unwrap();
 
-    type Needs = HList![
-        Ref<CryptoSender<CryptoSendBufferOf<ServerChoices>>>,
-        Ref<LocalTransportParameters<v1::Part>>,
-        Ref<PeerTransportParameters<TransportParameterSlots<ProtocolParts>>>,
-        Ref<CloseReasonRecord<CloseCauseOf<ServerChoices, ProtocolParts>>>,
-        Ref<v1::keys::HandshakeKeys<RingBackend>>,
-        Ref<v1::keys::ZeroRttReceiving<RingBackend, Duration>>,
-    ];
     let observe = |driver: &mut Driver<ServerHelloChoices>| {
         driver
-            .operate::<Root, Needs, _, _, _>(
+            .operate(
                 &KeyAddress::here(),
-                |hlist_pat![sender, local, peer, closed, keys, early]| {
+                |views::RootView { crypto_sender: sender, local_transport_parameters: local, peer_transport_parameters: peer, close_reason: closed, handshake_keys: keys, own_zero_rtt_keys: early, .. }| {
                     assert!(!closed.is_written(), "server closed: {:?}", closed.reason());
                     let local_id = local
                         .sent()
                         .and_then(|slots| {
-                            *Selector::<Option<InitialSourceConnectionId>, _>::get(slots)
+                            *sakuya_wire::parts::Lookup::<Option<InitialSourceConnectionId>, _>::get(slots)
                         })
                         .map(InitialSourceConnectionId::get);
                     let peer_id = peer
                         .known()
                         .and_then(|slots| {
-                            *Selector::<Option<InitialSourceConnectionId>, _>::get(slots)
+                            *sakuya_wire::parts::Lookup::<Option<InitialSourceConnectionId>, _>::get(slots)
                         })
                         .map(InitialSourceConnectionId::get);
                     (
@@ -200,19 +186,16 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
     );
     type Layer = sakuya_connection::kind::Established<ServerChoices, ProtocolParts>;
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
-    assert_eq!(
-        driver.operate::<Layer, HNil, _, _, _>(&layer, |_| ()),
-        Ok(Some(()))
-    );
+    assert_eq!(driver.operate(&layer, |_| ()), Ok(Some(())));
     assert!(task.poll(&mut driver).is_pending());
-    type ServerFinished = HList![
-        Ref<CryptoSender<CryptoSendBufferOf<ServerChoices>>>,
-        Ref<v1::keys::OneRttKeys<RingBackend, Duration>>,
-    ];
     driver
-        .operate::<Root, ServerFinished, _, _, _>(
+        .operate(
             &KeyAddress::here(),
-            |hlist_pat![sender, keys]| {
+            |views::RootView {
+                 crypto_sender: sender,
+                 keys,
+                 ..
+             }| {
                 assert!(sender.has_unsent(CryptoLevel::Handshake));
                 assert!(keys.send().is_some());
                 assert!(keys.receive().is_none());
