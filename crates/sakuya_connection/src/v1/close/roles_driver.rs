@@ -179,92 +179,6 @@ macro_rules! __v1_close_operations {
     ) => {
         $($callback)+! {
             $($state)* => [
-                scoped [ReadCloseDeadline] [$crate::clock::InstantOf<$choices>]
-                    on [$crate::kind::Connection<$choices, $parts>] {
-                    |root, _at, context| {
-                        let root = root.into_parts();
-                        use ::nitori_driver::{driver::{child_storage_ref, root_context}};
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        type Over = $crate::kind::LinkPath<$choices, $parts>;
-                        type Recovery = $crate::kind::Recovery<$choices, $parts>;
-                        let rtts = child_storage_ref::<Root, Path, _, _>(&root).iter()
-                            .flat_map(|(_, path)| child_storage_ref::<Path, Over, _, _>(path).iter())
-                            .filter_map(|(_, link)| child_storage_ref::<Over, Recovery, _, _>(link).as_ref())
-                            .map(|recovery| $crate::v1::close::roles_driver::close_rtt_estimate::<
-                                $crate::clock::InstantOf<$choices>, _
-                            >(&recovery.data.rtt));
-                        let clock = root_context::<$q>(context).clock;
-                        Some($crate::v1::close::roles_driver::close_deadline::<$choices>(
-                            &root.data.idle_timeout,
-                            &root.data.recovery_peer_limits,
-                            &root.data.recovery_thresholds,
-                            rtts, clock,
-                        ))
-                    }
-                }
-                scoped [ClosingPathKeys] [Vec<$crate::v1::close::roles_driver::ClosingLinkKey<
-                    $crate::share::PathKey<$parts>,
-                    $crate::clock::LinkIdOf<$choices>,
-                >>] on [$crate::kind::Connection<$choices, $parts>] {
-                    |root, _at, _context| {
-                        use ::nitori_driver::driver::child_storage_ref;
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        type Over = $crate::kind::LinkPath<$choices, $parts>;
-                        Some(child_storage_ref::<Root, Path, _, _>(&root).iter()
-                            .flat_map(|(path_key, path)| child_storage_ref::<Path, Over, _, _>(path).iter()
-                                .map(move |(link, _)| $crate::v1::close::roles_driver::ClosingLinkKey {
-                                    path: path_key.clone(), link: link.clone(),
-                                }))
-                            .collect())
-                    }
-                }
-                scoped [ChangeClosingLinkRole] [&'a mut $crate::role::LinkPathRole<
-                    $crate::clock::InstantOf<$choices>
-                >] on [$crate::kind::LinkPath<$choices, $parts>] {
-                    |root, at, context| {
-                        use ::nitori_driver::driver::OperationView;
-                        type Over = $crate::kind::LinkPath<$choices, $parts>;
-                        Some(<$q as OperationView<Over>>::view(root, at, context)?.role)
-                    }
-                }
-                scoped [ClosingRootRequests] [::nitori_driver::need::RequestBox<'a,
-                    ::nitori_driver::request::NodeRequest<
-                        $crate::kind::Connection<$choices, $parts>,
-                        $crate::kind::Connection<$choices, $parts>
-                    >
-                >] on [$crate::kind::Connection<$choices, $parts>] {
-                    |_root, _at, context| {
-                        Some(::nitori_driver::driver::root_context::<$q>(context).requests)
-                    }
-                }
-                scoped [ClosingPathRequests] [::nitori_driver::need::RequestBox<'a,
-                    ::nitori_driver::request::NodeRequest<
-                        $crate::kind::Connection<$choices, $parts>,
-                        $crate::kind::LogicalPath<$choices, $parts>
-                    >
-                >] on [$crate::kind::Connection<$choices, $parts>] {
-                    |_root, _at, context| {
-                        use ::nitori_driver::driver::{kind_operation_context, operation_context};
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        let context = operation_context::<$q>(context);
-                        Some(kind_operation_context::<$q, Path, _>(&context).requests)
-                    }
-                }
-                scoped [ClosingRecoveryRequests] [::nitori_driver::need::RequestBox<'a,
-                    ::nitori_driver::request::NodeRequest<
-                        $crate::kind::Connection<$choices, $parts>,
-                        $crate::kind::LinkPath<$choices, $parts>
-                    >
-                >] on [$crate::kind::Connection<$choices, $parts>] {
-                    |_root, _at, context| {
-                        use ::nitori_driver::driver::{kind_operation_context, operation_context};
-                        type Over = $crate::kind::LinkPath<$choices, $parts>;
-                        let context = operation_context::<$q>(context);
-                        Some(kind_operation_context::<$q, Over, _>(&context).requests)
-                    }
-                }
                 scoped apply_application_close [ApplyApplicationClose] [ApplicationCloseLoan<'a>]
                     on [$crate::kind::Connection<$choices, $parts>] {
                     phases { request => [ApplicationCloseRequest], closing => [ClosingBatch] }
@@ -277,7 +191,7 @@ macro_rules! __v1_close_operations {
                         disposition => [ReadCloseDisposition],
                         deadline => [ReadCloseDeadline],
                         paths => [ClosingPathKeys],
-                        root_requests => [ClosingRootRequests],
+                        root_requests => [HandshakeRequests],
                         path_requests => [ClosingPathRequests],
                         recovery_requests => [ClosingRecoveryRequests],
                     }
@@ -292,6 +206,20 @@ macro_rules! __v1_close_operations {
 #[macro_export]
 macro_rules! __v1_bind_close_operations {
     ($q:ty, $choices:ty, $parts:ty, $role_changed:ty) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            ReadCloseDeadline on Root: [List![
+                Ref<IdleTimeout<InstantOf<Choices>>>, Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
+                Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>>,
+                Clock<ClockOf<Q>>,
+            ]];
+            ClosingPathKeys on Root: [Under<HandshakeConfirmation, List![
+                Ref<LinkPathRole<InstantOf<Choices>>>, OwnKey<LinkIdOf<Choices>>,
+                OwnAddress<KeyAddress<Root, Link>>,
+            ]>];
+            ChangeClosingLinkRole on Link: [Mut<LinkPathRole<InstantOf<Choices>>>];
+            ClosingPathRequests on Root: [Requests<NodeRequest<Root, Path>>];
+            ClosingRecoveryRequests on Root: [Requests<NodeRequest<Root, Link>>];
+        }
         // Closing borrows a live root and enumerates paths within the same
         // batch. Requests only change the tree once the batch returns.
         impl $crate::v1::close::roles_driver::CloseDisposition<$choices, $parts>
@@ -342,12 +270,14 @@ macro_rules! __v1_bind_close_operations {
                 disposition: $crate::v1::close::roles_driver::Disposition,
             ) {
                 use ::nitori_driver::{
-                    driver::ScopedOperation, request::NodeRequest, structure::KeyAddress,
+                    driver::{ScopedOperation, child_key_step}, nitori_hetero::list_pat,
+                    request::NodeRequest, structure::KeyAddress,
                 };
                 use $crate::{
                     kind::{ConnectionRequest, LinkPathRequest, LogicalPathRequest},
                     v1::close::roles_driver::{
                         ClosingLinkAction, ClosingLinkKey, Disposition, apply_link_role,
+                        close_deadline, close_rtt_estimate,
                     },
                 };
                 type Root = $crate::kind::Connection<$choices, $parts>;
@@ -357,10 +287,22 @@ macro_rules! __v1_bind_close_operations {
                     <Self as $crate::v1::close::roles_driver::CloseDisposition<$choices, $parts>>::end_connection(self);
                     return;
                 };
-                let end = self
-                    .deadline(|deadline| deadline);
-                let paths = self
-                    .paths(|paths| paths);
+                let end = self.deadline(|list_pat![idle, peer, thresholds, rtts, clock]| {
+                    close_deadline::<$choices>(
+                        idle, peer, thresholds,
+                        rtts.iter().map(|(_, rtt)| close_rtt_estimate::<
+                            $crate::clock::InstantOf<$choices>, _
+                        >(rtt)),
+                        clock,
+                    )
+                });
+                let paths: Vec<_> = self.paths(|paths| {
+                    paths.iter().map(|(_, list_pat![_, link, address])| {
+                        let path = child_key_step::<Root, Path, _>(address.route())
+                            .expect("a link path is below a logical path").key.clone();
+                        ClosingLinkKey { path, link: link.clone() }
+                    }).collect()
+                });
                 let mut keep = false;
                 for ClosingLinkKey { path, link } in paths {
                     let on = KeyAddress::<Root, Root>::below::<Path, _, _>(

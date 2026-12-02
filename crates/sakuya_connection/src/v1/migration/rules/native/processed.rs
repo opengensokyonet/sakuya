@@ -70,16 +70,20 @@ pub trait ApplyProcessedPacket<T: Choices, P: LogicalPathKeys + PartStarts<T, P>
             &LocalConnectionIdUsedByPeer,
         ) -> R,
     ) -> Option<R>;
-    fn recovery_paths(&mut self) -> RecoveryPaths<'_, T, P>;
-    fn migration(&mut self) -> &mut ConnectionMigrationOf<T>;
+    fn with_recovery_paths<R>(&mut self, read: impl FnOnce(RecoveryPaths<'_, T, P>) -> R) -> R;
+    fn with_migration<R>(&mut self, run: impl FnOnce(&mut ConnectionMigrationOf<T>) -> R) -> R;
     /// The current logical path's link keys in child storage order.
     fn link_keys(&mut self) -> Vec<LinkIdOf<T>>;
-    fn member(&mut self, link: &LinkIdOf<T>) -> Option<MigrationMember<'_, T>>;
+    fn with_member<R>(
+        &mut self,
+        link: &LinkIdOf<T>,
+        run: impl FnOnce(MigrationMember<'_, T>) -> R,
+    ) -> Option<R>;
     fn role_changed(&mut self, link: &LinkIdOf<T>);
     fn challenge_changed(&mut self, link: &LinkIdOf<T>);
     /// Apply the ID to the issuer, fire the deadline point, then fire the local ID point if changed.
     fn record_used_id(&mut self, id: &ConnectionId, over: &LinkIdOf<T>);
-    fn requests(&mut self) -> MigrationRequests<'_, T, P>;
+    fn with_requests<R>(&mut self, run: impl FnOnce(MigrationRequests<'_, T, P>) -> R) -> R;
 }
 
 /// Apply the new peer destination ID and any migration after a packet
@@ -109,21 +113,23 @@ where
     }) else {
         return false;
     };
-    if moves && on_active {
-        let migration = phases.migration();
-        if migration.failed_active().is_none() && migration.take_may_await() {
-            for key in phases.link_keys() {
-                if let Some(path) = phases.member(&key) {
-                    let _ = path.migration.take_awaiting();
-                }
-            }
+    if moves
+        && on_active
+        && phases.with_migration(|migration| {
+            migration.failed_active().is_none() && migration.take_may_await()
+        })
+    {
+        for key in phases.link_keys() {
+            phases.with_member(&key, |path| {
+                let _ = path.migration.take_awaiting();
+            });
         }
     }
     if quick {
         return false;
     }
 
-    let (mut paths, granularity) = gather::<T, P>(phases.recovery_paths());
+    let (mut paths, granularity) = phases.with_recovery_paths(gather::<T, P>);
     let Some(arrival) = paths.iter().position(|path| path.link == *link) else {
         return false;
     };
@@ -135,9 +141,7 @@ where
             .used
             .or_else(|| active.and_then(|index| paths[index].used));
         paths[arrival].used = Some(destination);
-        if let Some(path) = phases.member(link) {
-            path.used.set(destination);
-        }
+        phases.with_member(link, |path| path.used.set(destination));
         if previous != Some(destination) {
             phases.record_used_id(&destination, link);
         }
@@ -146,8 +150,7 @@ where
     let switched_id = !zero && active.is_none_or(|index| paths[index].used != paths[arrival].used);
     let here = paths[arrival].state();
     let there = active.map(|index| paths[index].state());
-    let (step, effects) = {
-        let migration = phases.migration();
+    let (step, effects) = phases.with_migration(|migration| {
         let step = migration.on_processed(
             &here,
             paths[arrival].awaits,
@@ -169,22 +172,26 @@ where
             granularity,
         };
         (step, effects)
-    };
+    });
     let switch = match step {
         MigrationStep::Stay => return false,
         MigrationStep::Await(recovery) => {
             let mut recovery = Some(recovery);
             for over in phases.link_keys() {
-                let Some(path) = phases.member(&over) else {
-                    continue;
-                };
-                if &over == link
-                    && let Some(recovery) = recovery.take()
-                {
-                    path.migration.await_validation(recovery);
-                }
-                if effects.challenge && (&over == link || effects.active.as_ref() == Some(&over)) {
-                    let _ = path.validation.challenge_due();
+                let challenge = phases.with_member(&over, |path| {
+                    if &over == link
+                        && let Some(recovery) = recovery.take()
+                    {
+                        path.migration.await_validation(recovery);
+                    }
+                    let challenge = effects.challenge
+                        && (&over == link || effects.active.as_ref() == Some(&over));
+                    if challenge {
+                        let _ = path.validation.challenge_due();
+                    }
+                    challenge
+                });
+                if challenge == Some(true) {
                     phases.challenge_changed(&over);
                 }
             }
@@ -241,20 +248,19 @@ where
                 .and_then(|(key, role)| (key == over).then_some(*role))
         };
         let Some(role) = role else { continue };
-        let Some(path) = phases.member(over) else {
-            continue;
-        };
-        *path.role = role;
-        path.migration.entered_role(now);
-        if over == &to {
-            until = path
-                .validation
-                .abandon_at()
-                .and_then(|at| at.checked_add(effects.granularity));
-        }
-        if effects.challenge {
-            let _ = path.validation.challenge_due();
-        }
+        phases.with_member(over, |path| {
+            *path.role = role;
+            path.migration.entered_role(now);
+            if over == &to {
+                until = path
+                    .validation
+                    .abandon_at()
+                    .and_then(|at| at.checked_add(effects.granularity));
+            }
+            if effects.challenge {
+                let _ = path.validation.challenge_due();
+            }
+        });
     }
     for over in &keys {
         if over == &to || from.as_ref().is_some_and(|(key, _)| key == over) {
@@ -266,41 +272,42 @@ where
     }
     if let (Some((from, LinkPathRole::Settling(_))), Some(until)) = (&from, until)
         && effects.fallback.as_ref() == Some(from)
-        && phases
-            .member(from)
-            .is_some_and(|path| hold_fallback(path.role, until).is_some())
+        && phases.with_member(from, |path| hold_fallback(path.role, until).is_some()) == Some(true)
     {
         phases.role_changed(from);
     }
 
-    let MigrationRequests {
-        path,
-        requests,
-        links,
-    } = phases.requests();
-    match (layer, from) {
-        (SwitchLayer::Keep, _) => false,
-        (SwitchLayer::Move, Some((from, _))) => {
-            let at = KeyAddress::<Root<T, P>, Root<T, P>>::child::<LogicalPath<T, P>, _>(path);
-            requests.push(NodeRequest::new(
-                at,
-                LogicalPathRequest::MoveRecovery { from, to },
-            ));
-            true
-        }
-        (SwitchLayer::Move, None) => {
-            unreachable!("a recovery layer moves from the former active link")
-        }
-        (SwitchLayer::New { initial_rtt }, _) => {
-            let at = KeyAddress::<Root<T, P>, Root<T, P>>::below::<LogicalPath<T, P>, _, _>(
-                path,
-                KeyAddress::<LogicalPath<T, P>, LogicalPath<T, P>>::child::<LinkPath<T, P>, _>(to),
-            );
-            links.push(NodeRequest::new(
-                at,
-                LinkPathRequest::AddRecovery(RecoveryStart { initial_rtt }),
-            ));
-            true
-        }
-    }
+    phases.with_requests(
+        |MigrationRequests {
+             path,
+             requests,
+             links,
+         }| match (layer, from) {
+            (SwitchLayer::Keep, _) => false,
+            (SwitchLayer::Move, Some((from, _))) => {
+                let at = KeyAddress::<Root<T, P>, Root<T, P>>::child::<LogicalPath<T, P>, _>(path);
+                requests.push(NodeRequest::new(
+                    at,
+                    LogicalPathRequest::MoveRecovery { from, to },
+                ));
+                true
+            }
+            (SwitchLayer::Move, None) => {
+                unreachable!("a recovery layer moves from the former active link")
+            }
+            (SwitchLayer::New { initial_rtt }, _) => {
+                let at = KeyAddress::<Root<T, P>, Root<T, P>>::below::<LogicalPath<T, P>, _, _>(
+                    path,
+                    KeyAddress::<LogicalPath<T, P>, LogicalPath<T, P>>::child::<LinkPath<T, P>, _>(
+                        to,
+                    ),
+                );
+                links.push(NodeRequest::new(
+                    at,
+                    LinkPathRequest::AddRecovery(RecoveryStart { initial_rtt }),
+                ));
+                true
+            }
+        },
+    )
 }

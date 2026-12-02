@@ -9,6 +9,7 @@ macro_rules! reset_bindings {
         sakuya_connection::__v1_bind_closing_paths!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_preferred_address!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_link_end!(DriverChoices, $choices, $parts);
+        sakuya_connection::__v1_bind_link_ceiling!(DriverChoices, $choices, $parts, WatchCeiling, WatchCeilingLoan);
         sakuya_connection::__v1_bind_closing_reactions!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_planner_notices!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_planner_role!(DriverChoices, $choices, $parts);
@@ -63,7 +64,7 @@ macro_rules! reset_bindings {
             pmtu_concluded[FirePmtuConcluded]
         );
         sakuya_connection::__v1_receive_close_phase!(DriverChoices, $choices, $parts, ClosingBatch);
-        sakuya_connection::__v1_bind_receive_root_reactions!(DriverChoices, $choices, $parts; generation_changed [FireOneRttGenerationChanged], initial_discarded [FireInitialKeysDiscarded], retry_received [FireRetryReceived]);
+        sakuya_connection::__v1_bind_receive_root_reactions!(DriverChoices, $choices, $parts; generation_changed [FireOneRttGenerationChanged], initial_discarded [FireInitialKeysDiscarded]);
         sakuya_connection::__v1_bind_receive_migration!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_receive_retry_recovery!(
             DriverChoices,
@@ -193,7 +194,7 @@ macro_rules! reset_bindings {
             server_zero_rtt,
             FireZeroRttKeysDiscarded
         );
-        sakuya_connection::__v1_bind_seal_close!($choices, $parts);
+        sakuya_connection::__v1_bind_seal_close!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_root_crypto_contents!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_connection_id_receive_operations!($choices, $parts);
         sakuya_connection::__v1_bind_link_connection_id_operations!(DriverChoices, $choices, $parts);

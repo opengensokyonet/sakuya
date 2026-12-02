@@ -199,123 +199,6 @@ pub fn hold_receive_candidate<T: Choices>(
     queue.hold(HeldInput::Candidate(candidate));
 }
 
-/// The independent loans used by the logical path's receive queue.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_receive_queue {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)) => {
-        /// The children of the receive call's selected logical path.
-        pub struct ReceiveLinkRoles<'a> {
-            links: ::nitori_driver::structure::ChildRef<
-                'a,
-                <::nitori_driver::structure::SlotVec<
-                    $crate::clock::LinkIdOf<$choices>,
-                    $crate::kind::LinkPath<$choices, $parts>,
-                > as ::nitori_driver::structure::ChildEntry>::Storage,
-                $crate::kind::LinkPath<$choices, $parts>,
-                ::nitori_driver::call::PartsOf<$q>,
-            >,
-        }
-
-        impl ReceiveLinkRoles<'_> {
-            /// Read the current role of the matching link, if its path is built.
-            pub fn matching(
-                &self,
-                over: &$crate::clock::LinkIdOf<$choices>,
-            ) -> Option<$crate::role::LinkPathRole<$crate::clock::InstantOf<$choices>>> {
-
-                Some(self.links.get(self.links.find(over)?)?.data.role)
-            }
-        }
-
-        $($callback)+! { $($state)* => [
-            scoped [ReadReceiveReset] [$crate::v1::input::driver::ResetSignal<'a>]
-                on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, _context| {
-                    let root = root.into_parts();
-                    use ::nitori_driver::driver::child_key_step;
-                    type Root = $crate::kind::Connection<$choices, $parts>;
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let key = child_key_step::<Root, Path, _>(at.route())?.key;
-                    let ::nitori_driver::nitori_hetero::list_pat![_, _, paths] = root.children.into_read();
-                    let path = paths.get(paths.find(key)?)?;
-                    Some($crate::v1::input::driver::ResetSignal { signal: &path.data.reset_signal })
-                }
-            }
-            scoped [HasReceiveResetPaths] [bool] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, _at, _context| {
-                    use ::nitori_driver::driver::child_storage_ref;
-                    type Root = $crate::kind::Connection<$choices, $parts>;
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    type Link = $crate::kind::LinkPath<$choices, $parts>;
-                    Some(child_storage_ref::<Root, Path, _, _>(&root).iter().any(|(_, path)| {
-                        child_storage_ref::<Path, Link, _, _>(path)
-                            .iter().any(|(_, link)| {
-                                !matches!(link.data.role, $crate::role::LinkPathRole::Draining(_))
-                            })
-                    }))
-                }
-            }
-            scoped [BorrowReceiveQueue] [&'a mut $crate::v1::input::driver::PathInput<$choices>]
-                on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(view.path_input)
-                }
-            }
-            scoped [PollReceiveQueue] [::nitori_driver::need::View<'a,
-                $crate::v1::input::driver::PollPathInput<$choices, $parts>,
-                ::nitori_driver::need::EmptyPos,
-            >] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(::nitori_driver::nitori_hetero::list![
-                        view.path_input,
-                        &*view.parent.initial_keys,
-                        &*view.parent.handshake_keys,
-                        &*view.parent.keys,
-                        &*view.parent.own_zero_rtt_keys,
-                        view.parent.events,
-                    ])
-                }
-            }
-            scoped [JudgeReceiveQueueCandidate] [::nitori_driver::need::View<'a,
-                $crate::v1::input::driver::JudgeCandidateNeeds<$choices>,
-                ::nitori_driver::need::EmptyPos,
-            >] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(::nitori_driver::nitori_hetero::list![
-                        &*view.parent.peer_handshake_connection_id,
-                        &*view.parent.keys,
-                        &*view.key_phase_numbers,
-                        &*view.receive_journals,
-                    ])
-                }
-            }
-            scoped [ReadReceiveLinkRole] [ReceiveLinkRoles<'a>]
-                on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, _context| {
-                    let root = root.into_parts();
-                    use ::nitori_driver::driver::{child_key_step, child_storage_ref};
-                    type Root = $crate::kind::Connection<$choices, $parts>;
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    type Link = $crate::kind::LinkPath<$choices, $parts>;
-                    let key = child_key_step::<Root, Path, _>(at.route())?.key;
-                    let ::nitori_driver::nitori_hetero::list_pat![_, _, paths] = root.children.into_read();
-                    let path = paths.get(paths.find(key)?)?;
-                    Some(ReceiveLinkRoles {
-                        links: child_storage_ref::<Path, Link, _, _>(path),
-                    })
-                }
-            }
-        ] }
-    };
-}
-
 /// Select the connection's closing phases from a declared logical-path batch.
 #[doc(hidden)]
 #[macro_export]
@@ -375,11 +258,34 @@ macro_rules! __v1_receive_close_phase {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_receive_queue {
-    ($loan:ty, $choices:ty, $parts:ty) => {
+    ($loan:ty, $q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            ReadReceiveReset on Path: [Ref<PathResetSignal>];
+            HasReceiveResetPaths on Path: [Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<Choices>>>>];
+            BorrowReceiveQueue on Path: [Mut<LogicalPathInput<Transport, Receiver>>];
+            PollReceiveQueue on Path: [List![
+                Mut<LogicalPathInput<Transport, Receiver>>, Ref<InitialKeys<Crypto>>, Ref<HandshakeKeys<Crypto>>,
+                Ref<OneRttKeys<Crypto, InstantOf<Choices>>>, Ref<OwnZeroRttKeysOf<Choices>>,
+                Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
+            ]];
+            JudgeReceiveQueueCandidate on Path: [List![
+                Ref<PeerHandshakeConnectionId>, Ref<OneRttKeys<Crypto, InstantOf<Choices>>>,
+                Ref<KeyPhaseNumbers>, Ref<PathReceiveJournals<InstantOf<Choices>>>,
+            ]];
+            ReadReceiveLinkRole on Path: [Under<KeyPhaseNumbers, Ref<LinkPathRole<InstantOf<Choices>>>>];
+            ReadReceiveClosed on Path: [Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>];
+            BorrowReceiveEvents on Path: [Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>];
+            ReadReceivePathKey on Path: [OwnKey<PathKey<Protocol>>];
+            ReadReceiveClock on Path: [Clock<ClockOf<Q>>];
+            BorrowReceiveIdle on Path: [Mut<IdleTimeout<InstantOf<Choices>>>];
+        }
         impl $crate::v1::input::driver::ReceiveQueuePhases<$choices> for $loan {
             fn reset_received(&mut self, waker: &::core::task::Waker) -> bool {
-                self.reset_signal(|reset| reset.received(waker))
-                    && self.reset_has_paths(|live| live)
+                self.reset_signal(|signal| {
+                    $crate::v1::input::driver::ResetSignal { signal }.received(waker)
+                }) && self.reset_has_paths(|links| {
+                    links.iter().any(|(_, role)| !matches!(**role, $crate::role::LinkPathRole::Draining(_)))
+                })
             }
 
             fn drain_for_reset(&mut self) {
@@ -430,7 +336,7 @@ macro_rules! __v1_bind_receive_queue {
 
         impl $crate::v1::input::driver::ReceiveOutcomePhases<$choices, $parts> for $loan {
             fn receive_is_closing(&mut self) -> bool {
-                self.close_written(|written| written)
+                self.close_written(|record| record.is_written())
             }
 
             fn report_drop(

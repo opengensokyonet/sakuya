@@ -9,16 +9,16 @@ use core::{
 
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
-    call::{CallFamily, CallKind, Composition, Declared, LoanHost, LoanNeeds},
+    call::{CallFamily, CallKind, ClockOf, Composition, Declared, LoanHost, LoanNeeds},
     component::{ArgsOf, Build, Component, PartList},
     driver::{ScopedNeed, ScopedOperation},
     id::Numbered,
-    need::{LentClock, Mut, OwnKey, Pos, RequestBox, View},
+    need::{Clock, Members, Mut, OwnKey, Pos, Ref, Requests, Under, View},
     react::{NodeStarted, Reaction},
     request::NodeRequest,
     structure::KeyAddress,
 };
-use nitori_hetero::list::List0;
+use nitori_hetero::list::{List0, list_pat};
 use sakuya_link::Link;
 use sakuya_wire::parts::{List, Lookup};
 
@@ -39,6 +39,7 @@ use crate::{
         confirmation::HandshakeConfirmation,
         connection_ids::{ConnectionIdsOf, ResetTokenRegistrarOf},
         events::{ConnectionEventSink, ConnectionEvents},
+        key_phase::KeyPhaseNumbers,
         link::LinkClone,
         link_connector::{LinkConnector, OwnLinkConnector},
         migration::{
@@ -170,92 +171,104 @@ type Own<T> = <<T as V1Choices>::Side as Side>::Own;
 #[doc(hidden)]
 pub struct PreferredAddressPlan<T, P>(PhantomData<fn() -> (T, P)>);
 
-/// Tree fields used by one step of preferred-address migration.
-#[doc(hidden)]
-pub struct PreferredAddressLoan<'a, T, P>
-where
-    T: Choices<Clock: 'static>,
-    P: ConnectionErrorsOf
-        + LogicalPathKeys
-        + PartStarts<T, P>
-        + ParametersOf<TransportParameterSpace>
-        + 'static,
-{
-    pub closing: &'a CloseReasonRecord<CloseCauseOf<T, P>>,
-    pub state: &'a mut Migration<T>,
-    pub confirmed: &'a HandshakeConfirmation,
-    pub ids: &'a ConnectionIdsOf<T>,
-    pub peer: &'a PeerTransportParameters<TransportParameterSlots<P>>,
-    pub own: &'a Own<T>,
-    pub migration: &'a mut ConnectionMigrationOf<T>,
-    pub active_link: Option<&'a LinkClone<T::Link>>,
-    pub link_ids: Vec<&'a LinkIdOf<T>>,
-    pub path: PathKey<P>,
-    pub clock: &'a LentClock<T::Clock>,
-    pub events: &'a mut ConnectionEventSink<EventsOf<T, P>>,
-    pub requests: RequestBox<'a, NodeRequest<Root<T, P>, Root<T, P>>>,
-}
-
-/// Binds preferred-address migration to a connection composition's named fields.
+/// Binds the needs of preferred-address operations to the connection tree.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_preferred_address {
-    ($composition:ty, $choices:ty, $parts:ty) => {
-        impl
-            ::nitori_driver::driver::ScopedOperation<
-                $composition,
-                $crate::kind::LogicalPath<$choices, $parts>,
-            > for $crate::v1::PreferredAddressPlan<$choices, $parts>
-        {
-            type View<'a> = $crate::v1::PreferredAddressLoan<'a, $choices, $parts>;
+    ($q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_preferred_address!(@tree $q, $choices, $parts;
+            [$crate::v1::PreferredAddressPlan<Choices, Protocol>] on Path: [List![
+                Mut<PreferredAddressMigration<LinkIdOf<Choices>>>,
+                Mut<ConnectionMigrationOf<Choices>>,
+                Ref<ConnectionIdsOf<Choices>>,
+                Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
+                Ref<HandshakeConfirmation>,
+                Ref<PeerTransportParameters<TransportParameterSlots<Protocol>>>,
+                Ref<Own>,
+                Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
+                Clock<ClockOf<Q>>,
+                Requests<NodeRequest<Root, Root>>,
+                OwnKey<PathKey<Protocol>>,
+                Under<KeyPhaseNumbers, List![OwnKey<LinkIdOf<Choices>>, Ref<LinkPathRole<InstantOf<Choices>>>]>,
+                Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<Choices>>, Ref<LinkClone<Transport>>]>
+            ]];
+        );
+    };
+    (@tree $q:ty, $choices:ty, $parts:ty; $([$($plan:tt)*] on $kind:ident: [$($needs:tt)*];)+) => {
+        #[allow(dead_code, unused_imports, reason = "each loan uses its own fields")]
+        const _: () = {
+            use ::nitori_driver::{
+                call::ClockOf,
+                need::{Clock, EachChild, Mut, OwnKey, Ref, Requests, Under},
+                nitori_hetero::List,
+                request::NodeRequest,
+            };
+            use ::sakuya_wire_v1::transport_parameters::TransportParameterSlots;
+            use $crate::{
+                clock::{ConnectionChoices, InstantOf, LinkIdOf},
+                role::LinkPathRole,
+                share::PathKey,
+                v1::{
+                    CloseCauseOf, EventsOf, Part, Side,
+                    close::CloseReasonRecord,
+                    common_choices::V1Choices,
+                    confirmation::HandshakeConfirmation,
+                    connection_ids::ConnectionIdsOf,
+                    events::ConnectionEventSink,
+                    key_phase::KeyPhaseNumbers,
+                    link::LinkClone,
+                    migration::rules::ConnectionMigrationOf,
+                    operations::PreferredAddressMigration,
+                    parameters::PeerTransportParameters,
+                },
+            };
 
-            fn lend<R>(
-                root: ::nitori_driver::call::RootMut<'_, $composition>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$composition>,
-                    $crate::kind::LogicalPath<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$composition>,
-                f: impl for<'a> FnOnce(Self::View<'a>) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::driver::{
-                    child_key_step, kind_operation_context, operation_context,
-                };
+            type Q = $q;
+            type Choices = $choices;
+            type Protocol = $parts;
+            type Root = $crate::kind::Connection<Choices, Protocol>;
+            type Entry = $crate::kind::LinkEntry<Choices, Protocol>;
+            type Path = $crate::kind::LogicalPath<Choices, Protocol>;
+            type LinkPath = $crate::kind::LinkPath<Choices, Protocol>;
+            type Owner = $crate::part::DriverPart<Part, Choices, Protocol>;
+            type Own = <<Choices as V1Choices>::Side as Side>::Own;
+            type Transport = <Choices as ConnectionChoices>::Link;
 
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-
-                let root = root.into_parts();
-                let key = child_key_step::<Root, Path, _>(at.route())?.key;
-                let ::nitori_driver::nitori_hetero::list_pat![_, entries, paths] =
-                    root.children.into_mut();
-                let path = paths.get_key_mut(key)?;
-                let ::nitori_driver::nitori_hetero::list_pat![links] = path.children.into_read();
-                let active_link = links
-                    .iter()
-                    .find(|(_, link)| link.data.role == $crate::role::LinkPathRole::Active)
-                    .and_then(|(id, _)| entries.find(id))
-                    .and_then(|entry| entries.get(entry))
-                    .map(|entry| &entry.data.link_clone);
-                let context = operation_context::<$composition>(context);
-                let root_context = kind_operation_context::<$composition, Root, _>(&context);
-                Some(f($crate::v1::PreferredAddressLoan {
-                    closing: &root.data.close_reason,
-                    state: &mut path.data.preferred_address_migration,
-                    confirmed: &root.data.handshake_confirmation,
-                    ids: &path.data.connection_ids,
-                    peer: &root.data.peer_transport_parameters,
-                    own: &root.data.side_state,
-                    migration: &mut path.data.migration,
-                    active_link,
-                    link_ids: links.iter().map(|(id, _)| id).collect(),
-                    path: key.clone(),
-                    clock: root_context.clock,
-                    events: &mut root.data.events,
-                    requests: root_context.requests,
-                }))
-            }
-        }
+            $(
+                ::nitori_driver::__migration_lend! {
+                    tree {
+                        [$($plan)*] on [$kind] needs [$($needs)*];
+                        layout {
+                            impl for Q: Root, ClockOf<Q>, $crate::kind::ConnectionPriority;
+                            parts [Owner];
+                            views {
+                                RootView for Root;
+                                EntryView for Entry under Root key LinkIdOf<Choices>;
+                                PathView for Path under Root key PathKey<Protocol>;
+                                LinkView for LinkPath under Path key LinkIdOf<Choices>;
+                            }
+                        }
+                        fields [Owner: [
+                            Root: [
+                                close_reason: CloseReasonRecord<CloseCauseOf<Choices, Protocol>>,
+                                handshake_confirmation: HandshakeConfirmation,
+                                peer_transport_parameters: PeerTransportParameters<TransportParameterSlots<Protocol>>,
+                                side_state: Own,
+                                events: ConnectionEventSink<EventsOf<Choices, Protocol>>,
+                            ],
+                            Entry: [link_clone: LinkClone<Transport>],
+                            Path: [
+                                preferred_address_migration: PreferredAddressMigration<LinkIdOf<Choices>>,
+                                migration: ConnectionMigrationOf<Choices>,
+                                connection_ids: ConnectionIdsOf<Choices>,
+                                key_phase_numbers: KeyPhaseNumbers,
+                            ],
+                            LinkPath: [role: LinkPathRole<InstantOf<Choices>>],
+                        ]];
+                    }
+                }
+            )+
+        };
     };
 }
 
@@ -272,7 +285,10 @@ where
     T: Choices,
     P: LogicalPathKeys + ParametersOf<TransportParameterSpace>,
 {
-    fn peer(&mut self) -> &PeerTransportParameters<TransportParameterSlots<P>>;
+    fn with_peer<R>(
+        &mut self,
+        f: impl FnOnce(&PeerTransportParameters<TransportParameterSlots<P>>) -> R,
+    ) -> R;
     fn paths(&mut self) -> Vec<PathKey<P>>;
     fn ids<R>(
         &mut self,
@@ -319,13 +335,14 @@ where
         if <T::Side as CommonSide>::ROLE != Role::Client {
             return;
         }
-        let Some(slots) = phases.peer().known() else {
+        let Some((preferred, handshake_token)) = phases.with_peer(|peer| {
+            let slots = peer.known()?;
+            let preferred = (*Lookup::<_, PreferredAddressSlot<P>>::get(slots))?;
+            let handshake_token = *Lookup::<_, HandshakeResetTokenSlot<P>>::get(slots);
+            Some((preferred, handshake_token))
+        }) else {
             return;
         };
-        let Some(preferred) = *Lookup::<_, PreferredAddressSlot<P>>::get(slots) else {
-            return;
-        };
-        let handshake_token = *Lookup::<_, HandshakeResetTokenSlot<P>>::get(slots);
         let issued = NewConnectionId::preferred_address(
             preferred.connection_id,
             preferred.stateless_reset_token,
@@ -394,71 +411,109 @@ macro_rules! __v1_bind_preferred_address_learning {
             type Plan = BorrowPreferredAddressPaths;
         }
 
-        impl $crate::v1::operations::PreferredAddressLearningPhases<$choices, $parts>
-            for PreferredAddressLearningLoan<'_>
-        {
-            fn peer(
-                &mut self,
-            ) -> &$crate::v1::parameters::PeerTransportParameters<
-                ::sakuya_wire_v1::transport_parameters::TransportParameterSlots<$parts>,
-            > {
-                &self.root.data().peer_transport_parameters
-            }
+        const _: () = {
+            use ::nitori_driver::{
+                call::BindLoan,
+                need::{EachChild, Mut, OwnKey, Ref, Under},
+                nitori_hetero::{List, list_pat},
+            };
+            use ::sakuya_wire_v1::transport_parameters::TransportParameterSlots;
+            use $crate::{
+                share::PathKey,
+                v1::{
+                    confirmation::HandshakeConfirmation,
+                    connection_ids::ConnectionIdsOf,
+                    parameters::PeerTransportParameters,
+                },
+            };
 
-            fn paths(&mut self) -> Vec<$crate::share::PathKey<$parts>> {
-                use ::nitori_driver::driver::child_storage_ref;
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                child_storage_ref::<Root, Path, _, _>(&self.root)
-                    .iter()
-                    .map(|(key, _)| key.clone())
-                    .collect()
-            }
+            type Root = $crate::kind::Connection<$choices, $parts>;
+            type Peer = PeerTransportParameters<TransportParameterSlots<$parts>>;
+            type ChildIds = EachChild<HandshakeConfirmation, ConnectionIdsOf<$choices>, Mut<ConnectionIdsOf<$choices>>>;
+            type PathIds = Under<HandshakeConfirmation, List![OwnKey<PathKey<$parts>>, Mut<ConnectionIdsOf<$choices>>]>;
 
-            fn ids<R>(
-                &mut self,
-                path: &$crate::share::PathKey<$parts>,
-                f: impl FnOnce(&mut $crate::v1::connection_ids::ConnectionIdsOf<$choices>) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::{driver::OperationView, structure::KeyAddress};
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                // This path key came from the same live root reaction.
-                let at = KeyAddress::child::<Path, _>(path.clone());
-                let view =
-                    <$q as OperationView<Path>>::view(self.root.reborrow(), &at, self.context)?;
-                Some(f(view.connection_ids))
-            }
+            struct PreferredAddressPeer;
+            struct PreferredAddressPaths;
+            struct PreferredAddressIds;
 
-            fn deadlines_changed(&mut self, path: &$crate::share::PathKey<$parts>) {
-                use ::nitori_driver::{
-                    driver::{OperationView, ShortReaction},
-                    structure::KeyAddress,
-                };
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                // This path key came from the same live root reaction.
-                let at = KeyAddress::child::<Path, _>(path.clone());
-                let view =
-                    <$q as OperationView<Path>>::view(self.root.reborrow(), &at, self.context)
-                        .expect("logical paths remain live during their root reaction batch");
-                ShortReaction::<ConnectionIdDeadlinesReaction>::HANDLE
-                    .fire(ConnectionIdDeadlinesLoan::from_view(view), ());
-            }
+            $crate::__v1_bind_preferred_address!(@tree $q, $choices, $parts;
+                [PreferredAddressPeer] on Root: [Ref<PeerTransportParameters<TransportParameterSlots<Protocol>>>];
+                [PreferredAddressPaths] on Root: [EachChild<HandshakeConfirmation, ConnectionIdsOf<Choices>, Mut<ConnectionIdsOf<Choices>>>];
+                [PreferredAddressIds] on Root: [Under<HandshakeConfirmation, List![OwnKey<PathKey<Protocol>>, Mut<ConnectionIdsOf<Choices>>]>];
+            );
 
-            fn destination_changed(&mut self, path: &$crate::share::PathKey<$parts>) {
-                use ::nitori_driver::{driver::ScopedOperation, structure::KeyAddress};
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                <FireDestinationConnectionIdsChanged as ScopedOperation<$q, Path>>::lend(
-                    self.root.reborrow(),
-                    &KeyAddress::child::<Path, _>(path.clone()),
-                    self.context,
-                    |mut firing| firing.fire(()),
-                )
-                .flatten()
-                .expect(
-                    "paths enumerated by this root reaction must lend their destination notice",
-                );
+            impl $crate::v1::operations::PreferredAddressLearningPhases<$choices, $parts>
+                for PreferredAddressLearningLoan<'_>
+            {
+                fn with_peer<R>(&mut self, f: impl FnOnce(&Peer) -> R) -> R {
+                    <PreferredAddressPeer as BindLoan<$q, Root, Ref<Peer>>>::bind(
+                        self.root.reborrow(),
+                        &::nitori_driver::structure::KeyAddress::here(),
+                        self.context,
+                        f,
+                    )
+                    .expect("the root remains live during its reaction")
+                }
+
+                fn paths(&mut self) -> Vec<PathKey<$parts>> {
+                    <PreferredAddressPaths as BindLoan<$q, Root, ChildIds>>::bind(
+                        self.root.reborrow(),
+                        &::nitori_driver::structure::KeyAddress::here(),
+                        self.context,
+                        |paths| paths.keys().cloned().collect(),
+                    )
+                    .expect("the root remains live during its reaction")
+                }
+
+                fn ids<R>(
+                    &mut self,
+                    path: &PathKey<$parts>,
+                    f: impl FnOnce(&mut ConnectionIdsOf<$choices>) -> R,
+                ) -> Option<R> {
+                    <PreferredAddressIds as BindLoan<$q, Root, PathIds>>::bind(
+                        self.root.reborrow(),
+                        &::nitori_driver::structure::KeyAddress::here(),
+                        self.context,
+                        |mut paths| {
+                            let (_, list_pat![_, ids]) =
+                                paths.iter_mut().find(|(_, list_pat![key, _])| key == path)?;
+                            Some(f(ids))
+                        },
+                    )
+                    .flatten()
+                }
+
+                fn deadlines_changed(&mut self, path: &$crate::share::PathKey<$parts>) {
+                    use ::nitori_driver::{
+                        driver::{OperationView, ShortReaction},
+                        structure::KeyAddress,
+                    };
+                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                    // This path key came from the same live root reaction.
+                    let at = KeyAddress::child::<Path, _>(path.clone());
+                    let view =
+                        <$q as OperationView<Path>>::view(self.root.reborrow(), &at, self.context)
+                            .expect("logical paths remain live during their root reaction batch");
+                    ShortReaction::<ConnectionIdDeadlinesReaction>::HANDLE
+                        .fire(ConnectionIdDeadlinesLoan::from_view(view), ());
+                }
+
+                fn destination_changed(&mut self, path: &$crate::share::PathKey<$parts>) {
+                    use ::nitori_driver::{driver::ScopedOperation, structure::KeyAddress};
+                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                    <FireDestinationConnectionIdsChanged as ScopedOperation<$q, Path>>::lend(
+                        self.root.reborrow(),
+                        &KeyAddress::child::<Path, _>(path.clone()),
+                        self.context,
+                        |mut firing| firing.fire(()),
+                    )
+                    .flatten()
+                    .expect(
+                        "paths enumerated by this root reaction must lend their destination notice",
+                    );
+                }
             }
-        }
+        };
     };
 }
 
@@ -467,7 +522,7 @@ pub struct PreferredAddressMigrationCall<T, P>(PhantomData<fn() -> (T, P)>);
 
 impl<Q, T, P> CallKind<Q, kind::LogicalPath<T, P>> for PreferredAddressMigrationCall<T, P>
 where
-    Q: Composition<Priority = ConnectionPriority>,
+    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
     T: Choices<Clock: 'static>,
     P: ConnectionErrorsOf
         + LogicalPathKeys
@@ -480,13 +535,22 @@ where
     MigrationPolicyOf<T>:
         MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
     EventsOf<T, P>: 'static,
-    PreferredAddressPlan<T, P>: for<'a> ScopedOperation<
-            Q,
-            kind::LogicalPath<T, P>,
-            View<'a> = PreferredAddressLoan<'a, T, P>,
-        >,
 {
-    type Needs = ScopedNeed<Q, kind::LogicalPath<T, P>, PreferredAddressPlan<T, P>>;
+    type Needs = List![
+        Mut<PreferredAddressMigration<LinkIdOf<T>>>,
+        Mut<ConnectionMigrationOf<T>>,
+        Ref<ConnectionIdsOf<T>>,
+        Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+        Ref<HandshakeConfirmation>,
+        Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+        Ref<<T::Side as Side>::Own>,
+        Mut<ConnectionEventSink<EventsOf<T, P>>>,
+        Clock<ClockOf<Q>>,
+        Requests<NodeRequest<Root<T, P>, Root<T, P>>>,
+        OwnKey<PathKey<P>>,
+        Under<KeyPhaseNumbers, List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>]>,
+        Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<T::Link>>]>,
+    ];
     type Plan = Declared<PreferredAddressPlan<T, P>>;
     type Op = MigrateToPreferredAddress<T, P>;
 
@@ -511,15 +575,10 @@ where
     MigrationPolicyOf<T>:
         MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
     EventsOf<T, P>: 'static,
-    PreferredAddressPlan<T, P>: for<'a> ScopedOperation<
-            <W as CallFamily>::Q,
-            kind::LogicalPath<T, P>,
-            View<'a> = PreferredAddressLoan<'a, T, P>,
-        >,
     W: CallFamily<
             C = PreferredAddressMigrationCall<T, P>,
             K = kind::LogicalPath<T, P>,
-            Q: Composition<Priority = ConnectionPriority>,
+            Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
         >,
 {
     if <T::Side as CommonSide>::ROLE != Role::Client {
@@ -529,15 +588,9 @@ where
     let offered =
         poll_fn(|cx| {
             host.with(|mut view| {
-                let PreferredAddressLoan {
-                    closing,
-                    state,
-                    confirmed,
-                    ids,
-                    peer,
-                    own,
-                    ..
-                } = view.needs();
+                let list_pat![
+                    state, _, ids, closing, confirmed, peer, own, _, _, _, _, _, _
+                ] = view.needs();
                 if closing.is_written() {
                     state.0 = MigrationState::Idle;
                     return Poll::Ready(None);
@@ -563,12 +616,7 @@ where
 
     let mut failed = Vec::new();
     while let Some((address, connect)) = host.with(|mut view| {
-        let PreferredAddressLoan {
-            active_link,
-            own,
-            migration,
-            ..
-        } = view.needs();
+        let list_pat![_, migration, _, _, _, _, own, _, _, _, _, links, entries] = view.needs();
         let address =
             migration
                 .policy_mut()
@@ -579,7 +627,12 @@ where
         if failed.contains(&address) {
             return None;
         }
-        let beside = active_link.as_ref()?;
+        let active = links
+            .iter()
+            .find_map(|(_, list_pat![id, role])| (**role == LinkPathRole::Active).then_some(id))?;
+        let beside = entries
+            .iter()
+            .find_map(|(_, list_pat![id, entry])| (id == active).then_some(entry))?;
         Some((
             address,
             own.link_connector()?.connect_beside(&beside.0, address),
@@ -588,7 +641,7 @@ where
         let mut connect = pin!(connect);
         let result = poll_fn(|cx| {
             let closed = host.with(|mut view| {
-                let PreferredAddressLoan { closing, state, .. } = view.needs();
+                let list_pat![state, _, _, closing, _, _, _, _, _, _, _, _, _] = view.needs();
                 if closing.is_written() {
                     state.0 = MigrationState::Idle;
                     true
@@ -603,7 +656,8 @@ where
             let result = connect.as_mut().poll(cx);
             if result.is_ready() {
                 host.with(|mut view| {
-                    view.needs().state.0 = MigrationState::Idle;
+                    let list_pat![state, _, _, _, _, _, _, _, _, _, _, _, _] = view.needs();
+                    state.0 = MigrationState::Idle;
                 });
             }
             result.map(Some)
@@ -613,15 +667,10 @@ where
             None => return,
             Some(Ok(link)) => {
                 host.with(|mut view| {
-                    let PreferredAddressLoan {
-                        path,
-                        link_ids,
-                        requests,
-                        state,
-                        ..
-                    } = view.needs();
+                    let list_pat![state, _, _, _, _, _, _, _, _, requests, path, links, _] =
+                        view.needs();
                     let id = link.id().clone();
-                    if link_ids.contains(&&id) {
+                    if links.iter().any(|(_, list_pat![key, _])| key == &id) {
                         return;
                     }
                     state.0 = MigrationState::StartingLink(id.clone());
@@ -644,7 +693,8 @@ where
             Some(Err(error)) => {
                 host.with(|mut view| {
                     if <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED {
-                        let PreferredAddressLoan { clock, events, .. } = view.needs();
+                        let list_pat![_, _, _, _, _, _, _, events, clock, _, _, _, _] =
+                            view.needs();
                         if let Some(events) = events.active() {
                             events.preferred_address_connect_failed(clock.now(), address, &error);
                         }

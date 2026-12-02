@@ -354,6 +354,27 @@ macro_rules! __v1_bind_path_validation {
         $component:ident, $timing:ident, $role_changed:ty,
         $concluded:ty, $concluded_loan:ty, $challenge:ty, $challenge_loan:ty $(,)?
     ) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            PathValidationInputs on Link: [List![
+                Mut<PathValidationOf<Choices>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<PathValidationOf<Choices>>, Clock<ClockOf<Q>>,
+                Ref<LinkPathRole<InstantOf<Choices>>>,
+            ]];
+            ValidationTimingInputs on Link: [List![
+                Mut<PathValidationOf<Choices>>, Ref<ConnectionMigrationOf<Choices>>,
+                Ref<RecoveryThresholds>, Ref<LinkPathRole<InstantOf<Choices>>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<PathValidationOf<Choices>>, Clock<ClockOf<Q>>,
+            ]];
+            ReadValidationFallback on Link: [List![
+                Ref<ConnectionMigrationOf<Choices>>, Ref<RecoveryThresholds>, Clock<ClockOf<Q>>,
+            ]];
+            HoldValidationFallback on Link: [Under<KeyPhaseNumbers, Mut<LinkPathRole<InstantOf<Choices>>>>];
+            NotifyPathValidationConcluded on Link: [Mut<LogicalPathInput<Transport, Receiver>>];
+            NotifyPathChallengeDue on Link: [Mut<DriverLinkPathPlannerOf<Choices, Protocol>>];
+        }
+
         #[doc(hidden)]
         pub struct $component;
 
@@ -383,41 +404,44 @@ macro_rules! __v1_bind_path_validation {
             ) -> Option<R> {
                 use ::nitori_driver::{
                     component::ComponentView,
-                    driver::{OperationView, ShortReaction},
-                    nitori_hetero::list,
+                    driver::{ScopedOperation, ShortReaction},
+                    nitori_hetero::{list, list_pat},
                 };
                 use $crate::v1::path_validation::{ValidationFields, ValidationNotice};
 
                 type Kind = $crate::kind::LinkPath<$choices, $parts>;
                 let mut notice = None;
-                let result = {
-                    let view = <$q as OperationView<Kind>>::view(root.reborrow(), at, context)?;
-                    f(ComponentView {
-                        state: view.path_validation,
-                        needs: ValidationFields {
-                            timer: list![
-                                view.parent.parent.timers,
-                                view.wakers.path_validation,
-                                view.clock
-                            ],
-                            role: &*view.role,
-                            notice: &mut notice,
-                        },
-                    })
-                };
+                let result = <PathValidationInputs as ScopedOperation<$q, Kind>>::lend(
+                    root.reborrow(), at, context, |list_pat![state, table, waker, clock, role]| {
+                        f(ComponentView {
+                            state,
+                            needs: ValidationFields {
+                                timer: list![table, waker, clock],
+                                role,
+                                notice: &mut notice,
+                            },
+                        })
+                    },
+                )?;
                 match notice {
                     Some(ValidationNotice::Failed { hold_fallback_at }) => {
                         if let Some(when) = hold_fallback_at {
                             $timing::hold_fallback(root.reborrow(), at, context, when);
                         }
-                        let view = <$q as OperationView<Kind>>::view(root.reborrow(), at, context)?;
-                        ShortReaction::<$concluded>::HANDLE
-                            .fire(<$concluded_loan>::from_view(view), ());
+                        <NotifyPathValidationConcluded as ScopedOperation<$q, Kind>>::lend(
+                            root.reborrow(), at, context, |input| {
+                                ShortReaction::<$concluded>::HANDLE
+                                    .fire(<$concluded_loan>::from_fields(input), ());
+                            },
+                        )?;
                     }
                     Some(ValidationNotice::ChallengeDue) => {
-                        let view = <$q as OperationView<Kind>>::view(root.reborrow(), at, context)?;
-                        ShortReaction::<$challenge>::HANDLE
-                            .fire(<$challenge_loan>::from_view(view), ());
+                        <NotifyPathChallengeDue as ScopedOperation<$q, Kind>>::lend(
+                            root.reborrow(), at, context, |planner| {
+                                ShortReaction::<$challenge>::HANDLE
+                                    .fire(<$challenge_loan>::from_fields(planner), ());
+                            },
+                        )?;
                     }
                     None => {}
                 }
@@ -448,7 +472,8 @@ macro_rules! __v1_bind_path_validation {
                 when: $crate::clock::InstantOf<$choices>,
             ) {
                 use ::nitori_driver::{
-                    driver::{OperationView, ScopedOperation, child_key_step},
+                    driver::{ScopedOperation, child_key_step},
+                    nitori_hetero::list_pat,
                     structure::KeyAddress,
                 };
 
@@ -458,31 +483,30 @@ macro_rules! __v1_bind_path_validation {
                 let Some(path) = child_key_step::<Root, Path, _>(at.route()) else {
                     return;
                 };
-                let (fallback, until) = {
-                    let Some(view) =
-                        <$q as OperationView<Kind>>::view(root.reborrow(), at, context)
-                    else {
-                        return;
-                    };
-                    let Some(fallback) = view.parent.migration.fallback() else {
-                        return;
-                    };
-                    let granularity = view.parent.parent.recovery_thresholds.0.granularity();
-                    let Some(until) = view.clock.checked_add(when, granularity) else {
-                        return;
-                    };
-                    (fallback.clone(), until)
-                };
-                let target = KeyAddress::<Root, Root>::below::<Path, _, _>(
-                    path.key.clone(),
-                    KeyAddress::<Path, Path>::child::<Kind, _>(fallback),
-                );
-                let Some(view) =
-                    <$q as OperationView<Kind>>::view(root.reborrow(), &target, context)
+                let Some((fallback, until)) =
+                    <ReadValidationFallback as ScopedOperation<$q, Kind>>::lend(
+                        root.reborrow(), at, context, |list_pat![migration, thresholds, clock]| {
+                            let fallback = migration.fallback()?;
+                            let granularity = thresholds.0.granularity();
+                            let until = clock.checked_add(when, granularity)?;
+                            Some((fallback.clone(), until))
+                        },
+                    ).flatten()
                 else {
                     return;
                 };
-                if $crate::v1::migration::rules::hold_fallback(view.role, until).is_some() {
+                let target = KeyAddress::<Root, Root>::below::<Path, _, _>(
+                    path.key.clone(),
+                    KeyAddress::<Path, Path>::child::<Kind, _>(fallback.clone()),
+                );
+                let changed = <HoldValidationFallback as ScopedOperation<$q, Kind>>::lend(
+                    root.reborrow(), at, context, |mut links| {
+                        links.get_mut(&fallback).is_some_and(|role| {
+                            $crate::v1::migration::rules::hold_fallback(role, until).is_some()
+                        })
+                    },
+                );
+                if changed == Some(true) {
                     // The fallback path was just borrowed to change its role.
                     <$role_changed as ScopedOperation<$q, Kind>>::lend(
                         root,
@@ -515,8 +539,8 @@ macro_rules! __v1_bind_path_validation {
                 ) -> R,
             ) -> Option<R> {
                 use ::nitori_driver::{
-                    driver::{OperationView, child_key_step, child_storage_ref},
-                    nitori_hetero::list,
+                    driver::{ScopedOperation, child_key_step, child_storage_ref},
+                    nitori_hetero::{list, list_pat},
                 };
                 use $crate::v1::path_validation::{
                     UpdateValidationTiming, ValidationRtts, ValidationTimingFields,
@@ -548,22 +572,20 @@ macro_rules! __v1_bind_path_validation {
                 }
 
                 let mut hold_fallback_at = None;
-                let result = {
-                    let view = <$q as OperationView<Kind>>::view(root.reborrow(), at, context)?;
-                    f(ValidationTimingFields {
-                        validation: view.path_validation,
-                        migration: &*view.parent.migration,
-                        thresholds: &*view.parent.parent.recovery_thresholds,
-                        role: &*view.role,
-                        rtts,
-                        timer: list![
-                            view.parent.parent.timers,
-                            view.wakers.path_validation,
-                            view.clock
-                        ],
-                        hold_fallback_at: &mut hold_fallback_at,
-                    })
-                };
+                let result = <ValidationTimingInputs as ScopedOperation<$q, Kind>>::lend(
+                    root.reborrow(), at, context,
+                    |list_pat![validation, migration, thresholds, role, table, waker, clock]| {
+                        f(ValidationTimingFields {
+                            validation,
+                            migration,
+                            thresholds,
+                            role,
+                            rtts,
+                            timer: list![table, waker, clock],
+                            hold_fallback_at: &mut hold_fallback_at,
+                        })
+                    },
+                )?;
                 if let Some(when) = hold_fallback_at {
                     Self::hold_fallback(root, at, context, when);
                 }

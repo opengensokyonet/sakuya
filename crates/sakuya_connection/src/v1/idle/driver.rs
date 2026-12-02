@@ -204,20 +204,6 @@ macro_rules! __v1_idle_operations {
     ) => {
         $($callback)+! {
             $($state)* => [
-                call [$crate::v1::idle::RefreshIdleTimeout<$choices>] [RefreshIdleLoan]
-                    needs [<$crate::v1::idle::RefreshIdleTimeout<$choices> as
-                        ::nitori_driver::react::Reaction<$crate::v1::idle::IdleDeadlineChanged>>::Needs]
-                    on [$crate::kind::LinkPath<$choices, $parts>] from [$link_view] {
-                        borrow RefreshIdleValues {
-                            mut parent.parent.idle_timeout as idle: <$root_row as $crate::v1::ConnectionRootSlots>::idle_timeout,
-                            mut parent.parent.timers as timers: ::nitori_driver_timer::TimerTable<
-                                <$choices as $crate::clock::ConnectionChoices>::Clock,
-                                $crate::kind::ConnectionPriority,
-                            >,
-                            copy parent.parent.wakers.idle_timeout as idle_waker: ::nitori_driver::need::ComponentWaker,
-                            ref clock: ::nitori_driver::need::LentClock<<$choices as $crate::clock::ConnectionChoices>::Clock>,
-                        }
-                    }
                 reaction [FireIdleDeadlineChanged] [IdleDeadlineFiring] point [$crate::v1::idle::IdleDeadlineChanged]
                     on [$crate::kind::LinkPath<$choices, $parts>] from_scoped shares {
                         [$crate::__v1_idle_operations]($choices)
@@ -228,7 +214,14 @@ macro_rules! __v1_idle_operations {
     (reactions [$($callback:tt)+] ($($state:tt)*) ($choices:ty)) => {
         $($callback)+! {
             $($state)* => [
-                [$crate::v1::idle::RefreshIdleTimeout<$choices>] with [$crate::v1::idle::RefreshIdleTimeout<$choices>]
+                [$crate::v1::idle::RefreshIdleTimeout<$choices>] with [RefreshIdleInputs]
+            ]
+        }
+    };
+    (reactions [$($callback:tt)+] ($($state:tt)*) ($choices:ty, receive)) => {
+        $($callback)+! {
+            $($state)* => [
+                [$crate::v1::idle::RefreshIdleTimeout<$choices>] with [ReceiveIdleInputs]
             ]
         }
     };
@@ -239,7 +232,23 @@ macro_rules! __v1_idle_operations {
 #[macro_export]
 macro_rules! __v1_bind_idle_component {
     ($q:ty, $choices:ty, $parts:ty) => {
-        struct IdleTimeoutOperation;
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            RefreshIdleInputs on Link: [List![
+                Mut<IdleTimeout<InstantOf<Choices>>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<IdleTimeout<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
+            ]];
+            ReceiveIdleInputs on Path: [List![
+                Mut<IdleTimeout<InstantOf<Choices>>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<IdleTimeout<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
+            ]];
+            IdleTimeoutOperation on Root: [List![
+                Mut<IdleTimeout<InstantOf<Choices>>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<IdleTimeout<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
+            ]];
+        }
 
         impl
             ::nitori_driver::call::BindComponent<
@@ -267,24 +276,23 @@ macro_rules! __v1_bind_idle_component {
             ) -> Option<R> {
                 use ::nitori_driver::{
                     component::ComponentView,
-                    driver::{OperationView, ScopedOperation},
+                    driver::ScopedOperation,
+                    nitori_hetero::{list, list_pat},
                 };
                 type Root = $crate::kind::Connection<$choices, $parts>;
                 let mut expired = false;
-                let result = {
-                    let view = <$q as OperationView<Root>>::view(root.reborrow(), at, context)?;
-                    f(ComponentView {
-                        state: view.idle_timeout,
-                        needs: $crate::v1::idle::IdleFields {
-                            timer: ::nitori_driver::nitori_hetero::list![
-                                view.timers,
-                                view.wakers.idle_timeout,
-                                view.clock
-                            ],
-                            expired: &mut expired,
-                        },
-                    })
-                };
+                let result = <Self as ScopedOperation<$q, Root>>::lend(
+                    root.reborrow(), at, context,
+                    |list_pat![state, timers, waker, clock]| {
+                        f(ComponentView {
+                            state,
+                            needs: $crate::v1::idle::IdleFields {
+                                timer: list![timers, waker, clock],
+                                expired: &mut expired,
+                            },
+                        })
+                    },
+                )?;
                 if expired {
                     // The component callback returned within the live root's batch.
                     <ClosingBatch as ScopedOperation<$q, Root>>::lend(

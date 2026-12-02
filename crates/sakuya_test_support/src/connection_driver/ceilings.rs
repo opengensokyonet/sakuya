@@ -1,23 +1,27 @@
 use nitori_driver::{
-    call::PartsOf,
+    call::{BindLoan, ContextOf, PartsOf, RootMut},
     component::{ArgsOf, Build, Component, Part, PartList},
-    driver::MatchedPeers,
+    driver::{MatchedPeers, ScopedOperation, check_reactions},
     id::Numbered,
-    need::{EmptyPos, Mut, Pos, Ref, View},
+    need::{EmptyPos, Mut, OwnKey, Pos, Ref, Under, View},
     nitori_hetero::{List, list_pat},
     react::{Reaction, ReactsTo},
-    structure::Share,
+    structure::{KeyAddress, Share},
 };
 use sakuya_connection::{
+    clock::LinkIdOf,
     kind::LinkEntry,
     v1::{
-        component_events::LinkCeilingChanged, link::LinkClone, operations::CeilingInputs,
+        component_events::LinkCeilingChanged,
+        confirmation::HandshakeConfirmation,
+        link::LinkClone,
+        operations::{CeilingInputs, WakeLinkEntryPlanners},
         send_planning::DriverLinkPathPlannerOf,
     },
 };
 use sakuya_link::Link;
 
-use super::{Parts, ServerChoices, ServerDriver};
+use super::{Parts, ServerChoices, ServerDriver, ServerRoot};
 use crate::common::TestLink;
 
 type Entry = LinkEntry<ServerChoices, Parts>;
@@ -57,47 +61,6 @@ macro_rules! observe_ceilings_share {
                     state [$crate::connection_driver::ceilings::SeenCeilings]
                     on [$crate::connection_driver::ServerLinkEntry] from [$view] {
                         lend SeenCeilingsFields { mut seen_ceilings: $crate::connection_driver::ceilings::SeenCeilings }
-                    }
-                scoped [ServerWatchCeiling] [$crate::connection_driver::ceilings::CeilingLoan<'a>]
-                    on [$crate::connection_driver::ServerLinkEntry] {
-                        |root, at, _context| {
-                            let root = root.into_parts();
-                            use ::nitori_driver::{
-                                driver::{MatchedPeers, check_reactions, child_address, child_storage},
-                                structure::resolve_node,
-                            };
-                            use $crate::connection_driver::{
-                                ServerChoices, ServerDriver, ServerLinkEntry, ServerLinkPath, ServerLogicalPath,
-                                ServerRoot, Parts, ceilings::{CeilingLoan, ObserveCeilings},
-                            };
-                            use ::sakuya_connection::v1::{
-                                component_events::LinkCeilingChanged, operations::WakeLinkEntryPlanners,
-                            };
-
-                            check_reactions::<
-                                ServerDriver, ServerLinkEntry, LinkCeilingChanged,
-                                ::sakuya_wire::parts::List![WakeLinkEntryPlanners<ServerChoices, Parts>, ObserveCeilings],
-                            >();
-                            let address = resolve_node(&root, at.route())?;
-                            let (handle, below) = child_address::<ServerRoot, ServerLinkEntry, _>(&address)?;
-                            if below.below_here().is_some() {
-                                return None;
-                            }
-
-                            let ::nitori_driver::nitori_hetero::list_pat![_, entries, paths] = root.children.into_mut();
-                            let key = entries.key(handle)?.clone();
-                            let entry = entries.get_mut(handle)?;
-                            let local = &entry.data.link_clone;
-                            let seen = &mut entry.data.seen_ceilings;
-                            let mut peers = Vec::new();
-                            for (_, path) in paths.iter_mut() {
-                                let links = child_storage::<ServerLogicalPath, ServerLinkPath, _, _>(path);
-                                if let Some(link) = links.find(&key).and_then(|handle| links.get_mut(handle)) {
-                                    peers.push(&mut link.data.planner);
-                                }
-                            }
-                            Some(CeilingLoan { peers: MatchedPeers { local, peers }, seen })
-                        }
                     }
             ]
         }
@@ -145,18 +108,126 @@ impl Reaction<LinkCeilingChanged> for ObserveCeilings {
     }
 }
 
-/// The shared link, its send planners, and the test observer at the link entry.
+/// Borrows the link and ceilings observer, along with the send planners it may wake.
 #[doc(hidden)]
-pub struct CeilingLoan<'a> {
-    pub(super) peers:
-        MatchedPeers<'a, LinkClone<TestLink>, DriverLinkPathPlannerOf<ServerChoices, Parts>>,
-    pub(super) seen: &'a mut SeenCeilings,
+pub struct ServerWatchCeiling;
+
+type CeilingNeeds = List![
+    Ref<LinkClone<TestLink>>,
+    Mut<SeenCeilings>,
+    OwnKey<LinkIdOf<ServerChoices>>,
+    Under<HandshakeConfirmation, List![
+        OwnKey<LinkIdOf<ServerChoices>>,
+        Mut<DriverLinkPathPlannerOf<ServerChoices, Parts>>,
+    ]>,
+];
+type CeilingPosition =
+    <ServerWatchCeiling as BindLoan<ServerDriver, Entry, CeilingNeeds>>::Position;
+
+const _: fn() = check_reactions::<
+    ServerDriver,
+    Entry,
+    LinkCeilingChanged,
+    List![WakeLinkEntryPlanners<ServerChoices, Parts>, ObserveCeilings],
+>;
+
+macro_rules! bind_server_watch_ceiling {
+    () => {
+        const _: () = {
+            use ::nitori_driver::{
+                need::{Mut, OwnKey, Ref, Under},
+                nitori_hetero::List,
+            };
+            use ::sakuya_connection::{
+                clock::LinkIdOf,
+                v1::{
+                    confirmation::HandshakeConfirmation, link::LinkClone,
+                    send_planning::DriverLinkPathPlannerOf,
+                },
+            };
+            use $crate::{
+                common::TestLink,
+                connection_driver::{
+                    Parts, ServerChoices, ServerDriver, ServerLinkEntry, ServerLinkPath,
+                    ServerLogicalPath, ServerRoot, ceilings::{SeenCeilings, ServerWatchCeiling},
+                },
+            };
+
+            ::nitori_driver::__migration_lend! {
+                tree {
+                    [ServerWatchCeiling] on [ServerLinkEntry] needs [List![
+                        Ref<LinkClone<TestLink>>,
+                        Mut<SeenCeilings>,
+                        OwnKey<LinkIdOf<ServerChoices>>,
+                        Under<HandshakeConfirmation, List![
+                            OwnKey<LinkIdOf<ServerChoices>>,
+                            Mut<DriverLinkPathPlannerOf<ServerChoices, Parts>>,
+                        ]>,
+                    ]];
+                    layout {
+                        impl for ServerDriver: ServerRoot, $crate::common::TestClock, ::sakuya_connection::kind::ConnectionPriority;
+                        parts [
+                            ::sakuya_connection::part::DriverPart<::sakuya_connection::v1::Part, ServerChoices, Parts>,
+                            $crate::connection_driver::ceilings::ObserveCeilings,
+                        ];
+                        views {
+                            RootView for ServerRoot;
+                            EntryView for ServerLinkEntry under ServerRoot key LinkIdOf<ServerChoices>;
+                            PathView for ServerLogicalPath under ServerRoot key ::sakuya_connection::share::PathKey<Parts>;
+                            LinkView for ServerLinkPath under ServerLogicalPath key LinkIdOf<ServerChoices>;
+                        }
+                    }
+                    fields [
+                        ::sakuya_connection::part::DriverPart<::sakuya_connection::v1::Part, ServerChoices, Parts>: [
+                            ServerRoot: [handshake_confirmation: HandshakeConfirmation],
+                            ServerLinkEntry: [link_clone: LinkClone<TestLink>],
+                            ServerLinkPath: [planner: DriverLinkPathPlannerOf<ServerChoices, Parts>],
+                        ],
+                        $crate::connection_driver::ceilings::ObserveCeilings: [
+                            ServerLinkEntry: [seen_ceilings: SeenCeilings],
+                        ],
+                    ];
+                }
+            }
+        };
+    };
 }
+pub(super) use bind_server_watch_ceiling;
+
+impl ScopedOperation<ServerDriver, Entry> for ServerWatchCeiling {
+    type View<'a> = CeilingLoan<'a>;
+
+    fn lend<R>(
+        root: RootMut<'_, ServerDriver>,
+        at: &KeyAddress<ServerRoot, Entry>,
+        context: &mut ContextOf<ServerDriver>,
+        f: impl for<'a> FnOnce(Self::View<'a>) -> R,
+    ) -> Option<R> {
+        <Self as BindLoan<ServerDriver, Entry, CeilingNeeds>>::bind(root, at, context, |view| {
+            f(CeilingLoan(view))
+        })
+    }
+}
+
+/// The shared link and the fields used to handle its ceiling changes.
+#[doc(hidden)]
+pub struct CeilingLoan<'a>(View<'a, CeilingNeeds, CeilingPosition>);
 
 impl CeilingInputs<TestLink> for CeilingLoan<'_> {
     fn observe(&mut self) -> <TestLink as Link>::MaxDatagramSizeChanged {
-        let changed = self.peers.observe();
-        self.seen.record(&self.peers.local.0);
+        let list_pat![local, seen, key, planners] = &mut self.0;
+        let peers = planners
+            .iter_mut()
+            .filter_map(|(_, list_pat![peer_key, planner])| {
+                (peer_key == key).then_some(&mut **planner)
+            })
+            .collect();
+        let changed = MatchedPeers {
+            local: *local,
+            peers,
+        }
+        .observe();
+        seen.record(&local.0);
         changed
     }
 }

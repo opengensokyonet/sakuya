@@ -113,14 +113,10 @@ macro_rules! native_datagram_composition {
                 [sakuya_connection::__v1_recovery_loss_phases]($choices, $parts, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
                 [sakuya_connection::__v1_pmtu_component]($driver, $choices, $parts, V1Row<NativeRecovery>, |view| PmtuConcludedLoan::from_fields(view.parent.planner)),
                 [sakuya_connection::__v1_ack_operations]($choices, $parts),
-                [sakuya_connection::__v1_receive_queue]($driver, $choices, $parts),
                 [sakuya_connection::__v1_receive_packet_fields]($driver, $choices, $parts, V1Row<Root>, V1Row<Path>),
                 [sakuya_connection::__v1_receive_key_fields]($driver, $choices, $parts, V1Row<Root>),
-                [sakuya_connection::__v1_receive_retry_fields]($driver, $choices, $parts, V1Row<Root>),
-                [sakuya_connection::__v1_receive_link_accounting]($driver, $choices, $parts, FireAmplificationCreditChanged),
                 [sakuya_connection::__v1_receive_idle_notification]($choices, $parts, V1Row<Root>, PathView<'a>),
                 [sakuya_connection::__v1_receive_retry_recovery]($choices, $parts, RetryRecoveryLoan),
-                [sakuya_connection::__v1_migration_reads]($driver, $choices, $parts, CheckReceiveAddress, AdmitReceiveLink),
                 [sakuya_connection::__v1_receive_v1_frame_fields]($driver, $choices, $parts),
                 [sakuya_connection::__v1_frame_crypto_operations]($choices, $parts),
                 [sakuya_connection::__v1_frame_operations]($driver, $choices, $parts; ack [AckOperation], crypto [ReceiveV1Crypto], ids [ReceiveConnectionIds], challenge [ReceivePathValidationFrames], response [ReceivePathValidationFrames], stream_notice [FireSendIntentsChanged]),
@@ -129,7 +125,6 @@ macro_rules! native_datagram_composition {
                     retry_feedback [V1FeedbackDispatch], retry_recovery [ReceiveRetryRecovery], retry_received [NotifyReceiveRetry],
                     generation_changed [NotifyReceiveGeneration], initial_discarded [NotifyReceiveInitialDiscarded], crypto_output_changed [NotifyReceiveCryptoOutput],
                     initial_installed [NotifyReceiveInitialInstalled], send_keys_changed [NotifyReceiveSendKeys]),
-                [sakuya_connection::__v1_receive_retry_reaction]($choices, $parts),
 
                 [sakuya_connection::__v1_handshake_root_phases](local_parameters_sent, $choices, $parts),
                 [sakuya_connection::__v1_confirmation_operations]($driver, $choices, $parts, DiscardHandshakePlan),
@@ -145,7 +140,6 @@ macro_rules! native_datagram_composition {
                 [sakuya_connection::__v1_idle_operations]($choices, $parts, V1Row<Root>, LinkPathView<'a>),
                 [sakuya_connection::__v1_seal_close_operations]($driver, $choices, $parts, FireDestinationConnectionIdsChanged),
                 [sakuya_connection::__v1_closing_reactions]($choices, $parts, V1Row<Root>, RootView<'a>),
-                [sakuya_connection::__v1_link_end_operations]($driver, $choices, $parts),
                 [sakuya_connection::__v1_wake_held_inputs]($driver, $choices, $parts),
 
                 [sakuya_connection::__v1_connection_components](DriverPart<v1::Part, $choices, $parts>, Root, V1Row<Root>, RootView<'a>),
@@ -158,7 +152,6 @@ macro_rules! native_datagram_composition {
                 [sakuya_connection::__v1_logical_path_construction]($driver, $choices, $parts, V1Row<Path>, PathStorage),
                 [sakuya_connection::__v1_link_path_construction]($driver, $choices, $parts, V1Row<NativeLinkPath>, LinkPathStorage),
                 [sakuya_connection::__v1_recovery_construction]($driver, $choices, $parts, V1Row<NativeRecovery>, RecoveryStorage),
-                [sakuya_connection::__v1_connection_root_view]($choices, $parts, close_packet_reaction, LinkPathView<'a>),
                 [nitori_driver_timer::__migration_timer_operations]($driver),
                 [sakuya_connection::__v1_connection_root_view]($choices, $parts, link_entry_operations, $driver, LinkEntryView<'a>, LinkEntryStorage),
                 [sakuya_connection::__v1_connection_root_view]($choices, $parts, planner_reactions, LinkPathView<'a>, RecoveryView<'a>),
@@ -170,7 +163,7 @@ macro_rules! native_datagram_composition {
                 [datagram::__datagram_frame_operations]($choices, $parts),
                 [datagram::__datagram_queue_operations]($driver, $choices, $parts),
                 [sakuya_connection::__v1_connection_components](timer, nitori_driver_timer::Part<$driver>, Root, RootView<'a>, TestClock),
-                [sakuya_connection::__v1_connection_root_view]($choices, $parts, watch_ceiling, WatchCeiling, [_, entries, paths]),
+
                 $([$($operation)::+]($($operation_args)*),)*
             }
             node_views {

@@ -206,32 +206,11 @@ macro_rules! __v1_connection_node_view {
         $($callback)+! {
             $($state)* => [$($field: <$row as $crate::v1::LinkPathSlots>::$field),+]
             handles [
-                close_packet_changed: ::nitori_driver::driver::ShortReaction<ClosePacketReaction> =
-                    ::nitori_driver::driver::ShortReaction::HANDLE,
                 probe_pings_changed: ::nitori_driver::driver::ShortReaction<ProbePingsChangedReaction> =
                     ::nitori_driver::driver::ShortReaction::HANDLE,
                 path_challenge_pending_changed: ::nitori_driver::driver::ShortReaction<PathChallengePendingChangedReaction> =
                     ::nitori_driver::driver::ShortReaction::HANDLE,
                 path_response_pending_changed: ::nitori_driver::driver::ShortReaction<PathResponsePendingChangedReaction> =
-                    ::nitori_driver::driver::ShortReaction::HANDLE,
-            ]
-        }
-    };
-    ([$($callback:tt)+] ($($state:tt)*) (link_path, $row:ty, $reaction:ty)) => {
-        $crate::__v1_connection_node_fields! {
-            [$crate::__v1_connection_node_view]
-            [[$($callback)+] ($($state)*) ($row) ($reaction)]
-            link_path
-        }
-    };
-    (
-        [[$($callback:tt)+] ($($state:tt)*) ($row:ty) ($reaction:ty)]
-        [$slots:ident] [$($field:ident),+ $(,)?]
-    ) => {
-        $($callback)+! {
-            $($state)* => [$($field: <$row as $crate::v1::$slots>::$field),+]
-            handles [
-                close_packet_changed: ::nitori_driver::driver::ShortReaction<$reaction> =
                     ::nitori_driver::driver::ShortReaction::HANDLE,
             ]
         }
@@ -348,44 +327,6 @@ macro_rules! __v1_bind_closing_paths {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_connection_root_view {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($choices:ty, $parts:ty, watch_ceiling, $plan:ident, [$established:tt, $entries:ident, $paths:ident])
-    ) => {
-        $($callback)+! {
-            $($state)* => [
-                peers [$plan] on [$crate::kind::LinkEntry<$choices, $parts>]
-                    root [$crate::kind::Connection<$choices, $parts>]
-                    stores [$established, $entries, $paths]
-                    local [$entries; link_clone: $crate::v1::link::LinkClone<
-                        <$choices as $crate::clock::ConnectionChoices>::Link
-                    >]
-                    peer [
-                        $paths; $crate::kind::LogicalPath<$choices, $parts> =>
-                            $crate::kind::LinkPath<$choices, $parts>;
-                        planner: $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>
-                    ]
-                    point [$crate::v1::component_events::LinkCeilingChanged]
-                    reactions [$crate::v1::operations::WakeLinkEntryPlanners<$choices, $parts>]
-            ]
-        }
-    };
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($choices:ty, $parts:ty, close_packet_reaction, $link_view:ty)
-    ) => {
-        $($callback)+! {
-            $($state)* => [
-                reaction [ClosePacketReaction] [ClosePacketLoan] point [$crate::v1::component_events::ClosePacketChanged]
-                    on [$crate::kind::LinkPath<$choices, $parts>] from [$link_view] {
-                        [$crate::v1::operations::WakeLinkPlanner<$choices, $parts>]
-                        wake CloseWake {
-                            mut planner: $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>,
-                        }
-                    }
-            ]
-        }
-    };
     (
         operations [$($callback:tt)+] ($($state:tt)*)
         ($choices:ty, $parts:ty, planner_reactions, $link_view:ty, $recovery_view:ty)
@@ -625,6 +566,7 @@ pub mod operations {
         ObserveDescendantContents, SendIntentsUnfulfilled, UpdatePlannerRole,
     };
     pub use crate::v1::spaces::ack_driver::StartAckTimer;
+    pub use crate::v1::spaces::receive_journals_driver::PathReceiveJournals;
     pub use crate::v1::{
         advancing::{cancel_driver::CancelHandshake, exporter_driver::ReleaseExporter},
         application_handles::connection::{ExporterOf, driver::UpdateHandleCloseReason},
@@ -639,6 +581,9 @@ pub mod operations {
         connection_ids::{reset_token_driver::PathResetSignal, timer::ConnectionIdTimer},
         preferred_address::driver::PreferredAddressMigration,
         pto::driver::RecoveryThresholds,
-        recovery::driver::{ConnectionRecoveryFactory, RecoveryRtt},
+        recovery::{
+            driver::{ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt},
+            pmtu_driver::RecoveryPmtu,
+        },
     };
 }

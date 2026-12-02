@@ -1,9 +1,6 @@
 //! Admit a link through the native migration policy and node requests.
 
-use sakuya_connection::{
-    kind::LinkEntry,
-    v1::migration::{SwitchTiming, rules::native::request_link_path},
-};
+use sakuya_connection::{kind::LinkEntry, v1::migration::SwitchTiming};
 
 use super::*;
 
@@ -80,22 +77,16 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
             )
             .unwrap()
     };
-    let request =
-        |driver: &mut Driver<DriverChoices>| {
-            driver
-                .operate_named()
-                .request_link_path(&path, |mut phases| {
-                    use nitori_hetero::position::{In, Next};
-                    type DisableActiveMigration = Next<Next<In<2>>>;
-                    phases.run(|fields| {
-                    request_link_path::<RecordingChoices, ProtocolParts, DisableActiveMigration>(
-                        fields, TestLink(candidate.clone()), scid, ms(0),
-                    )
-                })
-                })
-                .unwrap()
-                .unwrap()
-        };
+    let request = |driver: &mut Driver<DriverChoices>| {
+        driver
+            .operate_named()
+            .receive_packet(&path, |mut phases| {
+                use sakuya_connection::v1::input::driver::ReceivePathPhases;
+                phases.request_link_path(TestLink(candidate.clone()), scid, ms(0))
+            })
+            .unwrap()
+            .unwrap()
+    };
 
     common::set_migration(common::TestAdmission::Drop, SwitchTiming::Now);
     assert!(!request(&mut driver));

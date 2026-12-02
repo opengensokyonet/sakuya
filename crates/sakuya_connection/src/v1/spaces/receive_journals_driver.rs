@@ -29,6 +29,7 @@ use super::driver::live_spaces;
 #[derive(Numbered)]
 pub struct AckRangeLimit(pub MaxAckRanges);
 
+/// The packet number spaces' receive journals on a logical path.
 pub struct PathReceiveJournals<I>(pub(in crate::v1) PacketNumberSpaces<ReceiveJournals<I>>);
 
 mod number {

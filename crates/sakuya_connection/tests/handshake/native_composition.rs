@@ -156,14 +156,10 @@ macro_rules! native_composition {
                     [sakuya_connection::__v1_recovery_loss_phases]($choices, $protocol, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
                     [sakuya_connection::__v1_pmtu_component]($driver, $choices, $protocol, V1Row<RecoveryNode>, |view| PmtuConcludedLoan::from_fields(view.parent.planner)),
                     [sakuya_connection::__v1_ack_operations]($choices, $protocol),
-                    [sakuya_connection::__v1_receive_queue]($driver, $choices, $protocol),
                     [sakuya_connection::__v1_receive_packet_fields]($driver, $choices, $protocol, V1Row<Root>, V1Row<Path>),
                     [sakuya_connection::__v1_receive_key_fields]($driver, $choices, $protocol, V1Row<Root>),
-                    [sakuya_connection::__v1_receive_retry_fields]($driver, $choices, $protocol, V1Row<Root>),
-                    [sakuya_connection::__v1_receive_link_accounting]($driver, $choices, $protocol, FireAmplificationCreditChanged),
                     [sakuya_connection::__v1_receive_idle_notification]($choices, $protocol, V1Row<Root>, LogicalPathView<'a>),
                     [sakuya_connection::__v1_receive_retry_recovery]($choices, $protocol, RetryRecoveryLoan),
-                    [sakuya_connection::__v1_migration_reads]($driver, $choices, $protocol, CheckReceiveAddress, AdmitReceiveLink),
                     [sakuya_connection::__v1_receive_v1_frame_fields]($driver, $choices, $protocol),
                     [sakuya_connection::__v1_frame_crypto_operations]($choices, $protocol),
                     [sakuya_connection::__v1_frame_operations]($driver, $choices, $protocol; ack [AckOperation], crypto [ReceiveV1Crypto], ids [ReceiveConnectionIds], challenge [ReceivePathValidationFrames], response [ReceivePathValidationFrames], stream_notice [FireSendIntentsChanged]),
@@ -172,7 +168,6 @@ macro_rules! native_composition {
                         retry_feedback [V1FeedbackDispatch], retry_recovery [ReceiveRetryRecovery], retry_received [NotifyReceiveRetry],
                         generation_changed [NotifyReceiveGeneration], initial_discarded [NotifyReceiveInitialDiscarded], crypto_output_changed [NotifyReceiveCryptoOutput],
                         initial_installed [NotifyReceiveInitialInstalled], send_keys_changed [NotifyReceiveSendKeys]),
-                    [sakuya_connection::__v1_receive_retry_reaction]($choices, $protocol),
 
 
                     [sakuya_connection::__v1_handshake_root_phases](local_parameters_sent, $choices, $protocol),
@@ -189,7 +184,6 @@ macro_rules! native_composition {
                     [sakuya_connection::__v1_idle_operations]($choices, $protocol, V1Row<Root>, LinkPathView<'a>),
                     [sakuya_connection::__v1_seal_close_operations]($driver, $choices, $protocol, FireDestinationConnectionIdsChanged),
                     [sakuya_connection::__v1_closing_reactions]($choices, $protocol, V1Row<Root>, RootView<'a>),
-                    [sakuya_connection::__v1_link_end_operations]($driver, $choices, $protocol),
                     [sakuya_connection::__v1_wake_held_inputs]($driver, $choices, $protocol),
 
                     [sakuya_connection::__v1_established_construction]($driver, $choices, $protocol, V1Row<Layer>, EstablishedStorage),
@@ -204,10 +198,7 @@ macro_rules! native_composition {
                     [sakuya_connection::__v1_logical_path_construction]($driver, $choices, $protocol, V1Row<Path>, LogicalPathStorage),
                     [sakuya_connection::__v1_link_path_construction]($driver, $choices, $protocol, V1Row<LinkNode>, LinkPathStorage),
                     [sakuya_connection::__v1_recovery_construction]($driver, $choices, $protocol, V1Row<RecoveryNode>, RecoveryConstructor),
-                    [sakuya_connection::__v1_connection_root_view]($choices, $protocol, close_packet_reaction, LinkPathView<'a>),
-                    [sakuya_connection::__v1_connection_root_view](
-                        $choices, $protocol, watch_ceiling, WatchCeiling, [_, entries, paths]
-                    ),
+
                     [nitori_driver_timer::__migration_timer_operations]($driver),
                     [sakuya_connection::__v1_connection_root_view]($choices, $protocol, link_entry_operations, $driver, LinkEntryView<'a>, LinkEntryStorage),
                     [sakuya_connection::__v1_connection_root_view]($choices, $protocol, planner_reactions, LinkPathView<'a>, RecoveryView<'a>),

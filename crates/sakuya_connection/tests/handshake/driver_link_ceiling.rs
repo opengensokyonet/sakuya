@@ -134,7 +134,7 @@ fn a_link_ceiling_notification_wakes_only_its_own_call() {
 #[cfg(feature = "test-util")]
 #[test]
 fn a_received_datagram_adds_credit_only_on_its_own_link() {
-    use sakuya_connection::kind::LogicalPath;
+    use sakuya_connection::{kind::LogicalPath, v1::input::driver::ReceivePathPhases};
 
     common::reset_links();
     advance_to(ms(0));
@@ -147,9 +147,7 @@ fn a_received_datagram_adds_credit_only_on_its_own_link() {
     let count = |driver: &mut Driver<DriverChoices>, link: &common::TestLinkId| {
         driver
             .operate_named()
-            .receive_packet(&path, |mut phases| {
-                phases.account_link(|mut entry| entry.count(link, 1200))
-            })
+            .receive_packet(&path, |mut phases| phases.count_arrival(link, 1200))
             .unwrap()
             .unwrap()
     };

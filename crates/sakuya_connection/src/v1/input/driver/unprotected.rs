@@ -224,69 +224,6 @@ pub fn install_retry<T: Choices, I: Pos>(
     ids.retried(source);
 }
 
-/// Short borrows for deciding a Retry and installing its replacement Initial keys.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_receive_retry_fields {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty, $root_row:ty)
-    ) => {
-        $($callback)+! { $($state)* => [
-            scoped [ValidateReceiveUnprotected] [::nitori_driver::need::View<'a,
-                $crate::v1::input::driver::ValidateUnprotected<$choices>,
-                ::nitori_driver::need::EmptyPos,
-            >] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(::nitori_driver::nitori_hetero::list![
-                        &*view.parent.initial_destination_connection_ids,
-                        &*view.parent.peer_handshake_connection_id,
-                        &*view.parent.packet_protection,
-                    ])
-                }
-            }
-            scoped [DecideReceiveRetry] [&'a mut <$root_row as $crate::v1::ConnectionRootSlots>::side_state]
-                on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(view.parent.side_state)
-                }
-            }
-            scoped [BorrowRetryJournals] [::nitori_driver::need::View<'a,
-                $crate::v1::input::driver::RetryJournals<$choices, $parts>,
-                ::nitori_driver::need::EmptyPos,
-            >] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    use ::nitori_driver::driver::{OperationView, child_key_step};
-                    type Root = $crate::kind::Connection<$choices, $parts>;
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let path = child_key_step::<Root, Path, _>(at.route())?.key.clone();
-                    let view = <$q as OperationView<Path>>::view(root, at, context)?;
-                    Some(::nitori_driver::nitori_hetero::list![path, view.send_journals])
-                }
-            }
-            scoped [InstallReceiveRetry] [::nitori_driver::need::View<'a,
-                $crate::v1::input::driver::InstallRetry<$choices>,
-                ::nitori_driver::need::EmptyPos,
-            >] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(::nitori_driver::nitori_hetero::list![
-                        &*view.parent.packet_protection,
-                        view.parent.initial_keys,
-                        view.parent.initial_destination_connection_ids,
-                        view.connection_ids,
-                    ])
-                }
-            }
-        ] }
-    };
-}
-
 /// Projects the link and its recovery from a Retry on a logical path, using the
 /// composition's recovery runners for subsequent notifications.
 #[doc(hidden)]
@@ -295,6 +232,22 @@ macro_rules! __v1_bind_receive_retry_recovery {
     ($q:ty, $choices:ty, $parts:ty, $loan:ident,
         loss_time [$loss:ty], probe_timeout [$pto:ty], pmtu_deadline [$pmtu:ty],
         congestion_deadline [$deadline:ty], pmtu_concluded [$concluded:ty], congestion_changed [$changed:ty]) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            ReadRetryLink on Path: [Under<HandshakeConfirmation, Ref<LinkClone<Transport>>>];
+            ReadRetryPeer on Path: [Ref<RecoveryPeerLimits>];
+            RetryRecoveryInputs on Path: [List![
+                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
+                Under<KeyPhaseNumbers, List![
+                    OwnAddress<KeyAddress<Root, Recovery>>,
+                    Mut<RecoveryRtt<RttOf<Choices, Protocol>>>,
+                    Mut<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>,
+                    Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+                    Mut<LinkPathCongestionState<InstantOf<Choices>>>,
+                    Mut<RecoveryLossDetection<Choices, Protocol>>,
+                    Mut<ProbeTimeout<InstantOf<Choices>>>, Mut<LinkPathEcnState<InstantOf<Choices>>>,
+                ]>,
+            ]];
+        }
         /// Short borrow used to restart recovery after Retry in the selected path.
         pub struct $loan<'a> {
             root: ::nitori_driver::call::RootMut<'a, $q>,
@@ -302,6 +255,18 @@ macro_rules! __v1_bind_receive_retry_recovery {
             context: &'a mut ::nitori_driver::call::ContextOf<$q>,
         }
         impl $loan<'_> {
+            fn lend<Plan, R>(&mut self, f: impl for<'a> FnOnce(Plan::View<'a>) -> R) -> Option<R>
+            where
+                Plan: ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LogicalPath<$choices, $parts>>,
+            {
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                use ::nitori_driver::structure::KeyAddress;
+                let at = KeyAddress::<Root, Root>::child::<Path, _>(self.path.clone());
+                Plan::lend(self.root.reborrow(), &at, self.context, f)
+            }
+
+
             fn recovery(&self, over: &$crate::clock::LinkIdOf<$choices>) -> ::nitori_driver::structure::KeyAddress<
                 $crate::kind::Connection<$choices,$parts>,$crate::kind::Recovery<$choices,$parts>> {
                 use ::nitori_driver::structure::KeyAddress;
@@ -316,22 +281,29 @@ macro_rules! __v1_bind_receive_retry_recovery {
         }
         impl $crate::v1::recovery::retry_driver::RestartLinkRecovery<$choices,$parts> for $loan<'_> {
             fn link(&mut self, over: &$crate::clock::LinkIdOf<$choices>) -> Option<<$choices as $crate::clock::ConnectionChoices>::Link> {
-
-                let ::nitori_driver::nitori_hetero::list_pat![_,entries,_] = self.root.children();
-                Some(entries.get(entries.find(over)?)?.data.link_clone.0.clone())
+                self.lend::<ReadRetryLink, _>(|entries| entries.get(over).map(|link| link.0.clone())).flatten()
             }
             fn peer(&mut self) -> $crate::v1::recovery::projection::RecoveryPeerLimits {
-                self.root.data().recovery_peer_limits
+                self.lend::<ReadRetryPeer, _>(|peer| *peer).expect("the Retry batch keeps its logical path live")
             }
-            fn state(&mut self, over: &$crate::clock::LinkIdOf<$choices>) -> Option<::nitori_driver::need::View<'_,
-                $crate::v1::recovery::retry_driver::RecoveryState<$choices,$parts>,::nitori_driver::need::EmptyPos>> {
-                use ::nitori_driver::driver::OperationView;
-                let at = self.recovery(over);
-                let v = <$q as OperationView<$crate::kind::Recovery<$choices,$parts>>>::view(self.root.reborrow(),&at,self.context)?;
-                Some(::nitori_driver::nitori_hetero::list![
-                    v.parent.parent.parent.recovery_factory,v.rtt,v.congestion,v.pmtu,
-                    v.link_path_congestion,v.loss_detection,v.probe_timeout,v.ecn
-                ])
+            fn with_state<R>(
+                &mut self, over: &$crate::clock::LinkIdOf<$choices>,
+                run: impl FnOnce(::nitori_driver::need::View<'_,
+                    $crate::v1::recovery::retry_driver::RecoveryState<$choices,$parts>,::nitori_driver::need::EmptyPos>) -> R,
+            ) -> Option<R> {
+                use ::nitori_driver::{driver::child_key_step, nitori_hetero::{list, list_pat}};
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                type Link = $crate::kind::LinkPath<$choices, $parts>;
+                self.lend::<RetryRecoveryInputs, _>(|list_pat![factory, mut rows]| {
+                    rows.iter_mut().find_map(|(_, list_pat![address, rtt, congestion, pmtu, flight, detection, pto, ecn])| {
+                        let path = child_key_step::<Root, Path, _>(address.route())?;
+                        let link = child_key_step::<Path, Link, _>(path.below)?;
+                        (link.key == over).then_some((rtt, congestion, pmtu, flight, detection, pto, ecn))
+                    }).map(|(rtt, congestion, pmtu, flight, detection, pto, ecn)| {
+                        run(list![factory, rtt, congestion, pmtu, flight, detection, pto, ecn])
+                    })
+                }).flatten()
             }
             $crate::__v1_bind_receive_retry_recovery!(@method $q,$choices,$parts,loss_time,$loss,peer:$crate::v1::recovery::projection::RecoveryPeerLimits);
             $crate::__v1_bind_receive_retry_recovery!(@method $q,$choices,$parts,probe_timeout,$pto,peer:$crate::v1::recovery::projection::RecoveryPeerLimits);
@@ -377,26 +349,24 @@ macro_rules! __v1_receive_retry_recovery {
     };
 }
 
-/// Publish Retry at its original point in a composition with no Retry observers.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_receive_retry_reaction {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                reaction [FireRetryReceived] [RetryReceivedFiring]
-                    point [$crate::v1::component_events::RetryReceived]
-                    on [$crate::kind::Connection<$choices, $parts>] from_scoped {}
-            ]
-        }
-    };
-}
-
 /// Bind Retry steps to the declared receive loan.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_receive_retry {
     ($loan:ty, $q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            ValidateReceiveUnprotected on Path: [List![
+                Ref<InitialDestinationConnectionIds>, Ref<PeerHandshakeConnectionId>,
+                Ref<PacketProtectionBackend<Crypto>>,
+            ]];
+            DecideReceiveRetry on Path: [Mut<<SideChoice as Side>::Own>];
+            BorrowRetryJournals on Path: [List![OwnKey<PathKey<Protocol>>, Mut<PathSendJournalsOf<Choices, Protocol>>]];
+            InstallReceiveRetry on Path: [List![
+                Ref<PacketProtectionBackend<Crypto>>, Mut<InitialKeys<Crypto>>,
+                Mut<InitialDestinationConnectionIds>, Mut<ConnectionIdsOf<Choices>>,
+            ]];
+        }
+
         impl $crate::v1::input::driver::ReceiveRetryPhases<$choices, $parts> for $loan {
             fn validate_unprotected<R>(
                 &mut self,
@@ -491,7 +461,7 @@ macro_rules! __v1_bind_receive_retry {
 
             fn retry_received(&mut self) {
                 // The receive call holds its live path for the entire Retry batch.
-                self.announce_retry(|mut firing| firing.fire(())).expect("the Retry batch must lend its announce_retry reaction");
+                self.announce_retry(|mut firing| firing.fire(()));
             }
 
             fn retry_send_keys_changed(&mut self) {

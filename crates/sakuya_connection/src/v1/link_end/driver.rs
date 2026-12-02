@@ -144,114 +144,91 @@ where
     core::future::pending::<()>().await;
 }
 
-/// Declares the link-end call's independent borrows.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_link_end_operations {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [ReadEndedLink] [&'a $crate::v1::link::LinkClone<
-                    <$choices as $crate::clock::ConnectionChoices>::Link
-                >] on [$crate::kind::LinkEntry<$choices, $parts>] {
-                    |root, at, context| {
-                        use ::nitori_driver::driver::OperationView;
-                        type Entry = $crate::kind::LinkEntry<$choices, $parts>;
-                        let view = <$q as OperationView<Entry>>::view(root, at, context)?;
-                        Some(&*view.link_clone)
-                    }
-                }
-                scoped [ScanEndedLink] [$crate::v1::operations::LinkEndScan<'a, $choices, $parts>]
-                    on [$crate::kind::LinkEntry<$choices, $parts>] {
-                    |root, at, context| {
-                        let root = root.into_parts();
-                        use ::nitori_driver::{
-                            driver::{child_key_step, kind_operation_context, operation_context},
-
-                            };
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        type Entry = $crate::kind::LinkEntry<$choices, $parts>;
-                        let link = child_key_step::<Root, Entry, _>(at.route())?.key;
-                        let ::nitori_driver::nitori_hetero::list_pat![_, _, paths] = root.children();
-                        let mut first = None;
-                        let mut other_live = false;
-                        for (key, path) in paths.iter() {
-                            let ::nitori_driver::nitori_hetero::list_pat![links] = path.children();
-                            for (over, _) in links.iter() {
-                                if over == link {
-                                    first.get_or_insert_with(|| key.clone());
-                                } else {
-                                    other_live = true;
-                                }
-                            }
-                        }
-                        let context = operation_context::<$q>(context);
-                        Some($crate::v1::operations::LinkEndScan {
-                            link: link.clone(),
-                            first,
-                            other_live,
-                            close_reason: &mut root.data.close_reason,
-                            path_requests: kind_operation_context::<$q, Path, _>(&context).requests,
-                        })
-                    }
-                }
-                scoped [NotifyEndedLinkClose] [()] on [$crate::kind::LinkEntry<$choices, $parts>] {
-                    |root, _at, context| {
-                        use ::nitori_driver::{driver::ScopedOperation, structure::KeyAddress};
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        // The ending link entry has a live connection root throughout this batch.
-                        Some(<FireClosing as ScopedOperation<$q, Root>>::lend(
-                            root, &KeyAddress::here(), context, |mut firing| firing.fire(()),
-                        ).flatten().expect("the root must lend the close-reason reaction"))
-                    }
-                }
-                scoped [QueueEndedLinkClose] [::nitori_driver::need::RequestBox<'a,
-                    ::nitori_driver::request::NodeRequest<
-                        $crate::kind::Connection<$choices, $parts>,
-                        $crate::kind::Connection<$choices, $parts>,
-                    >
-                >] on [$crate::kind::LinkEntry<$choices, $parts>] {
-                    |_root, _at, context| {
-                        Some(::nitori_driver::driver::root_context::<$q>(context).requests)
-                    }
-                }
-                scoped [LinkEndBatch] [LinkEndLoan<'a>] on [$crate::kind::LinkEntry<$choices, $parts>] {
-                    phases {
-                        link => [ReadEndedLink],
-                        scan => [ScanEndedLink],
-                        notify => [NotifyEndedLinkClose],
-                        root_requests => [QueueEndedLinkClose],
-                    }
-                }
-            ]
-        }
-    };
-}
-
 /// Binds the link-end call to the composition's declared phases.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_link_end {
     ($q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            ReadEndedLink on Entry: [Ref<LinkClone<Transport>>];
+            ScanEndedLink on Entry: [List![
+                OwnKey<LinkIdOf<Choices>>,
+                Under<HandshakeConfirmation, List![
+                    Ref<LinkPathRole<InstantOf<Choices>>>, OwnKey<LinkIdOf<Choices>>,
+                    OwnAddress<KeyAddress<Root, Link>>,
+                ]>,
+                Mut<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
+                Requests<NodeRequest<Root, Path>>,
+            ]];
+            QueueEndedLinkClose on Entry: [Requests<NodeRequest<Root, Root>>];
+        }
+
+        #[doc(hidden)]
+        pub struct LinkEndLoan<'a> {
+            root: ::nitori_driver::call::RootMut<'a, $q>,
+            at: ::nitori_driver::structure::KeyAddress<
+                $crate::kind::Connection<$choices, $parts>, $crate::kind::LinkEntry<$choices, $parts>,
+            >,
+            context: &'a mut ::nitori_driver::call::ContextOf<$q>,
+        }
+
+        impl LinkEndLoan<'_> {
+            fn lend<Plan, R>(&mut self, f: impl for<'a> FnOnce(Plan::View<'a>) -> R) -> R
+            where
+                Plan: ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LinkEntry<$choices, $parts>>,
+            {
+                let result = Plan::lend(self.root.reborrow(), &self.at, self.context, f);
+                ::nitori_driver::driver::expect_live_plan::<
+                    $crate::kind::LinkEntry<$choices, $parts>, Plan, _
+                >(result, "link-end loan")
+            }
+        }
+
         impl $crate::v1::operations::LinkEndInputs<$choices, $parts> for LinkEndLoan<'_> {
             fn ended(&mut self) -> <<$choices as $crate::clock::ConnectionChoices>::Link as ::sakuya_link::Link>::Ended {
                 // This call is driven by its live link entry.
-                self.link(|link| ::sakuya_link::Link::ended(&link.0))
+                self.lend::<ReadEndedLink, _>(|link| ::sakuya_link::Link::ended(&link.0))
             }
 
             fn end_next(
                 &mut self,
                 reason: &<<$choices as $crate::clock::ConnectionChoices>::Link as ::sakuya_link::Link>::RecvError,
             ) -> bool {
-                use $crate::v1::operations::LinkEndAction;
-                match self.scan(|scan| scan.end_next(reason)) {
+                use ::nitori_driver::{
+                    driver::{ScopedOperation, child_key_step}, nitori_hetero::list_pat,
+                    structure::KeyAddress,
+                };
+                use $crate::v1::operations::{LinkEndAction, LinkEndScan};
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                let action = self.lend::<ScanEndedLink, _>(
+                    |list_pat![link, paths, close_reason, path_requests]| {
+                        let mut first = None;
+                        let mut other_live = false;
+                        for (_, list_pat![_, over, address]) in paths.iter() {
+                            if over == &link {
+                                first.get_or_insert_with(|| {
+                                    child_key_step::<Root, Path, _>(address.route())
+                                        .expect("a link path is below a logical path").key.clone()
+                                });
+                            } else {
+                                other_live = true;
+                            }
+                        }
+                        LinkEndScan::<$choices, $parts> {
+                            link, first, other_live, close_reason, path_requests,
+                        }.end_next(reason)
+                    },
+                );
+                match action {
                     LinkEndAction::Finished => false,
                     LinkEndAction::EndPath => true,
                     LinkEndAction::Close => {
                         // The close reason was written while the connection root was live.
-                        self.notify(|()| ());
-                        self.root_requests(|requests| requests.push(
+                        <FireClosing as ScopedOperation<$q, Root>>::lend(
+                            self.root.reborrow(), &KeyAddress::here(), self.context, |mut firing| firing.fire(()),
+                        ).flatten().expect("the root must lend the close-reason reaction");
+                        self.lend::<QueueEndedLinkClose, _>(|requests| requests.push(
                             ::nitori_driver::request::NodeRequest::new(
                                 ::nitori_driver::structure::KeyAddress::here(),
                                 $crate::kind::ConnectionRequest::EndConnection,
@@ -277,9 +254,8 @@ macro_rules! __v1_bind_link_end {
                 context: &mut ::nitori_driver::call::ContextOf<$q>,
                 f: impl for<'a> FnOnce(Self::View<'a>) -> R,
             ) -> Option<R> {
-                <LinkEndBatch as ::nitori_driver::driver::ScopedOperation<
-                    $q, $crate::kind::LinkEntry<$choices, $parts>,
-                >>::lend(root, at, context, f)
+                ::nitori_driver::structure::resolve_node(&root, at.route())?;
+                Some(f(LinkEndLoan { root, at: at.clone(), context }))
             }
         }
     };

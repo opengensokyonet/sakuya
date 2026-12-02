@@ -2,14 +2,12 @@
 
 mod concluded;
 mod processed;
-mod projections;
 pub use crate::v1::migration::driver::{ArrivalPath, check_address};
 pub use concluded::{ApplyValidation, apply_validation};
 pub use processed::{
     ApplyProcessedPacket, MigrationMember, MigrationRequests, RecoveryPath, RecoveryPaths,
     apply_processed_packet,
 };
-pub use projections::CheckAddress;
 
 use nitori_driver::{need::RequestBox, request::NodeRequest, structure::KeyAddress};
 use sakuya_link::Link;

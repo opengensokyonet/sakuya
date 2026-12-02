@@ -42,7 +42,11 @@ where
 {
     fn link(&mut self, over: &LinkIdOf<T>) -> Option<T::Link>;
     fn peer(&mut self) -> RecoveryPeerLimits;
-    fn state(&mut self, over: &LinkIdOf<T>) -> Option<View<'_, RecoveryState<T, P>, EmptyPos>>;
+    fn with_state<R>(
+        &mut self,
+        over: &LinkIdOf<T>,
+        run: impl FnOnce(View<'_, RecoveryState<T, P>, EmptyPos>) -> R,
+    ) -> Option<R>;
     fn loss_time(&mut self, over: &LinkIdOf<T>, peer: RecoveryPeerLimits);
     fn probe_timeout(&mut self, over: &LinkIdOf<T>, peer: RecoveryPeerLimits);
     fn pmtu_deadline(&mut self, over: &LinkIdOf<T>);
@@ -67,15 +71,10 @@ pub fn restart_link_recovery<T, P>(
         return;
     };
     let peer = phases.peer();
-    {
-        let Some(
-            ::nitori_driver::nitori_hetero::list_pat![
-                factory, rtt, congestion, pmtu, flight, detections, pto, ecn
-            ],
-        ) = phases.state(over)
-        else {
-            return;
-        };
+    let restarted = phases.with_state(over, |state| {
+        let ::nitori_driver::nitori_hetero::list_pat![
+            factory, rtt, congestion, pmtu, flight, detections, pto, ecn
+        ] = state;
         let (new_rtt, new_congestion, new_pmtu) = factory.0.create(&link, initial_rtt);
         rtt.0 = new_rtt;
         congestion.0 = new_congestion;
@@ -86,6 +85,9 @@ pub fn restart_link_recovery<T, P>(
         }
         *pto = ProbeTimeout::new();
         *ecn = LinkPathEcnState::new();
+    });
+    if restarted.is_none() {
+        return;
     }
     phases.loss_time(over, peer);
     phases.probe_timeout(over, peer);

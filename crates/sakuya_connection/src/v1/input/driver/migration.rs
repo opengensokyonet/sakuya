@@ -5,6 +5,50 @@
 #[macro_export]
 macro_rules! __v1_bind_receive_migration {
     ($q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            CheckReceiveAddress on Path: [List![
+                Mut<ConnectionMigrationOf<Choices>>,
+                Under<KeyPhaseNumbers, List![
+                    OwnKey<LinkIdOf<Choices>>, Ref<LinkPathRole<InstantOf<Choices>>>,
+                    Mut<LinkPathMigrationOf<Choices>>,
+                ]>,
+            ]];
+            AdmitReceiveLink on Path: [List![
+                OwnKey<PathKey<Protocol>>, Ref<ConnectionIdsOf<Choices>>, Ref<LocalTransportParameters<V1>>,
+                Mut<ConnectionMigrationOf<Choices>>, Requests<NodeRequest<Root, Root>>, Requests<NodeRequest<Root, Path>>,
+                Under<KeyPhaseNumbers, List![
+                    Ref<LinkPathRole<InstantOf<Choices>>>, Ref<LinkPathMigrationOf<Choices>>,
+                    Ref<LocalConnectionIdUsedByPeer>,
+                ]>,
+                Under<HandshakeConfirmation, Ref<LinkFacts>>,
+            ]];
+            MigrationArrival on Path: [List![
+                Ref<ConnectionIdsOf<Choices>>,
+                Under<KeyPhaseNumbers, List![Ref<LinkPathRole<InstantOf<Choices>>>, Ref<LocalConnectionIdUsedByPeer>]>,
+            ]];
+            MigrationRecoveryPaths on Path: [List![
+                Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
+                Under<KeyPhaseNumbers, List![
+                    Ref<LinkPathRole<InstantOf<Choices>>>, Ref<LinkPathMigrationOf<Choices>>, Ref<LocalConnectionIdUsedByPeer>,
+                ]>,
+                Under<HandshakeConfirmation, Ref<LinkFacts>>,
+                Under<KeyPhaseNumbers, List![
+                    Ref<RecoveryRtt<RttOf<Choices, Protocol>>>, OwnAddress<KeyAddress<Root, Recovery>>,
+                ]>,
+            ]];
+            MigrationState on Path: [Mut<ConnectionMigrationOf<Choices>>];
+            MigrationLinks on Path: [Under<KeyPhaseNumbers, Ref<LinkPathRole<InstantOf<Choices>>>>];
+            MigrationMemberInputs on Path: [Under<KeyPhaseNumbers, List![
+                Mut<LinkPathRole<InstantOf<Choices>>>, Mut<LinkPathMigrationOf<Choices>>,
+                Mut<LocalConnectionIdUsedByPeer>, Mut<PathValidationOf<Choices>>,
+            ]>];
+            MigrationChallenge on Path: [Under<KeyPhaseNumbers, Mut<DriverLinkPathPlannerOf<Choices, Protocol>>>];
+            MigrationQueue on Path: [List![
+                Requests<NodeRequest<Root, Path>>, Requests<NodeRequest<Root, Link>>,
+            ]];
+            MigrationTokens on Path: [Mut<<SideChoice as StateSide>::NewTokens>];
+        }
+
         /// Migration runs at the current logical path, with access to matching link entries.
         pub struct ReceiveMigration;
 
@@ -56,6 +100,19 @@ macro_rules! __v1_bind_receive_migration {
         }
 
         impl ReceiveMigrationLoan<'_> {
+            fn lend<Plan, R>(&mut self, f: impl for<'a> FnOnce(Plan::View<'a>) -> R) -> R
+            where
+                Plan: ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LogicalPath<$choices, $parts>>,
+            {
+                use ::nitori_driver::{driver::expect_live_plan, structure::KeyAddress};
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                let at = KeyAddress::<Root, Root>::child::<Path, _>(self.path.clone());
+                let result = Plan::lend(self.root.reborrow(), &at, self.context, f);
+                expect_live_plan::<Path, Plan, _>(result, "migration loan")
+            }
+
+
             fn migration_link_at(
                 &self, over: &$crate::clock::LinkIdOf<$choices>,
             ) -> ::nitori_driver::structure::KeyAddress<
@@ -82,81 +139,60 @@ macro_rules! __v1_bind_receive_migration {
                     &$crate::v1::connection_ids::LocalConnectionIdUsedByPeer,
                 ) -> R,
             ) -> Option<R> {
-                use ::nitori_driver::driver::OperationView;
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
-                let at = self.migration_link_at(over);
-                let view = <$q as OperationView<Link>>::view(self.root.reborrow(), &at, self.context)?;
-                Some(read(view.parent.connection_ids, view.role, view.local_connection_id_used_by_peer))
+                use ::nitori_driver::nitori_hetero::list_pat;
+                self.lend::<MigrationArrival, _>(|list_pat![ids, paths]| {
+                    let list_pat![role, used] = paths.get(over)?;
+                    Some(read(ids, role, used))
+                })
             }
 
-            fn recovery_paths(&mut self) -> $crate::v1::migration::rules::native::RecoveryPaths<'_, $choices, $parts> {
-                use ::nitori_driver::{driver::child_storage_ref, nitori_hetero::list_pat};
+            fn with_recovery_paths<R>(
+                &mut self,
+                read: impl FnOnce($crate::v1::migration::rules::native::RecoveryPaths<'_, $choices, $parts>) -> R,
+            ) -> R {
+                use ::nitori_driver::{driver::child_key_step, nitori_hetero::list_pat};
                 use $crate::v1::migration::rules::native::{MigrationPath, RecoveryPath, RecoveryPaths};
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
-                type Recovery = $crate::kind::Recovery<$choices, $parts>;
-                let list_pat![_, entries, paths] = self.root.children();
-                let path = paths.find(&self.path)
-                    .and_then(|handle| paths.get(handle))
-                    .expect("the receive call runs at a live logical path");
-                let links = child_storage_ref::<Path, Link, _, _>(path);
-                let paths = links.iter().map(|(over, link)| {
-                    let entry = entries.find(over).and_then(|handle| entries.get(handle));
-                    let recovery = child_storage_ref::<Link, Recovery, _, _>(link).as_ref();
-                    RecoveryPath {
-                        path: MigrationPath {
-                            link: over,
-                            role: &link.data.role,
-                            migration: &link.data.migration,
-                            used: &link.data.local_connection_id_used_by_peer,
-                            entry: entry.map(|entry| &entry.data.link_facts),
-                        },
-                        rtt: recovery.map(|recovery| &recovery.data.rtt),
-                    }
-                }).collect();
-                RecoveryPaths {
-                    paths,
-                    peer: &self.root.data().recovery_peer_limits,
-                    thresholds: &self.root.data().recovery_thresholds,
-                }
-            }
-
-            fn migration(&mut self) -> &mut $crate::v1::migration::rules::ConnectionMigrationOf<$choices> {
-                use ::nitori_driver::driver::child_storage;
                 type Root = $crate::kind::Connection<$choices, $parts>;
                 type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                let paths = child_storage::<Root, Path, _, _>(self.root.reborrow().into_parts());
-                let path = paths.find(&self.path)
-                    .and_then(|handle| paths.get_mut(handle))
-                    .expect("the receive call runs at a live logical path");
-                &mut path.data.migration
+                type Link = $crate::kind::LinkPath<$choices, $parts>;
+                self.lend::<MigrationRecoveryPaths, _>(|list_pat![peer, thresholds, links, entries, recoveries]| {
+                    let paths = links.iter().map(|(link, list_pat![role, migration, used])| {
+                        let rtt = recoveries.iter().find_map(|(_, list_pat![rtt, address])| {
+                            let path = child_key_step::<Root, Path, _>(address.route())?;
+                            let over = child_key_step::<Path, Link, _>(path.below)?;
+                            (over.key == link).then_some(*rtt)
+                        });
+                        RecoveryPath {
+                            path: MigrationPath {
+                                link, role, migration, used, entry: entries.get(link).copied(),
+                            },
+                            rtt,
+                        }
+                    }).collect();
+                    read(RecoveryPaths { paths, peer, thresholds })
+                })
+            }
+
+            fn with_migration<R>(
+                &mut self,
+                run: impl FnOnce(&mut $crate::v1::migration::rules::ConnectionMigrationOf<$choices>) -> R,
+            ) -> R {
+                self.lend::<MigrationState, _>(run)
             }
 
             fn link_keys(&mut self) -> Vec<$crate::clock::LinkIdOf<$choices>> {
-                use ::nitori_driver::driver::child_storage_ref;
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
-                let paths = child_storage_ref::<Root, Path, _, _>(&self.root);
-                let path = paths.find(&self.path)
-                    .and_then(|handle| paths.get(handle))
-                    .expect("the receive call runs at a live logical path");
-                child_storage_ref::<Path, Link, _, _>(path).iter()
-                    .map(|(key, _)| key.clone()).collect()
+                self.lend::<MigrationLinks, _>(|links| links.keys().cloned().collect())
             }
 
-            fn member(
+            fn with_member<R>(
                 &mut self, over: &$crate::clock::LinkIdOf<$choices>,
-            ) -> Option<$crate::v1::migration::rules::native::MigrationMember<'_, $choices>> {
-                use ::nitori_driver::driver::OperationView;
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
-                let at = self.migration_link_at(over);
-                let view = <$q as OperationView<Link>>::view(self.root.reborrow(), &at, self.context)?;
-                Some($crate::v1::migration::rules::native::MigrationMember {
-                    role: view.role,
-                    migration: view.migration,
-                    used: view.local_connection_id_used_by_peer,
-                    validation: view.path_validation,
+                run: impl FnOnce($crate::v1::migration::rules::native::MigrationMember<'_, $choices>) -> R,
+            ) -> Option<R> {
+                use ::nitori_driver::nitori_hetero::list_pat;
+                use $crate::v1::migration::rules::native::MigrationMember;
+                self.lend::<MigrationMemberInputs, _>(|mut links| {
+                    let list_pat![role, migration, used, validation] = links.get_mut(over)?;
+                    Some(run(MigrationMember { role, migration, used, validation }))
                 })
             }
 
@@ -171,14 +207,14 @@ macro_rules! __v1_bind_receive_migration {
             }
 
             fn challenge_changed(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
-                use ::nitori_driver::driver::{OperationView, ShortReaction};
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
-                let at = self.migration_link_at(over);
-                if let Some(view) = <$q as OperationView<Link>>::view(self.root.reborrow(), &at, self.context) {
-                    ShortReaction::<PathChallengePendingChangedReaction>::HANDLE.fire(
-                        PathChallengePendingChangedLoan::from_fields(view.planner), (),
-                    );
-                }
+                use ::nitori_driver::driver::ShortReaction;
+                self.lend::<MigrationChallenge, _>(|mut links| {
+                    if let Some(planner) = links.get_mut(over) {
+                        ShortReaction::<PathChallengePendingChangedReaction>::HANDLE.fire(
+                            PathChallengePendingChangedLoan::from_fields(planner), (),
+                        );
+                    }
+                });
             }
 
             fn record_used_id(
@@ -194,24 +230,25 @@ macro_rules! __v1_bind_receive_migration {
                 );
             }
 
-            fn requests(&mut self) -> $crate::v1::migration::rules::native::MigrationRequests<'_, $choices, $parts> {
-                use ::nitori_driver::driver::{kind_operation_context, operation_context};
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
-                let context = operation_context::<$q>(self.context);
-                $crate::v1::migration::rules::native::MigrationRequests {
-                    path: self.path.clone(),
-                    requests: kind_operation_context::<$q, Path, _>(&context).requests,
-                    links: kind_operation_context::<$q, Link, _>(&context).requests,
-                }
+            fn with_requests<R>(
+                &mut self,
+                run: impl FnOnce($crate::v1::migration::rules::native::MigrationRequests<'_, $choices, $parts>) -> R,
+            ) -> R {
+                let path = self.path.clone();
+                self.lend::<MigrationQueue, _>(|::nitori_driver::nitori_hetero::list_pat![requests, links]| {
+                    run($crate::v1::migration::rules::native::MigrationRequests { path, requests, links })
+                })
             }
         }
 
         impl $crate::v1::migration::rules::native::ApplyValidation<$choices, $parts>
             for ReceiveMigrationLoan<'_>
         {
-            fn tokens(&mut self) -> &mut <<$choices as $crate::v1::common_choices::V1Choices>::Side as $crate::v1::state_choices::StateSide>::NewTokens {
-                &mut self.root.data_mut().new_tokens
+            fn with_tokens<R>(
+                &mut self,
+                run: impl FnOnce(&mut <<$choices as $crate::v1::common_choices::V1Choices>::Side as $crate::v1::state_choices::StateSide>::NewTokens) -> R,
+            ) -> R {
+                self.lend::<MigrationTokens, _>(run)
             }
 
             fn new_token_pending_changed(&mut self) {

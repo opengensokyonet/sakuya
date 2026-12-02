@@ -184,6 +184,7 @@ mod credit;
 mod early_data;
 mod lifecycle;
 mod path_construction;
+mod path_loans;
 mod peer;
 mod reactions;
 mod recovery_reactions;

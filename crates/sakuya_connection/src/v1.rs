@@ -99,7 +99,7 @@ pub mod path_validation;
 pub mod pmtu_probe;
 pub mod preferred_address;
 #[doc(hidden)]
-pub use preferred_address::driver::{PreferredAddressLoan, PreferredAddressPlan};
+pub use preferred_address::driver::PreferredAddressPlan;
 mod part;
 pub use part::Part;
 pub mod pto;

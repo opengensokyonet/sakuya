@@ -234,14 +234,6 @@ macro_rules! __v1_receive_packet_fields {
                     ])
                 }
             }
-            scoped [BorrowReceiveEvents] [&'a mut <$root_row as $crate::v1::ConnectionRootSlots>::events]
-                on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(view.parent.events)
-                }
-            }
             scoped [BorrowPacketKeyPhases] [&'a mut <$path_row as $crate::v1::LogicalPathSlots>::key_phase_numbers]
                 on [$crate::kind::LogicalPath<$choices, $parts>] {
                 |root, at, context| {
@@ -281,38 +273,6 @@ macro_rules! __v1_receive_packet_fields {
                         view.ack_obligations,
                         ::nitori_driver::nitori_hetero::list![view.parent.timers, view.wakers.ack_obligations],
                     ])
-                }
-            }
-            scoped [BorrowReceiveIdle] [&'a mut <$root_row as $crate::v1::ConnectionRootSlots>::idle_timeout]
-                on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(view.parent.idle_timeout)
-                }
-            }
-            scoped [ReadReceivePathKey] [$crate::share::PathKey<$parts>]
-                on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |_root, at, _context| {
-                    use ::nitori_driver::driver::child_key_step;
-                    type Root = $crate::kind::Connection<$choices, $parts>;
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    Some(child_key_step::<Root, Path, _>(at.route())?.key.clone())
-                }
-            }
-            scoped [ReadReceiveClosed] [bool] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(view.parent.close_reason.is_written())
-                }
-            }
-            scoped [ReadReceiveClock] [$crate::clock::InstantOf<$choices>]
-                on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, at, context| {
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let view = <$q as ::nitori_driver::driver::OperationView<Path>>::view(root, at, context)?;
-                    Some(view.clock.now())
                 }
             }
         ] }
@@ -367,7 +327,7 @@ macro_rules! __v1_bind_receive_packet {
                 &mut self,
                 over: &$crate::clock::LinkIdOf<$choices>,
             ) -> Option<$crate::role::LinkPathRole<$crate::clock::InstantOf<$choices>>> {
-                self.link_role_read(|links| links.matching(over))
+                self.link_role_read(|links| links.get(over).map(|role| **role))
             }
 
             fn path_key(&mut self) -> $crate::share::PathKey<$parts> {
@@ -418,9 +378,14 @@ macro_rules! __v1_bind_receive_packet {
             }
 
             fn allows_address(&mut self, over: &$crate::clock::LinkIdOf<$choices>, number: u64) -> bool {
-                self.check_address(|mut fields| $crate::v1::migration::rules::native::check_address::<$choices>(
-                    fields.migration, &mut fields.paths, over, number,
-                ))
+                use ::nitori_driver::nitori_hetero::list_pat;
+                use $crate::v1::migration::rules::native::{ArrivalPath, check_address};
+                self.check_address(|list_pat![migration, mut links]| {
+                    let mut paths: Vec<_> = links.iter_mut().map(
+                        |(_, list_pat![link, role, migration])| ArrivalPath { link, role, migration },
+                    ).collect();
+                    check_address::<$choices>(migration, &mut paths, over, number)
+                })
             }
 
             fn report_opened(
@@ -433,7 +398,7 @@ macro_rules! __v1_bind_receive_packet {
             }
 
             fn close_written(&mut self) -> bool {
-                self.close_written(|value| value)
+                self.close_written(|record| record.is_written())
             }
 
             fn dispatch_frame(
@@ -565,24 +530,10 @@ macro_rules! __v1_receive_idle_notification {
         ($choices:ty, $parts:ty, $root_row:ty, $path_view:ty)
     ) => {
         $($callback)+! { $($state)* => [
-            call [$crate::v1::idle::RefreshIdleTimeout<$choices>] [ReceiveIdleLoan]
-                needs [<$crate::v1::idle::RefreshIdleTimeout<$choices> as
-                    ::nitori_driver::react::Reaction<$crate::v1::idle::IdleDeadlineChanged>>::Needs]
-                on [$crate::kind::LogicalPath<$choices, $parts>] from [$path_view] {
-                    borrow ReceiveIdleValues {
-                        mut parent.idle_timeout as idle: <$root_row as $crate::v1::ConnectionRootSlots>::idle_timeout,
-                        mut parent.timers as timers: ::nitori_driver_timer::TimerTable<
-                            <$choices as $crate::clock::ConnectionChoices>::Clock,
-                            $crate::kind::ConnectionPriority,
-                        >,
-                        copy parent.wakers.idle_timeout as idle_waker: ::nitori_driver::need::ComponentWaker,
-                        ref clock: ::nitori_driver::need::LentClock<<$choices as $crate::clock::ConnectionChoices>::Clock>,
-                    }
-                }
             reaction [NotifyReceiveIdle] [ReceiveIdleNotify]
                 point [$crate::v1::idle::IdleDeadlineChanged]
                 on [$crate::kind::LogicalPath<$choices, $parts>] from_scoped shares {
-                    [$crate::__v1_idle_operations]($choices)
+                    [$crate::__v1_idle_operations]($choices, receive)
                 }
         ] }
     };

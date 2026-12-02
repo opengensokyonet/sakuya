@@ -8,6 +8,7 @@ macro_rules! bind_v1_plans {
         sakuya_connection::__v1_bind_closing_paths!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_preferred_address!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_link_end!($driver, $choices, $protocol);
+        sakuya_connection::__v1_bind_link_ceiling!($driver, $choices, $protocol, WatchCeiling, WatchCeilingLoan);
         sakuya_connection::__v1_bind_closing_reactions!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_planner_notices!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_planner_role!($driver, $choices, $protocol);
@@ -71,7 +72,7 @@ macro_rules! bind_v1_plans {
             pmtu_concluded[FirePmtuConcluded]
         );
         sakuya_connection::__v1_receive_close_phase!($driver, $choices, $protocol, ClosingBatch);
-        sakuya_connection::__v1_bind_receive_root_reactions!($driver, $choices, $protocol; generation_changed [FireOneRttGenerationChanged], initial_discarded [FireInitialKeysDiscarded], retry_received [FireRetryReceived]);
+        sakuya_connection::__v1_bind_receive_root_reactions!($driver, $choices, $protocol; generation_changed [FireOneRttGenerationChanged], initial_discarded [FireInitialKeysDiscarded]);
         sakuya_connection::__v1_bind_receive_migration!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_receive_retry_recovery!(
             $driver,
@@ -195,7 +196,7 @@ macro_rules! bind_v1_plans {
             $protocol,
             FireSendIntentsUnfulfilled
         );
-        sakuya_connection::__v1_bind_seal_close!($choices, $protocol);
+        sakuya_connection::__v1_bind_seal_close!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_root_crypto_contents!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_connection_id_receive_operations!($choices, $protocol);
         sakuya_connection::__v1_bind_link_connection_id_operations!($driver, $choices, $protocol);
