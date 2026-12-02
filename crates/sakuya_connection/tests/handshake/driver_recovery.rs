@@ -248,6 +248,9 @@ struct DriverChoices;
 
 macro_rules! recovery_operations {
     (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty)) => {
+        sakuya_connection::__v1_bind_early_retirement!(
+            $q, RecordingChoices, ProtocolParts; pub(super) RetireTestEarlyKeys on Root
+        );
         $($callback)+! {
             $($state)* => [
                 scoped [BorrowTestLinkRole] [&'a mut LinkPathRole<Duration>] on [LinkNode] {
@@ -288,35 +291,6 @@ macro_rules! recovery_operations {
                 }
                 scoped seed_early_data [SeedEarlyData] [SeedEarlyDataLoan<'a>] on [Root] {
                     phases { fields => [BorrowEarlyDataSeed], installed => [FireZeroRttKeysInstalled] }
-                }
-                scoped begin_zero_rtt_retirement [RetireTestEarlyKeys] [
-                    nitori_driver::need::View<'a,
-                        v1::keys::BeginZeroRttRetirement<RecordingChoices, ProtocolParts>,
-                        nitori_driver::need::EmptyPos,
-                    >
-                ] on [Root] {
-                    |root, _at, context| {
-                        let root = root.into_parts();
-                        use nitori_driver::{
-                            driver::{child_storage_ref, root_context, waker_source},
-                            };
-                        use nitori_hetero::list_pat;
-                        let source = waker_source(&root);
-                        let list_pat![_, _, paths] = root.children.into_read();
-                        let rtts = paths.iter().flat_map(|(_, path)| {
-                            child_storage_ref::<Path, LinkNode, _, _>(path).iter().flat_map(|(_, link)| {
-                                child_storage_ref::<LinkNode, RecoveryNode, _, _>(link).as_ref().into_iter()
-                                    .map(|recovery| &recovery.data.rtt)
-                            })
-                        }).collect();
-                        let data = root.data;
-                        let waker = source.component(&data.own_zero_rtt_keys);
-                        Some(list![
-                            &mut data.own_zero_rtt_keys, &data.recovery_thresholds,
-                            &data.recovery_peer_limits, &data.idle_timeout, rtts,
-                            &mut data.timers, waker, root_context::<$q>(context).clock,
-                        ])
-                    }
                 }
             ]
         }

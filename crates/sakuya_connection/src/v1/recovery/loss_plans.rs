@@ -1,114 +1,5 @@
 //! The short recovery and congestion loans used at a timeout or space retirement.
 
-/// Declares the field loans shared by the two recovery-timeout reactions and by
-/// packet-space retirement. The current congestion part and all peer parts are
-/// lent in the order of the logical-path and link-path stores.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_recovery_loss_fields {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)) => {
-        $($callback)+! { $($state)* => [
-            scoped [ApplyRecoveryTimeout] [::nitori_driver::need::View<'a,
-                $crate::v1::recovery::projection::Apply<$choices, $parts>, ::nitori_driver::need::EmptyPos>]
-                on [$crate::kind::Recovery<$choices, $parts>] {
-                    |root, at, _context| {
-                        $crate::__v1_recovery_loss_fields!(@project timeout, $q,$choices,$parts,root,at,_context)
-                    }
-                }
-            scoped [RemoveRecoveryPackets] [::nitori_driver::need::View<'a,
-                $crate::v1::recovery::projection::Remove<$choices, $parts>, ::nitori_driver::need::EmptyPos>]
-                on [$crate::kind::Recovery<$choices, $parts>] {
-                    |root, at, context| {
-                        $crate::__v1_recovery_loss_fields!(@project retire, $q,$choices,$parts,root,at,context)
-                    }
-                }
-            scoped [PacingWakeFields] [::nitori_driver::need::View<'a,
-                $crate::v1::recovery::projection::PacingState<$choices,$parts>, ::nitori_driver::need::EmptyPos>]
-                on [$crate::kind::Recovery<$choices,$parts>] {
-                    |root, at, context| {
-                        $crate::__v1_recovery_loss_fields!(@project pacing, $q,$choices,$parts,root,at,context)
-                    }
-                }
-            scoped [RecoveryPersistentRtt] [&'a mut $crate::v1::recovery::projection::RecoveryRtt<
-                $crate::v1::recovery::RttOf<$choices, $parts>>] on [$crate::kind::Recovery<$choices,$parts>] {
-                    |root, at, context| {
-                        use ::nitori_driver::driver::OperationView;
-                        Some(<$q as OperationView<$crate::kind::Recovery<$choices,$parts>>>::view(root,at,context)?.rtt)
-                    }
-                }
-        ] }
-    };
-    (@project $mode:ident, $q:ty, $choices:ty,$parts:ty,$root:ident,$at:ident,$context:ident) => {{
-        let $root = $root.into_parts();
-        use ::nitori_driver::driver::child_key_step;
-        type Root = $crate::kind::Connection<$choices,$parts>;
-        type Path = $crate::kind::LogicalPath<$choices,$parts>;
-        type LinkPath = $crate::kind::LinkPath<$choices,$parts>;
-        type Recovery = $crate::kind::Recovery<$choices,$parts>;
-        let path_step = child_key_step::<Root,Path,_>($at.route())?;
-        let link_step = child_key_step::<Path,LinkPath,_>(path_step.below)?;
-        child_key_step::<LinkPath,Recovery,_>(link_step.below)?;
-        let path_key = path_step.key;
-        let link_key = link_step.key;
-        let ::nitori_driver::nitori_hetero::list_pat![_,entries,paths] = $root.children.into_mut();
-        let entries = entries.into_read();
-        let entry = entries.get(entries.find(link_key)?)?;
-        let mut members = Vec::new();
-        let mut selected = None;
-        for (path_id,path) in paths.iter_mut() {
-            let ::nitori_driver::nitori_hetero::list_pat![links] = path.children.into_mut();
-            for (link_id,link) in links.iter_mut() {
-                let ::nitori_driver::nitori_hetero::list_pat![recovery] = link.children.into_mut();
-                let Some(recovery) = recovery.as_mut() else { continue };
-                let _source = $crate::__v1_recovery_loss_fields!(@source $mode, recovery);
-                let data = recovery.data;
-                members.push(::nitori_driver::nitori_hetero::list![
-                    path_id.clone(),link_id.clone(),&mut data.congestion,&data.rtt
-                ]);
-                if path_id == path_key && link_id == link_key {
-                    selected = Some($crate::__v1_recovery_loss_fields!(@select $mode, data, path, _source));
-                }
-            }
-        }
-        let congestion = ::nitori_driver::nitori_hetero::list![
-            &mut $root.data.recovery_factory,path_key.clone(),link_key.clone(),members
-        ];
-        $crate::__v1_recovery_loss_fields!(@finish $mode, selected, congestion, $root, entry, $q, $context)
-    }};
-    (@source pacing,$r:ident) => { ::nitori_driver::driver::waker_source(&$r) };
-    (@source $mode:ident,$r:ident) => { () };
-    (@select pacing,$r:ident,$p:ident,$src:ident) => {
-        ($src.component(&$r.congestion_timer),&mut $r.congestion_timer,&$r.rtt,&$r.pmtu)
-    };
-    (@select timeout,$r:ident,$p:ident,$src:ident) => {
-        (&mut $r.loss_detection,&mut $r.link_path_congestion,&mut $r.pmtu,&$r.rtt,&$p.data.packet_numbers)
-    };
-    (@select retire,$r:ident,$p:ident,$src:ident) => {
-        (&mut $r.loss_detection,&mut $r.link_path_congestion,&mut $r.probe_timeout,&mut $r.ecn,&$r.rtt,&$r.pmtu)
-    };
-    (@finish pacing,$s:ident,$c:ident,$root:ident,$entry:ident,$q:ty,$ctx:ident) => {{
-        let (waker,timer,rtt,pmtu) = $s?;
-        Some(::nitori_driver::nitori_hetero::list![
-            timer,
-            ::nitori_driver::nitori_hetero::list![&mut $root.data.timers,waker,::nitori_driver::driver::root_context::<$q>($ctx).clock],
-            ::nitori_driver::nitori_hetero::list![$c,rtt,pmtu,&$entry.data.link_clone]
-        ])
-    }};
-    (@finish timeout,$s:ident,$c:ident,$root:ident,$entry:ident,$q:ty,$ctx:ident) => {{
-        let (loss,flight,pmtu,rtt,numbers) = $s?;
-        Some(::nitori_driver::nitori_hetero::list![
-            $c,loss,flight,pmtu,&$root.data.recovery_thresholds,rtt,numbers,&$entry.data.link_clone
-        ])
-    }};
-    (@finish retire,$s:ident,$c:ident,$root:ident,$entry:ident,$q:ty,$ctx:ident) => {{
-        let (loss,flight,pto,ecn,rtt,pmtu) = $s?;
-        Some(::nitori_driver::nitori_hetero::list![
-            loss,flight,pto,ecn,rtt,pmtu,$c,
-            ::nitori_driver::driver::root_context::<$q>($ctx).clock,&$entry.data.link_clone
-        ])
-    }};
-}
-
 /// Combines the field loans with a composition's ordered reaction runners.
 #[doc(hidden)]
 #[macro_export]
@@ -143,6 +34,87 @@ macro_rules! __v1_recovery_loss_phases {
 #[macro_export]
 macro_rules! __v1_bind_recovery_loss_phases {
     ($q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            ApplyRecoveryTimeout on Recovery: [List![
+                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
+                OwnAddress<KeyAddress<Root, Recovery>>,
+                Under<HandshakeConfirmation, List![
+                    OwnAddress<KeyAddress<Root, Recovery>>,
+                    Mut<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>,
+                    Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
+                    Mut<LinkPathCongestionState<InstantOf<Choices>>>,
+                    Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+                    Mut<RecoveryLossDetection<Choices, Protocol>>,
+                ]>,
+                Under<HandshakeConfirmation, Ref<LinkClone<Transport>>>,
+                Ref<RecoveryThresholds>, Ref<PacketNumbers>,
+            ]];
+            RemoveRecoveryPackets on Recovery: [List![
+                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
+                OwnAddress<KeyAddress<Root, Recovery>>,
+                Under<HandshakeConfirmation, List![
+                    OwnAddress<KeyAddress<Root, Recovery>>,
+                    Mut<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>,
+                    Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
+                    Mut<LinkPathCongestionState<InstantOf<Choices>>>,
+                    Mut<RecoveryLossDetection<Choices, Protocol>>,
+                    Mut<ProbeTimeout<InstantOf<Choices>>>,
+                    Mut<LinkPathEcnState<InstantOf<Choices>>>,
+                    Ref<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+                ]>,
+                Under<HandshakeConfirmation, Ref<LinkClone<Transport>>>, Clock<ClockOf<Q>>,
+            ]];
+            PacingWakeInputs on Recovery: [List![
+                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
+                OwnAddress<KeyAddress<Root, Recovery>>,
+                Under<HandshakeConfirmation, List![
+                    OwnAddress<KeyAddress<Root, Recovery>>,
+                    Mut<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>,
+                    Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
+                    Ref<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+                    Mut<CongestionTimer<InstantOf<Choices>>>,
+                    WakerOf<CongestionTimer<InstantOf<Choices>>>,
+                ]>,
+                Under<HandshakeConfirmation, Ref<LinkClone<Transport>>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                Clock<ClockOf<Q>>,
+            ]];
+            RecoveryPersistentRtt on Recovery: [Mut<RecoveryRtt<RttOf<Choices, Protocol>>>];
+        }
+
+        struct PacingWakeFields;
+
+        impl ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::Recovery<$choices, $parts>>
+            for PacingWakeFields
+        {
+            type View<'a> = ::nitori_driver::need::View<'a,
+                $crate::v1::recovery::projection::PacingState<$choices, $parts>,
+                ::nitori_driver::need::EmptyPos,
+            >;
+
+            fn lend<R>(
+                root: ::nitori_driver::call::RootMut<'_, $q>,
+                at: &::nitori_driver::structure::KeyAddress<
+                    ::nitori_driver::call::RootOf<$q>, $crate::kind::Recovery<$choices, $parts>,
+                >,
+                context: &mut ::nitori_driver::call::ContextOf<$q>,
+                f: impl for<'a> FnOnce(Self::View<'a>) -> R,
+            ) -> Option<R> {
+                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::{list, list_pat}};
+                type Recovery = $crate::kind::Recovery<$choices, $parts>;
+                <PacingWakeInputs as ScopedOperation<$q, Recovery>>::lend(
+                    root, at, context, |list_pat![factory, at, mut members, entries, table, clock]| {
+                        $crate::__v1_bind_recovery_loss_phases! {
+                            @selected $choices, $parts, factory, at, members, entries;
+                            list_pat![_, current, rtt, pmtu, timer, waker] => |congestion, link| {
+                                f(list![timer, list![table, *waker, clock], list![congestion, rtt, pmtu, link]])
+                            }
+                        }
+                    },
+                ).flatten()
+            }
+        }
+
         impl
             $crate::v1::recovery::projection::RecoveryProjection<
                 $crate::kind::Recovery<$choices, $parts>,
@@ -176,15 +148,20 @@ macro_rules! __v1_bind_recovery_loss_phases {
         {
             fn apply<R>(
                 &mut self,
-                f: impl for<'a> FnOnce(
-                    ::nitori_driver::need::View<
-                        'a,
-                        $crate::v1::recovery::projection::Apply<$choices, $parts>,
-                        ::nitori_driver::need::EmptyPos,
-                    >,
-                ) -> R,
+                f: impl for<'a> FnOnce($crate::v1::recovery::projection::Apply<'a, $choices, $parts>) -> R,
             ) -> Option<R> {
-                Some(self.apply(f))
+                use ::nitori_driver::nitori_hetero::list_pat;
+                use $crate::v1::recovery::projection::Apply;
+                Some(self.apply(|list_pat![factory, at, mut members, entries, thresholds, numbers]| {
+                    type Recovery = $crate::kind::Recovery<$choices, $parts>;
+                    let selected = (|| $crate::__v1_bind_recovery_loss_phases! {
+                        @selected $choices, $parts, factory, at, members, entries;
+                        list_pat![_, current, rtt, state, pmtu, detection] => |congestion, link| {
+                            f(Apply { congestion, detection, state, pmtu, thresholds, rtt, numbers, link })
+                        }
+                    })();
+                    ::nitori_driver::driver::expect_live_plan::<Recovery, ApplyRecoveryTimeout, _>(selected, "scoped phase")
+                }))
             }
             fn rtt<R>(
                 &mut self,
@@ -239,15 +216,20 @@ macro_rules! __v1_bind_recovery_loss_phases {
         {
             fn remove<R>(
                 &mut self,
-                f: impl for<'a> FnOnce(
-                    ::nitori_driver::need::View<
-                        'a,
-                        $crate::v1::recovery::projection::Remove<$choices, $parts>,
-                        ::nitori_driver::need::EmptyPos,
-                    >,
-                ) -> R,
+                f: impl for<'a> FnOnce($crate::v1::recovery::projection::Remove<'a, $choices, $parts>) -> R,
             ) -> Option<R> {
-                Some(self.remove(f))
+                use ::nitori_driver::nitori_hetero::list_pat;
+                use $crate::v1::recovery::projection::Remove;
+                Some(self.remove(|list_pat![factory, at, mut members, entries, clock]| {
+                    type Recovery = $crate::kind::Recovery<$choices, $parts>;
+                    let selected = (|| $crate::__v1_bind_recovery_loss_phases! {
+                        @selected $choices, $parts, factory, at, members, entries;
+                        list_pat![_, current, rtt, state, losses, pto, ecn, pmtu] => |congestion, link| {
+                            f(Remove { losses, state, pto, ecn, rtt, pmtu, congestion, clock, link })
+                        }
+                    })();
+                    ::nitori_driver::driver::expect_live_plan::<Recovery, RemoveRecoveryPackets, _>(selected, "scoped phase")
+                }))
             }
             // The retirement phases run while the same recovery is still attached.
             fn loss_time(&mut self, peer: $crate::v1::recovery::projection::RecoveryPeerLimits) {
@@ -271,4 +253,34 @@ macro_rules! __v1_bind_recovery_loss_phases {
             }
         }
     };
+    (
+        @selected $choices:ty, $parts:ty, $factory:ident, $at:ident, $members:ident, $entries:ident;
+        list_pat![$address:pat, $current:ident, $rtt:ident, $($other:pat),+] =>
+        |$congestion:ident, $link:ident| $run:block
+    ) => {{
+        use $crate::v1::recovery::projection::{CongestionPeer, SelectedCongestion};
+        let (_, link_key) = $crate::__v1_bind_recovery_loss_phases!(@keys $choices, $parts, $at);
+        let $link = *$entries.get(link_key)?;
+        let (mut own, other) = $members.split_own();
+        let (_, list_pat![$address, $current, $rtt, $($other),+]) = own.iter_mut().next()?;
+        let peers = other.iter().map(|(_, list_pat![address, part, rtt, $($crate::__v1_bind_recovery_loss_phases!(@ignore $other)),+])| {
+            let (path, link) = $crate::__v1_bind_recovery_loss_phases!(@keys $choices, $parts, address);
+            CongestionPeer { path: path.clone(), link: link.clone(), part, rtt }
+        }).collect();
+        let $congestion = SelectedCongestion::<$choices, $parts> { factory: $factory, current: $current, peers };
+        Some($run)
+    }};
+    (@ignore $field:pat) => { _ };
+    (@keys $choices:ty, $parts:ty, $at:ident) => {{
+        use ::nitori_driver::driver::child_key_step;
+        type Root = $crate::kind::Connection<$choices, $parts>;
+        type Path = $crate::kind::LogicalPath<$choices, $parts>;
+        type Link = $crate::kind::LinkPath<$choices, $parts>;
+        let path = child_key_step::<Root, Path, _>($at.route())
+            .expect("a recovery belongs to a logical path");
+        let link = child_key_step::<Path, Link, _>(path.below)
+            .expect("a recovery belongs to a link path");
+        (path.key, link.key)
+    }};
+
 }

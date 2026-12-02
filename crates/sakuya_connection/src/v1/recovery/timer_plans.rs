@@ -13,75 +13,6 @@ macro_rules! __v1_recovery_timers {
     };
     (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty $(, [$($extra:ident)::+]($($args:tt)*))*)) => {
         $($callback)+! { $($state)* => [
-            scoped [StartProbeTimer] [::nitori_driver::need::View<'a,
-                <$crate::v1::recovery::projection::RefreshProbeTimeout<$choices,$parts> as
-                 ::nitori_driver::react::Reaction<::nitori_driver::react::NodeStarted<$crate::kind::Recovery<$choices,$parts>>>>::Needs,
-                ::nitori_driver::need::EmptyPos>] on [$crate::kind::Recovery<$choices,$parts>] {
-                |root, at, context| {
-                    let root = root.into_parts();
-                    use ::nitori_driver::{driver::{child_key_step, root_context, waker_source}};
-                    type Root = $crate::kind::Connection<$choices,$parts>;
-                    type Path = $crate::kind::LogicalPath<$choices,$parts>;
-                    type Link = $crate::kind::LinkPath<$choices,$parts>;
-                    type Recovery = $crate::kind::Recovery<$choices,$parts>;
-                    let path_step = child_key_step::<Root,Path,_>(at.route())?;
-                    let link_step = child_key_step::<Path,Link,_>(path_step.below)?;
-                    let recovery_step = child_key_step::<Link,Recovery,_>(link_step.below)?;
-                    let ::nitori_driver::nitori_hetero::list_pat![_,entries,paths] = root.children.into_mut();
-                    let path = paths.get_key_mut(path_step.key)?;
-                    let ::nitori_driver::nitori_hetero::list_pat![links] = path.children.into_mut();
-                    let link = links.get_key_mut(link_step.key)?;
-                    let ::nitori_driver::nitori_hetero::list_pat![rec] = link.children.into_mut();
-                    let rec = rec.get_mut(*recovery_step.key)?;
-                    // A live recovery's parent link path has a corresponding link entry.
-                    let entries = entries.into_read();
-                    let entry = entries.find(link_step.key).and_then(|handle| entries.get(handle))
-                        .expect("the parent of the live probe timer must have a link entry");
-                    let waker = waker_source(&rec).component(&rec.data.probe_timeout);
-                    let clock = root_context::<$q>(context).clock;
-                    Some(::nitori_driver::nitori_hetero::list![
-                        ::nitori_driver::nitori_hetero::list![
-                            &mut rec.data.probe_timeout,
-                            ::nitori_driver::nitori_hetero::list![&mut root.data.timers,waker,clock],
-                            ::nitori_driver::nitori_hetero::list![
-                                clock, &rec.data.loss_detection, &rec.data.rtt,
-                                &root.data.recovery_thresholds, &root.data.handshake_confirmation,
-                                &path.data.packet_numbers, &root.data.handshake_keys, &link.data.role,
-                                &entry.data.anti_amplification, &entry.data.link_facts
-                            ]
-                        ],
-                        &root.data.recovery_peer_limits
-                    ])
-                }
-            }
-            scoped [StartPmtuDeadline] [::nitori_driver::need::View<'a,
-                <$crate::v1::recovery::projection::StartPmtuTimer<$choices,$parts> as
-                 ::nitori_driver::react::Reaction<::nitori_driver::react::NodeStarted<$crate::kind::Recovery<$choices,$parts>>>>::Needs,
-                ::nitori_driver::need::EmptyPos>] on [$crate::kind::Recovery<$choices,$parts>] {
-                |root, at, context| {
-                    use ::nitori_driver::driver::OperationView;
-                    let v = <$q as OperationView<$crate::kind::Recovery<$choices,$parts>>>::view(root,at,context)?;
-                    Some(::nitori_driver::nitori_hetero::list![
-                        v.pmtu, ::nitori_driver::nitori_hetero::list![v.parent.parent.parent.timers,v.wakers.pmtu]
-                    ])
-                }
-            }
-            scoped [StartPacingDeadline] [::nitori_driver::need::View<'a,
-                <$crate::v1::recovery::projection::RefreshCongestionTimer<$choices,$parts> as
-                 ::nitori_driver::react::Reaction<::nitori_driver::react::NodeStarted<$crate::kind::Recovery<$choices,$parts>>>>::Needs,
-                ::nitori_driver::need::EmptyPos>] on [$crate::kind::Recovery<$choices,$parts>] {
-                |root, at, context| {
-                    use ::nitori_driver::driver::OperationView;
-                    let v = <$q as OperationView<$crate::kind::Recovery<$choices,$parts>>>::view(root,at,context)?;
-                    Some(::nitori_driver::nitori_hetero::list![
-                        v.congestion_timer,
-                        ::nitori_driver::nitori_hetero::list![
-                            v.parent.parent.parent.timers,v.wakers.congestion_timer,
-                            &*v.parent.parent.parent.recovery_factory,&*v.congestion,v.clock
-                        ]
-                    ])
-                }
-            }
             lifecycle started [StartRecovery] [StartRecoveryLoan]
                 on [$crate::kind::Recovery<$choices,$parts>] from_scoped shares {
                     [$crate::__v1_recovery_timers]($choices,$parts)
@@ -91,60 +22,143 @@ macro_rules! __v1_recovery_timers {
     };
 }
 
-/// Binds the three v1 projections to the recovery-start reactions' input types.
+/// Lends the fields shared by recovery startup and subsequent timer refreshes.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_recovery_timers {
-    ($q:ty,$choices:ty,$parts:ty) => {
-        $crate::__v1_bind_recovery_timers!(@one $q,$choices,$parts,StartProbeTimer,RefreshProbeTimeout);
-        $crate::__v1_bind_recovery_timers!(@one $q,$choices,$parts,StartPmtuDeadline,StartPmtuTimer);
-        $crate::__v1_bind_recovery_timers!(@one $q,$choices,$parts,StartPacingDeadline,RefreshCongestionTimer);
+    ($q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            ProbeDeadlineInputs on Recovery: [List![
+                Mut<ProbeTimeout<InstantOf<Choices>>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<ProbeTimeout<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
+                Ref<RecoveryLossDetection<Choices, Protocol>>, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
+                Ref<RecoveryThresholds>, Ref<HandshakeConfirmation>, Ref<PacketNumbers>,
+                Ref<HandshakeKeys<Crypto>>, Ref<LinkPathRole<InstantOf<Choices>>>,
+                At<LinkClone<Transport>, List![Ref<AntiAmplification>, Ref<LinkFacts>]>,
+                Ref<RecoveryPeerLimits>,
+            ]];
+            PmtuDeadlineInputs on Recovery: [List![
+                Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+            ]];
+            PacingDeadlineInputs on Recovery: [List![
+                Mut<CongestionTimer<InstantOf<Choices>>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<CongestionTimer<InstantOf<Choices>>>,
+                Ref<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
+                Ref<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>, Clock<ClockOf<Q>>,
+            ]];
+            PmtuWakeInputs on Recovery: [List![
+                Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+                Clock<ClockOf<Q>>, Mut<DriverLinkPathPlannerOf<Choices, Protocol>>,
+            ]];
+        }
+
+        const _: () = {
+            use ::nitori_driver::nitori_hetero::{list, list_pat};
+
+            $crate::__v1_bind_recovery_timers! {
+                @adapt $q, $choices, $parts;
+                StartProbeTimer, ProbeDeadlineInputs, RefreshProbeTimeout;
+                list_pat![
+                    timeout, timers, waker, clock, detection, rtt, thresholds, confirmation,
+                    numbers, keys, role, list_pat![credit, facts], peer
+                ] => list![
+                    list![
+                        timeout, list![timers, waker, clock],
+                        list![clock, detection, rtt, thresholds, confirmation, numbers, keys, role, credit, facts]
+                    ],
+                    peer
+                ]
+            }
+            $crate::__v1_bind_recovery_timers! {
+                @adapt $q, $choices, $parts;
+                StartPmtuDeadline, PmtuDeadlineInputs, StartPmtuTimer;
+                list_pat![pmtu, timers, waker] => list![pmtu, list![timers, waker]]
+            }
+            $crate::__v1_bind_recovery_timers! {
+                @adapt $q, $choices, $parts;
+                StartPacingDeadline, PacingDeadlineInputs, RefreshCongestionTimer;
+                list_pat![timer, timers, waker, factory, congestion, clock] =>
+                    list![timer, list![timers, waker, factory, congestion, clock]]
+            }
+        };
+
+        struct StartProbeTimer;
+        struct StartPmtuDeadline;
+        struct StartPacingDeadline;
+        struct RecoveryPmtuOperation;
+
+        const _: () = {
+            use ::nitori_driver::{
+                call::{BindComponent, ContextOf, PartsOf, RootMut},
+                component::{Component, ComponentView},
+                driver::{ReactionLoan, ScopedOperation},
+                need::EmptyPos,
+                nitori_hetero::{list, list_pat},
+                structure::KeyAddress,
+            };
+            use $crate::v1::recovery::{PmtuOf, projection::RecoveryPmtu};
+
+            type Kind = $crate::kind::Recovery<$choices, $parts>;
+            type Root = $crate::kind::Connection<$choices, $parts>;
+            type Owner = $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>;
+            type State = RecoveryPmtu<PmtuOf<$choices, $parts>, $crate::clock::InstantOf<$choices>>;
+            type Needs = <State as Component<Owner, PartsOf<$q>, Kind>>::Needs;
+
+            impl BindComponent<$q, Kind, Owner, State> for RecoveryPmtuOperation {
+                fn bind<R>(
+                    root: RootMut<'_, $q>,
+                    at: &KeyAddress<Root, Kind>,
+                    context: &mut ContextOf<$q>,
+                    f: impl for<'a> FnOnce(ComponentView<'a, State, Needs, EmptyPos>) -> R,
+                ) -> Option<R> {
+                    <PmtuWakeInputs as ScopedOperation<$q, Kind>>::lend(
+                        root, at, context, |list_pat![state, timers, waker, clock, planner]| {
+                            let concluded = ReactionLoan::from_fields(PmtuConcludedLoan::from_fields(planner));
+                            f(ComponentView {
+                                state,
+                                needs: list![list![timers, waker], clock, concluded],
+                            })
+                        },
+                    )
+                }
+            }
+        };
     };
-    (@one $q:ty,$choices:ty,$parts:ty,$plan:ty,$reaction:ident) => {
-        impl ::nitori_driver::call::BindLoan<$q,$crate::kind::Recovery<$choices,$parts>,
-            <$crate::v1::recovery::projection::$reaction<$choices,$parts> as
-            ::nitori_driver::react::Reaction<::nitori_driver::react::NodeStarted<$crate::kind::Recovery<$choices,$parts>>>>::Needs>
-        for $plan {
-            fn bind<R>(root: ::nitori_driver::call::RootMut<'_, $q>, at: &::nitori_driver::structure::KeyAddress<
-                ::nitori_driver::call::RootOf<$q>,$crate::kind::Recovery<$choices,$parts>>,
+    (@adapt $q:ty, $choices:ty, $parts:ty; $plan:ty, $fields:ty, $reaction:ident;
+        $columns:pat => $inputs:expr
+    ) => {
+        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::Recovery<$choices, $parts>> for $plan {
+            const DEPTH: usize = 0;
+        }
+
+        impl ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::Recovery<$choices, $parts>> for $plan {
+            type View<'a> = ::nitori_driver::need::View<'a,
+                <$crate::v1::recovery::projection::$reaction<$choices, $parts> as
+                    ::nitori_driver::react::Reaction<
+                        ::nitori_driver::react::NodeStarted<$crate::kind::Recovery<$choices, $parts>>,
+                    >>::Needs,
+                ::nitori_driver::need::EmptyPos,
+            >;
+
+            fn lend<R>(
+                root: ::nitori_driver::call::RootMut<'_, $q>,
+                at: &::nitori_driver::structure::KeyAddress<
+                    ::nitori_driver::call::RootOf<$q>, $crate::kind::Recovery<$choices, $parts>,
+                >,
                 context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(<Self as ::nitori_driver::driver::ScopedOperation<
-                    $q,$crate::kind::Recovery<$choices,$parts>>>::View<'a>)->R
+                f: impl for<'a> FnOnce(Self::View<'a>) -> R,
             ) -> Option<R> {
-                <Self as ::nitori_driver::driver::ScopedOperation<$q,$crate::kind::Recovery<$choices,$parts>>>::lend(root,at,context,f)
+                <$fields as ::nitori_driver::driver::ScopedOperation<
+                    $q, $crate::kind::Recovery<$choices, $parts>,
+                >>::lend(root, at, context, |$columns| f($inputs))
             }
         }
-    };
-}
-
-/// Binds a PMTU component to the timer and its configured conclusion reactions.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_pmtu_component {
-    (operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty, $row:ty, |$view:ident| $fields:expr)
-    ) => {
-        $($callback)+! { $($state)* => [
-            component [RecoveryPmtuOperation]
-                owner [$crate::part::DriverPart<$crate::v1::Part,$choices,$parts>]
-                state [<$row as $crate::v1::RecoverySlots>::pmtu]
-                on [$crate::kind::Recovery<$choices,$parts>] {
-                    |root,at,context| {
-                        use ::nitori_driver::{
-                            component::ComponentView, driver::{OperationView,ReactionLoan},
-                        };
-                        let $view = <$q as OperationView<$crate::kind::Recovery<$choices,$parts>>>::view(root,at,context)?;
-                        let concluded = ReactionLoan::from_fields($fields);
-                        Some(ComponentView {
-                            state: $view.pmtu,
-                            needs: ::nitori_driver::nitori_hetero::list![
-                                ::nitori_driver::nitori_hetero::list![$view.parent.parent.parent.timers,$view.wakers.pmtu],
-                                $view.clock, concluded
-                            ],
-                        })
-                    }
-                }
-        ] }
     };
 }
 

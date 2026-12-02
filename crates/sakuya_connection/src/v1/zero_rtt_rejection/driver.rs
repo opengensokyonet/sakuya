@@ -143,43 +143,6 @@ where
     Some(RejectedEarlyPackets { records, at: now() })
 }
 
-/// Declares the short loan that marks rejection and takes its send records.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_rejected_early_packet_records {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty, $take:ident)
-    ) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [$take] [::core::option::Option<
-                    $crate::v1::zero_rtt_rejection::RejectedEarlyPackets<$choices, $parts>,
-                >] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    |root, at, context| {
-                        use ::nitori_driver::driver::{child_key_step, child_storage, kind_operation_context, operation_context};
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        let key = child_key_step::<Root, Path, _>(at.route())?.key;
-                        let paths = child_storage::<Root, Path, _, _>(root.into_parts());
-                        let path = paths.get_key_mut(key)?;
-                        let ::nitori_driver::nitori_hetero::list_pat![links] = path.children.into_read();
-                        let context = operation_context::<$q>(context);
-                        let clock = kind_operation_context::<$q, Path, _>(&context).clock;
-                        Some($crate::v1::zero_rtt_rejection::take_rejected_early_packets::<$choices, $parts>(
-                            &mut path.data.zero_rtt_rejection,
-                            &mut path.data.send_journals,
-                            key,
-                            links.iter().map(|(key, _)| key),
-                            || clock.now(),
-                        ))
-                    }
-                }
-            ]
-        }
-    };
-}
-
 /// The independently borrowed stages of rejecting 0-RTT on one logical path.
 #[doc(hidden)]
 pub trait RejectEarlyPacketPhases<T: Choices, P: FeedbackSummariesOf + LogicalPathKeys> {

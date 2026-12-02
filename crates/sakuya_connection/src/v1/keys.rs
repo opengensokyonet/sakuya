@@ -33,7 +33,6 @@ pub(super) mod timer;
 #[doc(hidden)]
 pub use timer::{
     DiscardedPreviousKey, KeyRetirementFields, KeyRetirementNeeds, PreviousKeyDiscarded,
-    RetirementRtts,
 };
 
 use core::fmt;

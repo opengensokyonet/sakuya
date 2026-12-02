@@ -547,13 +547,11 @@ pub mod operations {
     };
     pub use crate::v1::input::driver::{WakeValidation, count_closing_arrival};
     pub use crate::v1::keys::driver::DiscardHandshake;
-    pub use crate::v1::keys::timer::{
-        OneRttGenerationChanged, RetirementRtts, UpdateKeyRetirement,
-    };
+    pub use crate::v1::keys::timer::{OneRttGenerationChanged, UpdateKeyRetirement};
     pub use crate::v1::link_ceiling::driver::{CeilingInputs, CeilingPlans, DeclaredCeiling};
     pub use crate::v1::link_end::driver::{LinkEndAction, LinkEndInputs, LinkEndPlan, LinkEndScan};
     pub use crate::v1::loss_detection::timer::{
-        LossTimeChanged, RefreshLossNeeds, RefreshLossTimer,
+        LossTimeChanged, LossTimer, RefreshLossNeeds, RefreshLossTimer,
     };
     pub use crate::v1::migration::driver::NoteLinkPathStarted;
     pub use crate::v1::preferred_address::driver::AwaitPreferredAddressValidation;
@@ -565,7 +563,7 @@ pub mod operations {
     pub use crate::v1::send_planning::link_path_driver::{
         ObserveDescendantContents, SendIntentsUnfulfilled, UpdatePlannerRole,
     };
-    pub use crate::v1::spaces::ack_driver::StartAckTimer;
+    pub use crate::v1::spaces::ack_driver::{PathAckObligations, StartAckTimer};
     pub use crate::v1::spaces::receive_journals_driver::PathReceiveJournals;
     pub use crate::v1::{
         advancing::{cancel_driver::CancelHandshake, exporter_driver::ReleaseExporter},

@@ -74,14 +74,6 @@ impl<I: Copy + 'static> ReactionPoint for PreviousKeyDiscarded<I> {
     type Payload<'a> = DiscardedPreviousKey<I>;
 }
 
-/// The RTT estimators of existing recovery nodes, in storage order.
-#[doc(hidden)]
-pub struct RetirementRtts<T, P>(PhantomData<fn() -> (T, P)>);
-
-impl<T: Choices, P: LogicalPathKeys + 'static> Need for RetirementRtts<T, P> {
-    type View<'a, I: Pos> = Vec<&'a RecoveryRtt<RttOf<T, P>>>;
-}
-
 type ClockOf<T> = <T as ConnectionChoices>::Clock;
 type Table<T> = TimerTable<ClockOf<T>, ConnectionPriority>;
 type Keys<T> = OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>;

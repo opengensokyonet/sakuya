@@ -35,6 +35,18 @@ macro_rules! __v1_recovery_feedback_reactions {
 #[macro_export]
 macro_rules! __v1_bind_recovery_feedback {
     ($q:ty, $choices:ty, $parts:ty, $borrow:ident) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            ProbePingInputs on Recovery: [Mut<PendingProbePings>];
+            ProbePingPlanner on Recovery: [Mut<DriverLinkPathPlannerOf<Choices, Protocol>>];
+            TimedLossEcnInputs on Recovery: [Mut<LinkPathEcnState<InstantOf<Choices>>>];
+            TimedLossPmtuInputs on Recovery: [Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>];
+            EndingLinkFields on Link: [List![OwnAddress<KeyAddress<Root, Link>>, Clock<ClockOf<Q>>]];
+            EndingLinkJournals on Link: [Mut<PathSendJournalsOf<Choices, Protocol>>];
+            EndingLinkEcnOwners on Link: [Under<KeyPhaseNumbers, List![
+                Ref<RecoveryLossDetection<Choices, Protocol>>, Mut<LinkPathEcnState<InstantOf<Choices>>>,
+            ]>];
+        }
+
         $crate::__v1_bind_recovery_feedback! {
             @scope $q, $crate::kind::Recovery<$choices, $parts>,
             RecoveryFeedbackPlan, RecoveryFeedbackLoan
@@ -129,36 +141,19 @@ macro_rules! __v1_bind_recovery_feedback {
                 self.borrow_records()
             }
 
-            fn pings(&mut self) -> &mut $crate::v1::send::PendingProbePings {
-                use ::nitori_driver::driver::OperationView;
-                type Recovery = $crate::kind::Recovery<$choices, $parts>;
-                <$q as OperationView<Recovery>>::view(self.root.reborrow(), &self.at, self.context)
-                    .expect("the selected recovery is present in the current batch")
-                    .parent
-                    .pending_probe_pings
+            fn with_pings<R>(
+                &mut self,
+                apply: impl FnOnce(&mut $crate::v1::send::PendingProbePings) -> R,
+            ) -> R {
+                self.with_feedback_fields::<ProbePingInputs, _>(apply)
             }
 
             fn pings_changed(&mut self) {
-                use ::nitori_driver::{
-                    driver::{OperationView, ShortReaction, child_key_step},
-                    structure::KeyAddress,
-                };
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
-                let path = child_key_step::<Root, Path, _>(self.at.route())
-                    .expect("a recovery has a logical path");
-                let link = child_key_step::<Path, Link, _>(path.below)
-                    .expect("a recovery has a link path");
-                let at = KeyAddress::<Root, Root>::below::<Path, _, _>(
-                    path.key.clone(),
-                    KeyAddress::<Path, Path>::child::<Link, _>(link.key.clone()),
-                );
-                let view =
-                    <$q as OperationView<Link>>::view(self.root.reborrow(), &at, self.context)
-                        .expect("the recovery's link path is present in the current batch");
-                ShortReaction::<ProbePingsChangedReaction>::HANDLE
-                    .fire(ProbePingsChangedLoan::from_view(view), ());
+                use ::nitori_driver::driver::ShortReaction;
+                self.with_feedback_fields::<ProbePingPlanner, _>(|planner| {
+                    ShortReaction::<ProbePingsChangedReaction>::HANDLE
+                        .fire(ProbePingsChangedLoan::from_fields(planner), ());
+                });
             }
         }
 
@@ -176,27 +171,23 @@ macro_rules! __v1_bind_recovery_feedback {
                 self.borrow_records()
             }
 
-            fn ecn(
+            fn with_ecn<R>(
                 &mut self,
-            ) -> &mut $crate::v1::ecn::LinkPathEcnState<$crate::clock::InstantOf<$choices>> {
-                use ::nitori_driver::driver::OperationView;
-                type Recovery = $crate::kind::Recovery<$choices, $parts>;
-                <$q as OperationView<Recovery>>::view(self.root.reborrow(), &self.at, self.context)
-                    .expect("the selected recovery is present in the current batch")
-                    .ecn
+                apply: impl FnOnce(
+                    &mut $crate::v1::ecn::LinkPathEcnState<$crate::clock::InstantOf<$choices>>,
+                ) -> R,
+            ) -> R {
+                self.with_feedback_fields::<TimedLossEcnInputs, _>(apply)
             }
 
-            fn pmtu(
+            fn with_pmtu<R>(
                 &mut self,
-            ) -> &mut $crate::v1::recovery::projection::RecoveryPmtu<
-                $crate::v1::recovery::PmtuOf<$choices, $parts>,
-                $crate::clock::InstantOf<$choices>,
-            > {
-                use ::nitori_driver::driver::OperationView;
-                type Recovery = $crate::kind::Recovery<$choices, $parts>;
-                <$q as OperationView<Recovery>>::view(self.root.reborrow(), &self.at, self.context)
-                    .expect("the selected recovery is present in the current batch")
-                    .pmtu
+                apply: impl FnOnce(&mut $crate::v1::recovery::projection::RecoveryPmtu<
+                    $crate::v1::recovery::PmtuOf<$choices, $parts>,
+                    $crate::clock::InstantOf<$choices>,
+                >) -> R,
+            ) -> R {
+                self.with_feedback_fields::<TimedLossPmtuInputs, _>(apply)
             }
 
             fn pmtu_deadline(&mut self) {
@@ -213,6 +204,19 @@ macro_rules! __v1_bind_recovery_feedback {
         }
 
         impl RecoveryFeedbackLoan<'_> {
+            fn with_feedback_fields<F, R>(
+                &mut self,
+                apply: impl for<'a> FnOnce(F::View<'a>) -> R,
+            ) -> R
+            where
+                F: ::nitori_driver::driver::ScopedOperation<
+                    $q, $crate::kind::Recovery<$choices, $parts>,
+                >,
+            {
+                F::lend(self.root.reborrow(), &self.at, self.context, apply)
+                    .expect("the selected recovery is present in the current batch")
+            }
+
             fn fire<F>(&mut self, fire: impl for<'a> FnOnce(F::View<'a>) -> Option<()>)
             where
                 F: ::nitori_driver::driver::ScopedOperation<
@@ -228,23 +232,39 @@ macro_rules! __v1_bind_recovery_feedback {
             }
         }
 
+        impl EndingLinkFeedbackLoan<'_> {
+            fn with_fields<F, R>(
+                &mut self,
+                apply: impl for<'a> FnOnce(F::View<'a>) -> R,
+            ) -> Option<R>
+            where
+                F: ::nitori_driver::driver::ScopedOperation<
+                    $q, $crate::kind::LinkPath<$choices, $parts>,
+                >,
+            {
+                F::lend(self.root.reborrow(), &self.at, self.context, apply)
+            }
+        }
+
         impl $crate::v1::recovery::projection::EndingLinkPhases<$choices, $parts>
             for EndingLinkFeedbackLoan<'_>
         {
             fn ending(
                 &mut self,
             ) -> Option<$crate::v1::recovery::projection::EndingRecords<$choices, $parts>> {
-                use ::nitori_driver::driver::{child_key_step, root_context};
+                use ::nitori_driver::{driver::child_key_step, nitori_hetero::list_pat};
                 type Root = $crate::kind::Connection<$choices, $parts>;
                 type Path = $crate::kind::LogicalPath<$choices, $parts>;
                 type Link = $crate::kind::LinkPath<$choices, $parts>;
-                let path = child_key_step::<Root, Path, _>(self.at.route())?;
-                let link = child_key_step::<Path, Link, _>(path.below)?;
-                Some($crate::v1::recovery::projection::EndingRecords {
-                    path: path.key.clone(),
-                    over: link.key.clone(),
-                    at: root_context::<$q>(self.context).clock.now(),
-                })
+                self.with_fields::<EndingLinkFields, _>(|list_pat![address, clock]| {
+                    let path = child_key_step::<Root, Path, _>(address.route())?;
+                    let link = child_key_step::<Path, Link, _>(path.below)?;
+                    Some($crate::v1::recovery::projection::EndingRecords {
+                        path: path.key.clone(),
+                        over: link.key.clone(),
+                        at: clock.now(),
+                    })
+                }).flatten()
             }
 
             fn journals<R>(
@@ -253,17 +273,7 @@ macro_rules! __v1_bind_recovery_feedback {
                     &mut $crate::v1::recovery::projection::FeedbackJournals<$choices, $parts>,
                 ) -> R,
             ) -> Option<R> {
-                use ::nitori_driver::{
-                    driver::{OperationView, child_key_step},
-                    structure::KeyAddress,
-                };
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                let path = child_key_step::<Root, Path, _>(self.at.route())?;
-                let at = KeyAddress::<Root, Root>::child::<Path, _>(path.key.clone());
-                let view =
-                    <$q as OperationView<Path>>::view(self.root.reborrow(), &at, self.context)?;
-                Some(f(view.send_journals))
+                self.with_fields::<EndingLinkJournals, _>(f)
             }
 
             fn report(
@@ -292,26 +302,12 @@ macro_rules! __v1_bind_recovery_feedback {
                     &mut $crate::v1::ecn::LinkPathEcnState<$crate::clock::InstantOf<$choices>>,
                 ),
             ) {
-                use ::nitori_driver::driver::{child_key_step, child_storage};
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
-                type Recovery = $crate::kind::Recovery<$choices, $parts>;
-                let Some(path) = child_key_step::<Root, Path, _>(self.at.route()) else {
-                    return;
-                };
-                let paths = child_storage::<Root, Path, _, _>(self.root.reborrow().into_parts());
-                let Some(path) = paths
-                    .find(path.key)
-                    .and_then(|handle| paths.get_mut(handle))
-                else {
-                    return;
-                };
-                for (_, link) in child_storage::<Path, Link, _, _>(path).iter_mut() {
-                    if let Some(recovery) = child_storage::<Link, Recovery, _, _>(link).as_mut() {
-                        visit(&recovery.data.loss_detection, &mut recovery.data.ecn);
+                use ::nitori_driver::nitori_hetero::list_pat;
+                let _ = self.with_fields::<EndingLinkEcnOwners, _>(|mut owners| {
+                    for (_, list_pat![loss, ecn]) in owners.iter_mut() {
+                        visit(loss, ecn);
                     }
-                }
+                });
             }
         }
     };

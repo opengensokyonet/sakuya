@@ -285,7 +285,13 @@ where
 #[macro_export]
 macro_rules! __v1_bind_ack_timer {
     ($plan:ident, $q:ty, $choices:ty, $parts:ty, $row:ty, $runner:ty) => {
-        struct $plan;
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            $plan on Path: [List![
+                Mut<PathAckObligationsOf<Choices>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<PathAckObligationsOf<Choices>>, Clock<ClockOf<Q>>,
+            ]];
+        }
 
         impl
             ::nitori_driver::call::BindComponent<
@@ -311,21 +317,22 @@ macro_rules! __v1_bind_ack_timer {
                     >,
                 ) -> R,
             ) -> Option<R> {
-                use ::nitori_driver::driver::{OperationView, ScopedOperation};
+                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
                 type Kind = $crate::kind::LogicalPath<$choices, $parts>;
                 let mut changed = false;
-                let result = {
-                    let view = <$q as OperationView<Kind>>::view(root.reborrow(), at, context)?;
-                    f(::nitori_driver::component::ComponentView {
-                        state: view.ack_obligations,
-                        needs: $crate::v1::spaces::AckTimerFields {
-                            timers: view.parent.timers,
-                            waker: view.wakers.ack_obligations,
-                            clock: view.clock,
-                            changed: &mut changed,
-                        },
-                    })
-                };
+                let result = <$plan as ScopedOperation<$q, Kind>>::lend(
+                    root.reborrow(),
+                    at,
+                    context,
+                    |list_pat![state, timers, waker, clock]| {
+                        f(::nitori_driver::component::ComponentView {
+                            state,
+                            needs: $crate::v1::spaces::AckTimerFields {
+                                timers, waker, clock, changed: &mut changed,
+                            },
+                        })
+                    },
+                )?;
                 if changed {
                     // The ACK timer and notification share the same live path and batch.
                     <$runner as ScopedOperation<$q, Kind>>::lend(

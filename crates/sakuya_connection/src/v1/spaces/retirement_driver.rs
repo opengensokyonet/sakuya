@@ -223,47 +223,6 @@ where
 }
 
 /// Declares the local phases of space retirement. The composition chooses the
-/// separately fired recovery and ACK reaction plans.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_retiring_space_fields {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty, $row:ty, $check:ident, $clear:ident)
-    ) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [$check] [&'a <$row as
-                    $crate::v1::LogicalPathSlots>::packet_numbers]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] {
-                        |root, at, context| {
-                            let view = <$q as ::nitori_driver::driver::OperationView<
-                                $crate::kind::LogicalPath<$choices, $parts>
-                            >>::view(root, at, context)?;
-                            Some(&*view.packet_numbers)
-                        }
-                    }
-                scoped [$clear] [$crate::v1::spaces::RetiredSpaceFields<'a, $choices, $parts>]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] {
-                        |root, at, context| {
-                            let view = <$q as ::nitori_driver::driver::OperationView<
-                                $crate::kind::LogicalPath<$choices, $parts>
-                            >>::view(root, at, context)?;
-                            Some($crate::v1::spaces::RetiredSpaceFields {
-                                numbers: view.packet_numbers,
-                                received: view.receive_journals,
-                                sent: view.send_journals,
-                                acks: view.ack_obligations,
-                                timers: view.parent.timers,
-                                ack_waker: view.wakers.ack_obligations,
-                            })
-                        }
-                    }
-            ]
-        }
-    };
-}
-
 mod number {
     #[derive(nitori_driver::id::Numbered)]
     pub struct PacketNumberSpaceRetirement;

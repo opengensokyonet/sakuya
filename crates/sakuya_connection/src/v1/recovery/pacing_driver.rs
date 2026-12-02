@@ -14,10 +14,10 @@ use sakuya_link::Link;
 use sakuya_recovery_v1::{factory::LendCongestion, pmtu::PmtuPolicy, rtt::RttEstimator};
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    clock::{ConnectionChoices, InstantOf},
     kind::{self, ConnectionPriority},
     part::DriverPart,
-    share::{LogicalPathKeys, PathKey},
+    share::LogicalPathKeys,
     v1::{
         Choices, DriverConnectionArgs, Part, component_events::CongestionChanged, link::LinkClone,
     },
@@ -25,7 +25,7 @@ use crate::{
 
 use super::{
     CongestionPartOf, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
-    congestion_driver::{CongestionNeeds, RecoveryMember, lend_congestion},
+    congestion_driver::CongestionNeeds,
     driver::{ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt},
     max_datagram_size_in_use,
     pmtu_driver::RecoveryPmtu,
@@ -151,14 +151,8 @@ where
             return;
         }
         let now = clock.now().max(armed.at);
-        let nitori_hetero::list_pat![
-            nitori_hetero::list_pat![factory, path, link, mut members],
-            rtt,
-            pmtu,
-            link_value
-        ] = refill_inputs;
-        let due =
-            next_deadline::<T, P>(factory, &path, &link, &members).is_some_and(|at| at <= now);
+        let nitori_hetero::list_pat![mut congestion, rtt, pmtu, link_value] = refill_inputs;
+        let due = congestion.next_deadline().is_some_and(|at| at <= now);
         if due {
             let size = max_datagram_size_in_use(
                 pmtu.policy.conclusion(),
@@ -166,14 +160,12 @@ where
                 link_value.0.max_datagram_size().ok(),
             );
             *changed =
-                lend_congestion::<T, P, _>(factory, &path, &link, &mut members, |mut access| {
-                    refill(&mut access, now, &rtt.0.estimate(), size)
-                });
+                congestion.lend(|mut access| refill(&mut access, now, &rtt.0.estimate(), size));
         }
         timer.set_deadline::<T>(
             table,
             waker,
-            next_deadline::<T, P>(factory, &path, &link, &members),
+            congestion.next_deadline(),
             armed.peer_max_udp_payload,
         );
     }
@@ -182,25 +174,6 @@ where
         let nitori_hetero::list_pat![nitori_hetero::list_pat![table, waker, _], _, _] = view.needs;
         table.clear(&waker);
     }
-}
-
-fn next_deadline<T, P>(
-    factory: &Factory<T, P>,
-    path: &PathKey<P>,
-    link: &LinkIdOf<T>,
-    members: &[RecoveryMember<'_, T, P>],
-) -> Option<InstantOf<T>>
-where
-    T: Choices,
-    P: LogicalPathKeys + 'static,
-    RecoveryFactoryOf<T, P>:
-        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
-{
-    let part = members
-        .iter()
-        .find(|member| &member.0 == path && &member.1 == link)
-        .expect("the selected recovery is in the root's recovery rows");
-    factory.0.next_deadline(&part.2.0)
 }
 
 fn update<T, P>(

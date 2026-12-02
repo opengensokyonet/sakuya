@@ -1,63 +1,5 @@
 //! The named path and recovery loans for received ACKs.
 
-/// Declares the current recovery and its congestion peers, in tree order.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_ack_operations {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [AckRecoverySettleFields] [::nitori_driver::need::View<
-                    'a, $crate::v1::ack::recovery_driver::AckRecoverySettle<$choices, $parts>,
-                    ::nitori_driver::need::EmptyPos,
-                >] on [$crate::kind::Recovery<$choices, $parts>] {
-                    |root, at, _context| {
-                        let root = root.into_parts();
-                        use ::nitori_driver::{
-                            driver::child_key_step,
-                            nitori_hetero::{list, list_pat},
-                                                    };
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        type Over = $crate::kind::LinkPath<$choices, $parts>;
-                        type Recovery = $crate::kind::Recovery<$choices, $parts>;
-                        let path = child_key_step::<Root, Path, _>(at.route())?;
-                        let over = child_key_step::<Path, Over, _>(path.below)?;
-                        child_key_step::<Over, Recovery, _>(over.below)?;
-                        let list_pat![_, _, paths] = root.children.into_mut();
-                        let mut members = Vec::new();
-                        let mut current = None;
-                        for (path_key, path_node) in paths.iter_mut() {
-                            let list_pat![links] = path_node.children.into_mut();
-                            for (over_key, link) in links.iter_mut() {
-                                let list_pat![recovery] = link.children.into_mut();
-                                let Some(recovery) = recovery.as_mut() else {
-                                    continue;
-                                };
-                                let data = recovery.data;
-                                members.push(list![
-                                    path_key.clone(), over_key.clone(), &mut data.congestion, &data.rtt,
-                                ]);
-                                if path_key == path.key && over_key == over.key {
-                                    current = Some(list![
-                                        &mut data.link_path_congestion, &mut data.pmtu, &mut data.ecn,
-                                        &mut data.loss_detection,
-                                    ]);
-                                }
-                            }
-                        }
-                        let list_pat![flight, pmtu, ecn, detection] = current?;
-                        Some(list![
-                            list![&mut root.data.recovery_factory, path.key.clone(), over.key.clone(), members],
-                            flight, pmtu, ecn, detection,
-                        ])
-                    }
-                }
-            ]
-        }
-    };
-}
-
 /// Binds the ACK path, its ordered recovery work, and the composition's feedback.
 #[doc(hidden)]
 #[macro_export]
@@ -68,6 +10,52 @@ macro_rules! __v1_bind_ack_operations {
         congestion_deadline [$deadline:ty], congestion_changed [$changed:ty],
         pmtu_deadline [$pmtu:ty], pmtu_concluded [$pmtu_concluded:ty]
     ) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            AckValidationFields on Path: [List![
+                Ref<PathSendJournalsOf<Choices, Protocol>>, Ref<ZeroRttRejection>,
+                Ref<KeyPhaseNumbers>, Mut<OneRttKeys<Crypto, InstantOf<Choices>>>,
+            ]];
+            AckRecordFields on Path: [List![
+                Mut<PathSendJournalsOf<Choices, Protocol>>, Mut<PacketNumbers>,
+            ]];
+            AckPeerFields on Path: [List![
+                Ref<HandshakeConfirmation>, Ref<RecoveryPeerLimits>, Ref<PacketNumbers>,
+                Ref<PeerTransportParameters<TransportParameterSlots<Protocol>>>,
+            ]];
+            AckRecoveryLinks on Path: [Under<KeyPhaseNumbers, List![
+                OwnAddress<KeyAddress<Root, Recovery>>, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
+            ]>];
+            AckRecoveryDetectionFields on Recovery: [Mut<RecoveryLossDetection<Choices, Protocol>>];
+            AckRecoverySampleFields on Recovery: [List![
+                Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<Choices>>, Ref<LinkClone<Transport>>]>,
+                Ref<RecoveryThresholds>, Mut<RecoveryRtt<RttOf<Choices, Protocol>>>,
+                Mut<LinkPathCongestionState<InstantOf<Choices>>>,
+                Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+            ]];
+            AckRecoverySettleFields on Recovery: [List![
+                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
+                OwnAddress<KeyAddress<Root, Recovery>>,
+                Under<HandshakeConfirmation, List![
+                    Mut<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>,
+                    Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
+                    Mut<LinkPathCongestionState<InstantOf<Choices>>>,
+                    Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+                    Mut<LinkPathEcnState<InstantOf<Choices>>>, Mut<RecoveryLossDetection<Choices, Protocol>>,
+                    OwnAddress<KeyAddress<Root, Recovery>>,
+                ]>,
+            ]];
+            AckRecoveryConcludeFields on Recovery: [List![
+                Mut<RecoveryRtt<RttOf<Choices, Protocol>>>, Mut<LinkPathCongestionState<InstantOf<Choices>>>,
+                Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+                Mut<ProbeTimeout<InstantOf<Choices>>>,
+            ]];
+            AckRecoveryPmtuFields on Recovery: [List![
+                Mut<LinkPathEcnState<InstantOf<Choices>>>,
+                Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+            ]];
+            AckRecoveryEventFields on Recovery: [Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>];
+        }
+
         const _: () = {
             use ::nitori_driver::driver::check_reaction_point;
             check_reaction_point::<$crate::v1::operations::LossTimeChanged, $loss_time>();
@@ -170,60 +158,63 @@ macro_rules! __v1_bind_ack_operations {
                 ::nitori_driver::structure::KeyAddress::child(self.path.clone())
             }
 
-            fn ack_fields(&mut self) -> < $q as ::nitori_driver::driver::OperationView<
-                $crate::kind::LogicalPath<$choices, $parts>,
-            >>::View<'_> {
-                use ::nitori_driver::driver::OperationView;
-                // The ACK call selected this node and retains it throughout the batch.
+            fn with_ack_fields<Plan, R>(
+                &mut self,
+                use_fields: impl for<'a> FnOnce(Plan::View<'a>) -> R,
+            ) -> R
+            where
+                Plan: ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LogicalPath<$choices, $parts>>,
+            {
                 let at = self.at();
-                <$q as OperationView<$crate::kind::LogicalPath<$choices, $parts>>>::view(
-                    self.root.reborrow(), &at, self.context,
-                ).expect("the ACK has a logical path")
+                Plan::lend(self.root.reborrow(), &at, self.context, use_fields)
+                    .expect("the ACK has a logical path")
             }
 
             fn recovery_links(&mut self) -> Vec<$crate::clock::LinkIdOf<$choices>> {
-                use ::nitori_driver::nitori_hetero::list_pat;
-                // The path comes from the live ACK call's address.
-                let list_pat![_, _, paths] = self.root.children();
-                let path = paths.get(paths.find(&self.path).expect("the ACK has a path"))
-                    .expect("the ACK's path still exists");
-                let list_pat![links] = path.children();
-                links.iter().filter_map(|(over, path)| {
-                    let list_pat![recovery] = path.children();
-                    recovery.as_ref().map(|_| over.clone())
-                }).collect()
+                use ::nitori_driver::{driver::child_key_step, nitori_hetero::list_pat};
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                type Link = $crate::kind::LinkPath<$choices, $parts>;
+                self.with_ack_fields::<AckRecoveryLinks, _>(|recoveries| {
+                    recoveries.iter().map(|(_, list_pat![address, _])| {
+                        let path = child_key_step::<Root, Path, _>(address.route()).expect("the recovery has a path");
+                        let link = child_key_step::<Path, Link, _>(path.below).expect("the recovery has a link path");
+                        link.key.clone()
+                    }).collect()
+                })
             }
         }
 
         impl $crate::v1::ack::driver::AckPhases<$choices, $parts, $q> for AckLoan<'_> {
             type Recovery<'a> = AckRecoveryLoan<'a>;
 
-            fn validation(&mut self) -> ::nitori_driver::need::View<
-                '_, $crate::v1::ack::driver::ValidateAckNeeds<$choices, $parts>,
-                ::nitori_driver::need::EmptyPos,
-            > {
-                let view = self.ack_fields();
-                ::nitori_driver::nitori_hetero::list![
-                    &*view.send_journals, &*view.zero_rtt_rejection, &*view.key_phase_numbers,
-                    view.parent.keys,
-                ]
+            fn with_validation<R>(
+                &mut self,
+                use_fields: impl for<'a> FnOnce(::nitori_driver::need::View<
+                    'a, $crate::v1::ack::driver::ValidateAckNeeds<$choices, $parts>,
+                    ::nitori_driver::need::EmptyPos,
+                >) -> R,
+            ) -> R {
+                self.with_ack_fields::<AckValidationFields, _>(use_fields)
             }
 
-            fn records(&mut self) -> ::nitori_driver::need::View<
-                '_, $crate::v1::ack::driver::AckRecords<$choices, $parts>, ::nitori_driver::need::EmptyPos,
-            > {
-                let view = self.ack_fields();
-                ::nitori_driver::nitori_hetero::list![view.send_journals, view.packet_numbers]
+            fn with_records<R>(
+                &mut self,
+                use_fields: impl for<'a> FnOnce(::nitori_driver::need::View<
+                    'a, $crate::v1::ack::driver::AckRecords<$choices, $parts>,
+                    ::nitori_driver::need::EmptyPos,
+                >) -> R,
+            ) -> R {
+                self.with_ack_fields::<AckRecordFields, _>(use_fields)
             }
 
-            fn peer(&mut self) -> ::nitori_driver::need::View<
-                '_, $crate::v1::ack::driver::AckPeer<$parts>, ::nitori_driver::need::EmptyPos,
-            > {
-                let view = self.ack_fields();
-                ::nitori_driver::nitori_hetero::list![
-                    &*view.parent.handshake_confirmation, &*view.parent.recovery_peer_limits,
-                    &*view.packet_numbers, &*view.parent.peer_transport_parameters,
-                ]
+            fn with_peer<R>(
+                &mut self,
+                use_fields: impl for<'a> FnOnce(::nitori_driver::need::View<
+                    'a, $crate::v1::ack::driver::AckPeer<$parts>, ::nitori_driver::need::EmptyPos,
+                >) -> R,
+            ) -> R {
+                self.with_ack_fields::<AckPeerFields, _>(use_fields)
             }
 
             fn recoveries(&mut self, mut visit: impl for<'a> FnMut(Self::Recovery<'a>)) {
@@ -275,12 +266,13 @@ macro_rules! __v1_bind_ack_operations {
                 let mut recovery = AckRecoveryLoan {
                     root: self.root.reborrow(), path: self.path.clone(), link, context: self.context,
                 };
-                let changed = {
-                    let view = recovery.ack_recovery_fields();
-                    $crate::v1::ack::recovery_driver::settle_lost_pmtu::<$choices, $parts>(
-                        view.ecn, view.pmtu, space, marked, acked, lost, at,
-                    )
-                };
+                let changed = recovery.with_recovery_fields::<AckRecoveryPmtuFields, _>(
+                    |::nitori_driver::nitori_hetero::list_pat![ecn, pmtu]| {
+                        $crate::v1::ack::recovery_driver::settle_lost_pmtu::<$choices, $parts>(
+                            ecn, pmtu, space, marked, acked, lost, at,
+                        )
+                    },
+                );
                 if changed {
                     recovery.pmtu_deadline_changed();
                     recovery.pmtu_concluded();
@@ -305,61 +297,81 @@ macro_rules! __v1_bind_ack_operations {
                 )
             }
 
-            fn ack_recovery_fields(&mut self) -> <$q as ::nitori_driver::driver::OperationView<
-                $crate::kind::Recovery<$choices, $parts>,
-            >>::View<'_> {
-                use ::nitori_driver::driver::OperationView;
-                // The ACK call selected this node and retains it throughout the batch.
+            fn with_recovery_fields<Plan, R>(
+                &mut self,
+                use_fields: impl for<'a> FnOnce(Plan::View<'a>) -> R,
+            ) -> R
+            where
+                Plan: ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::Recovery<$choices, $parts>>,
+            {
                 let at = self.at();
-                <$q as OperationView<$crate::kind::Recovery<$choices, $parts>>>::view(
-                    self.root.reborrow(), &at, self.context,
-                ).expect("the selected ACK recovery still exists")
+                Plan::lend(self.root.reborrow(), &at, self.context, use_fields)
+                    .expect("the selected ACK recovery still exists")
             }
         }
 
         impl $crate::v1::ack::recovery_driver::AckRecoveryPhases<$choices, $parts> for AckRecoveryLoan<'_> {
-            fn loss_detection(&mut self) -> &mut $crate::v1::loss_detection::RecoveryLossDetection<$choices, $parts> {
-                self.ack_recovery_fields().loss_detection
+            fn with_loss_detection<R>(
+                &mut self,
+                use_detection: impl FnOnce(&mut $crate::v1::loss_detection::RecoveryLossDetection<$choices, $parts>) -> R,
+            ) -> R {
+                self.with_recovery_fields::<AckRecoveryDetectionFields, _>(use_detection)
             }
 
-            fn sample(&mut self) -> $crate::v1::ack::recovery_driver::AckRecoverySample<'_, $choices, $parts> {
+            fn with_sample<R>(
+                &mut self,
+                sample: impl for<'a> FnOnce($crate::v1::ack::recovery_driver::AckRecoverySample<'a, $choices, $parts>) -> R,
+            ) -> R {
                 use ::nitori_driver::nitori_hetero::list_pat;
                 use ::sakuya_link::Link;
                 let path = self.path.clone();
                 let link = self.link.clone();
-                let list_pat![_, entries, _] = self.root.children();
-                let limit = entries.find(&link)
-                    .and_then(|entry| entries.get(entry))
-                    .and_then(|entry| entry.data.link_clone.0.max_datagram_size().ok());
-                let view = self.ack_recovery_fields();
-                $crate::v1::ack::recovery_driver::AckRecoverySample {
-                    path, link, link_limit: limit, thresholds: view.parent.parent.parent.recovery_thresholds,
-                    rtt: view.rtt, state: view.link_path_congestion, pmtu: view.pmtu,
-                }
+                self.with_recovery_fields::<AckRecoverySampleFields, _>(
+                    |list_pat![entries, thresholds, rtt, state, pmtu]| {
+                        let link_limit = entries.iter().find_map(|(_, list_pat![key, entry])| {
+                            (key == &link).then_some(entry)
+                        }).and_then(|entry| entry.0.max_datagram_size().ok());
+                        sample($crate::v1::ack::recovery_driver::AckRecoverySample {
+                            path, link, link_limit, thresholds, rtt, state, pmtu,
+                        })
+                    },
+                )
             }
 
             fn with_settle<R>(
                 &mut self,
-                settle: impl for<'a> FnOnce(::nitori_driver::need::View<
-                    'a, $crate::v1::ack::recovery_driver::AckRecoverySettle<$choices, $parts>,
+                settle: impl for<'a> FnOnce($crate::v1::ack::recovery_driver::AckRecoverySettle<'a, $choices, $parts>) -> R,
+            ) -> R {
+                use ::nitori_driver::{driver::child_key_step, nitori_hetero::list_pat};
+                use $crate::v1::recovery::projection::{CongestionPeer, SelectedCongestion};
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                type Link = $crate::kind::LinkPath<$choices, $parts>;
+                self.with_recovery_fields::<AckRecoverySettleFields, _>(|list_pat![factory, at, mut recoveries]| {
+                    let (mut own, other) = recoveries.split_own();
+                    let (_, list_pat![current, _, state, pmtu, ecn, detection, address]) = own.iter_mut()
+                        .next().expect("the ACK recovery has its congestion parts");
+                    debug_assert!(*address == at);
+                    let peers = other.iter().map(|(_, list_pat![part, rtt, _, _, _, _, address])| {
+                        let path = child_key_step::<Root, Path, _>(address.route()).expect("the recovery has a path");
+                        let link = child_key_step::<Path, Link, _>(path.below).expect("the recovery has a link path");
+                        CongestionPeer { path: path.key.clone(), link: link.key.clone(), part, rtt }
+                    }).collect();
+                    settle($crate::v1::ack::recovery_driver::AckRecoverySettle {
+                        congestion: SelectedCongestion { factory, current, peers },
+                        state, pmtu, ecn, detection,
+                    })
+                })
+            }
+
+            fn with_conclude<R>(
+                &mut self,
+                conclude: impl for<'a> FnOnce(::nitori_driver::need::View<
+                    'a, $crate::v1::ack::recovery_driver::AckRecoveryConclude<$choices, $parts>,
                     ::nitori_driver::need::EmptyPos,
                 >) -> R,
             ) -> R {
-                use ::nitori_driver::driver::ScopedOperation;
-                let at = self.at();
-                // The recovery is selected from a snapshot of live children in
-                // this batch; the peer cannot change that tree while it runs.
-                <AckRecoverySettleFields as ScopedOperation<$q, $crate::kind::Recovery<$choices, $parts>>>
-                    ::lend(self.root.reborrow(), &at, self.context, settle)
-                    .expect("the ACK recovery has its congestion parts")
-            }
-
-            fn conclude(&mut self) -> ::nitori_driver::need::View<
-                '_, $crate::v1::ack::recovery_driver::AckRecoveryConclude<$choices, $parts>,
-                ::nitori_driver::need::EmptyPos,
-            > {
-                let view = self.ack_recovery_fields();
-                ::nitori_driver::nitori_hetero::list![view.rtt, view.link_path_congestion, view.pmtu, view.probe_timeout]
+                self.with_recovery_fields::<AckRecoveryConcludeFields, _>(conclude)
             }
 
             $crate::__v1_bind_ack_operations!(@fire $q, $choices, $parts, loss_time_changed, $loss_time,
@@ -372,8 +384,11 @@ macro_rules! __v1_bind_ack_operations {
             $crate::__v1_bind_ack_operations!(@fire $q, $choices, $parts, pmtu_deadline_changed, $pmtu);
             $crate::__v1_bind_ack_operations!(@fire $q, $choices, $parts, pmtu_concluded, $pmtu_concluded);
 
-            fn events(&mut self) -> &mut $crate::v1::events::ConnectionEventSink<$crate::v1::EventsOf<$choices, $parts>> {
-                &mut self.root.data_mut().events
+            fn with_events<R>(
+                &mut self,
+                report: impl FnOnce(&mut $crate::v1::events::ConnectionEventSink<$crate::v1::EventsOf<$choices, $parts>>) -> R,
+            ) -> R {
+                self.with_recovery_fields::<AckRecoveryEventFields, _>(report)
             }
         }
     };

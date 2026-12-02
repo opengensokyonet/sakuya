@@ -3,7 +3,7 @@
 use nitori_driver::{
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
     id::Numbered,
-    need::{Clock, Mut, Pos, Ref, View, WakerOf},
+    need::{Clock, Members, Mut, Pos, Ref, Under, View, WakerOf},
 };
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::list::List0;
@@ -25,10 +25,13 @@ use crate::{
     },
 };
 
-use super::timer::{KeyRetirementNeeds, RetirementRtts, retirement_delay};
+use super::timer::{KeyRetirementNeeds, retirement_delay};
 use crate::v1::{
-    OwnZeroRttKeysOf, idle::IdleTimeout, pto::driver::RecoveryThresholds,
-    recovery::timeout_driver::RecoveryPeerLimits,
+    OwnZeroRttKeysOf,
+    confirmation::HandshakeConfirmation,
+    idle::IdleTimeout,
+    pto::driver::RecoveryThresholds,
+    recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
 };
 
 use super::{ZeroRttReceiving, ZeroRttSending};
@@ -157,7 +160,7 @@ pub type BeginZeroRttRetirement<T, P> = ::nitori_driver::nitori_hetero::List![
     Ref<RecoveryThresholds>,
     Ref<RecoveryPeerLimits>,
     Ref<IdleTimeout<InstantOf<T>>>,
-    RetirementRtts<T, P>,
+    Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
     Mut<Table<T>>,
     WakerOf<OwnZeroRttKeysOf<T>>,
     Clock<<T as ConnectionChoices>::Clock>,
@@ -178,7 +181,7 @@ pub fn begin_zero_rtt_retirement<T, P, I>(
     let deadline = keys.begin_retirement(|| {
         let now = clock.now();
         let delay = retirement_delay(
-            rtts.into_iter().map(|rtt| rtt.0.estimate()),
+            rtts.iter().map(|(_, rtt)| rtt.0.estimate()),
             thresholds.0.granularity(),
             peer.max_ack_delay,
             idle.probe_timeout(),
@@ -188,4 +191,21 @@ pub fn begin_zero_rtt_retirement<T, P, I>(
     if let Some(at) = deadline {
         table.set(at, &waker, ConnectionPriority::Timer);
     }
+}
+
+/// Lends the keys and RTT estimators for starting 0-RTT retirement.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_bind_early_retirement {
+    ($q:ty, $choices:ty, $parts:ty; $vis:vis $plan:ident on $kind:ident) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            $vis $plan on $kind: [List![
+                Mut<OwnZeroRttKeysOf<Choices>>, Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>,
+                Ref<IdleTimeout<InstantOf<Choices>>>,
+                Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<OwnZeroRttKeysOf<Choices>>, Clock<ClockOf<Q>>,
+            ]];
+        }
+    };
 }

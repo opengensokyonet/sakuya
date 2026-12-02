@@ -4,9 +4,9 @@
 #[macro_export]
 macro_rules! __v1_bind_path_inputs {
     ($q:ty, $choices:ty, $parts:ty;
-        $($plan:ident on $kind:ident: [$($needs:tt)*];)*
+        $($vis:vis $plan:ident on $kind:ident: [$($needs:tt)*];)*
     ) => {
-        $(struct $plan;)*
+        $(#[doc(hidden)] $vis struct $plan;)*
         #[allow(dead_code, unused_imports, reason = "each plan selects its own columns")]
         const _: () = {
             use ::nitori_driver::{
@@ -17,6 +17,7 @@ macro_rules! __v1_bind_path_inputs {
                 request::NodeRequest,
                 structure::KeyAddress,
             };
+            use ::sakuya_wire_v1::transport_parameters::TransportParameterSlots;
             use $crate::{
                 clock::{ConnectionChoices, InstantOf, LinkIdOf},
                 role::LinkPathRole,
@@ -42,20 +43,24 @@ macro_rules! __v1_bind_path_inputs {
                     loss_detection::RecoveryLossDetection,
                     migration::rules::{ConnectionMigrationOf, LinkPathMigrationOf},
                     operations::{
-                        ConnectionRecoveryFactory, PathReceiveJournals, PathResetSignal,
-                        RecoveryCongestion, RecoveryPmtu, RecoveryRtt, RecoveryThresholds,
+                        ConnectionRecoveryFactory, LossTimer, PathAckObligations, PathReceiveJournals,
+                        PathResetSignal, RecoveryCongestion, RecoveryPmtu, RecoveryRtt, RecoveryThresholds,
                     },
-                    parameters::LocalTransportParameters,
+                    parameters::{LocalTransportParameters, PeerTransportParameters},
                     path_validation::PathValidationOf,
                     pto::ProbeTimeout,
                     recovery::{
                         CongestionPartOf, LinkPathCongestionState, PmtuOf, RecoveryFactoryOf,
-                        RecoveryPeerLimits, RttOf, projection::FeedbackJournals as PathSendJournalsOf,
+                        RecoveryPeerLimits, RttOf, projection::{CongestionTimer, FeedbackJournals as PathSendJournalsOf},
                     },
+                    send::PendingProbePings,
                     send_planning::DriverLinkPathPlannerOf,
-                    state_choices::{StateMakerChoices, StateSide},
+                    spaces::PacketNumbers,
+                    state_choices::{AckObligationOf, StateMakerChoices, StateSide},
+                    zero_rtt_rejection::ZeroRttRejection,
                 },
             };
+            type PathAckObligationsOf<T> = PathAckObligations<InstantOf<T>, AckObligationOf<T>>;
             type Q = $q;
             type Choices = $choices;
             type Protocol = $parts;
@@ -89,12 +94,15 @@ macro_rules! __v1_bind_path_inputs {
                                 RecoveryView for Recovery under Link;
                             }
                             locators {
+                                [LinkClone<Transport>] on [Entry]
+                                    => |_, from| $crate::kind::link_entry_at::<Choices, Protocol>(from);
                                 [HandshakeConfirmation] on [Root] => |_, _| KeyAddress::<Root, Root>::here();
                             }
                         }
                         fields [V1Owner: [
                             Root: [
                                 handshake_confirmation: HandshakeConfirmation,
+                                peer_transport_parameters: PeerTransportParameters<TransportParameterSlots<Protocol>>,
                                 local_transport_parameters: LocalTransportParameters<V1>,
                                 close_reason: CloseReasonRecord<CloseCauseOf<Choices, Protocol>>,
                                 recovery_peer_limits: RecoveryPeerLimits,
@@ -119,6 +127,9 @@ macro_rules! __v1_bind_path_inputs {
                             ],
                             Path: [
                                 key_phase_numbers: KeyPhaseNumbers,
+                                packet_numbers: PacketNumbers,
+                                ack_obligations: PathAckObligationsOf<Choices>,
+                                zero_rtt_rejection: ZeroRttRejection,
                                 connection_ids: ConnectionIdsOf<Choices>,
                                 path_input: LogicalPathInput<Transport, Receiver>,
                                 reset_signal: PathResetSignal,
@@ -132,6 +143,7 @@ macro_rules! __v1_bind_path_inputs {
                                 local_connection_id_used_by_peer: LocalConnectionIdUsedByPeer,
                                 path_validation: PathValidationOf<Choices>,
                                 planner: DriverLinkPathPlannerOf<Choices, Protocol>,
+                                pending_probe_pings: PendingProbePings,
                             ],
                             Recovery: [
                                 rtt: RecoveryRtt<RttOf<Choices, Protocol>>,
@@ -141,6 +153,8 @@ macro_rules! __v1_bind_path_inputs {
                                 ecn: LinkPathEcnState<InstantOf<Choices>>,
                                 loss_detection: RecoveryLossDetection<Choices, Protocol>,
                                 probe_timeout: ProbeTimeout<InstantOf<Choices>>,
+                                congestion_timer: CongestionTimer<InstantOf<Choices>>,
+                                loss_timer: LossTimer<InstantOf<Choices>>,
                             ],
                         ], TimerPart: [Root: [
                             timers: nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>

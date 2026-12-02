@@ -284,6 +284,8 @@ macro_rules! __v1_receive_packet_fields {
 #[macro_export]
 macro_rules! __v1_bind_receive_packet {
     ($loan:ty, $q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_early_retirement!($q, $choices, $parts; BeginReceiveEarlyRetirement on Path);
+
         impl $crate::v1::receive::opened_driver::ReceiveKeyPhases<$choices, $parts> for $loan {
             fn phase_numbers<R>(
                 &mut self,
@@ -358,9 +360,13 @@ macro_rules! __v1_bind_receive_packet {
             }
 
             fn start_zero_rtt_retirement(&mut self) {
-                self.retire_early(|fields| $crate::v1::keys::begin_zero_rtt_retirement::<
-                    $choices, $parts, ::nitori_driver::need::EmptyPos,
-                >(fields));
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                type Needs = $crate::v1::keys::BeginZeroRttRetirement<$choices, $parts>;
+                type Position = <BeginReceiveEarlyRetirement as
+                    ::nitori_driver::call::BindLoan<$q, Path, Needs>>::Position;
+                self.retire_early($crate::v1::keys::begin_zero_rtt_retirement::<
+                    $choices, $parts, Position,
+                >);
             }
 
             fn learn_peer_id(
@@ -461,7 +467,7 @@ macro_rules! __v1_bind_receive_packet {
     };
 }
 
-/// Borrow the root's 0-RTT retirement state and Initial discard fields.
+/// Borrow the root's Initial discard fields.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_receive_key_fields {
@@ -470,39 +476,6 @@ macro_rules! __v1_receive_key_fields {
         ($q:ty, $choices:ty, $parts:ty, $root_row:ty)
     ) => {
         $($callback)+! { $($state)* => [
-            scoped [BeginReceiveEarlyRetirement] [::nitori_driver::need::View<'a,
-                $crate::v1::keys::BeginZeroRttRetirement<$choices, $parts>,
-                ::nitori_driver::need::EmptyPos,
-            >] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                |root, _at, context| {
-                    let root = root.into_parts();
-                    use ::nitori_driver::driver::{child_storage_ref, root_context, waker_source};
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    type Link = $crate::kind::LinkPath<$choices, $parts>;
-                    type Loss = $crate::kind::Recovery<$choices, $parts>;
-
-                    let source = waker_source(&root);
-                    let ::nitori_driver::nitori_hetero::list_pat![_, _, paths] = root.children.into_read();
-                    let rtts = paths.iter().flat_map(|(_, path)| {
-                        child_storage_ref::<Path, Link, _, _>(path).iter().flat_map(|(_, link)| {
-                            child_storage_ref::<Link, Loss, _, _>(link).as_ref().into_iter()
-                                .map(|recovery| &recovery.data.rtt)
-                        })
-                    }).collect();
-                    let data = root.data;
-                    let waker = source.component(&data.own_zero_rtt_keys);
-                    Some(::nitori_driver::nitori_hetero::list![
-                        &mut data.own_zero_rtt_keys,
-                        &data.recovery_thresholds,
-                        &data.recovery_peer_limits,
-                        &data.idle_timeout,
-                        rtts,
-                        &mut data.timers,
-                        waker,
-                        root_context::<$q>(context).clock,
-                    ])
-                }
-            }
             scoped [DiscardReceivedInitial] [::nitori_driver::nitori_hetero::List![
                 &'a mut <$root_row as $crate::v1::ConnectionRootSlots>::initial_keys,
                 &'a mut <$root_row as $crate::v1::ConnectionRootSlots>::crypto_sender,

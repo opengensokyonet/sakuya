@@ -361,6 +361,14 @@ macro_rules! __v1_bind_path_validation {
                 WakerOf<PathValidationOf<Choices>>, Clock<ClockOf<Q>>,
                 Ref<LinkPathRole<InstantOf<Choices>>>,
             ]];
+            ReadValidationNeedsRtt on Link: [Ref<PathValidationOf<Choices>>];
+            ValidationRttInputs on Link: [List![
+                OwnKey<LinkIdOf<Choices>>,
+                Under<KeyPhaseNumbers, Ref<LinkPathRole<InstantOf<Choices>>>>,
+                Under<KeyPhaseNumbers, List![
+                    Ref<RecoveryRtt<RttOf<Choices, Protocol>>>, OwnAddress<KeyAddress<Root, Recovery>>,
+                ]>,
+            ]];
             ValidationTimingInputs on Link: [List![
                 Mut<PathValidationOf<Choices>>, Ref<ConnectionMigrationOf<Choices>>,
                 Ref<RecoveryThresholds>, Ref<LinkPathRole<InstantOf<Choices>>>,
@@ -539,7 +547,7 @@ macro_rules! __v1_bind_path_validation {
                 ) -> R,
             ) -> Option<R> {
                 use ::nitori_driver::{
-                    driver::{ScopedOperation, child_key_step, child_storage_ref},
+                    driver::{ScopedOperation, child_key_step},
                     nitori_hetero::{list, list_pat},
                 };
                 use $crate::v1::path_validation::{
@@ -549,26 +557,27 @@ macro_rules! __v1_bind_path_validation {
                 type Root = $crate::kind::Connection<$choices, $parts>;
                 type Path = $crate::kind::LogicalPath<$choices, $parts>;
                 type Kind = $crate::kind::LinkPath<$choices, $parts>;
-                type Recovery = $crate::kind::Recovery<$choices, $parts>;
-                let path = child_key_step::<Root, Path, _>(at.route())?;
-                let own = child_key_step::<Path, Kind, _>(path.below)?.key;
-                let paths = child_storage_ref::<Root, Path, _, _>(&root);
-                let path = paths.get(paths.find(path.key)?)?;
-                let links = child_storage_ref::<Path, Kind, _, _>(path);
-                let node = links.get(links.find(own)?)?;
+
+                let needs_rtt = <ReadValidationNeedsRtt as ScopedOperation<$q, Kind>>::lend(
+                    root.reborrow(), at, context, UpdateValidationTiming::<$choices, $parts>::needs_rtt,
+                )?;
                 let mut rtts = ValidationRtts::default();
-                if UpdateValidationTiming::<$choices, $parts>::needs_rtt(&node.data.path_validation)
-                {
-                    for (link, over) in links.iter() {
-                        let recoveries = child_storage_ref::<Kind, Recovery, _, _>(over);
-                        if let Some(recovery) = recoveries.get(()) {
-                            rtts.record::<$crate::clock::InstantOf<$choices>, _>(
-                                &recovery.data.rtt,
-                                link == own,
-                                over.data.role == $crate::role::LinkPathRole::Active,
-                            );
-                        }
-                    }
+                if needs_rtt {
+                    <ValidationRttInputs as ScopedOperation<$q, Kind>>::lend(
+                        root.reborrow(), at, context, |list_pat![own, roles, recoveries]| {
+                            for (_, list_pat![rtt, address]) in recoveries.iter() {
+                                let path = child_key_step::<Root, Path, _>(address.route())
+                                    .expect("a recovery is below a logical path");
+                                let link = child_key_step::<Path, Kind, _>(path.below)
+                                    .expect("a recovery is below a link path").key;
+                                let role = roles.get(link)
+                                    .expect("a live recovery has a link path role");
+                                rtts.record::<$crate::clock::InstantOf<$choices>, _>(
+                                    rtt, link == &own, **role == $crate::role::LinkPathRole::Active,
+                                );
+                            }
+                        },
+                    )?;
                 }
 
                 let mut hold_fallback_at = None;

@@ -23,11 +23,8 @@ use crate::{
         pto::{ProbeTimeout, driver::RecoveryThresholds},
         recovery::{
             CongestionPartOf, LinkPathCongestionState, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
-            congestion_driver::{CongestionNeeds, lend_congestion},
-            datagram_size_limits,
-            driver::RecoveryRtt,
-            pmtu_driver::RecoveryPmtu,
-            timeout_driver::RecoveryPeerLimits,
+            congestion_driver::SelectedCongestion, datagram_size_limits, driver::RecoveryRtt,
+            pmtu_driver::RecoveryPmtu, timeout_driver::RecoveryPeerLimits,
         },
     },
 };
@@ -39,9 +36,7 @@ use super::{
 
 type Rtt<T, P> = Mut<RecoveryRtt<RttOf<T, P>>>;
 type Pmtu<T, P> = Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>;
-type Ecn<T> = Mut<LinkPathEcnState<InstantOf<T>>>;
 type Flight<T> = Mut<LinkPathCongestionState<InstantOf<T>>>;
-type Detection<T, P> = Mut<RecoveryLossDetection<T, P>>;
 /// Data needed to sample the current recovery and determine its link limit.
 #[doc(hidden)]
 pub struct AckRecoverySample<'a, T: Choices, P: LogicalPathKeys>
@@ -58,9 +53,19 @@ where
     pub pmtu: &'a mut RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>,
 }
 
+/// The recovery state and its congestion peers while settling one ACK.
 #[doc(hidden)]
-pub type AckRecoverySettle<T, P> =
-    ::nitori_hetero::List![CongestionNeeds<T, P>, Flight<T>, Pmtu<T, P>, Ecn<T>, Detection<T, P>];
+pub struct AckRecoverySettle<'a, T: Choices, P: LogicalPathKeys>
+where
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    pub congestion: SelectedCongestion<'a, T, P>,
+    pub state: &'a mut LinkPathCongestionState<InstantOf<T>>,
+    pub pmtu: &'a mut RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>,
+    pub ecn: &'a mut LinkPathEcnState<InstantOf<T>>,
+    pub detection: &'a mut RecoveryLossDetection<T, P>,
+}
 #[doc(hidden)]
 pub type AckRecoveryConclude<T, P> =
     ::nitori_hetero::List![Rtt<T, P>, Flight<T>, Pmtu<T, P>, Mut<ProbeTimeout<InstantOf<T>>>];
@@ -73,20 +78,32 @@ where
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
     EventsOf<T, P>: 'static,
 {
-    fn loss_detection(&mut self) -> &mut RecoveryLossDetection<T, P>;
-    fn sample(&mut self) -> AckRecoverySample<'_, T, P>;
+    fn with_loss_detection<R>(
+        &mut self,
+        use_detection: impl FnOnce(&mut RecoveryLossDetection<T, P>) -> R,
+    ) -> R;
+    fn with_sample<R>(
+        &mut self,
+        sample: impl for<'a> FnOnce(AckRecoverySample<'a, T, P>) -> R,
+    ) -> R;
     fn with_settle<R>(
         &mut self,
-        settle: impl for<'a> FnOnce(View<'a, AckRecoverySettle<T, P>, EmptyPos>) -> R,
+        settle: impl for<'a> FnOnce(AckRecoverySettle<'a, T, P>) -> R,
     ) -> R;
-    fn conclude(&mut self) -> View<'_, AckRecoveryConclude<T, P>, EmptyPos>;
+    fn with_conclude<R>(
+        &mut self,
+        conclude: impl for<'a> FnOnce(View<'a, AckRecoveryConclude<T, P>, EmptyPos>) -> R,
+    ) -> R;
     fn loss_time_changed(&mut self, peer: RecoveryPeerLimits);
     fn probe_timeout_inputs_changed(&mut self, peer: RecoveryPeerLimits);
     fn congestion_deadline_changed(&mut self, limit: Option<usize>);
     fn congestion_changed(&mut self);
     fn pmtu_deadline_changed(&mut self);
     fn pmtu_concluded(&mut self);
-    fn events(&mut self) -> &mut ConnectionEventSink<EventsOf<T, P>>;
+    fn with_events<R>(
+        &mut self,
+        report: impl FnOnce(&mut ConnectionEventSink<EventsOf<T, P>>) -> R,
+    ) -> R;
 }
 
 /// Apply the deferred ACK's ECN accounting and PMTU packet sizes together.
@@ -146,64 +163,67 @@ where
     let at = facts.packet.at();
     let space = facts.ack.space;
     // Check that the recovery still has this space before taking an RTT sample.
-    let settled = RecoveryAck::take(
-        needs.loss_detection().0.get_mut(space)?,
-        at,
-        facts.ranges,
-        &facts.packets.newly_marked,
+    let settled = needs.with_loss_detection(|detection| {
+        Some(RecoveryAck::take(
+            detection.0.get_mut(space)?,
+            at,
+            facts.ranges,
+            &facts.packets.newly_marked,
+        ))
+    })?;
+    let (identifier, loss_facts) = needs.with_sample(
+        |AckRecoverySample {
+             path,
+             link,
+             link_limit,
+             thresholds,
+             rtt,
+             state,
+             pmtu,
+         }| {
+            let identifier = P::link_path_identifier(&path, &link);
+            let rtt_sampled = if let Some((_, sent_at)) = facts
+                .packets
+                .largest_sent
+                .as_ref()
+                .filter(|(over, _)| facts.packets.eliciting && over == &identifier)
+                && let Some(sample) = RttSample::new(
+                    *sent_at,
+                    at,
+                    facts.ack_delay,
+                    rtt.0.estimate().min,
+                    facts.packet.link_path().clone(),
+                ) {
+                state.rtt_sampled(*sample.at());
+                rtt.0.on_sample(sample);
+                true
+            } else {
+                false
+            };
+            let loss_facts = LossFacts {
+                now: at,
+                rtt: rtt.0.estimate(),
+                thresholds: thresholds.0,
+                peer_max_ack_delay: facts.peer.max_ack_delay,
+                limits: datagram_size_limits(
+                    pmtu.policy.conclusion(),
+                    facts.peer.max_udp_payload,
+                    link_limit,
+                ),
+                rtt_sampled,
+            };
+            (identifier, loss_facts)
+        },
     );
-    let (identifier, loss_facts) = {
-        let AckRecoverySample {
-            path,
-            link,
-            link_limit,
-            thresholds,
-            rtt,
-            state,
-            pmtu,
-        } = needs.sample();
-        let identifier = P::link_path_identifier(&path, &link);
-        let rtt_sampled = if let Some((_, sent_at)) = facts
-            .packets
-            .largest_sent
-            .as_ref()
-            .filter(|(over, _)| facts.packets.eliciting && over == &identifier)
-            && let Some(sample) = RttSample::new(
-                *sent_at,
-                at,
-                facts.ack_delay,
-                rtt.0.estimate().min,
-                facts.packet.link_path().clone(),
-            ) {
-            state.rtt_sampled(*sample.at());
-            rtt.0.on_sample(sample);
-            true
-        } else {
-            false
-        };
-        let loss_facts = LossFacts {
-            now: at,
-            rtt: rtt.0.estimate(),
-            thresholds: thresholds.0,
-            peer_max_ack_delay: facts.peer.max_ack_delay,
-            limits: datagram_size_limits(
-                pmtu.policy.conclusion(),
-                facts.peer.max_udp_payload,
-                link_limit,
-            ),
-            rtt_sampled,
-        };
-        (identifier, loss_facts)
-    };
     let newly_acked = settled.newly_acked();
     let (batch, window, mut pmtu_changed) = needs.with_settle(
-        |::nitori_driver::nitori_hetero::list_pat![
-            ::nitori_driver::nitori_hetero::list_pat![factory, path, link, mut members],
-            state,
-            pmtu,
-            ecn,
-            detection
-        ]| {
+        |AckRecoverySettle {
+             mut congestion,
+             state,
+             pmtu,
+             ecn,
+             detection,
+         }| {
             let detection = detection
                 .0
                 .get_mut(space)
@@ -214,70 +234,70 @@ where
                 .filter(|_| !*ecn_attributed && ecn.marks_for(space));
             *ecn_attributed |= ecn_counts.is_some();
             let newly_marked = settled.newly_marked();
-            let result =
-                lend_congestion::<T, P, _>(factory, &path, &link, &mut members, |mut access| {
-                    settled.settle::<T::Link>(
-                        RecoveryAckState {
-                            state,
-                            detection,
-                            pmtu: &mut pmtu.policy,
-                            ecn,
-                        },
-                        &mut access,
-                        &loss_facts,
-                        &facts.ack,
-                        ecn_counts,
-                    )
-                });
+            let result = congestion.lend(|mut access| {
+                settled.settle::<T::Link>(
+                    RecoveryAckState {
+                        state,
+                        detection,
+                        pmtu: &mut pmtu.policy,
+                        ecn,
+                    },
+                    &mut access,
+                    &loss_facts,
+                    &facts.ack,
+                    ecn_counts,
+                )
+            });
             ecn.on_acknowledged(space, newly_marked);
             result
         },
     );
-    let (deferred, metrics) = {
-        let ::nitori_driver::nitori_hetero::list_pat![rtt, state, pmtu, pto] = needs.conclude();
-        if batch.as_ref().is_some_and(|batch| batch.persistent) {
-            rtt.0.on_persistent_congestion();
-        }
-        if newly_acked {
-            if facts.backoff_resets {
-                pto.reset_backoff();
+    let (deferred, metrics) = needs.with_conclude(
+        |::nitori_driver::nitori_hetero::list_pat![rtt, state, pmtu, pto]| {
+            if batch.as_ref().is_some_and(|batch| batch.persistent) {
+                rtt.0.on_persistent_congestion();
             }
-            state.clear_probe_permits();
-        }
-        let metrics = window.map(|congestion_window| {
-            let estimate = rtt.0.estimate();
-            RecoveryMetrics {
-                min_rtt: estimate.min,
-                smoothed_rtt: estimate.smoothed,
-                latest_rtt: estimate.latest,
-                rtt_variance: estimate.variation,
-                congestion_window,
-                bytes_in_flight: state.bytes_in_flight(),
+            if newly_acked {
+                if facts.backoff_resets {
+                    pto.reset_backoff();
+                }
+                state.clear_probe_permits();
             }
-        });
-        let on_link = facts
-            .packets
-            .acknowledged
-            .iter()
-            .filter(|r| r.link_path == identifier);
-        for probe in on_link.clone().filter(|r| r.pmtu_probe) {
-            state.on_pmtu_probe_settled();
-            pmtu_changed |= pmtu.policy.on_probe_acked(probe.bytes, at);
-        }
-        let sizes = on_link.filter(|r| !r.pmtu_probe).map(|r| r.bytes);
-        let deferred = match batch {
-            Some(batch) if !batch.numbers.is_empty() => Some(DeferredLoss {
-                acked_sizes: sizes.collect(),
-                identifier,
-                batch,
-            }),
-            _ => {
-                pmtu_changed |= pmtu.policy.on_packets(sizes, core::iter::empty(), at);
-                None
+            let metrics = window.map(|congestion_window| {
+                let estimate = rtt.0.estimate();
+                RecoveryMetrics {
+                    min_rtt: estimate.min,
+                    smoothed_rtt: estimate.smoothed,
+                    latest_rtt: estimate.latest,
+                    rtt_variance: estimate.variation,
+                    congestion_window,
+                    bytes_in_flight: state.bytes_in_flight(),
+                }
+            });
+            let on_link = facts
+                .packets
+                .acknowledged
+                .iter()
+                .filter(|r| r.link_path == identifier);
+            for probe in on_link.clone().filter(|r| r.pmtu_probe) {
+                state.on_pmtu_probe_settled();
+                pmtu_changed |= pmtu.policy.on_probe_acked(probe.bytes, at);
             }
-        };
-        (deferred, metrics)
-    };
+            let sizes = on_link.filter(|r| !r.pmtu_probe).map(|r| r.bytes);
+            let deferred = match batch {
+                Some(batch) if !batch.numbers.is_empty() => Some(DeferredLoss {
+                    acked_sizes: sizes.collect(),
+                    identifier,
+                    batch,
+                }),
+                _ => {
+                    pmtu_changed |= pmtu.policy.on_packets(sizes, core::iter::empty(), at);
+                    None
+                }
+            };
+            (deferred, metrics)
+        },
+    );
     needs.loss_time_changed(facts.peer);
     needs.probe_timeout_inputs_changed(facts.peer);
     needs.congestion_deadline_changed(facts.peer.max_udp_payload);
@@ -286,22 +306,25 @@ where
         needs.pmtu_deadline_changed();
         needs.pmtu_concluded();
     }
-    if facts.ack.report_metrics
-        && let Some(events) = needs.events().active()
-    {
-        for number in deferred.iter().flat_map(|lost| &lost.batch.numbers) {
-            events.packet_lost(
-                at,
-                &LostPacket {
-                    space,
-                    number: number.get(),
-                    trigger: None,
-                },
-            );
-        }
-        if let Some(metrics) = &metrics {
-            events.recovery_metrics(at, metrics);
-        }
+    if facts.ack.report_metrics {
+        needs.with_events(|events| {
+            let Some(events) = events.active() else {
+                return;
+            };
+            for number in deferred.iter().flat_map(|lost| &lost.batch.numbers) {
+                events.packet_lost(
+                    at,
+                    &LostPacket {
+                        space,
+                        number: number.get(),
+                        trigger: None,
+                    },
+                );
+            }
+            if let Some(metrics) = &metrics {
+                events.recovery_metrics(at, metrics);
+            }
+        });
     }
     deferred
 }

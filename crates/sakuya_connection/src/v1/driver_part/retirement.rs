@@ -10,28 +10,6 @@ macro_rules! __v1_recovery_refresh_reactions {
     ) => {
         $($callback)+! {
             $($state)* => [
-                scoped [RefreshLossDeadline] [::nitori_driver::need::View<'a,
-                    $crate::v1::operations::RefreshLossNeeds<$choices, $parts>,
-                    ::nitori_driver::need::EmptyPos
-                >] on [$crate::kind::Recovery<$choices, $parts>] {
-                    |root, at, context| {
-                        use ::nitori_driver::{driver::OperationView, nitori_hetero::list};
-                        type Kind = $crate::kind::Recovery<$choices, $parts>;
-                        let view = <$q as OperationView<Kind>>::view(root, at, context)?;
-                        Some(list![view.loss_timer, list![
-                            view.parent.parent.parent.timers, view.wakers.loss_timer,
-                            view.clock, &*view.loss_detection,
-                        ]])
-                    }
-                }
-                call [WakeRecoveryPlanner] [WakeRecoveryPlannerValues]
-                    needs [<$crate::v1::operations::WakeLinkPlanner<$choices, $parts> as
-                        ::nitori_driver::react::Reaction<$crate::v1::component_events::CongestionChanged>>::Needs]
-                    on [$crate::kind::Recovery<$choices, $parts>] from [$view] {
-                        borrow RecoveryPlanner {
-                            mut parent.planner: $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>,
-                        }
-                    }
                 reaction [FireProbeTimeoutInputsChanged] [ProbeTimeoutInputsFiring]
                     point [$crate::v1::recovery::projection::ProbeTimeoutInputsChanged]
                     on [$crate::kind::Recovery<$choices, $parts>] from_scoped {
@@ -72,8 +50,43 @@ macro_rules! __v1_recovery_refresh_reactions {
 #[macro_export]
 macro_rules! __v1_bind_recovery_refresh_reactions {
     ($q:ty, $choices:ty, $parts:ty) => {
-        struct WakeRecoveryPlanner;
+        $crate::__v1_bind_recovery_timers!($q, $choices, $parts);
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            WakeRecoveryPlanner on Recovery: [List![Mut<DriverLinkPathPlannerOf<Choices, Protocol>>]];
+        }
         struct RefreshProbeTimer;
+        struct RefreshLossDeadline;
+
+        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::Recovery<$choices, $parts>>
+            for RefreshLossDeadline
+        {
+            const DEPTH: usize = 0;
+        }
+
+        impl ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::Recovery<$choices, $parts>>
+            for RefreshLossDeadline
+        {
+            type View<'a> = ::nitori_driver::need::View<
+                'a, $crate::v1::operations::RefreshLossNeeds<$choices, $parts>, ::nitori_driver::need::EmptyPos,
+            >;
+
+            fn lend<R>(
+                root: ::nitori_driver::call::RootMut<'_, $q>,
+                at: &::nitori_driver::structure::KeyAddress<
+                    $crate::kind::Connection<$choices, $parts>, $crate::kind::Recovery<$choices, $parts>,
+                >,
+                context: &mut ::nitori_driver::call::ContextOf<$q>,
+                run: impl for<'a> FnOnce(Self::View<'a>) -> R,
+            ) -> Option<R> {
+                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::{list, list_pat}};
+                type Recovery = $crate::kind::Recovery<$choices, $parts>;
+                <LossTimerInputs as ScopedOperation<$q, Recovery>>::lend(
+                    root, at, context, |list_pat![timer, table, waker, clock, losses]| {
+                        run(list![timer, list![table, waker, clock, losses]])
+                    },
+                )
+            }
+        }
 
         impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::Recovery<$choices, $parts>>
             for RefreshProbeTimer
@@ -168,19 +181,8 @@ macro_rules! __v1_space_retirement_operations {
         operations [$($callback:tt)+] ($($state:tt)*)
         ($q:ty, $choices:ty, $parts:ty, $row:ty)
     ) => {
-        $crate::__v1_retiring_space_fields! {
-            operations [$crate::__v1_space_retirement_operations]
-            (@fields [$($callback)+] ($($state)*) ($q, $choices, $parts))
-            ($q, $choices, $parts, $row, CheckRetiredPathSpace, ClearRetiredPathSpace)
-        }
-    };
-    (
-        @fields [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)
-        => [$($fields:tt)*]
-    ) => {
         $($callback)+! {
             $($state)* => [
-                $($fields)*
                 reaction [FireInitialKeysDiscarded] [InitialKeysDiscardedFiring]
                     point [$crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Initial>]
                     on [$crate::kind::Connection<$choices, $parts>] from_scoped {
@@ -237,6 +239,24 @@ macro_rules! __v1_space_retirement_operations {
 #[macro_export]
 macro_rules! __v1_bind_space_retirement {
     ($q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            ReadDiscardedSpacePeer on Root: [List![
+                Ref<InitialKeys<Crypto>>, Ref<HandshakeKeys<Crypto>>, Ref<RecoveryPeerLimits>,
+            ]];
+            RootLogicalPathAddresses on Root: [Under<HandshakeConfirmation, List![
+                Ref<KeyPhaseNumbers>, OwnAddress<KeyAddress<Root, Path>>,
+            ]>];
+            PathRecoveryAddresses on Path: [Under<KeyPhaseNumbers, List![
+                Ref<RecoveryRtt<RttOf<Choices, Protocol>>>, OwnAddress<KeyAddress<Root, Recovery>>,
+            ]>];
+            CheckRetiredPathSpace on Path: [Ref<PacketNumbers>];
+            ClearRetiredPathSpace on Path: [List![
+                Mut<PacketNumbers>, Mut<PathReceiveJournals<InstantOf<Choices>>>,
+                Mut<PathSendJournalsOf<Choices, Protocol>>, Mut<PathAckObligationsOf<Choices>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<PathAckObligationsOf<Choices>>,
+            ]];
+        }
         #[doc(hidden)]
         pub struct RetireDiscardedSpacePlan;
 
@@ -307,19 +327,16 @@ macro_rules! __v1_bind_space_retirement {
                 &mut self,
                 space: $crate::v1::spaces::RetiringSpace,
             ) -> Option<$crate::v1::recovery::projection::RecoveryPeerLimits> {
-                use ::nitori_driver::driver::OperationView;
+                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
                 type Root = $crate::kind::Connection<$choices, $parts>;
-                let view = <$q as OperationView<Root>>::view(
-                    self.root.reborrow(),
-                    &self.at,
-                    self.context,
-                )?;
-                $crate::v1::spaces::discarded_space_peer::<$choices>(
-                    view.initial_keys,
-                    view.handshake_keys,
-                    view.recovery_peer_limits,
-                    space,
-                )
+                <ReadDiscardedSpacePeer as ScopedOperation<$q, Root>>::lend(
+                    self.root.reborrow(), &self.at, self.context,
+                    |list_pat![initial, handshake, peer]| {
+                        $crate::v1::spaces::discarded_space_peer::<$choices>(
+                            initial, handshake, peer, space,
+                        )
+                    },
+                ).flatten()
             }
 
             fn retire_paths(
@@ -327,16 +344,14 @@ macro_rules! __v1_bind_space_retirement {
                 space: $crate::v1::spaces::RetiringSpace,
                 peer: $crate::v1::recovery::projection::RecoveryPeerLimits,
             ) {
-                use ::nitori_driver::{
-                    driver::{ScopedOperation, child_storage_ref},
-                    structure::KeyAddress,
-                };
+                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
                 type Root = $crate::kind::Connection<$choices, $parts>;
                 type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                let paths: Vec<_> = child_storage_ref::<Root, Path, _, _>(&self.root)
-                    .iter()
-                    .map(|(key, _)| KeyAddress::<Root, Root>::child::<Path, _>(key.clone()))
-                    .collect();
+                let paths: Vec<_> = <RootLogicalPathAddresses as ScopedOperation<$q, Root>>::lend(
+                    self.root.reborrow(), &self.at, self.context, |paths| {
+                        paths.iter().map(|(_, list_pat![_, at])| at.clone()).collect()
+                    },
+                ).expect("the root stays live during space retirement");
                 for path in paths {
                     // The path keys were collected in this same root batch.
                     <FireRetirePathSpace as ScopedOperation<$q, Path>>::lend(
@@ -363,34 +378,15 @@ macro_rules! __v1_bind_space_retirement {
                     &mut ::nitori_driver::call::ContextOf<$q>,
                 ),
             ) {
-                use ::nitori_driver::{
-                    driver::{child_key_step, child_storage_ref},
-                    structure::KeyAddress,
-                };
-                type Root = $crate::kind::Connection<$choices, $parts>;
+                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
                 type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
-                type Recovery = $crate::kind::Recovery<$choices, $parts>;
-                let Some(path) = child_key_step::<Root, Path, _>(self.at.route()) else {
+                let Some(recoveries) = <PathRecoveryAddresses as ScopedOperation<$q, Path>>::lend(
+                    self.root.reborrow(), &self.at, self.context, |rows| {
+                        rows.iter().map(|(_, list_pat![_, at])| at.clone()).collect::<Vec<_>>()
+                    },
+                ) else {
                     return;
                 };
-                let paths = child_storage_ref::<Root, Path, _, _>(&self.root);
-                let Some(node) = paths.find(path.key).and_then(|handle| paths.get(handle)) else {
-                    return;
-                };
-                let recoveries: Vec<_> = child_storage_ref::<Path, Link, _, _>(node)
-                    .iter()
-                    .filter_map(|(link, node)| {
-                        child_storage_ref::<Link, Recovery, _, _>(node).get(())?;
-                        let recovery = KeyAddress::<Link, Link>::child::<Recovery, _>(());
-                        let link =
-                            KeyAddress::<Path, Path>::below::<Link, _, _>(link.clone(), recovery);
-                        Some(KeyAddress::<Root, Root>::below::<Path, _, _>(
-                            path.key.clone(),
-                            link,
-                        ))
-                    })
-                    .collect();
                 for recovery in recoveries {
                     visit(self.root.reborrow(), &recovery, self.context);
                 }
@@ -438,7 +434,11 @@ macro_rules! __v1_bind_space_retirement {
                     self.root.reborrow(),
                     &self.at,
                     self.context,
-                    |fields| fields.clear(space),
+                    |::nitori_driver::nitori_hetero::list_pat![numbers, received, sent, acks, timers, ack_waker]| {
+                        $crate::v1::spaces::RetiredSpaceFields::<$choices, $parts> {
+                            numbers, received, sent, acks, timers, ack_waker,
+                        }.clear(space);
+                    },
                 )
                 .expect("the live node must lend ClearRetiredPathSpace");
             }

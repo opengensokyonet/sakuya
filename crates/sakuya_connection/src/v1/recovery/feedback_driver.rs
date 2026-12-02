@@ -282,9 +282,12 @@ where
     /// Borrows the send journals and the reporter for a retained packet's summaries.
     fn records(&mut self) -> LossRecords<'_, T, P, impl PacketLossReport<T, P> + '_>;
     /// Borrows the path's ECN state to account for newly lost marked packets.
-    fn ecn(&mut self) -> &mut LinkPathEcnState<InstantOf<T>>;
+    fn with_ecn<R>(&mut self, apply: impl FnOnce(&mut LinkPathEcnState<InstantOf<T>>) -> R) -> R;
     /// Borrows the recovery's PMTU policy to report losses of ordinary packets.
-    fn pmtu(&mut self) -> &mut RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>;
+    fn with_pmtu<R>(
+        &mut self,
+        apply: impl FnOnce(&mut RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>) -> R,
+    ) -> R;
     /// Refreshes the PMTU deadline when the policy reports a change from ordinary packet losses.
     fn pmtu_deadline(&mut self);
     /// Reports the PMTU conclusion after its deadline has been updated.
@@ -341,13 +344,13 @@ where
                     });
                 }
             }
-            needs.ecn().on_lost(*space, marked);
+            needs.with_ecn(|ecn| ecn.on_lost(*space, marked));
         }
         let pmtu_changed = !lost_sizes.is_empty()
-            && needs
-                .pmtu()
-                .policy
-                .on_packets(core::iter::empty(), lost_sizes.into_iter(), at);
+            && needs.with_pmtu(|pmtu| {
+                pmtu.policy
+                    .on_packets(core::iter::empty(), lost_sizes.into_iter(), at)
+            });
         if pmtu_changed {
             needs.pmtu_deadline();
             needs.pmtu_concluded();
@@ -405,7 +408,7 @@ where
     /// Borrows the send journals and reporter for the oldest eligible packet's contents.
     fn records(&mut self) -> LossRecords<'_, T, P, impl PacketLossReport<T, P> + '_>;
     /// Borrows the PINGs queued for probe datagrams on this link path.
-    fn pings(&mut self) -> &mut PendingProbePings;
+    fn with_pings<R>(&mut self, apply: impl FnOnce(&mut PendingProbePings) -> R) -> R;
     /// Notifies observers after the requested PINGs have been queued.
     fn pings_changed(&mut self);
 }
@@ -448,7 +451,9 @@ where
                 });
             }
         }
-        let _ = needs.pings().probe(spaces.iter(), datagrams);
+        needs.with_pings(|pings| {
+            let _ = pings.probe(spaces.iter(), datagrams);
+        });
         needs.pings_changed();
     }
 }

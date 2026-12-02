@@ -28,6 +28,7 @@ use crate::{
 
 use super::driver::RecoveryLossDetection;
 
+/// The earliest armed time-threshold loss deadline of a recovery.
 pub struct LossTimer<I> {
     armed: Option<Armed<I>>,
 }
@@ -262,6 +263,15 @@ macro_rules! __v1_bind_loss_timer {
         $q:ty, $choices:ty, $parts:ty, $row:ty, $plan:ident,
         $expire:ty, $probe_inputs:ty $(,)?
     ) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            LossTimerInputs on Recovery: [List![
+                Mut<LossTimer<InstantOf<Choices>>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<LossTimer<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
+                Ref<RecoveryLossDetection<Choices, Protocol>>,
+            ]];
+        }
+
         #[doc(hidden)]
         pub struct $plan;
 
@@ -292,21 +302,17 @@ macro_rules! __v1_bind_loss_timer {
                     >,
                 ) -> R,
             ) -> Option<R> {
-                use ::nitori_driver::driver::{OperationView, ScopedOperation};
+                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::{list, list_pat}};
                 type Kind = $crate::kind::Recovery<$choices, $parts>;
                 let mut wake = None;
-                let result = {
-                    let view = <$q as OperationView<Kind>>::view(root.reborrow(), at, context)?;
-                    f(view.loss_timer.component_view::<$choices, $parts>(
-                        ::nitori_driver::nitori_hetero::list![
-                            view.parent.parent.parent.timers,
-                            view.wakers.loss_timer,
-                            view.clock,
-                            &*view.loss_detection,
-                        ],
-                        &mut wake,
-                    ))
-                };
+                let result = <LossTimerInputs as ScopedOperation<$q, Kind>>::lend(
+                    root.reborrow(), at, context, |list_pat![timer, table, waker, clock, losses]| {
+                        f(timer.component_view::<$choices, $parts>(
+                            list![table, waker, clock, losses],
+                            &mut wake,
+                        ))
+                    }
+                )?;
                 if let Some(wake) = wake {
                     // The wake holds a live recovery. Reactions only enqueue tree updates.
                     if let Some(expiry) = wake.expiry {
@@ -317,17 +323,11 @@ macro_rules! __v1_bind_loss_timer {
                             root.reborrow(), at, context, |mut reaction| reaction.fire(wake.peer),
                         ).flatten().expect("the live recovery must lend its probe-input reaction");
                     }
-                    let view = <$q as OperationView<Kind>>::view(root, at, context)
-                        .expect("the live recovery must lend its loss timer to rearm");
-                    view.loss_timer.rearm::<$choices, $parts>(
-                        ::nitori_driver::nitori_hetero::list![
-                            view.parent.parent.parent.timers,
-                            view.wakers.loss_timer,
-                            view.clock,
-                            &*view.loss_detection,
-                        ],
-                        wake.peer,
-                    );
+                    <LossTimerInputs as ScopedOperation<$q, Kind>>::lend(
+                        root, at, context, |list_pat![timer, table, waker, clock, losses]| {
+                            timer.rearm::<$choices, $parts>(list![table, waker, clock, losses], wake.peer);
+                        }
+                    ).expect("the live recovery must lend its loss timer to rearm");
                 }
                 Some(result)
             }

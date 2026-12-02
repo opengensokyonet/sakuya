@@ -5,19 +5,8 @@
 #[macro_export]
 macro_rules! __v1_early_data_reactions {
     (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)) => {
-        $crate::__v1_rejected_early_packet_records! {
-            operations [$crate::__v1_early_data_reactions]
-            (@with_records [$($callback)+] ($($state)*) ($q, $choices, $parts))
-            ($q, $choices, $parts, TakeEarlyPacketRecords)
-        }
-    };
-    (
-        @with_records [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)
-        => [$($records:tt)*]
-    ) => {
         $($callback)+! {
             $($state)* => [
-                $($records)*
                 scoped [RejectEarlyPacketsPlan] [RejectEarlyPacketsLoan<'a>]
                     on [$crate::kind::LogicalPath<$choices, $parts>] {
                         phases { take => [TakeEarlyPacketRecords], lost => [FireEarlyContentsLost], }
@@ -60,6 +49,13 @@ macro_rules! __v1_early_data_reactions {
 #[macro_export]
 macro_rules! __v1_bind_early_data_reactions {
     ($q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            TakeEarlyPacketRecords on Path: [List![
+                Mut<ZeroRttRejection>, Mut<PathSendJournalsOf<Choices, Protocol>>, OwnKey<PathKey<Protocol>>,
+                Under<KeyPhaseNumbers, Ref<LinkPathRole<InstantOf<Choices>>>>, Clock<ClockOf<Q>>,
+            ]];
+            ReadEarlyPeerLimits on Path: [Ref<RecoveryPeerLimits>];
+        }
         /// The scoped plan to reject early data on the root.
         pub struct RejectEarlyDataAtRoot;
         /// The root fields used to reject early data on each logical path.
@@ -107,15 +103,15 @@ macro_rules! __v1_bind_early_data_reactions {
         {
             fn reject_paths(&mut self) {
                 use ::nitori_driver::{
-                    driver::{ScopedOperation, child_storage_ref},
-                    structure::KeyAddress,
+                    driver::ScopedOperation, nitori_hetero::list_pat, structure::KeyAddress,
                 };
                 type Root = $crate::kind::Connection<$choices, $parts>;
                 type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                let paths = child_storage_ref::<Root, Path, _, _>(&self.root)
-                    .iter()
-                    .map(|(key, _)| KeyAddress::<Root, Root>::child::<Path, _>(key.clone()))
-                    .collect::<Vec<_>>();
+                let paths = <RootLogicalPathAddresses as ScopedOperation<$q, Root>>::lend(
+                    self.root.reborrow(), &KeyAddress::here(), self.context, |paths| {
+                        paths.iter().map(|(_, list_pat![_, at])| at.clone()).collect::<Vec<_>>()
+                    },
+                ).expect("the root stays live during early data rejection");
                 for at in paths {
                     // The path keys were collected in this same root batch.
                     <FireRejectPathEarlyData as ScopedOperation<$q, Path>>::lend(
@@ -138,7 +134,11 @@ macro_rules! __v1_bind_early_data_reactions {
             ) -> Option<$crate::v1::zero_rtt_rejection::RejectedEarlyPackets<$choices, $parts>>
             {
                 // The root stays live. Its recorded early data can already be rejected.
-                self.take(|records| records)
+                self.take(|::nitori_driver::nitori_hetero::list_pat![rejection, journals, path, links, clock]| {
+                    $crate::v1::zero_rtt_rejection::take_rejected_early_packets::<$choices, $parts>(
+                        rejection, journals, &path, links.keys(), || clock.now(),
+                    )
+                })
             }
 
             fn contents_lost(
@@ -155,38 +155,24 @@ macro_rules! __v1_bind_early_data_reactions {
             }
 
             fn peer_limits(&mut self) -> $crate::v1::recovery::RecoveryPeerLimits {
-                self.root.data().recovery_peer_limits
+                use ::nitori_driver::driver::ScopedOperation;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                <ReadEarlyPeerLimits as ScopedOperation<$q, Path>>::lend(
+                    self.root.reborrow(), &self.at, self.context, |peer| *peer,
+                ).expect("the path stays live during early data rejection")
             }
 
             fn remove_recoveries(&mut self, peer: $crate::v1::recovery::RecoveryPeerLimits) {
-                use ::nitori_driver::{
-                    driver::{ScopedOperation, child_key_step, child_storage_ref},
-                    structure::KeyAddress,
-                };
-                type Root = $crate::kind::Connection<$choices, $parts>;
+                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
                 type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                type Link = $crate::kind::LinkPath<$choices, $parts>;
                 type Recovery = $crate::kind::Recovery<$choices, $parts>;
-                let key = child_key_step::<Root, Path, _>(self.at.route())
-                    .expect("the rejected packet belongs to a logical path")
-                    .key;
-                let paths = child_storage_ref::<Root, Path, _, _>(&self.root);
-                let Some(path) = paths.find(key).and_then(|slot| paths.get(slot)) else {
+                let Some(recoveries) = <PathRecoveryAddresses as ScopedOperation<$q, Path>>::lend(
+                    self.root.reborrow(), &self.at, self.context, |rows| {
+                        rows.iter().map(|(_, list_pat![_, at])| at.clone()).collect::<Vec<_>>()
+                    },
+                ) else {
                     return;
                 };
-                let recoveries = child_storage_ref::<Path, Link, _, _>(path)
-                    .iter()
-                    .filter_map(|(link, node)| {
-                        child_storage_ref::<Link, Recovery, _, _>(node).as_ref()?;
-                        Some(KeyAddress::<Root, Root>::below::<Path, _, _>(
-                            key.clone(),
-                            KeyAddress::<Path, Path>::below::<Link, _, _>(
-                                link.clone(),
-                                KeyAddress::<Link, Link>::child::<Recovery, _>(()),
-                            ),
-                        ))
-                    })
-                    .collect::<Vec<_>>();
                 for at in recoveries {
                     // Each address names a recovery present in this path batch.
                     <FireRemoveRejectedEarlyData as ScopedOperation<$q, Recovery>>::lend(

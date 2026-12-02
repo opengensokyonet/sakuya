@@ -137,9 +137,18 @@ where
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
     type Recovery<'a>: AckRecoveryPhases<T, P>;
-    fn validation(&mut self) -> View<'_, ValidateAckNeeds<T, P>, EmptyPos>;
-    fn records(&mut self) -> View<'_, AckRecords<T, P>, EmptyPos>;
-    fn peer(&mut self) -> View<'_, AckPeer<P>, EmptyPos>;
+    fn with_validation<R>(
+        &mut self,
+        use_fields: impl for<'a> FnOnce(View<'a, ValidateAckNeeds<T, P>, EmptyPos>) -> R,
+    ) -> R;
+    fn with_records<R>(
+        &mut self,
+        use_fields: impl for<'a> FnOnce(View<'a, AckRecords<T, P>, EmptyPos>) -> R,
+    ) -> R;
+    fn with_peer<R>(
+        &mut self,
+        use_fields: impl for<'a> FnOnce(View<'a, AckPeer<P>, EmptyPos>) -> R,
+    ) -> R;
     fn recoveries(&mut self, visit: impl for<'a> FnMut(Self::Recovery<'a>));
     fn with_delivered<R>(
         &mut self,
@@ -181,40 +190,43 @@ where
             LossState = Ls,
         >,
 {
-    let Some(ranges) = validate_ack::<T, P, EmptyPos>(needs.validation(), frame, packet)? else {
+    let Some(ranges) =
+        needs.with_validation(|fields| validate_ack::<T, P, EmptyPos>(fields, frame, packet))?
+    else {
         return Ok(());
     };
     let at = packet.at();
     let space = space_of(packet.level());
-    let packets = {
-        let ::nitori_driver::nitori_hetero::list_pat![journals, numbers] = needs.records();
-        let journal = journals
-            .0
-            .get_mut(space)
-            .expect("the validated ACK's space is live");
-        AcknowledgedPackets::take(journal, numbers.0.get_mut(space), frame, &ranges, at)
-    };
-    let (peer, ack_delay, backoff_resets) = {
-        let ::nitori_driver::nitori_hetero::list_pat![confirmation, peer, numbers, parameters] =
-            needs.peer();
-        let confirmed = *confirmation == HandshakeConfirmation::Confirmed;
-        let reported = ack_delay(frame, peer_ack_delay_exponent::<P, Ide>(parameters));
-        let delay = effective_ack_delay(
-            space,
-            reported,
-            confirmed,
-            peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY),
-        );
-        let backoff_resets = <T::Side as CommonSide>::ROLE == Role::Server
-            || confirmed
-            || numbers
+    let packets = needs.with_records(
+        |::nitori_driver::nitori_hetero::list_pat![journals, numbers]| {
+            let journal = journals
                 .0
-                .handshake
-                .as_ref()
-                .and_then(PacketNumberSpaceState::largest_acked)
-                .is_some();
-        (*peer, delay, backoff_resets)
-    };
+                .get_mut(space)
+                .expect("the validated ACK's space is live");
+            AcknowledgedPackets::take(journal, numbers.0.get_mut(space), frame, &ranges, at)
+        },
+    );
+    let (peer, ack_delay, backoff_resets) = needs.with_peer(
+        |::nitori_driver::nitori_hetero::list_pat![confirmation, peer, numbers, parameters]| {
+            let confirmed = *confirmation == HandshakeConfirmation::Confirmed;
+            let reported = ack_delay(frame, peer_ack_delay_exponent::<P, Ide>(parameters));
+            let delay = effective_ack_delay(
+                space,
+                reported,
+                confirmed,
+                peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY),
+            );
+            let backoff_resets = <T::Side as CommonSide>::ROLE == Role::Server
+                || confirmed
+                || numbers
+                    .0
+                    .handshake
+                    .as_ref()
+                    .and_then(PacketNumberSpaceState::largest_acked)
+                    .is_some();
+            (*peer, delay, backoff_resets)
+        },
+    );
     let facts = RecoveryFacts {
         packet,
         ack: AckCongestionFacts {

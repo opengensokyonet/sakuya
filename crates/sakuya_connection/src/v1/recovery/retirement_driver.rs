@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use nitori_driver::{
     id::Numbered,
-    need::{Clock, EmptyPos, Mut, Pos, Ref, View},
+    need::{LentClock, Pos, View},
     react::{Reaction, ReactionPoint},
 };
 use sakuya_link::Link;
@@ -16,7 +16,7 @@ use sakuya_recovery_v1::{
 };
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
+    clock::InstantOf,
     kind,
     share::LogicalPathKeys,
     v1::{
@@ -28,7 +28,7 @@ use crate::{
 
 use super::{
     CongestionPartOf, LinkPathCongestionState, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
-    congestion_driver::{CongestionNeeds, lend_congestion},
+    congestion_driver::SelectedCongestion,
     driver::RecoveryRtt,
     max_datagram_size_in_use,
     pmtu_driver::RecoveryPmtu,
@@ -61,17 +61,31 @@ pub struct RemoveRecoverySpace<T, P, S, Ls, Q> {
 }
 
 /// The recovery, congestion, clock, and link fields borrowed while removing packets.
-pub type Remove<T, P> = ::nitori_driver::nitori_hetero::List![
-    Mut<RecoveryLossDetection<T, P>>,
-    Mut<LinkPathCongestionState<InstantOf<T>>>,
-    Mut<ProbeTimeout<InstantOf<T>>>,
-    Mut<LinkPathEcnState<InstantOf<T>>>,
-    Ref<RecoveryRtt<RttOf<T, P>>>,
-    Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
-    CongestionNeeds<T, P>,
-    Clock<<T as ConnectionChoices>::Clock>,
-    Ref<LinkClone<<T as ConnectionChoices>::Link>>,
-];
+#[doc(hidden)]
+pub struct Remove<'a, T: Choices, P: LogicalPathKeys>
+where
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    /// The packet-space loss detection state.
+    pub losses: &'a mut RecoveryLossDetection<T, P>,
+    /// The selected recovery's bytes in flight.
+    pub state: &'a mut LinkPathCongestionState<InstantOf<T>>,
+    /// The selected recovery's probe timeout.
+    pub pto: &'a mut ProbeTimeout<InstantOf<T>>,
+    /// The selected recovery's ECN state.
+    pub ecn: &'a mut LinkPathEcnState<InstantOf<T>>,
+    /// The selected recovery's RTT estimator.
+    pub rtt: &'a RecoveryRtt<RttOf<T, P>>,
+    /// The selected recovery's path MTU policy.
+    pub pmtu: &'a RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>,
+    /// Congestion state selected for packet removal.
+    pub congestion: SelectedCongestion<'a, T, P>,
+    /// The clock of the current batch.
+    pub clock: &'a LentClock<T::Clock>,
+    /// The transport link underneath this recovery.
+    pub link: &'a LinkClone<T::Link>,
+}
 
 /// The short borrows and notifications used to retire packets from a recovery layer.
 pub trait RetirementPhases<T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static>
@@ -80,10 +94,7 @@ where
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
     /// Borrow the packet removal fields, returning `None` when their projection cannot be resolved.
-    fn remove<R>(
-        &mut self,
-        use_fields: impl for<'a> FnOnce(View<'a, Remove<T, P>, EmptyPos>) -> R,
-    ) -> Option<R>;
+    fn remove<R>(&mut self, use_fields: impl for<'a> FnOnce(Remove<'a, T, P>) -> R) -> Option<R>;
     /// Notify loss detection that removing packets may have changed the next loss time.
     fn loss_time(&mut self, peer: RecoveryPeerLimits);
     /// Refresh the congestion deadline with the peer's UDP payload limit, if known.
@@ -167,17 +178,17 @@ where
 {
     fn remove(phases: &mut impl RetirementPhases<T, P>, cause: Removal, peer: RecoveryPeerLimits) {
         let Some(Some(changed)) = phases.remove(|fields| {
-            let ::nitori_driver::nitori_hetero::list_pat![
+            let Remove {
                 losses,
                 state,
                 pto,
                 ecn,
                 rtt,
                 pmtu,
-                ::nitori_driver::nitori_hetero::list_pat![factory, path, link, mut members],
+                mut congestion,
                 clock,
-                over
-            ] = fields;
+                link,
+            } = fields;
             let mut retired;
             let detection = match cause {
                 Removal::Retired(space) => {
@@ -214,10 +225,10 @@ where
                     max_datagram_size: max_datagram_size_in_use(
                         pmtu.policy.conclusion(),
                         peer.max_udp_payload,
-                        over.0.max_datagram_size().ok(),
+                        link.0.max_datagram_size().ok(),
                     ),
                 };
-                lend_congestion::<T, P, _>(factory, &path, &link, &mut members, |mut access| {
+                congestion.lend(|mut access| {
                     access.on_removed(removed.into_iter(), &context);
                 });
                 Some(true)
