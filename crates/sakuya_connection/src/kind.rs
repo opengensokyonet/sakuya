@@ -32,10 +32,10 @@ use core::{marker::PhantomData, time::Duration};
 use nitori_driver::{
     driver::{AddChildError, Edit, HandlerFor, ReplaceChildError},
     id::Numbered,
-    need::{Members, OwnKey, Pos, Ref, Requests, Under, View},
+    need::{At, Members, OwnKey, Pos, Ref, Requests, Under, View},
     react::{NodeEnding, Reaction},
     request::{HandleRequest, NodeRequest, UndeliveredReason},
-    structure::{AtMostOne, KeyAddress, MoveError, NodeKind, SlotVec},
+    structure::{AtMostOne, KeyAddress, KeyRoute, MoveError, NodeKind, SlotVec},
 };
 use nitori_driver_timer::TimerCallPriority;
 #[cfg(feature = "test-util")]
@@ -47,7 +47,7 @@ use crate::{
     role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     start::{ConnectionStartOf, PartStarts},
-    v1::confirmation::HandshakeConfirmation,
+    v1::{confirmation::HandshakeConfirmation, link::LinkClone},
 };
 
 /// The order in which a connection's driver handles ready work.
@@ -133,7 +133,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LogicalPat
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkPath<T, L> {
     type Children = ::nitori_driver::nitori_hetero::List![AtMostOne<Recovery<T, L>>];
-    type Start = LinkPathStart<T::Link, InstantOf<T>>;
+    type Start = LinkPathBuildStartOf<T, L>;
     type Request = LinkPathRequest;
     type Handler = Self;
 }
@@ -143,7 +143,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Establishe
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Recovery<T, L> {
     type Children = ::nitori_driver::nitori_hetero::list::List0;
-    type Start = RecoveryStart;
+    type Start = RecoveryBuildStart<T::Link>;
 }
 
 /// What a link path starts from, which whoever asks for it gives; its
@@ -166,7 +166,42 @@ pub struct LinkPathStart<Lk, I> {
     pub peer_switched_local_id: bool,
 }
 
-/// What the recovery layer of a link path starts from.
+/// Inputs prepared by the connection before building a link path.
+#[doc(hidden)]
+pub struct LinkPathBuildStart<K, Lk, I> {
+    path: K,
+    /// Starting link and state from the request.
+    pub initial: LinkPathStart<Lk, I>,
+}
+
+impl<K, Lk, I> LinkPathBuildStart<K, Lk, I> {
+    /// The key of the parent that creates this path.
+    pub fn path(&self) -> &K {
+        &self.path
+    }
+}
+
+/// The construction input for a link path of this connection.
+#[doc(hidden)]
+pub type LinkPathBuildStartOf<T, P> =
+    LinkPathBuildStart<PathKey<P>, <T as ConnectionChoices>::Link, InstantOf<T>>;
+
+/// Inputs prepared by a link path before building its recovery layer.
+#[doc(hidden)]
+pub struct RecoveryBuildStart<Lk> {
+    link: Lk,
+    /// RTT measured before construction, if available.
+    pub initial_rtt: Option<Duration>,
+}
+
+impl<Lk> RecoveryBuildStart<Lk> {
+    /// The link held by the entry at the link path's key.
+    pub fn link(&self) -> &Lk {
+        &self.link
+    }
+}
+
+/// The RTT supplied by a request to create a recovery layer.
 #[derive(Clone, Debug, Default)]
 pub struct RecoveryStart {
     /// The RTT measured before the layer is built: for a link path whose
@@ -209,6 +244,7 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
     /// End the connection: every node, from the bottom up, at once.
     EndConnection,
 }
+#[nitori_driver::export_needs(export)]
 impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     HandleRequest<Self, ConnectionPriority> for Connection<T, L>
 {
@@ -364,7 +400,14 @@ fn add_link_path<T, L, P>(
     let mut parent = edit
         .child::<LogicalPath<T, L>, _>(&path)
         .expect("the logical path must remain present while adding its link entry");
-    match parent.add_at::<LinkPath<T, L>, _>(link, start, ConnectionPriority::Normal) {
+    match parent.add_at::<LinkPath<T, L>, _>(
+        link,
+        LinkPathBuildStart {
+            path,
+            initial: start,
+        },
+        ConnectionPriority::Normal,
+    ) {
         Ok(()) => {}
         Err(AddChildError::Occupied { .. }) => panic!("link path key is already occupied"),
         Err(AddChildError::SerialsExhausted { .. }) => {
@@ -377,6 +420,7 @@ fn add_link_path<T, L, P>(
 /// runs after the edit, when the connection can check which paths remain.
 pub struct ReleaseLinkEntry<T, L>(PhantomData<fn() -> (T, L)>);
 
+#[nitori_driver::export_needs(export)]
 impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     Reaction<NodeEnding<LinkPath<T, L>>> for ReleaseLinkEntry<T, L>
 {
@@ -412,10 +456,11 @@ pub enum LogicalPathRequest<Id> {
         to: Id,
     },
 }
+#[nitori_driver::export_needs(export)]
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, ConnectionPriority>
     for LogicalPath<T, L>
 {
-    type Needs = nitori_hetero::list::List0;
+    type Needs = nitori_hetero::List![];
 
     fn handle<P: HandlerFor<Self, Self, ConnectionPriority>>(
         mut edit: Edit<'_, Self, P>,
@@ -517,10 +562,30 @@ pub fn start_initial_path<T, P, I: Pos>(
     ));
 }
 
+/// Selects the entry kept under the link path's link key.
+#[doc(hidden)]
+pub fn link_entry_at<T, P>(
+    from: &KeyRoute<Connection<T, P>>,
+) -> KeyAddress<Connection<T, P>, LinkEntry<T, P>>
+where
+    T: ConnectionChoices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+{
+    use nitori_driver::driver::child_key_step;
+
+    let path = child_key_step::<Connection<T, P>, LogicalPath<T, P>, _>(from)
+        .expect("the recovery request is handled on a logical path");
+    let link = child_key_step::<LogicalPath<T, P>, LinkPath<T, P>, _>(path.below)
+        .expect("the recovery request is handled on a link path");
+    KeyAddress::child::<LinkEntry<T, P>, _>(link.key.clone())
+}
+
+#[nitori_driver::export_needs(export)]
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, ConnectionPriority>
     for LinkPath<T, L>
 {
-    type Needs = nitori_hetero::list::List0;
+    #[rustfmt::skip]
+    type Needs = At<LinkClone<<T as ConnectionChoices>::Link>, Ref<LinkClone<<T as ConnectionChoices>::Link>>>;
 
     fn handle<P: HandlerFor<Self, Self, ConnectionPriority>>(
         mut edit: Edit<'_, Self, P>,
@@ -528,6 +593,16 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
     ) {
         match request {
             LinkPathRequest::AddRecovery(start) => {
+                assert!(
+                    edit.child::<Recovery<T, L>, _>(&()).is_none(),
+                    "Sakuya bug: recovery layer already exists on the link path"
+                );
+                // Link paths keep their same-key entry live until they end.
+                let link = edit.lend(|entry| entry.0.clone());
+                let start = RecoveryBuildStart {
+                    link,
+                    initial_rtt: start.initial_rtt,
+                };
                 match edit.add_at::<Recovery<T, L>, _>((), start, ConnectionPriority::Normal) {
                     Ok(()) => {}
                     Err(AddChildError::Occupied { .. }) => {

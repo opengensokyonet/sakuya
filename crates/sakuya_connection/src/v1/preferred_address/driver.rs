@@ -143,7 +143,7 @@ impl<T: Choices, P: LogicalPathKeys + 'static> Reaction<NodeStarted<kind::LinkPa
     for AwaitPreferredAddressValidation<T, P>
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
-        Mut<Migration<T>>,
+        Mut<PreferredAddressMigration<LinkIdOf<T>>>,
         OwnKey<LinkIdOf<T>>,
         Mut<LinkPathMigrationOf<T>>,
     ];

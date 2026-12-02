@@ -293,7 +293,7 @@ macro_rules! native_datagram_composition {
                         PreferredAddressMigrationOperation,
                     ]
                     build [BuildLogicalPath],
-                link_path: NativeLinkPath [StartLinkPath, EndLinkPath]
+                link_path: NativeLinkPath [StartLinkPath, EndLinkPath] handler [LinkPathHandler]
                     components [
                         LinkPathRoleOperation, LinkPathExpiryOperation, PendingProbePingsOperation,
                         PendingPathResponseOperation, PendingPmtuProbeOperation, LocalConnectionIdUsedByPeerOperation,

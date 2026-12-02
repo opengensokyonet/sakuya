@@ -8,7 +8,7 @@ use nitori_driver::{
 };
 use nitori_hetero::list::List0;
 
-use crate::{clock::InstantOf, kind, part::DriverPart, share::LogicalPathKeys};
+use crate::{kind, part::DriverPart, share::LogicalPathKeys};
 
 use super::{
     Choices, DriverConnectionArgs, Part, component_events::PathResponsePendingChanged,
@@ -52,7 +52,7 @@ macro_rules! passive_link_path_state {
                 nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
         {
             fn build<I: Pos>(
-                _: &mut kind::LinkPathStart<T::Link, InstantOf<T>>,
+                _: &mut kind::LinkPathBuildStartOf<T, P>,
                 _: &DriverConnectionArgs<T, P>,
                 _: &ArgsOf<L>,
                 _: View<'_, List0, I>,

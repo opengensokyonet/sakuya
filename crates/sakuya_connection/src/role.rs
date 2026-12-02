@@ -11,7 +11,7 @@ use nitori_driver::{
 use crate::{
     clock::{ConnectionChoices, InstantOf},
     component_event::{ComponentEvent, Happened},
-    kind::{self, LinkPathStart},
+    kind::{self, LinkPathBuildStartOf},
     layer::LinkPath,
     send_strategy::LinkPathRoleKind,
     share::LogicalPathKeys,
@@ -66,6 +66,7 @@ impl<I> AtTarget for LinkPathRole<I> {
     type Count = ExactlyOne;
 }
 
+#[nitori_driver::export_needs(export)]
 impl<O, L, T, P> nitori_driver::component::Build<O, L, kind::LinkPath<T, P>>
     for LinkPathRole<InstantOf<T>>
 where
@@ -75,15 +76,16 @@ where
     P: LogicalPathKeys + 'static,
 {
     fn build<I: Pos>(
-        start: &mut LinkPathStart<T::Link, InstantOf<T>>,
+        start: &mut LinkPathBuildStartOf<T, P>,
         _: &O::Args,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        start.role
+        start.initial.role
     }
 }
 
+#[nitori_driver::export_needs(export)]
 impl<O, L, T, P> Component<O, L, kind::LinkPath<T, P>> for LinkPathRole<InstantOf<T>>
 where
     O: Part<L>,

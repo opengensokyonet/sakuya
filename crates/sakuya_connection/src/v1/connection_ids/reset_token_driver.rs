@@ -67,6 +67,7 @@ where
 {
 }
 
+/// The signal shared by the reset-token registrations of a logical path.
 #[derive(Numbered)]
 pub struct PathResetSignal(pub(in crate::v1) Arc<StatelessResetSignal>);
 
@@ -115,7 +116,7 @@ where
     ];
 
     fn build<I: Pos>(
-        start: &mut kind::LinkPathStart<T::Link, InstantOf<T>>,
+        start: &mut kind::LinkPathBuildStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         ::nitori_driver::nitori_hetero::list_pat![registry, signal, link]: View<
@@ -126,7 +127,7 @@ where
     ) -> Self {
         Self {
             registrar: registry.0.registrar(&link.peer, &signal.0),
-            peer_switched_local_id: start.peer_switched_local_id,
+            peer_switched_local_id: start.initial.peer_switched_local_id,
         }
     }
 }
@@ -240,20 +241,6 @@ macro_rules! __v1_link_connection_id_operations {
     ) => {
         $($callback)+! {
             $($state)* => [
-                scoped [AddLinkConnectionIdFields] [
-                    $crate::v1::operations::LinkPathConnectionIdFields<'a, $choices>
-                ] on [$crate::kind::LinkPath<$choices, $parts>] {
-                    |root, at, context| {
-                        use ::nitori_driver::driver::OperationView;
-                        type Over = $crate::kind::LinkPath<$choices, $parts>;
-                        let view = <$q as OperationView<Over>>::view(root, at, context)?;
-                        Some($crate::v1::operations::LinkPathConnectionIdFields {
-                            registrar: view.reset_token_registrar,
-                            ids: view.parent.connection_ids,
-                            link: view.key,
-                        })
-                    }
-                }
                 scoped [LinkPathConnectionIds] [LinkPathConnectionIdsLoan<'a>]
                     on [$crate::kind::LinkPath<$choices, $parts>] {
                     phases { fields => [AddLinkConnectionIdFields], notices => [LinkPathConnectionIdNotices] }
@@ -307,7 +294,16 @@ macro_rules! __v1_bind_link_connection_id_operations {
 
         impl $crate::v1::operations::LinkPathConnectionIdInputs for LinkPathConnectionIdsLoan<'_> {
             fn add_link_path(&mut self) {
-                let changed = self.fields(|fields| fields.add());
+                let changed = self.fields(
+                    |::nitori_driver::nitori_hetero::list_pat![registrar, ids, link]| {
+                        $crate::v1::operations::LinkPathConnectionIdFields::<$choices> {
+                            registrar,
+                            ids,
+                            link,
+                        }
+                        .add()
+                    },
+                );
                 self.notices(|mut notices| notices.destination_changed(changed));
             }
         }
@@ -373,22 +369,25 @@ macro_rules! __v1_bind_link_connection_id_operations {
                 ) -> R,
             ) -> Option<R> {
                 use ::nitori_driver::{
-                    component::ComponentView,
-                    driver::{OperationView, ScopedOperation},
+                    component::ComponentView, driver::ScopedOperation, nitori_hetero::list_pat,
                 };
                 type Over = $crate::kind::LinkPath<$choices, $parts>;
                 let mut ended = None;
-                let result = {
-                    let view = <$q as OperationView<Over>>::view(root.reborrow(), at, context)?;
-                    f(ComponentView {
-                        state: view.reset_token_registrar,
-                        needs: $crate::v1::operations::ResetRegistrarEndFields {
-                            ids: view.parent.connection_ids,
-                            link: view.key,
-                            ended: &mut ended,
-                        },
-                    })
-                };
+                let result = <AddLinkConnectionIdFields as ScopedOperation<$q, Over>>::lend(
+                    root.reborrow(),
+                    at,
+                    context,
+                    |list_pat![registrar, ids, link]| {
+                        f(ComponentView {
+                            state: registrar,
+                            needs: $crate::v1::operations::ResetRegistrarEndFields {
+                                ids,
+                                link,
+                                ended: &mut ended,
+                            },
+                        })
+                    },
+                )?;
                 if let Some(changed) = ended {
                     // The ending component's link path is still in the tree here.
                     <LinkPathConnectionIdNotices as ScopedOperation<$q, Over>>::lend(

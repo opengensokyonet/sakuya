@@ -448,6 +448,7 @@ impl<I> Numbered for LinkPathEcnState<I> {
     type Number = <number::LinkPathEcnState as Numbered>::Number;
 }
 
+#[nitori_driver::export_needs(export)]
 impl<O, L, T, Parts> driver_component::Build<O, L, kind::Recovery<T, Parts>>
     for LinkPathEcnState<InstantOf<T>>
 where
@@ -457,7 +458,7 @@ where
     Parts: LogicalPathKeys + 'static,
 {
     fn build<P: Pos>(
-        _: &mut kind::RecoveryStart,
+        _: &mut kind::RecoveryBuildStart<T::Link>,
         _: &O::Args,
         _: &driver_component::ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, P>,
@@ -466,6 +467,7 @@ where
     }
 }
 
+#[nitori_driver::export_needs(export)]
 impl<O, L, T, Parts> driver_component::Component<O, L, kind::Recovery<T, Parts>>
     for LinkPathEcnState<InstantOf<T>>
 where

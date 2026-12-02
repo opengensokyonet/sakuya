@@ -22,7 +22,7 @@ use crate::{
         DatagramLimits, LinkPathSendPlanner, Observe, PacketOverheads, PlannedDatagram,
         SendStrategy, SendStrategyTypes,
     },
-    share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
+    share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::{
         Choices, DriverConnectionArgs, Part,
         send::{SendTypes, pending_driver::DriverContentPlans},
@@ -231,19 +231,18 @@ where
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
-        Mut<Core<T, P>>,
-        OwnKey<PathKey<P>>,
+        Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
         OwnKey<LinkIdOf<T>>
     ];
 
     fn build<I: Pos>(
-        start: &mut kind::LinkPathStart<T::Link, InstantOf<T>>,
+        start: &mut kind::LinkPathBuildStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        ::nitori_driver::nitori_hetero::list_pat![core, path, link]: View<'_, Self::BuildNeeds, I>,
+        ::nitori_driver::nitori_hetero::list_pat![core, link]: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
-        let role = start.role.kind();
-        let identifier = P::link_path_identifier(&path, &link);
+        let role = start.initial.role.kind();
+        let identifier = P::link_path_identifier(start.path(), &link);
         let planner = match core.strategy_mut() {
             Some(strategy) => strategy.add_link_path(identifier, role),
             None => SendStrategyOf::<T, P>::default().add_link_path(identifier, role),

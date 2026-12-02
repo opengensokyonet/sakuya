@@ -87,7 +87,7 @@ where
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        _: &mut kind::LinkPathStart<T::Link, InstantOf<T>>,
+        _: &mut kind::LinkPathBuildStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,

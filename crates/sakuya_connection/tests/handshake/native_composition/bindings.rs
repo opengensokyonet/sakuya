@@ -3,6 +3,8 @@
 macro_rules! bind_v1_plans {
     ([$vis:vis] $driver:ty, $choices:ty, $protocol:ty; $($extra:ty),*) => {
         sakuya_connection::__v1_connection_root_handler!($driver, $choices, $protocol);
+        sakuya_connection::__v1_link_path_handler!($driver, $choices, $protocol);
+        sakuya_connection::__v1_bind_path_loans!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_closing_paths!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_preferred_address!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_link_end!($driver, $choices, $protocol);

@@ -7,7 +7,7 @@ use nitori_hetero::{List, list, list_pat};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
-    need::{AtTarget, ExactlyOne, Mut, Pos, Ref, View},
+    need::{AtTarget, ExactlyOne, Mut, Pos, View},
 };
 use sakuya_recovery_v1::factory::RecoveryFactory;
 
@@ -20,9 +20,7 @@ use crate::{
     v1::{Choices, DriverConnectionArgs, Part},
 };
 
-use super::{
-    CongestionPartOf, LinkClone, PmtuOf, RecoveryFactoryOf, RttOf, pmtu_driver::RecoveryPmtu,
-};
+use super::{CongestionPartOf, PmtuOf, RecoveryFactoryOf, RttOf, pmtu_driver::RecoveryPmtu};
 
 /// The connection's factory for creating a link's RTT, congestion, and PMTU state.
 pub struct ConnectionRecoveryFactory<F>(pub(super) F);
@@ -101,10 +99,7 @@ where
     CongestionPartOf<T, P>: 'static,
     PmtuOf<T, P>: 'static,
 {
-    type BuildNeeds = List![
-        Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
-        Ref<LinkClone<T::Link>>,
-    ];
+    type BuildNeeds = List![Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,];
     type Output = List![
         RecoveryRtt<RttOf<T, P>>,
         RecoveryCongestion<CongestionPartOf<T, P>>,
@@ -112,12 +107,12 @@ where
     ];
 
     fn build<I: Pos>(
-        start: &mut kind::RecoveryStart,
+        start: &mut kind::RecoveryBuildStart<T::Link>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
-        list_pat![factory, link]: View<'_, Self::BuildNeeds, I>,
+        list_pat![factory]: View<'_, Self::BuildNeeds, I>,
     ) -> Self::Output {
-        let (rtt, congestion, pmtu) = factory.0.create(&link.0, start.initial_rtt);
+        let (rtt, congestion, pmtu) = factory.0.create(start.link(), start.initial_rtt);
         list![
             RecoveryRtt(rtt),
             RecoveryCongestion(congestion),

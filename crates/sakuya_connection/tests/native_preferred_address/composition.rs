@@ -35,6 +35,8 @@ macro_rules! empty_view_row {
 }
 
 sakuya_connection::__v1_connection_root_handler!(MigrationChoices, MigrationClient, Parts);
+sakuya_connection::__v1_link_path_handler!(MigrationChoices, MigrationClient, Parts);
+sakuya_connection::__v1_bind_path_loans!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_closing_paths!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_preferred_address!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_link_end!(MigrationChoices, MigrationClient, Parts);
@@ -471,7 +473,7 @@ driver::__migration_composition!(
                 PreferredAddressMigrationOperation,
             ]
             build [BuildLogicalPath],
-        link_path: LinkNode [StartLinkPath, EndLinkPath]
+        link_path: LinkNode [StartLinkPath, EndLinkPath] handler [LinkPathHandler]
             components [
                 LinkPathRoleOperation, LinkPathExpiryOperation, PendingProbePingsOperation,
                 PendingPathResponseOperation, PendingPmtuProbeOperation, LocalConnectionIdUsedByPeerOperation,

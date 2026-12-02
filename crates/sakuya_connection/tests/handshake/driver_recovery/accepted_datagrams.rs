@@ -97,7 +97,9 @@ impl CallKind<SendChoices, LinkNode> for SendTestBatch {
     type Plan = Declared<RunLinkPathSend>;
     type Op = Self;
 
-    fn start(_: &mut LinkPathStart<TestLink, Duration>) -> Self {
+    fn start(
+        _: &mut sakuya_connection::kind::LinkPathBuildStartOf<RecordingChoices, ProtocolParts>,
+    ) -> Self {
         Self::new()
     }
 }

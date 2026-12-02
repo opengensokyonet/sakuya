@@ -444,8 +444,8 @@ macro_rules! __v1_connection_root_view {
                 build child [BuildLinkEntry] on [$crate::kind::LinkEntry<$choices, $parts>] {
                     |root, _at, start, args, context| {
                         use ::nitori_driver::{
-                            call::PartsOf, component::Build, driver::OperationView,
-                            nitori_hetero::list::List0,
+                            call::PartsOf, component::Build, driver::ScopedOperation,
+                            nitori_hetero::{list_pat, list::List0},
                             need::EmptyPos, structure::KeyAddress,
                         };
                         use $crate::v1::{amplification::AntiAmplification, link::{LinkClone, LinkFacts}};
@@ -458,21 +458,22 @@ macro_rules! __v1_connection_root_view {
 
                         let own = ::nitori_driver::component::part_args::<V1, DriverParts>(args)
                             .expect("the composition declares the v1 part");
-                        let parent = <$composition as OperationView<Root>>::view(
-                            root, &KeyAddress::here(), context,
-                        )?;
-                        let link = <LinkClone<Link> as Build<V1, DriverParts, Entry>>::build::<EmptyPos>(
-                            start, own, args, List0,
-                        );
-                        let facts = <LinkFacts as Build<V1, DriverParts, Entry>>::build::<EmptyPos>(
-                            start, own, args, ::nitori_driver::nitori_hetero::list![parent.first_link],
-                        );
-                        let anti_amplification =
-                            <AntiAmplification as Build<V1, DriverParts, Entry>>::build::<EmptyPos>(
-                                start, own, args,
-                                ::nitori_driver::nitori_hetero::list![&*parent.anti_amplification_factor, parent.first_flight],
-                            );
-                        Some($storage::from_fields(link, facts, anti_amplification $(, $observer(start, args))?))
+                        <BuildEntryInputs as ScopedOperation<$composition, Root>>::lend(
+                            root, &KeyAddress::here(), context, |list_pat![first_link, factor, first_flight]| {
+                                let link = <LinkClone<Link> as Build<V1, DriverParts, Entry>>::build::<EmptyPos>(
+                                    start, own, args, List0,
+                                );
+                                let facts = <LinkFacts as Build<V1, DriverParts, Entry>>::build::<EmptyPos>(
+                                    start, own, args, ::nitori_driver::nitori_hetero::list![first_link],
+                                );
+                                let anti_amplification =
+                                    <AntiAmplification as Build<V1, DriverParts, Entry>>::build::<EmptyPos>(
+                                        start, own, args,
+                                        ::nitori_driver::nitori_hetero::list![factor, first_flight],
+                                    );
+                                $storage::from_fields(link, facts, anti_amplification $(, $observer(start, args))?)
+                            },
+                        )
                     }
                 }
                 component [LinkCloneOperation] [LinkCloneLoan]
@@ -633,5 +634,11 @@ pub mod operations {
             PreferredAddressWake, WakePreferredAddressMigration,
         },
         send_planning::core_driver::{RefreshStrategyLoan, RefreshStrategyNeeds},
+    };
+    pub use crate::v1::{
+        connection_ids::{reset_token_driver::PathResetSignal, timer::ConnectionIdTimer},
+        preferred_address::driver::PreferredAddressMigration,
+        pto::driver::RecoveryThresholds,
+        recovery::driver::{ConnectionRecoveryFactory, RecoveryRtt},
     };
 }

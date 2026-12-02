@@ -60,7 +60,7 @@ where
     ];
 
     fn build<I: Pos>(
-        _: &mut kind::RecoveryStart,
+        _: &mut kind::RecoveryBuildStart<T::Link>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         ::nitori_driver::nitori_hetero::list_pat![initial, handshake]: View<

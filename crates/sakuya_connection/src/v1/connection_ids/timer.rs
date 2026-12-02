@@ -28,6 +28,7 @@ use super::{
     ResetTokenRegistrarOf,
 };
 
+/// The next deadline of either connection ID strategy at a logical path.
 pub struct ConnectionIdTimer<I> {
     deadline: Option<I>,
 }
@@ -339,22 +340,16 @@ macro_rules! __v1_bind_connection_id_timer {
                     >,
                 ) -> R,
             ) -> Option<R> {
-                use ::nitori_driver::driver::{OperationView, ScopedOperation};
+                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::{list, list_pat}};
                 type Kind = $crate::kind::LogicalPath<$choices, $parts>;
                 let mut changed = Default::default();
-                let result = {
-                    let view = <$q as OperationView<Kind>>::view(root.reborrow(), at, context)?;
-                    f(view.connection_id_timer.component_view::<$choices>(
-                        ::nitori_driver::nitori_hetero::list![
-                            view.parent.timers,
-                            view.wakers.connection_id_timer,
-                            view.clock,
-                        ],
-                        view.connection_ids,
-                        view.parent.local_connection_id_issuer,
-                        &mut changed,
-                    ))
-                };
+                let result = <ConnectionIdTimerInputs as ScopedOperation<$q, Kind>>::lend(
+                    root.reborrow(), at, context, |list_pat![timer, table, waker, clock, ids, issuer]| {
+                        f(timer.component_view::<$choices>(
+                            list![table, waker, clock], ids, issuer, &mut changed,
+                        ))
+                    },
+                )?;
                 // The path remains live until after these notifications are finished.
                 if changed.destination {
                     <$destination as ScopedOperation<$q, Kind>>::lend(

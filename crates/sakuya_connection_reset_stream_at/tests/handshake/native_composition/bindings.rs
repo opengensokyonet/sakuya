@@ -4,6 +4,8 @@ macro_rules! reset_bindings {
     ($choices:ty, $parts:ty, $v1_position:tt) => {
         reset_branches!($choices, $parts, $v1_position);
         sakuya_connection::__v1_connection_root_handler!(DriverChoices, $choices, $parts);
+        sakuya_connection::__v1_link_path_handler!(DriverChoices, $choices, $parts);
+        sakuya_connection::__v1_bind_path_loans!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_closing_paths!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_preferred_address!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_link_end!(DriverChoices, $choices, $parts);

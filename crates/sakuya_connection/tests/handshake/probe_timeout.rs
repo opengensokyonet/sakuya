@@ -51,7 +51,7 @@ impl<L: PartList<L>> Build<ReceivePart, L, RecoveryNode> for Receive {
     type BuildNeeds = List0;
 
     fn build<P: Pos>(
-        _: &mut RecoveryStart,
+        _: &mut <RecoveryNode as nitori_driver::structure::NodeKind>::Start,
         _: &(),
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, P>,

@@ -107,6 +107,8 @@ macro_rules! empty_view_row {
 }
 
 sakuya_connection::__v1_connection_root_handler!(ClientDriver, ClientChoices, Parts);
+sakuya_connection::__v1_link_path_handler!(ClientDriver, ClientChoices, Parts);
+sakuya_connection::__v1_bind_path_loans!(ClientDriver, ClientChoices, Parts);
 sakuya_connection::__v1_bind_closing_paths!(ClientDriver, ClientChoices, Parts);
 sakuya_connection::__v1_bind_preferred_address!(ClientDriver, ClientChoices, Parts);
 sakuya_connection::__v1_bind_link_end!(ClientDriver, ClientChoices, Parts);
@@ -531,7 +533,7 @@ driver::__migration_composition!(
                 PreferredAddressMigrationOperation,
             ]
             build [BuildLogicalPath],
-        link_path: ClientLinkPath [StartLinkPath, EndLinkPath]
+        link_path: ClientLinkPath [StartLinkPath, EndLinkPath] handler [LinkPathHandler]
             components [
                 LinkPathRoleOperation, LinkPathExpiryOperation, PendingProbePingsOperation,
                 PendingPathResponseOperation, PendingPmtuProbeOperation, LocalConnectionIdUsedByPeerOperation,
@@ -560,6 +562,8 @@ mod server {
     use super::*;
 
     sakuya_connection::__v1_connection_root_handler!(ServerDriver, ServerChoices, Parts);
+    sakuya_connection::__v1_link_path_handler!(ServerDriver, ServerChoices, Parts);
+    sakuya_connection::__v1_bind_path_loans!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_closing_paths!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_preferred_address!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_link_end!(ServerDriver, ServerChoices, Parts);
@@ -1002,7 +1006,7 @@ mod server {
                     PreferredAddressMigrationOperation,
                 ]
                 build [BuildLogicalPath],
-            link_path: ServerLinkPath [StartLinkPath, EndLinkPath]
+            link_path: ServerLinkPath [StartLinkPath, EndLinkPath] handler [LinkPathHandler]
                 components [
                     LinkPathRoleOperation, LinkPathExpiryOperation, PendingProbePingsOperation,
                     PendingPathResponseOperation, PendingPmtuProbeOperation, LocalConnectionIdUsedByPeerOperation,

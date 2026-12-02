@@ -99,58 +99,6 @@ macro_rules! __v1_connection_id_receive_operations {
     ) => {
         $($callback)+! {
             $($state)* => [
-                scoped [DestinationConnectionIdFields] [&'a mut
-                    $crate::v1::connection_ids::ConnectionIdsOf<$choices>
-                ] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    |root, at, context| {
-                        use ::nitori_driver::driver::OperationView;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        Some(<$q as OperationView<Path>>::view(root, at, context)?.connection_ids)
-                    }
-                }
-                scoped [LocalConnectionIdFields] [
-                    $crate::v1::connection_ids::receive_driver::LocalIdFields<'a, $choices>
-                ] on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    |root, at, context| {
-                        use ::nitori_driver::driver::OperationView;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        let view = <$q as OperationView<Path>>::view(root, at, context)?;
-                        Some($crate::v1::connection_ids::receive_driver::LocalIdFields {
-                            ids: view.connection_ids,
-                            issuer: view.parent.local_connection_id_issuer,
-                        })
-                    }
-                }
-                scoped [ReadConnectionIdRetirementPto] [::core::time::Duration]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    |root, _at, _context| {
-                        let root = root.into_parts();
-                        use ::nitori_driver::driver::child_storage_ref;
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        type Over = $crate::kind::LinkPath<$choices, $parts>;
-                        type Recovery = $crate::kind::Recovery<$choices, $parts>;
-                        let rtts = child_storage_ref::<Root, Path, _, _>(&root).iter()
-                            .flat_map(|(_, path)| child_storage_ref::<Path, Over, _, _>(path).iter())
-                            .filter_map(|(_, link)| child_storage_ref::<Over, Recovery, _, _>(link).as_ref())
-                            .map(|recovery| $crate::v1::close::roles_driver::close_rtt_estimate::<
-                                $crate::clock::InstantOf<$choices>, _
-                            >(&recovery.data.rtt));
-                        Some($crate::v1::connection_ids::receive_driver::retirement_pto(
-                            &root.data.recovery_thresholds, &root.data.recovery_peer_limits,
-                            &root.data.idle_timeout, rtts,
-                        ))
-                    }
-                }
-                scoped [ConnectionIdDeadlineFields] [ConnectionIdDeadlinesLoan<'a>]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] {
-                    |root, at, context| {
-                        use ::nitori_driver::driver::OperationView;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        let view: $view = <$q as OperationView<Path>>::view(root, at, context)?;
-                        Some(ConnectionIdDeadlinesLoan::from_view(view))
-                    }
-                }
                 scoped [ConnectionIdNotices] [ConnectionIdNoticesLoan<'a>]
                     on [$crate::kind::LogicalPath<$choices, $parts>] {
                     phases {
@@ -181,9 +129,14 @@ macro_rules! __v1_bind_connection_id_receive_operations {
         // These phases share the live logical path selected by the receiving call.
         impl ConnectionIdNoticesLoan<'_> {
             fn refresh_deadlines(&mut self) {
-                self.deadlines(|loan| {
-                    ::nitori_driver::driver::ShortReaction::<ConnectionIdDeadlinesReaction>::HANDLE
-                        .fire(loan, ());
+                self.deadlines(|needs| {
+                    use $crate::v1::operations::{
+                        ConnectionIdDeadlinesChanged, RefreshConnectionIdTimer,
+                    };
+
+                    <RefreshConnectionIdTimer<$choices> as ::nitori_driver::react::Reaction<
+                        ConnectionIdDeadlinesChanged,
+                    >>::run::<::nitori_driver::need::EmptyPos>(needs, ());
                 });
             }
 
@@ -231,9 +184,25 @@ macro_rules! __v1_bind_connection_id_receive_operations {
                     $crate::share::LinkPathIdentifierOf<$choices, $parts>,
                 >,
             ) -> Result<(), $crate::connection_id::local::RetiredByPeerViolationError> {
-                let pto = self.retirement_pto(|pto| pto);
-                let changed = self.local_fields(|local| {
-                    local.receive_retire_id::<$parts>(sequence, packet, pto)
+                use ::nitori_driver::nitori_hetero::list_pat;
+                use $crate::v1::connection_ids::receive_driver::{LocalIdFields, retirement_pto};
+
+                let pto = self.retirement_pto(|list_pat![thresholds, peer, idle, rtts]| {
+                    retirement_pto(
+                        thresholds,
+                        peer,
+                        idle,
+                        rtts.iter().map(|(_, rtt)| {
+                            $crate::v1::close::roles_driver::close_rtt_estimate::<
+                                $crate::clock::InstantOf<$choices>,
+                                _,
+                            >(*rtt)
+                        }),
+                    )
+                });
+                let changed = self.local_fields(|list_pat![ids, issuer]| {
+                    LocalIdFields::<$choices> { ids, issuer }
+                        .receive_retire_id::<$parts>(sequence, packet, pto)
                 })?;
                 self.notices(|mut notices| notices.local_changed(changed));
                 Ok(())
@@ -245,7 +214,14 @@ macro_rules! __v1_bind_connection_id_receive_operations {
                 id: &::sakuya_wire_v1::connection_id::ConnectionId,
                 over: &$crate::clock::LinkIdOf<$choices>,
             ) {
-                let changed = self.local_fields(|local| local.record_used_id(id, over));
+                let changed =
+                    self.local_fields(|::nitori_driver::nitori_hetero::list_pat![ids, issuer]| {
+                        $crate::v1::connection_ids::receive_driver::LocalIdFields::<$choices> {
+                            ids,
+                            issuer,
+                        }
+                        .record_used_id(id, over)
+                    });
                 self.notices(|mut notices| notices.local_changed(changed));
             }
         }

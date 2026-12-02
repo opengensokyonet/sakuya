@@ -114,13 +114,13 @@ where
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
-        start: &mut kind::LinkPathStart<T::Link, InstantOf<T>>,
+        start: &mut kind::LinkPathBuildStartOf<T, P>,
         _: &DriverConnectionArgs<T, P>,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
     ) -> Self {
         let mut validation = Self::default();
-        if start.role == LinkPathRole::Candidate {
+        if start.initial.role == LinkPathRole::Candidate {
             let _ = validation.challenge_due();
         }
         validation

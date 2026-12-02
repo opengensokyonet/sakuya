@@ -4,7 +4,7 @@
 use nitori_driver::{
     component::{ArgsOf, Component, Part, PartList},
     id::Numbered,
-    need::{Pos, View},
+    need::{AtTarget, ExactlyOne, Pos, View},
 };
 
 use crate::{clock::ConnectionChoices, kind, share::LogicalPathKeys};
@@ -27,6 +27,11 @@ impl<Lk> Numbered for LinkClone<Lk> {
     type Number = <number::LinkClone as Numbered>::Number;
 }
 
+impl<Lk> AtTarget for LinkClone<Lk> {
+    type Count = ExactlyOne;
+}
+
+#[nitori_driver::export_needs(export)]
 impl<O, L, T, P> nitori_driver::component::Build<O, L, kind::LinkEntry<T, P>> for LinkClone<T::Link>
 where
     O: Part<L>,
@@ -44,6 +49,7 @@ where
     }
 }
 
+#[nitori_driver::export_needs(export)]
 impl<O, L, T, P> Component<O, L, kind::LinkEntry<T, P>> for LinkClone<T::Link>
 where
     O: Part<L>,

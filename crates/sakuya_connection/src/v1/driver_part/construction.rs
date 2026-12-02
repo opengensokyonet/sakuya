@@ -88,8 +88,8 @@ macro_rules! __v1_link_path_construction {
                     |root, at, start, args, context| {
                         use ::nitori_driver::{
                             call::PartsOf, component::Build,
-                            driver::{OperationView, child_key_step},
-                            nitori_hetero::list::List0,
+                            driver::{ScopedOperation, child_key_step},
+                            nitori_hetero::{list_pat, list::List0},
                             need::EmptyPos, structure::KeyAddress,
                         };
 
@@ -99,40 +99,42 @@ macro_rules! __v1_link_path_construction {
                         type Owner = $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>;
                         type DriverParts = PartsOf<$composition>;
 
-                        let path = child_key_step::<Root, LogicalPath, _>(at.route())?;
-                        let link = child_key_step::<LogicalPath, Kind, _>(path.below)?.key;
-                        let parent = <$composition as OperationView<LogicalPath>>::view(
-                            root, &KeyAddress::child::<LogicalPath, _>(path.key.clone()), context,
-                        )?;
+                        let route = child_key_step::<Root, LogicalPath, _>(at.route())?;
+                        let link = child_key_step::<LogicalPath, Kind, _>(route.below)?.key;
                         let own = ::nitori_driver::component::part_args::<Owner, DriverParts>(args)
                             .expect("the composition declares the v1 part");
-                        macro_rules! build {
-                            ($field:ident, $needs:expr) => {
-                                <<$row as $crate::v1::LinkPathSlots>::$field as
-                                    Build<Owner, DriverParts, Kind>>::build::<EmptyPos>(
-                                    start, own, args, $needs,
+                        <BuildLinkPathInputs as ScopedOperation<$composition, LogicalPath>>::lend(
+                            root, &KeyAddress::child::<LogicalPath, _>(start.path().clone()), context,
+                            |list_pat![reset_token_registry, reset_signal, send_strategy]| {
+                                macro_rules! build {
+                                    ($field:ident, $needs:expr) => {
+                                        <<$row as $crate::v1::LinkPathSlots>::$field as
+                                            Build<Owner, DriverParts, Kind>>::build::<EmptyPos>(
+                                            start, own, args, $needs,
+                                        )
+                                    };
+                                }
+                                let role = build!(role, List0);
+                                let expiry = build!(expiry, List0);
+                                let probe_pings = build!(pending_probe_pings, List0);
+                                let path_response = build!(pending_path_response, List0);
+                                let pmtu_probe = build!(pending_pmtu_probe, List0);
+                                let local_id = build!(local_connection_id_used_by_peer, List0);
+                                let reset_token = build!(reset_token_registrar, ::nitori_driver::nitori_hetero::list![
+                                    reset_token_registry, reset_signal, link.clone(),
+                                ]);
+                                let validation = build!(path_validation, List0);
+                                let migration = build!(migration, List0);
+                                let close = build!(close_packet, List0);
+                                let planner = build!(planner, ::nitori_driver::nitori_hetero::list![
+                                    send_strategy, link.clone(),
+                                ]);
+                                $storage::from_fields(
+                                    role, expiry, probe_pings, path_response, pmtu_probe, local_id,
+                                    reset_token, validation, migration, close, planner,
                                 )
-                            };
-                        }
-                        let role = build!(role, List0);
-                        let expiry = build!(expiry, List0);
-                        let probe_pings = build!(pending_probe_pings, List0);
-                        let path_response = build!(pending_path_response, List0);
-                        let pmtu_probe = build!(pending_pmtu_probe, List0);
-                        let local_id = build!(local_connection_id_used_by_peer, List0);
-                        let reset_token = build!(reset_token_registrar, ::nitori_driver::nitori_hetero::list![
-                            &*parent.parent.reset_token_registry, &*parent.reset_signal, link.clone(),
-                        ]);
-                        let validation = build!(path_validation, List0);
-                        let migration = build!(migration, List0);
-                        let close = build!(close_packet, List0);
-                        let planner = build!(planner, ::nitori_driver::nitori_hetero::list![
-                            parent.parent.send_strategy, path.key.clone(), link.clone(),
-                        ]);
-                        Some($storage::from_fields(
-                            role, expiry, probe_pings, path_response, pmtu_probe, local_id,
-                            reset_token, validation, migration, close, planner,
-                        ))
+                            },
+                        )
                     }
                 }
             ]
@@ -150,55 +152,52 @@ macro_rules! __v1_recovery_construction {
         $($callback)+! {
             $($state)* => [
                 build child [BuildRecovery] on [$crate::kind::Recovery<$choices, $parts>] {
-                    |root, at, start, args, context| {
+                    |root, _at, start, args, context| {
                         use ::nitori_driver::{
                             call::PartsOf, component::Build,
-                            driver::{OperationView, child_key_step},
+                            driver::ScopedOperation,
                             nitori_hetero::list::List0,
                             need::EmptyPos, nitori_hetero::{list, list_pat},
                             structure::KeyAddress,
                         };
 
                         type Root = $crate::kind::Connection<$choices, $parts>;
-                        type LogicalPath = $crate::kind::LogicalPath<$choices, $parts>;
-                        type LinkPath = $crate::kind::LinkPath<$choices, $parts>;
-                        type Entry = $crate::kind::LinkEntry<$choices, $parts>;
                         type Kind = $crate::kind::Recovery<$choices, $parts>;
                         type Owner = $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>;
                         type DriverParts = PartsOf<$composition>;
 
-                        let path = child_key_step::<Root, LogicalPath, _>(at.route())?;
-                        let link = child_key_step::<LogicalPath, LinkPath, _>(path.below)?.key;
-                        let entry = <$composition as OperationView<Entry>>::view(
-                            root, &KeyAddress::child::<Entry, _>(link.clone()), context,
-                        ).expect("the parent link path has a link entry");
                         let own = ::nitori_driver::component::part_args::<Owner, DriverParts>(args)
                             .expect("the composition declares the v1 part");
-                        let list_pat![rtt, congestion, pmtu] =
-                            <$crate::v1::recovery::BuildRecovery<$choices, $parts> as
-                                Build<Owner, DriverParts, Kind>>::build::<EmptyPos>(
-                                start, own, args, list![entry.parent.recovery_factory, &*entry.link_clone],
-                            );
-                        macro_rules! build {
-                            ($field:ident, $needs:expr) => {
-                                <<$row as $crate::v1::RecoverySlots>::$field as
-                                    Build<Owner, DriverParts, Kind>>::build::<EmptyPos>(
-                                    start, own, args, $needs,
+                        <BuildRecoveryInputs as ScopedOperation<$composition, Root>>::lend(
+                            root, &KeyAddress::here(), context,
+                            |list_pat![recovery_factory, initial_keys, handshake_keys]| {
+                                let list_pat![rtt, congestion, pmtu] =
+                                    <$crate::v1::recovery::BuildRecovery<$choices, $parts> as
+                                        Build<Owner, DriverParts, Kind>>::build::<EmptyPos>(
+                                        start, own, args, list![recovery_factory],
+                                    );
+                                macro_rules! build {
+                                    ($field:ident, $needs:expr) => {
+                                        <<$row as $crate::v1::RecoverySlots>::$field as
+                                            Build<Owner, DriverParts, Kind>>::build::<EmptyPos>(
+                                            start, own, args, $needs,
+                                        )
+                                    };
+                                }
+                                let link_congestion = build!(link_path_congestion, List0);
+                                let ecn = build!(ecn, List0);
+                                let loss = build!(loss_detection, ::nitori_driver::nitori_hetero::list![
+                                    initial_keys, handshake_keys,
+                                ]);
+                                let probe = build!(probe_timeout, List0);
+                                let congestion_timer = build!(congestion_timer, List0);
+                                let loss_timer = build!(loss_timer, List0);
+                                $storage::from_fields(
+                                    rtt, congestion, pmtu, link_congestion, ecn, loss, probe,
+                                    congestion_timer, loss_timer,
                                 )
-                            };
-                        }
-                        let link_congestion = build!(link_path_congestion, List0);
-                        let ecn = build!(ecn, List0);
-                        let loss = build!(loss_detection, ::nitori_driver::nitori_hetero::list![
-                            &*entry.parent.initial_keys, &*entry.parent.handshake_keys,
-                        ]);
-                        let probe = build!(probe_timeout, List0);
-                        let congestion_timer = build!(congestion_timer, List0);
-                        let loss_timer = build!(loss_timer, List0);
-                        Some($storage::from_fields(
-                            rtt, congestion, pmtu, link_congestion, ecn, loss, probe,
-                            congestion_timer, loss_timer,
-                        ))
+                            },
+                        )
                     }
                 }
             ]

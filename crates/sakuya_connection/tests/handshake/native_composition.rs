@@ -339,7 +339,7 @@ macro_rules! native_composition {
                             PreferredAddressMigrationOperation,
                         ]
                         build [BuildLogicalPath],
-                    link_path: LinkNode [StartLinkPath, EndLinkPath]
+                    link_path: LinkNode [StartLinkPath, EndLinkPath] handler [LinkPathHandler]
                         components [
                             LinkPathRoleOperation, LinkPathExpiryOperation, PendingProbePingsOperation,
                             PendingPathResponseOperation, PendingPmtuProbeOperation, LocalConnectionIdUsedByPeerOperation,

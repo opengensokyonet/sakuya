@@ -281,7 +281,7 @@ macro_rules! native_reset_composition {
                         PreferredAddressMigrationOperation,
                     ]
                     build [BuildLogicalPath],
-                link_path: LinkPath [StartLinkPath, EndLinkPath]
+                link_path: LinkPath [StartLinkPath, EndLinkPath] handler [LinkPathHandler]
                     components [
                         LinkPathRoleOperation, LinkPathExpiryOperation, PendingProbePingsOperation,
                         PendingPathResponseOperation, PendingPmtuProbeOperation, LocalConnectionIdUsedByPeerOperation,

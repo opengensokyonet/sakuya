@@ -251,7 +251,7 @@ where
     type Plan = Declared<Q::Plan>;
     type Op = SendPath<T, P, S, Ls, Padding, Ie>;
 
-    fn start(_: &mut crate::kind::LinkPathStart<T::Link, InstantOf<T>>) -> Self::Op {
+    fn start(_: &mut crate::kind::LinkPathBuildStartOf<T, P>) -> Self::Op {
         SendPath::new()
     }
 }

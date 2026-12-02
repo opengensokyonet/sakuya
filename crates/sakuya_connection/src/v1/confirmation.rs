@@ -45,6 +45,7 @@ impl HandshakeConfirmation {
     }
 }
 
+#[nitori_driver::export_needs(export)]
 impl<O, L, T, Parts> nitori_driver::component::Build<O, L, kind::Connection<T, Parts>>
     for HandshakeConfirmation
 where
@@ -63,6 +64,7 @@ where
     }
 }
 
+#[nitori_driver::export_needs(export)]
 impl<O, L, T, Parts> Component<O, L, kind::Connection<T, Parts>> for HandshakeConfirmation
 where
     O: Part<L>,

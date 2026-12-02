@@ -85,7 +85,7 @@ where
     A: 'static,
 {
     fn build<I: Pos>(
-        _: &mut kind::LinkPathStart<T::Link, InstantOf<T>>,
+        _: &mut kind::LinkPathBuildStartOf<T, P>,
         _: &O::Args,
         _: &ArgsOf<L>,
         _: View<'_, List0, I>,
