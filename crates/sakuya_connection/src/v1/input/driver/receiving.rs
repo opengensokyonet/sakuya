@@ -468,14 +468,15 @@ macro_rules! __v1_receive_link_accounting {
         impl ReceiveLinkAccounting<'_> {
             /// Count an arriving datagram if its entry is live.
             pub fn count(&mut self, over: &$crate::clock::LinkIdOf<$choices>, size: usize) -> bool {
-                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
+                use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::list_pat};
                 type Path = $crate::kind::LogicalPath<$choices, $parts>;
                 let result = <CountArrivalInputs as ScopedOperation<$q, Path>>::lend(
                     self.root.reborrow(), &self.path, self.context, |mut entries| {
                         let list_pat![credit, facts] = entries.get_mut(over)?;
                         Some($crate::v1::input::driver::count_received_on_link(credit, facts, size))
                     },
-                ).flatten();
+                );
+                let result = expect_live_plan::<Path, CountArrivalInputs, _>(result, "receive batch");
                 if result == Some(true) {
                     self.credit_changed(over);
                 }
@@ -484,13 +485,13 @@ macro_rules! __v1_receive_link_accounting {
 
             /// Lift the receive limit after Handshake on a live server entry.
             pub fn validate_after_handshake(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
-                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
+                use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::list_pat};
                 type Path = $crate::kind::LogicalPath<$choices, $parts>;
                 let can_validate = <ReceiveInitialKeys as ScopedOperation<$q, Path>>::lend(
                     self.root.reborrow(), &self.path, self.context,
                     $crate::v1::input::driver::receive_can_validate_link::<$choices>,
                 );
-                if can_validate != Some(true) {
+                if !expect_live_plan::<Path, ReceiveInitialKeys, _>(can_validate, "receive batch") {
                     return;
                 }
                 let changed = <ValidateArrivalInputs as ScopedOperation<$q, Path>>::lend(
@@ -500,7 +501,7 @@ macro_rules! __v1_receive_link_accounting {
                         })
                     },
                 );
-                if changed == Some(true) {
+                if expect_live_plan::<Path, ValidateArrivalInputs, _>(changed, "receive batch") {
                     self.credit_changed(over);
                 }
             }

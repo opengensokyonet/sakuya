@@ -112,18 +112,6 @@ impl Reaction<LinkCeilingChanged> for ObserveCeilings {
 #[doc(hidden)]
 pub struct ServerWatchCeiling;
 
-type CeilingNeeds = List![
-    Ref<LinkClone<TestLink>>,
-    Mut<SeenCeilings>,
-    OwnKey<LinkIdOf<ServerChoices>>,
-    Under<HandshakeConfirmation, List![
-        OwnKey<LinkIdOf<ServerChoices>>,
-        Mut<DriverLinkPathPlannerOf<ServerChoices, Parts>>,
-    ]>,
-];
-type CeilingPosition =
-    <ServerWatchCeiling as BindLoan<ServerDriver, Entry, CeilingNeeds>>::Position;
-
 const _: fn() = check_reactions::<
     ServerDriver,
     Entry,
@@ -133,6 +121,25 @@ const _: fn() = check_reactions::<
 
 macro_rules! bind_server_watch_ceiling {
     () => {
+        $crate::connection_driver::ceilings::bind_server_watch_ceiling!(@needs bind);
+    };
+    (@needs $use_needs:ident) => {
+        $crate::connection_driver::ceilings::bind_server_watch_ceiling!(@$use_needs [
+            List![
+                Ref<LinkClone<TestLink>>,
+                Mut<SeenCeilings>,
+                OwnKey<LinkIdOf<ServerChoices>>,
+                Under<HandshakeConfirmation, List![
+                    OwnKey<LinkIdOf<ServerChoices>>,
+                    Mut<DriverLinkPathPlannerOf<ServerChoices, Parts>>,
+                ]>,
+            ]
+        ]);
+    };
+    (@alias [$($needs:tt)+]) => {
+        type CeilingNeeds = $($needs)+;
+    };
+    (@bind [$($needs:tt)+]) => {
         const _: () = {
             use ::nitori_driver::{
                 need::{Mut, OwnKey, Ref, Under},
@@ -155,15 +162,7 @@ macro_rules! bind_server_watch_ceiling {
 
             ::nitori_driver::__migration_lend! {
                 tree {
-                    [ServerWatchCeiling] on [ServerLinkEntry] needs [List![
-                        Ref<LinkClone<TestLink>>,
-                        Mut<SeenCeilings>,
-                        OwnKey<LinkIdOf<ServerChoices>>,
-                        Under<HandshakeConfirmation, List![
-                            OwnKey<LinkIdOf<ServerChoices>>,
-                            Mut<DriverLinkPathPlannerOf<ServerChoices, Parts>>,
-                        ]>,
-                    ]];
+                    [ServerWatchCeiling] on [ServerLinkEntry] needs [$($needs)+];
                     layout {
                         impl for ServerDriver: ServerRoot, $crate::common::TestClock, ::sakuya_connection::kind::ConnectionPriority;
                         parts [
@@ -193,6 +192,10 @@ macro_rules! bind_server_watch_ceiling {
     };
 }
 pub(super) use bind_server_watch_ceiling;
+
+bind_server_watch_ceiling!(@needs alias);
+type CeilingPosition =
+    <ServerWatchCeiling as BindLoan<ServerDriver, Entry, CeilingNeeds>>::Position;
 
 impl ScopedOperation<ServerDriver, Entry> for ServerWatchCeiling {
     type View<'a> = CeilingLoan<'a>;
