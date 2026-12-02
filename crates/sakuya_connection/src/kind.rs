@@ -30,7 +30,7 @@
 use core::{marker::PhantomData, time::Duration};
 
 use nitori_driver::{
-    driver::{AddChildError, Edit, HandlerFor, NoChildError, ReplaceChildError},
+    driver::{AddChildError, Edit, HandlerFor, ReplaceChildError},
     id::Numbered,
     need::{OwnKey, Pos, Requests, View},
     react::{NodeEnding, Reaction},
@@ -240,7 +240,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
             ConnectionRequest::EndLogicalPath(key) => {
                 // An earlier end already removed the whole subtree. This
                 // ordering is unverified in production, but allow it.
-                let (Ok(()) | Err(NoChildError)) = edit.end::<LogicalPath<T, L>, _>(&key, ());
+                edit.end::<LogicalPath<T, L>, _>(&key, ());
             }
             ConnectionRequest::AddLinkPath { path, link, start } => {
                 add_link_path(&mut edit, path, link, start);
@@ -251,7 +251,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                     // Several paths on the link can end in one edit. The
                     // first release removes the entry, and the rest find
                     // it gone and still unused.
-                    let (Ok(()) | Err(NoChildError)) = edit.end::<LinkEntry<T, L>, _>(&link, ());
+                    edit.end::<LinkEntry<T, L>, _>(&link, ());
                 }
             }
             ConnectionRequest::AddEstablished => {
@@ -268,8 +268,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
             ConnectionRequest::EndEstablished => {
                 // The connection can close before it establishes a layer.
                 // With the layer absent, there is nothing to shut down.
-                let (Ok(()) | Err(NoChildError)) =
-                    edit.end::<Established<T, L>, _>(&(), EstablishedEnd::ConnectionClosed);
+                edit.end::<Established<T, L>, _>(&(), EstablishedEnd::ConnectionClosed);
             }
             ConnectionRequest::RebuildEstablished => {
                 match edit.replace_at::<Established<T, L>, _>(
@@ -425,7 +424,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
             LogicalPathRequest::EndLinkPath(link) => {
                 // Expiry, validation, and shutdown can each queue an end.
                 // An earlier end already removed the path and its recovery.
-                let (Ok(()) | Err(NoChildError)) = edit.end::<LinkPath<T, L>, _>(&link, ());
+                edit.end::<LinkPath<T, L>, _>(&link, ());
             }
             LogicalPathRequest::MoveRecovery { from, to } => {
                 match edit.move_grandchild::<LinkPath<T, L>, _, Recovery<T, L>, _>(&from, &(), &to)
@@ -541,7 +540,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
             LinkPathRequest::EndRecovery => {
                 // An earlier recovery move can already have removed the
                 // layer. The closing path can continue without recovery.
-                let (Ok(()) | Err(NoChildError)) = edit.end::<Recovery<T, L>, _>(&(), ());
+                edit.end::<Recovery<T, L>, _>(&(), ());
             }
         }
     }

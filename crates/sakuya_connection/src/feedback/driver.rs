@@ -126,13 +126,13 @@ mod tests {
 
     use nitori_clock::MonotonicClock;
     use nitori_driver::{
+        __migration_composition as composition,
         call::{Composition, PartsOf},
         capability::{
             BranchOwner, BranchParts, Contribute, ContributionOf, DispatchBranch, DispatchByPart,
             PartContribution,
         },
         component::{ArgsOf, Build, Component, Part, PartList},
-        composition,
         driver::{Driver, ShortContribution},
         id::Numbered,
         need::{EmptyPos, Mut, View},

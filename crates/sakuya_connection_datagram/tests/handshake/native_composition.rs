@@ -78,11 +78,11 @@ macro_rules! native_datagram_composition {
         bind_native_datagram!($driver, $choices, $parts, $contributions, $v1_row);
 
         // The root has empty constructor loans and builds its shares in part order.
-        nitori_driver::composition!(
+        nitori_driver::__migration_composition!(
             impl for $driver: Root, DriverParts, TestClock, ConnectionPriority, NativeContributions;
             pub(super) root_view RootView, RootWakers from RootStorage {
                 $([$($root_share)::+]($($root_args)*),)+
-                [nitori_driver_timer::__timer_root_view]($driver),
+                [nitori_driver_timer::__migration_timer_root_view]($driver),
             }
             pub(super) operations Operations {
                 [sakuya_connection::__v1_connection_root_lifecycle]($choices, $parts, V1Row<Root>, RootView<'a>),
@@ -175,7 +175,7 @@ macro_rules! native_datagram_composition {
                 [sakuya_connection::__v1_link_path_construction]($driver, $choices, $parts, V1Row<NativeLinkPath>, LinkPathStorage),
                 [sakuya_connection::__v1_recovery_construction]($driver, $choices, $parts, V1Row<NativeRecovery>, RecoveryStorage),
                 [sakuya_connection::__v1_connection_root_view]($choices, $parts, closing_paths, LinkPathView<'a>),
-                [nitori_driver_timer::__timer_operations]($driver),
+                [nitori_driver_timer::__migration_timer_operations]($driver),
                 [sakuya_connection::__v1_connection_root_view]($choices, $parts, link_entry_operations, $driver, LinkEntryView<'a>, LinkEntryStorage),
                 [sakuya_connection::__v1_connection_root_view]($choices, $parts, planner_reactions, LinkPathView<'a>, RecoveryView<'a>),
                 [sakuya_connection::__v1_connection_root_view]($choices, $parts, logical_path_lifecycle, V1Row<Path>, PathView<'a>),
@@ -226,7 +226,7 @@ macro_rules! native_datagram_composition {
             component_rows pub(super) ComponentRows {
                 pub(super) RootStorage for [Root] {
                     $([$($root_share)::+]($($root_args)*),)+
-                    [nitori_driver_timer::__timer_root_view]($driver),
+                    [nitori_driver_timer::__migration_timer_root_view]($driver),
                 }
                 pub(super) LayerStorage for [Layer] {
                     $([$($layer_share)::+]($($layer_args)*),)+

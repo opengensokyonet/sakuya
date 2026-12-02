@@ -260,11 +260,11 @@ macro_rules! learn_peer_parameters_operations {
     };
 }
 
-driver::composition!(
+driver::__migration_composition!(
     impl for MigrationChoices: Root, DriverParts, TestClock, ConnectionPriority;
     pub(super) root_view RootView, RootWakers from RootStorage {
         [sakuya_connection::__v1_connection_root_view](V1Row<Root>),
-        [nitori_driver_timer::__timer_root_view](MigrationChoices),
+        [nitori_driver_timer::__migration_timer_root_view](MigrationChoices),
     }
     pub(super) operations MigrationOperations {
         [sakuya_connection::__v1_connection_root_constructor](MigrationChoices, MigrationClient, Parts, V1Row<Root>, RootStorage),
@@ -364,7 +364,7 @@ driver::composition!(
         [sakuya_connection::__v1_recovery_construction](MigrationChoices, MigrationClient, Parts, V1Row<RecoveryNode>, RecoveryStorage),
         [sakuya_connection::__v1_connection_root_view](MigrationClient, Parts, watch_ceiling, WatchCeiling, [_, entries, paths]),
         [sakuya_connection::__v1_connection_root_view](MigrationClient, Parts, closing_paths, LinkView<'a>),
-        [nitori_driver_timer::__timer_operations](MigrationChoices),
+        [nitori_driver_timer::__migration_timer_operations](MigrationChoices),
         [sakuya_connection::__v1_connection_root_view](MigrationClient, Parts, link_entry_operations, MigrationChoices, EntryView<'a>, EntryStorage),
         [sakuya_connection::__v1_connection_root_view](MigrationClient, Parts, planner_reactions, LinkView<'a>, RecoveryView<'a>),
         [sakuya_connection::__v1_connection_root_view](MigrationClient, Parts, logical_path_lifecycle, V1Row<Path>, PathView<'a>),
@@ -407,7 +407,7 @@ driver::composition!(
     component_rows pub(super) MigrationComponentRows {
         pub(super) RootStorage for [Root] {
             [sakuya_connection::__v1_connection_root_view](V1Row<Root>),
-            [nitori_driver_timer::__timer_root_view](MigrationChoices),
+            [nitori_driver_timer::__migration_timer_root_view](MigrationChoices),
         }
         pub(super) EstablishedStorage for [EstablishedNode] {
             [sakuya_connection::__v1_connection_node_view](established, V1Row<EstablishedNode>),

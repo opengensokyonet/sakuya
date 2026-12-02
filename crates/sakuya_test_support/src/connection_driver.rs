@@ -307,12 +307,12 @@ sakuya_connection::__v1_bind_link_path_migration!(
     ClientV1Row<ClientLinkPath>
 );
 
-driver::composition!(
+driver::__migration_composition!(
     impl for ClientDriver: ClientRoot, ClientParts, TestClock, ConnectionPriority;
     pub root_view ClientRootView, ClientRootWakers from ClientRootStorage {
         [sakuya_connection::__v1_connection_root_view](ClientV1Row<ClientRoot>),
         [receive::observe_receive_share](),
-        [nitori_driver_timer::__timer_root_view](ClientDriver),
+        [nitori_driver_timer::__migration_timer_root_view](ClientDriver),
     }
     pub operations ClientOperations {
         [sakuya_connection::__v1_connection_root_constructor](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientRoot>, ClientRootStorage),
@@ -413,7 +413,7 @@ driver::composition!(
         [sakuya_connection::__v1_recovery_construction](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientRecovery>, ClientRecoveryStorage),
         [sakuya_connection::__v1_connection_root_view](ClientChoices, Parts, watch_ceiling, ClientWatchCeiling, [_, entries, paths]),
         [sakuya_connection::__v1_connection_root_view](ClientChoices, Parts, closing_paths, ClientLinkPathView<'a>),
-        [nitori_driver_timer::__timer_operations](ClientDriver),
+        [nitori_driver_timer::__migration_timer_operations](ClientDriver),
         [sakuya_connection::__v1_connection_root_view](ClientChoices, Parts, link_entry_operations, ClientDriver, ClientLinkEntryView<'a>, ClientLinkEntryStorage),
         [sakuya_connection::__v1_connection_root_view](ClientChoices, Parts, planner_reactions, ClientLinkPathView<'a>, ClientRecoveryView<'a>),
         [sakuya_connection::__v1_connection_root_view](ClientChoices, Parts, logical_path_lifecycle, ClientV1Row<ClientLogicalPath>, ClientLogicalPathView<'a>),
@@ -462,7 +462,7 @@ driver::composition!(
         pub ClientRootStorage for [ClientRoot] {
             [sakuya_connection::__v1_connection_root_view](ClientV1Row<ClientRoot>),
             [receive::observe_receive_share](),
-            [nitori_driver_timer::__timer_root_view](ClientDriver),
+            [nitori_driver_timer::__migration_timer_root_view](ClientDriver),
         }
         pub ClientEstablishedStorage for [ClientEstablished] {
             [sakuya_connection::__v1_connection_node_view](established, ClientV1Row<ClientEstablished>),
@@ -776,12 +776,12 @@ mod server {
         };
     }
 
-    driver::composition!(
+    driver::__migration_composition!(
         impl for ServerDriver: ServerRoot, ServerParts, TestClock, ConnectionPriority;
         pub root_view ServerRootView, ServerRootWakers from ServerRootStorage {
             [sakuya_connection::__v1_connection_root_view](ServerV1Row<ServerRoot>),
             [ceilings::observe_ceilings_share](empty),
-            [nitori_driver_timer::__timer_root_view](ServerDriver),
+            [nitori_driver_timer::__migration_timer_root_view](ServerDriver),
         }
         pub operations ServerOperations {
             [publish_peer_parameters](),
@@ -882,7 +882,7 @@ mod server {
             [sakuya_connection::__v1_link_path_construction](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerLinkPath>, ServerLinkPathStorage),
             [sakuya_connection::__v1_recovery_construction](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerRecovery>, ServerRecoveryStorage),
             [sakuya_connection::__v1_connection_root_view](ServerChoices, Parts, closing_paths, ServerLinkPathView<'a>),
-            [nitori_driver_timer::__timer_operations](ServerDriver),
+            [nitori_driver_timer::__migration_timer_operations](ServerDriver),
             [sakuya_connection::__v1_connection_root_view](ServerChoices, Parts, link_entry_operations, ServerDriver, ServerLinkEntryView<'a>, ServerLinkEntryStorage, ceilings::build_seen_ceilings),
             [ceilings::observe_ceilings_share](ServerLinkEntryView<'a>),
             [sakuya_connection::__v1_connection_root_view](ServerChoices, Parts, planner_reactions, ServerLinkPathView<'a>, ServerRecoveryView<'a>),
@@ -931,7 +931,7 @@ mod server {
             pub ServerRootStorage for [ServerRoot] {
                 [sakuya_connection::__v1_connection_root_view](ServerV1Row<ServerRoot>),
                 [ceilings::observe_ceilings_share](empty),
-                [nitori_driver_timer::__timer_root_view](ServerDriver),
+                [nitori_driver_timer::__migration_timer_root_view](ServerDriver),
             }
             pub ServerEstablishedStorage for [ServerEstablished] {
                 [sakuya_connection::__v1_connection_node_view](established, ServerV1Row<ServerEstablished>),

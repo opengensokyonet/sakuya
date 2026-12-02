@@ -19,9 +19,9 @@ use std::{
 
 use nitori_clock::MonotonicClock;
 use nitori_driver::{
+    __migration_composition as composition,
     call::{NoNeeds, PartsOf},
     component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList, part_args},
-    composition,
     driver::{
         Driver, OperateError, child_key_step, child_storage_ref, kind_operation_context,
         operation_context,
@@ -611,11 +611,11 @@ macro_rules! topology_operations {
 composition! {
     impl for Q: Conn, DriverParts, Clock, ConnectionPriority;
     root_view ConnView, ConnWakers from ConnStorage {
-        [base_share](root), [nitori_driver_timer::__timer_root_view](Q),
+        [base_share](root), [nitori_driver_timer::__migration_timer_root_view](Q),
     }
     operations TopologyOperations {
         [topology_operations](),
-        [nitori_driver_timer::__timer_operations](Q),
+        [nitori_driver_timer::__migration_timer_operations](Q),
     }
     node_views {
         EntryView, EntryWakers for [Entry] from EntryStorage via [[Conn => Entry; ConnView]] {
@@ -639,7 +639,7 @@ composition! {
     }
     component_rows TopologyRows {
         ConnStorage for [Conn] {
-            [base_share](root), [nitori_driver_timer::__timer_root_view](Q),
+            [base_share](root), [nitori_driver_timer::__migration_timer_root_view](Q),
         }
         EntryStorage for [Entry] { [base_share](entry), [base_share](empty) }
         PathStorage for [Path] { [base_share](path), [base_share](empty) }

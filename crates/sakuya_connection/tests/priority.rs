@@ -10,9 +10,9 @@ use std::{
 
 use nitori_clock::MonotonicClock;
 use nitori_driver::{
+    __migration_composition as composition,
     call::{NoNeeds, PartsOf},
     component::{ArgsOf, Build, Component, ComponentView, Part, PartList, part_args},
-    composition,
     driver::Driver,
     id::Numbered,
     need::{Clock, ComponentWaker, EmptyPos, LentClock, Mut, Pos, View, WakerOf},
@@ -269,11 +269,11 @@ composition! {
     impl for Q: Root, List![TestPart, nitori_driver_timer::Part<Q>], TestClock, ConnectionPriority;
     root_view RootView, RootWakers from RootStorage {
         [test_share](),
-        [nitori_driver_timer::__timer_root_view](Q),
+        [nitori_driver_timer::__migration_timer_root_view](Q),
     }
-    operations RootOperations { [test_share](), [nitori_driver_timer::__timer_operations](Q) }
+    operations RootOperations { [test_share](), [nitori_driver_timer::__migration_timer_operations](Q) }
     component_rows RootRows {
-        RootStorage for [Root] { [test_share](), [nitori_driver_timer::__timer_root_view](Q) }
+        RootStorage for [Root] { [test_share](), [nitori_driver_timer::__migration_timer_root_view](Q) }
     }
     kind_tables RootPack, RootTables {
         root: Root [(), ()] handler [NoNeeds] components [WorkPlan, ReceivePlan, AlarmPlan, TimerPlan],

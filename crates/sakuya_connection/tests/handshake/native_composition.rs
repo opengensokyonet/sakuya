@@ -117,12 +117,12 @@ macro_rules! native_composition {
             crate::native_composition::bind_v1_plans!([$vis] $driver, $choices, $protocol; $($empty),*);
             crate::native_composition::bind_handshake_side!($side, $driver, $choices, $protocol);
 
-            nitori_driver::composition!(
+            nitori_driver::__migration_composition!(
                 impl for $driver: Root, $parts, TestClock, kind::ConnectionPriority;
                 $vis root_view RootView, RootWakers from RootStorage {
                     [sakuya_connection::__v1_connection_root_view](V1Row<Root>),
                     $([$($share)::+](root),)*
-                    [nitori_driver_timer::__timer_root_view]($driver),
+                    [nitori_driver_timer::__migration_timer_root_view]($driver),
                 }
                 $vis operations Operations {
                     [sakuya_connection::__v1_connection_root_constructor]($driver, $choices, $protocol, V1Row<Root>, RootStorage),
@@ -224,7 +224,7 @@ macro_rules! native_composition {
                     [sakuya_connection::__v1_connection_root_view](
                         $choices, $protocol, watch_ceiling, WatchCeiling, [_, entries, paths]
                     ),
-                    [nitori_driver_timer::__timer_operations]($driver),
+                    [nitori_driver_timer::__migration_timer_operations]($driver),
                     [sakuya_connection::__v1_connection_root_view]($choices, $protocol, link_entry_operations, $driver, LinkEntryView<'a>, LinkEntryStorage),
                     [sakuya_connection::__v1_connection_root_view]($choices, $protocol, planner_reactions, LinkPathView<'a>, RecoveryView<'a>),
                     [sakuya_connection::__v1_connection_root_view]($choices, $protocol, logical_path_lifecycle, V1Row<Path>, LogicalPathView<'a>),
@@ -271,7 +271,7 @@ macro_rules! native_composition {
                     $vis RootStorage for [Root] {
                         [sakuya_connection::__v1_connection_root_view](V1Row<Root>),
                         $([$($share)::+](root),)*
-                        [nitori_driver_timer::__timer_root_view]($driver),
+                        [nitori_driver_timer::__migration_timer_root_view]($driver),
                     }
                     $vis EstablishedStorage for [Layer] {
                         [sakuya_connection::__v1_connection_node_view](established, V1Row<Layer>),
