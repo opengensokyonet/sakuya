@@ -532,7 +532,7 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
     common::reset_links();
     advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let (start, args) = args::<RecordingChoices, ProtocolParts>(
+    let args = args::<RecordingChoices, ProtocolParts>(
         HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
@@ -541,8 +541,9 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
         receiver,
         &routing,
         first_local(&SERVER_CID, 0x5e),
-    )
-    .into_driver_inputs();
+    );
+    let events = Rc::clone(&args.state.recovery.events);
+    let (start, args) = args.into_driver_inputs();
     let mut driver = Driver::<DriverChoices>::new(
         TestClock,
         list![start],
@@ -550,16 +551,12 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
         ConnectionPriority::Normal,
     );
 
-    let link = link();
+    let links = [link(), link(), link()];
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
-    let link_path = KeyAddress::<Root, Root>::below::<Path, _, _>(
-        SoleLogicalPath,
-        KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
-    );
     let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
         SoleLogicalPath,
         KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
-            link.clone(),
+            links[0].clone(),
             KeyAddress::<LinkNode, LinkNode>::child::<RecoveryNode, _>(()),
         ),
     );
@@ -576,24 +573,31 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
                     KeyAddress::here(),
                     ConnectionRequest::AddLogicalPath(SoleLogicalPath),
                 ));
-                root.push(NodeRequest::new(
-                    KeyAddress::here(),
-                    ConnectionRequest::AddLinkPath {
-                        path: SoleLogicalPath,
-                        link: link.clone(),
-                        start: LinkPathStart {
-                            link: TestLink(link),
-                            role: LinkPathRole::Active,
-                            peer_switched_local_id: false,
+                // Only the middle recovery will have packets to remove.
+                for link in [&links[2], &links[0], &links[1]] {
+                    root.push(NodeRequest::new(
+                        KeyAddress::here(),
+                        ConnectionRequest::AddLinkPath {
+                            path: SoleLogicalPath,
+                            link: link.clone(),
+                            start: LinkPathStart {
+                                link: TestLink(link.clone()),
+                                role: LinkPathRole::Active,
+                                peer_switched_local_id: false,
+                            },
                         },
-                    },
-                ));
-                link_requests.push(NodeRequest::new(
-                    link_path,
-                    LinkPathRequest::AddRecovery(RecoveryStart {
-                        initial_rtt: Some(ms(10)),
-                    }),
-                ));
+                    ));
+                    let link_path = KeyAddress::<Root, Root>::below::<Path, _, _>(
+                        SoleLogicalPath,
+                        KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
+                    );
+                    link_requests.push(NodeRequest::new(
+                        link_path,
+                        LinkPathRequest::AddRecovery(RecoveryStart {
+                            initial_rtt: Some(ms(10)),
+                        }),
+                    ));
+                }
             },
         )
         .unwrap()
@@ -670,6 +674,7 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
     assert_eq!(path_spaces(&mut driver), [true, true, true]);
     assert_eq!(recovery_state(&mut driver), (true, true, 1, 1500, 1));
 
+    events.borrow_mut().clear();
     driver
         .operate_named()
         .discard_initial_keys(&KeyAddress::here(), |mut phases| {
@@ -681,6 +686,13 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
 
     assert_eq!(path_spaces(&mut driver), [false, true, true]);
     assert_eq!(recovery_state(&mut driver), (false, true, 1, 300, 0));
+    assert_eq!(
+        events.borrow().as_slice(),
+        &[FactoryEvent::CongestionLent {
+            at: ms(0),
+            peers: vec![links[2].clone(), links[1].clone()],
+        }],
+    );
 }
 
 #[cfg(feature = "test-util")]

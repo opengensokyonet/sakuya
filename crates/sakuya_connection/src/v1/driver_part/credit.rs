@@ -60,13 +60,14 @@ macro_rules! __v1_bind_credit_reactions {
             ) -> Option<R> {
                 use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
                 type Entry = $crate::kind::LinkEntry<$choices, $parts>;
-                <CreditPlannerInputs as ScopedOperation<$q, Entry>>::lend(
+                let result = <CreditPlannerInputs as ScopedOperation<$q, Entry>>::lend(
                     root, at, context, |list_pat![key, mut rows]| {
                         run(rows.iter_mut().filter_map(|(_, list_pat![link, planner])| {
                             (*link == key).then_some(&mut **planner)
                         }).collect())
                     },
-                )
+                );
+                Some(result.expect("the credit reaction runs synchronously in the loan that keeps its link entry live"))
             }
         }
         impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::LinkEntry<$choices, $parts>>
@@ -97,7 +98,7 @@ macro_rules! __v1_bind_credit_reactions {
                 type Entry = $crate::kind::LinkEntry<$choices, $parts>;
                 <ReadCreditPeer as ScopedOperation<$q, Entry>>::lend(
                     loan.root.reborrow(), &loan.at, loan.context, |peer| *peer,
-                ).expect("the changed link entry is live during its reaction")
+                ).expect("the credit reaction runs synchronously in the loan that keeps its link entry live")
             }
 
             fn refresh_matching<I: ::nitori_driver::need::Pos>(
@@ -120,7 +121,7 @@ macro_rules! __v1_bind_credit_reactions {
                             (link.key == &key).then(|| address.clone())
                         }).collect()
                     },
-                ).expect("the changed link entry is live during its reaction");
+                ).expect("the credit reaction runs synchronously in the loan that keeps its link entry live");
                 for at in recoveries {
                     <$probe as ScopedOperation<$q, Recovery>>::lend(
                         loan.root.reborrow(), &at, loan.context, |mut firing| firing.fire(peer),

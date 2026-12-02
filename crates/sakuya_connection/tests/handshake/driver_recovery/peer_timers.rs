@@ -15,11 +15,11 @@ use sakuya_wire_v1::packet_number::PacketNumber;
 use super::*;
 
 #[test]
-fn known_peer_ack_delay_refreshes_both_active_probe_timeouts() {
+fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
     common::reset_links();
     advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let (start, args) = args::<RecordingChoices, ProtocolParts>(
+    let args = args::<RecordingChoices, ProtocolParts>(
         HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::Validated,
@@ -28,8 +28,9 @@ fn known_peer_ack_delay_refreshes_both_active_probe_timeouts() {
         receiver,
         &routing,
         first_local(&SERVER_CID, 0x5e),
-    )
-    .into_driver_inputs();
+    );
+    let events = Rc::clone(&args.state.recovery.events);
+    let (start, args) = args.into_driver_inputs();
     let mut driver = Driver::<DriverChoices>::new(
         TestClock,
         list![start],
@@ -38,7 +39,7 @@ fn known_peer_ack_delay_refreshes_both_active_probe_timeouts() {
     );
 
     let root = KeyAddress::<Root, Root>::here();
-    let links = [link(), link()];
+    let links = [link(), link(), link()];
     driver
         .operate_named()
         .path_requests(
@@ -54,7 +55,13 @@ fn known_peer_ack_delay_refreshes_both_active_probe_timeouts() {
                     root.clone(),
                     ConnectionRequest::AddLogicalPath(SoleLogicalPath),
                 ));
-                for (link, rtt) in links.iter().zip([ms(10), ms(20)]) {
+                // The first timeout belongs to the middle recovery. Its
+                // peers are in the opposite order from key allocation.
+                for (link, rtt) in [
+                    (&links[2], ms(30)),
+                    (&links[0], ms(10)),
+                    (&links[1], ms(20)),
+                ] {
                     root_requests.push(NodeRequest::new(
                         root.clone(),
                         ConnectionRequest::AddLinkPath {
@@ -155,13 +162,13 @@ fn known_peer_ack_delay_refreshes_both_active_probe_timeouts() {
                 .unwrap()
         })
     };
-    // Arm both timers with the default delay after seeding the flight records.
+    // Arm the timers with the default delay after seeding the flight records.
     notify(&mut driver);
     let before = deadlines(&mut driver);
-    let [Some(first), Some(second)] = before else {
-        panic!("both Application Data PTOs must be armed");
+    let [Some(first), Some(second), Some(third)] = before else {
+        panic!("all three Application Data PTOs must be armed");
     };
-    assert!(first < second, "the second link has a greater initial RTT");
+    assert!(first < second && second < third);
 
     let max_ack_delay = ms(75);
     driver
@@ -186,6 +193,38 @@ fn known_peer_ack_delay_refreshes_both_active_probe_timeouts() {
     let increase = max_ack_delay - DEFAULT_MAX_ACK_DELAY;
     assert_eq!(
         deadlines(&mut driver),
-        [Some(first + increase), Some(second + increase)]
+        [first, second, third].map(|before| Some(before + increase)),
     );
+
+    // Run earlier wakes before recording what the first PTO lends.
+    let first_expiry = first + increase;
+    let outer = Outer::new();
+    advance_to(first_expiry - ms(1));
+    assert!(outer.poll(&mut driver).is_pending());
+    events.borrow_mut().clear();
+    advance_to(first_expiry);
+    assert!(outer.poll(&mut driver).is_pending());
+    assert_eq!(
+        recoveries.each_ref().map(|recovery| {
+            driver
+                .operate(recovery, |view: RecoveryView<'_>| {
+                    view.probe_timeout.backoff()
+                })
+                .unwrap()
+                .unwrap()
+        }),
+        [1, 0, 0],
+    );
+    let expected = FactoryEvent::CongestionLent {
+        at: first_expiry,
+        peers: vec![links[2].clone(), links[1].clone()],
+    };
+    let recorded = events.borrow();
+    assert!(
+        !recorded.is_empty(),
+        "the expired recovery must lend congestion"
+    );
+    for event in recorded.iter() {
+        assert_eq!(event, &expected);
+    }
 }

@@ -41,7 +41,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     common::reset_links();
     advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
-    let (start, args) = args::<RecordingChoices, ProtocolParts>(
+    let args = args::<RecordingChoices, ProtocolParts>(
         HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::Validated,
@@ -50,8 +50,9 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         receiver,
         &routing,
         first_local(&SERVER_CID, 0x5e),
-    )
-    .into_driver_inputs();
+    );
+    let events = Rc::clone(&args.state.recovery.events);
+    let (start, args) = args.into_driver_inputs();
     let mut driver = Driver::<DriverChoices>::new(
         TestClock,
         list![start],
@@ -86,7 +87,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     };
 
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
-    let links = [link(), link()];
+    let links = [link(), link(), link()];
     driver
         .operate_named()
         .path_requests(
@@ -100,7 +101,9 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
                     root.clone(),
                     ConnectionRequest::AddLogicalPath(SoleLogicalPath),
                 ));
-                for link in &links {
+                // Put the acknowledged recovery in the middle and give its
+                // peers a different tree order from their allocation order.
+                for link in [&links[2], &links[0], &links[1]] {
                     root_requests.push(NodeRequest::new(
                         root.clone(),
                         ConnectionRequest::AddLinkPath {
@@ -256,21 +259,39 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     };
 
     let first = recoveries[0].1;
-    let unsent = recoveries[1].1.checked_add(1).unwrap();
-    assert_eq!(observe(&mut driver), (None, [BYTES, BYTES]));
+    let unsent = recoveries[2].1.checked_add(1).unwrap();
+    assert_eq!(observe(&mut driver), (None, [BYTES, BYTES, BYTES]));
     assert!(matches!(
         ack(&mut driver, unsent),
         Err(AckError::UnsentPacketAcknowledged { space: Initial, largest, next, .. })
             if largest == unsent && next == unsent
     ));
-    assert_eq!(observe(&mut driver), (None, [BYTES, BYTES]));
+    assert_eq!(observe(&mut driver), (None, [BYTES, BYTES, BYTES]));
     assert_eq!(unsent_crypto(&mut driver), Some(VarInt::ZERO));
 
+    events.borrow_mut().clear();
     ack(&mut driver, first).unwrap();
-    assert_eq!(observe(&mut driver), (Some(first), [0, BYTES]));
+    assert_eq!(
+        events.borrow().as_slice(),
+        &[
+            FactoryEvent::CongestionLent {
+                at: received_at,
+                peers: vec![links[0].clone(), links[1].clone()],
+            },
+            FactoryEvent::CongestionLent {
+                at: received_at,
+                peers: vec![links[2].clone(), links[1].clone()],
+            },
+            FactoryEvent::CongestionLent {
+                at: received_at,
+                peers: vec![links[2].clone(), links[0].clone()],
+            },
+        ],
+    );
+    assert_eq!(observe(&mut driver), (Some(first), [0, BYTES, BYTES]));
     assert_eq!(unsent_crypto(&mut driver), Some(VarInt::from_u32(1)));
     ack(&mut driver, first).unwrap();
-    assert_eq!(observe(&mut driver), (Some(first), [0, BYTES]));
+    assert_eq!(observe(&mut driver), (Some(first), [0, BYTES, BYTES]));
     assert_eq!(unsent_crypto(&mut driver), Some(VarInt::from_u32(1)));
 
     // Send the remaining CRYPTO byte on the first path. Its real frame
