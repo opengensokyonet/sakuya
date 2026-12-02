@@ -130,7 +130,7 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
                             path: SoleLogicalPath,
                             link: link.clone(),
                             start: LinkPathStart {
-                                link: Some(TestLink(link.clone())),
+                                link: TestLink(link.clone()),
                                 role: LinkPathRole::Candidate,
                                 peer_switched_local_id: false,
                             },

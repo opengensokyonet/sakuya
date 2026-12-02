@@ -234,7 +234,7 @@ fn client_with_recovery() -> (Driver<DriverChoices>, TestLinkId, RecoveryAddress
                         path: SoleLogicalPath,
                         link: link.clone(),
                         start: LinkPathStart {
-                            link: Some(TestLink(link.clone())),
+                            link: TestLink(link.clone()),
                             role: LinkPathRole::Active,
                             peer_switched_local_id: false,
                         },

@@ -206,7 +206,7 @@ fn client(
                     path: SoleLogicalPath,
                     link: original.clone(),
                     start: LinkPathStart {
-                        link: Some(TestLink(original.clone())),
+                        link: TestLink(original.clone()),
                         role: LinkPathRole::Active,
                         peer_switched_local_id: false,
                     },

@@ -498,7 +498,7 @@ fn a_closing_client_link_seals_one_initial_datagram() {
                         path: SoleLogicalPath,
                         link: link.clone(),
                         start: LinkPathStart {
-                            link: Some(TestLink(link.clone())),
+                            link: TestLink(link.clone()),
                             role: LinkPathRole::Closing(ms(100)),
                             peer_switched_local_id: false,
                         },

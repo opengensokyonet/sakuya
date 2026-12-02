@@ -79,7 +79,7 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
                             path: SoleLogicalPath,
                             link: link.clone(),
                             start: LinkPathStart {
-                                link: Some(TestLink(link.clone())),
+                                link: TestLink(link.clone()),
                                 role,
                                 peer_switched_local_id: false,
                             },

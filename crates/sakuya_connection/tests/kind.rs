@@ -160,7 +160,7 @@ fn start(id: &Id, tag: u32) -> (Start, Rc<()>) {
         guard: guard.clone(),
     };
     let start = LinkPathStart {
-        link: Some(link),
+        link,
         role: LinkPathRole::Active,
         peer_switched_local_id: false,
     };
@@ -934,8 +934,7 @@ fn a_queued_release_keeps_the_entry_if_a_link_path_is_added_again() {
     ask(&mut d, [add_path(1), add_link_path(1, &a, first)]);
     log();
 
-    let (mut replacement, _) = start(&a, 2);
-    replacement.link = None;
+    let (replacement, _) = start(&a, 2);
     ask(
         &mut d,
         [end_link_path(1, &a), add_link_path(1, &a, replacement)],
@@ -1092,7 +1091,17 @@ fn a_link_path_adds_and_ends_its_recovery_layer() {
 }
 
 #[test]
-fn a_link_path_has_at_most_one_recovery_layer() {
+#[should_panic(expected = "recovery layer already exists on the link path")]
+fn adding_recovery_to_a_link_path_with_recovery_panics() {
+    let mut d = driver();
+    let a = link_id();
+    let (first, _) = start(&a, 1);
+    ask(&mut d, [add_path(1), add_link_path(1, &a, first)]);
+    ask(&mut d, [add_recovery(1, &a), add_recovery(1, &a)]);
+}
+
+#[test]
+fn ending_recovery_twice_ends_only_one_layer() {
     let mut d = driver();
     let a = link_id();
     let (first, _) = start(&a, 1);
@@ -1102,37 +1111,25 @@ fn a_link_path_has_at_most_one_recovery_layer() {
             add_path(1),
             add_link_path(1, &a, first),
             add_recovery(1, &a),
-            add_recovery(1, &a),
         ],
     );
-    assert_eq!(
-        log().iter().filter(|e| *e == "build Recovery").count(),
-        1,
-        "the second add is dropped"
-    );
+    log();
     ask(&mut d, [end_recovery(1, &a), end_recovery(1, &a)]);
-    assert_eq!(
-        log(),
-        ["end Recovery ()"],
-        "ending a layer that is not there ends nothing"
-    );
+    assert_eq!(log(), ["end Recovery ()"]);
 }
 
 #[test]
 fn a_recovery_layer_moves_between_the_link_paths_of_one_logical_path() {
     let mut d = driver();
-    let (a, b, c) = (link_id(), link_id(), link_id());
+    let (a, b) = (link_id(), link_id());
     let (on_a, _) = start(&a, 1);
     let (on_b, _) = start(&b, 2);
-    let (on_c, _) = start(&c, 3);
     ask(
         &mut d,
         [
             add_path(1),
-            add_path(2),
             add_link_path(1, &a, on_a),
             add_link_path(1, &b, on_b),
-            add_link_path(2, &c, on_c),
             add_recovery(1, &a),
         ],
     );
@@ -1152,23 +1149,45 @@ fn a_recovery_layer_moves_between_the_link_paths_of_one_logical_path() {
         [false, true],
         "the layer is under the link path it went to"
     );
-    // two that do not fit leave everything where it is
+}
+
+#[test]
+#[should_panic(expected = "recovery move source has no recovery layer")]
+fn moving_recovery_again_from_the_same_link_path_panics() {
+    let mut d = driver();
+    let (a, b) = (link_id(), link_id());
+    let (on_a, _) = start(&a, 1);
+    let (on_b, _) = start(&b, 2);
     ask(
         &mut d,
         [
-            // the source has none now
-            move_recovery(1, &a, &b),
-            // the target is of another logical path
-            move_recovery(1, &b, &c),
+            add_path(1),
+            add_link_path(1, &a, on_a),
+            add_link_path(1, &b, on_b),
+            add_recovery(1, &a),
         ],
     );
-    assert!(log().is_empty(), "a move that does not fit changes no node");
-    assert_eq!(recoveries(&mut d, 1, &[&a, &b]), [false, true]);
-    assert_eq!(
-        recoveries(&mut d, 2, &[&c]),
-        [false],
-        "a link path of another logical path gets nothing"
+    ask(&mut d, [move_recovery(1, &a, &b), move_recovery(1, &a, &b)]);
+}
+
+#[test]
+#[should_panic(expected = "recovery move destination link path does not exist")]
+fn moving_recovery_to_a_link_path_of_another_logical_path_panics() {
+    let mut d = driver();
+    let (a, b) = (link_id(), link_id());
+    let (on_a, _) = start(&a, 1);
+    let (on_b, _) = start(&b, 2);
+    ask(
+        &mut d,
+        [
+            add_path(1),
+            add_path(2),
+            add_link_path(1, &a, on_a),
+            add_link_path(2, &b, on_b),
+            add_recovery(1, &a),
+        ],
     );
+    ask(&mut d, [move_recovery(1, &a, &b)]);
 }
 
 #[test]

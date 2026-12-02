@@ -408,6 +408,8 @@ pub struct LogicalPathInput<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> {
     waiting_for_keys: Option<core::task::Waker>,
     validation_changed: bool,
     waiting_for_validation: Option<core::task::Waker>,
+    /// The first reason seen while applying the pending validation conclusions.
+    validation_close: Option<PathValidationClose>,
     limits: LogicalPathReceivingLimits,
     /// The inputs handled in this poll of the receiving call.
     handled: usize,
@@ -569,6 +571,7 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> LogicalPathInput<Lk, R> {
             waiting_for_keys: None,
             validation_changed: false,
             waiting_for_validation: None,
+            validation_close: None,
             limits,
             handled: 0,
             requests: VecDeque::new(),

@@ -29,8 +29,10 @@ pub trait ApplyValidation<T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 's
     fn new_token_pending_changed(&mut self);
 }
 
-/// Drain the outstanding validation conclusions. A successful result says
-/// whether the receiving call has structural requests to settle.
+/// Apply outstanding validation conclusions in child storage order until
+/// one requests a structural change or returns a close reason. The receiving
+/// call settles after `Ok(true)` or `Err` before taking more conclusions.
+/// `Ok(false)` means there are no conclusions left.
 pub fn apply_validation<T, P>(
     phases: &mut impl ApplyValidation<T, P>,
     now: InstantOf<T>,
@@ -41,30 +43,23 @@ where
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
     <T::Side as StateSide>::NewTokens: Numbered + NewTokenIssuance<PeerOf<T>>,
 {
-    let mut conclusions = Vec::new();
     for over in phases.link_keys() {
-        if let Some(path) = phases.member(&over) {
-            while let Some(conclusion) = path.validation.take_conclusion() {
-                conclusions.push((over.clone(), conclusion));
+        while let Some(conclusion) = phases
+            .member(&over)
+            .and_then(|path| path.validation.take_conclusion())
+        {
+            let result = apply_conclusion::<T, P>(phases, &over, now, conclusion);
+            if matches!(conclusion, PathValidationConclusion::Validated { .. })
+                && phases.tokens().issue_for(&over.peer).is_some()
+            {
+                phases.new_token_pending_changed();
+            }
+            if result? {
+                return Ok(true);
             }
         }
     }
-
-    let mut requested = false;
-    let mut close = None;
-    for (over, conclusion) in conclusions {
-        let result = apply_conclusion::<T, P>(phases, &over, now, conclusion);
-        match result {
-            Ok(changed) => requested |= changed,
-            Err(reason) => close = close.or(Some(reason)),
-        }
-        if matches!(conclusion, PathValidationConclusion::Validated { .. })
-            && phases.tokens().issue_for(&over.peer).is_some()
-        {
-            phases.new_token_pending_changed();
-        }
-    }
-    close.map_or(Ok(requested), Err)
+    Ok(false)
 }
 
 fn apply_conclusion<T, P>(

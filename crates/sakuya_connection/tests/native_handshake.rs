@@ -19,6 +19,9 @@ mod protected_initial;
 #[path = "native_handshake/send.rs"]
 mod send;
 
+#[path = "native_handshake/migration.rs"]
+mod migration;
+
 use std::{future::Future, num::NonZeroUsize, task::Poll};
 
 use bytes::Bytes;
@@ -133,7 +136,7 @@ macro_rules! add_initial_path {
                         path: SoleLogicalPath,
                         link: link.clone(),
                         start: LinkPathStart {
-                            link: Some(TestLink(link)),
+                            link: TestLink(link),
                             role: LinkPathRole::Active,
                             peer_switched_local_id: false,
                         },
@@ -192,6 +195,12 @@ fn poll_and_deliver<F: Future + Unpin>(
 
 #[test]
 fn both_native_connections_complete_a_handshake_over_the_link() {
+    with_native_handshake(|_, _, _, _| ());
+}
+
+fn with_native_handshake(
+    after_handshake: impl FnOnce(&mut Driver<ServerDriver>, &Routing, &TestLinkId, &Outer),
+) {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
@@ -317,6 +326,7 @@ fn both_native_connections_complete_a_handshake_over_the_link() {
                     "{role:?} opened a Handshake packet: {packets:?}"
                 );
             }
+            after_handshake(&mut server, &server_routing, &server_link, &server_outer);
             return;
         }
     }

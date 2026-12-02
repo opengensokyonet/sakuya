@@ -69,7 +69,7 @@ fn server_with_links(
                             path: SoleLogicalPath,
                             link: link.clone(),
                             start: LinkPathStart {
-                                link: Some(TestLink(link.clone())),
+                                link: TestLink(link.clone()),
                                 role: LinkPathRole::Candidate,
                                 peer_switched_local_id: false,
                             },

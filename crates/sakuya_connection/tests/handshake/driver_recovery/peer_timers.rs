@@ -61,7 +61,7 @@ fn known_peer_ack_delay_refreshes_both_active_probe_timeouts() {
                             path: SoleLogicalPath,
                             link: link.clone(),
                             start: LinkPathStart {
-                                link: Some(TestLink(link.clone())),
+                                link: TestLink(link.clone()),
                                 role: LinkPathRole::Active,
                                 peer_switched_local_id: false,
                             },

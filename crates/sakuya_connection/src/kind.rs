@@ -151,10 +151,10 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Recovery<T
 /// `Lk` is the link type, `I` an instant of the connection's clock.
 #[derive(Clone, Debug)]
 pub struct LinkPathStart<Lk, I> {
-    /// The connection's clone of the logical link, moved into the entry of
-    /// the logical link when this link path is the first over it, and
-    /// dropped when the entry is there already.
-    pub link: Option<Lk>,
+    /// The connection's clone of the logical link. A new entry takes its
+    /// own clone when this is the first path over the link. The start value
+    /// is dropped after the path starts, including when the entry already exists.
+    pub link: Lk,
     /// The role the link path starts in: [`LinkPathRole::Active`] for the
     /// connection's first link path, which the handshake runs over.
     pub role: LinkPathRole<I>,
@@ -330,7 +330,7 @@ fn add_link_path<T, L, P>(
     edit: &mut Edit<'_, Connection<T, L>, P>,
     path: PathKey<L>,
     link: LinkIdOf<T>,
-    mut start: LinkPathStart<T::Link, InstantOf<T>>,
+    start: LinkPathStart<T::Link, InstantOf<T>>,
 ) where
     T: ConnectionChoices,
     L: LogicalPathKeys + PartStarts<T, L> + 'static,
@@ -344,13 +344,10 @@ fn add_link_path<T, L, P>(
         "link path key is already occupied"
     );
 
-    let logical_link = start.link.take();
     if edit.child::<LinkEntry<T, L>, _>(&link).is_none() {
-        let logical_link =
-            logical_link.expect("a link path without an entry must provide its link");
         match edit.add_at::<LinkEntry<T, L>, _>(
             link.clone(),
-            Some(logical_link),
+            Some(start.link.clone()),
             ConnectionPriority::Normal,
         ) {
             Ok(()) => {}
@@ -435,16 +432,10 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
                 {
                     Ok(()) => {}
                     Err(MoveError::NoSource) => {
-                        // An earlier migration or end in this batch may
-                        // have removed the source recovery. Leave that
-                        // edit in effect. This ordering is unverified in
-                        // production, but allow it.
+                        panic!("Sakuya bug: recovery move source has no recovery layer")
                     }
                     Err(MoveError::NoDestination) => {
-                        // A validation failure may already have ended the
-                        // destination. Leave the recovery on its source
-                        // until that path ends. This ordering is
-                        // unverified in production, but allow it.
+                        panic!("Sakuya bug: recovery move destination link path does not exist")
                     }
                     Err(MoveError::Occupied { .. }) => {
                         panic!("recovery move destination already has a recovery layer")
@@ -514,7 +505,7 @@ pub fn start_initial_path<T, P, I: Pos>(
             path,
             link: id,
             start: LinkPathStart {
-                link: Some(link),
+                link,
                 role: LinkPathRole::Active,
                 peer_switched_local_id: false,
             },
@@ -540,10 +531,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
                 match edit.add_at::<Recovery<T, L>, _>((), start, ConnectionPriority::Normal) {
                     Ok(()) => {}
                     Err(AddChildError::Occupied { .. }) => {
-                        // A packet and a validation conclusion can both
-                        // request a layer before either edit settles. Keep
-                        // the recovery state created by the first request.
-                        // This ordering is unverified in production, but allow it.
+                        panic!("Sakuya bug: recovery layer already exists on the link path")
                     }
                     Err(AddChildError::SerialsExhausted { .. }) => {
                         panic!("process-wide node serials exhausted")

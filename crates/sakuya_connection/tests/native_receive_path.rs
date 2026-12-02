@@ -124,7 +124,7 @@ fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
                     path: SoleLogicalPath,
                     link: link.id().clone(),
                     start: LinkPathStart {
-                        link: Some(link.clone()),
+                        link: link.clone(),
                         role: LinkPathRole::Active,
                         peer_switched_local_id: false,
                     },

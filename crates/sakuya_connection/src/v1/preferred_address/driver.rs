@@ -631,7 +631,7 @@ where
                             path: path.clone(),
                             link: id,
                             start: LinkPathStart {
-                                link: Some(link),
+                                link,
                                 role: LinkPathRole::Candidate,
                                 // A new server address needs a fresh destination connection ID.
                                 peer_switched_local_id: true,

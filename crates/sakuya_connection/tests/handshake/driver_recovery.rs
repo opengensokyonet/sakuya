@@ -337,8 +337,15 @@ use views::RootView;
 #[cfg(feature = "test-util")]
 use views::{LinkEntryView, LinkPathView, LogicalPathView, RecoveryView};
 
-#[test]
-fn one_connection_factory_creates_recovery_once_for_each_link_path() {
+struct RecoveryFactoryFixture {
+    driver: Driver<DriverChoices>,
+    routing: Routing,
+    events: Rc<RefCell<Vec<FactoryEvent>>>,
+    first: TestLinkId,
+    second: TestLinkId,
+}
+
+fn recovery_factory_fixture() -> RecoveryFactoryFixture {
     common::reset_links();
     advance_to(ms(0));
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
@@ -380,7 +387,7 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
                         path: SoleLogicalPath,
                         link: link.clone(),
                         start: LinkPathStart {
-                            link: Some(TestLink(link.clone())),
+                            link: TestLink(link.clone()),
                             role,
                             peer_switched_local_id: false,
                         },
@@ -392,6 +399,19 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
         .unwrap();
     assert_eq!(events.borrow().as_slice(), &[FactoryEvent::Constructed]);
 
+    RecoveryFactoryFixture {
+        driver,
+        routing,
+        events,
+        first,
+        second,
+    }
+}
+
+fn add_recovery_layers<'a>(
+    driver: &mut Driver<DriverChoices>,
+    layers: impl IntoIterator<Item = (&'a TestLinkId, Option<Duration>)>,
+) {
     driver
         .operate_named()
         .path_requests(
@@ -400,11 +420,7 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
                  link_requests: requests,
                  ..
              }| {
-                for (link, initial_rtt) in [
-                    (&first, None),
-                    (&first, Some(ms(97))),
-                    (&second, Some(ms(32))),
-                ] {
+                for (link, initial_rtt) in layers {
                     let path = KeyAddress::<Root, Root>::below::<Path, _, _>(
                         SoleLogicalPath,
                         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
@@ -418,6 +434,30 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
         )
         .unwrap()
         .unwrap();
+}
+
+#[test]
+#[should_panic(expected = "recovery layer already exists on the link path")]
+fn a_connection_factory_cannot_add_recovery_twice_to_one_link_path() {
+    let RecoveryFactoryFixture {
+        mut driver,
+        routing: _routing,
+        first,
+        ..
+    } = recovery_factory_fixture();
+    add_recovery_layers(&mut driver, [(&first, None), (&first, Some(ms(97)))]);
+}
+
+#[test]
+fn one_connection_factory_creates_recovery_once_for_each_link_path() {
+    let RecoveryFactoryFixture {
+        mut driver,
+        routing: _routing,
+        events,
+        first,
+        second,
+    } = recovery_factory_fixture();
+    add_recovery_layers(&mut driver, [(&first, None), (&second, Some(ms(32)))]);
     assert_eq!(
         events.borrow().as_slice(),
         &[
@@ -571,7 +611,7 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
                         path: SoleLogicalPath,
                         link: link.clone(),
                         start: LinkPathStart {
-                            link: Some(TestLink(link)),
+                            link: TestLink(link),
                             role: LinkPathRole::Active,
                             peer_switched_local_id: false,
                         },

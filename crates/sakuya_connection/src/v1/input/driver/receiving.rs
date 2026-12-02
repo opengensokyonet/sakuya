@@ -67,6 +67,8 @@ where
         may_move_peer: bool,
         at: InstantOf<T>,
     ) -> bool;
+    /// Apply conclusions until the queue is empty, a structural request
+    /// needs settling, or a close reason must be saved for the end.
     fn apply_validation(&mut self, at: InstantOf<T>) -> Result<bool, PathValidationClose>;
     fn request_link_path(
         &mut self,
@@ -95,6 +97,7 @@ pub type ReceivePathNeeds<T, P, Q, D> =
 
 enum Next {
     Wire,
+    SettleThenValidate,
     Settle,
     Done,
     Stop,
@@ -120,37 +123,34 @@ where
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
     loop {
-        let mut datagram = match host
+        let (mut datagram, at, mut next) = match host
             .receive_next_owned::<<W::Q as ReceivePathPlans<T, P, D>>::Plan>()
             .await
         {
             NextOwnedInput::Validation => {
-                let next = host.with(|mut driver| {
+                let (at, next) = host.with(|mut driver| {
                     let phases = driver.needs();
-                    let now = phases.receive_now();
-                    apply_current_validation::<T, P, Ie>(phases, now)
+                    let at = phases.receive_now();
+                    (at, apply_current_validation::<T, P, Ie>(phases, at))
                 });
-                if matches!(next, Next::Settle | Next::Stop) {
-                    host.with(|mut driver| driver.settle(ConnectionPriority::Receive))
-                        .await;
-                }
-                continue;
+                (None, at, next)
             }
             NextOwnedInput::Packet(packet) => {
+                let arrival = arrival_of_packet::<T>(&packet);
                 let next = host.with(|mut driver| {
                     let phases = driver.needs();
-                    let arrival = arrival_of_packet::<T>(&packet);
                     let outcome = receive_packet::<T, P, Ie, Ik>(phases, packet, |_| true);
                     apply_packet::<T, P, Ie>(phases, outcome, &arrival, None)
                 });
-                if matches!(next, Next::Settle | Next::Stop) {
-                    host.with(|mut driver| driver.settle(ConnectionPriority::Receive))
-                        .await;
-                }
-                continue;
+                (None, arrival.3, next)
             }
             NextOwnedInput::Datagram(datagram, dcid_len) => {
-                StoppedDatagram::new(datagram, dcid_len)
+                let at = datagram.arrival().at();
+                (
+                    Some(StoppedDatagram::new(datagram, dcid_len)),
+                    at,
+                    Next::Wire,
+                )
             }
             NextOwnedInput::Stopped => {
                 let saved = host
@@ -158,62 +158,74 @@ where
                 let Some(saved) = saved else {
                     continue;
                 };
-                saved
+                let at = saved.arrival.at();
+                (Some(saved), at, Next::Wire)
             }
         };
         loop {
-            let next = host.with(|mut driver| {
-                let phases = driver.needs();
-                let over = datagram.arrival.link().id().clone();
-                if !datagram.counted {
-                    datagram.counted = phases.count_arrival(&over, datagram.size);
-                }
-                if let Some(opened) = datagram.opened.take() {
-                    let arrival = arrival_of_opened::<T>(&opened);
-                    let path = phases.path_key();
-                    let outcome =
-                        process_opened::<T, P, Ie, Ik>(phases, &opened, &path, false, |_| true);
-                    return apply_packet::<T, P, Ie>(
-                        phases,
-                        outcome,
-                        &arrival,
-                        Some(&mut datagram),
-                    );
-                }
-                match datagram.next_packet(<T::Side as CommonSide>::ROLE) {
-                    Some(DatagramPacket::Protected(packet)) => {
-                        let arrival = arrival_of_packet::<T>(&packet);
-                        let outcome = receive_packet::<T, P, Ie, Ik>(phases, packet, |_| true);
-                        apply_packet::<T, P, Ie>(phases, outcome, &arrival, Some(&mut datagram))
-                    }
-                    Some(DatagramPacket::Unprotected(packet)) => {
-                        if receive_unprotected::<T, P, _>(
-                            phases,
-                            packet,
-                            &over,
-                            datagram.arrival.at(),
-                        )
-                        .is_break()
-                        {
-                            Next::Stop
-                        } else {
-                            Next::Wire
-                        }
-                    }
-                    None => {
-                        phases.validate_after_handshake(&over);
-                        phases.note_closing_datagram(&over);
-                        Next::Done
-                    }
-                }
-            });
-            if matches!(next, Next::Settle | Next::Stop) {
+            if matches!(next, Next::SettleThenValidate | Next::Settle | Next::Stop) {
                 host.with(|mut driver| driver.settle(ConnectionPriority::Receive))
                     .await;
             }
-            if matches!(next, Next::Done | Next::Stop) {
-                break;
+            next = match next {
+                Next::SettleThenValidate => {
+                    host.with(|mut driver| apply_current_validation::<T, P, Ie>(driver.needs(), at))
+                }
+                Next::Wire | Next::Settle => {
+                    let Some(datagram) = datagram.as_mut() else {
+                        break;
+                    };
+                    host.with(|mut driver| {
+                        receive_datagram_packet::<T, P, Ie, Ik>(driver.needs(), datagram)
+                    })
+                }
+                Next::Done | Next::Stop => break,
+            };
+        }
+    }
+}
+
+fn receive_datagram_packet<T, P, Ie, Ik>(
+    phases: &mut impl ReceivePathPhases<T, P>,
+    datagram: &mut StoppedDatagram<T::Link>,
+) -> Next
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+    P::Kind: Alternative<FrameType, Ik>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
+{
+    let over = datagram.arrival.link().id().clone();
+    if !datagram.counted {
+        datagram.counted = phases.count_arrival(&over, datagram.size);
+    }
+    if let Some(opened) = datagram.opened.take() {
+        let arrival = arrival_of_opened::<T>(&opened);
+        let path = phases.path_key();
+        let outcome = process_opened::<T, P, Ie, Ik>(phases, &opened, &path, false, |_| true);
+        return apply_packet::<T, P, Ie>(phases, outcome, &arrival, Some(datagram));
+    }
+    match datagram.next_packet(<T::Side as CommonSide>::ROLE) {
+        Some(DatagramPacket::Protected(packet)) => {
+            let arrival = arrival_of_packet::<T>(&packet);
+            let outcome = receive_packet::<T, P, Ie, Ik>(phases, packet, |_| true);
+            apply_packet::<T, P, Ie>(phases, outcome, &arrival, Some(datagram))
+        }
+        Some(DatagramPacket::Unprotected(packet)) => {
+            if receive_unprotected::<T, P, _>(phases, packet, &over, datagram.arrival.at())
+                .is_break()
+            {
+                Next::Stop
+            } else {
+                Next::Wire
             }
+        }
+        None => {
+            phases.validate_after_handshake(&over);
+            phases.note_closing_datagram(&over);
+            Next::Done
         }
     }
 }
@@ -254,10 +266,10 @@ where
         ReceiveProgress::Next => Next::Wire,
         ReceiveProgress::Stop => Next::Stop,
         ReceiveProgress::Processed { may_move_peer } => {
-            let requested = phases.apply_processed(over, *destination, may_move_peer, *at);
-            match apply_current_validation::<T, P, Ie>(phases, *at) {
-                Next::Wire if requested => Next::Settle,
-                next => next,
+            if phases.apply_processed(over, *destination, may_move_peer, *at) {
+                Next::SettleThenValidate
+            } else {
+                apply_current_validation::<T, P, Ie>(phases, *at)
             }
         }
         ReceiveProgress::AwaitingLinkPath(opened) => {
@@ -293,10 +305,19 @@ where
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
     phases.receive_queue(|queue| queue.validation_changed = false);
-    let close = match phases.apply_validation(at) {
-        Ok(true) => return Next::Settle,
-        Ok(false) => return Next::Wire,
-        Err(close) => close,
+    match phases.apply_validation(at) {
+        Ok(true) => return Next::SettleThenValidate,
+        Ok(false) => {}
+        Err(close) => {
+            phases.receive_queue(|queue| {
+                queue.validation_close.get_or_insert(close);
+            });
+            // A closing conclusion can also request a link path to end.
+            return Next::SettleThenValidate;
+        }
+    }
+    let Some(close) = phases.receive_queue(|queue| queue.validation_close.take()) else {
+        return Next::Wire;
     };
     match close {
         PathValidationClose::Silently => close_for_receive::<T, P>(

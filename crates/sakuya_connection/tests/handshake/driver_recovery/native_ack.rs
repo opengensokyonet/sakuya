@@ -107,7 +107,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
                             path: SoleLogicalPath,
                             link: link.clone(),
                             start: LinkPathStart {
-                                link: Some(TestLink(link.clone())),
+                                link: TestLink(link.clone()),
                                 role: LinkPathRole::Active,
                                 peer_switched_local_id: false,
                             },

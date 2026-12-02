@@ -103,7 +103,7 @@ where
             path,
             link: link.id().clone(),
             start: LinkPathStart {
-                link: Some(link),
+                link,
                 role: LinkPathRole::Candidate,
                 peer_switched_local_id: admitted.peer_switched_local_id,
             },

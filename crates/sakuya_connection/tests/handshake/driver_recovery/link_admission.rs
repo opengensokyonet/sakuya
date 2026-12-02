@@ -47,7 +47,7 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
                     path: SoleLogicalPath,
                     link: active.clone(),
                     start: LinkPathStart {
-                        link: Some(TestLink(active.clone())),
+                        link: TestLink(active.clone()),
                         role: LinkPathRole::Active,
                         peer_switched_local_id: false,
                     },

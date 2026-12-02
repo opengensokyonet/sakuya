@@ -68,7 +68,7 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
                             path: SoleLogicalPath,
                             link: link.clone(),
                             start: LinkPathStart {
-                                link: Some(TestLink(link.clone())),
+                                link: TestLink(link.clone()),
                                 role,
                                 peer_switched_local_id: false,
                             },

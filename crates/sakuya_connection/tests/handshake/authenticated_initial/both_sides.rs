@@ -286,7 +286,7 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
                     path: SoleLogicalPath,
                     link: link.id().clone(),
                     start: LinkPathStart {
-                        link: Some(link.clone()),
+                        link: link.clone(),
                         role: LinkPathRole::Active,
                         peer_switched_local_id: false,
                     },
