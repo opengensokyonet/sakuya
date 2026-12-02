@@ -9,7 +9,10 @@ use core::{
 
 use bytes::{Buf, BufMut};
 use kasen_handshake::engine::{CryptoInput, CryptoLevel, CryptoOutput};
-use nitori_call::{Compose, Lent, ReceiverFamily, ViewLoan};
+use nitori_call::{
+    AccessPlan, Lent, LentAccess, ProvideAccess, ReceiverFamily, ViewLoan, ViewProjection,
+    project_access,
+};
 use nitori_driver::call::{CallFamily, CallKind, LoanNeeds};
 use nitori_io::{Read, ReadSegment, Write, WriteSegment};
 use sakuya_wire::parts::Alternative;
@@ -123,9 +126,35 @@ pub(super) struct HandshakeCrypto<W, T, P, I, Transport>(
     PhantomData<fn() -> (W, T, P, I, Transport)>,
 );
 
-impl<W, T, P, I, Transport> HandshakeCrypto<W, T, P, I, Transport> {
-    pub(super) fn new() -> Self {
-        Self(PhantomData)
+impl<W: CallFamily, T, P, I, Transport> HandshakeCrypto<W, T, P, I, Transport> {
+    pub(super) fn access(host: &mut impl LentAccess<Family = W>) -> impl LentAccess<Family = Self> {
+        HandshakeCryptoAccess {
+            host,
+            state: (),
+            projection: PhantomData::<fn() -> Self>,
+        }
+    }
+}
+
+/// A handshake engine's access through the current driver loan.
+struct HandshakeCryptoAccess<A, C> {
+    host: A,
+    state: (),
+    projection: PhantomData<fn() -> C>,
+}
+
+impl<A, C> ProvideAccess for HandshakeCryptoAccess<A, C>
+where
+    A: LentAccess,
+    C: ViewProjection<Lent<A::Family>, State = ()>,
+{
+    type AccessFamily = C::Family;
+    type Lentness = A::Lentness;
+
+    fn access_plan(
+        &mut self,
+    ) -> impl AccessPlan<'_, Family = Self::AccessFamily, Lentness = Self::Lentness> {
+        project_access::<_, C>(&mut self.host, &mut self.state)
     }
 }
 
@@ -136,13 +165,15 @@ impl<W: CallFamily, T, P, I, Transport> ReceiverFamily for HandshakeCrypto<W, T,
         Self: 'v;
 }
 
-impl<W: CallFamily, T, P, I, Transport> Compose<Lent<W>>
+impl<W: CallFamily, T, P, I, Transport> ViewProjection<Lent<W>>
     for HandshakeCrypto<W, T, P, I, Transport>
 {
     type Family = Self;
+    type State = ();
 
-    fn compose<'v>(self: Pin<&'v mut Self>, parent: ViewLoan<'v, W>) -> ViewLoan<'v, W>
+    fn project<'v>(parent: ViewLoan<'v, W>, _: &'v mut Self::State) -> ViewLoan<'v, W>
     where
+        Lent<W>: 'v,
         Self::Family: 'v,
     {
         parent

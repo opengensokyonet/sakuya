@@ -3,9 +3,11 @@
 //!
 //! A format on a byte stream, such as the type and length of an HTTP/3
 //! frame, can arrive in pieces, so reading it may wait between bytes. Both
-//! types implement `nitori_codec`'s [`DecodeFrom`] and [`EncodeInto`] for
-//! every source and sink that lends an access ([`AsAccess`]), and
-//! [`EncodedLen`]. The formats that are read and written whole in memory use
+//! types implement [`DecodeOn`] and [`EncodeOn`] for their byte accesses.
+//! `nitori_codec` supplies [`DecodeFrom`](nitori_codec::DecodeFrom) and
+//! [`EncodeInto`](nitori_codec::EncodeInto) from those implementations.
+//! Both types report their byte length through [`KnownLen`] and [`EncodedLen`].
+//! The formats that are read and written whole in memory use
 //! [`codec`](super::codec) instead; the two read and write the same
 //! encoding.
 //!
@@ -42,6 +44,8 @@
 //! let mut input = &[0x40, 0x25][..];
 //! let field = input.sync_decode_unpin::<VarIntField<VarInt>>().unwrap();
 //! assert_eq!(field.width(), VarIntWidth::Two);
+//! assert_eq!(field.known_len(), 2);
+//! assert_eq!(field.get().known_len(), 1);
 //!
 //! let mut input = &[0x9d, 0x7f][..];
 //! let error = input.sync_decode_unpin::<VarInt>().unwrap_err();
@@ -51,12 +55,12 @@
 //! A source with metadata needs `nitori_io::Value`, for a `VarInt`:
 //!
 //! ```compile_fail,E0271
-//! use nitori_call::AsAccess;
+//! use nitori_call::ReceiverAccess;
 //! use nitori_codec::DecodeFrom;
 //! use nitori_io::Read;
 //! use sakuya_var_int::VarInt;
 //!
-//! fn decodes<S: AsAccess<Family: Read<Metadata = u8>>>(source: S) {
+//! fn decodes<S: ReceiverAccess<Family: Read<Metadata = u8>>>(source: &mut S) {
 //!     let _ = VarInt::decode_from(source);
 //! }
 //! ```
@@ -64,19 +68,19 @@
 //! and for a `VarIntField`:
 //!
 //! ```compile_fail,E0271
-//! use nitori_call::AsAccess;
+//! use nitori_call::ReceiverAccess;
 //! use nitori_codec::DecodeFrom;
 //! use nitori_io::Read;
 //! use sakuya_var_int::{VarInt, VarIntField};
 //!
-//! fn decodes<S: AsAccess<Family: Read<Metadata = u8>>>(source: S) {
+//! fn decodes<S: ReceiverAccess<Family: Read<Metadata = u8>>>(source: &mut S) {
 //!     let _ = VarIntField::<VarInt>::decode_from(source);
 //! }
 //! ```
 use super::{VarInt, VarIntField, VarIntWidth};
 use core::fmt;
-use nitori_call::{AsAccess, ReceiverAccess};
-use nitori_codec::{DecodeFrom, EncodeInto, EncodedLen};
+use nitori_call::ReceiverAccess;
+use nitori_codec::{DecodeOn, EncodeOn, EncodedLen, KnownLen};
 use nitori_io::{
     Combine, Read, Write,
     calls::{ReadArrayError, ReadArrayExt as _, WriteAllError, WriteAllExt as _},
@@ -90,13 +94,13 @@ use snafu::{IntoError, Snafu};
 ///
 /// Bytes read before a failure stay consumed;
 /// [`ReadVarIntError::completed`] reports how many there were.
-impl<S> DecodeFrom<S> for VarInt
+impl<S> DecodeOn<S> for VarInt
 where
-    S: AsAccess<Family: Read<Metadata = ()>>,
+    S: ReceiverAccess<Family: Read<Metadata = ()>>,
 {
     type Error = ReadVarIntError<<S::Family as Read>::Error>;
-    async fn decode_from(mut source: S) -> Result<Self, Self::Error> {
-        let (value, _) = read_with_width(source.access()).await?;
+    async fn decode_on(source: &mut S) -> Result<Self, Self::Error> {
+        let (value, _) = read_with_width(source).await?;
         Ok(value)
     }
 }
@@ -108,14 +112,14 @@ where
 /// for a type that rejects some values, decode a `VarIntField<VarInt>` and
 /// convert it, as [`codec::read_var_int_field`](super::codec::read_var_int_field)
 /// does in memory.
-impl<S, T> DecodeFrom<S> for VarIntField<T>
+impl<S, T> DecodeOn<S> for VarIntField<T>
 where
-    S: AsAccess<Family: Read<Metadata = ()>>,
+    S: ReceiverAccess<Family: Read<Metadata = ()>>,
     T: Copy + Into<VarInt> + From<VarInt>,
 {
     type Error = ReadVarIntError<<S::Family as Read>::Error>;
-    async fn decode_from(mut source: S) -> Result<Self, Self::Error> {
-        let (value, width) = read_with_width(source.access()).await?;
+    async fn decode_on(source: &mut S) -> Result<Self, Self::Error> {
+        let (value, width) = read_with_width(source).await?;
         // The encoding of `width` holds the value it was read with, and `T`
         // converts back to it.
         Ok(VarIntField {
@@ -130,18 +134,15 @@ where
 /// Acceptance by the receiver does not imply flushing or delivery. Bytes
 /// accepted before a failure stay written; [`WriteVarIntError::completed`]
 /// reports how many there were.
-impl<S> EncodeInto<S> for VarInt
+impl<S> EncodeOn<S> for VarInt
 where
-    S: AsAccess<Family: Write<(), Report: Combine>>,
+    S: ReceiverAccess<Family: Write<(), Report: Combine>>,
 {
     type Output = <S::Family as Write<()>>::Report;
     type Error = WriteVarIntError<<S::Family as Write<()>>::Error>;
-    async fn encode_into(self, mut sink: S) -> Result<Self::Output, Self::Error> {
+    async fn encode_on(self, sink: &mut S) -> Result<Self::Output, Self::Error> {
         let (encoding, encoded_len) = self.to_encoding();
-        Ok(sink
-            .access()
-            .write_all(&encoding[..encoded_len], ())
-            .await?)
+        Ok(sink.write_all(&encoding[..encoded_len], ()).await?)
     }
 }
 
@@ -151,42 +152,47 @@ where
 /// writes back the bytes it was read from.
 ///
 /// As for a `VarInt`, bytes accepted before a failure stay written.
-impl<S, T> EncodeInto<S> for VarIntField<T>
+impl<S, T> EncodeOn<S> for VarIntField<T>
 where
-    S: AsAccess<Family: Write<(), Report: Combine>>,
+    S: ReceiverAccess<Family: Write<(), Report: Combine>>,
     T: Copy + Into<VarInt> + TryFrom<VarInt>,
 {
     type Output = <S::Family as Write<()>>::Report;
     type Error = WriteVarIntError<<S::Family as Write<()>>::Error>;
-    async fn encode_into(self, mut sink: S) -> Result<Self::Output, Self::Error> {
+    async fn encode_on(self, sink: &mut S) -> Result<Self::Output, Self::Error> {
         let (encoding, encoded_len) = self.to_encoding();
-        Ok(sink
-            .access()
-            .write_all(&encoding[..encoded_len], ())
-            .await?)
+        Ok(sink.write_all(&encoding[..encoded_len], ()).await?)
     }
 }
 
 /// The length of the shortest encoding.
 impl EncodedLen for VarInt {
+    type Length = usize;
     type LengthError = !;
-    async fn encoded_len(&mut self) -> Result<u64, !> {
-        Ok(encoded_length(VarInt::encoded_len(*self)))
+    async fn encoded_len(&mut self) -> Result<Self::Length, Self::LengthError> {
+        Ok(self.known_len())
+    }
+}
+
+impl KnownLen for VarInt {
+    fn known_len(&self) -> Self::Length {
+        VarInt::encoded_len(*self)
     }
 }
 
 /// The length of the field's width.
 impl<T> EncodedLen for VarIntField<T> {
+    type Length = usize;
     type LengthError = !;
-    async fn encoded_len(&mut self) -> Result<u64, !> {
-        Ok(encoded_length(self.width.encoded_len()))
+    async fn encoded_len(&mut self) -> Result<Self::Length, Self::LengthError> {
+        Ok(self.known_len())
     }
 }
 
-/// The length of an encoding, at most 8, as a `u64`.
-fn encoded_length(len: usize) -> u64 {
-    // invariant: an encoding has at most 8 bytes.
-    u64::try_from(len).expect("an encoding has at most 8 bytes")
+impl<T> KnownLen for VarIntField<T> {
+    fn known_len(&self) -> Self::Length {
+        self.encoded_len()
+    }
 }
 
 /// Reads one variable-length integer with the width of its encoding.

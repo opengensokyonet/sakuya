@@ -189,19 +189,11 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Iu, Ia, Check>(
     type Engine<W, T, P, I, Ja, Jo, Jr, Iu, Ia> = HandshakeCrypto<W, T, P, I, (Ja, Jo, Jr, Iu, Ia)>;
 
     let advancing = async {
-        let (offered, state) = Box::pin(tls.write_client_hello(&mut host.compose(Engine::<
-            W,
-            T,
-            P,
-            I,
-            Ja,
-            Jo,
-            Jr,
-            Iu,
-            Ia,
-        >::new(
-        ))))
-        .await?;
+        let (offered, state) =
+            Box::pin(
+                tls.write_client_hello(&mut Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::access(host)),
+            )
+            .await?;
         let established = host.with(|mut driver| {
             start_client_early::<T, P>(driver.needs(), offered)
                 .then(|| driver.settle(kind::ConnectionPriority::Normal))
@@ -212,7 +204,7 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Iu, Ia, Check>(
 
         let (read, state) = Box::pin(Tls::<T>::read_server_hello(
             state,
-            &mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::new()),
+            &mut Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::access(host),
         ))
         .await?;
         let aead = read.aead;
@@ -222,7 +214,7 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Iu, Ia, Check>(
 
         let (completed, state) = Box::pin(Tls::<T>::read_server_finished(
             state,
-            &mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::new()),
+            &mut Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::access(host),
         ))
         .await?;
         let established = host
@@ -236,7 +228,7 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Iu, Ia, Check>(
         }
         Tls::<T>::read_tickets(
             state,
-            &mut host.compose(Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::new()),
+            &mut Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::access(host),
         )
         .await
     };

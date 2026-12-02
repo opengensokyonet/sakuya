@@ -371,7 +371,7 @@ fn decoding_from_a_source_with_metadata_merges_it() {
 
 #[test]
 fn encoded_length_is_that_of_the_encoding() {
-    let complete = |future: core::pin::Pin<&mut dyn Future<Output = Result<u64, !>>>| {
+    let complete = |future: core::pin::Pin<&mut dyn Future<Output = Result<usize, !>>>| {
         let core::task::Poll::Ready(Ok(len)) = future.poll(&mut core::task::Context::from_waker(
             core::task::Waker::noop(),
         )) else {
@@ -380,15 +380,15 @@ fn encoded_length_is_that_of_the_encoding() {
         len
     };
     for (encoding, value) in RFC_EXAMPLES.into_iter().chain(BOUNDARIES) {
-        let len = encoding.len() as u64;
+        let mut value = var_int(value);
+        assert_eq!(value.known_len(), encoding.len());
         assert_eq!(
-            complete(core::pin::pin!(EncodedLen::encoded_len(&mut var_int(
-                value
-            )))),
-            len
+            complete(core::pin::pin!(EncodedLen::encoded_len(&mut value))),
+            encoding.len()
         );
     }
     let mut field = VarIntField::new(var_int(37), VarIntWidth::Eight).unwrap();
+    assert_eq!(field.known_len(), 8);
     assert_eq!(
         complete(core::pin::pin!(EncodedLen::encoded_len(&mut field))),
         8

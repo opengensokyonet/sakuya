@@ -202,7 +202,7 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
     type Engine<W, T, P, I, Ja, Iu, Ia> = HandshakeCrypto<W, T, P, I, (Ja, Iu, Ia)>;
     let advancing = async {
         let (written, state) = {
-            let mut engine = host.compose(Engine::<W, T, P, I, Ja, Iu, Ia>::new());
+            let mut engine = Engine::<W, T, P, I, Ja, Iu, Ia>::access(host);
             let first = match first {
                 Some(first) => first,
                 None => read_first_client_hello(&mut engine, limits)
@@ -229,7 +229,7 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
 
         let (send, state) = Tls::<T>::write_server_finished(
             state,
-            &mut host.compose(Engine::<W, T, P, I, Ja, Iu, Ia>::new()),
+            &mut Engine::<W, T, P, I, Ja, Iu, Ia>::access(host),
         )
         .await?;
         host.with(|mut driver| {
@@ -237,17 +237,13 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
         });
         let (completed, state) = Tls::<T>::read_client_finished(
             state,
-            &mut host.compose(Engine::<W, T, P, I, Ja, Iu, Ia>::new()),
+            &mut Engine::<W, T, P, I, Ja, Iu, Ia>::access(host),
         )
         .await?;
         host.with(|mut driver| {
             complete_server::<T, P, Ti, Tls<T>>(driver.needs(), completed);
         });
-        Tls::<T>::write_tickets(
-            state,
-            &mut host.compose(Engine::<W, T, P, I, Ja, Iu, Ia>::new()),
-        )
-        .await
+        Tls::<T>::write_tickets(state, &mut Engine::<W, T, P, I, Ja, Iu, Ia>::access(host)).await
     };
 
     let Ok(result) = Abortable::new(advancing, cancellation).await else {
