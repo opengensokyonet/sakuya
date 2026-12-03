@@ -183,23 +183,48 @@ macro_rules! __v1_space_retirement_operations {
 macro_rules! __v1_bind_space_retirement {
     ($q:ty, $choices:ty, $parts:ty) => {
         $crate::__v1_bind_recovery_removal! { $q, $choices, $parts;
-            [Root: [
-                $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Initial> =>
-                    $crate::v1::spaces::RetireDiscardedInitialSpace<Choices, Protocol, Q>,
-                $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Initial> =>
-                    $crate::v1::input::driver::WakeHeldInputs<Choices, $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Initial>>,
-                $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Handshake> =>
-                    $crate::v1::spaces::RetireDiscardedHandshakeSpace<Choices, Protocol, Q>,
-                $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Handshake> =>
-                    $crate::v1::input::driver::WakeHeldInputs<Choices, $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Handshake>>,
-            ], Path: [
-                RetirePathSpace =>
-                    $crate::v1::spaces::RemovePathSpace<Choices, Protocol, Q>,
-                AckPendingChanged =>
-                    $crate::v1::operations::WakeLinkPlanners<
-                        Choices, Protocol, AckPendingChanged, PacketNumbers,
-                    >,
-            ],];
+            [
+                Root: [
+                    $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Initial> =>
+                        $crate::v1::spaces::RetireDiscardedInitialSpace<Choices, Protocol>,
+                    $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Initial> =>
+                        $crate::v1::input::driver::WakeHeldInputs<Choices, $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Initial>>,
+                    $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Handshake> =>
+                        $crate::v1::spaces::RetireDiscardedHandshakeSpace<Choices, Protocol>,
+                    $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Handshake> =>
+                        $crate::v1::input::driver::WakeHeldInputs<Choices, $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Handshake>>,
+                ],
+                Path: [
+                    RetirePathSpace =>
+                        $crate::v1::spaces::RemovePathSpace<Choices, Protocol, Q>,
+                    AckPendingChanged =>
+                        $crate::v1::operations::WakeLinkPlanners<Choices, Protocol, AckPendingChanged, PacketNumbers>,
+                ],
+            ];
+            [
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Root, $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Initial>,
+                    List![
+                        $crate::v1::spaces::RetireDiscardedInitialSpace<Choices, Protocol>,
+                        $crate::v1::input::driver::WakeHeldInputs<Choices, $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Initial>>,
+                    ],
+                >;
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Root, $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Handshake>,
+                    List![
+                        $crate::v1::spaces::RetireDiscardedHandshakeSpace<Choices, Protocol>,
+                        $crate::v1::input::driver::WakeHeldInputs<Choices, $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Handshake>>,
+                    ],
+                >;
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Path, RetirePathSpace,
+                    List![$crate::v1::spaces::RemovePathSpace<Choices, Protocol, Q>],
+                >;
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Path, AckPendingChanged,
+                    List![$crate::v1::operations::WakeLinkPlanners<Choices, Protocol, AckPendingChanged, PacketNumbers>],
+                >;
+            ];
             pub FireInitialKeysDiscarded on Root: [Fire<
                 $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Initial>
             >];
@@ -220,7 +245,7 @@ macro_rules! __v1_bind_space_retirement {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_recovery_removal {
-    ($q:ty, $choices:ty, $parts:ty; [$($other:tt)*]; $($plans:tt)*) => {
+    ($q:ty, $choices:ty, $parts:ty; [$($other:tt)*]; [$($checks:tt)*]; $($plans:tt)*) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
             reactions [V1Owner: [$($other)* Recovery: [
                 RetireRecoverySpace =>
@@ -248,6 +273,45 @@ macro_rules! __v1_bind_recovery_removal {
                 ProbeTimeoutInputsChanged =>
                     $crate::v1::recovery::projection::RefreshProbeTimeout<Choices, Protocol, Q, Transport>,
             ]]];
+            checks [
+                $($checks)*
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Recovery, RetireRecoverySpace,
+                    List![$crate::v1::recovery::projection::RemoveRetiredRecoverySpace<
+                        Choices, Protocol,
+                        $crate::v1::recovery::SentStateOf<Choices, Protocol>,
+                        $crate::v1::recovery::LossStateOf<Choices, Protocol>,
+                        Transport,
+                    >],
+                >;
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Recovery, RemoveRejectedEarlyData,
+                    List![$crate::v1::recovery::projection::RemoveRejectedRecoveryPackets<
+                        Choices, Protocol,
+                        $crate::v1::recovery::SentStateOf<Choices, Protocol>,
+                        $crate::v1::recovery::LossStateOf<Choices, Protocol>,
+                        Transport,
+                    >],
+                >;
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Recovery, LossTimeChanged,
+                    List![$crate::v1::operations::RefreshLossTimer<Choices, Protocol, Q>],
+                >;
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Recovery, CongestionDeadlineChanged,
+                    List![$crate::v1::recovery::projection::RefreshCongestionTimer<
+                        Choices, Protocol, CongestionDeadlineChanged, Q,
+                    >],
+                >;
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Recovery, CongestionChanged,
+                    List![$crate::v1::operations::WakeLinkPlanner<Choices, Protocol>],
+                >;
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Recovery, ProbeTimeoutInputsChanged,
+                    List![$crate::v1::recovery::projection::RefreshProbeTimeout<Choices, Protocol, Q, Transport>],
+                >;
+            ];
             $($plans)*
         }
     };

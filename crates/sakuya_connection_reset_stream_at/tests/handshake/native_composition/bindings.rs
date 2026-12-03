@@ -90,7 +90,6 @@ macro_rules! reset_bindings {
             DriverChoices,
             $choices,
             $parts,
-
             FireAmplificationCreditChanged
         );
         sakuya_connection::__v1_bind_frame_operations!(DriverChoices, $choices, $parts; ack acknowledge_v1, challenge v1::dispatch::path_driver::receive_path_challenge::<$choices, $parts>, response v1::dispatch::path_driver::receive_path_response::<$choices, $parts>);
@@ -156,7 +155,6 @@ macro_rules! reset_bindings {
             $choices,
             $parts,
             PathValidationOperation,
-
         );
         sakuya_connection::__v1_bind_link_path_planner!(
             LinkPathPlannerOperation,

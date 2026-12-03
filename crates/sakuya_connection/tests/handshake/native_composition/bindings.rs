@@ -101,7 +101,6 @@ macro_rules! bind_v1_plans {
             $driver,
             $choices,
             $protocol,
-
             FireAmplificationCreditChanged
         );
 
@@ -166,7 +165,6 @@ macro_rules! bind_v1_plans {
             $choices,
             $protocol,
             PathValidationOperation,
-
         );
         sakuya_connection::__v1_bind_link_path_planner!(
             LinkPathPlannerOperation,

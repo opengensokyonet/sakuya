@@ -28,13 +28,28 @@ macro_rules! __v1_recovery_loss_phases {
 macro_rules! __v1_bind_recovery_loss_phases {
     ($q:ty, $choices:ty, $parts:ty) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            reactions [V1Owner: [Recovery: [
-                $crate::v1::recovery::projection::CongestionDeadlineChanged =>
-                    $crate::v1::recovery::projection::RefreshCongestionTimer<Choices, Protocol,
+            reactions [V1Owner: [
+                Recovery: [
+                    $crate::v1::recovery::projection::CongestionDeadlineChanged =>
+                        $crate::v1::recovery::projection::RefreshCongestionTimer<Choices, Protocol,
                         $crate::v1::recovery::projection::CongestionDeadlineChanged, Q>,
-                $crate::v1::component_events::CongestionChanged =>
-                    $crate::v1::operations::WakeLinkPlanner<Choices, Protocol>,
-            ]]];
+                    $crate::v1::component_events::CongestionChanged =>
+                        $crate::v1::operations::WakeLinkPlanner<Choices, Protocol>,
+                ],
+            ]];
+            checks [
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Recovery, $crate::v1::recovery::projection::CongestionDeadlineChanged,
+                    List![
+                        $crate::v1::recovery::projection::RefreshCongestionTimer<Choices, Protocol,
+                        $crate::v1::recovery::projection::CongestionDeadlineChanged, Q>,
+                    ],
+                >;
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Recovery, $crate::v1::component_events::CongestionChanged,
+                    List![$crate::v1::operations::WakeLinkPlanner<Choices, Protocol>],
+                >;
+            ];
             ApplyRecoveryTimeout on Recovery: [List![
                 Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
                 OwnAddress<KeyAddress<Root, Recovery>>,

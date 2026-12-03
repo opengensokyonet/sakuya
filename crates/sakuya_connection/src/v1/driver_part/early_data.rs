@@ -35,7 +35,7 @@ macro_rules! __v1_early_data_reactions {
 #[macro_export]
 macro_rules! __v1_bind_early_data_reactions {
     ($q:ty, $choices:ty, $parts:ty) => {
-        $crate::__v1_bind_recovery_removal! { $q, $choices, $parts; [];
+        $crate::__v1_bind_recovery_removal! { $q, $choices, $parts; []; [];
             RejectPathRecoveries on Path: [
                 EachChild<PacketNumbers, LinkPathRole<InstantOf<Choices>>,
                     EachChild<LinkPathRole<InstantOf<Choices>>, RecoveryRtt<RttOf<Choices, Protocol>>,

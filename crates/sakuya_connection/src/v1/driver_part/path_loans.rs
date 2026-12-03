@@ -3,6 +3,13 @@
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_path_inputs {
+    ($q:ty, $choices:ty, $parts:ty;
+        reactions $reactions:tt; checks $checks:tt; $($loans:tt)*
+    ) => {
+        $crate::__v1_bind_path_inputs! {
+            @declare $q, $choices, $parts; []; reactions $reactions; checks $checks; $($loans)*
+        }
+    };
     ($q:ty, $choices:ty, $parts:ty; reactions [$($reactions:tt)*]; $($loans:tt)*) => {
         $crate::__v1_bind_path_inputs! { @parts $q, $choices, $parts; []; reactions [$($reactions)*]; $($loans)* }
     };
@@ -10,7 +17,15 @@ macro_rules! __v1_bind_path_inputs {
         $crate::__v1_bind_path_inputs! { @parts $q, $choices, $parts; []; $($loans)* }
     };
     (@parts $q:ty, $choices:ty, $parts:ty; $extensions:tt;
+        reactions $reactions:tt; $($loans:tt)*
+    ) => {
+        $crate::__v1_bind_path_inputs! {
+            @declare $q, $choices, $parts; $extensions; reactions $reactions; checks []; $($loans)*
+        }
+    };
+    (@declare $q:ty, $choices:ty, $parts:ty; $extensions:tt;
         reactions $reactions:tt;
+        checks [$($check:item)*];
         $($vis:vis $plan:ident on $kind:ident: [$($needs:tt)*];)*
     ) => {
         $(#[doc(hidden)] $vis struct $plan;)*
@@ -101,6 +116,8 @@ macro_rules! __v1_bind_path_inputs {
             type Transport = <Choices as ConnectionChoices>::Link;
             type V1Owner = $crate::part::DriverPart<V1, Choices, Protocol>;
             type TimerPart = nitori_driver_timer::Part<Q>;
+
+            $($check)*
 
             $(
                 $crate::__v1_bind_path_inputs! { @loan [$plan] [$kind] [$($needs)*] $extensions $reactions }

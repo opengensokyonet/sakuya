@@ -24,7 +24,7 @@ macro_rules! __v1_peer_parameter_reactions {
             $($state)* => [
                 [$crate::v1::operations::LearnPreferredAddressId<$choices, $parts, $q>]
                     with [BorrowPreferredAddressPaths]
-                [$crate::v1::recovery::projection::RefreshTimersFromPeer<$choices, $parts, $q>]
+                [$crate::v1::recovery::projection::RefreshTimersFromPeer<$choices, $parts>]
                     with [$timers]
                 [$crate::v1::streams::native_set::RefreshStreamSetFromPeer<$choices, $parts, $q>]
                     with [RefreshPeerStreams]

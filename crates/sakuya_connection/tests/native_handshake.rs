@@ -172,6 +172,57 @@ fn both_native_connections_complete_a_handshake_over_the_link() {
     with_native_handshake(|_, _, _, _| ());
 }
 
+#[test]
+fn idle_timeout_notifies_handles_and_releases_the_exporter_before_ending() {
+    use std::sync::Arc;
+
+    use sakuya_connection::v1::events::{CloseTrigger, EventInitiator};
+    use sakuya_stream_v1::connection::CloseReason;
+
+    with_native_handshake(|server, _, _, outer| {
+        // Consume the final datagrams delivered by the client before starting the idle interval.
+        assert!(outer.poll(server).is_pending());
+        let root = KeyAddress::<ServerRoot, ServerRoot>::here();
+        let (deadline, exporter, retained) = server
+            .operate(
+                &root,
+                |ServerRootView {
+                     timers,
+                     wakers,
+                     connection_exporter,
+                     handle_state,
+                     ..
+                 }| {
+                    let held = connection_exporter.exporter().expect("handshake exporter");
+                    // The exporter component and the application handle each hold a reference.
+                    assert_eq!(Arc::strong_count(held), 2);
+                    (
+                        timers.get(&wakers.idle_timeout).expect("armed idle timer"),
+                        Arc::downgrade(held),
+                        handle_state.retain_after_end(),
+                    )
+                },
+            )
+            .unwrap()
+            .expect("live connection");
+
+        events::on_close(Role::Server, move || {
+            // Both close reactions must release their references before the event, while
+            // the components are still alive.
+            assert_eq!(exporter.strong_count(), 0);
+        });
+        advance_to(deadline + ms(1));
+        assert_eq!(outer.poll(server), Poll::Ready(()));
+        assert!(matches!(retained.closed(), Some(CloseReason::IdleTimeout)));
+        assert!(
+            events::recorded(Role::Server).contains(&events::Recorded::Closed {
+                initiator: EventInitiator::Local,
+                trigger: CloseTrigger::IdleTimeout,
+            })
+        );
+    });
+}
+
 fn with_native_handshake(
     after_handshake: impl FnOnce(&mut Driver<ServerDriver>, &Routing, &TestLinkId, &Outer),
 ) {

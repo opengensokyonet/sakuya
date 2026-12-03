@@ -84,7 +84,6 @@ macro_rules! bind_native_datagram {
             $driver,
             $choices,
             $parts,
-
             FireAmplificationCreditChanged
         );
         sakuya_connection::__v1_bind_frame_operations!($driver, $choices, $parts; ack acknowledge_v1, challenge v1::dispatch::path_driver::receive_path_challenge::<$choices, $parts>, response v1::dispatch::path_driver::receive_path_response::<$choices, $parts>);
@@ -150,7 +149,6 @@ macro_rules! bind_native_datagram {
             $choices,
             $parts,
             PathValidationOperation,
-
         );
         sakuya_connection::__v1_bind_link_path_planner!(
             LinkPathPlannerOperation,

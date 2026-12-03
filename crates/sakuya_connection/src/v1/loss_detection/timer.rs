@@ -253,10 +253,18 @@ macro_rules! __v1_bind_loss_timer {
         $expire:ty $(,)?
     ) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            reactions [V1Owner: [Recovery: [
-                $crate::v1::recovery::projection::ProbeTimeoutInputsChanged =>
-                    $crate::v1::recovery::projection::RefreshProbeTimeout<Choices, Protocol, Q, Transport>,
-            ]]];
+            reactions [V1Owner: [
+                Recovery: [
+                    $crate::v1::recovery::projection::ProbeTimeoutInputsChanged =>
+                        $crate::v1::recovery::projection::RefreshProbeTimeout<Choices, Protocol, Q, Transport>,
+                ],
+            ]];
+            checks [
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Recovery, $crate::v1::recovery::projection::ProbeTimeoutInputsChanged,
+                    List![$crate::v1::recovery::projection::RefreshProbeTimeout<Choices, Protocol, Q, Transport>],
+                >;
+            ];
             LossTimerInputs on Recovery: [List![
                 Mut<LossTimer<InstantOf<Choices>>>,
                 Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,

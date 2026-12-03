@@ -86,14 +86,13 @@ macro_rules! retire_discarded_space {
     ($reaction:ident, $level:ty, $space:ident, $keys:ident) => {
         /// Retire the packet number space on every logical path when its keys are fully discarded.
         #[doc(hidden)]
-        pub struct $reaction<T, P, Q>(PhantomData<SpaceRetirementTypes<T, P, Q>>);
+        pub struct $reaction<T, P>(PhantomData<fn() -> (T, P)>);
 
         #[nitori_driver::export_needs(export)]
-        impl<T, P, Q> Reaction<KeysDiscarded<$level>> for $reaction<T, P, Q>
+        impl<T, P> Reaction<KeysDiscarded<$level>> for $reaction<T, P>
         where
             T: Choices,
             P: LogicalPathKeys + PartStarts<T, P> + 'static,
-            Q: 'static,
         {
             type Needs = SequentialNeeds<
                 nitori_driver::nitori_hetero::List![

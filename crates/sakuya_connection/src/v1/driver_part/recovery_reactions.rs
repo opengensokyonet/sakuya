@@ -43,10 +43,18 @@ macro_rules! __v1_bind_recovery_feedback {
             ]>];
         }
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            reactions [V1Owner: [Link: [
-                $crate::v1::component_events::ProbePingsChanged =>
-                    $crate::v1::operations::WakeLinkPlanner<Choices, Protocol>,
-            ]]];
+            reactions [V1Owner: [
+                Link: [
+                    $crate::v1::component_events::ProbePingsChanged =>
+                        $crate::v1::operations::WakeLinkPlanner<Choices, Protocol>,
+                ],
+            ]];
+            checks [
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Link, $crate::v1::component_events::ProbePingsChanged,
+                    List![$crate::v1::operations::WakeLinkPlanner<Choices, Protocol>],
+                >;
+            ];
             CompleteProbePings on Recovery: [SequentialNeeds<List![
                 Mut<PendingProbePings>,
                 At<LinkPathRole<InstantOf<Choices>>, Fire<$crate::v1::component_events::ProbePingsChanged>>,

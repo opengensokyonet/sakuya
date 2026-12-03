@@ -95,138 +95,111 @@ enum Removal {
     RejectedEarlyData,
 }
 
-#[nitori_driver::export_needs(export)]
-impl<T, P, S, Ls, Lk> Reaction<RetireRecoverySpace> for RemoveRetiredRecoverySpace<T, P, S, Ls, Lk>
-where
-    T: Choices<Clock: 'static, Link = Lk>,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-    Lk: Link<Instant = InstantOf<T>> + 'static,
-    S: 'static,
-    Ls: 'static,
-    RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
-            InstantOf<T>,
-            OthersOf<'a, T, P>,
-            Part = CongestionPartOf<T, P>,
-            SentState = S,
-            LossState = Ls,
-        >,
-{
-    type Needs = SequentialNeeds<
-        nitori_driver::nitori_hetero::List![
-            nitori_driver::nitori_hetero::List![
-                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
-                At<PacketNumbers, OwnKey<PathKey<P>>>,
-                At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
-                Under<HandshakeConfirmation, nitori_driver::nitori_hetero::List![
-                    At<PacketNumbers, OwnKey<PathKey<P>>>,
-                    At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
-                    Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
-                    Ref<RecoveryRtt<RttOf<T, P>>>,
-                    Mut<LinkPathCongestionState<InstantOf<T>>>,
-                    Mut<RecoveryLossDetection<T, P>>,
-                    Mut<ProbeTimeout<InstantOf<T>>>,
-                    Mut<LinkPathEcnState<InstantOf<T>>>,
-                    Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
-                ]>,
-                At<LinkClone<Lk>, Ref<LinkClone<Lk>>>,
-                Clock<<T as ConnectionChoices>::Clock>,
-            ],
-            Fire<LossTimeChanged>,
-            Fire<CongestionDeadlineChanged>,
-            Fire<CongestionChanged>,
-        ],
-    >;
+// The exported needs and the helper view share the same field list.
+macro_rules! recovery_removal {
+    ([$($fields:tt)+]) => {
+        type RemoveFields<T, P, Lk> = nitori_driver::nitori_hetero::List![$($fields)+];
 
-    fn run<I: Pos>(
-        steps: View<'_, Self::Needs, I>,
-        (space, peer): (RetiringSpace, RecoveryPeerLimits),
-    ) {
-        let (changed, steps) = steps.next(|fields| {
-            remove_from_recovery::<T, P, S, Ls, Lk, <I::Inner as Pos>::Head>(
-                fields,
-                Removal::Retired(space),
-                peer,
-            )
-        });
-        let Some(changed) = changed else {
-            return;
-        };
-        let ((), steps) = steps.next(|mut firing| firing.fire(peer));
-        if changed {
-            let ((), steps) = steps.next(|mut firing| firing.fire(peer.max_udp_payload));
-            steps.next(|mut firing| firing.fire(()));
-        }
-    }
-}
+        #[nitori_driver::export_needs(export)]
+        impl<T, P, S, Ls, Lk> Reaction<RetireRecoverySpace> for RemoveRetiredRecoverySpace<T, P, S, Ls, Lk>
+        where
+            T: Choices<Clock: 'static, Link = Lk>,
+            P: LogicalPathKeys + PartStarts<T, P> + 'static,
+            Lk: Link<Instant = InstantOf<T>> + 'static,
+            S: 'static,
+            Ls: 'static,
+            RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
+                    InstantOf<T>,
+                    OthersOf<'a, T, P>,
+                    Part = CongestionPartOf<T, P>,
+                    SentState = S,
+                    LossState = Ls,
+                >,
+        {
+            type Needs = SequentialNeeds<
+                nitori_driver::nitori_hetero::List![
+                    nitori_driver::nitori_hetero::List![$($fields)+],
+                    Fire<LossTimeChanged>,
+                    Fire<CongestionDeadlineChanged>,
+                    Fire<CongestionChanged>,
+                ],
+            >;
 
-#[nitori_driver::export_needs(export)]
-impl<T, P, S, Ls, Lk> Reaction<RemoveRejectedEarlyData>
-    for RemoveRejectedRecoveryPackets<T, P, S, Ls, Lk>
-where
-    T: Choices<Clock: 'static, Link = Lk>,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-    Lk: Link<Instant = InstantOf<T>> + 'static,
-    S: 'static,
-    Ls: 'static,
-    RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
-            InstantOf<T>,
-            OthersOf<'a, T, P>,
-            Part = CongestionPartOf<T, P>,
-            SentState = S,
-            LossState = Ls,
-        >,
-{
-    type Needs = SequentialNeeds<
-        nitori_driver::nitori_hetero::List![
-            nitori_driver::nitori_hetero::List![
-                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
-                At<PacketNumbers, OwnKey<PathKey<P>>>,
-                At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
-                Under<HandshakeConfirmation, nitori_driver::nitori_hetero::List![
-                    At<PacketNumbers, OwnKey<PathKey<P>>>,
-                    At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
-                    Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
-                    Ref<RecoveryRtt<RttOf<T, P>>>,
-                    Mut<LinkPathCongestionState<InstantOf<T>>>,
-                    Mut<RecoveryLossDetection<T, P>>,
-                    Mut<ProbeTimeout<InstantOf<T>>>,
-                    Mut<LinkPathEcnState<InstantOf<T>>>,
-                    Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
-                ]>,
-                At<LinkClone<Lk>, Ref<LinkClone<Lk>>>,
-                Clock<<T as ConnectionChoices>::Clock>,
-            ],
-            Fire<LossTimeChanged>,
-            Fire<CongestionDeadlineChanged>,
-            Fire<CongestionChanged>,
-            Fire<ProbeTimeoutInputsChanged>,
-        ],
-    >;
-
-    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, peer: RecoveryPeerLimits) {
-        let (changed, steps) = steps.next(|fields| {
-            remove_from_recovery::<T, P, S, Ls, Lk, <I::Inner as Pos>::Head>(
-                fields,
-                Removal::RejectedEarlyData,
-                peer,
-            )
-        });
-        let steps = if let Some(changed) = changed {
-            let ((), steps) = steps.next(|mut firing| firing.fire(peer));
-            if changed {
-                let ((), steps) = steps.next(|mut firing| firing.fire(peer.max_udp_payload));
-                steps.next(|mut firing| firing.fire(())).1
-            } else {
-                steps.skip().skip()
+            fn run<I: Pos>(
+                steps: View<'_, Self::Needs, I>,
+                (space, peer): (RetiringSpace, RecoveryPeerLimits),
+            ) {
+                let (changed, steps) = steps.next(|fields| {
+                    remove_from_recovery::<T, P, S, Ls, Lk, <I::Inner as Pos>::Head>(
+                        fields,
+                        Removal::Retired(space),
+                        peer,
+                    )
+                });
+                let Some(changed) = changed else {
+                    return;
+                };
+                let ((), steps) = steps.next(|mut firing| firing.fire(peer));
+                if changed {
+                    let ((), steps) = steps.next(|mut firing| firing.fire(peer.max_udp_payload));
+                    steps.next(|mut firing| firing.fire(()));
+                }
             }
-        } else {
-            steps.skip().skip().skip()
-        };
-        steps.next(|mut firing| firing.fire(peer));
-    }
+        }
+
+        #[nitori_driver::export_needs(export)]
+        impl<T, P, S, Ls, Lk> Reaction<RemoveRejectedEarlyData>
+            for RemoveRejectedRecoveryPackets<T, P, S, Ls, Lk>
+        where
+            T: Choices<Clock: 'static, Link = Lk>,
+            P: LogicalPathKeys + PartStarts<T, P> + 'static,
+            Lk: Link<Instant = InstantOf<T>> + 'static,
+            S: 'static,
+            Ls: 'static,
+            RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
+                    InstantOf<T>,
+                    OthersOf<'a, T, P>,
+                    Part = CongestionPartOf<T, P>,
+                    SentState = S,
+                    LossState = Ls,
+                >,
+        {
+            type Needs = SequentialNeeds<
+                nitori_driver::nitori_hetero::List![
+                    nitori_driver::nitori_hetero::List![$($fields)+],
+                    Fire<LossTimeChanged>,
+                    Fire<CongestionDeadlineChanged>,
+                    Fire<CongestionChanged>,
+                    Fire<ProbeTimeoutInputsChanged>,
+                ],
+            >;
+
+            fn run<I: Pos>(steps: View<'_, Self::Needs, I>, peer: RecoveryPeerLimits) {
+                let (changed, steps) = steps.next(|fields| {
+                    remove_from_recovery::<T, P, S, Ls, Lk, <I::Inner as Pos>::Head>(
+                        fields,
+                        Removal::RejectedEarlyData,
+                        peer,
+                    )
+                });
+                let steps = if let Some(changed) = changed {
+                    let ((), steps) = steps.next(|mut firing| firing.fire(peer));
+                    if changed {
+                        let ((), steps) = steps.next(|mut firing| firing.fire(peer.max_udp_payload));
+                        steps.next(|mut firing| firing.fire(())).1
+                    } else {
+                        steps.skip().skip()
+                    }
+                } else {
+                    steps.skip().skip().skip()
+                };
+                steps.next(|mut firing| firing.fire(peer));
+            }
+        }
+    };
 }
 
-type RemoveFields<T, P, Lk> = nitori_driver::nitori_hetero::List![
+recovery_removal! { [
     Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
     At<PacketNumbers, OwnKey<PathKey<P>>>,
     At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
@@ -243,7 +216,7 @@ type RemoveFields<T, P, Lk> = nitori_driver::nitori_hetero::List![
     ]>,
     At<LinkClone<Lk>, Ref<LinkClone<Lk>>>,
     Clock<<T as ConnectionChoices>::Clock>,
-];
+] }
 
 fn remove_from_recovery<T, P, S, Ls, Lk, I>(
     fields: View<'_, RemoveFields<T, P, Lk>, I>,

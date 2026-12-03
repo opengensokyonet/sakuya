@@ -167,3 +167,139 @@ fn the_second_validation_sees_the_first_migrations_recovery_layer() {
         );
     });
 }
+
+#[test]
+fn a_failed_active_validation_holds_then_restores_its_fallback() {
+    use std::{sync::Arc, task::Waker, time::Duration};
+
+    use kasen_handshake::engine::CryptoLevel;
+    use sakuya_test_support::connection_driver::ServerLogicalPathView;
+
+    with_native_handshake(|server, routing, original, outer| {
+        common::set_migration(common::TestAdmission::Accept, SwitchTiming::Now);
+        let candidate = link();
+        let path = KeyAddress::<ServerRoot, ServerRoot>::child::<Path, _>(SoleLogicalPath);
+        let link_at = |id: &TestLinkId| {
+            KeyAddress::<ServerRoot, ServerRoot>::below::<Path, _, _>(
+                SoleLogicalPath,
+                KeyAddress::<Path, Path>::child::<LinkNode, _>(id.clone()),
+            )
+        };
+        let fallback = |server: &mut Driver<ServerDriver>| {
+            server
+                .operate(&link_at(original), |view: ServerLinkPathView<'_>| {
+                    (
+                        *view.role,
+                        view.parent.parent.timers.get(&view.wakers.expiry),
+                    )
+                })
+                .unwrap()
+                .expect("the fallback still exists")
+        };
+
+        let mut ids = Vec::new();
+        let frame = NewConnectionIdFrame::new(
+            VarIntField::shortest(VarInt::from(1_u8)),
+            VarIntField::shortest(VarInt::ZERO),
+            NonEmptyCid::try_from(&[1; CLIENT_CID.len()][..]).unwrap(),
+            StatelessResetToken::new([1; StatelessResetToken::LEN]),
+        )
+        .unwrap();
+        write_new_connection_id_frame(&mut ids, frame);
+        routing.deliver(seal(server, 99, &ids), original);
+        assert!(outer.poll(server).is_pending());
+        common::take_sent();
+        common::take_sent_markings();
+
+        let mut ping = Vec::new();
+        write_ping_frame(&mut ping, PingFrame);
+        ping.resize(MIN_DATAGRAM_SIZE, 0);
+        routing.deliver(seal(server, 100, &ping), &candidate);
+        assert!(outer.poll(server).is_pending());
+        assert_eq!(path_state(server, &candidate).0, LinkPathRole::Active);
+        let abandon = server
+            .operate(&link_at(&candidate), |view: ServerLinkPathView<'_>| {
+                view.path_validation.abandon_at().expect("timed validation")
+            })
+            .unwrap()
+            .unwrap();
+        let granularity = LossThresholds::recommended(ms(1)).unwrap().granularity();
+        let hold = abandon + granularity;
+        assert_eq!(fallback(server), (LinkPathRole::Settling(hold), Some(hold)));
+
+        let sent = common::take_sent();
+        let markings = common::take_sent_markings();
+        let challenge = sent
+            .iter()
+            .zip(&markings)
+            .filter(|(_, (link, _))| link == original)
+            .find_map(|((_, datagram), _)| read_challenge(server, datagram))
+            .expect("the original link sent a PATH_CHALLENGE");
+        let mut response = Vec::new();
+        write_path_response_frame(&mut response, PathResponseFrame::new(challenge));
+        routing.deliver(seal(server, 101, &response), original);
+        assert!(outer.poll(server).is_pending());
+
+        // Park the receive call until the test has inspected the fallback held by
+        // the failed validation. A new datagram will wake receive independently.
+        struct Concluded(std::sync::atomic::AtomicBool);
+        impl std::task::Wake for Concluded {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        let concluded = Arc::new(Concluded(false.into()));
+        let waker = Waker::from(concluded.clone());
+        server
+            .operate(&path, |view: ServerLogicalPathView<'_>| {
+                assert!(
+                    !v1::input::driver::check_queued_validation::<ServerChoices>(
+                        view.path_input,
+                        &waker,
+                    )
+                );
+            })
+            .unwrap()
+            .unwrap();
+
+        let late = abandon + Duration::from_micros(500);
+        advance_to(late);
+        assert!(outer.poll(server).is_pending());
+        assert!(concluded.0.load(std::sync::atomic::Ordering::Relaxed));
+        let extended = late + granularity;
+        assert_eq!(
+            fallback(server),
+            (LinkPathRole::Settling(extended), Some(extended))
+        );
+
+        // Only an Active planner can send CRYPTO. Leave fresh 1-RTT data for
+        // the fallback's planner to send when it sees its role change.
+        let root = KeyAddress::<ServerRoot, ServerRoot>::here();
+        server
+            .operate(&root, |view: ServerRootView<'_>| {
+                let _ = view
+                    .crypto_sender
+                    .write(Bytes::from_static(b"fallback"))
+                    .unwrap();
+                assert!(view.crypto_sender.has_unsent(CryptoLevel::OneRtt));
+            })
+            .unwrap()
+            .unwrap();
+        common::take_sent();
+        common::take_sent_markings();
+        routing.deliver(seal(server, 102, &[0; 32]), original);
+        assert!(outer.poll(server).is_pending());
+        assert_eq!(fallback(server), (LinkPathRole::Active, None));
+        assert!(
+            common::take_sent_markings()
+                .iter()
+                .any(|(link, _)| link == original)
+        );
+        server
+            .operate(&root, |view: ServerRootView<'_>| {
+                assert!(!view.crypto_sender.has_unsent(CryptoLevel::OneRtt));
+            })
+            .unwrap()
+            .unwrap();
+    });
+}

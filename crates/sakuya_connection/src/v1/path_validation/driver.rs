@@ -258,10 +258,9 @@ where
             List![
                 OwnKey<LinkIdOf<T>>,
                 Under<KeyPhaseNumbers, List![
-                    OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
-                ]>,
-                Under<KeyPhaseNumbers, List![
-                    At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
+                    At<LinkPathRole<InstantOf<T>>, List![
+                        OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
+                    ]>,
                     Ref<RecoveryRtt<RttOf<T, P>>>,
                 ]>,
             ],
@@ -285,18 +284,15 @@ where
 
     fn run<I: Pos>(needs: View<'_, Self::Needs, I>, max_ack_delay: Option<Duration>) {
         let (needs_rtt, next) = needs.next(|validation| validation.untimed_attempt().is_some());
+        // Read each Recovery's owning role in the same loan as its RTT.
         let (rtts, next) = if needs_rtt {
-            next.next(|list_pat![own, roles, recoveries]| {
+            next.next(|list_pat![own, recoveries]| {
                 let mut rtts = ValidationRtts::default();
-                for (_, list_pat![link, rtt]) in recoveries.iter() {
-                    let role = roles
-                        .iter()
-                        .find_map(|(_, list_pat![key, role])| (key == link).then_some(*role))
-                        .expect("a live recovery has a link path role");
+                for (_, list_pat![list_pat![link, role], rtt]) in recoveries.iter() {
                     rtts.record::<InstantOf<T>, _>(
                         rtt,
                         link == &own,
-                        *role == LinkPathRole::Active,
+                        **role == LinkPathRole::Active,
                     );
                 }
                 rtts
@@ -436,18 +432,44 @@ where
 macro_rules! __v1_bind_path_validation {
     ($q:ty, $choices:ty, $parts:ty, $component:ident $(,)?) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            reactions [V1Owner: [Link: [
-                $crate::v1::path_validation::ValidationTimingChanged =>
-                    $crate::v1::path_validation::UpdateValidationTiming<Choices, Protocol, Q>,
-                LinkPathRoleChanged =>
-                    $crate::v1::operations::UpdateLinkPathExpiry<Choices, LinkPathRoleChanged, Q>,
-                LinkPathRoleChanged =>
-                    $crate::v1::operations::UpdatePlannerRole<Choices, Protocol, Q>,
-                $crate::v1::component_events::PathValidationConcluded =>
-                    $crate::v1::operations::WakeValidation<Choices>,
-                $crate::v1::component_events::PathChallengePendingChanged =>
-                    $crate::v1::operations::WakeLinkPlanner<Choices, Protocol>,
-            ]]];
+            reactions [V1Owner: [
+                Link: [
+                    $crate::v1::path_validation::ValidationTimingChanged =>
+                        $crate::v1::path_validation::UpdateValidationTiming<Choices, Protocol, Q>,
+                    LinkPathRoleChanged =>
+                        $crate::v1::operations::UpdateLinkPathExpiry<Choices, LinkPathRoleChanged, Q>,
+                    LinkPathRoleChanged =>
+                        $crate::v1::operations::UpdatePlannerRole<Choices, Protocol, Q>,
+                    $crate::v1::component_events::PathValidationConcluded =>
+                        $crate::v1::operations::WakeValidation<Choices>,
+                    $crate::v1::component_events::PathChallengePendingChanged =>
+                        $crate::v1::operations::WakeLinkPlanner<Choices, Protocol>,
+                ],
+            ]];
+            checks [
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Link, $crate::v1::path_validation::ValidationTimingChanged,
+                    List![$crate::v1::path_validation::UpdateValidationTiming<Choices, Protocol, Q>],
+                >;
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Link, LinkPathRoleChanged,
+                    List![
+                        $crate::v1::operations::UpdateLinkPathExpiry<Choices, LinkPathRoleChanged, Q>,
+                        $crate::v1::operations::UpdatePlannerRole<Choices, Protocol, Q>,
+                    ],
+                >;
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Link, $crate::v1::component_events::PathValidationConcluded,
+                    List![$crate::v1::operations::WakeValidation<Choices>],
+                >;
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Link, $crate::v1::component_events::PathChallengePendingChanged,
+                    List![$crate::v1::operations::WakeLinkPlanner<Choices, Protocol>],
+                >;
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Link, SendIntentsUnfulfilled<Choices, Protocol>, List![],
+                >;
+            ];
             pub $component on Link: [SequentialNeeds<List![
                 List![
                     Mut<PathValidationOf<Choices>>,

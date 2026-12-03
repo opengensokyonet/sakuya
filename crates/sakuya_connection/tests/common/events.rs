@@ -82,7 +82,10 @@ pub enum SharedRecorded {
     Part(String),
 }
 
+type CloseObserver = Box<dyn FnOnce()>;
+
 thread_local! {
+    static ON_CLOSE: RefCell<[Option<CloseObserver>; 2]> = const { RefCell::new([None, None]) };
     /// What each side recorded: the server's first.
     static RECORDED: RefCell<[Vec<Recorded>; 2]> = const { RefCell::new([Vec::new(), Vec::new()]) };
     /// What each side's shared handle recorded, apart: the server's first.
@@ -99,8 +102,16 @@ fn index(role: Role) -> usize {
 
 /// Forget what both sides recorded.
 pub fn reset() {
+    ON_CLOSE.with_borrow_mut(|observers| *observers = [None, None]);
     RECORDED.with(|r| *r.borrow_mut() = [Vec::new(), Vec::new()]);
     SHARED.with(|r| *r.borrow_mut() = [Vec::new(), Vec::new()]);
+}
+
+/// Observe the side at its close event, before its root ends.
+pub fn on_close(role: Role, observe: impl FnOnce() + 'static) {
+    ON_CLOSE.with_borrow_mut(|observers| {
+        assert!(observers[index(role)].replace(Box::new(observe)).is_none());
+    });
 }
 
 /// What the side `role` recorded so far.
@@ -241,6 +252,11 @@ impl<I, P: fmt::Debug + 'static> ConnectionEvents<I> for RecordingEvents<P> {
             initiator: closed.initiator,
             trigger: closed.trigger,
         });
+        if let Some(observe) =
+            ON_CLOSE.with_borrow_mut(|observers| observers[index(self.role)].take())
+        {
+            observe();
+        }
     }
     fn connection_state(&mut self, _: I, state: ConnectionState) {
         self.push(Recorded::State(state));
