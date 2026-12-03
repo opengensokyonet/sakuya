@@ -18,7 +18,7 @@ use sakuya_connection::{
     share::{LinkPathIdentifierOf, SoleLogicalPath},
     v1::{CloseCauseOf, parameters::LocalTransportParameters, send::SendTypes},
 };
-use sakuya_wire::parts::{Lookup, PartsError, Sum2};
+use sakuya_wire::parts::{In, Lookup, PartsError, Sum2};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::frame::set::Frames;
 
@@ -39,7 +39,7 @@ type Cause = CloseCauseOf<ServerChoices, ProtocolParts>;
 type QueueTypes = SendTypes<ServerChoices, ProtocolParts>;
 type Packet = DispatchFacts<Duration, LinkPathIdentifierOf<ServerChoices, ProtocolParts>>;
 const _: ContributionOf<DatagramOwner, FrameReceivers, NativeChoices> =
-    infer_datagram_receiver::<ServerChoices, ProtocolParts, _>();
+    infer_datagram_receiver::<ServerChoices, ProtocolParts, In<1>>();
 
 #[test]
 fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logical_path() {

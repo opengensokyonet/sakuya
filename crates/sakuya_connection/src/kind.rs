@@ -255,7 +255,7 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
     /// whose end actions are told [`EstablishedEnd::ZeroRttRejected`], and
     /// build a new one in its place at once, so that nothing in between
     /// sees the handshake completed with the rejected layer still there.
-    /// Without an established layer it builds none.
+    /// Requires an established layer to replace.
     RebuildEstablished,
     /// End the connection: every node, from the bottom up, at once.
     EndConnection,
@@ -288,8 +288,8 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 }
             }
             ConnectionRequest::EndLogicalPath(key) => {
-                // An earlier end already removed the whole subtree. This
-                // ordering is unverified in production, but allow it.
+                // Edit::end ensures the key is empty. An absent path already
+                // satisfies the request. No native call currently sends it.
                 edit.end::<LogicalPath<T, L>, _>(&key, ());
             }
             ConnectionRequest::AddLinkPath { path, link, start } => {
@@ -333,8 +333,9 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 ) {
                     Ok(()) => {}
                     Err(ReplaceChildError::NoChild { .. }) => {
-                        // This request replaces an existing layer. If an earlier
-                        // close ended it, leave it absent.
+                        // client_finish_driver only queues the rebuild while the
+                        // close record is unwritten, so closing has not ended the layer.
+                        panic!("a rebuild request needs the established layer it replaces")
                     }
                     Err(ReplaceChildError::SerialsExhausted { .. }) => {
                         panic!("process-wide node serials exhausted")
@@ -366,9 +367,11 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 ConnectionRequest::AddEstablished => {
                     panic!("cannot add an established layer after the connection ended")
                 }
-                ConnectionRequest::AddLinkPath { .. } | ConnectionRequest::RebuildEstablished => {
-                    // If shutdown wins within the batch, keep the tree ended.
-                    // This ordering is unverified in production, but allow it.
+                ConnectionRequest::AddLinkPath { .. } => {
+                    panic!("cannot add a link path after the connection ended")
+                }
+                ConnectionRequest::RebuildEstablished => {
+                    panic!("cannot rebuild the established layer after the connection ended")
                 }
             },
             UndeliveredReason::DriverDropped => {

@@ -68,16 +68,8 @@ fn ending_the_connection_obsoletes_queued_rebuilds_additions_and_releases() {
     );
     log();
 
-    let b = link_id();
-    let (on_b, pending) = start(&b, 2);
-    ask(
-        &mut d,
-        [
-            to_conn(ConnectionRequest::EndConnection),
-            add_link_path(1, &b, on_b),
-            to_conn(ConnectionRequest::RebuildEstablished),
-        ],
-    );
+    // Ending the link path itself queues the release after this request.
+    ask(&mut d, [to_conn(ConnectionRequest::EndConnection)]);
 
     assert_eq!(
         log(),
@@ -91,10 +83,53 @@ fn ending_the_connection_obsoletes_queued_rebuilds_additions_and_releases() {
         "the link path's ensuing entry release has no further work",
     );
     assert_eq!(Rc::strong_count(&existing), 1, "the existing entry is gone");
-    assert_eq!(Rc::strong_count(&pending), 1, "the queued start is dropped");
     assert_eq!(
         d.operate(&KeyAddress::here(), |ConnView { .. }| ()),
         Err(OperateError::Ended),
+    );
+}
+
+#[test]
+#[should_panic(expected = "cannot add a link path after the connection ended")]
+fn adding_a_link_path_after_ending_the_connection_panics() {
+    let mut d = driver();
+    ask(&mut d, [add_path(1)]);
+    let a = link_id();
+    let (initial, _) = start(&a, 1);
+    ask(
+        &mut d,
+        [
+            to_conn(ConnectionRequest::EndConnection),
+            add_link_path(1, &a, initial),
+        ],
+    );
+}
+
+#[test]
+#[should_panic(expected = "cannot rebuild the established layer after the connection ended")]
+fn rebuilding_the_established_layer_after_ending_the_connection_panics() {
+    let mut d = driver();
+    ask(&mut d, [to_conn(ConnectionRequest::AddEstablished)]);
+    ask(
+        &mut d,
+        [
+            to_conn(ConnectionRequest::EndConnection),
+            to_conn(ConnectionRequest::RebuildEstablished),
+        ],
+    );
+}
+
+#[test]
+#[should_panic(expected = "a rebuild request needs the established layer it replaces")]
+fn rebuilding_the_established_layer_after_ending_it_panics() {
+    let mut d = driver();
+    ask(&mut d, [to_conn(ConnectionRequest::AddEstablished)]);
+    ask(
+        &mut d,
+        [
+            to_conn(ConnectionRequest::EndEstablished),
+            to_conn(ConnectionRequest::RebuildEstablished),
+        ],
     );
 }
 

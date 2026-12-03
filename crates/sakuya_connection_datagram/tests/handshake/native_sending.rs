@@ -56,7 +56,7 @@ use sakuya_recovery_v1::{
     send_journals::{PacketSendAttempt, SendJournals},
 };
 use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
-use sakuya_wire::parts::{Sum1, Sum2, get};
+use sakuya_wire::parts::{In, Sum1, Sum2, get};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::{
     frame::write::FlightClass, packet_number::PacketNumber, stream_id::Directionality,
@@ -79,7 +79,7 @@ type Sources = PartsFrameSources<OneRttPacket, Parts>;
 type Types = SendTypes<ServerChoices, Parts>;
 type Intents = <Sources as FrameSourceSet>::Intents;
 const _: ContributionOf<DatagramOwner, FrameWriters, NativeSending> =
-    infer_datagram_writer::<ServerChoices, Parts, _, _>();
+    infer_datagram_writer::<ServerChoices, Parts, (In<1>, In<0>), (In<1>, In<0>)>();
 
 pub struct NativeSending;
 native_datagram_composition! {

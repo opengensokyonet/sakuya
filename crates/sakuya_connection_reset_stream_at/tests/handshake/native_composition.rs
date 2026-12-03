@@ -18,7 +18,7 @@ macro_rules! native_reset_composition {
         };
         use sakuya_connection::v1::driver_declarations::*;
         use sakuya_connection_reset_stream_at::{
-            ResetStreamAtDriverPart, ResetStreamAtResumedParametersPolicyOf, driver_declarations::*,
+            ResetStreamAtResumedParametersPolicyOf, driver_declarations::*,
         };
 
         type Q = DriverChoices;

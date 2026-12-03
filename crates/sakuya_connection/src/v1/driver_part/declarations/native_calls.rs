@@ -14,6 +14,11 @@
 /// also import the owning crate's `driver_declarations::*` for its
 /// `__nitori_part_*` and `__nitori_Contribute_*` declarations and provide
 /// the `RunLinkPathSend` scope.
+/// The loan macros introduce `FrameReceivers`, `FrameFeedback`,
+/// `EarlyFrameFeedback`, `LocalParameterWriters`, `LocalParameterResumers`,
+/// and `DriverContents` in the caller's module. An explicit import of one of
+/// these names in that module conflicts with the generated import. Refer to
+/// the family by its qualified path when needed in the same module.
 ///
 /// The macro generates these capabilities and their loans:
 /// - `FrameDispatchCapability` and `FrameDispatchLoan`

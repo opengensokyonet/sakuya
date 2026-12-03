@@ -841,19 +841,6 @@ fn the_established_layer_is_rebuilt_ending_the_old_as_rejected() {
         "the old layer ends as rejected, then the new one is built in its place"
     );
     assert!(has_established(&mut d));
-    ask(
-        &mut d,
-        [
-            to_conn(ConnectionRequest::EndEstablished),
-            to_conn(ConnectionRequest::RebuildEstablished),
-        ],
-    );
-    assert_eq!(
-        log(),
-        ["end Established ConnectionClosed"],
-        "without a layer, rebuilding builds none"
-    );
-    assert!(!has_established(&mut d));
 }
 
 #[test]

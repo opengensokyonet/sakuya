@@ -269,7 +269,7 @@ mod locked_datagram {
             share::SoleLogicalPath,
             v1::{CloseCauseOf, send::SendTypes},
         };
-        use sakuya_wire::parts::Sum2;
+        use sakuya_wire::parts::{In, Sum2};
         use sakuya_wire_v1::frame::{FrameRun, set::Frames};
 
         type ProtocolParts = DatagramFirst;
@@ -282,7 +282,7 @@ mod locked_datagram {
             DatagramOwner,
             sakuya_connection::dispatch::FrameReceivers,
             DriverChoices,
-        > = infer_datagram_receiver::<ServerChoices, ProtocolParts, _>();
+        > = infer_datagram_receiver::<ServerChoices, ProtocolParts, In<0>>();
 
         pub struct DriverChoices;
         native_datagram_composition! {
