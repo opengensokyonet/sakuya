@@ -71,7 +71,7 @@ impl ReactionPoint for AckPendingChanged {
 }
 
 /// The acknowledgement obligations held by a logical path of the choices.
-/// The delivery obligations of a logical path for the selected host.
+#[doc(hidden)]
 pub type PathAckObligationsOf<T> = PathAckObligations<InstantOf<T>, AckObligationOf<T>>;
 type TimerNeeds<C, A> = ::nitori_driver::nitori_hetero::List![
     Mut<TimerTable<C, ConnectionPriority>>,

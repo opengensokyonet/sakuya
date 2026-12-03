@@ -31,6 +31,9 @@ static ALLOCATOR: sakuya_test_support::measure::CountingAllocator =
 
 include!("handshake/fixture_imports.rs");
 
+#[path = "handshake/native_composition.rs"]
+mod native_composition;
+
 use sakuya_test_support::{
     handshake_state::{
         CLIENT_DATAGRAMS_LOST, CLIENT_DATAGRAMS_LOST_AT, CLIENT_TOKEN, FIRST_FLIGHT_DELAY_MS,

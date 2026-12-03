@@ -21,6 +21,9 @@ mod send;
 
 #[path = "native_handshake/migration.rs"]
 mod migration;
+#[cfg(feature = "test-util")]
+#[path = "native_handshake/retransmit.rs"]
+mod retransmit;
 
 use std::{future::Future, num::NonZeroUsize, task::Poll};
 
@@ -240,17 +243,50 @@ fn client_idle_timeout_notifies_the_shared_close_observer() {
         count_idle_closes, take_idle_close_count,
     };
 
-    with_native_handshake_drivers(|client, outer, _, _, _, _| {
+    with_native_handshake_drivers(|client, outer, _, _, _, _, _, _| {
         count_idle_closes();
         assert_idle_timeout_closes!(client, outer, ClientRoot, ClientChoices, Role::Client);
         assert_eq!(take_idle_close_count(), Some(1));
     });
 }
 
+#[test]
+fn ending_the_last_link_records_its_reason_and_ends_the_connection() {
+    use sakuya_connection::v1::{
+        close::LocalCloseCause,
+        events::{CloseTrigger, EventInitiator},
+    };
+    use sakuya_stream_v1::connection::CloseReason;
+
+    with_native_handshake(|server, _, link, outer| {
+        let retained = server
+            .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
+                ViewField::<ConnectionHandleStateOf<ServerChoices, Parts>>::into_field(view)
+                    .retain_after_end()
+            })
+            .unwrap()
+            .expect("the connected server has a live root");
+        common::end_link(link);
+
+        assert_eq!(outer.poll(server), Poll::Ready(()));
+        assert!(matches!(
+            retained.closed(),
+            Some(CloseReason::Local(cause)) if matches!(*cause, LocalCloseCause::LinkEnded(()))
+        ));
+        assert!(
+            events::recorded(Role::Server).contains(&events::Recorded::Closed {
+                initiator: EventInitiator::Local,
+                trigger: CloseTrigger::LinkEnded,
+            })
+        );
+        assert!(common::take_sent().is_empty());
+    });
+}
+
 fn with_native_handshake(
     after_handshake: impl FnOnce(&mut Driver<ServerDriver>, &Routing, &TestLinkId, &Outer),
 ) {
-    with_native_handshake_drivers(|_, _, server, routing, link, outer| {
+    with_native_handshake_drivers(|_, _, _, _, server, routing, link, outer| {
         after_handshake(server, routing, link, outer);
     });
 }
@@ -259,6 +295,8 @@ fn with_native_handshake_drivers(
     after_handshake: impl FnOnce(
         &mut Driver<ClientDriver>,
         &Outer,
+        &Routing,
+        &TestLinkId,
         &mut Driver<ServerDriver>,
         &Routing,
         &TestLinkId,
@@ -387,6 +425,8 @@ fn with_native_handshake_drivers(
             after_handshake(
                 &mut client,
                 &client_outer,
+                &client_routing,
+                &client_link,
                 &mut server,
                 &server_routing,
                 &server_link,

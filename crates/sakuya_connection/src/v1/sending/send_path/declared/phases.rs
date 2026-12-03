@@ -23,19 +23,19 @@ macro_rules! __v1_declared_send_phases {
                 send_strategy::{DriverContent, PacketOverheads, PlannedDatagram, SendStrategyTypes},
                 v1::{
                     CloseCauseOf, aead_usage::AeadLimitReachedError,
-                    close::roles_driver::{CloseDisposition, close_rtt_estimate},
+                    close::roles_driver::CloseDisposition,
                     send::{SendTypes, V1FrameWriterLoan},
                     sending::{
                         DatagramBatchOf,
                         accepted_driver::AcceptDatagrams,
                         close_copies_driver::{FillCloseCopies, poll_close_copies},
                         conditions_driver::{
-                            DatagramConditions, EvaluateDatagramNeeds, SendRecoveryFields, supports_minimum,
+                            DatagramConditions, EvaluateDatagramNeeds, SendRecoveryFields, has_viable_path,
                             with_send_recovery,
                         },
                         fill_datagram_driver::{DatagramRoom, FilledDatagram},
                         give_up_driver::PendingDatagram,
-                        key_update_driver::{SendKeyUpdateFields, report_send_key_update},
+                        key_update_driver::{prepare_sending_key, report_send_key_update},
                         planned_batch::{
                             FillBatchNeeds, PlannedDatagramFields, filling_ended, poll_planned_batch,
                             threshold_granularity,
@@ -214,31 +214,20 @@ macro_rules! __v1_declared_send_phases {
 
                 fn fill_close_copies(&mut self, batch: &mut Batch, cx: &mut Context<'_>) -> Poll<()> {
                     let filled = self.close_copies_fields(|list_pat![core, publisher, planner, packet, over, mut entries]| {
-                        let entry = entries.get_mut(&over).map(|list_pat![facts, credit]| (*facts, &mut **credit));
                         poll_close_copies(
-                            FillCloseCopies::<SendChoices, SendProtocol> { core, publisher, planner, packet, entry },
+                            FillCloseCopies::<SendChoices, SendProtocol>::on_link(
+                                core, publisher, planner, packet, &over, &mut entries,
+                            ),
                             batch,
                             cx,
                         )
                     });
-                    if filled.credit_changed {
-                        self.amplification_notice(|mut firing| firing.fire(()));
-                    }
-                    filled.ready
+                    filled.notify_credit_changed(|| self.amplification_notice(|mut firing| firing.fire(())))
                 }
 
                 fn prepare_keys(&mut self, now: Instant) -> Result<(), AeadLimitReachedError> {
                     let generation = self.prepare_key(|steps| {
-                        let (updated, steps) = steps.next(
-                            |list_pat![keys, usage, phases, journals, confirmed, thresholds, peer, rtts]| {
-                                SendKeyUpdateFields::<SendChoices, SendProtocol> {
-                                    keys, usage, phases, journals, confirmed, thresholds, peer,
-                                }.prepare(now, rtts.iter().map(|(_, rtt)| close_rtt_estimate::<Instant, _>(rtt)))
-                            },
-                        );
-                        let Some(updated) = updated? else { return Ok(None) };
-                        steps.next(|mut firing| firing.fire(updated.peer_delay));
-                        Ok(Some(updated.generation))
+                        prepare_sending_key::<SendChoices, SendProtocol, _, _>(steps, now)
                     })?;
                     if let Some(generation) = generation {
                         self.reports(|events| report_send_key_update::<SendChoices, SendProtocol>(events, now, generation));
@@ -296,15 +285,7 @@ macro_rules! __v1_declared_send_phases {
 
                 fn viable_path(&mut self) -> bool {
                     self.read_viability(|list_pat![links, recoveries, entries]| {
-                        links.iter().any(|(key, role)| match role {
-                            LinkPathRole::Candidate => true,
-                            LinkPathRole::Active => {
-                                let list_pat![_, over] = key;
-                                let Some(link) = entries.get(over) else { return false };
-                                supports_minimum::<SendChoices, _>(&link.0, recoveries.get(key).copied())
-                            }
-                            _ => false,
-                        })
+                        has_viable_path::<SendChoices, SendProtocol>(&links, &recoveries, &entries)
                     })
                 }
 

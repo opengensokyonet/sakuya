@@ -165,27 +165,39 @@ impl<B: CryptoBackend, I> RetireEarlyKeys<I> for ZeroRttSending<B> {
 }
 
 /// The keys and the current PTO of each recovery layer.
-pub type BeginZeroRttRetirement<T, P> = ::nitori_driver::nitori_hetero::List![
-    Mut<OwnZeroRttKeysOf<T>>,
+pub type BeginZeroRttRetirement<T, P> = EarlyRetirementFields<T, P, OwnZeroRttKeysOf<T>>;
+
+type EarlyRetirementFields<T, P, Keys> = ::nitori_driver::nitori_hetero::List![
+    Mut<Keys>,
     Ref<RecoveryThresholds>,
     Ref<RecoveryPeerLimits>,
     Ref<IdleTimeout<InstantOf<T>>>,
     Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
     Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-    WakerOf<OwnZeroRttKeysOf<T>>,
+    WakerOf<Keys>,
     Clock<<T as ConnectionChoices>::Clock>,
 ];
 
 /// On the first opened 1-RTT packet, keep the server's 0-RTT receive keys
 /// for three current PTOs (RFC 9001 §4.9.3).
-pub fn begin_zero_rtt_retirement<T, P, I>(
-    ::nitori_driver::nitori_hetero::list_pat![
-        keys, thresholds, peer, idle, rtts, table, waker, clock
-    ]: View<'_, BeginZeroRttRetirement<T, P>, I>,
-) where
+pub fn begin_zero_rtt_retirement<T, P, I>(fields: View<'_, BeginZeroRttRetirement<T, P>, I>)
+where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
     OwnZeroRttKeysOf<T>: RetireEarlyKeys<InstantOf<T>>,
+    I: Pos,
+{
+    begin_key_retirement::<T, P, OwnZeroRttKeysOf<T>, I>(fields);
+}
+
+pub(in crate::v1) fn begin_key_retirement<T, P, Keys, I>(
+    ::nitori_driver::nitori_hetero::list_pat![
+        keys, thresholds, peer, idle, rtts, table, waker, clock
+    ]: View<'_, EarlyRetirementFields<T, P, Keys>, I>,
+) where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
+    Keys: RetireEarlyKeys<InstantOf<T>> + 'static,
     I: Pos,
 {
     let deadline = keys.begin_retirement(|| {

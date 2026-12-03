@@ -2,12 +2,13 @@
 
 use crate::{
     clock::InstantOf,
+    role::LinkPathRole,
     send_strategy::{DatagramLimits, LinkPathRoleKind},
     v1::{
         Choices,
         amplification::AntiAmplification,
         confirmation::HandshakeConfirmation,
-        link::LinkFacts,
+        link::{LinkClone, LinkFacts},
         pmtu_probe::PendingPmtuProbe,
         recovery::{
             CongestionAllowance, LinkPathCongestionState, datagram_limits,
@@ -180,23 +181,36 @@ macro_rules! __v1_send_condition_reads {
             $q, $crate::kind::LinkPath<$choices, $parts>; $viable from SendViabilityInputs;
             ['a => bool]
             |::nitori_driver::nitori_hetero::list_pat![links, recoveries, entries], run| {
-                use $crate::role::LinkPathRole;
-                run(links.iter().any(|(key, role)| match role {
-                    LinkPathRole::Candidate => true,
-                    LinkPathRole::Active => {
-                        let ::nitori_driver::nitori_hetero::list_pat![_, over] = key;
-                        let Some(link) = entries.get(over) else { return false };
-                        $crate::v1::sending::conditions_driver::supports_minimum::<$choices, _>(
-                            &link.0, recoveries.get(key).copied(),
-                        )
-                    }
-                    _ => false,
-                }))
+                run($crate::v1::sending::conditions_driver::has_viable_path::<$choices, $parts>(
+                    &links, &recoveries, &entries,
+                ))
             }
         }
 
         $($callback)+! { $($state)* => [] }
     };
+}
+
+type SendPmtuRows<'a, T, P> =
+    KeyedView<'a, SendPathKey<T, P>, &'a RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>;
+
+/// Test whether any path can sustain sending, including candidates still validating.
+pub fn has_viable_path<T: Choices, P: LogicalPathKeys>(
+    links: &KeyedView<'_, SendPathKey<T, P>, &LinkPathRole<InstantOf<T>>>,
+    recoveries: &SendPmtuRows<'_, T, P>,
+    entries: &KeyedView<'_, LinkIdOf<T>, &LinkClone<T::Link>>,
+) -> bool {
+    links.iter().any(|(key, role)| match role {
+        LinkPathRole::Candidate => true,
+        LinkPathRole::Active => {
+            let list_pat![_, over] = key;
+            let Some(link) = entries.get(over) else {
+                return false;
+            };
+            supports_minimum::<T, _>(&link.0, recoveries.get(key).copied())
+        }
+        _ => false,
+    })
 }
 
 pub fn supports_minimum<T: Choices, M: PmtuPolicy<T::Link>>(
@@ -313,8 +327,10 @@ type SendRecoveryMember<'a, T, P> = List![
     &'a mut LinkPathEcnState<InstantOf<T>>,
 ];
 
+type SendPathKey<T, P> = List![PathKey<P>, LinkIdOf<T>];
+
 type SendRecoveryMembers<'view, 'member, T, P> =
-    KeyedView<'view, List![PathKey<P>, LinkIdOf<T>], SendRecoveryMember<'member, T, P>>;
+    KeyedView<'view, SendPathKey<T, P>, SendRecoveryMember<'member, T, P>>;
 
 /// Keep the current recovery mutable and supply all peers in tree order.
 #[doc(hidden)]

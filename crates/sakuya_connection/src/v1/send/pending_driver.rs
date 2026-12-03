@@ -8,7 +8,7 @@ use nitori_driver::{
     capability::{
         BranchOwner, BranchParts, Capability, Contribute, DispatchBranch, EachByPart, EachRun,
     },
-    component::PartSequenceOf,
+    component::{PartList, PartSequenceOf},
     driver::ShortContribution,
     id::Numbered,
     need::{EmptyPos, Pos, Ref, View},
@@ -214,39 +214,11 @@ pub struct GatherDriverContentWithNeeds<T, P, I, Own, Tokens>(
     PhantomData<fn() -> (T, P, I, Own, Tokens)>,
 );
 
-// Keep the named contribution and the observation capability on the same fields.
-macro_rules! gather_driver_contents {
-    ([$($fields:tt)+]) => {
-        #[nitori_driver::export_needs(export)]
-        impl<T: Choices, P, I, Own: 'static, Tokens: 'static> Contribute<DriverContents>
-            for GatherDriverContentWithNeeds<T, P, I, Own, Tokens>
-        {
-            type Needs = List![$($fields)+];
-        }
-
-        #[nitori_driver::export_needs(export)]
-        impl<T, P, I, Own, Tokens> Capability for GatherDriverContentWithNeeds<T, P, I, Own, Tokens>
-        where
-            T: Choices + 'static,
-            <T as V1Choices>::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
-            Own: 'static,
-            Tokens: 'static,
-            P: SendIntentsOf<SendIntents: Alternative<SendIntents, I>> + 'static,
-            I: 'static,
-        {
-            type Needs = List![$($fields)+];
-            type Object<'a, J: Pos> = impl FnOnce(&mut DriverContent<P::SendIntents>);
-
-            fn assemble<'a, J: Pos>(
-                fields: View<'a, <Self as Capability>::Needs, J>,
-            ) -> Self::Object<'a, J> {
-                move |content| Self::each_run::<J>(fields, content)
-            }
-        }
-    };
-}
-
-gather_driver_contents! { [
+#[nitori_driver::export_needs(export)]
+impl<T: Choices, P, I, Own: 'static, Tokens: 'static> Contribute<DriverContents>
+    for GatherDriverContentWithNeeds<T, P, I, Own, Tokens>
+{
+    type Needs = List![
         Ref<PathAckObligationsOf<T>>,
         Ref<PathReceiveJournals<InstantOf<T>>>,
         Ref<CryptoSender<CryptoSendBufferOf<T>>>,
@@ -258,7 +230,8 @@ gather_driver_contents! { [
         Ref<PendingPmtuProbe>,
         Ref<PathValidationOf<T>>,
         Ref<ClosePacket>,
-] }
+    ];
+}
 
 impl<T, P, I, Own, Tokens> EachRun<DriverContents, DriverContent<P::SendIntents>>
     for GatherDriverContentWithNeeds<T, P, I, Own, Tokens>
@@ -302,4 +275,70 @@ pub trait DriverContentPlans<J>: Composition {
     type Loan<'a>;
     type Branches: BranchParts<Parts = PartSequenceOf<PartsOf<Self>>>
         + for<'a> EachByPart<Self::Loan<'a>, DriverContent<J>>;
+}
+
+/// The pending-content loans of all the driver parts, taken in part order.
+#[doc(hidden)]
+pub trait GatherDriverContents<J>: Capability {
+    /// Gather the contents exposed by the composition's ordered loans.
+    fn gather<I: Pos>(loan: Self::Object<'_, I>, content: &mut DriverContent<J>);
+}
+
+/// Check that the short loans follow the complete composition's part sequence.
+#[doc(hidden)]
+pub fn check_driver_content_parts<Q, Parts>()
+where
+    Q: Composition,
+    PartsOf<Q>: PartList<PartsOf<Q>, Sequence = Parts>,
+{
+}
+
+/// Declare one pending-content loan for each driver part, including empty slots.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_gather_driver_contents {
+    (for [$q:ident, $protocol:ident]; parts [$([$($owner:tt)+]),+ $(,)?];) => {
+        use $crate::v1::send::pending_driver::{DriverContents, GatherDriverContents};
+
+        type DriverContentIntents = <$protocol as $crate::send_strategy::SendIntentsOf>::SendIntents;
+
+        #[doc(hidden)]
+        pub struct GatherAllDriverContents;
+
+        #[::nitori_driver::export_needs]
+        impl ::nitori_driver::capability::Capability for GatherAllDriverContents {
+            type Needs = SequentialNeeds<List![
+                $(Cap<Contributed<PartNeeds<DriverContents, $q, $($owner)+>>>),+
+            ]>;
+            type Object<'a, I: Pos> = impl FnOnce(
+                &mut $crate::send_strategy::DriverContent<DriverContentIntents>,
+            );
+
+            fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
+                move |content| {
+                    $(
+                        let (_, steps) = steps.next(|part| part.each::<
+                            DriverContents,
+                            ::nitori_driver::capability::ContributionOf<$($owner)+, DriverContents, $q>,
+                            _,
+                        >(content));
+                    )+
+                    let _ = steps;
+                }
+            }
+        }
+
+        impl GatherDriverContents<DriverContentIntents> for GatherAllDriverContents {
+            fn gather<I: Pos>(
+                loan: <Self as ::nitori_driver::capability::Capability>::Object<'_, I>,
+                content: &mut $crate::send_strategy::DriverContent<DriverContentIntents>,
+            ) {
+                loan(content);
+            }
+        }
+
+        const _: fn() = $crate::v1::send::pending_driver::check_driver_content_parts::<
+            $q, List![$($($owner)+),+],
+        >;
+    };
 }

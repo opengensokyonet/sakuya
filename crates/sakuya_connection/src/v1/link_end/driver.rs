@@ -72,6 +72,41 @@ where
     T: Choices,
     P: ConnectionErrorsOf + LogicalPathKeys + PartStarts<T, P> + 'static,
 {
+    /// Selects the first path over the ended link in tree order.
+    pub fn from_paths<'a, 'p>(
+        link: LinkIdOf<T>,
+        paths: impl Iterator<
+            Item = (
+                &'p LinkIdOf<T>,
+                &'p KeyAddress<Root<T, P>, kind::LinkPath<T, P>>,
+            ),
+        >,
+        close_reason: &'a mut CloseReasonRecord<CloseCauseOf<T, P>>,
+        path_requests: RequestBox<'a, NodeRequest<Root<T, P>, Path<T, P>>>,
+    ) -> LinkEndScan<'a, T, P> {
+        let mut first = None;
+        let mut other_live = false;
+        for (over, address) in paths {
+            if over == &link {
+                first.get_or_insert_with(|| {
+                    child_key_step::<Root<T, P>, Path<T, P>, _>(address.route())
+                        .expect("a link path is below a logical path")
+                        .key
+                        .clone()
+                });
+            } else {
+                other_live = true;
+            }
+        }
+        LinkEndScan {
+            link,
+            first,
+            other_live,
+            close_reason,
+            path_requests,
+        }
+    }
+
     /// Writes a first close reason or queues the end of the first matching path.
     pub fn end_next(self, reason: &<T::Link as Link>::RecvError) -> LinkEndAction {
         let Some(path) = self.first else {
@@ -206,27 +241,14 @@ where
     while let Some(settle) = host.with(|mut view| {
         let (action, next) = view.needs().reborrow().skip().next(
             |list_pat![link, paths, close_reason, path_requests]| {
-                let mut first = None;
-                let mut other_live = false;
-                for (_, list_pat![_, over, address]) in paths.iter() {
-                    if over == &link {
-                        first.get_or_insert_with(|| {
-                            child_key_step::<Root<T, P>, Path<T, P>, _>(address.route())
-                                .expect("a link path is below a logical path")
-                                .key
-                                .clone()
-                        });
-                    } else {
-                        other_live = true;
-                    }
-                }
-                LinkEndScan::<T, P> {
+                LinkEndScan::<T, P>::from_paths(
                     link,
-                    first,
-                    other_live,
+                    paths
+                        .iter()
+                        .map(|(_, list_pat![_, over, address])| (over, address)),
                     close_reason,
                     path_requests,
-                }
+                )
                 .end_next(&reason)
             },
         );
@@ -305,29 +327,19 @@ macro_rules! __v1_bind_link_end {
                 reason: &<<$choices as $crate::clock::ConnectionChoices>::Link as ::sakuya_link::Link>::RecvError,
             ) -> bool {
                 use ::nitori_driver::{
-                    driver::{ScopedOperation, child_key_step}, nitori_hetero::list_pat,
+                    driver::ScopedOperation, nitori_hetero::list_pat,
                     structure::KeyAddress,
                 };
                 use $crate::v1::operations::{LinkEndAction, LinkEndScan};
                 type Root = $crate::kind::Connection<$choices, $parts>;
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
                 let action = self.lend::<ScanEndedLink, _>(
                     |list_pat![link, paths, close_reason, path_requests]| {
-                        let mut first = None;
-                        let mut other_live = false;
-                        for (_, list_pat![_, over, address]) in paths.iter() {
-                            if over == &link {
-                                first.get_or_insert_with(|| {
-                                    child_key_step::<Root, Path, _>(address.route())
-                                        .expect("a link path is below a logical path").key.clone()
-                                });
-                            } else {
-                                other_live = true;
-                            }
-                        }
-                        LinkEndScan::<$choices, $parts> {
-                            link, first, other_live, close_reason, path_requests,
-                        }.end_next(reason)
+                        LinkEndScan::<$choices, $parts>::from_paths(
+                            link,
+                            paths.iter().map(|(_, list_pat![_, over, address])| (over, address)),
+                            close_reason,
+                            path_requests,
+                        ).end_next(reason)
                     },
                 );
                 match action {

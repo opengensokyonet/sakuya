@@ -158,7 +158,12 @@ macro_rules! refresh_timers_from_peer {
     };
 }
 
-crate::__v1_bind_peer_recovery_timers! { @needs [T, P]; [refresh_timers_from_peer] () }
+// Match the point names in the formal part declaration.
+crate::__v1_bind_peer_recovery_timers! {
+    @needs [T, P];
+    points [[LossTimeChanged], [ProbeTimeoutInputsChanged], [CongestionDeadlineChanged]];
+    [refresh_timers_from_peer] ()
+}
 
 /// A time threshold still due on a recovery layer.
 pub struct LossTimeExpired<I>(PhantomData<fn() -> I>);
@@ -526,23 +531,45 @@ macro_rules! timeout_reaction {
     };
 }
 
-macro_rules! timeout_needs {
-    ([$($needs:tt)+]) => {
-        type TimeoutNeeds<T, P> = $($needs)+;
+macro_rules! timeout_branches {
+    (where [$($bounds:tt)+]; $($method:ident => [$($needs:tt)+];)+) => {
+        type TimeoutNeeds<T, P> = SequentialNeeds<List![$($($needs)+),+]>;
 
         timeout_reaction! {
-            [HandleLossExpiry, LossTimeExpired, LossExpiry]; [$($needs)+];
+            [HandleLossExpiry, LossTimeExpired, LossExpiry];
+            [SequentialNeeds<List![$($($needs)+),+]>];
             LossExpiry { at, peer } => (at, peer, None)
         }
         timeout_reaction! {
-            [HandleProbeExpiry, ProbeTimeoutExpired, ProbeExpiry]; [$($needs)+];
+            [HandleProbeExpiry, ProbeTimeoutExpired, ProbeExpiry];
+            [SequentialNeeds<List![$($($needs)+),+]>];
             ProbeExpiry { expiry, peer } => (expiry.at, peer, Some(expiry))
+        }
+
+        struct TimeoutSteps<'a, T, P, I: Pos>
+        where
+            $($bounds)+
+        {
+            steps: View<'a, TimeoutNeeds<T, P>, I>,
+        }
+
+        crate::__v1_receive_branches! {
+            @access [impl<T, P, I: Pos> TimeoutSteps<'_, T, P, I>
+                where $($bounds)+
+            ] [<I as Pos>::Inner] [];
+            $($method => [$($needs)+];)+
         }
     };
 }
 
-timeout_needs! { [SequentialNeeds<List![
-    List![
+timeout_branches! {
+    where [
+        T: Choices,
+        P: LogicalPathKeys + 'static,
+        RecoveryFactoryOf<T, P>:
+            LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+    ];
+    recovery_fields => [List![
         Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
         At<PacketNumbers, OwnKey<PathKey<P>>>,
         At<LinkPathRole<InstantOf<T>>, OwnKey<LinkIdOf<T>>>,
@@ -558,15 +585,15 @@ timeout_needs! { [SequentialNeeds<List![
         At<LinkClone<<T as ConnectionChoices>::Link>, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
         Ref<RecoveryThresholds>,
         Ref<PacketNumbers>,
-    ],
-    Fire<ProbeRequested<InstantOf<T>>>,
-    Mut<RecoveryRtt<RttOf<T, P>>>,
-    Fire<TimedPacketsLost<InstantOf<T>>>,
-    Fire<CongestionDeadlineChanged>,
-    Fire<CongestionChanged>,
-    Fire<PmtuDeadlineChanged>,
-    Fire<PmtuConcluded>,
-]>] }
+    ]];
+    probe_requested => [Fire<ProbeRequested<InstantOf<T>>>];
+    recovery_rtt => [Mut<RecoveryRtt<RttOf<T, P>>>];
+    packets_lost => [Fire<TimedPacketsLost<InstantOf<T>>>];
+    congestion_deadline_changed => [Fire<CongestionDeadlineChanged>];
+    congestion_changed => [Fire<CongestionChanged>];
+    pmtu_deadline_changed => [Fire<PmtuDeadlineChanged>];
+    pmtu_concluded => [Fire<PmtuConcluded>];
+}
 
 fn apply_declared_timeout<T, P, S, Ls, I>(
     steps: View<'_, TimeoutNeeds<T, P>, I>,
@@ -587,14 +614,12 @@ fn apply_declared_timeout<T, P, S, Ls, I>(
             LossState = Ls,
         >,
 {
-    let (
-        TimeoutOutcome {
-            batches,
-            probe,
-            pmtu_changed,
-        },
-        steps,
-    ) = steps.next(
+    let mut loan = TimeoutSteps::<T, P, I> { steps };
+    let TimeoutOutcome {
+        batches,
+        probe,
+        pmtu_changed,
+    } = loan.recovery_fields(
         |list_pat![
             factory,
             own_path,
@@ -648,33 +673,27 @@ fn apply_declared_timeout<T, P, S, Ls, I>(
             )
         },
     );
-    let mut rtt = if let Some(probe) = probe {
-        steps.next(|mut firing| firing.fire(probe)).1
-    } else {
-        steps.skip()
-    };
+    if let Some(probe) = probe {
+        loan.probe_requested(|mut firing| firing.fire(probe));
+    }
     for (_, batch) in &batches {
         if batch.persistent {
-            rtt.reborrow().next(|rtt| rtt.0.on_persistent_congestion());
+            loan.recovery_rtt(|rtt| rtt.0.on_persistent_congestion());
         }
     }
-    let loss = rtt.skip();
-    let congestion = if batches.iter().any(|(_, batch)| !batch.numbers.is_empty()) {
-        loss.next(|mut firing| {
+    if batches.iter().any(|(_, batch)| !batch.numbers.is_empty()) {
+        loan.packets_lost(|mut firing| {
             firing.fire(TimedLosses {
                 at,
                 batches: &batches,
             })
-        })
-        .1
-    } else {
-        loss.skip()
-    };
-    let ((), changed) = congestion.next(|mut firing| firing.fire(peer.max_udp_payload));
-    let ((), pmtu) = changed.next(|mut firing| firing.fire(()));
+        });
+    }
+    loan.congestion_deadline_changed(|mut firing| firing.fire(peer.max_udp_payload));
+    loan.congestion_changed(|mut firing| firing.fire(()));
     if pmtu_changed {
-        let ((), conclusion) = pmtu.next(|mut firing| firing.fire(()));
-        conclusion.next(|mut firing| firing.fire(()));
+        loan.pmtu_deadline_changed(|mut firing| firing.fire(()));
+        loan.pmtu_concluded(|mut firing| firing.fire(()));
     }
 }
 
@@ -684,10 +703,19 @@ fn apply_declared_timeout<T, P, S, Ls, I>(
 macro_rules! __v1_bind_peer_recovery_timers {
     ($vis:vis $q:ty, $choices:ty, $parts:ty, $plan:ident $(,)?) => {
         $crate::__v1_bind_peer_recovery_timers! { @needs [Choices, Protocol];
+            points [
+                [$crate::v1::operations::LossTimeChanged],
+                [$crate::v1::recovery::projection::ProbeTimeoutInputsChanged],
+                [$crate::v1::recovery::projection::CongestionDeadlineChanged],
+            ];
             [$crate::__v1_bind_peer_recovery_timers] (@bind $vis $q, $choices, $parts, $plan;)
         }
     };
-    (@needs [$choices:ident, $parts:ident]; [$($emit:tt)+] ($($args:tt)*)) => {
+    (
+        @needs [$choices:ident, $parts:ident];
+        points [[$($loss:tt)+], [$($pto:tt)+], [$($pacing:tt)+] $(,)?];
+        [$($emit:tt)+] ($($args:tt)*)
+    ) => {
         $($emit)+! {
             $($args)*
             [SequentialNeeds<List![
@@ -696,9 +724,9 @@ macro_rules! __v1_bind_peer_recovery_timers {
                     EachChild<PacketNumbers, LinkPathRole<InstantOf<$choices>>,
                         EachChild<LinkPathRole<InstantOf<$choices>>, RecoveryLossDetection<$choices, $parts>,
                             SequentialNeeds<List![
-                                Fire<LossTimeChanged>,
-                                Fire<ProbeTimeoutInputsChanged>,
-                                Fire<CongestionDeadlineChanged>,
+                                Fire<$($loss)+>,
+                                Fire<$($pto)+>,
+                                Fire<$($pacing)+>,
                             ]>,
                         >,
                     >,
@@ -710,29 +738,29 @@ macro_rules! __v1_bind_peer_recovery_timers {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
             reactions [V1Owner: [
                 Recovery: [
-                    LossTimeChanged =>
+                    $crate::v1::operations::LossTimeChanged =>
                         $crate::v1::operations::RefreshLossTimer<Choices, Protocol, Q>,
-                    ProbeTimeoutInputsChanged =>
+                    $crate::v1::recovery::projection::ProbeTimeoutInputsChanged =>
                         $crate::v1::recovery::projection::RefreshProbeTimeout<Choices, Protocol, Q, Transport>,
-                    CongestionDeadlineChanged =>
+                    $crate::v1::recovery::projection::CongestionDeadlineChanged =>
                         $crate::v1::recovery::projection::RefreshCongestionTimer<Choices, Protocol,
-                        CongestionDeadlineChanged, Q>,
+                        $crate::v1::recovery::projection::CongestionDeadlineChanged, Q>,
                 ],
             ]];
             checks [
                 const _: fn() = ::nitori_driver::driver::check_reactions::<
-                    Q, Recovery, LossTimeChanged,
+                    Q, Recovery, $crate::v1::operations::LossTimeChanged,
                     List![$crate::v1::operations::RefreshLossTimer<Choices, Protocol, Q>],
                 >;
                 const _: fn() = ::nitori_driver::driver::check_reactions::<
-                    Q, Recovery, ProbeTimeoutInputsChanged,
+                    Q, Recovery, $crate::v1::recovery::projection::ProbeTimeoutInputsChanged,
                     List![$crate::v1::recovery::projection::RefreshProbeTimeout<Choices, Protocol, Q, Transport>],
                 >;
                 const _: fn() = ::nitori_driver::driver::check_reactions::<
-                    Q, Recovery, CongestionDeadlineChanged,
+                    Q, Recovery, $crate::v1::recovery::projection::CongestionDeadlineChanged,
                     List![
                         $crate::v1::recovery::projection::RefreshCongestionTimer<Choices, Protocol,
-                        CongestionDeadlineChanged, Q>,
+                        $crate::v1::recovery::projection::CongestionDeadlineChanged, Q>,
                     ],
                 >;
             ];

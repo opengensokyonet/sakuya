@@ -68,6 +68,3 @@ use sakuya_wire_v1::{
         },
     },
 };
-
-#[path = "native_composition.rs"]
-mod native_composition;

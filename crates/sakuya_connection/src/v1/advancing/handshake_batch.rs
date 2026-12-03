@@ -6,7 +6,8 @@ use nitori_driver::{
     capability::{Capability, CompositionContributions, Contribute, ContributionsOf, EachRun},
     export_needs,
     need::{
-        Clock, Fire, Members, Mut, Need, OwnKey, Pos, Ref, Requests, SequentialNeeds, Under, View,
+        Cap, Clock, Fire, Members, Mut, Need, OwnKey, Pos, Ref, Requests, SequentialNeeds, Under,
+        View,
     },
     nitori_hetero::{List, list_pat},
     request::NodeRequest,
@@ -41,6 +42,7 @@ use crate::{
             PeerOf,
         },
         crypto::{CryptoReceiver, send::CryptoSender},
+        driver_declarations::Contributed,
         events::ConnectionEventSink,
         keys::{HandshakeKeys, OneRttKeys, PacketProtectionBackend},
         parameters::{
@@ -71,115 +73,129 @@ pub struct HandshakeBatch<T, P, Q, Own, Early, Tokens, Writers, Resumers>(
     PhantomData<fn() -> (T, P, Q, Own, Early, Tokens, Writers, Resumers)>,
 );
 
-#[export_needs(export)]
-impl<T, P, Q, Own, Early, Tokens, Writers, Resumers> Capability
-    for HandshakeBatch<T, P, Q, Own, Early, Tokens, Writers, Resumers>
-where
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys
-        + ConnectionErrorsOf
-        + PartStarts<T, P>
-        + ParametersOf<TransportParameterSpace>
-        + 'static,
-    T::Crypto: 'static,
-    TransportParameterSlots<P>: 'static,
-    Q: 'static,
-    Own: 'static,
-    Early: 'static,
-    Tokens: 'static,
-    Writers: Need,
-    Resumers: Need,
-{
-    type Needs = SequentialNeeds<
-        List![
-            SequentialNeeds<
-                List![
-                    Mut<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
-                    Mut<CryptoSender<CryptoSendBufferOf<T>>>,
-                    Fire<CryptoOutputChanged>,
-                ],
-            >,
-            SequentialNeeds<
-                List![
-                    List![
-                        Ref<FirstLocalConnectionId>,
-                        Ref<InitialDestinationConnectionIds>,
-                        Mut<LocalTransportParameters<Part>>
-                    ],
-                    List![
-                        Ref<PeerHandshakeConnectionId>,
-                        Ref<InitialDestinationConnectionIds>
-                    ],
-                    List![
-                        Mut<PeerTransportParameters<TransportParameterSlots<P>>>,
-                        Mut<RecoveryPeerLimits>
-                    ],
-                    List![
-                        Mut<ConnectionEventSink<EventsOf<T, P>>>,
-                        Clock<<T as ConnectionChoices>::Clock>
-                    ],
-                    Writers,
-                    Resumers,
-                    Fire<LocalTransportParametersSent>,
-                    Fire<PeerTransportParametersKnown>,
-                ],
-            >,
-            SequentialNeeds<
-                List![
-                    List![
-                        Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
-                        Mut<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
-                        Mut<ConnectionEventSink<EventsOf<T, P>>>,
-                        Clock<<T as ConnectionChoices>::Clock>,
-                    ],
-                    List![
-                        Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
-                        Mut<Early>,
-                        Mut<ConnectionEventSink<EventsOf<T, P>>>,
-                        Clock<<T as ConnectionChoices>::Clock>,
-                    ],
-                    List![
-                        Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
-                        Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
-                        Mut<ConnectionEventSink<EventsOf<T, P>>>,
-                        Clock<<T as ConnectionChoices>::Clock>,
-                    ],
-                    List![
-                        Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
-                        Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
-                        Mut<Early>,
-                    ],
-                    Fire<KeysInstalled<Handshake>>,
-                    Fire<KeysInstalled<ZeroRtt>>,
-                    Fire<KeysInstalled<OneRtt>>,
-                    Fire<KeysDiscarded<ZeroRtt>>,
-                    Fire<SendKeysChanged>,
-                    Fire<ZeroRttRejected>,
-                ],
-            >,
-            SequentialNeeds<
-                List![
-                    Mut<ConnectionHandleStateOf<T, P>>,
-                    List![Mut<ConnectionExporter<ExporterOf<T>>>, Mut<ConnectionHandleStateOf<T, P>>],
-                    Mut<HandshakeConfirmation>,
-                    Mut<Own>,
-                    Mut<Tokens>,
-                    Under<HandshakeConfirmation, List![Ref<LinkPathRole<InstantOf<T>>>, OwnKey<LinkIdOf<T>>]>,
-                    Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
-                    Mut<CloseReasonRecord<CloseCauseOf<T, P>>>,
-                    Fire<HandshakeConfirmed>,
-                    Fire<HandshakeDonePendingChanged>,
-                    Fire<NewTokenPendingChanged>,
-                    Fire<CloseReasonWritten>,
-                ],
-            >,
-        ],
-    >;
-    type Object<'a, I: Pos> = HandshakeBatchLoan<'a, Self, I>;
+// Declare the loan order and its accessors together so the notification
+// methods identify their reaction by name.
+macro_rules! handshake_branches {
+    ($($name:ident => [$($needs:tt)+];)+) => {
+        #[export_needs(export)]
+        impl<T, P, Q, Own, Early, Tokens, Writers, Resumers> Capability
+            for HandshakeBatch<T, P, Q, Own, Early, Tokens, Writers, Resumers>
+        where
+            T: Choices<Clock: 'static>,
+            P: LogicalPathKeys
+                + ConnectionErrorsOf
+                + PartStarts<T, P>
+                + ParametersOf<TransportParameterSpace>
+                + 'static,
+            T::Crypto: 'static,
+            TransportParameterSlots<P>: 'static,
+            Q: 'static,
+            Own: 'static,
+            Early: 'static,
+            Tokens: 'static,
+            Writers: Need,
+            Resumers: Need,
+        {
+            type Needs = SequentialNeeds<List![$($($needs)+),+]>;
+            type Object<'a, I: Pos> = HandshakeBatchLoan<'a, Self, I>;
 
-    fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
-        HandshakeBatchLoan { steps }
-    }
+            fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
+                HandshakeBatchLoan { steps }
+            }
+        }
+
+
+        crate::__v1_receive_branches! {
+            @access [
+                impl<T, P, Q, Own, Early, Tokens, Writers, Resumers, I: Pos>
+                    HandshakeBatchLoan<'_, HandshakeBatch<T, P, Q, Own, Early, Tokens, Writers, Resumers>, I>
+                where
+                T: Choices<Clock: 'static>,
+                P: LogicalPathKeys
+                    + ConnectionErrorsOf
+                    + PartStarts<T, P>
+                    + ParametersOf<TransportParameterSpace>
+                    + 'static,
+                T::Crypto: 'static,
+                TransportParameterSlots<P>: 'static,
+                Q: 'static,
+                Own: 'static,
+                Early: 'static,
+                Tokens: 'static,
+                Writers: Need,
+                Resumers: Need,
+            ] [<I as Pos>::Inner] [];
+            $($name => [$($needs)+];)+
+        }
+    };
+}
+
+handshake_branches! {
+    crypto_input => [Mut<CryptoReceiver<CryptoReceiveBufferOf<T>>>];
+    crypto_output => [Mut<CryptoSender<CryptoSendBufferOf<T>>>];
+    crypto_output_changed => [Fire<CryptoOutputChanged>];
+    local_parameters => [List![
+        Ref<FirstLocalConnectionId>,
+        Ref<InitialDestinationConnectionIds>,
+        Mut<LocalTransportParameters<Part>>
+    ]];
+    peer_ids => [List![
+        Ref<PeerHandshakeConnectionId>,
+        Ref<InitialDestinationConnectionIds>
+    ]];
+    peer_parameters => [List![
+        Mut<PeerTransportParameters<TransportParameterSlots<P>>>,
+        Mut<RecoveryPeerLimits>
+    ]];
+    events => [List![
+        Mut<ConnectionEventSink<EventsOf<T, P>>>,
+        Clock<<T as ConnectionChoices>::Clock>
+    ]];
+    parameter_writers => [Cap<Contributed<Writers>>];
+    parameter_resumers => [Cap<Contributed<Resumers>>];
+    local_parameters_sent => [Fire<LocalTransportParametersSent>];
+    peer_parameters_known => [Fire<PeerTransportParametersKnown>];
+    handshake_keys => [List![
+        Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
+        Mut<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+        Mut<ConnectionEventSink<EventsOf<T, P>>>,
+        Clock<<T as ConnectionChoices>::Clock>,
+    ]];
+    early_keys => [List![
+        Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
+        Mut<Early>,
+        Mut<ConnectionEventSink<EventsOf<T, P>>>,
+        Clock<<T as ConnectionChoices>::Clock>,
+    ]];
+    application_keys => [List![
+        Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
+        Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+        Mut<ConnectionEventSink<EventsOf<T, P>>>,
+        Clock<<T as ConnectionChoices>::Clock>,
+    ]];
+    client_keys => [List![
+        Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
+        Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+        Mut<Early>,
+    ]];
+    handshake_keys_installed => [Fire<KeysInstalled<Handshake>>];
+    early_keys_installed => [Fire<KeysInstalled<ZeroRtt>>];
+    application_keys_installed => [Fire<KeysInstalled<OneRtt>>];
+    early_keys_discarded => [Fire<KeysDiscarded<ZeroRtt>>];
+    send_keys_changed => [Fire<SendKeysChanged>];
+    early_rejected => [Fire<ZeroRttRejected>];
+    handle => [Mut<ConnectionHandleStateOf<T, P>>];
+    completion => [List![Mut<ConnectionExporter<ExporterOf<T>>>, Mut<ConnectionHandleStateOf<T, P>>]];
+    confirmation => [Mut<HandshakeConfirmation>];
+    side_state => [Mut<Own>];
+    new_tokens => [Mut<Tokens>];
+    active_links => [Under<HandshakeConfirmation, List![Ref<LinkPathRole<InstantOf<T>>>, OwnKey<LinkIdOf<T>>]>];
+    requests => [Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>];
+    close_record => [Mut<CloseReasonRecord<CloseCauseOf<T, P>>>];
+    confirmed => [Fire<HandshakeConfirmed>];
+    handshake_done => [Fire<HandshakeDonePendingChanged>];
+    new_token => [Fire<NewTokenPendingChanged>];
+    close_written => [Fire<CloseReasonWritten>];
 }
 
 /// The view of a handshake batch, retaining the generated borrow position.
@@ -188,31 +204,23 @@ pub struct HandshakeBatchLoan<'a, C: Capability, I: Pos> {
     steps: View<'a, C::Needs, I>,
 }
 
-// Select a short borrow from the indicated group. Reborrow from the start
-// each time because TLS may interleave crypto, parameter, and key operations.
-macro_rules! branch {
-    ($this:ident, [$($group:ident)*] [$($step:ident)*], $consume:expr) => {
-        $this.steps.reborrow()$(.$group())*.next(|group| group$(.$step())*.next($consume).0).0
-    };
-}
-
 macro_rules! field_method {
-    ($name:ident, $view:ty, $group:tt $step:tt) => {
+    ($name:ident, $view:ty, $branch:ident) => {
         fn $name<R>(&mut self, visit: impl FnOnce($view) -> R) -> R {
-            branch!(self, $group $step, visit)
+            self.$branch(visit)
         }
     };
-    ($name:ident, $view:ty, $group:tt $step:tt, $fields:ident { $($field:ident),+ }) => {
+    ($name:ident, $view:ty, $branch:ident, $fields:ident { $($field:ident),+ }) => {
         fn $name<R>(&mut self, visit: impl FnOnce($view) -> R) -> R {
-            branch!(self, $group $step, |list_pat![$($field),+]| visit($fields { $($field),+ }))
+            self.$branch(|list_pat![$($field),+]| visit($fields { $($field),+ }))
         }
     };
 }
 
 macro_rules! fire_method {
-    ($name:ident, $group:tt $step:tt) => {
+    ($name:ident, $branch:ident) => {
         fn $name(&mut self) {
-            branch!(self, $group $step, |mut firing| firing.fire(()));
+            self.$branch(|mut firing| firing.fire(()));
         }
     };
 }
@@ -241,83 +249,139 @@ where
     Resumers: Need,
     I: Pos,
 {
-    field_method!(with_crypto_input, &mut CryptoReceiver<CryptoReceiveBufferOf<T>>, [] []);
+    field_method!(
+        with_crypto_input,
+        &mut CryptoReceiver<CryptoReceiveBufferOf<T>>,
+        crypto_input
+    );
     field_method!(
         with_crypto_output,
         &mut CryptoSender<CryptoSendBufferOf<T>>,
-        [][skip]
+        crypto_output
     );
-    fire_method!(notify_crypto_output, [] [skip skip]);
+    fire_method!(notify_crypto_output, crypto_output_changed);
 
-    field_method!(with_local_parameters, LocalParametersFields<'_>, [skip] [],
-        LocalParametersFields { first, destination, parameters });
+    field_method!(
+        with_local_parameters,
+        LocalParametersFields<'_>,
+        local_parameters,
+        LocalParametersFields {
+            first,
+            destination,
+            parameters
+        }
+    );
     field_method!(
         with_peer_ids,
         PeerIdFields<'_>,
-        [skip][skip],
+        peer_ids,
         PeerIdFields { chosen, initial }
     );
-    field_method!(with_peer_parameters, PeerParametersFields<'_, P>, [skip] [skip skip],
-        PeerParametersFields { parameters, limits });
-    field_method!(with_events, HandshakeEventFields<'_, T, P>, [skip] [skip skip skip],
-        HandshakeEventFields { events, clock });
-    fire_method!(notify_peer_parameters, [skip] [skip skip skip skip skip skip skip]);
+    field_method!(
+        with_peer_parameters,
+        PeerParametersFields<'_, P>,
+        peer_parameters,
+        PeerParametersFields { parameters, limits }
+    );
+    field_method!(
+        with_events,
+        HandshakeEventFields<'_, T, P>,
+        events,
+        HandshakeEventFields { events, clock }
+    );
+    fire_method!(notify_peer_parameters, peer_parameters_known);
 
-    field_method!(with_handshake_keys, HandshakeKeyFields<'_, T, P>, [skip skip] [],
-        HandshakeKeyFields { backend, keys, events, clock });
-    field_method!(with_early_keys, EarlyKeyFields<'_, T, P>, [skip skip] [skip],
-        EarlyKeyFields { backend, keys, events, clock });
-    field_method!(with_application_keys, ApplicationKeyFields<'_, T, P>, [skip skip] [skip skip],
-        ApplicationKeyFields { backend, keys, events, clock });
-    field_method!(with_client_keys, ClientKeyFields<'_, T>, [skip skip] [skip skip skip],
-        ClientKeyFields { backend, keys, early });
-    fire_method!(notify_handshake_keys, [skip skip] [skip skip skip skip]);
-    fire_method!(notify_early_keys, [skip skip] [skip skip skip skip skip]);
-    fire_method!(notify_application_keys, [skip skip] [skip skip skip skip skip skip]);
-    fire_method!(notify_early_keys_discarded, [skip skip] [skip skip skip skip skip skip skip]);
-    fire_method!(notify_send_keys, [skip skip] [skip skip skip skip skip skip skip skip]);
-    fire_method!(notify_early_rejected, [skip skip] [skip skip skip skip skip skip skip skip skip]);
+    field_method!(
+        with_handshake_keys,
+        HandshakeKeyFields<'_, T, P>,
+        handshake_keys,
+        HandshakeKeyFields {
+            backend,
+            keys,
+            events,
+            clock
+        }
+    );
+    field_method!(
+        with_early_keys,
+        EarlyKeyFields<'_, T, P>,
+        early_keys,
+        EarlyKeyFields {
+            backend,
+            keys,
+            events,
+            clock
+        }
+    );
+    field_method!(
+        with_application_keys,
+        ApplicationKeyFields<'_, T, P>,
+        application_keys,
+        ApplicationKeyFields {
+            backend,
+            keys,
+            events,
+            clock
+        }
+    );
+    field_method!(
+        with_client_keys,
+        ClientKeyFields<'_, T>,
+        client_keys,
+        ClientKeyFields {
+            backend,
+            keys,
+            early
+        }
+    );
+    fire_method!(notify_handshake_keys, handshake_keys_installed);
+    fire_method!(notify_early_keys, early_keys_installed);
+    fire_method!(notify_application_keys, application_keys_installed);
+    fire_method!(notify_early_keys_discarded, early_keys_discarded);
+    fire_method!(notify_send_keys, send_keys_changed);
+    fire_method!(notify_early_rejected, early_rejected);
 
-    field_method!(with_handle, &mut ConnectionHandleStateOf<T, P>, [skip skip skip] []);
-    field_method!(with_completion, HandshakeCompletionFields<'_, T, P>, [skip skip skip] [skip],
-        HandshakeCompletionFields { exporter, handle });
-    field_method!(with_confirmation, &mut HandshakeConfirmation, [skip skip skip] [skip skip]);
-    field_method!(with_side_state, &mut Own, [skip skip skip] [skip skip skip]);
-    field_method!(with_new_tokens, &mut Tokens, [skip skip skip] [skip skip skip skip]);
+    field_method!(with_handle, &mut ConnectionHandleStateOf<T, P>, handle);
+    field_method!(
+        with_completion,
+        HandshakeCompletionFields<'_, T, P>,
+        completion,
+        HandshakeCompletionFields { exporter, handle }
+    );
+    field_method!(with_confirmation, &mut HandshakeConfirmation, confirmation);
+    field_method!(with_side_state, &mut Own, side_state);
+    field_method!(with_new_tokens, &mut Tokens, new_tokens);
+
     fn active_peer(&mut self) -> Option<PeerOf<T>> {
-        branch!(self, [skip skip skip] [skip skip skip skip skip], |paths| {
+        self.active_links(|paths| {
             paths.iter().find_map(|(_, list_pat![role, link])| {
                 (**role == LinkPathRole::Active).then(|| link.peer.clone())
             })
         })
     }
-    field_method!(with_requests, HandshakeRequests<'_, T, P>, [skip skip skip]
-        [skip skip skip skip skip skip]);
-    field_method!(with_close_record, &mut CloseReasonRecord<CloseCauseOf<T, P>>, [skip skip skip]
-        [skip skip skip skip skip skip skip]);
-    fire_method!(notify_confirmed, [skip skip skip] [skip skip skip skip skip skip skip skip]);
-    fire_method!(notify_handshake_done, [skip skip skip] [skip skip skip skip skip skip skip skip skip]);
-    fire_method!(notify_new_token, [skip skip skip] [skip skip skip skip skip skip skip skip skip skip]);
-    fire_method!(notify_close_written, [skip skip skip]
-        [skip skip skip skip skip skip skip skip skip skip skip]);
-}
 
-// A `View` projection does not identify its position, so name the
-// parameter branch's position when calling the contribution runner.
-macro_rules! branch_position {
-    ($pos:ty;) => { <$pos as Pos>::Head };
-    ($pos:ty; skip $($rest:ident)*) => {
-        branch_position!(<$pos as Pos>::Tail; $($rest)*)
-    };
+    field_method!(with_requests, HandshakeRequests<'_, T, P>, requests);
+    field_method!(
+        with_close_record,
+        &mut CloseReasonRecord<CloseCauseOf<T, P>>,
+        close_record
+    );
+    fire_method!(notify_confirmed, confirmed);
+    fire_method!(notify_handshake_done, handshake_done);
+    fire_method!(notify_new_token, new_token);
+    fire_method!(notify_close_written, close_written);
 }
-
-type ParameterPositions<I> = <branch_position!(<I as Pos>::Inner; skip) as Pos>::Inner;
 
 impl<T, P, Q, Own, Early, Tokens, Writers, Resumers, I> ParameterInputs<P>
     for HandshakeBatchLoan<'_, HandshakeBatch<T, P, Q, Own, Early, Tokens, Writers, Resumers>, I>
 where
     T: Choices<Clock: 'static, Crypto: 'static>,
-    P: LogicalPathKeys + ConnectionErrorsOf + PartStarts<T, P> + ParameterParts + 'static,
+    P: LogicalPathKeys
+        + ConnectionErrorsOf
+        + PartStarts<T, P>
+        + ParametersOf<TransportParameterSpace>
+        + ParameterParts
+        + 'static,
     TransportParameterSlots<P>: 'static,
     Q: CompositionContributions<LocalParameterWriters> + 'static,
     ContributionsOf<Q, LocalParameterWriters>: ParameterWriterCoverage<P>,
@@ -332,10 +396,8 @@ where
 {
     fn write_parameters(&mut self) -> WrittenParameters<P> {
         let (slots, published) = WritingParameters::<P>::with_declared_writers::<Q>(|writing| {
-            branch!(self, [skip] [skip skip skip skip], |fields| {
-                WritePartParameters::<Part>::each_run::<
-                    branch_position!(ParameterPositions<I>; skip skip skip skip),
-                >(fields, writing);
+            self.parameter_writers(|loan| {
+                loan.each::<LocalParameterWriters, WritePartParameters<Part>, _>(writing);
             });
         });
         WrittenParameters {
@@ -344,7 +406,7 @@ where
         }
     }
 
-    fire_method!(notify_local_parameters, [skip] [skip skip skip skip skip skip]);
+    fire_method!(notify_local_parameters, local_parameters_sent);
 }
 
 impl<T, P, Q, Own, Early, Tokens, Writers, Resumers, I> ResumptionInputs
@@ -368,10 +430,8 @@ where
     I: Pos,
 {
     fn resume_parameters(&mut self, resuming: &mut ResumingParameters<'_>) {
-        branch!(self, [skip] [skip skip skip skip skip], |fields| {
-            ResumePartParameters::<Part, ResumedParametersPolicyOf<T>>::each_run::<
-                branch_position!(ParameterPositions<I>; skip skip skip skip skip),
-            >(fields, resuming);
+        self.parameter_resumers(|loan| {
+            loan.each::<LocalParameterResumers, ResumePartParameters<Part, ResumedParametersPolicyOf<T>>, _>(resuming);
         });
     }
 }

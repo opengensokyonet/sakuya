@@ -15,6 +15,9 @@ mod fixtures;
 
 include!("handshake/fixture_imports.rs");
 
+#[path = "handshake/native_composition.rs"]
+mod native_composition;
+
 handshake_args!();
 
 #[derive(nitori_driver::id::Numbered)]

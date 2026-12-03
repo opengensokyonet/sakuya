@@ -132,7 +132,7 @@ where
             ],
             List![Ref<ConnectionMigrationOf<T>>, Ref<RecoveryThresholds>, Clock<<T as ConnectionChoices>::Clock>],
             EachChild<KeyPhaseNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
-                OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>, Fire<LinkPathRoleChanged>,
+                Mut<LinkPathRole<InstantOf<T>>>, Fire<LinkPathRoleChanged>,
             ]>>,
             Fire<PathValidationConcluded>,
             Fire<PathChallengePendingChanged>,
@@ -281,7 +281,7 @@ where
                 Clock<nitori_driver::call::ClockOf<Q>>,
             ],
             EachChild<KeyPhaseNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
-                OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>, Fire<LinkPathRoleChanged>,
+                Mut<LinkPathRole<InstantOf<T>>>, Fire<LinkPathRoleChanged>,
             ]>>,
         ],
     >;
@@ -378,13 +378,7 @@ fn fallback_target<T: Choices<Clock: 'static>>(
 type HoldFallback<T> = EachChild<
     KeyPhaseNumbers,
     LinkPathRole<InstantOf<T>>,
-    SequentialNeeds<
-        List![
-            OwnKey<LinkIdOf<T>>,
-            Mut<LinkPathRole<InstantOf<T>>>,
-            Fire<LinkPathRoleChanged>,
-        ],
-    >,
+    SequentialNeeds<List![Mut<LinkPathRole<InstantOf<T>>>, Fire<LinkPathRoleChanged>,]>,
 >;
 
 fn hold_validation_fallback<T: Choices, I: Pos>(
@@ -392,13 +386,15 @@ fn hold_validation_fallback<T: Choices, I: Pos>(
     fallback: &LinkIdOf<T>,
     until: InstantOf<T>,
 ) {
-    links.for_each_mut(|_, child| {
-        let (key, next) = child.next(|key| key);
-        if &key == fallback {
-            let (changed, next) = next.next(|role| hold_fallback(role, until).is_some());
-            if changed {
-                next.next(|mut firing| firing.fire(()));
-            }
+    // EachChild targets LinkPaths, whose storage key is the link identifier.
+    // The generic reaction position exposes that key as ScopeSource::Key.
+    let key = (fallback as &dyn core::any::Any)
+        .downcast_ref()
+        .expect("the link-path scope uses link identifiers");
+    let _ = links.with_key(key, |child| {
+        let (changed, next) = child.next(|role| hold_fallback(role, until).is_some());
+        if changed {
+            next.next(|mut firing| firing.fire(()));
         }
     });
 }
@@ -488,7 +484,7 @@ macro_rules! __v1_bind_path_validation {
                 ],
                 List![Ref<ConnectionMigrationOf<Choices>>, Ref<RecoveryThresholds>, Clock<ClockOf<Q>>],
                 EachChild<KeyPhaseNumbers, LinkPathRole<InstantOf<Choices>>, SequentialNeeds<List![
-                    OwnKey<LinkIdOf<Choices>>, Mut<LinkPathRole<InstantOf<Choices>>>, Fire<LinkPathRoleChanged>,
+                    Mut<LinkPathRole<InstantOf<Choices>>>, Fire<LinkPathRoleChanged>,
                 ]>>,
                 Fire<$crate::v1::component_events::PathValidationConcluded>,
                 Fire<$crate::v1::component_events::PathChallengePendingChanged>,

@@ -45,47 +45,58 @@ use crate::{
 #[doc(hidden)]
 pub struct CloseConnection<T, P>(PhantomData<fn() -> (T, P)>);
 
-#[nitori_driver::export_needs(export)]
-impl<T, P> Capability for CloseConnection<T, P>
-where
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
-{
-    type Needs = At<
-        HandshakeConfirmation,
-        SequentialNeeds<
+// Declare the effects and their branch names in the same order.
+macro_rules! close_branches {
+    ($($branch:ident => [$($needs:tt)+];)+) => {
+        #[nitori_driver::export_needs(export)]
+        impl<T, P> Capability for CloseConnection<T, P>
+        where
+            T: Choices<Clock: 'static>,
+            P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+        {
+            type Needs = At<HandshakeConfirmation, SequentialNeeds<List![$($($needs)+),+]>>;
+            type Object<'a, I: Pos> = impl CloseDisposition<T, P>;
+
+            fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
+                CloseLoan::<T, P, I> { steps }
+            }
+        }
+
+        crate::__v1_receive_branches! {
+            @access [
+                impl<T, P, I: Pos> CloseLoan<'_, T, P, I>
+                where
+                T: Choices<Clock: 'static>,
+                P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+            ] [<<I as Pos>::Inner as Pos>::Inner] [];
+            $($branch => [$($needs)+];)+
+        }
+    };
+}
+
+close_branches! {
+    reason => [Mut<CloseReasonRecord<CloseCauseOf<T, P>>>];
+    close_reason_written => [Fire<CloseReasonWritten>];
+    close_disposition => [List![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>, Ref<DatagramAcceptance>]];
+    deadline => [List![
+        Ref<IdleTimeout<InstantOf<T>>>,
+        Ref<RecoveryPeerLimits>,
+        Ref<RecoveryThresholds>,
+        Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+        Clock<<T as ConnectionChoices>::Clock>,
+    ]];
+    paths => [EachChild<HandshakeConfirmation, PacketNumbers, SequentialNeeds<List![
+        OwnKey<PathKey<P>>,
+        EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
+            List![OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>],
+            Fire<LinkPathRoleChanged>,
             List![
-                Mut<CloseReasonRecord<CloseCauseOf<T, P>>>,
-                Fire<CloseReasonWritten>,
-                List![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>, Ref<DatagramAcceptance>],
-                List![
-                    Ref<IdleTimeout<InstantOf<T>>>,
-                    Ref<RecoveryPeerLimits>,
-                    Ref<RecoveryThresholds>,
-                    Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
-                    Clock<<T as ConnectionChoices>::Clock>,
-                ],
-                EachChild<HandshakeConfirmation, PacketNumbers, SequentialNeeds<List![
-                    OwnKey<PathKey<P>>,
-                    EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
-                        List![OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>],
-                        Fire<LinkPathRoleChanged>,
-                        List![
-                            Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
-                            Requests<NodeRequest<kind::Connection<T, P>, kind::LinkPath<T, P>>>,
-                        ],
-                    ]>>,
-                ]>>,
-                Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
+                Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
+                Requests<NodeRequest<kind::Connection<T, P>, kind::LinkPath<T, P>>>,
             ],
-        >,
-    >;
-
-    type Object<'a, I: Pos> = impl CloseDisposition<T, P>;
-
-    fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
-        CloseLoan::<T, P, I> { steps }
-    }
+        ]>>,
+    ]>>];
+    root_requests => [Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>];
 }
 
 struct CloseLoan<'a, T: Choices<Clock: 'static>, P, I: Pos>
@@ -101,27 +112,17 @@ where
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
 {
     fn write_reason(&mut self, reason: CloseReason<CloseCauseOf<T, P>>) -> bool {
-        self.steps
-            .reborrow()
-            .next(|record| record.record(reason).is_some())
-            .0
+        self.reason(|record| record.record(reason).is_some())
     }
 
     fn notify_close(&mut self) {
-        self.steps
-            .reborrow()
-            .skip()
-            .next(|mut firing| firing.fire(()));
+        self.close_reason_written(|mut firing| firing.fire(()));
     }
 
     fn begin_closing(&mut self) {
-        let disposition = self
-            .steps
-            .reborrow()
-            .skip()
-            .skip()
-            .next(|list_pat![record, acceptance]| disposition::<T, P>(record, *acceptance))
-            .0;
+        let disposition = self.close_disposition(|list_pat![record, acceptance]| {
+            disposition::<T, P>(record, *acceptance)
+        });
         self.apply_close_period(
             disposition.expect("the connection remains live through the close batch"),
         );
@@ -132,19 +133,12 @@ where
     }
 
     fn end_connection(&mut self) {
-        self.steps
-            .reborrow()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .next(|requests| {
-                requests.push(NodeRequest::new(
-                    KeyAddress::here(),
-                    ConnectionRequest::EndConnection,
-                ));
-            });
+        self.root_requests(|requests| {
+            requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::EndConnection,
+            ));
+        });
     }
 }
 
@@ -158,18 +152,16 @@ where
             self.end_connection();
             return;
         };
-        let (end, steps) = self.steps.reborrow().skip().skip().skip().next(
-            |list_pat![idle, peer, thresholds, rtts, clock]| {
-                close_deadline::<T>(
-                    idle,
-                    peer,
-                    thresholds,
-                    rtts.iter().map(|(_, rtt)| close_rtt_estimate(rtt)),
-                    clock,
-                )
-            },
-        );
-        let (keep, steps) = steps.next(|mut paths| {
+        let end = self.deadline(|list_pat![idle, peer, thresholds, rtts, clock]| {
+            close_deadline::<T>(
+                idle,
+                peer,
+                thresholds,
+                rtts.iter().map(|(_, rtt)| close_rtt_estimate(rtt)),
+                clock,
+            )
+        });
+        let keep = self.paths(|mut paths| {
             let mut keep = false;
             paths.for_each_mut(|_, steps| {
                 let (path, steps) = steps.next(|key| key);
@@ -210,7 +202,7 @@ where
             });
             keep
         });
-        steps.next(|requests| {
+        self.root_requests(|requests| {
             requests.push(NodeRequest::new(
                 KeyAddress::here(),
                 if keep {

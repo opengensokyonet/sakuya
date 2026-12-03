@@ -2,6 +2,8 @@
 
 use core::time::Duration;
 
+use nitori_driver::need::{BranchSource, Fire, Members, Mut, Pos, Ref, Sequential, Under};
+use nitori_hetero::{List, list_pat};
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind,
     pto::probe_timeout,
@@ -16,14 +18,18 @@ use crate::{
     v1::{
         Choices, EventsOf,
         aead_usage::{AeadLimitReachedError, AeadUsage},
+        close::roles_driver::close_rtt_estimate,
         common_choices::CommonSide,
         confirmation::HandshakeConfirmation,
         events::{ConnectionEventSink, ConnectionEvents, EventInitiator, KeyChange},
         key_phase::KeyPhaseNumbers,
         key_update::update_now,
-        keys::{OneRttKeys, timer::longest_pto},
+        keys::{
+            OneRttKeys,
+            timer::{OneRttGenerationChanged, longest_pto},
+        },
         pto::driver::RecoveryThresholds,
-        recovery::timeout_driver::RecoveryPeerLimits,
+        recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
         spaces::{DEFAULT_MAX_ACK_DELAY, send_journals_driver::PathSendJournalsOf},
     },
 };
@@ -97,6 +103,57 @@ where
             peer_delay: peer.max_ack_delay,
         }))
     }
+}
+
+type PrepareSendingKey<T, P> = List![
+    List![
+        Mut<OneRttKeys<<T as crate::v1::state_choices::StateMakerChoices>::Crypto, InstantOf<T>>>,
+        Mut<AeadUsage>,
+        Mut<KeyPhaseNumbers>,
+        Ref<PathSendJournalsOf<T, P>>,
+        Ref<HandshakeConfirmation>,
+        Ref<RecoveryThresholds>,
+        Ref<RecoveryPeerLimits>,
+        Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+    ],
+    Fire<OneRttGenerationChanged>,
+];
+
+/// Prepare the sending key and fire its reaction after releasing the key fields.
+pub fn prepare_sending_key<T, P, I: Pos, Source: BranchSource>(
+    steps: Sequential<'_, PrepareSendingKey<T, P>, I, Source>,
+    now: InstantOf<T>,
+) -> Result<Option<u64>, AeadLimitReachedError>
+where
+    T: Choices,
+    P: LogicalPathKeys + FeedbackSummariesOf + 'static,
+    FeedbackSummaryOf<T, P>: 'static,
+{
+    let (prepared, steps) = steps.next(
+        |list_pat![
+            keys, usage, phases, journals, confirmed, thresholds, peer, rtts
+        ]| {
+            SendKeyUpdateFields::<T, P> {
+                keys,
+                usage,
+                phases,
+                journals,
+                confirmed,
+                thresholds,
+                peer,
+            }
+            .prepare(
+                now,
+                rtts.iter()
+                    .map(|(_, rtt)| close_rtt_estimate::<InstantOf<T>, _>(rtt)),
+            )
+        },
+    );
+    let Some(updated) = prepared? else {
+        return Ok(None);
+    };
+    steps.next(|mut firing| firing.fire(updated.peer_delay));
+    Ok(Some(updated.generation))
 }
 
 /// Report a sending key change after the generation reaction has run.

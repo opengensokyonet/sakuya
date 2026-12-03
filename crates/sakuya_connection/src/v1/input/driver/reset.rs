@@ -11,6 +11,14 @@ pub struct ResetSignal<'a> {
 }
 
 impl ResetSignal<'_> {
+    /// Deliver the reset indication without constructing a routed datagram.
+    #[cfg(feature = "test-util")]
+    #[doc(hidden)]
+    pub fn mark_received(self) {
+        use sakuya_datagram_routing_v1::route::reset::StatelessResetTarget as _;
+        self.signal.0.stateless_reset_received();
+    }
+
     /// Register the receiving call's waker and check whether routing marked a reset.
     pub fn received(self, waker: &Waker) -> bool {
         self.signal.0.register(waker);

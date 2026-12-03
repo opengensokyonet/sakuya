@@ -13,6 +13,7 @@ macro_rules! __v1_declared_receive {
     ) => {
         $crate::__v1_receive_branches! { $name, DeclaredReceive;
             reset => [Ref<PathResetSignal>];
+            reset_roles => [Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<Choices>>>>];
             roles => [Under<PacketNumbers, List![OwnKey<LinkIdOf<Choices>>, Ref<LinkPathRole<InstantOf<Choices>>>]>];
             queue => [Mut<LogicalPathInput<<Choices as ConnectionChoices>::Link, <Choices as MakerChoices>::Receiver>>];
             poll_fields => [List![
@@ -294,7 +295,7 @@ macro_rules! __v1_declared_receive_path {
                         link, role, migration, used,
                         entry: entries.iter().find_map(|(_, list_pat![key, entry])| (key == link).then_some(*entry)),
                     }).collect();
-                    request_link_path::<Choices, Protocol, ::sakuya_wire::parts::Next<::sakuya_wire::parts::Next<::sakuya_wire::parts::In<2>>>>(
+                    request_link_path::<Choices, Protocol, $crate::v1::driver_declarations::DisableActiveMigrationIndex>(
                         RequestLinkPath {
                             admission: AdmitLinkPath { paths, ids, parameters, migration },
                             path, root_requests, path_requests,

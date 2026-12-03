@@ -25,6 +25,7 @@ pub use driver::{
     discard_initial_fields,
 };
 mod early_driver;
+pub(super) use early_driver::begin_key_retirement;
 
 #[doc(hidden)]
 pub use early_driver::{

@@ -11,7 +11,7 @@ use nitori_driver::{
     nitori_hetero::{List, list, list_pat},
 };
 use nitori_driver_timer::TimerTable;
-use sakuya_recovery_v1::{factory::LendCongestion, rtt::RttEstimator};
+use sakuya_recovery_v1::factory::LendCongestion;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
@@ -24,7 +24,7 @@ use crate::{
         confirmation::HandshakeConfirmation,
         ecn::LinkPathEcnState,
         idle::IdleTimeout,
-        keys::{RetireEarlyKeys, timer::retirement_delay},
+        keys::{RetireEarlyKeys, begin_key_retirement},
         link::LinkClone,
         loss_detection::{driver::RecoveryLossDetection, timer::LossTimeChanged},
         pto::{
@@ -65,28 +65,8 @@ where
     ];
     type Object<'a, I: Pos> = impl FnOnce();
 
-    fn assemble<'a, I: Pos>(
-        list_pat![keys, thresholds, peer, idle, rtts, table, waker, clock]: View<
-            'a,
-            Self::Needs,
-            I,
-        >,
-    ) -> Self::Object<'a, I> {
-        move || {
-            let deadline = keys.begin_retirement(|| {
-                let now = clock.now();
-                let delay = retirement_delay(
-                    rtts.iter().map(|(_, rtt)| rtt.0.estimate()),
-                    thresholds.0.granularity(),
-                    peer.max_ack_delay,
-                    idle.probe_timeout(),
-                );
-                clock.checked_add(now, delay).unwrap_or(now)
-            });
-            if let Some(at) = deadline {
-                table.set(at, &waker, ConnectionPriority::Timer);
-            }
-        }
+    fn assemble<'a, I: Pos>(fields: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
+        move || begin_key_retirement::<T, P, Keys, I>(fields)
     }
 }
 

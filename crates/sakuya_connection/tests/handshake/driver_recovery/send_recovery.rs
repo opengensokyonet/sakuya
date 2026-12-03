@@ -247,3 +247,65 @@ fn the_sender_holds_ecn_only_for_another_link_on_its_logical_path() {
             .unwrap();
     }
 }
+
+#[cfg(feature = "test-util")]
+#[test]
+fn reset_on_a_draining_logical_path_checks_the_other_logical_paths() {
+    use sakuya_connection::v1::input::driver::{ReceiveQueuePhases as _, ResetSignal};
+
+    let SendRecoveryFixture {
+        mut driver,
+        peers,
+        current_path,
+        ..
+    } = fixture();
+    let [first, second, other] = peers;
+    let primary_key = list![1];
+    let primary = KeyAddress::<Root, Root>::child::<Path, _>(primary_key);
+    let link_at = |key, over| {
+        KeyAddress::<Root, Root>::below::<Path, _, _>(
+            key,
+            KeyAddress::<Path, Path>::child::<LinkNode, _>(over),
+        )
+    };
+    let primary_links = [
+        current_path,
+        link_at(primary_key, first),
+        link_at(primary_key, second),
+    ];
+    let other_link = link_at(list![2], other);
+    let drain = |driver: &mut Driver<SendChoices>, link| {
+        driver
+            .operate(link, |view: send_views::LinkPathView<'_>| {
+                let _ = ViewField::<LinkPathRole<Duration>>::into_field(view).drain(ms(100));
+            })
+            .unwrap()
+            .unwrap();
+    };
+    for link in &primary_links {
+        drain(&mut driver, link);
+    }
+
+    let reset_received = |driver: &mut Driver<SendChoices>| {
+        driver
+            .run_scoped::<Path, send_views::ReceiveBatch, _>(&primary, |mut receive| {
+                receive.reset_received(std::task::Waker::noop())
+            })
+            .unwrap()
+            .unwrap()
+    };
+    assert!(!reset_received(&mut driver));
+    driver
+        .operate(&primary, |view: send_views::LogicalPathView<'_>| {
+            ResetSignal {
+                signal: ViewField::<decl::PathResetSignal>::field(&view),
+            }
+            .mark_received();
+        })
+        .unwrap()
+        .unwrap();
+    assert!(reset_received(&mut driver));
+
+    drain(&mut driver, &other_link);
+    assert!(!reset_received(&mut driver));
+}

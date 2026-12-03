@@ -85,54 +85,79 @@ pub trait ReceiveAck<T: Choices, P: LogicalPathKeys>: Capability {
 )]
 pub struct ReceiveFrames<T, P, Own, Ack>(PhantomData<fn() -> (T, P, Own, Ack)>);
 
-#[nitori_driver::export_needs(export)]
-impl<T, P, Own, Ack> Contribute<FrameReceivers> for ReceiveFrames<T, P, Own, Ack>
-where
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys
-        + PartStarts<T, P>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions
-        + 'static,
-    Own: 'static,
-    Ack: ReceiveAck<T, P>,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    EventsOf<T, P>: 'static,
-    RecoveryFactoryOf<T, P>:
-        for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
-{
-    type Needs = SequentialNeeds<
-        List![
-            Cap<Ack>,
-            Cap<ReceiveCryptoFrame<T, P>>,
-            Mut<HandshakeConfirmation>,
-            At<HandshakeConfirmation, Fire<HandshakeConfirmed>>,
-            Mut<ConnectionEventSink<EventsOf<T, P>>>,
-            Cap<CloseConnection<T, P>>,
-            Mut<Own>,
-            List![
-                Ref<RecoveryThresholds>,
-                Ref<RecoveryPeerLimits>,
-                Ref<IdleTimeout<InstantOf<T>>>,
-                Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
-            ],
-            List![
-                Mut<ConnectionIdsOf<T>>,
-                Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
-            ],
-            Fire<ConnectionIdDeadlinesChanged>,
-            Fire<DestinationConnectionIdsChanged>,
-            Fire<LocalConnectionIdsChanged>,
-            Cap<ReceiveValidationFrame<T, P>>,
-            List![
-                Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
-                Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
-            ],
-            At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
-        ],
-    >;
+macro_rules! receive_frame_branches {
+    (where [$($bounds:tt)+]; $($method:ident => [$($needs:tt)+];)+) => {
+        #[nitori_driver::export_needs(export)]
+        impl<T, P, Own, Ack> Contribute<FrameReceivers> for ReceiveFrames<T, P, Own, Ack>
+        where
+            $($bounds)+
+        {
+            type Needs = SequentialNeeds<List![$($($needs)+),+]>;
+        }
+
+        #[allow(
+            clippy::type_complexity,
+            reason = "the loan keeps its declared branch position"
+        )]
+        struct FrameLoan<'loan, T, P, Own, Ack, I: Pos>
+        where
+            $($bounds)+
+        {
+            steps: View<'loan, <ReceiveFrames<T, P, Own, Ack> as Contribute<FrameReceivers>>::Needs, I>,
+        }
+
+        crate::__v1_receive_branches! {
+            @access [impl<T, P, Own, Ack, I: Pos> FrameLoan<'_, T, P, Own, Ack, I>
+                where $($bounds)+
+            ] [<I as Pos>::Inner] [];
+            $($method => [$($needs)+];)+
+        }
+    };
+}
+
+receive_frame_branches! {
+    where [
+        T: Choices<Clock: 'static>,
+        P: LogicalPathKeys
+            + PartStarts<T, P>
+            + ConnectionErrorsOf
+            + StreamResetsOf
+            + StreamSetPositions
+            + 'static,
+        Own: 'static,
+        Ack: ReceiveAck<T, P>,
+        SendTypes<T, P>: HostSendStrategyTypes,
+        StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+        EventsOf<T, P>: 'static,
+        RecoveryFactoryOf<T, P>:
+            for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
+    ];
+    acknowledgement => [Cap<Ack>];
+    crypto_receiver => [Cap<ReceiveCryptoFrame<T, P>>];
+    confirmation => [Mut<HandshakeConfirmation>];
+    confirmation_changed => [At<HandshakeConfirmation, Fire<HandshakeConfirmed>>];
+    connection_events => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
+    closing => [Cap<CloseConnection<T, P>>];
+    side_state => [Mut<Own>];
+    retirement_timing => [List![
+        Ref<RecoveryThresholds>,
+        Ref<RecoveryPeerLimits>,
+        Ref<IdleTimeout<InstantOf<T>>>,
+        Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+    ]];
+    connection_ids => [List![
+        Mut<ConnectionIdsOf<T>>,
+        Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
+    ]];
+    cid_deadlines_changed => [Fire<ConnectionIdDeadlinesChanged>];
+    destination_ids_changed => [Fire<DestinationConnectionIdsChanged>];
+    local_ids_changed => [Fire<LocalConnectionIdsChanged>];
+    validation => [Cap<ReceiveValidationFrame<T, P>>];
+    stream_publisher => [List![
+        Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
+        Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+    ]];
+    send_intents_notice => [At<HandshakeConfirmation, Fire<SendIntentsChanged>>];
 }
 
 impl<T, P, Ack>
@@ -157,7 +182,6 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     EventsOf<T, P>: 'static,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
     StreamsOf<T, P>: StreamSet<
             CloseCauseOf<T, P>,
@@ -174,7 +198,7 @@ where
         (facts, closing): (&Facts<T, P>, bool),
     ) -> Result<(), ConnectionErrorOf<P>> {
         dispatch_frame::<T, P>(
-            &mut FrameLoan::<T, P, Ack, I> { steps },
+            &mut FrameLoan::<T, P, <T::Side as Side>::Own, Ack, I> { steps },
             frame,
             facts,
             closing,
@@ -182,35 +206,7 @@ where
     }
 }
 
-#[allow(
-    clippy::type_complexity,
-    reason = "the loan keeps its declared branch position"
-)]
-struct FrameLoan<'a, T, P, Ack, I: Pos>
-where
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys
-        + PartStarts<T, P>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + StreamSetPositions
-        + 'static,
-    <T::Side as Side>::Own: 'static,
-    Ack: ReceiveAck<T, P>,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    EventsOf<T, P>: 'static,
-    RecoveryFactoryOf<T, P>:
-        for<'b> LendCongestion<InstantOf<T>, OthersOf<'b, T, P>, Part = CongestionPartOf<T, P>>,
-{
-    steps: View<
-        'a,
-        <ReceiveFrames<T, P, <T::Side as Side>::Own, Ack> as Contribute<FrameReceivers>>::Needs,
-        I,
-    >,
-}
-
-impl<T, P, Ack, I> V1FramePhases<T, P> for FrameLoan<'_, T, P, Ack, I>
+impl<T, P, Ack, I> V1FramePhases<T, P> for FrameLoan<'_, T, P, <T::Side as Side>::Own, Ack, I>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys
@@ -225,15 +221,13 @@ where
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     I: Pos,
     EventsOf<T, P>: 'static,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     RecoveryFactoryOf<T, P>:
         for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
 {
     fn ack(&mut self, frame: &AckFrame, facts: &Facts<T, P>) -> Result<(), AckError> {
-        self.steps
-            .reborrow()
-            .next(|ack| Ack::receive::<<<I::Inner as Pos>::Head as Pos>::Inner>(ack, frame, facts))
-            .0
+        self.acknowledgement(|ack| {
+            Ack::receive::<<<I::Inner as Pos>::Head as Pos>::Inner>(ack, frame, facts)
+        })
     }
 
     fn crypto(
@@ -241,23 +235,13 @@ where
         frame: CryptoFrame<Bytes>,
         facts: &Facts<T, P>,
     ) -> Result<(), V1ConnectionErrorOf<P>> {
-        self.steps
-            .reborrow()
-            .skip()
-            .next(|mut crypto| receive_crypto::<T, P>(&mut crypto, frame, facts))
-            .0
+        self.crypto_receiver(|mut crypto| receive_crypto::<T, P>(&mut crypto, frame, facts))
     }
 
     fn handshake_done(&mut self, at: InstantOf<T>) {
-        let (confirmed, steps) = self
-            .steps
-            .reborrow()
-            .skip()
-            .skip()
-            .next(|state| state.confirm().is_some());
-        if confirmed {
-            let (_, steps) = steps.next(|mut firing| firing.fire(()));
-            steps.next(|sink| {
+        if self.confirmation(|state| state.confirm().is_some()) {
+            self.confirmation_changed(|mut firing| firing.fire(()));
+            self.connection_events(|sink| {
                 if let Some(events) = sink.active::<InstantOf<T>>() {
                     events.connection_state(at, ConnectionState::HandshakeConfirmed);
                 }
@@ -266,45 +250,18 @@ where
     }
 
     fn peer_close(&mut self, frame: ConnectionCloseFrame<Bytes>) {
-        self.steps
-            .reborrow()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .next(|mut closing| receive_peer_close::<T, P>(&mut closing, frame));
+        self.closing(|mut closing| receive_peer_close::<T, P>(&mut closing, frame));
     }
 
     fn new_token(&mut self, frame: NewTokenFrame<Bytes>) {
-        self.steps
-            .reborrow()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .next(|own| receive_new_token::<T>(own, frame));
+        self.side_state(|own| receive_new_token::<T>(own, frame));
     }
 
     fn new_id(&mut self, issued: NewConnectionId) -> Result<(), NewConnectionIdViolationError> {
-        let (changed, steps) = self
-            .steps
-            .reborrow()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .next(|list_pat![ids, _]| receive_new_id::<T>(ids, issued));
-        let changed = changed?;
-        let (_, steps) = steps.next(|mut deadlines| deadlines.fire(()));
+        let changed = self.connection_ids(|list_pat![ids, _]| receive_new_id::<T>(ids, issued))?;
+        self.cid_deadlines_changed(|mut deadlines| deadlines.fire(()));
         if changed {
-            steps.next(|mut destination| destination.fire(()));
+            self.destination_ids_changed(|mut destination| destination.fire(()));
         }
         Ok(())
     }
@@ -314,117 +271,46 @@ where
         sequence: u64,
         packet: &Facts<T, P>,
     ) -> Result<(), RetiredByPeerViolationError> {
-        let (pto, steps) = self
-            .steps
-            .reborrow()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .next(|list_pat![thresholds, peer, idle, rtts]| {
-                use sakuya_recovery_v1::rtt::RttEstimator as _;
-                retirement_pto(
-                    thresholds,
-                    peer,
-                    idle,
-                    rtts.iter().map(|(_, rtt)| rtt.0.estimate()),
-                )
-            });
-        let (changed, steps) = steps.next(|list_pat![ids, issuer]| {
-            LocalIdFields::<T> { ids, issuer }.receive_retire_id::<P>(sequence, packet, pto)
+        let pto = self.retirement_timing(|list_pat![thresholds, peer, idle, rtts]| {
+            use sakuya_recovery_v1::rtt::RttEstimator as _;
+            retirement_pto(
+                thresholds,
+                peer,
+                idle,
+                rtts.iter().map(|(_, rtt)| rtt.0.estimate()),
+            )
         });
-        let changed = changed?;
-        let (_, steps) = steps.next(|mut deadlines| deadlines.fire(()));
+        let changed = self.connection_ids(|list_pat![ids, issuer]| {
+            LocalIdFields::<T> { ids, issuer }.receive_retire_id::<P>(sequence, packet, pto)
+        })?;
+        self.cid_deadlines_changed(|mut deadlines| deadlines.fire(()));
         if changed {
-            steps.skip().next(|mut local| local.fire(()));
+            self.local_ids_changed(|mut local| local.fire(()));
         }
         Ok(())
     }
 
     fn path_challenge(&mut self, frame: PathChallengeFrame, packet: &Facts<T, P>) {
-        self.steps
-            .reborrow()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .next(|validation| validation.challenge(frame.data(), packet));
+        self.validation(|validation| validation.challenge(frame.data(), packet));
     }
 
     fn path_response(&mut self, frame: PathResponseFrame, packet: &Facts<T, P>) {
-        self.steps
-            .reborrow()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .next(|validation| validation.response(frame.data(), packet));
+        self.validation(|validation| validation.response(frame.data(), packet));
     }
 
     fn streams<R>(
         &mut self,
         f: impl FnOnce(&mut DriverStreamSetOf<T, P>, &mut SendStrategyPublisher<PublisherOf<T, P>>) -> R,
     ) -> Option<R> {
-        self.steps
-            .reborrow()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .next(|list_pat![mut streams, publish]| {
-                streams
-                    .iter_mut()
-                    .next()
-                    .map(|(_, stream)| f(stream, publish))
-            })
-            .0
+        self.stream_publisher(|list_pat![mut streams, publish]| {
+            streams
+                .iter_mut()
+                .next()
+                .map(|(_, stream)| f(stream, publish))
+        })
     }
 
     fn send_intents_changed(&mut self) {
-        self.steps
-            .reborrow()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .skip()
-            .next(|mut firing| firing.fire(()));
+        self.send_intents_notice(|mut firing| firing.fire(()));
     }
 }

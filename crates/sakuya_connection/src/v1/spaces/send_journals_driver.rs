@@ -32,6 +32,7 @@ impl<J> PathSendJournals<J> {
 }
 
 /// The send journals selected for the protocol and host choices.
+#[doc(hidden)]
 pub type PathSendJournalsOf<T, P> = PathSendJournals<SendJournalsOf<T, P>>;
 
 mod number {

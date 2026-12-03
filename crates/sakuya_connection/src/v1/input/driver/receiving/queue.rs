@@ -5,9 +5,9 @@ macro_rules! __v1_declared_receive_queue {
         impl<I: ::nitori_driver::need::Pos> $crate::v1::input::driver::ReceiveQueuePhases<Choices> for DeclaredReceive<'_, I> {
             fn reset_received(&mut self, waker: &::core::task::Waker) -> bool {
                 self.reset(|signal| $crate::v1::input::driver::ResetSignal { signal }.received(waker))
-                    && self.roles(|links| {
-                        use ::nitori_driver::{need::Members, nitori_hetero::list_pat};
-                        links.iter().any(|(_, list_pat![_, role])| !matches!(**role, $crate::role::LinkPathRole::Draining(_)))
+                    && self.reset_roles(|links| {
+                        use ::nitori_driver::need::Members as _;
+                        links.iter().any(|(_, role)| !matches!(**role, $crate::role::LinkPathRole::Draining(_)))
                     })
             }
 

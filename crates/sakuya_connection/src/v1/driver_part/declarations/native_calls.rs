@@ -49,7 +49,7 @@ macro_rules! __v1_native_calls {
             owner [
                 DriverPart<Part, $choices, $protocol, FormalLayout<
                     $q, $($own)+, $($tokens)+, $($early)+,
-                    $handshake, ReceiveCapability, SendPathCapability, AckCapability,
+                    $handshake, ReceiveCapability, SendPathCapability, AckCapability, GatherAllDriverContents,
                 >>
             ];
             own [$($own)+]; tokens [$($tokens)+]; keys [$($early)+];
@@ -72,7 +72,7 @@ macro_rules! __v1_native_calls {
             owner [
                 manual_calls::DriverPart<Part, $choices, $protocol, FormalLayout<
                     $q, $($own)+, $($tokens)+, $($early)+,
-                    (), ReceiveCapability, SendPathCapability, AckCapability, ManualCalls,
+                    (), ReceiveCapability, SendPathCapability, AckCapability, GatherAllDriverContents, ManualCalls,
                 >>
             ];
             own [$($own)+]; tokens [$($tokens)+]; keys [$($early)+];
@@ -112,6 +112,10 @@ macro_rules! __v1_native_calls {
             [$q], [$choices], [$protocol], [$($owner)+], [$($own)+], [$($tokens)+], [$($early)+];
             empty_content [$($extra),*]; empty_writers [$($writer),*];
             $(plan [$plan];)?
+        }
+        $crate::__v1_gather_driver_contents! {
+            for [$q, $protocol];
+            parts [[$($owner)+], $([$extra],)* [::nitori_driver_timer::Part<$q>]];
         }
         $crate::__v1_native_layout! {
             impl for $q, $choices, $protocol, $clock, $link_key;

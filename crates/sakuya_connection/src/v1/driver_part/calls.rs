@@ -54,7 +54,7 @@ macro_rules! with_native_call_roster {
         $callback! {
             $handshake
             [
-                ReceiveLogicalPath<$($t)+, $($p)+, In<0>, In<0>, DisableActiveMigration>,
+                ReceiveLogicalPath<$($t)+, $($p)+, In<0>, In<0>, DisableActiveMigrationIndex>,
                 PreferredAddressMigrationCall<$($t)+, $($p)+>,
             ]
             [
@@ -112,7 +112,9 @@ sakuya_wire::parts::for_list_shapes!(extended_calls);
 // The slots are in v1's transport parameter list, ordered by parameter ID.
 type MaxUdpPayloadSize = Next<In<0>>;
 type MaxAckDelay = Next<Next<In<1>>>;
-type DisableActiveMigration = Next<Next<In<2>>>;
+/// The disable_active_migration slot within version 1’s transport parameters.
+#[doc(hidden)]
+pub type DisableActiveMigrationIndex = Next<Next<In<2>>>;
 type ActiveConnectionIdLimit = Next<Next<In<4>>>;
 type InitialSourceConnectionId = Next<Next<In<5>>>;
 type RetrySourceConnectionId = Next<Next<In<6>>>;

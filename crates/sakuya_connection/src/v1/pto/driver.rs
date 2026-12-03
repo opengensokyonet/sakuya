@@ -185,7 +185,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Mode>
+impl<T, P, L, Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode>
     Component<
         DriverPart<
             Part,
@@ -200,6 +200,7 @@ impl<T, P, L, Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Mode>
                 R,
                 S,
                 Ack,
+                Gather,
                 Mode,
             >,
         >,
@@ -215,6 +216,7 @@ where
     R: 'static,
     S: 'static,
     Ack: 'static,
+    Gather: 'static,
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
@@ -222,7 +224,18 @@ where
         Part,
         T,
         P,
-        crate::v1::driver_declarations::FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Mode>,
+        crate::v1::driver_declarations::FormalLayout<
+            Q,
+            Own,
+            Tokens,
+            EarlyKeys,
+            H,
+            R,
+            S,
+            Ack,
+            Gather,
+            Mode,
+        >,
     >: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,

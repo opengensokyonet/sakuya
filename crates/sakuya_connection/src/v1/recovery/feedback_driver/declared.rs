@@ -343,10 +343,10 @@ macro_rules! recovery_feedback {
                     let Some(packets) = packets else {
                         continue;
                     };
-                    let numbers = return_ending_records(packets, at, space, |packet| {
+                    let Ok(numbers) = return_ending_records(packets, at, space, |packet| {
                         report.reborrow().next(|mut loan| loan.report(packet));
-                        Some(())
-                    }).expect("the ending link path lends its packet loss report");
+                        Ok::<(), !>(())
+                    });
                     if !numbers.is_empty() {
                         marked.push((space, numbers));
                     }

@@ -527,3 +527,74 @@ fn a_ceiling_change_closes_a_connection_without_a_viable_path() {
     assert_eq!(sent.len(), 1, "only the close is attempted");
     assert_eq!(sent[0].1.len(), MIN_DATAGRAM_SIZE);
 }
+
+#[test]
+fn the_sender_records_aead_limit_reached_when_it_cannot_update_its_key() {
+    use v1::aead_usage::AeadLimitReachedError;
+
+    let (mut driver, link) = client_sender();
+    let root = KeyAddress::<Root, Root>::here();
+    driver
+        .operate(&root, |view| {
+            let sender =
+                ViewField::<CryptoSender<v1::CryptoSendBufferOf<SendClient>>>::into_field(view);
+            let _ = sender.write(Bytes::from_static(b"initial crypto")).unwrap();
+        })
+        .unwrap()
+        .unwrap();
+    let outer = Outer::new();
+    assert!(outer.poll(&mut driver).is_pending());
+    assert_eq!(common::take_sent().len(), 1);
+
+    driver
+        .operate(&root, |view| {
+            let list_pat![keys, usage, confirmed] = view.into_fields::<List![
+                OneRttKeys<RingBackend, Duration>, AeadUsage, v1::confirmation::HandshakeConfirmation,
+            ]>();
+            let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
+            let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
+            let _ = keys.install(RingBackend, INITIAL_AEAD, send, receive);
+            assert_ne!(*confirmed, v1::confirmation::HandshakeConfirmation::Confirmed);
+            // The AES-GCM limit leaves a single packet for closing.
+            for _ in 0..((1 << 23) - 1) {
+                usage.sealed();
+            }
+        })
+        .unwrap()
+        .unwrap();
+    common::report_link_ceiling_changed(&link);
+    assert!(outer.poll(&mut driver).is_pending());
+
+    assert_eq!(
+        driver.operate(&root, |view| {
+            let record =
+                ViewField::<CloseReasonRecord<v1::CloseCauseOf<SendClient, Parts>>>::field(&view);
+            let Some(CloseReason::Local(cause)) = record.reason() else {
+                return false;
+            };
+            let LocalCloseCause::Connection(error) = &**cause else {
+                return false;
+            };
+            matches!(
+                get::<_, In<0>, _>(&error.0),
+                Some(ConnectionError::AeadLimitReached {
+                    source: AeadLimitReachedError::ConfidentialityLimitReached,
+                })
+            )
+        }),
+        Ok(Some(true)),
+    );
+    let at = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        SoleLogicalPath,
+        KeyAddress::child::<LinkNode, _>(link),
+    );
+    assert_eq!(
+        driver.operate(&at, |view| {
+            matches!(
+                ViewField::<sakuya_connection::role::LinkPathRole<Duration>>::field(&view),
+                sakuya_connection::role::LinkPathRole::Closing(_)
+            )
+        }),
+        Ok(Some(true)),
+    );
+}

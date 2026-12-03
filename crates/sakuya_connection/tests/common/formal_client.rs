@@ -8,7 +8,7 @@ macro_rules! formal_client {
                 DriverPart<Part, Choices, Protocol, FormalLayout<
                     Q, ClientOnlyState<common::TestTokenSink, ContinueOnRetry, $($connector)+>,
                     NoNewTokens, ZeroRttSending<<Choices as StateMakerChoices>::Crypto>,
-                    ClientHandshake, ReceiveCapability, SendPathCapability, AckCapability,
+                    ClientHandshake, ReceiveCapability, SendPathCapability, AckCapability, GatherAllDriverContents,
                 >>
             ];
             side [ClientOnlyState<common::TestTokenSink, ContinueOnRetry, $($connector)+>];
@@ -81,6 +81,11 @@ macro_rules! formal_client {
                 *path.key,
                 KeyAddress::below::<Link, _, _>(link.key.clone(), below),
             )
+        }
+
+        sakuya_connection::__v1_gather_driver_contents! {
+            for [Q, Protocol];
+            parts [[$($owner)+], [nitori_driver_timer::Part<Q>]];
         }
 
         composition! {

@@ -16,6 +16,10 @@ mod fixtures;
 include!("handshake/fixtures.rs");
 
 #[cfg(feature = "test-util")]
+#[path = "handshake/native_composition.rs"]
+mod native_composition;
+
+#[cfg(feature = "test-util")]
 #[path = "handshake/driver_client_hello.rs"]
 mod driver_client_hello;
 #[path = "handshake/driver_part.rs"]

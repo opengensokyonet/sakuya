@@ -12,7 +12,7 @@ use nitori_driver::{
     need::{
         AtTarget, Cap, EachChild, ExactlyOne, Fire, Mut, OwnKey, Pos, Ref, SequentialNeeds, View,
     },
-    nitori_hetero::{List, list_pat},
+    nitori_hetero::List,
     react::{Reaction, ReactionPoint},
 };
 
@@ -32,8 +32,8 @@ use crate::{
         confirmation::HandshakeConfirmation,
         key_phase::KeyPhaseNumbers,
         send::{
-            SendIntents, SendTypes,
-            pending_driver::{DriverContentPlans, GatherDriverContentWithNeeds},
+            SendTypes,
+            pending_driver::{DriverContentPlans, GatherDriverContents},
         },
         spaces::driver::PacketNumbers,
     },
@@ -113,12 +113,35 @@ fn update_contents<T, P>(
     SendTypes<T, P>: HostSendStrategyTypes,
     <SendTypes<T, P> as SendStrategyTypes>::FrameSourceId: PartialEq,
 {
+    let Some(mut content) = take_contents::<T, P>(planner) else {
+        return;
+    };
+    gather(&mut content);
+    publish_contents::<T, P>(planner, content);
+}
+
+fn take_contents<T: Choices, P>(
+    planner: &mut DriverLinkPathPlannerOf<T, P>,
+) -> Option<DriverContent<Intents<T, P>>>
+where
+    SendTypes<T, P>: HostSendStrategyTypes,
+{
+    let planner = planner.0.as_mut()?;
+    let mut content = core::mem::take(&mut planner.driver);
+    content.clear();
+    Some(content)
+}
+
+fn publish_contents<T: Choices, P>(
+    planner: &mut DriverLinkPathPlannerOf<T, P>,
+    content: DriverContent<Intents<T, P>>,
+) where
+    SendTypes<T, P>: HostSendStrategyTypes,
+    <SendTypes<T, P> as SendStrategyTypes>::FrameSourceId: PartialEq,
+{
     let Some(planner) = planner.0.as_mut() else {
         return;
     };
-    let mut content = core::mem::take(&mut planner.driver);
-    content.clear();
-    gather(&mut content);
     let (role, limits, overheads) = (planner.role, planner.limits, planner.overheads);
     planner.observe_contents::<SendTypes<T, P>>(content, role, limits.as_ref(), overheads.as_ref());
 }
@@ -146,27 +169,26 @@ where
     }
 }
 
+type LinkContentsSteps<I> = <<<I as Pos>::Inner as Pos>::Inner as Pos>::Inner;
+type GatherContentsPosition<I> = <<<LinkContentsSteps<I> as Pos>::Tail as Pos>::Head as Pos>::Inner;
+
 /// Observe ready CRYPTO and the other pending contents of each link path in order.
 #[doc(hidden)]
-#[allow(clippy::type_complexity)]
-pub struct ObserveDescendantContentsWithNeeds<T, P, Index, Own, Tokens>(
-    PhantomData<fn() -> (T, P, Index, Own, Tokens)>,
+pub struct ObserveDescendantContentsWithNeeds<T, P, Gather>(
+    PhantomData<ContentObservationTypes<T, P, Gather>>,
 );
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, Index, Own, Tokens> Reaction<CryptoOutputChanged>
-    for ObserveDescendantContentsWithNeeds<T, P, Index, Own, Tokens>
+impl<T, P, Gather> Reaction<CryptoOutputChanged>
+    for ObserveDescendantContentsWithNeeds<T, P, Gather>
 where
-    T: Choices + 'static,
-    <T as V1Choices>::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
-    P: SendIntentsOf<SendIntents: sakuya_wire::parts::Alternative<SendIntents, Index>> + 'static,
+    T: Choices,
+    P: SendIntentsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes + SendStrategyTypes<SendIntents = P::SendIntents>,
     <SendTypes<T, P> as SendStrategyTypes>::FrameSourceId: PartialEq,
     DriverLinkPathPlannerOf<T, P>: 'static,
     Intents<T, P>: 'static,
-    Index: 'static,
-    Own: 'static,
-    Tokens: 'static,
+    Gather: GatherDriverContents<P::SendIntents>,
 {
     type Needs = EachChild<
         HandshakeConfirmation,
@@ -174,17 +196,17 @@ where
         EachChild<
             KeyPhaseNumbers,
             LinkPathRole<InstantOf<T>>,
-            List![
-                Mut<DriverLinkPathPlannerOf<T, P>>,
-                Cap<GatherDriverContentWithNeeds<T, P, Index, Own, Tokens>>,
-            ],
+            SequentialNeeds<List![Mut<DriverLinkPathPlannerOf<T, P>>, Cap<Gather>,]>,
         >,
     >;
 
     fn run<I: Pos>(mut paths: View<'_, Self::Needs, I>, _: ()) {
         paths.for_each_mut(|_, mut links| {
-            links.for_each_mut(|_, list_pat![planner, gather]| {
-                update_contents::<T, P>(planner, gather);
+            links.for_each_mut(|_, mut steps| {
+                let (content, gather) = steps.reborrow().next(take_contents::<T, P>);
+                let Some(mut content) = content else { return };
+                gather.next(|loan| Gather::gather::<GatherContentsPosition<I>>(loan, &mut content));
+                steps.next(|planner| publish_contents::<T, P>(planner, content));
             });
         });
     }

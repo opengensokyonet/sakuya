@@ -1,4 +1,4 @@
-//! Name the branches of a receive or migration batch at their declared positions.
+//! Name short-loan branches at their declared positions.
 
 /// Declares one sequential capability and accessors for its short-loan branches.
 #[doc(hidden)]
@@ -30,16 +30,17 @@ macro_rules! __v1_receive_branches {
         }
 
         $crate::__v1_receive_branches! {
-            @access $loan, [<I as ::nitori_driver::need::Pos>::Inner], [];
+            @access [impl<'a, I: ::nitori_driver::need::Pos> $loan<'a, I>]
+                [<I as ::nitori_driver::need::Pos>::Inner] [];
             $($method => [$($needs)+];)+
         }
     };
     (
-        @access $loan:ident, [$($position:tt)+], [$($skip:tt)*];
+        @access [$($impl:tt)+] [$($position:tt)+] [$($skip:tt)*];
         $method:ident => [$($needs:tt)+];
         $($rest:tt)*
     ) => {
-        impl<'a, I: ::nitori_driver::need::Pos> $loan<'a, I> {
+        $($impl)+ {
             fn $method<R>(
                 &mut self,
                 use_fields: impl for<'s> FnOnce(::nitori_driver::need::View<
@@ -50,9 +51,10 @@ macro_rules! __v1_receive_branches {
             }
         }
         $crate::__v1_receive_branches! {
-            @access $loan, [<$($position)+ as ::nitori_driver::need::Pos>::Tail], [$($skip)* .skip()];
+            @access [$($impl)+]
+                [<$($position)+ as ::nitori_driver::need::Pos>::Tail] [$($skip)* .skip()];
             $($rest)*
         }
     };
-    (@access $loan:ident, [$($position:tt)+], [$($skip:tt)*];) => {};
+    (@access [$($impl:tt)+] [$($position:tt)+] [$($skip:tt)*];) => {};
 }

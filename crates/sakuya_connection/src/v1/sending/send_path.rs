@@ -692,37 +692,21 @@ macro_rules! __v1_bind_send_work {
             let filled = work.amplify(|fields| {
                 $crate::v1::sending::close_copies_driver::poll_close_copies(fields, batch, cx)
             });
-            if filled.credit_changed {
+            filled.notify_credit_changed(|| {
                 // This phase just borrowed the same link entry to update its credit.
                 work.amplification_credit_changed(|mut firing| firing.fire(()))
                     .expect("the send link entry must lend its credit-change reaction");
-            }
-            filled.ready
+            })
         }
 
         fn prepare_link_send_keys(
             work: &mut LinkPathSendLoan<'_>,
             now: $crate::clock::InstantOf<$choices>,
         ) -> Result<(), $crate::v1::aead_usage::AeadLimitReachedError> {
-            use ::nitori_driver::nitori_hetero::list_pat;
-            use $crate::v1::{
-                close::roles_driver::close_rtt_estimate,
-                sending::key_update_driver::{SendKeyUpdateFields, report_send_key_update},
-            };
-            let generation = work.lend::<PrepareSendingKey, _>(|steps| -> Result<_, $crate::v1::aead_usage::AeadLimitReachedError> {
-                let (prepared, steps) = steps.next(|list_pat![keys, usage, phases, journals, confirmed, thresholds, peer, rtts]| {
-                    SendKeyUpdateFields::<$choices, $parts> {
-                        keys, usage, phases, journals, confirmed, thresholds, peer,
-                    }
-                    .prepare(now, rtts.iter().map(|(_, rtt)| close_rtt_estimate::<
-                        $crate::clock::InstantOf<$choices>, _
-                    >(rtt)))
-                });
-                let Some(updated) = prepared? else {
-                    return Ok(None);
-                };
-                steps.next(|mut firing| firing.fire(updated.peer_delay));
-                Ok(Some(updated.generation))
+            use $crate::v1::sending::key_update_driver::{prepare_sending_key, report_send_key_update};
+
+            let generation = work.lend::<PrepareSendingKey, _>(|steps| {
+                prepare_sending_key::<$choices, $parts, _, _>(steps, now)
             })?;
             if let Some(generation) = generation {
                 work.reports(|events| {

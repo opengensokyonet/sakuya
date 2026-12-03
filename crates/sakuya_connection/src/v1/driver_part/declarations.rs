@@ -1,3 +1,8 @@
+//! Declarations for a native v1 driver composition.
+//!
+//! Spell the root kind as `kind::Connection<T, P>` in the composition and its
+//! requests. The declaration macro uses that spelling to match exported needs.
+
 mod contribution;
 mod native_calls;
 mod native_layout;
@@ -189,7 +194,7 @@ pub use crate::v1::{
     },
 };
 
-pub use super::calls::HandshakeCall;
+pub use super::calls::{DisableActiveMigrationIndex, HandshakeCall};
 pub use super::component_declarations::*;
 pub use crate::v1::operations::{
     __nitori_Reaction_RefreshConnectionIdTimer, __nitori_Reaction_UpdateLinkPathExpiry,
@@ -286,7 +291,6 @@ pub use crate::v1::{
         },
     },
     send::pending_driver::{
-        __nitori_Capability_GatherDriverContentWithNeeds,
         __nitori_Contribute_GatherDriverContentWithNeeds, GatherDriverContentWithNeeds,
     },
     send_planning::{
@@ -318,8 +322,8 @@ pub use crate::v1::{
 
 #[doc(hidden)]
 #[allow(clippy::type_complexity)]
-pub struct FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Mode = ()>(
-    core::marker::PhantomData<fn() -> (Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Mode)>,
+pub struct FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode = ()>(
+    core::marker::PhantomData<fn() -> (Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode)>,
 );
 
 /// The fixture drives handshake, receive and send through its own calls or scoped loans.
@@ -355,9 +359,9 @@ macro_rules! declare_v1_part {
     (mode [$mode:ty]; calls [$($calls:tt)*];) => {
 nitori_driver::part! { pub
     impl<L, T, P, Q: 'static, Own: 'static, Tokens: 'static, EarlyKeys: 'static,
-        H: 'static, R: 'static, S: 'static, Ack: 'static>
+        H: 'static, R: 'static, S: 'static, Ack: 'static, Gather: 'static>
         nitori_driver::component::Part<L>
-        for DriverPart<Part, T, P, FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, $mode>>
+        for DriverPart<Part, T, P, FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, $mode>>
     where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys
@@ -504,9 +508,7 @@ nitori_driver::part! { pub
             CloseReasonWritten => ReleaseExporter<ExporterOf<T>>,
             CloseReasonWritten => ReportCloseReason<T, P>,
             ZeroRttRejected => RejectEarlyDataOnPaths,
-            CryptoOutputChanged => ObserveDescendantContentsWithNeeds<
-                T, P, <P as PartPosition<Part>>::Index, Own, Tokens,
-            >,
+            CryptoOutputChanged => ObserveDescendantContentsWithNeeds<T, P, Gather>,
             HandshakeDonePendingChanged => WakeLinkPlanners<T, P, HandshakeDonePendingChanged, HandshakeConfirmation>,
             NewTokenPendingChanged => WakeLinkPlanners<T, P, NewTokenPendingChanged, HandshakeConfirmation>,
             NodeStarted<kind::Connection<T, P>> => StartSendStrategyWithNeeds<T, P, EarlyKeys>,

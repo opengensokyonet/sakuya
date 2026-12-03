@@ -28,8 +28,10 @@ use crate::{
         Choices, Side,
         component_events::ZeroRttRejected,
         confirmation::HandshakeConfirmation,
-        driver_declarations::V1OnlySum,
-        feedback::{FeedbackSummary, ReturnSurvivingFeedback, SurvivingFeedback},
+        driver_declarations::{Contributed, V1OnlySum},
+        feedback::{
+            EarlyFrameFeedback, FeedbackSummary, ReturnEarlyFrameFeedback, ReturnSurvivingFeedback,
+        },
         key_phase::KeyPhaseNumbers,
         recovery::{
             RttOf, feedback_driver::LostPacketContents, projection::RecoveryRtt,
@@ -303,17 +305,24 @@ where
     Own: 'static,
     Tokens: 'static,
 {
-    type Needs = SequentialNeeds<List![Cap<ReturnSurvivingFeedback<T, Q, Own, Tokens>>]>;
+    // V1OnlySum guarantees that every summary is in the v1 branch, including
+    // when the composition also contains the watch part's empty branch.
+    type Needs =
+        SequentialNeeds<List![Cap<Contributed<Cap<ReturnSurvivingFeedback<T, Q, Own, Tokens>>>>]>;
 
     fn run<I: Pos>(
         mut feedback: View<'_, Self::Needs, I>,
         LostPacketContents {
-            space, summaries, ..
+            at,
+            space,
+            summaries,
         }: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
     ) {
         for summary in summaries {
-            feedback.reborrow().next(|mut loan| {
-                loan.surviving_feedback(SummaryFeedback::Lost(summary.v1()), space);
+            feedback.reborrow().next(|loan| {
+                loan.dispatch::<EarlyFrameFeedback, ReturnEarlyFrameFeedback<T, Q, Own, Tokens>, _, _, _>(
+                    SummaryFeedback::Lost(summary.v1()), (at, space),
+                );
             });
         }
     }

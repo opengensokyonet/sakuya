@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    capability::{Capability, Contribute, DispatchRun},
+    capability::{Capability, Contribute, DispatchRun, EachRun},
     need::{Need, Pos, View},
 };
 use nitori_hetero::sum::{Sum, Sum0, Sum1, Sum2};
@@ -27,6 +27,14 @@ impl<N: Need> Capability for Contributed<N> {
 pub struct ContributedLoan<'a, N: Need, I: Pos>(View<'a, N, I>);
 
 impl<N: Need, I: Pos> ContributedLoan<'_, N, I> {
+    /// Collect this part's contents at the position of its loan.
+    pub fn each<F, C, Arg>(self, arg: &mut Arg)
+    where
+        C: EachRun<F, Arg> + Contribute<F, Needs = N>,
+    {
+        C::each_run::<I>(self.0, arg);
+    }
+
     /// Run the contribution at the position with which it was borrowed.
     pub fn dispatch<F, C, Item, Arg, R>(self, item: Item, arg: Arg) -> R
     where

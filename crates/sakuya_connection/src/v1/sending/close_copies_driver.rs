@@ -2,8 +2,12 @@
 
 use core::task::{Context, Poll};
 
+use nitori_driver::need::KeyedView;
+use nitori_hetero::{List, list_pat};
+
 use super::{DatagramBatchOf, close_copies::fill_close_copies};
 use crate::{
+    clock::LinkIdOf,
     feedback::FeedbackSummariesOf,
     send_strategy::CloseResendFacts,
     share::LogicalPathKeys,
@@ -31,9 +35,47 @@ where
     pub entry: Option<(&'a LinkFacts, &'a mut AntiAmplification)>,
 }
 
+type LinkCredit<'a> = List![&'a LinkFacts, &'a mut AntiAmplification];
+
+impl<'a, T: Choices, P> FillCloseCopies<'a, T, P>
+where
+    SendTypes<T, P>: HostSendStrategyTypes,
+{
+    /// Select the credit of the same link as the close packet.
+    pub fn on_link(
+        core: &'a mut SendStrategyCore<SendStrategyOf<T, P>>,
+        publisher: &'a mut SendStrategyPublisher<PublisherOf<T, P>>,
+        planner: &'a mut DriverLinkPathPlannerOf<T, P>,
+        packet: &'a ClosePacket,
+        over: &LinkIdOf<T>,
+        entries: &'a mut KeyedView<'_, LinkIdOf<T>, LinkCredit<'_>>,
+    ) -> Self {
+        let entry = entries
+            .get_mut(over)
+            .map(|list_pat![facts, credit]| (*facts, &mut **credit));
+        Self {
+            core,
+            publisher,
+            planner,
+            packet,
+            entry,
+        }
+    }
+}
+
 pub struct CloseCopiesFilled {
     pub ready: Poll<()>,
     pub credit_changed: bool,
+}
+
+impl CloseCopiesFilled {
+    /// Notify the entry after releasing its credit fields, if its credit changed.
+    pub fn notify_credit_changed(self, notify: impl FnOnce()) -> Poll<()> {
+        if self.credit_changed {
+            notify();
+        }
+        self.ready
+    }
 }
 
 /// Fill close copies using only this link's credit. Notify the matching entry
@@ -106,12 +148,9 @@ macro_rules! __v1_close_copy_fields {
             $q, $crate::kind::LinkPath<$choices, $parts>; $plan from CloseCopyInputs;
             ['a => $crate::v1::sending::close_copies_driver::FillCloseCopies<'a, $choices, $parts>]
             |::nitori_driver::nitori_hetero::list_pat![core, publisher, planner, packet, over, mut entries], run| {
-                let entry = entries.get_mut(&over).map(
-                    |::nitori_driver::nitori_hetero::list_pat![facts, credit]| (*facts, &mut **credit),
-                );
-                run($crate::v1::sending::close_copies_driver::FillCloseCopies {
-                    core, publisher, planner, packet, entry,
-                })
+                run($crate::v1::sending::close_copies_driver::FillCloseCopies::on_link(
+                    core, publisher, planner, packet, &over, &mut entries,
+                ))
             }
         }
         $($callback)+! { $($state)* => [] }

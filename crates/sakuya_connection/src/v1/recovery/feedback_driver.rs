@@ -239,8 +239,9 @@ where
             let Some(records) = records else {
                 continue;
             };
-            let numbers = return_ending_records(records, at, space, |lost| needs.report(lost))
-                .expect("the ending link path lends its packet loss report");
+            let numbers =
+                return_ending_records(records, at, space, |lost| needs.report(lost).ok_or(()))
+                    .expect("the ending link path lends its packet loss report");
             if !numbers.is_empty() {
                 marked.push((space, numbers));
             }
@@ -263,12 +264,12 @@ where
     }
 }
 
-fn return_ending_records<I: Copy, S, Path>(
+fn return_ending_records<I: Copy, S, Path, E>(
     records: Vec<SentPacketRecord<I, S, Path>>,
     at: I,
     space: PacketNumberSpaceKind,
-    mut report: impl FnMut(LostPacketContents<'_, I, S>) -> Option<()>,
-) -> Option<Vec<PacketNumber>> {
+    mut report: impl FnMut(LostPacketContents<'_, I, S>) -> Result<(), E>,
+) -> Result<Vec<PacketNumber>, E> {
     let mut marked = Vec::new();
     for record in records {
         if record.ecn != EcnMarking::NotEct && matches!(record.state, SentPacketState::Sent(_)) {
@@ -283,7 +284,7 @@ fn return_ending_records<I: Copy, S, Path>(
         }
     }
     marked.sort_unstable();
-    Some(marked)
+    Ok(marked)
 }
 
 /// The journal, ECN and PMTU operations used when a timer declares packets lost.
@@ -497,7 +498,7 @@ mod tests {
         );
         let records = journals.take_link_path(&1).collect();
         let mut returned = Vec::new();
-        let marked = return_ending_records(records, 5, space, |lost| {
+        let Ok(marked) = return_ending_records(records, 5, space, |lost| {
             assert_eq!(lost.at, 5);
             assert_eq!(lost.space, space);
             returned.push(lost.summaries[0].0);
@@ -513,9 +514,8 @@ mod tests {
                     2
                 );
             }
-            Some(())
-        })
-        .unwrap();
+            Ok::<(), !>(())
+        });
         assert_eq!(returned, [1, 3]);
         assert_eq!(
             marked.iter().map(|pn| pn.get()).collect::<Vec<_>>(),
