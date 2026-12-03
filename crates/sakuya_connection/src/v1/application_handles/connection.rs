@@ -85,7 +85,7 @@ use crate::{
         ApplicationErrorOf, Choices, CloseCauseOf, EventsOf, V1Choices,
         close::{CloseReasonRecord, TransportClose},
         close_request::DatagramAcceptance,
-        close_request::close_into_record,
+        close_request::close_in_lineage,
         component_events::CloseReasonWritten,
         events::ConnectionEventSink,
     },
@@ -740,7 +740,7 @@ where
         self.connection.with(|driver| {
             // an ended connection has nothing to close
             let _ = driver.lend::<layer::Connection, _>((), |mut lineage, now| {
-                let request = close_into_record::<T, L, Ic, Ia, Iev>(&mut lineage, error, now);
+                let request = close_in_lineage::<T, L, Ic, Ia, Iev>(&mut lineage, error, now);
                 ((), request)
             });
         });

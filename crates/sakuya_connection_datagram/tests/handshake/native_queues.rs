@@ -14,7 +14,8 @@ use sakuya_connection::{
     kind::{Connection, ConnectionPriority, ConnectionRequest, Established},
     v1::{
         CloseCauseOf,
-        parameters::{PeerTransportParameters, WritingParameters},
+        advancing::phases::{ParameterInputs, ResumptionInputs},
+        parameters::PeerTransportParameters,
         send::SendTypes,
     },
 };
@@ -24,8 +25,7 @@ use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
 
 use super::native_feedback::{
-    NativeFeedback as NativeChoices, NativeQueues, ResumeLocalParameters, UpdatePeerParameters,
-    WriteLocalParameters,
+    HandshakeParameters, NativeFeedback as NativeChoices, NativeQueues, UpdatePeerParameters,
 };
 use super::*;
 
@@ -157,19 +157,16 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
 
     let write = |driver: &mut Driver<NativeChoices>| {
         driver
-            .run_scoped::<Root, WriteLocalParameters, _>(&KeyAddress::here(), |mut writers| {
-                WritingParameters::<ProtocolParts>::with_declared_writers::<NativeChoices>(
-                    |writing| {
-                        writers.each(writing);
-                    },
-                )
+            .run_scoped::<Root, HandshakeParameters, _>(&KeyAddress::here(), |mut batch| {
+                let first = batch.write_parameters();
+                (first.slots, first.published)
             })
             .unwrap()
             .expect("the root exists")
     };
 
     let (first, sent) = write(&mut driver);
-    assert!(sent.is_some());
+    assert!(sent);
     assert_eq!(
         *Lookup::<Option<MaxDatagramFrameSize>, _>::get(&first),
         Some(maximum)
@@ -180,7 +177,23 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
     );
     let (again, sent) = write(&mut driver);
     assert_eq!(again, first);
-    assert!(sent.is_none());
+    assert!(!sent);
+}
+
+#[test]
+fn the_formal_datagram_handshake_writes_its_local_limit() {
+    let (start, v1) = server_driver_args!(ProtocolParts; first_flight via super::client_connection)
+        .into_driver_inputs();
+    let maximum = MaxDatagramFrameSize::new(VarInt::from_u32(4096));
+    let mut datagram = datagram_args();
+    datagram.transport_parameters = list![Some(maximum)];
+    let mut driver = Driver::<NativeChoices>::new(
+        TestClock,
+        list![start, ()],
+        list![v1, datagram, ()],
+        ConnectionPriority::Normal,
+    );
+    super::assert_datagram_handshake_limit!(driver, Root, ProtocolParts, maximum);
 }
 
 #[test]
@@ -209,9 +222,9 @@ fn the_native_server_rejects_early_data_if_its_datagram_limit_fell() {
         );
 
         let accepted = driver
-            .run_scoped::<Root, ResumeLocalParameters, _>(&KeyAddress::here(), |mut resumers| {
+            .run_scoped::<Root, HandshakeParameters, _>(&KeyAddress::here(), |mut batch| {
                 let mut resuming = ResumingParameters::new(&remembered, None);
-                resumers.each(&mut resuming);
+                batch.resume_parameters(&mut resuming);
                 resuming.accepted()
             })
             .unwrap()

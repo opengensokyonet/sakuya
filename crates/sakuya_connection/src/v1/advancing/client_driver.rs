@@ -284,12 +284,15 @@ where
 }
 
 /// Bind the client handshake to a named call in a declared composition.
+/// The default operation uses the v1-only parameter slots. For a client with
+/// more protocol parts, supply the operation with that composition's slots.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_client_handshake {
     (
         $name:ident; for [$q:ident, $choices:ident, $parts:ident];
-        owner [$($owner:tt)+]; side [$($own:tt)+]; $(op [$op:ty];)?
+        side [$($own:tt)+]; writers [$writers:ident]; resumers [$resumers:ident];
+        $(op [$op:ty];)?
     ) => {
         #[doc(hidden)]
         pub struct $name;
@@ -303,8 +306,8 @@ macro_rules! __v1_client_handshake {
                 $($own)+,
                 ZeroRttSending<<$choices as StateMakerChoices>::Crypto>,
                 NoNewTokens,
-                PartNeeds<LocalParameterWriters, $q, $($owner)+>,
-                ::nitori_driver::nitori_hetero::List![],
+                $writers,
+                $resumers,
             >>;
             type Plan = ::nitori_driver::call::Declared<Self>;
             type Op = $crate::__v1_client_handshake!(@operation [$choices] $([$op])?);

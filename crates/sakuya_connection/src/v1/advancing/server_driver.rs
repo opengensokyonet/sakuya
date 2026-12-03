@@ -23,7 +23,7 @@ use nitori_driver::{
     structure::KeyAddress,
 };
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire::parts::{Alternative, Lookup};
+use sakuya_wire::parts::{Alternative, List, Lookup};
 use sakuya_wire_v1::{
     role::Role,
     transport_parameters::{
@@ -37,6 +37,7 @@ use crate::{
     clock::InstantOf,
     error::{ConnectionErrorOf, ConnectionErrorsOf, TransportParameterValueErrorsOf},
     kind,
+    part::position::{ParameterPosition, PartPosition},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, FindPartStart, part_start},
     v1::{
@@ -303,39 +304,76 @@ where
     }
 }
 
+// Offsets of the three fields in v1's parameter list, in parameter ID order.
+type MaxUdpPayloadSizeOffset = List![(), (), ()];
+type MaxAckDelayOffset = List![(), (), (), (), (), (), (), (), (), (), ()];
+type InitialSourceConnectionIdOffset =
+    List![(), (), (), (), (), (), (), (), (), (), (), (), (), (), ()];
+
+/// Run a server handshake with indices derived from its protocol part order.
+#[doc(hidden)]
+pub type RunServerHandshakeIn<T, P, Ti> = RunServerHandshake<
+    T,
+    P,
+    <P as PartPosition<Part>>::Index,
+    <P as ParameterPosition<Part, InitialSourceConnectionIdOffset>>::Index,
+    Ti,
+    <P as ParameterPosition<Part, MaxUdpPayloadSizeOffset>>::Index,
+    <P as ParameterPosition<Part, MaxAckDelayOffset>>::Index,
+>;
+
 /// Bind the server handshake to a named call in a declared composition.
+/// Also declares `DeclaredHandshakeBatch` for borrowing that call's batch.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_server_handshake {
     ($name:ident; for [$q:ident, $choices:ident, $parts:ident];
-        owner [$($owner:tt)+]; tokens [$($tokens:tt)+]; $(op [$op:ty];)?
+        issuer [$($issuer:tt)+]; writers [$writers:ident]; resumers [$resumers:ident];
+        $(op [$op:ty];)?
     ) => {
         #[doc(hidden)]
-        pub struct $name;
+        pub struct DeclaredHandshakeBatch;
 
         #[::nitori_driver::export_needs]
-        impl ::nitori_driver::call::CallKind<$q, kind::Connection<$choices, $parts>> for $name {
+        impl ::nitori_driver::capability::Capability for DeclaredHandshakeBatch {
             type Needs = Cap<HandshakeBatch<
                 $choices,
                 $parts,
                 $q,
                 HandshakeDoneSource,
                 ZeroRttReceiving<<$choices as StateMakerChoices>::Crypto, InstantOf<$choices>>,
-                $($tokens)+,
-                PartNeeds<LocalParameterWriters, $q, $($owner)+>,
-                PartNeeds<LocalParameterResumers, $q, $($owner)+>,
+                NewTokenSource<$($issuer)+>,
+                $writers,
+                $resumers,
             >>;
+            type Object<'a, I: ::nitori_driver::need::Pos> =
+                ::nitori_driver::need::View<'a, Self::Needs, I>;
+
+            fn assemble<'a, I: ::nitori_driver::need::Pos>(
+                view: ::nitori_driver::need::View<'a, Self::Needs, I>,
+            ) -> Self::Object<'a, I> {
+                view
+            }
+        }
+
+        #[doc(hidden)]
+        pub struct $name;
+
+        #[::nitori_driver::export_needs]
+        impl ::nitori_driver::call::CallKind<$q, kind::Connection<$choices, $parts>> for $name {
+            type Needs = Cap<DeclaredHandshakeBatch>;
             type Plan = ::nitori_driver::call::Declared<Self>;
-            type Op = $crate::__v1_server_handshake!(@operation [$choices] $([$op])?);
+            type Op = $crate::__v1_server_handshake!(
+                @operation [$choices, $parts, $($issuer)+] $([$op])?
+            );
 
             fn start(start: &mut $crate::start::ConnectionStartOf<$choices, $parts>) -> Self::Op {
                 Self::Op::from_start(start)
             }
         }
     };
-    (@operation [$choices:ident] [$op:ty]) => { $op };
-    (@operation [$choices:ident]) => {
-        <<$choices as $crate::v1::common_choices::V1Choices>::Side as
-            $crate::v1::driver_declarations::HandshakeCall<$choices>>::Call
+    (@operation [$choices:ident, $parts:ident, $($issuer:tt)+] [$op:ty]) => { $op };
+    (@operation [$choices:ident, $parts:ident, $($issuer:tt)+]) => {
+        $crate::v1::advancing::server_driver::RunServerHandshakeIn<$choices, $parts, $($issuer)+>
     };
 }

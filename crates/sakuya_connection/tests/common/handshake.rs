@@ -963,6 +963,62 @@ pub(crate) fn starts_with_initial(datagram: &[u8]) -> bool {
 /// Version 1's server arguments for a test of the driver shares.
 #[allow(unused_macros, reason = "some targets use only the handshake harness")]
 macro_rules! server_driver_args {
+    ($parts:ty; first_flight via $client:path) => {{
+        use sakuya_connection::v1::first_flight::{FirstFlightReadState, read_first_flight};
+
+        common::reset_links();
+        advance_to(ms(0));
+        let clock = tls_clock();
+        let client_dcid = cid(&CLIENT_DCID);
+        let (client_routing, client_receiver) = Routing::new(&[client_dcid]);
+        let client_args = args(
+            HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
+            ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+            AddressValidation::Validated,
+            client_capacities(),
+            FirstFlight::Datagrams(Vec::new()),
+            client_receiver,
+            &client_routing,
+            first_local(&CLIENT_CID, 0xc1),
+        );
+        let mut client = $client(client_args, link());
+        assert!(Outer::new().poll(&mut client).is_pending());
+        let sent = common::take_sent();
+        assert!(!sent.is_empty(), "the client sends its first flight");
+
+        let server_link = link();
+        let (routing, mut receiver) = Routing::new(&[client_dcid, cid(&SERVER_CID)]);
+        let limits = MessageLimits::default();
+        let mut read = FirstFlightReadState::<ServerChoices>::new(
+            &RingBackend,
+            &client_dcid,
+            &server_capacities(),
+            MaxAckRanges::DEFAULT,
+            16,
+        );
+        let datagrams = sent
+            .into_iter()
+            .map(|(_, payload)| arrived(payload, &server_link));
+        assert!(matches!(
+            poll_now(read_first_flight::<ServerChoices, $parts, _, _, _, _>(
+                &mut read,
+                datagrams,
+                &mut receiver,
+                limits,
+            )),
+            Poll::Ready(Ok(()))
+        ));
+        args::<ServerChoices, $parts>(
+            HandshakeStart::new(server_engine(&clock), limits),
+            v1::new_token::ServerOnlyStart::new(common::TestNewTokenIssuer),
+            AddressValidation::NotValidated,
+            server_capacities(),
+            FirstFlight::Read(read),
+            receiver,
+            &routing,
+            first_local(&SERVER_CID, 0x5e),
+        )
+    }};
     ($parts:ty) => {{
         let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
         args::<ServerChoices, $parts>(

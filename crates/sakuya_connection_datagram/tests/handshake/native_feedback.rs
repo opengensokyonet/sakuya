@@ -49,10 +49,6 @@ native_datagram_composition! {
     NativeFeedback, ProtocolParts, Binding;
     order [last, 1];
     scoped {
-        [WriteLocalParameters] on [kind::Connection<Choices, Protocol>]
-            needs [Cap<WriteParametersCapability>];
-        [ResumeLocalParameters] on [kind::Connection<Choices, Protocol>]
-            needs [Cap<ResumeParametersCapability>];
         [UpdatePeerParameters] on [kind::Connection<Choices, Protocol>] needs [
             SequentialNeeds<List![
                 Mut<PeerTransportParameters<TransportParameterSlots<Protocol>>>,

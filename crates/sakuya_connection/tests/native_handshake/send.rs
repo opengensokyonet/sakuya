@@ -308,6 +308,7 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         .unwrap()
         .unwrap();
     close.request(common::AppClose(42));
+    use v1::close::roles_driver::CloseDisposition as _;
     let mut close_poll = Context::from_waker(Waker::noop());
     driver
         .run_scoped::<Root, ApplyApplicationClose, _>(&root, |steps| {
@@ -315,8 +316,14 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
                 || steps.next(|cell| cell.poll_take(&mut close_poll)),
                 |close, error| {
                     close.next(|closing| {
-                        v1::close_request::apply_application_close::<SendClient, Parts>(
-                            closing, error,
+                        v1::close_request::close_into_record::<SendClient, Parts, _, _, _>(
+                            closing,
+                            error,
+                            |mut loan, reason| (loan.write_reason(reason).then_some(()), loan),
+                            |mut loan, ()| {
+                                loan.notify_close();
+                                loan.begin_closing();
+                            },
                         )
                     });
                 },

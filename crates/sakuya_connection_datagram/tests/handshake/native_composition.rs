@@ -59,6 +59,8 @@ macro_rules! native_datagram_composition {
             ];
             extra_parts [];
             scoped {
+                [HandshakeParameters] on [kind::Connection<Choices, Protocol>]
+                    needs [Cap<DeclaredHandshakeBatch>];
                 [ReceiveBatch] on [kind::LogicalPath<Choices, Protocol>]
                     needs [Cap<ReceiveCapability>];
                 [RunLinkPathSend] on [kind::LinkPath<Choices, Protocol>]

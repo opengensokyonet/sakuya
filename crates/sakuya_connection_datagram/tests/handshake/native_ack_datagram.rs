@@ -1,18 +1,22 @@
 //! Dispatch CRYPTO and ACK from one protected Initial through the native receiver.
 
 use bytes::BytesMut;
-use datagram::{DatagramLayerRemains, send::DatagramSummary};
+use datagram::{
+    DatagramLayerRemains,
+    send::{DatagramKey, DatagramSummary},
+};
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{need::EmptyPos, nitori_hetero::list_pat};
 use sakuya_connection::{
-    feedback::FeedbackSummaryOf,
-    kind::start_initial_path,
+    feedback::{FeedbackSummaryOf, InjectSummary},
+    kind::{LinkPath, Recovery, start_initial_path},
     send_strategy::AnyActiveLinkPath,
     v1::{
         driver_declarations::{
             CryptoReceiveBufferOf, CryptoReceiver, InitialKeys, PathSendJournalsOf,
-            StateMakerChoices,
+            RecoveryLossDetection, StateMakerChoices,
         },
+        feedback::ProbePingSummary,
         keys::DirectionKeys,
         parameters::PeerTransportParameters,
         receive::{PacketOutcome, ReceivedPacket, process_driver::receive_packet},
@@ -21,7 +25,7 @@ use sakuya_connection::{
 };
 use sakuya_link::{ArrivalFacts, EcnMarking, Link, MIN_DATAGRAM_SIZE};
 use sakuya_recovery_v1::{
-    packet_number_space::PacketNumberSpaceKind::Initial,
+    packet_number_space::PacketNumberSpaceKind::{ApplicationData, Initial},
     send_journals::{DequeSendAttempt, PacketSendAttempt, SendJournals},
 };
 use sakuya_stream_v1::connection::{CloseReason, LayerEnd};
@@ -30,6 +34,7 @@ use sakuya_wire::parts::{Lookup, Sum1, Sum2};
 use sakuya_wire_v1::{
     connection_id::ConnectionIdLength,
     frame::{
+        FrameRun,
         ack::{AckFrame, codec::write_ack_frame},
         crypto::{CryptoFrame, codec::write_crypto_frame},
         write::{FlightClass, InFlightClass},
@@ -125,8 +130,7 @@ fn initial_with_crypto_and_ack(
     ReceivedPacket::new(packet, ArrivalFacts::new(link.clone(), ms(15), None))
 }
 
-#[test]
-fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
+fn server() -> (Driver<NativeChoices>, TestLink) {
     type Slots = TransportParameterSlots<ProtocolParts>;
 
     common::reset_links();
@@ -139,8 +143,6 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
         ConnectionPriority::Normal,
     );
     let root = KeyAddress::<Root, Root>::here();
-    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
-    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
     let link = TestLink(link());
     driver
         .run_scoped::<Root, super::super::native_feedback::EnqueueInitialPath, _>(&root, |needs| {
@@ -166,6 +168,12 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
         })
         .unwrap()
         .unwrap();
+
+    (driver, link)
+}
+
+fn write_datagram(driver: &mut Driver<NativeChoices>) -> (DatagramKey, Summary) {
+    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
 
     let mut bytes = BytesMut::new();
     let mut summaries = Vec::new();
@@ -206,6 +214,16 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
         [Sum2::V1(Sum1::V0(DatagramSummary { key: sent }))]
             if *sent == key
     ));
+    (key, summaries.pop().unwrap())
+}
+
+#[test]
+fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
+    let (mut driver, link) = server();
+    let root = KeyAddress::<Root, Root>::here();
+    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    let (key, summary) = write_datagram(&mut driver);
     // The fixture puts the genuine summary in the Initial journal to exercise
     // Initial ACK dispatch. A DATAGRAM frame is never sent on that wire level.
     let acknowledged = driver
@@ -215,7 +233,7 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
             let journal = journals.journals_mut().get_mut(Initial).unwrap();
             let mut attempt = journal.start_attempt(link.id().clone());
             let number = attempt.packet_number();
-            attempt.record_frame(summaries.pop().unwrap(), true, true);
+            attempt.record_frame(summary, true, true);
             let sealed = attempt
                 .seal(MIN_DATAGRAM_SIZE, false, EcnMarking::NotEct)
                 .unwrap();
@@ -274,6 +292,106 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
             assert_eq!(
                 remains.ticket_settlement(key),
                 Some(DatagramSettlement::Acknowledged)
+            );
+        })
+        .unwrap()
+        .unwrap();
+}
+
+#[test]
+fn an_ack_declares_the_earlier_datagram_lost_and_settles_its_ticket() {
+    type LinkNode = LinkPath<ServerChoices, ProtocolParts>;
+    type RecoveryNode = Recovery<ServerChoices, ProtocolParts>;
+
+    let (mut driver, link) = server();
+    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
+    let recovery = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        SoleLogicalPath,
+        KeyAddress::<Path, Path>::below::<LinkNode, _, _>(
+            link.id().clone(),
+            KeyAddress::<LinkNode, LinkNode>::child::<RecoveryNode, _>(()),
+        ),
+    );
+    let (lost_key, lost) = write_datagram(&mut driver);
+    let (acknowledged_key, acknowledged) = write_datagram(&mut driver);
+    let sent_at = ms(1);
+    let numbers = driver
+        .operate(&path, |view| {
+            let journals =
+                ViewField::<PathSendJournalsOf<ServerChoices, ProtocolParts>>::into_field(view);
+            let journal = journals.journals_mut().get_mut(ApplicationData).unwrap();
+            let ping = || Summary::inject_summary(ProbePingSummary);
+            [lost, ping(), ping(), acknowledged].map(|summary| {
+                let mut attempt = journal.start_attempt(link.id().clone());
+                let number = attempt.packet_number();
+                attempt.record_frame(summary, true, true);
+                let sealed = attempt
+                    .seal(MIN_DATAGRAM_SIZE, false, EcnMarking::NotEct)
+                    .unwrap();
+                journal.sent(sealed, sent_at);
+                number
+            })
+        })
+        .unwrap()
+        .unwrap();
+    driver
+        .operate(&recovery, |view| {
+            let losses =
+                ViewField::<RecoveryLossDetection<ServerChoices, ProtocolParts>>::into_field(view);
+            let detection = losses.0.get_mut(ApplicationData).unwrap();
+            // Packet-threshold loss detection needs the accepted sequence, without
+            // congestion charges from test packets.
+            for number in numbers {
+                detection.accept(number, sent_at, true, false, None);
+            }
+        })
+        .unwrap()
+        .unwrap();
+    let at = ms(15);
+    advance_to(at);
+    let facts = DispatchFacts::new(
+        ReceivedProtection::OneRtt { key_generation: 0 },
+        cid(&SERVER_CID),
+        at,
+        link.id().clone(),
+    );
+    let [first, _, _, last] = numbers;
+    let ack =
+        AckFrame::from_packet_ranges([last..=last], VarIntField::shortest(VarInt::ZERO), None)
+            .unwrap();
+    driver
+        .run_scoped::<Path, ReceiveFrameDispatch, _>(&path, |mut receivers| {
+            receivers.dispatch(Sum2::V0(FrameRun::Ack(ack)), (&facts, false))
+        })
+        .unwrap()
+        .unwrap()
+        .unwrap();
+
+    driver
+        .operate(&path, |view| {
+            let journals =
+                ViewField::<PathSendJournalsOf<ServerChoices, ProtocolParts>>::into_field(view);
+            let journal = journals.journals_mut().get_mut(ApplicationData).unwrap();
+            let record = journal.take_acknowledged(&(first..=first)).next().unwrap();
+            assert!(matches!(
+                record.state,
+                sakuya_recovery_v1::send_journals::SentPacketState::Lost { .. }
+            ));
+        })
+        .unwrap()
+        .unwrap();
+    driver
+        .operate(&layer, |view| {
+            let queues = ViewField::<NativeQueues>::into_field(view);
+            // This is the fixture's last look at the tickets. Taking their
+            // progress table does not settle them, so an in-flight ticket
+            // still reads Sent if the loss feedback was omitted.
+            let tickets = DatagramQueues::<Cause, QueueTypes>::remains(&mut queues.0);
+            assert_eq!(tickets.ticket_state(lost_key), Some(DatagramState::Lost));
+            assert_eq!(
+                tickets.ticket_state(acknowledged_key),
+                Some(DatagramState::Acknowledged)
             );
         })
         .unwrap()

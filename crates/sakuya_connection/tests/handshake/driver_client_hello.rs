@@ -420,6 +420,7 @@ fn an_application_close_ends_the_client_before_its_first_flight() {
         .unwrap()
         .expect("the client root exists before polling");
 
+    use v1::close::roles_driver::CloseDisposition as _;
     let mut cx = Context::from_waker(Waker::noop());
     driver
         .operate_named()
@@ -428,8 +429,14 @@ fn an_application_close_ends_the_client_before_its_first_flight() {
                 || phases.next(|cell| cell.poll_take(&mut cx)),
                 |closing, error| {
                     closing.next(|loan| {
-                        v1::close_request::apply_application_close::<ClientChoices, ProtocolParts>(
-                            loan, error,
+                        v1::close_request::close_into_record::<ClientChoices, ProtocolParts, _, _, _>(
+                            loan,
+                            error,
+                            |mut loan, reason| (loan.write_reason(reason).then_some(()), loan),
+                            |mut loan, ()| {
+                                loan.notify_close();
+                                loan.begin_closing();
+                            },
                         );
                     });
                 },

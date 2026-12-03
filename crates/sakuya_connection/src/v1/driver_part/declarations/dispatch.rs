@@ -1,6 +1,7 @@
 //! Short loans for passing an item to its protocol part's contribution.
 
 /// Declares one non-overlapping loan per protocol part in protocol order.
+/// The dispatch form supports sums of one or two parts.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_part_loans {
@@ -14,19 +15,20 @@ macro_rules! __v1_part_loans {
 
         #[::nitori_driver::export_needs]
         impl ::nitori_driver::capability::Capability for $capability {
-            type Needs = SequentialNeeds<List![
-                $(Cap<Contributed<PartNeeds<$family, $q, $($owner)+>>>),+
+            type Needs = ::nitori_driver::need::SequentialNeeds<::nitori_driver::nitori_hetero::List![
+                $(::nitori_driver::need::Cap<$crate::v1::driver_declarations::Contributed<
+                    ::nitori_driver::capability::PartNeeds<$family, $q, $($owner)+>>>),+
             ]>;
-            type Object<'a, I: Pos> = $loan<'a, I>;
+            type Object<'a, I: ::nitori_driver::need::Pos> = $loan<'a, I>;
 
-            fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
+            fn assemble<'a, I: ::nitori_driver::need::Pos>(steps: ::nitori_driver::need::View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
                 $loan { steps }
             }
         }
 
         #[doc(hidden)]
-        pub struct $loan<'a, I: Pos> {
-            steps: View<'a, <$capability as ::nitori_driver::capability::Capability>::Needs, I>,
+        pub struct $loan<'a, I: ::nitori_driver::need::Pos> {
+            steps: ::nitori_driver::need::View<'a, <$capability as ::nitori_driver::capability::Capability>::Needs, I>,
         }
 
         $crate::__v1_part_loans! {
@@ -34,7 +36,7 @@ macro_rules! __v1_part_loans {
         }
     };
     (@dispatch $loan:ident, $q:ident; [$family:ident]; [$($first:tt)+]) => {
-        impl<I: Pos> $loan<'_, I> {
+        impl<I: ::nitori_driver::need::Pos> $loan<'_, I> {
             /// Give a frame or summary to its contributing part.
             pub fn dispatch<A, Arg, R>(
                 &mut self,
@@ -56,7 +58,7 @@ macro_rules! __v1_part_loans {
         }
     };
     (@dispatch $loan:ident, $q:ident; [$family:ident]; [$($first:tt)+], [$($second:tt)+]) => {
-        impl<I: Pos> $loan<'_, I> {
+        impl<I: ::nitori_driver::need::Pos> $loan<'_, I> {
             /// Give a frame or summary to its contributing part.
             pub fn dispatch<A, B, Arg, R>(
                 &mut self,
@@ -69,30 +71,29 @@ macro_rules! __v1_part_loans {
                 ::nitori_driver::capability::ContributionOf<$($second)+, $family, $q>:
                     ::nitori_driver::capability::DispatchRun<$family, B, Arg, R>,
             {
-                use ::nitori_driver::nitori_hetero::sum::Sum2;
                 let steps = self.steps.reborrow();
                 match item {
-                    Sum2::V0(item) => steps.next(|view| {
+                    ::nitori_driver::nitori_hetero::sum::Sum2::V0(item) => steps.next(|view| {
                         view.dispatch::<
                             $family,
                             ::nitori_driver::capability::ContributionOf<$($first)+, $family, $q>,
                             _, _, _,
                         >(item, arg)
                     }).0,
-                    Sum2::V1(item) => steps.skip().next(|view| {
+                    ::nitori_driver::nitori_hetero::sum::Sum2::V1(item) => steps.skip().next(|view| {
                         view.dispatch::<
                             $family,
                             ::nitori_driver::capability::ContributionOf<$($second)+, $family, $q>,
                             _, _, _,
                         >(item, arg)
                     }).0,
-                    Sum2::Next(never) => match never {},
+                    ::nitori_driver::nitori_hetero::sum::Sum2::Next(never) => match never {},
                 }
             }
         }
     };
     (@each $loan:ident, $q:ident; [$family:ident]; $([$($owner:tt)+]),+) => {
-        impl<I: Pos> $loan<'_, I> {
+        impl<I: ::nitori_driver::need::Pos> $loan<'_, I> {
             /// Visit the contributing parts in order.
             pub fn each<Arg>(&mut self, arg: &mut Arg)
             where

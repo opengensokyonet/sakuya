@@ -1,8 +1,6 @@
 //! Compose the native reliable-reset fixtures in protocol part order.
 //!
-//! These fixtures lend protocol operations directly. They leave the root
-//! handshake call unregistered so constructing a driver alone keeps the
-//! configured parameters available for assertions.
+//! The root runs the formal handshake. Fixtures drive the path phases directly.
 
 macro_rules! native_reset_composition {
     ($choices:ty, $parts:ty, v1_first) => {
@@ -43,6 +41,8 @@ macro_rules! native_reset_composition {
             contributions [];
             extra_parts [];
             scoped {
+                [HandshakeParameters] on [kind::Connection<Choices, Protocol>]
+                    needs [Cap<DeclaredHandshakeBatch>];
                 [ReceiveBatch] on [kind::LogicalPath<Choices, Protocol>]
                     needs [Cap<ReceiveCapability>];
                 [RunLinkPathSend] on [kind::LinkPath<Choices, Protocol>]
@@ -55,10 +55,6 @@ macro_rules! native_reset_composition {
                         Fire<PeerTransportParametersKnown>,
                     ]>
                 ];
-                [WriteParameters] on [kind::Connection<Choices, Protocol>]
-                    needs [Cap<WriteParametersCapability>];
-                [ResumeParameters] on [kind::Connection<Choices, Protocol>]
-                    needs [Cap<ResumeParametersCapability>];
             }
         }
     };

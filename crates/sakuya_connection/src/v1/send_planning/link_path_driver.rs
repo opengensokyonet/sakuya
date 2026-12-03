@@ -121,17 +121,17 @@ fn publish_contents<T: Choices, P>(
 
 type LinkContentsSteps<I> = <<<I as Pos>::Inner as Pos>::Inner as Pos>::Inner;
 type GatherContentsPosition<I> = <<<LinkContentsSteps<I> as Pos>::Tail as Pos>::Head as Pos>::Inner;
-type ContentObservationTypes<T, P, Gather> = fn() -> (T, P, Gather);
+type ContentObservationTypes<T, P, Q, Gather> = fn() -> (T, P, Q, Gather);
 
 /// Observe ready CRYPTO and the other pending contents of each link path in order.
 #[doc(hidden)]
-pub struct ObserveDescendantContentsWithNeeds<T, P, Gather>(
-    PhantomData<ContentObservationTypes<T, P, Gather>>,
+pub struct ObserveDescendantContentsWithNeeds<T, P, Q, Gather>(
+    PhantomData<ContentObservationTypes<T, P, Q, Gather>>,
 );
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, Gather> Reaction<CryptoOutputChanged>
-    for ObserveDescendantContentsWithNeeds<T, P, Gather>
+impl<T, P, Q: 'static, Gather> Reaction<CryptoOutputChanged>
+    for ObserveDescendantContentsWithNeeds<T, P, Q, Gather>
 where
     T: Choices,
     P: SendIntentsOf + 'static,
@@ -139,7 +139,7 @@ where
     <SendTypes<T, P> as SendStrategyTypes>::FrameSourceId: PartialEq,
     DriverLinkPathPlannerOf<T, P>: 'static,
     Intents<T, P>: 'static,
-    Gather: GatherDriverContents<P::SendIntents>,
+    Gather: GatherDriverContents<P::SendIntents, Q>,
 {
     type Needs = EachChild<
         HandshakeConfirmation,

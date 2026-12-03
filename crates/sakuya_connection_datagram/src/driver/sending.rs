@@ -83,6 +83,8 @@ where
 {
     // The packet writer borrows the publisher once and shares it between the
     // selected v1 and DATAGRAM branches.
+    // The native sender borrows this queue through writer_extension's Under.
+    // Both writers use the publisher borrowed by the v1 contribution.
     type Needs = Under<HandshakeConfirmation, Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>>;
 }
 

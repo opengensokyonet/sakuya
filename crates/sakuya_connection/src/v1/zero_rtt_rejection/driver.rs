@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    call::Composition,
+    capability::Capability,
     id::Numbered,
     need::{
         Cap, Clock, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View,
@@ -18,19 +18,14 @@ use sakuya_recovery_v1::{
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
-    kind::ConnectionPriority,
+    feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     role::LinkPathRole,
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
-        Choices, Part, Side,
+        Choices,
         component_events::ZeroRttRejected,
         confirmation::HandshakeConfirmation,
-        driver_declarations::Contributed,
-        feedback::{
-            EarlyFrameFeedback, FeedbackSummary, ReturnEarlyFrameFeedback, ReturnSurvivingFeedback,
-        },
         key_phase::KeyPhaseNumbers,
         recovery::{
             RttOf, driver::RecoveryRtt, feedback_driver::LostPacketContents,
@@ -38,7 +33,6 @@ use crate::{
         },
         spaces::driver::PacketNumbers,
         spaces::send_journals_driver::PathSendJournalsOf,
-        state_choices::StateSide,
     },
 };
 
@@ -190,55 +184,35 @@ where
     }
 }
 
-/// Return rejected early-data summaries to the surviving v1 frame sources.
+/// Dispatch rejected early-data feedback to the contributing protocol part.
 #[doc(hidden)]
-#[allow(clippy::type_complexity)]
-pub struct ReturnEarlyPacketFrames<T, P, Q, Own, Tokens>(
-    PhantomData<fn() -> (T, P, Q, Own, Tokens)>,
-);
+pub trait EarlyPacketFeedback<T: Choices, P: FeedbackSummariesOf>: Capability {
+    fn report<I: Pos>(
+        loan: &mut Self::Object<'_, I>,
+        contents: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
+    );
+}
+
+type EarlyPacketFeedbackTypes<T, P, F> = fn() -> (T, P, F);
+
+/// Return rejected early-data summaries to the sources that survive rejection.
+#[doc(hidden)]
+pub struct ReturnEarlyPacketFrames<T, P, F>(PhantomData<EarlyPacketFeedbackTypes<T, P, F>>);
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, Q, Own, Tokens> Reaction<EarlyPacketContentsLost<T, P>>
-    for ReturnEarlyPacketFrames<T, P, Q, Own, Tokens>
+impl<T, P, F> Reaction<EarlyPacketContentsLost<T, P>> for ReturnEarlyPacketFrames<T, P, F>
 where
-    T: Choices<Clock: 'static>,
-    P: crate::part::position::PartPosition<Part>
-        + FeedbackSummariesOf<
-            FeedbackSummaries<InstantOf<T>>: nitori_hetero::sum::Alternative<
-                FeedbackSummary<InstantOf<T>>,
-                <P as crate::part::position::PartPosition<Part>>::Index,
-            >,
-        > + 'static,
-    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
-    T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
-    Own: 'static,
-    Tokens: 'static,
+    T: Choices,
+    P: FeedbackSummariesOf + 'static,
+    FeedbackSummaryOf<T, P>: 'static,
+    F: EarlyPacketFeedback<T, P>,
 {
-    // Only the v1 frame sources participate in early feedback. DATAGRAM
-    // owns no surviving-source contribution when the early layer is rejected.
-    type Needs =
-        SequentialNeeds<List![Cap<Contributed<Cap<ReturnSurvivingFeedback<T, Q, Own, Tokens>>>>]>;
+    type Needs = Cap<F>;
 
     fn run<I: Pos>(
         mut feedback: View<'_, Self::Needs, I>,
-        LostPacketContents {
-            at,
-            space,
-            summaries,
-        }: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
+        contents: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
     ) {
-        for summary in summaries {
-            let Some(summary) = nitori_hetero::sum::Alternative::<
-                _,
-                <P as crate::part::position::PartPosition<Part>>::Index,
-            >::get(summary) else {
-                continue;
-            };
-            feedback.reborrow().next(|loan| {
-                loan.dispatch::<EarlyFrameFeedback, ReturnEarlyFrameFeedback<T, Q, Own, Tokens>, _, _, _>(
-                    SummaryFeedback::Lost(summary), (at, space),
-                );
-            });
-        }
+        F::report::<I::Inner>(&mut feedback, contents);
     }
 }

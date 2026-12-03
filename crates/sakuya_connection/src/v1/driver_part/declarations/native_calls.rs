@@ -3,8 +3,28 @@
 /// The watch fixtures provide `WatchDriver` and a `RunLinkPathSend` scope to
 /// advance only the calls under test. An explicit watch handshake operation
 /// generates `WatchHandshake` for that part to register. The extension
-/// fixtures also drive those batches manually, retaining their control over
-/// packet arrival and link handover.
+/// server fixtures run the declared root handshake and drive packet arrival and
+/// handover explicitly. The automatic path registry uses the v1 protocol index.
+/// The default client handshake operation expects the v1-only parameter layout.
+/// An extended client needs an explicit operation with its parameter positions.
+///
+/// The macro generates these capabilities and their loans:
+/// - `FrameDispatchCapability` and `FrameDispatchLoan`
+/// - `FrameFeedbackCapability` and `FrameFeedbackLoan`
+/// - `EarlyFrameFeedbackCapability` and `EarlyFrameFeedbackLoan`
+/// - `WriteParametersCapability` and `WriteParametersLoan`
+/// - `ResumeParametersCapability` and `ResumeParametersLoan`
+///
+/// The server call and its scoped tests can borrow `DeclaredHandshakeBatch`.
+/// Frame and feedback dispatch supports one or two protocol parts.
+///
+/// In the extension form, `extension` supplies the owner and its protocol order.
+/// `writer_extension` uses that same order and supplies either the empty
+/// protocol slot or the contributor and the queue type its needs declare.
+/// `retained` handles the non-v1 packet summaries. Choose
+/// `NoAdditionalFeedback` only for an empty extension summary slot.
+/// `contributions` holds the composition's extra contributions, in addition to
+/// the ones declared by the owners.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_native_calls {
@@ -69,7 +89,7 @@ macro_rules! __v1_native_calls {
                 DriverPart<Part, $choices, $protocol, FormalLayout<
                     $q, $($own)+, $($tokens)+, $($early)+,
                     $handshake, ReceiveCapability, SendPathCapability, AckCapability, GatherAllDriverContents,
-                    (), NoAdditionalFeedback,
+                    (), NoAdditionalFeedback, EarlyFrameFeedbackCapability,
                 >>
             ];
             own [$($own)+]; tokens [$($tokens)+]; keys [$($early)+];
@@ -95,7 +115,7 @@ macro_rules! __v1_native_calls {
                 manual_calls::DriverPart<Part, $choices, $protocol, FormalLayout<
                     $q, $($own)+, $($tokens)+, $($early)+,
                     (), ReceiveCapability, SendPathCapability, AckCapability, GatherAllDriverContents, ManualCalls,
-                    NoAdditionalFeedback,
+                    NoAdditionalFeedback, EarlyFrameFeedbackCapability,
                 >>
             ];
             own [$($own)+]; tokens [$($tokens)+]; keys [$($early)+];
@@ -118,12 +138,12 @@ macro_rules! __v1_native_calls {
         $crate::__v1_native_calls! {
             @extension $order [$($extension)+];
             for [$q, $choices, $protocol, $clock, $link_key];
-            side $side; handshake [];
+            side $side; handshake [$handshake];
             owner [
-                manual_calls::DriverPart<Part, $choices, $protocol, FormalLayout<
+                manual_path_calls::DriverPart<Part, $choices, $protocol, FormalLayout<
                     $q, $($own)+, $($tokens)+, $($early)+,
-                    (), ReceiveCapability, SendPathCapability, AckCapability, GatherAllDriverContents, ManualCalls,
-                    $($retained)+,
+                    $handshake, ReceiveCapability, SendPathCapability, AckCapability, GatherAllDriverContents, ManualPathCalls,
+                    $($retained)+, EarlyFrameFeedbackCapability,
                 >>
             ];
             own [$($own)+]; tokens [$($tokens)+]; keys [$($early)+];
@@ -158,7 +178,7 @@ macro_rules! __v1_native_calls {
     ) => {
         $crate::__v1_native_calls! {
             @handshake [$($handshake)*]; side $side; for [$q, $choices, $protocol];
-            owner [$($owner)+]; own [$($own)+]; tokens [$($tokens)+];
+            own [$($own)+]; tokens [$($tokens)+];
         }
         $crate::__v1_part_loans! {
             for $q; FrameDispatchCapability, FrameDispatchLoan;
@@ -173,6 +193,28 @@ macro_rules! __v1_native_calls {
             use dispatch;
         }
         $crate::__v1_part_loans! {
+            for $q; EarlyFrameFeedbackCapability, EarlyFrameFeedbackLoan;
+            family [EarlyFrameFeedback];
+            parts [$([$($before)+],)* [$($owner)+] $(, [$($after)+])* $(, [$($wire)+])*];
+            use dispatch;
+        }
+        impl $crate::v1::zero_rtt_rejection::EarlyPacketFeedback<$choices, $protocol>
+            for EarlyFrameFeedbackCapability
+        {
+            fn report<I: ::nitori_driver::need::Pos>(
+                loan: &mut Self::Object<'_, I>,
+                $crate::v1::recovery::LostPacketContents { at, space, summaries }:
+                    $crate::v1::recovery::LostPacketContents<
+                        '_, $crate::clock::InstantOf<$choices>,
+                        $crate::feedback::FeedbackSummaryOf<$choices, $protocol>,
+                    >,
+            ) {
+                for summary in summaries {
+                    loan.dispatch($crate::feedback::SummaryFeedback::Lost(summary).into_run(), (at, space));
+                }
+            }
+        }
+        $crate::__v1_part_loans! {
             for $q; WriteParametersCapability, WriteParametersLoan;
             family [LocalParameterWriters];
             parts [$([$($before)+],)* [$($owner)+] $(, [$($after)+])*];
@@ -183,6 +225,20 @@ macro_rules! __v1_native_calls {
             family [LocalParameterResumers];
             parts [$([$($before)+],)* [$($owner)+] $(, [$($after)+])*];
             use each;
+        }
+        impl<I: ::nitori_driver::need::Pos> $crate::v1::advancing::HandshakeParameterWriter<$protocol>
+            for WriteParametersLoan<'_, I>
+        {
+            fn write(&mut self, writing: &mut $crate::v1::parameters::WritingParameters<$protocol>) {
+                self.each(writing);
+            }
+        }
+        impl<I: ::nitori_driver::need::Pos> $crate::v1::advancing::HandshakeParameterResumer
+            for ResumeParametersLoan<'_, I>
+        {
+            fn resume(&mut self, resuming: &mut $crate::v1::parameters::ResumingParameters<'_>) {
+                self.each(resuming);
+            }
         }
         $crate::__v1_declared_ack! {
             AckCapability;
@@ -209,7 +265,7 @@ macro_rules! __v1_native_calls {
             $(plan [$plan];)?
         }
         $crate::__v1_gather_driver_contents! {
-            for [$q, $protocol];
+            for [$q, $protocol]; family [DriverContents];
             parts [$([$($before)+],)* [$($owner)+], $([$($after)+],)* $([$extra],)* [::nitori_driver_timer::Part<$q>]];
         }
         $crate::__v1_native_layout! {
@@ -218,6 +274,7 @@ macro_rules! __v1_native_calls {
             $(contributions [$($contributions)*];)?
             scoped { $($scoped)* }
         }
+        $crate::__v1_check_in_place_loss_feedback!($q, $choices, $protocol);
     };
     (@handshake []; $($rest:tt)*) => {};
     (@handshake [$name:ident]; $($rest:tt)*) => {
@@ -229,20 +286,22 @@ macro_rules! __v1_native_calls {
     (
         @bind $handshake:ident; op [$($op:ty)?]; side client;
         for [$q:ident, $choices:ident, $protocol:ident];
-        owner [$($owner:tt)+]; own [$($own:tt)+]; tokens [NoNewTokens];
+        own [$($own:tt)+]; tokens [NoNewTokens];
     ) => {
         $crate::__v1_client_handshake! {
-            $handshake; for [$q, $choices, $protocol]; owner [$($owner)+]; side [$($own)+];
+            $handshake; for [$q, $choices, $protocol]; side [$($own)+];
+            writers [WriteParametersCapability]; resumers [ResumeParametersCapability];
             $(op [$op];)?
         }
     };
     (
         @bind $handshake:ident; op [$($op:ty)?]; side server;
         for [$q:ident, $choices:ident, $protocol:ident];
-        owner [$($owner:tt)+]; own [HandshakeDoneSource]; tokens [$($tokens:tt)+];
+        own [HandshakeDoneSource]; tokens [NewTokenSource<$($issuer:ident)::+>];
     ) => {
         $crate::__v1_server_handshake! {
-            $handshake; for [$q, $choices, $protocol]; owner [$($owner)+]; tokens [$($tokens)+];
+            $handshake; for [$q, $choices, $protocol]; issuer [$($issuer)::+];
+            writers [WriteParametersCapability]; resumers [ResumeParametersCapability];
             $(op [$op];)?
         }
     };

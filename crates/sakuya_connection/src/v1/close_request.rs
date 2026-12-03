@@ -228,7 +228,7 @@ where
                     .poll_take(&mut Context::from_waker(waker));
                 (request, lineage)
             },
-            |mut lineage, error| close_into_record::<T, L, Ic, Ia, Iev>(&mut lineage, error, now),
+            |mut lineage, error| close_in_lineage::<T, L, Ic, Ia, Iev>(&mut lineage, error, now),
         )
         .flatten()
     }
@@ -244,7 +244,7 @@ where
 ///
 /// The cell that acts before the calls takes a request this way, and so
 /// does the connection handle, lent the connection node.
-pub(crate) fn close_into_record<'v, T, L, Ic, Ia, Iev>(
+pub(crate) fn close_in_lineage<'v, T, L, Ic, Ia, Iev>(
     lineage: &mut LineageOf<'v, T, L, layer::Connection>,
     error: ApplicationErrorOf<T>,
     now: InstantOf<T>,
@@ -257,31 +257,29 @@ where
         + GetAt<DatagramAcceptance, Ia>
         + GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>,
 {
-    if lineage
-        .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>()
-        .is_written()
-    {
-        // the first reason stays
-        return None;
-    }
-    let unknown_to_peer = <T::Side as CommonSide>::ROLE == Role::Client
-        && *lineage.get::<DatagramAcceptance, Ia>() == DatagramAcceptance::NoneAccepted;
-    let written = lineage
-        .get_mut::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>()
-        .record(CloseReason::Local(Arc::new(LocalCloseCause::Application(
-            error,
-        ))));
-    if let Some(written) = written {
-        lineage.publish(written);
-    }
-    // the peer cannot know of a connection whose client handed it no
-    // datagram: it ends with nothing sent, with the same reason, before the
-    // record's handler runs
-    if unknown_to_peer {
-        super::connection_closed_into_events::<T, L, Ic, Iev>(lineage, now);
-    }
-    unknown_to_peer.then_some(StructureRequest::EndConnection)
+    close_into_record::<T, L, _, _, _>(
+        lineage,
+        error,
+        |lineage, reason| {
+            let written = lineage
+                .get_mut::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>()
+                .record(reason);
+            (written, lineage)
+        },
+        |lineage, written| {
+            let unknown_to_peer = <T::Side as CommonSide>::ROLE == Role::Client
+                && *lineage.get::<DatagramAcceptance, Ia>() == DatagramAcceptance::NoneAccepted;
+            lineage.publish(written);
+            // An unseen client connection ends before the record's handler runs.
+            if unknown_to_peer {
+                super::connection_closed_into_events::<T, L, Ic, Iev>(lineage, now);
+            }
+            unknown_to_peer.then_some(StructureRequest::EndConnection)
+        },
+    )
+    .flatten()
 }
+
 /// Continue with the close operation after taking the application's request.
 ///
 /// The first step returns the pending or ready request and the remaining state.
@@ -298,20 +296,21 @@ pub fn poll_application_close<S, A, R>(
     }
 }
 
-/// Apply an application error after the application's request cell was released.
+/// Record the application's error and act only on the first written reason.
 #[doc(hidden)]
-pub fn apply_application_close<T, P>(
-    mut closing: impl super::close::roles_driver::CloseDisposition<T, P>,
+pub fn close_into_record<T, P, State, Written, R>(
+    state: State,
     error: ApplicationErrorOf<T>,
-) where
+    record: impl FnOnce(State, CloseReason<CloseCauseOf<T, P>>) -> (Option<Written>, State),
+    close: impl FnOnce(State, Written) -> R,
+) -> Option<R>
+where
     T: Choices,
     P: ConnectionErrorsOf,
 {
     let reason = CloseReason::Local(Arc::new(LocalCloseCause::Application(error)));
-    if closing.write_reason(reason) {
-        closing.notify_close();
-        closing.begin_closing();
-    }
+    let (written, state) = record(state, reason);
+    written.map(|written| close(state, written))
 }
 
 /// Whether a link has accepted a datagram of the connection: whether the

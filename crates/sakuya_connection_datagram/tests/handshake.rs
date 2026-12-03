@@ -201,6 +201,48 @@ mod locked_datagram {
 
     harness!(server: [datagram_args(), list![]], client: [datagram_args(), list![]]);
 
+    macro_rules! assert_datagram_handshake_limit {
+        ($driver:expr, $root:ty, $parts:ty, $maximum:expr) => {{
+            use nitori_driver::{driver::ViewField, request::NodeRequest, structure::KeyAddress};
+            use sakuya_connection::kind::ConnectionRequest;
+            use sakuya_connection::v1::{
+                close::CloseReasonRecord, parameters::LocalTransportParameters,
+            };
+
+            let root = KeyAddress::<$root, $root>::here();
+            $driver
+                .operate(&root, |view| {
+                    view.requests.push(NodeRequest::new(
+                        root.clone(),
+                        ConnectionRequest::AddLogicalPath(
+                            sakuya_connection::share::SoleLogicalPath,
+                        ),
+                    ));
+                    assert!(
+                        ViewField::<LocalTransportParameters<datagram::Part>>::into_field(view)
+                            .sent()
+                            .is_none()
+                    );
+                })
+                .unwrap()
+                .unwrap();
+            assert!(Outer::new().poll(&mut $driver).is_pending());
+            $driver
+                .operate(&root, |view| {
+                    let nitori_driver::nitori_hetero::list_pat![local, closed] = view
+                        .into_fields::<List![
+                            LocalTransportParameters<datagram::Part>,
+                            CloseReasonRecord<v1::CloseCauseOf<ServerChoices, $parts>>,
+                        ]>();
+                    assert!(!closed.is_written(), "server closed: {:?}", closed.reason());
+                    assert_eq!(local.sent(), Some(&list![Some($maximum)]));
+                })
+                .unwrap()
+                .unwrap();
+        }};
+    }
+    use assert_datagram_handshake_limit;
+
     type DatagramFirst = List![datagram::Part, v1::Part];
     pub type QueueBinding = impl BoundDatagramQueues<ServerChoices, DatagramFirst>;
 
@@ -213,6 +255,8 @@ mod locked_datagram {
         reason = "composition! generates the constructors and concrete loan types"
     )]
     mod driver_frames {
+        mod sending;
+
         use super::*;
 
         use core::{
@@ -240,6 +284,8 @@ mod locked_datagram {
         type Root = Connection<ServerChoices, ProtocolParts>;
         type Path = LogicalPath<ServerChoices, ProtocolParts>;
         type Layer = Established<ServerChoices, ProtocolParts>;
+        type LinkNode = sakuya_connection::kind::LinkPath<ServerChoices, ProtocolParts>;
+
         const _: ContributionOf<DatagramOwner, FrameReceivers, DriverChoices> =
             infer_datagram_receiver::<ServerChoices, ProtocolParts, In<0>>();
 
@@ -247,7 +293,56 @@ mod locked_datagram {
         native_datagram_composition! {
             DriverChoices, ProtocolParts, QueueBinding;
             order [first, 0];
-            scoped {}
+            scoped {
+                [InstallSendingKeys] on [kind::Connection<Choices, Protocol>] needs [
+                    SequentialNeeds<List![
+                        Mut<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
+                        Fire<SendKeysChanged>,
+                    ]>
+                ];
+            }
+        }
+
+        #[test]
+        fn the_extension_first_formal_handshake_writes_its_local_limit_and_can_reject_early_data() {
+            use sakuya_connection::v1::{
+                advancing::phases::ResumptionInputs, parameters::ResumingParameters,
+            };
+            use sakuya_wire_datagram::MaxDatagramFrameSize;
+            use sakuya_wire_v1::transport_parameters::codec::write_transport_parameters;
+
+            let maximum = MaxDatagramFrameSize::new(VarInt::from_u32(1200));
+            for (remembered_limit, expected) in [(1000, true), (1400, false)] {
+                let (start, v1) =
+                    server_driver_args!(ProtocolParts; first_flight via super::client_connection)
+                        .into_driver_inputs();
+                let mut datagram = datagram_args();
+                datagram.transport_parameters = list![Some(maximum)];
+                let mut driver = Driver::<DriverChoices>::new(
+                    TestClock,
+                    list![(), start],
+                    list![datagram, v1, ()],
+                    ConnectionPriority::Normal,
+                );
+
+                let mut remembered = TransportParameters::<Bytes, ProtocolParts>::new();
+                remembered.set(MaxDatagramFrameSize::new(VarInt::from_u32(
+                    remembered_limit,
+                )));
+                let mut encoded = Vec::new();
+                write_transport_parameters(&mut encoded, remembered, Role::Server).unwrap();
+                let remembered = Bytes::from(encoded);
+                driver
+                    .run_scoped::<Root, HandshakeParameters, _>(&KeyAddress::here(), |mut batch| {
+                        let mut resuming = ResumingParameters::new(&remembered, None);
+                        batch.resume_parameters(&mut resuming);
+                        assert_eq!(resuming.accepted(), expected);
+                    })
+                    .unwrap()
+                    .unwrap();
+
+                assert_datagram_handshake_limit!(driver, Root, ProtocolParts, maximum);
+            }
         }
 
         #[test]

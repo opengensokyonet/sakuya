@@ -131,6 +131,9 @@ macro_rules! __v1_link_sender {
                 ::nitori_driver::capability::PartNeeds<FrameWriters, $q, $($owner)+>,
                 // The two writers share the publisher in the v1 contribution.
                 // Borrow the extension queue alongside it in the same packet plan.
+                // Match the extension writer's declared Needs. The v1 loan above already
+                // holds the shared publisher. Use the writer's PartNeeds here once the
+                // same branch can borrow two contributions.
                 List![$($(Under<HandshakeConfirmation, Mut<$queues>>)?)?],
                 Ref<ClosePacket>, Ref<PacketNumbers>,
                 Ref<InitialKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
@@ -259,7 +262,8 @@ macro_rules! __v1_link_sender {
     (@sender_type [$($t:tt)+], [$($p:tt)+]; []) => {
         $crate::v1::sending::send_path::SendLinkPathWithNeeds<
             $($t)+, $($p)+, SentStateOf<$($t)+, $($p)+>,
-            ::sakuya_wire::parts::In<0>, SendPathCapability,
+            <$($p)+ as $crate::part::PartPosition<$crate::v1::Part>>::Index,
+            SendPathCapability,
         >
     };
     (@methods [$($position:tt)+] [$($skip:tt)*];) => {};

@@ -14,8 +14,9 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         CloseCauseOf, SendParametersOf,
+        advancing::phases::{ParameterInputs, ResumptionInputs},
         application_handles::established_layer::TryOpenStreamError,
-        parameters::{PeerTransportParameters, ResumingParameters, WritingParameters},
+        parameters::{PeerTransportParameters, ResumingParameters},
         send::SendTypes,
         send_planning::PublisherOf,
         streams::{
@@ -74,7 +75,14 @@ macro_rules! native_stream_set {
             native_reset_composition!(ServerChoices, Parts, $name);
 
             fn driver(announce_reset: bool) -> Driver<DriverChoices> {
-                let ($start_var, $v1) = server_driver_args!(Parts).into_driver_inputs();
+                driver_with_args(announce_reset, server_driver_args!(Parts))
+            }
+
+            fn driver_with_args(
+                announce_reset: bool,
+                args: v1::ConnectionArgs<ServerChoices, Parts>,
+            ) -> Driver<DriverChoices> {
+                let ($start_var, $v1) = args.into_driver_inputs();
                 let $extension = ResetStreamAtConnectionArgs {
                     transport_parameters: list![announce_reset.then_some(ResetStreamAt)],
                     resumed_parameters_policy: UseConfiguredParameters,
@@ -221,6 +229,31 @@ macro_rules! native_stream_set {
             }
 
             #[test]
+            fn the_formal_handshake_writes_the_reset_stream_at_parameter() {
+                let mut driver = driver_with_args(true, server_driver_args!(
+                    Parts; first_flight via super::super::client_connection
+                ));
+                let root = KeyAddress::<Root, Root>::here();
+                driver.operate(&root, |view| {
+                    view.requests.push(NodeRequest::new(
+                        root.clone(), ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                    ));
+                    assert!(ViewField::<
+                        LocalTransportParameters<sakuya_connection_reset_stream_at::Part>,
+                    >::into_field(view).sent().is_none());
+                }).unwrap().unwrap();
+                assert!(Outer::new().poll(&mut driver).is_pending());
+                driver.operate(&root, |view| {
+                    let nitori_driver::nitori_hetero::list_pat![local, closed] = view.into_fields::<List![
+                        LocalTransportParameters<sakuya_connection_reset_stream_at::Part>,
+                        CloseReasonRecord<CloseCauseOf<ServerChoices, Parts>>,
+                    ]>();
+                    assert!(!closed.is_written(), "server closed: {:?}", closed.reason());
+                    assert_eq!(local.sent(), Some(&list![Some(ResetStreamAt)]));
+                }).unwrap().unwrap();
+            }
+
+            #[test]
             fn zero_rtt_requires_both_parts_to_keep_their_remembered_parameters() {
                 for (announce_reset, remembered_streams, accepted) in
                     [(true, 4, true), (true, 5, false), (false, 4, false)]
@@ -233,8 +266,8 @@ macro_rules! native_stream_set {
                     let encoded = Bytes::from(encoded);
                     let mut resuming = ResumingParameters::new(&encoded, None);
                     driver
-                        .run_scoped::<Root, ResumeParameters, _>(&KeyAddress::here(), |mut loan| {
-                            loan.each(&mut resuming);
+                        .run_scoped::<Root, HandshakeParameters, _>(&KeyAddress::here(), |mut batch| {
+                            batch.resume_parameters(&mut resuming);
                         })
                         .unwrap()
                         .unwrap();
@@ -293,17 +326,15 @@ macro_rules! native_stream_set {
                     Ok(reset_stream_at::ConnectionError::NotAnnounced)
                 ));
 
-                let (slots, sent) = fixture.driver
-                    .run_scoped::<Root, WriteParameters, _>(&root, |mut loan| {
-                        WritingParameters::<Parts>::with_declared_writers::<DriverChoices>(
-                            |writing| loan.each(writing),
-                        )
+                let written = fixture.driver
+                    .run_scoped::<Root, HandshakeParameters, _>(&root, |mut batch| {
+                        batch.write_parameters()
                     })
                     .unwrap()
                     .unwrap();
-                assert!(sent.is_some());
+                assert!(written.published);
                 let mut parameters = TransportParameters::<Vec<u8>, Parts>::new();
-                parameters.known = slots;
+                parameters.known = written.slots;
                 assert_eq!(parameters.get::<ResetStreamAt, _>(), Some(&ResetStreamAt));
                 assert_eq!(
                     parameters.get::<InitialMaxStreamsBidi, _>(),

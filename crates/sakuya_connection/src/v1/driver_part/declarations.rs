@@ -307,28 +307,29 @@ pub use crate::v1::{
     streams::native_set::__nitori_Reaction_RefreshStreamSetFromPeer,
     zero_rtt_rejection::driver::{
         __nitori_Reaction_RejectEarlyDataOnPaths, __nitori_Reaction_RejectEarlyPacketRecords,
-        __nitori_Reaction_ReturnEarlyPacketFrames, RejectEarlyDataOnPaths,
+        __nitori_Reaction_ReturnEarlyPacketFrames, EarlyPacketFeedback, RejectEarlyDataOnPaths,
         RejectEarlyPacketRecords, ReturnEarlyPacketFrames,
     },
 };
 
 #[doc(hidden)]
 #[allow(clippy::type_complexity)]
-pub struct FormalLayout<
-    Q,
-    Own,
-    Tokens,
-    EarlyKeys,
-    H,
-    R,
-    S,
-    Ack,
-    Gather,
-    Mode = (),
-    Extra = NoAdditionalFeedback,
->(
+pub struct FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode, Extra, EarlyFeedback>(
     core::marker::PhantomData<
-        fn() -> (Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode, Extra),
+        fn() -> (
+            Q,
+            Own,
+            Tokens,
+            EarlyKeys,
+            H,
+            R,
+            S,
+            Ack,
+            Gather,
+            Mode,
+            Extra,
+            EarlyFeedback,
+        ),
     >,
 );
 
@@ -336,20 +337,24 @@ pub struct FormalLayout<
 #[doc(hidden)]
 pub struct ManualCalls;
 
+/// Run the handshake while the fixture supplies and sends packets explicitly.
+#[doc(hidden)]
+pub struct ManualPathCalls;
+
 // The calls are named once and reused by each formal layout's part declaration.
 macro_rules! with_declared_v1_calls {
-    ($declare:ident [$mode:ty] $(handshake $handshake:ident)?) => {
+    ($declare:ident [$mode:ty] $(handshake $handshake:ident)? $(paths [$receiver:ident, $sender:ident])?) => {
         $declare! {
             mode [$mode];
             calls [
+                $(kind::Connection<T, P>: [$handshake],)?
                 $(
-                    kind::Connection<T, P>: [$handshake],
                     kind::LogicalPath<T, P>: [
-                        ReceiveLogicalPathWithNeeds<T, P, In<0>, In<0>, R>,
+                        ReceiveLogicalPathWithNeeds<T, P, <P as PartPosition<Part>>::Index, <P as PartPosition<Part>>::Index, $receiver>,
                         PreferredAddressMigrationWithNeeds<T, P, Own>,
                     ],
                     kind::LinkPath<T, P>: [
-                        SendLinkPathWithNeeds<T, P, SentStateOf<T, P>, In<0>, S>
+                        SendLinkPathWithNeeds<T, P, SentStateOf<T, P>, <P as PartPosition<Part>>::Index, $sender>
                     ],
                 )?
                 kind::LinkEntry<T, P>: [
@@ -365,9 +370,9 @@ macro_rules! declare_v1_part {
     (mode [$mode:ty]; calls [$($calls:tt)*];) => {
 nitori_driver::part! { pub
     impl<L, T, P, Q: 'static, Extra: 'static, Own: 'static, Tokens: 'static, EarlyKeys: 'static,
-        H: 'static, R: 'static, S: 'static, Ack: 'static, Gather: 'static>
+        H: 'static, R: 'static, S: 'static, Ack: 'static, Gather: 'static, EarlyFeedback: 'static>
         nitori_driver::component::Part<L>
-        for DriverPart<Part, T, P, FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, $mode, Extra>>
+        for DriverPart<Part, T, P, FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, $mode, Extra, EarlyFeedback>>
     where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys
@@ -514,7 +519,7 @@ nitori_driver::part! { pub
             CloseReasonWritten => ReleaseExporter<ExporterOf<T>>,
             CloseReasonWritten => ReportCloseReason<T, P>,
             ZeroRttRejected => RejectEarlyDataOnPaths,
-            CryptoOutputChanged => ObserveDescendantContentsWithNeeds<T, P, Gather>,
+            CryptoOutputChanged => ObserveDescendantContentsWithNeeds<T, P, Q, Gather>,
             HandshakeDonePendingChanged => WakeLinkPlanners<T, P, HandshakeDonePendingChanged, HandshakeConfirmation>,
             NewTokenPendingChanged => WakeLinkPlanners<T, P, NewTokenPendingChanged, HandshakeConfirmation>,
             NodeStarted<kind::Connection<T, P>> => StartSendStrategyWithNeeds<T, P, EarlyKeys>,
@@ -548,7 +553,7 @@ nitori_driver::part! { pub
             AckPendingChanged => WakeLinkPlanners<T, P, AckPendingChanged, PacketNumbers>,
             DestinationConnectionIdsChanged => WakeLinkPlanners<T, P, DestinationConnectionIdsChanged, PacketNumbers>,
             LocalConnectionIdsChanged => WakeLinkPlanners<T, P, LocalConnectionIdsChanged, PacketNumbers>,
-            EarlyPacketContentsLost<T, P> => ReturnEarlyPacketFrames<T, P, Q, Own, Tokens>,
+            EarlyPacketContentsLost<T, P> => ReturnEarlyPacketFrames<T, P, EarlyFeedback>,
             NodeStarted<kind::LogicalPath<T, P>> => RefreshConnectionIdTimer<T, NodeStarted<kind::LogicalPath<T, P>>, Q>,
             ConnectionIdDeadlinesChanged => RefreshConnectionIdTimer<T, ConnectionIdDeadlinesChanged, Q>,
             RetirePathSpace => RemovePathSpace<T, P, Q>,
@@ -591,7 +596,17 @@ nitori_driver::part! { pub
     };
 }
 
-with_declared_v1_calls!(declare_v1_part [()] handshake H);
+with_declared_v1_calls!(declare_v1_part [()] handshake H paths [R, S]);
+
+/// The v1 part with a root handshake and a fixture-controlled path schedule.
+#[doc(hidden)]
+pub mod manual_path_calls {
+    use super::*;
+
+    pub use super::DriverPart;
+
+    with_declared_v1_calls!(declare_v1_part [ManualPathCalls] handshake H);
+}
 
 /// The v1 part with the extended fixtures' manual path call schedule.
 #[doc(hidden)]

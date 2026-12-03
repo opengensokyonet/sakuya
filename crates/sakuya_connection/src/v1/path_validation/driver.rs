@@ -114,62 +114,86 @@ where
     }
 }
 
-#[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
-    for PathValidationOf<T>
-where
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
-    L: PartList<L>,
-    DriverPart<Part, T, P, Layout>:
-        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-{
-    type Needs = SequentialNeeds<
-        List![
-            List![
-                Mut<PathValidationOf<T>>, Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>, WakerOf<PathValidationOf<T>>,
-                Clock<<T as ConnectionChoices>::Clock>, Ref<LinkPathRole<InstantOf<T>>>,
-            ],
-            List![Ref<ConnectionMigrationOf<T>>, Ref<RecoveryThresholds>, Clock<<T as ConnectionChoices>::Clock>],
-            EachChild<KeyPhaseNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
-                Mut<LinkPathRole<InstantOf<T>>>, Fire<LinkPathRoleChanged>,
-            ]>>,
-            Fire<PathValidationConcluded>,
-            Fire<PathChallengePendingChanged>,
-        ],
-    >;
+macro_rules! validation_wake_branches {
+    ($($method:ident => [$($needs:tt)+];)+) => {
+        type ValidationWakeNeeds<T> = SequentialNeeds<List![$($($needs)+),+]>;
 
-    fn wake<I: Pos>(needs: View<'_, Self::Needs, I>) {
-        let (notice, next) = needs.next(|list_pat![validation, table, waker, clock, role]| {
-            expire_validation::<T>(validation, table, waker, clock, role)
-        });
-        match notice {
-            Some(ValidationNotice::Failed { hold_fallback_at }) => {
-                let (target, next) = if let Some(when) = hold_fallback_at {
-                    next.next(|list_pat![migration, thresholds, clock]| {
-                        fallback_target::<T>(migration, thresholds, clock, when)
-                    })
-                } else {
-                    (None, next.skip())
-                };
-                let next = if let Some((fallback, until)) = target {
-                    next.next(|links| hold_validation_fallback::<T, _>(links, &fallback, until))
-                        .1
-                } else {
-                    next.skip()
-                };
-                next.next(|mut firing| firing.fire(()));
-            }
-            Some(ValidationNotice::ChallengeDue) => {
-                next.skip().skip().skip().next(|mut firing| firing.fire(()));
-            }
-            None => {}
+        struct ValidationWake<'a, T: Choices<Clock: 'static>, I: Pos> {
+            steps: View<'a, ValidationWakeNeeds<T>, I>,
         }
-    }
 
-    fn end<I: Pos>(needs: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
-        needs.next(|list_pat![_, table, waker, _, _]| table.clear(&waker));
-    }
+        crate::__v1_receive_branches! {
+            @access [impl<T: Choices<Clock: 'static>, I: Pos> ValidationWake<'_, T, I>]
+                [<I as Pos>::Inner] [];
+            $($method => [$($needs)+];)+
+        }
+
+        #[nitori_driver::export_needs(export)]
+        impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
+            for PathValidationOf<T>
+        where
+            T: Choices<Clock: 'static>,
+            P: LogicalPathKeys + 'static,
+            L: PartList<L>,
+            DriverPart<Part, T, P, Layout>:
+                nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+        {
+            type Needs = SequentialNeeds<List![$($($needs)+),+]>;
+
+            fn wake<I: Pos>(steps: View<'_, Self::Needs, I>) {
+                let mut wake = ValidationWake::<T, I> { steps };
+                let notice = wake.timer_and_role(
+                    |list_pat![validation, table, waker, clock, role]| {
+                        expire_validation::<T>(validation, table, waker, clock, role)
+                    },
+                );
+                match notice {
+                    Some(ValidationNotice::Failed { hold_fallback_at }) => {
+                        let target = hold_fallback_at.and_then(|when| {
+                            wake.fallback_target(|list_pat![migration, thresholds, clock]| {
+                                fallback_target::<T>(migration, thresholds, clock, when)
+                            })
+                        });
+                        if let Some((fallback, until)) = target {
+                            wake.fallback_links(|links| {
+                                hold_validation_fallback::<T, _>(links, &fallback, until);
+                            });
+                        }
+                        wake.validation_concluded(|mut firing| firing.fire(()));
+                    }
+                    Some(ValidationNotice::ChallengeDue) => {
+                        wake.challenge_pending_changed(|mut firing| firing.fire(()));
+                    }
+                    None => {}
+                }
+            }
+
+            fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+                ValidationWake::<T, I> { steps }
+                    .timer_and_role(|list_pat![_, table, waker, _, _]| table.clear(&waker));
+            }
+        }
+    };
+}
+
+validation_wake_branches! {
+    timer_and_role => [List![
+        Mut<PathValidationOf<T>>,
+        Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+        WakerOf<PathValidationOf<T>>,
+        Clock<<T as ConnectionChoices>::Clock>,
+        Ref<LinkPathRole<InstantOf<T>>>,
+    ]];
+    fallback_target => [List![
+        Ref<ConnectionMigrationOf<T>>,
+        Ref<RecoveryThresholds>,
+        Clock<<T as ConnectionChoices>::Clock>,
+    ]];
+    fallback_links => [EachChild<KeyPhaseNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
+        Mut<LinkPathRole<InstantOf<T>>>, Fire<LinkPathRoleChanged>,
+    ]>>];
+    validation_concluded => [Fire<PathValidationConcluded>];
+    challenge_pending_changed => [Fire<PathChallengePendingChanged>];
 }
 
 /// Apply a validation deadline and rearm before publishing its result.
@@ -386,8 +410,9 @@ fn hold_validation_fallback<T: Choices, I: Pos>(
     fallback: &LinkIdOf<T>,
     until: InstantOf<T>,
 ) {
-    // EachChild targets LinkPaths, whose storage key is the link identifier.
-    // The generic reaction position exposes that key as ScopeSource::Key.
+    // The driver binds this EachChild to LinkPath children. LogicalPath::Children
+    // in kind.rs stores them in SlotVec<LinkIdOf<T>, LinkPath<T, L>>, so the
+    // ScopeSource::Key exposed by the generic loan position is LinkIdOf<T>.
     let key = (fallback as &dyn core::any::Any)
         .downcast_ref()
         .expect("the link-path scope uses link identifiers");

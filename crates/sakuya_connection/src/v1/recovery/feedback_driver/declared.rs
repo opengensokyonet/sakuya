@@ -10,7 +10,12 @@ use nitori_driver::{
     },
 };
 use nitori_driver_timer::TimerTable;
-use nitori_hetero::{List, list::List0, list_pat, sum::Alternative};
+use nitori_hetero::{
+    List,
+    list::List0,
+    list_pat,
+    sum::{Alternative, Sum0, Sum1, Uninject},
+};
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
     factory::LendCongestion, packet_number_space::PacketNumberSpaceKind, pmtu::PmtuPolicy,
@@ -83,7 +88,23 @@ impl Capability for NoAdditionalFeedback {
     fn assemble<'a, I: Pos>(_: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {}
 }
 
-impl<T: Choices, P: FeedbackSummariesOf> AdditionalRetainedFeedback<T, P> for NoAdditionalFeedback {
+// The native dispatcher supports one or two protocol parts.
+trait EmptyFeedbackSlots {}
+impl EmptyFeedbackSlots for Sum0 {}
+impl EmptyFeedbackSlots for Sum1<Sum0> {}
+
+impl<T, P> AdditionalRetainedFeedback<T, P> for NoAdditionalFeedback
+where
+    T: Choices,
+    P: PartPosition<Part>
+        + FeedbackSummariesOf<
+            FeedbackSummaries<InstantOf<T>>: Uninject<
+                FeedbackSummary<InstantOf<T>>,
+                <P as PartPosition<Part>>::Index,
+                Rest: EmptyFeedbackSlots,
+            >,
+        >,
+{
     fn report<I: Pos>(_: &mut Self::Object<'_, I>, _: &FeedbackSummaryOf<T, P>) {}
 }
 
@@ -451,4 +472,35 @@ recovery_feedback! {
             At<PacketNumbers, OwnKey<PathKey<P>>>, Mut<DriverLinkPathPlannerOf<T, P>>,
         ]>,
     ], Cap<Extra>]]
+}
+/// Check the notifications that run while a retained packet record is lent.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_check_in_place_loss_feedback {
+    ($q:ty, $choices:ty, $parts:ty) => {
+        const _: fn() = || {
+            use ::nitori_driver::{driver::check_reactions, nitori_hetero::List};
+            use $crate::{
+                kind::{Connection, LogicalPath},
+                v1::{
+                    component_events::{AckPendingChanged, SendIntentsChanged},
+                    confirmation::HandshakeConfirmation,
+                    operations::WakeLinkPlanners,
+                    driver_declarations::PacketNumbers,
+                },
+            };
+            check_reactions::<
+                $q,
+                LogicalPath<$choices, $parts>,
+                AckPendingChanged,
+                List![WakeLinkPlanners<$choices, $parts, AckPendingChanged, PacketNumbers>],
+            >();
+            check_reactions::<
+                $q,
+                Connection<$choices, $parts>,
+                SendIntentsChanged,
+                List![WakeLinkPlanners<$choices, $parts, SendIntentsChanged, HandshakeConfirmation>],
+            >();
+        };
+    };
 }

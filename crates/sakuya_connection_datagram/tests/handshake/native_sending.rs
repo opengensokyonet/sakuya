@@ -1,6 +1,7 @@
 //! Supply planned frames through the native v1 and DATAGRAM writers.
 
 use core::{
+    num::NonZeroUsize,
     slice,
     task::{Context, Waker},
 };
@@ -14,6 +15,8 @@ use datagram::{
     },
     send::{DatagramKey, DatagramSummary},
 };
+use kasen_handshake::{engine::CryptoLevel, schedule::TrafficSecret};
+use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
 use nitori_driver::{
     capability::ContributionOf,
     driver::{Driver, ViewField},
@@ -22,6 +25,7 @@ use nitori_driver::{
     structure::KeyAddress,
 };
 use sakuya_connection::{
+    connection_id::DestinationConnectionIdStrategy,
     feedback::FeedbackSummaryOf,
     frame_source::{OneRttPacket, PartsFrameSources, driver::FrameWriters},
     kind::{
@@ -35,17 +39,25 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         CloseCauseOf,
+        feedback::CryptoSummary,
         parameters::PeerTransportParameters,
         send::SendTypes,
         send_planning::{PublisherOf, SendStrategyPublisher},
-        sending::fill_packet_driver::{PacketItems, fill_contributed_packet},
+        sending::{
+            DatagramBatchOf,
+            fill_packet_driver::{PacketItems, fill_contributed_packet},
+            send_path::SendPathPhases as _,
+        },
         streams::{
             StreamSet, StreamWriterCredential, native_set::StreamSetPositions, send::StreamSummary,
         },
     },
     write::{OpenPacket, PacketWriting, Supplied},
 };
-use sakuya_recovery_v1::send_journals::PacketSendAttempt;
+use sakuya_recovery_v1::{
+    packet_number_space::PacketNumberSpaceKind::{ApplicationData, Initial as InitialSpace},
+    send_journals::{PacketSendAttempt, SendJournals},
+};
 use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
 use sakuya_wire::parts::{In, Sum1, Sum2, get};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
@@ -83,6 +95,12 @@ native_datagram_composition! {
     NativeSending, Parts, Binding;
     order [last, 1];
     scoped {
+        [InstallSendingKeys] on [kind::Connection<Choices, Protocol>] needs [
+            SequentialNeeds<List![
+                Mut<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
+                Fire<SendKeysChanged>,
+            ]>
+        ];
         [WriteCrypto] on [kind::Connection<Choices, Protocol>] needs [
             SequentialNeeds<List![
                 Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
@@ -411,37 +429,130 @@ fn datagram_and_stream_writers_take_turns_borrowing_the_publisher() {
     );
 }
 
+pub(super) fn set_peer_connection_id(ids: &mut common::TestDestinationConnectionIds) {
+    assert!(DestinationConnectionIdStrategy::<
+        common::TestLinkId,
+        Duration,
+        common::TestResetTokenRegistrar,
+    >::on_handshake_connection_id(ids, cid(&CLIENT_CID)));
+}
+
+pub(super) fn install_one_rtt_keys(keys: &mut OneRttKeys<RingBackend, Duration>) {
+    let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
+    let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
+    let _ = keys.install(RingBackend, AeadAlgorithm::Aes128Gcm, send, receive);
+}
+
 #[test]
 fn crypto_output_change_keeps_a_pending_datagram() {
+    const CRYPTO: &[u8] = b"handshake output";
+
+    common::reset_links();
+    advance_to(ms(0));
     let (mut driver, link_path) = server(true);
     let root = KeyAddress::<Root, Root>::here();
-    let (key, ()) = enqueue_datagram(&mut driver, b"pending datagram", |_| ());
+    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let link_entry = kind::link_entry_at::<Choices, Protocol>(link_path.route());
+    driver
+        .operate(&path, |view| {
+            let ids = ViewField::<ConnectionIdsOf<Choices>>::into_field(view);
+            set_peer_connection_id(ids.destination_mut());
+        })
+        .unwrap()
+        .unwrap();
+    driver
+        .operate(&link_entry, |view| {
+            ViewField::<AntiAmplification>::into_field(view)
+                .received(sakuya_link::MIN_DATAGRAM_SIZE);
+        })
+        .unwrap()
+        .unwrap();
 
+    let (key, ()) = enqueue_datagram(&mut driver, b"pending datagram", |_| ());
+    let mut batch = DatagramBatchOf::<Choices, Protocol, SentStateOf<Choices, Protocol>>::new(
+        NonZeroUsize::new(4).unwrap(),
+    );
+    // The planner takes in the published DATAGRAM, then waits for keys
+    // that can carry it. The Initial space is already writable.
+    let waiting = Outer::new();
+    assert!(
+        waiting
+            .poll(&mut core::future::poll_fn(|cx| {
+                driver
+                    .run_scoped::<LinkNode, RunLinkPathSend, _>(&link_path, |mut sender| {
+                        sender.fill_batch(&mut batch, cx).unwrap()
+                    })
+                    .unwrap()
+                    .unwrap()
+            }))
+            .is_pending()
+    );
+    assert!(batch.is_empty());
+    driver
+        .operate(&root, |view| {
+            let publisher = ViewField::<Publisher>::into_field(view);
+            assert!(publisher.publisher_mut().take_changes().is_empty());
+        })
+        .unwrap()
+        .unwrap();
+
+    let wakes_before_crypto = waiting.wakes();
     driver
         .run_scoped::<Root, WriteCrypto, _>(&root, |steps| {
             let (_, notify) = steps.next(|sender| {
-                let _ = sender
-                    .write(Bytes::from_static(b"handshake output"))
-                    .unwrap();
+                let _ = sender.write(Bytes::from_static(CRYPTO)).unwrap();
             });
             notify.next(|mut firing| firing.fire(()));
         })
         .unwrap()
         .unwrap();
+    assert_eq!(
+        waiting.wakes(),
+        wakes_before_crypto + 1,
+        "the CRYPTO content reaction wakes the waiting sender",
+    );
 
-    let intent = driver
-        .operate(&root, |view| {
-            take_published_intent(ViewField::<Publisher>::into_field(view))
+    driver
+        .run_scoped::<Root, InstallSendingKeys, _>(&root, |steps| {
+            let (_, notify) = steps.next(install_one_rtt_keys);
+            notify.next(|mut firing| firing.fire(()));
         })
         .unwrap()
         .unwrap();
-    let room = Types::min_lengths(&intent).with_length;
-    let (bytes, summaries, written, closed) = fill(&mut driver, &link_path, &[intent], room);
-    assert_eq!(&bytes[..], b"prefix\x31\x10pending datagram");
-    assert_eq!(written, [room]);
-    assert!(!closed);
-    assert!(matches!(
-        summaries.as_slice(),
-        [Sum2::V1(Sum1::V0(DatagramSummary { key: sent }))] if *sent == key
-    ));
+    driver
+        .run_scoped::<LinkNode, RunLinkPathSend, _>(&link_path, |mut sender| {
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(sender.fill_batch(&mut batch, &mut cx).unwrap().is_ready());
+            let count = NonZeroUsize::new(batch.len()).unwrap();
+            sender.accept_datagrams(
+                &mut batch,
+                sakuya_link::SendAcceptance { count, at: ms(0) },
+                ms(0),
+                None,
+            );
+        })
+        .unwrap()
+        .unwrap();
+    driver
+        .operate(&path, |view| {
+            let journals = ViewField::<PathSendJournalsOf<Choices, Protocol>>::into_field(view);
+            let initial = journals.journals_mut().get_mut(InitialSpace).unwrap();
+            let mut records = initial.take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::ZERO));
+            let record = records.next().expect("the sender planned an Initial packet");
+            assert!(record.summaries.iter().any(|summary| {
+                matches!(summary, Sum2::V0(frames) if get::<CryptoSummary, _, _>(frames).is_some_and(
+                    |crypto| crypto.level == CryptoLevel::Initial && crypto.len == CRYPTO.len()
+                ))
+            }));
+            drop(records);
+
+            let application = journals.journals_mut().get_mut(ApplicationData).unwrap();
+            let mut records = application.take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::ZERO));
+            let record = records.next().expect("the sender kept the DATAGRAM in its plan");
+            assert!(record.summaries.iter().any(|summary| {
+                matches!(summary, Sum2::V1(Sum1::V0(DatagramSummary { key: sent })) if *sent == key)
+            }));
+        })
+        .unwrap()
+        .unwrap();
 }

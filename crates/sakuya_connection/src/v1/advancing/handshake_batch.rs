@@ -3,11 +3,10 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    capability::{Capability, CompositionContributions, Contribute, ContributionsOf, EachRun},
+    capability::{Capability, CompositionContributions, ContributionsOf},
     export_needs,
     need::{
-        Cap, Clock, Fire, Members, Mut, Need, OwnKey, Pos, Ref, Requests, SequentialNeeds, Under,
-        View,
+        Cap, Clock, Fire, Members, Mut, OwnKey, Pos, Ref, Requests, SequentialNeeds, Under, View,
     },
     nitori_hetero::{List, list_pat},
     request::NodeRequest,
@@ -28,7 +27,7 @@ use crate::{
         Choices, CloseCauseOf, EventsOf, Part, Side,
         application_handles::connection::{ConnectionHandleStateOf, ExporterOf},
         close::CloseReasonRecord,
-        common_choices::{ResumedParametersPolicyOf, V1Choices},
+        common_choices::V1Choices,
         component_events::{
             CloseReasonWritten, CryptoOutputChanged, HandshakeConfirmed,
             HandshakeDonePendingChanged, KeysDiscarded, KeysInstalled,
@@ -42,13 +41,12 @@ use crate::{
             PeerOf,
         },
         crypto::{CryptoReceiver, send::CryptoSender},
-        driver_declarations::Contributed,
         events::ConnectionEventSink,
         keys::{HandshakeKeys, OneRttKeys, PacketProtectionBackend},
         parameters::{
-            LocalParameterResumers, LocalParameterWriters, LocalTransportParameters,
-            ParameterParts, ParameterWriterCoverage, PeerTransportParameters, ResumePartParameters,
-            ResumingParameters, WritePartParameters, WritingParameters,
+            LocalParameterWriters, LocalTransportParameters, ParameterParts,
+            ParameterWriterCoverage, PeerTransportParameters, ResumingParameters,
+            WritingParameters,
         },
         recovery::timeout_driver::RecoveryPeerLimits,
         send_planning::core_driver::SendKeysChanged,
@@ -66,6 +64,20 @@ use super::{
     },
 };
 
+/// Write the parameters of every contributing part in composition order.
+#[doc(hidden)]
+pub trait HandshakeParameterWriter<P: ParameterParts> {
+    /// Record each part's local parameters.
+    fn write(&mut self, writing: &mut WritingParameters<P>);
+}
+
+/// Combine the resumption decisions of every contributing part in composition order.
+#[doc(hidden)]
+pub trait HandshakeParameterResumer {
+    /// Check each contributing part's remembered parameters.
+    fn resume(&mut self, resuming: &mut ResumingParameters<'_>);
+}
+
 /// The needs of a handshake poll, with a composition's parameter contributions.
 #[doc(hidden)]
 #[allow(clippy::type_complexity)]
@@ -76,7 +88,15 @@ pub struct HandshakeBatch<T, P, Q, Own, Early, Tokens, Writers, Resumers>(
 // Declare the loan order and its accessors together so the notification
 // methods identify their reaction by name.
 macro_rules! handshake_branches {
-    ($($name:ident => [$($needs:tt)+];)+) => {
+    (
+        parameter_writers => [$($writer:tt)+];
+        parameter_resumers => [$($resumer:tt)+];
+        $($name:ident => [$($needs:tt)+];)+
+    ) => {
+        // The positions of the Cap objects in the two leading branches.
+        type WriterPosition<I> = <<<I as Pos>::Inner as Pos>::Head as Pos>::Inner;
+        type ResumerPosition<I> = <<<<I as Pos>::Inner as Pos>::Tail as Pos>::Head as Pos>::Inner;
+
         #[export_needs(export)]
         impl<T, P, Q, Own, Early, Tokens, Writers, Resumers> Capability
             for HandshakeBatch<T, P, Q, Own, Early, Tokens, Writers, Resumers>
@@ -93,17 +113,16 @@ macro_rules! handshake_branches {
             Own: 'static,
             Early: 'static,
             Tokens: 'static,
-            Writers: Need,
-            Resumers: Need,
+            Writers: Capability,
+            Resumers: Capability,
         {
-            type Needs = SequentialNeeds<List![$($($needs)+),+]>;
+            type Needs = SequentialNeeds<List![$($writer)+, $($resumer)+, $($($needs)+),+]>;
             type Object<'a, I: Pos> = HandshakeBatchLoan<'a, Self, I>;
 
             fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
                 HandshakeBatchLoan { steps }
             }
         }
-
 
         crate::__v1_receive_branches! {
             @access [
@@ -122,15 +141,19 @@ macro_rules! handshake_branches {
                 Own: 'static,
                 Early: 'static,
                 Tokens: 'static,
-                Writers: Need,
-                Resumers: Need,
+                Writers: Capability,
+                Resumers: Capability,
             ] [<I as Pos>::Inner] [];
+            parameter_writers => [$($writer)+];
+            parameter_resumers => [$($resumer)+];
             $($name => [$($needs)+];)+
         }
     };
 }
 
 handshake_branches! {
+    parameter_writers => [Cap<Writers>];
+    parameter_resumers => [Cap<Resumers>];
     crypto_input => [Mut<CryptoReceiver<CryptoReceiveBufferOf<T>>>];
     crypto_output => [Mut<CryptoSender<CryptoSendBufferOf<T>>>];
     crypto_output_changed => [Fire<CryptoOutputChanged>];
@@ -151,8 +174,6 @@ handshake_branches! {
         Mut<ConnectionEventSink<EventsOf<T, P>>>,
         Clock<<T as ConnectionChoices>::Clock>
     ]];
-    parameter_writers => [Cap<Contributed<Writers>>];
-    parameter_resumers => [Cap<Contributed<Resumers>>];
     local_parameters_sent => [Fire<LocalTransportParametersSent>];
     peer_parameters_known => [Fire<PeerTransportParametersKnown>];
     handshake_keys => [List![
@@ -245,8 +266,8 @@ where
     Own: 'static,
     Early: 'static,
     Tokens: 'static,
-    Writers: Need,
-    Resumers: Need,
+    Writers: Capability,
+    Resumers: Capability,
     I: Pos,
 {
     field_method!(
@@ -388,17 +409,14 @@ where
     Own: 'static,
     Early: 'static,
     Tokens: 'static,
-    Writers: Need,
-    Resumers: Need,
-    WritePartParameters<Part>: EachRun<LocalParameterWriters, WritingParameters<P>>
-        + Contribute<LocalParameterWriters, Needs = Writers>,
+    Writers: Capability,
+    Resumers: Capability,
+    for<'a> Writers::Object<'a, WriterPosition<I>>: HandshakeParameterWriter<P>,
     I: Pos,
 {
     fn write_parameters(&mut self) -> WrittenParameters<P> {
         let (slots, published) = WritingParameters::<P>::with_declared_writers::<Q>(|writing| {
-            self.parameter_writers(|loan| {
-                loan.each::<LocalParameterWriters, WritePartParameters<Part>, _>(writing);
-            });
+            self.parameter_writers(|mut loan| loan.write(writing));
         });
         WrittenParameters {
             slots,
@@ -423,15 +441,12 @@ where
     Own: 'static,
     Early: 'static,
     Tokens: 'static,
-    Writers: Need,
-    Resumers: Need,
-    ResumePartParameters<Part, ResumedParametersPolicyOf<T>>: for<'a> EachRun<LocalParameterResumers, ResumingParameters<'a>>
-        + Contribute<LocalParameterResumers, Needs = Resumers>,
+    Writers: Capability,
+    Resumers: Capability,
+    for<'a> Resumers::Object<'a, ResumerPosition<I>>: HandshakeParameterResumer,
     I: Pos,
 {
     fn resume_parameters(&mut self, resuming: &mut ResumingParameters<'_>) {
-        self.parameter_resumers(|loan| {
-            loan.each::<LocalParameterResumers, ResumePartParameters<Part, ResumedParametersPolicyOf<T>>, _>(resuming);
-        });
+        self.parameter_resumers(|mut loan| loan.resume(resuming));
     }
 }

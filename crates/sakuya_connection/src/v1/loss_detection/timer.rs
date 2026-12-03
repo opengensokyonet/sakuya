@@ -94,7 +94,7 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode, Extra>
+impl<T, P, L, Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode, Extra, EarlyFeedback>
     Component<
         DriverPart<
             Part,
@@ -112,6 +112,7 @@ impl<T, P, L, Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode, Extra>
                 Gather,
                 Mode,
                 Extra,
+                EarlyFeedback,
             >,
         >,
         L,
@@ -146,6 +147,7 @@ where
             Gather,
             Mode,
             Extra,
+            EarlyFeedback,
         >,
     >: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
     RecoveryFactoryOf<T, P>:

@@ -88,6 +88,8 @@ macro_rules! __v1_declared_send_phases {
                 ];
             }
 
+            $crate::__v1_declared_send_phases! { @check_extra_writer [$q] $extension_writer }
+
             impl FrameWritePlans<SendProtocol> for $q {
                 type Loan<'t> = PacketWriter<'t>;
                 type Branches = $crate::__v1_declared_send_phases! {
@@ -369,6 +371,22 @@ macro_rules! __v1_declared_send_phases {
             }
         };
     };
+    (@check_extra_writer [$q:ident]
+        [$order:ident; contribution [$($owner:tt)+]; queues [$queues:ty]]
+    ) => {
+        fn check_writer_needs<W>()
+        where
+            W: ::nitori_driver::capability::Contribute<
+                FrameWriters,
+                Needs = ::nitori_driver::need::Under<
+                    $crate::v1::confirmation::HandshakeConfirmation,
+                    ::nitori_driver::need::Mut<$queues>,
+                >,
+            >,
+        {}
+        const _: fn() = check_writer_needs::<ContributionOf<$($owner)+, FrameWriters, $q>>;
+    };
+    (@check_extra_writer [$q:ident] $empty:tt) => {};
     (@extra_type [$loan:lifetime] [$order:ident; contribution [$($owner:tt)+]; queues [$queues:ty]]) => {
         Option<&$loan mut $queues>
     };
