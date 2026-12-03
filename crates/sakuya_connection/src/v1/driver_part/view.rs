@@ -171,27 +171,6 @@ __v1_connection_node_fields!([node_slots] [] recovery);
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_connection_node_view {
-    ([$($callback:tt)+] ($($state:tt)*) (recovery, $row:ty, planner_reactions)) => {
-        $crate::__v1_connection_node_fields! {
-            [$crate::__v1_connection_node_view]
-            [[$($callback)+] ($($state)*) ($row) (planner_reactions)]
-            recovery
-        }
-    };
-    (
-        [[$($callback:tt)+] ($($state:tt)*) ($row:ty) (planner_reactions)]
-        [RecoverySlots] [$($field:ident),+ $(,)?]
-    ) => {
-        $($callback)+! {
-            $($state)* => [$($field: <$row as $crate::v1::RecoverySlots>::$field),+]
-            handles [
-                congestion_changed: ::nitori_driver::driver::ShortReaction<CongestionChangedReaction> =
-                    ::nitori_driver::driver::ShortReaction::HANDLE,
-                pmtu_concluded: ::nitori_driver::driver::ShortReaction<PmtuConcludedReaction> =
-                    ::nitori_driver::driver::ShortReaction::HANDLE,
-            ]
-        }
-    };
     ([$($callback:tt)+] ($($state:tt)*) (link_path, $row:ty, planner_reactions)) => {
         $crate::__v1_connection_node_fields! {
             [$crate::__v1_connection_node_view]
@@ -341,14 +320,6 @@ macro_rules! __v1_connection_root_view {
                             mut planner: $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>,
                         }
                     }
-                reaction [PmtuConcludedReaction] [PmtuConcludedLoan]
-                    point [$crate::v1::component_events::PmtuConcluded]
-                    on [$crate::kind::Recovery<$choices, $parts>] from [$recovery_view] {
-                        [$crate::v1::operations::WakeLinkPlanner<$choices, $parts>]
-                        wake PmtuConcludedWake {
-                            mut parent.planner: $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>,
-                        }
-                    }
             ]
         }
     };
@@ -473,11 +444,14 @@ pub mod operations {
     pub use crate::v1::amplification::driver::{CreditPtoPlans, RefreshCreditPto};
     pub use crate::v1::connection_ids::reset_token_driver::{
         AddLinkPathToConnectionIds, LinkPathConnectionIdFields, LinkPathConnectionIdInputs,
-        LinkPathConnectionIdsPlan, ResetRegistrarEnd, ResetRegistrarEndFields,
+        LinkPathConnectionIdsPlan, remove_link_path,
     };
     pub use crate::v1::connection_ids::{
         driver::ConfigurePreferredAddress,
-        timer::{ConnectionIdDeadlinesChanged, RefreshConnectionIdTimer},
+        timer::{
+            ConnectionIdDeadlinesChanged, ConnectionIdTimerPhases, ConnectionIdTimerPlan,
+            RefreshConnectionIdTimer, expire_connection_ids,
+        },
     };
     pub use crate::v1::idle::driver::__nitori_Reaction_RefreshIdleTimeout;
     pub use crate::v1::input::driver::{WakeValidation, count_closing_arrival};

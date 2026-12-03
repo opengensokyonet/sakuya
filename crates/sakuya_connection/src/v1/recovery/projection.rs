@@ -35,11 +35,8 @@ pub use super::{
         EndingLinkPhases, EndingRecords, PacketLossLoans, PacketLossReport, PrepareProbeDatagrams,
         ProbeDatagramPhases, ReturnEndingLink, ReturnTimedLosses, TimedLossPhases,
     },
-    pacing_driver::{
-        CongestionDeadlineChanged, CongestionTimer, PacingState, PacingWakeNeeds, Refill,
-        RefreshCongestionTimer, Update,
-    },
-    pmtu_driver::{PmtuDeadlineChanged, PmtuPlans, RecoveryPmtu, StartPmtuTimer},
+    pacing_driver::{CongestionDeadlineChanged, CongestionTimer, RefreshCongestionTimer, Update},
+    pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu, StartPmtuTimer},
     retirement_driver::{
         Remove, RemoveRecoverySpace, RemoveRejectedEarlyData, RetireRecoverySpace, RetirementPhases,
     },
@@ -50,12 +47,16 @@ pub use super::{
     },
 };
 pub use crate::v1::pto::driver::{
-    DeadlineReads, ProbeRearm, ProbeTimeoutExpired, ProbeTimeoutInputsChanged, ProbeWakeNeeds,
-    RefreshProbeTimeout, TimerNeeds as ProbeTimerNeeds, rearm_probe,
+    DeadlineReads, ProbeTimeoutExpired, ProbeTimeoutInputsChanged, ProbeTimerWakePlan,
+    ProbeWakePhases, RefreshNeeds as ProbeRefreshNeeds, RefreshProbeTimeout,
+    TimerNeeds as ProbeTimerNeeds,
 };
 
 pub type FeedbackJournals<T, P> = crate::v1::spaces::send_journals_driver::PathSendJournalsOf<T, P>;
-pub use crate::v1::loss_detection::driver::RecoveryLossDetection;
+pub use crate::v1::loss_detection::{
+    driver::RecoveryLossDetection,
+    timer::{LossTimerWakePlan, LossWakeFields, LossWakePhases},
+};
 pub type EcnOwners<'a, T, P> = Vec<(
     &'a RecoveryLossDetection<T, P>,
     &'a mut crate::v1::ecn::LinkPathEcnState<crate::clock::InstantOf<T>>,

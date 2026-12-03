@@ -1,11 +1,12 @@
 //! End a link path when its role's deadline arrives.
 
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, Part, PartList},
+    component::{ArgsOf, Build, Component, EndCause, Part, PartList},
+    driver::child_key_step,
     id::Numbered,
     need::{
-        At, AtTarget, Clock, EmptyPos, ExactlyOne, Mut, OwnAddress, OwnKey, Pos, Ref, Requests,
-        View, WakerOf,
+        AtTarget, Clock, EmptyPos, ExactlyOne, Mut, OwnAddress, OwnKey, Pos, Ref, Requests, View,
+        WakerOf,
     },
     react::{NodeStarted, Reaction, ReactionPoint},
     request::NodeRequest,
@@ -24,7 +25,7 @@ use crate::{
 use super::{LinkPathRole, LinkPathRoleChanged};
 
 type Timers<T> = TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>;
-type Parent<T, P> = KeyAddress<kind::Connection<T, P>, kind::LogicalPath<T, P>>;
+type LinkAddress<T, P> = KeyAddress<kind::Connection<T, P>, kind::LinkPath<T, P>>;
 type EndPath<T, P> = NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>;
 type TimerNeeds<T, A> =
     ::nitori_driver::nitori_hetero::List![Mut<Timers<T>>, WakerOf<LinkPathExpiry<InstantOf<T>, A>>];
@@ -106,20 +107,19 @@ where
     A: AtTarget<Count = ExactlyOne> + 'static,
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
+        Mut<LinkPathExpiry<InstantOf<T>, A>>,
         TimerNeeds<T, A>,
         Ref<LinkPathRole<InstantOf<T>>>,
-        At<A, OwnAddress<Parent<T, P>>>,
+        OwnAddress<LinkAddress<T, P>>,
         OwnKey<LinkIdOf<T>>,
         Requests<EndPath<T, P>>,
         Clock<T::Clock>,
     ];
 
     fn wake<I: Pos>(
-        ComponentView {
-            state: expiry,
-            needs:
-                ::nitori_driver::nitori_hetero::list_pat![timer, role, parent, link, requests, clock],
-        }: ComponentView<'_, Self, Self::Needs, I>,
+        ::nitori_driver::nitori_hetero::list_pat![
+            expiry, timer, role, address, link, requests, clock
+        ]: View<'_, Self::Needs, I>,
     ) {
         if timer.0.get(&timer.1).is_some() {
             return;
@@ -131,6 +131,14 @@ where
             .end_time()
             .is_some_and(|due| due <= clock.now().max(at))
         {
+            let path = child_key_step::<kind::Connection<T, P>, kind::LogicalPath<T, P>, _>(
+                address.route(),
+            )
+            .expect("a link path is below a logical path");
+            let parent = KeyAddress::<kind::Connection<T, P>, kind::Connection<T, P>>::child::<
+                kind::LogicalPath<T, P>,
+                _,
+            >(path.key.clone());
             expiry.armed = None;
             requests.push(NodeRequest::new(
                 parent,
@@ -142,18 +150,15 @@ where
     }
 
     fn end<I: Pos>(
-        ComponentView {
-            needs:
-                ::nitori_driver::nitori_hetero::list_pat![
-                    ::nitori_driver::nitori_hetero::list_pat![timers, waker],
-                    _,
-                    _,
-                    _,
-                    _,
-                    _
-                ],
-            ..
-        }: ComponentView<'_, Self, Self::Needs, I>,
+        ::nitori_driver::nitori_hetero::list_pat![
+            _,
+            ::nitori_driver::nitori_hetero::list_pat![timers, waker],
+            _,
+            _,
+            _,
+            _,
+            _
+        ]: View<'_, Self::Needs, I>,
         _: EndCause<'_, ()>,
     ) {
         timers.clear(&waker);

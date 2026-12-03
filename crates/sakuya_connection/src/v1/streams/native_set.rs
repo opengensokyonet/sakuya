@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use nitori_driver::{
     capability::{CompositionContributions, ContributionsOf, EachByPart},
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, Part as DriverPart, PartList},
+    component::{ArgsOf, Build, Component, EndCause, Part as DriverPart, PartList},
     id::Numbered,
     need::{Mut, Need, Pos, Ref, View},
 };
@@ -72,20 +72,29 @@ pub type DriverStreamSetOf<T, P> = DriverStreamSet<
     <P as StreamSetPositions>::Intent,
 >;
 
-/// The local loan for ending an established stream set.
+/// The stream set's local end loan and the existing Established notification.
 #[doc(hidden)]
-pub struct EndStreamSetNeeds<C, Pub>(PhantomData<fn() -> (C, Pub)>);
+pub trait EndStreamSetPlans<T, P, S>
+where
+    T: Choices,
+    P: ConnectionErrorsOf,
+    SendTypes<T, P>: HostSendStrategyTypes,
+{
+    /// Borrows the ending layer and its subsequent notification in short steps.
+    type Needs: Need;
 
-/// The root's close reason and publisher, and the notification returned to the binding.
-#[doc(hidden)]
-pub struct EndStreamSetFields<'a, C, Pub> {
-    pub record: &'a CloseReasonRecord<C>,
-    pub publisher: &'a mut SendStrategyPublisher<Pub>,
-    pub changed: &'a mut bool,
-}
+    /// Lend the stream set and the connection fields it changes on end.
+    fn with_fields<I: Pos, R>(
+        needs: &mut View<'_, Self::Needs, I>,
+        run: impl FnOnce(
+            &mut S,
+            &CloseReasonRecord<CloseCauseOf<T, P>>,
+            &mut SendStrategyPublisher<PublisherOf<T, P>>,
+        ) -> R,
+    ) -> R;
 
-impl<C: 'static, Pub: 'static> Need for EndStreamSetNeeds<C, Pub> {
-    type View<'a, I: Pos> = EndStreamSetFields<'a, C, Pub>;
+    /// Publish a send-intent change from the ending Established layer.
+    fn notify<I: Pos>(needs: &mut View<'_, Self::Needs, I>);
 }
 
 impl<T, P, O, L, Peer: 'static, Intent: 'static> Component<O, L, kind::Established<T, P>>
@@ -94,7 +103,8 @@ where
     T: Choices,
     P: LogicalPathKeys + ConnectionErrorsOf + StreamResetsOf + 'static,
     O: DriverPart<L>,
-    L: PartList<L>,
+    L: PartList<L> + DriverComposition,
+    L::Composition: EndStreamSetPlans<T, P, Self>,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     SendTypes<T, P>: HostSendStrategyTypes,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, Intent> + 'static,
@@ -106,19 +116,22 @@ where
             SendParameters = SendParametersOf<T>,
         >,
 {
-    type Needs = EndStreamSetNeeds<CloseCauseOf<T, P>, PublisherOf<T, P>>;
+    type Needs = <L::Composition as EndStreamSetPlans<T, P, Self>>::Needs;
 
-    fn end<I: Pos>(
-        ComponentView { state, needs }: ComponentView<'_, Self, Self::Needs, I>,
-        cause: EndCause<'_, EstablishedEnd>,
-    ) {
-        let Some(end) = needs.record.established_end(cause) else {
-            return;
-        };
-        state
-            .streams
-            .layer_ended::<Intent, _>(needs.publisher.publisher_mut(), end);
-        *needs.changed = needs.publisher.take_changed().is_some();
+    fn end<I: Pos>(mut needs: View<'_, Self::Needs, I>, cause: EndCause<'_, EstablishedEnd>) {
+        let changed =
+            L::Composition::with_fields::<I, _>(&mut needs, |state, record, publisher| {
+                let Some(end) = record.established_end(cause) else {
+                    return false;
+                };
+                state
+                    .streams
+                    .layer_ended::<Intent, _>(publisher.publisher_mut(), end);
+                publisher.take_changed().is_some()
+            });
+        if changed {
+            L::Composition::notify::<I>(&mut needs);
+        }
     }
 }
 

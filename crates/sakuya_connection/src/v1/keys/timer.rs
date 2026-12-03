@@ -4,9 +4,9 @@ use core::{marker::PhantomData, time::Duration};
 
 use nitori_driver::{
     call::Composition,
-    component::{Component, ComponentView, EndCause, PartList},
+    component::{Component, EndCause, PartList},
     id::Numbered,
-    need::{Clock, ComponentWaker, LentClock, Members, Mut, Need, Pos, Ref, Under, View, WakerOf},
+    need::{Clock, Fire, Members, Mut, Pos, Ref, SequentialNeeds, Under, View, WakerOf},
     react::{Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
@@ -78,22 +78,6 @@ type ClockOf<T> = <T as ConnectionChoices>::Clock;
 type Table<T> = TimerTable<ClockOf<T>, ConnectionPriority>;
 type Keys<T> = OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>;
 
-/// The key timer fields and the payload slot owned by its component binding.
-#[doc(hidden)]
-pub struct KeyRetirementFields<'a, T: Choices, D> {
-    pub timers: &'a mut Table<T>,
-    pub waker: ComponentWaker,
-    pub clock: &'a LentClock<ClockOf<T>>,
-    pub retired: &'a mut Option<D>,
-}
-
-#[doc(hidden)]
-pub struct KeyRetirementNeeds<T, D>(PhantomData<fn() -> (T, D)>);
-
-impl<T: Choices<Clock: 'static>, D: 'static> Need for KeyRetirementNeeds<T, D> {
-    type View<'a, P: Pos> = KeyRetirementFields<'a, T, D>;
-}
-
 impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for Keys<T>
 where
     T: Choices<Clock: 'static>,
@@ -101,147 +85,106 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = KeyRetirementNeeds<T, DiscardedPreviousKey<InstantOf<T>>>;
+    type Needs = SequentialNeeds<
+        ::nitori_hetero::List![
+            ::nitori_hetero::List![Mut<Self>, Mut<Table<T>>, WakerOf<Self>, Clock<ClockOf<T>>],
+            Fire<PreviousKeyDiscarded<InstantOf<T>>>,
+        ],
+    >;
 
-    fn wake<I: Pos>(ComponentView { state: keys, needs }: ComponentView<'_, Self, Self::Needs, I>) {
-        if needs.timers.get(&needs.waker).is_some() {
-            return;
+    fn wake<I: Pos>(view: View<'_, Self::Needs, I>) {
+        let (retired, next) =
+            view.next(|::nitori_hetero::list_pat![keys, timers, waker, clock]| {
+                if timers.get(&waker).is_some() {
+                    return None;
+                }
+                let deadline = keys.previous_deadline()?;
+                let generation = keys.previous_generation();
+                keys.discard_previous();
+                generation.map(|generation| DiscardedPreviousKey {
+                    at: clock.now().max(deadline),
+                    generation,
+                })
+            });
+        if let Some(retired) = retired {
+            next.next(|mut firing| firing.fire(retired));
         }
-        let Some(deadline) = keys.previous_deadline() else {
-            return;
-        };
-        let generation = keys.previous_generation();
-        keys.discard_previous();
-        *needs.retired = generation.map(|generation| DiscardedPreviousKey {
-            at: needs.clock.now().max(deadline),
-            generation,
-        });
     }
 
-    fn end<I: Pos>(
-        ComponentView { needs, .. }: ComponentView<'_, Self, Self::Needs, I>,
-        _: EndCause<'_, ()>,
-    ) {
-        needs.timers.clear(&needs.waker);
+    fn end<I: Pos>(view: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+        view.next(|::nitori_hetero::list_pat![_, timers, waker, _]| {
+            timers.clear(&waker);
+        });
     }
 }
 
-/// Bind a key timer at the root, then report its completed retirement.
+/// Bind the key timers at the root.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_key_timer {
-    ($plan:ident, $q:ty, $choices:ty, $parts:ty, one_rtt, $runner:ty) => {
-        $crate::__v1_bind_key_timer! {
-            @bind [$plan, $q, $choices, $parts, $runner]
-            keys [
-                $crate::v1::keys::OneRttKeys<
-                    <$choices as $crate::v1::state_choices::StateMakerChoices>::Crypto,
-                    $crate::clock::InstantOf<$choices>,
-                >
-            ] [
-                $crate::v1::keys::DiscardedPreviousKey<$crate::clock::InstantOf<$choices>>
-            ]
+    ($plan:ident, $q:ty, $choices:ty, $parts:ty, one_rtt $(,)?) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            pub $plan on Root: [SequentialNeeds<List![
+                List![
+                    Mut<OneRttKeys<Crypto, InstantOf<Choices>>>,
+                    Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                    WakerOf<OneRttKeys<Crypto, InstantOf<Choices>>>, Clock<ClockOf<Q>>,
+                ],
+                Fire<$crate::v1::keys::PreviousKeyDiscarded<InstantOf<Choices>>>,
+            ]>];
         }
     };
     ($plan:ident, $q:ty, $choices:ty, $parts:ty, server_zero_rtt, $runner:ty) => {
-        $crate::__v1_bind_key_timer! {
-            @bind [$plan, $q, $choices, $parts, $runner]
-            own_zero_rtt_keys [
-                $crate::v1::keys::ZeroRttReceiving<
-                    <$choices as $crate::v1::state_choices::StateMakerChoices>::Crypto,
-                    $crate::clock::InstantOf<$choices>,
-                >
-            ] [$crate::clock::InstantOf<$choices>]
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            ServerEarlyKeyTimerInputs on Root: [List![
+                Mut<OwnZeroRttKeysOf<Choices>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<OwnZeroRttKeysOf<Choices>>, Clock<ClockOf<Q>>,
+            ]];
         }
-    };
-    (
-        @bind [$plan:ident, $q:ty, $choices:ty, $parts:ty, $runner:ty]
-        $field:ident [$keys:ty] [$payload:ty]
-    ) => {
-        $crate::__v1_bind_key_timer!(@inputs $field [$plan, $q, $choices, $parts]);
+        #[doc(hidden)]
+        pub type $plan = $crate::v1::keys::ZeroRttRetirementPlan<$choices, $parts>;
+        $crate::__v1_bind_loan_scope! {
+            @plan $q, $crate::kind::Connection<$choices, $parts>, $crate::kind::Connection<$choices, $parts>;
+            $plan, pub ServerEarlyKeyTimerLoan;
+            depth [0]
+        }
+        impl $crate::v1::keys::ZeroRttRetirementPhases<$choices> for ServerEarlyKeyTimerLoan<'_> {
+            fn retire(&mut self) -> Option<$crate::clock::InstantOf<$choices>> {
+                use ::nitori_driver::driver::{ScopedOperation, expect_live_plan};
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                let result = <ServerEarlyKeyTimerInputs as ScopedOperation<$q, Root>>::lend(
+                    self.root.reborrow(), &self.at, self.context,
+                    $crate::v1::keys::retire_zero_rtt::<$choices>,
+                );
+                expect_live_plan::<Root, ServerEarlyKeyTimerInputs, _>(result, "0-RTT retirement")
+            }
 
-        impl ::nitori_driver::call::BindComponent<
-            $q,
-            $crate::kind::Connection<$choices, $parts>,
-            $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
-            $keys,
-        > for $plan {
-            fn bind<R>(
-                mut root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$q>,
-                    $crate::kind::Connection<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(
-                    ::nitori_driver::component::ComponentView<
-                        'a, $keys, $crate::v1::keys::KeyRetirementNeeds<$choices, $payload>,
-                        ::nitori_driver::need::EmptyPos,
-                    >,
-                ) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
-                type Kind = $crate::kind::Connection<$choices, $parts>;
-                let mut retired = None;
-                let result = <Self as ScopedOperation<$q, Kind>>::lend(
-                    root.reborrow(), at, context,
-                    |list_pat![state, timers, waker, clock]| {
-                        f(::nitori_driver::component::ComponentView {
-                            state,
-                            needs: $crate::v1::keys::KeyRetirementFields {
-                                timers, waker, clock, retired: &mut retired,
-                            },
-                        })
+            fn notify_retired(&mut self, at: $crate::clock::InstantOf<$choices>) {
+                use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::list_pat};
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                let report = <HandshakeEvents as ScopedOperation<$q, Root>>::lend(
+                    self.root.reborrow(), &self.at, self.context, |list_pat![events, _]| {
+                        $crate::v1::keys::report_zero_rtt_discarded::<$choices, $parts>(events, at);
                     },
-                )?;
-                if let Some(retired) = retired {
-                    $crate::__v1_bind_key_timer!(
-                        @report $field [$q, Kind, $choices, $parts] [root, at, context, retired]
-                    );
-                    // The root remains live after the key timer callback.
-                    <$runner as ScopedOperation<$q, Kind>>::lend(
-                        root, at, context, |mut firing| {
-                            firing.fire($crate::__v1_bind_key_timer!(@payload $field retired))
-                        },
-                    ).flatten().expect("the root must lend its retired-key reaction");
-                }
-                Some(result)
+                );
+                expect_live_plan::<Root, HandshakeEvents, _>(report, "0-RTT retirement report");
+                <$runner as ScopedOperation<$q, Root>>::lend(
+                    self.root.reborrow(), &self.at, self.context, |mut firing| firing.fire(()),
+                ).flatten().expect("the root must lend its retired-key reaction");
+            }
+
+            fn clear(&mut self) {
+                use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::list_pat};
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                let result = <ServerEarlyKeyTimerInputs as ScopedOperation<$q, Root>>::lend(
+                    self.root.reborrow(), &self.at, self.context,
+                    |list_pat![_, timers, waker, _]| { timers.clear(&waker); },
+                );
+                expect_live_plan::<Root, ServerEarlyKeyTimerInputs, _>(result, "0-RTT timer end");
             }
         }
     };
-    (@inputs keys [$plan:ident, $q:ty, $choices:ty, $parts:ty]) => {
-        $crate::__v1_bind_key_timer! {
-            @inputs [$plan, $q, $choices, $parts] [OneRttKeys<Crypto, InstantOf<Choices>>]
-        }
-    };
-    (@inputs own_zero_rtt_keys [$plan:ident, $q:ty, $choices:ty, $parts:ty]) => {
-        $crate::__v1_bind_key_timer! {
-            @inputs [$plan, $q, $choices, $parts] [OwnZeroRttKeysOf<Choices>]
-        }
-    };
-    (@inputs [$plan:ident, $q:ty, $choices:ty, $parts:ty] [$($keys:tt)*]) => {
-        $crate::__v1_bind_handshake_inputs! { @bind $q, $choices, $parts;
-            $plan: [List![
-                Mut<$($keys)*>,
-                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Composition>, nitori_driver::call::PriorityOf<Composition>>>,
-                WakerOf<$($keys)*>, Clock<ClockOf<Composition>>,
-            ]];
-        }
-    };
-    (@report keys [$q:ty, $kind:ty, $choices:ty, $parts:ty]
-        [$root:ident, $at:ident, $context:ident, $retired:ident]
-    ) => {};
-    (@payload keys $retired:ident) => { $retired };
-    (@payload own_zero_rtt_keys $retired:ident) => { () };
-    (@report own_zero_rtt_keys [$q:ty, $kind:ty, $choices:ty, $parts:ty]
-        [$root:ident, $at:ident, $context:ident, $retired:ident]
-    ) => {{
-        <HandshakeEvents as ScopedOperation<$q, $kind>>::lend(
-            $root.reborrow(), $at, $context, |list_pat![events, _]| {
-                $crate::v1::keys::report_zero_rtt_discarded::<$choices, $parts>(events, $retired);
-            },
-        )?;
-    }};
 }
 
 type KeyRetirementTypes<T, P, Q> = fn() -> (T, P, Q);

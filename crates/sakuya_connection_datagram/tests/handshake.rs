@@ -270,7 +270,7 @@ mod locked_datagram {
             ];
             recovery [
                 [datagram::__datagram_connection_node_view](empty),
-                [sakuya_connection::__v1_connection_node_view](recovery, V1Row<NativeRecovery>, planner_reactions)
+                [sakuya_connection::__v1_connection_node_view](recovery, V1Row<NativeRecovery>)
             ];
             operations [];
             root_components [DatagramLocalParameters, DatagramResumptionPolicy, DatagramQueuesConfig, DatagramQueuesRemains] [];

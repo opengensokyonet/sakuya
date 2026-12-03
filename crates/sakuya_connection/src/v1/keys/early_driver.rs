@@ -1,7 +1,11 @@
 //! Construct the 0-RTT keys and time the retirement of the receiving keys.
 
+use core::marker::PhantomData;
+
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    call::Composition,
+    component::{ArgsOf, Build, Component, EndCause, PartList},
+    driver::{ScopedNeed, ScopedOperation},
     id::Numbered,
     need::{Clock, Members, Mut, Pos, Ref, Under, View, WakerOf},
 };
@@ -15,7 +19,7 @@ use crate::{
     clock::{ConnectionChoices, InstantOf},
     error::ConnectionErrorsOf,
     kind::{self, ConnectionPriority},
-    part::DriverPart,
+    part::{DriverComposition, DriverPart},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
@@ -25,7 +29,7 @@ use crate::{
     },
 };
 
-use super::timer::{KeyRetirementNeeds, retirement_delay};
+use super::timer::retirement_delay;
 use crate::v1::{
     OwnZeroRttKeysOf,
     confirmation::HandshakeConfirmation,
@@ -88,34 +92,64 @@ where
 
 type Table<T> = TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>;
 type ReceiveKeys<T> = ZeroRttReceiving<<T as StateMakerChoices>::Crypto, InstantOf<T>>;
+/// The short loans and existing reactions of the server's early key timer.
+#[doc(hidden)]
+pub struct ZeroRttRetirementPlan<T, P>(PhantomData<fn() -> (T, P)>);
+
+/// Sequences server 0-RTT retirement and its notification.
+#[doc(hidden)]
+pub trait ZeroRttRetirementPhases<T: Choices> {
+    fn retire(&mut self) -> Option<InstantOf<T>>;
+    fn notify_retired(&mut self, at: InstantOf<T>);
+    fn clear(&mut self);
+}
+
 impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for ReceiveKeys<T>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
-    L: PartList<L>,
+    L: PartList<L> + DriverComposition<Composition: Composition>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    ZeroRttRetirementPlan<T, P>: ScopedOperation<L::Composition, kind::Connection<T, P>>,
+    for<'a> <ZeroRttRetirementPlan<T, P> as ScopedOperation<L::Composition, kind::Connection<T, P>>>::View<
+        'a,
+    >: ZeroRttRetirementPhases<T>,
 {
-    type Needs = KeyRetirementNeeds<T, InstantOf<T>>;
+    type Needs = ScopedNeed<L::Composition, kind::Connection<T, P>, ZeroRttRetirementPlan<T, P>>;
 
-    fn wake<I: Pos>(ComponentView { state: keys, needs }: ComponentView<'_, Self, Self::Needs, I>) {
-        let Some(deadline) = keys.deadline() else {
-            return;
-        };
-        if needs.timers.get(&needs.waker).is_some() {
-            return;
-        }
-        let at = needs.clock.now().max(deadline);
-        if keys.discard().is_some() {
-            *needs.retired = Some(at);
+    fn wake<I: Pos>(mut phases: View<'_, Self::Needs, I>) {
+        if let Some(at) = phases.retire() {
+            phases.notify_retired(at);
         }
     }
 
-    fn end<I: Pos>(
-        ComponentView { needs, .. }: ComponentView<'_, Self, Self::Needs, I>,
-        _: EndCause<'_, ()>,
-    ) {
-        needs.timers.clear(&needs.waker);
+    fn end<I: Pos>(mut phases: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+        phases.clear();
     }
+}
+
+type RetireZeroRttInputs<T> = nitori_hetero::List![
+    Mut<ReceiveKeys<T>>,
+    Mut<Table<T>>,
+    WakerOf<ReceiveKeys<T>>,
+    Clock<<T as ConnectionChoices>::Clock>,
+];
+
+/// Retire a due set of 0-RTT receiving keys.
+#[doc(hidden)]
+pub fn retire_zero_rtt<T: Choices<Clock: 'static>>(
+    nitori_hetero::list_pat![keys, timers, waker, clock]: View<
+        '_,
+        RetireZeroRttInputs<T>,
+        nitori_driver::need::EmptyPos,
+    >,
+) -> Option<InstantOf<T>> {
+    let deadline = keys.deadline()?;
+    if timers.get(&waker).is_some() {
+        return None;
+    }
+    let at = clock.now().max(deadline);
+    keys.discard().map(|_| at)
 }
 
 /// Report retirement of the server's 0-RTT receiving keys before notifying reactors.

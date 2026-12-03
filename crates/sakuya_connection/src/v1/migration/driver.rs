@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
     need::{Clock, Mut, OwnKey, Pos, View},
     react::{NodeStarted, Reaction},
@@ -107,10 +107,7 @@ where
         ::nitori_driver::nitori_hetero::List![Mut<ConnectionMigrationOf<T>>, OwnKey<LinkIdOf<T>>];
 
     fn end<I: Pos>(
-        ComponentView {
-            needs: ::nitori_driver::nitori_hetero::list_pat![migration, link],
-            ..
-        }: ComponentView<'_, Self, Self::Needs, I>,
+        ::nitori_driver::nitori_hetero::list_pat![migration, link]: View<'_, Self::Needs, I>,
         _: EndCause<'_, ()>,
     ) {
         migration.link_path_ended(&link);

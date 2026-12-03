@@ -5,10 +5,10 @@ use std::sync::Arc;
 
 use nitori_driver::{
     call::Composition,
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    component::{ArgsOf, Build, Component, EndCause, PartList},
     driver::{ScopedNeed, ScopedOperation},
     id::Numbered,
-    need::{Need, OwnKey, Pos, Ref, View},
+    need::{OwnKey, Pos, Ref, View},
     react::{NodeStarted, Reaction},
 };
 use nitori_hetero::list::List0;
@@ -17,7 +17,7 @@ use crate::{
     clock::{InstantOf, LinkIdOf},
     connection_id::{DestinationConnectionIdStrategy, reset_token::ResetTokenRegistry},
     kind,
-    part::DriverPart,
+    part::{DriverComposition, DriverPart},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{Choices, DriverConnectionArgs, Part, stateless_reset::StatelessResetSignal},
@@ -132,42 +132,28 @@ where
     }
 }
 
-/// The path fields and result slot borrowed by the reset registrar's end callback.
-#[doc(hidden)]
-pub struct ResetRegistrarEnd<T>(PhantomData<fn() -> T>);
-
-/// The destination strategy and the link it must remove.
-#[doc(hidden)]
-pub struct ResetRegistrarEndFields<'a, T: Choices> {
-    /// The parent logical path's strategies.
-    pub ids: &'a mut ConnectionIdsOf<T>,
-    /// The ending link's key.
-    pub link: LinkIdOf<T>,
-    /// Whether the end callback ran and whether it changed the destination strategy.
-    pub ended: &'a mut Option<bool>,
-}
-
-impl<T: Choices> Need for ResetRegistrarEnd<T> {
-    type View<'a, I: Pos> = ResetRegistrarEndFields<'a, T>;
-}
-
 impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>>
     for LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
-    L: PartList<L>,
+    L: PartList<L> + DriverComposition<Composition: Composition>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    LinkPathConnectionIdsPlan<T, P>: ScopedOperation<L::Composition, kind::LinkPath<T, P>>,
+    for<'a> <LinkPathConnectionIdsPlan<T, P> as ScopedOperation<L::Composition, kind::LinkPath<T, P>>>::View<'a>:
+        LinkPathConnectionIdInputs,
 {
-    type Needs = ResetRegistrarEnd<T>;
+    type Needs = ScopedNeed<L::Composition, kind::LinkPath<T, P>, LinkPathConnectionIdsPlan<T, P>>;
 
-    fn end<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>, _: EndCause<'_, ()>) {
-        let ResetRegistrarEndFields { ids, link, ended } = view.needs;
-        *ended = Some(remove_link_path::<T>(ids, &link));
+    fn end<I: Pos>(mut phases: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+        let changed = phases.remove_link_path();
+        phases.destination_changed(changed);
     }
 }
 
-fn remove_link_path<T: Choices>(ids: &mut ConnectionIdsOf<T>, link: &LinkIdOf<T>) -> bool {
+/// Remove the ending link from the destination ID strategy.
+#[doc(hidden)]
+pub fn remove_link_path<T: Choices>(ids: &mut ConnectionIdsOf<T>, link: &LinkIdOf<T>) -> bool {
     DestinationConnectionIdStrategy::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>::on_link_path_ended(
         &mut ids.destination, link,
     )
@@ -208,6 +194,8 @@ impl<T: Choices> LinkPathConnectionIdFields<'_, T> {
 pub trait LinkPathConnectionIdInputs {
     /// Add the path and publish the resulting strategy notices.
     fn add_link_path(&mut self);
+    fn remove_link_path(&mut self) -> bool;
+    fn destination_changed(&mut self, changed: bool);
 }
 
 /// Add the link to its parent's destination strategy and publish its notices.
@@ -243,7 +231,7 @@ macro_rules! __v1_link_connection_id_operations {
             $($state)* => [
                 scoped [LinkPathConnectionIds] [LinkPathConnectionIdsLoan<'a>]
                     on [$crate::kind::LinkPath<$choices, $parts>] {
-                    phases { fields => [AddLinkConnectionIdFields], notices => [LinkPathConnectionIdNotices] }
+                    phases { fields => [AddLinkConnectionIdFields], remove => [RemoveLinkConnectionIdFields], notices => [LinkPathConnectionIdNotices] }
                 }
             ]
         }
@@ -304,6 +292,16 @@ macro_rules! __v1_bind_link_connection_id_operations {
                         .add()
                     },
                 );
+                self.destination_changed(changed);
+            }
+
+            fn remove_link_path(&mut self) -> bool {
+                self.remove(|::nitori_driver::nitori_hetero::list_pat![ids, link]| {
+                    $crate::v1::operations::remove_link_path::<$choices>(ids, &link)
+                })
+            }
+
+            fn destination_changed(&mut self, changed: bool) {
                 self.notices(|mut notices| notices.destination_changed(changed));
             }
         }
@@ -338,68 +336,7 @@ macro_rules! __v1_bind_link_connection_id_operations {
             >>::DEPTH;
         }
 
-        struct LinkPathResetTokenRegistrarOperation;
-
-        impl
-            ::nitori_driver::call::BindComponent<
-                $q,
-                $crate::kind::LinkPath<$choices, $parts>,
-                $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
-                $crate::v1::connection_ids::LinkPathResetTokenRegistrar<
-                    $crate::v1::connection_ids::ResetTokenRegistrarOf<$choices>,
-                >,
-            > for LinkPathResetTokenRegistrarOperation
-        {
-            fn bind<R>(
-                mut root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$q>,
-                    $crate::kind::LinkPath<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(
-                    ::nitori_driver::component::ComponentView<
-                        'a,
-                        $crate::v1::connection_ids::LinkPathResetTokenRegistrar<
-                            $crate::v1::connection_ids::ResetTokenRegistrarOf<$choices>,
-                        >,
-                        $crate::v1::operations::ResetRegistrarEnd<$choices>,
-                        ::nitori_driver::need::EmptyPos,
-                    >,
-                ) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::{
-                    component::ComponentView, driver::ScopedOperation, nitori_hetero::list_pat,
-                };
-                type Over = $crate::kind::LinkPath<$choices, $parts>;
-                let mut ended = None;
-                let result = <AddLinkConnectionIdFields as ScopedOperation<$q, Over>>::lend(
-                    root.reborrow(),
-                    at,
-                    context,
-                    |list_pat![registrar, ids, link]| {
-                        f(ComponentView {
-                            state: registrar,
-                            needs: $crate::v1::operations::ResetRegistrarEndFields {
-                                ids,
-                                link,
-                                ended: &mut ended,
-                            },
-                        })
-                    },
-                )?;
-                if let Some(changed) = ended {
-                    // The ending component's link path is still in the tree here.
-                    <LinkPathConnectionIdNotices as ScopedOperation<$q, Over>>::lend(
-                        root,
-                        at,
-                        context,
-                        |mut notices| notices.destination_changed(changed),
-                    )
-                    .expect("the ending link path must lend its connection ID reactions");
-                }
-                Some(result)
-            }
-        }
+        type LinkPathResetTokenRegistrarOperation =
+            $crate::v1::operations::LinkPathConnectionIdsPlan<$choices, $parts>;
     };
 }

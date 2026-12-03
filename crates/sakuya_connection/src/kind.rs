@@ -328,8 +328,8 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
         }
     }
 
-    fn undelivered(request: <Self as NodeKind>::Request, reason: UndeliveredReason) {
-        match (reason, request) {
+    fn undelivered<R: NodeKind>(request: NodeRequest<R, Self>, reason: UndeliveredReason) {
+        match (reason, request.request) {
             (UndeliveredReason::NoNode, _) => {
                 panic!("a connection request lost its root without the root ending in this batch")
             }
@@ -358,6 +358,10 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 // If shutdown wins within the batch, keep the tree ended.
                 // This ordering is unverified in production, but allow it.
             }
+            (UndeliveredReason::DriverDropped, _) => {
+                // The driver will deliver no further requests.
+            }
+            _ => {} // A new reason supplies no basis for retrying the request.
         }
     }
 }
@@ -490,7 +494,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
         }
     }
 
-    fn undelivered(_: LogicalPathRequest<LinkIdOf<T>>, reason: UndeliveredReason) {
+    fn undelivered<R: NodeKind>(_: NodeRequest<R, Self>, reason: UndeliveredReason) {
         match reason {
             UndeliveredReason::EndedThisBatch => {
                 // Shutdown already ended the logical path and its whole
@@ -499,6 +503,10 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
             UndeliveredReason::NoNode => {
                 panic!("a logical path request must name a live path in its batch")
             }
+            UndeliveredReason::DriverDropped => {
+                // The driver will deliver no further requests.
+            }
+            _ => {} // A new reason supplies no basis for retrying the request.
         }
     }
 }
@@ -621,8 +629,8 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
         }
     }
 
-    fn undelivered(request: LinkPathRequest, reason: UndeliveredReason) {
-        match (reason, request) {
+    fn undelivered<R: NodeKind>(request: NodeRequest<R, Self>, reason: UndeliveredReason) {
+        match (reason, request.request) {
             (UndeliveredReason::EndedThisBatch, _) => {
                 // Validation or shutdown already ended the link path and
                 // its children. There is no recovery layer to add or end.
@@ -633,6 +641,10 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
             (UndeliveredReason::NoNode, LinkPathRequest::EndRecovery) => {
                 panic!("recovery end request targets a nonexistent link path")
             }
+            (UndeliveredReason::DriverDropped, _) => {
+                // The driver will deliver no further requests.
+            }
+            _ => {} // A new reason supplies no basis for retrying the request.
         }
     }
 }

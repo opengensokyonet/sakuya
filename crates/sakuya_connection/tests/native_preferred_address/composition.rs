@@ -181,7 +181,6 @@ sakuya_connection::__v1_bind_recovery_wakes!(
     Parts,
     V1Row<RecoveryNode>,
     probe_expired[FireProbeTimeoutExpired],
-    congestion_changed[FireCongestionChanged]
 );
 sakuya_connection::__v1_bind_loss_timer!(
     MigrationChoices,
@@ -197,8 +196,7 @@ sakuya_connection::__v1_bind_key_timer!(
     MigrationChoices,
     MigrationClient,
     Parts,
-    one_rtt,
-    FirePreviousKeyDiscarded
+    one_rtt
 );
 sakuya_connection::__v1_bind_handle_lifecycle!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_stream_set_end!(
@@ -234,7 +232,6 @@ sakuya_connection::__v1_bind_link_path_planner!(
     MigrationChoices,
     MigrationClient,
     Parts,
-    FireSendIntentsUnfulfilled
 );
 sakuya_connection::__v1_bind_seal_close!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_root_crypto_contents!(MigrationChoices, MigrationClient, Parts);
@@ -301,7 +298,7 @@ driver::__migration_composition!(
         [sakuya_connection::__v1_recovery_timers](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_recovery_refresh_reactions](MigrationChoices, MigrationClient, Parts, RecoveryView<'a>),
         [sakuya_connection::__v1_space_retirement_operations](MigrationChoices, MigrationClient, Parts, V1Row<Path>),
-        [sakuya_connection::__v1_path_validation_reactions](MigrationClient, Parts, UpdateValidationTimingPlan),
+        [sakuya_connection::__v1_path_validation_reactions](MigrationChoices, MigrationClient, Parts, UpdateValidationTimingPlan),
         [sakuya_connection::__v1_established_notices](MigrationClient, Parts),
         [sakuya_connection::__v1_root_crypto_contents](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_connection_id_receive_operations](MigrationChoices, MigrationClient, Parts, PathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
@@ -352,7 +349,7 @@ driver::__migration_composition!(
             [Path => LinkNode; PathView]
             [LinkNode => RecoveryNode; LinkView]
         ] {
-            [sakuya_connection::__v1_connection_node_view](recovery, V1Row<RecoveryNode>, planner_reactions),
+            [sakuya_connection::__v1_connection_node_view](recovery, V1Row<RecoveryNode>),
             [empty_view_row](),
         }
     }
@@ -440,9 +437,6 @@ driver::__migration_composition!(
     }
     root_build [BuildConnectionRoot]
 );
-impl v1::recovery::projection::PmtuPlans for MigrationComponentRows {
-    type Concluded = PmtuConcludedReaction;
-}
 impl v1::operations::CeilingPlans<TestLink> for MigrationComponentRows {
     type Mode = v1::operations::DeclaredCeiling<MigrationChoices, Entry, WatchCeiling>;
 }

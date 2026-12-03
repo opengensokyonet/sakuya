@@ -3,10 +3,14 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    component::{ArgsOf, Build, Component, EndCause, PartList},
+    driver::child_key_step,
     id::Numbered,
-    need::{Clock, Mut, Pos, Ref, View, WakerOf},
+    need::{
+        At, Clock, Fire, Members, Mut, OwnAddress, Pos, Ref, SequentialNeeds, Under, View, WakerOf,
+    },
     react::{NodeStarted, Reaction, ReactionPoint},
+    structure::KeyAddress,
 };
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::list::List0;
@@ -18,14 +22,16 @@ use crate::{
     kind::{self, ConnectionPriority},
     part::DriverPart,
     share::LogicalPathKeys,
+    start::PartStarts,
     v1::{
-        Choices, DriverConnectionArgs, Part, component_events::CongestionChanged, link::LinkClone,
+        Choices, DriverConnectionArgs, Part, component_events::CongestionChanged,
+        confirmation::HandshakeConfirmation, link::LinkClone,
     },
 };
 
 use super::{
     CongestionPartOf, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
-    congestion_driver::CongestionNeeds,
+    congestion_driver::{CongestionPeer, SelectedCongestion},
     driver::{ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt},
     max_datagram_size_in_use,
     pmtu_driver::RecoveryPmtu,
@@ -89,24 +95,24 @@ pub type Update<T, P> = ::nitori_driver::nitori_hetero::List![
     Ref<PartState<T, P>>,
     Clock<Ck<T>>,
 ];
-/// The congestion access, RTT, PMTU policy, and underlying link used to refill the pacer.
-pub type Refill<T, P> = ::nitori_driver::nitori_hetero::List![
-    CongestionNeeds<T, P>,
-    Ref<RecoveryRtt<RttOf<T, P>>>,
-    Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
-    Ref<LinkClone<<T as ConnectionChoices>::Link>>,
-];
-
-pub type TimerInputs<T> = nitori_hetero::List![
+type RecoveryAddress<T, P> = KeyAddress<kind::Connection<T, P>, kind::Recovery<T, P>>;
+type StoredLink<T> = LinkClone<<T as ConnectionChoices>::Link>;
+type PathMtu<T, P> = RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>;
+type PacingInputs<T, P> = nitori_hetero::List![
+    Mut<Factory<T, P>>,
+    OwnAddress<RecoveryAddress<T, P>>,
+    Under<HandshakeConfirmation, nitori_hetero::List![
+        OwnAddress<RecoveryAddress<T, P>>,
+        Mut<PartState<T, P>>,
+        Ref<RecoveryRtt<RttOf<T, P>>>,
+        Ref<PathMtu<T, P>>,
+        Mut<CongestionTimer<InstantOf<T>>>,
+        WakerOf<CongestionTimer<InstantOf<T>>>,
+    ]>,
+    At<StoredLink<T>, Ref<StoredLink<T>>>,
     Mut<Table<T>>,
-    WakerOf<CongestionTimer<InstantOf<T>>>,
-    Clock<Ck<T>>
+    Clock<Ck<T>>,
 ];
-/// The wake and refill inputs, with a flag for reporting a change after the timer is rearmed.
-pub type PacingWakeNeeds<T, P> = nitori_hetero::List![TimerInputs<T>,Refill<T,P>,Mut<bool>];
-/// The selected recovery's congestion timer and the fields borrowed for its pacing wake.
-pub type PacingState<T, P> =
-    nitori_hetero::List![Mut<CongestionTimer<InstantOf<T>>>,TimerInputs<T>,Refill<T,P>];
 
 impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Recovery<T, P>>
     for CongestionTimer<InstantOf<T>>
@@ -130,49 +136,92 @@ impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Recovery<T, P>>
     for CongestionTimer<InstantOf<T>>
 where
     T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
     RecoveryFactoryOf<T, P>:
         for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = PacingWakeNeeds<T, P>;
+    type Needs = SequentialNeeds<
+        nitori_hetero::List![
+            nitori_hetero::List![Mut<Table<T>>, WakerOf<Self>],
+            PacingInputs<T, P>,
+            Fire<CongestionChanged>,
+        ],
+    >;
 
-    fn wake<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>) {
-        let ComponentView {
-            state: timer,
-            needs: nitori_hetero::list_pat![timer_inputs, refill_inputs, changed],
-        } = view;
-        let Some(armed) = timer.armed else {
-            return;
-        };
-        let nitori_hetero::list_pat![table, waker, clock] = timer_inputs;
-        if table.get(&waker).is_some() {
-            return;
+    fn wake<I: Pos>(steps: View<'_, Self::Needs, I>) {
+        use nitori_hetero::list_pat;
+        let (changed, steps) =
+            steps
+                .skip()
+                .next(|list_pat![factory, at, mut members, link, table, clock]| {
+                    let mut own = None;
+                    let mut peers = Vec::new();
+                    for (_, list_pat![address, part, rtt, pmtu, timer, waker]) in members.iter_mut()
+                    {
+                        if *address == at {
+                            own = Some((&mut **part, &**rtt, &**pmtu, &mut **timer, *waker));
+                        } else {
+                            let path = child_key_step::<
+                                kind::Connection<T, P>,
+                                kind::LogicalPath<T, P>,
+                                _,
+                            >(address.route())
+                            .expect("a recovery belongs to a logical path");
+                            let link =
+                                child_key_step::<kind::LogicalPath<T, P>, kind::LinkPath<T, P>, _>(
+                                    path.below,
+                                )
+                                .expect("a recovery belongs to a link path");
+                            peers.push(CongestionPeer {
+                                path: path.key.clone(),
+                                link: link.key.clone(),
+                                part,
+                                rtt,
+                            });
+                        }
+                    }
+                    let (current, rtt, pmtu, timer, waker) =
+                        own.expect("the live recovery is a member");
+                    let Some(armed) = timer.armed else {
+                        return false;
+                    };
+                    if table.get(&waker).is_some() {
+                        return false;
+                    }
+                    let now = clock.now().max(armed.at);
+                    let mut congestion = SelectedCongestion::<T, P> {
+                        factory,
+                        current,
+                        peers,
+                    };
+                    let changed = if congestion.next_deadline().is_some_and(|at| at <= now) {
+                        let size = max_datagram_size_in_use(
+                            pmtu.policy.conclusion(),
+                            armed.peer_max_udp_payload,
+                            link.0.max_datagram_size().ok(),
+                        );
+                        congestion
+                            .lend(|mut access| refill(&mut access, now, &rtt.0.estimate(), size))
+                    } else {
+                        false
+                    };
+                    timer.set_deadline::<T>(
+                        table,
+                        waker,
+                        congestion.next_deadline(),
+                        armed.peer_max_udp_payload,
+                    );
+                    changed
+                });
+        if changed {
+            steps.next(|mut firing| firing.fire(()));
         }
-        let now = clock.now().max(armed.at);
-        let nitori_hetero::list_pat![mut congestion, rtt, pmtu, link_value] = refill_inputs;
-        let due = congestion.next_deadline().is_some_and(|at| at <= now);
-        if due {
-            let size = max_datagram_size_in_use(
-                pmtu.policy.conclusion(),
-                armed.peer_max_udp_payload,
-                link_value.0.max_datagram_size().ok(),
-            );
-            *changed =
-                congestion.lend(|mut access| refill(&mut access, now, &rtt.0.estimate(), size));
-        }
-        timer.set_deadline::<T>(
-            table,
-            waker,
-            congestion.next_deadline(),
-            armed.peer_max_udp_payload,
-        );
     }
 
-    fn end<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>, _: EndCause<'_, ()>) {
-        let nitori_hetero::list_pat![nitori_hetero::list_pat![table, waker, _], _, _] = view.needs;
-        table.clear(&waker);
+    fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+        steps.next(|nitori_hetero::list_pat![table, waker]| table.clear(&waker));
     }
 }
 

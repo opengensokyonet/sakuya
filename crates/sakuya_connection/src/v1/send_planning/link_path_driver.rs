@@ -7,9 +7,9 @@ use core::{
 
 use nitori_driver::{
     capability::EachByPart,
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{AtTarget, ExactlyOne, Fire, Mut, Need, OwnKey, Pos, Ref, SequentialNeeds, View},
+    need::{AtTarget, ExactlyOne, Fire, Mut, OwnKey, Pos, Ref, SequentialNeeds, View},
     react::{Reaction, ReactionPoint},
 };
 
@@ -251,21 +251,6 @@ where
     }
 }
 
-/// The core borrowed by an ending planner and the intents it returns to the binding.
-pub struct PlannerEndFields<'a, S, J> {
-    /// The connection's send strategy used to retire this link path's planner.
-    pub core: &'a mut SendStrategyCore<S>,
-    /// Intents the binding reports after the planner releases the strategy.
-    pub unfulfilled: &'a mut Vec<J>,
-}
-
-/// The local borrow for a link path's planner callback.
-pub struct PlannerEndNeeds<S, J>(PhantomData<fn() -> (S, J)>);
-
-impl<S: 'static, J: 'static> Need for PlannerEndNeeds<S, J> {
-    type View<'a, I: Pos> = PlannerEndFields<'a, S, J>;
-}
-
 impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>>
     for DriverLinkPathPlannerOf<T, P>
 where
@@ -278,18 +263,24 @@ where
     Intents<T, P>: 'static,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = PlannerEndNeeds<SendStrategyOf<T, P>, Intents<T, P>>;
+    type Needs = SequentialNeeds<
+        nitori_hetero::List![
+            nitori_hetero::List![Mut<Self>, Mut<SendStrategyCore<SendStrategyOf<T, P>>>],
+            Fire<SendIntentsUnfulfilled<T, P>>,
+        ],
+    >;
 
-    fn end<I: Pos>(
-        ComponentView {
-            state: planner,
-            needs: PlannerEndFields { core, unfulfilled },
-        }: ComponentView<'_, Self, Self::Needs, I>,
-        _: EndCause<'_, ()>,
-    ) {
-        let planner = planner.0.take().expect("a link path's planner ends once");
-        if let Some(strategy) = core.strategy_mut() {
-            planner.planner.ended(strategy, unfulfilled);
+    fn end<I: Pos>(needs: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+        let (unfulfilled, notify) = needs.next(|::nitori_hetero::list_pat![planner, core]| {
+            let planner = planner.0.take().expect("a link path's planner ends once");
+            let mut unfulfilled = Vec::new();
+            if let Some(strategy) = core.strategy_mut() {
+                planner.planner.ended(strategy, &mut unfulfilled);
+            }
+            unfulfilled
+        });
+        if !unfulfilled.is_empty() {
+            notify.next(|mut firing| firing.fire(&unfulfilled));
         }
     }
 }
@@ -345,72 +336,19 @@ where
     }
 }
 
-/// Bind a link path's planner and run its unfulfilled-intents reactions
-/// after the planner and core are released, in the same driver batch.
+/// Bind the planner's end and its notification at the ending link path.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_link_path_planner {
-    ($plan:ident, $q:ty, $choices:ty, $parts:ty, $runner:ty) => {
+    ($plan:ident, $q:ty, $choices:ty, $parts:ty $(,)?) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            LinkPathPlannerEndInputs on Link: [List![
-                Mut<DriverLinkPathPlannerOf<Choices, Protocol>>,
-                Mut<SendStrategyCore<SendStrategyOf<Choices, Protocol>>>,
-            ]];
-        }
-        struct $plan;
-
-        impl ::nitori_driver::call::BindComponent<
-            $q,
-            $crate::kind::LinkPath<$choices, $parts>,
-            $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
-            $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>,
-        > for $plan {
-            fn bind<R>(
-                mut root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$q>,
-                    $crate::kind::LinkPath<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(
-                    ::nitori_driver::component::ComponentView<
-                        'a,
-                        $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>,
-                        <$crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts> as
-                            ::nitori_driver::component::Component<
-                                $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
-                                ::nitori_driver::call::PartsOf<$q>,
-                                $crate::kind::LinkPath<$choices, $parts>,
-                            >>::Needs,
-                        ::nitori_driver::need::EmptyPos,
-                    >,
-                ) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::{
-                    component::ComponentView,
-                    driver::ScopedOperation,
-                    nitori_hetero::list_pat,
-                };
-                type Kind = $crate::kind::LinkPath<$choices, $parts>;
-
-                let mut unfulfilled = Vec::new();
-                let result = <LinkPathPlannerEndInputs as ScopedOperation<$q, Kind>>::lend(
-                    root.reborrow(), at, context,
-                    |list_pat![state, core]| f(ComponentView {
-                        state,
-                        needs: $crate::v1::sending::planned_batch::PlannerEndFields {
-                            core,
-                            unfulfilled: &mut unfulfilled,
-                        },
-                    }),
-                )?;
-                if !unfulfilled.is_empty() {
-                    <$runner as ScopedOperation<$q, Kind>>::lend(root, at, context, |mut firing| {
-                        firing.fire(&unfulfilled)
-                    }).flatten()?;
-                }
-                Some(result)
-            }
+            $plan on Link: [SequentialNeeds<List![
+                List![
+                    Mut<DriverLinkPathPlannerOf<Choices, Protocol>>,
+                    Mut<SendStrategyCore<SendStrategyOf<Choices, Protocol>>>,
+                ],
+                Fire<SendIntentsUnfulfilled<Choices, Protocol>>,
+            ]>];
         }
     };
 }

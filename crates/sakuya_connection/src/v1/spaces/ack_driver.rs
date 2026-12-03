@@ -3,9 +3,9 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{Clock, ComponentWaker, EmptyPos, LentClock, Mut, Need, Pos, Ref, View, WakerOf},
+    need::{Clock, EmptyPos, Mut, Pos, Ref, View, WakerOf},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
@@ -22,7 +22,7 @@ use crate::{
     feedback::InjectSummary,
     frame_source::driver::{FrameWriteEvent, PacketForFrameSource},
     kind::{self, ConnectionPriority},
-    part::DriverPart,
+    part::{DriverComposition, DriverPart},
     share::LogicalPathKeys,
     v1::{
         AckObligationOf, Choices, DriverConnectionArgs, Part,
@@ -33,6 +33,7 @@ use crate::{
         keys::{HandshakeKeys, InitialKeys},
         parameters::LocalTransportParameters,
         pto::driver::RecoveryThresholds,
+        recovery::projection::{RecoveryNeeds, RecoveryProjection, RecoveryView},
         send::{AckFrameSource, AckFrameState},
     },
     write::{ClassOfSource, PacketPosition, PacketWriting, SummaryOf, Supplied},
@@ -155,20 +156,24 @@ impl<I: Copy, A: AckObligation<I>> AckFrameState<I> for DriverAckFrameState<'_, 
     }
 }
 
-/// The ACK timer and the change flag owned by its component binding.
+/// The fields borrowed while updating a path's ACK timer.
 #[doc(hidden)]
-pub struct AckTimerFields<'a, T: Choices> {
-    pub timers: &'a mut Timers<T::Clock>,
-    pub waker: ComponentWaker,
-    pub clock: &'a LentClock<T::Clock>,
-    pub changed: &'a mut bool,
-}
+pub type AckWakeFields<T> = ::nitori_driver::nitori_hetero::List![
+    Mut<PathAckObligationsOf<T>>,
+    Mut<Timers<<T as ConnectionChoices>::Clock>>,
+    WakerOf<PathAckObligationsOf<T>>,
+    Clock<<T as ConnectionChoices>::Clock>,
+];
 
+/// Selects the timer's wake and end loan for a concrete composition.
 #[doc(hidden)]
-pub struct AckTimerNeeds<T>(PhantomData<fn() -> T>);
+pub struct AckTimerWakePlan;
 
-impl<T: Choices<Clock: 'static>> Need for AckTimerNeeds<T> {
-    type View<'a, I: Pos> = AckTimerFields<'a, T>;
+/// The ACK timer's short state loan and the legacy ACK pending reaction.
+#[doc(hidden)]
+pub trait AckWakePhases<T: Choices<Clock: 'static>> {
+    fn timer<R>(&mut self, f: impl for<'a> FnOnce(View<'a, AckWakeFields<T>, EmptyPos>) -> R) -> R;
+    fn pending_changed(&mut self);
 }
 
 impl<I: Copy + Ord + 'static, A: AckObligation<I> + 'static> PathAckObligations<I, A> {
@@ -245,106 +250,83 @@ impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
-    L: PartList<L>,
+    L: PartList<L>
+        + DriverComposition<
+            Composition: RecoveryProjection<kind::LogicalPath<T, P>, AckTimerWakePlan>,
+        >,
+    for<'a> RecoveryView<'a, L::Composition, kind::LogicalPath<T, P>, AckTimerWakePlan>:
+        AckWakePhases<T>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = AckTimerNeeds<T>;
+    type Needs = RecoveryNeeds<L::Composition, kind::LogicalPath<T, P>, AckTimerWakePlan>;
 
-    fn wake<I: Pos>(ComponentView { state: acks, needs }: ComponentView<'_, Self, Self::Needs, I>) {
-        if needs.timers.get(&needs.waker).is_some() {
-            return;
-        }
-        let Some(armed) = acks.armed else {
-            return;
-        };
-        let now = needs.clock.now().max(armed);
-        let mut due = false;
-        for (_, ack) in acks.spaces.iter_mut() {
-            if ack.due().deadline().is_some_and(|at| at <= now) {
-                ack.on_deadline(now);
-                due = true;
+    fn wake<I: Pos>(mut view: View<'_, Self::Needs, I>) {
+        use ::nitori_driver::nitori_hetero::{list, list_pat};
+        let changed = view.timer(|list_pat![acks, timers, waker, clock]| {
+            if timers.get(&waker).is_some() {
+                return false;
             }
+            let Some(armed) = acks.armed else {
+                return false;
+            };
+            let now = clock.now().max(armed);
+            let mut due = false;
+            for (_, ack) in acks.spaces.iter_mut() {
+                if ack.due().deadline().is_some_and(|at| at <= now) {
+                    ack.on_deadline(now);
+                    due = true;
+                }
+            }
+            acks.update_timer::<T::Clock>(list![timers, waker]);
+            due
+        });
+        if changed {
+            view.pending_changed();
         }
-        acks.update_timer::<T::Clock>(::nitori_driver::nitori_hetero::list![
-            needs.timers,
-            needs.waker
-        ]);
-        *needs.changed = due;
     }
 
-    fn end<I: Pos>(
-        ComponentView { needs, .. }: ComponentView<'_, Self, Self::Needs, I>,
-        _: EndCause<'_, ()>,
-    ) {
-        needs.timers.clear(&needs.waker);
+    fn end<I: Pos>(mut view: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+        use ::nitori_driver::nitori_hetero::list_pat;
+        view.timer(|list_pat![_, timers, waker, _]| timers.clear(&waker));
     }
 }
 
-/// Bind the ACK timer and run the change reaction after updating obligations and the timer.
+/// Bind the ACK timer and its ordered pending reaction at the same path.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_ack_timer {
     ($plan:ident, $q:ty, $choices:ty, $parts:ty, $row:ty, $runner:ty) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            $plan on Path: [List![
+            AckWakeInputs on Path: [List![
                 Mut<PathAckObligationsOf<Choices>>,
                 Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
                 WakerOf<PathAckObligationsOf<Choices>>, Clock<ClockOf<Q>>,
             ]];
         }
+        $crate::__v1_bind_live_root!(
+            $q, $crate::kind::LogicalPath<$choices, $parts>, $plan, AckWakeLoan
+        );
 
-        impl
-            ::nitori_driver::call::BindComponent<
-                $q,
-                $crate::kind::LogicalPath<$choices, $parts>,
-                $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
-                <$row as $crate::v1::LogicalPathSlots>::ack_obligations,
-            > for $plan
-        {
-            fn bind<R>(
-                mut root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$q>,
-                    $crate::kind::LogicalPath<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(
-                    ::nitori_driver::component::ComponentView<
-                        'a,
-                        <$row as $crate::v1::LogicalPathSlots>::ack_obligations,
-                        $crate::v1::spaces::AckTimerNeeds<$choices>,
-                        ::nitori_driver::need::EmptyPos,
-                    >,
-                ) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
-                type Kind = $crate::kind::LogicalPath<$choices, $parts>;
-                let mut changed = false;
-                let result = <$plan as ScopedOperation<$q, Kind>>::lend(
-                    root.reborrow(),
-                    at,
-                    context,
-                    |list_pat![state, timers, waker, clock]| {
-                        f(::nitori_driver::component::ComponentView {
-                            state,
-                            needs: $crate::v1::spaces::AckTimerFields {
-                                timers, waker, clock, changed: &mut changed,
-                            },
-                        })
-                    },
-                )?;
-                if changed {
-                    // The ACK timer and notification share the same live path and batch.
-                    <$runner as ScopedOperation<$q, Kind>>::lend(
-                        root,
-                        at,
-                        context,
-                        |mut firing| firing.fire(()),
-                    )
-                    .flatten()
+        impl $crate::v1::recovery::projection::RecoveryProjection<
+            $crate::kind::LogicalPath<$choices, $parts>,
+            $crate::v1::spaces::AckTimerWakePlan,
+        > for $q {
+            type Plan = $plan;
+        }
+
+        impl $crate::v1::spaces::AckWakePhases<$choices> for AckWakeLoan<'_> {
+            fn timer<R>(
+                &mut self,
+                f: impl for<'a> FnOnce(::nitori_driver::need::View<
+                    'a, $crate::v1::spaces::AckWakeFields<$choices>, ::nitori_driver::need::EmptyPos,
+                >) -> R,
+            ) -> R {
+                self.lend::<AckWakeInputs, _>(f)
+            }
+
+            fn pending_changed(&mut self) {
+                self.lend::<$runner, _>(|mut firing| firing.fire(()))
                     .expect("the path must lend its ACK pending reaction");
-                }
-                Some(result)
             }
         }
     };

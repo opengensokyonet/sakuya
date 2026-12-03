@@ -50,12 +50,24 @@ macro_rules! __v1_bind_recovery_timers {
                 Ref<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
                 Ref<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>, Clock<ClockOf<Q>>,
             ]];
-            PmtuWakeInputs on Recovery: [List![
-                Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
-                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-                WakerOf<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
-                Clock<ClockOf<Q>>, Mut<DriverLinkPathPlannerOf<Choices, Protocol>>,
-            ]];
+        }
+
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            reactions [V1Owner: [Recovery: [
+                $crate::v1::component_events::PmtuConcluded =>
+                    $crate::v1::operations::WakeLinkPlanner<Choices, Protocol>,
+            ]]];
+            RecoveryPmtuOperation on Recovery: [SequentialNeeds<List![
+                List![
+                    Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+                    List![
+                        Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                        WakerOf<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+                    ],
+                    Clock<ClockOf<Q>>,
+                ],
+                Fire<$crate::v1::component_events::PmtuConcluded>,
+            ]>];
         }
 
         const _: () = {
@@ -91,44 +103,6 @@ macro_rules! __v1_bind_recovery_timers {
         struct StartProbeTimer;
         struct StartPmtuDeadline;
         struct StartPacingDeadline;
-        struct RecoveryPmtuOperation;
-
-        const _: () = {
-            use ::nitori_driver::{
-                call::{BindComponent, ContextOf, PartsOf, RootMut},
-                component::{Component, ComponentView},
-                driver::{ReactionLoan, ScopedOperation},
-                need::EmptyPos,
-                nitori_hetero::{list, list_pat},
-                structure::KeyAddress,
-            };
-            use $crate::v1::recovery::{PmtuOf, projection::RecoveryPmtu};
-
-            type Kind = $crate::kind::Recovery<$choices, $parts>;
-            type Root = $crate::kind::Connection<$choices, $parts>;
-            type Owner = $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>;
-            type State = RecoveryPmtu<PmtuOf<$choices, $parts>, $crate::clock::InstantOf<$choices>>;
-            type Needs = <State as Component<Owner, PartsOf<$q>, Kind>>::Needs;
-
-            impl BindComponent<$q, Kind, Owner, State> for RecoveryPmtuOperation {
-                fn bind<R>(
-                    root: RootMut<'_, $q>,
-                    at: &KeyAddress<Root, Kind>,
-                    context: &mut ContextOf<$q>,
-                    f: impl for<'a> FnOnce(ComponentView<'a, State, Needs, EmptyPos>) -> R,
-                ) -> Option<R> {
-                    <PmtuWakeInputs as ScopedOperation<$q, Kind>>::lend(
-                        root, at, context, |list_pat![state, timers, waker, clock, planner]| {
-                            let concluded = ReactionLoan::from_fields(PmtuConcludedLoan::from_fields(planner));
-                            f(ComponentView {
-                                state,
-                                needs: list![list![timers, waker], clock, concluded],
-                            })
-                        },
-                    )
-                }
-            }
-        };
     };
     (@adapt $q:ty, $choices:ty, $parts:ty; $plan:ty, $fields:ty, $reaction:ident;
         $columns:pat => $inputs:expr
@@ -167,64 +141,67 @@ macro_rules! __v1_bind_recovery_timers {
 #[macro_export]
 macro_rules! __v1_bind_recovery_wakes {
     ($q:ty,$choices:ty,$parts:ty,$row:ty,
-        probe_expired [$expired:ty], congestion_changed [$changed:ty]) => {
+        probe_expired [$expired:ty] $(,)?) => {
         $crate::__v1_bind_recovery_wakes!(@pto $q,$choices,$parts,$row, StartProbeTimer, $expired);
-        $crate::__v1_bind_recovery_wakes!(@pacing $q,$choices,$parts,$row, PacingWakeFields, $changed);
-    };
-    (@pto $q:ty,$choices:ty,$parts:ty,$row:ty,$fields:ty,$expired:ty) => {
-        struct ProbeTimeoutOperation;
-        impl ::nitori_driver::call::BindComponent<$q,$crate::kind::Recovery<$choices,$parts>,
-            $crate::part::DriverPart<$crate::v1::Part,$choices,$parts>,
-            <$row as $crate::v1::RecoverySlots>::probe_timeout> for ProbeTimeoutOperation {
-            fn bind<R>(mut root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<::nitori_driver::call::RootOf<$q>,$crate::kind::Recovery<$choices,$parts>>,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(::nitori_driver::component::ComponentView<'a,
-                    <$row as $crate::v1::RecoverySlots>::probe_timeout,
-                    $crate::v1::recovery::projection::ProbeWakeNeeds<$choices,$parts>,::nitori_driver::need::EmptyPos>)->R) -> Option<R> {
-                use ::nitori_driver::{component::ComponentView, driver::ScopedOperation, nitori_hetero::{list,list_pat}};
-                type Kind = $crate::kind::Recovery<$choices,$parts>;
-                let mut rearm = None;
-                let result = <$fields as ScopedOperation<$q,Kind>>::lend(root.reborrow(),at,context,|list_pat![list_pat![state,timer,inputs],_]| {
-                    f(ComponentView { state, needs: list![timer,inputs,&mut rearm] })
-                })?;
-                if let Some(next) = rearm {
-                    if let Some(expiry) = next.expired {
-                        // The callback returned with this recovery still attached in the same batch.
-                        <$expired as ScopedOperation<$q,Kind>>::lend(root.reborrow(),at,context,|mut run| run.fire(expiry))
-                            .flatten().expect("the live recovery must lend its probe-expiry reaction");
-                    }
-                    <$fields as ScopedOperation<$q,Kind>>::lend(root,at,context,|list_pat![fields,_]| {
-                        $crate::v1::recovery::projection::rearm_probe::<$choices,$parts>(fields,next.now,next.peer);
-                    }).expect("the live recovery must lend its probe timer to rearm");
-                }
-                Some(result)
-            }
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            reactions [V1Owner: [Recovery: [
+                $crate::v1::component_events::CongestionChanged =>
+                    $crate::v1::operations::WakeLinkPlanner<Choices, Protocol>,
+            ]]];
+            CongestionTimerOperation on Recovery: [SequentialNeeds<List![
+                List![
+                    Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                    WakerOf<CongestionTimer<InstantOf<Choices>>>,
+                ],
+                List![
+                    Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
+                    OwnAddress<KeyAddress<Root, Recovery>>,
+                    Under<HandshakeConfirmation, List![
+                        OwnAddress<KeyAddress<Root, Recovery>>,
+                        Mut<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>,
+                        Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
+                        Ref<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
+                        Mut<CongestionTimer<InstantOf<Choices>>>,
+                        WakerOf<CongestionTimer<InstantOf<Choices>>>,
+                    ]>,
+                    At<LinkClone<Transport>, Ref<LinkClone<Transport>>>,
+                    Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                    Clock<ClockOf<Q>>,
+                ],
+                Fire<$crate::v1::component_events::CongestionChanged>,
+            ]>];
         }
     };
-    (@pacing $q:ty,$choices:ty,$parts:ty,$row:ty,$fields:ty,$changed:ty) => {
-        struct CongestionTimerOperation;
-        impl ::nitori_driver::call::BindComponent<$q,$crate::kind::Recovery<$choices,$parts>,
-            $crate::part::DriverPart<$crate::v1::Part,$choices,$parts>,
-            <$row as $crate::v1::RecoverySlots>::congestion_timer> for CongestionTimerOperation {
-            fn bind<R>(mut root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<::nitori_driver::call::RootOf<$q>,$crate::kind::Recovery<$choices,$parts>>,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(::nitori_driver::component::ComponentView<'a,
-                    <$row as $crate::v1::RecoverySlots>::congestion_timer,
-                    $crate::v1::recovery::projection::PacingWakeNeeds<$choices,$parts>,::nitori_driver::need::EmptyPos>)->R) -> Option<R> {
-                use ::nitori_driver::{component::ComponentView, driver::ScopedOperation, nitori_hetero::{list,list_pat}};
-                type Kind = $crate::kind::Recovery<$choices,$parts>;
-                let mut changed = false;
-                let result = <$fields as ScopedOperation<$q,Kind>>::lend(root.reborrow(),at,context,|list_pat![state,timer,refill]| {
-                    f(ComponentView { state, needs: list![timer,refill,&mut changed] })
-                })?;
-                if changed {
-                    // The recovery remains attached while processing this component wake.
-                    <$changed as ScopedOperation<$q,Kind>>::lend(root,at,context,|mut run| run.fire(()))
-                        .flatten().expect("the live recovery must lend its congestion-change reaction");
-                }
-                Some(result)
+    (@pto $q:ty,$choices:ty,$parts:ty,$row:ty,$fields:ty,$expired:ty) => {
+        $crate::__v1_bind_live_root!(
+            $q, $crate::kind::Recovery<$choices, $parts>, ProbeTimeoutOperation, ProbeWakeLoan
+        );
+
+        impl $crate::v1::recovery::projection::RecoveryProjection<
+            $crate::kind::Recovery<$choices, $parts>,
+            $crate::v1::recovery::projection::ProbeTimerWakePlan,
+        > for $q {
+            type Plan = ProbeTimeoutOperation;
+        }
+
+        impl $crate::v1::recovery::projection::ProbeWakePhases<$choices, $parts> for ProbeWakeLoan<'_> {
+            fn timer<R>(
+                &mut self,
+                f: impl for<'a> FnOnce(::nitori_driver::need::View<
+                    'a,
+                    $crate::v1::recovery::projection::ProbeRefreshNeeds<$choices, $parts>,
+                    ::nitori_driver::need::EmptyPos,
+                >) -> R,
+            ) -> R {
+                self.lend::<$fields, _>(|::nitori_driver::nitori_hetero::list_pat![fields, _]| f(fields))
+            }
+
+            fn expiry(
+                &mut self,
+                expiry: $crate::v1::recovery::projection::ProbeExpiry<$crate::clock::InstantOf<$choices>>,
+            ) {
+                self.lend::<$expired, _>(|mut run| run.fire(expiry))
+                    .expect("the live recovery must lend its probe-expiry reaction");
             }
         }
     };

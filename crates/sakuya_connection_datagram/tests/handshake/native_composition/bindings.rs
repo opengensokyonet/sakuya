@@ -126,7 +126,6 @@ macro_rules! bind_native_datagram {
             $parts,
             V1Row<NativeRecovery>,
             probe_expired[FireProbeTimeoutExpired],
-            congestion_changed[FireCongestionChanged]
         );
         sakuya_connection::__v1_bind_loss_timer!(
             $driver,
@@ -142,8 +141,7 @@ macro_rules! bind_native_datagram {
             $driver,
             $choices,
             $parts,
-            one_rtt,
-            FirePreviousKeyDiscarded
+            one_rtt
         );
         sakuya_connection::__v1_bind_handle_lifecycle!($driver, $choices, $parts);
         sakuya_connection::__v1_bind_stream_set_end!(
@@ -179,7 +177,6 @@ macro_rules! bind_native_datagram {
             $driver,
             $choices,
             $parts,
-            FireSendIntentsUnfulfilled
         );
         sakuya_connection::__v1_bind_key_timer!(
             ServerZeroRttKeysOperation,

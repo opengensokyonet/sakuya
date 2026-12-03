@@ -5,27 +5,35 @@
 #[macro_export]
 macro_rules! __v1_bind_stream_set_end {
     ($q:ty, $choices:ty, $parts:ty, $plan:ident, $fire:ty $(,)?) => {
-        struct $plan;
         struct WakeEstablishedPlanners;
 
-        $crate::__v1_bind_stream_inputs! { $q, $choices, $parts;
-            EndStreamSetInputs on Layer: [List![
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            EndStreamSetInputs on Established: [List![
                 Mut<DriverStreamSetOf<Choices, Protocol>>,
                 Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
                 Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>,
             ]];
+        }
+        $crate::__v1_bind_stream_inputs! { $q, $choices, $parts;
             EndPlannerInputs on Layer: [Under<
                 HandshakeConfirmation, Mut<DriverLinkPathPlannerOf<Choices, Protocol>>
             >];
         }
 
+        $crate::__v1_bind_loan_scope!(
+            $q, $crate::kind::Connection<$choices, $parts>, $crate::kind::Established<$choices, $parts>;
+            pub $plan, StreamSetEndLoan;
+            depth [1 + <$fire as ::nitori_driver::driver::PlanDepth<
+                $q, $crate::kind::Established<$choices, $parts>,
+            >>::DEPTH]
+        );
+
         const _: () = {
             use ::nitori_driver::{
-                call::{BindComponent, BindLoan, ContextOf, RootMut},
-                component::ComponentView,
+                call::{BindLoan, ContextOf, RootMut},
                 driver::{PlanDepth, ScopedOperation},
-                need::{EmptyPos, Mut, Ref},
-                nitori_hetero::{List, list_pat},
+                need::{Pos, View},
+                nitori_hetero::list_pat,
                 structure::KeyAddress,
             };
             use $crate::v1::{
@@ -33,12 +41,11 @@ macro_rules! __v1_bind_stream_set_end {
                 close::CloseReasonRecord,
                 operations::PlannerFields,
                 send_planning::{DriverLinkPathPlannerOf, PublisherOf, SendStrategyPublisher},
-                streams::native_set::{DriverStreamSetOf, EndStreamSetFields, EndStreamSetNeeds},
+                streams::native_set::{DriverStreamSetOf, EndStreamSetPlans},
             };
             type Q = $q;
             type Root = $crate::kind::Connection<$choices, $parts>;
             type Layer = $crate::kind::Established<$choices, $parts>;
-            type Owner = $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>;
             type Set = DriverStreamSetOf<$choices, $parts>;
             type Record = CloseReasonRecord<CloseCauseOf<$choices, $parts>>;
             type Publisher = SendStrategyPublisher<PublisherOf<$choices, $parts>>;
@@ -60,47 +67,25 @@ macro_rules! __v1_bind_stream_set_end {
                 }
             }
 
-            impl BindComponent<Q, Layer, Owner, Set> for $plan {
-                fn bind<R>(
-                    mut root: RootMut<'_, Q>,
-                    at: &KeyAddress<Root, Layer>,
-                    context: &mut ContextOf<Q>,
-                    f: impl for<'a> FnOnce(
-                        ComponentView<
-                            'a,
-                            Set,
-                            EndStreamSetNeeds<CloseCauseOf<$choices, $parts>, PublisherOf<$choices, $parts>>,
-                            EmptyPos,
-                        >,
-                    ) -> R,
-                ) -> Option<R> {
-                    let mut changed = false;
-                    let result = <EndStreamSetInputs as BindLoan<
-                        Q,
-                        Layer,
-                        List![Mut<Set>, Ref<Record>, Mut<Publisher>,],
-                    >>::bind(
-                        root.reborrow(),
-                        at,
-                        context,
-                        |list_pat![state, record, publisher]| {
-                            f(ComponentView {
-                                state,
-                                needs: EndStreamSetFields {
-                                    record, publisher, changed: &mut changed,
-                                },
-                            })
-                        },
-                    )?;
-                    if changed {
-                        // The ending layer is still attached while its notifications run.
-                        <$fire as ScopedOperation<Q, Layer>>::lend(
-                            root, at, context, |mut firing| firing.fire(()),
-                        )
-                        .flatten()
-                        .expect("the ending stream set can lend its send-intent reaction");
-                    }
-                    Some(result)
+            impl EndStreamSetPlans<$choices, $parts, Set> for Q {
+                type Needs = ::nitori_driver::driver::ScopedNeed<Q, Layer, $plan>;
+
+                fn with_fields<I: Pos, R>(
+                    loan: &mut View<'_, Self::Needs, I>,
+                    run: impl FnOnce(&mut Set, &Record, &mut Publisher) -> R,
+                ) -> R {
+                    <EndStreamSetInputs as ScopedOperation<Q, Layer>>::lend(
+                        loan.root.reborrow(), &loan.at, loan.context,
+                        |list_pat![state, record, publisher]| run(state, record, publisher),
+                    ).expect("the stream set ends before its established layer is removed")
+                }
+
+                fn notify<I: Pos>(loan: &mut View<'_, Self::Needs, I>) {
+                    <$fire as ScopedOperation<Q, Layer>>::lend(
+                        loan.root.reborrow(), &loan.at, loan.context, |mut firing| firing.fire(()),
+                    )
+                    .flatten()
+                    .expect("the ending stream set can lend its send-intent reaction");
                 }
             }
         };

@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 use std::sync::{Arc, Mutex};
 
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
     need::{Mut, Pos, Ref, View},
     react::Reaction,
@@ -104,13 +104,13 @@ where
     L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = ::nitori_driver::nitori_hetero::List![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>];
+    type Needs = ::nitori_driver::nitori_hetero::List![
+        Mut<ConnectionHandleStateOf<T, P>>,
+        Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+    ];
 
     fn end<I: Pos>(
-        ComponentView {
-            state,
-            needs: ::nitori_driver::nitori_hetero::list_pat![record],
-        }: ComponentView<'_, Self, Self::Needs, I>,
+        ::nitori_driver::nitori_hetero::list_pat![state, record]: View<'_, Self::Needs, I>,
         cause: EndCause<'_, ()>,
     ) {
         let reason = record.reason().cloned().or_else(|| {

@@ -16,9 +16,6 @@ macro_rules! __v1_bind_path_loans {
             ProbePingsChangedReaction => ProbePingsChanged,
             PathResponsePendingChangedReaction => PathResponsePendingChanged,
         }
-        $crate::__v1_bind_path_loans! { @planner_reaction [$vis] $q, $choices, $parts, Recovery;
-            CongestionChangedReaction => CongestionChanged,
-        }
         $crate::__v1_bind_path_loans! { @bind $q, $choices, $parts;
             BuildEntryInputs on Root needs [List![
                 Mut<FirstLinkStart>, Ref<AntiAmplificationFactor>, Mut<FirstFlightStart<Choices>>
@@ -73,6 +70,7 @@ macro_rules! __v1_bind_path_loans {
                 WakerOf<ConnectionIdTimer<InstantOf<Choices>>>,
                 Clock<LentClock>, Mut<ConnectionIdsOf<Choices>>, Mut<LocalConnectionIdIssuer<Issuer>>
             ]];
+            RemoveLinkConnectionIdFields on LinkPath needs [List![Mut<ConnectionIdsOf<Choices>>, OwnKey<LinkIdOf<Choices>>]];
             AddLinkConnectionIdFields on LinkPath needs [List![
                 Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<Choices>>>,
                 Mut<ConnectionIdsOf<Choices>>, OwnKey<LinkIdOf<Choices>>

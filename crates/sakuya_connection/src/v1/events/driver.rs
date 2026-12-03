@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
     need::{Clock, Mut, Pos, Ref, View},
     react::Reaction,
@@ -88,13 +88,13 @@ where
     EventsOf<T, P>: 'static,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = ::nitori_driver::nitori_hetero::List![Clock<<T as ConnectionChoices>::Clock>];
+    type Needs = ::nitori_driver::nitori_hetero::List![
+        Mut<ConnectionEventSink<EventsOf<T, P>>>,
+        Clock<<T as ConnectionChoices>::Clock>,
+    ];
 
     fn end<I: Pos>(
-        ComponentView {
-            state: sink,
-            needs: ::nitori_driver::nitori_hetero::list_pat![clock],
-        }: ComponentView<'_, Self, Self::Needs, I>,
+        ::nitori_driver::nitori_hetero::list_pat![sink, clock]: View<'_, Self::Needs, I>,
         _: EndCause<'_, ()>,
     ) {
         if <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED {

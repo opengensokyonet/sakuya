@@ -3,19 +3,21 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    call::Composition,
+    component::{ArgsOf, Build, Component, EndCause, PartList},
+    driver::{ScopedNeed, ScopedOperation},
     id::Numbered,
-    need::{Clock, EmptyPos, Mut, Need, Pos, Ref, View, WakerOf},
+    need::{Clock, EmptyPos, Mut, Pos, Ref, View, WakerOf},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::{list, list::List0, list_pat};
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf, LinkIdOf, MonotonicClock},
+    clock::{ConnectionChoices, InstantOf, LinkIdOf},
     connection_id::{DestinationConnectionIdStrategy, local::LocalConnectionIdStrategy},
     kind::{self, ConnectionPriority},
-    part::DriverPart,
+    part::{DriverComposition, DriverPart},
     share::LogicalPathKeys,
     v1::{
         Choices, DriverConnectionArgs, Part,
@@ -85,53 +87,17 @@ type TimerNeeds<T> = ::nitori_driver::nitori_hetero::List![
 type Update<T> = ::nitori_driver::nitori_hetero::List![TimerNeeds<T>, Ref<ConnectionIdsOf<T>>];
 type Issuer<T> =
     LocalConnectionIdIssuer<<T as crate::v1::state_choices::StateMakerChoices>::ConnectionIdIssuer>;
-/// The logical path's identifier timer and the fields it can change.
+/// The timer's short loans and its existing CID notification runners.
 #[doc(hidden)]
-pub struct ConnectionIdTimerNeeds<T>(PhantomData<fn() -> T>);
+pub struct ConnectionIdTimerPlan<T, P>(PhantomData<fn() -> (T, P)>);
 
-impl<T: Choices<Clock: 'static>> Need for ConnectionIdTimerNeeds<T> {
-    type View<'a, I: Pos> = ConnectionIdTimerFields<'a, T>;
-}
-
+/// Sequences the CID timer and the two planner notifications in the live path.
 #[doc(hidden)]
-pub struct ConnectionIdTimerFields<'a, T: Choices<Clock: 'static>> {
-    timer: View<'a, TimerNeeds<T>, EmptyPos>,
-    ids: &'a mut ConnectionIdsOf<T>,
-    issuer: &'a mut Issuer<T>,
-    changed: &'a mut ConnectionIdChanges,
-}
-
-/// Which of the two strategies changed during the current timer callback.
-#[doc(hidden)]
-#[derive(Default)]
-pub struct ConnectionIdChanges {
-    pub destination: bool,
-    pub local: bool,
-}
-
-impl<I: 'static> ConnectionIdTimer<I> {
-    /// Assembles the component's short loan and its result slot.
-    #[doc(hidden)]
-    pub fn component_view<'a, T>(
-        &'a mut self,
-        timer: View<'a, TimerNeeds<T>, EmptyPos>,
-        ids: &'a mut ConnectionIdsOf<T>,
-        issuer: &'a mut Issuer<T>,
-        changed: &'a mut ConnectionIdChanges,
-    ) -> ComponentView<'a, Self, ConnectionIdTimerNeeds<T>, EmptyPos>
-    where
-        T: Choices<Clock: MonotonicClock<Instant = I> + 'static>,
-    {
-        ComponentView {
-            state: self,
-            needs: ConnectionIdTimerFields {
-                timer,
-                ids,
-                issuer,
-                changed,
-            },
-        }
-    }
+pub trait ConnectionIdTimerPhases {
+    fn expire(&mut self) -> (bool, bool);
+    fn destination_changed(&mut self);
+    fn local_changed(&mut self);
+    fn clear(&mut self);
 }
 
 impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>>
@@ -157,49 +123,59 @@ impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
-    L: PartList<L>,
+    L: PartList<L> + DriverComposition<Composition: Composition>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    ConnectionIdTimerPlan<T, P>: ScopedOperation<L::Composition, kind::LogicalPath<T, P>>,
+    for<'a> <ConnectionIdTimerPlan<T, P> as ScopedOperation<L::Composition, kind::LogicalPath<T, P>>>::View<
+        'a,
+    >: ConnectionIdTimerPhases,
 {
-    type Needs = ConnectionIdTimerNeeds<T>;
+    type Needs = ScopedNeed<L::Composition, kind::LogicalPath<T, P>, ConnectionIdTimerPlan<T, P>>;
 
-    fn wake<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>) {
-        let ComponentView {
-            state: timer,
-            needs,
-        } = view;
-        let Some(armed) = timer.deadline else {
-            return;
-        };
-
-        let list_pat![table, waker, clock] = needs.timer;
-        if table.get(&waker).is_some() {
-            return;
+    fn wake<I: Pos>(mut phases: View<'_, Self::Needs, I>) {
+        let (destination, local) = phases.expire();
+        if destination {
+            phases.destination_changed();
         }
-        let now = clock.now().max(armed);
-        let ids = needs.ids;
-        let deadlines = deadlines::<T>(ids);
-        let destination =
-            deadlines.destination.is_some_and(|at| at <= now)
-                && DestinationConnectionIdStrategy::<
-                    LinkIdOf<T>,
-                    InstantOf<T>,
-                    ResetTokenRegistrarOf<T>,
-                >::on_deadline(&mut ids.destination, now);
-        let local = deadlines.local.is_some_and(|at| at <= now)
+        if local {
+            phases.local_changed();
+        }
+    }
+
+    fn end<I: Pos>(mut phases: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+        phases.clear();
+    }
+}
+
+/// Update due identifiers and rearm the timer before publishing either change.
+#[doc(hidden)]
+pub fn expire_connection_ids<T: Choices<Clock: 'static>>(
+    timer: &mut ConnectionIdTimer<InstantOf<T>>,
+    list_pat![table, waker, clock]: View<'_, TimerNeeds<T>, EmptyPos>,
+    ids: &mut ConnectionIdsOf<T>,
+    issuer: &mut Issuer<T>,
+) -> (bool, bool) {
+    let Some(armed) = timer.deadline else {
+        return (false, false);
+    };
+    if table.get(&waker).is_some() {
+        return (false, false);
+    }
+    let now = clock.now().max(armed);
+    let deadlines = deadlines::<T>(ids);
+    let destination = deadlines.destination.is_some_and(|at| at <= now)
+        && DestinationConnectionIdStrategy::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>::on_deadline(
+            &mut ids.destination, now,
+        );
+    let local =
+        deadlines.local.is_some_and(|at| at <= now)
             && LocalConnectionIdStrategy::<
                 LinkIdOf<T>,
                 InstantOf<T>,
                 LocalConnectionIdRegistrationOf<T>,
-            >::on_deadline(&mut ids.local_strategy, needs.issuer.issuer_mut(), now);
-
-        update::<T>(timer, list![list![table, waker, clock], &*ids]);
-        *needs.changed = ConnectionIdChanges { destination, local };
-    }
-
-    fn end<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>, _: EndCause<'_, ()>) {
-        let list_pat![table, waker, _] = view.needs.timer;
-        table.clear(&waker);
-    }
+            >::on_deadline(&mut ids.local_strategy, issuer.issuer_mut(), now);
+    update::<T>(timer, list![list![table, waker, clock], &*ids]);
+    (destination, local)
 }
 
 struct Deadlines<I> {
@@ -311,58 +287,47 @@ macro_rules! __v1_bind_connection_id_timer {
         $destination:ty, $local:ty $(,)?
     ) => {
         #[doc(hidden)]
-        pub struct $plan;
+        pub type $plan = $crate::v1::operations::ConnectionIdTimerPlan<$choices, $parts>;
+        $crate::__v1_bind_loan_scope! {
+            @plan $q, $crate::kind::Connection<$choices, $parts>, $crate::kind::LogicalPath<$choices, $parts>;
+            $plan, pub ConnectionIdTimerLoan;
+            depth [0]
+        }
 
-        impl ::nitori_driver::call::BindComponent<
-            $q,
-            $crate::kind::LogicalPath<$choices, $parts>,
-            $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
-            <$row as $crate::v1::LogicalPathSlots>::connection_id_timer,
-        > for $plan {
-            fn bind<R>(
-                mut root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$q>,
-                    $crate::kind::LogicalPath<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(
-                    ::nitori_driver::component::ComponentView<
-                        'a,
-                        <$row as $crate::v1::LogicalPathSlots>::connection_id_timer,
-                        <<$row as $crate::v1::LogicalPathSlots>::connection_id_timer as
-                            ::nitori_driver::component::Component<
-                                $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
-                                ::nitori_driver::call::PartsOf<$q>,
-                                $crate::kind::LogicalPath<$choices, $parts>,
-                            >>::Needs,
-                        ::nitori_driver::need::EmptyPos,
-                    >,
-                ) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::{list, list_pat}};
+        impl $crate::v1::operations::ConnectionIdTimerPhases for ConnectionIdTimerLoan<'_> {
+            fn expire(&mut self) -> (bool, bool) {
+                use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::{list, list_pat}};
                 type Kind = $crate::kind::LogicalPath<$choices, $parts>;
-                let mut changed = Default::default();
                 let result = <ConnectionIdTimerInputs as ScopedOperation<$q, Kind>>::lend(
-                    root.reborrow(), at, context, |list_pat![timer, table, waker, clock, ids, issuer]| {
-                        f(timer.component_view::<$choices>(
-                            list![table, waker, clock], ids, issuer, &mut changed,
-                        ))
+                    self.root.reborrow(), &self.at, self.context,
+                    |list_pat![timer, table, waker, clock, ids, issuer]| {
+                        $crate::v1::operations::expire_connection_ids::<$choices>(timer, list![table, waker, clock], ids, issuer)
                     },
-                )?;
-                // The path remains live until after these notifications are finished.
-                if changed.destination {
-                    <$destination as ScopedOperation<$q, Kind>>::lend(
-                        root.reborrow(), at, context, |mut reaction| reaction.fire(()),
-                    ).flatten().expect("the live path must lend the destination ID reaction");
-                }
-                if changed.local {
-                    <$local as ScopedOperation<$q, Kind>>::lend(
-                        root.reborrow(), at, context, |mut reaction| reaction.fire(()),
-                    ).flatten().expect("the live path must lend the local ID reaction");
-                }
-                Some(result)
+                );
+                expect_live_plan::<Kind, ConnectionIdTimerInputs, _>(result, "CID timer wake")
             }
+
+            $crate::__v1_bind_connection_id_timer!(@notify $q, $choices, $parts; destination_changed, $destination);
+            $crate::__v1_bind_connection_id_timer!(@notify $q, $choices, $parts; local_changed, $local);
+
+            fn clear(&mut self) {
+                use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::list_pat};
+                type Kind = $crate::kind::LogicalPath<$choices, $parts>;
+                let result = <ConnectionIdTimerInputs as ScopedOperation<$q, Kind>>::lend(
+                    self.root.reborrow(), &self.at, self.context,
+                    |list_pat![_, table, waker, _, _, _]| { table.clear(&waker); },
+                );
+                expect_live_plan::<Kind, ConnectionIdTimerInputs, _>(result, "CID timer end");
+            }
+        }
+    };
+    (@notify $q:ty, $choices:ty, $parts:ty; $method:ident, $fire:ty) => {
+        fn $method(&mut self) {
+            use ::nitori_driver::driver::ScopedOperation;
+            type Kind = $crate::kind::LogicalPath<$choices, $parts>;
+            <$fire as ScopedOperation<$q, Kind>>::lend(
+                self.root.reborrow(), &self.at, self.context, |mut reaction| reaction.fire(()),
+            ).flatten().expect("the live path must lend its connection ID reaction");
         }
     };
 }

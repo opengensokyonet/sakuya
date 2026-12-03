@@ -386,7 +386,7 @@ where
                 ReactsTo<NodeStarted<kind::LinkPath<T, P>>, AddLinkPathToConnectionIds<T, P, L::Composition>>,
                 ReactsTo<NodeStarted<kind::LinkPath<T, P>>, NoteLinkPathStarted<T, P>>,
                 ReactsTo<NodeStarted<kind::LinkPath<T, P>>, AwaitPreferredAddressValidation<T, P>>,
-                ReactsTo<ValidationTimingChanged, UpdateValidationTiming<T, P>>,
+                ReactsTo<ValidationTimingChanged, UpdateValidationTiming<T, P, L::Composition>>,
                 ReactsTo<PathValidationConcluded, WakeValidation<T>>,
             ],
         >,

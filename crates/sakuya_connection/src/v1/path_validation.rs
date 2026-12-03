@@ -45,8 +45,9 @@ pub(super) mod driver;
 
 #[doc(hidden)]
 pub use driver::{
-    UpdateValidationTiming, ValidationFields, ValidationNeeds, ValidationNotice, ValidationRtts,
-    ValidationTimingChanged, ValidationTimingFields, ValidationTimingNeeds,
+    UpdateValidationTiming, ValidationNotice, ValidationRtts, ValidationTimingChanged,
+    ValidationTimingPhases, ValidationTimingPlan, ValidationWakePhases, ValidationWakePlan,
+    expire_validation, retime_validation, validation_needs_rtt,
 };
 
 use crate::share::PathKey;

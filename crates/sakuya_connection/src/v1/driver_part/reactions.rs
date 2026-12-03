@@ -207,10 +207,6 @@ macro_rules! __v1_link_path_reactions {
                             copy wakers.expiry as expiry_waker: ::nitori_driver::need::ComponentWaker,
                         }
                     }
-                reaction [FireSendIntentsUnfulfilled] [SendIntentsUnfulfilledFiring]
-                    point [$crate::v1::operations::SendIntentsUnfulfilled<$choices, $parts>]
-                    on [$crate::kind::LinkPath<$choices, $parts>] from_scoped {
-                    }
                 reaction [FireLinkPathRoleChanged] [LinkPathRoleChangedLoan]
                     point [$crate::role::LinkPathRoleChanged]
                     on [$crate::kind::LinkPath<$choices, $parts>] from_scoped shares {

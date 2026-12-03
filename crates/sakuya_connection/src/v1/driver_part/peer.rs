@@ -69,9 +69,6 @@ macro_rules! __v1_key_generation_reaction {
     (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)) => {
         $($callback)+! {
             $($state)* => [
-                reaction [FirePreviousKeyDiscarded] [PreviousKeyDiscardedFiring]
-                    point [$crate::v1::keys::PreviousKeyDiscarded<$crate::clock::InstantOf<$choices>>]
-                    on [$crate::kind::Connection<$choices, $parts>] from_scoped {}
                 reaction [FireOneRttGenerationChanged] [OneRttGenerationFiring]
                     point [$crate::v1::operations::OneRttGenerationChanged]
                     on [$crate::kind::Connection<$choices, $parts>] from_scoped {

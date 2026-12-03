@@ -82,7 +82,7 @@ macro_rules! native_reset_composition {
                 [sakuya_connection::__v1_recovery_timers](DriverChoices, $choices, $parts),
                 [sakuya_connection::__v1_recovery_refresh_reactions](DriverChoices, $choices, $parts, RecoveryView<'a>),
                 [sakuya_connection::__v1_space_retirement_operations](DriverChoices, $choices, $parts, V1Row<Path>),
-                [sakuya_connection::__v1_path_validation_reactions]($choices, $parts, UpdateValidationTimingPlan),
+                [sakuya_connection::__v1_path_validation_reactions](DriverChoices, $choices, $parts, UpdateValidationTimingPlan),
                 [sakuya_connection::__v1_established_notices]($choices, $parts),
                 [sakuya_connection::__v1_root_crypto_contents](DriverChoices, $choices, $parts),
                 [sakuya_connection::__v1_connection_id_receive_operations](DriverChoices, $choices, $parts, PathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
@@ -133,7 +133,7 @@ macro_rules! native_reset_composition {
                     [LinkPath => Recovery; LinkPathView]
                 ] {
                     $([$($node_before)::+]($($node_before_args)*),)?
-                    [sakuya_connection::__v1_connection_node_view](recovery, V1Row<Recovery>, planner_reactions),
+                    [sakuya_connection::__v1_connection_node_view](recovery, V1Row<Recovery>),
                     $([$($node_after)::+]($($node_after_args)*),)?
                     [empty_view_row](),
                 }
@@ -243,9 +243,6 @@ macro_rules! native_reset_composition {
             }
         );
 
-        impl sakuya_connection::v1::recovery::projection::PmtuPlans for ComponentRows {
-            type Concluded = PmtuConcludedReaction;
-        }
         impl sakuya_connection::v1::operations::CeilingPlans<TestLink> for ComponentRows {
             type Mode = sakuya_connection::v1::operations::DeclaredCeiling<DriverChoices, LinkEntry, WatchCeiling>;
         }

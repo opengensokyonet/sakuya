@@ -142,7 +142,6 @@ macro_rules! bind_v1_plans {
             $protocol,
             V1Row<RecoveryNode>,
             probe_expired[FireProbeTimeoutExpired],
-            congestion_changed[FireCongestionChanged]
         );
         sakuya_connection::__v1_bind_loss_timer!(
             $driver,
@@ -158,8 +157,7 @@ macro_rules! bind_v1_plans {
             $driver,
             $choices,
             $protocol,
-            one_rtt,
-            FirePreviousKeyDiscarded
+            one_rtt
         );
         sakuya_connection::__v1_bind_handle_lifecycle!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_stream_set_end!(
@@ -195,7 +193,6 @@ macro_rules! bind_v1_plans {
             $driver,
             $choices,
             $protocol,
-            FireSendIntentsUnfulfilled
         );
         sakuya_connection::__v1_bind_seal_close!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_root_crypto_contents!($driver, $choices, $protocol);

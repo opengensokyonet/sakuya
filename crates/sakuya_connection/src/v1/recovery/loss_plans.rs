@@ -64,55 +64,7 @@ macro_rules! __v1_bind_recovery_loss_phases {
                 ]>,
                 Under<HandshakeConfirmation, Ref<LinkClone<Transport>>>, Clock<ClockOf<Q>>,
             ]];
-            PacingWakeInputs on Recovery: [List![
-                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
-                OwnAddress<KeyAddress<Root, Recovery>>,
-                Under<HandshakeConfirmation, List![
-                    OwnAddress<KeyAddress<Root, Recovery>>,
-                    Mut<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>,
-                    Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
-                    Ref<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
-                    Mut<CongestionTimer<InstantOf<Choices>>>,
-                    WakerOf<CongestionTimer<InstantOf<Choices>>>,
-                ]>,
-                Under<HandshakeConfirmation, Ref<LinkClone<Transport>>>,
-                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-                Clock<ClockOf<Q>>,
-            ]];
             RecoveryPersistentRtt on Recovery: [Mut<RecoveryRtt<RttOf<Choices, Protocol>>>];
-        }
-
-        struct PacingWakeFields;
-
-        impl ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::Recovery<$choices, $parts>>
-            for PacingWakeFields
-        {
-            type View<'a> = ::nitori_driver::need::View<'a,
-                $crate::v1::recovery::projection::PacingState<$choices, $parts>,
-                ::nitori_driver::need::EmptyPos,
-            >;
-
-            fn lend<R>(
-                root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$q>, $crate::kind::Recovery<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(Self::View<'a>) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::{list, list_pat}};
-                type Recovery = $crate::kind::Recovery<$choices, $parts>;
-                <PacingWakeInputs as ScopedOperation<$q, Recovery>>::lend(
-                    root, at, context, |list_pat![factory, at, mut members, entries, table, clock]| {
-                        $crate::__v1_bind_recovery_loss_phases! {
-                            @selected $choices, $parts, factory, at, members, entries;
-                            list_pat![_, current, rtt, pmtu, timer, waker] => |congestion, link| {
-                                f(list![timer, list![table, *waker, clock], list![congestion, rtt, pmtu, link]])
-                            }
-                        }
-                    },
-                ).flatten()
-            }
         }
 
         impl

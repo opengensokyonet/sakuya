@@ -1,6 +1,6 @@
 use nitori_driver::{
-    call::{BindComponent, BindLoan, ContextOf, PartsOf, RootMut},
-    component::{ArgsOf, Build, Component, ComponentView, Part, PartList},
+    call::{BindLoan, ContextOf, PartsOf, RootMut},
+    component::{ArgsOf, Build, Component, Part, PartList},
     driver::{MatchedPeers, ScopedOperation, check_reactions},
     id::Numbered,
     need::{EmptyPos, Mut, OwnKey, Pos, Ref, Under, View},
@@ -21,9 +21,7 @@ use sakuya_connection::{
 };
 use sakuya_link::Link;
 
-use super::{
-    Parts, ServerChoices, ServerDriver, ServerLinkEntry, ServerRoot, server::SeenCeilingsState,
-};
+use super::{Parts, ServerChoices, ServerDriver, ServerLinkEntry, ServerRoot};
 use crate::common::TestLink;
 
 type Entry = LinkEntry<ServerChoices, Parts>;
@@ -84,28 +82,7 @@ impl<L: PartList<L>> Component<ObserveCeilings, L, Entry> for SeenCeilings {}
 
 /// Lends the passive ceiling observer when the link entry ends.
 #[doc(hidden)]
-pub struct SeenCeilingsOperation;
-
-impl BindComponent<ServerDriver, Entry, ObserveCeilings, SeenCeilings> for SeenCeilingsOperation {
-    fn bind<R>(
-        root: RootMut<'_, ServerDriver>,
-        at: &KeyAddress<ServerRoot, Entry>,
-        context: &mut ContextOf<ServerDriver>,
-        run: impl for<'a> FnOnce(ComponentView<'a, SeenCeilings, List0, EmptyPos>) -> R,
-    ) -> Option<R> {
-        <SeenCeilingsState as BindLoan<ServerDriver, Entry, Mut<SeenCeilings>>>::bind(
-            root,
-            at,
-            context,
-            |state| {
-                run(ComponentView {
-                    state,
-                    needs: List0,
-                })
-            },
-        )
-    }
-}
+pub type SeenCeilingsOperation = nitori_driver::call::NoNeeds;
 
 pub(super) fn build_seen_ceilings(
     start: &mut Option<TestLink>,

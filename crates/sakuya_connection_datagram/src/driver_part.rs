@@ -339,65 +339,68 @@ macro_rules! __datagram_bind_queue_operations {
             ]];
         }
 
-        /// Binding for the established DATAGRAM queues.
-        pub struct DatagramQueuesComponent;
+        ::sakuya_connection::__v1_bind_loan_scope!(
+            $q,
+            ::sakuya_connection::kind::Connection<$choices, $parts>,
+            ::sakuya_connection::kind::Established<$choices, $parts>;
+            pub DatagramQueuesComponent, DatagramEndLoan;
+            depth [1 + <$send_intents as ::nitori_driver::driver::PlanDepth<
+                $q, ::sakuya_connection::kind::Connection<$choices, $parts>,
+            >>::DEPTH]
+        );
 
-        impl ::nitori_driver::call::BindComponent<
-            $q, ::sakuya_connection::kind::Established<$choices, $parts>,
-            ::sakuya_connection::part::DriverPart<$crate::Part, $choices, $parts>,
-            $crate::driver::DriverDatagramQueues<$crate::DatagramQueuesOf<$choices, $parts>>,
-        > for DatagramQueuesComponent
-        {
-            fn bind<R>(
-                mut root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$q>,
-                    ::sakuya_connection::kind::Established<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(::nitori_driver::component::ComponentView<
-                    'a, $crate::driver::DriverDatagramQueues<$crate::DatagramQueuesOf<$choices, $parts>>,
-                    $crate::driver::DatagramEndNeeds<$choices, $parts>, ::nitori_driver::need::EmptyPos,
-                >) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::{
-                    call::BindLoan,
-                    component::ComponentView,
-                    driver::ScopedOperation,
-                    nitori_hetero::list_pat,
-                    structure::KeyAddress,
-                };
-                type Root = ::sakuya_connection::kind::Connection<$choices, $parts>;
-                type Established = ::sakuya_connection::kind::Established<$choices, $parts>;
-                let mut ended = None;
-                let result = <DatagramEndInputs as BindLoan<$q, Established, _>>::bind(
-                    root.reborrow(), at, context, |list_pat![state, record, publish]| {
-                        f(ComponentView {
-                            state,
-                            needs: $crate::driver::DatagramEndFields {
-                                record, publish, ended: &mut ended,
-                            },
-                        })
-                    },
-                )?;
-                if let Some(changed) = ended {
-                    if changed {
-                        // The connection root stays live throughout the queue's end callback.
-                        <$send_intents as ScopedOperation<$q, Root>>::lend(
-                            root.reborrow(), &KeyAddress::here(), context, |mut firing| firing.fire(()),
-                        ).flatten().expect("the connection root must lend DATAGRAM's send-intent reaction plan");
-                    }
-                    // Reactions may enqueue requests, which the driver handles after
-                    // the end callback. The same established node remains available here.
+        const _: () = {
+            use ::nitori_driver::{
+                call::BindLoan,
+                driver::{ScopedNeed, ScopedOperation},
+                need::{Pos, View},
+                nitori_hetero::list_pat,
+                structure::KeyAddress,
+            };
+            use ::sakuya_connection::v1::{
+                CloseCauseOf,
+                close::CloseReasonRecord,
+                send_planning::{PublisherOf, SendStrategyPublisher},
+            };
+            use $crate::driver::{DatagramEndPlans, DriverDatagramQueues};
+
+            type Root = ::sakuya_connection::kind::Connection<$choices, $parts>;
+            type Established = ::sakuya_connection::kind::Established<$choices, $parts>;
+            type Queues = DriverDatagramQueues<$crate::DatagramQueuesOf<$choices, $parts>>;
+            type Record = CloseReasonRecord<CloseCauseOf<$choices, $parts>>;
+            type Publisher = SendStrategyPublisher<PublisherOf<$choices, $parts>>;
+
+            impl DatagramEndPlans<$choices, $parts> for $q {
+                type Needs = ScopedNeed<$q, Established, DatagramQueuesComponent>;
+
+                fn with_fields<I: Pos, R>(
+                    loan: &mut View<'_, Self::Needs, I>,
+                    run: impl FnOnce(&mut Queues, &Record, &mut Publisher) -> R,
+                ) -> R {
+                    <DatagramEndInputs as BindLoan<$q, Established, _>>::bind(
+                        loan.root.reborrow(), &loan.at, loan.context,
+                        |list_pat![queues, record, publish]| run(queues, record, publish),
+                    ).expect("the DATAGRAM queues end before their established layer is removed")
+                }
+
+                fn notify<I: Pos>(loan: &mut View<'_, Self::Needs, I>) {
+                    <$send_intents as ScopedOperation<$q, Root>>::lend(
+                        loan.root.reborrow(), &KeyAddress::here(), loan.context,
+                        |mut firing| firing.fire(()),
+                    ).flatten().expect("the connection root must lend DATAGRAM's send-intent reaction plan");
+                }
+
+                fn keep_remains<I: Pos>(loan: &mut View<'_, Self::Needs, I>) {
+                    // Reactions may queue work, but the ending node is still attached.
                     <KeepDatagramRemains as BindLoan<$q, Established, _>>::bind(
-                        root, at, context, |list_pat![queues, handle, remains]| {
+                        loan.root.reborrow(), &loan.at, loan.context,
+                        |list_pat![queues, handle, remains]| {
                             $crate::driver::keep_datagram_remains::<$choices, $parts>(queues, handle, remains);
                         },
                     ).expect("the established node must lend its DATAGRAM remains fields");
                 }
-                Some(result)
             }
-        }
+        };
     };
 }
 

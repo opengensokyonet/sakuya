@@ -132,7 +132,6 @@ macro_rules! reset_bindings {
             $parts,
             V1Row<Recovery>,
             probe_expired[FireProbeTimeoutExpired],
-            congestion_changed[FireCongestionChanged]
         );
         sakuya_connection::__v1_bind_loss_timer!(
             DriverChoices,
@@ -148,8 +147,7 @@ macro_rules! reset_bindings {
             DriverChoices,
             $choices,
             $parts,
-            one_rtt,
-            FirePreviousKeyDiscarded
+            one_rtt
         );
         sakuya_connection::__v1_bind_handle_lifecycle!(DriverChoices, $choices, $parts);
         sakuya_connection::__v1_bind_stream_set_end!(
@@ -185,7 +183,6 @@ macro_rules! reset_bindings {
             DriverChoices,
             $choices,
             $parts,
-            FireSendIntentsUnfulfilled
         );
         sakuya_connection::__v1_bind_key_timer!(
             ServerZeroRttKeysOperation,

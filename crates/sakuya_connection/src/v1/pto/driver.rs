@@ -3,7 +3,7 @@
 use core::{marker::PhantomData, time::Duration};
 
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
     need::{Clock, EmptyPos, Mut, Pos, Ref, View, WakerOf},
     react::{NodeStarted, Reaction, ReactionPoint},
@@ -18,7 +18,7 @@ use sakuya_recovery_v1::{
 use crate::{
     clock::InstantOf,
     kind::{self, ConnectionPriority},
-    part::DriverPart,
+    part::{DriverComposition, DriverPart},
     role::LinkPathRole,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
@@ -30,7 +30,11 @@ use crate::{
         link::LinkFacts,
         loss_detection::driver::RecoveryLossDetection,
         recovery::timeout_driver::{ProbeExpiry, RecoveryPeerLimits},
-        recovery::{CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf, driver::RecoveryRtt},
+        recovery::{
+            CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf,
+            driver::RecoveryRtt,
+            projection::{RecoveryNeeds, RecoveryProjection, RecoveryView},
+        },
         spaces::{DEFAULT_MAX_ACK_DELAY, driver::PacketNumbers},
         state_choices::StateSide,
     },
@@ -39,20 +43,32 @@ use crate::{
 use super::{ProbeTimeout, in_flight_spaces};
 
 type Timers<C> = TimerTable<C, ConnectionPriority>;
-/// The original clock reading and peer limits used to rearm after a PTO wake.
-pub struct ProbeRearm<I> {
-    /// The wake time, advanced to the armed deadline if the clock still reads earlier.
-    pub now: I,
-    /// The peer limits in effect when this timeout was armed.
-    pub peer: RecoveryPeerLimits,
-    /// The expiry to report before rearming, if a probe was due at the wake time.
-    pub expired: Option<ProbeExpiry<I>>,
+struct ProbeRearm<I> {
+    now: I,
+    peer: RecoveryPeerLimits,
+    expired: Option<ProbeExpiry<I>>,
 }
 
-/// The timer and deadline inputs, plus the rearm request returned by a live wake.
-pub type ProbeWakeNeeds<T, P> = nitori_hetero::List![
-    TimerNeeds<T>, DeadlineReads<T, P>, Mut<Option<ProbeRearm<InstantOf<T>>>>
-];
+/// Selects the timer's wake and end loan for a concrete composition.
+#[doc(hidden)]
+pub struct ProbeTimerWakePlan;
+
+/// The probe timer's short state loan and legacy expiry reaction.
+#[doc(hidden)]
+pub trait ProbeWakePhases<T, P>
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    fn timer<R>(
+        &mut self,
+        f: impl for<'a> FnOnce(View<'a, RefreshNeeds<T, P>, EmptyPos>) -> R,
+    ) -> R;
+
+    fn expiry(&mut self, expiry: ProbeExpiry<InstantOf<T>>);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct ArmedProbeTimeout<I> {
@@ -108,50 +124,56 @@ impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Recovery<T, P>>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
-    L: PartList<L>,
+    L: PartList<L>
+        + DriverComposition<Composition: RecoveryProjection<kind::Recovery<T, P>, ProbeTimerWakePlan>>,
+    for<'a> RecoveryView<'a, L::Composition, kind::Recovery<T, P>, ProbeTimerWakePlan>:
+        ProbeWakePhases<T, P>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
-    type Needs = ProbeWakeNeeds<T, P>;
+    type Needs = RecoveryNeeds<L::Composition, kind::Recovery<T, P>, ProbeTimerWakePlan>;
 
-    fn wake<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>) {
-        let ComponentView {
-            state: timeout,
-            needs: nitori_hetero::list_pat![timer, inputs, rearm],
-        } = view;
-        let Some(armed) = timeout.armed else {
-            return;
-        };
-        let nitori_hetero::list_pat![timers, waker, clock] = timer;
-        if timers.get(&waker).is_some() {
-            // A stale wake for a timer that has already been rearmed.
-            return;
-        }
-        // A timer can end before the clock's reading reaches its instant.
-        let now = clock.now().max(armed.at);
-        let delay = armed.peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
-        let expired = deadline::<T, P>(timeout, inputs, now, delay)
-            .filter(|due| due.at <= now)
-            .map(|mut expiry| {
-                timeout.expired(now);
-                expiry.at = now;
-                expiry.backoff = timeout.backoff();
-                ProbeExpiry {
-                    expiry,
-                    peer: armed.peer,
-                }
-            });
-        *rearm = Some(ProbeRearm {
-            now,
-            peer: armed.peer,
-            expired,
+    fn wake<I: Pos>(mut view: View<'_, Self::Needs, I>) {
+        use nitori_hetero::list_pat;
+        let rearm = view.timer(|list_pat![timeout, timer, inputs]| {
+            let armed = timeout.armed?;
+            let list_pat![timers, waker, clock] = timer;
+            if timers.get(&waker).is_some() {
+                // A stale wake for a timer that has already been rearmed.
+                return None;
+            }
+            // A timer can end before the clock's reading reaches its instant.
+            let now = clock.now().max(armed.at);
+            let delay = armed.peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
+            let expired = deadline::<T, P>(timeout, inputs, now, delay)
+                .filter(|due| due.at <= now)
+                .map(|mut expiry| {
+                    timeout.expired(now);
+                    expiry.at = now;
+                    expiry.backoff = timeout.backoff();
+                    ProbeExpiry {
+                        expiry,
+                        peer: armed.peer,
+                    }
+                });
+            Some(ProbeRearm {
+                now,
+                peer: armed.peer,
+                expired,
+            })
         });
+        if let Some(rearm) = rearm {
+            if let Some(expiry) = rearm.expired {
+                view.expiry(expiry);
+            }
+            view.timer(|fields| rearm_probe::<T, P>(fields, rearm.now, rearm.peer));
+        }
     }
 
-    fn end<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>, _: EndCause<'_, ()>) {
-        let nitori_hetero::list_pat![nitori_hetero::list_pat![table, waker, _], _, _] = view.needs;
-        table.clear(&waker);
+    fn end<I: Pos>(mut view: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+        use nitori_hetero::list_pat;
+        view.timer(|list_pat![_, list_pat![table, waker, _], _]| table.clear(&waker));
     }
 }
 
@@ -221,6 +243,7 @@ pub type DeadlineReads<T, P> = ::nitori_driver::nitori_hetero::List![
     Ref<LinkFacts>,
 ];
 
+/// The timer and recovery fields used to recompute the probe deadline.
 pub type RefreshNeeds<T, P> = ::nitori_driver::nitori_hetero::List![Mut<ProbeTimeout<InstantOf<T>>>, TimerNeeds<T>, DeadlineReads<T, P>];
 
 impl<T, P> Reaction<NodeStarted<kind::Recovery<T, P>>> for RefreshProbeTimeout<T, P>
@@ -266,7 +289,7 @@ where
 }
 
 /// Computes the next deadline from the fields after the expiry reactions.
-pub fn rearm_probe<T, P>(
+fn rearm_probe<T, P>(
     view: View<'_, RefreshNeeds<T, P>, EmptyPos>,
     now: InstantOf<T>,
     peer: RecoveryPeerLimits,

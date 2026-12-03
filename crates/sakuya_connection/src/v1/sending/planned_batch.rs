@@ -27,7 +27,7 @@ type Intents<T, P> = <SendTypes<T, P> as SendStrategyTypes>::SendIntents;
 type Core<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;
 
 #[doc(hidden)]
-pub use crate::v1::send_planning::link_path_driver::{PlannerEndFields, SendIntentsUnfulfilled};
+pub use crate::v1::send_planning::link_path_driver::SendIntentsUnfulfilled;
 
 pub trait DescendantContentPhases<T: Choices, P, Q: DriverContentPlans<Intents<T, P>>>
 where

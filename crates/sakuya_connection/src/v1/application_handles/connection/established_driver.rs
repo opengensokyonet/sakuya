@@ -10,7 +10,7 @@ use crate::{
 };
 
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    component::{ArgsOf, Build, Component, EndCause, PartList},
     need::{Mut, Pos, Ref, View},
 };
 
@@ -53,10 +53,7 @@ where
     ];
 
     fn end<I: Pos>(
-        ComponentView {
-            needs: ::nitori_driver::nitori_hetero::list_pat![handle, record],
-            ..
-        }: ComponentView<'_, Self, Self::Needs, I>,
+        ::nitori_driver::nitori_hetero::list_pat![handle, record]: View<'_, Self::Needs, I>,
         cause: EndCause<'_, EstablishedEnd>,
     ) {
         if let Some(end) = record.established_end(cause) {
@@ -70,71 +67,15 @@ where
 #[macro_export]
 macro_rules! __v1_bind_handle_lifecycle {
     ($q:ty, $choices:ty, $parts:ty) => {
-        struct HandleStateOperation;
-        struct EstablishedLifecycleOperation;
         $crate::__v1_bind_stream_inputs! { $q, $choices, $parts;
-            EndHandleState on Root: [List![
+            HandleStateOperation on Root: [List![
                 Mut<ConnectionHandleStateOf<Choices, Protocol>>,
                 Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
             ]];
-            EndEstablishedLifecycle on Layer: [List![
-                Mut<EstablishedLifecycle>,
+            EstablishedLifecycleOperation on Layer: [List![
                 Mut<ConnectionHandleStateOf<Choices, Protocol>>,
                 Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
             ]];
         }
-        const _: () = {
-            use ::nitori_driver::{
-                call::{BindComponent, BindLoan, ContextOf, RootMut},
-                component::ComponentView,
-                need::{EmptyPos, Mut, Ref},
-                nitori_hetero::{List, list, list_pat},
-                structure::KeyAddress,
-            };
-            use $crate::v1::{
-                CloseCauseOf,
-                application_handles::connection::ConnectionHandleStateOf,
-                close::CloseReasonRecord,
-                operations::EstablishedLifecycle,
-            };
-            type Q = $q;
-            type Root = $crate::kind::Connection<$choices, $parts>;
-            type Layer = $crate::kind::Established<$choices, $parts>;
-            type Owner = $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>;
-            type Handle = ConnectionHandleStateOf<$choices, $parts>;
-            type Record = CloseReasonRecord<CloseCauseOf<$choices, $parts>>;
-
-            impl BindComponent<Q, Root, Owner, Handle> for HandleStateOperation {
-                fn bind<R>(
-                    root: RootMut<'_, Q>,
-                    at: &KeyAddress<Root, Root>,
-                    context: &mut ContextOf<Q>,
-                    f: impl for<'a> FnOnce(ComponentView<'a, Handle, List![Ref<Record>], EmptyPos>) -> R,
-                ) -> Option<R> {
-                    <EndHandleState as BindLoan<Q, Root, List![Mut<Handle>, Ref<Record>]>>::bind(
-                        root, at, context, |list_pat![state, record]| {
-                            f(ComponentView { state, needs: list![record] })
-                        },
-                    )
-                }
-            }
-
-            impl BindComponent<Q, Layer, Owner, EstablishedLifecycle> for EstablishedLifecycleOperation {
-                fn bind<R>(
-                    root: RootMut<'_, Q>,
-                    at: &KeyAddress<Root, Layer>,
-                    context: &mut ContextOf<Q>,
-                    f: impl for<'a> FnOnce(ComponentView<
-                        'a, EstablishedLifecycle, List![Mut<Handle>, Ref<Record>], EmptyPos,
-                    >) -> R,
-                ) -> Option<R> {
-                    <EndEstablishedLifecycle as BindLoan<Q, Layer, List![
-                        Mut<EstablishedLifecycle>, Mut<Handle>, Ref<Record>,
-                    ]>>::bind(root, at, context, |list_pat![state, handle, record]| {
-                        f(ComponentView { state, needs: list![handle, record] })
-                    })
-                }
-            }
-        };
     };
 }

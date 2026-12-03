@@ -20,7 +20,7 @@ use nitori_driver::nitori_hetero::{
 };
 use nitori_driver::{
     capability::{CompositionContributions, Contribute, ContributionsOf},
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
     need::{Members, Mut, Need, Pos, Ref, Under, View},
     react::Reaction,
@@ -88,31 +88,32 @@ type StrategyCore<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;
 type ConfiguredQueues<T> = DatagramQueuesConfig<DatagramQueuesConfigOf<T>>;
 type Queues<T, P> = DatagramQueuesOf<T, P>;
 
-/// The ending phase before notifying the rest of the connection.
+/// The DATAGRAM queue end loan and the root notification it can trigger.
 #[doc(hidden)]
-pub struct DatagramEndNeeds<T, P>(PhantomData<fn() -> (T, P)>);
-
-/// The publisher fields and the follow-up requested by the component.
-#[doc(hidden)]
-pub struct DatagramEndFields<'a, T, P>
+pub trait DatagramEndPlans<T, P>
 where
-    T: Choices,
-    P: ConnectionErrorsOf,
+    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
+    P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
     SendTypes<T, P>: HostSendStrategyTypes,
 {
-    pub record: &'a CloseReasonRecord<CloseCauseOf<T, P>>,
-    pub publish: &'a mut SendStrategyPublisher<PublisherOf<T, P>>,
-    pub ended: &'a mut Option<bool>,
-}
+    /// Borrows the queues, notification and remains in separate steps.
+    type Needs: Need;
 
-impl<T, P> Need for DatagramEndNeeds<T, P>
-where
-    T: Choices,
-    P: ConnectionErrorsOf + 'static,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    PublisherOf<T, P>: 'static,
-{
-    type View<'a, I: Pos> = DatagramEndFields<'a, T, P>;
+    /// Lend the queues and the connection fields they change on end.
+    fn with_fields<I: Pos, R>(
+        loan: &mut View<'_, Self::Needs, I>,
+        run: impl FnOnce(
+            &mut DriverDatagramQueues<Queues<T, P>>,
+            &CloseReasonRecord<CloseCauseOf<T, P>>,
+            &mut SendStrategyPublisher<PublisherOf<T, P>>,
+        ) -> R,
+    ) -> R;
+
+    /// Publish a send-intent change from the connection root.
+    fn notify<I: Pos>(loan: &mut View<'_, Self::Needs, I>);
+
+    /// Move any remaining datagrams from the ending layer into the root.
+    fn keep_remains<I: Pos>(loan: &mut View<'_, Self::Needs, I>);
 }
 
 /// Save the ending layer's remaining datagrams after notifying send planners.
@@ -346,28 +347,27 @@ where
         + 'static,
     PublisherOf<T, P>: 'static,
     L: PartList<L> + DriverComposition,
-    L::Composition: CompositionContributions<
+    L::Composition: DatagramEndPlans<T, P>
+        + CompositionContributions<
             DatagramQueueBinding,
             Contributions: QueueBindings<Bound: BoundDatagramQueues<T, P>>,
         >,
 {
-    type Needs = DatagramEndNeeds<T, P>;
+    type Needs = <L::Composition as DatagramEndPlans<T, P>>::Needs;
 
-    fn end<I: Pos>(
-        ComponentView {
-            state: queues,
-            needs,
-        }: ComponentView<'_, Self, Self::Needs, I>,
-        cause: EndCause<'_, EstablishedEnd>,
-    ) {
+    fn end<I: Pos>(mut needs: View<'_, Self::Needs, I>, cause: EndCause<'_, EstablishedEnd>) {
         type Q<L> = <L as DriverComposition>::Composition;
-        let changed = if let Some(end) = needs.record.established_end(cause) {
-            Bound::<Q<L>>::end(&mut queues.0, needs.publish.publisher_mut(), end);
-            needs.publish.take_changed().is_some()
-        } else {
-            false
-        };
-        *needs.ended = Some(changed);
+        let changed = L::Composition::with_fields::<I, _>(&mut needs, |queues, record, publish| {
+            let Some(end) = record.established_end(cause) else {
+                return false;
+            };
+            Bound::<Q<L>>::end(&mut queues.0, publish.publisher_mut(), end);
+            publish.take_changed().is_some()
+        });
+        if changed {
+            L::Composition::notify::<I>(&mut needs);
+        }
+        L::Composition::keep_remains::<I>(&mut needs);
     }
 }
 

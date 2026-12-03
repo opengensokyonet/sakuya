@@ -13,7 +13,7 @@
 
 pub(super) mod ack_driver;
 #[doc(hidden)]
-pub use ack_driver::{AckTimerFields, AckTimerNeeds};
+pub use ack_driver::{AckTimerWakePlan, AckWakeFields, AckWakePhases};
 pub(super) mod driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]

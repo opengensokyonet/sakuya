@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, PartList},
+    component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
     need::{Clock, EmptyPos, Mut, Need, Pos, View, WakerOf},
     react::{Reaction, ReactionPoint},
@@ -16,7 +16,7 @@ use crate::{
     clock::{ConnectionChoices, InstantOf},
     error::ConnectionErrorsOf,
     kind::{self, ConnectionPriority},
-    part::DriverPart,
+    part::{DriverComposition, DriverPart},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{Choices, DriverConnectionArgs, Part, max_idle_timeout},
@@ -31,21 +31,14 @@ type TimerNeeds<T> = ::nitori_driver::nitori_hetero::List![
     Clock<<T as ConnectionChoices>::Clock>
 ];
 
-/// The idle timer fields and its progress output for the current component loan.
+/// The idle component's short loans and its existing close reaction runner.
 #[doc(hidden)]
-pub struct IdleNeeds<T>(PhantomData<fn() -> T>);
+pub trait IdleTimeoutPlans<T, P> {
+    type Needs: Need;
 
-/// Fields read and updated while polling the idle timer.
-#[doc(hidden)]
-pub struct IdleFields<'a, T: Choices<Clock: 'static>> {
-    /// The timer table, this timer's waker, and the current batch clock.
-    pub timer: View<'a, TimerNeeds<T>, EmptyPos>,
-    /// Set when the component's wake reaches the idle deadline.
-    pub expired: &'a mut bool,
-}
-
-impl<T: Choices<Clock: 'static>> Need for IdleNeeds<T> {
-    type View<'a, I: Pos> = IdleFields<'a, T>;
+    fn expired<I: Pos>(loan: &mut View<'_, Self::Needs, I>) -> bool;
+    fn clear<I: Pos>(loan: &mut View<'_, Self::Needs, I>);
+    fn close<I: Pos>(loan: &mut View<'_, Self::Needs, I>);
 }
 
 mod number {
@@ -93,19 +86,20 @@ impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
-    L: PartList<L>,
+    L: PartList<L> + DriverComposition,
+    L::Composition: IdleTimeoutPlans<T, P>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = IdleNeeds<T>;
+    type Needs = <L::Composition as IdleTimeoutPlans<T, P>>::Needs;
 
-    fn wake<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>) {
-        let ComponentView { state, needs } = view;
-        *needs.expired = poll_idle_timeout::<T>(state, needs.timer);
+    fn wake<I: Pos>(mut needs: View<'_, Self::Needs, I>) {
+        if L::Composition::expired::<I>(&mut needs) {
+            L::Composition::close::<I>(&mut needs);
+        }
     }
 
-    fn end<I: Pos>(view: ComponentView<'_, Self, Self::Needs, I>, _: EndCause<'_, ()>) {
-        let ::nitori_driver::nitori_hetero::list_pat![timers, waker, _] = view.needs.timer;
-        timers.clear(&waker);
+    fn end<I: Pos>(mut needs: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+        L::Composition::clear::<I>(&mut needs);
     }
 }
 
@@ -244,67 +238,59 @@ macro_rules! __v1_bind_idle_component {
                 Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
                 WakerOf<IdleTimeout<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
             ]];
-            IdleTimeoutOperation on Root: [List![
+            IdleTimeoutInputs on Root: [List![
                 Mut<IdleTimeout<InstantOf<Choices>>>,
                 Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
                 WakerOf<IdleTimeout<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
             ]];
         }
 
-        impl
-            ::nitori_driver::call::BindComponent<
-                $q,
-                $crate::kind::Connection<$choices, $parts>,
-                $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>,
-                $crate::v1::idle::IdleTimeout<$crate::clock::InstantOf<$choices>>,
-            > for IdleTimeoutOperation
-        {
-            fn bind<R>(
-                mut root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$q>,
-                    $crate::kind::Connection<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(
-                    ::nitori_driver::component::ComponentView<
-                        'a,
-                        $crate::v1::idle::IdleTimeout<$crate::clock::InstantOf<$choices>>,
-                        $crate::v1::idle::IdleNeeds<$choices>,
-                        ::nitori_driver::need::EmptyPos,
-                    >,
-                ) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::{
-                    component::ComponentView,
-                    driver::ScopedOperation,
-                    nitori_hetero::{list, list_pat},
-                };
+        $crate::__v1_bind_loan_scope!(
+            $q, $crate::kind::Connection<$choices, $parts>, $crate::kind::Connection<$choices, $parts>;
+            pub IdleTimeoutOperation, IdleTimeoutLoan;
+            depth [1 + <ClosingBatch as ::nitori_driver::driver::PlanDepth<
+                $q, $crate::kind::Connection<$choices, $parts>,
+            >>::DEPTH]
+        );
+
+        impl $crate::v1::idle::IdleTimeoutPlans<$choices, $parts> for $q {
+            type Needs = ::nitori_driver::driver::ScopedNeed<
+                $q, $crate::kind::Connection<$choices, $parts>, IdleTimeoutOperation,
+            >;
+
+            fn expired<I: ::nitori_driver::need::Pos>(
+                loan: &mut ::nitori_driver::need::View<'_, Self::Needs, I>,
+            ) -> bool {
+                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::{list, list_pat}};
                 type Root = $crate::kind::Connection<$choices, $parts>;
-                let mut expired = false;
-                let result = <Self as ScopedOperation<$q, Root>>::lend(
-                    root.reborrow(), at, context,
+                <IdleTimeoutInputs as ScopedOperation<$q, Root>>::lend(
+                    loan.root.reborrow(), &loan.at, loan.context,
                     |list_pat![state, timers, waker, clock]| {
-                        f(ComponentView {
-                            state,
-                            needs: $crate::v1::idle::IdleFields {
-                                timer: list![timers, waker, clock],
-                                expired: &mut expired,
-                            },
-                        })
+                        $crate::v1::idle::poll_idle_timeout::<$choices>(state, list![timers, waker, clock])
                     },
-                )?;
-                if expired {
-                    // The component callback returned within the live root's batch.
-                    <ClosingBatch as ScopedOperation<$q, Root>>::lend(
-                        root,
-                        at,
-                        context,
-                        |closing| $crate::v1::idle::finish_idle_close::<$choices, $parts>(closing),
-                    )
-                    .expect("the root must lend its idle closing phase");
-                }
-                Some(result)
+                ).expect("the idle component is borrowed on the live root")
+            }
+
+            fn clear<I: ::nitori_driver::need::Pos>(
+                loan: &mut ::nitori_driver::need::View<'_, Self::Needs, I>,
+            ) {
+                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                <IdleTimeoutInputs as ScopedOperation<$q, Root>>::lend(
+                    loan.root.reborrow(), &loan.at, loan.context,
+                    |list_pat![_, timers, waker, _]| timers.clear(&waker),
+                ).expect("the idle component ends before the root is removed");
+            }
+
+            fn close<I: ::nitori_driver::need::Pos>(
+                loan: &mut ::nitori_driver::need::View<'_, Self::Needs, I>,
+            ) {
+                use ::nitori_driver::driver::ScopedOperation;
+                type Root = $crate::kind::Connection<$choices, $parts>;
+                <ClosingBatch as ScopedOperation<$q, Root>>::lend(
+                    loan.root.reborrow(), &loan.at, loan.context,
+                    |closing| $crate::v1::idle::finish_idle_close::<$choices, $parts>(closing),
+                ).expect("the root must lend its idle closing phase");
             }
         }
     };

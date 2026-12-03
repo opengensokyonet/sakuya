@@ -211,7 +211,7 @@ macro_rules! __v1_bind_live_root {
         #[doc(hidden)]
         pub struct $loan<'a> {
             root: ::nitori_driver::call::RootMut<'a, $q>,
-            at: ::nitori_driver::structure::KeyAddress<$kind, $kind>,
+            at: ::nitori_driver::structure::KeyAddress<::nitori_driver::call::RootOf<$q>, $kind>,
             context: &'a mut ::nitori_driver::call::ContextOf<$q>,
         }
 
@@ -220,7 +220,10 @@ macro_rules! __v1_bind_live_root {
 
             fn lend<R>(
                 root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<$kind, $kind>,
+                at: &::nitori_driver::structure::KeyAddress<
+                    ::nitori_driver::call::RootOf<$q>,
+                    $kind,
+                >,
                 context: &mut ::nitori_driver::call::ContextOf<$q>,
                 f: impl for<'a> FnOnce(Self::View<'a>) -> R,
             ) -> Option<R> {

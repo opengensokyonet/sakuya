@@ -1,6 +1,7 @@
 use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use nitori_hetero::{List, list, list::List0, list_pat};
 use sakuya_connection::{
+    clock::InstantOf,
     kind::{
         Connection, ConnectionPriority, ConnectionRequest, LinkPath, LinkPathRequest,
         LinkPathStart, LogicalPath, Recovery, RecoveryStart,
@@ -12,7 +13,7 @@ use common::TestLinkId;
 
 use super::*;
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, ComponentView, Part, PartList},
+    component::{ArgsOf, Build, Component, Part, PartList},
     id::Numbered,
     need::{Clock, Mut, Pos, View},
     structure::Share,
@@ -35,12 +36,12 @@ type Root = Connection<ClientChoices, ProtocolParts>;
 type Path = LogicalPath<ClientChoices, ProtocolParts>;
 type LinkNode = LinkPath<ClientChoices, ProtocolParts>;
 type RecoveryNode = Recovery<ClientChoices, ProtocolParts>;
-type Pto = ProbeTimeout<Duration>;
 
 #[derive(Numbered)]
 struct Receive;
 #[derive(Numbered)]
 struct ReceivePart;
+struct ReceiveOperation;
 
 impl<L> Part<L> for ReceivePart {
     type Args = ();
@@ -61,14 +62,12 @@ impl<L: PartList<L>> Build<ReceivePart, L, RecoveryNode> for Receive {
 }
 
 impl<L: PartList<L>> Component<ReceivePart, L, RecoveryNode> for Receive {
-    type Needs = List![Mut<Pto>, Clock<TestClock>];
+    type Needs = List![
+        Mut<ProbeTimeout<InstantOf<ClientChoices>>>,
+        Clock<TestClock>
+    ];
 
-    fn wake<P: Pos>(
-        ComponentView {
-            needs: list_pat![pto, clock],
-            ..
-        }: ComponentView<'_, Self, Self::Needs, P>,
-    ) {
+    fn wake<P: Pos>(list_pat![pto, clock]: View<'_, Self::Needs, P>) {
         // A receive operation has moved the start of the current PTO.
         pto.set_anti_deadlock_since(Some(clock.now()));
     }
@@ -131,12 +130,13 @@ macro_rules! receive_share {
     (operations [$($callback:tt)+] ($($state:tt)*) ()) => {
         $($callback)+! {
             $($state)* => [
-                component [ReceiveOperation] [ObserveReceiveLoan]
-                    owner [ReceivePart] state [Receive]
+                call [ReceiveOperation] [ObserveReceiveLoan]
+                    needs [<Receive as Component<
+                        ReceivePart, nitori_driver::call::PartsOf<DriverChoices>, RecoveryNode,
+                    >>::Needs]
                     on [RecoveryNode] from [RecoveryView<'a>] output [list] {
                         lend ReceiveFields {
-                            mut receive: Receive,
-                            mut probe_timeout: Pto,
+                            mut probe_timeout: ProbeTimeout<InstantOf<ClientChoices>>,
                             ref clock: nitori_driver::need::LentClock<TestClock>,
                         }
                     }

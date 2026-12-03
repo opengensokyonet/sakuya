@@ -19,7 +19,7 @@ use std::{
 
 use nitori_clock::MonotonicClock;
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, ComponentView, EndCause, Part, PartList},
+    component::{ArgsOf, Build, Component, EndCause, Part, PartList},
     composition,
     driver::{Driver, OperateError},
     export_needs,
@@ -295,10 +295,7 @@ impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>> Build<BasePart, L, K>
 
 #[export_needs]
 impl<L: PartList<L>, K: Name + NodeKind<EndReason: Debug>> Component<BasePart, L, K> for Logged<K> {
-    fn end<P: Pos>(
-        ComponentView { .. }: ComponentView<'_, Self, Self::Needs, P>,
-        cause: EndCause<'_, K::EndReason>,
-    ) {
+    fn end<P: Pos>(_: View<'_, Self::Needs, P>, cause: EndCause<'_, K::EndReason>) {
         let cause = match cause {
             EndCause::Reason(reason) => format!("{reason:?}"),
             EndCause::Above => "above".into(),

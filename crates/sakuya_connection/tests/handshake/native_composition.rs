@@ -144,7 +144,7 @@ macro_rules! native_composition {
                     [sakuya_connection::__v1_recovery_timers]($driver, $choices, $protocol),
                     [sakuya_connection::__v1_recovery_refresh_reactions]($driver, $choices, $protocol, RecoveryView<'a>),
                     [sakuya_connection::__v1_space_retirement_operations]($driver, $choices, $protocol, V1Row<Path>),
-                    [sakuya_connection::__v1_path_validation_reactions]($choices, $protocol, UpdateValidationTimingPlan),
+                    [sakuya_connection::__v1_path_validation_reactions]($driver, $choices, $protocol, UpdateValidationTimingPlan),
                     [sakuya_connection::__v1_established_notices]($choices, $protocol),
                     [sakuya_connection::__v1_root_crypto_contents]($driver, $choices, $protocol),
                     [sakuya_connection::__v1_connection_id_receive_operations]($driver, $choices, $protocol, LogicalPathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
@@ -197,7 +197,7 @@ macro_rules! native_composition {
                         [Path => LinkNode; LogicalPathView]
                         [LinkNode => RecoveryNode; LinkPathView]
                     ] {
-                        [sakuya_connection::__v1_connection_node_view](recovery, V1Row<RecoveryNode>, planner_reactions),
+                        [sakuya_connection::__v1_connection_node_view](recovery, V1Row<RecoveryNode>),
                         $([$($share)::+](recovery),)*
                         [crate::native_composition::empty_share](recovery),
                     }
@@ -294,9 +294,6 @@ macro_rules! native_composition {
                 root_build [BuildConnectionRoot]
             );
 
-            impl v1::recovery::projection::PmtuPlans for ComponentRows {
-                type Concluded = PmtuConcludedReaction;
-            }
 
             const _: fn() = v1::send::check_v1_writer_contribution::<$driver, $choices, $protocol>;
 

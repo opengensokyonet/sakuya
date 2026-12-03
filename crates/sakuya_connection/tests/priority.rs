@@ -10,7 +10,7 @@ use std::{
 
 use nitori_clock::MonotonicClock;
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, ComponentView, Part, PartList},
+    component::{ArgsOf, Build, Component, Part, PartList},
     composition,
     driver::Driver,
     export_needs,
@@ -126,7 +126,9 @@ impl<L: PartList<L>> Build<TestPart, L, Root> for Work {
 
 #[export_needs]
 impl<L: PartList<L>> Component<TestPart, L, Root> for Work {
-    fn wake<P: Pos>(ComponentView { state: work, .. }: ComponentView<'_, Self, Self::Needs, P>) {
+    type Needs = Mut<Work>;
+
+    fn wake<P: Pos>(work: View<'_, Self::Needs, P>) {
         work.events.push(Event::Ordinary);
     }
 }
@@ -160,12 +162,7 @@ impl<L: PartList<L>> Component<TestPart, L, Root> for ReceivePacket {
         WakerOf<Alarm>,
     ];
 
-    fn wake<P: Pos>(
-        ComponentView {
-            needs: list_pat![work, table, alarm],
-            ..
-        }: ComponentView<'_, Self, Self::Needs, P>,
-    ) {
+    fn wake<P: Pos>(list_pat![work, table, alarm]: View<'_, Self::Needs, P>) {
         work.events.push(Event::Received);
         if let Some(at) = work.reset_to.take() {
             assert_eq!(table.get(&alarm), None, "the old timer must have fired");
@@ -193,12 +190,7 @@ impl<L: PartList<L>> Build<TestPart, L, Root> for Alarm {
 impl<L: PartList<L>> Component<TestPart, L, Root> for Alarm {
     type Needs = List![Mut<Work>, Clock<TestClock>];
 
-    fn wake<P: Pos>(
-        ComponentView {
-            needs: list_pat![work, clock],
-            ..
-        }: ComponentView<'_, Self, Self::Needs, P>,
-    ) {
+    fn wake<P: Pos>(list_pat![work, clock]: View<'_, Self::Needs, P>) {
         let event = if clock.now() >= work.deadline {
             Event::Timeout
         } else {

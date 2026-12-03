@@ -249,7 +249,6 @@ sakuya_connection::__v1_bind_recovery_wakes!(
     Parts,
     ClientV1Row<ClientRecovery>,
     probe_expired[FireProbeTimeoutExpired],
-    congestion_changed[FireCongestionChanged]
 );
 sakuya_connection::__v1_bind_loss_timer!(
     ClientDriver,
@@ -265,8 +264,7 @@ sakuya_connection::__v1_bind_key_timer!(
     ClientDriver,
     ClientChoices,
     Parts,
-    one_rtt,
-    FirePreviousKeyDiscarded
+    one_rtt
 );
 sakuya_connection::__v1_bind_handle_lifecycle!(ClientDriver, ClientChoices, Parts);
 sakuya_connection::__v1_bind_stream_set_end!(
@@ -302,7 +300,6 @@ sakuya_connection::__v1_bind_link_path_planner!(
     ClientDriver,
     ClientChoices,
     Parts,
-    FireSendIntentsUnfulfilled
 );
 sakuya_connection::__v1_bind_seal_close!(ClientDriver, ClientChoices, Parts);
 sakuya_connection::__v1_bind_root_crypto_contents!(ClientDriver, ClientChoices, Parts);
@@ -348,7 +345,7 @@ driver::__migration_composition!(
         [sakuya_connection::__v1_recovery_timers](ClientDriver, ClientChoices, Parts),
         [sakuya_connection::__v1_recovery_refresh_reactions](ClientDriver, ClientChoices, Parts, ClientRecoveryView<'a>),
         [sakuya_connection::__v1_space_retirement_operations](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientLogicalPath>),
-        [sakuya_connection::__v1_path_validation_reactions](ClientChoices, Parts, UpdateValidationTimingPlan),
+        [sakuya_connection::__v1_path_validation_reactions](ClientDriver, ClientChoices, Parts, UpdateValidationTimingPlan),
         [sakuya_connection::__v1_established_notices](ClientChoices, Parts),
         [sakuya_connection::__v1_root_crypto_contents](ClientDriver, ClientChoices, Parts),
         [sakuya_connection::__v1_connection_id_receive_operations](ClientDriver, ClientChoices, Parts, ClientLogicalPathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
@@ -403,7 +400,7 @@ driver::__migration_composition!(
             [ClientLogicalPath => ClientLinkPath; ClientLogicalPathView]
             [ClientLinkPath => ClientRecovery; ClientLinkPathView]
         ] {
-            [sakuya_connection::__v1_connection_node_view](recovery, ClientV1Row<ClientRecovery>, planner_reactions),
+            [sakuya_connection::__v1_connection_node_view](recovery, ClientV1Row<ClientRecovery>),
             [receive::observe_receive_share](),
             [empty_view_row](),
         }
@@ -498,16 +495,13 @@ driver::__migration_composition!(
     }
     root_build [BuildConnectionRoot]
 );
-impl v1::recovery::projection::PmtuPlans for ClientComponentRows {
-    type Concluded = PmtuConcludedReaction;
-}
 impl v1::operations::CeilingPlans<TestLink> for ClientComponentRows {
     type Mode = v1::operations::DeclaredCeiling<ClientDriver, ClientLinkEntry, ClientWatchCeiling>;
 }
 
 mod server {
     use super::*;
-    use ceilings::{SeenCeilings, SeenCeilingsOperation};
+    use ceilings::SeenCeilingsOperation;
     use driver::{
         call::{ContextOf, RootMut},
         driver::{OperateError, ScopedOperation, expect_live_plan},
@@ -519,10 +513,6 @@ mod server {
     use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
 
     ceilings::bind_server_watch_ceiling!();
-    sakuya_connection::__v1_bind_path_inputs! { @parts ServerDriver, ServerChoices, Parts;
-        [ceilings::ObserveCeilings => [Entry: [seen_ceilings: SeenCeilings]]];
-        pub(super) SeenCeilingsState on Entry: [Mut<SeenCeilings>];
-    }
     sakuya_connection::__v1_bind_enqueue_initial_path!(ServerDriver, ServerChoices, Parts);
 
     sakuya_connection::__v1_connection_root_handler!(ServerDriver, ServerChoices, Parts);
@@ -651,7 +641,6 @@ mod server {
         Parts,
         ServerV1Row<ServerRecovery>,
         probe_expired[FireProbeTimeoutExpired],
-        congestion_changed[FireCongestionChanged]
     );
     sakuya_connection::__v1_bind_loss_timer!(
         ServerDriver,
@@ -667,8 +656,7 @@ mod server {
         ServerDriver,
         ServerChoices,
         Parts,
-        one_rtt,
-        FirePreviousKeyDiscarded
+        one_rtt
     );
     sakuya_connection::__v1_bind_handle_lifecycle!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_stream_set_end!(
@@ -704,7 +692,6 @@ mod server {
         ServerDriver,
         ServerChoices,
         Parts,
-        FireSendIntentsUnfulfilled
     );
     sakuya_connection::__v1_bind_key_timer!(
         ServerZeroRttKeysOperation,
@@ -824,7 +811,7 @@ mod server {
             [sakuya_connection::__v1_recovery_timers](ServerDriver, ServerChoices, Parts),
             [sakuya_connection::__v1_recovery_refresh_reactions](ServerDriver, ServerChoices, Parts, ServerRecoveryView<'a>),
             [sakuya_connection::__v1_space_retirement_operations](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerLogicalPath>),
-            [sakuya_connection::__v1_path_validation_reactions](ServerChoices, Parts, UpdateValidationTimingPlan),
+            [sakuya_connection::__v1_path_validation_reactions](ServerDriver, ServerChoices, Parts, UpdateValidationTimingPlan),
             [sakuya_connection::__v1_established_notices](ServerChoices, Parts),
 
             [sakuya_connection::__v1_root_crypto_contents](ServerDriver, ServerChoices, Parts),
@@ -878,7 +865,7 @@ mod server {
                 [ServerLogicalPath => ServerLinkPath; ServerLogicalPathView]
                 [ServerLinkPath => ServerRecovery; ServerLinkPathView]
             ] {
-                [sakuya_connection::__v1_connection_node_view](recovery, ServerV1Row<ServerRecovery>, planner_reactions),
+                [sakuya_connection::__v1_connection_node_view](recovery, ServerV1Row<ServerRecovery>),
                 [ceilings::observe_ceilings_share](empty),
                 [empty_view_row](),
             }
@@ -974,9 +961,6 @@ mod server {
         }
         root_build [BuildConnectionRoot]
     );
-    impl v1::recovery::projection::PmtuPlans for ServerComponentRows {
-        type Concluded = PmtuConcludedReaction;
-    }
     impl v1::operations::CeilingPlans<TestLink> for ServerComponentRows {
         type Mode = v1::operations::DeclaredCeiling<
             ServerDriver,

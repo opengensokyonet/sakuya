@@ -46,7 +46,7 @@ macro_rules! native_datagram_composition {
                 [datagram::__datagram_connection_node_view](empty)
             ];
             recovery [
-                [sakuya_connection::__v1_connection_node_view](recovery, V1Row<NativeRecovery>, planner_reactions),
+                [sakuya_connection::__v1_connection_node_view](recovery, V1Row<NativeRecovery>),
                 [datagram::__datagram_connection_node_view](empty)
             ];
             operations [$($operations)*];
@@ -111,7 +111,7 @@ macro_rules! native_datagram_composition {
                 [sakuya_connection::__v1_recovery_timers]($driver, $choices, $parts),
                 [sakuya_connection::__v1_recovery_refresh_reactions]($driver, $choices, $parts, RecoveryView<'a>),
                 [sakuya_connection::__v1_space_retirement_operations]($driver, $choices, $parts, V1Row<Path>),
-                [sakuya_connection::__v1_path_validation_reactions]($choices, $parts, UpdateValidationTimingPlan),
+                [sakuya_connection::__v1_path_validation_reactions]($driver, $choices, $parts, UpdateValidationTimingPlan),
                 [sakuya_connection::__v1_established_notices]($choices, $parts),
                 [sakuya_connection::__v1_root_crypto_contents]($driver, $choices, $parts),
                 [sakuya_connection::__v1_connection_id_receive_operations]($driver, $choices, $parts, PathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
@@ -257,9 +257,6 @@ macro_rules! native_datagram_composition {
             }
         );
 
-        impl v1::recovery::projection::PmtuPlans for ComponentRows {
-            type Concluded = PmtuConcludedReaction;
-        }
         impl sakuya_connection::v1::operations::CeilingPlans<TestLink> for ComponentRows {
             type Mode = sakuya_connection::v1::operations::DeclaredCeiling<$driver, NativeLinkEntry, WatchCeiling>;
         }

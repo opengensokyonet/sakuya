@@ -3,10 +3,14 @@
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_path_inputs {
+    ($q:ty, $choices:ty, $parts:ty; reactions [$($reactions:tt)*]; $($loans:tt)*) => {
+        $crate::__v1_bind_path_inputs! { @parts $q, $choices, $parts; []; reactions [$($reactions)*]; $($loans)* }
+    };
     ($q:ty, $choices:ty, $parts:ty; $($loans:tt)*) => {
         $crate::__v1_bind_path_inputs! { @parts $q, $choices, $parts; []; $($loans)* }
     };
     (@parts $q:ty, $choices:ty, $parts:ty; $extensions:tt;
+        reactions $reactions:tt;
         $($vis:vis $plan:ident on $kind:ident: [$($needs:tt)*];)*
     ) => {
         $(#[doc(hidden)] $vis struct $plan;)*
@@ -97,7 +101,7 @@ macro_rules! __v1_bind_path_inputs {
             type TimerPart = nitori_driver_timer::Part<Q>;
 
             $(
-                $crate::__v1_bind_path_inputs! { @loan [$plan] [$kind] [$($needs)*] $extensions }
+                $crate::__v1_bind_path_inputs! { @loan [$plan] [$kind] [$($needs)*] $extensions $reactions }
 
                 impl ScopedOperation<Q, $kind> for $plan {
                     type View<'a> = View<'a, $($needs)*, <Self as BindLoan<Q, $kind, $($needs)*>>::Position>;
@@ -114,8 +118,11 @@ macro_rules! __v1_bind_path_inputs {
             )*
         };
     };
+    (@parts $q:ty, $choices:ty, $parts:ty; $extensions:tt; $($loans:tt)*) => {
+        $crate::__v1_bind_path_inputs! { @parts $q, $choices, $parts; $extensions; reactions []; $($loans)* }
+    };
     (@loan [$plan:ident] [$kind:ident] [$($needs:tt)*]
-        [$($owner:ty => [$($fields:tt)*]),* $(,)?]
+        [$($owner:ty => [$($fields:tt)*]),* $(,)?] $reactions:tt
     ) => {
         ::nitori_driver::__migration_lend! {
             tree {
@@ -212,6 +219,7 @@ macro_rules! __v1_bind_path_inputs {
                 ], TimerPart: [Root: [
                     timers: nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>
                 ]] $(, $owner: [$($fields)*])*];
+                reactions $reactions;
             }
         }
     };
@@ -272,6 +280,9 @@ macro_rules! __v1_bind_loan_scope {
         #[doc(hidden)]
         $vis struct $plan;
 
+        $crate::__v1_bind_loan_scope!(@plan $q, $root, $kind; $plan, $vis $loan; depth [$depth]);
+    };
+    (@plan $q:ty, $root:ty, $kind:ty; $plan:ty, $vis:vis $loan:ident; depth [$depth:expr]) => {
         #[doc(hidden)]
         $vis struct $loan<'a> {
             root: ::nitori_driver::call::RootMut<'a, $q>,
