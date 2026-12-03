@@ -14,7 +14,7 @@ use nitori_driver::{
     driver::{ScopedNeed, ScopedOperation},
     id::Numbered,
     need::{Clock, Members, Mut, OwnKey, Pos, Ref, Requests, Under, View},
-    react::{NodeStarted, Reaction},
+    react::{NodeStarted, Point, Reaction},
     request::NodeRequest,
     structure::KeyAddress,
 };
@@ -35,7 +35,7 @@ use crate::{
         Choices, CloseCauseOf, DriverConnectionArgs, EventsOf, MigrationPolicyOf, Part, Side,
         close::CloseReasonRecord,
         common_choices::{CommonSide, V1Choices},
-        component_events::{CloseReasonWritten, HandshakeConfirmed, PeerTransportParametersKnown},
+        component_events::PeerTransportParametersKnown,
         confirmation::HandshakeConfirmation,
         connection_ids::{ConnectionIdsOf, ResetTokenRegistrarOf},
         events::{ConnectionEventSink, ConnectionEvents},
@@ -107,35 +107,25 @@ where
 }
 
 /// Poll pending preferred address migration after confirmation or closure.
-pub struct WakePreferredAddressMigration<T>(PhantomData<fn() -> T>);
+pub struct WakePreferredAddressMigration<T, E>(PhantomData<fn() -> (T, E)>);
 
-/// The migration states short-borrowed by one root reaction.
-#[doc(hidden)]
-pub struct PreferredAddressWake<T>(PhantomData<fn() -> T>);
+#[nitori_driver::export_needs(export)]
+impl<T, E> Reaction<E> for WakePreferredAddressMigration<T, E>
+where
+    T: Choices,
+    E: for<'a> Point<Payload<'a> = ()>,
+{
+    type Needs = Under<HandshakeConfirmation, Mut<PreferredAddressMigration<LinkIdOf<T>>>>;
 
-impl<T: Choices> nitori_driver::need::Need for PreferredAddressWake<T> {
-    type View<'a, I: Pos> = Vec<&'a mut Migration<T>>;
-}
-
-macro_rules! wake_on {
-    ($point:ty) => {
-        impl<T: Choices> Reaction<$point> for WakePreferredAddressMigration<T> {
-            type Needs = PreferredAddressWake<T>;
-
-            fn run<I: Pos>(paths: View<'_, Self::Needs, I>, _: ()) {
-                for state in paths {
-                    if let MigrationState::Waiting(waker) = &state.0 {
-                        waker.wake_by_ref();
-                        state.0 = MigrationState::Idle;
-                    }
-                }
+    fn run<I: Pos>(mut paths: View<'_, Self::Needs, I>, _: ()) {
+        for (_, state) in paths.iter_mut() {
+            if let MigrationState::Waiting(waker) = &state.0 {
+                waker.wake_by_ref();
+                state.0 = MigrationState::Idle;
             }
         }
-    };
+    }
 }
-
-wake_on!(HandshakeConfirmed);
-wake_on!(CloseReasonWritten);
 
 /// Register the switch before any receive or send call can use the candidate.
 pub struct AwaitPreferredAddressValidation<T, P>(PhantomData<fn() -> (T, P)>);

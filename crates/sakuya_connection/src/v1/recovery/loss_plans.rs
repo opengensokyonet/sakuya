@@ -67,34 +67,12 @@ macro_rules! __v1_bind_recovery_loss_phases {
             RecoveryPersistentRtt on Recovery: [Mut<RecoveryRtt<RttOf<Choices, Protocol>>>];
         }
 
-        impl
-            $crate::v1::recovery::projection::RecoveryProjection<
-                $crate::kind::Recovery<$choices, $parts>,
-                $crate::v1::recovery::projection::RecoverTimedOutPath<
-                    $choices,
-                    $parts,
-                    $crate::v1::recovery::SentStateOf<$choices, $parts>,
-                    $crate::v1::recovery::LossStateOf<$choices, $parts>,
-                    $q,
-                >,
-            > for $q
-        {
-            type Plan = RecoveryTimeoutOperation;
+        $crate::__v1_bind_recovery_loss_phases! {
+            @plans $q, $choices, $parts;
+            RecoveryTimeoutOperation => [RecoverAfterLossExpiry, RecoverAfterProbeExpiry],
+            RecoveryRetirementOperation => [RemoveRetiredRecoverySpace, RemoveRejectedRecoveryPackets],
         }
-        impl
-            $crate::v1::recovery::projection::RecoveryProjection<
-                $crate::kind::Recovery<$choices, $parts>,
-                $crate::v1::recovery::projection::RemoveRecoverySpace<
-                    $choices,
-                    $parts,
-                    $crate::v1::recovery::SentStateOf<$choices, $parts>,
-                    $crate::v1::recovery::LossStateOf<$choices, $parts>,
-                    $q,
-                >,
-            > for $q
-        {
-            type Plan = RecoveryRetirementOperation;
-        }
+
         impl $crate::v1::recovery::projection::TimeoutPhases<$choices, $parts>
             for RecoveryTimeoutLoan<'_>
         {
@@ -204,6 +182,22 @@ macro_rules! __v1_bind_recovery_loss_phases {
                     .expect("the live node must lend its probe_timeout reaction");
             }
         }
+    };
+    (@plans $q:ty, $choices:ty, $parts:ty; $($plan:ty => [$($reaction:ident),+]),+ $(,)?) => {
+        $($(
+            impl $crate::v1::recovery::projection::RecoveryProjection<
+                $crate::kind::Recovery<$choices, $parts>,
+                $crate::v1::recovery::projection::$reaction<
+                    $choices,
+                    $parts,
+                    $crate::v1::recovery::SentStateOf<$choices, $parts>,
+                    $crate::v1::recovery::LossStateOf<$choices, $parts>,
+                    $q,
+                >,
+            > for $q {
+                type Plan = $plan;
+            }
+        )+)+
     };
     (
         @selected $choices:ty, $parts:ty, $factory:ident, $at:ident, $members:ident, $entries:ident;

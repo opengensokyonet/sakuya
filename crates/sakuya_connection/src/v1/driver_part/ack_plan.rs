@@ -13,7 +13,7 @@ macro_rules! __v1_bind_ack_operations {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
             AckValidationFields on Path: [List![
                 Ref<PathSendJournalsOf<Choices, Protocol>>, Ref<ZeroRttRejection>,
-                Ref<KeyPhaseNumbers>, Mut<OneRttKeys<Crypto, InstantOf<Choices>>>,
+                Ref<KeyPhaseNumbers>, Mut<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
             ]];
             AckRecordFields on Path: [List![
                 Mut<PathSendJournalsOf<Choices, Protocol>>, Mut<PacketNumbers>,
@@ -502,16 +502,6 @@ macro_rules! __v1_bind_ack_loss_report {
             }
         }
 
-        struct V1LossAckNotice;
-        struct V1LossSendNotice;
-
-        $crate::__v1_bind_ack_loss_report!(
-            @notice $choices, $parts, V1LossAckNotice, $crate::v1::component_events::AckPendingChanged
-        );
-        $crate::__v1_bind_ack_loss_report!(
-            @notice $choices, $parts, V1LossSendNotice, $crate::v1::component_events::SendIntentsChanged
-        );
-
         #[doc(hidden)]
         pub struct V1LossFeedbackBranch;
 
@@ -529,8 +519,13 @@ macro_rules! __v1_bind_ack_loss_report {
                 summary: $crate::feedback::SummaryFeedback<'_, $crate::v1::feedback::FeedbackSummary<$crate::clock::InstantOf<$choices>>>,
                 space: ::sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind,
             ) {
-                use $crate::v1::feedback::{self, FeedbackAction};
-                use ::nitori_driver::driver::ShortReaction;
+                use ::nitori_driver::{need::EmptyPos, nitori_hetero::list, react::Reaction};
+                use $crate::v1::{
+                    component_events::{AckPendingChanged, SendIntentsChanged},
+                    feedback::{self, FeedbackAction},
+                    operations::WakeLinkPlanner,
+                };
+                type Wake = WakeLinkPlanner<$choices, $parts>;
                 let action = if feedback::is_stream_feedback(&summary) {
                     if loan.streams.as_mut().is_some_and(|streams| {
                         feedback::return_stream_feedback_fields::<$choices, $parts>(
@@ -551,18 +546,19 @@ macro_rules! __v1_bind_ack_loss_report {
                         if feedback::restore_ack_fields::<$choices>(
                             ack.obligations, ack.timers, ack.waker, space, before,
                         ) {
-                            ShortReaction::<V1LossAckNotice>::HANDLE.fire(
-                                loan.planners.iter_mut().filter(|(own, _)| *own)
-                                    .map(|(_, planner)| &mut **planner).collect(),
-                                (),
-                            );
+                            for (_, planner) in loan.planners.iter_mut().filter(|(own, _)| *own) {
+                                <Wake as Reaction<AckPendingChanged>>::run::<EmptyPos>(
+                                    list![&mut **planner], (),
+                                );
+                            }
                         }
                     }
                     FeedbackAction::SendIntentsChanged => {
-                        ShortReaction::<V1LossSendNotice>::HANDLE.fire(
-                            loan.planners.iter_mut().map(|(_, planner)| &mut **planner).collect(),
-                            (),
-                        );
+                        for (_, planner) in &mut loan.planners {
+                            <Wake as Reaction<SendIntentsChanged>>::run::<EmptyPos>(
+                                list![&mut **planner], (),
+                            );
+                        }
                     }
                 }
             }
@@ -570,17 +566,23 @@ macro_rules! __v1_bind_ack_loss_report {
 
         const _: fn() = || {
             use ::nitori_driver::{capability::ContributionOf, driver::check_reactions, nitori_hetero::List};
-            use $crate::v1::{feedback::ReturnV1FrameFeedback, operations::WakeLinkPlanners};
+            use $crate::v1::{
+                component_events::{AckPendingChanged, SendIntentsChanged},
+                confirmation::HandshakeConfirmation,
+                feedback::ReturnV1FrameFeedback,
+                operations::WakeLinkPlanners,
+                spaces::PacketNumbers,
+            };
             type Family = $crate::feedback::FrameFeedback;
             type Owner = $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>;
             type Root = $crate::kind::Connection<$choices, $parts>;
             type Path = $crate::kind::LogicalPath<$choices, $parts>;
             let _: ::core::marker::PhantomData<ReturnV1FrameFeedback<$choices, $parts, $q>> =
                 ::core::marker::PhantomData::<ContributionOf<Owner, Family, $q>>;
-            check_reactions::<$q, Path, $crate::v1::component_events::AckPendingChanged,
-                List![WakeLinkPlanners<$choices, $parts>]>();
-            check_reactions::<$q, Root, $crate::v1::component_events::SendIntentsChanged,
-                List![WakeLinkPlanners<$choices, $parts>]>();
+            check_reactions::<$q, Path, AckPendingChanged,
+                List![WakeLinkPlanners<$choices, $parts, AckPendingChanged, PacketNumbers>]>();
+            check_reactions::<$q, Root, SendIntentsChanged,
+                List![WakeLinkPlanners<$choices, $parts, SendIntentsChanged, HandshakeConfirmation>]>();
         };
 
         fn with_v1_loss_records<R>(
@@ -668,18 +670,4 @@ macro_rules! __v1_bind_ack_loss_report {
         }
     }};
     (@none $field:ident) => { None };
-    (@notice $choices:ty, $parts:ty, $runner:ty, $point:ty) => {
-        impl ::nitori_driver::driver::ReactionPlan for $runner {
-            type Point = $point;
-            type Loan<'a> = Vec<&'a mut $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>>;
-
-            fn run(loan: &mut Self::Loan<'_>, (): ()) {
-                use $crate::v1::operations::WakeLinkPlanners;
-                use ::nitori_driver::{need::EmptyPos, react::Reaction};
-                <WakeLinkPlanners<$choices, $parts> as Reaction<$point>>::run::<EmptyPos>(
-                    ::core::mem::take(loan), (),
-                );
-            }
-        }
-    };
 }

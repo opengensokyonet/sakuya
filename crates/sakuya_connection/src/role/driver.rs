@@ -1,6 +1,7 @@
 //! End a link path when its role's deadline arrives.
 
 use nitori_driver::{
+    call::Composition,
     component::{ArgsOf, Build, Component, EndCause, Part, PartList},
     driver::child_key_step,
     id::Numbered,
@@ -8,7 +9,7 @@ use nitori_driver::{
         AtTarget, Clock, EmptyPos, ExactlyOne, Mut, OwnAddress, OwnKey, Pos, Ref, Requests, View,
         WakerOf,
     },
-    react::{NodeStarted, Reaction, ReactionPoint},
+    react::{Point, Reaction, ReactionPoint},
     request::NodeRequest,
     structure::KeyAddress,
 };
@@ -166,41 +167,31 @@ where
 }
 
 /// Rearms the expiry timer when the link path changes role.
-pub struct UpdateLinkPathExpiry<T, A>(core::marker::PhantomData<fn() -> (T, A)>);
+pub struct UpdateLinkPathExpiry<T, A, E, Q>(
+    core::marker::PhantomData<ExpiryReactionTypes<T, A, E, Q>>,
+);
 
-type UpdateNeeds<T, A> = ::nitori_driver::nitori_hetero::List![
-    Mut<LinkPathExpiry<InstantOf<T>, A>>,
-    Ref<LinkPathRole<InstantOf<T>>>,
-    Mut<Timers<T>>,
-    WakerOf<LinkPathExpiry<InstantOf<T>, A>>,
-];
+type ExpiryReactionTypes<T, A, E, Q> = fn() -> (T, A, E, Q);
 
-impl<T, P, A> Reaction<NodeStarted<kind::LinkPath<T, P>>> for UpdateLinkPathExpiry<T, A>
+#[nitori_driver::export_needs(export)]
+impl<T, A, E, Q> Reaction<E> for UpdateLinkPathExpiry<T, A, E, Q>
 where
     T: ConnectionChoices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
     A: 'static,
+    E: for<'a> Point<Payload<'a> = ()>,
+    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
 {
-    type Needs = UpdateNeeds<T, A>;
-
-    fn run<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![expiry, role, timers, waker]: View<
-            '_,
-            Self::Needs,
-            I,
+    type Needs = ::nitori_driver::nitori_hetero::List![
+        Mut<LinkPathExpiry<InstantOf<T>, A>>,
+        Ref<LinkPathRole<InstantOf<T>>>,
+        Mut<
+            nitori_driver_timer::TimerTable<
+                nitori_driver::call::ClockOf<Q>,
+                nitori_driver::call::PriorityOf<Q>,
+            >,
         >,
-        (): (),
-    ) {
-        expiry.update::<T>(::nitori_driver::nitori_hetero::list![timers, waker], role);
-    }
-}
-
-impl<T, A> Reaction<LinkPathRoleChanged> for UpdateLinkPathExpiry<T, A>
-where
-    T: ConnectionChoices<Clock: 'static>,
-    A: 'static,
-{
-    type Needs = UpdateNeeds<T, A>;
+        WakerOf<LinkPathExpiry<InstantOf<T>, A>>,
+    ];
 
     fn run<I: Pos>(
         ::nitori_driver::nitori_hetero::list_pat![expiry, role, timers, waker]: View<

@@ -26,10 +26,7 @@ pub use driver::{
 };
 mod early_driver;
 #[doc(hidden)]
-pub use early_driver::{
-    BeginZeroRttRetirement, RetireEarlyKeys, ZeroRttRetirementPhases, ZeroRttRetirementPlan,
-    begin_zero_rtt_retirement, report_zero_rtt_discarded, retire_zero_rtt,
-};
+pub use early_driver::{BeginZeroRttRetirement, RetireEarlyKeys, begin_zero_rtt_retirement};
 pub(super) mod timer;
 #[doc(hidden)]
 pub use timer::{DiscardedPreviousKey, PreviousKeyDiscarded};

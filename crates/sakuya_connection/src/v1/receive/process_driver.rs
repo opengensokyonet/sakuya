@@ -195,8 +195,8 @@ macro_rules! __v1_bind_receive_packet {
     ($loan:ty, $q:ty, $choices:ty, $parts:ty) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
             BorrowIncomingPacketOpening on Path: [List![
-                Ref<InitialKeys<Crypto>>, Ref<HandshakeKeys<Crypto>>,
-                Ref<OneRttKeys<Crypto, InstantOf<Choices>>>, Ref<OwnZeroRttKeysOf<Choices>>,
+                Ref<InitialKeys<<Choices as StateMakerChoices>::Crypto>>, Ref<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>,
+                Ref<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>, Ref<OwnZeroRttKeysOf<Choices>>,
                 Ref<PathReceiveJournals<InstantOf<Choices>>>, Ref<KeyPhaseNumbers>,
                 Ref<PeerHandshakeConnectionId>, Mut<AeadUsage>,
             ]];
@@ -210,10 +210,10 @@ macro_rules! __v1_bind_receive_packet {
                 ],
             ]>];
             BorrowIncomingPeerId on Path: [List![Mut<PeerHandshakeConnectionId>, Mut<ConnectionIdsOf<Choices>>]];
-            BorrowReceiveGeneration on Path: [List![Mut<OneRttKeys<Crypto, InstantOf<Choices>>>, Ref<RecoveryPeerLimits>]];
+            BorrowReceiveGeneration on Path: [List![Mut<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>, Ref<RecoveryPeerLimits>]];
             BorrowReceiveGenerationEvents on Path: [List![Mut<AeadUsage>, Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>]];
             DiscardReceivedInitial on Path: [List![
-                Mut<InitialKeys<Crypto>>, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                Mut<InitialKeys<<Choices as StateMakerChoices>::Crypto>>, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
                 Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
             ]];
         }

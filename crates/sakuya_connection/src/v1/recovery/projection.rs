@@ -38,17 +38,18 @@ pub use super::{
     pacing_driver::{CongestionDeadlineChanged, CongestionTimer, RefreshCongestionTimer, Update},
     pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu, StartPmtuTimer},
     retirement_driver::{
-        Remove, RemoveRecoverySpace, RemoveRejectedEarlyData, RetireRecoverySpace, RetirementPhases,
+        Remove, RemoveRejectedEarlyData, RemoveRejectedRecoveryPackets, RemoveRetiredRecoverySpace,
+        RetireRecoverySpace, RetirementPhases,
     },
     timeout_driver::{
         Apply, LossExpiry, LossTimeExpired, PeerTimerPhases, ProbeExpiry, ProbePlan,
-        ProbeRequested, RecoverTimedOutPath, RecoveryPeerLimits, RefreshTimersFromPeer,
-        TimedLosses, TimedPacketsLost, TimeoutPhases,
+        ProbeRequested, RecoverAfterLossExpiry, RecoverAfterProbeExpiry, RecoveryPeerLimits,
+        RefreshTimersFromPeer, TimedLosses, TimedPacketsLost, TimeoutPhases,
     },
 };
 pub use crate::v1::pto::driver::{
     DeadlineReads, ProbeTimeoutExpired, ProbeTimeoutInputsChanged, ProbeTimerWakePlan,
-    ProbeWakePhases, RefreshNeeds as ProbeRefreshNeeds, RefreshProbeTimeout,
+    ProbeWakePhases, RefreshNeeds as ProbeRefreshNeeds, RefreshProbeTimeout, StartProbeTimeout,
     TimerNeeds as ProbeTimerNeeds,
 };
 

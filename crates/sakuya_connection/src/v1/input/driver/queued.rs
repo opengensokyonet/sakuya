@@ -259,14 +259,14 @@ macro_rules! __v1_bind_receive_queue {
                 Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<Choices>>>>,
             ]>];
             ReceiveQueueInputs on Path: [SequentialNeeds<List![
-                Mut<LogicalPathInput<Transport, Receiver>>,
+                Mut<LogicalPathInput<<Choices as ConnectionChoices>::Link, <Choices as MakerChoices>::Receiver>>,
                 List![
-                    Mut<LogicalPathInput<Transport, Receiver>>, Ref<InitialKeys<Crypto>>, Ref<HandshakeKeys<Crypto>>,
-                    Ref<OneRttKeys<Crypto, InstantOf<Choices>>>, Ref<OwnZeroRttKeysOf<Choices>>,
+                    Mut<LogicalPathInput<<Choices as ConnectionChoices>::Link, <Choices as MakerChoices>::Receiver>>, Ref<InitialKeys<<Choices as StateMakerChoices>::Crypto>>, Ref<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>,
+                    Ref<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>, Ref<OwnZeroRttKeysOf<Choices>>,
                     Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
                 ],
                 List![
-                    Ref<PeerHandshakeConnectionId>, Ref<OneRttKeys<Crypto, InstantOf<Choices>>>,
+                    Ref<PeerHandshakeConnectionId>, Ref<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
                     Ref<KeyPhaseNumbers>, Ref<PathReceiveJournals<InstantOf<Choices>>>,
                 ],
             ]>];

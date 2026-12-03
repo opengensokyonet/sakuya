@@ -22,7 +22,7 @@ use nitori_driver::{
     capability::{CompositionContributions, Contribute, ContributionsOf},
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{Members, Mut, Need, Pos, Ref, Under, View},
+    need::{At, Fire, Members, Mut, Pos, Ref, SequentialNeeds, Under, View},
     react::Reaction,
 };
 use sakuya_connection::{
@@ -36,7 +36,7 @@ use sakuya_connection::{
         Choices, CloseCauseOf, EventsOf, SharedEventsOf,
         application_handles::connection::ConnectionHandleStateOf,
         close::CloseReasonRecord,
-        component_events::PeerTransportParametersKnown,
+        component_events::{PeerTransportParametersKnown, SendIntentsChanged},
         confirmation::HandshakeConfirmation,
         events::{ConnectionEventSink, ConnectionEvents, PartEventSum, SharedEvents},
         parameters::PeerTransportParameters,
@@ -88,37 +88,8 @@ type StrategyCore<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;
 type ConfiguredQueues<T> = DatagramQueuesConfig<DatagramQueuesConfigOf<T>>;
 type Queues<T, P> = DatagramQueuesOf<T, P>;
 
-/// The DATAGRAM queue end loan and the root notification it can trigger.
-#[doc(hidden)]
-pub trait DatagramEndPlans<T, P>
-where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
-    SendTypes<T, P>: HostSendStrategyTypes,
-{
-    /// Borrows the queues, notification and remains in separate steps.
-    type Needs: Need;
-
-    /// Lend the queues and the connection fields they change on end.
-    fn with_fields<I: Pos, R>(
-        loan: &mut View<'_, Self::Needs, I>,
-        run: impl FnOnce(
-            &mut DriverDatagramQueues<Queues<T, P>>,
-            &CloseReasonRecord<CloseCauseOf<T, P>>,
-            &mut SendStrategyPublisher<PublisherOf<T, P>>,
-        ) -> R,
-    ) -> R;
-
-    /// Publish a send-intent change from the connection root.
-    fn notify<I: Pos>(loan: &mut View<'_, Self::Needs, I>);
-
-    /// Move any remaining datagrams from the ending layer into the root.
-    fn keep_remains<I: Pos>(loan: &mut View<'_, Self::Needs, I>);
-}
-
 /// Save the ending layer's remaining datagrams after notifying send planners.
-#[doc(hidden)]
-pub fn keep_datagram_remains<T, P>(
+fn keep_datagram_remains<T, P>(
     queues: &mut DriverDatagramQueues<Queues<T, P>>,
     handle: &ConnectionHandleStateOf<T, P>,
     store: &mut DatagramQueuesRemainsOf<T>,
@@ -347,27 +318,44 @@ where
         + 'static,
     PublisherOf<T, P>: 'static,
     L: PartList<L> + DriverComposition,
-    L::Composition: DatagramEndPlans<T, P>
-        + CompositionContributions<
+    L::Composition: CompositionContributions<
             DatagramQueueBinding,
             Contributions: QueueBindings<Bound: BoundDatagramQueues<T, P>>,
         >,
 {
-    type Needs = <L::Composition as DatagramEndPlans<T, P>>::Needs;
+    type Needs = SequentialNeeds<
+        List![
+            List![
+                Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>,
+                Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+                Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+            ],
+            At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
+            List![
+                Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>,
+                Ref<ConnectionHandleStateOf<T, P>>,
+                Mut<DatagramQueuesRemainsOf<T>>,
+            ],
+        ],
+    >;
 
-    fn end<I: Pos>(mut needs: View<'_, Self::Needs, I>, cause: EndCause<'_, EstablishedEnd>) {
+    fn end<I: Pos>(needs: View<'_, Self::Needs, I>, cause: EndCause<'_, EstablishedEnd>) {
         type Q<L> = <L as DriverComposition>::Composition;
-        let changed = L::Composition::with_fields::<I, _>(&mut needs, |queues, record, publish| {
+        let (changed, next) = needs.next(|list_pat![queues, record, publish]| {
             let Some(end) = record.established_end(cause) else {
                 return false;
             };
             Bound::<Q<L>>::end(&mut queues.0, publish.publisher_mut(), end);
             publish.take_changed().is_some()
         });
-        if changed {
-            L::Composition::notify::<I>(&mut needs);
-        }
-        L::Composition::keep_remains::<I>(&mut needs);
+        let next = if changed {
+            next.next(|mut firing| firing.fire(())).1
+        } else {
+            next.skip()
+        };
+        next.next(|list_pat![queues, handle, remains]| {
+            keep_datagram_remains::<T, P>(queues, handle, remains);
+        });
     }
 }
 

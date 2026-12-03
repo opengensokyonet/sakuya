@@ -63,10 +63,7 @@ sakuya_connection::__v1_bind_connection_id_timer!(
     MigrationChoices,
     MigrationClient,
     Parts,
-    V1Row<Path>,
-    ConnectionIdTimerOperation,
-    FireDestinationConnectionIdsChanged,
-    FireLocalConnectionIdsChanged
+    ConnectionIdTimerOperation
 );
 sakuya_connection::__v1_bind_feedback_operations!(
     MigrationChoices,
@@ -204,15 +201,12 @@ sakuya_connection::__v1_bind_stream_set_end!(
     MigrationClient,
     Parts,
     StreamSetOperation,
-    FireEstablishedSendIntentsChanged,
 );
 sakuya_connection::__v1_bind_ack_timer!(
     AckObligationsOperation,
     MigrationChoices,
     MigrationClient,
-    Parts,
-    V1Row<Path>,
-    FireAckPendingChanged
+    Parts
 );
 sakuya_connection::__v1_bind_path_validation!(
     MigrationChoices,
@@ -235,7 +229,11 @@ sakuya_connection::__v1_bind_link_path_planner!(
 );
 sakuya_connection::__v1_bind_seal_close!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_root_crypto_contents!(MigrationChoices, MigrationClient, Parts);
-sakuya_connection::__v1_bind_connection_id_receive_operations!(MigrationClient, Parts);
+sakuya_connection::__v1_bind_connection_id_receive_operations!(
+    MigrationChoices,
+    MigrationClient,
+    Parts
+);
 sakuya_connection::__v1_bind_link_connection_id_operations!(
     MigrationChoices,
     MigrationClient,
@@ -299,14 +297,11 @@ driver::__migration_composition!(
         [sakuya_connection::__v1_recovery_refresh_reactions](MigrationChoices, MigrationClient, Parts, RecoveryView<'a>),
         [sakuya_connection::__v1_space_retirement_operations](MigrationChoices, MigrationClient, Parts, V1Row<Path>),
         [sakuya_connection::__v1_path_validation_reactions](MigrationChoices, MigrationClient, Parts, UpdateValidationTimingPlan),
-        [sakuya_connection::__v1_established_notices](MigrationClient, Parts),
         [sakuya_connection::__v1_root_crypto_contents](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_connection_id_receive_operations](MigrationChoices, MigrationClient, Parts, PathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
-        [sakuya_connection::__v1_link_connection_id_operations](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_idle_operations](MigrationClient, Parts, V1Row<Root>, LinkView<'a>),
         [sakuya_connection::__v1_seal_close_operations](MigrationChoices, MigrationClient, Parts, FireDestinationConnectionIdsChanged),
         [sakuya_connection::__v1_closing_reactions](MigrationClient, Parts, V1Row<Root>, RootView<'a>),
-        [sakuya_connection::__v1_wake_held_inputs](MigrationChoices, MigrationClient, Parts),
 
         [sakuya_connection::__v1_established_construction](MigrationChoices, MigrationClient, Parts, V1Row<EstablishedNode>, EstablishedStorage),
         [sakuya_connection::__v1_logical_path_construction](MigrationChoices, MigrationClient, Parts, V1Row<Path>, PathStorage),
@@ -316,7 +311,7 @@ driver::__migration_composition!(
         [nitori_driver_timer::__migration_timer_operations](MigrationChoices),
         [sakuya_connection::__v1_connection_root_view](MigrationClient, Parts, link_entry_operations, MigrationChoices, EntryView<'a>, EntryStorage),
         [sakuya_connection::__v1_connection_root_view](MigrationClient, Parts, planner_reactions, LinkView<'a>, RecoveryView<'a>),
-        [sakuya_connection::__v1_connection_root_view](MigrationClient, Parts, logical_path_lifecycle, V1Row<Path>, PathView<'a>),
+        [sakuya_connection::__v1_connection_root_view](MigrationChoices, MigrationClient, Parts, logical_path_lifecycle, V1Row<Path>, PathView<'a>),
         [learn_peer_parameters_operations](),
     }
     node_views {

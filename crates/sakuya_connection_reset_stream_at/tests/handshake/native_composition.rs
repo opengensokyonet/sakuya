@@ -83,14 +83,11 @@ macro_rules! native_reset_composition {
                 [sakuya_connection::__v1_recovery_refresh_reactions](DriverChoices, $choices, $parts, RecoveryView<'a>),
                 [sakuya_connection::__v1_space_retirement_operations](DriverChoices, $choices, $parts, V1Row<Path>),
                 [sakuya_connection::__v1_path_validation_reactions](DriverChoices, $choices, $parts, UpdateValidationTimingPlan),
-                [sakuya_connection::__v1_established_notices]($choices, $parts),
                 [sakuya_connection::__v1_root_crypto_contents](DriverChoices, $choices, $parts),
                 [sakuya_connection::__v1_connection_id_receive_operations](DriverChoices, $choices, $parts, PathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
-                [sakuya_connection::__v1_link_connection_id_operations](DriverChoices, $choices, $parts),
                 [sakuya_connection::__v1_idle_operations]($choices, $parts, V1Row<Root>, LinkPathView<'a>),
                 [sakuya_connection::__v1_seal_close_operations](DriverChoices, $choices, $parts, FireDestinationConnectionIdsChanged),
                 [sakuya_connection::__v1_closing_reactions]($choices, $parts, V1Row<Root>, RootView<'a>),
-                [sakuya_connection::__v1_wake_held_inputs](DriverChoices, $choices, $parts),
 
                 [sakuya_connection::__v1_established_construction](DriverChoices, $choices, $parts, V1Row<Layer>, LayerStorage),
                 [sakuya_connection::__v1_logical_path_construction](DriverChoices, $choices, $parts, V1Row<Path>, PathStorage),
@@ -99,7 +96,7 @@ macro_rules! native_reset_composition {
                 [nitori_driver_timer::__migration_timer_operations](DriverChoices),
                 [sakuya_connection::__v1_connection_root_view]($choices, $parts, link_entry_operations, DriverChoices, LinkEntryView<'a>, LinkEntryStorage),
                 [sakuya_connection::__v1_connection_root_view]($choices, $parts, planner_reactions, LinkPathView<'a>, RecoveryView<'a>),
-                [sakuya_connection::__v1_connection_root_view]($choices, $parts, logical_path_lifecycle, V1Row<Path>, PathView<'a>),
+                [sakuya_connection::__v1_connection_root_view](DriverChoices, $choices, $parts, logical_path_lifecycle, V1Row<Path>, PathView<'a>),
             }
             node_views {
                 LayerView, LayerWakers for [Layer] from LayerStorage

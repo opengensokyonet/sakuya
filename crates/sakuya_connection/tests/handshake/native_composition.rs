@@ -145,14 +145,11 @@ macro_rules! native_composition {
                     [sakuya_connection::__v1_recovery_refresh_reactions]($driver, $choices, $protocol, RecoveryView<'a>),
                     [sakuya_connection::__v1_space_retirement_operations]($driver, $choices, $protocol, V1Row<Path>),
                     [sakuya_connection::__v1_path_validation_reactions]($driver, $choices, $protocol, UpdateValidationTimingPlan),
-                    [sakuya_connection::__v1_established_notices]($choices, $protocol),
                     [sakuya_connection::__v1_root_crypto_contents]($driver, $choices, $protocol),
                     [sakuya_connection::__v1_connection_id_receive_operations]($driver, $choices, $protocol, LogicalPathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
-                    [sakuya_connection::__v1_link_connection_id_operations]($driver, $choices, $protocol),
                     [sakuya_connection::__v1_idle_operations]($choices, $protocol, V1Row<Root>, LinkPathView<'a>),
                     [sakuya_connection::__v1_seal_close_operations]($driver, $choices, $protocol, FireDestinationConnectionIdsChanged),
                     [sakuya_connection::__v1_closing_reactions]($choices, $protocol, V1Row<Root>, RootView<'a>),
-                    [sakuya_connection::__v1_wake_held_inputs]($driver, $choices, $protocol),
 
                     [sakuya_connection::__v1_established_construction]($driver, $choices, $protocol, V1Row<Layer>, EstablishedStorage),
                     [sakuya_connection::__v1_logical_path_construction]($driver, $choices, $protocol, V1Row<Path>, LogicalPathStorage),
@@ -162,7 +159,7 @@ macro_rules! native_composition {
                     [nitori_driver_timer::__migration_timer_operations]($driver),
                     [sakuya_connection::__v1_connection_root_view]($choices, $protocol, link_entry_operations, $driver, LinkEntryView<'a>, LinkEntryStorage),
                     [sakuya_connection::__v1_connection_root_view]($choices, $protocol, planner_reactions, LinkPathView<'a>, RecoveryView<'a>),
-                    [sakuya_connection::__v1_connection_root_view]($choices, $protocol, logical_path_lifecycle, V1Row<Path>, LogicalPathView<'a>),
+                    [sakuya_connection::__v1_connection_root_view]($driver, $choices, $protocol, logical_path_lifecycle, V1Row<Path>, LogicalPathView<'a>),
                     $($side_operations)*
                     $($operations)*
                 }

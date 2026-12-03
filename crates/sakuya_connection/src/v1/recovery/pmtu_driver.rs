@@ -6,7 +6,7 @@ use nitori_driver::{
     component::{Component, EndCause, PartList},
     id::Numbered,
     need::{Clock, EmptyPos, Fire, Mut, Pos, SequentialNeeds, View, WakerOf},
-    react::{NodeStarted, Reaction, ReactionPoint},
+    react::{Point, Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
 use sakuya_recovery_v1::pmtu::PmtuPolicy;
@@ -125,13 +125,16 @@ where
     }
 }
 
-/// A new recovery registers any deadline its policy already holds.
-pub struct StartPmtuTimer<T, P>(PhantomData<fn() -> (T, P)>);
+/// Registers the probing deadline currently held by the PMTU policy.
+pub struct StartPmtuTimer<T, P, E>(PhantomData<PmtuTimerReactionTypes<T, P, E>>);
 
-impl<T, P> Reaction<NodeStarted<kind::Recovery<T, P>>> for StartPmtuTimer<T, P>
+type PmtuTimerReactionTypes<T, P, E> = fn() -> (T, P, E);
+
+impl<T, P, E> Reaction<E> for StartPmtuTimer<T, P, E>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
+    E: for<'a> Point<Payload<'a> = ()>,
 {
     type Needs = ::nitori_driver::nitori_hetero::List![Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>, TimerNeeds<T, PmtuOf<T, P>>];
 
@@ -151,19 +154,4 @@ impl Numbered for PmtuDeadlineChanged {
 }
 impl ReactionPoint for PmtuDeadlineChanged {
     type Payload<'a> = ();
-}
-
-impl<T, P> Reaction<PmtuDeadlineChanged> for StartPmtuTimer<T, P>
-where
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
-{
-    type Needs = ::nitori_driver::nitori_hetero::List![Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>, TimerNeeds<T, PmtuOf<T, P>>];
-
-    fn run<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![pmtu, timer]: View<'_, Self::Needs, I>,
-        (): (),
-    ) {
-        pmtu.update_timer::<T>(timer);
-    }
 }

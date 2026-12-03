@@ -12,8 +12,6 @@
 //! retention ended.
 
 pub(super) mod ack_driver;
-#[doc(hidden)]
-pub use ack_driver::{AckTimerWakePlan, AckWakeFields, AckWakePhases};
 pub(super) mod driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
@@ -22,8 +20,9 @@ pub(super) mod receive_journals_driver;
 pub(super) mod retirement_driver;
 #[doc(hidden)]
 pub use retirement_driver::{
-    RemovePathSpace, RemovePathSpacePhases, RetireDiscardedSpace, RetireDiscardedSpacePhases,
-    RetirePathSpace, RetiredSpaceFields, RetiringSpace, SpaceRetirementPlans, discarded_space_peer,
+    RemovePathSpace, RemovePathSpacePhases, RetireDiscardedHandshakeSpace,
+    RetireDiscardedInitialSpace, RetireDiscardedSpacePhases, RetirePathSpace, RetiredSpaceFields,
+    RetiringSpace, SpaceRetirementPlans, discarded_space_peer,
 };
 pub(super) mod send_journals_driver;
 #[cfg(feature = "test-util")]

@@ -64,17 +64,7 @@ macro_rules! __v1_bind_path_loans {
                 WakerOf<ConnectionIdTimer<InstantOf<Choices>>>,
                 Clock<LentClock>, Ref<ConnectionIdsOf<Choices>>
             ]];
-            ConnectionIdTimerInputs on Path needs [List![
-                Mut<ConnectionIdTimer<InstantOf<Choices>>>,
-                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Composition>, nitori_driver::call::PriorityOf<Composition>>>,
-                WakerOf<ConnectionIdTimer<InstantOf<Choices>>>,
-                Clock<LentClock>, Mut<ConnectionIdsOf<Choices>>, Mut<LocalConnectionIdIssuer<Issuer>>
-            ]];
-            RemoveLinkConnectionIdFields on LinkPath needs [List![Mut<ConnectionIdsOf<Choices>>, OwnKey<LinkIdOf<Choices>>]];
-            AddLinkConnectionIdFields on LinkPath needs [List![
-                Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<Choices>>>,
-                Mut<ConnectionIdsOf<Choices>>, OwnKey<LinkIdOf<Choices>>
-            ]];
+
         }
     };
     (@planner_reaction [$vis:vis] $q:ty, $choices:ty, $parts:ty, $kind:ident;
@@ -161,7 +151,7 @@ macro_rules! __v1_bind_path_loans {
             type Registry = <Choices as StateMakerChoices>::ResetTokenRegistry;
 
             const _: fn() = ::nitori_driver::driver::check_reactions::<
-                Composition, Path, ConnectionIdDeadlinesChanged, List![RefreshConnectionIdTimer<Choices>]
+                Composition, Path, ConnectionIdDeadlinesChanged, List![RefreshConnectionIdTimer<Choices, ConnectionIdDeadlinesChanged, Composition>]
             >;
 
             $(

@@ -15,9 +15,9 @@ macro_rules! reset_loss_branches {
 }
 
 macro_rules! reset_feedback {
-    ($choices:ty, $parts:ty, $v1_position:tt; $family:ty, $sources:ty, $plan:ident, $loan:ident, $branch:ident) => {
+    ($choices:ty, $parts:ty, $v1_position:tt; $family:ty, $expected:ty, $sources:ty, $plan:ident, $loan:ident, $branch:ident) => {
         sakuya_connection::__v1_bind_core_feedback_branch!(
-            DriverChoices, $choices, $parts; $family, $sources, $plan, $loan, $branch
+            DriverChoices, $choices, $parts; $family, $expected, $sources, $plan, $loan, $branch
         );
         const _: ::core::marker::PhantomData<()> = ::core::marker::PhantomData::<
             nitori_driver::capability::ContributionOf<DriverPart<reset_stream_at::Part, $choices, $parts>, $family, DriverChoices>
@@ -101,9 +101,11 @@ macro_rules! reset_branches {
         }
 
         reset_feedback!($choices, $parts, $v1_position; sakuya_connection::feedback::FrameFeedback,
+            v1::feedback::ReturnV1FrameFeedback<$choices, $parts, DriverChoices>,
             v1::feedback::V1FeedbackPlan<$choices, $parts>,
             V1FeedbackDispatch, V1FeedbackDispatchLoan, V1FeedbackBranch);
         reset_feedback!($choices, $parts, $v1_position; v1::feedback::EarlyFrameFeedback,
+            v1::feedback::ReturnV1EarlyFrameFeedback<$choices, $parts, DriverChoices>,
             v1::feedback::V1EarlyFeedbackPlan<$choices, $parts>,
             V1EarlyFeedbackDispatch, V1EarlyFeedbackDispatchLoan, V1EarlyFeedbackBranch);
 

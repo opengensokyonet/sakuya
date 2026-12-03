@@ -130,7 +130,12 @@ impl<S, A> DispatchRun<EarlyFrameFeedback, SummaryFeedback<'_, S>, A, ()> for ()
     fn dispatch_run<I: Pos>(_: View<'_, List0, I>, _: SummaryFeedback<'_, S>, _: A) {}
 }
 
-impl<T, P, Q> Contribute<EarlyFrameFeedback> for ReturnV1FrameFeedback<T, P, Q>
+/// Return rejected early-data frames to the v1 sources that remain live.
+#[doc(hidden)]
+#[allow(clippy::type_complexity)]
+pub struct ReturnV1EarlyFrameFeedback<T, P, Q>(PhantomData<fn() -> (T, P, Q)>);
+
+impl<T, P, Q> Contribute<EarlyFrameFeedback> for ReturnV1EarlyFrameFeedback<T, P, Q>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
@@ -146,7 +151,7 @@ impl<T, P, Q>
         SummaryFeedback<'_, FeedbackSummary<InstantOf<T>>>,
         (InstantOf<T>, PacketNumberSpaceKind),
         (),
-    > for ReturnV1FrameFeedback<T, P, Q>
+    > for ReturnV1EarlyFrameFeedback<T, P, Q>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
@@ -443,7 +448,7 @@ macro_rules! __v1_bind_feedback_operations {
     };
     (@intents $this:ident; $q:ty, $choices:ty, $parts:ty, $send_intents:ty) => {{
         type Root = $crate::kind::Connection<$choices, $parts>;
-        // These reactions still use the exact old runner while WakeLinkPlanners is registered at several points.
+        // The root's publisher is shared by every logical path.
         <$send_intents as ::nitori_driver::driver::ScopedOperation<$q, Root>>::lend(
             $this.root.reborrow(), &::nitori_driver::structure::KeyAddress::here(), $this.context,
             |mut firing| firing.fire(()),
@@ -520,7 +525,7 @@ macro_rules! __v1_bind_feedback_operations {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_core_feedback_branch {
-    ($q:ty, $choices:ty, $parts:ty; $family:ty, $sources:ty, $plan:ident, $loan:ident, $branch:ident) => {
+    ($q:ty, $choices:ty, $parts:ty; $family:ty, $expected:ty, $sources:ty, $plan:ident, $loan:ident, $branch:ident) => {
         $crate::__v1_bind_frame_dispatch!($q, $choices, $parts; $plan, $loan);
 
         #[doc(hidden)]
@@ -552,7 +557,7 @@ macro_rules! __v1_bind_core_feedback_branch {
                 type Owner = $crate::part::DriverPart<$crate::v1::Part, $choices, $parts>;
                 type Source = ContributionOf<Owner, $family, $q>;
                 type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                let _: ::core::marker::PhantomData<$crate::v1::feedback::ReturnV1FrameFeedback<$choices, $parts, $q>> =
+                let _: ::core::marker::PhantomData<$expected> =
                     ::core::marker::PhantomData::<Source>;
                 let returned = <$sources as ScopedOperation<$q, Path>>::lend(
                     loan.root.reborrow(), &loan.path, loan.context,
@@ -574,16 +579,18 @@ macro_rules! __v1_bind_single_feedback_dispatch {
     ($q:ty, $choices:ty, $parts:ty; extra [$($extra:ty),* $(,)?]) => {
         $crate::__v1_bind_single_feedback_dispatch!(
             @family $q, $choices, $parts, $crate::feedback::FrameFeedback,
+            $crate::v1::feedback::ReturnV1FrameFeedback<$choices, $parts, $q>,
             $crate::v1::feedback::V1FeedbackPlan<$choices, $parts>, V1FeedbackDispatch, V1FeedbackDispatchLoan, V1FeedbackBranch; [$($extra),*]
         );
         $crate::__v1_bind_single_feedback_dispatch!(
             @family $q, $choices, $parts, $crate::v1::feedback::EarlyFrameFeedback,
+            $crate::v1::feedback::ReturnV1EarlyFrameFeedback<$choices, $parts, $q>,
             $crate::v1::feedback::V1EarlyFeedbackPlan<$choices, $parts>, V1EarlyFeedbackDispatch, V1EarlyFeedbackDispatchLoan, V1EarlyFeedbackBranch; [$($extra),*]
         );
     };
-    (@family $q:ty, $choices:ty, $parts:ty, $family:ty, $sources:ty, $plan:ident, $loan:ident, $branch:ident; [$($extra:ty),*]) => {
+    (@family $q:ty, $choices:ty, $parts:ty, $family:ty, $expected:ty, $sources:ty, $plan:ident, $loan:ident, $branch:ident; [$($extra:ty),*]) => {
         $crate::__v1_bind_core_feedback_branch!(
-            $q, $choices, $parts; $family, $sources, $plan, $loan, $branch
+            $q, $choices, $parts; $family, $expected, $sources, $plan, $loan, $branch
         );
 
         impl $crate::v1::recovery::FeedbackPlans<$family, $choices, $parts> for $q {

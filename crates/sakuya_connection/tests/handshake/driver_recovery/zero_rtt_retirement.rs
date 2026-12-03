@@ -40,7 +40,7 @@ fn the_server_keeps_zero_rtt_receive_keys_for_three_ptos_once() {
             let secret = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
             let derived = DirectionKeys::derive(&RingBackend, AeadAlgorithm::Aes128Gcm, &secret);
             phases.fields(|(keys, _)| assert!(keys.open(derived).is_some()));
-            phases.installed(|mut firing| firing.fire(())).unwrap();
+            phases.installed(|mut firing| firing.fire(()));
             // With no recoveries, this is the PTO used to choose the
             // retirement delay.
             phases.fields(|(_, idle)| idle.set_probe_timeout(ms(40)));

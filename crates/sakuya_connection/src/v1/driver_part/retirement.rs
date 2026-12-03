@@ -23,7 +23,9 @@ macro_rules! __v1_recovery_refresh_reactions {
                 reaction [FireCongestionDeadlineChanged] [CongestionDeadlineFiring]
                     point [$crate::v1::recovery::projection::CongestionDeadlineChanged]
                     on [$crate::kind::Recovery<$choices, $parts>] from_scoped {
-                        [$crate::v1::recovery::projection::RefreshCongestionTimer<$choices, $parts>] with [StartPacingDeadline]
+                        [$crate::v1::recovery::projection::RefreshCongestionTimer<
+                            $choices, $parts, $crate::v1::recovery::projection::CongestionDeadlineChanged,
+                        >] with [StartPacingDeadline]
                     }
                 reaction [FireCongestionChanged] [CongestionChangedFiring]
                     point [$crate::v1::component_events::CongestionChanged]
@@ -33,7 +35,9 @@ macro_rules! __v1_recovery_refresh_reactions {
                 reaction [FirePmtuDeadlineChanged] [PmtuDeadlineFiring]
                     point [$crate::v1::recovery::projection::PmtuDeadlineChanged]
                     on [$crate::kind::Recovery<$choices, $parts>] from_scoped {
-                        [$crate::v1::recovery::projection::StartPmtuTimer<$choices, $parts>] with [StartPmtuDeadline]
+                        [$crate::v1::recovery::projection::StartPmtuTimer<
+                            $choices, $parts, $crate::v1::recovery::projection::PmtuDeadlineChanged,
+                        >] with [StartPmtuDeadline]
                     }
                 reaction [FirePmtuConcluded] [PmtuConcludedFiring]
                     point [$crate::v1::component_events::PmtuConcluded]
@@ -186,14 +190,14 @@ macro_rules! __v1_space_retirement_operations {
                 reaction [FireInitialKeysDiscarded] [InitialKeysDiscardedFiring]
                     point [$crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Initial>]
                     on [$crate::kind::Connection<$choices, $parts>] from_scoped {
-                        [$crate::v1::spaces::RetireDiscardedSpace<$choices, $parts, $q>] with [RetireDiscardedSpacePlan]
-                        [$crate::v1::input::driver::WakeHeldInputs<$choices>] with [WakeHeldInputsPlan]
+                        [$crate::v1::spaces::RetireDiscardedInitialSpace<$choices, $parts, $q>] with [RetireDiscardedSpacePlan]
+                        [$crate::v1::input::driver::WakeHeldInputs<$choices, $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Initial>>] with [WakeHeldInputsPlan]
                     }
                 reaction [FireHandshakeKeysDiscarded] [HandshakeKeysDiscardedFiring]
                     point [$crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Handshake>]
                     on [$crate::kind::Connection<$choices, $parts>] from_scoped {
-                        [$crate::v1::spaces::RetireDiscardedSpace<$choices, $parts, $q>] with [RetireDiscardedSpacePlan]
-                        [$crate::v1::input::driver::WakeHeldInputs<$choices>] with [WakeHeldInputsPlan]
+                        [$crate::v1::spaces::RetireDiscardedHandshakeSpace<$choices, $parts, $q>] with [RetireDiscardedSpacePlan]
+                        [$crate::v1::input::driver::WakeHeldInputs<$choices, $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::Handshake>>] with [WakeHeldInputsPlan]
                     }
                 reaction [FireRetirePathSpace] [RetirePathSpaceFiring]
                     point [$crate::v1::spaces::RetirePathSpace]
@@ -203,7 +207,7 @@ macro_rules! __v1_space_retirement_operations {
                 reaction [FireLossTimeExpired] [LossTimeExpiredFiring]
                     point [$crate::v1::recovery::projection::LossTimeExpired<$crate::clock::InstantOf<$choices>>]
                     on [$crate::kind::Recovery<$choices, $parts>] from_scoped {
-                        [$crate::v1::recovery::projection::RecoverTimedOutPath<
+                        [$crate::v1::recovery::projection::RecoverAfterLossExpiry<
                             $choices, $parts,
                             $crate::v1::recovery::SentStateOf<$choices, $parts>,
                             $crate::v1::recovery::LossStateOf<$choices, $parts>, $q,
@@ -212,7 +216,7 @@ macro_rules! __v1_space_retirement_operations {
                 reaction [FireProbeTimeoutExpired] [ProbeTimeoutExpiredFiring]
                     point [$crate::v1::recovery::projection::ProbeTimeoutExpired<$crate::clock::InstantOf<$choices>>]
                     on [$crate::kind::Recovery<$choices, $parts>] from_scoped {
-                        [$crate::v1::recovery::projection::RecoverTimedOutPath<
+                        [$crate::v1::recovery::projection::RecoverAfterProbeExpiry<
                             $choices, $parts,
                             $crate::v1::recovery::SentStateOf<$choices, $parts>,
                             $crate::v1::recovery::LossStateOf<$choices, $parts>, $q,
@@ -221,7 +225,7 @@ macro_rules! __v1_space_retirement_operations {
                 reaction [FireRetireRecoverySpace] [RetireRecoverySpaceFiring]
                     point [$crate::v1::recovery::projection::RetireRecoverySpace]
                     on [$crate::kind::Recovery<$choices, $parts>] from_scoped {
-                        [$crate::v1::recovery::projection::RemoveRecoverySpace<
+                        [$crate::v1::recovery::projection::RemoveRetiredRecoverySpace<
                             $choices,
                             $parts,
                             $crate::v1::recovery::SentStateOf<$choices, $parts>,
@@ -239,9 +243,10 @@ macro_rules! __v1_space_retirement_operations {
 #[macro_export]
 macro_rules! __v1_bind_space_retirement {
     ($q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_held_input_notices!($q, $choices, $parts);
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
             ReadDiscardedSpacePeer on Root: [List![
-                Ref<InitialKeys<Crypto>>, Ref<HandshakeKeys<Crypto>>, Ref<RecoveryPeerLimits>,
+                Ref<InitialKeys<<Choices as StateMakerChoices>::Crypto>>, Ref<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>, Ref<RecoveryPeerLimits>,
             ]];
             RootLogicalPathAddresses on Root: [Under<HandshakeConfirmation, List![
                 Ref<KeyPhaseNumbers>, OwnAddress<KeyAddress<Root, Path>>,

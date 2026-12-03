@@ -54,8 +54,14 @@ impl ReactionPoint for RemoveRejectedEarlyData {
 
 type RetirementComposition<T, P, Q> = fn() -> (T, P, Q);
 
-/// Remove retired or rejected packets from loss detection and release their bytes in flight.
-pub struct RemoveRecoverySpace<T, P, S, Ls, Q> {
+/// Retire a packet number space and release its outstanding bytes in flight.
+pub struct RemoveRetiredRecoverySpace<T, P, S, Ls, Q> {
+    choices: PhantomData<RetirementComposition<T, P, Q>>,
+    packet_states: PhantomData<fn() -> (S, Ls)>,
+}
+
+/// Remove rejected 0-RTT packets and recompute the probe timer.
+pub struct RemoveRejectedRecoveryPackets<T, P, S, Ls, Q> {
     choices: PhantomData<RetirementComposition<T, P, Q>>,
     packet_states: PhantomData<fn() -> (S, Ls)>,
 }
@@ -110,7 +116,7 @@ enum Removal {
     RejectedEarlyData,
 }
 
-impl<T, P, S, Ls, Q> Reaction<RetireRecoverySpace> for RemoveRecoverySpace<T, P, S, Ls, Q>
+impl<T, P, S, Ls, Q> Reaction<RetireRecoverySpace> for RemoveRetiredRecoverySpace<T, P, S, Ls, Q>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
@@ -132,11 +138,12 @@ where
         mut needs: View<'_, Self::Needs, I>,
         (space, peer): (RetiringSpace, RecoveryPeerLimits),
     ) {
-        Self::remove(&mut needs, Removal::Retired(space), peer);
+        remove::<T, P, S, Ls>(&mut needs, Removal::Retired(space), peer);
     }
 }
 
-impl<T, P, S, Ls, Q> Reaction<RemoveRejectedEarlyData> for RemoveRecoverySpace<T, P, S, Ls, Q>
+impl<T, P, S, Ls, Q> Reaction<RemoveRejectedEarlyData>
+    for RemoveRejectedRecoveryPackets<T, P, S, Ls, Q>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
@@ -155,17 +162,18 @@ where
     type Needs = RecoveryNeeds<Q, kind::Recovery<T, P>, Self>;
 
     fn run<I: Pos>(mut phases: View<'_, Self::Needs, I>, peer: RecoveryPeerLimits) {
-        Self::remove(&mut phases, Removal::RejectedEarlyData, peer);
+        remove::<T, P, S, Ls>(&mut phases, Removal::RejectedEarlyData, peer);
         phases.probe_timeout(peer);
     }
 }
 
-impl<T, P, S, Ls, Q> RemoveRecoverySpace<T, P, S, Ls, Q>
-where
+fn remove<T, P, S, Ls>(
+    phases: &mut impl RetirementPhases<T, P>,
+    cause: Removal,
+    peer: RecoveryPeerLimits,
+) where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
-    Q: RecoveryProjection<kind::Recovery<T, P>, Self>,
-    for<'a> RecoveryView<'a, Q, kind::Recovery<T, P>, Self>: RetirementPhases<T, P>,
     S: 'static,
     Ls: 'static,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
@@ -176,70 +184,68 @@ where
             LossState = Ls,
         >,
 {
-    fn remove(phases: &mut impl RetirementPhases<T, P>, cause: Removal, peer: RecoveryPeerLimits) {
-        let Some(Some(changed)) = phases.remove(|fields| {
-            let Remove {
-                losses,
-                state,
-                pto,
-                ecn,
-                rtt,
-                pmtu,
-                mut congestion,
-                clock,
-                link,
-            } = fields;
-            let mut retired;
-            let detection = match cause {
-                Removal::Retired(space) => {
-                    let detection = space.take(&mut losses.0)?;
-                    pto.reset_backoff();
-                    ecn.on_space_retired(space.kind());
-                    retired = detection;
-                    &mut retired
-                }
-                Removal::RejectedEarlyData => {
-                    ecn.on_zero_rtt_rejected();
-                    &mut losses.0.application_data
-                }
-            };
-            let removed: Vec<_> = detection
-                .take_all()
-                .filter_map(|packet| {
-                    let charge = packet.in_flight?;
-                    state.remove_in_flight(charge.bytes);
-                    Some(RemovedPacket {
-                        bytes: charge.bytes,
-                        sent_state: charge.sent_state,
-                    })
-                })
-                .collect();
-            if removed.is_empty() {
-                Some(false)
-            } else {
-                let context = CongestionContext {
-                    now: clock.now(),
-                    bytes_in_flight: state.bytes_in_flight(),
-                    rtt: rtt.0.estimate(),
-                    rtt_sampled: false,
-                    max_datagram_size: max_datagram_size_in_use(
-                        pmtu.policy.conclusion(),
-                        peer.max_udp_payload,
-                        link.0.max_datagram_size().ok(),
-                    ),
-                };
-                congestion.lend(|mut access| {
-                    access.on_removed(removed.into_iter(), &context);
-                });
-                Some(true)
+    let Some(Some(changed)) = phases.remove(|fields| {
+        let Remove {
+            losses,
+            state,
+            pto,
+            ecn,
+            rtt,
+            pmtu,
+            mut congestion,
+            clock,
+            link,
+        } = fields;
+        let mut retired;
+        let detection = match cause {
+            Removal::Retired(space) => {
+                let detection = space.take(&mut losses.0)?;
+                pto.reset_backoff();
+                ecn.on_space_retired(space.kind());
+                retired = detection;
+                &mut retired
             }
-        }) else {
-            return;
+            Removal::RejectedEarlyData => {
+                ecn.on_zero_rtt_rejected();
+                &mut losses.0.application_data
+            }
         };
-        phases.loss_time(peer);
-        if changed {
-            phases.congestion_deadline(peer.max_udp_payload);
-            phases.congestion_changed();
+        let removed: Vec<_> = detection
+            .take_all()
+            .filter_map(|packet| {
+                let charge = packet.in_flight?;
+                state.remove_in_flight(charge.bytes);
+                Some(RemovedPacket {
+                    bytes: charge.bytes,
+                    sent_state: charge.sent_state,
+                })
+            })
+            .collect();
+        if removed.is_empty() {
+            Some(false)
+        } else {
+            let context = CongestionContext {
+                now: clock.now(),
+                bytes_in_flight: state.bytes_in_flight(),
+                rtt: rtt.0.estimate(),
+                rtt_sampled: false,
+                max_datagram_size: max_datagram_size_in_use(
+                    pmtu.policy.conclusion(),
+                    peer.max_udp_payload,
+                    link.0.max_datagram_size().ok(),
+                ),
+            };
+            congestion.lend(|mut access| {
+                access.on_removed(removed.into_iter(), &context);
+            });
+            Some(true)
         }
+    }) else {
+        return;
+    };
+    phases.loss_time(peer);
+    if changed {
+        phases.congestion_deadline(peer.max_udp_payload);
+        phases.congestion_changed();
     }
 }

@@ -369,14 +369,14 @@ macro_rules! __v1_connection_root_view {
     };
     (
         operations [$($callback:tt)+] ($($state:tt)*)
-        ($choices:ty, $parts:ty, logical_path_lifecycle, $row:ty, $view:ty)
+        ($q:ty, $choices:ty, $parts:ty, logical_path_lifecycle, $row:ty, $view:ty)
     ) => {
         $($callback)+! {
             $($state)* => [
                 reaction [ConnectionIdDeadlinesReaction] [ConnectionIdDeadlinesLoan]
                     point [$crate::v1::operations::ConnectionIdDeadlinesChanged]
                     on [$crate::kind::LogicalPath<$choices, $parts>] from [$view] {
-                        [$crate::v1::operations::RefreshConnectionIdTimer<$choices>]
+                        [$crate::v1::operations::RefreshConnectionIdTimer<$choices, $crate::v1::operations::ConnectionIdDeadlinesChanged, $q>]
                         refresh RefreshConnectionIdDeadlineFields {
                             mut connection_id_timer: <$row as $crate::v1::LogicalPathSlots>::connection_id_timer,
                             mut parent.timers: ::nitori_driver_timer::TimerTable<
@@ -393,7 +393,9 @@ macro_rules! __v1_connection_root_view {
                 lifecycle started [StartLogicalPath] [StartLogicalPathLoan]
                     on [$crate::kind::LogicalPath<$choices, $parts>] from_scoped {
                         [$crate::v1::operations::StartAckTimer<$choices>] with [StartAckTimerInputs]
-                        [$crate::v1::operations::RefreshConnectionIdTimer<$choices>] with [ConnectionIdDeadlineFields]
+                        [$crate::v1::operations::RefreshConnectionIdTimer<$choices,
+                            ::nitori_driver::react::NodeStarted<$crate::kind::LogicalPath<$choices, $parts>>, $q,
+                        >] with [ConnectionIdDeadlineFields]
                     }
             ]
         }
@@ -440,21 +442,24 @@ macro_rules! __v1_bind_enqueue_initial_path {
 /// Names of operations declared by the v1 driver part.
 #[doc(hidden)]
 pub mod operations {
-    pub use crate::role::driver::UpdateLinkPathExpiry;
+    pub use crate::role::driver::{
+        __nitori_Reaction_UpdateLinkPathExpiry, LinkPathExpiry, UpdateLinkPathExpiry,
+    };
     pub use crate::v1::amplification::driver::{CreditPtoPlans, RefreshCreditPto};
     pub use crate::v1::connection_ids::reset_token_driver::{
-        AddLinkPathToConnectionIds, LinkPathConnectionIdFields, LinkPathConnectionIdInputs,
-        LinkPathConnectionIdsPlan, remove_link_path,
+        __nitori_Reaction_AddLinkPathToConnectionIds, AddLinkPathToConnectionIds,
     };
     pub use crate::v1::connection_ids::{
         driver::ConfigurePreferredAddress,
         timer::{
-            ConnectionIdDeadlinesChanged, ConnectionIdTimerPhases, ConnectionIdTimerPlan,
-            RefreshConnectionIdTimer, expire_connection_ids,
+            __nitori_Reaction_RefreshConnectionIdTimer, ConnectionIdDeadlinesChanged,
+            RefreshConnectionIdTimer,
         },
     };
     pub use crate::v1::idle::driver::__nitori_Reaction_RefreshIdleTimeout;
-    pub use crate::v1::input::driver::{WakeValidation, count_closing_arrival};
+    pub use crate::v1::input::driver::{
+        __nitori_Reaction_WakeHeldInputs, WakeValidation, count_closing_arrival,
+    };
     pub use crate::v1::keys::driver::DiscardHandshake;
     pub use crate::v1::keys::timer::{
         __nitori_Reaction_UpdateKeyRetirement, OneRttGenerationChanged, UpdateKeyRetirement,
@@ -468,8 +473,9 @@ pub mod operations {
     pub use crate::v1::preferred_address::driver::AwaitPreferredAddressValidation;
     pub use crate::v1::recovery::feedback_driver::ReturnEarlyFrameLosses;
     pub use crate::v1::send_planning::core_driver::{
-        __nitori_Reaction_WakeLinkPlanner, PlannerFields, RefreshSendStrategy,
-        WakeLinkEntryPlanners, WakeLinkPlanner, WakeLinkPlanners,
+        __nitori_Reaction_RefreshSendStrategy, __nitori_Reaction_StartSendStrategy,
+        __nitori_Reaction_WakeLinkPlanner, __nitori_Reaction_WakeLinkPlanners, RefreshSendStrategy,
+        StartSendStrategy, WakeLinkEntryPlanners, WakeLinkPlanner, WakeLinkPlanners,
     };
     pub use crate::v1::send_planning::link_path_driver::{
         ObserveDescendantContents, SendIntentsUnfulfilled, UpdatePlannerRole,
@@ -483,10 +489,10 @@ pub mod operations {
         },
         events::driver::ReportCloseReason,
         preferred_address::driver::{
-            LearnPreferredAddressId, PreferredAddressLearning, PreferredAddressLearningPhases,
-            PreferredAddressWake, WakePreferredAddressMigration,
+            __nitori_Reaction_WakePreferredAddressMigration, LearnPreferredAddressId,
+            PreferredAddressLearning, PreferredAddressLearningPhases,
+            WakePreferredAddressMigration,
         },
-        send_planning::core_driver::{RefreshStrategyLoan, RefreshStrategyNeeds},
     };
     pub use crate::v1::{
         connection_ids::{reset_token_driver::PathResetSignal, timer::ConnectionIdTimer},

@@ -114,13 +114,13 @@ where
 
 type SpaceRetirementTypes<T, P, Q> = fn() -> (T, P, Q);
 
-/// Retire a space on every logical path when its keys are fully discarded.
-#[doc(hidden)]
-pub struct RetireDiscardedSpace<T, P, Q>(PhantomData<SpaceRetirementTypes<T, P, Q>>);
-
 macro_rules! retire_discarded_space {
-    ($level:ty, $space:ident) => {
-        impl<T, P, Q> Reaction<KeysDiscarded<$level>> for RetireDiscardedSpace<T, P, Q>
+    ($reaction:ident, $level:ty, $space:ident) => {
+        /// Retire the packet number space on every logical path when its keys are fully discarded.
+        #[doc(hidden)]
+        pub struct $reaction<T, P, Q>(PhantomData<SpaceRetirementTypes<T, P, Q>>);
+
+        impl<T, P, Q> Reaction<KeysDiscarded<$level>> for $reaction<T, P, Q>
         where
             T: Choices,
             P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -138,8 +138,8 @@ macro_rules! retire_discarded_space {
     };
 }
 
-retire_discarded_space!(Initial, Initial);
-retire_discarded_space!(Handshake, Handshake);
+retire_discarded_space!(RetireDiscardedInitialSpace, Initial, Initial);
+retire_discarded_space!(RetireDiscardedHandshakeSpace, Handshake, Handshake);
 
 /// The fields cleared together when a packet number space retires.
 #[doc(hidden)]

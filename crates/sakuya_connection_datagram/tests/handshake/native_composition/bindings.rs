@@ -23,10 +23,7 @@ macro_rules! bind_native_datagram {
             $driver,
             $choices,
             $parts,
-            V1Row<Path>,
-            ConnectionIdTimerOperation,
-            FireDestinationConnectionIdsChanged,
-            FireLocalConnectionIdsChanged
+            ConnectionIdTimerOperation
         );
         sakuya_connection::__v1_bind_feedback_operations!(
             $driver,
@@ -149,15 +146,12 @@ macro_rules! bind_native_datagram {
             $choices,
             $parts,
             StreamSetOperation,
-            FireEstablishedSendIntentsChanged,
         );
         sakuya_connection::__v1_bind_ack_timer!(
             AckObligationsOperation,
             $driver,
             $choices,
-            $parts,
-            V1Row<Path>,
-            FireAckPendingChanged
+            $parts
         );
         sakuya_connection::__v1_bind_path_validation!(
             $driver,
@@ -183,12 +177,11 @@ macro_rules! bind_native_datagram {
             $driver,
             $choices,
             $parts,
-            server_zero_rtt,
-            FireZeroRttKeysDiscarded
+            server_zero_rtt
         );
         sakuya_connection::__v1_bind_seal_close!($driver, $choices, $parts);
         sakuya_connection::__v1_bind_root_crypto_contents!($driver, $choices, $parts);
-        sakuya_connection::__v1_bind_connection_id_receive_operations!($choices, $parts);
+        sakuya_connection::__v1_bind_connection_id_receive_operations!($driver, $choices, $parts);
         sakuya_connection::__v1_bind_link_connection_id_operations!($driver, $choices, $parts);
         sakuya_connection::__v1_bind_connection_components!(
             $driver, $choices, $parts;
@@ -221,6 +214,6 @@ macro_rules! bind_native_datagram {
             );
         }
         bind_datagram_ack_losses!($driver, $choices, $parts, $v1_row);
-        datagram::__datagram_bind_queue_operations!($driver, $choices, $parts, FireSendIntentsChanged);
+        datagram::__datagram_bind_queue_operations!($driver, $choices, $parts);
     };
 }

@@ -154,8 +154,8 @@ macro_rules! __v1_handover_fields {
                     Under<HandshakeConfirmation, Ref<LinkClone<Transport>>>,
                 ],
                 List![
-                    Ref<InitialKeys<Crypto>>, Ref<HandshakeKeys<Crypto>>,
-                    Ref<OwnZeroRttKeysOf<Choices>>, Ref<OneRttKeys<Crypto, InstantOf<Choices>>>,
+                    Ref<InitialKeys<<Choices as StateMakerChoices>::Crypto>>, Ref<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>,
+                    Ref<OwnZeroRttKeysOf<Choices>>, Ref<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
                 ],
                 Clock<ClockOf<Q>>,
                 Mut<DatagramAcceptance>,

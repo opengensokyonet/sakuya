@@ -248,13 +248,15 @@ macro_rules! __v1_bind_handshake_phases {
                 with_completion => HandshakeCompletionInputs[skip]:
                     $crate::v1::advancing::phases::HandshakeCompletionFields<'_, $choices, $parts> => [$crate::v1::advancing::phases::HandshakeCompletionFields] { exporter, handle },
             }
-            $crate::__v1_bind_handshake_phases! { @reactions
-                notify_crypto_output => FireCryptoOutputChanged,
-                notify_peer_parameters => FirePeerTransportParametersKnown,
+            $crate::__v1_bind_handshake_phases! { @fire
                 notify_handshake_keys => FireHandshakeKeysInstalled,
                 notify_early_keys => FireZeroRttKeysInstalled,
                 notify_application_keys => FireOneRttKeysInstalled,
                 notify_early_keys_discarded => FireZeroRttKeysDiscarded,
+            }
+            $crate::__v1_bind_handshake_phases! { @reactions
+                notify_crypto_output => FireCryptoOutputChanged,
+                notify_peer_parameters => FirePeerTransportParametersKnown,
                 notify_send_keys => FireSendKeysChanged,
                 notify_early_rejected => FireZeroRttRejected,
                 notify_confirmed => FireHandshakeConfirmed,
@@ -308,6 +310,11 @@ macro_rules! __v1_bind_handshake_phases {
     (@lend $loan:ident, $plan:ident; $consume:expr) => {
         $loan.lend::<$plan, _>($consume)
     };
+    (@fire $($method:ident => $plan:ty),+ $(,)?) => {$(
+        fn $method(&mut self) {
+            self.lend::<$plan, _>(|mut firing| firing.fire(()));
+        }
+    )+};
     (@reactions $($method:ident => $plan:ty),+ $(,)?) => {$(
         fn $method(&mut self) {
             self.lend::<$plan, _>(|mut firing| firing.fire(()))

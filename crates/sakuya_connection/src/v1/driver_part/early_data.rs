@@ -22,7 +22,7 @@ macro_rules! __v1_early_data_reactions {
                 reaction [FireRemoveRejectedEarlyData] [RemoveRejectedEarlyDataFiring]
                     point [$crate::v1::recovery::projection::RemoveRejectedEarlyData]
                     on [$crate::kind::Recovery<$choices, $parts>] from_scoped {
-                        [$crate::v1::recovery::projection::RemoveRecoverySpace<
+                        [$crate::v1::recovery::projection::RemoveRejectedRecoveryPackets<
                             $choices, $parts,
                             $crate::v1::recovery::SentStateOf<$choices, $parts>,
                             $crate::v1::recovery::LossStateOf<$choices, $parts>,

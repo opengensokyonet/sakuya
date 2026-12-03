@@ -223,8 +223,14 @@ pub struct TimedLosses<'a, I> {
     pub(in crate::v1) batches: &'a [(PacketNumberSpaceKind, DeclaredBatch<I>)],
 }
 
-/// The synchronous changes made at a recovery's timeout.
-pub struct RecoverTimedOutPath<T, P, S, Ls, Q> {
+/// Declares losses and refreshes recovery after its loss timer expires.
+pub struct RecoverAfterLossExpiry<T, P, S, Ls, Q> {
+    choices: PhantomData<TimerComposition<T, P, Q>>,
+    packet_states: PhantomData<fn() -> (S, Ls)>,
+}
+
+/// Applies probe expiry and any due losses to a recovery.
+pub struct RecoverAfterProbeExpiry<T, P, S, Ls, Q> {
     choices: PhantomData<TimerComposition<T, P, Q>>,
     packet_states: PhantomData<fn() -> (S, Ls)>,
 }
@@ -278,7 +284,8 @@ where
     fn pmtu_concluded(&mut self);
 }
 
-impl<T, P, S, Ls, Q> Reaction<LossTimeExpired<InstantOf<T>>> for RecoverTimedOutPath<T, P, S, Ls, Q>
+impl<T, P, S, Ls, Q> Reaction<LossTimeExpired<InstantOf<T>>>
+    for RecoverAfterLossExpiry<T, P, S, Ls, Q>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
@@ -305,7 +312,7 @@ where
 }
 
 impl<T, P, S, Ls, Q> Reaction<ProbeTimeoutExpired<InstantOf<T>>>
-    for RecoverTimedOutPath<T, P, S, Ls, Q>
+    for RecoverAfterProbeExpiry<T, P, S, Ls, Q>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,

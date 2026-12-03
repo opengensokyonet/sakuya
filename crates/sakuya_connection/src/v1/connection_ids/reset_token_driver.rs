@@ -4,28 +4,29 @@ use core::marker::PhantomData;
 use std::sync::Arc;
 
 use nitori_driver::{
-    call::Composition,
     component::{ArgsOf, Build, Component, EndCause, PartList},
-    driver::{ScopedNeed, ScopedOperation},
     id::Numbered,
-    need::{OwnKey, Pos, Ref, View},
+    need::{At, Fire, Mut, OwnKey, Pos, Ref, SequentialNeeds, View},
     react::{NodeStarted, Reaction},
 };
-use nitori_hetero::list::List0;
+use nitori_hetero::{List, list::List0, list_pat};
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
     connection_id::{DestinationConnectionIdStrategy, reset_token::ResetTokenRegistry},
     kind,
-    part::{DriverComposition, DriverPart},
+    part::DriverPart,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
-    v1::{Choices, DriverConnectionArgs, Part, stateless_reset::StatelessResetSignal},
+    v1::{
+        Choices, DriverConnectionArgs, Part, component_events::DestinationConnectionIdsChanged,
+        spaces::driver::PacketNumbers, stateless_reset::StatelessResetSignal,
+    },
 };
 
 use super::{
     ConnectionIdsOf, ConnectionResetTokenRegistry, LinkPathResetTokenRegistrar,
-    ResetTokenRegistrarOf,
+    ResetTokenRegistrarOf, timer::ConnectionIdDeadlinesChanged,
 };
 
 mod number {
@@ -137,206 +138,101 @@ impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
-    L: PartList<L> + DriverComposition<Composition: Composition>,
+    L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-    LinkPathConnectionIdsPlan<T, P>: ScopedOperation<L::Composition, kind::LinkPath<T, P>>,
-    for<'a> <LinkPathConnectionIdsPlan<T, P> as ScopedOperation<L::Composition, kind::LinkPath<T, P>>>::View<'a>:
-        LinkPathConnectionIdInputs,
 {
-    type Needs = ScopedNeed<L::Composition, kind::LinkPath<T, P>, LinkPathConnectionIdsPlan<T, P>>;
+    type Needs = SequentialNeeds<
+        List![
+            List![Mut<ConnectionIdsOf<T>>, OwnKey<LinkIdOf<T>>],
+            At<PacketNumbers, Fire<ConnectionIdDeadlinesChanged>>,
+            At<PacketNumbers, Fire<DestinationConnectionIdsChanged>>,
+        ],
+    >;
 
-    fn end<I: Pos>(mut phases: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
-        let changed = phases.remove_link_path();
-        phases.destination_changed(changed);
+    fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+        let (changed, steps) = steps.next(|list_pat![ids, link]| {
+            DestinationConnectionIdStrategy::<
+                LinkIdOf<T>,
+                InstantOf<T>,
+                ResetTokenRegistrarOf<T>,
+            >::on_link_path_ended(&mut ids.destination, &link)
+        });
+        let (_, steps) = steps.next(|mut firing| firing.fire(()));
+        if changed {
+            steps.next(|mut firing| firing.fire(()));
+        }
     }
-}
-
-/// Remove the ending link from the destination ID strategy.
-#[doc(hidden)]
-pub fn remove_link_path<T: Choices>(ids: &mut ConnectionIdsOf<T>, link: &LinkIdOf<T>) -> bool {
-    DestinationConnectionIdStrategy::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>::on_link_path_ended(
-        &mut ids.destination, link,
-    )
-}
-
-/// The connection-ID scopes selected for a link path by its composition.
-#[doc(hidden)]
-pub struct LinkPathConnectionIdsPlan<T, P>(PhantomData<fn() -> (T, P)>);
-
-/// The connection IDs and reset-token registrar used during link-path startup.
-#[doc(hidden)]
-pub struct LinkPathConnectionIdFields<'a, T: Choices> {
-    /// The registrar holds the observation from the peer's first packet.
-    pub registrar: &'a LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
-    /// The parent logical path's destination ID strategy.
-    pub ids: &'a mut ConnectionIdsOf<T>,
-    /// The selected link's key within the path.
-    pub link: LinkIdOf<T>,
-}
-
-impl<T: Choices> LinkPathConnectionIdFields<'_, T> {
-    /// Add the selected link path, returning whether the destination queries changed.
-    pub fn add(self) -> bool {
-        DestinationConnectionIdStrategy::<
-            LinkIdOf<T>,
-            InstantOf<T>,
-            ResetTokenRegistrarOf<T>,
-        >::on_link_path_added(
-            &mut self.ids.destination,
-            &self.link,
-            self.registrar.peer_switched_local_id,
-        )
-    }
-}
-
-/// Operations the connection ID strategy performs when a link path is added.
-#[doc(hidden)]
-pub trait LinkPathConnectionIdInputs {
-    /// Add the path and publish the resulting strategy notices.
-    fn add_link_path(&mut self);
-    fn remove_link_path(&mut self) -> bool;
-    fn destination_changed(&mut self, changed: bool);
 }
 
 /// Add the link to its parent's destination strategy and publish its notices.
 #[doc(hidden)]
-#[allow(clippy::type_complexity)]
-pub struct AddLinkPathToConnectionIds<T, P, Q>(PhantomData<fn() -> (T, P, Q)>);
+pub struct AddLinkPathToConnectionIds<T, P>(PhantomData<fn() -> (T, P)>);
 
-impl<T, P, Q> Reaction<NodeStarted<kind::LinkPath<T, P>>> for AddLinkPathToConnectionIds<T, P, Q>
+#[nitori_driver::export_needs(export)]
+impl<T, P> Reaction<NodeStarted<kind::LinkPath<T, P>>> for AddLinkPathToConnectionIds<T, P>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
-    Q: Composition,
-    LinkPathConnectionIdsPlan<T, P>: ScopedOperation<Q, kind::LinkPath<T, P>>,
-    for<'a> <LinkPathConnectionIdsPlan<T, P> as ScopedOperation<Q, kind::LinkPath<T, P>>>::View<'a>:
-        LinkPathConnectionIdInputs,
 {
-    type Needs = ScopedNeed<Q, kind::LinkPath<T, P>, LinkPathConnectionIdsPlan<T, P>>;
+    type Needs = SequentialNeeds<
+        List![
+            List![
+                Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>,
+                Mut<ConnectionIdsOf<T>>,
+                OwnKey<LinkIdOf<T>>,
+            ],
+            At<PacketNumbers, Fire<ConnectionIdDeadlinesChanged>>,
+            At<PacketNumbers, Fire<DestinationConnectionIdsChanged>>,
+        ],
+    >;
 
-    fn run<I: Pos>(mut needs: View<'_, Self::Needs, I>, _: ()) {
-        needs.add_link_path();
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
+        let (changed, steps) = steps.next(|list_pat![registrar, ids, link]| {
+            DestinationConnectionIdStrategy::<
+                LinkIdOf<T>,
+                InstantOf<T>,
+                ResetTokenRegistrarOf<T>,
+            >::on_link_path_added(
+                &mut ids.destination, &link, registrar.peer_switched_local_id,
+            )
+        });
+        let (_, steps) = steps.next(|mut firing| firing.fire(()));
+        if changed {
+            steps.next(|mut firing| firing.fire(()));
+        }
     }
 }
 
-/// Declares the link-registration phase and the parent path notices it publishes.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_link_connection_id_operations {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty)
-    ) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped [LinkPathConnectionIds] [LinkPathConnectionIdsLoan<'a>]
-                    on [$crate::kind::LinkPath<$choices, $parts>] {
-                    phases { fields => [AddLinkConnectionIdFields], remove => [RemoveLinkConnectionIdFields], notices => [LinkPathConnectionIdNotices] }
-                }
-            ]
-        }
-    };
-}
-
-/// Binds the link-path registration plan to the notices for its parent address.
+/// Binds the link's two CID updates and the notices on its logical path.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_link_connection_id_operations {
     ($q:ty, $choices:ty, $parts:ty) => {
-        struct LinkPathConnectionIdNotices;
-
-        impl ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LinkPath<$choices, $parts>>
-            for LinkPathConnectionIdNotices
-        {
-            type View<'a> = ConnectionIdNoticesLoan<'a>;
-
-            fn lend<R>(
-                root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$q>,
-                    $crate::kind::LinkPath<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(Self::View<'a>) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::{
-                    driver::{ScopedOperation, child_key_step},
-                    structure::KeyAddress,
-                };
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                let parent = child_key_step::<Root, Path, _>(at.route())?;
-                let parent = KeyAddress::<Root, Root>::child::<Path, _>(parent.key.clone());
-                <ConnectionIdNotices as ScopedOperation<$q, Path>>::lend(root, &parent, context, f)
-            }
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            reactions [V1Owner: [Path: [
+                $crate::v1::operations::ConnectionIdDeadlinesChanged =>
+                    $crate::v1::operations::RefreshConnectionIdTimer<
+                        Choices, $crate::v1::operations::ConnectionIdDeadlinesChanged, Q,
+                    >,
+                $crate::v1::component_events::DestinationConnectionIdsChanged =>
+                    $crate::v1::operations::WakeLinkPlanners<
+                        Choices, Protocol, $crate::v1::component_events::DestinationConnectionIdsChanged, PacketNumbers,
+                    >,
+            ]]];
+            AddLinkPathConnectionIds on Link: [SequentialNeeds<List![
+                List![
+                    Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<Choices>>>,
+                    Mut<ConnectionIdsOf<Choices>>,
+                    OwnKey<LinkIdOf<Choices>>,
+                ],
+                At<PacketNumbers, Fire<$crate::v1::operations::ConnectionIdDeadlinesChanged>>,
+                At<PacketNumbers, Fire<$crate::v1::component_events::DestinationConnectionIdsChanged>>,
+            ]>];
+            LinkPathResetTokenRegistrarOperation on Link: [SequentialNeeds<List![
+                List![Mut<ConnectionIdsOf<Choices>>, OwnKey<LinkIdOf<Choices>>],
+                At<PacketNumbers, Fire<$crate::v1::operations::ConnectionIdDeadlinesChanged>>,
+                At<PacketNumbers, Fire<$crate::v1::component_events::DestinationConnectionIdsChanged>>,
+            ]>];
         }
-
-        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::LinkPath<$choices, $parts>>
-            for LinkPathConnectionIdNotices
-        {
-            const DEPTH: usize = 1 + <ConnectionIdNotices as ::nitori_driver::driver::PlanDepth<
-                $q,
-                $crate::kind::LogicalPath<$choices, $parts>,
-            >>::DEPTH;
-        }
-
-        impl $crate::v1::operations::LinkPathConnectionIdInputs for LinkPathConnectionIdsLoan<'_> {
-            fn add_link_path(&mut self) {
-                let changed = self.fields(
-                    |::nitori_driver::nitori_hetero::list_pat![registrar, ids, link]| {
-                        $crate::v1::operations::LinkPathConnectionIdFields::<$choices> {
-                            registrar,
-                            ids,
-                            link,
-                        }
-                        .add()
-                    },
-                );
-                self.destination_changed(changed);
-            }
-
-            fn remove_link_path(&mut self) -> bool {
-                self.remove(|::nitori_driver::nitori_hetero::list_pat![ids, link]| {
-                    $crate::v1::operations::remove_link_path::<$choices>(ids, &link)
-                })
-            }
-
-            fn destination_changed(&mut self, changed: bool) {
-                self.notices(|mut notices| notices.destination_changed(changed));
-            }
-        }
-
-        impl ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LinkPath<$choices, $parts>>
-            for $crate::v1::operations::LinkPathConnectionIdsPlan<$choices, $parts>
-        {
-            type View<'a> = LinkPathConnectionIdsLoan<'a>;
-
-            fn lend<R>(
-                root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$q>,
-                    $crate::kind::LinkPath<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(Self::View<'a>) -> R,
-            ) -> Option<R> {
-                <LinkPathConnectionIds as ::nitori_driver::driver::ScopedOperation<
-                    $q,
-                    $crate::kind::LinkPath<$choices, $parts>,
-                >>::lend(root, at, context, f)
-            }
-        }
-
-        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::LinkPath<$choices, $parts>>
-            for $crate::v1::operations::LinkPathConnectionIdsPlan<$choices, $parts>
-        {
-            const DEPTH: usize = <LinkPathConnectionIds as ::nitori_driver::driver::PlanDepth<
-                $q,
-                $crate::kind::LinkPath<$choices, $parts>,
-            >>::DEPTH;
-        }
-
-        type LinkPathResetTokenRegistrarOperation =
-            $crate::v1::operations::LinkPathConnectionIdsPlan<$choices, $parts>;
     };
 }

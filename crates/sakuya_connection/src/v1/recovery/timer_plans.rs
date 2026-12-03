@@ -6,9 +6,13 @@
 macro_rules! __v1_recovery_timers {
     (reactions [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty)) => {
         $($callback)+! { $($state)* => [
-            [$crate::v1::recovery::projection::RefreshProbeTimeout<$choices, $parts>] with [StartProbeTimer]
-            [$crate::v1::recovery::projection::StartPmtuTimer<$choices, $parts>] with [StartPmtuDeadline]
-            [$crate::v1::recovery::projection::RefreshCongestionTimer<$choices, $parts>] with [StartPacingDeadline]
+            [$crate::v1::recovery::projection::StartProbeTimeout<$choices, $parts>] with [StartProbeTimer]
+            [$crate::v1::recovery::projection::StartPmtuTimer<
+                $choices, $parts, ::nitori_driver::react::NodeStarted<$crate::kind::Recovery<$choices, $parts>>,
+            >] with [StartPmtuDeadline]
+            [$crate::v1::recovery::projection::RefreshCongestionTimer<
+                $choices, $parts, ::nitori_driver::react::NodeStarted<$crate::kind::Recovery<$choices, $parts>>,
+            >] with [StartPacingDeadline]
         ] }
     };
     (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty $(, [$($extra:ident)::+]($($args:tt)*))*)) => {
@@ -34,7 +38,7 @@ macro_rules! __v1_bind_recovery_timers {
                 WakerOf<ProbeTimeout<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
                 Ref<RecoveryLossDetection<Choices, Protocol>>, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
                 Ref<RecoveryThresholds>, Ref<HandshakeConfirmation>, Ref<PacketNumbers>,
-                Ref<HandshakeKeys<Crypto>>, Ref<LinkPathRole<InstantOf<Choices>>>,
+                Ref<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>, Ref<LinkPathRole<InstantOf<Choices>>>,
                 At<LinkClone<Transport>, List![Ref<AntiAmplification>, Ref<LinkFacts>]>,
                 Ref<RecoveryPeerLimits>,
             ]];
@@ -75,7 +79,7 @@ macro_rules! __v1_bind_recovery_timers {
 
             $crate::__v1_bind_recovery_timers! {
                 @adapt $q, $choices, $parts;
-                StartProbeTimer, ProbeDeadlineInputs, RefreshProbeTimeout;
+                StartProbeTimer, ProbeDeadlineInputs, [$crate::v1::recovery::projection::StartProbeTimeout<$choices, $parts>];
                 list_pat![
                     timeout, timers, waker, clock, detection, rtt, thresholds, confirmation,
                     numbers, keys, role, list_pat![credit, facts], peer
@@ -89,12 +93,16 @@ macro_rules! __v1_bind_recovery_timers {
             }
             $crate::__v1_bind_recovery_timers! {
                 @adapt $q, $choices, $parts;
-                StartPmtuDeadline, PmtuDeadlineInputs, StartPmtuTimer;
+                StartPmtuDeadline, PmtuDeadlineInputs, [$crate::v1::recovery::projection::StartPmtuTimer<
+                    $choices, $parts, ::nitori_driver::react::NodeStarted<$crate::kind::Recovery<$choices, $parts>>,
+                >];
                 list_pat![pmtu, timers, waker] => list![pmtu, list![timers, waker]]
             }
             $crate::__v1_bind_recovery_timers! {
                 @adapt $q, $choices, $parts;
-                StartPacingDeadline, PacingDeadlineInputs, RefreshCongestionTimer;
+                StartPacingDeadline, PacingDeadlineInputs, [$crate::v1::recovery::projection::RefreshCongestionTimer<
+                    $choices, $parts, ::nitori_driver::react::NodeStarted<$crate::kind::Recovery<$choices, $parts>>,
+                >];
                 list_pat![timer, timers, waker, factory, congestion, clock] =>
                     list![timer, list![timers, waker, factory, congestion, clock]]
             }
@@ -104,7 +112,7 @@ macro_rules! __v1_bind_recovery_timers {
         struct StartPmtuDeadline;
         struct StartPacingDeadline;
     };
-    (@adapt $q:ty, $choices:ty, $parts:ty; $plan:ty, $fields:ty, $reaction:ident;
+    (@adapt $q:ty, $choices:ty, $parts:ty; $plan:ty, $fields:ty, [$reaction:ty];
         $columns:pat => $inputs:expr
     ) => {
         impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::Recovery<$choices, $parts>> for $plan {
@@ -113,7 +121,7 @@ macro_rules! __v1_bind_recovery_timers {
 
         impl ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::Recovery<$choices, $parts>> for $plan {
             type View<'a> = ::nitori_driver::need::View<'a,
-                <$crate::v1::recovery::projection::$reaction<$choices, $parts> as
+                <$reaction as
                     ::nitori_driver::react::Reaction<
                         ::nitori_driver::react::NodeStarted<$crate::kind::Recovery<$choices, $parts>>,
                     >>::Needs,

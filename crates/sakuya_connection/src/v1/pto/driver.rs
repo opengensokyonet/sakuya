@@ -219,7 +219,10 @@ impl ReactionPoint for ProbeTimeoutInputsChanged {
     type Payload<'a> = RecoveryPeerLimits;
 }
 
-/// Recompute the probe timeout when recovery starts or its deadline inputs change.
+/// Arm a new recovery's probe timeout using the connection's current peer limits.
+pub struct StartProbeTimeout<T, P>(PhantomData<fn() -> (T, P)>);
+
+/// Recompute the probe timeout after its inputs change.
 pub struct RefreshProbeTimeout<T, P>(PhantomData<fn() -> (T, P)>);
 
 /// The connection timer table, this recovery's timer waker, and the driver clock.
@@ -246,7 +249,7 @@ pub type DeadlineReads<T, P> = ::nitori_driver::nitori_hetero::List![
 /// The timer and recovery fields used to recompute the probe deadline.
 pub type RefreshNeeds<T, P> = ::nitori_driver::nitori_hetero::List![Mut<ProbeTimeout<InstantOf<T>>>, TimerNeeds<T>, DeadlineReads<T, P>];
 
-impl<T, P> Reaction<NodeStarted<kind::Recovery<T, P>>> for RefreshProbeTimeout<T, P>
+impl<T, P> Reaction<NodeStarted<kind::Recovery<T, P>>> for StartProbeTimeout<T, P>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,

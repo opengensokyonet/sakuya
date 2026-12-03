@@ -114,7 +114,7 @@ macro_rules! __v1_bind_path_validation_frames {
             PathResponseCredit on Path: [Under<HandshakeConfirmation, List![
                 Mut<AntiAmplification>, Mut<LinkFacts>,
             ]>];
-            ConcludedPathInput on Link: [Mut<LogicalPathInput<Transport, Receiver>>];
+            ConcludedPathInput on Link: [Mut<LogicalPathInput<<Choices as ConnectionChoices>::Link, <Choices as MakerChoices>::Receiver>>];
         }
 
         /// The phase selected for PATH_CHALLENGE and PATH_RESPONSE.

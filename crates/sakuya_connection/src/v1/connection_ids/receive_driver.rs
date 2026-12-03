@@ -125,7 +125,7 @@ macro_rules! __v1_connection_id_receive_operations {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_connection_id_receive_operations {
-    ($choices:ty, $parts:ty) => {
+    ($q:ty, $choices:ty, $parts:ty) => {
         // These phases share the live logical path selected by the receiving call.
         impl ConnectionIdNoticesLoan<'_> {
             fn refresh_deadlines(&mut self) {
@@ -134,7 +134,7 @@ macro_rules! __v1_bind_connection_id_receive_operations {
                         ConnectionIdDeadlinesChanged, RefreshConnectionIdTimer,
                     };
 
-                    <RefreshConnectionIdTimer<$choices> as ::nitori_driver::react::Reaction<
+                    <RefreshConnectionIdTimer<$choices, ConnectionIdDeadlinesChanged, $q> as ::nitori_driver::react::Reaction<
                         ConnectionIdDeadlinesChanged,
                     >>::run::<::nitori_driver::need::EmptyPos>(needs, ());
                 });

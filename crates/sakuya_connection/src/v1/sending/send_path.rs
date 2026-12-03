@@ -390,7 +390,7 @@ macro_rules! __v1_bind_send_work {
             BorrowSendProbePings on Link: [Mut<PendingProbePings>];
             BorrowSendValidation on Link: [Mut<PathValidationOf<Choices>>];
             BorrowInitialDiscard on Link: [List![
-                Mut<InitialKeys<Crypto>>, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                Mut<InitialKeys<<Choices as StateMakerChoices>::Crypto>>, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
                 Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
             ]];
             BorrowSendEvents on Link: [Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>];
@@ -485,7 +485,7 @@ macro_rules! __v1_bind_send_work {
                 let at = KeyAddress::child::<Path, _>(path.key.clone());
                 let result = <ConnectionIdDeadlineFields as ScopedOperation<$q, Path>>::lend(
                     self.root.reborrow(), &at, self.context, |needs| {
-                        <RefreshConnectionIdTimer<$choices> as Reaction<
+                        <RefreshConnectionIdTimer<$choices, ConnectionIdDeadlinesChanged, $q> as Reaction<
                             ConnectionIdDeadlinesChanged,
                         >>::run::<EmptyPos>(needs, ());
                     },

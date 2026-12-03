@@ -243,10 +243,12 @@ macro_rules! bind_datagram_dispatch {
         >;
         bind_datagram_dispatch!(@feedback $q, $choices, $parts, $order,
             sakuya_connection::feedback::FrameFeedback,
+            v1::feedback::ReturnV1FrameFeedback<$choices, $parts, $q>,
             v1::feedback::V1FeedbackPlan<$choices, $parts>,
             V1FeedbackDispatch, V1FeedbackDispatchLoan, V1FeedbackBranch, DatagramFeedbackBranch);
         bind_datagram_dispatch!(@feedback $q, $choices, $parts, $order,
             v1::feedback::EarlyFrameFeedback,
+            v1::feedback::ReturnV1EarlyFrameFeedback<$choices, $parts, $q>,
             v1::feedback::V1EarlyFeedbackPlan<$choices, $parts>,
             V1EarlyFeedbackDispatch, V1EarlyFeedbackDispatchLoan, V1EarlyFeedbackBranch, DatagramEarlyFeedbackBranch);
 
@@ -267,11 +269,11 @@ macro_rules! bind_datagram_dispatch {
             fn run(_: &mut V1EarlyFeedbackDispatchLoan<'_>, _: DatagramFeedback<'_>, _: FeedbackArgs) {}
         }
     };
-    (@feedback $q:ty, $choices:ty, $parts:ty, $order:ident, $family:ty,
+    (@feedback $q:ty, $choices:ty, $parts:ty, $order:ident, $family:ty, $expected:ty,
         $sources:ty, $plan:ident, $loan:ident, $v1:ident, $datagram:ident
     ) => {
         sakuya_connection::__v1_bind_core_feedback_branch!(
-            $q, $choices, $parts; $family, $sources, $plan, $loan, $v1
+            $q, $choices, $parts; $family, $expected, $sources, $plan, $loan, $v1
         );
         impl v1::recovery::FeedbackPlans<$family, $choices, $parts> for $q {
             type Needs = nitori_driver::driver::ScopedNeed<$q, Path, $plan>;

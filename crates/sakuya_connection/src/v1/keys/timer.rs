@@ -126,63 +126,32 @@ macro_rules! __v1_bind_key_timer {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
             pub $plan on Root: [SequentialNeeds<List![
                 List![
-                    Mut<OneRttKeys<Crypto, InstantOf<Choices>>>,
+                    Mut<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
                     Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-                    WakerOf<OneRttKeys<Crypto, InstantOf<Choices>>>, Clock<ClockOf<Q>>,
+                    WakerOf<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>, Clock<ClockOf<Q>>,
                 ],
                 Fire<$crate::v1::keys::PreviousKeyDiscarded<InstantOf<Choices>>>,
             ]>];
         }
     };
-    ($plan:ident, $q:ty, $choices:ty, $parts:ty, server_zero_rtt, $runner:ty) => {
+    ($plan:ident, $q:ty, $choices:ty, $parts:ty, server_zero_rtt $(,)?) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            ServerEarlyKeyTimerInputs on Root: [List![
-                Mut<OwnZeroRttKeysOf<Choices>>,
-                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-                WakerOf<OwnZeroRttKeysOf<Choices>>, Clock<ClockOf<Q>>,
-            ]];
-        }
-        #[doc(hidden)]
-        pub type $plan = $crate::v1::keys::ZeroRttRetirementPlan<$choices, $parts>;
-        $crate::__v1_bind_loan_scope! {
-            @plan $q, $crate::kind::Connection<$choices, $parts>, $crate::kind::Connection<$choices, $parts>;
-            $plan, pub ServerEarlyKeyTimerLoan;
-            depth [0]
-        }
-        impl $crate::v1::keys::ZeroRttRetirementPhases<$choices> for ServerEarlyKeyTimerLoan<'_> {
-            fn retire(&mut self) -> Option<$crate::clock::InstantOf<$choices>> {
-                use ::nitori_driver::driver::{ScopedOperation, expect_live_plan};
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                let result = <ServerEarlyKeyTimerInputs as ScopedOperation<$q, Root>>::lend(
-                    self.root.reborrow(), &self.at, self.context,
-                    $crate::v1::keys::retire_zero_rtt::<$choices>,
-                );
-                expect_live_plan::<Root, ServerEarlyKeyTimerInputs, _>(result, "0-RTT retirement")
-            }
-
-            fn notify_retired(&mut self, at: $crate::clock::InstantOf<$choices>) {
-                use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::list_pat};
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                let report = <HandshakeEvents as ScopedOperation<$q, Root>>::lend(
-                    self.root.reborrow(), &self.at, self.context, |list_pat![events, _]| {
-                        $crate::v1::keys::report_zero_rtt_discarded::<$choices, $parts>(events, at);
-                    },
-                );
-                expect_live_plan::<Root, HandshakeEvents, _>(report, "0-RTT retirement report");
-                <$runner as ScopedOperation<$q, Root>>::lend(
-                    self.root.reborrow(), &self.at, self.context, |mut firing| firing.fire(()),
-                ).flatten().expect("the root must lend its retired-key reaction");
-            }
-
-            fn clear(&mut self) {
-                use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::list_pat};
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                let result = <ServerEarlyKeyTimerInputs as ScopedOperation<$q, Root>>::lend(
-                    self.root.reborrow(), &self.at, self.context,
-                    |list_pat![_, timers, waker, _]| { timers.clear(&waker); },
-                );
-                expect_live_plan::<Root, ServerEarlyKeyTimerInputs, _>(result, "0-RTT timer end");
-            }
+            reactions [V1Owner: [Root: [
+                $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::ZeroRtt> =>
+                    $crate::v1::input::driver::WakeHeldInputs<
+                        Choices,
+                        $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::ZeroRtt>,
+                    >,
+            ]]];
+            pub $plan on Root: [SequentialNeeds<List![
+                List![
+                    Mut<OwnZeroRttKeysOf<Choices>>,
+                    Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                    WakerOf<OwnZeroRttKeysOf<Choices>>, Clock<ClockOf<Q>>,
+                ],
+                Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
+                Fire<$crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::ZeroRtt>>,
+            ]>];
         }
     };
 }

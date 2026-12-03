@@ -3,15 +3,15 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    need::{Mut, Need, Pos, View},
-    react::Reaction,
+    need::{Members, Mut, Pos, Under, View},
+    react::{Point, Reaction},
 };
 
-use crate::v1::{
-    Choices, MakerChoices,
-    component_events::{
-        KeysDiscarded, KeysInstalled, PathValidationConcluded,
-        level::{Handshake, Initial, OneRtt, ZeroRtt},
+use crate::{
+    clock::ConnectionChoices,
+    v1::{
+        Choices, MakerChoices, component_events::PathValidationConcluded,
+        confirmation::HandshakeConfirmation,
     },
 };
 
@@ -22,7 +22,7 @@ use super::{DatagramOf, HeldInput, LogicalPathDatagramReceiver, LogicalPathInput
 use super::{ReceivableLevels, first_packet_opens, report_first_flight};
 #[cfg(feature = "test-util")]
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
+    clock::InstantOf,
     v1::{
         EventsOf, OwnZeroRttKeysOf,
         common_choices::CommonSide,
@@ -182,108 +182,50 @@ where
 }
 
 /// Resume logical paths that have input waiting for keys.
-pub struct WakeHeldInputs<T>(PhantomData<fn() -> T>);
+pub struct WakeHeldInputs<T, E>(PhantomData<fn() -> (T, E)>);
 
-/// The input queues of the connection's logical paths, in storage order.
-#[doc(hidden)]
-pub struct WakeHeldInputsNeed<T>(PhantomData<fn() -> T>);
+#[nitori_driver::export_needs(export)]
+impl<T, E> Reaction<E> for WakeHeldInputs<T, E>
+where
+    T: Choices,
+    E: for<'a> Point<Payload<'a> = ()>,
+{
+    type Needs = Under<
+        HandshakeConfirmation,
+        Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver>>,
+    >;
 
-impl<T: Choices> Need for WakeHeldInputsNeed<T> {
-    type View<'a, P: Pos> = Vec<&'a mut PathInput<T>>;
-}
-
-macro_rules! wake_for {
-    ($point:ty) => {
-        impl<T: Choices> Reaction<$point> for WakeHeldInputs<T> {
-            type Needs = WakeHeldInputsNeed<T>;
-
-            fn run<I: Pos>(inputs: View<'_, Self::Needs, I>, _: ()) {
-                for input in inputs {
-                    if let Some(waiting) = input.waiting_for_keys.take() {
-                        waiting.wake();
-                    }
-                }
+    fn run<I: Pos>(mut inputs: View<'_, Self::Needs, I>, _: ()) {
+        for (_, input) in inputs.iter_mut() {
+            if let Some(waiting) = input.waiting_for_keys.take() {
+                waiting.wake();
             }
         }
-    };
+    }
 }
 
-wake_for!(KeysInstalled<Initial>);
-wake_for!(KeysInstalled<Handshake>);
-wake_for!(KeysInstalled<ZeroRtt>);
-wake_for!(KeysInstalled<OneRtt>);
-wake_for!(KeysDiscarded<Initial>);
-wake_for!(KeysDiscarded<Handshake>);
-wake_for!(KeysDiscarded<ZeroRtt>);
-
-/// Registers the wake-up reaction for each key installation and 0-RTT discard.
+/// Bind the key notices whose only subscriber wakes held inputs.
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __v1_wake_held_inputs {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($composition:ty, $choices:ty, $parts:ty)) => {
-        #[doc(hidden)]
-        pub struct WakeHeldInputsPlan;
-
-        $crate::__v1_bind_path_inputs! { $composition, $choices, $parts;
-            WakeHeldInputQueues on Root: [Under<HandshakeConfirmation, Mut<LogicalPathInput<Transport, Receiver>>>];
+macro_rules! __v1_bind_held_input_notices {
+    ($q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_held_input_notices! { @bind $q, $choices, $parts;
+            receive [$crate::v1::component_events::KeysInstalled<$crate::v1::component_events::level::Initial>];
+            [$crate::v1::component_events::KeysInstalled<$crate::v1::component_events::level::Handshake>] => FireHandshakeKeysInstalled,
+            [$crate::v1::component_events::KeysInstalled<$crate::v1::component_events::level::ZeroRtt>] => FireZeroRttKeysInstalled,
+            [$crate::v1::component_events::KeysInstalled<$crate::v1::component_events::level::OneRtt>] => FireOneRttKeysInstalled,
+            [$crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::ZeroRtt>] => FireZeroRttKeysDiscarded,
         }
-
-        const _: () = {
-            use ::nitori_driver::{
-                call::{BindLoan, ContextOf, RootMut},
-                driver::{PlanDepth, ScopedOperation},
-                structure::KeyAddress,
-            };
-            use $crate::v1::input::driver::{PathInput, WakeHeldInputsNeed};
-            type Q = $composition;
-            type Root = $crate::kind::Connection<$choices, $parts>;
-
-            impl PlanDepth<Q, Root> for WakeHeldInputsPlan {
-                const DEPTH: usize = 0;
-            }
-
-            impl BindLoan<Q, Root, WakeHeldInputsNeed<$choices>> for WakeHeldInputsPlan {
-                fn bind<R>(
-                    root: RootMut<'_, Q>,
-                    at: &KeyAddress<Root, Root>,
-                    context: &mut ContextOf<Q>,
-                    f: impl for<'a> FnOnce(Vec<&'a mut PathInput<$choices>>) -> R,
-                ) -> Option<R> {
-                    <WakeHeldInputQueues as ScopedOperation<Q, Root>>::lend(root, at, context, |mut paths| {
-                        f(paths.iter_mut().map(|(_, input)| &mut **input).collect())
-                    })
-                }
-            }
-        };
-
-        $($callback)+! {
-            $($state)* => [
-                reaction [FireInitialKeysInstalled] [InitialKeysInstalledFiring]
-                    point [$crate::v1::component_events::KeysInstalled<$crate::v1::component_events::level::Initial>]
-                    on [$crate::kind::Connection<$choices, $parts>] from_scoped {
-                    [$crate::v1::input::driver::WakeHeldInputs<$choices>] with [WakeHeldInputsPlan]
-                }
-                reaction [FireHandshakeKeysInstalled] [HandshakeKeysInstalledFiring]
-                    point [$crate::v1::component_events::KeysInstalled<$crate::v1::component_events::level::Handshake>]
-                    on [$crate::kind::Connection<$choices, $parts>] from_scoped {
-                    [$crate::v1::input::driver::WakeHeldInputs<$choices>] with [WakeHeldInputsPlan]
-                }
-                reaction [FireZeroRttKeysInstalled] [ZeroRttKeysInstalledFiring]
-                    point [$crate::v1::component_events::KeysInstalled<$crate::v1::component_events::level::ZeroRtt>]
-                    on [$crate::kind::Connection<$choices, $parts>] from_scoped {
-                    [$crate::v1::input::driver::WakeHeldInputs<$choices>] with [WakeHeldInputsPlan]
-                }
-                reaction [FireOneRttKeysInstalled] [OneRttKeysInstalledFiring]
-                    point [$crate::v1::component_events::KeysInstalled<$crate::v1::component_events::level::OneRtt>]
-                    on [$crate::kind::Connection<$choices, $parts>] from_scoped {
-                    [$crate::v1::input::driver::WakeHeldInputs<$choices>] with [WakeHeldInputsPlan]
-                }
-                reaction [FireZeroRttKeysDiscarded] [ZeroRttKeysDiscardedFiring]
-                    point [$crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::ZeroRtt>]
-                    on [$crate::kind::Connection<$choices, $parts>] from_scoped {
-                    [$crate::v1::input::driver::WakeHeldInputs<$choices>] with [WakeHeldInputsPlan]
-                }
-            ]
+    };
+    (@bind $q:ty, $choices:ty, $parts:ty; receive [$($initial:tt)+]; $([$($point:tt)+] => $plan:ident,)*) => {
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            reactions [V1Owner: [Root: [
+                $($initial)+ => $crate::v1::input::driver::WakeHeldInputs<Choices, $($initial)+>,
+                $($($point)+ => $crate::v1::input::driver::WakeHeldInputs<Choices, $($point)+>,)*
+            ]]];
+            WakeHeldInputsPlan on Root: [Under<HandshakeConfirmation, Mut<LogicalPathInput<<Choices as ConnectionChoices>::Link, <Choices as MakerChoices>::Receiver>>>];
+            NotifyReceiveInitialInstalled on Path: [At<HandshakeConfirmation, Fire<$($initial)+>>];
+            $($plan on Root: [Fire<$($point)+>];)*
         }
     };
 }

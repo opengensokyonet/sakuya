@@ -6,7 +6,8 @@ use nitori_driver::{
     capability::{CompositionContributions, ContributionsOf, EachByPart},
     component::{ArgsOf, Build, Component, EndCause, Part as DriverPart, PartList},
     id::Numbered,
-    need::{Mut, Need, Pos, Ref, View},
+    need::{Fire, Mut, Pos, Ref, SequentialNeeds, View},
+    nitori_hetero::{List, list_pat},
 };
 use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsOfParts};
 use sakuya_wire_v1::{
@@ -25,6 +26,7 @@ use crate::{
         StreamSetFamilyOf,
         close::CloseReasonRecord,
         common_choices::CommonSide,
+        component_events::SendIntentsChanged,
         events::{ConnectionEventSink, ConnectionEvents},
         parameters::{LocalTransportParameters, PeerTransportParameters},
         send::SendTypes,
@@ -42,8 +44,6 @@ use super::{
 
 mod end;
 mod loans;
-#[doc(hidden)]
-pub use crate::v1::send_planning::core_driver::WakeLinkPlanners;
 
 pub mod peer_reset_support;
 mod position;
@@ -72,39 +72,13 @@ pub type DriverStreamSetOf<T, P> = DriverStreamSet<
     <P as StreamSetPositions>::Intent,
 >;
 
-/// The stream set's local end loan and the existing Established notification.
-#[doc(hidden)]
-pub trait EndStreamSetPlans<T, P, S>
-where
-    T: Choices,
-    P: ConnectionErrorsOf,
-    SendTypes<T, P>: HostSendStrategyTypes,
-{
-    /// Borrows the ending layer and its subsequent notification in short steps.
-    type Needs: Need;
-
-    /// Lend the stream set and the connection fields it changes on end.
-    fn with_fields<I: Pos, R>(
-        needs: &mut View<'_, Self::Needs, I>,
-        run: impl FnOnce(
-            &mut S,
-            &CloseReasonRecord<CloseCauseOf<T, P>>,
-            &mut SendStrategyPublisher<PublisherOf<T, P>>,
-        ) -> R,
-    ) -> R;
-
-    /// Publish a send-intent change from the ending Established layer.
-    fn notify<I: Pos>(needs: &mut View<'_, Self::Needs, I>);
-}
-
 impl<T, P, O, L, Peer: 'static, Intent: 'static> Component<O, L, kind::Established<T, P>>
     for DriverStreamSet<StreamsOf<T, P>, Peer, Intent>
 where
     T: Choices,
     P: LogicalPathKeys + ConnectionErrorsOf + StreamResetsOf + 'static,
     O: DriverPart<L>,
-    L: PartList<L> + DriverComposition,
-    L::Composition: EndStreamSetPlans<T, P, Self>,
+    L: PartList<L>,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     SendTypes<T, P>: HostSendStrategyTypes,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, Intent> + 'static,
@@ -116,21 +90,29 @@ where
             SendParameters = SendParametersOf<T>,
         >,
 {
-    type Needs = <L::Composition as EndStreamSetPlans<T, P, Self>>::Needs;
+    type Needs = SequentialNeeds<
+        List![
+            List![
+                Mut<Self>,
+                Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+                Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+            ],
+            Fire<SendIntentsChanged>,
+        ],
+    >;
 
-    fn end<I: Pos>(mut needs: View<'_, Self::Needs, I>, cause: EndCause<'_, EstablishedEnd>) {
-        let changed =
-            L::Composition::with_fields::<I, _>(&mut needs, |state, record, publisher| {
-                let Some(end) = record.established_end(cause) else {
-                    return false;
-                };
-                state
-                    .streams
-                    .layer_ended::<Intent, _>(publisher.publisher_mut(), end);
-                publisher.take_changed().is_some()
-            });
+    fn end<I: Pos>(needs: View<'_, Self::Needs, I>, cause: EndCause<'_, EstablishedEnd>) {
+        let (changed, notify) = needs.next(|list_pat![state, record, publisher]| {
+            let Some(end) = record.established_end(cause) else {
+                return false;
+            };
+            state
+                .streams
+                .layer_ended::<Intent, _>(publisher.publisher_mut(), end);
+            publisher.take_changed().is_some()
+        });
         if changed {
-            L::Composition::notify::<I>(&mut needs);
+            notify.next(|mut firing| firing.fire(()));
         }
     }
 }

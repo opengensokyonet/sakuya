@@ -9,29 +9,12 @@ macro_rules! __v1_connection_root_lifecycle {
     ) => {
         $($callback)+! {
             $($state)* => [
-                call [$crate::v1::operations::RefreshSendStrategy<$choices, $parts>]
-                    [StartSendStrategyLoan]
-                    needs [<$crate::v1::operations::RefreshSendStrategy<$choices, $parts> as
-                        ::nitori_driver::react::Reaction<::nitori_driver::react::NodeStarted<
-                            $crate::kind::Connection<$choices, $parts>,
-                        >>>::Needs] on [$crate::kind::Connection<$choices, $parts>]
-                    from [$view] output [list] {
-                        refresh RefreshSendStrategyFields {
-                            mut send_strategy: <$row as $crate::v1::ConnectionRootSlots>::send_strategy,
-                            ref initial_keys: <$row as $crate::v1::ConnectionRootSlots>::initial_keys,
-                            ref handshake_keys: <$row as $crate::v1::ConnectionRootSlots>::handshake_keys,
-                            ref own_zero_rtt_keys: <$row as $crate::v1::ConnectionRootSlots>::own_zero_rtt_keys,
-                            ref keys: <$row as $crate::v1::ConnectionRootSlots>::keys,
-                            ref handshake_confirmation: <$row as $crate::v1::ConnectionRootSlots>::handshake_confirmation,
-                            ref close_reason: <$row as $crate::v1::ConnectionRootSlots>::close_reason,
-                        }
-                    }
                 lifecycle started [StartConnection] [StartConnectionLoan]
                     on [$crate::kind::Connection<$choices, $parts>] from_scoped {
                         [$crate::v1::operations::ConfigurePreferredAddress<$choices, $parts>]
                             with [ConfigurePreferredAddressInputs]
-                        [$crate::v1::operations::RefreshSendStrategy<$choices, $parts>]
-                            with [$crate::v1::operations::RefreshSendStrategy<$choices, $parts>]
+                        [$crate::v1::operations::StartSendStrategy<$choices, $parts>]
+                            with [StartSendStrategyInputs]
                     }
             ]
         }
@@ -157,12 +140,11 @@ macro_rules! __v1_link_path_lifecycle {
                 lifecycle started [StartLinkPath] [StartLinkPathFiring]
                     on [$crate::kind::LinkPath<$choices, $parts>] from_scoped {
                         [$crate::v1::operations::UpdateLinkPathExpiry<
-                            $choices, <$path_row as $crate::v1::LogicalPathSlots>::packet_numbers,
-                        >] with [$crate::v1::operations::UpdateLinkPathExpiry<
-                            $choices, <$path_row as $crate::v1::LogicalPathSlots>::packet_numbers,
-                        >]
-                        [$crate::v1::operations::AddLinkPathToConnectionIds<$choices, $parts, $q>]
-                            with [$crate::v1::operations::LinkPathConnectionIdsPlan<$choices, $parts>]
+                            $choices, $crate::v1::spaces::PacketNumbers,
+                            ::nitori_driver::react::NodeStarted<$crate::kind::LinkPath<$choices, $parts>>, $q,
+                        >] with [LinkPathExpiryInputs]
+                        [$crate::v1::operations::AddLinkPathToConnectionIds<$choices, $parts>]
+                            with [AddLinkPathConnectionIds]
                         [$crate::v1::operations::NoteLinkPathStarted<$choices, $parts>]
                             with [NoteLinkStartInputs]
                         [$crate::v1::operations::AwaitPreferredAddressValidation<$choices, $parts>]

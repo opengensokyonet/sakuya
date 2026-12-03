@@ -41,7 +41,7 @@
 //! [`PathValidation`](super::path_validation::PathValidation)).
 pub(super) mod driver;
 #[doc(hidden)]
-pub use driver::ReturnV1FrameFeedback;
+pub use driver::{ReturnV1EarlyFrameFeedback, ReturnV1FrameFeedback};
 
 pub use driver::EarlyFrameFeedback;
 #[doc(hidden)]

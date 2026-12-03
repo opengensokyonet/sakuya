@@ -9,7 +9,7 @@ use nitori_driver::{
     need::{
         At, Clock, Fire, Members, Mut, OwnAddress, Pos, Ref, SequentialNeeds, Under, View, WakerOf,
     },
-    react::{NodeStarted, Reaction, ReactionPoint},
+    react::{NodeStarted, Point, Reaction, ReactionPoint},
     structure::KeyAddress,
 };
 use nitori_driver_timer::TimerTable;
@@ -269,31 +269,37 @@ impl<I: Copy + 'static> CongestionTimer<I> {
     }
 }
 
-/// Update the pacing timer when recovery starts or the congestion deadline changes.
-pub struct RefreshCongestionTimer<T, P>(PhantomData<fn() -> (T, P)>);
+/// Provides the peer's maximum UDP payload size when the pacing timer is refreshed.
+#[doc(hidden)]
+pub trait CongestionTimerPoint: Point {
+    /// Extracts the peer limit from the point's payload.
+    fn peer_limit(payload: Self::Payload<'_>) -> Option<usize>;
+}
 
-impl<T, P> Reaction<NodeStarted<kind::Recovery<T, P>>> for RefreshCongestionTimer<T, P>
-where
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
-    RecoveryFactoryOf<T, P>:
-        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+impl<T: Choices, P: LogicalPathKeys + 'static> CongestionTimerPoint
+    for NodeStarted<kind::Recovery<T, P>>
 {
-    type Needs =
-        ::nitori_driver::nitori_hetero::List![Mut<CongestionTimer<InstantOf<T>>>, Update<T, P>];
-
-    fn run<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![timer, needs]: View<'_, Self::Needs, I>,
-        (): (),
-    ) {
-        update::<T, P>(timer, needs, None);
+    fn peer_limit((): ()) -> Option<usize> {
+        None
     }
 }
 
-impl<T, P> Reaction<CongestionDeadlineChanged> for RefreshCongestionTimer<T, P>
+impl CongestionTimerPoint for CongestionDeadlineChanged {
+    fn peer_limit(limit: Option<usize>) -> Option<usize> {
+        limit
+    }
+}
+
+/// Update the pacing timer when recovery starts or the congestion deadline changes.
+pub struct RefreshCongestionTimer<T, P, E>(PhantomData<CongestionTimerReactionTypes<T, P, E>>);
+
+type CongestionTimerReactionTypes<T, P, E> = fn() -> (T, P, E);
+
+impl<T, P, E> Reaction<E> for RefreshCongestionTimer<T, P, E>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
+    E: CongestionTimerPoint,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
@@ -302,8 +308,8 @@ where
 
     fn run<I: Pos>(
         ::nitori_driver::nitori_hetero::list_pat![timer, needs]: View<'_, Self::Needs, I>,
-        peer_max_udp_payload: Option<usize>,
+        payload: E::Payload<'_>,
     ) {
-        update::<T, P>(timer, needs, peer_max_udp_payload);
+        update::<T, P>(timer, needs, E::peer_limit(payload));
     }
 }

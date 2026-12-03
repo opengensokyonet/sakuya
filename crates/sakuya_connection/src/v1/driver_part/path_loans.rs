@@ -18,7 +18,7 @@ macro_rules! __v1_bind_path_inputs {
         const _: () = {
             use ::nitori_driver::{
                 call::{BindLoan, ClockOf, ContextOf, RootMut},
-                driver::ScopedOperation,
+                driver::{ScopedOperation, child_key_step},
                 need::{At, Clock, EachChild, Fire, Mut, OwnAddress, OwnKey, Ref, Requests, SequentialNeeds, Under, View, WakerOf},
                 nitori_hetero::List,
                 request::NodeRequest,
@@ -33,6 +33,7 @@ macro_rules! __v1_bind_path_inputs {
                     CloseCauseOf, CryptoReceiveBufferOf, CryptoSendBufferOf, EventsOf, MakerChoices,
                     Part as V1, Side,
                     aead_usage::AeadUsage,
+                    application_handles::connection::ConnectionHandleStateOf,
                     amplification::AntiAmplification,
                     close::CloseReasonRecord,
                     close_packet::ClosePacket,
@@ -42,7 +43,7 @@ macro_rules! __v1_bind_path_inputs {
                     confirmation::HandshakeConfirmation,
                     connection_ids::{
                         ConnectionIdsOf, InitialDestinationConnectionIds, LinkPathResetTokenRegistrar,
-                        LocalConnectionIdUsedByPeer, PeerHandshakeConnectionId, ResetTokenRegistrarOf,
+                        LocalConnectionIdIssuer, LocalConnectionIdUsedByPeer, PeerHandshakeConnectionId, ResetTokenRegistrarOf,
                     },
                     crypto::{CryptoReceiver, send::CryptoSender},
                     ecn::LinkPathEcnState,
@@ -55,8 +56,8 @@ macro_rules! __v1_bind_path_inputs {
                     loss_detection::RecoveryLossDetection,
                     migration::rules::{ConnectionMigrationOf, LinkPathMigrationOf},
                     operations::{
-                        AckRangeLimit, ConnectionRecoveryFactory, LossTimer, PathAckObligations, PathReceiveJournals,
-                        PathResetSignal, RecoveryCongestion, RecoveryPmtu, RecoveryRtt, RecoveryThresholds,
+                        AckRangeLimit, ConnectionIdTimer, ConnectionRecoveryFactory, LinkPathExpiry, LossTimer, PathAckObligations, PathReceiveJournals,
+                        PathResetSignal, PreferredAddressMigration, RecoveryCongestion, RecoveryPmtu, RecoveryRtt, RecoveryThresholds,
                         SendIntentsUnfulfilled,
                     },
                     parameters::{LocalTransportParameters, PeerTransportParameters},
@@ -141,11 +142,17 @@ macro_rules! __v1_bind_path_inputs {
                     locators {
                         [LinkClone<Transport>] on [Entry]
                             => |_, from| $crate::kind::link_entry_at::<Choices, Protocol>(from);
+                        [PacketNumbers] on [Path] => |_, from| {
+                            let path = child_key_step::<Root, Path, _>(from)
+                                .expect("the CID update comes from a live link path");
+                            KeyAddress::<Root, Root>::child::<Path, _>(path.key.clone())
+                        };
                         [HandshakeConfirmation] on [Root] => |_, _| KeyAddress::<Root, Root>::here();
                     }
                 }
                 fields [V1Owner: [
                     Root: [
+                        handle_state: ConnectionHandleStateOf<Choices, Protocol>,
                         handshake_confirmation: HandshakeConfirmation,
                         peer_transport_parameters: PeerTransportParameters<TransportParameterSlots<Protocol>>,
                         local_transport_parameters: LocalTransportParameters<V1>,
@@ -157,11 +164,12 @@ macro_rules! __v1_bind_path_inputs {
                         idle_timeout: IdleTimeout<InstantOf<Choices>>,
                         aead_usage: AeadUsage,
                         ack_range_limit: AckRangeLimit,
-                        initial_keys: InitialKeys<Crypto>,
-                        handshake_keys: HandshakeKeys<Crypto>,
+                        initial_keys: InitialKeys<<Choices as StateMakerChoices>::Crypto>,
+                        handshake_keys: HandshakeKeys<<Choices as StateMakerChoices>::Crypto>,
                         own_zero_rtt_keys: OwnZeroRttKeysOf<Choices>,
-                        keys: OneRttKeys<Crypto, InstantOf<Choices>>,
+                        keys: OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>,
                         events: ConnectionEventSink<EventsOf<Choices, Protocol>>,
+                        local_connection_id_issuer: LocalConnectionIdIssuer<<Choices as StateMakerChoices>::ConnectionIdIssuer>,
                         initial_destination_connection_ids: InitialDestinationConnectionIds,
                         peer_handshake_connection_id: PeerHandshakeConnectionId,
                         packet_protection: PacketProtectionBackend<Crypto>,
@@ -186,14 +194,17 @@ macro_rules! __v1_bind_path_inputs {
                         packet_numbers: PacketNumbers,
                         ack_obligations: PathAckObligationsOf<Choices>,
                         zero_rtt_rejection: ZeroRttRejection,
+                        connection_id_timer: ConnectionIdTimer<InstantOf<Choices>>,
                         connection_ids: ConnectionIdsOf<Choices>,
-                        path_input: LogicalPathInput<Transport, Receiver>,
+                        preferred_address_migration: PreferredAddressMigration<LinkIdOf<Choices>>,
+                        path_input: LogicalPathInput<<Choices as ConnectionChoices>::Link, <Choices as MakerChoices>::Receiver>,
                         reset_signal: PathResetSignal,
                         receive_journals: PathReceiveJournals<InstantOf<Choices>>,
                         send_journals: PathSendJournalsOf<Choices, Protocol>,
                         migration: ConnectionMigrationOf<Choices>,
                     ],
                     Link: [
+                        expiry: LinkPathExpiry<InstantOf<Choices>, PacketNumbers>,
                         role: LinkPathRole<InstantOf<Choices>>,
                         migration: LinkPathMigrationOf<Choices>,
                         local_connection_id_used_by_peer: LocalConnectionIdUsedByPeer,

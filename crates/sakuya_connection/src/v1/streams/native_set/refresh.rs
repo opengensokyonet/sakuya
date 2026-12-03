@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use nitori_driver::{
     capability::{CompositionContributions, ContributionsOf, EachByPart},
-    need::{EmptyPos, Members, Mut, Pos, Ref, SequentialNeeds, Under, View},
+    need::{Fire, Members, Mut, Pos, Ref, SequentialNeeds, Under, View},
     nitori_hetero::{List, list_pat},
     react::Reaction,
 };
@@ -24,8 +24,8 @@ use crate::{
         parameters::PeerTransportParameters,
         send::SendTypes,
         send_planning::{
-            ComponentPublishing, DriverLinkPathPlannerOf, HostSendStrategyTypes, PublisherOf,
-            SendStrategyPublisher, StrategyPublisherFor, core_driver::WakeLinkPlanners,
+            ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
+            StrategyPublisherFor,
         },
         streams::{FlowControlParameterSlots, StreamSet, StreamsOf, send::StreamIntent},
     },
@@ -56,7 +56,6 @@ where
     ContributionsOf<Q, ReadersOf<P>>: for<'s> EachByPart<PeerResetReaderLoan, ReadingOf<'s, P>>,
     TransportParameterSlots<P>: FlowControlParameterSlots<P::Peer> + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
-    DriverLinkPathPlannerOf<T, P>: 'static,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
     StreamsOf<T, P>: 'static
@@ -74,7 +73,7 @@ where
                 Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
                 Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
             ],
-            Under<HandshakeConfirmation, Mut<DriverLinkPathPlannerOf<T, P>>>,
+            Fire<SendIntentsChanged>,
         ],
     >;
 
@@ -96,15 +95,7 @@ where
             publisher.take_changed().is_some()
         });
         if changed {
-            notify.next(|mut planners| {
-                <WakeLinkPlanners<T, P> as Reaction<SendIntentsChanged>>::run::<EmptyPos>(
-                    planners
-                        .iter_mut()
-                        .map(|(_, planner)| &mut **planner)
-                        .collect(),
-                    (),
-                );
-            });
+            notify.next(|mut firing| firing.fire(()));
         }
     }
 }

@@ -361,7 +361,7 @@ macro_rules! __v1_bind_receive_retry {
             DecideReceiveRetry on Path: [Mut<<SideChoice as Side>::Own>];
             BorrowRetryJournals on Path: [List![OwnKey<PathKey<Protocol>>, Mut<PathSendJournalsOf<Choices, Protocol>>]];
             InstallReceiveRetry on Path: [List![
-                Ref<PacketProtectionBackend<Crypto>>, Mut<InitialKeys<Crypto>>,
+                Ref<PacketProtectionBackend<Crypto>>, Mut<InitialKeys<<Choices as StateMakerChoices>::Crypto>>,
                 Mut<InitialDestinationConnectionIds>, Mut<ConnectionIdsOf<Choices>>,
             ]];
         }
@@ -450,7 +450,7 @@ macro_rules! __v1_bind_receive_retry {
 
             fn retry_initial_keys_installed(&mut self) {
                 // The receive call holds its live path for the entire Retry batch.
-                self.initial_installed(|mut firing| firing.fire(())).expect("the Retry batch must lend its initial_installed reaction");
+                self.initial_installed(|mut firing| firing.fire(()));
             }
 
             fn retry_destination_ids_changed(&mut self) {

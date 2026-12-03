@@ -148,14 +148,12 @@ macro_rules! __datagram_bind_inputs {
                 part::DriverPart,
                 share::PathKey,
                 v1::{
-                    self, application_handles::connection::ConnectionHandleStateOf,
-                    close::CloseReasonRecord, confirmation::HandshakeConfirmation,
+                    self, confirmation::HandshakeConfirmation,
                     parameters::{LocalTransportParameters, PeerTransportParameters},
-                    send_planning::{PublisherOf, SendStrategyPublisher},
                 },
             };
             use $crate::{
-                DatagramQueuesOf, DatagramQueuesRemainsOf, Part,
+                DatagramQueuesOf, Part,
                 driver::{DatagramFrameFeedback, DriverDatagramQueues, ReceiveDatagram,
                     __nitori_Contribute_DatagramFrameFeedback, __nitori_Contribute_ReceiveDatagram},
             };
@@ -193,13 +191,9 @@ macro_rules! __datagram_bind_inputs {
                 fields [V1Owner: [Root: [
                     handshake_confirmation: HandshakeConfirmation,
                     peer_transport_parameters: PeerTransportParameters<TransportParameterSlots<Protocol>>,
-                    close_reason: CloseReasonRecord<v1::CloseCauseOf<Choices, Protocol>>,
-                    send_strategy_publisher: SendStrategyPublisher<PublisherOf<Choices, Protocol>>,
-                    handle_state: ConnectionHandleStateOf<Choices, Protocol>,
                 ]], DatagramOwner: [
                     Root: [
                         datagram_local_transport_parameters: LocalTransportParameters<Part>,
-                        datagram_queues_remains: DatagramQueuesRemainsOf<Choices>,
                     ],
                     Established: [datagram_queues: DriverDatagramQueues<DatagramQueuesOf<Choices, Protocol>>],
                 ]];
@@ -320,87 +314,43 @@ macro_rules! __datagram_bind_feedback_branch {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __datagram_bind_queue_operations {
-    ($q:ty, $choices:ty, $parts:ty, $send_intents:ty) => {
+    ($q:ty, $choices:ty, $parts:ty) => {
         $crate::__datagram_bind_inputs! { $q, $choices, $parts;
             [];
             ReadDatagramPeerFields on Root: [List![
                 Ref<PeerTransportParameters<TransportParameterSlots<Protocol>>>,
                 Under<HandshakeConfirmation, Mut<DriverDatagramQueues<DatagramQueuesOf<Choices, Protocol>>>>,
             ]];
-            DatagramEndInputs on Established: [List![
-                Mut<DriverDatagramQueues<DatagramQueuesOf<Choices, Protocol>>>,
-                Ref<CloseReasonRecord<v1::CloseCauseOf<Choices, Protocol>>>,
-                Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>,
-            ]];
-            KeepDatagramRemains on Established: [List![
-                Mut<DriverDatagramQueues<DatagramQueuesOf<Choices, Protocol>>>,
-                Ref<ConnectionHandleStateOf<Choices, Protocol>>,
-                Mut<DatagramQueuesRemainsOf<Choices>>,
-            ]];
         }
 
-        ::sakuya_connection::__v1_bind_loan_scope!(
-            $q,
-            ::sakuya_connection::kind::Connection<$choices, $parts>,
-            ::sakuya_connection::kind::Established<$choices, $parts>;
-            pub DatagramQueuesComponent, DatagramEndLoan;
-            depth [1 + <$send_intents as ::nitori_driver::driver::PlanDepth<
-                $q, ::sakuya_connection::kind::Connection<$choices, $parts>,
-            >>::DEPTH]
-        );
-
-        const _: () = {
-            use ::nitori_driver::{
-                call::BindLoan,
-                driver::{ScopedNeed, ScopedOperation},
-                need::{Pos, View},
-                nitori_hetero::list_pat,
-                structure::KeyAddress,
-            };
-            use ::sakuya_connection::v1::{
-                CloseCauseOf,
-                close::CloseReasonRecord,
-                send_planning::{PublisherOf, SendStrategyPublisher},
-            };
-            use $crate::driver::{DatagramEndPlans, DriverDatagramQueues};
-
-            type Root = ::sakuya_connection::kind::Connection<$choices, $parts>;
-            type Established = ::sakuya_connection::kind::Established<$choices, $parts>;
-            type Queues = DriverDatagramQueues<$crate::DatagramQueuesOf<$choices, $parts>>;
-            type Record = CloseReasonRecord<CloseCauseOf<$choices, $parts>>;
-            type Publisher = SendStrategyPublisher<PublisherOf<$choices, $parts>>;
-
-            impl DatagramEndPlans<$choices, $parts> for $q {
-                type Needs = ScopedNeed<$q, Established, DatagramQueuesComponent>;
-
-                fn with_fields<I: Pos, R>(
-                    loan: &mut View<'_, Self::Needs, I>,
-                    run: impl FnOnce(&mut Queues, &Record, &mut Publisher) -> R,
-                ) -> R {
-                    <DatagramEndInputs as BindLoan<$q, Established, _>>::bind(
-                        loan.root.reborrow(), &loan.at, loan.context,
-                        |list_pat![queues, record, publish]| run(queues, record, publish),
-                    ).expect("the DATAGRAM queues end before their established layer is removed")
-                }
-
-                fn notify<I: Pos>(loan: &mut View<'_, Self::Needs, I>) {
-                    <$send_intents as ScopedOperation<$q, Root>>::lend(
-                        loan.root.reborrow(), &KeyAddress::here(), loan.context,
-                        |mut firing| firing.fire(()),
-                    ).flatten().expect("the connection root must lend DATAGRAM's send-intent reaction plan");
-                }
-
-                fn keep_remains<I: Pos>(loan: &mut View<'_, Self::Needs, I>) {
-                    // Reactions may queue work, but the ending node is still attached.
-                    <KeepDatagramRemains as BindLoan<$q, Established, _>>::bind(
-                        loan.root.reborrow(), &loan.at, loan.context,
-                        |list_pat![queues, handle, remains]| {
-                            $crate::driver::keep_datagram_remains::<$choices, $parts>(queues, handle, remains);
-                        },
-                    ).expect("the established node must lend its DATAGRAM remains fields");
-                }
-            }
-        };
+        ::sakuya_connection::__v1_bind_path_inputs! {
+            @parts $q, $choices, $parts;
+            [DriverPart<$crate::Part, Choices, Protocol> => [
+                Root: [datagram_queues_remains: $crate::DatagramQueuesRemainsOf<Choices>],
+                Established: [datagram_queues: $crate::driver::DriverDatagramQueues<$crate::DatagramQueuesOf<Choices, Protocol>>],
+            ]];
+            reactions [V1Owner: [Root: [
+                ::sakuya_connection::v1::component_events::SendIntentsChanged =>
+                    ::sakuya_connection::v1::operations::WakeLinkPlanners<
+                        Choices, Protocol,
+                        ::sakuya_connection::v1::component_events::SendIntentsChanged,
+                        HandshakeConfirmation,
+                    >,
+            ]]];
+            pub DatagramQueuesComponent on Established: [SequentialNeeds<List![
+                List![
+                    Mut<$crate::driver::DriverDatagramQueues<$crate::DatagramQueuesOf<Choices, Protocol>>>,
+                    Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
+                    Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>,
+                ],
+                At<HandshakeConfirmation, Fire<::sakuya_connection::v1::component_events::SendIntentsChanged>>,
+                List![
+                    Mut<$crate::driver::DriverDatagramQueues<$crate::DatagramQueuesOf<Choices, Protocol>>>,
+                    Ref<ConnectionHandleStateOf<Choices, Protocol>>,
+                    Mut<$crate::DatagramQueuesRemainsOf<Choices>>,
+                ],
+            ]>];
+        }
     };
 }
 

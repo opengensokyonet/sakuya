@@ -23,10 +23,7 @@ macro_rules! bind_v1_plans {
             $driver,
             $choices,
             $protocol,
-            V1Row<Path>,
-            ConnectionIdTimerOperation,
-            FireDestinationConnectionIdsChanged,
-            FireLocalConnectionIdsChanged
+            ConnectionIdTimerOperation
         );
         sakuya_connection::__v1_bind_feedback_operations!(
             $driver,
@@ -165,15 +162,12 @@ macro_rules! bind_v1_plans {
             $choices,
             $protocol,
             StreamSetOperation,
-            FireEstablishedSendIntentsChanged,
         );
         sakuya_connection::__v1_bind_ack_timer!(
             AckObligationsOperation,
             $driver,
             $choices,
-            $protocol,
-            V1Row<Path>,
-            FireAckPendingChanged
+            $protocol
         );
         sakuya_connection::__v1_bind_path_validation!(
             $driver,
@@ -196,7 +190,7 @@ macro_rules! bind_v1_plans {
         );
         sakuya_connection::__v1_bind_seal_close!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_root_crypto_contents!($driver, $choices, $protocol);
-        sakuya_connection::__v1_bind_connection_id_receive_operations!($choices, $protocol);
+        sakuya_connection::__v1_bind_connection_id_receive_operations!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_link_connection_id_operations!($driver, $choices, $protocol);
         sakuya_connection::__v1_parameter_writers!($driver, $protocol, $choices);
         sakuya_connection::__v1_bind_connection_components!(
@@ -220,8 +214,7 @@ macro_rules! bind_handshake_side {
             $driver,
             $choices,
             $protocol,
-            server_zero_rtt,
-            FireZeroRttKeysDiscarded
+            server_zero_rtt
         );
         sakuya_connection::__v1_parameter_resumers!($driver, $protocol, $choices);
     };

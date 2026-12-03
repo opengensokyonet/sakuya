@@ -214,9 +214,9 @@ macro_rules! __v1_plan_and_fill_fields {
                 Mut<PendingProbePings>, Mut<PendingPmtuProbe>, Ref<PacketProtectionBackend<Crypto>>,
                 Mut<PathValidationOf<Choices>>, Mut<ConnectionIdsOf<Choices>>,
                 Mut<<SideChoice as Side>::Own>, Mut<<SideChoice as StateSide>::NewTokens>,
-                Ref<ClosePacket>, Ref<PacketNumbers>, Ref<InitialKeys<Crypto>>,
-                Ref<HandshakeKeys<Crypto>>, Ref<OwnZeroRttKeysOf<Choices>>,
-                Ref<OneRttKeys<Crypto, InstantOf<Choices>>>, Mut<PathSendJournalsOf<Choices, Protocol>>,
+                Ref<ClosePacket>, Ref<PacketNumbers>, Ref<InitialKeys<<Choices as StateMakerChoices>::Crypto>>,
+                Ref<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>, Ref<OwnZeroRttKeysOf<Choices>>,
+                Ref<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>, Mut<PathSendJournalsOf<Choices, Protocol>>,
                 Mut<AeadUsage>, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
                 Under<HandshakeConfirmation, List![
                     Mut<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>,
@@ -375,9 +375,9 @@ macro_rules! __v1_planned_batch_fields {
             $q, $choices, $parts;
             $overheads on Link: [List![
                 Ref<ConnectionIdsOf<Choices>>, Ref<PacketNumbers>,
-                Ref<PathSendJournalsOf<Choices, Protocol>>, Ref<InitialKeys<Crypto>>,
-                Ref<HandshakeKeys<Crypto>>, Ref<OwnZeroRttKeysOf<Choices>>,
-                Ref<OneRttKeys<Crypto, InstantOf<Choices>>>, Ref<<SideChoice as Side>::Own>,
+                Ref<PathSendJournalsOf<Choices, Protocol>>, Ref<InitialKeys<<Choices as StateMakerChoices>::Crypto>>,
+                Ref<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>, Ref<OwnZeroRttKeysOf<Choices>>,
+                Ref<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>, Ref<<SideChoice as Side>::Own>,
                 OwnKey<LinkIdOf<Choices>>,
             ]];
             $planner on Link: [Mut<DriverLinkPathPlannerOf<Choices, Protocol>>];

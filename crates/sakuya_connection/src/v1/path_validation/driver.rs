@@ -410,7 +410,7 @@ macro_rules! __v1_bind_path_validation {
                 Ref<ConnectionMigrationOf<Choices>>, Ref<RecoveryThresholds>, Clock<ClockOf<Q>>,
             ]];
             HoldValidationFallback on Link: [Under<KeyPhaseNumbers, Mut<LinkPathRole<InstantOf<Choices>>>>];
-            NotifyPathValidationConcluded on Link: [Mut<LogicalPathInput<Transport, Receiver>>];
+            NotifyPathValidationConcluded on Link: [Mut<LogicalPathInput<<Choices as ConnectionChoices>::Link, <Choices as MakerChoices>::Receiver>>];
             NotifyPathChallengeDue on Link: [Mut<DriverLinkPathPlannerOf<Choices, Protocol>>];
         }
 

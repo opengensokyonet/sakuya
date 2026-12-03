@@ -426,7 +426,7 @@ macro_rules! __v1_receive_link_accounting {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
             CountArrivalInputs on Path: [Under<HandshakeConfirmation, List![Mut<AntiAmplification>, Ref<LinkFacts>]>];
             ValidateArrivalInputs on Path: [Under<HandshakeConfirmation, List![Mut<AntiAmplification>, Mut<LinkFacts>]>];
-            ReceiveInitialKeys on Path: [Ref<InitialKeys<Crypto>>];
+            ReceiveInitialKeys on Path: [Ref<InitialKeys<<Choices as StateMakerChoices>::Crypto>>];
         }
         struct AccountReceivedLink;
 
@@ -533,9 +533,6 @@ macro_rules! __v1_bind_receive_root_reactions {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
             NotifyReceiveRetry on Path: [At<HandshakeConfirmation, Fire<RetryReceived>>];
         }
-        $crate::__v1_receive_close_phase!(@forward $q, $choices, $parts,
-            NotifyReceiveInitialInstalled, FireInitialKeysInstalled
-        );
         $crate::__v1_receive_close_phase!(@forward $q, $choices, $parts,
             NotifyReceiveCryptoOutput, FireCryptoOutputChanged
         );

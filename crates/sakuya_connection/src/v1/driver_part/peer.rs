@@ -38,27 +38,22 @@ macro_rules! __v1_peer_parameter_reactions {
 #[macro_export]
 macro_rules! __v1_bind_peer_parameter_reactions {
     ($q:ty, $choices:ty, $parts:ty) => {
-        $crate::__v1_bind_stream_inputs! { $q, $choices, $parts;
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            reactions [V1Owner: [Root: [
+                $crate::v1::component_events::SendIntentsChanged =>
+                    $crate::v1::operations::WakeLinkPlanners<
+                        Choices, Protocol, $crate::v1::component_events::SendIntentsChanged, HandshakeConfirmation,
+                    >,
+            ]]];
             RefreshPeerStreams on Root: [SequentialNeeds<List![
                 List![
                     Ref<PeerTransportParameters<TransportParameterSlots<Protocol>>>,
                     Under<HandshakeConfirmation, Mut<DriverStreamSetOf<Choices, Protocol>>>,
                     Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>,
                 ],
-                Under<HandshakeConfirmation, Mut<DriverLinkPathPlannerOf<Choices, Protocol>>>,
+                Fire<$crate::v1::component_events::SendIntentsChanged>,
             ]>];
         }
-        const _: fn() = || {
-            use ::nitori_driver::{driver::check_reactions, nitori_hetero::List};
-            use $crate::v1::{component_events::SendIntentsChanged, operations::WakeLinkPlanners};
-            // The stream refresh runs this runner after releasing its stream-set inputs.
-            check_reactions::<
-                $q,
-                $crate::kind::Connection<$choices, $parts>,
-                SendIntentsChanged,
-        List![WakeLinkPlanners<$choices, $parts>],
-            >();
-        };
     };
 }
 
