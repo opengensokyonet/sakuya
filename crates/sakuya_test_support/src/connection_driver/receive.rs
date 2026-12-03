@@ -63,6 +63,7 @@ enum ConfirmationObservation {
 
 thread_local! {
     static CONFIRMATIONS: Cell<ConfirmationObservation> = const { Cell::new(ConfirmationObservation::Disabled) };
+    static IDLE_CLOSES: Cell<Option<usize>> = const { Cell::new(None) };
     static STREAM_AFTER_CLOSE: Cell<Option<StreamId>> = const { Cell::new(None) };
 }
 
@@ -85,7 +86,7 @@ impl Reaction<HandshakeConfirmed> for ObserveConfirmation {
     }
 }
 
-/// Checks that the watched stream follows the peer close reaction.
+/// Observes idle closes and checks that a watched stream follows the peer close.
 pub struct ObserveCloseBeforeStream<T, P>(std::marker::PhantomData<fn() -> (T, P)>);
 
 #[nitori_driver::export_needs]
@@ -95,6 +96,10 @@ impl<T: Choices, P: sakuya_connection::error::ConnectionErrorsOf + 'static>
     type Needs = List![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>];
 
     fn run<I: Pos>(list_pat![reason]: View<'_, Self::Needs, I>, _: ()) {
+        if let Some(count) = IDLE_CLOSES.get() {
+            assert!(matches!(reason.reason(), Some(CloseReason::IdleTimeout)));
+            IDLE_CLOSES.set(Some(count + 1));
+        }
         if let Some(id) = STREAM_AFTER_CLOSE.take() {
             assert!(matches!(reason.reason(), Some(CloseReason::Peer(_))));
             assert!(!saw_complete_stream(id));
@@ -118,6 +123,16 @@ pub fn take_confirmation_count() -> Option<usize> {
         ConfirmationObservation::Count(count) => Some(count),
         _ => None,
     }
+}
+
+/// Count the shared client's close reactions during its idle timeout test.
+pub fn count_idle_closes() {
+    IDLE_CLOSES.set(Some(0));
+}
+
+/// Read the idle close count and stop observing.
+pub fn take_idle_close_count() -> Option<usize> {
+    IDLE_CLOSES.take()
 }
 
 /// Expect the peer's close to run before this stream's completion.

@@ -33,6 +33,12 @@ macro_rules! __v1_recovery_feedback_reactions {
 macro_rules! __v1_bind_recovery_feedback {
     ($q:ty, $choices:ty, $parts:ty, $borrow:ident) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            reactions [];
+            checks [
+                const _: fn() = ::nitori_driver::driver::check_reactions::<
+                    Q, Recovery, $crate::v1::component_events::PacketsLost, List![],
+                >;
+            ];
             TimedLossEcnInputs on Recovery: [Mut<LinkPathEcnState<InstantOf<Choices>>>];
             TimedLossPmtuInputs on Recovery: [Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>];
             NotifyPacketsLost on Recovery: [Fire<$crate::v1::component_events::PacketsLost>];

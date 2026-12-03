@@ -95,13 +95,15 @@ enum Removal {
     RejectedEarlyData,
 }
 
-// The exported needs and the helper view share the same field list.
+// Expand the shared fields directly into the impls and the helper's view type.
+// `export_needs` reads the literal needs list before Rust resolves type aliases.
 macro_rules! recovery_removal {
     ([$($fields:tt)+]) => {
         type RemoveFields<T, P, Lk> = nitori_driver::nitori_hetero::List![$($fields)+];
 
         #[nitori_driver::export_needs(export)]
-        impl<T, P, S, Ls, Lk> Reaction<RetireRecoverySpace> for RemoveRetiredRecoverySpace<T, P, S, Ls, Lk>
+        impl<T, P, S, Ls, Lk> Reaction<RetireRecoverySpace>
+            for RemoveRetiredRecoverySpace<T, P, S, Ls, Lk>
         where
             T: Choices<Clock: 'static, Link = Lk>,
             P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -185,7 +187,8 @@ macro_rules! recovery_removal {
                 let steps = if let Some(changed) = changed {
                     let ((), steps) = steps.next(|mut firing| firing.fire(peer));
                     if changed {
-                        let ((), steps) = steps.next(|mut firing| firing.fire(peer.max_udp_payload));
+                        let ((), steps) =
+                            steps.next(|mut firing| firing.fire(peer.max_udp_payload));
                         steps.next(|mut firing| firing.fire(())).1
                     } else {
                         steps.skip().skip()

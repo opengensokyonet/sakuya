@@ -114,6 +114,8 @@ type TimerComposition<T, P, Q> = fn() -> (T, P, Q);
 /// Reapply the actual peer limits to the live recovery timers.
 pub struct RefreshTimersFromPeer<T, P>(PhantomData<fn() -> (T, P)>);
 
+// Expand the shared needs directly into the impl. `export_needs` reads the
+// literal needs list before Rust resolves type aliases.
 macro_rules! refresh_timers_from_peer {
     ([$($needs:tt)+]) => {
         #[nitori_driver::export_needs(export)]
@@ -122,7 +124,9 @@ macro_rules! refresh_timers_from_peer {
             T: Choices,
             P: LogicalPathKeys + PartStarts<T, P> + 'static,
             RecoveryFactoryOf<T, P>:
-                LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+                LendCongestion<
+                    InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>,
+                >,
         {
             type Needs = $($needs)+;
 

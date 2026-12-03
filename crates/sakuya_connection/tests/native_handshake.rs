@@ -172,21 +172,20 @@ fn both_native_connections_complete_a_handshake_over_the_link() {
     with_native_handshake(|_, _, _, _| ());
 }
 
-#[test]
-fn idle_timeout_notifies_handles_and_releases_the_exporter_before_ending() {
-    use std::sync::Arc;
+macro_rules! assert_idle_timeout_closes {
+    ($driver:expr, $outer:expr, $root:ty, $view:ident, $role:expr) => {{
+        use std::sync::Arc;
 
-    use sakuya_connection::v1::events::{CloseTrigger, EventInitiator};
-    use sakuya_stream_v1::connection::CloseReason;
+        use sakuya_connection::v1::events::{CloseTrigger, EventInitiator};
+        use sakuya_stream_v1::connection::CloseReason;
 
-    with_native_handshake(|server, _, _, outer| {
-        // Consume the final datagrams delivered by the client before starting the idle interval.
-        assert!(outer.poll(server).is_pending());
-        let root = KeyAddress::<ServerRoot, ServerRoot>::here();
-        let (deadline, exporter, retained) = server
+        // Consume any final handshake datagrams before waiting for the idle timeout.
+        assert!($outer.poll($driver).is_pending());
+        let root = KeyAddress::<$root, $root>::here();
+        let (deadline, exporter, retained) = $driver
             .operate(
                 &root,
-                |ServerRootView {
+                |$view {
                      timers,
                      wakers,
                      connection_exporter,
@@ -206,25 +205,58 @@ fn idle_timeout_notifies_handles_and_releases_the_exporter_before_ending() {
             .unwrap()
             .expect("live connection");
 
-        events::on_close(Role::Server, move || {
+        events::on_close($role, move || {
             // Both close reactions must release their references before the event, while
             // the components are still alive.
             assert_eq!(exporter.strong_count(), 0);
         });
         advance_to(deadline + ms(1));
-        assert_eq!(outer.poll(server), Poll::Ready(()));
+        assert_eq!($outer.poll($driver), Poll::Ready(()));
         assert!(matches!(retained.closed(), Some(CloseReason::IdleTimeout)));
-        assert!(
-            events::recorded(Role::Server).contains(&events::Recorded::Closed {
-                initiator: EventInitiator::Local,
-                trigger: CloseTrigger::IdleTimeout,
-            })
-        );
+        assert!(events::recorded($role).contains(&events::Recorded::Closed {
+            initiator: EventInitiator::Local,
+            trigger: CloseTrigger::IdleTimeout,
+        }));
+    }};
+}
+
+#[test]
+fn idle_timeout_notifies_handles_and_releases_the_exporter_before_ending() {
+    with_native_handshake(|server, _, _, outer| {
+        assert_idle_timeout_closes!(server, outer, ServerRoot, ServerRootView, Role::Server);
+    });
+}
+
+#[test]
+fn client_idle_timeout_notifies_the_shared_close_observer() {
+    use sakuya_test_support::connection_driver::receive::{
+        count_idle_closes, take_idle_close_count,
+    };
+
+    with_native_handshake_drivers(|client, outer, _, _, _, _| {
+        count_idle_closes();
+        assert_idle_timeout_closes!(client, outer, ClientRoot, ClientRootView, Role::Client);
+        assert_eq!(take_idle_close_count(), Some(1));
     });
 }
 
 fn with_native_handshake(
     after_handshake: impl FnOnce(&mut Driver<ServerDriver>, &Routing, &TestLinkId, &Outer),
+) {
+    with_native_handshake_drivers(|_, _, server, routing, link, outer| {
+        after_handshake(server, routing, link, outer);
+    });
+}
+
+fn with_native_handshake_drivers(
+    after_handshake: impl FnOnce(
+        &mut Driver<ClientDriver>,
+        &Outer,
+        &mut Driver<ServerDriver>,
+        &Routing,
+        &TestLinkId,
+        &Outer,
+    ),
 ) {
     common::reset_links();
     events::reset();
@@ -351,7 +383,14 @@ fn with_native_handshake(
                     "{role:?} opened a Handshake packet: {packets:?}"
                 );
             }
-            after_handshake(&mut server, &server_routing, &server_link, &server_outer);
+            after_handshake(
+                &mut client,
+                &client_outer,
+                &mut server,
+                &server_routing,
+                &server_link,
+                &server_outer,
+            );
             return;
         }
     }
