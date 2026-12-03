@@ -117,7 +117,7 @@ macro_rules! __v1_bind_reaction_plan {
     };
 }
 
-/// Register the root steps of confirming the handshake and the reactions that follow.
+/// Register the reactions fired when the handshake becomes confirmed.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_confirmation_operations {
@@ -133,7 +133,6 @@ macro_rules! __v1_confirmation_operations {
                         [$crate::__v1_confirmation_operations]($q, $choices, $parts, $discard)
                         $(, [$($observer)::+](handshake_confirmed))?
                     }
-
             ]
         }
     };

@@ -333,11 +333,6 @@ macro_rules! __v1_connection_root_view {
     ) => {
         $($callback)+! {
             $($state)* => [
-                reaction [ProbePingsChangedReaction] [ProbePingsChangedLoan]
-                    point [$crate::v1::component_events::ProbePingsChanged]
-                    on [$crate::kind::LinkPath<$choices, $parts>] from_scoped {
-                        [$crate::v1::operations::WakeLinkPlanner<$choices, $parts>] with [WakePlannerAtLink]
-                    }
                 reaction [PathChallengePendingChangedReaction] [PathChallengePendingChangedLoan]
                     point [$crate::v1::component_events::PathChallengePendingChanged]
                     on [$crate::kind::LinkPath<$choices, $parts>] from [$link_view] {
@@ -345,16 +340,6 @@ macro_rules! __v1_connection_root_view {
                         wake PathChallengePendingChangedWake {
                             mut planner: $crate::v1::send_planning::DriverLinkPathPlannerOf<$choices, $parts>,
                         }
-                    }
-                reaction [PathResponsePendingChangedReaction] [PathResponsePendingChangedLoan]
-                    point [$crate::v1::component_events::PathResponsePendingChanged]
-                    on [$crate::kind::LinkPath<$choices, $parts>] from_scoped {
-                        [$crate::v1::operations::WakeLinkPlanner<$choices, $parts>] with [WakePlannerAtLink]
-                    }
-                reaction [CongestionChangedReaction] [CongestionChangedLoan]
-                    point [$crate::v1::component_events::CongestionChanged]
-                    on [$crate::kind::Recovery<$choices, $parts>] from_scoped {
-                        [$crate::v1::operations::WakeLinkPlanner<$choices, $parts>] with [WakePlannerAtRecovery]
                     }
                 reaction [PmtuConcludedReaction] [PmtuConcludedLoan]
                     point [$crate::v1::component_events::PmtuConcluded]

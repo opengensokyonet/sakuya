@@ -6,6 +6,10 @@ macro_rules! __v1_bind_connection_components {
     ($q:ty, $choices:ty, $parts:ty;
         $root_row:ty, $path_row:ty, $link_row:ty, $recovery_row:ty $(; $client:ident)?
     ) => {
+        // The client binds 0-RTT keys below. The key-retirement bindings
+        // handle server 0-RTT and 1-RTT, and the idle binding handles expiry.
+        // The handle lifecycle binds the handle; the event sink and timer
+        // table have their own bindings below.
         $crate::__v1_bind_connection_components! {
             @declare [$q, $choices, $parts; Root, $root_row, ConnectionRootSlots]
             handshake_confirmation => HandshakeConfirmationOperation,
@@ -46,6 +50,7 @@ macro_rules! __v1_bind_connection_components {
             send_strategy_publisher => SendStrategyPublisherOperation,
             stream_set_config => StreamSetConfigOperation,
         }
+        // The ACK and connection-ID timers have their own wake bindings.
         $crate::__v1_bind_connection_components! {
             @declare [$q, $choices, $parts; Path, $path_row, LogicalPathSlots]
             path_input => LogicalPathInputOperation,
@@ -60,6 +65,8 @@ macro_rules! __v1_bind_connection_components {
             zero_rtt_rejection => ZeroRttRejectionOperation,
             preferred_address_migration => PreferredAddressMigrationOperation,
         }
+        // Expiry and migration are bound below. Reset-token registration,
+        // validation and the send planner have their own wake or end bindings.
         $crate::__v1_bind_connection_components! {
             @declare [$q, $choices, $parts; Link, $link_row, LinkPathSlots]
             role => LinkPathRoleOperation,
@@ -69,6 +76,7 @@ macro_rules! __v1_bind_connection_components {
             local_connection_id_used_by_peer => LocalConnectionIdUsedByPeerOperation,
             close_packet => ClosePacketOperation,
         }
+        // PMTU, PTO, congestion and loss timing have their own wake bindings.
         $crate::__v1_bind_connection_components! {
             @declare [$q, $choices, $parts; Recovery, $recovery_row, RecoverySlots]
             rtt => RecoveryRttOperation,

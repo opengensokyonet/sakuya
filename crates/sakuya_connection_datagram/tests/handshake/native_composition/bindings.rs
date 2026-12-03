@@ -4,7 +4,7 @@ macro_rules! bind_native_datagram {
     ($driver:ty, $choices:ty, $parts:ty, $contributions:ty, $v1_row:ident) => {
         sakuya_connection::__v1_connection_root_handler!($driver, $choices, $parts);
         sakuya_connection::__v1_link_path_handler!($driver, $choices, $parts);
-        sakuya_connection::__v1_bind_path_loans!($driver, $choices, $parts);
+        sakuya_connection::__v1_bind_path_loans!([pub(super)] $driver, $choices, $parts);
         sakuya_connection::__v1_bind_closing_paths!($driver, $choices, $parts);
         sakuya_connection::__v1_bind_preferred_address!($driver, $choices, $parts);
         sakuya_connection::__v1_bind_link_end!($driver, $choices, $parts);

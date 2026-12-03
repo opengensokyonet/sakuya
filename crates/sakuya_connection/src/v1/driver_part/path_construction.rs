@@ -4,21 +4,19 @@
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_path_loans {
-    ($q:ty, $choices:ty, $parts:ty) => {
+    ([$vis:vis] $q:ty, $choices:ty, $parts:ty) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            WakePlannerAtLink on Link: [List![Mut<DriverLinkPathPlannerOf<Choices, Protocol>>]];
-            WakePlannerAtRecovery on Recovery: [List![Mut<DriverLinkPathPlannerOf<Choices, Protocol>>]];
             StartAckTimerInputs on Path: [List![
                 Mut<PathAckObligationsOf<Choices>>,
                 Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
                 WakerOf<PathAckObligationsOf<Choices>>,
             ]];
         }
-        $crate::__v1_bind_path_loans! { @planner_reaction $q, $choices, $parts, LinkPath;
+        $crate::__v1_bind_path_loans! { @planner_reaction [$vis] $q, $choices, $parts, LinkPath;
             ProbePingsChangedReaction => ProbePingsChanged,
             PathResponsePendingChangedReaction => PathResponsePendingChanged,
         }
-        $crate::__v1_bind_path_loans! { @planner_reaction $q, $choices, $parts, Recovery;
+        $crate::__v1_bind_path_loans! { @planner_reaction [$vis] $q, $choices, $parts, Recovery;
             CongestionChangedReaction => CongestionChanged,
         }
         $crate::__v1_bind_path_loans! { @bind $q, $choices, $parts;
@@ -81,9 +79,10 @@ macro_rules! __v1_bind_path_loans {
             ]];
         }
     };
-    (@planner_reaction $q:ty, $choices:ty, $parts:ty, $kind:ident;
+    (@planner_reaction [$vis:vis] $q:ty, $choices:ty, $parts:ty, $kind:ident;
         $($plan:ident => $point:ident),+ $(,)?
     ) => {
+        $(#[doc(hidden)] $vis struct $plan;)+
         const _: () = {
             use ::nitori_driver::{
                 driver::{ReactionPlan, check_reactions},

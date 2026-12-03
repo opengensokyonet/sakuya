@@ -38,7 +38,7 @@ macro_rules! empty_view_row {
 
 sakuya_connection::__v1_connection_root_handler!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_link_path_handler!(MigrationChoices, MigrationClient, Parts);
-sakuya_connection::__v1_bind_path_loans!(MigrationChoices, MigrationClient, Parts);
+sakuya_connection::__v1_bind_path_loans!([pub(super)] MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_closing_paths!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_preferred_address!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_link_end!(MigrationChoices, MigrationClient, Parts);
