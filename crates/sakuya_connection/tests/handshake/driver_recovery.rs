@@ -723,3 +723,6 @@ mod link_admission;
 #[cfg(feature = "test-util")]
 #[path = "driver_recovery/send_recovery.rs"]
 mod send_recovery;
+
+#[path = "driver_recovery/planner_wake.rs"]
+mod planner_wake;

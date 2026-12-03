@@ -174,7 +174,7 @@ macro_rules! __v1_link_path_reactions {
                     point [$crate::role::LinkPathRoleChanged]
                     on [$crate::kind::LinkPath<$choices, $parts>] from_scoped {
                         [$crate::v1::operations::UpdateLinkPathExpiry<
-                            $choices, $crate::v1::spaces::PacketNumbers, $crate::role::LinkPathRoleChanged, $q,
+                            $choices, $crate::role::LinkPathRoleChanged, $q,
                         >] with [LinkPathExpiryInputs]
                         [$crate::v1::operations::UpdatePlannerRole<$choices, $parts, $q>] with [UpdatePlannerRolePlan]
                     }
@@ -199,10 +199,10 @@ macro_rules! __v1_bind_planner_role {
     ($q:ty, $choices:ty, $parts:ty) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
             LinkPathExpiryInputs on Link: [List![
-                Mut<LinkPathExpiry<InstantOf<Choices>, PacketNumbers>>,
+                Mut<LinkPathExpiry<InstantOf<Choices>>>,
                 Ref<LinkPathRole<InstantOf<Choices>>>,
                 Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-                WakerOf<LinkPathExpiry<InstantOf<Choices>, PacketNumbers>>,
+                WakerOf<LinkPathExpiry<InstantOf<Choices>>>,
             ]];
             UpdatePlannerRolePlan on Link: [SequentialNeeds<List![
                 List![

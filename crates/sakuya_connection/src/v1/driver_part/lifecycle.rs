@@ -140,8 +140,7 @@ macro_rules! __v1_link_path_lifecycle {
                 lifecycle started [StartLinkPath] [StartLinkPathFiring]
                     on [$crate::kind::LinkPath<$choices, $parts>] from_scoped {
                         [$crate::v1::operations::UpdateLinkPathExpiry<
-                            $choices, $crate::v1::spaces::PacketNumbers,
-                            ::nitori_driver::react::NodeStarted<$crate::kind::LinkPath<$choices, $parts>>, $q,
+                            $choices, ::nitori_driver::react::NodeStarted<$crate::kind::LinkPath<$choices, $parts>>, $q,
                         >] with [LinkPathExpiryInputs]
                         [$crate::v1::operations::AddLinkPathToConnectionIds<$choices, $parts>]
                             with [AddLinkPathConnectionIds]

@@ -244,14 +244,12 @@ sakuya_connection::__v1_bind_recovery_wakes!(
     ClientDriver,
     ClientChoices,
     Parts,
-    ClientV1Row<ClientRecovery>,
     probe_expired[FireProbeTimeoutExpired],
 );
 sakuya_connection::__v1_bind_loss_timer!(
     ClientDriver,
     ClientChoices,
     Parts,
-    ClientV1Row<ClientRecovery>,
     LossTimerOperation,
     FireLossTimeExpired,
     FireProbeTimeoutInputsChanged
@@ -627,14 +625,12 @@ mod server {
         ServerDriver,
         ServerChoices,
         Parts,
-        ServerV1Row<ServerRecovery>,
         probe_expired[FireProbeTimeoutExpired],
     );
     sakuya_connection::__v1_bind_loss_timer!(
         ServerDriver,
         ServerChoices,
         Parts,
-        ServerV1Row<ServerRecovery>,
         LossTimerOperation,
         FireLossTimeExpired,
         FireProbeTimeoutInputsChanged

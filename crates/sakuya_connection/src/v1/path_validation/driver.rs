@@ -421,9 +421,15 @@ macro_rules! __v1_bind_path_validation {
         $crate::__v1_bind_loan_scope! {
             @plan $q, $crate::kind::Connection<$choices, $parts>, $crate::kind::LinkPath<$choices, $parts>;
             $component, pub ValidationWakeLoan;
-            depth [1 + <$role_changed as ::nitori_driver::driver::PlanDepth<
-                $q, $crate::kind::LinkPath<$choices, $parts>,
-            >>::DEPTH]
+            depth [{
+                use ::nitori_driver::driver::PlanDepth;
+                type Link = $crate::kind::LinkPath<$choices, $parts>;
+                let role = <$role_changed as PlanDepth<$q, Link>>::DEPTH;
+                let concluded = <NotifyPathValidationConcluded as PlanDepth<$q, Link>>::DEPTH;
+                let challenge = <NotifyPathChallengeDue as PlanDepth<$q, Link>>::DEPTH;
+                let deepest = if concluded > role { concluded } else { role };
+                1 + if challenge > deepest { challenge } else { deepest }
+            }]
         }
         $crate::__v1_bind_loan_scope! {
             @plan $q, $crate::kind::Connection<$choices, $parts>, $crate::kind::LinkPath<$choices, $parts>;

@@ -127,14 +127,12 @@ macro_rules! reset_bindings {
             DriverChoices,
             $choices,
             $parts,
-            V1Row<Recovery>,
             probe_expired[FireProbeTimeoutExpired],
         );
         sakuya_connection::__v1_bind_loss_timer!(
             DriverChoices,
             $choices,
             $parts,
-            V1Row<Recovery>,
             LossTimerOperation,
             FireLossTimeExpired,
             FireProbeTimeoutInputsChanged

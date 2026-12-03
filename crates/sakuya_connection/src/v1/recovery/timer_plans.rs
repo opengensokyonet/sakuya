@@ -1,4 +1,4 @@
-//! Field projections for the three timer registrations when a recovery starts.
+//! Borrowing plans for recovery timer registration and wake callbacks.
 
 /// Adds the v1 timer registrations to a composition's recovery-start runner.
 #[doc(hidden)]
@@ -26,7 +26,7 @@ macro_rules! __v1_recovery_timers {
     };
 }
 
-/// Lends the fields shared by recovery startup and subsequent timer refreshes.
+/// Binds recovery timer refreshes and the PMTU wake callback.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_recovery_timers {
@@ -73,6 +73,18 @@ macro_rules! __v1_bind_recovery_timers {
                 Fire<$crate::v1::component_events::PmtuConcluded>,
             ]>];
         }
+
+        const _: fn() = || {
+            use ::nitori_driver::{
+                driver::{check_reaction_point, check_reactions},
+                nitori_hetero::List,
+            };
+            type Kind = $crate::kind::Recovery<$choices, $parts>;
+            type Point = $crate::v1::component_events::PmtuConcluded;
+            type Wake = $crate::v1::operations::WakeLinkPlanner<$choices, $parts>;
+            check_reaction_point::<Point, FirePmtuConcluded>();
+            check_reactions::<$q, Kind, Point, List![Wake]>();
+        };
 
         const _: () = {
             use ::nitori_driver::nitori_hetero::{list, list_pat};
@@ -144,13 +156,13 @@ macro_rules! __v1_bind_recovery_timers {
     };
 }
 
-/// Completes PTO and pacing wakes after returning the loan of the component.
+/// Binds the short borrows used by PTO and pacing wake callbacks.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_recovery_wakes {
-    ($q:ty,$choices:ty,$parts:ty,$row:ty,
+    ($q:ty, $choices:ty, $parts:ty,
         probe_expired [$expired:ty] $(,)?) => {
-        $crate::__v1_bind_recovery_wakes!(@pto $q,$choices,$parts,$row, StartProbeTimer, $expired);
+        $crate::__v1_bind_recovery_wakes!(@pto $q, $choices, $parts, StartProbeTimer, $expired);
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
             reactions [V1Owner: [Recovery: [
                 $crate::v1::component_events::CongestionChanged =>
@@ -179,8 +191,20 @@ macro_rules! __v1_bind_recovery_wakes {
                 Fire<$crate::v1::component_events::CongestionChanged>,
             ]>];
         }
+
+        const _: fn() = || {
+            use ::nitori_driver::{
+                driver::{check_reaction_point, check_reactions},
+                nitori_hetero::List,
+            };
+            type Kind = $crate::kind::Recovery<$choices, $parts>;
+            type Point = $crate::v1::component_events::CongestionChanged;
+            type Wake = $crate::v1::operations::WakeLinkPlanner<$choices, $parts>;
+            check_reaction_point::<Point, FireCongestionChanged>();
+            check_reactions::<$q, Kind, Point, List![Wake]>();
+        };
     };
-    (@pto $q:ty,$choices:ty,$parts:ty,$row:ty,$fields:ty,$expired:ty) => {
+    (@pto $q:ty, $choices:ty, $parts:ty, $fields:ty, $expired:ty) => {
         $crate::__v1_bind_live_root!(
             $q, $crate::kind::Recovery<$choices, $parts>, ProbeTimeoutOperation, ProbeWakeLoan
         );

@@ -230,7 +230,7 @@ where
 #[macro_export]
 macro_rules! __v1_bind_loss_timer {
     (
-        $q:ty, $choices:ty, $parts:ty, $row:ty, $plan:ident,
+        $q:ty, $choices:ty, $parts:ty, $plan:ident,
         $expire:ty, $probe_inputs:ty $(,)?
     ) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;

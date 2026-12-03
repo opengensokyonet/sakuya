@@ -204,7 +204,7 @@ macro_rules! __v1_bind_path_inputs {
                         migration: ConnectionMigrationOf<Choices>,
                     ],
                     Link: [
-                        expiry: LinkPathExpiry<InstantOf<Choices>, PacketNumbers>,
+                        expiry: LinkPathExpiry<InstantOf<Choices>>,
                         role: LinkPathRole<InstantOf<Choices>>,
                         migration: LinkPathMigrationOf<Choices>,
                         local_connection_id_used_by_peer: LocalConnectionIdUsedByPeer,

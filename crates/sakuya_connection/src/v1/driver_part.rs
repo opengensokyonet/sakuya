@@ -370,7 +370,7 @@ where
             kind::LinkPath<T, P>,
             List![
                 LinkPathRole<InstantOf<T>>,
-                LinkPathExpiry<InstantOf<T>, PacketNumbers>,
+                LinkPathExpiry<InstantOf<T>>,
                 PendingProbePings,
                 PendingPathResponse,
                 PendingPmtuProbe,
@@ -383,8 +383,8 @@ where
             ],
             P::Send,
             List![
-                ReactsTo<NodeStarted<kind::LinkPath<T, P>>, UpdateLinkPathExpiry<T, PacketNumbers, NodeStarted<kind::LinkPath<T, P>>, L::Composition>>,
-                ReactsTo<LinkPathRoleChanged, UpdateLinkPathExpiry<T, PacketNumbers, LinkPathRoleChanged, L::Composition>>,
+                ReactsTo<NodeStarted<kind::LinkPath<T, P>>, UpdateLinkPathExpiry<T, NodeStarted<kind::LinkPath<T, P>>, L::Composition>>,
+                ReactsTo<LinkPathRoleChanged, UpdateLinkPathExpiry<T, LinkPathRoleChanged, L::Composition>>,
                 ReactsTo<LinkPathRoleChanged, UpdatePlannerRole<T, P, L::Composition>>,
                 ReactsTo<ClosePacketChanged, WakeLinkPlanner<T, P>>,
                 ReactsTo<ProbePingsChanged, WakeLinkPlanner<T, P>>,

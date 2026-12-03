@@ -121,14 +121,12 @@ macro_rules! bind_native_datagram {
             $driver,
             $choices,
             $parts,
-            V1Row<NativeRecovery>,
             probe_expired[FireProbeTimeoutExpired],
         );
         sakuya_connection::__v1_bind_loss_timer!(
             $driver,
             $choices,
             $parts,
-            V1Row<NativeRecovery>,
             LossTimerOperation,
             FireLossTimeExpired,
             FireProbeTimeoutInputsChanged

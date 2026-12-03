@@ -137,14 +137,12 @@ macro_rules! bind_v1_plans {
             $driver,
             $choices,
             $protocol,
-            V1Row<RecoveryNode>,
             probe_expired[FireProbeTimeoutExpired],
         );
         sakuya_connection::__v1_bind_loss_timer!(
             $driver,
             $choices,
             $protocol,
-            V1Row<RecoveryNode>,
             LossTimerOperation,
             FireLossTimeExpired,
             FireProbeTimeoutInputsChanged

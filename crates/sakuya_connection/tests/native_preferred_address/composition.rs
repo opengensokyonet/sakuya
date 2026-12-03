@@ -176,14 +176,12 @@ sakuya_connection::__v1_bind_recovery_wakes!(
     MigrationChoices,
     MigrationClient,
     Parts,
-    V1Row<RecoveryNode>,
     probe_expired[FireProbeTimeoutExpired],
 );
 sakuya_connection::__v1_bind_loss_timer!(
     MigrationChoices,
     MigrationClient,
     Parts,
-    V1Row<RecoveryNode>,
     LossTimerOperation,
     FireLossTimeExpired,
     FireProbeTimeoutInputsChanged

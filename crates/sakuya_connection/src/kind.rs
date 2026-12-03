@@ -329,36 +329,32 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     }
 
     fn undelivered<R: NodeKind>(request: NodeRequest<R, Self>, reason: UndeliveredReason) {
-        match (reason, request.request) {
-            (UndeliveredReason::NoNode, _) => {
+        match reason {
+            UndeliveredReason::NoNode => {
                 panic!("a connection request lost its root without the root ending in this batch")
             }
-            (UndeliveredReason::EndedThisBatch, ConnectionRequest::ReleaseEntryIfUnused(_)) => {
-                // The path queued this release while the root was ending.
-                // The link entry has since ended with the rest of the tree.
-            }
-            (
-                UndeliveredReason::EndedThisBatch,
+            UndeliveredReason::EndedThisBatch => match request.request {
+                ConnectionRequest::ReleaseEntryIfUnused(_) => {
+                    // The path queued this release while the root was ending.
+                    // The link entry has since ended with the rest of the tree.
+                }
                 ConnectionRequest::EndLogicalPath(_)
                 | ConnectionRequest::EndEstablished
-                | ConnectionRequest::EndConnection,
-            ) => {
-                // Another shutdown request already ended the whole tree.
-            }
-            (UndeliveredReason::EndedThisBatch, ConnectionRequest::AddLogicalPath(_)) => {
-                panic!("cannot add a logical path after the connection ended")
-            }
-            (UndeliveredReason::EndedThisBatch, ConnectionRequest::AddEstablished) => {
-                panic!("cannot add an established layer after the connection ended")
-            }
-            (
-                UndeliveredReason::EndedThisBatch,
-                ConnectionRequest::AddLinkPath { .. } | ConnectionRequest::RebuildEstablished,
-            ) => {
-                // If shutdown wins within the batch, keep the tree ended.
-                // This ordering is unverified in production, but allow it.
-            }
-            (UndeliveredReason::DriverDropped, _) => {
+                | ConnectionRequest::EndConnection => {
+                    // Another shutdown request already ended the whole tree.
+                }
+                ConnectionRequest::AddLogicalPath(_) => {
+                    panic!("cannot add a logical path after the connection ended")
+                }
+                ConnectionRequest::AddEstablished => {
+                    panic!("cannot add an established layer after the connection ended")
+                }
+                ConnectionRequest::AddLinkPath { .. } | ConnectionRequest::RebuildEstablished => {
+                    // If shutdown wins within the batch, keep the tree ended.
+                    // This ordering is unverified in production, but allow it.
+                }
+            },
+            UndeliveredReason::DriverDropped => {
                 // The driver will deliver no further requests.
             }
             _ => {} // A new reason supplies no basis for retrying the request.
@@ -630,18 +626,22 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
     }
 
     fn undelivered<R: NodeKind>(request: NodeRequest<R, Self>, reason: UndeliveredReason) {
-        match (reason, request.request) {
-            (UndeliveredReason::EndedThisBatch, _) => {
-                // Validation or shutdown already ended the link path and
-                // its children. There is no recovery layer to add or end.
-            }
-            (UndeliveredReason::NoNode, LinkPathRequest::AddRecovery(_)) => {
-                panic!("recovery add request targets a nonexistent link path")
-            }
-            (UndeliveredReason::NoNode, LinkPathRequest::EndRecovery) => {
-                panic!("recovery end request targets a nonexistent link path")
-            }
-            (UndeliveredReason::DriverDropped, _) => {
+        match reason {
+            UndeliveredReason::EndedThisBatch => match request.request {
+                LinkPathRequest::AddRecovery(_) | LinkPathRequest::EndRecovery => {
+                    // Validation or shutdown already ended the link path and
+                    // its children. There is no recovery layer to add or end.
+                }
+            },
+            UndeliveredReason::NoNode => match request.request {
+                LinkPathRequest::AddRecovery(_) => {
+                    panic!("recovery add request targets a nonexistent link path")
+                }
+                LinkPathRequest::EndRecovery => {
+                    panic!("recovery end request targets a nonexistent link path")
+                }
+            },
+            UndeliveredReason::DriverDropped => {
                 // The driver will deliver no further requests.
             }
             _ => {} // A new reason supplies no basis for retrying the request.
