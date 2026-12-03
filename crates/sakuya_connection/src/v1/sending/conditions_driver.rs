@@ -146,51 +146,6 @@ pub fn evaluate_datagram<L: Link>(
     }
 }
 
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_send_condition_reads {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty, $facts:ident, $viable:ident)) => {
-        $crate::__v1_bind_path_inputs! {
-            $q, $choices, $parts;
-            SendDatagramInputs on Link: [List![
-                OwnKey<LinkIdOf<Choices>>, Ref<RecoveryPeerLimits>,
-                Ref<LinkPathRole<InstantOf<Choices>>>, Ref<HandshakeConfirmation>,
-                Under<HandshakeConfirmation, List![Ref<LinkClone<Transport>>, Ref<LinkFacts>, Ref<AntiAmplification>]>,
-            ]];
-            SendViabilityInputs on Link: [List![
-                Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<Choices>>>>,
-                Under<HandshakeConfirmation, Ref<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>>,
-                Under<HandshakeConfirmation, Ref<LinkClone<Transport>>>,
-            ]];
-        }
-
-        $crate::__v1_send_loan! {
-            @filter $q, $crate::kind::LinkPath<$choices, $parts>; $facts from SendDatagramInputs;
-            ['a => $crate::v1::sending::conditions_driver::EvaluateDatagramNeeds<
-                <$choices as $crate::clock::ConnectionChoices>::Link
-            >]
-            |::nitori_driver::nitori_hetero::list_pat![over, peer, role, confirmed, entries], run| {
-                let ::nitori_driver::nitori_hetero::list_pat![link, facts, credit] = entries.get(&over)?;
-                Some(run($crate::v1::sending::conditions_driver::EvaluateDatagramNeeds::new(
-                    &link.0, facts, credit, *peer, role.kind(), *confirmed,
-                )))
-            }
-        }
-
-        $crate::__v1_send_loan! {
-            $q, $crate::kind::LinkPath<$choices, $parts>; $viable from SendViabilityInputs;
-            ['a => bool]
-            |::nitori_driver::nitori_hetero::list_pat![links, recoveries, entries], run| {
-                run($crate::v1::sending::conditions_driver::has_viable_path::<$choices, $parts>(
-                    &links, &recoveries, &entries,
-                ))
-            }
-        }
-
-        $($callback)+! { $($state)* => [] }
-    };
-}
-
 type SendPmtuRows<'a, T, P> =
     KeyedView<'a, SendPathKey<T, P>, &'a RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>;
 
@@ -370,34 +325,6 @@ pub fn with_send_recovery<T: Choices, P: LogicalPathKeys, R>(
     });
     // A candidate can send before it has a recovery child.
     run(state)
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_send_recovery_fields {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty, $plan:ident)) => {
-        $crate::__v1_bind_path_inputs! {
-            $q, $choices, $parts;
-            SendRecoveryInputs on Link: [List![
-                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
-                Under<HandshakeConfirmation, List![
-                    Mut<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>,
-                    Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
-                    Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
-                    Mut<LinkPathCongestionState<InstantOf<Choices>>>,
-                    Mut<LinkPathEcnState<InstantOf<Choices>>>,
-                ]>,
-            ]];
-        }
-        $crate::__v1_send_loan! {
-            $q, $crate::kind::LinkPath<$choices, $parts>; $plan from SendRecoveryInputs;
-            ['a => Option<$crate::v1::sending::conditions_driver::SendRecoveryFields<'a, $choices, $parts>>]
-            |::nitori_driver::nitori_hetero::list_pat![factory, members], run| {
-                $crate::v1::sending::conditions_driver::with_send_recovery::<$choices, $parts, _>(factory, members, run)
-            }
-        }
-        $($callback)+! { $($state)* => [] }
-    };
 }
 
 #[doc(hidden)]

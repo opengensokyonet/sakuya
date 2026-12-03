@@ -5,10 +5,18 @@ use std::{
 };
 
 use datagram::DatagramQueues;
-use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
+use nitori_driver::{
+    driver::{Driver, ViewField},
+    request::NodeRequest,
+    structure::KeyAddress,
+};
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority, ConnectionRequest, Established},
-    v1::{CloseCauseOf, send::SendTypes},
+    v1::{
+        CloseCauseOf,
+        parameters::{PeerTransportParameters, WritingParameters},
+        send::SendTypes,
+    },
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{Lookup, list};
@@ -16,8 +24,8 @@ use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
 
 use super::native_feedback::{
-    HandshakeParameterResumers, HandshakeParameterWriters, LayerView,
-    NativeFeedback as NativeChoices, RootView,
+    NativeFeedback as NativeChoices, NativeQueues, ResumeLocalParameters, UpdatePeerParameters,
+    WriteLocalParameters,
 };
 use super::*;
 
@@ -48,85 +56,66 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
     let request_layer = |driver: &mut Driver<NativeChoices>, request| {
         driver
-            .operate(&root, |RootView { requests, .. }| {
-                requests.push(NodeRequest::new(root.clone(), request))
+            .operate(&root, |view| {
+                view.requests.push(NodeRequest::new(root.clone(), request))
             })
             .unwrap()
             .unwrap();
     };
     let peer_limit = |driver: &mut Driver<NativeChoices>| {
         driver
-            .operate(
-                &layer,
-                |LayerView {
-                     datagram_queues: queues,
-                     ..
-                 }| { DatagramQueues::<Cause, QueueTypes>::limits(&queues.0).peer },
-            )
+            .operate(&layer, |view| {
+                let queues = ViewField::<NativeQueues>::into_field(view);
+                DatagramQueues::<Cause, QueueTypes>::limits(&queues.0).peer
+            })
             .unwrap()
     };
 
     driver
-        .operate_named()
-        .update_peer_parameters(&root, |mut phases| {
-            phases.parameters(|nitori_driver::nitori_hetero::list_pat![parameters, _]| {
+        .run_scoped::<Root, UpdatePeerParameters, _>(&root, |steps| {
+            let (_, notify) = steps.next(|parameters| {
                 let _ = parameters.remember(slots_with_datagram_limit(100));
             });
-            phases
-                .notify(|mut firing| firing.fire(()))
-                .expect("peer reactions run");
+            notify.next(|mut firing| firing.fire(()));
         })
         .unwrap()
-        .unwrap();
+        .expect("peer reactions run");
 
     assert_eq!(peer_limit(&mut driver), None);
     request_layer(&mut driver, ConnectionRequest::AddEstablished);
     assert_eq!(peer_limit(&mut driver), Some(97));
 
     driver
-        .operate(
-            &root,
-            |RootView {
-                 peer_transport_parameters: parameters,
-                 ..
-             }| {
-                assert!(
-                    parameters
-                        .receive(slots_with_datagram_limit(1200))
-                        .is_none()
-                );
-            },
-        )
+        .operate(&root, |view| {
+            let parameters = ViewField::<PeerTransportParameters<Slots>>::into_field(view);
+            assert!(
+                parameters
+                    .receive(slots_with_datagram_limit(1200))
+                    .is_none()
+            );
+        })
         .unwrap()
         .unwrap();
     assert_eq!(peer_limit(&mut driver), Some(97));
 
     driver
-        .operate_named()
-        .update_peer_parameters(&root, |mut phases| {
-            phases.parameters(|nitori_driver::nitori_hetero::list_pat![parameters, _]| {
+        .run_scoped::<Root, UpdatePeerParameters, _>(&root, |steps| {
+            let (_, notify) = steps.next(|parameters| {
                 assert!(parameters.settle_received().is_some());
             });
-            phases
-                .notify(|mut firing| firing.fire(()))
-                .expect("peer reactions run");
+            notify.next(|mut firing| firing.fire(()));
         })
         .unwrap()
-        .unwrap();
+        .expect("peer reactions run");
     assert_eq!(peer_limit(&mut driver), Some(1197));
 
     let receiver = Outer::new();
     let mut wait = poll_fn(|cx| {
         driver
-            .operate(
-                &layer,
-                |LayerView {
-                     datagram_queues: queues,
-                     ..
-                 }| {
-                    DatagramQueues::<Cause, QueueTypes>::poll_receive(&mut queues.0, cx)
-                },
-            )
+            .operate(&layer, |view| {
+                let queues = ViewField::<NativeQueues>::into_field(view);
+                DatagramQueues::<Cause, QueueTypes>::poll_receive(&mut queues.0, cx)
+            })
             .unwrap()
             .expect("the original queues exist")
     });
@@ -139,18 +128,13 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
     );
     assert_eq!(peer_limit(&mut driver), Some(1197));
     let fresh = driver
-        .operate(
-            &layer,
-            |LayerView {
-                 datagram_queues: queues,
-                 ..
-             }| {
-                DatagramQueues::<Cause, QueueTypes>::poll_receive(
-                    &mut queues.0,
-                    &mut Context::from_waker(Waker::noop()),
-                )
-            },
-        )
+        .operate(&layer, |view| {
+            let queues = ViewField::<NativeQueues>::into_field(view);
+            DatagramQueues::<Cause, QueueTypes>::poll_receive(
+                &mut queues.0,
+                &mut Context::from_waker(Waker::noop()),
+            )
+        })
         .unwrap()
         .expect("the replacement queues exist");
     assert!(fresh.is_pending());
@@ -158,7 +142,6 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
 
 #[test]
 fn the_native_driver_writes_each_parts_local_parameters_once() {
-    use sakuya_connection::v1::parameters::WriteLocalParameters;
     use sakuya_wire_v1::transport_parameters::integer::InitialMaxData;
 
     let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
@@ -174,10 +157,13 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
 
     let write = |driver: &mut Driver<NativeChoices>| {
         driver
-            .run_scoped::<Root, HandshakeParameterWriters, _>(
-                &KeyAddress::here(),
-                <NativeChoices as WriteLocalParameters<ProtocolParts>>::write_parameters,
-            )
+            .run_scoped::<Root, WriteLocalParameters, _>(&KeyAddress::here(), |mut writers| {
+                WritingParameters::<ProtocolParts>::with_declared_writers::<NativeChoices>(
+                    |writing| {
+                        writers.each(writing);
+                    },
+                )
+            })
             .unwrap()
             .expect("the root exists")
     };
@@ -199,7 +185,7 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
 
 #[test]
 fn the_native_server_rejects_early_data_if_its_datagram_limit_fell() {
-    use sakuya_connection::v1::parameters::{ResumeLocalParameters, ResumingParameters};
+    use sakuya_connection::v1::parameters::ResumingParameters;
     use sakuya_wire_v1::transport_parameters::{
         TransportParameters, codec::write_transport_parameters,
     };
@@ -223,12 +209,9 @@ fn the_native_server_rejects_early_data_if_its_datagram_limit_fell() {
         );
 
         let accepted = driver
-            .run_scoped::<Root, HandshakeParameterResumers, _>(&KeyAddress::here(), |resumers| {
+            .run_scoped::<Root, ResumeLocalParameters, _>(&KeyAddress::here(), |mut resumers| {
                 let mut resuming = ResumingParameters::new(&remembered, None);
-                <NativeChoices as ResumeLocalParameters<ProtocolParts>>::resume_parameters(
-                    resumers,
-                    &mut resuming,
-                );
+                resumers.each(&mut resuming);
                 resuming.accepted()
             })
             .unwrap()

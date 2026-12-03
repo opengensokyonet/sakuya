@@ -108,24 +108,6 @@ pub struct WakeLinkPlanners<T, P, E, A>(PhantomData<fn() -> (T, P, E, A)>);
 /// Wake the planners that use the logical link that changed.
 pub struct WakeLinkEntryPlanners<T, P>(PhantomData<fn() -> (T, P)>);
 
-impl<Lk, P, J> crate::v1::link_ceiling::driver::CeilingInputs<Lk>
-    for nitori_driver::driver::MatchedPeers<
-        '_,
-        crate::v1::link::LinkClone<Lk>,
-        super::link_path_driver::DriverLinkPathPlanner<P, J>,
-    >
-where
-    Lk: sakuya_link::Link + 'static,
-{
-    fn observe(&mut self) -> Lk::MaxDatagramSizeChanged {
-        let watch = self.local.0.max_datagram_size_changed();
-        for planner in &mut self.peers {
-            planner.wake();
-        }
-        watch
-    }
-}
-
 #[nitori_driver::export_needs(export)]
 impl<T, P, E> Reaction<E> for WakeLinkEntryPlanners<T, P>
 where

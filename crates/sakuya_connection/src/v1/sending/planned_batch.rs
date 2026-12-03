@@ -10,12 +10,12 @@ use crate::{
     error::ConnectionErrorsOf,
     feedback::FeedbackSummariesOf,
     role::LinkPathRole,
-    send_strategy::{PacketOverheads, PlannedDatagram, SendStrategyTypes},
+    send_strategy::{PacketOverheads, PlannedDatagram},
     share::LogicalPathKeys,
     v1::{
         Choices,
         error::{ConnectionError, V1ConnectionErrorOf},
-        send::{SendTypes, pending_driver::DriverContentPlans},
+        send::SendTypes,
         send_planning::{
             DriverLinkPathPlannerOf, HostSendStrategyTypes, SendStrategyCore, SendStrategyOf,
         },
@@ -23,21 +23,10 @@ use crate::{
 };
 use core::task::{Context, Poll};
 
-type Intents<T, P> = <SendTypes<T, P> as SendStrategyTypes>::SendIntents;
 type Core<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;
 
 #[doc(hidden)]
 pub use crate::v1::send_planning::link_path_driver::SendIntentsUnfulfilled;
-
-pub trait DescendantContentPhases<T: Choices, P, Q: DriverContentPlans<Intents<T, P>>>
-where
-    SendTypes<T, P>: HostSendStrategyTypes,
-{
-    fn for_each_planner(
-        &mut self,
-        visit: impl FnMut(&mut DriverLinkPathPlannerOf<T, P>, Q::Loan<'_>),
-    );
-}
 
 pub trait FillBatchNeeds<T: Choices, P: LogicalPathKeys + FeedbackSummariesOf, S> {
     fn now(&mut self) -> InstantOf<T>;
@@ -179,102 +168,6 @@ pub fn threshold_granularity(
     thresholds.0.granularity()
 }
 
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_plan_and_fill_fields {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty,$choices:ty,$parts:ty,$plan:ident)) => {
-        $crate::__v1_plan_and_fill_fields!(
-            operations [$($callback)+] ($($state)*)
-            ($q, $choices, $parts, $plan;
-                writer ['a => $crate::v1::send::V1FrameWriterLoan<'a, $choices, $parts>]
-                    [$crate::v1::send::V1FrameWriterLoan]
-                established [])
-        );
-    };
-    (operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty, $plan:ident;
-            writer [$lt:lifetime => $writer_ty:ty] [$($writer:tt)+]
-            established [$($owner:ty => $field:ident: $column:ident : $queue:ty),* $(,)?])
-    ) => {
-        $crate::__v1_bind_path_inputs! {
-            @parts $q, $choices, $parts;
-            [$($owner => [Established: [$column: $queue]]),*];
-            PlanAndFillInputs on Link: [List![
-                OwnAddress<KeyAddress<Root, Link>>, OwnKey<LinkIdOf<Choices>>,
-                Mut<DriverLinkPathPlannerOf<Choices, Protocol>>,
-                Mut<SendStrategyCore<SendStrategyOf<Choices, Protocol>>>,
-                Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>,
-                Under<HandshakeConfirmation, List![Mut<DriverStreamSetOf<Choices, Protocol>> $(, Mut<$queue>)*]>,
-                Mut<PathReceiveJournals<InstantOf<Choices>>>,
-                Mut<PathAckObligationsOf<Choices>>, Mut<KeyPhaseNumbers>,
-                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-                WakerOf<PathAckObligationsOf<Choices>>, Clock<ClockOf<Q>>,
-                Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
-                Ref<LinkPathRole<InstantOf<Choices>>>, Mut<PendingPathResponse>,
-                Mut<PendingProbePings>, Mut<PendingPmtuProbe>, Ref<PacketProtectionBackend<Crypto>>,
-                Mut<PathValidationOf<Choices>>, Mut<ConnectionIdsOf<Choices>>,
-                Mut<<SideChoice as Side>::Own>, Mut<<SideChoice as StateSide>::NewTokens>,
-                Ref<ClosePacket>, Ref<PacketNumbers>, Ref<InitialKeys<<Choices as StateMakerChoices>::Crypto>>,
-                Ref<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>, Ref<OwnZeroRttKeysOf<Choices>>,
-                Ref<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>, Mut<PathSendJournalsOf<Choices, Protocol>>,
-                Mut<AeadUsage>, Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
-                Under<HandshakeConfirmation, List![
-                    Mut<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>,
-                    Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
-                    Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
-                    Mut<LinkPathCongestionState<InstantOf<Choices>>>,
-                    Mut<LinkPathEcnState<InstantOf<Choices>>>,
-                ]>,
-                Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
-                Under<HandshakeConfirmation, List![Ref<LinkFacts>, Mut<AntiAmplification>]>,
-                Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
-            ]];
-        }
-        $crate::__v1_send_loan! {
-            $q, $crate::kind::LinkPath<$choices, $parts>; $plan from PlanAndFillInputs;
-            [$lt => $crate::v1::sending::planned_batch::PlannedDatagramFields<$lt, $choices, $parts, $writer_ty>]
-            |::nitori_driver::nitori_hetero::list_pat![
-                at, over, planner, core, publisher, established, journals, acks, key_phases,
-                timers, ack_waker, clock, crypto, role, response, probe_pings, pmtu_probe,
-                protection, validation, ids, own, tokens, close, numbers, initial, handshake,
-                zero_rtt, one_rtt, sent, usage, factory, members, events, mut entries, peer, thresholds
-            ], run| {
-                use ::nitori_driver::{driver::child_key_step, nitori_hetero::{list, list_pat}};
-                use $crate::v1::sending::{conditions_driver::with_send_recovery, planned_batch::PlannedDatagramFields};
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                let path = child_key_step::<Root, Path, _>(at.route()).expect("a live send path must have a logical path").key;
-                let hold_ecn = members.iter().any(|(list_pat![key, link], list_pat![_, _, _, _, ecn])| {
-                    key == path && link != &over && ecn.marked_outstanding() > 0
-                });
-                let entry = entries.get_mut(&over).map(|list_pat![facts, credit]| (*facts, &mut **credit));
-                $(let mut $field = None;)*
-                let streams = established.map(|list_pat![streams $(, $column)*]| {
-                    $($field = Some($column);)*
-                    streams
-                });
-                with_send_recovery::<$choices, $parts, _>(factory, members, |recovery| {
-                    run(PlannedDatagramFields {
-                        planner, core,
-                        writer: $($writer)+ {
-                            streams, $($field,)* publisher,
-                            ack: list![journals, acks, key_phases, list![timers, ack_waker], clock],
-                            crypto, role, response, probe_pings, pmtu_probe, protection, validation,
-                            ids, own, tokens,
-                        },
-                        close, over: over.clone(),
-                        packet: list![path.clone(), over, numbers, initial, handshake, zero_rtt, one_rtt, sent, usage],
-                        recovery, events, entry, peer: *peer,
-                        granularity: $crate::v1::sending::planned_batch::threshold_granularity(thresholds),
-                        hold_ecn,
-                    })
-                })
-            }
-        }
-        $($callback)+! { $($state)* => [] }
-    };
-}
-
 /// Run the v1 writer with its actual packet, publisher, ACK and recovery
 /// columns. The caller reports the filled datagram after this loan returns.
 #[doc(hidden)]
@@ -365,111 +258,4 @@ macro_rules! __v1_poll_plan_and_fill {
             }
         }
     }};
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_planned_batch_fields {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty,$choices:ty,$parts:ty,$overheads:ident,$planner:ident,$publisher:ident,$pending:ident)) => {
-        $crate::__v1_bind_path_inputs! {
-            $q, $choices, $parts;
-            $overheads on Link: [List![
-                Ref<ConnectionIdsOf<Choices>>, Ref<PacketNumbers>,
-                Ref<PathSendJournalsOf<Choices, Protocol>>, Ref<InitialKeys<<Choices as StateMakerChoices>::Crypto>>,
-                Ref<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>, Ref<OwnZeroRttKeysOf<Choices>>,
-                Ref<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>, Ref<<SideChoice as Side>::Own>,
-                OwnKey<LinkIdOf<Choices>>,
-            ]];
-            $planner on Link: [Mut<DriverLinkPathPlannerOf<Choices, Protocol>>];
-            $publisher on Link: [Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>];
-            $pending on Link: [Mut<PendingPmtuProbe>];
-        }
-        $($callback)+! { $($state)* => [] }
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_planned_batch {
-    ($loan:ty,$q:ty,$choices:ty,$parts:ty,$sent:ty,$padding:ty) => {
-        // Filling runs on the link path already resolved by the send call.
-        // While these synchronous phases run, tree requests are only queued.
-        impl $crate::v1::sending::planned_batch::FillBatchNeeds<$choices, $parts, $sent> for $loan {
-            fn now(&mut self) -> $crate::clock::InstantOf<$choices> {
-                self.handover_fields(|steps| steps.skip().skip().skip().next(|clock| clock.now()).0)
-            }
-            fn conditions(
-                &mut self,
-                now: $crate::clock::InstantOf<$choices>,
-            ) -> Option<
-                $crate::v1::sending::conditions_driver::DatagramConditions<
-                    <$choices as $crate::clock::ConnectionChoices>::Link,
-                >,
-            > {
-                $crate::__v1_evaluate_datagram!(self, now)
-            }
-            fn role(&mut self) -> $crate::role::LinkPathRole<$crate::clock::InstantOf<$choices>> {
-                self.send_state(|state| state.role)
-            }
-            fn viable_path(&mut self) -> bool {
-                self.viability(|viable| viable)
-            }
-            fn overheads(
-                &mut self,
-                max_len: usize,
-            ) -> (Option<usize>, $crate::send_strategy::PacketOverheads) {
-                self.header_sizes(|fields| {
-                    $crate::v1::send_planning::path_packet_overheads::<
-                        $choices,
-                        $parts,
-                        ::nitori_driver::need::EmptyPos,
-                    >(fields, max_len)
-                })
-            }
-            fn plan_and_fill(
-                &mut self,
-                batch: &mut $crate::v1::sending::DatagramBatchOf<$choices, $parts, $sent>,
-                room: $crate::v1::sending::fill_datagram_driver::DatagramRoom<
-                    '_,
-                    <$choices as $crate::clock::ConnectionChoices>::Link,
-                >,
-                cx: &mut ::core::task::Context<'_>,
-            ) -> ::core::task::Poll<
-                $crate::send_strategy::PlannedDatagram<
-                    Option<$crate::v1::sending::fill_datagram_driver::FilledDatagram<$choices>>,
-                >,
-            > {
-                self.plan_fields(|fields| {
-                    $crate::__v1_poll_plan_and_fill!(
-                        fields, batch, room, cx, $choices, $parts, $q, $sent, $padding
-                    )
-                })
-            }
-            fn report(
-                &mut self,
-                filled: $crate::v1::sending::fill_datagram_driver::FilledDatagram<$choices>,
-            ) -> bool {
-                $crate::__v1_report_filled_datagram!(self, filled, $choices, $parts)
-            }
-            fn take_published_change(&mut self) -> bool {
-                // This send phase runs at the link path selected for this batch.
-                self.publisher(|p| p.take_changed().is_some())
-            }
-            fn send_intents_changed(&mut self) {
-                self.notify_send_intents(|mut r| r.fire(()));
-            }
-            fn filling_ended(
-                &mut self,
-                blocked: bool,
-                waits: bool,
-                cx: &mut ::core::task::Context<'_>,
-            ) -> bool {
-                self.planner(|p| {
-                    $crate::v1::sending::planned_batch::filling_ended::<$choices, $parts>(
-                        p, blocked, waits, cx,
-                    )
-                })
-            }
-        }
-    };
 }

@@ -276,14 +276,12 @@ crate::native_composition::native_composition! {
             ],
             Fire<KeysInstalled<ZeroRtt>>,
         ]>];
-        [RetireTestEarlyKeys] on [kind::Connection<Choices, Protocol>] needs [List![
-            Mut<ZeroRttReceiving<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
-            Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>, Ref<IdleTimeout<InstantOf<Choices>>>,
-            Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>>,
-            Mut<TimerTable<<Choices as ConnectionChoices>::Clock, ConnectionPriority>>,
-            WakerOf<ZeroRttReceiving<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
-            Clock<<Choices as ConnectionChoices>::Clock>,
-        ]];
+        [RetireTestEarlyKeys] on [kind::Connection<Choices, Protocol>] needs [
+            Cap<ReceiveEarlyRetirement<
+                Choices, Protocol,
+                ZeroRttReceiving<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>,
+            >>
+        ];
         begin_closing [BeginClosing] on [kind::Connection<Choices, Protocol>] needs [Cap<CloseConnection<Choices, Protocol>>];
     }
 }
@@ -673,6 +671,10 @@ mod peer_timers;
 #[cfg(feature = "test-util")]
 #[path = "driver_recovery/native_ack.rs"]
 mod native_ack;
+
+#[cfg(feature = "test-util")]
+#[path = "driver_recovery/timed_loss.rs"]
+mod timed_loss;
 
 #[cfg(feature = "test-util")]
 #[path = "driver_recovery/send_conditions.rs"]

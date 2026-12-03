@@ -1,14 +1,6 @@
 //! Version 1's contribution to frame receiving.
 
-use core::marker::PhantomData;
-
 use bytes::Bytes;
-use nitori_driver::{
-    call::Composition,
-    capability::{Contribute, DispatchRun},
-    driver::{ScopedNeed, ScopedOperation},
-    need::{Pos, View},
-};
 use nitori_hetero::sum::Alternative;
 use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 use sakuya_wire_v1::frame::{
@@ -23,9 +15,8 @@ use crate::{
         NewConnectionId, local::RetiredByPeerViolationError,
         violation::NewConnectionIdViolationError,
     },
-    dispatch::{DispatchFacts, FrameReceivers},
+    dispatch::DispatchFacts,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    kind::LogicalPath,
     part::PartPosition,
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::{
@@ -59,8 +50,7 @@ pub use declared::{
 type Facts<T, P> = DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>;
 
 /// Short loans selected by the decoded v1 frame.
-#[doc(hidden)]
-pub trait V1FramePhases<T, P>
+trait V1FramePhases<T, P>
 where
     T: Choices,
     P: LogicalPathKeys + ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
@@ -89,74 +79,6 @@ where
         f: impl FnOnce(&mut DriverStreamSetOf<T, P>, &mut SendStrategyPublisher<PublisherOf<T, P>>) -> R,
     ) -> Option<R>;
     fn send_intents_changed(&mut self);
-}
-
-/// The v1 frame branch selected by a composition.
-#[doc(hidden)]
-pub trait V1FramePlans<T, P>: Composition
-where
-    T: Choices,
-    P: LogicalPathKeys + ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-{
-    type Plan: for<'a> ScopedOperation<Self, LogicalPath<T, P>, View<'a>: V1FramePhases<T, P>>
-        + 'static;
-}
-
-/// The v1 receiver for one frame at a time on a logical path.
-#[allow(clippy::type_complexity)]
-pub struct ReceiveV1Frames<T, P, Q>(PhantomData<fn() -> (T, P, Q)>);
-
-/// The selected logical path's explicit frame-processing phases.
-#[doc(hidden)]
-pub type V1FrameNeeds<T, P, Q> = ScopedNeed<Q, LogicalPath<T, P>, <Q as V1FramePlans<T, P>>::Plan>;
-
-impl<T, P, Q> Contribute<FrameReceivers> for ReceiveV1Frames<T, P, Q>
-where
-    T: Choices,
-    P: LogicalPathKeys + ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    Q: V1FramePlans<T, P>,
-{
-    type Needs = V1FrameNeeds<T, P, Q>;
-}
-
-impl<T, P, Q>
-    DispatchRun<
-        FrameReceivers,
-        FrameRun<Bytes>,
-        (&Facts<T, P>, bool),
-        Result<(), ConnectionErrorOf<P>>,
-    > for ReceiveV1Frames<T, P, Q>
-where
-    T: Choices,
-    P: LogicalPathKeys
-        + StreamResetsOf
-        + StreamSetPositions
-        + ConnectionErrorsOf
-        + PartPosition<Part>
-        + 'static,
-    P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, <P as PartPosition<Part>>::Index>,
-    Q: V1FramePlans<T, P>,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
-            CloseCauseOf<T, P>,
-            SendTypes<T, P>,
-            StreamResetsOfParts<P>,
-            SendParameters = SendParametersOf<T>,
-        > + 'static,
-{
-    fn dispatch_run<I: Pos>(
-        mut needs: View<'_, Self::Needs, I>,
-        frame: FrameRun<Bytes>,
-        (packet, closing): (&Facts<T, P>, bool),
-    ) -> Result<(), ConnectionErrorOf<P>> {
-        dispatch_frame::<T, P>(&mut needs, frame, packet, closing)
-    }
 }
 
 fn dispatch_frame<T, P>(
@@ -249,180 +171,4 @@ where
         FrameRun::StreamsBlocked(frame) => receive_stream!(frame, on_streams_blocked),
     };
     received.map_err(v1_error::<P, <P as PartPosition<Part>>::Index>)
-}
-
-/// Binds the decoded v1 alternatives to their independent loans.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_frame_operations {
-    (
-        $q:ty, $choices:ty, $parts:ty;
-        ack $ack:path, challenge $challenge:path, response $response:path
-    ) => {
-        $crate::__v1_bind_frame_dispatch!($q, $choices, $parts; RunV1Frame, V1FrameLoan);
-        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            ConfirmV1FrameHandshake on Path: [Mut<HandshakeConfirmation>];
-            ReportV1FrameHandshake on Path: [Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>];
-            StoreV1FrameToken on Path: [Mut<<SideChoice as Side>::Own>];
-            BorrowV1FrameStreams on Path: [List![
-                Under<HandshakeConfirmation, Mut<DriverStreamSetOf<Choices, Protocol>>>,
-                Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>,
-            ]];
-        }
-
-        impl $crate::v1::dispatch::frames_driver::V1FramePlans<$choices, $parts> for $q {
-            type Plan = RunV1Frame;
-        }
-
-        impl V1FrameLoan<'_> {
-            fn lend_path<Plan, R>(
-                &mut self,
-                run: impl for<'a> FnOnce(Plan::View<'a>) -> R,
-            ) -> R
-            where
-                Plan: ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LogicalPath<$choices, $parts>>,
-            {
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                let result = Plan::lend(self.root.reborrow(), &self.path, self.context, run);
-                ::nitori_driver::driver::expect_live_plan::<Path, Plan, _>(result, "v1 frame")
-            }
-
-            fn lend_root<Plan, R>(
-                &mut self,
-                run: impl for<'a> FnOnce(Plan::View<'a>) -> R,
-            ) -> R
-            where
-                Plan: ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::Connection<$choices, $parts>>,
-            {
-                use ::nitori_driver::{driver::expect_live_plan, structure::KeyAddress};
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                let result = Plan::lend(self.root.reborrow(), &KeyAddress::here(), self.context, run);
-                expect_live_plan::<Root, Plan, _>(result, "v1 frame")
-            }
-        }
-
-        impl $crate::v1::dispatch::frames_driver::V1FramePhases<$choices, $parts>
-            for V1FrameLoan<'_>
-        {
-            fn ack(
-                &mut self,
-                frame: &::sakuya_wire_v1::frame::ack::AckFrame,
-                packet: &$crate::dispatch::DispatchFacts<
-                    $crate::clock::InstantOf<$choices>,
-                    $crate::share::LinkPathIdentifierOf<$choices, $parts>,
-                >,
-            ) -> Result<(), $crate::v1::ack::AckError> {
-                self.lend_path::<AckOperation, _>(|loan| $ack(loan, frame, packet))
-            }
-
-            fn crypto(
-                &mut self,
-                frame: ::sakuya_wire_v1::frame::crypto::CryptoFrame<::bytes::Bytes>,
-                packet: &$crate::dispatch::DispatchFacts<
-                    $crate::clock::InstantOf<$choices>,
-                    $crate::share::LinkPathIdentifierOf<$choices, $parts>,
-                >,
-            ) -> Result<(), $crate::v1::error::V1ConnectionErrorOf<$parts>> {
-                self.lend_path::<ReceiveV1Crypto, _>(|mut loan| {
-                    $crate::v1::dispatch::core_driver::receive_crypto::<$choices, $parts>(
-                        &mut loan, frame, packet,
-                    )
-                })
-            }
-
-            fn handshake_done(&mut self, at: $crate::clock::InstantOf<$choices>) {
-                use $crate::v1::events::{ConnectionEvents, ConnectionState};
-                if self.lend_path::<ConfirmV1FrameHandshake, _>(|state| state.confirm().is_some()) {
-                    self.lend_root::<FireHandshakeConfirmed, _>(|mut firing| firing.fire(()))
-                        .expect("the root confirmation reactions have loans");
-                    self.lend_path::<ReportV1FrameHandshake, _>(|sink| {
-                        if let Some(events) = sink.active::<$crate::clock::InstantOf<$choices>>() {
-                            events.connection_state(at, ConnectionState::HandshakeConfirmed);
-                        }
-                    });
-                }
-            }
-
-            fn peer_close(
-                &mut self,
-                frame: ::sakuya_wire_v1::frame::connection_close::ConnectionCloseFrame<
-                    ::bytes::Bytes,
-                >,
-            ) {
-                self.lend_root::<ClosingBatch, _>(|mut loan| {
-                    $crate::v1::dispatch::core_driver::receive_peer_close::<$choices, $parts>(
-                        &mut loan, frame,
-                    );
-                });
-            }
-
-            fn new_token(
-                &mut self,
-                frame: ::sakuya_wire_v1::frame::new_token::NewTokenFrame<::bytes::Bytes>,
-            ) {
-                self.lend_path::<StoreV1FrameToken, _>(|own| {
-                    $crate::v1::dispatch::core_driver::receive_new_token::<$choices>(own, frame)
-                });
-            }
-
-            fn new_id(
-                &mut self,
-                issued: $crate::connection_id::NewConnectionId,
-            ) -> Result<(), $crate::connection_id::violation::NewConnectionIdViolationError> {
-                self.lend_path::<ReceiveConnectionIds, _>(|mut loan| loan.receive_new_id(issued))
-            }
-
-            fn retire_id(
-                &mut self,
-                sequence: u64,
-                packet: &$crate::dispatch::DispatchFacts<
-                    $crate::clock::InstantOf<$choices>,
-                    $crate::share::LinkPathIdentifierOf<$choices, $parts>,
-                >,
-            ) -> Result<(), $crate::connection_id::local::RetiredByPeerViolationError> {
-                self.lend_path::<ReceiveConnectionIds, _>(|mut loan| loan.receive_retire_id(sequence, packet))
-            }
-
-            fn path_challenge(
-                &mut self,
-                frame: ::sakuya_wire_v1::frame::path_challenge::PathChallengeFrame,
-                packet: &$crate::dispatch::DispatchFacts<
-                    $crate::clock::InstantOf<$choices>,
-                    $crate::share::LinkPathIdentifierOf<$choices, $parts>,
-                >,
-            ) {
-                self.lend_path::<ReceivePathValidationFrames, _>(|loan| $challenge(loan, frame.data(), packet));
-            }
-
-            fn path_response(
-                &mut self,
-                frame: ::sakuya_wire_v1::frame::path_response::PathResponseFrame,
-                packet: &$crate::dispatch::DispatchFacts<
-                    $crate::clock::InstantOf<$choices>,
-                    $crate::share::LinkPathIdentifierOf<$choices, $parts>,
-                >,
-            ) {
-                self.lend_path::<ReceivePathValidationFrames, _>(|loan| $response(loan, frame.data(), packet));
-            }
-
-            fn streams<R>(
-                &mut self,
-                f: impl FnOnce(
-                    &mut $crate::v1::streams::native_set::DriverStreamSetOf<$choices, $parts>,
-                    &mut $crate::v1::send_planning::SendStrategyPublisher<
-                        $crate::v1::send_planning::PublisherOf<$choices, $parts>,
-                    >,
-                ) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::nitori_hetero::list_pat;
-                self.lend_path::<BorrowV1FrameStreams, _>(|list_pat![set, publisher]| {
-                    set.map(|set| f(set, publisher))
-                })
-            }
-
-            fn send_intents_changed(&mut self) {
-                self.lend_root::<FireSendIntentsChanged, _>(|mut firing| firing.fire(()));
-            }
-        }
-    };
 }

@@ -25,7 +25,7 @@ use snafu::ResultExt as _;
 use crate::{
     clock::InstantOf,
     dispatch::DispatchFacts,
-    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback},
+    feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     part::position::ParameterPosition,
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::{
@@ -39,9 +39,7 @@ use crate::{
         parameters::PeerTransportParameters,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf,
-            feedback_driver::{
-                FeedbackPlans, LostPacketContents, PacketLossLoans, PacketLossReport,
-            },
+            feedback_driver::{LostPacketContents, PacketLossLoans, PacketLossReport},
             timeout_driver::RecoveryPeerLimits,
         },
         spaces::{
@@ -113,8 +111,6 @@ where
 pub type AckDelayExponentIndex<P> = <P as ParameterPosition<Part, AckDelayExponentOffset>>::Index;
 
 type Journals<T, P> = Mut<PathSendJournalsOf<T, P>>;
-#[doc(hidden)]
-pub type AckFeedback<T, P, Q> = <Q as FeedbackPlans<FrameFeedback, T, P>>::Needs;
 
 #[doc(hidden)]
 pub type AckRecords<T, P> = ::nitori_hetero::List![Journals<T, P>, Mut<PacketNumbers>];

@@ -20,20 +20,17 @@
 
 pub(super) mod driver;
 #[doc(hidden)]
-pub use driver::{
-    DiscardHandshake, DiscardHandshakePhases, DiscardHandshakePlans, discard_handshake_fields,
-    discard_initial_fields,
-};
+pub use driver::discard_initial_fields;
 mod early_driver;
 pub(super) use early_driver::begin_key_retirement;
 
+#[doc(hidden)]
+pub use early_driver::RetireEarlyKeys;
 #[doc(hidden)]
 pub use early_driver::{
     __nitori_Build_ZeroRttReceiving, __nitori_Build_ZeroRttSending, __nitori_Component_ReceiveKeys,
     __nitori_Component_ZeroRttSending,
 };
-#[doc(hidden)]
-pub use early_driver::{BeginZeroRttRetirement, RetireEarlyKeys, begin_zero_rtt_retirement};
 pub(super) mod timer;
 #[doc(hidden)]
 pub use timer::{DiscardedPreviousKey, PreviousKeyDiscarded};

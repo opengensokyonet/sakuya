@@ -1,9 +1,6 @@
 //! Native v1 client with connection ID and preferred-address test inputs.
 
-use super::{
-    ClientChoices, ClientDriver, ConnectionPriority, ContinueOnRetry, ProtocolParts, TestClock,
-    common,
-};
+use super::{ClientChoices, ClientDriver, ContinueOnRetry, ProtocolParts, TestClock, common};
 use common::TestLinkId;
 
 type Q = ClientDriver;

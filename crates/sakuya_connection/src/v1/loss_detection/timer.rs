@@ -21,13 +21,12 @@ use sakuya_recovery_v1::factory::LendCongestion;
 use crate::{
     clock::{ConnectionChoices, InstantOf},
     kind::{self, ConnectionPriority},
-    part::{DriverComposition, DriverPart},
+    part::DriverPart,
     share::LogicalPathKeys,
     v1::{
         Choices, DriverConnectionArgs, Part,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf,
-            projection::{RecoveryNeeds, RecoveryProjection, RecoveryView},
             timeout_driver::{LossExpiry, RecoveryPeerLimits},
         },
     },
@@ -74,38 +73,6 @@ type Update<T, P> = ::nitori_driver::nitori_hetero::List![
     Clock<<T as ConnectionChoices>::Clock>,
     Ref<RecoveryLossDetection<T, P>>
 ];
-/// The timer fields borrowed before and after loss expiry.
-#[doc(hidden)]
-pub type LossWakeFields<T, P> = nitori_hetero::List![
-    Mut<LossTimer<InstantOf<T>>>,
-    Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-    WakerOf<LossTimer<InstantOf<T>>>,
-    Clock<<T as ConnectionChoices>::Clock>,
-    Ref<RecoveryLossDetection<T, P>>,
-];
-
-/// Selects the timer's wake and end loan for a concrete composition.
-#[doc(hidden)]
-pub struct LossTimerWakePlan;
-
-/// The loss timer's short state loan and legacy recovery notifications.
-#[doc(hidden)]
-pub trait LossWakePhases<T, P>
-where
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
-    RecoveryFactoryOf<T, P>:
-        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
-{
-    fn timer<R>(
-        &mut self,
-        f: impl for<'a> FnOnce(View<'a, LossWakeFields<T, P>, EmptyPos>) -> R,
-    ) -> R;
-
-    fn expiry(&mut self, expiry: LossExpiry<InstantOf<T>>);
-    fn probe_inputs_changed(&mut self, peer: RecoveryPeerLimits);
-}
-
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Recovery<T, P>>
     for LossTimer<InstantOf<T>>
@@ -126,53 +93,8 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Recovery<T, P>> for LossTimer<InstantOf<T>>
-where
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
-    L: PartList<L>
-        + DriverComposition<Composition: RecoveryProjection<kind::Recovery<T, P>, LossTimerWakePlan>>,
-    for<'a> RecoveryView<'a, L::Composition, kind::Recovery<T, P>, LossTimerWakePlan>:
-        LossWakePhases<T, P>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-    RecoveryFactoryOf<T, P>:
-        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
-{
-    type Needs = RecoveryNeeds<L::Composition, kind::Recovery<T, P>, LossTimerWakePlan>;
-
-    fn wake<I: Pos>(mut view: View<'_, Self::Needs, I>) {
-        let wake = view.timer(|list_pat![timer, table, waker, clock, losses]| {
-            let armed = timer.armed?;
-            if table.get(&waker).is_some() {
-                return None;
-            }
-            let at = clock.now().max(armed.at);
-            let expiry = deadline::<T, P>(losses)
-                .filter(|due| *due <= at)
-                .map(|_| LossExpiry {
-                    at,
-                    peer: armed.peer,
-                });
-            Some((armed.peer, expiry))
-        });
-        if let Some((peer, expiry)) = wake {
-            if let Some(expiry) = expiry {
-                view.expiry(expiry);
-                view.probe_inputs_changed(peer);
-            }
-            view.timer(|list_pat![timer, table, waker, clock, losses]| {
-                update::<T, P>(timer, list![table, waker, clock, losses], peer);
-            });
-        }
-    }
-
-    fn end<I: Pos>(mut view: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
-        view.timer(|list_pat![_, table, waker, _, _]| table.clear(&waker));
-    }
-}
-
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode>
+impl<T, P, L, Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode, Extra>
     Component<
         DriverPart<
             Part,
@@ -189,6 +111,7 @@ impl<T, P, L, Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode>
                 Ack,
                 Gather,
                 Mode,
+                Extra,
             >,
         >,
         L,
@@ -222,6 +145,7 @@ where
             Ack,
             Gather,
             Mode,
+            Extra,
         >,
     >: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
     RecoveryFactoryOf<T, P>:
@@ -318,11 +242,6 @@ type RefreshLossTypes<T, P, Q> = fn() -> (T, P, Q);
 /// Rearms recovery after an outstanding packet changes the loss deadline.
 pub struct RefreshLossTimer<T, P, Q>(PhantomData<RefreshLossTypes<T, P, Q>>);
 
-/// The loss state and deadline fields required for a refresh.
-#[doc(hidden)]
-pub type RefreshLossNeeds<T, P> =
-    ::nitori_driver::nitori_hetero::List![Mut<LossTimer<InstantOf<T>>>, Update<T, P>];
-
 #[nitori_driver::export_needs(export)]
 impl<T, P, Q> Reaction<LossTimeChanged> for RefreshLossTimer<T, P, Q>
 where
@@ -354,72 +273,4 @@ where
     ) {
         update::<T, P>(timer, needs, peer);
     }
-}
-
-/// Binds the loss timer, then handles expiry and rearms it within the same batch.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_loss_timer {
-    (
-        $q:ty, $choices:ty, $parts:ty, $plan:ident,
-        $expire:ty $(,)?
-    ) => {
-        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            reactions [V1Owner: [
-                Recovery: [
-                    $crate::v1::recovery::projection::ProbeTimeoutInputsChanged =>
-                        $crate::v1::recovery::projection::RefreshProbeTimeout<Choices, Protocol, Q, Transport>,
-                ],
-            ]];
-            checks [
-                const _: fn() = ::nitori_driver::driver::check_reactions::<
-                    Q, Recovery, $crate::v1::recovery::projection::ProbeTimeoutInputsChanged,
-                    List![$crate::v1::recovery::projection::RefreshProbeTimeout<Choices, Protocol, Q, Transport>],
-                >;
-            ];
-            LossTimerInputs on Recovery: [List![
-                Mut<LossTimer<InstantOf<Choices>>>,
-                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-                WakerOf<LossTimer<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
-                Ref<RecoveryLossDetection<Choices, Protocol>>,
-            ]];
-            LossTimerProbeInputsChanged on Recovery: [Fire<$crate::v1::recovery::projection::ProbeTimeoutInputsChanged>];
-        }
-
-        $crate::__v1_bind_live_root!(
-            $q, $crate::kind::Recovery<$choices, $parts>, $plan, LossWakeLoan
-        );
-
-        impl $crate::v1::recovery::projection::RecoveryProjection<
-            $crate::kind::Recovery<$choices, $parts>,
-            $crate::v1::recovery::projection::LossTimerWakePlan,
-        > for $q {
-            type Plan = $plan;
-        }
-
-        impl $crate::v1::recovery::projection::LossWakePhases<$choices, $parts> for LossWakeLoan<'_> {
-            fn timer<R>(
-                &mut self,
-                f: impl for<'a> FnOnce(::nitori_driver::need::View<
-                    'a,
-                    $crate::v1::recovery::projection::LossWakeFields<$choices, $parts>,
-                    ::nitori_driver::need::EmptyPos,
-                >) -> R,
-            ) -> R {
-                self.lend::<LossTimerInputs, _>(f)
-            }
-
-            fn expiry(
-                &mut self,
-                expiry: $crate::v1::recovery::projection::LossExpiry<$crate::clock::InstantOf<$choices>>,
-            ) {
-                self.lend::<$expire, _>(|mut reaction| reaction.fire(expiry))
-                    .expect("the live recovery must lend its loss-expiry reaction");
-            }
-
-            fn probe_inputs_changed(&mut self, peer: $crate::v1::recovery::projection::RecoveryPeerLimits) {
-                self.lend::<LossTimerProbeInputsChanged, _>(|mut reaction| reaction.fire(peer));
-            }
-        }
-    };
 }

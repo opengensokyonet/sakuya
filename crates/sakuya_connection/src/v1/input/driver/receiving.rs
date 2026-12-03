@@ -17,7 +17,6 @@ use nitori_call::{LentAccess, call};
 use nitori_driver::{
     call::{CallFamily, CallKind, CallView, Composition, Declared, LoanHost, LoanNeeds},
     capability::Capability,
-    driver::{ScopedNeed, ScopedOperation},
     need::Cap,
 };
 use nitori_hetero::sum::Alternative;
@@ -93,21 +92,6 @@ where
     fn note_closing_datagram(&mut self, over: &LinkIdOf<T>);
 }
 
-/// A composition's explicitly declared receive phases.
-#[doc(hidden)]
-pub trait ReceivePathPlans<T, P, D>: Composition<Priority = ConnectionPriority>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
-{
-    type Plan: for<'a> ScopedOperation<Self, LogicalPath<T, P>, View<'a>: ReceivePathPhases<T, P>>
-        + 'static;
-}
-
-/// The short loans a logical path's receive operation can take.
-pub type ReceivePathNeeds<T, P, Q, D> =
-    ScopedNeed<Q, LogicalPath<T, P>, <Q as ReceivePathPlans<T, P, D>>::Plan>;
-
 enum Next {
     Wire,
     SettleThenValidate,
@@ -119,7 +103,7 @@ enum Next {
 /// Receive until the logical path ends. A datagram waiting for structural
 /// changes stays owned by this call across the scheduler boundary.
 #[call]
-pub async fn receive_path<W, T, P, Ie, Ik, D>(host: &mut impl LentAccess<Family = W>)
+pub async fn receive_path<W, T, P, Ie, Ik>(host: &mut impl LentAccess<Family = W>)
 where
     W: CallFamily<K = LogicalPath<T, P>>,
     <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>,
@@ -367,32 +351,6 @@ where
     Ok(())
 }
 
-/// Receive the datagrams routed to a logical path.
-#[allow(clippy::type_complexity)]
-pub struct ReceiveLogicalPath<T, P, Ie, Ik, D>(
-    core::marker::PhantomData<fn() -> (T, P, Ie, Ik, D)>,
-);
-
-impl<T, P, Q, Ie: 'static, Ik: 'static, D: 'static> CallKind<Q, LogicalPath<T, P>>
-    for ReceiveLogicalPath<T, P, Ie, Ik, D>
-where
-    Q: ReceivePathPlans<T, P, D>,
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
-    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
-    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
-    P::Kind: Alternative<FrameType, Ik>,
-    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
-{
-    type Needs = ReceivePathNeeds<T, P, Q, D>;
-    type Plan = Declared<Q::Plan>;
-    type Op = ReceivePath<T, P, Ie, Ik, D>;
-
-    fn start(_: &mut ()) -> Self::Op {
-        ReceivePath::new()
-    }
-}
-
 /// Receive on a logical path using the composition's declared capability.
 #[doc(hidden)]
 #[allow(clippy::type_complexity)]
@@ -415,7 +373,7 @@ where
 {
     type Needs = Cap<C>;
     type Plan = Declared<Self>;
-    type Op = ReceivePath<T, P, Ie, Ik, C>;
+    type Op = ReceivePath<T, P, Ie, Ik>;
 
     fn start(_: &mut ()) -> Self::Op {
         ReceivePath::new()
@@ -460,310 +418,4 @@ pub fn receive_can_validate_link<T: Choices>(
 ) -> bool {
     <T::Side as CommonSide>::ROLE == sakuya_wire_v1::role::Role::Server
         && matches!(initial, crate::v1::keys::InitialKeys::Discarded)
-}
-
-/// Match the datagram's runtime link key and notify the entry after releasing its fields.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_receive_link_accounting {
-    ($q:ty, $choices:ty, $parts:ty) => {
-        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            CountArrivalInputs on Path: [Under<HandshakeConfirmation, List![Mut<AntiAmplification>, Ref<LinkFacts>]>];
-            ValidateArrivalInputs on Path: [Under<HandshakeConfirmation, List![Mut<AntiAmplification>, Mut<LinkFacts>]>];
-            ReceiveInitialKeys on Path: [Ref<InitialKeys<<Choices as StateMakerChoices>::Crypto>>];
-        }
-        struct AccountReceivedLink;
-
-        #[doc(hidden)]
-        pub struct ReceiveLinkAccounting<'a> {
-            root: ::nitori_driver::call::RootMut<'a, $q>,
-            path: ::nitori_driver::structure::KeyAddress<
-                $crate::kind::Connection<$choices, $parts>, $crate::kind::LogicalPath<$choices, $parts>,
-            >,
-            context: &'a mut ::nitori_driver::call::ContextOf<$q>,
-        }
-
-        impl ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LogicalPath<$choices, $parts>>
-            for AccountReceivedLink
-        {
-            type View<'a> = ReceiveLinkAccounting<'a>;
-
-            fn lend<R>(
-                root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    $crate::kind::Connection<$choices, $parts>, $crate::kind::LogicalPath<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(Self::View<'a>) -> R,
-            ) -> Option<R> {
-                Some(f(ReceiveLinkAccounting { root, path: at.clone(), context }))
-            }
-        }
-
-        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::LogicalPath<$choices, $parts>>
-            for AccountReceivedLink
-        {
-            const DEPTH: usize = 0;
-        }
-
-        impl ReceiveLinkAccounting<'_> {
-            /// Count an arriving datagram if its entry is live.
-            pub fn count(&mut self, over: &$crate::clock::LinkIdOf<$choices>, size: usize) -> bool {
-                use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::list_pat};
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                let result = <CountArrivalInputs as ScopedOperation<$q, Path>>::lend(
-                    self.root.reborrow(), &self.path, self.context, |mut entries| {
-                        let list_pat![credit, facts] = entries.get_mut(over)?;
-                        Some($crate::v1::input::driver::count_received_on_link(credit, facts, size))
-                    },
-                );
-                let result = expect_live_plan::<Path, CountArrivalInputs, _>(result, "receive batch");
-                if result == Some(true) {
-                    self.credit_changed(over);
-                }
-                result.is_some()
-            }
-
-            /// Lift the receive limit after Handshake on a live server entry.
-            pub fn validate_after_handshake(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
-                use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::list_pat};
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                let can_validate = <ReceiveInitialKeys as ScopedOperation<$q, Path>>::lend(
-                    self.root.reborrow(), &self.path, self.context,
-                    $crate::v1::input::driver::receive_can_validate_link::<$choices>,
-                );
-                if !expect_live_plan::<Path, ReceiveInitialKeys, _>(can_validate, "receive batch") {
-                    return;
-                }
-                let changed = <ValidateArrivalInputs as ScopedOperation<$q, Path>>::lend(
-                    self.root.reborrow(), &self.path, self.context, |mut entries| {
-                        entries.get_mut(over).is_some_and(|list_pat![credit, facts]| {
-                            $crate::v1::input::driver::validate_received_link(credit, facts)
-                        })
-                    },
-                );
-                if expect_live_plan::<Path, ValidateArrivalInputs, _>(changed, "receive batch") {
-                    self.credit_changed(over);
-                }
-            }
-
-            fn credit_changed(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
-                use ::nitori_driver::{driver::ScopedOperation, structure::KeyAddress};
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                type Entry = $crate::kind::LinkEntry<$choices, $parts>;
-                let at = KeyAddress::<Root, Root>::child::<Entry, _>(over.clone());
-                <FireAmplificationCreditChanged as ScopedOperation<$q, Entry>>::lend(
-                    self.root.reborrow(), &at, self.context, |mut changed| changed.fire(()),
-                ).flatten().expect("the live arriving link entry must lend its credit reaction");
-            }
-        }
-    };
-}
-
-/// Use the root's key and Retry reactions from a logical path.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_receive_root_reactions {
-    (
-        $q:ty, $choices:ty, $parts:ty;
-        generation_changed [$generation:ty]
-    ) => {
-        $crate::__v1_receive_close_phase!(@forward $q, $choices, $parts,
-            NotifyReceiveGeneration, $generation
-        );
-        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            NotifyReceiveRetry on Path: [At<HandshakeConfirmation, Fire<RetryReceived>>];
-        }
-        $crate::__v1_receive_close_phase!(@forward $q, $choices, $parts,
-            NotifyReceiveCryptoOutput, FireCryptoOutputChanged
-        );
-    };
-}
-
-/// Select the receive plan for the composition and bind each of its phases.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_receive_path {
-    (
-        $q:ty, $choices:ty, $parts:ty, $disable_active_migration:ty, $plan:ident, $loan:ident;
-        frames [$frames:ty]
-    ) => {
-        // Packets can skip phases, and successive frames can borrow the same fields again.
-        $crate::__v1_bind_receive_path! { @batch $q, $choices, $parts; $plan, $loan;
-            groups [ReceiveResetInputs, ReceiveQueueInputs, ReceiveObservationInputs, ReceiveJournalInputs];
-            closing => [ReceiveClosing],
-            link_role_read => [ReadReceiveLinkRole],
-            path_key_read => [ReadReceivePathKey],
-            open_packet => [BorrowIncomingPacketOpening],
-            retire_early => [BeginReceiveEarlyRetirement],
-            learn_peer => [BorrowIncomingPeerId],
-            destinations_changed => [FireDestinationConnectionIdsChanged],
-            check_address => [CheckReceiveAddress],
-            receive_generation => [BorrowReceiveGeneration],
-            generation_changed => [NotifyReceiveGeneration],
-            generation_events => [BorrowReceiveGenerationEvents],
-            frames => [$frames],
-            ack_changed => [FireAckPendingChanged],
-            idle_changed => [NotifyReceiveIdle],
-            discard_initial => [DiscardReceivedInitial],
-            initial_discarded => [NotifyReceiveInitialDiscarded],
-            crypto_output_changed => [NotifyReceiveCryptoOutput],
-            account_link => [AccountReceivedLink],
-            closing_datagram => [ClosingPathPlan],
-            migration => [ReceiveMigration],
-            admission => [AdmitReceiveLink],
-            validate_unprotected_fields => [ValidateReceiveUnprotected],
-            retry_journals => [BorrowRetryJournals],
-            retry_feedback => [V1FeedbackDispatch],
-            retry_decision => [DecideReceiveRetry],
-            retry_install => [InstallReceiveRetry],
-            retry_recovery => [ReceiveRetryRecovery],
-            initial_installed => [NotifyReceiveInitialInstalled],
-            announce_retry => [NotifyReceiveRetry],
-            send_keys_changed => [NotifyReceiveSendKeys],
-        }
-        $crate::__v1_receive_link_accounting!($q, $choices, $parts);
-        $crate::__v1_bind_receive_queue!($loan<'_>, $q, $choices, $parts);
-        $crate::__v1_bind_receive_packet!($loan<'_>, $q, $choices, $parts);
-        $crate::__v1_bind_receive_retry!($loan<'_>, $q, $choices, $parts);
-
-        impl $crate::v1::input::driver::ReceivePathPlans<$choices, $parts, $disable_active_migration>
-            for $q
-        {
-            type Plan = $plan;
-        }
-
-        impl $crate::v1::input::driver::ReceivePathPhases<$choices, $parts> for $loan<'_> {
-            fn receive_now(&mut self) -> $crate::clock::InstantOf<$choices> {
-                self.lend::<ReceiveObservationInputs, _>(|steps| steps.skip().skip().next(|clock| clock.now()).0)
-            }
-
-            fn receive_queue<R>(
-                &mut self,
-                use_queue: impl FnOnce(&mut $crate::v1::input::driver::PathInput<$choices>) -> R,
-            ) -> R {
-                self.queue(use_queue)
-            }
-
-            fn count_arrival(&mut self, over: &$crate::clock::LinkIdOf<$choices>, size: usize) -> bool {
-                self.account_link(|mut entry| entry.count(over, size))
-            }
-
-            fn apply_processed(
-                &mut self,
-                over: &$crate::clock::LinkIdOf<$choices>,
-                destination: ::sakuya_wire_v1::connection_id::ConnectionId,
-                may_move_peer: bool,
-                at: $crate::clock::InstantOf<$choices>,
-            ) -> bool {
-                self.migration(|mut fields| $crate::v1::migration::rules::native::apply_processed_packet::<
-                    $choices, $parts,
-                >(&mut fields, over, destination, may_move_peer, at))
-            }
-
-            fn apply_validation(
-                &mut self,
-                at: $crate::clock::InstantOf<$choices>,
-            ) -> Result<bool, $crate::v1::migration::rules::PathValidationClose> {
-                self.migration(|mut fields| $crate::v1::migration::rules::native::apply_validation::<
-                    $choices, $parts,
-                >(&mut fields, at))
-            }
-
-            fn request_link_path(
-                &mut self,
-                link: <$choices as $crate::clock::ConnectionChoices>::Link,
-                destination: ::sakuya_wire_v1::connection_id::ConnectionId,
-                at: $crate::clock::InstantOf<$choices>,
-            ) -> bool {
-                use ::nitori_driver::nitori_hetero::list_pat;
-                use $crate::v1::migration::rules::native::{AdmitLinkPath, MigrationPath, RequestLinkPath, request_link_path};
-                self.admission(|list_pat![path, ids, parameters, migration, root_requests, path_requests, links, entries]| {
-                    let paths = links.iter().map(|(link, list_pat![role, migration, used])| MigrationPath {
-                        link, role, migration, used, entry: entries.get(link).copied(),
-                    }).collect();
-                    request_link_path::<$choices, $parts, $disable_active_migration>(
-                        RequestLinkPath {
-                            admission: AdmitLinkPath { paths, ids, parameters, migration },
-                            path, root_requests, path_requests,
-                        },
-                        link, destination, at,
-                    )
-                })
-            }
-
-            fn validate_after_handshake(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
-                self.account_link(|mut entry| entry.validate_after_handshake(over));
-            }
-
-            fn note_closing_datagram(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
-                self.closing_datagram(|mut paths| paths.for_each_mut(|key, path| {
-                    if key == over {
-                        let (changed, path) = path.next(|::nitori_driver::nitori_hetero::list_pat![role, packet]| {
-                            $crate::v1::input::driver::count_closing_arrival(role, packet)
-                        });
-                        if changed {
-                            path.next(|mut firing| firing.fire(()));
-                        }
-                    }
-                }));
-            }
-        }
-    };
-    (@batch $q:ty, $choices:ty, $parts:ty; $plan:ident, $loan:ident;
-        groups [$($group:ty),+];
-        $($name:ident => [$phase:ty]),+ $(,)?
-    ) => {
-        $crate::__v1_bind_frame_dispatch!(@scope $q, $choices, $parts; [] $plan, $loan);
-
-        impl $loan<'_> {
-            fn lend<Phase, R>(
-                &mut self,
-                run: impl for<'a> FnOnce(Phase::View<'a>) -> R,
-            ) -> R
-            where
-                Phase: ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LogicalPath<$choices, $parts>>,
-            {
-                use ::nitori_driver::driver::expect_live_plan;
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                let result = Phase::lend(self.root.reborrow(), &self.path, self.context, run);
-                expect_live_plan::<Path, Phase, _>(result, "receive batch")
-            }
-
-            $(
-                #[doc = concat!("Runs the `", stringify!($name), "` phase with a short loan.")]
-                pub fn $name<R>(
-                    &mut self,
-                    run: impl for<'a> FnOnce(<$phase as ::nitori_driver::driver::ScopedOperation<
-                        $q, $crate::kind::LogicalPath<$choices, $parts>,
-                    >>::View<'a>) -> R,
-                ) -> R {
-                    self.lend::<$phase, _>(run)
-                }
-            )+
-        }
-
-        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::LogicalPath<$choices, $parts>>
-            for $plan
-        {
-            const DEPTH: usize = {
-                use ::nitori_driver::driver::PlanDepth;
-                type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                let deepest = 0;
-                $(
-                    let depth = <$group as PlanDepth<$q, Path>>::DEPTH;
-                    let deepest = if depth > deepest { depth } else { deepest };
-                )+
-                $(
-                    let depth = <$phase as PlanDepth<$q, Path>>::DEPTH;
-                    let deepest = if depth > deepest { depth } else { deepest };
-                )+
-                deepest + 1
-            };
-        }
-
-        const _: usize = <$plan as ::nitori_driver::driver::PlanDepth<
-            $q, $crate::kind::LogicalPath<$choices, $parts>,
-        >>::DEPTH;
-    };
 }

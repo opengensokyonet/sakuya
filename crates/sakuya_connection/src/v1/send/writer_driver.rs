@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use nitori_crypto::Random;
 use nitori_driver::{
-    capability::{CompositionContributions, Contribute, DispatchBranch, DispatchRun},
+    capability::{Contribute, DispatchBranch, DispatchRun},
     need::{Clock, EmptyPos, Members, Mut, Optional, Pos, Ref, TreePosition, Under, View, WakerOf},
 };
 use nitori_hetero::{
@@ -67,11 +67,11 @@ use crate::{
 use super::{PendingProbePings, RetireConnectionIdSummary, SendTypes};
 
 /// The v1 frame writer for one planned item at a time.
-pub struct WriteV1Frames<T, P>(PhantomData<fn() -> (T, P)>);
+struct WriteV1Frames<T, P>(PhantomData<fn() -> (T, P)>);
 
 /// The version 1 columns shared by the packet writers on one link path.
 #[doc(hidden)]
-pub struct V1FrameWriterLoan<'a, T, P>
+pub struct V1FrameWriterLoan<'a, T, P, E = ()>
 where
     T: Choices<Clock: 'static>,
     P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions,
@@ -93,11 +93,12 @@ where
     pub ids: &'a mut ConnectionIdsOf<T>,
     pub own: &'a mut <T::Side as Side>::Own,
     pub tokens: &'a mut <T::Side as StateSide>::NewTokens,
+    pub extension: E,
 }
 
 type V1WriterPosition = List![TreePosition<Optional, EmptyPos>];
 
-impl<T, P> V1FrameWriterLoan<'_, T, P>
+impl<T, P, E> V1FrameWriterLoan<'_, T, P, E>
 where
     T: Choices<Clock: 'static>,
     P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
@@ -273,15 +274,6 @@ where
     }
 }
 
-/// Check that the writer branches match the contributions in driver part order.
-#[doc(hidden)]
-pub fn check_writer_contributions<Q, Writers>()
-where
-    Q: CompositionContributions<FrameWriters, Contributions = Writers>,
-    Writers: nitori_hetero::list::List,
-{
-}
-
 // The frame slots follow the order and segments of FrameSources.
 type Ack = In<1>;
 type ProbePing = In<2>;
@@ -442,49 +434,13 @@ where
     }
 }
 
-impl<T, P> nitori_driver::capability::BranchOwner for WriteV1Frames<T, P> {
-    type Part = Part;
-}
-
-impl<'loan, 'item, 'packet, T, P, W, Position>
-    DispatchBranch<
-        V1FrameWriterLoan<'loan, T, P>,
-        FrameSourceItemsOf<'item, Part>,
-        PacketForFrameSource<'packet, W, Position>,
-        Supplied<W, ClassOfSource, Position>,
-    > for WriteV1Frames<T, P>
-where
-    T: Choices<Clock: 'static>,
-    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    PublisherOf<T, P>: 'static,
-    StreamsOf<T, P>: 'static,
-    W: PacketWriting,
-    Position: PacketPosition,
-    Self: DispatchRun<
-            FrameWriters,
-            FrameSourceItemsOf<'item, Part>,
-            PacketForFrameSource<'packet, W, Position>,
-            Supplied<W, ClassOfSource, Position>,
-        >,
-{
-    fn run(
-        loan: &mut V1FrameWriterLoan<'loan, T, P>,
-        item: FrameSourceItemsOf<'item, Part>,
-        packet: PacketForFrameSource<'packet, W, Position>,
-    ) -> Supplied<W, ClassOfSource, Position> {
-        Self::dispatch_run::<V1WriterPosition>(loan.reborrow(), item, packet)
-    }
-}
-
 impl<T, P, O, N> nitori_driver::capability::BranchOwner for FormalWriteV1Frames<T, P, O, N> {
     type Part = Part;
 }
 
-impl<'loan, 'item, 'packet, T, P, W, Position, O, N>
+impl<'loan, 'item, 'packet, T, P, W, Position, O, N, E>
     DispatchBranch<
-        V1FrameWriterLoan<'loan, T, P>,
+        V1FrameWriterLoan<'loan, T, P, E>,
         FrameSourceItemsOf<'item, Part>,
         PacketForFrameSource<'packet, W, Position>,
         Supplied<W, ClassOfSource, Position>,
@@ -510,7 +466,7 @@ where
         >,
 {
     fn run(
-        loan: &mut V1FrameWriterLoan<'loan, T, P>,
+        loan: &mut V1FrameWriterLoan<'loan, T, P, E>,
         item: FrameSourceItemsOf<'item, Part>,
         packet: PacketForFrameSource<'packet, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {

@@ -40,20 +40,17 @@
 //! [`PendingPmtuProbe`](super::pmtu_probe::PendingPmtuProbe),
 //! [`PathValidation`](super::path_validation::PathValidation)).
 pub(super) mod driver;
+pub use driver::EarlyFrameFeedback;
 #[doc(hidden)]
 pub use driver::{
     __nitori_Capability_ReturnSurvivingFeedback, __nitori_Contribute_ReturnEarlyFrameFeedback,
     __nitori_Contribute_ReturnFrameFeedback, ReturnEarlyFrameFeedback, ReturnFrameFeedback,
     ReturnSurvivingFeedback,
 };
-pub use driver::{ReturnV1EarlyFrameFeedback, ReturnV1FrameFeedback};
-
-pub use driver::EarlyFrameFeedback;
 #[doc(hidden)]
 pub use driver::{
-    FeedbackAction, RegularFeedback, SurvivingFeedback, V1AckFeedbackFields, V1EarlyFeedbackPlan,
-    V1FeedbackFields, V1FeedbackPlan, V1StreamFeedbackFields, is_stream_feedback,
-    restore_ack_fields, return_stream_feedback_fields,
+    FeedbackAction, SurvivingFeedback, V1FeedbackFields, is_stream_feedback, restore_ack_fields,
+    return_stream_feedback_fields,
 };
 
 use kasen_handshake::engine::CryptoLevel;

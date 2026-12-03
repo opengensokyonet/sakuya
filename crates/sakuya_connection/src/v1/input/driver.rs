@@ -206,31 +206,6 @@ where
     }
 }
 
-/// Bind the key notices whose only subscriber wakes held inputs.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_held_input_notices {
-    ($q:ty, $choices:ty, $parts:ty) => {
-        $crate::__v1_bind_held_input_notices! { @bind $q, $choices, $parts;
-            receive [$crate::v1::component_events::KeysInstalled<$crate::v1::component_events::level::Initial>];
-            [$crate::v1::component_events::KeysInstalled<$crate::v1::component_events::level::Handshake>] => FireHandshakeKeysInstalled,
-            [$crate::v1::component_events::KeysInstalled<$crate::v1::component_events::level::ZeroRtt>] => FireZeroRttKeysInstalled,
-            [$crate::v1::component_events::KeysInstalled<$crate::v1::component_events::level::OneRtt>] => FireOneRttKeysInstalled,
-            [$crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::ZeroRtt>] => FireZeroRttKeysDiscarded,
-        }
-    };
-    (@bind $q:ty, $choices:ty, $parts:ty; receive [$($initial:tt)+]; $([$($point:tt)+] => $plan:ident,)*) => {
-        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            reactions [V1Owner: [Root: [
-                $($initial)+ => $crate::v1::input::driver::WakeHeldInputs<Choices, $($initial)+>,
-                $($($point)+ => $crate::v1::input::driver::WakeHeldInputs<Choices, $($point)+>,)*
-            ]]];
-            NotifyReceiveInitialInstalled on Path: [At<HandshakeConfirmation, Fire<$($initial)+>>];
-            $($plan on Root: [Fire<$($point)+>];)*
-        }
-    };
-}
-
 /// Record an arriving datagram when its link path is closing.
 #[doc(hidden)]
 pub fn count_closing_arrival<I>(
@@ -240,7 +215,6 @@ pub fn count_closing_arrival<I>(
     matches!(role, crate::role::LinkPathRole::Closing(_)) && close.datagram_received().is_some()
 }
 
-mod migration;
 mod queued;
 /// Stop accepting input after this path reported a fatal receive error.
 #[doc(hidden)]
@@ -276,15 +250,15 @@ pub use outcome::report_receive_drop;
 pub use outcome::{ReceiveOutcomePhases, ReceiveProgress, finish_receive};
 
 mod receiving;
+pub use receiving::validate_received_link;
 #[doc(hidden)]
 pub use receiving::{
     __nitori_CallKind_ReceiveLogicalPathWithNeeds, __nitori_Capability_ReceiveEarlyRetirement,
     __nitori_Capability_ReceiveRetryRecovery, ReceiveEarlyRetirement, ReceiveLogicalPathWithNeeds,
     ReceiveRetryRecovery,
 };
-pub use receiving::{ReceiveLogicalPath, validate_received_link};
 #[cfg(feature = "test-util")]
 pub use receiving::{
-    ReceivePathExt, ReceivePathNeeds, ReceivePathPhases, ReceivePathPlans, count_received_on_link,
-    receive_can_validate_link, receive_path,
+    ReceivePathExt, ReceivePathPhases, count_received_on_link, receive_can_validate_link,
+    receive_path,
 };

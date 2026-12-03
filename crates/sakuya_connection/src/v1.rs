@@ -70,10 +70,7 @@ mod driver_part;
 #[doc(hidden)]
 pub use driver_part::declarations as driver_declarations;
 #[doc(hidden)]
-pub use driver_part::view::{
-    ConnectionRootSlots, EstablishedSlots, LinkEntrySlots, LinkPathSlots, LogicalPathSlots,
-    RecoverySlots, operations,
-};
+pub use driver_part::view::operations;
 pub mod ecn;
 pub mod error;
 pub mod events;
@@ -95,14 +92,12 @@ pub mod migration;
 pub mod new_token;
 pub mod packet_writer;
 pub mod parameters;
+mod part;
 pub mod path_response;
 mod path_send_state;
 pub mod path_validation;
 pub mod pmtu_probe;
 pub mod preferred_address;
-#[doc(hidden)]
-pub use preferred_address::driver::PreferredAddressPlan;
-mod part;
 pub use part::Part;
 pub mod pto;
 pub mod receive;

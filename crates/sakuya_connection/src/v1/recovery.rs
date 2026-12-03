@@ -20,21 +20,17 @@
 pub(super) mod congestion_driver;
 pub(super) mod driver;
 #[doc(hidden)]
-pub mod projection;
-#[doc(hidden)]
 pub use driver::BuildRecovery;
 pub(super) mod feedback_driver;
-#[doc(hidden)]
-pub use feedback_driver::FeedbackPlans;
 pub use feedback_driver::LostPacketContents;
-mod loss_plans;
+#[doc(hidden)]
+pub use feedback_driver::PacketLossLoans;
 pub(super) mod pacing_driver;
 pub(super) mod pmtu_driver;
 pub(super) mod retirement_driver;
 #[doc(hidden)]
 pub mod retry_driver;
 pub(super) mod timeout_driver;
-mod timer_plans;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub use timeout_driver::RecoveryPeerLimits;

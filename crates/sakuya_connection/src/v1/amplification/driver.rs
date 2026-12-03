@@ -17,7 +17,7 @@ use crate::{
 };
 use nitori_driver::{
     id::Numbered,
-    need::{EachChild, Fire, Need, OwnKey, Pos, Ref, SequentialNeeds, View},
+    need::{EachChild, Fire, OwnKey, Pos, Ref, SequentialNeeds, View},
     nitori_hetero::{List, list_pat},
     react::{Reaction, ReactionPoint},
 };
@@ -33,34 +33,6 @@ impl Numbered for AmplificationCreditChanged {
 
 impl ReactionPoint for AmplificationCreditChanged {
     type Payload<'a> = ();
-}
-
-/// The composition's ordered recoveries whose parent link matches this entry.
-#[doc(hidden)]
-pub trait CreditPtoPlans<T: Choices, P: LogicalPathKeys> {
-    type Needs: Need;
-    fn peer_limits<I: Pos>(loan: &mut View<'_, Self::Needs, I>) -> RecoveryPeerLimits;
-    /// Fire ProbeTimeoutInputsChanged on each matching recovery in tree order.
-    fn refresh_matching<I: Pos>(loan: &mut View<'_, Self::Needs, I>, peer: RecoveryPeerLimits);
-}
-
-type CreditPtoComposition<T, P, Q> = fn() -> (T, P, Q);
-
-/// Refresh every recovery whose link's credit changed.
-pub struct RefreshCreditPto<T, P, Q>(PhantomData<CreditPtoComposition<T, P, Q>>);
-
-impl<T, P, Q> Reaction<AmplificationCreditChanged> for RefreshCreditPto<T, P, Q>
-where
-    T: Choices,
-    P: LogicalPathKeys + 'static,
-    Q: CreditPtoPlans<T, P> + 'static,
-{
-    type Needs = Q::Needs;
-
-    fn run<I: Pos>(mut loan: View<'_, Self::Needs, I>, _: ()) {
-        let peer = Q::peer_limits::<I>(&mut loan);
-        Q::refresh_matching::<I>(&mut loan, peer);
-    }
 }
 
 /// Refresh the probe timeout of each live recovery using this link.

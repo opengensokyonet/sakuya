@@ -98,37 +98,6 @@ where
 
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __v1_accept_datagram_fields {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty, $plan:ident)) => {
-
-        $crate::__v1_bind_path_inputs! {
-            $q, $choices, $parts;
-            AcceptedDatagramInputs on Link: [List![
-                Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Mut<PathSendJournalsOf<Choices, Protocol>>,
-                Under<LinkPathRole<InstantOf<Choices>>, List![
-                    Mut<RecoveryLossDetection<Choices, Protocol>>, Mut<LinkPathEcnState<InstantOf<Choices>>>,
-                ]>,
-                Mut<DatagramAcceptance>, Mut<PacketNumbers>, Mut<PathValidationOf<Choices>>,
-                Mut<IdleTimeout<InstantOf<Choices>>>,
-            ]];
-        }
-        $crate::__v1_send_loan! {
-            $q, $crate::kind::LinkPath<$choices, $parts>; $plan from AcceptedDatagramInputs;
-            ['a => $crate::v1::sending::accepted_driver::AcceptDatagrams<'a, $choices, $parts>]
-            |::nitori_driver::nitori_hetero::list_pat![rejection, peer, journals, recovery, first, numbers, validation, idle], run| {
-                run($crate::v1::sending::accepted_driver::AcceptDatagrams {
-                    rejection, peer: *peer, journals,
-                    recovery: recovery.map(|::nitori_driver::nitori_hetero::list_pat![loss, ecn]| (loss, ecn)),
-                    first, numbers, validation, idle,
-                })
-            }
-        }
-        $($callback)+! { $($state)* => [] }
-    };
-}
-
-#[doc(hidden)]
-#[macro_export]
 macro_rules! __v1_accept_datagrams {
     ($phases:expr,$batch:expr,$receipt:expr,$now:expr,$ceiling:expr,$choices:ty,$parts:ty,$sent:ty,$loss:ty) => {{
         let phases = &mut *$phases;

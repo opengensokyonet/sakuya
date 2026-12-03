@@ -1,243 +1,65 @@
 //! Compose the native reliable-reset fixtures in protocol part order.
-
-#[macro_use]
-mod bindings;
-#[macro_use]
-mod branches;
-
-macro_rules! empty_view_row {
-    ([$($callback:tt)+] ($($state:tt)*) ()) => {
-        $($callback)+! { $($state)* => [] }
-    };
-}
+//!
+//! These fixtures lend protocol operations directly. They leave the root
+//! handshake call unregistered so constructing a driver alone keeps the
+//! configured parameters available for assertions.
 
 macro_rules! native_reset_composition {
     ($choices:ty, $parts:ty, v1_first) => {
-        native_reset_composition!(
-            $choices, $parts, 0;
-            root_components [] [ResetLocalParameters, ResetResumedPolicy];
-            before [] [],
-            after [[reset_stream_at::__reset_stream_at_connection_root_view]($choices)] [[reset_stream_at::__reset_stream_at_connection_node_view](empty)]
-        );
+        native_reset_composition!($choices, $parts; last);
     };
     ($choices:ty, $parts:ty, extension_first) => {
-        native_reset_composition!(
-            $choices, $parts, 1;
-            root_components [ResetLocalParameters, ResetResumedPolicy] [];
-            before [[reset_stream_at::__reset_stream_at_connection_root_view]($choices)] [[reset_stream_at::__reset_stream_at_connection_node_view](empty)],
-            after [] []
-        );
+        native_reset_composition!($choices, $parts; first);
     };
-    (
-        $choices:ty, $parts:ty, $v1_position:tt;
-        root_components [$($root_before_components:ident),*] [$($root_after_components:ident),*];
-        before [$([$($root_before:ident)::+]($($root_before_args:tt)*))?] [$([$($node_before:ident)::+]($($node_before_args:tt)*))?],
-        after [$([$($root_after:ident)::+]($($root_after_args:tt)*))?] [$([$($node_after:ident)::+]($($node_after_args:tt)*))?]
-    ) => {
-        type Layer = sakuya_connection::kind::Established<$choices, $parts>;
-        type LinkEntry = sakuya_connection::kind::LinkEntry<$choices, $parts>;
-        type Path = sakuya_connection::kind::LogicalPath<$choices, $parts>;
-        type LinkPath = sakuya_connection::kind::LinkPath<$choices, $parts>;
-        type Recovery = sakuya_connection::kind::Recovery<$choices, $parts>;
-        type RawRows<K> = <K as nitori_driver::structure::KindFor<DriverParts>>::Data;
-        type V1Row<K> = <RawRows<K> as nitori_driver::nitori_hetero::list::At<
-            nitori_driver::nitori_hetero::position::In<$v1_position>,
-        >>::Item;
+    ($choices:ty, $parts:ty; $order:ident) => {
+        use common::TestLinkId;
+        use nitori_driver::{
+            capability::Capability,
+            need::{EmptyPos, Members as _},
+            nitori_hetero::list_pat,
+        };
+        use sakuya_connection::v1::{
+            driver_declarations::*,
+            feedback::{
+                ReturnSurvivingFeedback, __nitori_Capability_ReturnSurvivingFeedback,
+                __nitori_Contribute_ReturnFrameFeedback,
+            },
+        };
+        use sakuya_connection_reset_stream_at::{
+            ResetStreamAtDriverPart, ResetStreamAtResumedParametersPolicyOf,
+            __nitori_Contribute_ReceiveResetStreamAt, __nitori_part_ResetStreamAtDriverPart,
+        };
 
-        reset_bindings!($choices, $parts, $v1_position);
+        type Q = DriverChoices;
+        type Choices = $choices;
+        type Protocol = $parts;
 
-        nitori_driver::__migration_composition!(
-            impl for DriverChoices: Root, DriverParts, TestClock, ConnectionPriority;
-            root_view RootView, RootWakers from RootStorage {
-                $([$($root_before)::+]($($root_before_args)*),)?
-                [sakuya_connection::__v1_connection_root_view](V1Row<Root>),
-                $([$($root_after)::+]($($root_after_args)*),)?
-                [nitori_driver_timer::__migration_timer_root_view](DriverChoices),
+        sakuya_connection::__v1_native_calls! {
+            for [Q, Choices, Protocol, TestClock, TestLinkId];
+            side server [NewTokenSource<common::TestNewTokenIssuer>];
+            extension [$order; ResetStreamAtDriverPart<Choices, Protocol>];
+            writer_extension [$order; empty sakuya_connection_reset_stream_at::Part;];
+            retained [NoAdditionalFeedback];
+            contributions [];
+            extra_parts [];
+            scoped {
+                [ReceiveBatch] on [kind::LogicalPath<Choices, Protocol>]
+                    needs [Cap<ReceiveCapability>];
+                [RunLinkPathSend] on [kind::LinkPath<Choices, Protocol>]
+                    needs [Cap<SendPathCapability>];
+                [DispatchResetFrames] on [kind::LogicalPath<Choices, Protocol>]
+                    needs [Cap<FrameDispatchCapability>];
+                [ChangePeerParameters] on [kind::Connection<Choices, Protocol>] needs [
+                    SequentialNeeds<List![
+                        Mut<PeerTransportParameters<TransportParameterSlots<Protocol>>>,
+                        Fire<PeerTransportParametersKnown>,
+                    ]>
+                ];
+                [WriteParameters] on [kind::Connection<Choices, Protocol>]
+                    needs [Cap<WriteParametersCapability>];
+                [ResumeParameters] on [kind::Connection<Choices, Protocol>]
+                    needs [Cap<ResumeParametersCapability>];
             }
-            operations Operations {
-
-                [sakuya_connection::__v1_connection_root_lifecycle]($choices, $parts),
-                [sakuya_connection::__v1_close_operations](DriverChoices, $choices, $parts),
-                [sakuya_connection::__v1_link_path_lifecycle](DriverChoices, $choices, $parts),
-                [sakuya_connection::__v1_preferred_address_learning_operations]($choices, $parts),
-                [sakuya_connection::__v1_key_generation_reaction](DriverChoices, $choices, $parts),
-                [sakuya_connection::__v1_peer_parameter_reactions](DriverChoices, $choices, $parts, RefreshPeerRecoveryTimers),
-                [sakuya_connection::__v1_credit_reactions](DriverChoices, $choices, $parts, FireProbeTimeoutInputsChanged),
-                [sakuya_connection::__v1_send_condition_reads](DriverChoices, $choices, $parts, ReadDatagramFacts, ReadSendViability),
-                [sakuya_connection::__v1_send_recovery_fields](DriverChoices, $choices, $parts, BorrowSendRecovery),
-                [sakuya_connection::__v1_planned_batch_fields](DriverChoices, $choices, $parts, ReadPacketOverheads, BorrowSendPlanner, BorrowSendPublisher, BorrowPendingPmtu),
-                [sakuya_connection::__v1_plan_and_fill_fields](DriverChoices, $choices, $parts, BorrowPlanAndFill),
-                [sakuya_connection::__v1_accept_datagram_fields](DriverChoices, $choices, $parts, BorrowAcceptDatagrams),
-                [sakuya_connection::__v1_close_copy_fields](DriverChoices, $choices, $parts, BorrowCloseCopies),
-                [sakuya_connection::__v1_early_data_reactions](DriverChoices, $choices, $parts),
-                [sakuya_connection::__v1_recovery_feedback_reactions]($choices, $parts, DriverChoices),
-                [sakuya_connection::__v1_recovery_loss_phases]($choices, $parts, probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
-                [sakuya_connection::__v1_receive_idle_notification]($choices, $parts, V1Row<Root>, PathView<'a>),
-                [reset_parameters_operations]($choices, $parts),
-                [sakuya_connection::__v1_handshake_root_phases](local_parameters_sent, $choices, $parts),
-                [sakuya_connection::__v1_confirmation_operations](DriverChoices, $choices, $parts, DiscardHandshakePlan),
-
-                [sakuya_connection::__v1_recovery_timers](DriverChoices, $choices, $parts),
-                [sakuya_connection::__v1_recovery_refresh_reactions](DriverChoices, $choices, $parts, RecoveryView<'a>),
-                [sakuya_connection::__v1_space_retirement_operations](DriverChoices, $choices, $parts),
-                [sakuya_connection::__v1_root_crypto_contents](DriverChoices, $choices, $parts),
-                [sakuya_connection::__v1_connection_id_receive_operations](DriverChoices, $choices, $parts, PathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
-                [sakuya_connection::__v1_idle_operations]($choices, $parts, V1Row<Root>, LinkPathView<'a>),
-                [sakuya_connection::__v1_seal_close_operations](DriverChoices, $choices, $parts),
-
-                [sakuya_connection::__v1_established_construction](DriverChoices, $choices, $parts, V1Row<Layer>, LayerStorage),
-                [sakuya_connection::__v1_logical_path_construction](DriverChoices, $choices, $parts, V1Row<Path>, PathStorage),
-                [sakuya_connection::__v1_link_path_construction](DriverChoices, $choices, $parts, V1Row<LinkPath>, LinkPathStorage),
-                [sakuya_connection::__v1_recovery_construction](DriverChoices, $choices, $parts, V1Row<Recovery>, RecoveryStorage),
-                [nitori_driver_timer::__migration_timer_operations](DriverChoices),
-                [sakuya_connection::__v1_connection_root_view]($choices, $parts, link_entry_operations, DriverChoices, LinkEntryView<'a>, LinkEntryStorage),
-                [sakuya_connection::__v1_connection_root_view]($choices, $parts, planner_reactions, LinkPathView<'a>, RecoveryView<'a>),
-                [sakuya_connection::__v1_connection_root_view](DriverChoices, $choices, $parts, logical_path_lifecycle, V1Row<Path>, PathView<'a>),
-            }
-            node_views {
-                LayerView, LayerWakers for [Layer] from LayerStorage
-                via [[Root => Layer; RootView]] {
-                    $([$($node_before)::+]($($node_before_args)*),)?
-                    [sakuya_connection::__v1_connection_node_view](established, V1Row<Layer>),
-                    $([$($node_after)::+]($($node_after_args)*),)?
-                    [empty_view_row](),
-                }
-                LinkEntryView, LinkEntryWakers for [LinkEntry] from LinkEntryStorage
-                via [[Root => LinkEntry; RootView]] {
-                    $([$($node_before)::+]($($node_before_args)*),)?
-                    [sakuya_connection::__v1_connection_node_view](link_entry, V1Row<LinkEntry>),
-                    $([$($node_after)::+]($($node_after_args)*),)?
-                    [empty_view_row](),
-                }
-                LinkPathView, LinkPathWakers for [LinkPath] from LinkPathStorage key [common::TestLinkId]
-                via [
-                    [Root => Path; RootView]
-                    [Path => LinkPath; PathView]
-                ] {
-                    $([$($node_before)::+]($($node_before_args)*),)?
-                    [sakuya_connection::__v1_connection_node_view](link_path, V1Row<LinkPath>, planner_reactions),
-                    $([$($node_after)::+]($($node_after_args)*),)?
-                    [empty_view_row](),
-                }
-                RecoveryView, RecoveryWakers for [Recovery] from RecoveryStorage
-                via [
-                    [Root => Path; RootView]
-                    [Path => LinkPath; PathView]
-                    [LinkPath => Recovery; LinkPathView]
-                ] {
-                    $([$($node_before)::+]($($node_before_args)*),)?
-                    [sakuya_connection::__v1_connection_node_view](recovery, V1Row<Recovery>),
-                    $([$($node_after)::+]($($node_after_args)*),)?
-                    [empty_view_row](),
-                }
-                PathView, PathWakers for [Path] from PathStorage
-                via [[Root => Path; RootView]] {
-                    $([$($node_before)::+]($($node_before_args)*),)?
-                    [sakuya_connection::__v1_connection_node_view](logical_path, V1Row<Path>),
-                    $([$($node_after)::+]($($node_after_args)*),)?
-                    [empty_view_row](),
-                }
-            }
-            component_rows ComponentRows {
-                RootStorage for [Root] {
-                    $([$($root_before)::+]($($root_before_args)*),)?
-                    [sakuya_connection::__v1_connection_root_view](V1Row<Root>),
-                    $([$($root_after)::+]($($root_after_args)*),)?
-                    [nitori_driver_timer::__migration_timer_root_view](DriverChoices),
-                }
-                LayerStorage for [Layer] {
-                    $([$($node_before)::+]($($node_before_args)*),)?
-                    [sakuya_connection::__v1_connection_node_view](established, V1Row<Layer>),
-                    $([$($node_after)::+]($($node_after_args)*),)?
-                    [empty_view_row](),
-                }
-                LinkEntryStorage for [LinkEntry] {
-                    $([$($node_before)::+]($($node_before_args)*),)?
-                    [sakuya_connection::__v1_connection_node_view](link_entry, V1Row<LinkEntry>),
-                    $([$($node_after)::+]($($node_after_args)*),)?
-                    [empty_view_row](),
-                }
-                PathStorage for [Path] {
-                    $([$($node_before)::+]($($node_before_args)*),)?
-                    [sakuya_connection::__v1_connection_node_view](logical_path, V1Row<Path>),
-                    $([$($node_after)::+]($($node_after_args)*),)?
-                    [empty_view_row](),
-                }
-                LinkPathStorage for [LinkPath] {
-                    $([$($node_before)::+]($($node_before_args)*),)?
-                    [sakuya_connection::__v1_connection_node_view](link_path, V1Row<LinkPath>),
-                    $([$($node_after)::+]($($node_after_args)*),)?
-                    [empty_view_row](),
-                }
-                RecoveryStorage for [Recovery] {
-                    $([$($node_before)::+]($($node_before_args)*),)?
-                    [sakuya_connection::__v1_connection_node_view](recovery, V1Row<Recovery>),
-                    $([$($node_after)::+]($($node_after_args)*),)?
-                    [empty_view_row](),
-                }
-            }
-            kind_tables KindPack, KindTables {
-                connection: Root [StartConnection, ()]
-                    handler [ConnectionRootHandler]
-                    components [
-                        $($root_before_components,)*
-                        HandshakeConfirmationOperation, HandshakeCancellationOperation, AntiAmplificationFactorOperation,
-                        LocalTransportParametersOperation, PeerTransportParametersOperation, ResumedParametersPolicyOperation,
-                        InitialKeysOperation, HandshakeKeysOperation, ServerZeroRttKeysOperation,
-                        OneRttKeysOperation, PacketProtectionOperation, AeadUsageOperation,
-                        CryptoReceiverOperation, CryptoSenderOperation, InitialPathReceiverOperation,
-                        FirstFlightOperation, LogicalPathReceivingLimitsOperation, FirstLinkOperation,
-                        FirstLocalConnectionIdOperation, LocalConnectionIdIssuerOperation, DestinationConnectionIdConfigOperation,
-                        ConnectionResetTokenRegistryOperation, InitialDestinationConnectionIdsOperation, PeerHandshakeConnectionIdOperation,
-                        ConnectionRecoveryFactoryOperation, RecoveryThresholdsOperation, RecoveryPeerLimitsOperation,
-                        AckRangeLimitOperation, CloseReasonOperation, HandleStateOperation,
-                        ImmediateClosePolicyOperation, CloseRequestOperation, DatagramAcceptanceOperation,
-                        LinkPathSendingLimitsOperation, IdleTimeoutOperation, SideStateOperation,
-                        NewTokensOperation, ConnectionExporterOperation, SendStrategyOperation,
-                        SendStrategyPublisherOperation, StreamSetConfigOperation, ConnectionEventsOperation,
-                        $($root_after_components,)*
-                        TimerTableOperation,
-                    ],
-                established: Layer [(), ()]
-                    components [
-                        EstablishedLifecycleOperation, StreamSetOperation,
-                    ]
-                    build [BuildEstablished],
-                link_entry: LinkEntry [(), ()]
-                    components [
-                        LinkCloneOperation, LinkFactsOperation, AntiAmplificationOperation,
-                    ]
-                    build [BuildLinkEntry],
-                logical_path: Path [StartLogicalPath, ()]
-                    handler [nitori_driver::call::NoNeeds]
-                    components [
-                        LogicalPathInputOperation, ConnectionIdsOperation, KeyPhaseNumbersOperation,
-                        PacketNumbersOperation, ReceiveJournalsOperation, AckObligationsOperation,
-                        ConnectionIdTimerOperation, ConnectionMigrationOperation, SendJournalsOperation,
-                        PathResetSignalOperation, PacketNumberSpaceRetirementOperation, ZeroRttRejectionOperation,
-                        PreferredAddressMigrationOperation,
-                    ]
-                    build [BuildLogicalPath],
-                link_path: LinkPath [StartLinkPath, EndLinkPath] handler [LinkPathHandler]
-                    components [
-                        LinkPathRoleOperation, LinkPathExpiryOperation, PendingProbePingsOperation,
-                        PendingPathResponseOperation, PendingPmtuProbeOperation, LocalConnectionIdUsedByPeerOperation,
-                        LinkPathResetTokenRegistrarOperation, PathValidationOperation, LinkPathMigrationOperation,
-                        ClosePacketOperation, LinkPathPlannerOperation,
-                    ]
-                    build [BuildLinkPath],
-                recovery: Recovery [StartRecovery, ()]
-                    components [
-                        RecoveryRttOperation, RecoveryCongestionOperation, RecoveryPmtuOperation,
-                        LinkPathCongestionOperation, LinkPathEcnOperation, RecoveryLossDetectionOperation,
-                        ProbeTimeoutOperation, CongestionTimerOperation, LossTimerOperation,
-                    ]
-                    build [BuildRecovery],
-            }
-        );
-
-        impl sakuya_connection::v1::operations::CeilingPlans<TestLink> for ComponentRows {
-            type Mode = sakuya_connection::v1::operations::DeclaredCeiling<DriverChoices, LinkEntry, WatchCeiling>;
         }
     };
 }

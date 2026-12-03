@@ -23,7 +23,7 @@ use sakuya_wire_datagram::DatagramFrame;
 
 use crate::{
     ConnectionError, DatagramChoices, DatagramIntent, DatagramQueues, DatagramQueuesFamilyOf,
-    DatagramQueuesOf, DatagramSide, Part, Urgency, check_announced, deliver_received_datagram,
+    DatagramQueuesOf, DatagramSide, Urgency, check_announced, deliver_received_datagram,
 };
 
 use super::{DriverDatagramQueues, Queues};
@@ -52,7 +52,7 @@ where
     Queues<T, P>: 'static,
 {
     type Needs = List![
-        Ref<LocalTransportParameters<Part>>,
+        Ref<LocalTransportParameters<sakuya_connection_datagram::Part>>,
         Under<HandshakeConfirmation, Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>>,
     ];
 }

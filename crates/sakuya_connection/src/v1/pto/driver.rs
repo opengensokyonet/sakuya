@@ -23,7 +23,7 @@ use sakuya_recovery_v1::{
 use crate::{
     clock::InstantOf,
     kind::{self, ConnectionPriority},
-    part::{DriverComposition, DriverPart},
+    part::DriverPart,
     role::LinkPathRole,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
@@ -35,11 +35,7 @@ use crate::{
         link::{LinkClone, LinkFacts},
         loss_detection::driver::RecoveryLossDetection,
         recovery::timeout_driver::{ProbeExpiry, RecoveryPeerLimits},
-        recovery::{
-            CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf,
-            driver::RecoveryRtt,
-            projection::{RecoveryNeeds, RecoveryProjection, RecoveryView},
-        },
+        recovery::{CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf, driver::RecoveryRtt},
         spaces::{DEFAULT_MAX_ACK_DELAY, driver::PacketNumbers},
         state_choices::{StateMakerChoices, StateSide},
     },
@@ -51,27 +47,6 @@ struct ProbeRearm<I> {
     now: I,
     peer: RecoveryPeerLimits,
     expired: Option<ProbeExpiry<I>>,
-}
-
-/// Selects the timer's wake and end loan for a concrete composition.
-#[doc(hidden)]
-pub struct ProbeTimerWakePlan;
-
-/// The probe timer's short state loan and legacy expiry reaction.
-#[doc(hidden)]
-pub trait ProbeWakePhases<T, P>
-where
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
-    RecoveryFactoryOf<T, P>:
-        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
-{
-    fn timer<R>(
-        &mut self,
-        f: impl for<'a> FnOnce(View<'a, RefreshNeeds<T, P>, EmptyPos>) -> R,
-    ) -> R;
-
-    fn expiry(&mut self, expiry: ProbeExpiry<InstantOf<T>>);
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -126,66 +101,8 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Recovery<T, P>>
-    for ProbeTimeout<InstantOf<T>>
-where
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
-    L: PartList<L>
-        + DriverComposition<Composition: RecoveryProjection<kind::Recovery<T, P>, ProbeTimerWakePlan>>,
-    for<'a> RecoveryView<'a, L::Composition, kind::Recovery<T, P>, ProbeTimerWakePlan>:
-        ProbeWakePhases<T, P>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-    RecoveryFactoryOf<T, P>:
-        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
-{
-    type Needs = RecoveryNeeds<L::Composition, kind::Recovery<T, P>, ProbeTimerWakePlan>;
-
-    fn wake<I: Pos>(mut view: View<'_, Self::Needs, I>) {
-        use nitori_hetero::list_pat;
-        let rearm = view.timer(|list_pat![timeout, timer, inputs]| {
-            let armed = timeout.armed?;
-            let list_pat![timers, waker, clock] = timer;
-            if timers.get(&waker).is_some() {
-                // A stale wake for a timer that has already been rearmed.
-                return None;
-            }
-            // A timer can end before the clock's reading reaches its instant.
-            let now = clock.now().max(armed.at);
-            let delay = armed.peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
-            let expired = deadline::<T, P>(timeout, inputs, now, delay)
-                .filter(|due| due.at <= now)
-                .map(|mut expiry| {
-                    timeout.expired(now);
-                    expiry.at = now;
-                    expiry.backoff = timeout.backoff();
-                    ProbeExpiry {
-                        expiry,
-                        peer: armed.peer,
-                    }
-                });
-            Some(ProbeRearm {
-                now,
-                peer: armed.peer,
-                expired,
-            })
-        });
-        if let Some(rearm) = rearm {
-            if let Some(expiry) = rearm.expired {
-                view.expiry(expiry);
-            }
-            view.timer(|fields| rearm_probe::<T, P>(fields, rearm.now, rearm.peer));
-        }
-    }
-
-    fn end<I: Pos>(mut view: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
-        use nitori_hetero::list_pat;
-        view.timer(|list_pat![_, list_pat![table, waker, _], _]| table.clear(&waker));
-    }
-}
-
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode>
+impl<T, P, L, Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode, Extra>
     Component<
         DriverPart<
             Part,
@@ -202,6 +119,7 @@ impl<T, P, L, Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode>
                 Ack,
                 Gather,
                 Mode,
+                Extra,
             >,
         >,
         L,
@@ -235,6 +153,7 @@ where
             Ack,
             Gather,
             Mode,
+            Extra,
         >,
     >: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
     RecoveryFactoryOf<T, P>:
@@ -418,23 +337,20 @@ impl ReactionPoint for ProbeTimeoutInputsChanged {
     type Payload<'a> = RecoveryPeerLimits;
 }
 
-/// Arm a new recovery's probe timeout using the connection's current peer limits.
-pub struct StartProbeTimeout<T, P>(PhantomData<fn() -> (T, P)>);
-
 /// Recompute the probe timeout after its inputs change.
 pub struct RefreshProbeTimeout<T, P, Q, K>(PhantomData<ProbeRefreshTypes<T, P, Q, K>>);
 
 type ProbeRefreshTypes<T, P, Q, K> = fn() -> (T, P, Q, K);
 
 /// The connection timer table, this recovery's timer waker, and the driver clock.
-pub type TimerNeeds<T> = ::nitori_driver::nitori_hetero::List![
+type TimerNeeds<T> = ::nitori_driver::nitori_hetero::List![
     Mut<TimerTable<<T as crate::clock::ConnectionChoices>::Clock, ConnectionPriority>>,
     WakerOf<ProbeTimeout<InstantOf<T>>>,
     Clock<<T as crate::clock::ConnectionChoices>::Clock>,
 ];
 
 /// The recovery, handshake, and link state used to select the earliest probe deadline.
-pub type DeadlineReads<T, P> = ::nitori_driver::nitori_hetero::List![
+type DeadlineReads<T, P> = ::nitori_driver::nitori_hetero::List![
     Clock<<T as crate::clock::ConnectionChoices>::Clock>,
     Ref<RecoveryLossDetection<T, P>>,
     Ref<RecoveryRtt<RttOf<T, P>>>,
@@ -448,24 +364,9 @@ pub type DeadlineReads<T, P> = ::nitori_driver::nitori_hetero::List![
 ];
 
 /// The timer and recovery fields used to recompute the probe deadline.
-pub type RefreshNeeds<T, P> = ::nitori_driver::nitori_hetero::List![Mut<ProbeTimeout<InstantOf<T>>>, TimerNeeds<T>, DeadlineReads<T, P>];
-
-impl<T, P> Reaction<NodeStarted<kind::Recovery<T, P>>> for StartProbeTimeout<T, P>
-where
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
-    RecoveryFactoryOf<T, P>:
-        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
-{
-    type Needs = ::nitori_driver::nitori_hetero::List![RefreshNeeds<T, P>, Ref<RecoveryPeerLimits>];
-
-    fn run<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![needs, peer]: View<'_, Self::Needs, I>,
-        (): (),
-    ) {
-        refresh::<T, P>(needs, *peer);
-    }
-}
+type RefreshNeeds<T, P> = ::nitori_driver::nitori_hetero::List![
+    Mut<ProbeTimeout<InstantOf<T>>>, TimerNeeds<T>, DeadlineReads<T, P>
+];
 
 /// Arm a declared recovery's probe timeout with the credit of its link entry.
 #[doc(hidden)]

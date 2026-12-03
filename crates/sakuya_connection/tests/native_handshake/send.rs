@@ -265,10 +265,13 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
     driver
         .run_scoped::<Root, sakuya_test_support::connection_driver::ConfirmHandshake, _>(
             &root,
-            |mut loan| {
-                let (confirmed, next) = loan.reborrow().next(|state| state.confirm().is_some());
-                assert!(confirmed);
-                next.next(|mut firing| firing.fire(()));
+            |loan| {
+                assert!(v1::confirmation::confirm_handshake(
+                    || loan.next(|state| state.confirm().is_some()),
+                    |notify| {
+                        notify.next(|mut firing| firing.fire(()));
+                    },
+                ));
             },
         )
         .unwrap()
@@ -307,15 +310,18 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
     close.request(common::AppClose(42));
     let mut close_poll = Context::from_waker(Waker::noop());
     driver
-        .run_scoped::<Root, ApplyApplicationClose, _>(&root, |mut steps| {
-            let (requested, close) = steps
-                .reborrow()
-                .next(|cell| cell.poll_take(&mut close_poll));
-            if let std::task::Poll::Ready(error) = requested {
-                close.next(|closing| {
-                    v1::close_request::apply_application_close::<SendClient, Parts>(closing, error)
-                });
-            }
+        .run_scoped::<Root, ApplyApplicationClose, _>(&root, |steps| {
+            v1::close_request::poll_application_close(
+                || steps.next(|cell| cell.poll_take(&mut close_poll)),
+                |close, error| {
+                    close.next(|closing| {
+                        v1::close_request::apply_application_close::<SendClient, Parts>(
+                            closing, error,
+                        )
+                    });
+                },
+            )
+            .expect("the application requested close");
         })
         .unwrap()
         .unwrap();

@@ -74,10 +74,11 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
     let candidate_entry = |driver: &mut Driver<DriverChoices>| {
         driver
             .operate(&entry, |view: LinkEntryView<'_>| {
-                let nitori_hetero::list_pat![link, facts] = view.into_fields::<nitori_hetero::List![
-    decl::LinkClone<TestLink>,
-    decl::LinkFacts,
-]>();
+                let nitori_hetero::list_pat![link, facts] =
+                    view.into_fields::<nitori_hetero::List![
+                        decl::LinkClone<TestLink>,
+                        decl::LinkFacts,
+                    ]>();
                 (link.0.id().clone(), facts.validation)
             })
             .unwrap()

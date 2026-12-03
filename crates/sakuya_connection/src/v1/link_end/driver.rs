@@ -6,7 +6,7 @@ use std::sync::Arc;
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
     call::{CallFamily, CallKind, Composition, Declared, LoanHost, LoanNeeds, RootOf},
-    driver::{ScopedNeed, ScopedOperation, child_key_step},
+    driver::child_key_step,
     need::{
         At, Fire, Members, Mut, OwnAddress, OwnKey, Ref, RequestBox, Requests, SequentialNeeds,
         Under,
@@ -38,13 +38,8 @@ type Root<T, P> = kind::Connection<T, P>;
 type Path<T, P> = kind::LogicalPath<T, P>;
 type Entry<T, P> = kind::LinkEntry<T, P>;
 
-/// A composition's declared phases for following the end of a link.
-#[doc(hidden)]
-pub struct LinkEndPlan<T, P>(PhantomData<fn() -> (T, P)>);
-
 /// The result of one round of requests for an ended link.
-#[doc(hidden)]
-pub enum LinkEndAction {
+enum LinkEndAction {
     /// There is no path left over the link.
     Finished,
     /// A request to end one of its paths was queued.
@@ -54,17 +49,16 @@ pub enum LinkEndAction {
 }
 
 /// Fields used to choose the next request after a link ends.
-#[doc(hidden)]
-pub struct LinkEndScan<'a, T, P>
+struct LinkEndScan<'a, T, P>
 where
     T: Choices,
     P: ConnectionErrorsOf + LogicalPathKeys + PartStarts<T, P> + 'static,
 {
-    pub link: LinkIdOf<T>,
-    pub first: Option<PathKey<P>>,
-    pub other_live: bool,
-    pub close_reason: &'a mut CloseReasonRecord<CloseCauseOf<T, P>>,
-    pub path_requests: RequestBox<'a, NodeRequest<Root<T, P>, Path<T, P>>>,
+    link: LinkIdOf<T>,
+    first: Option<PathKey<P>>,
+    other_live: bool,
+    close_reason: &'a mut CloseReasonRecord<CloseCauseOf<T, P>>,
+    path_requests: RequestBox<'a, NodeRequest<Root<T, P>, Path<T, P>>>,
 }
 
 impl<T, P> LinkEndScan<'_, T, P>
@@ -73,7 +67,7 @@ where
     P: ConnectionErrorsOf + LogicalPathKeys + PartStarts<T, P> + 'static,
 {
     /// Selects the first path over the ended link in tree order.
-    pub fn from_paths<'a, 'p>(
+    fn from_paths<'a, 'p>(
         link: LinkIdOf<T>,
         paths: impl Iterator<
             Item = (
@@ -108,7 +102,7 @@ where
     }
 
     /// Writes a first close reason or queues the end of the first matching path.
-    pub fn end_next(self, reason: &<T::Link as Link>::RecvError) -> LinkEndAction {
+    fn end_next(self, reason: &<T::Link as Link>::RecvError) -> LinkEndAction {
         let Some(path) = self.first else {
             return LinkEndAction::Finished;
         };
@@ -130,61 +124,6 @@ where
             LinkEndAction::EndPath
         }
     }
-}
-
-/// The phases a link-end call may perform within its current batch.
-#[doc(hidden)]
-pub trait LinkEndInputs<T, P>
-where
-    T: Choices,
-    P: ConnectionErrorsOf + LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    fn ended(&mut self) -> <T::Link as Link>::Ended;
-    fn end_next(&mut self, reason: &<T::Link as Link>::RecvError) -> bool;
-}
-
-impl<Q, T, P> CallKind<Q, Entry<T, P>> for WatchLinkEnd<T, P>
-where
-    Q: Composition<Priority = ConnectionPriority>,
-    T: Choices,
-    P: ConnectionErrorsOf + LogicalPathKeys + PartStarts<T, P> + 'static,
-    LinkEndPlan<T, P>: ScopedOperation<Q, Entry<T, P>>,
-    for<'a> <LinkEndPlan<T, P> as ScopedOperation<Q, Entry<T, P>>>::View<'a>: LinkEndInputs<T, P>,
-{
-    type Needs = ScopedNeed<Q, Entry<T, P>, LinkEndPlan<T, P>>;
-    type Plan = Declared<LinkEndPlan<T, P>>;
-    type Op = Self;
-
-    fn start(_: &mut Option<T::Link>) -> Self {
-        Self::new()
-    }
-}
-
-#[call]
-pub async fn watch_link_end<T, P, W>(host: &mut impl LentAccess<Family = W>)
-where
-    T: Choices,
-    P: ConnectionErrorsOf + LogicalPathKeys + PartStarts<T, P> + 'static,
-    W: CallFamily<
-            K = Entry<T, P>,
-            C = WatchLinkEnd<T, P>,
-            Q: Composition<Priority = ConnectionPriority>,
-        >,
-    LinkEndPlan<T, P>: ScopedOperation<<W as CallFamily>::Q, Entry<T, P>>,
-    for<'a> <LinkEndPlan<T, P> as ScopedOperation<<W as CallFamily>::Q, Entry<T, P>>>::View<'a>:
-        LinkEndInputs<T, P>,
-{
-    let ended = host.with(|mut view| view.needs().ended());
-    let reason = ended.await;
-    while let Some(settle) = host.with(|mut view| {
-        view.needs()
-            .end_next(&reason)
-            .then(|| view.settle(ConnectionPriority::Normal))
-    }) {
-        settle.await;
-    }
-    // The entry itself ends with its last link path.
-    core::future::pending::<()>().await;
 }
 
 /// Follow the end of a logical link through short declared borrows.
@@ -274,111 +213,4 @@ where
     }
     // The entry itself ends with its last link path.
     core::future::pending::<()>().await;
-}
-
-/// Binds the link-end call to the composition's declared phases.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_link_end {
-    ($q:ty, $choices:ty, $parts:ty) => {
-        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            ReadEndedLink on Entry: [Ref<LinkClone<Transport>>];
-            ScanEndedLink on Entry: [List![
-                OwnKey<LinkIdOf<Choices>>,
-                Under<HandshakeConfirmation, List![
-                    Ref<LinkPathRole<InstantOf<Choices>>>, OwnKey<LinkIdOf<Choices>>,
-                    OwnAddress<KeyAddress<Root, Link>>,
-                ]>,
-                Mut<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
-                Requests<NodeRequest<Root, Path>>,
-            ]];
-            QueueEndedLinkClose on Entry: [Requests<NodeRequest<Root, Root>>];
-        }
-
-        #[doc(hidden)]
-        pub struct LinkEndLoan<'a> {
-            root: ::nitori_driver::call::RootMut<'a, $q>,
-            at: ::nitori_driver::structure::KeyAddress<
-                $crate::kind::Connection<$choices, $parts>, $crate::kind::LinkEntry<$choices, $parts>,
-            >,
-            context: &'a mut ::nitori_driver::call::ContextOf<$q>,
-        }
-
-        impl LinkEndLoan<'_> {
-            fn lend<Plan, R>(&mut self, f: impl for<'a> FnOnce(Plan::View<'a>) -> R) -> R
-            where
-                Plan: ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LinkEntry<$choices, $parts>>,
-            {
-                let result = Plan::lend(self.root.reborrow(), &self.at, self.context, f);
-                ::nitori_driver::driver::expect_live_plan::<
-                    $crate::kind::LinkEntry<$choices, $parts>, Plan, _
-                >(result, "link-end loan")
-            }
-        }
-
-        impl $crate::v1::operations::LinkEndInputs<$choices, $parts> for LinkEndLoan<'_> {
-            fn ended(&mut self) -> <<$choices as $crate::clock::ConnectionChoices>::Link as ::sakuya_link::Link>::Ended {
-                // This call is driven by its live link entry.
-                self.lend::<ReadEndedLink, _>(|link| ::sakuya_link::Link::ended(&link.0))
-            }
-
-            fn end_next(
-                &mut self,
-                reason: &<<$choices as $crate::clock::ConnectionChoices>::Link as ::sakuya_link::Link>::RecvError,
-            ) -> bool {
-                use ::nitori_driver::{
-                    driver::ScopedOperation, nitori_hetero::list_pat,
-                    structure::KeyAddress,
-                };
-                use $crate::v1::operations::{LinkEndAction, LinkEndScan};
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                let action = self.lend::<ScanEndedLink, _>(
-                    |list_pat![link, paths, close_reason, path_requests]| {
-                        LinkEndScan::<$choices, $parts>::from_paths(
-                            link,
-                            paths.iter().map(|(_, list_pat![_, over, address])| (over, address)),
-                            close_reason,
-                            path_requests,
-                        ).end_next(reason)
-                    },
-                );
-                match action {
-                    LinkEndAction::Finished => false,
-                    LinkEndAction::EndPath => true,
-                    LinkEndAction::Close => {
-                        // The close reason was written while the connection root was live.
-                        <FireClosing as ScopedOperation<$q, Root>>::lend(
-                            self.root.reborrow(), &KeyAddress::here(), self.context, |mut firing| firing.fire(()),
-                        ).expect("the root must lend the close-reason reaction");
-                        self.lend::<QueueEndedLinkClose, _>(|requests| requests.push(
-                            ::nitori_driver::request::NodeRequest::new(
-                                ::nitori_driver::structure::KeyAddress::here(),
-                                $crate::kind::ConnectionRequest::EndConnection,
-                            ),
-                        ));
-                        true
-                    }
-                }
-            }
-        }
-
-        impl ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LinkEntry<$choices, $parts>>
-            for $crate::v1::operations::LinkEndPlan<$choices, $parts>
-        {
-            type View<'a> = LinkEndLoan<'a>;
-
-            fn lend<R>(
-                root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$q>,
-                    $crate::kind::LinkEntry<$choices, $parts>,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(Self::View<'a>) -> R,
-            ) -> Option<R> {
-                ::nitori_driver::structure::resolve_node(&root, at.route())?;
-                Some(f(LinkEndLoan { root, at: at.clone(), context }))
-            }
-        }
-    };
 }

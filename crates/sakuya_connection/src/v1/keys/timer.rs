@@ -124,44 +124,6 @@ where
     }
 }
 
-/// Bind the key timers at the root.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_key_timer {
-    ($plan:ident, $q:ty, $choices:ty, $parts:ty, one_rtt $(,)?) => {
-        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            pub $plan on Root: [SequentialNeeds<List![
-                List![
-                    Mut<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
-                    Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-                    WakerOf<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>, Clock<ClockOf<Q>>,
-                ],
-                Fire<$crate::v1::keys::PreviousKeyDiscarded<InstantOf<Choices>>>,
-            ]>];
-        }
-    };
-    ($plan:ident, $q:ty, $choices:ty, $parts:ty, server_zero_rtt $(,)?) => {
-        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            reactions [V1Owner: [Root: [
-                $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::ZeroRtt> =>
-                    $crate::v1::input::driver::WakeHeldInputs<
-                        Choices,
-                        $crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::ZeroRtt>,
-                    >,
-            ]]];
-            pub $plan on Root: [SequentialNeeds<List![
-                List![
-                    Mut<OwnZeroRttKeysOf<Choices>>,
-                    Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-                    WakerOf<OwnZeroRttKeysOf<Choices>>, Clock<ClockOf<Q>>,
-                ],
-                Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
-                Fire<$crate::v1::component_events::KeysDiscarded<$crate::v1::component_events::level::ZeroRtt>>,
-            ]>];
-        }
-    };
-}
-
 type KeyRetirementTypes<T, P, Q> = fn() -> (T, P, Q);
 
 /// Reconcile the previous receiving generation's timer after a key update.

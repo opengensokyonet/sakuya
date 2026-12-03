@@ -266,9 +266,9 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
                     ViewField::<v1::input::LogicalPathInput<TestLink, TestReceiver>>::field_mut(
                         &mut view,
                     );
-                assert!(
-                    !v1::input::driver::check_queued_validation::<ServerChoices>(input, &waker,)
-                );
+                let queued =
+                    v1::input::driver::check_queued_validation::<ServerChoices>(input, &waker);
+                assert!(!queued);
             })
             .unwrap()
             .unwrap();

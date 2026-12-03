@@ -67,21 +67,3 @@ where
         }
     }
 }
-
-/// Lends connection and established components that maintain the application handle.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_handle_lifecycle {
-    ($q:ty, $choices:ty, $parts:ty) => {
-        $crate::__v1_bind_stream_inputs! { $q, $choices, $parts;
-            HandleStateOperation on Root: [List![
-                Mut<ConnectionHandleStateOf<Choices, Protocol>>,
-                Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
-            ]];
-            EstablishedLifecycleOperation on Layer: [List![
-                Mut<ConnectionHandleStateOf<Choices, Protocol>>,
-                Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
-            ]];
-        }
-    };
-}

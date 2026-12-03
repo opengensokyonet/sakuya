@@ -4,9 +4,7 @@ use core::marker::PhantomData;
 
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
-    call::Composition,
     component::{ArgsOf, Component, PartList},
-    driver::{ScopedNeed, ScopedOperation},
     id::Numbered,
     need::{Clock, Fire, Mut, Pos, SequentialNeeds, View},
     nitori_hetero::{List, list_pat},
@@ -150,8 +148,7 @@ where
 }
 
 /// Discard the Handshake keys and remaining CRYPTO, and report the discarded keys.
-#[doc(hidden)]
-pub fn discard_handshake_fields<T, P>(
+fn discard_handshake_fields<T, P>(
     keys: &mut HandshakeKeys<T::Crypto>,
     crypto: &mut CryptoSender<CryptoSendBufferOf<T>>,
     events: &mut ConnectionEventSink<EventsOf<T, P>>,
@@ -165,56 +162,6 @@ where
     let output_changed = crypto.discard(CryptoLevel::Handshake).is_some();
     report_discarded(events, at(), EncryptionLevel::Handshake);
     Some(output_changed)
-}
-
-/// The separately borrowed steps of discarding Handshake keys.
-#[doc(hidden)]
-pub trait DiscardHandshakePhases {
-    /// Update the keys, CRYPTO sender and key event sink.
-    fn discard(&mut self) -> Option<bool>;
-
-    /// Fire Handshake keys discarded after releasing the discarded fields.
-    fn keys_discarded(&mut self);
-
-    /// Fire CRYPTO output changed after releasing the sender.
-    fn crypto_output_changed(&mut self);
-}
-
-/// The root's declared plan for discarding Handshake keys.
-#[doc(hidden)]
-pub trait DiscardHandshakePlans<T, P>: Composition
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-{
-    type Plan: for<'a> ScopedOperation<Self, kind::Connection<T, P>, View<'a>: DiscardHandshakePhases>
-        + 'static;
-}
-
-type HandshakeDiscardTypes<T, P, Q> = fn() -> (T, P, Q);
-
-/// Discard the Handshake keys and remaining CRYPTO output at confirmation (RFC 9001 §4.9.2).
-#[doc(hidden)]
-pub struct DiscardHandshake<T, P, Q>(PhantomData<HandshakeDiscardTypes<T, P, Q>>);
-
-impl<T, P, Q> Reaction<HandshakeConfirmed> for DiscardHandshake<T, P, Q>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + 'static,
-    Q: DiscardHandshakePlans<T, P>,
-{
-    type Needs = ScopedNeed<Q, kind::Connection<T, P>, Q::Plan>;
-
-    fn run<I: Pos>(mut phases: View<'_, Self::Needs, I>, _: ()) {
-        let Some(output_changed) = phases.discard() else {
-            return;
-        };
-        // Both notifications use the root that is currently running this reaction.
-        phases.keys_discarded();
-        if output_changed {
-            phases.crypto_output_changed();
-        }
-    }
 }
 
 /// Discard Handshake keys and remaining CRYPTO, then notify their observers.
@@ -252,52 +199,6 @@ where
             output.next(|mut firing| firing.fire(()));
         }
     }
-}
-
-/// Binds the stages of the Handshake key discard reaction.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_discard_handshake {
-    ($q:ty, $choices:ty, $parts:ty, $plan:ident, $loan:ident) => {
-        $crate::__v1_bind_live_root!($q, $crate::kind::Connection<$choices, $parts>, $plan, $loan);
-        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::Connection<$choices, $parts>> for $plan {
-            const DEPTH: usize = 1 + {
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                use ::nitori_driver::driver::PlanDepth;
-                let discard = <FireHandshakeKeysDiscarded as PlanDepth<$q, Root>>::DEPTH;
-                let output = <FireCryptoOutputChanged as PlanDepth<$q, Root>>::DEPTH;
-                if discard > output { discard } else { output }
-            };
-        }
-
-        impl $crate::v1::keys::DiscardHandshakePlans<$choices, $parts> for $q {
-            type Plan = $plan;
-        }
-
-        impl $crate::v1::keys::DiscardHandshakePhases for $loan<'_> {
-            fn discard(&mut self) -> ::core::option::Option<bool> {
-                // This reaction runs at the live root. The inner option is whether
-                // the keys had already been discarded.
-                self.lend::<DiscardHandshakeState, _>(
-                    |::nitori_driver::nitori_hetero::list_pat![keys, sender, events, clock]| {
-                        $crate::v1::keys::discard_handshake_fields::<$choices, $parts>(
-                            keys, sender, events, || clock.now(),
-                        )
-                    },
-                )
-            }
-
-            fn keys_discarded(&mut self) {
-                self.lend::<FireHandshakeKeysDiscarded, _>(|mut firing| firing.fire(()));
-            }
-
-            fn crypto_output_changed(&mut self) {
-                // This notification shares the live root and batch with the discard.
-                self.lend::<FireCryptoOutputChanged, _>(|mut firing| firing.fire(()))
-                    .expect("the root must lend its CRYPTO output reaction");
-            }
-        }
-    };
 }
 
 fn report_discarded<I: Copy, E: ConnectionEvents<I>>(

@@ -5,8 +5,10 @@
 macro_rules! __v1_declared_send_phases {
     (
         [$q:ident], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+];
-        empty_content [$($empty_content:ty),*];
+        empty_content_before [$([$($empty_before:tt)+]),*];
+        empty_content_after [$([$($empty_after:tt)+]),*];
         empty_writers [$($empty_writers:ty),*];
+        writer_extension $extension_writer:tt;
     ) => {
         const _: () = {
             use ::core::{num::NonZeroUsize, task::{Context, Poll}};
@@ -54,9 +56,11 @@ macro_rules! __v1_declared_send_phases {
             type Sent = SentStateOf<SendChoices, SendProtocol>;
             type Lost = LossStateOf<SendChoices, SendProtocol>;
             type Batch = DatagramBatchOf<SendChoices, SendProtocol, Sent>;
-            type FillFields<'a> = PlannedDatagramFields<
-                'a, SendChoices, SendProtocol, V1FrameWriterLoan<'a, SendChoices, SendProtocol>,
+            type PacketWriter<'a> = V1FrameWriterLoan<
+                'a, SendChoices, SendProtocol,
+                $crate::__v1_declared_send_phases!(@extra_type ['a] $extension_writer),
             >;
+            type FillFields<'a> = PlannedDatagramFields<'a, SendChoices, SendProtocol, PacketWriter<'a>>;
             type Root = kind::Connection<SendChoices, SendProtocol>;
             type Path = kind::LogicalPath<SendChoices, SendProtocol>;
             type Timer = ::nitori_driver_timer::Part<$q>;
@@ -78,14 +82,17 @@ macro_rules! __v1_declared_send_phases {
 
             impl DriverContentPlans<Intents> for $q {
                 type Loan<'t> = GatherV1Content<'t, SendChoices>;
-                type Branches = List![Gather, $(EmptyBranch<$empty_content>,)* EmptyBranch<Timer>];
+                type Branches = List![
+                    $(EmptyBranch<$($empty_before)+>,)* Gather,
+                    $(EmptyBranch<$($empty_after)+>,)* EmptyBranch<Timer>,
+                ];
             }
 
             impl FrameWritePlans<SendProtocol> for $q {
-                type Loan<'t> = V1FrameWriterLoan<'t, SendChoices, SendProtocol>;
-                type Branches = List![
-                    ContributionOf<$($owner)+, FrameWriters, $q>, $(EmptyBranch<$empty_writers>),*
-                ];
+                type Loan<'t> = PacketWriter<'t>;
+                type Branches = $crate::__v1_declared_send_phases! {
+                    @extra_branches [$q] [$($owner)+] [$($empty_writers),*] $extension_writer
+                };
             }
 
             impl DeclaredSendPathLoan<'_, SendLoanPosition> {
@@ -126,7 +133,7 @@ macro_rules! __v1_declared_send_phases {
                             streams, publisher, ack, crypto, role, response, probe_pings, pmtu_probe,
                             protection, validation, ids, own, tokens,
                         ],
-                        close, numbers, initial, handshake, zero_rtt, one_rtt, sent, usage,
+                        extension, close, numbers, initial, handshake, zero_rtt, one_rtt, sent, usage,
                         factory, members, events, mut entries, peer, thresholds,
                     ]| {
                         let path = child_key_step::<Root, Path, _>(at.route())
@@ -142,6 +149,7 @@ macro_rules! __v1_declared_send_phases {
                                 writer: V1FrameWriterLoan {
                                     streams, publisher, ack, crypto, role, response, probe_pings, pmtu_probe,
                                     protection, validation, ids, own, tokens,
+                                    extension: $crate::__v1_declared_send_phases!(@extra_loan extension $extension_writer),
                                 },
                                 close, over: over.clone(),
                                 packet: list![path.clone(), over, numbers, initial, handshake, zero_rtt, one_rtt, sent, usage],
@@ -301,7 +309,8 @@ macro_rules! __v1_declared_send_phases {
                 ) -> Poll<PlannedDatagram<Option<FilledDatagram<SendChoices>>>> {
                     self.plan_and_fill_fields(|fields| {
                         $crate::__v1_poll_plan_and_fill!(
-                            fields, batch, room, cx, SendChoices, SendProtocol, $q, Sent, (In<0>, In<0>)
+                            fields, batch, room, cx, SendChoices, SendProtocol, $q, Sent,
+                            $crate::__v1_declared_send_phases!(@padding $extension_writer)
                         )
                     })
                 }
@@ -360,4 +369,40 @@ macro_rules! __v1_declared_send_phases {
             }
         };
     };
+    (@extra_type [$loan:lifetime] [$order:ident; contribution [$($owner:tt)+]; queues [$queues:ty]]) => {
+        Option<&$loan mut $queues>
+    };
+    (@extra_type [$loan:lifetime] $empty:tt) => { () };
+    (@extra_loan $loan:ident [$order:ident; contribution [$($owner:tt)+]; queues [$queues:ty]]) => {{
+        let list_pat![queues] = $loan;
+        queues
+    }};
+    (@extra_loan $loan:ident $empty:tt) => {{ let _ = $loan; }};
+    (@extra_branches [$q:ident] [$($owner:tt)+] [$($empty:ty),*] []) => {
+        List![ContributionOf<$($owner)+, FrameWriters, $q>, $(EmptyBranch<$empty>),*]
+    };
+    (@extra_branches [$q:ident] [$($owner:tt)+] [$($empty:ty),*]
+        [$order:ident; empty $ext:ty]
+    ) => {
+        $crate::__v1_declared_send_phases! {
+            @ordered $order [ContributionOf<$($owner)+, FrameWriters, $q>]
+            [EmptyBranch<$ext>] [$($empty),*]
+        }
+    };
+    (@extra_branches [$q:ident] [$($owner:tt)+] [$($empty:ty),*]
+        [$order:ident; contribution [$($ext:tt)+]; queues [$queues:ty]]
+    ) => {
+        $crate::__v1_declared_send_phases! {
+            @ordered $order [ContributionOf<$($owner)+, FrameWriters, $q>]
+            [ContributionOf<$($ext)+, FrameWriters, $q>] [$($empty),*]
+        }
+    };
+    (@ordered first [$core:ty] [$extension:ty] [$($empty:ty),*]) => {
+        List![$extension, $core, $(EmptyBranch<$empty>),*]
+    };
+    (@ordered last [$core:ty] [$extension:ty] [$($empty:ty),*]) => {
+        List![$core, $extension, $(EmptyBranch<$empty>),*]
+    };
+    (@padding [first; $($ext:tt)+]) => { (In<1>, In<0>) };
+    (@padding $rest:tt) => { (In<0>, In<0>) };
 }

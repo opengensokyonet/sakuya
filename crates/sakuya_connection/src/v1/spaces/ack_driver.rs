@@ -281,30 +281,6 @@ where
     }
 }
 
-/// Bind the ACK timer and its ordered pending reaction at the same path.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_ack_timer {
-    ($plan:ident, $q:ty, $choices:ty, $parts:ty $(,)?) => {
-        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            reactions [V1Owner: [Path: [
-                $crate::v1::component_events::AckPendingChanged =>
-                    $crate::v1::operations::WakeLinkPlanners<
-                        Choices, Protocol, $crate::v1::component_events::AckPendingChanged, PacketNumbers,
-                    >,
-            ]]];
-            $plan on Path: [SequentialNeeds<List![
-                List![
-                    Mut<PathAckObligationsOf<Choices>>,
-                    Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-                    WakerOf<PathAckObligationsOf<Choices>>, Clock<ClockOf<Q>>,
-                ],
-                Fire<$crate::v1::component_events::AckPendingChanged>,
-            ]>];
-        }
-    };
-}
-
 /// Arms the ACK deadline when a logical path starts.
 pub struct StartAckTimer<T>(PhantomData<fn() -> T>);
 

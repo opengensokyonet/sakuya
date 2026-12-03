@@ -262,35 +262,3 @@ where
         );
     }
 }
-
-/// Binds the identifier timer and fires changes after releasing its state.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_connection_id_timer {
-    ($q:ty, $choices:ty, $parts:ty, $plan:ident $(,)?) => {
-        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            reactions [V1Owner: [Path: [
-                $crate::v1::component_events::DestinationConnectionIdsChanged =>
-                    $crate::v1::operations::WakeLinkPlanners<
-                        Choices, Protocol, $crate::v1::component_events::DestinationConnectionIdsChanged, PacketNumbers,
-                    >,
-                $crate::v1::component_events::LocalConnectionIdsChanged =>
-                    $crate::v1::operations::WakeLinkPlanners<
-                        Choices, Protocol, $crate::v1::component_events::LocalConnectionIdsChanged, PacketNumbers,
-                    >,
-            ]]];
-            $plan on Path: [SequentialNeeds<List![
-                List![
-                    Mut<ConnectionIdTimer<InstantOf<Choices>>>,
-                    Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-                    WakerOf<ConnectionIdTimer<InstantOf<Choices>>>,
-                    Clock<ClockOf<Q>>,
-                    Mut<ConnectionIdsOf<Choices>>,
-                    Mut<LocalConnectionIdIssuer<<Choices as StateMakerChoices>::ConnectionIdIssuer>>,
-                ],
-                Fire<$crate::v1::component_events::DestinationConnectionIdsChanged>,
-                Fire<$crate::v1::component_events::LocalConnectionIdsChanged>,
-            ]>];
-        }
-    };
-}

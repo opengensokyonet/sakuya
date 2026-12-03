@@ -1,18 +1,19 @@
 //! The DATAGRAM extension's shares in the connection's driver.
 
-use nitori_driver::nitori_hetero::{List, list::List0};
+use core::marker::PhantomData;
+
+use nitori_driver::nitori_hetero::List;
 use nitori_driver::{
+    call::{Composition, PartsOf},
     capability::Contribution,
-    component::{ArgsOf, Component, Constructors, Group, One, PartList},
+    component::{ArgsOf, Component, PartList},
     id::Numbered,
     need::{Pos, View},
-    react::ReactsTo,
-    structure::Share,
 };
 use sakuya_connection::{
     feedback::FrameFeedback,
     kind,
-    part::{ConnectionPart, DriverPart},
+    part::DriverComposition,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStart, PartStarts},
     v1::{
@@ -43,316 +44,8 @@ impl<C, R: Clone + 'static> LocalTransportParametersArgs<Part> for DatagramConne
 use super::{
     DatagramChoices, DatagramConnectionArgs, DatagramQueuesConfig, DatagramQueuesConfigOf,
     DatagramQueuesRemains, DatagramQueuesRemainsOf, DatagramResumedParametersPolicyOf,
-    DatagramSide, Part,
-    driver::{BuildDatagramQueues, DatagramFrameFeedback, UpdateDatagramPeer},
+    DatagramSide, Part, driver::BuildDatagramQueues,
 };
-
-impl<T, P, L> ConnectionPart<T, P, L> for Part
-where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: LogicalPathKeys + 'static,
-{
-    type Args =
-        DatagramConnectionArgs<DatagramQueuesConfigOf<T>, DatagramResumedParametersPolicyOf<T>>;
-    type Contributions = List![
-        Contribution<FrameFeedback, DatagramFrameFeedback<T, P>>,
-        Contribution<LocalParameterWriters, WritePartParameters<Part>>,
-        Contribution<LocalParameterResumers, ResumePartParameters<Part, DatagramResumedParametersPolicyOf<T>>>,
-    ];
-    type Shares = List![
-        Share<
-            kind::Connection<T, P>,
-            Constructors<
-                List![
-                    One<LocalTransportParameters<Part>>,
-                    One<PartResumedParametersPolicy<Part, DatagramResumedParametersPolicyOf<T>>>,
-                    One<DatagramQueuesConfig<DatagramQueuesConfigOf<T>>>,
-                    One<DatagramQueuesRemainsOf<T>>,
-                ],
-            >,
-            List0,
-            List![ReactsTo<PeerTransportParametersKnown, UpdateDatagramPeer<T, P, L>>],
-        >,
-        Share<kind::Established<T, P>, Constructors<List![Group<BuildDatagramQueues<T, P>>]>>,
-    ];
-}
-
-/// Named fields of the DATAGRAM part's connection share.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __datagram_connection_root_view {
-    ([$($callback:tt)+] ($($state:tt)*) ($choices:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                datagram_local_transport_parameters: ::sakuya_connection::v1::parameters::LocalTransportParameters<$crate::Part>,
-                datagram_resumed_parameters_policy: ::sakuya_connection::v1::parameters::PartResumedParametersPolicy<
-                    $crate::Part, $crate::DatagramResumedParametersPolicyOf<$choices>
-                >,
-                datagram_queues_config: $crate::DatagramQueuesConfig<$crate::DatagramQueuesConfigOf<$choices>>,
-                datagram_queues_remains: $crate::DatagramQueuesRemainsOf<$choices>,
-            ]
-        }
-    };
-}
-
-/// Named fields of the DATAGRAM part's child shares.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __datagram_connection_node_view {
-    ([$($callback:tt)+] ($($state:tt)*) (established, $choices:ty, $parts:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                datagram_queues: $crate::driver::DriverDatagramQueues<$crate::DatagramQueuesOf<$choices, $parts>>,
-            ]
-        }
-    };
-    ([$($callback:tt)+] ($($state:tt)*) (empty)) => {
-        $($callback)+! { $($state)* => [] }
-    };
-}
-
-/// Register the peer DATAGRAM parameter reaction in the composition's part order.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __datagram_queue_operations {
-    (reactions [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                [$crate::driver::UpdateDatagramPeer<$choices, $parts, ::nitori_driver::call::PartsOf<$q>>]
-                    with [ReadDatagramPeerFields]
-            ]
-        }
-    };
-}
-
-/// Pair DATAGRAM receive and lifecycle needs with the migrating tree.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __datagram_bind_inputs {
-    ($q:ty, $choices:ty, $parts:ty;
-        $contributions:tt;
-        $($plan:ident on $kind:ident: [$($needs:tt)+];)*
-    ) => {
-        $(struct $plan;)*
-        #[allow(dead_code, unused_imports, reason = "each loan takes its own subset of DATAGRAM fields")]
-        const _: () = {
-            use ::nitori_driver::{
-                capability::PartNeeds,
-                need::{Mut, Ref, SequentialNeeds, Under},
-                nitori_hetero::List,
-            };
-            use ::sakuya_connection::{
-                clock::{ConnectionChoices, LinkIdOf},
-                dispatch::FrameReceivers,
-                feedback::FrameFeedback,
-                part::DriverPart,
-                share::PathKey,
-                v1::{
-                    self, confirmation::HandshakeConfirmation,
-                    parameters::{LocalTransportParameters, PeerTransportParameters},
-                },
-            };
-            use $crate::{
-                DatagramQueuesOf, Part,
-                driver::{DatagramFrameFeedback, DriverDatagramQueues, ReceiveDatagram,
-                    __nitori_Contribute_DatagramFrameFeedback, __nitori_Contribute_ReceiveDatagram},
-            };
-            use ::sakuya_wire_v1::transport_parameters::TransportParameterSlots;
-            type Q = $q;
-            type Choices = $choices;
-            type Protocol = $parts;
-            type Root = ::sakuya_connection::kind::Connection<Choices, Protocol>;
-            type Established = ::sakuya_connection::kind::Established<Choices, Protocol>;
-            type Entry = ::sakuya_connection::kind::LinkEntry<Choices, Protocol>;
-            type Path = ::sakuya_connection::kind::LogicalPath<Choices, Protocol>;
-            type DatagramOwner = DriverPart<Part, Choices, Protocol>;
-            type V1Owner = DriverPart<v1::Part, Choices, Protocol>;
-
-            $(
-                $crate::__datagram_bind_inputs!(@pair [$plan] [$kind] [$($needs)+] $contributions);
-            )*
-        };
-    };
-    (@pair [$plan:ident] [$kind:ident] [$($needs:tt)+] [$($contributions:tt)*]) => {
-        ::nitori_driver::__migration_lend! {
-            tree {
-                [$plan] on [$kind] needs [$($needs)+];
-                layout {
-                    impl for Q: Root, <Choices as ConnectionChoices>::Clock,
-                        ::sakuya_connection::kind::ConnectionPriority $($contributions)*;
-                    parts [V1Owner, DatagramOwner];
-                    views {
-                        RootView for Root;
-                        EstablishedView for Established under Root;
-                        EntryView for Entry under Root key LinkIdOf<Choices>;
-                        PathView for Path under Root key PathKey<Protocol>;
-                    }
-                }
-                fields [V1Owner: [Root: [
-                    handshake_confirmation: HandshakeConfirmation,
-                    peer_transport_parameters: PeerTransportParameters<TransportParameterSlots<Protocol>>,
-                ]], DatagramOwner: [
-                    Root: [
-                        datagram_local_transport_parameters: LocalTransportParameters<Part>,
-                    ],
-                    Established: [datagram_queues: DriverDatagramQueues<DatagramQueuesOf<Choices, Protocol>>],
-                ]];
-            }
-        }
-    };
-}
-
-/// Lend the DATAGRAM contribution after dispatch selects its frame.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __datagram_bind_receive_branch {
-    ($q:ty, $choices:ty, $parts:ty, $error_position:ty; $branch:ident, $loan:ident) => {
-        $crate::__datagram_bind_inputs! { $q, $choices, $parts;
-            [, List![PartContribution<DatagramOwner, FrameReceivers, ReceiveDatagram<Choices, Protocol, $error_position>>]];
-            DatagramReceiveInputs on Path: [SequentialNeeds<List![PartNeeds<FrameReceivers, Q, DatagramOwner>]>];
-        }
-
-        #[doc(hidden)]
-        pub struct $branch;
-        impl ::nitori_driver::capability::BranchOwner for $branch {
-            type Part = $crate::Part;
-        }
-
-        impl ::nitori_driver::capability::DispatchBranch<
-            $loan<'_>, ::sakuya_wire_datagram::DatagramFrame<::bytes::Bytes>,
-            (&::sakuya_connection::dispatch::DispatchFacts<
-                ::sakuya_connection::clock::InstantOf<$choices>,
-                ::sakuya_connection::share::LinkPathIdentifierOf<$choices, $parts>,
-            >, bool),
-            Result<(), ::sakuya_connection::error::ConnectionErrorOf<$parts>>,
-        > for $branch {
-            fn run(
-                loan: &mut $loan<'_>,
-                frame: ::sakuya_wire_datagram::DatagramFrame<::bytes::Bytes>,
-                arg: (&::sakuya_connection::dispatch::DispatchFacts<
-                    ::sakuya_connection::clock::InstantOf<$choices>,
-                    ::sakuya_connection::share::LinkPathIdentifierOf<$choices, $parts>,
-                >, bool),
-            ) -> Result<(), ::sakuya_connection::error::ConnectionErrorOf<$parts>> {
-                use ::nitori_driver::{
-                    call::BindLoan,
-                    capability::{ContributionOf, DispatchRun, PartNeeds},
-                    driver::expect_live_plan,
-                    need::{Pos, SequentialNeeds},
-                    nitori_hetero::List,
-                };
-                use ::sakuya_connection::{dispatch::FrameReceivers, kind::LogicalPath, part::DriverPart};
-                type Path = LogicalPath<$choices, $parts>;
-                type Owner = DriverPart<$crate::Part, $choices, $parts>;
-                type Receiver = ContributionOf<Owner, FrameReceivers, $q>;
-                type Needs = SequentialNeeds<List![PartNeeds<FrameReceivers, $q, Owner>]>;
-                type Position = <DatagramReceiveInputs as BindLoan<$q, Path, Needs>>::Position;
-                let result = <DatagramReceiveInputs as BindLoan<$q, Path, Needs>>::bind(
-                    loan.root.reborrow(), &loan.path, loan.context,
-                    |sequence| sequence.next(|fields| {
-                        Receiver::dispatch_run::<<<Position as Pos>::Inner as Pos>::Head>(fields, frame, arg)
-                    }).0,
-                );
-                expect_live_plan::<Path, DatagramReceiveInputs, _>(result, "DATAGRAM frame")
-            }
-        }
-    };
-}
-
-/// Lend the DATAGRAM contribution after dispatch selects its summary.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __datagram_bind_feedback_branch {
-    ($q:ty, $choices:ty, $parts:ty; $branch:ident, $loan:ident) => {
-        $crate::__datagram_bind_inputs! { $q, $choices, $parts;
-            [, List![PartContribution<DatagramOwner, FrameFeedback, DatagramFrameFeedback<Choices, Protocol>>]];
-            DatagramFeedbackInputs on Path: [SequentialNeeds<List![PartNeeds<FrameFeedback, Q, DatagramOwner>]>];
-        }
-
-        #[doc(hidden)]
-        pub struct $branch;
-        impl ::nitori_driver::capability::BranchOwner for $branch {
-            type Part = $crate::Part;
-        }
-
-        impl<Arg> ::nitori_driver::capability::DispatchBranch<
-            $loan<'_>,
-            ::sakuya_connection::feedback::SummaryFeedback<'_, ::sakuya_wire::parts::Sum1<$crate::send::DatagramSummary>>,
-            Arg, (),
-        > for $branch {
-            fn run(
-                loan: &mut $loan<'_>,
-                feedback: ::sakuya_connection::feedback::SummaryFeedback<'_, ::sakuya_wire::parts::Sum1<$crate::send::DatagramSummary>>,
-                arg: Arg,
-            ) {
-                use ::nitori_driver::{
-                    call::BindLoan,
-                    capability::{ContributionOf, DispatchRun, PartNeeds},
-                    driver::expect_live_plan,
-                    need::{Pos, SequentialNeeds},
-                    nitori_hetero::List,
-                };
-                use ::sakuya_connection::{feedback::FrameFeedback, kind::LogicalPath, part::DriverPart};
-                type Path = LogicalPath<$choices, $parts>;
-                type Owner = DriverPart<$crate::Part, $choices, $parts>;
-                type Source = ContributionOf<Owner, FrameFeedback, $q>;
-                type Needs = SequentialNeeds<List![PartNeeds<FrameFeedback, $q, Owner>]>;
-                type Position = <DatagramFeedbackInputs as BindLoan<$q, Path, Needs>>::Position;
-                let returned = <DatagramFeedbackInputs as BindLoan<$q, Path, Needs>>::bind(
-                    loan.root.reborrow(), &loan.path, loan.context,
-                    |sequence| sequence.next(|fields| {
-                        Source::dispatch_run::<<<Position as Pos>::Inner as Pos>::Head>(fields, feedback, arg)
-                    }).0,
-                );
-                expect_live_plan::<Path, DatagramFeedbackInputs, _>(returned, "DATAGRAM feedback");
-            }
-        }
-    };
-}
-
-/// Bind the established queues and their follow-up to a composition.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __datagram_bind_queue_operations {
-    ($q:ty, $choices:ty, $parts:ty) => {
-        $crate::__datagram_bind_inputs! { $q, $choices, $parts;
-            [];
-            ReadDatagramPeerFields on Root: [List![
-                Ref<PeerTransportParameters<TransportParameterSlots<Protocol>>>,
-                Under<HandshakeConfirmation, Mut<DriverDatagramQueues<DatagramQueuesOf<Choices, Protocol>>>>,
-            ]];
-        }
-
-        ::sakuya_connection::__v1_bind_path_inputs! {
-            @parts $q, $choices, $parts;
-            [DriverPart<$crate::Part, Choices, Protocol> => [
-                Root: [datagram_queues_remains: $crate::DatagramQueuesRemainsOf<Choices>],
-                Established: [datagram_queues: $crate::driver::DriverDatagramQueues<$crate::DatagramQueuesOf<Choices, Protocol>>],
-            ]];
-            reactions [V1Owner: [Root: [
-                ::sakuya_connection::v1::component_events::SendIntentsChanged =>
-                    ::sakuya_connection::v1::operations::WakeLinkPlanners<
-                        Choices, Protocol,
-                        ::sakuya_connection::v1::component_events::SendIntentsChanged,
-                        HandshakeConfirmation,
-                    >,
-            ]]];
-            pub DatagramQueuesComponent on Established: [SequentialNeeds<List![
-                List![
-                    Mut<$crate::driver::DriverDatagramQueues<$crate::DatagramQueuesOf<Choices, Protocol>>>,
-                    Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
-                    Mut<SendStrategyPublisher<PublisherOf<Choices, Protocol>>>,
-                ],
-                At<HandshakeConfirmation, Fire<::sakuya_connection::v1::component_events::SendIntentsChanged>>,
-                List![
-                    Mut<$crate::driver::DriverDatagramQueues<$crate::DatagramQueuesOf<Choices, Protocol>>>,
-                    Ref<ConnectionHandleStateOf<Choices, Protocol>>,
-                    Mut<$crate::DatagramQueuesRemainsOf<Choices>>,
-                ],
-            ]>];
-        }
-    };
-}
 
 impl RememberedParameterLimits for Part {
     fn limits_kept(remembered: &PartSlots<Self>, configured: &PartSlots<Self>) -> bool {
@@ -377,16 +70,27 @@ impl<X> Numbered for DatagramQueuesRemains<X> {
     type Number = <number::DatagramQueuesRemains as Numbered>::Number;
 }
 
-impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Owner> nitori_driver::component::Build<Owner, L, kind::Connection<T, P>>
     for DatagramQueuesConfig<DatagramQueuesConfigOf<T>>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    Owner: nitori_driver::component::Part<
+            L,
+            Args = DatagramConnectionArgs<
+                DatagramQueuesConfigOf<T>,
+                DatagramResumedParametersPolicyOf<T>,
+            >,
+        >,
     L: PartList<L>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
-        own: &<Part as ConnectionPart<T, P, L>>::Args,
+        own: &DatagramConnectionArgs<
+            DatagramQueuesConfigOf<T>,
+            DatagramResumedParametersPolicyOf<T>,
+        >,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
@@ -394,25 +98,41 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Owner> Component<Owner, L, kind::Connection<T, P>>
     for DatagramQueuesConfig<DatagramQueuesConfigOf<T>>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    Owner: nitori_driver::component::Part<
+            L,
+            Args = DatagramConnectionArgs<
+                DatagramQueuesConfigOf<T>,
+                DatagramResumedParametersPolicyOf<T>,
+            >,
+        >,
     L: PartList<L>,
 {
 }
 
-impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Owner> nitori_driver::component::Build<Owner, L, kind::Connection<T, P>>
     for DatagramQueuesRemainsOf<T>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    Owner: nitori_driver::component::Part<
+            L,
+            Args = DatagramConnectionArgs<
+                DatagramQueuesConfigOf<T>,
+                DatagramResumedParametersPolicyOf<T>,
+            >,
+        >,
     L: PartList<L>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
-        _: &<Part as ConnectionPart<T, P, L>>::Args,
+        _: &DatagramConnectionArgs<DatagramQueuesConfigOf<T>, DatagramResumedParametersPolicyOf<T>>,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
@@ -420,11 +140,71 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
-    for DatagramQueuesRemainsOf<T>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Owner> Component<Owner, L, kind::Connection<T, P>> for DatagramQueuesRemainsOf<T>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    Owner: nitori_driver::component::Part<
+            L,
+            Args = DatagramConnectionArgs<
+                DatagramQueuesConfigOf<T>,
+                DatagramResumedParametersPolicyOf<T>,
+            >,
+        >,
     L: PartList<L>,
 {
+}
+
+/// The DATAGRAM part in a native driver composition.
+#[allow(clippy::type_complexity)]
+pub struct DatagramDriverPart<T, P, Q>(PhantomData<fn() -> (T, P, Q)>);
+impl<T, P, Q> Numbered for DatagramDriverPart<T, P, Q> {
+    type Number = <Part as Numbered>::Number;
+}
+
+nitori_driver::part! {
+    pub impl<T, P, Q, L> nitori_driver::component::Part<L> for DatagramDriverPart<T, P, Q>
+    where
+        T: Choices<Side: DatagramSide, Host: DatagramChoices>,
+        P: LogicalPathKeys + 'static,
+        Q: Composition,
+        PartsOf<Q>: DriverComposition,
+    {
+        type Args =
+            DatagramConnectionArgs<DatagramQueuesConfigOf<T>, DatagramResumedParametersPolicyOf<T>>;
+        type Contributions = List![
+            Contribution<FrameFeedback, sakuya_connection_datagram::driver::DatagramFrameFeedback<T, P>>,
+            Contribution<
+                LocalParameterWriters, WritePartParameters<sakuya_connection_datagram::Part>
+            >,
+            Contribution<
+                LocalParameterResumers,
+                ResumePartParameters<
+                    sakuya_connection_datagram::Part, DatagramResumedParametersPolicyOf<T>
+                >,
+            >,
+        ];
+        constructors [
+            kind::Connection<T, P>: [
+                One<LocalTransportParameters<sakuya_connection_datagram::Part>>,
+                One<PartResumedParametersPolicy<
+                    sakuya_connection_datagram::Part, DatagramResumedParametersPolicyOf<T>
+                >>,
+                One<DatagramQueuesConfig<DatagramQueuesConfigOf<T>>>,
+                One<DatagramQueuesRemainsOf<T>>,
+            ],
+            kind::Established<T, P>: [
+                Group<BuildDatagramQueues<T, P>> => [DriverDatagramQueues<DatagramQueuesOf<T, P>>],
+            ],
+        ];
+        reactions [
+            kind::Connection<T, P>: [
+                PeerTransportParametersKnown =>
+                    sakuya_connection_datagram::driver::UpdateDatagramPeer<
+                        T, P, nitori_driver::call::PartsOf<Q>
+                    >
+            ],
+        ];
+    }
 }

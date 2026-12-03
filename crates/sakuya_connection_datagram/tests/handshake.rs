@@ -1,4 +1,4 @@
-#![recursion_limit = "512"]
+#![recursion_limit = "2048"]
 
 //! A client and a server connection whose compositions have the DATAGRAM
 //! extension run their handshake against each other, with the fixtures of
@@ -130,20 +130,23 @@ mod datagram {
 mod locked_datagram {
     #[macro_use]
     mod native_composition;
-    #[macro_use]
-    mod native_fill;
-    #[macro_use]
-    mod native_loss;
-    #[macro_use]
-    mod native_protocol;
-    use native_composition::PartRows;
 
+    #[allow(
+        clippy::type_complexity,
+        clippy::too_many_arguments,
+        reason = "composition! generates the constructors and concrete loan types"
+    )]
     #[path = "native_feedback.rs"]
     mod native_feedback;
     #[path = "native_queues.rs"]
     mod native_queues;
     #[path = "native_receive.rs"]
     mod native_receive;
+    #[allow(
+        clippy::type_complexity,
+        clippy::too_many_arguments,
+        reason = "composition! generates the constructors and concrete loan types"
+    )]
     #[path = "native_sending.rs"]
     mod native_sending;
 
@@ -199,11 +202,16 @@ mod locked_datagram {
     harness!(server: [datagram_args(), list![]], client: [datagram_args(), list![]]);
 
     type DatagramFirst = List![datagram::Part, v1::Part];
-    type QueueBinding = impl BoundDatagramQueues<ServerChoices, DatagramFirst>;
+    pub type QueueBinding = impl BoundDatagramQueues<ServerChoices, DatagramFirst>;
 
     #[define_opaque(QueueBinding)]
     const _: QueueBinding = infer_queue_binding::<ServerChoices, DatagramFirst, _, _, _>();
 
+    #[allow(
+        clippy::type_complexity,
+        clippy::too_many_arguments,
+        reason = "composition! generates the constructors and concrete loan types"
+    )]
     mod driver_frames {
         use super::*;
 
@@ -213,15 +221,15 @@ mod locked_datagram {
         };
         use datagram::{DatagramQueues, driver::infer_datagram_receiver};
         use nitori_driver::{
-            capability::{ContributionOf, PartContribution},
-            driver::Driver,
+            capability::ContributionOf,
+            driver::{Driver, ViewField},
+            nitori_hetero::list_pat,
             request::NodeRequest,
             structure::KeyAddress,
         };
         use sakuya_connection::{
             dispatch::{DispatchFacts, FrameReceivers, ReceivedProtection},
             kind::{Connection, ConnectionPriority, ConnectionRequest, Established, LogicalPath},
-            part::{DriverPart, DriverPartsOf},
             share::SoleLogicalPath,
             v1::{CloseCauseOf, send::SendTypes},
         };
@@ -232,50 +240,15 @@ mod locked_datagram {
         type Root = Connection<ServerChoices, ProtocolParts>;
         type Path = LogicalPath<ServerChoices, ProtocolParts>;
         type Layer = Established<ServerChoices, ProtocolParts>;
-        type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
-        const _: ContributionOf<
-            DriverPart<datagram::Part, ServerChoices, ProtocolParts>,
-            FrameReceivers,
-            DriverChoices,
-        > = infer_datagram_receiver::<ServerChoices, ProtocolParts, In<0>>();
-        type FrameContributions = List![
-            PartContribution<
-                DriverPart<datagram::Part, ServerChoices, ProtocolParts>,
-                DatagramQueueBinding,
-                DatagramQueueContribution<QueueBinding>,
-            >,
-        ];
-        pub(super) struct DriverChoices;
-        native_datagram_composition!(
-            DriverChoices, ServerChoices, ProtocolParts, FrameContributions, Second;
-            root [
-                [datagram::__datagram_connection_root_view](ServerChoices),
-                [sakuya_connection::__v1_connection_root_view](V1Row<Root>)
-            ];
-            layer [
-                [datagram::__datagram_connection_node_view](established, ServerChoices, ProtocolParts),
-                [sakuya_connection::__v1_connection_node_view](established, V1Row<Layer>)
-            ];
-            path [
-                [datagram::__datagram_connection_node_view](empty),
-                [sakuya_connection::__v1_connection_node_view](logical_path, V1Row<Path>)
-            ];
-            link_entry [
-                [datagram::__datagram_connection_node_view](empty),
-                [sakuya_connection::__v1_connection_node_view](link_entry, V1Row<NativeLinkEntry>)
-            ];
-            link_path [
-                [datagram::__datagram_connection_node_view](empty),
-                [sakuya_connection::__v1_connection_node_view](link_path, V1Row<NativeLinkPath>, planner_reactions)
-            ];
-            recovery [
-                [datagram::__datagram_connection_node_view](empty),
-                [sakuya_connection::__v1_connection_node_view](recovery, V1Row<NativeRecovery>)
-            ];
-            operations [];
-            root_components [DatagramLocalParameters, DatagramResumptionPolicy, DatagramQueuesConfig, DatagramQueuesRemains] [];
-            layer_components [DatagramQueuesComponent] []
-        );
+        const _: ContributionOf<DatagramOwner, FrameReceivers, DriverChoices> =
+            infer_datagram_receiver::<ServerChoices, ProtocolParts, In<0>>();
+
+        pub struct DriverChoices;
+        native_datagram_composition! {
+            DriverChoices, ProtocolParts, QueueBinding;
+            order [first, 0];
+            scoped {}
+        }
 
         #[test]
         fn the_driver_keeps_datagram_and_version_1_in_protocol_order() {
@@ -292,41 +265,34 @@ mod locked_datagram {
                 ConnectionPriority::Normal,
             );
             driver
-                .operate(
-                    &KeyAddress::here(),
-                    |RootView {
-                         datagram_local_transport_parameters: datagram,
-                         local_transport_parameters: v1,
-                         datagram_queues_config: config,
-                         ..
-                     }| {
-                        assert_eq!(datagram.configured(), Some(&datagram_parameters));
-                        assert_eq!(v1.configured(), Some(&v1_parameters));
-                        assert_eq!(config.0.receive.bytes, 1234);
-                    },
-                )
+                .operate(&KeyAddress::here(), |view| {
+                    let list_pat![datagram, v1, config] = view.into_fields::<List![
+                        LocalTransportParameters<sakuya_connection_datagram::Part>,
+                        LocalTransportParameters<v1::Part>,
+                        datagram::DatagramQueuesConfig<datagram::DatagramQueuesConfigOf<Choices>>,
+                    ]>();
+                    assert_eq!(datagram.configured(), Some(&datagram_parameters));
+                    assert_eq!(v1.configured(), Some(&v1_parameters));
+                    assert_eq!(config.0.receive.bytes, 1234);
+                })
                 .unwrap()
                 .unwrap();
             let root = KeyAddress::<Root, Root>::here();
             let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
             let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
             driver
-                .operate(
-                    &root,
-                    |RootView {
-                         datagram_local_transport_parameters: local,
-                         requests,
-                         ..
-                     }| {
-                        assert!(local.send_with(|configured| *configured).is_some());
-                        for request in [
-                            ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-                            ConnectionRequest::AddEstablished,
-                        ] {
-                            requests.push(NodeRequest::new(root.clone(), request));
-                        }
-                    },
-                )
+                .operate(&root, |mut view| {
+                    let local = ViewField::<
+                        LocalTransportParameters<sakuya_connection_datagram::Part>,
+                    >::field_mut(&mut view);
+                    assert!(local.send_with(|configured| *configured).is_some());
+                    for request in [
+                        ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                        ConnectionRequest::AddEstablished,
+                    ] {
+                        view.requests.push(NodeRequest::new(root.clone(), request));
+                    }
+                })
                 .unwrap()
                 .unwrap();
             let facts = DispatchFacts::new(
@@ -341,53 +307,30 @@ mod locked_datagram {
                     let mut frames = Frames::new(packet, PhantomData::<ProtocolParts>);
                     let ping = frames.next().unwrap().unwrap();
                     assert!(matches!(ping, Sum2::V1(FrameRun::Ping(_))));
-                    <DriverChoices as v1::receive::dispatch_driver::ReceiveFramePlans<
-                        ServerChoices,
-                        ProtocolParts,
-                    >>::dispatch::<nitori_driver::need::EmptyPos>(
-                        &mut receivers,
-                        ping,
-                        &facts,
-                        false,
-                    )
-                    .unwrap();
+                    receivers.dispatch(ping, (&facts, false)).unwrap();
                     let datagram = frames.next().unwrap().unwrap();
                     assert!(matches!(datagram, Sum2::V0(_)));
-                    <DriverChoices as v1::receive::dispatch_driver::ReceiveFramePlans<
-                        ServerChoices,
-                        ProtocolParts,
-                    >>::dispatch::<nitori_driver::need::EmptyPos>(
-                        &mut receivers,
-                        datagram,
-                        &facts,
-                        false,
-                    )
-                    .unwrap();
+                    receivers.dispatch(datagram, (&facts, false)).unwrap();
                     assert!(frames.next().is_none());
                 })
                 .unwrap()
                 .unwrap();
             driver
-                .operate(
-                    &layer,
-                    |LayerView {
-                         datagram_queues: queues,
-                         ..
-                     }| {
-                        let mut cx = Context::from_waker(Waker::noop());
-                        let mut receive = || {
-                            DatagramQueues::<
-                                CloseCauseOf<ServerChoices, ProtocolParts>,
-                                SendTypes<ServerChoices, ProtocolParts>,
-                            >::poll_receive(&mut queues.0, &mut cx)
-                        };
-                        let Poll::Ready(Ok(received)) = receive() else {
-                            panic!("the DATAGRAM receiver did not queue its payload");
-                        };
-                        assert_eq!(received.into_bytes(), Bytes::from_static(&[0xaa]));
-                        assert!(receive().is_pending());
-                    },
-                )
+                .operate(&layer, |view| {
+                    let queues = ViewField::<NativeQueues>::into_field(view);
+                    let mut cx = Context::from_waker(Waker::noop());
+                    let mut receive = || {
+                        DatagramQueues::<
+                            CloseCauseOf<ServerChoices, ProtocolParts>,
+                            SendTypes<ServerChoices, ProtocolParts>,
+                        >::poll_receive(&mut queues.0, &mut cx)
+                    };
+                    let Poll::Ready(Ok(received)) = receive() else {
+                        panic!("the DATAGRAM receiver did not queue its payload");
+                    };
+                    assert_eq!(received.into_bytes(), Bytes::from_static(&[0xaa]));
+                    assert!(receive().is_pending());
+                })
                 .unwrap()
                 .unwrap();
         }

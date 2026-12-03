@@ -1,7 +1,5 @@
 //! Borrow a recovery's congestion state alongside the other recoveries.
 
-use core::marker::PhantomData;
-use nitori_driver::need::{Need, Pos};
 use sakuya_recovery_v1::{
     factory::LendCongestion,
     rtt::{RttEstimate, RttEstimator},
@@ -23,13 +21,6 @@ use super::{
 type Factory<T, P> = ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>;
 type Congestion<T, P> = RecoveryCongestion<CongestionPartOf<T, P>>;
 type Rtt<T, P> = RecoveryRtt<RttOf<T, P>>;
-/// The selected congestion inputs of the pacing component wake.
-#[doc(hidden)]
-pub struct CongestionNeeds<T, P>(PhantomData<fn() -> (T, P)>);
-
-impl<T: Choices, P: LogicalPathKeys + 'static> Need for CongestionNeeds<T, P> {
-    type View<'a, I: Pos> = SelectedCongestion<'a, T, P>;
-}
 
 struct Peer<'a, K, Id, C> {
     key: NodeKey<K, Id>,

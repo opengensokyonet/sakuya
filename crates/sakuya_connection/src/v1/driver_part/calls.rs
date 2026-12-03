@@ -17,97 +17,20 @@ use crate::{
         connection_ids::PeerOf,
         events::PacketEvents,
         handshake_done::HandshakeDoneSource,
-        input::driver::ReceiveLogicalPath,
         keys::{ZeroRttReceiving, ZeroRttSending},
         new_token::NewTokenSource,
-        preferred_address::driver::PreferredAddressMigrationCall,
-        recovery::{CongestionPartOf, LossStateOf, OthersOf, RecoveryFactoryOf, SentStateOf},
         retry::ClientRetryPolicy,
-        sending::send_path::SendLinkPath,
         state_choices::StateSide,
     },
 };
 use kasen_handshake::{
     extension::alpn::ProtocolName, schedule::Exporter, server::targets::SelectedTarget,
 };
-use sakuya_recovery_v1::factory::LendCongestion;
 
 use crate::clock::InstantOf;
 use sakuya_wire::parts::{In, List, Next};
 
 type Parts = sakuya_wire::parts::List![Part];
-
-/// The v1 calls available in a protocol list.
-pub trait V1Calls<T> {
-    /// The call advancing the root's handshake.
-    type Handshake;
-    /// The calls of a logical path: receiving, and migrating to the
-    /// peer's preferred address.
-    type Receive;
-    /// The call sending on a link path.
-    type Send;
-}
-
-// Collect the native calls by node kind.
-macro_rules! with_native_call_roster {
-    ($callback:ident, [$($t:tt)+], [$($p:tt)+], $handshake:tt) => {
-        $callback! {
-            $handshake
-            [
-                ReceiveLogicalPath<$($t)+, $($p)+, In<0>, In<0>, DisableActiveMigrationIndex>,
-                PreferredAddressMigrationCall<$($t)+, $($p)+>,
-            ]
-            [
-                SendLinkPath<$($t)+, $($p)+, SentStateOf<$($t)+, $($p)+>, LossStateOf<$($t)+, $($p)+>, (In<0>, In<0>), In<0>>,
-            ]
-        }
-    };
-}
-
-macro_rules! associated_calls {
-    ([$($handshake:tt)*] [$($receive:tt)*] [$($send:tt)*]) => {
-        type Handshake = List![$($handshake)*];
-        type Receive = List![$($receive)*];
-        type Send = List![$($send)*];
-    };
-}
-
-impl<T> V1Calls<T> for Parts
-where
-    T: Choices,
-    T::Side: HandshakeCall<T>,
-    RecoveryFactoryOf<T, Parts>: LendCongestion<InstantOf<T>, OthersOf<'static, T, Parts>, Part = CongestionPartOf<T, Parts>>,
-{
-    with_native_call_roster!(
-        associated_calls,
-        [T],
-        [Parts],
-        [<T::Side as HandshakeCall<T>>::Call]
-    );
-}
-
-// The extended compositions still assemble their protocol calls separately.
-macro_rules! extended_calls {
-    (empty $list:path) => {};
-    (segment $root:tt::list::$list:ident; $rest:ident $tail:ident; ($a:ident $first:ident)) => {
-        impl<T, $a, B, C, D, E, F, G, H, R: sakuya_wire::parts::FullList> V1Calls<T>
-            for $root::list::$list<$a, sakuya_wire::parts::List7<B, C, D, E, F, G, H, R>>
-        {
-            type Handshake = List![];
-            type Receive = List![];
-            type Send = List![];
-        }
-    };
-    (segment $root:tt::list::$list:ident; $rest:ident $tail:ident; $(($part:ident $value:ident))+) => {
-        impl<T, $($part,)+ R: sakuya_wire::parts::FullList> V1Calls<T> for $root::list::$list<$($part,)+ R> {
-            type Handshake = List![];
-            type Receive = List![];
-            type Send = List![];
-        }
-    };
-}
-
-sakuya_wire::parts::for_list_shapes!(extended_calls);
 
 // The slots are in v1's transport parameter list, ordered by parameter ID.
 type MaxUdpPayloadSize = Next<In<0>>;

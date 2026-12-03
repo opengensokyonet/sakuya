@@ -6,7 +6,6 @@
 macro_rules! __v1_declared_receive {
     (
         $name:ident;
-        owner [$($owner:tt)+];
         side [$($own:tt)+]; keys [$($early:tt)+];
         frames [$($receiver:tt)+]; feedback [$($feedback:tt)+];
         migration [$($migration:tt)+];
@@ -65,7 +64,7 @@ macro_rules! __v1_declared_receive {
             ]];
             generation_changed => [At<HandshakeConfirmation, Fire<OneRttGenerationChanged>>];
             generation_events => [List![Mut<AeadUsage>, Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>]];
-            frames => [Cap<Contributed<PartNeeds<FrameReceivers, Q, $($owner)+>>>];
+            frames => [Cap<$($receiver)+>];
             ack_changed => [Fire<AckPendingChanged>];
             idle_changed => [At<HandshakeConfirmation, Fire<IdleDeadlineChanged>>];
             discard_initial => [List![
@@ -109,7 +108,7 @@ macro_rules! __v1_declared_receive {
                 Ref<PacketProtectionBackend<<Choices as StateMakerChoices>::Crypto>>,
             ]];
             retry_journals => [List![OwnKey<PathKey<Protocol>>, Mut<PathSendJournalsOf<Choices, Protocol>>]];
-            retry_feedback => [Cap<Contributed<PartNeeds<FrameFeedback, Q, $($owner)+>>>];
+            retry_feedback => [Cap<$($feedback)+>];
             retry_decision => [Mut<$($own)+>];
             retry_install => [List![
                 Ref<PacketProtectionBackend<<Choices as StateMakerChoices>::Crypto>>,
@@ -123,7 +122,7 @@ macro_rules! __v1_declared_receive {
         }
 
         $crate::__v1_declared_receive_queue!();
-        $crate::__v1_declared_receive_packet!([$($receiver)+]);
+        $crate::__v1_declared_receive_packet!();
         $crate::__v1_declared_receive_retry!([$($feedback)+]);
         $crate::__v1_declared_receive_path!();
     };
@@ -133,7 +132,10 @@ macro_rules! __v1_declared_receive {
 #[macro_export]
 macro_rules! __v1_declared_receive_retry {
     ([$($feedback:tt)+]) => {
-        impl<I: ::nitori_driver::need::Pos> $crate::v1::input::driver::ReceiveRetryPhases<Choices, Protocol> for DeclaredReceive<'_, I> {
+        impl<I: ::nitori_driver::need::Pos>
+            $crate::v1::input::driver::ReceiveRetryPhases<Choices, Protocol>
+            for DeclaredReceive<'_, I>
+        {
             fn validate_unprotected<R>(
                 &mut self,
                 read: impl FnOnce(
@@ -153,27 +155,36 @@ macro_rules! __v1_declared_receive_retry {
                 at: $crate::clock::InstantOf<Choices>,
             ) -> Option<::core::time::Duration> {
                 use ::sakuya_recovery_v1::{
-                    packet_number_space::PacketNumberSpaceKind,
-                    send_journals::SentPacketState,
+                    packet_number_space::PacketNumberSpaceKind, send_journals::SentPacketState,
                 };
-                use $crate::feedback::{FrameFeedback, SummaryFeedback};
+                use $crate::feedback::SummaryFeedback;
                 let mut initial = None;
                 for space in PacketNumberSpaceKind::ALL {
-                    let records = self.retry_journals(|fields| $crate::v1::input::driver::take_retry_records::<
-                        Choices, Protocol, ::nitori_driver::need::EmptyPos,
-                    >(fields, over, space));
+                    let records = self.retry_journals(|fields| {
+                        $crate::v1::input::driver::take_retry_records::<
+                            Choices,
+                            Protocol,
+                            ::nitori_driver::need::EmptyPos,
+                        >(fields, over, space)
+                    });
                     for record in records {
                         if space == PacketNumberSpaceKind::Initial
                             && let SentPacketState::Sent(sent) = record.state
                         {
-                            initial = Some(initial.map_or(sent, |first: $crate::clock::InstantOf<Choices>| first.min(sent)));
+                            initial = Some(
+                                initial.map_or(sent, |first: $crate::clock::InstantOf<Choices>| {
+                                    first.min(sent)
+                                }),
+                            );
                         }
                         if !record.content_handed_back {
                             for summary in &record.summaries {
-                                let summary = $crate::v1::driver_declarations::V1OnlySum::v1(summary);
-                                self.retry_feedback(|feedback| feedback.dispatch::<FrameFeedback, $($feedback)+, _, _, _>(
-                                    SummaryFeedback::Lost(summary), (at, space),
-                                ));
+                                self.retry_feedback(|mut feedback| {
+                                    feedback.dispatch(
+                                        SummaryFeedback::Lost(summary).into_run(),
+                                        (at, space),
+                                    );
+                                });
                             }
                         }
                     }

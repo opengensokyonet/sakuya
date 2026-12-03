@@ -51,6 +51,23 @@ pub mod application;
 pub mod driver;
 mod driver_part;
 
+extern crate self as sakuya_connection_datagram;
+
+#[doc(hidden)]
+pub mod driver_declarations {
+    pub use crate::driver::{
+        __nitori_Build_BuildDatagramQueues, __nitori_Capability_DatagramRetainedFeedback,
+        __nitori_Component_DriverDatagramQueues, __nitori_Contribute_DatagramFrameFeedback,
+        __nitori_Contribute_ReceiveDatagram, __nitori_Contribute_WriteDatagram,
+        __nitori_Reaction_UpdateDatagramPeer,
+    };
+    pub use crate::driver_part::{
+        __nitori_Build_DatagramQueuesConfig, __nitori_Build_DatagramQueuesRemainsOf,
+        __nitori_Component_DatagramQueuesConfig, __nitori_Component_DatagramQueuesRemainsOf,
+        __nitori_part_DatagramDriverPart, DatagramDriverPart,
+    };
+}
+
 pub mod locked;
 pub mod owned;
 pub mod send;

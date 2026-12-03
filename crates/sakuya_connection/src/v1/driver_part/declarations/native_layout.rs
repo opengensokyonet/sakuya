@@ -5,6 +5,7 @@ macro_rules! __v1_native_layout {
     (
         impl for $q:ident, $choices:ident, $protocol:ident, $clock:ident, $link_key:ident;
         parts [$($parts:tt)*];
+        $(contributions [$($contributions:tt)*];)?
         scoped { $($scoped:tt)* }
     ) => {
         use $crate::share::PathKey;
@@ -29,7 +30,7 @@ macro_rules! __v1_native_layout {
         }
 
         ::nitori_driver::composition! {
-            impl for $q: kind::Connection<$choices, $protocol>, $clock, kind::ConnectionPriority;
+            impl for $q: kind::Connection<$choices, $protocol>, $clock, kind::ConnectionPriority $(, List![$($contributions)*])?;
             parts [$($parts)*];
             views {
                 pub RootView for kind::Connection<$choices, $protocol>;

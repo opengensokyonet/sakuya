@@ -40,24 +40,6 @@ pub(super) type HandshakeCallView<'a, W> = CallView<
     <W as CallFamily>::KP,
 >;
 
-/// Declares the notification for publishing local transport parameters.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_handshake_root_phases {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        (local_parameters_sent, $choices:ty, $parts:ty)
-    ) => {
-        $($callback)+! {
-            $($state)* => [
-                reaction [FireLocalTransportParametersSent] [LocalTransportParametersSentFiring]
-                    point [$crate::v1::component_events::LocalTransportParametersSent]
-                    on [$crate::kind::Connection<$choices, $parts>] from_scoped {}
-            ]
-        }
-    };
-}
-
 /// The engine's family adapts the current driver loan at each access.
 #[allow(clippy::type_complexity)]
 pub(super) struct HandshakeCrypto<W, T, P, I, Transport>(

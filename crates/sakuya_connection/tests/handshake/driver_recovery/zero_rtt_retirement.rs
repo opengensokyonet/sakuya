@@ -3,11 +3,7 @@ use sakuya_connection::v1::driver_declarations as decl;
 
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
-use nitori_driver::call::BindLoan;
-use sakuya_connection::v1::keys::{
-    BeginZeroRttRetirement, DirectionKeys, ZeroRttReceiveKeys, ZeroRttReceiving,
-    begin_zero_rtt_retirement,
-};
+use sakuya_connection::v1::keys::{DirectionKeys, ZeroRttReceiveKeys, ZeroRttReceiving};
 
 use super::*;
 
@@ -54,14 +50,8 @@ fn the_server_keeps_zero_rtt_receive_keys_for_three_ptos_once() {
         .unwrap();
 
     let begin = |driver: &mut Driver<DriverChoices>| {
-        type Needs = BeginZeroRttRetirement<RecordingChoices, ProtocolParts>;
-        type Position =
-            <views::RetireTestEarlyKeys as BindLoan<DriverChoices, Root, Needs>>::Position;
         driver
-            .run_scoped::<Root, views::RetireTestEarlyKeys, _>(
-                &here,
-                begin_zero_rtt_retirement::<RecordingChoices, ProtocolParts, Position>,
-            )
+            .run_scoped::<Root, views::RetireTestEarlyKeys, _>(&here, |retire| retire())
             .unwrap()
             .unwrap();
     };

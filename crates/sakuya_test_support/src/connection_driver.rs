@@ -54,12 +54,7 @@ mod client {
     use sakuya_connection::{
         kind,
         v1::{
-            component_events::CryptoOutputChanged,
-            driver_declarations::*,
-            feedback::{
-                __nitori_Capability_ReturnSurvivingFeedback,
-                __nitori_Contribute_ReturnFrameFeedback, ReturnSurvivingFeedback,
-            },
+            component_events::CryptoOutputChanged, driver_declarations::*,
             send_planning::SendKeysChanged,
         },
     };
@@ -140,13 +135,7 @@ mod server {
     use sakuya_connection::{
         kind,
         v1::{
-            driver_declarations::*,
-            feedback::{
-                __nitori_Capability_ReturnSurvivingFeedback,
-                __nitori_Contribute_ReturnFrameFeedback, ReturnSurvivingFeedback,
-            },
-            handshake_done::HandshakeDoneSource,
-            keys::ZeroRttReceiving,
+            driver_declarations::*, handshake_done::HandshakeDoneSource, keys::ZeroRttReceiving,
             new_token::NewTokenSource,
         },
     };

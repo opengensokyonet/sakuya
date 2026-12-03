@@ -2,17 +2,20 @@
 
 use core::{marker::PhantomData, task::Context};
 
-use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
+use nitori_driver::{
+    driver::{Driver, ViewField},
+    request::NodeRequest,
+    structure::KeyAddress,
+};
 use sakuya_connection::{
     dispatch::{DispatchFacts, ReceivedProtection},
     error::ConnectionErrorOf,
     kind::{Connection, ConnectionPriority, ConnectionRequest},
-    part::DriverPartsOf,
     share::SoleLogicalPath,
     v1::{
         CloseCauseOf, SendParametersOf,
         application_handles::established_layer::TryOpenStreamError,
-        parameters::PeerTransportParameters,
+        parameters::{PeerTransportParameters, ResumingParameters, WritingParameters},
         send::SendTypes,
         send_planning::PublisherOf,
         streams::{
@@ -32,7 +35,7 @@ use sakuya_wire_v1::{
         stream::{StreamFrame, codec::write_stream_frame},
     },
     stream_id::{Directionality, StreamId},
-    transport_parameters::TransportParameterSlots,
+    transport_parameters::{TransportParameterSlots, codec::write_transport_parameters},
 };
 
 use super::*;
@@ -53,15 +56,21 @@ impl ResetStreamAtChoices for ServerChoices {}
 macro_rules! native_stream_set {
     ($name:ident, [$first:ty, $second:ty], $start_var:ident,
         [$($start:expr),*], [$($args:expr),*], $v1:ident, $extension:ident) => {
+        #[allow(
+            clippy::type_complexity,
+            clippy::too_many_arguments,
+            reason = "composition! generates the constructors and concrete loan types"
+        )]
         mod $name {
             use super::*;
 
             type Parts = List![$first, $second];
             type Root = Connection<ServerChoices, Parts>;
+            type Layer = kind::Established<ServerChoices, Parts>;
+            type Path = kind::LogicalPath<ServerChoices, Parts>;
             type Peer = PeerTransportParameters<TransportParameterSlots<Parts>>;
 
-            type DriverParts = DriverPartsOf<ServerChoices, Parts, DriverChoices>;
-            struct DriverChoices;
+            pub struct DriverChoices;
             native_reset_composition!(ServerChoices, Parts, $name);
 
             fn driver(announce_reset: bool) -> Driver<DriverChoices> {
@@ -103,15 +112,15 @@ macro_rules! native_stream_set {
 
                 fn change_peer(&mut self, change: impl FnOnce(&mut Peer) -> bool) {
                     self.driver
-                        .operate_named()
-                        .change_peer_parameters(&KeyAddress::here(), |mut loan| {
-                            let changed = loan.parameters(
-                                |nitori_driver::nitori_hetero::list_pat![parameters, _]| change(parameters),
-                            );
-                            if changed {
-                                loan.known(|mut firing| firing.fire(())).unwrap();
-                            }
-                        })
+                        .run_scoped::<Root, ChangePeerParameters, _>(
+                            &KeyAddress::here(),
+                            |sequence| {
+                                let (changed, notify) = sequence.next(change);
+                                if changed {
+                                    notify.next(|mut firing| firing.fire(()));
+                                }
+                            },
+                        )
                         .unwrap()
                         .unwrap();
                 }
@@ -149,11 +158,13 @@ macro_rules! native_stream_set {
                     self.driver
                         .operate(
                             &layer,
-                            |LayerView {
-                                stream_set,
-                                parent: RootView { send_strategy_publisher, .. },
-                                ..
-                            }| op(stream_set.streams_mut(), send_strategy_publisher.publisher_mut()),
+                            |view| {
+                                let list_pat![stream_set, publisher] = view.into_fields::<List![
+                                    DriverStreamSetOf<Choices, Protocol>,
+                                    SendStrategyPublisher<PublisherOf<Choices, Protocol>>,
+                                ]>();
+                                op(stream_set.streams_mut(), publisher.publisher_mut())
+                            },
                         )
                         .unwrap()
                         .unwrap()
@@ -210,6 +221,28 @@ macro_rules! native_stream_set {
             }
 
             #[test]
+            fn zero_rtt_requires_both_parts_to_keep_their_remembered_parameters() {
+                for (announce_reset, remembered_streams, accepted) in
+                    [(true, 4, true), (true, 5, false), (false, 4, false)]
+                {
+                    let mut driver = driver(announce_reset);
+                    let mut remembered = TransportParameters::<Bytes, Parts>::new();
+                    remembered.known = Fixture::parameters(true, remembered_streams);
+                    let mut encoded = Vec::new();
+                    write_transport_parameters(&mut encoded, remembered, Role::Server).unwrap();
+                    let encoded = Bytes::from(encoded);
+                    let mut resuming = ResumingParameters::new(&encoded, None);
+                    driver
+                        .run_scoped::<Root, ResumeParameters, _>(&KeyAddress::here(), |mut loan| {
+                            loan.each(&mut resuming);
+                        })
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(resuming.accepted(), accepted);
+                }
+            }
+
+            #[test]
             fn reset_stream_at_is_received_only_after_the_local_parameter_is_sent() {
                 let root = KeyAddress::<Root, Root>::here();
                 let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
@@ -227,17 +260,18 @@ macro_rules! native_stream_set {
                     ReceivedProtection::OneRtt { key_generation: 0 },
                     cid(&SERVER_CID), ms(0), link(),
                 );
-                let dispatch = |fixture: &mut Fixture, bytes: Bytes, closing| -> Result<(), ConnectionErrorOf<Parts>> {
-                    let mut frames = Frames::new(bytes, PhantomData::<Parts>);
-                    let frame = frames.next().unwrap().unwrap();
-                    assert!(frames.next().is_none());
-                    fixture.driver
-                        .run_scoped::<Path, DispatchResetFrames, _>(&path, |mut loan| {
-                            use v1::receive::dispatch_driver::ReceiveFramePlans;
-                            DriverChoices::dispatch::<nitori_driver::need::EmptyPos>(&mut loan, frame, &facts, closing)
-                        })
-                        .unwrap()
-                        .unwrap()
+                let dispatch = |fixture: &mut Fixture,
+                                bytes: Bytes,
+                                closing|
+                 -> Result<(), ConnectionErrorOf<Parts>> {
+                    Frames::new(bytes, PhantomData::<Parts>).try_for_each(|frame| {
+                        fixture.driver
+                            .run_scoped::<Path, DispatchResetFrames, _>(&path, |mut loan| {
+                                loan.dispatch(frame.unwrap(), (&facts, closing))
+                            })
+                            .unwrap()
+                            .unwrap()
+                    })
                 };
                 let stream = StreamId::from(VarInt::ZERO);
                 let code = ApplicationErrorCode::new(VarInt::from_u32(7));
@@ -259,9 +293,27 @@ macro_rules! native_stream_set {
                     Ok(reset_stream_at::ConnectionError::NotAnnounced)
                 ));
 
+                let (slots, sent) = fixture.driver
+                    .run_scoped::<Root, WriteParameters, _>(&root, |mut loan| {
+                        WritingParameters::<Parts>::with_declared_writers::<DriverChoices>(
+                            |writing| loan.each(writing),
+                        )
+                    })
+                    .unwrap()
+                    .unwrap();
+                assert!(sent.is_some());
+                let mut parameters = TransportParameters::<Vec<u8>, Parts>::new();
+                parameters.known = slots;
+                assert_eq!(parameters.get::<ResetStreamAt, _>(), Some(&ResetStreamAt));
+                assert_eq!(
+                    parameters.get::<InitialMaxStreamsBidi, _>(),
+                    Some(&InitialMaxStreamsBidi::new(StreamCount::new(4).unwrap())),
+                );
                 fixture.driver
-                    .operate(&root, |RootView { reset_stream_at_local_transport_parameters: local, .. }| {
-                        assert!(local.send_with(|configured| *configured).is_some());
+                    .operate(&root, |view| {
+                        let local = ViewField::<
+                            LocalTransportParameters<sakuya_connection_reset_stream_at::Part>,
+                        >::into_field(view);
                         assert_eq!(local.sent(), Some(&list![Some(ResetStreamAt)]));
                     })
                     .unwrap()
@@ -274,7 +326,6 @@ macro_rules! native_stream_set {
                 dispatch(&mut fixture, reset.clone(), true).unwrap();
 
                 fixture.establish();
-                dispatch(&mut fixture, reset, false).unwrap();
                 let prefix = b"ok";
                 let data = StreamFrame::new(
                     VarIntField::shortest(stream), None, Bytes::from_static(prefix), false,
@@ -282,7 +333,7 @@ macro_rules! native_stream_set {
                 .unwrap()
                 .into_without_length()
                 .into();
-                let mut bytes = Vec::new();
+                let mut bytes = reset.to_vec();
                 write_stream_frame(&mut bytes, data);
                 dispatch(&mut fixture, Bytes::from(bytes), false).unwrap();
 

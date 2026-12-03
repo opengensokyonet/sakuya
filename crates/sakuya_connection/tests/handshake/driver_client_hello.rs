@@ -84,6 +84,12 @@ crate::native_composition::native_composition! {
             Ref<CloseRequestCell<ApplicationErrorOf<Choices>>>,
             Cap<CloseConnection<Choices, Protocol>>,
         ]>];
+        discard_initial_keys [DiscardInitialKeys] on [kind::Connection<Choices, Protocol>] needs [
+            SequentialNeeds<List![
+                Mut<InitialKeys<<Choices as StateMakerChoices>::Crypto>>,
+                Fire<KeysDiscarded<Initial>>,
+            ]>
+        ];
         seal_close [SealTestClose] on [kind::LinkPath<Choices, Protocol>] needs [Cap<SendPathCapability>];
         begin_closing [BeginClosing] on [kind::Connection<Choices, Protocol>] needs [Cap<CloseConnection<Choices, Protocol>>];
     }
@@ -418,14 +424,17 @@ fn an_application_close_ends_the_client_before_its_first_flight() {
     driver
         .operate_named()
         .apply_application_close(&root, |phases| {
-            let (request, closing) = phases.next(|cell| cell.poll_take(&mut cx));
-            if let Poll::Ready(error) = request {
-                closing.next(|loan| {
-                    v1::close_request::apply_application_close::<ClientChoices, ProtocolParts>(
-                        loan, error,
-                    );
-                });
-            }
+            v1::close_request::poll_application_close(
+                || phases.next(|cell| cell.poll_take(&mut cx)),
+                |closing, error| {
+                    closing.next(|loan| {
+                        v1::close_request::apply_application_close::<ClientChoices, ProtocolParts>(
+                            loan, error,
+                        );
+                    });
+                },
+            )
+            .expect("the application requested close");
         })
         .unwrap()
         .expect("the application close was consumed at the root");

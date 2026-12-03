@@ -42,9 +42,6 @@ use super::{
     send::StreamIntent,
 };
 
-mod end;
-mod loans;
-
 pub mod peer_reset_support;
 mod position;
 mod receive;

@@ -1,4 +1,4 @@
-//! Hand a sealed Initial batch over while Retry or draining changes its path.
+//! Hand a sealed Initial batch over after a change to its path or keys.
 
 use nitori_driver::driver::ViewField;
 use sakuya_connection::v1::driver_declarations as decl;
@@ -97,7 +97,7 @@ impl Handover {
         Self { driver, over }
     }
 
-    fn queue_before_retry(&mut self) -> Vec<OutgoingDatagram> {
+    fn queue_initial(&mut self) -> Vec<OutgoingDatagram> {
         const MTU: usize = 1200;
         let count = NonZeroUsize::new(2).unwrap();
         let mut batch = Batch::new(count);
@@ -187,8 +187,42 @@ fn take_remaining() -> Batch {
 #[test]
 fn handover_drops_a_batch_sealed_before_retry_without_sending() {
     let mut handover = Handover::new();
-    assert_eq!(handover.queue_before_retry().len(), 2);
+    assert_eq!(handover.queue_initial().len(), 2);
     handover.receive_retry();
+
+    assert!(Outer::new().poll(&mut handover.driver).is_pending());
+
+    assert!(take_remaining().is_empty());
+    assert!(common::take_batch_sizes().is_empty());
+    assert_eq!(handover.acceptance(), DatagramAcceptance::NoneAccepted);
+}
+
+#[test]
+fn handover_discards_initial_datagrams_after_the_keys_are_discarded() {
+    let mut handover = Handover::new();
+    assert_eq!(handover.queue_initial().len(), 2);
+    handover
+        .driver
+        .operate_named()
+        .discard_initial_keys(&KeyAddress::here(), |steps| {
+            let (discarded, notify) = steps.next(|keys| keys.discard().is_some());
+            assert!(discarded);
+            notify.next(|mut firing| firing.fire(()));
+        })
+        .unwrap()
+        .unwrap();
+    let address = KeyAddress::<Root, Root>::below::<Path, _, _>(
+        SoleLogicalPath,
+        KeyAddress::<Path, Path>::child::<LinkNode, _>(handover.over.clone()),
+    );
+    assert_eq!(
+        handover
+            .driver
+            .operate(&address, |view: views::LinkPathView<'_>| {
+                *ViewField::<decl::LinkPathRole<Duration>>::into_field(view)
+            }),
+        Ok(Some(LinkPathRole::Active)),
+    );
 
     assert!(Outer::new().poll(&mut handover.driver).is_pending());
 
@@ -200,7 +234,7 @@ fn handover_drops_a_batch_sealed_before_retry_without_sending() {
 #[test]
 fn handover_leaves_the_sealed_batch_intact_on_a_draining_path() {
     let mut handover = Handover::new();
-    let outgoing = handover.queue_before_retry();
+    let outgoing = handover.queue_initial();
     let peer_close = ConnectionCloseFrame::new(
         CloseErrorCode::Application {
             code: VarIntField::shortest(VarInt::ZERO.into()),
@@ -241,7 +275,7 @@ fn handover_leaves_the_sealed_batch_intact_on_a_draining_path() {
 #[test]
 fn handover_after_retry_marks_acceptance_without_recording_stale_packets() {
     let mut handover = Handover::new();
-    let outgoing = handover.queue_before_retry();
+    let outgoing = handover.queue_initial();
     common::plan_sends([common::SendOutcome::Hold(1)]);
     let outer = Outer::new();
     assert!(outer.poll(&mut handover.driver).is_pending());

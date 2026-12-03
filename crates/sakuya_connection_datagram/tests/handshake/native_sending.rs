@@ -15,9 +15,9 @@ use datagram::{
     send::{DatagramKey, DatagramSummary},
 };
 use nitori_driver::{
-    capability::{ContributionOf, PartContribution},
-    driver::Driver,
-    need::EmptyPos,
+    capability::ContributionOf,
+    driver::{Driver, ViewField},
+    nitori_hetero::list_pat,
     request::NodeRequest,
     structure::KeyAddress,
 };
@@ -28,7 +28,6 @@ use sakuya_connection::{
         Connection, ConnectionPriority, ConnectionRequest, Established, LinkPath, LogicalPath,
         start_initial_path,
     },
-    part::{DriverPart, DriverPartsOf},
     send_strategy::{
         FrameSourceCursor, FrameSourceSet, PlannedItem, SendStrategyTypes, SupplyFeedback,
         ranked::PublisherChange,
@@ -65,36 +64,33 @@ type Path = LogicalPath<ServerChoices, Parts>;
 type LinkNode = LinkPath<ServerChoices, Parts>;
 type LinkAddress = KeyAddress<Root, LinkNode>;
 type Layer = Established<ServerChoices, Parts>;
-type DriverParts = DriverPartsOf<ServerChoices, Parts, NativeSending>;
 type Publisher = SendStrategyPublisher<PublisherOf<ServerChoices, Parts>>;
 type Summary = FeedbackSummaryOf<ServerChoices, Parts>;
 type Sources = PartsFrameSources<OneRttPacket, Parts>;
 type Types = SendTypes<ServerChoices, Parts>;
 type Intents = <Sources as FrameSourceSet>::Intents;
 type Position = (In<1>, In<0>);
-const _: ContributionOf<
-    DriverPart<datagram::Part, ServerChoices, Parts>,
-    FrameWriters,
-    NativeSending,
-> = infer_datagram_writer::<ServerChoices, Parts, Position, Position>();
+const _: ContributionOf<DatagramOwner, FrameWriters, NativeSending> =
+    infer_datagram_writer::<ServerChoices, Parts, Position, Position>();
 
-pub(super) type Binding = impl BoundDatagramQueues<ServerChoices, Parts>;
+pub type Binding = impl BoundDatagramQueues<ServerChoices, Parts>;
 
 #[define_opaque(Binding)]
 const _: Binding = infer_queue_binding::<ServerChoices, Parts, _, _, _>();
 
-type Contributions = List![
-    PartContribution<
-        DriverPart<datagram::Part, ServerChoices, Parts>,
-        DatagramQueueBinding,
-        DatagramQueueContribution<Binding>,
-    >,
-];
-pub(super) struct NativeSending;
-native_datagram_composition!(
-    NativeSending, ServerChoices, Parts, Contributions;
-    operations []
-);
+pub struct NativeSending;
+native_datagram_composition! {
+    NativeSending, Parts, Binding;
+    order [last, 1];
+    scoped {
+        [WriteCrypto] on [kind::Connection<Choices, Protocol>] needs [
+            SequentialNeeds<List![
+                Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                Fire<CryptoOutputChanged>,
+            ]>
+        ];
+    }
+}
 
 struct Capture<'a> {
     bytes: &'a mut BytesMut,
@@ -198,27 +194,24 @@ fn server(established: bool) -> (Driver<NativeSending>, LinkAddress) {
         .unwrap();
 
     driver
-        .operate(
-            &root,
-            |RootView {
-                 peer_transport_parameters: parameters,
-                 requests,
-                 ..
-             }| {
-                let mut peer = TransportParameters::<Vec<u8>, Parts>::new();
-                peer.set(MaxDatagramFrameSize::new(VarInt::from_u32(1200)));
-                peer.set(InitialMaxStreamsBidi::new(StreamCount::new(1).unwrap()));
-                peer.set(InitialMaxData::new(VarInt::from_u32(1024)));
-                peer.set(InitialMaxStreamDataBidiRemote::new(VarInt::from_u32(1024)));
-                *parameters = PeerTransportParameters::Known(peer.known);
-                if established {
-                    requests.push(NodeRequest::new(
-                        root.clone(),
-                        ConnectionRequest::AddEstablished,
-                    ));
-                }
-            },
-        )
+        .operate(&root, |mut view| {
+            let parameters =
+                ViewField::<PeerTransportParameters<TransportParameterSlots<Parts>>>::field_mut(
+                    &mut view,
+                );
+            let mut peer = TransportParameters::<Vec<u8>, Parts>::new();
+            peer.set(MaxDatagramFrameSize::new(VarInt::from_u32(1200)));
+            peer.set(InitialMaxStreamsBidi::new(StreamCount::new(1).unwrap()));
+            peer.set(InitialMaxData::new(VarInt::from_u32(1024)));
+            peer.set(InitialMaxStreamDataBidiRemote::new(VarInt::from_u32(1024)));
+            *parameters = PeerTransportParameters::Known(peer.known);
+            if established {
+                view.requests.push(NodeRequest::new(
+                    root.clone(),
+                    ConnectionRequest::AddEstablished,
+                ));
+            }
+        })
         .unwrap()
         .unwrap();
     (driver, address)
@@ -233,35 +226,26 @@ fn take_published_intent(publisher: &mut Publisher) -> Intents {
     intent
 }
 
-fn enqueue_datagram(
+fn enqueue_datagram<R>(
     driver: &mut Driver<NativeSending>,
     payload: &'static [u8],
-) -> (DatagramKey, Intents) {
+    inspect_publisher: impl FnOnce(&mut Publisher) -> R,
+) -> (DatagramKey, R) {
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
     driver
-        .operate(
-            &layer,
-            |LayerView {
-                 datagram_queues: queues,
-                 parent:
-                     RootView {
-                         send_strategy_publisher: publisher,
-                         ..
-                     },
-                 ..
-             }| {
-                let key =
-                    DatagramQueues::<CloseCauseOf<ServerChoices, Parts>, Types>::send_held::<_, _>(
-                        &mut queues.0,
-                        publisher.publisher_mut(),
-                        Bytes::from_static(payload),
-                        &Default::default(),
-                        &AnyActiveLinkPath,
-                    )
-                    .expect("the peer accepts DATAGRAM");
-                (key, take_published_intent(publisher))
-            },
-        )
+        .operate(&layer, |view| {
+            let list_pat![queues, publisher] = view.into_fields::<List![NativeQueues, Publisher]>();
+            let key =
+                DatagramQueues::<CloseCauseOf<ServerChoices, Parts>, Types>::send_held::<_, _>(
+                    &mut queues.0,
+                    publisher.publisher_mut(),
+                    Bytes::from_static(payload),
+                    &Default::default(),
+                    &AnyActiveLinkPath,
+                )
+                .expect("the peer accepts DATAGRAM");
+            (key, inspect_publisher(publisher))
+        })
         .unwrap()
         .unwrap()
 }
@@ -288,14 +272,16 @@ fn fill(
         &(),
     );
     let (supplied, items) = driver
-        .run_scoped::<LinkNode, BorrowPlanAndFill, _>(link, |fields| {
-            fill_contributed_packet::<Parts, NativeSending, OneRttPacket, _, _>(
-                packet,
-                &(),
-                &mut cursor,
-                fields.writer,
-                |_| false,
-            )
+        .run_scoped::<LinkNode, RunLinkPathSend, _>(link, |mut sender| {
+            sender.plan_and_fill_fields(|fields| {
+                fill_contributed_packet::<Parts, NativeSending, OneRttPacket, _, _>(
+                    packet,
+                    &(),
+                    &mut cursor,
+                    fields.writer,
+                    |_| false,
+                )
+            })
         })
         .unwrap()
         .unwrap();
@@ -308,7 +294,7 @@ fn fill(
 fn an_active_link_path_supplies_the_queued_datagram_only_with_an_established_layer() {
     let (mut established, active) = server(true);
     let (mut handshake, handshaking) = server(false);
-    let (key, intent) = enqueue_datagram(&mut established, b"data");
+    let (key, intent) = enqueue_datagram(&mut established, b"data", take_published_intent);
     let min = Types::min_lengths(&intent);
     assert!(min.as_last < min.with_length);
     let (bytes, summaries, written, closed) = fill(
@@ -338,7 +324,7 @@ fn an_active_link_path_supplies_the_queued_datagram_only_with_an_established_lay
 
     // The cursor does not mark the item as last. The shared loop promotes
     // it when the packet has room only for the lengthless form.
-    let (key, intent) = enqueue_datagram(&mut established, b"data");
+    let (key, intent) = enqueue_datagram(&mut established, b"data", take_published_intent);
     let (bytes, summaries, written, closed) = fill(
         &mut established,
         &active,
@@ -360,49 +346,40 @@ fn datagram_and_stream_writers_take_turns_borrowing_the_publisher() {
 
     let (mut driver, active) = server(true);
     let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
-    let (first_key, first) = enqueue_datagram(&mut driver, b"data");
+    let (first_key, first) = enqueue_datagram(&mut driver, b"data", take_published_intent);
     let (stream_id, stream) = driver
-        .operate(
-            &layer,
-            |LayerView {
-                 stream_set: streams,
-                 parent:
-                     RootView {
-                         send_strategy_publisher: publisher,
-                         ..
-                     },
-                 ..
-             }| {
-                let streams = streams.streams_mut();
-                let stream_id = StreamSet::<_, Types, _>::open_held::<StreamPosition, _>(
+        .operate(&layer, |view| {
+            let list_pat![streams, publisher] =
+                view.into_fields::<List![DriverStreamSetOf<ServerChoices, Parts>, Publisher]>();
+            let streams = streams.streams_mut();
+            let stream_id = StreamSet::<_, Types, _>::open_held::<StreamPosition, _>(
+                streams,
+                publisher.publisher_mut(),
+                Directionality::Bidirectional,
+                None,
+            )
+            .expect("the peer grants a bidirectional stream");
+            let mut input = &b"stream"[..];
+            let mut cx = Context::from_waker(Waker::noop());
+            let Poll::Ready(Ok(report)) =
+                StreamSet::<_, Types, _>::poll_write::<StreamPosition, _, _>(
                     streams,
                     publisher.publisher_mut(),
-                    Directionality::Bidirectional,
-                    None,
+                    &StreamWriterCredential::new(stream_id),
+                    &mut cx,
+                    &mut input,
+                    &Default::default(),
+                    &AnyActiveLinkPath,
                 )
-                .expect("the peer grants a bidirectional stream");
-                let mut input = &b"stream"[..];
-                let mut cx = Context::from_waker(Waker::noop());
-                let Poll::Ready(Ok(report)) =
-                    StreamSet::<_, Types, _>::poll_write::<StreamPosition, _, _>(
-                        streams,
-                        publisher.publisher_mut(),
-                        &StreamWriterCredential::new(stream_id),
-                        &mut cx,
-                        &mut input,
-                        &Default::default(),
-                        &AnyActiveLinkPath,
-                    )
-                else {
-                    panic!("the peer grants credit for the stream data");
-                };
-                assert_eq!(report.new_bytes, VarInt::from_u32(6));
-                (stream_id, take_published_intent(publisher))
-            },
-        )
+            else {
+                panic!("the peer grants credit for the stream data");
+            };
+            assert_eq!(report.new_bytes, VarInt::from_u32(6));
+            (stream_id, take_published_intent(publisher))
+        })
         .unwrap()
         .unwrap();
-    let (last_key, last) = enqueue_datagram(&mut driver, b"tail");
+    let (last_key, last) = enqueue_datagram(&mut driver, b"tail", take_published_intent);
 
     // The STREAM and DATAGRAM sources both need the connection's mutable
     // publisher. The packet loop lends it to the selected part for each item.
@@ -432,4 +409,39 @@ fn datagram_and_stream_writers_take_turns_borrowing_the_publisher() {
             fin: false,
         }),
     );
+}
+
+#[test]
+fn crypto_output_change_keeps_a_pending_datagram() {
+    let (mut driver, link_path) = server(true);
+    let root = KeyAddress::<Root, Root>::here();
+    let (key, ()) = enqueue_datagram(&mut driver, b"pending datagram", |_| ());
+
+    driver
+        .run_scoped::<Root, WriteCrypto, _>(&root, |steps| {
+            let (_, notify) = steps.next(|sender| {
+                let _ = sender
+                    .write(Bytes::from_static(b"handshake output"))
+                    .unwrap();
+            });
+            notify.next(|mut firing| firing.fire(()));
+        })
+        .unwrap()
+        .unwrap();
+
+    let intent = driver
+        .operate(&root, |view| {
+            take_published_intent(ViewField::<Publisher>::into_field(view))
+        })
+        .unwrap()
+        .unwrap();
+    let room = Types::min_lengths(&intent).with_length;
+    let (bytes, summaries, written, closed) = fill(&mut driver, &link_path, &[intent], room);
+    assert_eq!(&bytes[..], b"prefix\x31\x10pending datagram");
+    assert_eq!(written, [room]);
+    assert!(!closed);
+    assert!(matches!(
+        summaries.as_slice(),
+        [Sum2::V1(Sum1::V0(DatagramSummary { key: sent }))] if *sent == key
+    ));
 }

@@ -18,7 +18,7 @@ use kasen_handshake::{
 };
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
-    call::{CallFamily, CallKind, Composition, Declared, LoanHost, LoanNeeds},
+    call::{CallFamily, Composition, LoanHost, LoanNeeds},
     request::NodeRequest,
     structure::KeyAddress,
 };
@@ -61,10 +61,7 @@ use crate::{
 use super::crypto_driver::{HandshakeCallView, HandshakeCrypto};
 use super::keys_driver::{install_handshake, install_zero_rtt_receive};
 use super::one_rtt_driver::install_one_rtt_send;
-use super::phases::{
-    HandshakeInputs, HandshakeLoan, HandshakeNeeds, HandshakePlans, ParameterInputs,
-    ResumptionInputs,
-};
+use super::phases::{HandshakeInputs, ParameterInputs, ResumptionInputs};
 use super::server_finish_driver::complete_server;
 use super::{encode, read_peer, send_local, server_parameters};
 
@@ -256,51 +253,6 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
                 phases.notify_close_written();
             }
         });
-    }
-}
-
-impl<Q, T, P, I, Ja, Ti, Iu, Ia> CallKind<Q, kind::Connection<T, P>>
-    for RunServerHandshake<T, P, I, Ja, Ti, Iu, Ia>
-where
-    Q: HandshakePlans<T, P>,
-    for<'a> HandshakeLoan<'a, Q, T, P>: ResumptionInputs,
-    T: Choices,
-    Tls<T>: ServerHandshakeSteps<
-            AlertError = <T::Side as CommonSide>::AlertError,
-            Crypto: 'static,
-            Target: 'static,
-        > + 'static,
-    T::Side: CommonSide<
-            LayerSelection = SelectedTarget<<Tls<T> as ServerHandshakeSteps>::Target>,
-            HandshakeFacts = ServerHandshakeFacts<<Tls<T> as ServerHandshakeSteps>::Target>,
-            Exporter = Exporter<<Tls<T> as ServerHandshakeSteps>::Crypto>,
-        > + Side<Own = HandshakeDoneSource>
-        + StateSide<
-            NewTokens = NewTokenSource<Ti>,
-            OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttReceiving<T::Crypto, InstantOf<T>>,
-        >,
-    <T::Side as CommonSide>::AlertError: From<ReadFirstClientHelloError>,
-    P: LogicalPathKeys + ConnectionErrorsOf,
-    P: FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
-    I: 'static,
-    Ja: 'static,
-    Iu: 'static,
-    Ia: 'static,
-    Ti: ConnectionNewTokenIssuer<PeerOf<T>> + 'static,
-    ConnectionErrorOf<P>: 'static,
-    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>,
-    TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>
-        + Lookup<Option<MaxUdpPayloadSize>, Iu>
-        + Lookup<Option<MaxAckDelay>, Ia>
-        + 'static,
-    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
-{
-    type Needs = HandshakeNeeds<Q, T, P>;
-    type Plan = Declared<Q::Plan>;
-    type Op = Self;
-
-    fn start(start: &mut ConnectionStartOf<T, P>) -> Self {
-        Self::from_start(start)
     }
 }
 

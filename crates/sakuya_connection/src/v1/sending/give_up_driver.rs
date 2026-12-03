@@ -150,16 +150,6 @@ pub fn settle_unsent_probes<T: Choices, P: LogicalPathKeys>(
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_give_up_datagrams {
-    ($phases:expr,$datagrams:expr,$now:expr,$ceiling:expr,$choices:ty,$parts:ty,$sent:ty) => {{
-        let phases = &mut *$phases;
-        // The active send batch retains the link path's logical parent.
-        let unsent = phases.give_up_fields(|fields| {
-            $crate::v1::sending::give_up_driver::give_up_datagrams::<$choices, $parts, _, $sent>(
-                fields, $datagrams, $now,
-            )
-        });
-        $crate::__v1_give_up_datagrams!(@settle phases, unsent, $now, $ceiling);
-    }};
     (@settle $phases:expr, $unsent:expr, $now:expr, $ceiling:expr) => {{
         let phases = $phases;
         let unsent = $unsent;

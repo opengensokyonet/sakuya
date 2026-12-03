@@ -10,7 +10,7 @@ use nitori_driver::{
     },
 };
 use nitori_driver_timer::TimerTable;
-use nitori_hetero::{List, list_pat};
+use nitori_hetero::{List, list::List0, list_pat, sum::Alternative};
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
     factory::LendCongestion, packet_number_space::PacketNumberSpaceKind, pmtu::PmtuPolicy,
@@ -23,15 +23,15 @@ use crate::{
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
     kind::{self, ConnectionPriority},
+    part::position::PartPosition,
     role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     v1::{
-        Choices, CloseCauseOf, SendParametersOf, Side, StreamSetFamilyOf,
+        Choices, CloseCauseOf, Part, SendParametersOf, Side, StreamSetFamilyOf,
         component_events::{AckPendingChanged, PacketsLost, PmtuConcluded, SendIntentsChanged},
         confirmation::HandshakeConfirmation,
         connection_ids::ConnectionIdsOf,
         crypto::send::CryptoSender,
-        driver_declarations::V1OnlySum,
         ecn::LinkPathEcnState,
         feedback::{
             FeedbackAction, FeedbackSummary, V1FeedbackFields, is_stream_feedback,
@@ -64,7 +64,32 @@ use crate::v1::recovery::{
     timeout_driver::{ProbePlan, ProbeRequested, TimedLosses, TimedPacketsLost},
 };
 
-type FeedbackTypes<T, P, Q, Own, Tokens> = fn() -> (T, P, Q, Own, Tokens);
+/// Feedback whose summary remains in a packet journal.
+#[doc(hidden)]
+pub trait AdditionalRetainedFeedback<T: Choices, P: FeedbackSummariesOf>: Capability {
+    /// Give the summary to the non-v1 source, while retaining the borrowed queue.
+    fn report<I: Pos>(loan: &mut Self::Object<'_, I>, summary: &FeedbackSummaryOf<T, P>);
+}
+
+/// A layout without a non-v1 source that handles retained packet losses.
+#[doc(hidden)]
+pub struct NoAdditionalFeedback;
+
+#[nitori_driver::export_needs(export)]
+impl Capability for NoAdditionalFeedback {
+    type Needs = List0;
+    type Object<'a, I: Pos> = ();
+
+    fn assemble<'a, I: Pos>(_: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {}
+}
+
+impl<T: Choices, P: FeedbackSummariesOf> AdditionalRetainedFeedback<T, P> for NoAdditionalFeedback {
+    fn report<I: Pos>(_: &mut Self::Object<'_, I>, _: &FeedbackSummaryOf<T, P>) {}
+}
+
+type FeedbackTypes<T, P, Q, Own, Tokens, Extra> = fn() -> (T, P, Q, Own, Tokens, Extra);
+
+type FeedbackLoanPosition<I> = <<<I as Pos>::Tail as Pos>::Head as Pos>::Inner;
 
 /// Return frame contents while their packet record is retained in a journal.
 ///
@@ -72,32 +97,32 @@ type FeedbackTypes<T, P, Q, Own, Tokens> = fn() -> (T, P, Q, Own, Tokens);
 /// disjoint fields stay live for one packet, with the same planner notifications
 /// as ACK restoration and source changes.
 #[doc(hidden)]
-pub struct ReturnLostFramesInPlace<T, P, Q, Own, Tokens>(
-    PhantomData<FeedbackTypes<T, P, Q, Own, Tokens>>,
+pub struct ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Extra = NoAdditionalFeedback>(
+    PhantomData<FeedbackTypes<T, P, Q, Own, Tokens, Extra>>,
 );
 
 /// Return records marked lost by a recovery timer.
 #[doc(hidden)]
-pub struct ReturnTimedPacketLosses<T, P, Q, Own, Tokens>(
-    PhantomData<FeedbackTypes<T, P, Q, Own, Tokens>>,
+pub struct ReturnTimedPacketLosses<T, P, Q, Own, Tokens, Extra = NoAdditionalFeedback>(
+    PhantomData<FeedbackTypes<T, P, Q, Own, Tokens, Extra>>,
 );
 
 /// Return records for the probe datagrams granted by a probe timeout.
 #[doc(hidden)]
-pub struct FillProbeDatagrams<T, P, Q, Own, Tokens>(
-    PhantomData<FeedbackTypes<T, P, Q, Own, Tokens>>,
+pub struct FillProbeDatagrams<T, P, Q, Own, Tokens, Extra = NoAdditionalFeedback>(
+    PhantomData<FeedbackTypes<T, P, Q, Own, Tokens, Extra>>,
 );
 
 /// Return an ending link's outstanding records and release their ECN credit.
 #[doc(hidden)]
-pub struct ReturnEndingLinkPackets<T, P, Q, Own, Tokens>(
-    PhantomData<FeedbackTypes<T, P, Q, Own, Tokens>>,
+pub struct ReturnEndingLinkPackets<T, P, Q, Own, Tokens, Extra = NoAdditionalFeedback>(
+    PhantomData<FeedbackTypes<T, P, Q, Own, Tokens, Extra>>,
 );
 
 macro_rules! loss_feedback_inputs {
     ([$($needs:tt)+]; [$($bounds:tt)+]) => {
         #[nitori_driver::export_needs(export)]
-        impl<T, P, Q, Own, Tokens> Capability for ReturnLostFramesInPlace<T, P, Q, Own, Tokens>
+        impl<T, P, Q, Own, Tokens, Extra> Capability for ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Extra>
         where
             $($bounds)+
         {
@@ -105,23 +130,23 @@ macro_rules! loss_feedback_inputs {
             type Object<'a, I: Pos> = impl PacketLossReport<T, P>;
 
             fn assemble<'a, I: Pos>(fields: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
-                InPlaceLossLoan::<T, P, Q, Own, Tokens, I> { fields }
+                InPlaceLossLoan::<T, P, Q, Own, Tokens, Extra, I> { fields }
             }
         }
 
-        struct InPlaceLossLoan<'a, T, P, Q, Own, Tokens, I: Pos>
+        struct InPlaceLossLoan<'a, T, P, Q, Own, Tokens, Extra, I: Pos>
         where
             $($bounds)+
         {
             fields: View<
                 'a,
-                <ReturnLostFramesInPlace<T, P, Q, Own, Tokens> as Capability>::Needs,
+                <ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Extra> as Capability>::Needs,
                 I,
             >,
         }
 
-        impl<T, P, Q, Own, Tokens, I: Pos> PacketLossReport<T, P>
-            for InPlaceLossLoan<'_, T, P, Q, Own, Tokens, I>
+        impl<T, P, Q, Own, Tokens, Extra, I: Pos> PacketLossReport<T, P>
+            for InPlaceLossLoan<'_, T, P, Q, Own, Tokens, Extra, I>
         where
             $($bounds)+
         {
@@ -130,11 +155,18 @@ macro_rules! loss_feedback_inputs {
                 contents: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
             ) {
                 let list_pat![
-                    path, journals, connection_ids, side, crypto, tokens,
-                    obligations, timers, waker, publisher, set, planners,
+                    list_pat![
+                        path, journals, connection_ids, side, crypto, tokens,
+                        obligations, timers, waker, publisher, set, planners,
+                    ],
+                    extra,
                 ] = &mut self.fields;
                 for summary in contents.summaries {
-                    let feedback = SummaryFeedback::Lost(summary.v1());
+                    let Some(native) = Alternative::<_, <P as PartPosition<Part>>::Index>::get(summary) else {
+                        Extra::report::<FeedbackLoanPosition<I>>(extra, summary);
+                        continue;
+                    };
+                    let feedback = SummaryFeedback::Lost(native);
                     let action = if is_stream_feedback(&feedback) {
                         if set.iter_mut().next().is_some_and(|(_, set)| {
                             return_stream_feedback_fields::<T, P>(set, publisher, feedback)
@@ -190,8 +222,8 @@ macro_rules! feedback_reaction {
         [$($needs:tt)+]; $body:item
     ) => {
         #[nitori_driver::export_needs(export)]
-        impl<T, P, Q, Own, Tokens> nitori_driver::react::Reaction<$point>
-            for $reaction<T, P, Q, Own, Tokens>
+        impl<T, P, Q, Own, Tokens, Extra> nitori_driver::react::Reaction<$point>
+            for $reaction<T, P, Q, Own, Tokens, Extra>
         where
             $($bounds)+
         {
@@ -211,7 +243,7 @@ macro_rules! recovery_feedback {
             [SequentialNeeds<List![
                 List![
                     Mut<PathSendJournalsOf<T, P>>,
-                    Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens>>,
+                    Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Extra>>,
                 ],
                 Mut<LinkPathEcnState<InstantOf<T>>>,
                 Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
@@ -280,7 +312,7 @@ macro_rules! recovery_feedback {
             [SequentialNeeds<List![
                 List![
                     Mut<PathSendJournalsOf<T, P>>,
-                    Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens>>,
+                    Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Extra>>,
                 ],
                 Mut<PendingProbePings>,
                 At<LinkPathRole<InstantOf<T>>, Fire<ProbePingsChanged>>,
@@ -324,7 +356,7 @@ macro_rules! recovery_feedback {
                     Clock<<T as ConnectionChoices>::Clock>,
                 ],
                 Mut<PathSendJournalsOf<T, P>>,
-                Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens>>,
+                Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Extra>>,
                 Under<KeyPhaseNumbers, List![
                     Ref<RecoveryLossDetection<T, P>>, Mut<LinkPathEcnState<InstantOf<T>>>,
                 ]>,
@@ -378,14 +410,16 @@ recovery_feedback! {
     [
         T: Choices<Clock: 'static>,
         P: LogicalPathKeys + ConnectionErrorsOf + StreamResetsOf + StreamSetPositions
+            + PartPosition<Part>
             + FeedbackSummariesOf<
-                FeedbackSummaries<InstantOf<T>>: V1OnlySum<FeedbackSummary<InstantOf<T>>>,
+                FeedbackSummaries<InstantOf<T>>: Alternative<FeedbackSummary<InstantOf<T>>, <P as PartPosition<Part>>::Index>,
             >
             + 'static,
         Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
         T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
         Own: 'static,
         Tokens: 'static,
+        Extra: AdditionalRetainedFeedback<T, P>,
         SendTypes<T, P>: HostSendStrategyTypes,
         StreamSetFamilyOf<T>:
             ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
@@ -401,7 +435,7 @@ recovery_feedback! {
         RecoveryFactoryOf<T, P>:
             LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
     ];
-    [List![
+    [List![List![
         At<PacketNumbers, OwnKey<PathKey<P>>>,
         Mut<PathReceiveJournals<InstantOf<T>>>,
         Mut<ConnectionIdsOf<T>>,
@@ -416,5 +450,5 @@ recovery_feedback! {
         Under<HandshakeConfirmation, List![
             At<PacketNumbers, OwnKey<PathKey<P>>>, Mut<DriverLinkPathPlannerOf<T, P>>,
         ]>,
-    ]]
+    ], Cap<Extra>]]
 }

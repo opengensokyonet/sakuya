@@ -95,10 +95,9 @@ pub(super) mod driver;
 #[doc(hidden)]
 pub use driver::{
     __nitori_Reaction_RejectEarlyDataOnPaths, __nitori_Reaction_RejectEarlyPacketRecords,
-    __nitori_Reaction_ReturnEarlyPacketFrames, EarlyPacketContentsLost, RejectConnectionEarlyData,
-    RejectConnectionEarlyDataPhases, RejectEarlyDataOnPaths, RejectEarlyDataPlans,
-    RejectEarlyPacketPhases, RejectEarlyPacketRecords, RejectEarlyPackets, RejectPathEarlyData,
-    RejectedEarlyPackets, ReturnEarlyPacketFrames, take_rejected_early_packets,
+    __nitori_Reaction_ReturnEarlyPacketFrames, EarlyPacketContentsLost, RejectEarlyDataOnPaths,
+    RejectEarlyPacketRecords, RejectPathEarlyData, RejectedEarlyPackets, ReturnEarlyPacketFrames,
+    take_rejected_early_packets,
 };
 
 /// Whether the server rejected this client's 0-RTT, as a logical path

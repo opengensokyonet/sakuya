@@ -46,11 +46,6 @@ macro_rules! native_composition {
             use sakuya_connection::v1::{
                 component_events::level::Initial,
                 driver_declarations::*,
-                feedback::{
-                    ReturnFrameFeedback, ReturnSurvivingFeedback,
-                    __nitori_Capability_ReturnSurvivingFeedback,
-                    __nitori_Contribute_ReturnFrameFeedback,
-                },
             };
 
             type Q = $driver;

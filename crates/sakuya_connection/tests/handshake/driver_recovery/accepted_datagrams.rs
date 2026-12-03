@@ -217,8 +217,8 @@ fn a_partial_send_receipt_records_only_the_accepted_initial_datagram() {
         driver
             .operate(&path, |view: LogicalPathView<'_>| {
                 let journals = ViewField::<
-                        decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
-                    >::into_field(view);
+                    decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
+                >::into_field(view);
 
                 let journals = journals.journals_mut().get_mut(Initial).unwrap();
                 journals
@@ -290,8 +290,8 @@ fn the_native_sender_waits_for_the_link_and_settles_each_batch_prefix() {
         driver
             .operate(&path, |view: LogicalPathView<'_>| {
                 let journals = ViewField::<
-                        decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
-                    >::into_field(view);
+                    decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
+                >::into_field(view);
 
                 let initial = journals.journals_mut().get_mut(Initial).unwrap();
                 initial

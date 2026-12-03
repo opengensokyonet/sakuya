@@ -12,7 +12,7 @@ use kasen_handshake::{
     schedule::Exporter,
 };
 use nitori_call::{LentAccess, call};
-use nitori_driver::call::{CallFamily, CallKind, Composition, Declared, LoanHost, LoanNeeds};
+use nitori_driver::call::{CallFamily, Composition, LoanHost, LoanNeeds};
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire::parts::{Alternative, Lookup};
 use sakuya_wire_v1::{
@@ -51,7 +51,7 @@ use super::client_early_driver::start_client_early;
 use super::client_finish_driver::complete_client;
 use super::crypto_driver::{HandshakeCallView, HandshakeCrypto};
 use super::keys_driver::install_handshake;
-use super::phases::{HandshakeInputs, HandshakeNeeds, HandshakePlans, ParameterInputs};
+use super::phases::{HandshakeInputs, ParameterInputs};
 use super::{client_parameters, encode, read_peer, send_local};
 
 type Tls<T> = <<T as V1Choices>::Side as Side>::Tls;
@@ -244,47 +244,6 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Iu, Ia, Check>(
     });
 }
 
-impl<Q, T, P, I, Ja, Jo, Jr, Iu, Ia, Check> CallKind<Q, kind::Connection<T, P>>
-    for RunClientHandshake<T, P, I, Ja, Jo, Jr, Iu, Ia, Check>
-where
-    Q: HandshakePlans<T, P>,
-    T: Choices,
-    Tls<T>: ClientHandshakeSteps<AlertError = <T::Side as CommonSide>::AlertError, Crypto: 'static>
-        + 'static,
-    T::Side: CommonSide<
-            LayerSelection = Option<ProtocolName<Bytes>>,
-            HandshakeFacts = ClientHandshakeFacts,
-            Exporter = Exporter<<Tls<T> as ClientHandshakeSteps>::Crypto>,
-        > + StateSide<OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttSending<T::Crypto>>,
-    P: LogicalPathKeys + ConnectionErrorsOf,
-    P: FindPartStart<Part, T, P> + TransportParameterValueErrorsOf + 'static,
-    P: AcceptedZeroRttParameters<Check>,
-    I: 'static,
-    Ja: 'static,
-    Jo: 'static,
-    Jr: 'static,
-    Iu: 'static,
-    Ia: 'static,
-    Check: 'static,
-    ConnectionErrorOf<P>: 'static,
-    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, I>,
-    TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>
-        + Lookup<Option<OriginalDestinationConnectionId>, Jo>
-        + Lookup<Option<RetrySourceConnectionId>, Jr>
-        + Lookup<Option<MaxUdpPayloadSize>, Iu>
-        + Lookup<Option<MaxAckDelay>, Ia>
-        + 'static,
-    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
-{
-    type Needs = HandshakeNeeds<Q, T, P>;
-    type Plan = Declared<Q::Plan>;
-    type Op = Self;
-
-    fn start(start: &mut ConnectionStartOf<T, P>) -> Self {
-        Self::from_start(start)
-    }
-}
-
 impl<T, P, I, Ja, Jo, Jr, Iu, Ia, Check> RunClientHandshake<T, P, I, Ja, Jo, Jr, Iu, Ia, Check>
 where
     T: Choices,
@@ -328,14 +287,6 @@ where
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_client_handshake {
-    (
-        $name:ident; owner [$($owner:tt)+]; side [$($own:tt)+]; $(op [$op:ty];)?
-    ) => {
-        $crate::__v1_client_handshake! {
-            $name; for [Q, Choices, Protocol]; owner [$($owner)+]; side [$($own)+];
-            $(op [$op];)?
-        }
-    };
     (
         $name:ident; for [$q:ident, $choices:ident, $parts:ident];
         owner [$($owner:tt)+]; side [$($own:tt)+]; $(op [$op:ty];)?

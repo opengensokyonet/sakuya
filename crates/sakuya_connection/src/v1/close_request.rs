@@ -216,18 +216,21 @@ where
     const ACTS_BEFORE_CALLS: bool = true;
 
     fn before_calls<'v, B: CallBundle>(
-        mut lineage: LineageOf<'v, T, L, layer::Connection>,
+        lineage: LineageOf<'v, T, L, layer::Connection>,
         _: &mut OtherNodes<'v, T, L, B>,
         now: InstantOf<T>,
         waker: &Waker,
     ) -> Option<RequestOf<T, L>> {
-        let Poll::Ready(error) = lineage
-            .get::<CloseRequestCell<ApplicationErrorOf<T>>, I>()
-            .poll_take(&mut Context::from_waker(waker))
-        else {
-            return None;
-        };
-        close_into_record::<T, L, Ic, Ia, Iev>(&mut lineage, error, now)
+        poll_application_close(
+            || {
+                let request = lineage
+                    .get::<CloseRequestCell<ApplicationErrorOf<T>>, I>()
+                    .poll_take(&mut Context::from_waker(waker));
+                (request, lineage)
+            },
+            |mut lineage, error| close_into_record::<T, L, Ic, Ia, Iev>(&mut lineage, error, now),
+        )
+        .flatten()
     }
 }
 
@@ -279,6 +282,22 @@ where
     }
     unknown_to_peer.then_some(StructureRequest::EndConnection)
 }
+/// Continue with the close operation after taking the application's request.
+///
+/// The first step returns the pending or ready request and the remaining state.
+/// This lets a driver release the request cell before borrowing close effects.
+#[doc(hidden)]
+pub fn poll_application_close<S, A, R>(
+    take: impl FnOnce() -> (Poll<A>, S),
+    close: impl FnOnce(S, A) -> R,
+) -> Option<R> {
+    let (request, state) = take();
+    match request {
+        Poll::Ready(error) => Some(close(state, error)),
+        Poll::Pending => None,
+    }
+}
+
 /// Apply an application error after the application's request cell was released.
 #[doc(hidden)]
 pub fn apply_application_close<T, P>(

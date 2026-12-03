@@ -82,20 +82,19 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<O, T, P, L, Layout>
-    nitori_driver::component::Build<DriverPart<O, T, P, Layout>, L, kind::Connection<T, P>>
+impl<O, T, P, L, Owner> nitori_driver::component::Build<Owner, L, kind::Connection<T, P>>
     for LocalTransportParameters<O>
 where
     T: ConnectionChoices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
     O: ParametersPart<TransportParameterSpace> + 'static,
-    DriverPart<O, T, P, Layout>:
-        nitori_driver::component::Part<L, Args: LocalTransportParametersArgs<O>>,
+    Owner: nitori_driver::component::Part<L>,
+    Owner::Args: LocalTransportParametersArgs<O>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
-        own: &<DriverPart<O, T, P, Layout> as nitori_driver::component::Part<L>>::Args,
+        own: &Owner::Args,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
@@ -104,34 +103,34 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<O, T, P, L, Layout> Component<DriverPart<O, T, P, Layout>, L, kind::Connection<T, P>>
-    for LocalTransportParameters<O>
+impl<O, T, P, L, Owner> Component<Owner, L, kind::Connection<T, P>> for LocalTransportParameters<O>
 where
     T: ConnectionChoices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
     O: ParametersPart<TransportParameterSpace> + 'static,
-    DriverPart<O, T, P, Layout>:
-        nitori_driver::component::Part<L, Args: LocalTransportParametersArgs<O>>,
+    Owner: nitori_driver::component::Part<L>,
+    Owner::Args: LocalTransportParametersArgs<O>,
 {
 }
 
 #[nitori_driver::export_needs(export)]
-impl<O, T, P, L, Layout> nitori_driver::component::Build<DriverPart<O, T, P, Layout>, L, kind::Connection<T, P>>
+impl<O, T, P, L, Owner> nitori_driver::component::Build<Owner, L, kind::Connection<T, P>>
     for PartResumedParametersPolicy<
         O,
-        <<DriverPart<O, T, P, Layout> as nitori_driver::component::Part<L>>::Args as LocalTransportParametersArgs<O>>::ResumedParametersPolicy,
+        <Owner::Args as LocalTransportParametersArgs<O>>::ResumedParametersPolicy,
     >
 where
     T: ConnectionChoices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
     O: ParametersPart<TransportParameterSpace> + 'static,
-    DriverPart<O, T, P, Layout>: nitori_driver::component::Part<L, Args: LocalTransportParametersArgs<O>>,
+    Owner: nitori_driver::component::Part<L>,
+    Owner::Args: LocalTransportParametersArgs<O>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
-        own: &<DriverPart<O, T, P, Layout> as nitori_driver::component::Part<L>>::Args,
+        own: &Owner::Args,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
@@ -140,17 +139,18 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<O, T, P, L, Layout> Component<DriverPart<O, T, P, Layout>, L, kind::Connection<T, P>>
+impl<O, T, P, L, Owner> Component<Owner, L, kind::Connection<T, P>>
     for PartResumedParametersPolicy<
         O,
-        <<DriverPart<O, T, P, Layout> as nitori_driver::component::Part<L>>::Args as LocalTransportParametersArgs<O>>::ResumedParametersPolicy,
+        <Owner::Args as LocalTransportParametersArgs<O>>::ResumedParametersPolicy,
     >
 where
     T: ConnectionChoices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
     O: ParametersPart<TransportParameterSpace> + 'static,
-    DriverPart<O, T, P, Layout>: nitori_driver::component::Part<L, Args: LocalTransportParametersArgs<O>>,
+    Owner: nitori_driver::component::Part<L>,
+    Owner::Args: LocalTransportParametersArgs<O>,
 {
 }
 

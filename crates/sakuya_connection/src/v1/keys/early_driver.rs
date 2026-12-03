@@ -28,7 +28,6 @@ use crate::{
 
 use super::timer::retirement_delay;
 use crate::v1::{
-    OwnZeroRttKeysOf,
     confirmation::HandshakeConfirmation,
     idle::IdleTimeout,
     pto::driver::RecoveryThresholds,
@@ -164,9 +163,6 @@ impl<B: CryptoBackend, I> RetireEarlyKeys<I> for ZeroRttSending<B> {
     }
 }
 
-/// The keys and the current PTO of each recovery layer.
-pub type BeginZeroRttRetirement<T, P> = EarlyRetirementFields<T, P, OwnZeroRttKeysOf<T>>;
-
 type EarlyRetirementFields<T, P, Keys> = ::nitori_driver::nitori_hetero::List![
     Mut<Keys>,
     Ref<RecoveryThresholds>,
@@ -177,18 +173,6 @@ type EarlyRetirementFields<T, P, Keys> = ::nitori_driver::nitori_hetero::List![
     WakerOf<Keys>,
     Clock<<T as ConnectionChoices>::Clock>,
 ];
-
-/// On the first opened 1-RTT packet, keep the server's 0-RTT receive keys
-/// for three current PTOs (RFC 9001 §4.9.3).
-pub fn begin_zero_rtt_retirement<T, P, I>(fields: View<'_, BeginZeroRttRetirement<T, P>, I>)
-where
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
-    OwnZeroRttKeysOf<T>: RetireEarlyKeys<InstantOf<T>>,
-    I: Pos,
-{
-    begin_key_retirement::<T, P, OwnZeroRttKeysOf<T>, I>(fields);
-}
 
 pub(in crate::v1) fn begin_key_retirement<T, P, Keys, I>(
     ::nitori_driver::nitori_hetero::list_pat![
@@ -213,21 +197,4 @@ pub(in crate::v1) fn begin_key_retirement<T, P, Keys, I>(
     if let Some(at) = deadline {
         table.set(at, &waker, ConnectionPriority::Timer);
     }
-}
-
-/// Lends the keys and RTT estimators for starting 0-RTT retirement.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_early_retirement {
-    ($q:ty, $choices:ty, $parts:ty; $vis:vis $plan:ident on $kind:ident) => {
-        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            $vis $plan on $kind: [List![
-                Mut<OwnZeroRttKeysOf<Choices>>, Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>,
-                Ref<IdleTimeout<InstantOf<Choices>>>,
-                Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>>,
-                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-                WakerOf<OwnZeroRttKeysOf<Choices>>, Clock<ClockOf<Q>>,
-            ]];
-        }
-    };
 }

@@ -123,46 +123,51 @@ mod reliable {
 
     harness!(server: [list![], slots(Role::Server)], client: [list![], slots(Role::Client)]);
 
-    #[test]
-    fn the_driver_builds_reliable_reset_from_its_part_arguments() {
-        use nitori_driver::{driver::Driver, structure::KeyAddress};
-        use sakuya_connection::{
-            kind::{Connection, ConnectionPriority},
-            part::DriverPartsOf,
-        };
+    #[allow(
+        clippy::type_complexity,
+        clippy::too_many_arguments,
+        reason = "composition! generates the constructors and concrete loan types"
+    )]
+    mod native_driver {
+        use nitori_driver::driver::{Driver, ViewField};
+
+        use super::*;
 
         type ProtocolParts = List![v1::Part, reset_stream_at::Part];
-        type Root = Connection<ServerChoices, ProtocolParts>;
-        type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, DriverChoices>;
-        struct DriverChoices;
+        type Root = kind::Connection<ServerChoices, ProtocolParts>;
+        pub struct DriverChoices;
         native_reset_composition!(ServerChoices, ProtocolParts, v1_first);
 
-        for parameter in [None, Some(ResetStreamAt)] {
-            let args = ResetStreamAtConnectionArgs {
-                transport_parameters: list![parameter],
-                resumed_parameters_policy: UseConfiguredParameters,
-            };
-            let v1 = server_driver_args!(ProtocolParts);
-            let (start, v1) = v1.into_driver_inputs();
-            let mut driver = Driver::<DriverChoices>::new(
-                TestClock,
-                list![start, ()],
-                list![v1, args, ()],
-                ConnectionPriority::Normal,
-            );
-            driver
-                .operate(
-                    &KeyAddress::here(),
-                    |RootView {
-                         reset_stream_at_local_transport_parameters: local,
-                         ..
-                     }| {
-                        assert_eq!(local.configured(), Some(&list![parameter]))
-                    },
-                )
-                .unwrap()
-                .unwrap();
+        pub(super) fn check_part_arguments() {
+            for parameter in [None, Some(ResetStreamAt)] {
+                let args = ResetStreamAtConnectionArgs {
+                    transport_parameters: list![parameter],
+                    resumed_parameters_policy: UseConfiguredParameters,
+                };
+                let v1 = server_driver_args!(ProtocolParts);
+                let (start, v1) = v1.into_driver_inputs();
+                let mut driver = Driver::<DriverChoices>::new(
+                    TestClock,
+                    list![start, ()],
+                    list![v1, args, ()],
+                    ConnectionPriority::Normal,
+                );
+                driver
+                    .operate(&KeyAddress::<Root, Root>::here(), |view| {
+                        let local = ViewField::<
+                            LocalTransportParameters<sakuya_connection_reset_stream_at::Part>,
+                        >::into_field(view);
+                        assert_eq!(local.configured(), Some(&list![parameter]));
+                    })
+                    .unwrap()
+                    .unwrap();
+            }
         }
+    }
+
+    #[test]
+    fn the_driver_builds_reliable_reset_from_its_part_arguments() {
+        native_driver::check_part_arguments();
     }
 
     /// Run a handshake with the server announcing `reset_stream_at` if

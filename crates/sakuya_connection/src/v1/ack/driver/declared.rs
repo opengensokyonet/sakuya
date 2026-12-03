@@ -5,7 +5,7 @@
 #[macro_export]
 macro_rules! __v1_declared_ack {
     (
-        $name:ident; owner [$($owner:tt)+]; own [$($own:tt)+]; tokens [$($tokens:tt)+]; delay [$($delay:tt)+];
+        $name:ident; own [$($own:tt)+]; tokens [$($tokens:tt)+]; retained [$($retained:tt)+]; delay [$($delay:tt)+];
     ) => {
         $crate::__v1_receive_branches! { $name, DeclaredAck;
             validation => [List![
@@ -22,10 +22,10 @@ macro_rules! __v1_declared_ack {
                     Cap<SettleAckRecovery<Choices, Protocol>>,
                 >,
             >];
-            delivered => [Cap<Contributed<PartNeeds<FrameFeedback, Q, $($owner)+>>>];
+            delivered => [Cap<FrameFeedbackCapability>];
             losses => [List![
                 Mut<PathSendJournalsOf<Choices, Protocol>>,
-                Cap<ReturnLostFramesInPlace<Choices, Protocol, Q, $($own)+, $($tokens)+>>,
+                Cap<ReturnLostFramesInPlace<Choices, Protocol, Q, $($own)+, $($tokens)+, $($retained)+>>,
             ]];
             sizes => [Cap<SettleAckSizes<Choices, Protocol>>];
         }
@@ -48,12 +48,12 @@ macro_rules! __v1_declared_ack {
         type AckRecoveryPosition<I> = AckInner<AckInner<AckInner<AckHead<AckTail<AckTail<AckTail<AckInner<I>>>>>>>>;
         type AckLossPosition<I> = AckInner<AckHead<AckTail<AckHead<AckTail<AckTail<AckTail<AckTail<AckTail<AckInner<I>>>>>>>>>>;
 
-        impl<I: Pos> $crate::v1::recovery::projection::PacketLossLoans<Choices, Protocol> for DeclaredAck<'_, I> {
-            type Report<'a> = <ReturnLostFramesInPlace<Choices, Protocol, Q, $($own)+, $($tokens)+>
+        impl<I: Pos> $crate::v1::recovery::PacketLossLoans<Choices, Protocol> for DeclaredAck<'_, I> {
+            type Report<'a> = <ReturnLostFramesInPlace<Choices, Protocol, Q, $($own)+, $($tokens)+, $($retained)+>
                 as Capability>::Object<'a, AckLossPosition<I>>;
 
             fn with_loss_records<R>(&mut self, consume: impl for<'a> FnOnce(
-                &'a mut $crate::v1::recovery::projection::FeedbackJournals<Choices, Protocol>,
+                &'a mut PathSendJournalsOf<Choices, Protocol>,
                 Self::Report<'a>,
             ) -> R) -> R {
                 self.losses(|list_pat![journals, feedback]| consume(journals, feedback))
@@ -85,11 +85,9 @@ macro_rules! __v1_declared_ack {
                 use $crate::feedback::SummaryFeedback;
                 for record in packets {
                     for summary in record.summaries {
-                        let summary = $crate::v1::driver_declarations::V1OnlySum::into_v1(summary);
-                        self.delivered(|feedback| feedback.dispatch::<FrameFeedback,
-                            ReturnFrameFeedback<Choices, Protocol, Q, $($own)+, $($tokens)+>, _, _, _>(
-                            SummaryFeedback::Delivered(summary), (at, space),
-                        ));
+                        self.delivered(|mut feedback| {
+                            feedback.dispatch(SummaryFeedback::Delivered(summary).into_run(), (at, space));
+                        });
                     }
                 }
             }

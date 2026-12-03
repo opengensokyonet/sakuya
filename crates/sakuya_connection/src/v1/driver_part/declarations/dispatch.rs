@@ -1,0 +1,114 @@
+//! Short loans for passing an item to its protocol part's contribution.
+
+/// Declares one non-overlapping loan per protocol part in protocol order.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_part_loans {
+    (
+        for $q:ident; $capability:ident, $loan:ident;
+        family [$family:ident]; parts [$([$($owner:tt)+]),+ $(,)?];
+        use $mode:ident;
+    ) => {
+        #[doc(hidden)]
+        pub struct $capability;
+
+        #[::nitori_driver::export_needs]
+        impl ::nitori_driver::capability::Capability for $capability {
+            type Needs = SequentialNeeds<List![
+                $(Cap<Contributed<PartNeeds<$family, $q, $($owner)+>>>),+
+            ]>;
+            type Object<'a, I: Pos> = $loan<'a, I>;
+
+            fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
+                $loan { steps }
+            }
+        }
+
+        #[doc(hidden)]
+        pub struct $loan<'a, I: Pos> {
+            steps: View<'a, <$capability as ::nitori_driver::capability::Capability>::Needs, I>,
+        }
+
+        $crate::__v1_part_loans! {
+            @$mode $loan, $q; [$family]; $([$($owner)+]),+
+        }
+    };
+    (@dispatch $loan:ident, $q:ident; [$family:ident]; [$($first:tt)+]) => {
+        impl<I: Pos> $loan<'_, I> {
+            /// Give a frame or summary to its contributing part.
+            pub fn dispatch<A, Arg, R>(
+                &mut self,
+                item: ::nitori_driver::nitori_hetero::sum::Sum1<A>,
+                arg: Arg,
+            ) -> R
+            where
+                ::nitori_driver::capability::ContributionOf<$($first)+, $family, $q>:
+                    ::nitori_driver::capability::DispatchRun<$family, A, Arg, R>,
+            {
+                self.steps.reborrow().next(|view| {
+                    view.dispatch::<
+                        $family,
+                        ::nitori_driver::capability::ContributionOf<$($first)+, $family, $q>,
+                        _, _, _,
+                    >(item.extract(), arg)
+                }).0
+            }
+        }
+    };
+    (@dispatch $loan:ident, $q:ident; [$family:ident]; [$($first:tt)+], [$($second:tt)+]) => {
+        impl<I: Pos> $loan<'_, I> {
+            /// Give a frame or summary to its contributing part.
+            pub fn dispatch<A, B, Arg, R>(
+                &mut self,
+                item: ::nitori_driver::nitori_hetero::sum::Sum2<A, B>,
+                arg: Arg,
+            ) -> R
+            where
+                ::nitori_driver::capability::ContributionOf<$($first)+, $family, $q>:
+                    ::nitori_driver::capability::DispatchRun<$family, A, Arg, R>,
+                ::nitori_driver::capability::ContributionOf<$($second)+, $family, $q>:
+                    ::nitori_driver::capability::DispatchRun<$family, B, Arg, R>,
+            {
+                use ::nitori_driver::nitori_hetero::sum::Sum2;
+                let steps = self.steps.reborrow();
+                match item {
+                    Sum2::V0(item) => steps.next(|view| {
+                        view.dispatch::<
+                            $family,
+                            ::nitori_driver::capability::ContributionOf<$($first)+, $family, $q>,
+                            _, _, _,
+                        >(item, arg)
+                    }).0,
+                    Sum2::V1(item) => steps.skip().next(|view| {
+                        view.dispatch::<
+                            $family,
+                            ::nitori_driver::capability::ContributionOf<$($second)+, $family, $q>,
+                            _, _, _,
+                        >(item, arg)
+                    }).0,
+                    Sum2::Next(never) => match never {},
+                }
+            }
+        }
+    };
+    (@each $loan:ident, $q:ident; [$family:ident]; $([$($owner:tt)+]),+) => {
+        impl<I: Pos> $loan<'_, I> {
+            /// Visit the contributing parts in order.
+            pub fn each<Arg>(&mut self, arg: &mut Arg)
+            where
+                $(::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>:
+                    ::nitori_driver::capability::EachRun<$family, Arg>,)+
+            {
+                let steps = self.steps.reborrow();
+                $(
+                    let (_, steps) = steps.next(|view| view.each::<
+                        $family,
+                        ::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>,
+                        _,
+                    >(arg));
+                )+
+                let _ = steps;
+            }
+        }
+    };
+}

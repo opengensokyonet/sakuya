@@ -15,6 +15,7 @@ use crate::{
         address_token::ConnectionNewTokenIssuer,
         application_handles::connection::ServerHandshakeFacts,
         common_choices::CommonSide,
+        confirmation::confirm_handshake,
         connection_ids::PeerOf,
         events::{ConnectionEvents, ConnectionState},
         handshake_done::HandshakeDoneSource,
@@ -61,9 +62,13 @@ pub(super) fn complete_server<T, P, Ti, E>(
             events.connection_state(now, ConnectionState::HandshakeConfirmed);
         }
     });
-    if phases.with_confirmation(|confirmation| confirmation.confirm().is_some()) {
-        phases.notify_confirmed();
-    }
+    confirm_handshake(
+        || {
+            let changed = phases.with_confirmation(|confirmation| confirmation.confirm().is_some());
+            (changed, &mut *phases)
+        },
+        |phases| phases.notify_confirmed(),
+    );
     if phases.with_side_state(|state| state.due().is_some()) {
         phases.notify_handshake_done();
     }

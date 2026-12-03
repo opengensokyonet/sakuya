@@ -5,11 +5,8 @@ use core::marker::PhantomData;
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
     call::{Composition, PartsOf},
-    capability::{
-        BranchOwner, BranchParts, Capability, Contribute, DispatchBranch, EachByPart, EachRun,
-    },
+    capability::{BranchParts, Capability, Contribute, EachByPart, EachRun},
     component::{PartList, PartSequenceOf},
-    driver::ShortContribution,
     id::Numbered,
     need::{EmptyPos, Pos, Ref, View},
 };
@@ -60,14 +57,6 @@ pub struct DriverContents;
 /// The version 1 contribution to the ready contents of a link path.
 #[allow(clippy::type_complexity)]
 pub struct GatherDriverContent<T, P, I>(PhantomData<fn() -> (T, P, I)>);
-
-/// Find version 1's intents in the composition's intent sum.
-pub const fn infer_driver_content<T, P, I>() -> GatherDriverContent<T, P, I>
-where
-    P: SendIntentsOf<SendIntents: Alternative<SendIntents, I>>,
-{
-    GatherDriverContent(PhantomData)
-}
 
 pub(super) struct PendingFrames<'t, T: Choices> {
     pub(super) obligations: &'t AckObligationsOf<T>,
@@ -253,21 +242,6 @@ where
 /// Fields read by version 1's pending-content contribution.
 #[doc(hidden)]
 pub type GatherV1Content<'a, T> = View<'a, Needs<T>, EmptyPos>;
-
-impl<T, P, I> BranchOwner for GatherDriverContent<T, P, I> {
-    type Part = crate::part::DriverPart<crate::v1::Part, T, P>;
-}
-
-impl<T, P, I> DispatchBranch<GatherV1Content<'_, T>, (), &mut DriverContent<P::SendIntents>, ()>
-    for GatherDriverContent<T, P, I>
-where
-    T: Choices,
-    P: SendIntentsOf<SendIntents: Alternative<SendIntents, I>>,
-{
-    fn run(loan: &mut GatherV1Content<'_, T>, (): (), content: &mut DriverContent<P::SendIntents>) {
-        ShortContribution::<DriverContents, Self>::HANDLE.each(*loan, content);
-    }
-}
 
 /// Pending-content loans and branch order declared by a native composition.
 #[doc(hidden)]

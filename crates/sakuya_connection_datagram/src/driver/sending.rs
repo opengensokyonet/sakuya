@@ -3,9 +3,8 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    capability::{Contribute, DispatchRun},
-    need::{Members, Mut, Pos, Under, View},
-    nitori_hetero::{List, list_pat},
+    capability::{BranchOwner, Contribute, DispatchBranch},
+    need::{Mut, Under},
 };
 use sakuya_connection::{
     error::ConnectionErrorsOf,
@@ -15,17 +14,19 @@ use sakuya_connection::{
         driver::{FrameWriters, PacketForFrameSource},
     },
     v1::{
-        Choices, CloseCauseOf,
+        Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
         confirmation::HandshakeConfirmation,
-        send::SendTypes,
+        send::{SendTypes, V1FrameWriterLoan},
         send_planning::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
             StrategyPublisherFor,
         },
+        streams::{StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
     },
     write::{ClassOfSource, OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
+use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire::parts::Sum1;
 use sakuya_wire_v1::frame::write::InFlightClass;
@@ -70,6 +71,7 @@ where
     positions: PhantomData<fn() -> (I, S)>,
 }
 
+#[nitori_driver::export_needs(export)]
 impl<T, P, I, S> Contribute<FrameWriters> for WriteDatagram<T, P, I, S>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
@@ -79,10 +81,9 @@ where
     LayerQueues<T, P>: 'static,
     PublisherOf<T, P>: 'static,
 {
-    type Needs = List![
-        Under<HandshakeConfirmation, Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>>,
-        Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
-    ];
+    // The packet writer borrows the publisher once and shares it between the
+    // selected v1 and DATAGRAM branches.
+    type Needs = Under<HandshakeConfirmation, Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>>;
 }
 
 impl<T, P, I, S> FrameSource for DatagramWriter<'_, T, P, I, S>
@@ -141,17 +142,23 @@ where
     }
 }
 
-impl<'a, T, P, I, S, W, Position>
-    DispatchRun<
-        FrameWriters,
-        FrameSourceItemsOf<'a, Part>,
-        PacketForFrameSource<'_, W, Position>,
+impl<T, P, I, S> BranchOwner for WriteDatagram<T, P, I, S> {
+    type Part = Part;
+}
+
+impl<'loan, 'item, 'packet, T, P, I, S, W, Position>
+    DispatchBranch<
+        V1FrameWriterLoan<'loan, T, P, Option<&'loan mut LayerQueues<T, P>>>,
+        FrameSourceItemsOf<'item, Part>,
+        PacketForFrameSource<'packet, W, Position>,
         Supplied<W, ClassOfSource, Position>,
     > for WriteDatagram<T, P, I, S>
 where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    P: ConnectionErrorsOf + 'static,
+    T: Choices<Side: DatagramSide, Host: DatagramChoices, Clock: 'static>,
+    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, P>: 'static,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
     Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
     PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, I> + 'static,
@@ -159,17 +166,17 @@ where
     SummaryOf<W>: InjectSummary<DatagramSummary, S>,
     Position: PacketPosition,
 {
-    fn dispatch_run<J: Pos>(
-        list_pat![mut queues, publisher]: View<'_, Self::Needs, J>,
-        item: FrameSourceItemsOf<'a, Part>,
-        packet: PacketForFrameSource<'_, W, Position>,
+    fn run(
+        loan: &mut V1FrameWriterLoan<'loan, T, P, Option<&'loan mut LayerQueues<T, P>>>,
+        item: FrameSourceItemsOf<'item, Part>,
+        packet: PacketForFrameSource<'packet, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {
         match item {
             Sum1::V0(intent) => packet.supply::<_, S>(
                 &mut DatagramWriter::<T, P, I, S> {
-                    // Established is an optional child of the connection, so there is at most one queue row.
-                    queues: queues.iter_mut().next().map(|(_, queues)| &mut **queues),
-                    publisher,
+                    // Established is optional and has at most one queue.
+                    queues: loan.extension.as_deref_mut(),
+                    publisher: loan.publisher,
                     positions: PhantomData,
                 },
                 intent,

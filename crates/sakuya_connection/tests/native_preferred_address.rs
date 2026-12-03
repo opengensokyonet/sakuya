@@ -231,11 +231,12 @@ fn client(
 fn confirm(driver: &mut Driver<MigrationChoices>) {
     driver
         .run_scoped::<Root, composition::ConfirmHandshake, _>(&KeyAddress::here(), |phases| {
-            let (confirmed, notify) = phases.next(|state| state.confirm().is_some());
-            if confirmed {
-                let ((), _) = notify.next(|mut firing| firing.fire(()));
-            }
-            assert!(confirmed);
+            assert!(v1::confirmation::confirm_handshake(
+                || phases.next(|state| state.confirm().is_some()),
+                |notify| {
+                    notify.next(|mut firing| firing.fire(()));
+                },
+            ));
         })
         .unwrap()
         .unwrap();

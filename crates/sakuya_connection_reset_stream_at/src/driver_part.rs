@@ -5,14 +5,14 @@ use core::marker::PhantomData;
 use nitori_driver::nitori_hetero::{List, list::List0};
 use nitori_driver::{
     capability::{Contribute, Contribution, DispatchBranch, EachRun},
-    driver::ShortContribution,
-    need::{Pos, View},
-    structure::Share,
+    component::Part as DriverPart,
+    id::Numbered,
+    need::{EmptyPos, Pos, View},
 };
 use sakuya_connection::{
     dispatch::FrameReceivers,
     kind,
-    part::{ConnectionPart, DriverComposition, FirstParameterPosition},
+    part::FirstParameterPosition,
     share::LogicalPathKeys,
     start::PartStart,
     v1::{
@@ -35,9 +35,7 @@ use sakuya_wire_v1::{
 
 mod receiving;
 
-pub use receiving::{
-    ReceiveResetStreamAt, ResetStreamAtFields, ResetStreamAtInputs, ResetStreamAtPlan,
-};
+pub use receiving::{__nitori_Contribute_ReceiveResetStreamAt, ReceiveResetStreamAt};
 
 impl<T, P> PartStart<T, P> for Part {}
 
@@ -58,31 +56,52 @@ use super::{
     ResetStreamAtConnectionArgs, ResetStreamAtResumedParametersPolicyOf,
 };
 
-impl<T, P, L> ConnectionPart<T, P, L> for Part
-where
-    T: Choices<Host: ResetStreamAtChoices>,
-    P: LogicalPathKeys + ParametersOf<TransportParameterSpace> + 'static,
-    L: DriverComposition,
-{
-    type Args = ResetStreamAtConnectionArgs<ResetStreamAtResumedParametersPolicyOf<T>>;
-    type Contributions = List![
-        Contribution<FrameReceivers, ReceiveResetStreamAt<T, P, L::Composition>>,
-        Contribution<LocalParameterWriters, WritePartParameters<Part>>,
-        Contribution<LocalParameterResumers, ResumePartParameters<Part, ResetStreamAtResumedParametersPolicyOf<T>>>,
-        Contribution<
-            PeerResetSupportReaders<TransportParameterSlots<P>, Option<PeerResetStreamAtSupport>>,
-            ReadPeerResetStreamAt<P>,
-        >,
-    ];
-    type Shares = List![
-        Share<
-            kind::Connection<T, P>,
-            List![
-                LocalTransportParameters<Part>,
-                PartResumedParametersPolicy<Part, ResetStreamAtResumedParametersPolicyOf<T>>,
+/// The reliable reset part in a driver composition.
+#[doc(hidden)]
+pub struct ResetStreamAtDriverPart<T, P>(PhantomData<fn() -> (T, P)>);
+
+impl<T, P> Numbered for ResetStreamAtDriverPart<T, P> {
+    type Number = <Part as Numbered>::Number;
+}
+
+nitori_driver::part! {
+    pub impl<T, P, L> DriverPart<L> for ResetStreamAtDriverPart<T, P>
+    where
+        T: Choices<Host: ResetStreamAtChoices>,
+        P: LogicalPathKeys + ParametersOf<TransportParameterSpace> + 'static,
+    {
+        type Args = ResetStreamAtConnectionArgs<ResetStreamAtResumedParametersPolicyOf<T>>;
+        type Contributions = List![
+            Contribution<FrameReceivers, ReceiveResetStreamAt<T, P>>,
+            Contribution<
+                LocalParameterWriters,
+                WritePartParameters<sakuya_connection_reset_stream_at::Part>,
+            >,
+            Contribution<
+                LocalParameterResumers,
+                ResumePartParameters<
+                    sakuya_connection_reset_stream_at::Part,
+                    ResetStreamAtResumedParametersPolicyOf<T>,
+                >,
+            >,
+            Contribution<
+                PeerResetSupportReaders<
+                    TransportParameterSlots<P>,
+                    Option<PeerResetStreamAtSupport>,
+                >,
+                ReadPeerResetStreamAt<P>,
+            >,
+        ];
+        constructors [
+            kind::Connection<T, P>: [
+                One<LocalTransportParameters<sakuya_connection_reset_stream_at::Part>>,
+                One<PartResumedParametersPolicy<
+                    sakuya_connection_reset_stream_at::Part,
+                    ResetStreamAtResumedParametersPolicyOf<T>
+                >>,
             ],
-        >
-    ];
+        ];
+    }
 }
 
 /// Reliable stream reset's reader of the peer's parameters: the peer allows
@@ -92,13 +111,14 @@ where
 /// places this part's slot among the parameters.
 pub struct ReadPeerResetStreamAt<P>(PhantomData<fn() -> P>);
 
+#[nitori_driver::export_needs(export)]
 impl<P, S> Contribute<PeerResetSupportReaders<S, Option<PeerResetStreamAtSupport>>>
     for ReadPeerResetStreamAt<P>
 where
     P: FirstParameterPosition<Part>,
     S: Lookup<Option<ResetStreamAt>, P::Index>,
 {
-    type Needs = List0;
+    type Needs = List![];
 }
 
 impl<P, S>
@@ -137,34 +157,8 @@ where
         _: (),
         reading: &mut ReadingPeerResetSupport<'_, S, Option<PeerResetStreamAtSupport>>,
     ) {
-        ShortContribution::<PeerResetSupportReaders<S, Option<PeerResetStreamAtSupport>>, Self>::HANDLE
-            .each(List0, reading);
+        Self::each_run::<EmptyPos>(List0, reading);
     }
-}
-
-/// Named fields of the RESET_STREAM_AT part's connection share.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __reset_stream_at_connection_root_view {
-    ([$($callback:tt)+] ($($state:tt)*) ($choices:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                reset_stream_at_local_transport_parameters: ::sakuya_connection::v1::parameters::LocalTransportParameters<$crate::Part>,
-                reset_stream_at_resumed_parameters_policy: ::sakuya_connection::v1::parameters::PartResumedParametersPolicy<
-                    $crate::Part, $crate::ResetStreamAtResumedParametersPolicyOf<$choices>
-                >,
-            ]
-        }
-    };
-}
-
-/// Named fields of the RESET_STREAM_AT part's child shares.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __reset_stream_at_connection_node_view {
-    ([$($callback:tt)+] ($($state:tt)*) (empty)) => {
-        $($callback)+! { $($state)* => [] }
-    };
 }
 
 impl RememberedParameterLimits for Part {

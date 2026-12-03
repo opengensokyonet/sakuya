@@ -2,6 +2,7 @@
 
 mod feedback;
 mod receiving;
+mod retained_feedback;
 mod sending;
 #[doc(hidden)]
 pub use feedback::__nitori_Contribute_DatagramFrameFeedback;
@@ -9,6 +10,12 @@ pub use feedback::DatagramFrameFeedback;
 #[doc(hidden)]
 pub use receiving::__nitori_Contribute_ReceiveDatagram;
 pub use receiving::{ReceiveDatagram, infer_datagram_receiver};
+#[doc(hidden)]
+pub use retained_feedback::{
+    __nitori_Capability_DatagramRetainedFeedback, DatagramRetainedFeedback,
+};
+#[doc(hidden)]
+pub use sending::__nitori_Contribute_WriteDatagram;
 pub use sending::{DatagramWriter, WriteDatagram, infer_datagram_writer};
 
 use core::marker::PhantomData;
@@ -29,7 +36,7 @@ use sakuya_connection::{
     error::ConnectionErrorsOf,
     kind,
     layer::EstablishedEnd,
-    part::{ConnectionPart, DriverComposition, DriverPart},
+    part::DriverComposition,
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
@@ -54,10 +61,10 @@ use sakuya_wire_v1::{
 };
 
 use super::{
-    DatagramChoices, DatagramEvent, DatagramEventSink, DatagramIntent, DatagramLayerRemainsOf,
-    DatagramQueues, DatagramQueuesConfig, DatagramQueuesConfigOf, DatagramQueuesFacts,
-    DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramQueuesRemainsOf, DatagramSide, Lookup,
-    MaxDatagramFrameSize, Part, Urgency,
+    DatagramChoices, DatagramConnectionArgs, DatagramEvent, DatagramEventSink, DatagramIntent,
+    DatagramLayerRemainsOf, DatagramQueues, DatagramQueuesConfig, DatagramQueuesConfigOf,
+    DatagramQueuesFacts, DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramQueuesRemainsOf,
+    DatagramResumedParametersPolicyOf, DatagramSide, Lookup, MaxDatagramFrameSize, Urgency,
 };
 
 /// The contribution that locates the DATAGRAM parameter, intent and event.
@@ -258,8 +265,8 @@ type Bound<Q> = <ContributionsOf<Q, DatagramQueueBinding> as QueueBindings>::Bou
 #[doc(hidden)]
 pub struct BuildDatagramQueues<T, P>(PhantomData<fn() -> (T, P)>);
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Established<T, P>>
-    for BuildDatagramQueues<T, P>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Owner> Build<Owner, L, kind::Established<T, P>> for BuildDatagramQueues<T, P>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     P: LogicalPathKeys
@@ -272,6 +279,13 @@ where
     Queues<T, P>: 'static,
     EventsOf<T, P>: 'static,
     SendStrategyOf<T, P>: 'static,
+    Owner: nitori_driver::component::Part<
+            L,
+            Args = DatagramConnectionArgs<
+                DatagramQueuesConfigOf<T>,
+                DatagramResumedParametersPolicyOf<T>,
+            >,
+        >,
     L: PartList<L> + DriverComposition,
     L::Composition: CompositionContributions<
             DatagramQueueBinding,
@@ -288,7 +302,7 @@ where
 
     fn build<I: Pos>(
         _: &mut (),
-        _: &<Part as ConnectionPart<T, P, L>>::Args,
+        _: &DatagramConnectionArgs<DatagramQueuesConfigOf<T>, DatagramResumedParametersPolicyOf<T>>,
         _: &ArgsOf<L>,
         list_pat![parameters, config, events, core]: View<'_, Self::BuildNeeds, I>,
     ) -> Self::Output {
@@ -303,8 +317,9 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Established<T, P>>
-    for DriverDatagramQueues<Queues<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Owner> Component<Owner, L, kind::Established<T, P>>
+    for DriverDatagramQueues<DatagramQueuesOf<T, P>>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     P: LogicalPathKeys
@@ -317,6 +332,13 @@ where
     Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>, Remains = DatagramLayerRemainsOf<T>>
         + 'static,
     PublisherOf<T, P>: 'static,
+    Owner: nitori_driver::component::Part<
+            L,
+            Args = DatagramConnectionArgs<
+                DatagramQueuesConfigOf<T>,
+                DatagramResumedParametersPolicyOf<T>,
+            >,
+        >,
     L: PartList<L> + DriverComposition,
     L::Composition: CompositionContributions<
             DatagramQueueBinding,
@@ -363,6 +385,7 @@ where
 #[allow(clippy::type_complexity)]
 pub struct UpdateDatagramPeer<T, P, L>(PhantomData<fn() -> (T, P, L)>);
 
+#[nitori_driver::export_needs(export)]
 impl<T, P, L> Reaction<PeerTransportParametersKnown> for UpdateDatagramPeer<T, P, L>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,

@@ -4,9 +4,10 @@
 //! requests. The declaration macro uses that spelling to match exported needs.
 
 mod contribution;
+mod dispatch;
 mod native_calls;
 mod native_layout;
-pub use contribution::{__nitori_Capability_Contributed, Contributed, V1OnlySum};
+pub use contribution::{__nitori_Capability_Contributed, Contributed};
 
 use crate::v1::SendTypes;
 pub use crate::v1::{
@@ -16,10 +17,9 @@ pub use crate::v1::{
 };
 pub use nitori_driver::{
     capability::Contribution,
-    component::{ArgsOf, Component, Constructors, Group, One, PartList},
+    component::{ArgsOf, Component, Group, One, PartList},
     need::{Pos, View},
-    react::{NodeEnding, NodeStarted, ReactsTo},
-    structure::Share,
+    react::{NodeEnding, NodeStarted},
 };
 pub use nitori_hetero::List;
 
@@ -36,7 +36,7 @@ pub use crate::{
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback},
     frame_source::driver::FrameWriters,
-    part::{ConnectionPart, DriverComposition, DriverPart, position::PartPosition},
+    part::{DriverComposition, DriverPart, position::PartPosition},
     role::{
         LinkPathRole, LinkPathRoleChanged,
         driver::{LinkPathExpiry, UpdateLinkPathExpiry},
@@ -55,7 +55,7 @@ pub use crate::v1::{
         exporter_driver::ReleaseExporter,
     },
     aead_usage::AeadUsage,
-    amplification::{AntiAmplification, AntiAmplificationFactor, driver::RefreshCreditPto},
+    amplification::{AntiAmplification, AntiAmplificationFactor},
     application_handles::connection::{
         ConnectionHandleStateOf, ExporterOf, driver::UpdateHandleCloseReason,
         established_driver::EstablishedLifecycle,
@@ -87,7 +87,7 @@ pub use crate::v1::{
     crypto::{CryptoReceiver, send::CryptoSender},
     ecn::LinkPathEcnState,
     events::{ConnectionEventSink, driver::ReportCloseReason},
-    feedback::driver::{EarlyFrameFeedback, ReturnV1EarlyFrameFeedback, ReturnV1FrameFeedback},
+    feedback::driver::EarlyFrameFeedback,
     first_flight::FirstFlightStart,
     idle::{
         IdleTimeout,
@@ -100,12 +100,9 @@ pub use crate::v1::{
     key_phase::KeyPhaseNumbers,
     keys::{
         HandshakeKeys, InitialKeys, OneRttKeys, PacketProtectionBackend,
-        driver::DiscardHandshake,
         timer::{OneRttGenerationChanged, UpdateKeyRetirement},
     },
     link::{FirstLinkStart, LinkClone, LinkFacts},
-    link_ceiling::driver::{CeilingPlans, WatchLinkCeiling},
-    link_end::driver::WatchLinkEnd,
     loss_detection::{
         driver::RecoveryLossDetection,
         timer::{LossTimeChanged, LossTimer, RefreshLossTimer},
@@ -126,23 +123,18 @@ pub use crate::v1::{
     },
     pmtu_probe::PendingPmtuProbe,
     preferred_address::driver::{
-        AwaitPreferredAddressValidation, LearnPreferredAddressId, PreferredAddressMigration,
-        WakePreferredAddressMigration,
+        AwaitPreferredAddressValidation, PreferredAddressMigration, WakePreferredAddressMigration,
     },
     pto::{
         ProbeTimeout,
         driver::{
-            ProbeTimeoutExpired, ProbeTimeoutInputsChanged, RecoveryThresholds,
-            RefreshProbeTimeout, StartProbeTimeout,
+            ProbeTimeoutExpired, ProbeTimeoutInputsChanged, RecoveryThresholds, RefreshProbeTimeout,
         },
     },
     recovery::{
         BuildRecovery, CongestionPartOf, LinkPathCongestionState, LossStateOf, OthersOf,
         RecoveryFactoryOf, SentStateOf,
         driver::ConnectionRecoveryFactory,
-        feedback_driver::{
-            PrepareProbeDatagrams, ReturnEarlyFrameLosses, ReturnEndingLink, ReturnTimedLosses,
-        },
         pacing_driver::{CongestionDeadlineChanged, CongestionTimer, RefreshCongestionTimer},
         pmtu_driver::{PmtuDeadlineChanged, StartPmtuTimer},
         retirement_driver::{
@@ -150,8 +142,8 @@ pub use crate::v1::{
             RetireRecoverySpace,
         },
         timeout_driver::{
-            LossTimeExpired, ProbeRequested, RecoverAfterLossExpiry, RecoverAfterProbeExpiry,
-            RecoveryPeerLimits, RefreshTimersFromPeer, TimedPacketsLost,
+            LossTimeExpired, ProbeRequested, RecoveryPeerLimits, RefreshTimersFromPeer,
+            TimedPacketsLost,
         },
     },
     send::{
@@ -166,7 +158,7 @@ pub use crate::v1::{
             RefreshSendStrategy, SendKeysChanged, StartSendStrategy, WakeLinkEntryPlanners,
             WakeLinkPlanner, WakeLinkPlanners,
         },
-        link_path_driver::{DriverLinkPathPlannerOf, ObserveDescendantContents, UpdatePlannerRole},
+        link_path_driver::{DriverLinkPathPlannerOf, UpdatePlannerRole},
     },
     sending::LinkPathSendingLimits,
     space_retirement::PacketNumberSpaceRetirement,
@@ -187,10 +179,7 @@ pub use crate::v1::{
     },
     zero_rtt_rejection::{
         ZeroRttRejection,
-        driver::{
-            EarlyPacketContentsLost, RejectConnectionEarlyData, RejectEarlyPackets,
-            RejectPathEarlyData,
-        },
+        driver::{EarlyPacketContentsLost, RejectPathEarlyData},
     },
 };
 
@@ -222,8 +211,8 @@ pub use crate::{
         },
         recovery::{
             PmtuOf, RttOf,
+            driver::{RecoveryCongestion, RecoveryRtt},
             pmtu_driver::RecoveryPmtu,
-            projection::{RecoveryCongestion, RecoveryRtt},
         },
         send_planning::{SendStrategyCore, SendStrategyPublisher},
         state_choices::StateMakerChoices,
@@ -256,7 +245,9 @@ pub use crate::v1::{
     connection_ids::reset_token_driver::__nitori_Reaction_AddLinkPathToConnectionIds,
     events::driver::__nitori_Reaction_ReportCloseReason,
     feedback::driver::{
-        __nitori_Contribute_ReturnEarlyFrameFeedback, ReturnEarlyFrameFeedback, ReturnFrameFeedback,
+        __nitori_Capability_ReturnSurvivingFeedback, __nitori_Contribute_ReturnEarlyFrameFeedback,
+        __nitori_Contribute_ReturnFrameFeedback, ReturnEarlyFrameFeedback, ReturnFrameFeedback,
+        ReturnSurvivingFeedback,
     },
     idle::driver::__nitori_Reaction_RefreshIdleTimeout,
     keys::driver::{__nitori_Reaction_DiscardHandshakeWithNeeds, DiscardHandshakeWithNeeds},
@@ -274,10 +265,11 @@ pub use crate::v1::{
     },
     recovery::{
         feedback_driver::{
-            __nitori_Capability_ReturnLostFramesInPlace, __nitori_Reaction_FillProbeDatagrams,
-            __nitori_Reaction_ReturnEndingLinkPackets, __nitori_Reaction_ReturnTimedPacketLosses,
-            FillProbeDatagrams, ReturnEndingLinkPackets, ReturnLostFramesInPlace,
-            ReturnTimedPacketLosses,
+            __nitori_Capability_NoAdditionalFeedback, __nitori_Capability_ReturnLostFramesInPlace,
+            __nitori_Reaction_FillProbeDatagrams, __nitori_Reaction_ReturnEndingLinkPackets,
+            __nitori_Reaction_ReturnTimedPacketLosses, AdditionalRetainedFeedback,
+            FillProbeDatagrams, NoAdditionalFeedback, ReturnEndingLinkPackets,
+            ReturnLostFramesInPlace, ReturnTimedPacketLosses,
         },
         pacing_driver::__nitori_Reaction_RefreshCongestionTimer,
         pmtu_driver::__nitori_Reaction_StartPmtuTimer,
@@ -322,8 +314,22 @@ pub use crate::v1::{
 
 #[doc(hidden)]
 #[allow(clippy::type_complexity)]
-pub struct FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode = ()>(
-    core::marker::PhantomData<fn() -> (Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode)>,
+pub struct FormalLayout<
+    Q,
+    Own,
+    Tokens,
+    EarlyKeys,
+    H,
+    R,
+    S,
+    Ack,
+    Gather,
+    Mode = (),
+    Extra = NoAdditionalFeedback,
+>(
+    core::marker::PhantomData<
+        fn() -> (Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode, Extra),
+    >,
 );
 
 /// The fixture drives handshake, receive and send through its own calls or scoped loans.
@@ -358,10 +364,10 @@ macro_rules! with_declared_v1_calls {
 macro_rules! declare_v1_part {
     (mode [$mode:ty]; calls [$($calls:tt)*];) => {
 nitori_driver::part! { pub
-    impl<L, T, P, Q: 'static, Own: 'static, Tokens: 'static, EarlyKeys: 'static,
+    impl<L, T, P, Q: 'static, Extra: 'static, Own: 'static, Tokens: 'static, EarlyKeys: 'static,
         H: 'static, R: 'static, S: 'static, Ack: 'static, Gather: 'static>
         nitori_driver::component::Part<L>
-        for DriverPart<Part, T, P, FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, $mode>>
+        for DriverPart<Part, T, P, FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, $mode, Extra>>
     where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys
@@ -499,7 +505,7 @@ nitori_driver::part! { pub
     reactions [
         kind::Connection<T, P>: [
             NodeStarted<kind::Connection<T, P>> => ConfigurePreferredAddress<T, P>,
-            NodeEnding<kind::LinkPath<T, P>> => ReturnEndingLinkPackets<T, P, Q, Own, Tokens>,
+            NodeEnding<kind::LinkPath<T, P>> => ReturnEndingLinkPackets<T, P, Q, Own, Tokens, Extra>,
             NodeEnding<kind::LinkPath<T, P>> => kind::ReleaseLinkEntry<T, P>,
             IdleDeadlineChanged => RefreshIdleTimeout<T>,
             OneRttGenerationChanged => UpdateKeyRetirement<T, P, Q>,
@@ -572,9 +578,9 @@ nitori_driver::part! { pub
             PmtuConcluded => WakeLinkPlanner<T, P>,
             LossTimeChanged => RefreshLossTimer<T, P, Q>,
             LossTimeExpired<InstantOf<T>> => HandleLossExpiry<T, P, SentStateOf<T, P>, LossStateOf<T, P>>,
-            TimedPacketsLost<InstantOf<T>> => ReturnTimedPacketLosses<T, P, Q, Own, Tokens>,
+            TimedPacketsLost<InstantOf<T>> => ReturnTimedPacketLosses<T, P, Q, Own, Tokens, Extra>,
             ProbeTimeoutExpired<InstantOf<T>> => HandleProbeExpiry<T, P, SentStateOf<T, P>, LossStateOf<T, P>>,
-            ProbeRequested<InstantOf<T>> => FillProbeDatagrams<T, P, Q, Own, Tokens>,
+            ProbeRequested<InstantOf<T>> => FillProbeDatagrams<T, P, Q, Own, Tokens, Extra>,
             ProbeTimeoutInputsChanged => RefreshProbeTimeout<T, P, Q, <T as ConnectionChoices>::Link>,
             RetireRecoverySpace => RemoveRetiredRecoverySpace<T, P, SentStateOf<T, P>, LossStateOf<T, P>, <T as ConnectionChoices>::Link>,
             RemoveRejectedEarlyData => RemoveRejectedRecoveryPackets<T, P, SentStateOf<T, P>, LossStateOf<T, P>, <T as ConnectionChoices>::Link>,

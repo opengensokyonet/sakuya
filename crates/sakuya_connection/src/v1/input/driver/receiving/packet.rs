@@ -1,7 +1,7 @@
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_declared_receive_packet {
-    ([$($receiver:tt)+]) => {
+    () => {
         impl<I: ::nitori_driver::need::Pos> $crate::v1::receive::opened_driver::ReceiveKeyPhases<Choices, Protocol> for DeclaredReceive<'_, I> {
             fn phase_numbers<R>(
                 &mut self,
@@ -132,10 +132,7 @@ macro_rules! __v1_declared_receive_packet {
                 >,
                 closing: bool,
             ) -> Result<(), $crate::error::ConnectionErrorOf<Protocol>> {
-                let frame = $crate::v1::driver_declarations::V1OnlySum::into_v1(frame);
-                self.frames(|loan| loan.dispatch::<FrameReceivers, $($receiver)+, _, _, _>(
-                    frame, (facts, closing),
-                ))
+                self.frames(|mut loan| loan.dispatch(frame, (facts, closing)))
             }
 
             fn record_opened(

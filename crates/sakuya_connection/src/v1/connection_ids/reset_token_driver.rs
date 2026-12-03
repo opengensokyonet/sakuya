@@ -217,37 +217,3 @@ where
         }
     }
 }
-
-/// Binds the link's two CID updates and the notices on its logical path.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_link_connection_id_operations {
-    ($q:ty, $choices:ty, $parts:ty) => {
-        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            reactions [V1Owner: [Path: [
-                $crate::v1::operations::ConnectionIdDeadlinesChanged =>
-                    $crate::v1::operations::RefreshConnectionIdTimer<
-                        Choices, $crate::v1::operations::ConnectionIdDeadlinesChanged, Q,
-                    >,
-                $crate::v1::component_events::DestinationConnectionIdsChanged =>
-                    $crate::v1::operations::WakeLinkPlanners<
-                        Choices, Protocol, $crate::v1::component_events::DestinationConnectionIdsChanged, PacketNumbers,
-                    >,
-            ]]];
-            AddLinkPathConnectionIds on Link: [SequentialNeeds<List![
-                List![
-                    Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<Choices>>>,
-                    Mut<ConnectionIdsOf<Choices>>,
-                    OwnKey<LinkIdOf<Choices>>,
-                ],
-                At<PacketNumbers, Fire<$crate::v1::operations::ConnectionIdDeadlinesChanged>>,
-                At<PacketNumbers, Fire<$crate::v1::component_events::DestinationConnectionIdsChanged>>,
-            ]>];
-            LinkPathResetTokenRegistrarOperation on Link: [SequentialNeeds<List![
-                List![Mut<ConnectionIdsOf<Choices>>, OwnKey<LinkIdOf<Choices>>],
-                At<PacketNumbers, Fire<$crate::v1::operations::ConnectionIdDeadlinesChanged>>,
-                At<PacketNumbers, Fire<$crate::v1::component_events::DestinationConnectionIdsChanged>>,
-            ]>];
-        }
-    };
-}

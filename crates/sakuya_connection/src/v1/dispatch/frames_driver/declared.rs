@@ -32,10 +32,8 @@ use crate::{
         path_validation::{PathValidationOf, ValidationTimingChanged},
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf, RttOf,
-            projection::{
-                CongestionPeer, ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt,
-                SelectedCongestion,
-            },
+            congestion_driver::{CongestionPeer, SelectedCongestion},
+            driver::{ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt},
         },
         spaces::driver::PacketNumbers,
     },

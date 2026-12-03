@@ -67,8 +67,8 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     driver
         .operate(&root, |view: RootView<'_>| {
             let sender = ViewField::<
-                    decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
-                >::into_field(view);
+                decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
+            >::into_field(view);
 
             let _ = sender.write(Bytes::from_static(b"ab")).unwrap();
         })
@@ -134,8 +134,8 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         driver
             .operate(&path, |view: LogicalPathView<'_>| {
                 let journals = ViewField::<
-                        decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
-                    >::into_field(view);
+                    decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
+                >::into_field(view);
 
                 let journals = journals.journals_mut().get_mut(Initial).unwrap();
                 let mut attempt = journals.start_attempt(link.clone());
@@ -384,7 +384,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         driver.operate(&recoveries[0].0, |view: RecoveryView<'_>| {
             let congestion = ViewField::<decl::LinkPathCongestionState<Duration>>::into_field(view);
             congestion.bytes_in_flight()
-        },),
+        }),
         Ok(None)
     );
 

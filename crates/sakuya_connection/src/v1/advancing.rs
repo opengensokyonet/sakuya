@@ -187,7 +187,6 @@ mod one_rtt_driver;
 pub(super) mod parameters;
 #[doc(hidden)]
 pub mod phases;
-mod root_loans;
 #[doc(hidden)]
 pub mod server_driver;
 mod server_finish_driver;

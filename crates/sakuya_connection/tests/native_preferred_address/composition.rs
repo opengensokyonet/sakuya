@@ -1,8 +1,8 @@
 //! Native v1 driver composition for the migration connector.
 
 use super::{
-    ConnectionPriority, ContinueOnRetry, MigrationChoices, MigrationClient, Parts, TestClock,
-    TestConnector, TestLinkId, common,
+    ContinueOnRetry, MigrationChoices, MigrationClient, Parts, TestClock, TestConnector,
+    TestLinkId, common,
 };
 
 type Q = MigrationChoices;

@@ -34,7 +34,7 @@ use crate::{
             DestinationConnectionIdsChanged, HandshakeConfirmed, LocalConnectionIdsChanged,
             SendIntentsChanged,
         },
-        confirmation::HandshakeConfirmation,
+        confirmation::{HandshakeConfirmation, confirm_handshake},
         connection_ids::{
             ConnectionIdsOf, LocalConnectionIdIssuer,
             receive_driver::{LocalIdFields, receive_new_id, retirement_pto},
@@ -239,14 +239,20 @@ where
     }
 
     fn handshake_done(&mut self, at: InstantOf<T>) {
-        if self.confirmation(|state| state.confirm().is_some()) {
-            self.confirmation_changed(|mut firing| firing.fire(()));
-            self.connection_events(|sink| {
-                if let Some(events) = sink.active::<InstantOf<T>>() {
-                    events.connection_state(at, ConnectionState::HandshakeConfirmed);
-                }
-            });
-        }
+        confirm_handshake(
+            || {
+                let changed = self.confirmation(|state| state.confirm().is_some());
+                (changed, self)
+            },
+            |steps| {
+                steps.confirmation_changed(|mut firing| firing.fire(()));
+                steps.connection_events(|sink| {
+                    if let Some(events) = sink.active::<InstantOf<T>>() {
+                        events.connection_state(at, ConnectionState::HandshakeConfirmed);
+                    }
+                });
+            },
+        );
     }
 
     fn peer_close(&mut self, frame: ConnectionCloseFrame<Bytes>) {

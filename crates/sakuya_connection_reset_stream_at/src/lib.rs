@@ -46,11 +46,15 @@
 #![feature(associated_type_defaults)]
 #![warn(missing_docs)]
 
+extern crate self as sakuya_connection_reset_stream_at;
+
 mod driver_part;
 
 #[doc(hidden)]
 pub use driver_part::{
-    ReceiveResetStreamAt, ResetStreamAtFields, ResetStreamAtInputs, ResetStreamAtPlan,
+    __nitori_Contribute_ReadPeerResetStreamAt, __nitori_Contribute_ReceiveResetStreamAt,
+    __nitori_part_ResetStreamAtDriverPart, ReadPeerResetStreamAt, ReceiveResetStreamAt,
+    ResetStreamAtDriverPart,
 };
 
 use bytes::{Buf, Bytes};

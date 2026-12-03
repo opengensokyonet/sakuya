@@ -45,6 +45,16 @@ impl HandshakeConfirmation {
     }
 }
 
+/// Notify the observers once, after the driver releases the confirmation state.
+#[doc(hidden)]
+pub fn confirm_handshake<S>(confirm: impl FnOnce() -> (bool, S), notify: impl FnOnce(S)) -> bool {
+    let (changed, state) = confirm();
+    if changed {
+        notify(state);
+    }
+    changed
+}
+
 #[nitori_driver::export_needs(export)]
 impl<O, L, T, Parts> nitori_driver::component::Build<O, L, kind::Connection<T, Parts>>
     for HandshakeConfirmation

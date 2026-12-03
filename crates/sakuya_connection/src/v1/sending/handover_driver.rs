@@ -140,26 +140,3 @@ macro_rules! __v1_settle_handover {
         }
     }};
 }
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_handover_fields {
-    ($q:ty, $choices:ty, $parts:ty) => {
-        $crate::__v1_bind_path_inputs! {
-            $q, $choices, $parts;
-            HandoverInputs on Link: [SequentialNeeds<List![
-                Ref<InitialDestinationConnectionIds>,
-                List![
-                    Ref<LinkPathRole<InstantOf<Choices>>>, OwnKey<LinkIdOf<Choices>>,
-                    Under<HandshakeConfirmation, Ref<LinkClone<Transport>>>,
-                ],
-                List![
-                    Ref<InitialKeys<<Choices as StateMakerChoices>::Crypto>>, Ref<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>,
-                    Ref<OwnZeroRttKeysOf<Choices>>, Ref<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
-                ],
-                Clock<ClockOf<Q>>,
-                Mut<DatagramAcceptance>,
-            ]>];
-        }
-    };
-}

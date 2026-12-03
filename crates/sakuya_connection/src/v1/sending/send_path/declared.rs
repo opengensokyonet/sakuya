@@ -12,9 +12,17 @@ mod phases;
 macro_rules! __v1_link_sender {
     ([$q:ident], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
         [$($own:tt)+], [$($tokens:tt)+], [$($early:tt)+] $(,)?
-        $(; empty_content [$($empty_content:ty),* $(,)?];
+        ; empty_content_before [$([$($empty_before:tt)+]),* $(,)?];
+        empty_content_after [$([$($empty_after:tt)+]),* $(,)?];
         empty_writers [$($empty_writers:ty),* $(,)?];
-        $(plan [$plan:ty];)?)?
+        writer_extension [
+            $($order:ident;
+                $(empty $extension:ty;)?
+                $(contribution [$($extra_owner:tt)+]; queues [$queues:ty])?
+            )?
+        ];
+        retained [$($retained:tt)+];
+        $(plan [$plan:ty];)?
     ) => {
         use ::nitori_driver::{
             capability::Capability as SendCapability,
@@ -23,9 +31,16 @@ macro_rules! __v1_link_sender {
 
         $crate::__v1_link_sender! {
             @declare [$q], [$($t)+], [$($p)+], [$($owner)+];
-            empty_content [$($($empty_content),*)?];
-            empty_writers [$($($empty_writers),*)?];
-            plan [$($($plan)?)?];
+            empty_content_before [$([$($empty_before)+]),*];
+            empty_content_after [$([$($empty_after)+]),*];
+            empty_writers [$($empty_writers),*];
+            writer_extension [
+                $($order;
+                    $(empty $extension)?
+                    $(contribution [$($extra_owner)+]; queues [$queues])?
+                )?
+            ];
+            plan [$($plan)?];
             handover_fields: [SequentialNeeds<List![
                 Ref<InitialDestinationConnectionIds>,
                 List![
@@ -114,6 +129,9 @@ macro_rules! __v1_link_sender {
                 Mut<DriverLinkPathPlannerOf<$($t)+, $($p)+>>,
                 Mut<SendStrategyCore<SendStrategyOf<$($t)+, $($p)+>>>,
                 ::nitori_driver::capability::PartNeeds<FrameWriters, $q, $($owner)+>,
+                // The two writers share the publisher in the v1 contribution.
+                // Borrow the extension queue alongside it in the same packet plan.
+                List![$($(Under<HandshakeConfirmation, Mut<$queues>>)?)?],
                 Ref<ClosePacket>, Ref<PacketNumbers>,
                 Ref<InitialKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
                 Ref<HandshakeKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
@@ -161,7 +179,7 @@ macro_rules! __v1_link_sender {
                 Under<LinkPathRole<InstantOf<$($t)+>>, Ref<RecoveryRtt<RttOf<$($t)+, $($p)+>>>>,
                 Mut<PathSendJournalsOf<$($t)+, $($p)+>>,
                 ::nitori_driver::need::Cap<
-                    ReturnLostFramesInPlace<$($t)+, $($p)+, $q, $($own)+, $($tokens)+>,
+                    ReturnLostFramesInPlace<$($t)+, $($p)+, $q, $($own)+, $($tokens)+, $($retained)+>,
                 >,
             ]];
             amplification_notice: [At<LinkClone<<$($t)+ as ConnectionChoices>::Link>, Fire<AmplificationCreditChanged>>];
@@ -189,8 +207,10 @@ macro_rules! __v1_link_sender {
         }
     };
     (@declare [$q:ident], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+];
-        empty_content [$($empty_content:ty),*];
+        empty_content_before [$([$($empty_before:tt)+]),*];
+        empty_content_after [$([$($empty_after:tt)+]),*];
         empty_writers [$($empty_writers:ty),*];
+        writer_extension $extension_writer:tt;
         plan [$($plan:ty)?];
         $($phase:ident: [$($needs:tt)+];)+
     ) => {
@@ -228,8 +248,10 @@ macro_rules! __v1_link_sender {
 
         $crate::__v1_declared_send_phases! {
             [$q], [$($t)+], [$($p)+], [$($owner)+];
-            empty_content [$($empty_content),*];
+            empty_content_before [$([$($empty_before)+]),*];
+            empty_content_after [$([$($empty_after)+]),*];
             empty_writers [$($empty_writers),*];
+            writer_extension $extension_writer;
         }
         $crate::__v1_declared_send_closing! { [$($t)+], [$($p)+] }
     };

@@ -4,7 +4,6 @@ use core::marker::PhantomData;
 
 use nitori_driver::{
     call::Composition,
-    driver::{ScopedNeed, ScopedOperation},
     id::Numbered,
     need::{
         Cap, Clock, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View,
@@ -20,21 +19,21 @@ use sakuya_recovery_v1::{
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
-    kind::{self, ConnectionPriority},
+    kind::ConnectionPriority,
     role::LinkPathRole,
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
-        Choices, Side,
+        Choices, Part, Side,
         component_events::ZeroRttRejected,
         confirmation::HandshakeConfirmation,
-        driver_declarations::{Contributed, V1OnlySum},
+        driver_declarations::Contributed,
         feedback::{
             EarlyFrameFeedback, FeedbackSummary, ReturnEarlyFrameFeedback, ReturnSurvivingFeedback,
         },
         key_phase::KeyPhaseNumbers,
         recovery::{
-            RttOf, feedback_driver::LostPacketContents, projection::RecoveryRtt,
+            RttOf, driver::RecoveryRtt, feedback_driver::LostPacketContents,
             retirement_driver::RemoveRejectedEarlyData, timeout_driver::RecoveryPeerLimits,
         },
         spaces::driver::PacketNumbers,
@@ -75,51 +74,6 @@ where
     type Payload<'a> = LostPacketContents<'a, InstantOf<T>, FeedbackSummaryOf<T, P>>;
 }
 
-/// The root phase that rejects early data on each logical path.
-#[doc(hidden)]
-pub trait RejectConnectionEarlyDataPhases {
-    /// Fire RejectPathEarlyData in logical-path storage order.
-    fn reject_paths(&mut self);
-}
-
-/// The composition's declared plans for rejecting 0-RTT.
-#[doc(hidden)]
-pub trait RejectEarlyDataPlans<T, P>: Composition
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + FeedbackSummariesOf + 'static,
-{
-    type RootPlan: for<'a> ScopedOperation<
-            Self,
-            kind::Connection<T, P>,
-            View<'a>: RejectConnectionEarlyDataPhases,
-        > + 'static;
-    type PathPlan: for<'a> ScopedOperation<
-            Self,
-            kind::LogicalPath<T, P>,
-            View<'a>: RejectEarlyPacketPhases<T, P>,
-        > + 'static;
-}
-
-type EarlyDataRejectionTypes<T, P, Q> = fn() -> (T, P, Q);
-
-/// Reject all early data at the root.
-#[doc(hidden)]
-pub struct RejectConnectionEarlyData<T, P, Q>(PhantomData<EarlyDataRejectionTypes<T, P, Q>>);
-
-impl<T, P, Q> Reaction<ZeroRttRejected> for RejectConnectionEarlyData<T, P, Q>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + FeedbackSummariesOf + 'static,
-    Q: RejectEarlyDataPlans<T, P>,
-{
-    type Needs = ScopedNeed<Q, kind::Connection<T, P>, Q::RootPlan>;
-
-    fn run<I: Pos>(mut phases: View<'_, Self::Needs, I>, _: ()) {
-        phases.reject_paths();
-    }
-}
-
 type RejectedPacketRecord<T, P> =
     SentPacketRecord<InstantOf<T>, FeedbackSummaryOf<T, P>, LinkPathIdentifierOf<T, P>>;
 
@@ -156,55 +110,6 @@ where
         records.extend(space.take_link_path(&identifier));
     }
     Some(RejectedEarlyPackets { records, at: now() })
-}
-
-/// The independently borrowed stages of rejecting 0-RTT on one logical path.
-#[doc(hidden)]
-pub trait RejectEarlyPacketPhases<T: Choices, P: FeedbackSummariesOf + LogicalPathKeys> {
-    /// Mark rejection and take the journals' records if this is the first rejection.
-    fn take_records(&mut self) -> Option<RejectedEarlyPackets<T, P>>;
-
-    /// Fire EarlyPacketContentsLost for a record whose contents remain outstanding.
-    fn contents_lost(
-        &mut self,
-        payload: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
-    );
-
-    /// Read peer recovery limits after frame feedback.
-    fn peer_limits(&mut self) -> RecoveryPeerLimits;
-
-    /// Fire RemoveRejectedEarlyData in link-path storage order for present recovery nodes.
-    fn remove_recoveries(&mut self, peer: RecoveryPeerLimits);
-}
-
-/// Reject a path's 0-RTT and return feedback before removing its recovery state.
-#[doc(hidden)]
-pub struct RejectEarlyPackets<T, P, Q>(PhantomData<EarlyDataRejectionTypes<T, P, Q>>);
-
-impl<T, P, Q> Reaction<RejectPathEarlyData> for RejectEarlyPackets<T, P, Q>
-where
-    T: Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + FeedbackSummariesOf + 'static,
-    Q: RejectEarlyDataPlans<T, P>,
-{
-    type Needs = ScopedNeed<Q, kind::LogicalPath<T, P>, Q::PathPlan>;
-
-    fn run<I: Pos>(mut phases: View<'_, Self::Needs, I>, _: ()) {
-        let Some(RejectedEarlyPackets { records, at }) = phases.take_records() else {
-            return;
-        };
-        for record in &records {
-            if !record.content_handed_back {
-                phases.contents_lost(LostPacketContents {
-                    at,
-                    space: PacketNumberSpaceKind::ApplicationData,
-                    summaries: &record.summaries,
-                });
-            }
-        }
-        let peer = phases.peer_limits();
-        phases.remove_recoveries(peer);
-    }
 }
 
 /// Reject early data on each logical path in storage order.
@@ -297,16 +202,20 @@ impl<T, P, Q, Own, Tokens> Reaction<EarlyPacketContentsLost<T, P>>
     for ReturnEarlyPacketFrames<T, P, Q, Own, Tokens>
 where
     T: Choices<Clock: 'static>,
-    P: FeedbackSummariesOf<
-            FeedbackSummaries<InstantOf<T>>: V1OnlySum<FeedbackSummary<InstantOf<T>>>,
+    P: crate::part::position::PartPosition<Part>
+        + FeedbackSummariesOf<
+            FeedbackSummaries<InstantOf<T>>: nitori_hetero::sum::Alternative<
+                FeedbackSummary<InstantOf<T>>,
+                <P as crate::part::position::PartPosition<Part>>::Index,
+            >,
         > + 'static,
     Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
     T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
     Own: 'static,
     Tokens: 'static,
 {
-    // V1OnlySum guarantees that every summary is in the v1 branch, including
-    // when the composition also contains the watch part's empty branch.
+    // Only the v1 frame sources participate in early feedback. DATAGRAM
+    // owns no surviving-source contribution when the early layer is rejected.
     type Needs =
         SequentialNeeds<List![Cap<Contributed<Cap<ReturnSurvivingFeedback<T, Q, Own, Tokens>>>>]>;
 
@@ -319,9 +228,15 @@ where
         }: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
     ) {
         for summary in summaries {
+            let Some(summary) = nitori_hetero::sum::Alternative::<
+                _,
+                <P as crate::part::position::PartPosition<Part>>::Index,
+            >::get(summary) else {
+                continue;
+            };
             feedback.reborrow().next(|loan| {
                 loan.dispatch::<EarlyFrameFeedback, ReturnEarlyFrameFeedback<T, Q, Own, Tokens>, _, _, _>(
-                    SummaryFeedback::Lost(summary.v1()), (at, space),
+                    SummaryFeedback::Lost(summary), (at, space),
                 );
             });
         }

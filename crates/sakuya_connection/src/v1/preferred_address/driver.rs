@@ -30,9 +30,9 @@ use crate::{
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, DriverConnectionArgs, EventsOf, MigrationPolicyOf, Part, Side,
+        Choices, CloseCauseOf, DriverConnectionArgs, EventsOf, MigrationPolicyOf, Part,
         close::CloseReasonRecord,
-        common_choices::{CommonSide, V1Choices},
+        common_choices::CommonSide,
         confirmation::HandshakeConfirmation,
         connection_ids::ConnectionIdsOf,
         events::{ConnectionEventSink, ConnectionEvents},
@@ -61,9 +61,6 @@ mod learning;
 #[doc(hidden)]
 pub use learning::{
     __nitori_Reaction_LearnPreferredAddressIdWithNeeds, LearnPreferredAddressIdWithNeeds,
-};
-pub use learning::{
-    LearnPreferredAddressId, PreferredAddressLearning, PreferredAddressLearningPhases,
 };
 
 mod number {
@@ -167,114 +164,6 @@ impl<T: Choices, P: LogicalPathKeys + 'static> Reaction<NodeStarted<kind::LinkPa
     }
 }
 
-type Root<T, P> = kind::Connection<T, P>;
-type Own<T> = <<T as V1Choices>::Side as Side>::Own;
-
-/// The static borrowing plan for preferred-address migration.
-#[doc(hidden)]
-pub struct PreferredAddressPlan<T, P>(PhantomData<fn() -> (T, P)>);
-
-/// Binds the needs of preferred-address operations to the connection tree.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_preferred_address {
-    ($q:ty, $choices:ty, $parts:ty) => {
-        $crate::__v1_bind_preferred_address!(@tree $q, $choices, $parts;
-            [$crate::v1::PreferredAddressPlan<Choices, Protocol>] on Path: [List![
-                Mut<PreferredAddressMigration<LinkIdOf<Choices>>>,
-                Mut<ConnectionMigrationOf<Choices>>,
-                Ref<ConnectionIdsOf<Choices>>,
-                Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
-                Ref<HandshakeConfirmation>,
-                Ref<PeerTransportParameters<TransportParameterSlots<Protocol>>>,
-                Ref<Own>,
-                Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
-                Clock<ClockOf<Q>>,
-                Requests<NodeRequest<Root, Root>>,
-                OwnKey<PathKey<Protocol>>,
-                Under<KeyPhaseNumbers, List![OwnKey<LinkIdOf<Choices>>, Ref<LinkPathRole<InstantOf<Choices>>>]>,
-                Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<Choices>>, Ref<LinkClone<Transport>>]>
-            ]];
-        );
-    };
-    (@tree $q:ty, $choices:ty, $parts:ty; $([$($plan:tt)*] on $kind:ident: [$($needs:tt)*];)+) => {
-        #[allow(dead_code, unused_imports, reason = "each loan uses its own fields")]
-        const _: () = {
-            use ::nitori_driver::{
-                call::ClockOf,
-                need::{Clock, EachChild, Mut, OwnKey, Ref, Requests, Under},
-                nitori_hetero::List,
-                request::NodeRequest,
-            };
-            use ::sakuya_wire_v1::transport_parameters::TransportParameterSlots;
-            use $crate::{
-                clock::{ConnectionChoices, InstantOf, LinkIdOf},
-                role::LinkPathRole,
-                share::PathKey,
-                v1::{
-                    CloseCauseOf, EventsOf, Part, Side,
-                    close::CloseReasonRecord,
-                    common_choices::V1Choices,
-                    confirmation::HandshakeConfirmation,
-                    connection_ids::ConnectionIdsOf,
-                    events::ConnectionEventSink,
-                    key_phase::KeyPhaseNumbers,
-                    link::LinkClone,
-                    migration::rules::ConnectionMigrationOf,
-                    operations::PreferredAddressMigration,
-                    parameters::PeerTransportParameters,
-                },
-            };
-
-            type Q = $q;
-            type Choices = $choices;
-            type Protocol = $parts;
-            type Root = $crate::kind::Connection<Choices, Protocol>;
-            type Entry = $crate::kind::LinkEntry<Choices, Protocol>;
-            type Path = $crate::kind::LogicalPath<Choices, Protocol>;
-            type LinkPath = $crate::kind::LinkPath<Choices, Protocol>;
-            type Owner = $crate::part::DriverPart<Part, Choices, Protocol>;
-            type Own = <<Choices as V1Choices>::Side as Side>::Own;
-            type Transport = <Choices as ConnectionChoices>::Link;
-
-            $(
-                ::nitori_driver::__migration_lend! {
-                    tree {
-                        [$($plan)*] on [$kind] needs [$($needs)*];
-                        layout {
-                            impl for Q: Root, ClockOf<Q>, $crate::kind::ConnectionPriority;
-                            parts [Owner];
-                            views {
-                                RootView for Root;
-                                EntryView for Entry under Root key LinkIdOf<Choices>;
-                                PathView for Path under Root key PathKey<Protocol>;
-                                LinkView for LinkPath under Path key LinkIdOf<Choices>;
-                            }
-                        }
-                        fields [Owner: [
-                            Root: [
-                                close_reason: CloseReasonRecord<CloseCauseOf<Choices, Protocol>>,
-                                handshake_confirmation: HandshakeConfirmation,
-                                peer_transport_parameters: PeerTransportParameters<TransportParameterSlots<Protocol>>,
-                                side_state: Own,
-                                events: ConnectionEventSink<EventsOf<Choices, Protocol>>,
-                            ],
-                            Entry: [link_clone: LinkClone<Transport>],
-                            Path: [
-                                preferred_address_migration: PreferredAddressMigration<LinkIdOf<Choices>>,
-                                migration: ConnectionMigrationOf<Choices>,
-                                connection_ids: ConnectionIdsOf<Choices>,
-                                key_phase_numbers: KeyPhaseNumbers,
-                            ],
-                            LinkPath: [role: LinkPathRole<InstantOf<Choices>>],
-                        ]];
-                    }
-                }
-            )+
-        };
-    };
-}
-
 // Offsets of these parameters within the v1 part.
 type PreferredAddressOffset = List![(), (), (), (), (), (), (), (), (), (), (), (), ()];
 type PreferredAddressSlot<P> = <P as ParameterPosition<Part, PreferredAddressOffset>>::Index;
@@ -334,59 +223,6 @@ preferred_address_needs! { [
         Under<KeyPhaseNumbers, List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>]>,
         Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
 ] }
-
-/// The preferred-address call at a logical path.
-pub struct PreferredAddressMigrationCall<T, P>(PhantomData<fn() -> (T, P)>);
-
-impl<Q, T, P> CallKind<Q, kind::LogicalPath<T, P>> for PreferredAddressMigrationCall<T, P>
-where
-    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
-    T: Choices<Clock: 'static>,
-    P: ConnectionErrorsOf
-        + LogicalPathKeys
-        + PartStarts<T, P>
-        + ParametersOf<TransportParameterSpace>
-        + ParameterPosition<Part, PreferredAddressOffset>
-        + 'static,
-    TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>> + 'static,
-    Own<T>: OwnLinkConnector<T::Link>,
-    MigrationPolicyOf<T>:
-        MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
-    EventsOf<T, P>: 'static,
-{
-    type Needs = PreferredAddressNeeds<T, P, Own<T>, Q>;
-    type Plan = Declared<PreferredAddressPlan<T, P>>;
-    type Op = MigrateToPreferredAddress<T, P>;
-
-    fn start(_: &mut ()) -> Self::Op {
-        MigrateToPreferredAddress::new()
-    }
-}
-
-/// Try the peer's preferred address once the client confirms the handshake.
-#[call]
-pub async fn migrate_to_preferred_address<T, P, W>(host: &mut impl LentAccess<Family = W>)
-where
-    T: Choices<Clock: 'static>,
-    P: ConnectionErrorsOf
-        + LogicalPathKeys
-        + PartStarts<T, P>
-        + ParametersOf<TransportParameterSpace>
-        + ParameterPosition<Part, PreferredAddressOffset>
-        + 'static,
-    TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>> + 'static,
-    Own<T>: OwnLinkConnector<T::Link>,
-    MigrationPolicyOf<T>:
-        MigrationPolicy<<T::Link as Link>::Local, <T::Link as Link>::Peer, InstantOf<T>>,
-    EventsOf<T, P>: 'static,
-    W: CallFamily<
-            C = PreferredAddressMigrationCall<T, P>,
-            K = kind::LogicalPath<T, P>,
-            Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
-        >,
-{
-    migrate_to_offered_address::<T, P, Own<T>, W>(host).await;
-}
 
 /// Connect to the preferred address through the concrete client side state.
 #[doc(hidden)]

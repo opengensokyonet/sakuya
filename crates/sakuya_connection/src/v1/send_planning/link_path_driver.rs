@@ -45,8 +45,6 @@ use super::{
 };
 
 use super::{SendKeyLevels, link_path_packet_overheads};
-use crate::v1::recovery::projection::{ComponentInputs, ComponentProjection};
-use crate::v1::sending::planned_batch::DescendantContentPhases;
 use crate::{
     feedback::FeedbackSummariesOf,
     v1::{
@@ -95,31 +93,6 @@ type Core<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;
 pub type DriverLinkPathPlannerOf<T, P> =
     DriverLinkPathPlanner<LinkPathSendPlannerOf<T, P>, Intents<T, P>>;
 
-fn observe_contents<T, P, Q>(planner: &mut DriverLinkPathPlannerOf<T, P>, mut contents: Q::Loan<'_>)
-where
-    T: Choices,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    <SendTypes<T, P> as SendStrategyTypes>::FrameSourceId: PartialEq,
-    Q: DriverContentPlans<Intents<T, P>>,
-{
-    update_contents::<T, P>(planner, |content| Q::Branches::each(&mut contents, content));
-}
-
-fn update_contents<T, P>(
-    planner: &mut DriverLinkPathPlannerOf<T, P>,
-    gather: impl FnOnce(&mut DriverContent<Intents<T, P>>),
-) where
-    T: Choices,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    <SendTypes<T, P> as SendStrategyTypes>::FrameSourceId: PartialEq,
-{
-    let Some(mut content) = take_contents::<T, P>(planner) else {
-        return;
-    };
-    gather(&mut content);
-    publish_contents::<T, P>(planner, content);
-}
-
 fn take_contents<T: Choices, P>(
     planner: &mut DriverLinkPathPlannerOf<T, P>,
 ) -> Option<DriverContent<Intents<T, P>>>
@@ -146,31 +119,9 @@ fn publish_contents<T: Choices, P>(
     planner.observe_contents::<SendTypes<T, P>>(content, role, limits.as_ref(), overheads.as_ref());
 }
 
-type ContentObservationTypes<T, P, Q> = fn() -> (T, P, Q);
-
-/// Observe a change in ready frames shared by all link paths below a node.
-pub struct ObserveDescendantContents<T, P, Q>(PhantomData<ContentObservationTypes<T, P, Q>>);
-
-impl<T, P, Q, E> Reaction<E> for ObserveDescendantContents<T, P, Q>
-where
-    T: Choices,
-    P: 'static,
-    SendTypes<T, P>: HostSendStrategyTypes,
-    <SendTypes<T, P> as SendStrategyTypes>::FrameSourceId: PartialEq,
-    DriverLinkPathPlannerOf<T, P>: 'static,
-    Q: DriverContentPlans<Intents<T, P>> + ComponentProjection<Self>,
-    for<'a> <Q as ComponentProjection<Self>>::Loan<'a>: DescendantContentPhases<T, P, Q>,
-    Intents<T, P>: 'static,
-    E: for<'a> ReactionPoint<Payload<'a> = ()>,
-{
-    type Needs = ComponentInputs<Q, Self>;
-    fn run<I: Pos>(mut paths: View<'_, Self::Needs, I>, _: ()) {
-        paths.for_each_planner(observe_contents::<T, P, Q>);
-    }
-}
-
 type LinkContentsSteps<I> = <<<I as Pos>::Inner as Pos>::Inner as Pos>::Inner;
 type GatherContentsPosition<I> = <<<LinkContentsSteps<I> as Pos>::Tail as Pos>::Head as Pos>::Inner;
+type ContentObservationTypes<T, P, Gather> = fn() -> (T, P, Gather);
 
 /// Observe ready CRYPTO and the other pending contents of each link path in order.
 #[doc(hidden)]
@@ -424,21 +375,4 @@ where
             notify.next(|mut firing| firing.fire(&intents));
         }
     }
-}
-
-/// Bind the planner's end and its notification at the ending link path.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_link_path_planner {
-    ($plan:ident, $q:ty, $choices:ty, $parts:ty $(,)?) => {
-        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            $plan on Link: [SequentialNeeds<List![
-                List![
-                    Mut<DriverLinkPathPlannerOf<Choices, Protocol>>,
-                    Mut<SendStrategyCore<SendStrategyOf<Choices, Protocol>>>,
-                ],
-                Fire<SendIntentsUnfulfilled<Choices, Protocol>>,
-            ]>];
-        }
-    };
 }
