@@ -43,6 +43,7 @@ type StreamRefreshComposition<T, P, Q> = fn() -> (T, P, Q);
 /// and hand on what that changed in the send intents.
 pub struct RefreshStreamSetFromPeer<T, P, Q>(PhantomData<StreamRefreshComposition<T, P, Q>>);
 
+#[nitori_driver::export_needs(export)]
 impl<T, P, Q> Reaction<PeerTransportParametersKnown> for RefreshStreamSetFromPeer<T, P, Q>
 where
     T: Choices,

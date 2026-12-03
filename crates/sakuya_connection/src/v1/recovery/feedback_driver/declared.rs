@@ -1,0 +1,423 @@
+//! Feedback for records retained for a late acknowledgment.
+
+use core::marker::PhantomData;
+
+use nitori_driver::{
+    call::{ClockOf, Composition, PriorityOf},
+    capability::Capability,
+    need::{
+        At, Cap, Clock, Fire, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View, WakerOf,
+    },
+};
+use nitori_driver_timer::TimerTable;
+use nitori_hetero::{List, list_pat, sum::Sum1};
+use sakuya_link::EcnMarking;
+use sakuya_recovery_v1::{
+    factory::LendCongestion, packet_number_space::PacketNumberSpaceKind, pmtu::PmtuPolicy,
+    send_journals::SendJournals,
+};
+use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
+
+use crate::{
+    clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    error::ConnectionErrorsOf,
+    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
+    kind::{self, ConnectionPriority},
+    role::LinkPathRole,
+    share::{LogicalPathKeys, PathKey},
+    v1::{
+        Choices, CloseCauseOf, SendParametersOf, Side, StreamSetFamilyOf,
+        component_events::{AckPendingChanged, PacketsLost, PmtuConcluded, SendIntentsChanged},
+        confirmation::HandshakeConfirmation,
+        connection_ids::ConnectionIdsOf,
+        crypto::send::CryptoSender,
+        ecn::LinkPathEcnState,
+        feedback::{
+            FeedbackAction, FeedbackSummary, V1FeedbackFields, is_stream_feedback,
+            restore_ack_fields, return_stream_feedback_fields,
+        },
+        key_phase::KeyPhaseNumbers,
+        loss_detection::driver::RecoveryLossDetection,
+        send::{PendingProbePings, SendTypes},
+        send_planning::{
+            ComponentPublishing, DriverLinkPathPlannerOf, HostSendStrategyTypes, PublisherOf,
+            SendStrategyPublisher, StrategyPublisherFor, core_driver::WakeLinkPlanners,
+        },
+        spaces::{
+            ack_driver::PathAckObligationsOf, driver::PacketNumbers,
+            receive_journals_driver::PathReceiveJournals, send_journals_driver::PathSendJournalsOf,
+        },
+        state_choices::{CryptoSendBufferOf, StateSide},
+        streams::{
+            StreamSet, StreamsOf,
+            native_set::{DriverStreamSetOf, StreamSetPositions},
+            send::StreamIntent,
+        },
+    },
+};
+
+use super::{LostPacketContents, PacketLossReport, ProbePingsChanged, return_ending_records};
+use crate::v1::recovery::{
+    CongestionPartOf, OthersOf, PmtuOf, RecoveryFactoryOf,
+    pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu},
+    timeout_driver::{ProbePlan, ProbeRequested, TimedLosses, TimedPacketsLost},
+};
+
+type FeedbackTypes<T, P, Q, Own, Tokens> = fn() -> (T, P, Q, Own, Tokens);
+
+/// Return frame contents while their packet record is retained in a journal.
+///
+/// The journal keeps non-clone summaries for a late ACK. Its loan and these
+/// disjoint fields stay live for one packet, with the same planner notifications
+/// as ACK restoration and source changes.
+#[doc(hidden)]
+pub struct ReturnLostFramesInPlace<T, P, Q, Own, Tokens>(
+    PhantomData<FeedbackTypes<T, P, Q, Own, Tokens>>,
+);
+
+/// Return records marked lost by a recovery timer.
+#[doc(hidden)]
+pub struct ReturnTimedPacketLosses<T, P, Q, Own, Tokens>(
+    PhantomData<FeedbackTypes<T, P, Q, Own, Tokens>>,
+);
+
+/// Return records for the probe datagrams granted by a probe timeout.
+#[doc(hidden)]
+pub struct FillProbeDatagrams<T, P, Q, Own, Tokens>(
+    PhantomData<FeedbackTypes<T, P, Q, Own, Tokens>>,
+);
+
+/// Return an ending link's outstanding records and release their ECN credit.
+#[doc(hidden)]
+pub struct ReturnEndingLinkPackets<T, P, Q, Own, Tokens>(
+    PhantomData<FeedbackTypes<T, P, Q, Own, Tokens>>,
+);
+
+macro_rules! loss_feedback_inputs {
+    ([$($needs:tt)+]; [$($bounds:tt)+]) => {
+        #[nitori_driver::export_needs(export)]
+        impl<T, P, Q, Own, Tokens> Capability for ReturnLostFramesInPlace<T, P, Q, Own, Tokens>
+        where
+            $($bounds)+
+        {
+            type Needs = $($needs)+;
+            type Object<'a, I: Pos> = impl PacketLossReport<T, P>;
+
+            fn assemble<'a, I: Pos>(fields: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
+                InPlaceLossLoan::<T, P, Q, Own, Tokens, I> { fields }
+            }
+        }
+
+        struct InPlaceLossLoan<'a, T, P, Q, Own, Tokens, I: Pos>
+        where
+            $($bounds)+
+        {
+            fields: View<
+                'a,
+                <ReturnLostFramesInPlace<T, P, Q, Own, Tokens> as Capability>::Needs,
+                I,
+            >,
+        }
+
+        impl<T, P, Q, Own, Tokens, I: Pos> PacketLossReport<T, P>
+            for InPlaceLossLoan<'_, T, P, Q, Own, Tokens, I>
+        where
+            $($bounds)+
+        {
+            fn report(
+                &mut self,
+                contents: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
+            ) {
+                let list_pat![
+                    path, journals, connection_ids, side, crypto, tokens,
+                    obligations, timers, waker, publisher, set, planners,
+                ] = &mut self.fields;
+                for summary in contents.summaries {
+                    match SummaryFeedback::Lost(summary).into_run() {
+                        Sum1::Next(tail) => match tail {},
+                        Sum1::V0(feedback) => {
+                            let action = if is_stream_feedback(&feedback) {
+                                if set.iter_mut().next().is_some_and(|(_, set)| {
+                                    return_stream_feedback_fields::<T, P>(set, publisher, feedback)
+                                }) {
+                                    FeedbackAction::SendIntentsChanged
+                                } else {
+                                    FeedbackAction::None
+                                }
+                            } else {
+                                V1FeedbackFields::<T> {
+                                    journals,
+                                    connection_ids,
+                                    side,
+                                    crypto,
+                                    tokens,
+                                }.return_feedback(feedback, contents.space)
+                            };
+                            match action {
+                                FeedbackAction::None => {}
+                                FeedbackAction::RestoreAck(before) => {
+                                    if restore_ack_fields::<T>(
+                                        obligations, timers, *waker, contents.space, before,
+                                    ) {
+                                        WakeLinkPlanners::<
+                                            T, P, AckPendingChanged, PacketNumbers,
+                                        >::wake(
+                                            planners.iter_mut().filter_map(
+                                                |(_, list_pat![key, planner])| {
+                                                    (key == path).then_some(&mut **planner)
+                                                }
+                                            ),
+                                        );
+                                    }
+                                }
+                                FeedbackAction::SendIntentsChanged => {
+                                    WakeLinkPlanners::<
+                                        T, P, SendIntentsChanged, HandshakeConfirmation,
+                                    >::wake(
+                                        planners.iter_mut().map(
+                                            |(_, list_pat![_, planner])| &mut **planner,
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    };
+}
+
+macro_rules! feedback_reaction {
+    ([$reaction:ident]; [$point:ty]; [$($bounds:tt)+];
+        [$($needs:tt)+]; $body:item
+    ) => {
+        #[nitori_driver::export_needs(export)]
+        impl<T, P, Q, Own, Tokens> nitori_driver::react::Reaction<$point>
+            for $reaction<T, P, Q, Own, Tokens>
+        where
+            $($bounds)+
+        {
+            type Needs = $($needs)+;
+
+            $body
+        }
+    };
+}
+
+macro_rules! recovery_feedback {
+    ([$($bounds:tt)+]; [$($lost_frame_inputs:tt)+]) => {
+        loss_feedback_inputs! { [$($lost_frame_inputs)+]; [$($bounds)+] }
+
+        feedback_reaction! {
+            [ReturnTimedPacketLosses]; [TimedPacketsLost<InstantOf<T>>]; [$($bounds)+];
+            [SequentialNeeds<List![
+                List![
+                    Mut<PathSendJournalsOf<T, P>>,
+                    Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens>>,
+                ],
+                Mut<LinkPathEcnState<InstantOf<T>>>,
+                Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
+                Fire<PmtuDeadlineChanged>,
+                Fire<PmtuConcluded>,
+                Fire<PacketsLost>,
+            ]>];
+            fn run<I: Pos>(
+                mut steps: View<'_, Self::Needs, I>,
+                TimedLosses { at, batches }: TimedLosses<'_, InstantOf<T>>,
+            ) {
+                let mut lost_sizes = Vec::new();
+                for (space, batch) in batches {
+                    if !steps.reborrow().next(|list_pat![journals, _]| {
+                        let Some(journals) = journals.0.get_mut(*space) else {
+                            return false;
+                        };
+                        journals.discard_expired(at);
+                        true
+                    }).0 {
+                        continue;
+                    }
+                    let mut marked = 0;
+                    for &number in &batch.numbers {
+                        steps.reborrow().next(|list_pat![journals, mut report]| {
+                            let Some(record) = journals.0.get_mut(*space)
+                                .and_then(|space| space.declare_lost(number, batch.retain_until))
+                            else {
+                                return;
+                            };
+                            marked += u64::from(record.ecn != EcnMarking::NotEct);
+                            if !record.pmtu_probe {
+                                lost_sizes.push(record.bytes);
+                            }
+                            if !record.content_handed_back {
+                                report.report(LostPacketContents {
+                                    at,
+                                    space: *space,
+                                    summaries: &record.summaries,
+                                });
+                            }
+                        });
+                    }
+                    steps.reborrow().skip().next(|ecn| ecn.on_lost(*space, marked));
+                }
+                let pmtu = steps.skip().skip();
+                let lost = if !lost_sizes.is_empty() {
+                    let (changed, deadline) = pmtu.next(|pmtu| {
+                        pmtu.policy.on_packets(core::iter::empty(), lost_sizes.into_iter(), at)
+                    });
+                    if changed {
+                        let ((), conclusion) = deadline.next(|mut firing| firing.fire(()));
+                        conclusion.next(|mut firing| firing.fire(())).1
+                    } else {
+                        deadline.skip().skip()
+                    }
+                } else {
+                    pmtu.skip().skip().skip()
+                };
+                lost.next(|mut firing| firing.fire(()));
+            }
+        }
+
+        feedback_reaction! {
+            [FillProbeDatagrams]; [ProbeRequested<InstantOf<T>>]; [$($bounds)+];
+            [SequentialNeeds<List![
+                List![
+                    Mut<PathSendJournalsOf<T, P>>,
+                    Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens>>,
+                ],
+                Mut<PendingProbePings>,
+                At<LinkPathRole<InstantOf<T>>, Fire<ProbePingsChanged>>,
+            ]>];
+            fn run<I: Pos>(
+                mut steps: View<'_, Self::Needs, I>,
+                ProbePlan { at, spaces, datagrams }: ProbePlan<InstantOf<T>>,
+            ) {
+                for space in spaces.iter() {
+                    for _ in 0..datagrams.get() {
+                        if !steps.reborrow().next(|list_pat![journals, mut report]| {
+                            let Some(record) = journals.0.get_mut(space)
+                                .and_then(SendJournals::hand_back_oldest_ack_eliciting_content)
+                            else {
+                                return false;
+                            };
+                            report.report(LostPacketContents {
+                                at, space, summaries: &record.summaries,
+                            });
+                            true
+                        }).0 {
+                            break;
+                        }
+                    }
+                }
+                let ((), notify) = steps.skip().next(|pings| {
+                    let _ = pings.probe(spaces.iter(), datagrams);
+                });
+                notify.next(|mut firing| firing.fire(()));
+            }
+        }
+
+        feedback_reaction! {
+            [ReturnEndingLinkPackets];
+            [nitori_driver::react::NodeEnding<kind::LinkPath<T, P>>];
+            [$($bounds)+];
+            [SequentialNeeds<List![
+                List![
+                    At<PacketNumbers, OwnKey<PathKey<P>>>,
+                    OwnKey<LinkIdOf<T>>,
+                    Clock<<T as ConnectionChoices>::Clock>,
+                ],
+                Mut<PathSendJournalsOf<T, P>>,
+                Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens>>,
+                Under<KeyPhaseNumbers, List![
+                    Ref<RecoveryLossDetection<T, P>>, Mut<LinkPathEcnState<InstantOf<T>>>,
+                ]>,
+            ]>];
+            fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
+                let ((identifier, at), mut records) = steps.next(|list_pat![path, link, clock]| {
+                    (P::link_path_identifier(&path, &link), clock.now())
+                });
+                let mut marked = Vec::new();
+                for space in PacketNumberSpaceKind::ALL {
+                    let (packets, mut report) = records.reborrow().next(|path| {
+                        path.0.get_mut(space).map(|journal| {
+                            journal.take_link_path(&identifier).collect::<Vec<_>>()
+                        })
+                    });
+                    let Some(packets) = packets else {
+                        continue;
+                    };
+                    let numbers = return_ending_records(packets, at, space, |packet| {
+                        report.reborrow().next(|mut loan| loan.report(packet));
+                        Some(())
+                    }).expect("the ending link path lends its packet loss report");
+                    if !numbers.is_empty() {
+                        marked.push((space, numbers));
+                    }
+                }
+                if !marked.is_empty() {
+                    records.skip().skip().next(|mut owners| {
+                        for (_, list_pat![detections, ecn]) in owners.iter_mut() {
+                            for (space, numbers) in &marked {
+                                if let Some(detection) = detections.0.get(*space) {
+                                    let kept = detection.outstanding()
+                                        .filter(|packet| {
+                                            numbers.binary_search(&packet.number).is_ok()
+                                        })
+                                        .count();
+                                    ecn.on_link_path_ended(
+                                        *space, u64::try_from(kept).unwrap_or(u64::MAX),
+                                    );
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+    };
+}
+
+recovery_feedback! {
+    [
+        T: Choices<Clock: 'static>,
+        P: LogicalPathKeys + ConnectionErrorsOf + StreamResetsOf + StreamSetPositions
+            + FeedbackSummariesOf<
+                FeedbackSummaries<InstantOf<T>> = Sum1<FeedbackSummary<InstantOf<T>>>,
+            >
+            + 'static,
+        Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
+        T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
+        Own: 'static,
+        Tokens: 'static,
+        SendTypes<T, P>: HostSendStrategyTypes,
+        StreamSetFamilyOf<T>:
+            ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+        PublisherOf<T, P>:
+            StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+        StreamsOf<T, P>: StreamSet<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        > + 'static,
+        DriverLinkPathPlannerOf<T, P>: 'static,
+        RecoveryFactoryOf<T, P>:
+            LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+    ];
+    [List![
+        At<PacketNumbers, OwnKey<PathKey<P>>>,
+        Mut<PathReceiveJournals<InstantOf<T>>>,
+        Mut<ConnectionIdsOf<T>>,
+        Mut<Own>,
+        Mut<CryptoSender<CryptoSendBufferOf<T>>>,
+        Mut<Tokens>,
+        Mut<PathAckObligationsOf<T>>,
+        Mut<TimerTable<ClockOf<Q>, PriorityOf<Q>>>,
+        WakerOf<PathAckObligationsOf<T>>,
+        Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+        Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
+        Under<HandshakeConfirmation, List![
+            At<PacketNumbers, OwnKey<PathKey<P>>>, Mut<DriverLinkPathPlannerOf<T, P>>,
+        ]>,
+    ]]
+}

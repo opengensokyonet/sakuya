@@ -41,6 +41,11 @@
 //! [`PathValidation`](super::path_validation::PathValidation)).
 pub(super) mod driver;
 #[doc(hidden)]
+pub use driver::{
+    __nitori_Capability_ReturnSurvivingFeedback, __nitori_Contribute_ReturnEarlyFrameFeedback,
+    __nitori_Contribute_ReturnFrameFeedback, ReturnEarlyFrameFeedback, ReturnFrameFeedback,
+    ReturnSurvivingFeedback,
+};
 pub use driver::{ReturnV1EarlyFrameFeedback, ReturnV1FrameFeedback};
 
 pub use driver::EarlyFrameFeedback;

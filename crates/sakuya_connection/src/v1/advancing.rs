@@ -179,6 +179,9 @@ pub mod client_driver;
 mod client_early_driver;
 mod client_finish_driver;
 mod crypto_driver;
+mod handshake_batch;
+#[doc(hidden)]
+pub use handshake_batch::{__nitori_Capability_HandshakeBatch, HandshakeBatch};
 mod keys_driver;
 mod one_rtt_driver;
 pub(super) mod parameters;

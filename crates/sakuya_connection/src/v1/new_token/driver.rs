@@ -45,7 +45,8 @@ impl Numbered for NoNewTokens {
     type Number = <number::NoNewTokens as Numbered>::Number;
 }
 
-impl<T, P, L, Tls, Ti> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Tls, Ti, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for NewTokenSource<Ti>
 where
     T: Choices<Side = Server<Tls, Ti>>,
@@ -53,7 +54,8 @@ where
     Ti: 'static,
     P: LogicalPathKeys + FindPartStart<Part, T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         start: &mut ConnectionStartOf<T, P>,
@@ -66,23 +68,28 @@ where
     }
 }
 
-impl<T, P, L, Ti> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Ti, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for NewTokenSource<Ti>
 where
     T: Choices,
     Ti: 'static,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for NoNewTokens
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for NoNewTokens
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
@@ -94,11 +101,14 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for NoNewTokens
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for NoNewTokens
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }

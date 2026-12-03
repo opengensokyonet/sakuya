@@ -13,7 +13,7 @@ use nitori_call::{
     AccessPlan, Lent, LentAccess, ProvideAccess, ReceiverFamily, ViewLoan, ViewProjection,
     project_access,
 };
-use nitori_driver::call::{CallFamily, CallKind, LoanNeeds};
+use nitori_driver::call::{CallFamily, CallView, LoanNeeds};
 use nitori_io::{Read, ReadSegment, Write, WriteSegment};
 use sakuya_wire::parts::Alternative;
 use sakuya_wire_v1::{parameters::ParametersOf, transport_parameters::TransportParameterSpace};
@@ -30,7 +30,15 @@ use crate::{
     },
 };
 
-use super::phases::{HandshakeInputs, HandshakeNeeds, HandshakePlans};
+use super::phases::HandshakeInputs;
+
+pub(super) type HandshakeCallView<'a, W> = CallView<
+    'a,
+    <W as CallFamily>::Q,
+    <W as CallFamily>::K,
+    <W as CallFamily>::C,
+    <W as CallFamily>::KP,
+>;
 
 /// Declares the notification for publishing local transport parameters.
 #[doc(hidden)]
@@ -118,8 +126,8 @@ where
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
-    W: CallFamily<K = kind::Connection<T, P>, Q: HandshakePlans<T, P>>,
-    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<W::Q, T, P>>,
+    W: CallFamily<K = kind::Connection<T, P>>,
+    for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
 {
     type Error = ConnectionErrorOf<P>;
     type Metadata = ();
@@ -154,8 +162,8 @@ where
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
-    W: CallFamily<K = kind::Connection<T, P>, Q: HandshakePlans<T, P>>,
-    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<W::Q, T, P>>,
+    W: CallFamily<K = kind::Connection<T, P>>,
+    for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
 {
     type LevelError = ConnectionErrorOf<P>;
 
@@ -183,8 +191,8 @@ where
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
-    W: CallFamily<K = kind::Connection<T, P>, Q: HandshakePlans<T, P>>,
-    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<W::Q, T, P>>,
+    W: CallFamily<K = kind::Connection<T, P>>,
+    for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
 {
     type Error = ConnectionErrorOf<P>;
     type Report = ();
@@ -217,8 +225,8 @@ where
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
         + 'static,
-    W: CallFamily<K = kind::Connection<T, P>, Q: HandshakePlans<T, P>>,
-    W::C: CallKind<W::Q, W::K, Needs = HandshakeNeeds<W::Q, T, P>>,
+    W: CallFamily<K = kind::Connection<T, P>>,
+    for<'a> HandshakeCallView<'a, W>: HandshakeInputs<T, P>,
 {
     fn move_output_to<'v>(view: Pin<&mut Self::ReceiverView<'v>>, level: CryptoLevel)
     where

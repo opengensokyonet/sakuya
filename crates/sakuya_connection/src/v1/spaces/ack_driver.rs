@@ -34,6 +34,7 @@ use crate::{
         parameters::LocalTransportParameters,
         pto::driver::RecoveryThresholds,
         send::{AckFrameSource, AckFrameState},
+        state_choices::StateMakerChoices,
     },
     write::{ClassOfSource, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
@@ -69,11 +70,11 @@ impl ReactionPoint for AckPendingChanged {
     type Payload<'a> = ();
 }
 
-pub(in crate::v1) type PathAckObligationsOf<T> =
-    PathAckObligations<InstantOf<T>, AckObligationOf<T>>;
-type Timers<C> = TimerTable<C, ConnectionPriority>;
+/// The acknowledgement obligations held by a logical path of the choices.
+/// The delivery obligations of a logical path for the selected host.
+pub type PathAckObligationsOf<T> = PathAckObligations<InstantOf<T>, AckObligationOf<T>>;
 type TimerNeeds<C, A> = ::nitori_driver::nitori_hetero::List![
-    Mut<Timers<C>>,
+    Mut<TimerTable<C, ConnectionPriority>>,
     WakerOf<PathAckObligations<<C as MonotonicClock>::Instant, A>>
 ];
 
@@ -177,16 +178,19 @@ impl<I: Copy + Ord + 'static, A: AckObligation<I> + 'static> PathAckObligations<
     }
 }
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>> for PathAckObligationsOf<T>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
+    for PathAckObligationsOf<T>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
-        Ref<InitialKeys<T::Crypto>>,
-        Ref<HandshakeKeys<T::Crypto>>,
+        Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
+        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
         Mut<FirstFlightStart<T>>,
         Ref<LocalTransportParameters<Part>>,
         Ref<RecoveryThresholds>,
@@ -224,21 +228,23 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
     for PathAckObligationsOf<T>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type Needs = SequentialNeeds<
         ::nitori_driver::nitori_hetero::List![
             ::nitori_driver::nitori_hetero::List![
                 Mut<Self>,
-                Mut<Timers<T::Clock>>,
+                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
                 WakerOf<Self>,
-                Clock<T::Clock>,
+                Clock<<T as ConnectionChoices>::Clock>,
             ],
             Fire<AckPendingChanged>,
         ],
@@ -302,6 +308,7 @@ macro_rules! __v1_bind_ack_timer {
 /// Arms the ACK deadline when a logical path starts.
 pub struct StartAckTimer<T>(PhantomData<fn() -> T>);
 
+#[nitori_driver::export_needs(export)]
 impl<T, P> Reaction<NodeStarted<kind::LogicalPath<T, P>>> for StartAckTimer<T>
 where
     T: Choices<Clock: 'static>,
@@ -309,7 +316,7 @@ where
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<PathAckObligationsOf<T>>,
-        Mut<TimerTable<T::Clock, ConnectionPriority>>,
+        Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<PathAckObligationsOf<T>>,
     ];
 

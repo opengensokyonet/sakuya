@@ -58,13 +58,15 @@ impl<C> AtTarget for RecoveryCongestion<C> {
     type Count = ExactlyOne;
 }
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
@@ -76,25 +78,30 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
 
 /// Constructs the RTT, congestion and MTU components for the matching link.
 pub struct BuildRecovery<T, P>(PhantomData<fn() -> (T, P)>);
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Recovery<T, P>> for BuildRecovery<T, P>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Recovery<T, P>>
+    for BuildRecovery<T, P>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
     RttOf<T, P>: 'static,
     CongestionPartOf<T, P>: 'static,
     PmtuOf<T, P>: 'static,
@@ -121,15 +128,19 @@ where
     }
 }
 
-impl<T: Choices, P: LogicalPathKeys + 'static, L: PartList<L>, R: 'static>
-    Component<DriverPart<Part, T, P>, L, kind::Recovery<T, P>> for RecoveryRtt<R>
+#[nitori_driver::export_needs(export)]
+impl<T: Choices, P: LogicalPathKeys + 'static, L: PartList<L>, R: 'static, Layout>
+    Component<DriverPart<Part, T, P, Layout>, L, kind::Recovery<T, P>> for RecoveryRtt<R>
 where
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
-impl<T: Choices, P: LogicalPathKeys + 'static, L: PartList<L>, C: 'static>
-    Component<DriverPart<Part, T, P>, L, kind::Recovery<T, P>> for RecoveryCongestion<C>
+#[nitori_driver::export_needs(export)]
+impl<T: Choices, P: LogicalPathKeys + 'static, L: PartList<L>, C: 'static, Layout>
+    Component<DriverPart<Part, T, P, Layout>, L, kind::Recovery<T, P>> for RecoveryCongestion<C>
 where
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }

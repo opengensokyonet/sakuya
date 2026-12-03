@@ -25,13 +25,15 @@ impl<C> Numbered for StreamSetConfig<C> {
     type Number = <number::StreamSetConfig as Numbered>::Number;
 }
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for StreamSetConfig<StreamSetConfigOf<T>>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
@@ -43,12 +45,14 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for StreamSetConfig<StreamSetConfigOf<T>>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }

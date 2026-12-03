@@ -514,9 +514,7 @@ macro_rules! __v1_report_filled_datagram {
                 phases.destination_connection_ids_changed(|mut r| r.fire(()));
             }
             if report.unvalidated {
-                phases
-                    .amplification_credit_changed(|mut r| r.fire(()))
-                    .expect("the live node must lend its amplification_credit_changed reaction");
+                phases.notify_datagram_credit();
             }
             if phases.probe_pings(|pings| probe_pings_changed(report.ack_eliciting, pings)) {
                 phases.probe_pings_changed(|mut r| r.fire(()));
@@ -545,7 +543,7 @@ macro_rules! __v1_report_filled_datagram {
             phases.new_token_pending_changed(|mut r| r.fire(()));
         }
         if report.charged {
-            phases.congestion_deadline_changed(|mut r| r.fire(report.peer.max_udp_payload));
+            phases.notify_datagram_congestion_deadline(report.peer.max_udp_payload);
             phases.congestion_changed(|mut r| r.fire(()));
         }
         if report.discard_initial
@@ -559,9 +557,7 @@ macro_rules! __v1_report_filled_datagram {
         {
             phases.initial_keys_discarded(|mut r| r.fire(()));
             if changed {
-                phases
-                    .crypto_output_changed(|mut r| r.fire(()))
-                    .expect("the live node must lend its crypto_output_changed reaction");
+                phases.notify_datagram_crypto();
             }
             phases.send_keys_changed(|mut r| r.fire(()));
         }

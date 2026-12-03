@@ -55,7 +55,7 @@ use peer_reset_support::{PeerResetReaderLoan, ReadersOf, ReadingOf, read_peer_re
 pub(in crate::v1) use position::AckDelayExponentOffset;
 pub use position::StreamSetPositions;
 pub use receive::receive_stream_reset_fields;
-pub use refresh::RefreshStreamSetFromPeer;
+pub use refresh::{__nitori_Reaction_RefreshStreamSetFromPeer, RefreshStreamSetFromPeer};
 pub(in crate::v1) use send::supply_stream_frame;
 
 /// The established layer's stream set, with positions for peer limits and send intents.
@@ -72,6 +72,7 @@ pub type DriverStreamSetOf<T, P> = DriverStreamSet<
     <P as StreamSetPositions>::Intent,
 >;
 
+#[nitori_driver::export_needs(export)]
 impl<T, P, O, L, Peer: 'static, Intent: 'static> Component<O, L, kind::Established<T, P>>
     for DriverStreamSet<StreamsOf<T, P>, Peer, Intent>
 where
@@ -138,6 +139,7 @@ type Intake<T, P> = <StreamSetFamilyOf<T> as ComponentPublishing<
     StreamIntent<SendParametersOf<T>>,
 >>::Intake;
 
+#[nitori_driver::export_needs(export)]
 impl<T, P, O, L, Peer: 'static, Intent: 'static> Build<O, L, kind::Established<T, P>>
     for DriverStreamSet<StreamsOf<T, P>, Peer, Intent>
 where

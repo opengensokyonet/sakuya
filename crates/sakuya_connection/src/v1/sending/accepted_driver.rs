@@ -160,18 +160,9 @@ macro_rules! __v1_accept_datagrams {
                 })
                 .is_some()
         {
-            phases
-                .congestion_deadline_changed(|mut r| r.fire(accepted.peer.max_udp_payload))
-                .expect("the live node must lend its congestion_deadline_changed reaction");
-            phases.congestion_changed(|mut r| r.fire(()));
+            phases.notify_congestion_update(accepted.peer.max_udp_payload);
         }
         // Accepting datagrams is also valid before a recovery child exists.
-        phases.probe_timeout_inputs_changed(|reaction| {
-            if let Some(mut reaction) = reaction {
-                reaction
-                    .fire(accepted.peer)
-                    .expect("the live recovery must lend its probe-input reaction");
-            }
-        });
+        phases.notify_probe_timeout(accepted.peer);
     }};
 }

@@ -396,9 +396,7 @@ macro_rules! __v1_bind_planned_batch {
         // While these synchronous phases run, tree requests are only queued.
         impl $crate::v1::sending::planned_batch::FillBatchNeeds<$choices, $parts, $sent> for $loan {
             fn now(&mut self) -> $crate::clock::InstantOf<$choices> {
-                self.lend::<HandoverInputs, _>(|steps| {
-                    steps.skip().skip().skip().next(|clock| clock.now()).0
-                })
+                self.handover_fields(|steps| steps.skip().skip().skip().next(|clock| clock.now()).0)
             }
             fn conditions(
                 &mut self,

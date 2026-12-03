@@ -50,9 +50,10 @@ impl ReactionPoint for PmtuConcluded {
     type Payload<'a> = ();
 }
 
-type Timers<T> = TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>;
-type TimerNeeds<T, M> =
-    ::nitori_driver::nitori_hetero::List![Mut<Timers<T>>, WakerOf<RecoveryPmtu<M, InstantOf<T>>>];
+type TimerNeeds<T, M> = ::nitori_driver::nitori_hetero::List![
+    Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+    WakerOf<RecoveryPmtu<M, InstantOf<T>>>
+];
 
 impl<M, I> RecoveryPmtu<M, I> {
     pub(super) fn new(policy: M) -> Self {
@@ -83,18 +84,27 @@ impl<M, I> RecoveryPmtu<M, I> {
     }
 }
 
-impl<T, P, L, M> Component<DriverPart<Part, T, P>, L, kind::Recovery<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, M, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Recovery<T, P>>
     for RecoveryPmtu<M, InstantOf<T>>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
     M: PmtuPolicy<T::Link> + 'static,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type Needs = SequentialNeeds<
         ::nitori_driver::nitori_hetero::List![
-            ::nitori_driver::nitori_hetero::List![Mut<Self>, TimerNeeds<T, M>, Clock<T::Clock>],
+            ::nitori_driver::nitori_hetero::List![
+                Mut<Self>,
+                ::nitori_driver::nitori_hetero::List![
+                    Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+                    WakerOf<RecoveryPmtu<M, InstantOf<T>>>
+                ],
+                Clock<<T as ConnectionChoices>::Clock>
+            ],
             Fire<PmtuConcluded>,
         ],
     >;
@@ -130,13 +140,20 @@ pub struct StartPmtuTimer<T, P, E>(PhantomData<PmtuTimerReactionTypes<T, P, E>>)
 
 type PmtuTimerReactionTypes<T, P, E> = fn() -> (T, P, E);
 
+#[nitori_driver::export_needs(export)]
 impl<T, P, E> Reaction<E> for StartPmtuTimer<T, P, E>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
     E: for<'a> Point<Payload<'a> = ()>,
 {
-    type Needs = ::nitori_driver::nitori_hetero::List![Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>, TimerNeeds<T, PmtuOf<T, P>>];
+    type Needs = ::nitori_driver::nitori_hetero::List![
+        Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
+        ::nitori_driver::nitori_hetero::List![
+            Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+            WakerOf<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
+        ],
+    ];
 
     fn run<I: Pos>(
         ::nitori_driver::nitori_hetero::list_pat![pmtu, timer]: View<'_, Self::Needs, I>,

@@ -20,7 +20,8 @@ use crate::{
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, DriverConnectionArgs, Part, component_events::DestinationConnectionIdsChanged,
-        spaces::driver::PacketNumbers, stateless_reset::StatelessResetSignal,
+        spaces::driver::PacketNumbers, state_choices::StateMakerChoices,
+        stateless_reset::StatelessResetSignal,
     },
 };
 
@@ -40,13 +41,15 @@ impl<R> Numbered for ConnectionResetTokenRegistry<R> {
     type Number = <number::ConnectionResetTokenRegistry as Numbered>::Number;
 }
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for ConnectionResetTokenRegistry<T::ResetTokenRegistry>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
@@ -58,13 +61,15 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for ConnectionResetTokenRegistry<T::ResetTokenRegistry>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
 
@@ -72,12 +77,15 @@ where
 #[derive(Numbered)]
 pub struct PathResetSignal(pub(in crate::v1) Arc<StatelessResetSignal>);
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>> for PathResetSignal
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
+    for PathResetSignal
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut (),
@@ -89,12 +97,15 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>> for PathResetSignal
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
+    for PathResetSignal
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
 
@@ -102,16 +113,18 @@ impl<R> Numbered for LinkPathResetTokenRegistrar<R> {
     type Number = <number::LinkPathResetTokenRegistrar as Numbered>::Number;
 }
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
     for LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
-        Ref<ConnectionResetTokenRegistry<T::ResetTokenRegistry>>,
+        Ref<ConnectionResetTokenRegistry<<T as StateMakerChoices>::ResetTokenRegistry>>,
         Ref<PathResetSignal>,
         OwnKey<LinkIdOf<T>>,
     ];
@@ -133,13 +146,15 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
     for LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type Needs = SequentialNeeds<
         List![

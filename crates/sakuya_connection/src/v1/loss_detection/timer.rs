@@ -1,5 +1,10 @@
 //! Schedule the earliest pending time threshold in the recovery layer.
 
+use crate::v1::{
+    pto::driver::ProbeTimeoutInputsChanged, recovery::timeout_driver::LossTimeExpired,
+};
+use nitori_driver::need::{Fire, SequentialNeeds};
+
 use core::marker::PhantomData;
 
 use nitori_driver::{
@@ -63,21 +68,19 @@ impl ReactionPoint for LossTimeChanged {
     type Payload<'a> = RecoveryPeerLimits;
 }
 
-type ClockOf<T> = <T as ConnectionChoices>::Clock;
-type Table<T> = TimerTable<ClockOf<T>, ConnectionPriority>;
 type Update<T, P> = ::nitori_driver::nitori_hetero::List![
-    Mut<Table<T>>,
+    Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
     WakerOf<LossTimer<InstantOf<T>>>,
-    Clock<ClockOf<T>>,
+    Clock<<T as ConnectionChoices>::Clock>,
     Ref<RecoveryLossDetection<T, P>>
 ];
 /// The timer fields borrowed before and after loss expiry.
 #[doc(hidden)]
 pub type LossWakeFields<T, P> = nitori_hetero::List![
     Mut<LossTimer<InstantOf<T>>>,
-    Mut<Table<T>>,
+    Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
     WakerOf<LossTimer<InstantOf<T>>>,
-    Clock<ClockOf<T>>,
+    Clock<<T as ConnectionChoices>::Clock>,
     Ref<RecoveryLossDetection<T, P>>,
 ];
 
@@ -103,12 +106,15 @@ where
     fn probe_inputs_changed(&mut self, peer: RecoveryPeerLimits);
 }
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Recovery<T, P>> for LossTimer<InstantOf<T>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Recovery<T, P>>
+    for LossTimer<InstantOf<T>>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut kind::RecoveryBuildStart<T::Link>,
@@ -162,6 +168,89 @@ where
 
     fn end<I: Pos>(mut view: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
         view.timer(|list_pat![_, table, waker, _, _]| table.clear(&waker));
+    }
+}
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Q, Own, Tokens, EarlyKeys, H, R, S, Ack>
+    Component<
+        DriverPart<
+            Part,
+            T,
+            P,
+            crate::v1::driver_declarations::FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack>,
+        >,
+        L,
+        kind::Recovery<T, P>,
+    > for LossTimer<InstantOf<T>>
+where
+    Q: 'static,
+    Own: 'static,
+    Tokens: 'static,
+    EarlyKeys: 'static,
+    H: 'static,
+    R: 'static,
+    S: 'static,
+    Ack: 'static,
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
+    L: PartList<L>,
+    DriverPart<
+        Part,
+        T,
+        P,
+        crate::v1::driver_declarations::FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack>,
+    >: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    type Needs = SequentialNeeds<
+        ::nitori_hetero::List![
+            ::nitori_hetero::List![
+                Mut<Self>,
+                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+                WakerOf<Self>,
+                Clock<<T as ConnectionChoices>::Clock>,
+                Ref<RecoveryLossDetection<T, P>>
+            ],
+            Fire<LossTimeExpired<InstantOf<T>>>,
+            Fire<ProbeTimeoutInputsChanged>,
+        ],
+    >;
+    fn wake<I: Pos>(mut steps: View<'_, Self::Needs, I>) {
+        let (wake, next) =
+            steps
+                .reborrow()
+                .next(|list_pat![timer, table, waker, clock, losses]| {
+                    let armed = timer.armed?;
+                    if table.get(&waker).is_some() {
+                        return None;
+                    }
+                    let at = clock.now().max(armed.at);
+                    let expiry =
+                        deadline::<T, P>(losses)
+                            .filter(|due| *due <= at)
+                            .map(|_| LossExpiry {
+                                at,
+                                peer: armed.peer,
+                            });
+                    Some((armed.peer, expiry))
+                });
+        let Some((peer, expiry)) = wake else {
+            return;
+        };
+        if let Some(expiry) = expiry {
+            let ((), next) = next.next(|mut firing| firing.fire(expiry));
+            next.next(|mut firing| firing.fire(peer));
+        } else {
+            drop(next);
+        }
+        steps.next(|list_pat![timer, table, waker, clock, losses]| {
+            update::<T, P>(timer, list![table, waker, clock, losses], peer);
+        });
+    }
+    fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+        steps.next(|list_pat![_, table, waker, _, _]| table.clear(&waker));
     }
 }
 

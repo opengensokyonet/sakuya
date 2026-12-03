@@ -3,10 +3,13 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    call::Composition,
-    capability::{Contribute, DispatchRun},
+    call::{ClockOf, Composition, PriorityOf},
+    capability::{Capability, Contribute, DispatchRun},
     driver::{ScopedNeed, ScopedOperation},
-    need::{ComponentWaker, Pos, View},
+    need::{
+        At, Cap, ComponentWaker, Fire, Members, Mut, Pos, SequentialNeeds, Under, View, WakerOf,
+    },
+    nitori_hetero::{List, list_pat},
 };
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::list::List0;
@@ -27,6 +30,8 @@ use crate::{
     v1::{
         Choices, CloseCauseOf, SendParametersOf, Side, StreamSetFamilyOf,
         common_choices::V1Choices,
+        component_events::{AckPendingChanged, SendIntentsChanged},
+        confirmation::HandshakeConfirmation,
         connection_ids::ConnectionIdsOf,
         crypto::send::CryptoSender,
         send::SendTypes,
@@ -166,6 +171,219 @@ where
     ) {
         if let SummaryFeedback::Lost(_) = feedback {
             needs.surviving_feedback(feedback, space);
+        }
+    }
+}
+
+/// Regular v1 frame feedback with independent loans for the stream set and
+/// the surviving sources.
+#[doc(hidden)]
+#[allow(clippy::type_complexity)]
+pub struct ReturnFrameFeedback<T, P, Q, Own, Tokens>(PhantomData<fn() -> (T, P, Q, Own, Tokens)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, Q, Own, Tokens> Contribute<FrameFeedback> for ReturnFrameFeedback<T, P, Q, Own, Tokens>
+where
+    T: Choices<Clock: 'static>,
+    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
+    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
+    T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
+    Own: 'static,
+    Tokens: 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: 'static,
+    StreamsOf<T, P>: 'static,
+{
+    type Needs = SequentialNeeds<
+        List![
+            Cap<ReturnSurvivingFeedback<T, Q, Own, Tokens>>,
+            List![
+                Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
+                Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+            ],
+            At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
+        ],
+    >;
+}
+
+impl<T, P, Q, Own, Tokens>
+    DispatchRun<
+        FrameFeedback,
+        SummaryFeedback<'_, FeedbackSummary<InstantOf<T>>>,
+        (InstantOf<T>, PacketNumberSpaceKind),
+        (),
+    > for ReturnFrameFeedback<T, P, Q, Own, Tokens>
+where
+    T: Choices<Clock: 'static>,
+    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
+    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
+    T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
+    Own: 'static,
+    Tokens: 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    StreamsOf<T, P>: StreamSet<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        > + 'static,
+{
+    fn dispatch_run<I: Pos>(
+        needs: View<'_, Self::Needs, I>,
+        feedback: SummaryFeedback<'_, FeedbackSummary<InstantOf<T>>>,
+        (_, space): (InstantOf<T>, PacketNumberSpaceKind),
+    ) {
+        if !is_stream_feedback(&feedback) {
+            needs.next(|mut surviving| surviving.surviving_feedback(feedback, space));
+            return;
+        }
+        let (changed, steps) = needs.skip().next(|list_pat![mut sets, publisher]| {
+            sets.iter_mut().next().is_some_and(|(_, set)| {
+                return_stream_feedback_fields::<T, P>(set, publisher, feedback)
+            })
+        });
+        if changed {
+            steps.next(|mut firing| firing.fire(()));
+        }
+    }
+}
+
+/// Rejected early-data feedback to surviving v1 frame sources.
+#[doc(hidden)]
+#[allow(clippy::type_complexity)]
+pub struct ReturnEarlyFrameFeedback<T, Q, Own, Tokens>(PhantomData<fn() -> (T, Q, Own, Tokens)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, Q, Own, Tokens> Contribute<EarlyFrameFeedback>
+    for ReturnEarlyFrameFeedback<T, Q, Own, Tokens>
+where
+    T: Choices<Clock: 'static>,
+    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
+    T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
+    Own: 'static,
+    Tokens: 'static,
+{
+    type Needs = Cap<ReturnSurvivingFeedback<T, Q, Own, Tokens>>;
+}
+
+impl<T, Q, Own, Tokens>
+    DispatchRun<
+        EarlyFrameFeedback,
+        SummaryFeedback<'_, FeedbackSummary<InstantOf<T>>>,
+        (InstantOf<T>, PacketNumberSpaceKind),
+        (),
+    > for ReturnEarlyFrameFeedback<T, Q, Own, Tokens>
+where
+    T: Choices<Clock: 'static>,
+    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
+    T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
+    Own: 'static,
+    Tokens: 'static,
+{
+    fn dispatch_run<I: Pos>(
+        mut needs: View<'_, Self::Needs, I>,
+        feedback: SummaryFeedback<'_, FeedbackSummary<InstantOf<T>>>,
+        (_, space): (InstantOf<T>, PacketNumberSpaceKind),
+    ) {
+        if let SummaryFeedback::Lost(_) = feedback {
+            needs.surviving_feedback(feedback, space);
+        }
+    }
+}
+
+/// Feedback that needs only the packet number space and the surviving sources.
+#[doc(hidden)]
+#[allow(clippy::type_complexity)]
+pub struct ReturnSurvivingFeedback<T, Q, Own, Tokens>(PhantomData<fn() -> (T, Q, Own, Tokens)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, Q, Own, Tokens> Capability for ReturnSurvivingFeedback<T, Q, Own, Tokens>
+where
+    T: Choices<Clock: 'static>,
+    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
+    T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
+    Own: 'static,
+    Tokens: 'static,
+{
+    type Needs = SequentialNeeds<
+        List![
+            List![
+                Mut<PathReceiveJournals<InstantOf<T>>>,
+                Mut<ConnectionIdsOf<T>>,
+                Mut<Own>,
+                Mut<CryptoSender<CryptoSendBufferOf<T>>>,
+                Mut<Tokens>,
+            ],
+            List![
+                Mut<PathAckObligationsOf<T>>,
+                Mut<TimerTable<ClockOf<Q>, PriorityOf<Q>>>,
+                WakerOf<PathAckObligationsOf<T>>,
+            ],
+            Fire<AckPendingChanged>,
+            At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
+        ],
+    >;
+
+    type Object<'a, I: Pos> = impl SurvivingFeedback<T>;
+
+    fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
+        SurvivingFeedbackLoan::<T, Q, Own, Tokens, I> { steps }
+    }
+}
+
+struct SurvivingFeedbackLoan<'a, T, Q, Own, Tokens, I: Pos>
+where
+    T: Choices<Clock: 'static>,
+    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
+    T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
+    Own: 'static,
+    Tokens: 'static,
+{
+    steps: View<'a, <ReturnSurvivingFeedback<T, Q, Own, Tokens> as Capability>::Needs, I>,
+}
+
+impl<T, Q, Own, Tokens, I: Pos> SurvivingFeedback<T>
+    for SurvivingFeedbackLoan<'_, T, Q, Own, Tokens, I>
+where
+    T: Choices<Clock: 'static>,
+    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
+    T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
+    Own: 'static,
+    Tokens: 'static,
+{
+    fn surviving_feedback(
+        &mut self,
+        feedback: SummaryFeedback<'_, FeedbackSummary<InstantOf<T>>>,
+        space: PacketNumberSpaceKind,
+    ) {
+        let (action, steps) = self.steps.reborrow().next(
+            |list_pat![journals, connection_ids, side, crypto, tokens]| {
+                V1FeedbackFields::<T> {
+                    journals,
+                    connection_ids,
+                    side,
+                    crypto,
+                    tokens,
+                }
+                .return_feedback(feedback, space)
+            },
+        );
+        match action {
+            FeedbackAction::None => {}
+            FeedbackAction::RestoreAck(before) => {
+                let (changed, steps) = steps.next(|list_pat![obligations, timers, waker]| {
+                    restore_ack_fields::<T>(obligations, timers, waker, space, before)
+                });
+                if changed {
+                    steps.next(|mut firing| firing.fire(()));
+                }
+            }
+            FeedbackAction::SendIntentsChanged => {
+                steps.skip().skip().next(|mut firing| firing.fire(()));
+            }
         }
     }
 }

@@ -8,7 +8,7 @@ use sakuya_recovery_v1::{
     factory::LendCongestion,
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaceState},
     rtt::effective_ack_delay,
-    send_journals::SendJournals,
+    send_journals::{SendJournals, SentPacketRecord},
 };
 use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{
@@ -25,7 +25,7 @@ use snafu::ResultExt as _;
 use crate::{
     clock::InstantOf,
     dispatch::DispatchFacts,
-    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback, SummaryFeedback},
+    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback},
     part::position::ParameterPosition,
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::{
@@ -126,6 +126,11 @@ pub type AckPeer<P> = ::nitori_hetero::List![
     Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
 ];
 
+/// A packet whose summaries are being handed back after delivery.
+#[doc(hidden)]
+pub type DeliveredPacket<T, P> =
+    SentPacketRecord<InstantOf<T>, FeedbackSummaryOf<T, P>, LinkPathIdentifierOf<T, P>>;
+
 /// Short loans for validating, applying and completing an ACK.
 #[doc(hidden)]
 pub trait AckPhases<T, P, Q>: PacketLossLoans<T, P>
@@ -134,7 +139,6 @@ where
     P: LogicalPathKeys + FeedbackSummariesOf + ParametersOf<TransportParameterSpace> + 'static,
     FeedbackSummaryOf<T, P>: 'static,
     EventsOf<T, P>: 'static,
-    Q: FeedbackPlans<FrameFeedback, T, P> + 'static,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
@@ -152,10 +156,12 @@ where
         use_fields: impl for<'a> FnOnce(View<'a, AckPeer<P>, EmptyPos>) -> R,
     ) -> R;
     fn recoveries(&mut self, visit: impl for<'a> FnMut(Self::Recovery<'a>));
-    fn with_delivered<R>(
+    fn report_delivered(
         &mut self,
-        report: impl for<'a> FnOnce(View<'a, AckFeedback<T, P, Q>, EmptyPos>) -> R,
-    ) -> R;
+        packets: Vec<DeliveredPacket<T, P>>,
+        at: InstantOf<T>,
+        space: PacketNumberSpaceKind,
+    );
     fn settle_lost_sizes(
         &mut self,
         identifier: &LinkPathIdentifierOf<T, P>,
@@ -180,7 +186,6 @@ where
     TransportParameterSlots<P>: Lookup<Option<AckDelayExponent>, Ide> + 'static,
     EventsOf<T, P>: 'static,
     FeedbackSummaryOf<T, P>: 'static,
-    Q: FeedbackPlans<FrameFeedback, T, P> + 'static,
     S: 'static,
     Ls: Clone + 'static,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
@@ -253,18 +258,7 @@ where
             deferred.push(loss);
         }
     });
-    let acknowledged = packets.acknowledged;
-    needs.with_delivered(|mut feedback| {
-        for record in acknowledged {
-            for summary in record.summaries {
-                Q::dispatch::<EmptyPos>(
-                    &mut feedback,
-                    SummaryFeedback::Delivered(summary).into_run(),
-                    (at, space),
-                );
-            }
-        }
-    });
+    needs.report_delivered(packets.acknowledged, at, space);
     for loss in deferred {
         let (lost_sizes, marked) = needs.with_loss_records(|journals, mut report| {
             let journal = journals
@@ -302,3 +296,5 @@ where
     }
     Ok(())
 }
+
+mod declared;

@@ -59,7 +59,7 @@ macro_rules! __v1_prepare_handover {
         let phases = &mut *$phases;
         let batch = &mut *$batch;
         // A running send call retains its link path and root until this batch returns.
-        let (link, discarded, now) = phases.lend::<HandoverInputs, _>(|steps| {
+        let (link, discarded, now) = phases.handover_fields(|steps| {
             let (retry, steps) = steps.next(|ids| ids.retry_source());
             if retry != $retry {
                 drop(batch.take_accepted(usize::MAX));
@@ -112,7 +112,7 @@ macro_rules! __v1_settle_handover {
         let phases = &mut *$phases;
         let batch = &mut *$batch;
         // The originating call borrows again after the link returns.
-        let now = phases.lend::<HandoverInputs, _>(|steps| {
+        let now = phases.handover_fields(|steps| {
             let (retry, steps) = steps.next(|ids| ids.retry_source());
             let steps = steps.skip().skip();
             if retry != $retry {

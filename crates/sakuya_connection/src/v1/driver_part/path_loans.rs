@@ -162,7 +162,7 @@ macro_rules! __v1_bind_path_inputs {
                             => |_, from| $crate::kind::link_entry_at::<Choices, Protocol>(from);
                         [PacketNumbers] on [Path] => |_, from| {
                             let path = child_key_step::<Root, Path, _>(from)
-                                .expect("the borrow origin must be at or below a logical path for PacketNumbers");
+                                .expect("PacketNumbers requires the borrow origin to be a logical path or one of its descendants");
                             KeyAddress::<Root, Root>::child::<Path, _>(path.key.clone())
                         };
                         [LinkPathRole<InstantOf<Choices>>] on [Link] => |_, from| {

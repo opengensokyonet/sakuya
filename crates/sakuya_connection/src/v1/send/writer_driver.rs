@@ -18,7 +18,7 @@ use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 use sakuya_wire_v1::frame::PATH_DATA_LEN;
 
 use crate::{
-    clock::InstantOf,
+    clock::{ConnectionChoices, InstantOf},
     connection_id::local::NewConnectionIdSummary,
     error::ConnectionErrorsOf,
     feedback::InjectSummary,
@@ -50,6 +50,7 @@ use crate::{
             ack_driver::{PathAckObligationsOf, WriteAckNeeds, supply_ack},
             receive_journals_driver::PathReceiveJournals,
         },
+        state_choices::StateMakerChoices,
         state_choices::{CryptoSendBufferOf, StateSide},
         streams::{
             StreamSet, StreamsOf,
@@ -175,6 +176,104 @@ where
         Mut<<T::Side as Side>::Own>,
         Mut<<T::Side as StateSide>::NewTokens>,
     ];
+}
+
+#[doc(hidden)]
+#[allow(
+    clippy::type_complexity,
+    reason = "the marker names the components and choices of the declared loan"
+)]
+pub struct FormalWriteV1Frames<T, P, O, N>(PhantomData<fn() -> (T, P, O, N)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, O, N> Contribute<FrameWriters> for FormalWriteV1Frames<T, P, O, N>
+where
+    O: 'static,
+    N: 'static,
+    T: Choices<Clock: 'static>,
+    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: 'static,
+    StreamsOf<T, P>: 'static,
+{
+    type Needs = List![
+        Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
+        Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+        List![
+            Mut<PathReceiveJournals<InstantOf<T>>>,
+            Mut<PathAckObligationsOf<T>>,
+            Mut<KeyPhaseNumbers>,
+            List![
+                Mut<nitori_driver_timer::TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+                WakerOf<PathAckObligationsOf<T>>,
+            ],
+            Clock<<T as ConnectionChoices>::Clock>,
+        ],
+        Mut<CryptoSender<CryptoSendBufferOf<T>>>,
+        Ref<LinkPathRole<InstantOf<T>>>,
+        Mut<PendingPathResponse>,
+        Mut<PendingProbePings>,
+        Mut<PendingPmtuProbe>,
+        Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
+        Mut<PathValidationOf<T>>,
+        Mut<ConnectionIdsOf<T>>,
+        Mut<O>,
+        Mut<N>,
+    ];
+}
+
+impl<'a, T, P, W, Position, O, N>
+    DispatchRun<
+        FrameWriters,
+        FrameSourceItemsOf<'a, Part>,
+        PacketForFrameSource<'_, W, Position>,
+        Supplied<W, ClassOfSource, Position>,
+    > for FormalWriteV1Frames<T, P, O, N>
+where
+    O: 'static,
+    N: 'static,
+    T::Side: Side<Own = O> + StateSide<NewTokens = N>,
+    T: Choices<Clock: 'static, Crypto: Random>,
+    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + PartPosition<Part> + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    StreamsOf<T, P>: StreamSet<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        > + 'static,
+    W: PacketWriting,
+    Position: PacketPosition,
+    SummaryOf<W>: InjectSummary<AckSummary<InstantOf<T>>, Slot<P, Ack>>
+        + InjectSummary<ProbePingSummary, Slot<P, ProbePing>>
+        + InjectSummary<RetireConnectionIdSummary, Slot<P, RetireConnectionId>>
+        + InjectSummary<HandshakeDoneSummary, Slot<P, HandshakeDone>>
+        + InjectSummary<CryptoSummary, Slot<P, CryptoFrame>>
+        + InjectSummary<StreamSummary, Slot<P, Stream>>
+        + InjectSummary<ResetStreamSummary, Slot<P, ResetStream>>
+        + InjectSummary<StopSendingSummary, Slot<P, StopSending>>
+        + InjectSummary<MaxDataSummary, Slot<P, MaxData>>
+        + InjectSummary<MaxStreamDataSummary, Slot<P, MaxStreamData>>
+        + InjectSummary<MaxStreamsSummary, Slot<P, MaxStreams>>
+        + InjectSummary<DataBlockedSummary, Slot<P, DataBlocked>>
+        + InjectSummary<StreamDataBlockedSummary, Slot<P, StreamDataBlocked>>
+        + InjectSummary<StreamsBlockedSummary, Slot<P, StreamsBlocked>>
+        + InjectSummary<NewConnectionIdSummary, Slot<P, NewConnectionId>>
+        + InjectSummary<PathResponseSummary, Slot<P, Response>>
+        + InjectSummary<PmtuProbeSummary, Slot<P, PmtuProbe>>
+        + InjectSummary<PathChallengeSummary, Slot<P, Challenge>>
+        + InjectSummary<NewTokenSummary, Slot<P, NewToken>>,
+{
+    fn dispatch_run<I: Pos>(
+        view: View<'_, Self::Needs, I>,
+        item: FrameSourceItemsOf<'a, Part>,
+        packet: PacketForFrameSource<'_, W, Position>,
+    ) -> Supplied<W, ClassOfSource, Position> {
+        WriteV1Frames::<T, P>::dispatch_run::<I>(view, item, packet)
+    }
 }
 
 /// Check that the writer branches match the contributions in driver part order.
@@ -377,6 +476,46 @@ where
     W: PacketWriting,
     Position: PacketPosition,
     Self: DispatchRun<
+            FrameWriters,
+            FrameSourceItemsOf<'item, Part>,
+            PacketForFrameSource<'packet, W, Position>,
+            Supplied<W, ClassOfSource, Position>,
+        >,
+{
+    fn run(
+        loan: &mut V1FrameWriterLoan<'loan, T, P>,
+        item: FrameSourceItemsOf<'item, Part>,
+        packet: PacketForFrameSource<'packet, W, Position>,
+    ) -> Supplied<W, ClassOfSource, Position> {
+        Self::dispatch_run::<V1WriterPosition>(loan.reborrow(), item, packet)
+    }
+}
+
+impl<T, P, O, N> nitori_driver::capability::BranchOwner for FormalWriteV1Frames<T, P, O, N> {
+    type Part = Part;
+}
+
+impl<'loan, 'item, 'packet, T, P, W, Position, O, N>
+    DispatchBranch<
+        V1FrameWriterLoan<'loan, T, P>,
+        FrameSourceItemsOf<'item, Part>,
+        PacketForFrameSource<'packet, W, Position>,
+        Supplied<W, ClassOfSource, Position>,
+    > for FormalWriteV1Frames<T, P, O, N>
+where
+    T: Choices<Clock: 'static>,
+    T::Side: Side<Own = O> + StateSide<NewTokens = N>,
+    O: 'static,
+    N: 'static,
+    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: 'static,
+    StreamsOf<T, P>: 'static,
+    W: PacketWriting,
+    Position: PacketPosition,
+    Self: Contribute<FrameWriters, Needs = <WriteV1Frames<T, P> as Contribute<FrameWriters>>::Needs>
+        + DispatchRun<
             FrameWriters,
             FrameSourceItemsOf<'item, Part>,
             PacketForFrameSource<'packet, W, Position>,

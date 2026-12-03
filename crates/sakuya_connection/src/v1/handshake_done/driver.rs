@@ -46,8 +46,9 @@ impl Numbered for HandshakeDoneSource {
     type Number = <number::HandshakeDoneSource as Numbered>::Number;
 }
 
-impl<T, P, L, Tls, Tk, Rp, Lc> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
-    for ClientOnlyState<Tk, Rp, Lc>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Tls, Tk, Rp, Lc, Layout>
+    Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>> for ClientOnlyState<Tk, Rp, Lc>
 where
     T: Choices<Side = Client<Tls, Tk, Rp, Lc>>,
     Client<Tls, Tk, Rp, Lc>: Side<Start = ClientOnlyStart<Tk, Rp, Lc>>,
@@ -56,7 +57,8 @@ where
     Lc: 'static,
     P: LogicalPathKeys + FindPartStart<Part, T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         start: &mut ConnectionStartOf<T, P>,
@@ -68,7 +70,9 @@ where
     }
 }
 
-impl<T, P, L, Tk, Rp, Lc> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Tk, Rp, Lc, Layout>
+    Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for ClientOnlyState<Tk, Rp, Lc>
 where
     T: Choices,
@@ -77,16 +81,20 @@ where
     Lc: 'static,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for HandshakeDoneSource
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for HandshakeDoneSource
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
@@ -98,11 +106,14 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for HandshakeDoneSource
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for HandshakeDoneSource
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }

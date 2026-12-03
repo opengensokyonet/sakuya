@@ -1,0 +1,55 @@
+//! Seal a link path’s close packet from the declared send batch.
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_declared_send_closing {
+    ([$($t:tt)+], [$($p:tt)+]) => {
+        const _: () = {
+            use ::nitori_driver::{need::EmptyPos, nitori_hetero::list_pat};
+            use $crate::v1::close_packet::seal_driver::{
+                CloseSealFacts, CloseSealState, CloseSealStore, SealClosePhases,
+            };
+
+            type SendChoices = $($t)+;
+            type SendProtocol = $($p)+;
+
+            impl SealClosePhases<SendChoices, SendProtocol> for DeclaredSendPathLoan<'_, SendLoanPosition> {
+                fn close_facts<R>(&mut self, run: impl FnOnce(CloseSealFacts<'_, SendChoices, SendProtocol>) -> R) -> Option<R> {
+                    self.seal_facts(|list_pat![mut links, entries, record, ids, peer, link]| {
+                        let (own, other) = links.split_own();
+                        let (_, list_pat![packet, role]) = own.iter().next()
+                            .expect("the closing link must be present in the close sweep");
+                        let list_pat![entry, facts, amplification] = entries.get(&link)
+                            .expect("the closing link must have the corresponding link entry");
+                        let packets = core::iter::once(*packet)
+                            .chain(other.iter().map(|(_, list_pat![packet, _])| *packet))
+                            .collect();
+                        Some(run(CloseSealFacts {
+                            packet, role, record, link, ids, peer, packets, entry, facts, amplification,
+                        }))
+                    })
+                }
+
+                fn close_keys<R>(&mut self, run: impl FnOnce(View<'_, CloseSealState<SendChoices, SendProtocol>, EmptyPos>) -> R) -> Option<R> {
+                    Some(self.seal_keys(run))
+                }
+
+                fn close_events<R>(&mut self, run: impl FnOnce(&mut ConnectionEventSink<EventsOf<SendChoices, SendProtocol>>) -> R) -> Option<R> {
+                    Some(self.reports(run))
+                }
+
+                fn close_store<R>(&mut self, run: impl FnOnce(View<'_, CloseSealStore<SendChoices>, EmptyPos>) -> R) -> Option<R> {
+                    Some(self.seal_store(run))
+                }
+
+                fn close_destination_changed(&mut self) {
+                    self.destination_connection_ids_changed(|mut firing| firing.fire(()));
+                }
+
+                fn close_packet_changed(&mut self) {
+                    self.close_packet_changed(|mut firing| firing.fire(()));
+                }
+            }
+        };
+    };
+}

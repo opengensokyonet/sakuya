@@ -18,6 +18,12 @@
 
 mod driver;
 
+#[doc(hidden)]
+pub use driver::{
+    __nitori_Build_NewTokenSource, __nitori_Build_NoNewTokens, __nitori_Component_NewTokenSource,
+    __nitori_Component_NoNewTokens,
+};
+
 use crate::v1::state_choices::StateChoices;
 use alloc::collections::VecDeque;
 use core::fmt;

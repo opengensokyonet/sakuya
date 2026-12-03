@@ -5,7 +5,9 @@ use core::marker::PhantomData;
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
     call::{Composition, PartsOf},
-    capability::{BranchOwner, BranchParts, Contribute, DispatchBranch, EachByPart, EachRun},
+    capability::{
+        BranchOwner, BranchParts, Capability, Contribute, DispatchBranch, EachByPart, EachRun,
+    },
     component::PartSequenceOf,
     driver::ShortContribution,
     id::Numbered,
@@ -202,6 +204,76 @@ where
             close,
         }
         .gather(out, P::SendIntents::inject);
+    }
+}
+
+/// The v1 pending-content contribution with the registered side components.
+#[doc(hidden)]
+#[allow(clippy::type_complexity)]
+pub struct GatherDriverContentWithNeeds<T, P, I, Own, Tokens>(
+    PhantomData<fn() -> (T, P, I, Own, Tokens)>,
+);
+
+// Keep the named contribution and the observation capability on the same fields.
+macro_rules! gather_driver_contents {
+    ([$($fields:tt)+]) => {
+        #[nitori_driver::export_needs(export)]
+        impl<T: Choices, P, I, Own: 'static, Tokens: 'static> Contribute<DriverContents>
+            for GatherDriverContentWithNeeds<T, P, I, Own, Tokens>
+        {
+            type Needs = List![$($fields)+];
+        }
+
+        #[nitori_driver::export_needs(export)]
+        impl<T, P, I, Own, Tokens> Capability for GatherDriverContentWithNeeds<T, P, I, Own, Tokens>
+        where
+            T: Choices + 'static,
+            <T as V1Choices>::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
+            Own: 'static,
+            Tokens: 'static,
+            P: SendIntentsOf<SendIntents: Alternative<SendIntents, I>> + 'static,
+            I: 'static,
+        {
+            type Needs = List![$($fields)+];
+            type Object<'a, J: Pos> = impl FnOnce(&mut DriverContent<P::SendIntents>);
+
+            fn assemble<'a, J: Pos>(
+                fields: View<'a, <Self as Capability>::Needs, J>,
+            ) -> Self::Object<'a, J> {
+                move |content| Self::each_run::<J>(fields, content)
+            }
+        }
+    };
+}
+
+gather_driver_contents! { [
+        Ref<PathAckObligationsOf<T>>,
+        Ref<PathReceiveJournals<InstantOf<T>>>,
+        Ref<CryptoSender<CryptoSendBufferOf<T>>>,
+        Ref<Own>,
+        Ref<Tokens>,
+        Ref<ConnectionIdsOf<T>>,
+        Ref<PendingProbePings>,
+        Ref<PendingPathResponse>,
+        Ref<PendingPmtuProbe>,
+        Ref<PathValidationOf<T>>,
+        Ref<ClosePacket>,
+] }
+
+impl<T, P, I, Own, Tokens> EachRun<DriverContents, DriverContent<P::SendIntents>>
+    for GatherDriverContentWithNeeds<T, P, I, Own, Tokens>
+where
+    T: Choices,
+    <T as V1Choices>::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
+    Own: 'static,
+    Tokens: 'static,
+    P: SendIntentsOf<SendIntents: Alternative<SendIntents, I>>,
+{
+    fn each_run<J: Pos>(
+        fields: View<'_, <Self as Contribute<DriverContents>>::Needs, J>,
+        out: &mut DriverContent<P::SendIntents>,
+    ) {
+        GatherDriverContent::<T, P, I>::each_run::<J>(fields, out);
     }
 }
 

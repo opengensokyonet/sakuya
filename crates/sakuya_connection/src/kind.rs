@@ -43,6 +43,7 @@ use sakuya_link::Link;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    kind,
     layer::EstablishedEnd,
     role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
@@ -426,7 +427,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
         OwnKey<LinkIdOf<T>>,
-        Requests<NodeRequest<Connection<T, L>, Connection<T, L>>>
+        Requests<NodeRequest<kind::Connection<T, L>, kind::Connection<T, L>>>
     ];
 
     fn run<P: Pos>(

@@ -6,25 +6,37 @@ use nitori_driver::{
     call::Composition,
     driver::{ScopedNeed, ScopedOperation},
     id::Numbered,
-    need::{Pos, View},
+    need::{
+        Cap, Clock, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View,
+    },
     react::{Reaction, ReactionPoint},
 };
+use nitori_hetero::{List, list_pat, sum::Sum1};
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind,
     send_journals::{SendJournals, SentPacketRecord},
 };
 
 use crate::{
-    clock::{InstantOf, LinkIdOf},
-    feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
-    kind,
+    clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
+    kind::{self, ConnectionPriority},
+    role::LinkPathRole,
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
-        Choices,
+        Choices, Side,
         component_events::ZeroRttRejected,
-        recovery::{feedback_driver::LostPacketContents, timeout_driver::RecoveryPeerLimits},
+        confirmation::HandshakeConfirmation,
+        feedback::{FeedbackSummary, ReturnSurvivingFeedback, SurvivingFeedback},
+        key_phase::KeyPhaseNumbers,
+        recovery::{
+            RttOf, feedback_driver::LostPacketContents, projection::RecoveryRtt,
+            retirement_driver::RemoveRejectedEarlyData, timeout_driver::RecoveryPeerLimits,
+        },
+        spaces::driver::PacketNumbers,
         spaces::send_journals_driver::PathSendJournalsOf,
+        state_choices::StateSide,
     },
 };
 
@@ -189,5 +201,123 @@ where
         }
         let peer = phases.peer_limits();
         phases.remove_recoveries(peer);
+    }
+}
+
+/// Reject early data on each logical path in storage order.
+#[doc(hidden)]
+pub struct RejectEarlyDataOnPaths;
+
+#[nitori_driver::export_needs(export)]
+impl Reaction<ZeroRttRejected> for RejectEarlyDataOnPaths {
+    type Needs = EachChild<HandshakeConfirmation, KeyPhaseNumbers, Fire<RejectPathEarlyData>>;
+
+    fn run<I: Pos>(mut paths: View<'_, Self::Needs, I>, _: ()) {
+        paths.for_each_mut(|_, mut firing| firing.fire(()));
+    }
+}
+
+/// Return rejected early data before clearing the path's recovery state.
+#[doc(hidden)]
+pub struct RejectEarlyPacketRecords<T, P>(PhantomData<fn() -> (T, P)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P> Reaction<RejectPathEarlyData> for RejectEarlyPacketRecords<T, P>
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + PartStarts<T, P> + FeedbackSummariesOf + 'static,
+    FeedbackSummaryOf<T, P>: 'static,
+    RttOf<T, P>: 'static,
+{
+    type Needs = SequentialNeeds<
+        List![
+            List![
+                Mut<ZeroRttRejection>,
+                Mut<PathSendJournalsOf<T, P>>,
+                OwnKey<PathKey<P>>,
+                Under<KeyPhaseNumbers, List![Ref<LinkPathRole<InstantOf<T>>>, OwnKey<LinkIdOf<T>>]>,
+                Clock<<T as ConnectionChoices>::Clock>,
+            ],
+            Fire<EarlyPacketContentsLost<T, P>>,
+            Ref<RecoveryPeerLimits>,
+            EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
+                EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>,
+                    Fire<RemoveRejectedEarlyData>>>,
+        ],
+    >;
+
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
+        let (packets, mut feedback) =
+            steps.next(|list_pat![rejection, journals, path, links, clock]| {
+                take_rejected_early_packets::<T, P>(
+                    rejection,
+                    journals,
+                    &path,
+                    links.iter().map(|(_, list_pat![_, link])| link),
+                    || clock.now(),
+                )
+            });
+        let Some(RejectedEarlyPackets { records, at }) = packets else {
+            return;
+        };
+
+        for record in &records {
+            if !record.content_handed_back {
+                feedback.reborrow().next(|mut firing| {
+                    firing.fire(LostPacketContents {
+                        at,
+                        space: PacketNumberSpaceKind::ApplicationData,
+                        summaries: &record.summaries,
+                    })
+                });
+            }
+        }
+
+        let (peer, recovery) = feedback.skip().next(|peer| *peer);
+        recovery.next(|mut links| {
+            links.for_each_mut(|_, mut recoveries| {
+                recoveries.for_each_mut(|_, mut firing| firing.fire(peer));
+            });
+        });
+    }
+}
+
+/// Return rejected early-data summaries to the surviving v1 frame sources.
+#[doc(hidden)]
+#[allow(clippy::type_complexity)]
+pub struct ReturnEarlyPacketFrames<T, P, Q, Own, Tokens>(
+    PhantomData<fn() -> (T, P, Q, Own, Tokens)>,
+);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, Q, Own, Tokens> Reaction<EarlyPacketContentsLost<T, P>>
+    for ReturnEarlyPacketFrames<T, P, Q, Own, Tokens>
+where
+    T: Choices<Clock: 'static>,
+    P: FeedbackSummariesOf<FeedbackSummaries<InstantOf<T>> = Sum1<FeedbackSummary<InstantOf<T>>>>
+        + 'static,
+    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
+    T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
+    Own: 'static,
+    Tokens: 'static,
+{
+    type Needs = SequentialNeeds<List![Cap<ReturnSurvivingFeedback<T, Q, Own, Tokens>>]>;
+
+    fn run<I: Pos>(
+        mut feedback: View<'_, Self::Needs, I>,
+        LostPacketContents {
+            space, summaries, ..
+        }: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
+    ) {
+        for summary in summaries {
+            match SummaryFeedback::Lost(summary).into_run() {
+                Sum1::V0(summary) => {
+                    feedback
+                        .reborrow()
+                        .next(|mut loan| loan.surviving_feedback(summary, space));
+                }
+                Sum1::Next(tail) => match tail {},
+            }
+        }
     }
 }

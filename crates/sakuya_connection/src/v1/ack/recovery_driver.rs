@@ -2,6 +2,12 @@
 
 use core::{ops::RangeInclusive, time::Duration};
 
+mod declared;
+pub use declared::{
+    __nitori_Capability_SettleAckRecovery, __nitori_Capability_SettleAckSizes, ApplyAckSizes,
+    SettleAckRecovery, SettleAckSizes,
+};
+
 use nitori_driver::need::{EmptyPos, Mut, View};
 use sakuya_recovery_v1::{
     factory::LendCongestion,

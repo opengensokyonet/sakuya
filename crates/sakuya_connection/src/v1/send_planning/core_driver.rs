@@ -19,6 +19,7 @@ use crate::{
     v1::{
         Choices, CloseCauseOf, SendTypes,
         close::CloseReasonRecord,
+        common_choices::V1Choices,
         component_events::{HandshakeConfirmed, SendIntentsChanged},
         confirmation::HandshakeConfirmation,
         keys::{HandshakeKeys, InitialKeys, OneRttKeys},
@@ -284,5 +285,81 @@ where
                 planner.wake();
             }
         }
+    }
+}
+
+/// Start the send strategy with the side's registered early keys.
+#[doc(hidden)]
+#[allow(
+    clippy::type_complexity,
+    reason = "the marker names the components and choices of the declared loan"
+)]
+pub struct StartSendStrategyWithNeeds<T, P, Early>(PhantomData<fn() -> (T, P, Early)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, Early> Reaction<NodeStarted<kind::Connection<T, P>>>
+    for StartSendStrategyWithNeeds<T, P, Early>
+where
+    T: Choices,
+    <T as V1Choices>::Side:
+        StateSide<OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early>,
+    Early: 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes + SendStrategyTypes<CloseCause = CloseCauseOf<T, P>>,
+    SendStrategyOf<T, P>: 'static,
+{
+    #[rustfmt::skip]
+    type Needs = List![
+        Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+        Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
+        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+        Ref<Early>,
+        Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+        Ref<HandshakeConfirmation>,
+        Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+    ];
+
+    fn run<I: Pos>(state: View<'_, Self::Needs, I>, payload: ()) {
+        <StartSendStrategy<T, P> as Reaction<NodeStarted<kind::Connection<T, P>>>>::run::<I>(
+            state, payload,
+        );
+    }
+}
+
+/// Refresh the send strategy using the side's registered early keys.
+#[doc(hidden)]
+#[allow(
+    clippy::type_complexity,
+    reason = "the marker names the components and choices of the declared loan"
+)]
+pub struct RefreshSendStrategyWithNeeds<T, P, E, Early>(PhantomData<fn() -> (T, P, E, Early)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, E, Early> Reaction<E> for RefreshSendStrategyWithNeeds<T, P, E, Early>
+where
+    T: Choices,
+    <T as V1Choices>::Side:
+        StateSide<OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early>,
+    Early: 'static,
+    P: ConnectionErrorsOf + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes + SendStrategyTypes<CloseCause = CloseCauseOf<T, P>>,
+    SendStrategyOf<T, P>: 'static,
+    Planner<T, P>: 'static,
+    E: for<'a> ReactionPoint<Payload<'a> = ()>,
+{
+    #[rustfmt::skip]
+    type Needs = List![
+        Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+        Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
+        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+        Ref<Early>,
+        Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+        Ref<HandshakeConfirmation>,
+        Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+        Under<HandshakeConfirmation, Mut<DriverLinkPathPlannerOf<T, P>>>,
+    ];
+
+    fn run<I: Pos>(state: View<'_, Self::Needs, I>, payload: ()) {
+        <RefreshSendStrategy<T, P, E> as Reaction<E>>::run::<I>(state, payload);
     }
 }

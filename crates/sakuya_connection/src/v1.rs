@@ -68,6 +68,8 @@ pub mod datagram_batch;
 pub mod dispatch;
 mod driver_part;
 #[doc(hidden)]
+pub use driver_part::declarations as driver_declarations;
+#[doc(hidden)]
 pub use driver_part::view::{
     ConnectionRootSlots, EstablishedSlots, LinkEntrySlots, LinkPathSlots, LogicalPathSlots,
     RecoverySlots, operations,

@@ -41,7 +41,9 @@ impl<R> Numbered for SendStrategyPublisher<R> {
 /// Constructs the send strategy and publisher together.
 pub struct BuildSendStrategy<T, P>(PhantomData<fn() -> (T, P)>);
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for BuildSendStrategy<T, P>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for BuildSendStrategy<T, P>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
@@ -49,7 +51,8 @@ where
     SendTypes<T, P>: HostSendStrategyTypes,
     SendStrategyOf<T, P>: 'static,
     PublisherOf<T, P>: 'static,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type Output = List![
         SendStrategyCore<SendStrategyOf<T, P>>,
@@ -70,24 +73,28 @@ where
     }
 }
 
-impl<T, P, L, S> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, S, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for SendStrategyCore<S>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
     S: 'static,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
 
-impl<T, P, L, R> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, R, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for SendStrategyPublisher<R>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
     R: 'static,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }

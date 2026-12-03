@@ -32,8 +32,11 @@ pub use super::{
     congestion_driver::{CongestionNeeds, CongestionPeer, SelectedCongestion},
     driver::{ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt},
     feedback_driver::{
-        EndingLinkPhases, EndingRecords, PacketLossLoans, PacketLossReport, PrepareProbeDatagrams,
-        ProbeDatagramPhases, ReturnEndingLink, ReturnTimedLosses, TimedLossPhases,
+        __nitori_Capability_ReturnLostFramesInPlace, __nitori_Reaction_FillProbeDatagrams,
+        __nitori_Reaction_ReturnEndingLinkPackets, __nitori_Reaction_ReturnTimedPacketLosses,
+        EndingLinkPhases, EndingRecords, FillProbeDatagrams, PacketLossLoans, PacketLossReport,
+        PrepareProbeDatagrams, ProbeDatagramPhases, ReturnEndingLink, ReturnEndingLinkPackets,
+        ReturnLostFramesInPlace, ReturnTimedLosses, ReturnTimedPacketLosses, TimedLossPhases,
     },
     pacing_driver::{
         __nitori_Reaction_RefreshCongestionTimer, CongestionDeadlineChanged, CongestionTimer,
@@ -46,9 +49,11 @@ pub use super::{
         RemoveRejectedRecoveryPackets, RemoveRetiredRecoverySpace, RetireRecoverySpace,
     },
     timeout_driver::{
-        __nitori_Reaction_RefreshTimersFromPeer, Apply, LossExpiry, LossTimeExpired, ProbeExpiry,
-        ProbePlan, ProbeRequested, RecoverAfterLossExpiry, RecoverAfterProbeExpiry,
-        RecoveryPeerLimits, RefreshTimersFromPeer, TimedLosses, TimedPacketsLost, TimeoutPhases,
+        __nitori_Reaction_HandleLossExpiry, __nitori_Reaction_HandleProbeExpiry,
+        __nitori_Reaction_RefreshTimersFromPeer, Apply, HandleLossExpiry, HandleProbeExpiry,
+        LossExpiry, LossTimeExpired, ProbeExpiry, ProbePlan, ProbeRequested,
+        RecoverAfterLossExpiry, RecoverAfterProbeExpiry, RecoveryPeerLimits, RefreshTimersFromPeer,
+        TimedLosses, TimedPacketsLost, TimeoutPhases,
     },
 };
 pub use crate::v1::pto::driver::{

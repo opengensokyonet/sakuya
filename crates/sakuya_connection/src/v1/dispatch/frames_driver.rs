@@ -48,6 +48,14 @@ use crate::{
 
 use super::frame_type_value;
 
+mod declared;
+#[doc(hidden)]
+pub use declared::{
+    __nitori_Capability_ReceiveCryptoFrame, __nitori_Capability_ReceiveValidationFrame,
+    __nitori_Contribute_ReceiveFrames, ReceiveAck, ReceiveCryptoFrame, ReceiveFrames,
+    ReceiveValidationFrame,
+};
+
 type Facts<T, P> = DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>;
 
 /// Short loans selected by the decoded v1 frame.
@@ -147,72 +155,100 @@ where
         frame: FrameRun<Bytes>,
         (packet, closing): (&Facts<T, P>, bool),
     ) -> Result<(), ConnectionErrorOf<P>> {
-        macro_rules! receive_stream {
-            ($frame:ident, $method:ident $(, $level:expr)?) => {{
-                let frame_type = frame_type_value($frame.type_value());
-                let received = needs.streams(|set, publish| {
-                    let received = set.streams_mut().$method::<P::Intent, _>(
-                        publish.publisher_mut(), $($level,)? $frame,
-                    );
-                    (received, publish.take_changed().is_some())
-                });
-                let Some((received, changed)) = received else {
-                    return if closing {
-                        Ok(())
-                    } else {
-                        error::NoEstablishedLayerSnafu { frame_type }
-                            .fail()
-                            .map_err(v1_error::<P, <P as PartPosition<Part>>::Index>)
-                    };
-                };
-                if changed {
-                    needs.send_intents_changed();
-                }
-                received.context(error::StreamSetSnafu { frame_type })
-            }};
-        }
-        let received = match frame {
-            FrameRun::Padding(_) | FrameRun::Ping(_) => Ok(()),
-            FrameRun::Ack(frame) => needs.ack(&frame, packet).context(error::AckSnafu),
-            FrameRun::Crypto(frame) => needs.crypto(frame, packet),
-            FrameRun::HandshakeDone(_) => {
-                needs.handshake_done(packet.at());
-                Ok(())
-            }
-            FrameRun::ConnectionClose(frame) => {
-                needs.peer_close(frame);
-                Ok(())
-            }
-            FrameRun::NewToken(frame) => {
-                needs.new_token(frame);
-                Ok(())
-            }
-            FrameRun::NewConnectionId(frame) => needs
-                .new_id(NewConnectionId::from(&frame))
-                .context(error::NewConnectionIdSnafu),
-            FrameRun::RetireConnectionId(frame) => needs
-                .retire_id(frame.sequence_number().get().get(), packet)
-                .context(error::RetireConnectionIdSnafu),
-            FrameRun::PathChallenge(frame) => {
-                needs.path_challenge(frame, packet);
-                Ok(())
-            }
-            FrameRun::PathResponse(frame) => {
-                needs.path_response(frame, packet);
-                Ok(())
-            }
-            FrameRun::Stream(frame) => receive_stream!(frame, on_stream_frame, packet.level()),
-            FrameRun::ResetStream(frame) => receive_stream!(frame, on_reset_stream),
-            FrameRun::StopSending(frame) => receive_stream!(frame, on_stop_sending),
-            FrameRun::MaxData(frame) => receive_stream!(frame, on_max_data),
-            FrameRun::MaxStreamData(frame) => receive_stream!(frame, on_max_stream_data),
-            FrameRun::MaxStreams(frame) => receive_stream!(frame, on_max_streams),
-            FrameRun::DataBlocked(frame) => receive_stream!(frame, on_data_blocked),
-            FrameRun::StreamDataBlocked(frame) => receive_stream!(frame, on_stream_data_blocked),
-            FrameRun::StreamsBlocked(frame) => receive_stream!(frame, on_streams_blocked),
-        };
-        received.map_err(v1_error::<P, <P as PartPosition<Part>>::Index>)
+        dispatch_frame::<T, P>(&mut needs, frame, packet, closing)
     }
+}
+
+fn dispatch_frame<T, P>(
+    needs: &mut impl V1FramePhases<T, P>,
+    frame: FrameRun<Bytes>,
+    packet: &Facts<T, P>,
+    closing: bool,
+) -> Result<(), ConnectionErrorOf<P>>
+where
+    T: Choices,
+    P: LogicalPathKeys
+        + StreamResetsOf
+        + StreamSetPositions
+        + ConnectionErrorsOf
+        + PartPosition<Part>
+        + 'static,
+    P::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, <P as PartPosition<Part>>::Index>,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    StreamsOf<T, P>: StreamSet<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        > + 'static,
+{
+    macro_rules! receive_stream {
+        ($frame:ident, $method:ident $(, $level:expr)?) => {{
+            let frame_type = frame_type_value($frame.type_value());
+            let received = needs.streams(|set, publish| {
+                let received = set.streams_mut().$method::<P::Intent, _>(
+                    publish.publisher_mut(), $($level,)? $frame,
+                );
+                (received, publish.take_changed().is_some())
+            });
+            let Some((received, changed)) = received else {
+                return if closing {
+                    Ok(())
+                } else {
+                    error::NoEstablishedLayerSnafu { frame_type }
+                        .fail()
+                        .map_err(v1_error::<P, <P as PartPosition<Part>>::Index>)
+                };
+            };
+            if changed {
+                needs.send_intents_changed();
+            }
+            received.context(error::StreamSetSnafu { frame_type })
+        }};
+    }
+    let received = match frame {
+        FrameRun::Padding(_) | FrameRun::Ping(_) => Ok(()),
+        FrameRun::Ack(frame) => needs.ack(&frame, packet).context(error::AckSnafu),
+        FrameRun::Crypto(frame) => needs.crypto(frame, packet),
+        FrameRun::HandshakeDone(_) => {
+            needs.handshake_done(packet.at());
+            Ok(())
+        }
+        FrameRun::ConnectionClose(frame) => {
+            needs.peer_close(frame);
+            Ok(())
+        }
+        FrameRun::NewToken(frame) => {
+            needs.new_token(frame);
+            Ok(())
+        }
+        FrameRun::NewConnectionId(frame) => needs
+            .new_id(NewConnectionId::from(&frame))
+            .context(error::NewConnectionIdSnafu),
+        FrameRun::RetireConnectionId(frame) => needs
+            .retire_id(frame.sequence_number().get().get(), packet)
+            .context(error::RetireConnectionIdSnafu),
+        FrameRun::PathChallenge(frame) => {
+            needs.path_challenge(frame, packet);
+            Ok(())
+        }
+        FrameRun::PathResponse(frame) => {
+            needs.path_response(frame, packet);
+            Ok(())
+        }
+        FrameRun::Stream(frame) => receive_stream!(frame, on_stream_frame, packet.level()),
+        FrameRun::ResetStream(frame) => receive_stream!(frame, on_reset_stream),
+        FrameRun::StopSending(frame) => receive_stream!(frame, on_stop_sending),
+        FrameRun::MaxData(frame) => receive_stream!(frame, on_max_data),
+        FrameRun::MaxStreamData(frame) => receive_stream!(frame, on_max_stream_data),
+        FrameRun::MaxStreams(frame) => receive_stream!(frame, on_max_streams),
+        FrameRun::DataBlocked(frame) => receive_stream!(frame, on_data_blocked),
+        FrameRun::StreamDataBlocked(frame) => receive_stream!(frame, on_stream_data_blocked),
+        FrameRun::StreamsBlocked(frame) => receive_stream!(frame, on_streams_blocked),
+    };
+    received.map_err(v1_error::<P, <P as PartPosition<Part>>::Index>)
 }
 
 /// Binds the decoded v1 alternatives to their independent loans.

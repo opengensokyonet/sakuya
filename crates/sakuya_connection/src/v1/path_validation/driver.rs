@@ -84,20 +84,21 @@ impl ReactionPoint for ValidationTimingChanged {
     type Payload<'a> = Option<Duration>;
 }
 
-type ClockOf<T> = <T as ConnectionChoices>::Clock;
-type Table<T> = TimerTable<ClockOf<T>, ConnectionPriority>;
 type Role<T> = LinkPathRole<InstantOf<T>>;
 enum ValidationNotice<I> {
     Failed { hold_fallback_at: Option<I> },
     ChallengeDue,
 }
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>> for PathValidationOf<T>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
+    for PathValidationOf<T>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         start: &mut kind::LinkPathBuildStartOf<T, P>,
@@ -113,20 +114,23 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>> for PathValidationOf<T>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
+    for PathValidationOf<T>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type Needs = SequentialNeeds<
         List![
             List![
-                Mut<PathValidationOf<T>>, Mut<Table<T>>, WakerOf<PathValidationOf<T>>,
-                Clock<ClockOf<T>>, Ref<LinkPathRole<InstantOf<T>>>,
+                Mut<PathValidationOf<T>>, Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>, WakerOf<PathValidationOf<T>>,
+                Clock<<T as ConnectionChoices>::Clock>, Ref<LinkPathRole<InstantOf<T>>>,
             ],
-            List![Ref<ConnectionMigrationOf<T>>, Ref<RecoveryThresholds>, Clock<ClockOf<T>>],
+            List![Ref<ConnectionMigrationOf<T>>, Ref<RecoveryThresholds>, Clock<<T as ConnectionChoices>::Clock>],
             EachChild<KeyPhaseNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
                 OwnKey<LinkIdOf<T>>, Mut<LinkPathRole<InstantOf<T>>>, Fire<LinkPathRoleChanged>,
             ]>>,
@@ -171,9 +175,9 @@ where
 /// Apply a validation deadline and rearm before publishing its result.
 fn expire_validation<T: Choices<Clock: 'static>>(
     validation: &mut PathValidationOf<T>,
-    table: &mut Table<T>,
+    table: &mut TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>,
     waker: nitori_driver::need::ComponentWaker,
-    clock: &nitori_driver::need::LentClock<ClockOf<T>>,
+    clock: &nitori_driver::need::LentClock<<T as ConnectionChoices>::Clock>,
     role: &Role<T>,
 ) -> Option<ValidationNotice<InstantOf<T>>> {
     if table.get(&waker).is_some() {
@@ -205,7 +209,7 @@ fn expire_validation<T: Choices<Clock: 'static>>(
 
 fn update_timer<T: Choices<Clock: 'static>>(
     validation: &mut PathValidationOf<T>,
-    timers: &mut Table<T>,
+    timers: &mut TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>,
     waker: &nitori_driver::need::ComponentWaker,
 ) {
     validation.armed = validation.deadline();
@@ -319,9 +323,9 @@ fn retime_validation<T: Choices<Clock: 'static>>(
         &ConnectionMigrationOf<T>,
         &RecoveryThresholds,
         &Role<T>,
-        &mut Table<T>,
+        &mut TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>,
         nitori_driver::need::ComponentWaker,
-        &nitori_driver::need::LentClock<ClockOf<T>>,
+        &nitori_driver::need::LentClock<<T as ConnectionChoices>::Clock>,
     ],
     rtts: ValidationRtts,
     max_ack_delay: Option<Duration>,
@@ -363,7 +367,7 @@ where
 fn fallback_target<T: Choices<Clock: 'static>>(
     migration: &ConnectionMigrationOf<T>,
     thresholds: &RecoveryThresholds,
-    clock: &nitori_driver::need::LentClock<ClockOf<T>>,
+    clock: &nitori_driver::need::LentClock<<T as ConnectionChoices>::Clock>,
     when: InstantOf<T>,
 ) -> Option<(LinkIdOf<T>, InstantOf<T>)> {
     let fallback = migration.fallback()?;
@@ -399,12 +403,15 @@ fn hold_validation_fallback<T: Choices, I: Pos>(
     });
 }
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>> for ConnectionMigrationOf<T>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
+    for ConnectionMigrationOf<T>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut (),
@@ -416,13 +423,15 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
     for ConnectionMigrationOf<T>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
 

@@ -2,6 +2,13 @@
 
 use core::marker::PhantomData;
 
+mod declared;
+pub use declared::{
+    __nitori_Capability_ReturnLostFramesInPlace, __nitori_Reaction_FillProbeDatagrams,
+    __nitori_Reaction_ReturnEndingLinkPackets, __nitori_Reaction_ReturnTimedPacketLosses,
+    FillProbeDatagrams, ReturnEndingLinkPackets, ReturnLostFramesInPlace, ReturnTimedPacketLosses,
+};
+
 use nitori_driver::{
     capability::BranchParts,
     component::{ArgsOf, Build, Component, PartList},
@@ -375,12 +382,15 @@ impl ReactionPoint for ProbePingsChanged {
     type Payload<'a> = ();
 }
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>> for PendingProbePings
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
+    for PendingProbePings
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut kind::LinkPathBuildStartOf<T, P>,
@@ -392,12 +402,15 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>> for PendingProbePings
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
+    for PendingProbePings
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
 

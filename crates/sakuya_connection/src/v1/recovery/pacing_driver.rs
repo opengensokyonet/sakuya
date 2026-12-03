@@ -84,44 +84,26 @@ impl ReactionPoint for CongestionDeadlineChanged {
     type Payload<'a> = Option<usize>;
 }
 
-type Ck<T> = <T as ConnectionChoices>::Clock;
-type Table<T> = TimerTable<Ck<T>, ConnectionPriority>;
 type Factory<T, P> = ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>;
 type PartState<T, P> = RecoveryCongestion<CongestionPartOf<T, P>>;
 /// The timer registration and congestion state used to read and arm the next deadline.
 pub type Update<T, P> = ::nitori_driver::nitori_hetero::List![
-    Mut<Table<T>>,
+    Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
     WakerOf<CongestionTimer<InstantOf<T>>>,
     Ref<Factory<T, P>>,
     Ref<PartState<T, P>>,
-    Clock<Ck<T>>,
-];
-type RecoveryAddress<T, P> = KeyAddress<kind::Connection<T, P>, kind::Recovery<T, P>>;
-type StoredLink<T> = LinkClone<<T as ConnectionChoices>::Link>;
-type PathMtu<T, P> = RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>;
-type PacingInputs<T, P> = nitori_hetero::List![
-    Mut<Factory<T, P>>,
-    OwnAddress<RecoveryAddress<T, P>>,
-    Under<HandshakeConfirmation, nitori_hetero::List![
-        OwnAddress<RecoveryAddress<T, P>>,
-        Mut<PartState<T, P>>,
-        Ref<RecoveryRtt<RttOf<T, P>>>,
-        Ref<PathMtu<T, P>>,
-        Mut<CongestionTimer<InstantOf<T>>>,
-        WakerOf<CongestionTimer<InstantOf<T>>>,
-    ]>,
-    At<StoredLink<T>, Ref<StoredLink<T>>>,
-    Mut<Table<T>>,
-    Clock<Ck<T>>,
+    Clock<<T as ConnectionChoices>::Clock>,
 ];
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Recovery<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Recovery<T, P>>
     for CongestionTimer<InstantOf<T>>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut kind::RecoveryBuildStart<T::Link>,
@@ -133,7 +115,8 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Recovery<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Recovery<T, P>>
     for CongestionTimer<InstantOf<T>>
 where
     T: Choices<Clock: 'static>,
@@ -141,12 +124,30 @@ where
     RecoveryFactoryOf<T, P>:
         for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type Needs = SequentialNeeds<
         nitori_hetero::List![
-            nitori_hetero::List![Mut<Table<T>>, WakerOf<Self>],
-            PacingInputs<T, P>,
+            nitori_hetero::List![
+                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+                WakerOf<Self>
+            ],
+            nitori_hetero::List![
+                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
+                OwnAddress<KeyAddress<kind::Connection<T, P>, kind::Recovery<T, P>>>,
+                Under<HandshakeConfirmation, nitori_hetero::List![
+                    OwnAddress<KeyAddress<kind::Connection<T, P>, kind::Recovery<T, P>>>,
+                    Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
+                    Ref<RecoveryRtt<RttOf<T, P>>>,
+                    Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
+                    Mut<CongestionTimer<InstantOf<T>>>,
+                    WakerOf<CongestionTimer<InstantOf<T>>>,
+                ]>,
+                At<LinkClone<<T as ConnectionChoices>::Link>, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
+                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+                Clock<<T as ConnectionChoices>::Clock>,
+            ],
             Fire<CongestionChanged>,
         ],
     >;
@@ -251,7 +252,7 @@ fn update<T, P>(
 impl<I: Copy + 'static> CongestionTimer<I> {
     fn set_deadline<T>(
         &mut self,
-        table: &mut Table<T>,
+        table: &mut TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>,
         waker: nitori_driver::need::ComponentWaker,
         at: Option<I>,
         peer_max_udp_payload: Option<usize>,

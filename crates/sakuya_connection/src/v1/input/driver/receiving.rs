@@ -1,11 +1,24 @@
 //! Receive owned datagrams on a logical path, settling changes between packets.
 
+mod branches;
+mod declared;
+mod migration;
+mod packet;
+mod queue;
+mod recovery;
+pub use recovery::{
+    __nitori_Capability_ReceiveEarlyRetirement, __nitori_Capability_ReceiveRetryRecovery,
+    ReceiveEarlyRetirement, ReceiveRetryRecovery,
+};
+
 use bytes::Bytes;
 
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
-    call::{CallFamily, CallKind, Composition, Declared, LoanHost, LoanNeeds},
+    call::{CallFamily, CallKind, CallView, Composition, Declared, LoanHost, LoanNeeds},
+    capability::Capability,
     driver::{ScopedNeed, ScopedOperation},
+    need::Cap,
 };
 use nitori_hetero::sum::Alternative;
 use nitori_io::SplitTo;
@@ -109,12 +122,14 @@ enum Next {
 pub async fn receive_path<W, T, P, Ie, Ik, D>(host: &mut impl LentAccess<Family = W>)
 where
     W: CallFamily<K = LogicalPath<T, P>>,
-    <W as CallFamily>::Q: ReceivePathPlans<T, P, D>,
-    <W as CallFamily>::C: CallKind<
-            <W as CallFamily>::Q,
-            <W as CallFamily>::K,
-            Needs = ReceivePathNeeds<T, P, <W as CallFamily>::Q, D>,
-        >,
+    <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>,
+    for<'a> CallView<
+        'a,
+        <W as CallFamily>::Q,
+        <W as CallFamily>::K,
+        <W as CallFamily>::C,
+        <W as CallFamily>::KP,
+    >: ReceivePathPhases<T, P>,
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
     Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
@@ -372,6 +387,35 @@ where
     type Needs = ReceivePathNeeds<T, P, Q, D>;
     type Plan = Declared<Q::Plan>;
     type Op = ReceivePath<T, P, Ie, Ik, D>;
+
+    fn start(_: &mut ()) -> Self::Op {
+        ReceivePath::new()
+    }
+}
+
+/// Receive on a logical path using the composition's declared capability.
+#[doc(hidden)]
+#[allow(clippy::type_complexity)]
+pub struct ReceiveLogicalPathWithNeeds<T, P, Ie, Ik, C>(
+    core::marker::PhantomData<fn() -> (T, P, Ie, Ik, C)>,
+);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, Q, Ie: 'static, Ik: 'static, C> CallKind<Q, LogicalPath<T, P>>
+    for ReceiveLogicalPathWithNeeds<T, P, Ie, Ik, C>
+where
+    Q: Composition<Priority = ConnectionPriority>,
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+    P::Kind: Alternative<FrameType, Ik>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
+    C: Capability,
+{
+    type Needs = Cap<C>;
+    type Plan = Declared<Self>;
+    type Op = ReceivePath<T, P, Ie, Ik, C>;
 
     fn start(_: &mut ()) -> Self::Op {
         ReceivePath::new()

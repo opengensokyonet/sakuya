@@ -618,5 +618,8 @@ fn level_index(level: CryptoLevel) -> usize {
 
 mod driver;
 
+#[doc(hidden)]
+pub use driver::{__nitori_Build_CryptoSender, __nitori_Component_CryptoSender};
+
 #[cfg(test)]
 mod tests;

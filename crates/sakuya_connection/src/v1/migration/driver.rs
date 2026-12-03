@@ -79,12 +79,15 @@ impl<Lo, Pe, I> Numbered for LinkPathMigration<Lo, Pe, I> {
     type Number = <number::LinkPathMigration as Numbered>::Number;
 }
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>> for LinkPathMigrationOf<T>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
+    for LinkPathMigrationOf<T>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut kind::LinkPathBuildStartOf<T, P>,
@@ -96,12 +99,15 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>> for LinkPathMigrationOf<T>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
+    for LinkPathMigrationOf<T>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type Needs =
         ::nitori_driver::nitori_hetero::List![Mut<ConnectionMigrationOf<T>>, OwnKey<LinkIdOf<T>>];
@@ -118,6 +124,7 @@ where
 /// account for how long it has held that role.
 pub struct NoteLinkPathStarted<T, P>(PhantomData<fn() -> (T, P)>);
 
+#[nitori_driver::export_needs(export)]
 impl<T: Choices<Clock: 'static>, P: LogicalPathKeys + 'static>
     Reaction<NodeStarted<kind::LinkPath<T, P>>> for NoteLinkPathStarted<T, P>
 {

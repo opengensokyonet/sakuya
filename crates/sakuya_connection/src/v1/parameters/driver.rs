@@ -15,7 +15,7 @@ use sakuya_wire_v1::{
 use crate::{
     clock::ConnectionChoices,
     kind,
-    part::{ConnectionPart, DriverPart},
+    part::DriverPart,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
@@ -81,18 +81,21 @@ where
     type Number = <number::PartResumedParametersPolicy<P> as Numbered>::Number;
 }
 
-impl<O, T, P, L> nitori_driver::component::Build<DriverPart<O, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<O, T, P, L, Layout>
+    nitori_driver::component::Build<DriverPart<O, T, P, Layout>, L, kind::Connection<T, P>>
     for LocalTransportParameters<O>
 where
     T: ConnectionChoices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    O: ConnectionPart<T, P, L> + ParametersPart<TransportParameterSpace> + 'static,
-    O::Args: LocalTransportParametersArgs<O>,
+    O: ParametersPart<TransportParameterSpace> + 'static,
+    DriverPart<O, T, P, Layout>:
+        nitori_driver::component::Part<L, Args: LocalTransportParametersArgs<O>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
-        own: &O::Args,
+        own: &<DriverPart<O, T, P, Layout> as nitori_driver::component::Part<L>>::Args,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
@@ -100,32 +103,35 @@ where
     }
 }
 
-impl<O, T, P, L> Component<DriverPart<O, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<O, T, P, L, Layout> Component<DriverPart<O, T, P, Layout>, L, kind::Connection<T, P>>
     for LocalTransportParameters<O>
 where
     T: ConnectionChoices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    O: ConnectionPart<T, P, L> + ParametersPart<TransportParameterSpace> + 'static,
-    O::Args: LocalTransportParametersArgs<O>,
+    O: ParametersPart<TransportParameterSpace> + 'static,
+    DriverPart<O, T, P, Layout>:
+        nitori_driver::component::Part<L, Args: LocalTransportParametersArgs<O>>,
 {
 }
 
-impl<O, T, P, L> nitori_driver::component::Build<DriverPart<O, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<O, T, P, L, Layout> nitori_driver::component::Build<DriverPart<O, T, P, Layout>, L, kind::Connection<T, P>>
     for PartResumedParametersPolicy<
         O,
-        <O::Args as LocalTransportParametersArgs<O>>::ResumedParametersPolicy,
+        <<DriverPart<O, T, P, Layout> as nitori_driver::component::Part<L>>::Args as LocalTransportParametersArgs<O>>::ResumedParametersPolicy,
     >
 where
     T: ConnectionChoices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    O: ConnectionPart<T, P, L> + ParametersPart<TransportParameterSpace> + 'static,
-    O::Args: LocalTransportParametersArgs<O>,
+    O: ParametersPart<TransportParameterSpace> + 'static,
+    DriverPart<O, T, P, Layout>: nitori_driver::component::Part<L, Args: LocalTransportParametersArgs<O>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
-        own: &O::Args,
+        own: &<DriverPart<O, T, P, Layout> as nitori_driver::component::Part<L>>::Args,
         _: &ArgsOf<L>,
         _: View<'_, Self::BuildNeeds, I>,
     ) -> Self {
@@ -133,17 +139,18 @@ where
     }
 }
 
-impl<O, T, P, L> Component<DriverPart<O, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<O, T, P, L, Layout> Component<DriverPart<O, T, P, Layout>, L, kind::Connection<T, P>>
     for PartResumedParametersPolicy<
         O,
-        <O::Args as LocalTransportParametersArgs<O>>::ResumedParametersPolicy,
+        <<DriverPart<O, T, P, Layout> as nitori_driver::component::Part<L>>::Args as LocalTransportParametersArgs<O>>::ResumedParametersPolicy,
     >
 where
     T: ConnectionChoices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    O: ConnectionPart<T, P, L> + ParametersPart<TransportParameterSpace> + 'static,
-    O::Args: LocalTransportParametersArgs<O>,
+    O: ParametersPart<TransportParameterSpace> + 'static,
+    DriverPart<O, T, P, Layout>: nitori_driver::component::Part<L, Args: LocalTransportParametersArgs<O>>,
 {
 }
 
@@ -151,14 +158,17 @@ impl<S> Numbered for PeerTransportParameters<S> {
     type Number = <number::PeerTransportParameters as Numbered>::Number;
 }
 
-impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for PeerTransportParameters<TransportParameterSlots<P>>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + ParametersOf<TransportParameterSpace> + 'static,
     TransportParameterSlots<P>: 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
@@ -170,13 +180,15 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for PeerTransportParameters<TransportParameterSlots<P>>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + ParametersOf<TransportParameterSpace> + 'static,
     TransportParameterSlots<P>: 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }

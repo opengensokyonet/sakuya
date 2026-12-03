@@ -17,6 +17,7 @@ use crate::{
         keys::{HandshakeKeys, InitialKeys},
         recovery::{CongestionPartOf, OthersOf, RecoveryFactoryOf},
         spaces::driver::live_spaces,
+        state_choices::StateMakerChoices,
     },
 };
 
@@ -45,18 +46,21 @@ where
     type Number = <number::RecoveryLossDetection as Numbered>::Number;
 }
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Recovery<T, P>> for RecoveryLossDetection<T, P>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Recovery<T, P>>
+    for RecoveryLossDetection<T, P>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
-        Ref<InitialKeys<T::Crypto>>,
-        Ref<HandshakeKeys<T::Crypto>>
+        Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
+        Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>
     ];
 
     fn build<I: Pos>(
@@ -75,13 +79,15 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Recovery<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Recovery<T, P>>
     for RecoveryLossDetection<T, P>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {

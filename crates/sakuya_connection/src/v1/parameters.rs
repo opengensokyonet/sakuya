@@ -10,6 +10,13 @@
 //! 0-RTT relies on.
 
 mod driver;
+
+#[doc(hidden)]
+pub use driver::{
+    __nitori_Build_LocalTransportParameters, __nitori_Build_PartResumedParametersPolicy,
+    __nitori_Build_PeerTransportParameters, __nitori_Component_LocalTransportParameters,
+    __nitori_Component_PartResumedParametersPolicy, __nitori_Component_PeerTransportParameters,
+};
 mod local_driver;
 mod parts;
 mod resume_driver;

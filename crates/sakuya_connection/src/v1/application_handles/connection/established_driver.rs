@@ -20,12 +20,15 @@ use super::ConnectionHandleStateOf;
 #[derive(nitori_driver::id::Numbered)]
 pub struct EstablishedLifecycle;
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Established<T, P>> for EstablishedLifecycle
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Established<T, P>>
+    for EstablishedLifecycle
 where
     T: Choices,
     P: LogicalPathKeys + ConnectionErrorsOf + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![Mut<ConnectionHandleStateOf<T, P>>];
 
@@ -40,12 +43,15 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Established<T, P>> for EstablishedLifecycle
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Established<T, P>>
+    for EstablishedLifecycle
 where
     T: Choices,
     P: LogicalPathKeys + ConnectionErrorsOf + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<ConnectionHandleStateOf<T, P>>,

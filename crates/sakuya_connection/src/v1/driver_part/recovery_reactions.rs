@@ -292,3 +292,35 @@ macro_rules! __v1_bind_recovery_feedback {
         }
     };
 }
+
+/// Check the notifications that run while a retained packet record is lent.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_check_in_place_loss_feedback {
+    ($q:ty, $choices:ty, $parts:ty) => {
+        const _: fn() = || {
+            use ::nitori_driver::{driver::check_reactions, nitori_hetero::List};
+            use $crate::{
+                kind::{Connection, LogicalPath},
+                v1::{
+                    component_events::{AckPendingChanged, SendIntentsChanged},
+                    confirmation::HandshakeConfirmation,
+                    operations::WakeLinkPlanners,
+                    driver_declarations::PacketNumbers,
+                },
+            };
+            check_reactions::<
+                $q,
+                LogicalPath<$choices, $parts>,
+                AckPendingChanged,
+                List![WakeLinkPlanners<$choices, $parts, AckPendingChanged, PacketNumbers>],
+            >();
+            check_reactions::<
+                $q,
+                Connection<$choices, $parts>,
+                SendIntentsChanged,
+                List![WakeLinkPlanners<$choices, $parts, SendIntentsChanged, HandshakeConfirmation>],
+            >();
+        };
+    };
+}

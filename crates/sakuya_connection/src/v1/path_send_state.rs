@@ -43,12 +43,14 @@ macro_rules! passive_link_path_state {
             type Number = <number::$state as Numbered>::Number;
         }
 
-        impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>> for $state
+        #[nitori_driver::export_needs(export)]
+        impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
+            for $state
         where
             T: Choices,
             P: LogicalPathKeys + 'static,
             L: PartList<L>,
-            DriverPart<Part, T, P>:
+            DriverPart<Part, T, P, Layout>:
                 nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
         {
             fn build<I: Pos>(
@@ -61,12 +63,14 @@ macro_rules! passive_link_path_state {
             }
         }
 
-        impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>> for $state
+        #[nitori_driver::export_needs(export)]
+        impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
+            for $state
         where
             T: Choices,
             P: LogicalPathKeys + 'static,
             L: PartList<L>,
-            DriverPart<Part, T, P>:
+            DriverPart<Part, T, P, Layout>:
                 nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
         {
         }

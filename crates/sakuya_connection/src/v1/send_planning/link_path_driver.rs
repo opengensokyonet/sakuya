@@ -9,7 +9,10 @@ use nitori_driver::{
     capability::EachByPart,
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{AtTarget, ExactlyOne, Fire, Mut, OwnKey, Pos, Ref, SequentialNeeds, View},
+    need::{
+        AtTarget, Cap, EachChild, ExactlyOne, Fire, Mut, OwnKey, Pos, Ref, SequentialNeeds, View,
+    },
+    nitori_hetero::{List, list_pat},
     react::{Reaction, ReactionPoint},
 };
 
@@ -19,13 +22,19 @@ use crate::{
     part::DriverPart,
     role::{LinkPathRole, LinkPathRoleChanged},
     send_strategy::{
-        DatagramLimits, LinkPathSendPlanner, Observe, PacketOverheads, PlannedDatagram,
-        SendStrategy, SendStrategyTypes,
+        DatagramLimits, DriverContent, LinkPathSendPlanner, Observe, PacketOverheads,
+        PlannedDatagram, SendIntentsOf, SendStrategy, SendStrategyTypes,
     },
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::{
         Choices, DriverConnectionArgs, Part,
-        send::{SendTypes, pending_driver::DriverContentPlans},
+        component_events::CryptoOutputChanged,
+        confirmation::HandshakeConfirmation,
+        key_phase::KeyPhaseNumbers,
+        send::{
+            SendIntents, SendTypes,
+            pending_driver::{DriverContentPlans, GatherDriverContentWithNeeds},
+        },
         spaces::driver::PacketNumbers,
     },
 };
@@ -93,12 +102,23 @@ where
     <SendTypes<T, P> as SendStrategyTypes>::FrameSourceId: PartialEq,
     Q: DriverContentPlans<Intents<T, P>>,
 {
+    update_contents::<T, P>(planner, |content| Q::Branches::each(&mut contents, content));
+}
+
+fn update_contents<T, P>(
+    planner: &mut DriverLinkPathPlannerOf<T, P>,
+    gather: impl FnOnce(&mut DriverContent<Intents<T, P>>),
+) where
+    T: Choices,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    <SendTypes<T, P> as SendStrategyTypes>::FrameSourceId: PartialEq,
+{
     let Some(planner) = planner.0.as_mut() else {
         return;
     };
     let mut content = core::mem::take(&mut planner.driver);
     content.clear();
-    Q::Branches::each(&mut contents, &mut content);
+    gather(&mut content);
     let (role, limits, overheads) = (planner.role, planner.limits, planner.overheads);
     planner.observe_contents::<SendTypes<T, P>>(content, role, limits.as_ref(), overheads.as_ref());
 }
@@ -123,6 +143,50 @@ where
     type Needs = ComponentInputs<Q, Self>;
     fn run<I: Pos>(mut paths: View<'_, Self::Needs, I>, _: ()) {
         paths.for_each_planner(observe_contents::<T, P, Q>);
+    }
+}
+
+/// Observe ready CRYPTO and the other pending contents of each link path in order.
+#[doc(hidden)]
+#[allow(clippy::type_complexity)]
+pub struct ObserveDescendantContentsWithNeeds<T, P, Index, Own, Tokens>(
+    PhantomData<fn() -> (T, P, Index, Own, Tokens)>,
+);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, Index, Own, Tokens> Reaction<CryptoOutputChanged>
+    for ObserveDescendantContentsWithNeeds<T, P, Index, Own, Tokens>
+where
+    T: Choices + 'static,
+    <T as V1Choices>::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
+    P: SendIntentsOf<SendIntents: sakuya_wire::parts::Alternative<SendIntents, Index>> + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes + SendStrategyTypes<SendIntents = P::SendIntents>,
+    <SendTypes<T, P> as SendStrategyTypes>::FrameSourceId: PartialEq,
+    DriverLinkPathPlannerOf<T, P>: 'static,
+    Intents<T, P>: 'static,
+    Index: 'static,
+    Own: 'static,
+    Tokens: 'static,
+{
+    type Needs = EachChild<
+        HandshakeConfirmation,
+        KeyPhaseNumbers,
+        EachChild<
+            KeyPhaseNumbers,
+            LinkPathRole<InstantOf<T>>,
+            List![
+                Mut<DriverLinkPathPlannerOf<T, P>>,
+                Cap<GatherDriverContentWithNeeds<T, P, Index, Own, Tokens>>,
+            ],
+        >,
+    >;
+
+    fn run<I: Pos>(mut paths: View<'_, Self::Needs, I>, _: ()) {
+        paths.for_each_mut(|_, mut links| {
+            links.for_each_mut(|_, list_pat![planner, gather]| {
+                update_contents::<T, P>(planner, gather);
+            });
+        });
     }
 }
 
@@ -217,7 +281,8 @@ where
     type Payload<'a> = &'a [Intents<T, P>];
 }
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
     for DriverLinkPathPlannerOf<T, P>
 where
     T: Choices,
@@ -228,7 +293,8 @@ where
     SendStrategyOf<T, P>: 'static,
     LinkPathSendPlannerOf<T, P>: 'static,
     Intents<T, P>: 'static,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type BuildNeeds = ::nitori_driver::nitori_hetero::List![
         Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
@@ -251,7 +317,8 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LinkPath<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LinkPath<T, P>>
     for DriverLinkPathPlannerOf<T, P>
 where
     T: Choices,
@@ -261,7 +328,8 @@ where
     SendStrategyOf<T, P>: 'static,
     LinkPathSendPlannerOf<T, P>: 'static,
     Intents<T, P>: 'static,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type Needs = SequentialNeeds<
         nitori_hetero::List![

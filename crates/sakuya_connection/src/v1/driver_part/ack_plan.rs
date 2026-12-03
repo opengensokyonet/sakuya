@@ -239,21 +239,28 @@ macro_rules! __v1_bind_ack_operations {
                 }
             }
 
-            fn with_delivered<R>(
+            fn report_delivered(
                 &mut self,
-                report: impl for<'a> FnOnce(::nitori_driver::need::View<
-                    'a, $crate::v1::ack::driver::AckFeedback<$choices, $parts, $q>,
-                    ::nitori_driver::need::EmptyPos,
-                >) -> R,
-            ) -> R {
-                use ::nitori_driver::call::BindLoan;
-                let at = self.at();
-                // ACK handling holds the logical path throughout this batch.
+                packets: Vec<$crate::v1::ack::driver::DeliveredPacket<$choices, $parts>>,
+                at: $crate::clock::InstantOf<$choices>,
+                space: ::sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind,
+            ) {
+                use ::nitori_driver::{call::BindLoan, need::EmptyPos};
+                use $crate::{feedback::{FrameFeedback, SummaryFeedback}, v1::recovery::FeedbackPlans};
+                let address = self.at();
                 <$delivery as BindLoan<
                     $q, $crate::kind::LogicalPath<$choices, $parts>,
                     $crate::v1::ack::driver::AckFeedback<$choices, $parts, $q>,
-                >>::bind(self.root.reborrow(), &at, self.context, report)
-                    .expect("the resolved ACK path lends its frame feedback")
+                >>::bind(self.root.reborrow(), &address, self.context, |mut feedback| {
+                    for record in packets {
+                        for summary in record.summaries {
+                            <$q as FeedbackPlans<FrameFeedback, $choices, $parts>>::dispatch::<EmptyPos>(
+                                &mut feedback, SummaryFeedback::Delivered(summary).into_run(), (at, space),
+                            );
+                        }
+                    }
+                })
+                .expect("the resolved ACK path lends its frame feedback");
             }
 
             fn settle_lost_sizes(

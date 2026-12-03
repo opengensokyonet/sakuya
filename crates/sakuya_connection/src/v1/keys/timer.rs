@@ -74,20 +74,26 @@ impl<I: Copy + 'static> ReactionPoint for PreviousKeyDiscarded<I> {
     type Payload<'a> = DiscardedPreviousKey<I>;
 }
 
-type ClockOf<T> = <T as ConnectionChoices>::Clock;
-type Table<T> = TimerTable<ClockOf<T>, ConnectionPriority>;
 type Keys<T> = OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>;
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for Keys<T>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for Keys<T>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type Needs = SequentialNeeds<
         ::nitori_hetero::List![
-            ::nitori_hetero::List![Mut<Self>, Mut<Table<T>>, WakerOf<Self>, Clock<ClockOf<T>>],
+            ::nitori_hetero::List![
+                Mut<Self>,
+                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+                WakerOf<Self>,
+                Clock<<T as ConnectionChoices>::Clock>
+            ],
             Fire<PreviousKeyDiscarded<InstantOf<T>>>,
         ],
     >;

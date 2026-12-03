@@ -8,14 +8,15 @@ use nitori_driver::{
     component::{ArgsOf, Component, PartList},
     driver::{ScopedNeed, ScopedOperation},
     id::Numbered,
-    need::{Pos, View},
+    need::{Clock, Fire, Mut, Pos, SequentialNeeds, View},
+    nitori_hetero::{List, list_pat},
     react::{Reaction, ReactionPoint},
 };
 use sakuya_packet_protection_v1::backend::CryptoBackend;
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
 
 use crate::{
-    clock::InstantOf,
+    clock::{ConnectionChoices, InstantOf},
     error::ConnectionErrorsOf,
     kind,
     part::DriverPart,
@@ -25,13 +26,13 @@ use crate::{
         Choices, DriverConnectionArgs, EventsOf, Part,
         aead_usage::AeadUsage,
         component_events::{
-            HandshakeConfirmed, KeysDiscarded, KeysInstalled,
+            CryptoOutputChanged, HandshakeConfirmed, KeysDiscarded, KeysInstalled,
             level::{Handshake, Initial, OneRtt, ZeroRtt},
         },
         crypto::send::CryptoSender,
         events::{ConnectionEventSink, ConnectionEvents, KeyChange},
         key_phase::KeyPhaseNumbers,
-        state_choices::CryptoSendBufferOf,
+        state_choices::{CryptoSendBufferOf, StateMakerChoices},
     },
 };
 
@@ -216,6 +217,43 @@ where
     }
 }
 
+/// Discard Handshake keys and remaining CRYPTO, then notify their observers.
+#[doc(hidden)]
+pub struct DiscardHandshakeWithNeeds<T, P>(PhantomData<fn() -> (T, P)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P> Reaction<HandshakeConfirmed> for DiscardHandshakeWithNeeds<T, P>
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + ConnectionErrorsOf + PartStarts<T, P> + 'static,
+{
+    type Needs = SequentialNeeds<
+        List![
+            List![
+                Mut<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+                Mut<CryptoSender<CryptoSendBufferOf<T>>>,
+                Mut<ConnectionEventSink<EventsOf<T, P>>>,
+                Clock<<T as ConnectionChoices>::Clock>,
+            ],
+            Fire<KeysDiscarded<Handshake>>,
+            Fire<CryptoOutputChanged>,
+        ],
+    >;
+
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
+        let (discarded, keys) = steps.next(|list_pat![keys, sender, events, clock]| {
+            discard_handshake_fields::<T, P>(keys, sender, events, || clock.now())
+        });
+        let Some(output_changed) = discarded else {
+            return;
+        };
+        let (_, output) = keys.next(|mut firing| firing.fire(()));
+        if output_changed {
+            output.next(|mut firing| firing.fire(()));
+        }
+    }
+}
+
 /// Binds the stages of the Handshake key discard reaction.
 #[doc(hidden)]
 #[macro_export]
@@ -274,13 +312,16 @@ fn report_discarded<I: Copy, E: ConnectionEvents<I>>(
     }
 }
 
-impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for HandshakeKeys<T::Crypto>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
@@ -292,23 +333,28 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for HandshakeKeys<T::Crypto>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
 
-impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for OneRttKeys<T::Crypto, InstantOf<T>>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
@@ -320,13 +366,16 @@ where
     }
 }
 
-impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for PacketProtectionBackend<T::Crypto>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
@@ -338,23 +387,28 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for PacketProtectionBackend<T::Crypto>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
 
-impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for AeadUsage
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
@@ -366,22 +420,28 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for AeadUsage
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for AeadUsage
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
 
-impl<T, P, L> nitori_driver::component::Build<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout>
+    nitori_driver::component::Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
     for KeyPhaseNumbers
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut (),
@@ -393,11 +453,14 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>> for KeyPhaseNumbers
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
+    for KeyPhaseNumbers
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }

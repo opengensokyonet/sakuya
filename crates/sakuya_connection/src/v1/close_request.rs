@@ -32,6 +32,12 @@ use crate::v1::common_choices::CommonSide;
 use crate::v1::common_choices::V1Choices;
 mod driver;
 
+#[doc(hidden)]
+pub use driver::{
+    __nitori_Build_CloseRequestCell, __nitori_Build_DatagramAcceptance,
+    __nitori_Component_CloseRequestCell, __nitori_Component_DatagramAcceptance,
+};
+
 use alloc::sync::Arc;
 use core::{
     fmt,

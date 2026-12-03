@@ -276,6 +276,12 @@ pub use outcome::report_receive_drop;
 pub use outcome::{ReceiveOutcomePhases, ReceiveProgress, finish_receive};
 
 mod receiving;
+#[doc(hidden)]
+pub use receiving::{
+    __nitori_CallKind_ReceiveLogicalPathWithNeeds, __nitori_Capability_ReceiveEarlyRetirement,
+    __nitori_Capability_ReceiveRetryRecovery, ReceiveEarlyRetirement, ReceiveLogicalPathWithNeeds,
+    ReceiveRetryRecovery,
+};
 pub use receiving::{ReceiveLogicalPath, validate_received_link};
 #[cfg(feature = "test-util")]
 pub use receiving::{

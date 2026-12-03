@@ -38,13 +38,16 @@ impl ReactionPoint for CloseReasonWritten {
     type Payload<'a> = ();
 }
 
-impl<T, P, L, C> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for CloseReasonRecord<C>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, C, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for CloseReasonRecord<C>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
     C: 'static,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
@@ -56,13 +59,15 @@ where
     }
 }
 
-impl<T, P, L, C> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, C, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for CloseReasonRecord<C>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
     C: 'static,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }

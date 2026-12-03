@@ -1,5 +1,8 @@
 //! The recovery layer's probe timeout in the connection driver.
 
+use crate::clock::ConnectionChoices;
+use nitori_driver::need::{Fire, SequentialNeeds};
+
 use core::{marker::PhantomData, time::Duration};
 
 use nitori_driver::{
@@ -44,7 +47,6 @@ use crate::{
 
 use super::{ProbeTimeout, in_flight_spaces};
 
-type Timers<C> = TimerTable<C, ConnectionPriority>;
 struct ProbeRearm<I> {
     now: I,
     peer: RecoveryPeerLimits,
@@ -104,12 +106,15 @@ impl<I: Copy + 'static> ReactionPoint for ProbeTimeoutExpired<I> {
     type Payload<'a> = ProbeExpiry<I>;
 }
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Recovery<T, P>> for ProbeTimeout<InstantOf<T>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Recovery<T, P>>
+    for ProbeTimeout<InstantOf<T>>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut kind::RecoveryBuildStart<T::Link>,
@@ -179,16 +184,182 @@ where
     }
 }
 
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Q, Own, Tokens, EarlyKeys, H, R, S, Ack>
+    Component<
+        DriverPart<
+            Part,
+            T,
+            P,
+            crate::v1::driver_declarations::FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack>,
+        >,
+        L,
+        kind::Recovery<T, P>,
+    > for ProbeTimeout<InstantOf<T>>
+where
+    Q: 'static,
+    Own: 'static,
+    Tokens: 'static,
+    EarlyKeys: 'static,
+    H: 'static,
+    R: 'static,
+    S: 'static,
+    Ack: 'static,
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + 'static,
+    L: PartList<L>,
+    DriverPart<
+        Part,
+        T,
+        P,
+        crate::v1::driver_declarations::FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack>,
+    >: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    type Needs = SequentialNeeds<
+        ::nitori_hetero::List![
+            ::nitori_hetero::List![
+                Mut<Self>,
+                ::nitori_hetero::List![
+                    Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+                    WakerOf<Self>,
+                    Clock<<T as ConnectionChoices>::Clock>
+                ],
+                ::nitori_hetero::List![
+                    Clock<<T as ConnectionChoices>::Clock>,
+                    Ref<RecoveryLossDetection<T, P>>,
+                    Ref<RecoveryRtt<RttOf<T, P>>>,
+                    Ref<RecoveryThresholds>,
+                    Ref<HandshakeConfirmation>,
+                    Ref<PacketNumbers>,
+                    Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+                    Ref<LinkPathRole<InstantOf<T>>>,
+                    At<
+                        LinkClone<<T as ConnectionChoices>::Link>,
+                        ::nitori_hetero::List![Ref<AntiAmplification>, Ref<LinkFacts>],
+                    >,
+                ],
+            ],
+            Fire<ProbeTimeoutExpired<InstantOf<T>>>,
+        ],
+    >;
+    fn wake<I: Pos>(mut steps: View<'_, Self::Needs, I>) {
+        use nitori_hetero::{list, list_pat};
+        let (rearm, next) = steps.reborrow().next(
+            |list_pat![
+                timeout,
+                timer,
+                list_pat![
+                    c,
+                    detection,
+                    rtt,
+                    thresholds,
+                    confirmation,
+                    pn,
+                    hs,
+                    role,
+                    list_pat![credit, facts]
+                ]
+            ]| {
+                let inputs = list![
+                    c,
+                    detection,
+                    rtt,
+                    thresholds,
+                    confirmation,
+                    pn,
+                    hs,
+                    role,
+                    credit,
+                    facts
+                ];
+                let armed = timeout.armed?;
+                let list_pat![timers, waker, clock] = timer;
+                if timers.get(&waker).is_some() {
+                    // A stale wake for a timer that has already been rearmed.
+                    return None;
+                }
+                // A timer can end before the clock's reading reaches its instant.
+                let now = clock.now().max(armed.at);
+                let delay = armed.peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY);
+                let expired = deadline::<T, P>(timeout, inputs, now, delay)
+                    .filter(|due| due.at <= now)
+                    .map(|mut expiry| {
+                        timeout.expired(now);
+                        expiry.at = now;
+                        expiry.backoff = timeout.backoff();
+                        ProbeExpiry {
+                            expiry,
+                            peer: armed.peer,
+                        }
+                    });
+                Some(ProbeRearm {
+                    now,
+                    peer: armed.peer,
+                    expired,
+                })
+            },
+        );
+        let Some(rearm) = rearm else {
+            return;
+        };
+        if let Some(expiry) = rearm.expired {
+            next.next(|mut firing| firing.fire(expiry));
+        } else {
+            drop(next);
+        }
+        steps.next(
+            |list_pat![
+                timeout,
+                timer,
+                list_pat![
+                    c,
+                    detection,
+                    rtt,
+                    thresholds,
+                    confirmation,
+                    pn,
+                    hs,
+                    role,
+                    list_pat![credit, facts]
+                ]
+            ]| {
+                let inputs = list![
+                    c,
+                    detection,
+                    rtt,
+                    thresholds,
+                    confirmation,
+                    pn,
+                    hs,
+                    role,
+                    credit,
+                    facts
+                ];
+                rearm_probe::<T, P>(list![timeout, timer, inputs], rearm.now, rearm.peer);
+            },
+        );
+    }
+    fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+        use nitori_hetero::list_pat;
+        steps.next(|list_pat![_, list_pat![table, waker, _], _]| table.clear(&waker));
+    }
+}
+
 /// The configured thresholds of all the connection's recoveries.
 #[derive(Numbered)]
 pub struct RecoveryThresholds(pub LossThresholds);
 
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for RecoveryThresholds
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for RecoveryThresholds
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
@@ -200,12 +371,15 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for RecoveryThresholds
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for RecoveryThresholds
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
 
@@ -231,7 +405,7 @@ type ProbeRefreshTypes<T, P, Q, K> = fn() -> (T, P, Q, K);
 
 /// The connection timer table, this recovery's timer waker, and the driver clock.
 pub type TimerNeeds<T> = ::nitori_driver::nitori_hetero::List![
-    Mut<Timers<<T as crate::clock::ConnectionChoices>::Clock>>,
+    Mut<TimerTable<<T as crate::clock::ConnectionChoices>::Clock, ConnectionPriority>>,
     WakerOf<ProbeTimeout<InstantOf<T>>>,
     Clock<<T as crate::clock::ConnectionChoices>::Clock>,
 ];
@@ -270,18 +444,62 @@ where
     }
 }
 
-#[nitori_driver::export_needs(export)]
-impl<T, P, Q, K> Reaction<ProbeTimeoutInputsChanged> for RefreshProbeTimeout<T, P, Q, K>
-where
-    T: Choices<Clock: 'static, Link = K>,
-    P: LogicalPathKeys + 'static,
-    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
-    K: Link + 'static,
-    RecoveryFactoryOf<T, P>:
-        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
-{
-    #[rustfmt::skip]
-    type Needs = ::nitori_driver::nitori_hetero::List![
+/// Arm a declared recovery's probe timeout with the credit of its link entry.
+#[doc(hidden)]
+pub struct StartProbeTimeoutWithNeeds<T, P, Q, K>(PhantomData<ProbeRefreshTypes<T, P, Q, K>>);
+
+// Keep the refresh and start reaction inputs equal. The macro passes the
+// literal fields to export_needs so the composition can bind the relocated loan.
+macro_rules! probe_refresh_needs {
+    ([$($field:tt)+]) => {
+        type ProbeRefreshNeeds<T, P, Q, K> = ::nitori_driver::nitori_hetero::List![$($field)+];
+
+        #[nitori_driver::export_needs(export)]
+        impl<T, P, Q, K> Reaction<ProbeTimeoutInputsChanged> for RefreshProbeTimeout<T, P, Q, K>
+        where
+            T: Choices<Clock: 'static, Link = K>,
+            P: LogicalPathKeys + 'static,
+            Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
+            K: Link + 'static,
+            RecoveryFactoryOf<T, P>: LendCongestion<
+                InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>,
+            >,
+        {
+            type Needs = ::nitori_driver::nitori_hetero::List![$($field)+];
+
+            fn run<I: Pos>(view: View<'_, Self::Needs, I>, peer: RecoveryPeerLimits) {
+                refresh_with_entry::<T, P, Q, K, I>(view, peer);
+            }
+        }
+
+        #[nitori_driver::export_needs(export)]
+        impl<T, P, Q, K> Reaction<NodeStarted<kind::Recovery<T, P>>>
+            for StartProbeTimeoutWithNeeds<T, P, Q, K>
+        where
+            T: Choices<Clock: 'static, Link = K>,
+            P: LogicalPathKeys + 'static,
+            Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
+            K: Link + 'static,
+            RecoveryFactoryOf<T, P>: LendCongestion<
+                InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>,
+            >,
+        {
+            type Needs = ::nitori_driver::nitori_hetero::List![
+                ::nitori_driver::nitori_hetero::List![$($field)+],
+                Ref<RecoveryPeerLimits>,
+            ];
+
+            fn run<I: Pos>(
+                ::nitori_driver::nitori_hetero::list_pat![view, peer]: View<'_, Self::Needs, I>,
+                _: (),
+            ) {
+                refresh_with_entry::<T, P, Q, K, I::Head>(view, *peer);
+            }
+        }
+    };
+}
+
+probe_refresh_needs! { [
         Mut<ProbeTimeout<InstantOf<T>>>,
         ::nitori_driver::nitori_hetero::List![
             Mut<
@@ -307,14 +525,40 @@ where
                 ::nitori_driver::nitori_hetero::List![Ref<AntiAmplification>, Ref<LinkFacts>],
             >,
         ],
-    ];
+] }
 
-    fn run<I: Pos>(view: View<'_, Self::Needs, I>, peer: RecoveryPeerLimits) {
-        use nitori_hetero::{list, list_pat};
-        let list_pat![
+fn refresh_with_entry<T, P, Q, K, I: Pos>(
+    view: View<'_, ProbeRefreshNeeds<T, P, Q, K>, I>,
+    peer: RecoveryPeerLimits,
+) where
+    T: Choices<Clock: 'static, Link = K>,
+    P: LogicalPathKeys + 'static,
+    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
+    K: Link + 'static,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    use nitori_hetero::{list, list_pat};
+    let list_pat![
+        timeout,
+        timer,
+        list_pat![
+            clock,
+            detection,
+            rtt,
+            thresholds,
+            confirmation,
+            numbers,
+            keys,
+            role,
+            list_pat![credit, facts]
+        ],
+    ] = view;
+    refresh::<T, P>(
+        list![
             timeout,
             timer,
-            list_pat![
+            list![
                 clock,
                 detection,
                 rtt,
@@ -323,29 +567,12 @@ where
                 numbers,
                 keys,
                 role,
-                list_pat![credit, facts]
+                credit,
+                facts
             ],
-        ] = view;
-        refresh::<T, P>(
-            list![
-                timeout,
-                timer,
-                list![
-                    clock,
-                    detection,
-                    rtt,
-                    thresholds,
-                    confirmation,
-                    numbers,
-                    keys,
-                    role,
-                    credit,
-                    facts
-                ],
-            ],
-            peer,
-        );
-    }
+        ],
+        peer,
+    );
 }
 
 fn refresh<T, P>(view: View<'_, RefreshNeeds<T, P>, EmptyPos>, peer: RecoveryPeerLimits)

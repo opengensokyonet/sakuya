@@ -76,23 +76,23 @@ impl ReactionPoint for LocalConnectionIdsChanged {
     type Payload<'a> = ();
 }
 
-type ClockOf<T> = <T as ConnectionChoices>::Clock;
-type Table<T> = TimerTable<ClockOf<T>, ConnectionPriority>;
 type TimerNeeds<T> = ::nitori_driver::nitori_hetero::List![
-    Mut<Table<T>>,
+    Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
     WakerOf<ConnectionIdTimer<InstantOf<T>>>,
-    Clock<ClockOf<T>>
+    Clock<<T as ConnectionChoices>::Clock>
 ];
 type Update<T> = ::nitori_driver::nitori_hetero::List![TimerNeeds<T>, Ref<ConnectionIdsOf<T>>];
 type Issuer<T> =
     LocalConnectionIdIssuer<<T as crate::v1::state_choices::StateMakerChoices>::ConnectionIdIssuer>;
-impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
     for ConnectionIdTimer<InstantOf<T>>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut (),
@@ -104,14 +104,16 @@ where
     }
 }
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::LogicalPath<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
     for ConnectionIdTimer<InstantOf<T>>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
     L: PartList<L>
         + DriverComposition<Composition: Composition<Clock = T::Clock, Priority = ConnectionPriority>>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type Needs = SequentialNeeds<
         nitori_driver::nitori_hetero::List![
@@ -119,14 +121,18 @@ where
                 Mut<Self>,
                 Mut<
                     nitori_driver_timer::TimerTable<
-                        nitori_driver::call::ClockOf<L::Composition>,
-                        nitori_driver::call::PriorityOf<L::Composition>,
+                        nitori_driver::call::ClockOf<<L as DriverComposition>::Composition>,
+                        nitori_driver::call::PriorityOf<<L as DriverComposition>::Composition>,
                     >,
                 >,
                 WakerOf<Self>,
-                Clock<nitori_driver::call::ClockOf<L::Composition>>,
+                Clock<nitori_driver::call::ClockOf<<L as DriverComposition>::Composition>>,
                 Mut<ConnectionIdsOf<T>>,
-                Mut<Issuer<T>>,
+                Mut<
+                    LocalConnectionIdIssuer<
+                        <T as crate::v1::state_choices::StateMakerChoices>::ConnectionIdIssuer,
+                    >,
+                >,
             ],
             Fire<DestinationConnectionIdsChanged>,
             Fire<LocalConnectionIdsChanged>,

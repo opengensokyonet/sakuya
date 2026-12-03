@@ -13,6 +13,9 @@
 //! link path is this endpoint's reason too, and becomes no close: the
 //! connection ends at once, with nothing sent.
 mod driver;
+
+#[doc(hidden)]
+pub use driver::{__nitori_Build_CloseReasonRecord, __nitori_Component_CloseReasonRecord};
 #[doc(hidden)]
 pub mod roles_driver;
 

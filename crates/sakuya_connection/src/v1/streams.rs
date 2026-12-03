@@ -26,6 +26,9 @@
 //! that it asks the strategy's core for when it is built ([`send`]).
 
 mod driver;
+
+#[doc(hidden)]
+pub use driver::{__nitori_Build_StreamSetConfig, __nitori_Component_StreamSetConfig};
 #[cfg(test)]
 mod frame_release_tests;
 pub mod locked;

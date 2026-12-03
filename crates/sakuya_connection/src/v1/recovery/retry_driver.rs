@@ -72,19 +72,7 @@ pub fn restart_link_recovery<T, P>(
     };
     let peer = phases.peer();
     let restarted = phases.with_state(over, |state| {
-        let ::nitori_driver::nitori_hetero::list_pat![
-            factory, rtt, congestion, pmtu, flight, detections, pto, ecn
-        ] = state;
-        let (new_rtt, new_congestion, new_pmtu) = factory.0.create(&link, initial_rtt);
-        rtt.0 = new_rtt;
-        congestion.0 = new_congestion;
-        pmtu.policy = new_pmtu;
-        *flight = LinkPathCongestionState::new();
-        for (_, detection) in detections.0.iter_mut() {
-            *detection = LossDetectionState::new();
-        }
-        *pto = ProbeTimeout::new();
-        *ecn = LinkPathEcnState::new();
+        reset_recovery_state::<T, P>(state, &link, initial_rtt);
     });
     if restarted.is_none() {
         return;
@@ -95,4 +83,29 @@ pub fn restart_link_recovery<T, P>(
     phases.congestion_deadline(over, peer.max_udp_payload);
     phases.pmtu_concluded(over);
     phases.congestion_changed(over);
+}
+
+pub(in crate::v1) fn reset_recovery_state<T, P>(
+    state: View<'_, RecoveryState<T, P>, EmptyPos>,
+    link: &T::Link,
+    initial_rtt: Option<Duration>,
+) where
+    T: Choices,
+    P: LogicalPathKeys + 'static,
+    RecoveryFactoryOf<T, P>:
+        for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    let ::nitori_driver::nitori_hetero::list_pat![
+        factory, rtt, congestion, pmtu, flight, detections, pto, ecn
+    ] = state;
+    let (new_rtt, new_congestion, new_pmtu) = factory.0.create(link, initial_rtt);
+    rtt.0 = new_rtt;
+    congestion.0 = new_congestion;
+    pmtu.policy = new_pmtu;
+    *flight = LinkPathCongestionState::new();
+    for (_, detection) in detections.0.iter_mut() {
+        *detection = LossDetectionState::new();
+    }
+    *pto = ProbeTimeout::new();
+    *ecn = LinkPathEcnState::new();
 }

@@ -4,11 +4,12 @@ use sakuya_test_support::connection_driver::{
 
 use super::*;
 
-use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
+use nitori_driver::{
+    driver::Driver, nitori_hetero::list_pat, request::NodeRequest, structure::KeyAddress,
+};
 use sakuya_connection::{
     connection_id::local::ConnectionIdIssuer,
     kind::{Connection, ConnectionPriority, ConnectionRequest, LogicalPath},
-    part::DriverPartsOf,
     share::SoleLogicalPath,
     v1::connection_ids::LocalConnectionIdIssuer,
 };
@@ -20,14 +21,14 @@ use sakuya_wire_v1::{
 type ProtocolParts = sakuya_wire::parts::List![v1::Part];
 type ServerRoot = Connection<ServerChoices, ProtocolParts>;
 type ServerPath = LogicalPath<ServerChoices, ProtocolParts>;
-type ClientDriverParts = DriverPartsOf<ClientChoices, ProtocolParts, ClientDriver>;
-struct ClientDriver;
-crate::native_composition::native_composition! {
-    mod client for ClientDriver, ClientChoices, ProtocolParts, ClientDriverParts;
-    side client;
-    shares []
-    operations {}
-}
+pub struct ClientDriver;
+#[allow(
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    reason = "composition! generates the constructors and concrete loan types"
+)]
+#[path = "cid_composition.rs"]
+mod client;
 
 fn configure_preferred_address<T: v1::Choices>(
     args: &mut v1::ConnectionArgs<T, ProtocolParts>,
@@ -160,14 +161,9 @@ fn a_client_omits_a_configured_preferred_address() {
     );
 
     driver
-        .operate(
+        .run_scoped::<Connection<ClientChoices, ProtocolParts>, client::InspectInitialLocalParameters, _>(
             &KeyAddress::here(),
-            |client::RootView {
-                 first_local_connection_id: first_local,
-                 local_connection_id_issuer: issuer,
-                 local_transport_parameters: local,
-                 ..
-             }| {
+            |list_pat![first_local, issuer, local]| {
                 assert_eq!(*first_local, first);
                 assert!(
                     sakuya_wire::parts::Lookup::<Option<PreferredAddress>, _>::get(

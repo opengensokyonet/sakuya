@@ -22,11 +22,10 @@ use crate::{
 
 use super::{LinkPathRole, LinkPathRoleChanged};
 
-type Timers<T> = TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>;
-type LinkAddress<T, P> = KeyAddress<kind::Connection<T, P>, kind::LinkPath<T, P>>;
-type EndPath<T, P> = NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>;
-type TimerNeeds<T> =
-    ::nitori_driver::nitori_hetero::List![Mut<Timers<T>>, WakerOf<LinkPathExpiry<InstantOf<T>>>];
+type TimerNeeds<T> = ::nitori_driver::nitori_hetero::List![
+    Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+    WakerOf<LinkPathExpiry<InstantOf<T>>>
+];
 
 /// The timer for ending a link path when its role expires.
 pub struct LinkPathExpiry<I> {
@@ -70,6 +69,7 @@ impl<I: Copy> LinkPathExpiry<I> {
     }
 }
 
+#[nitori_driver::export_needs(export)]
 impl<O, L, T, P> Build<O, L, kind::LinkPath<T, P>> for LinkPathExpiry<InstantOf<T>>
 where
     O: Part<L>,
@@ -87,6 +87,7 @@ where
     }
 }
 
+#[nitori_driver::export_needs(export)]
 impl<O, L, T, P> Component<O, L, kind::LinkPath<T, P>> for LinkPathExpiry<InstantOf<T>>
 where
     O: Part<L>,
@@ -96,12 +97,15 @@ where
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<LinkPathExpiry<InstantOf<T>>>,
-        TimerNeeds<T>,
+        ::nitori_driver::nitori_hetero::List![
+            Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+            WakerOf<LinkPathExpiry<InstantOf<T>>>
+        ],
         Ref<LinkPathRole<InstantOf<T>>>,
-        OwnAddress<LinkAddress<T, P>>,
+        OwnAddress<KeyAddress<kind::Connection<T, P>, kind::LinkPath<T, P>>>,
         OwnKey<LinkIdOf<T>>,
-        Requests<EndPath<T, P>>,
-        Clock<T::Clock>,
+        Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
+        Clock<<T as ConnectionChoices>::Clock>,
     ];
 
     fn wake<I: Pos>(

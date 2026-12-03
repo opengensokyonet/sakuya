@@ -158,16 +158,18 @@ macro_rules! __v1_give_up_datagrams {
                 fields, $datagrams, $now,
             )
         });
+        $crate::__v1_give_up_datagrams!(@settle phases, unsent, $now, $ceiling);
+    }};
+    (@settle $phases:expr, $unsent:expr, $now:expr, $ceiling:expr) => {{
+        let phases = $phases;
+        let unsent = $unsent;
         // Notify recovery only when it was present for settlement in this batch.
         if !unsent.probes.is_empty()
             && phases.send_recovery(|recovery| {
                 recovery.map(|recovery| recovery.settle_probes(unsent.probes, $now))
             }) == Some(true)
         {
-            phases
-                .pmtu_deadline_changed(|mut r| r.fire(()))
-                .expect("the live node must lend its pmtu_deadline_changed reaction");
-            phases.pmtu_concluded(|mut r| r.fire(()));
+            phases.notify_pmtu_update();
         }
         if !unsent.removed.is_empty()
             && phases
@@ -183,10 +185,7 @@ macro_rules! __v1_give_up_datagrams {
                 })
                 .is_some()
         {
-            phases
-                .congestion_deadline_changed(|mut r| r.fire(unsent.peer.max_udp_payload))
-                .expect("the live node must lend its congestion_deadline_changed reaction");
-            phases.congestion_changed(|mut r| r.fire(()));
+            phases.notify_congestion_update(unsent.peer.max_udp_payload);
         }
     }};
 }

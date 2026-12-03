@@ -395,16 +395,10 @@ macro_rules! __v1_evaluate_datagram {
         // A successful measurement just resolved the recovery in this batch.
         if let Some(m) = &measured {
             if m.congestion_changed {
-                phases
-                    .congestion_deadline_changed(|mut r| r.fire(path.peer))
-                    .expect("the live node must lend its congestion_deadline_changed reaction");
-                phases.congestion_changed(|mut r| r.fire(()));
+                phases.notify_congestion_update(path.peer);
             }
             if m.pmtu_changed {
-                phases
-                    .pmtu_deadline_changed(|mut r| r.fire(()))
-                    .expect("the live node must lend its pmtu_deadline_changed reaction");
-                phases.pmtu_concluded(|mut r| r.fire(()));
+                phases.notify_pmtu_update();
             }
         }
         Some(phases.pending_pmtu(|pending| {

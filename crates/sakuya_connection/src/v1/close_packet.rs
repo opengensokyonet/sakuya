@@ -41,6 +41,12 @@
 //! link path has sealed its own.
 
 mod driver;
+
+#[doc(hidden)]
+pub use driver::{
+    __nitori_Build_ClosePacket, __nitori_Build_ConnectionImmediateClosePolicy,
+    __nitori_Component_ClosePacket, __nitori_Component_ConnectionImmediateClosePolicy,
+};
 #[doc(hidden)]
 pub mod seal_driver;
 

@@ -34,10 +34,9 @@ use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     kind::{
-        self, __nitori_HandleRequest_Connection, __nitori_HandleRequest_LogicalPath,
-        __nitori_Reaction_ReleaseLinkEntry, Connection, ConnectionPriority, ConnectionRequest,
-        LinkEntry, LinkPathRequest, LinkPathStart, LogicalPath, LogicalPathRequest,
-        RecoveryBuildStart, RecoveryStart, ReleaseLinkEntry,
+        self, __nitori_HandleRequest_LogicalPath, __nitori_Reaction_ReleaseLinkEntry,
+        ConnectionPriority, ConnectionRequest, LinkEntry, LinkPathRequest, LinkPathStart,
+        LogicalPath, LogicalPathRequest, RecoveryBuildStart, RecoveryStart, ReleaseLinkEntry,
     },
     role::{__nitori_Build_LinkPathRole, __nitori_Component_LinkPathRole, LinkPathRole},
     share::{LogicalPathKeyShare, PathKey},
@@ -383,7 +382,7 @@ part! {
     impl<L> Part<L> for BasePart {
         type Args = ();
         components [
-            Connection<Choices, Parts>: [Logged<Conn>, HandshakeConfirmation],
+            kind::Connection<Choices, Parts>: [Logged<Conn>, HandshakeConfirmation],
             LinkEntry<Choices, Parts>: [Logged<Entry>, EntryStartNote, LinkClone<<Choices as ConnectionChoices>::Link>],
             LogicalPath<Choices, Parts>: [Logged<Path>],
             kind::LinkPath<Choices, Parts>: [
@@ -396,7 +395,7 @@ part! {
             ],
         ];
         reactions [
-            Connection<Choices, Parts>: [
+            kind::Connection<Choices, Parts>: [
                 NodeEnding<kind::LinkPath<Choices, Parts>> => ReleaseLinkEntry<Choices, Parts>,
             ]
         ];
@@ -409,20 +408,20 @@ impl LogicalPathKeyShare for Base {
 
 struct Q;
 composition! {
-    impl for Q: Connection<Choices, Parts>, Clock, ConnectionPriority;
+    impl for Q: kind::Connection<Choices, Parts>, Clock, ConnectionPriority;
     parts [BasePart, nitori_driver_timer::Part<Q>];
     views {
-        ConnView for Connection<Choices, Parts>;
-        EstablishedView for Established under Connection<Choices, Parts>;
-        EntryView for LinkEntry<Choices, Parts> under Connection<Choices, Parts>
+        ConnView for kind::Connection<Choices, Parts>;
+        EstablishedView for Established under kind::Connection<Choices, Parts>;
+        EntryView for LinkEntry<Choices, Parts> under kind::Connection<Choices, Parts>
             key LinkIdOf<Choices>;
-        PathView for LogicalPath<Choices, Parts> under Connection<Choices, Parts> key PathKey<Parts>;
+        PathView for LogicalPath<Choices, Parts> under kind::Connection<Choices, Parts> key PathKey<Parts>;
         LinkPathView for kind::LinkPath<Choices, Parts> under LogicalPath<Choices, Parts>
             key LinkIdOf<Choices>;
         RecoveryView for Recovery under kind::LinkPath<Choices, Parts>;
     }
     handlers [
-        Connection<Choices, Parts>: Connection<Choices, Parts>,
+        kind::Connection<Choices, Parts>: kind::Connection<Choices, Parts>,
         LogicalPath<Choices, Parts>: LogicalPath<Choices, Parts>,
         kind::LinkPath<Choices, Parts>: kind::LinkPath<Choices, Parts>,
     ];
@@ -431,16 +430,16 @@ composition! {
             kind::link_entry_at::<Choices, Parts>(from);
     }
     scoped {
-        [SubmitRequests] on [Connection<Choices, Parts>] needs [
+        [SubmitRequests] on [kind::Connection<Choices, Parts>] needs [
             List![
-                Requests<NodeRequest<Connection<Choices, Parts>, Connection<Choices, Parts>>>,
-                Requests<NodeRequest<Connection<Choices, Parts>, LogicalPath<Choices, Parts>>>,
-                Requests<NodeRequest<Connection<Choices, Parts>, kind::LinkPath<Choices, Parts>>>,
+                Requests<NodeRequest<kind::Connection<Choices, Parts>, kind::Connection<Choices, Parts>>>,
+                Requests<NodeRequest<kind::Connection<Choices, Parts>, LogicalPath<Choices, Parts>>>,
+                Requests<NodeRequest<kind::Connection<Choices, Parts>, kind::LinkPath<Choices, Parts>>>,
             ]
         ];
-        [ListEntries] on [Connection<Choices, Parts>]
+        [ListEntries] on [kind::Connection<Choices, Parts>]
             needs [EachChild<Logged<Conn>, Logged<Entry>, List![]>];
-        [ListPaths] on [Connection<Choices, Parts>]
+        [ListPaths] on [kind::Connection<Choices, Parts>]
             needs [EachChild<Logged<Conn>, Logged<Path>, List![]>];
         [ListLinkPaths] on [LogicalPath<Choices, Parts>]
             needs [EachChild<Logged<Path>, Logged<LinkPath>, List![]>];

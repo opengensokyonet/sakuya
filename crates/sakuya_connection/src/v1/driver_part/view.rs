@@ -465,19 +465,30 @@ pub mod operations {
     pub use crate::v1::keys::timer::{
         __nitori_Reaction_UpdateKeyRetirement, OneRttGenerationChanged, UpdateKeyRetirement,
     };
-    pub use crate::v1::link_ceiling::driver::{CeilingInputs, CeilingPlans, DeclaredCeiling};
-    pub use crate::v1::link_end::driver::{LinkEndAction, LinkEndInputs, LinkEndPlan, LinkEndScan};
+    pub use crate::v1::link_ceiling::driver::{
+        __nitori_CallKind_WatchLinkCeilingWithNeeds, CeilingInputs, CeilingPlans, DeclaredCeiling,
+        WatchLinkCeilingWithNeeds,
+    };
+    pub use crate::v1::link_end::driver::{
+        __nitori_CallKind_WatchLinkEndWithNeeds, LinkEndAction, LinkEndInputs, LinkEndPlan,
+        LinkEndScan, WatchLinkEndWithNeeds,
+    };
     pub use crate::v1::loss_detection::timer::{
         __nitori_Reaction_RefreshLossTimer, LossTimeChanged, LossTimer, RefreshLossNeeds,
         RefreshLossTimer,
     };
     pub use crate::v1::migration::driver::NoteLinkPathStarted;
-    pub use crate::v1::preferred_address::driver::AwaitPreferredAddressValidation;
+    pub use crate::v1::preferred_address::driver::{
+        __nitori_CallKind_PreferredAddressMigrationWithNeeds,
+        __nitori_Reaction_AwaitPreferredAddressValidation, AwaitPreferredAddressValidation,
+        PreferredAddressMigrationWithNeeds,
+    };
     pub use crate::v1::recovery::feedback_driver::ReturnEarlyFrameLosses;
     pub use crate::v1::send_planning::core_driver::{
         __nitori_Reaction_RefreshSendStrategy, __nitori_Reaction_StartSendStrategy,
-        __nitori_Reaction_WakeLinkPlanner, __nitori_Reaction_WakeLinkPlanners, RefreshSendStrategy,
-        StartSendStrategy, WakeLinkEntryPlanners, WakeLinkPlanner, WakeLinkPlanners,
+        __nitori_Reaction_WakeLinkEntryPlanners, __nitori_Reaction_WakeLinkPlanner,
+        __nitori_Reaction_WakeLinkPlanners, RefreshSendStrategy, StartSendStrategy,
+        WakeLinkEntryPlanners, WakeLinkPlanner, WakeLinkPlanners,
     };
     pub use crate::v1::send_planning::link_path_driver::{
         __nitori_Reaction_UpdatePlannerRole, ObserveDescendantContents, SendIntentsUnfulfilled,

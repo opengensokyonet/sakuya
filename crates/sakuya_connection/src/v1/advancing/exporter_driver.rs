@@ -30,13 +30,16 @@ impl<X> Numbered for ConnectionExporter<X> {
     type Number = <number::ConnectionExporter as Numbered>::Number;
 }
 
-impl<T, P, L, X> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for ConnectionExporter<X>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, X, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for ConnectionExporter<X>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
     X: 'static,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     fn build<I: Pos>(
         _: &mut ConnectionStartOf<T, P>,
@@ -48,14 +51,16 @@ where
     }
 }
 
-impl<T, P, L, X> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, X, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for ConnectionExporter<X>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
     X: 'static,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
 

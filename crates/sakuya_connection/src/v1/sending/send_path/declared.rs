@@ -1,0 +1,236 @@
+//! Declare the independently borrowed phases of the link sender.
+
+mod closing;
+mod phases;
+
+/// Declare the link sender's capability beside a composition, where the
+/// concrete side components and contribution owners are known.
+/// A phase borrows only its own branch. Starting from a fresh traversal
+/// lets the sender choose and repeat phases as each poll requires.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_link_sender {
+    ([$q:ident], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
+        [$($own:tt)+], [$($tokens:tt)+], [$($early:tt)+] $(,)?
+    ) => {
+        use ::nitori_driver::{
+            capability::Capability as SendCapability,
+            call::BindLoan as SendBindLoan,
+        };
+        use $crate::v1::sending::send_path::SendLinkPathWithNeeds;
+
+        $crate::__v1_link_sender! {
+            @declare [$q], [$($t)+], [$($p)+], [$($owner)+];
+            handover_fields: [SequentialNeeds<List![
+                Ref<InitialDestinationConnectionIds>,
+                List![
+                    Ref<LinkPathRole<InstantOf<$($t)+>>>, OwnKey<LinkIdOf<$($t)+>>,
+                    Under<HandshakeConfirmation, Ref<LinkClone<<$($t)+ as ConnectionChoices>::Link>>>,
+                ],
+                List![
+                    Ref<InitialKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
+                    Ref<HandshakeKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
+                    Ref<$($early)+>,
+                    Ref<OneRttKeys<<$($t)+ as StateMakerChoices>::Crypto, InstantOf<$($t)+>>>,
+                ],
+                Clock<<$($t)+ as ConnectionChoices>::Clock>,
+                Mut<DatagramAcceptance>,
+            ]>];
+            read_limits: [Ref<LinkPathSendingLimits>];
+            read_state: [List![
+                Ref<InitialDestinationConnectionIds>, Ref<LinkPathRole<InstantOf<$($t)+>>>,
+                Clock<<$($t)+ as ConnectionChoices>::Clock>,
+            ]];
+            close: [::nitori_driver::need::Cap<CloseConnection<$($t)+, $($p)+>>];
+            seal_facts: [List![
+                Under<KeyPhaseNumbers, List![Ref<ClosePacket>, Ref<LinkPathRole<InstantOf<$($t)+>>>]>,
+                Under<HandshakeConfirmation, List![
+                    Ref<LinkClone<<$($t)+ as ConnectionChoices>::Link>>, Ref<LinkFacts>, Ref<AntiAmplification>,
+                ]>,
+                Ref<CloseReasonRecord<CloseCauseOf<$($t)+, $($p)+>>>,
+                Ref<ConnectionIdsOf<$($t)+>>, Ref<RecoveryPeerLimits>, OwnKey<LinkIdOf<$($t)+>>,
+            ]];
+            seal_keys: [List![
+                Ref<InitialKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
+                Ref<HandshakeKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
+                Ref<$($early)+>,
+                Ref<OneRttKeys<<$($t)+ as StateMakerChoices>::Crypto, InstantOf<$($t)+>>>,
+                Ref<PathSendJournalsOf<$($t)+, $($p)+>>, Ref<PacketNumbers>, Ref<HandshakeConfirmation>,
+                Ref<$($own)+>, Ref<ConnectionHandleStateOf<$($t)+, $($p)+>>,
+                Mut<ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<$($t)+>>>, Mut<AeadUsage>,
+            ]];
+            reports: [Mut<ConnectionEventSink<EventsOf<$($t)+, $($p)+>>>];
+            seal_store: [List![
+                Mut<ClosePacket>, Mut<ConnectionIdsOf<$($t)+>>,
+                Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<$($t)+>>>,
+            ]];
+            close_packet_changed: [Fire<ClosePacketChanged>];
+            close_copies_fields: [List![
+                Mut<SendStrategyCore<SendStrategyOf<$($t)+, $($p)+>>>,
+                Mut<SendStrategyPublisher<PublisherOf<$($t)+, $($p)+>>>,
+                Mut<DriverLinkPathPlannerOf<$($t)+, $($p)+>>,
+                Ref<ClosePacket>, OwnKey<LinkIdOf<$($t)+>>,
+                Under<HandshakeConfirmation, List![Ref<LinkFacts>, Mut<AntiAmplification>]>,
+            ]];
+            prepare_key: [SequentialNeeds<List![
+                List![
+                    Mut<OneRttKeys<<$($t)+ as StateMakerChoices>::Crypto, InstantOf<$($t)+>>>,
+                    Mut<AeadUsage>, Mut<KeyPhaseNumbers>, Ref<PathSendJournalsOf<$($t)+, $($p)+>>,
+                    Ref<HandshakeConfirmation>, Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>,
+                    Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<$($t)+, $($p)+>>>>,
+                ],
+                Fire<OneRttGenerationChanged>,
+            ]>];
+            read_datagram_facts: [List![
+                OwnKey<LinkIdOf<$($t)+>>, Ref<RecoveryPeerLimits>,
+                Ref<LinkPathRole<InstantOf<$($t)+>>>, Ref<HandshakeConfirmation>,
+                Under<HandshakeConfirmation, List![
+                    Ref<LinkClone<<$($t)+ as ConnectionChoices>::Link>>, Ref<LinkFacts>, Ref<AntiAmplification>,
+                ]>,
+            ]];
+            read_viability: [List![
+                Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<$($t)+>>>>,
+                Under<HandshakeConfirmation, Ref<RecoveryPmtu<PmtuOf<$($t)+, $($p)+>, InstantOf<$($t)+>>>>,
+                Under<HandshakeConfirmation, Ref<LinkClone<<$($t)+ as ConnectionChoices>::Link>>>,
+            ]];
+            read_overheads: [List![
+                Ref<ConnectionIdsOf<$($t)+>>, Ref<PacketNumbers>, Ref<PathSendJournalsOf<$($t)+, $($p)+>>,
+                Ref<InitialKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
+                Ref<HandshakeKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
+                Ref<$($early)+>, Ref<OneRttKeys<<$($t)+ as StateMakerChoices>::Crypto, InstantOf<$($t)+>>>,
+                Ref<$($own)+>, OwnKey<LinkIdOf<$($t)+>>,
+            ]];
+            planner: [Mut<DriverLinkPathPlannerOf<$($t)+, $($p)+>>];
+            publisher: [Mut<SendStrategyPublisher<PublisherOf<$($t)+, $($p)+>>>];
+            pending_pmtu: [Mut<PendingPmtuProbe>];
+            fill_fields: [List![
+                OwnAddress<KeyAddress<kind::Connection<$($t)+, $($p)+>, kind::LinkPath<$($t)+, $($p)+>>>,
+                OwnKey<LinkIdOf<$($t)+>>,
+                Mut<DriverLinkPathPlannerOf<$($t)+, $($p)+>>,
+                Mut<SendStrategyCore<SendStrategyOf<$($t)+, $($p)+>>>,
+                ::nitori_driver::capability::PartNeeds<FrameWriters, $q, $($owner)+>,
+                Ref<ClosePacket>, Ref<PacketNumbers>,
+                Ref<InitialKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
+                Ref<HandshakeKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
+                Ref<$($early)+>, Ref<OneRttKeys<<$($t)+ as StateMakerChoices>::Crypto, InstantOf<$($t)+>>>,
+                Mut<PathSendJournalsOf<$($t)+, $($p)+>>, Mut<AeadUsage>,
+                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<$($t)+, $($p)+>>>,
+                Under<HandshakeConfirmation, List![
+                    Mut<RecoveryCongestion<CongestionPartOf<$($t)+, $($p)+>>>,
+                    Ref<RecoveryRtt<RttOf<$($t)+, $($p)+>>>,
+                    Mut<RecoveryPmtu<PmtuOf<$($t)+, $($p)+>, InstantOf<$($t)+>>>,
+                    Mut<LinkPathCongestionState<InstantOf<$($t)+>>>, Mut<LinkPathEcnState<InstantOf<$($t)+>>>,
+                ]>,
+                Mut<ConnectionEventSink<EventsOf<$($t)+, $($p)+>>>,
+                Under<HandshakeConfirmation, List![Ref<LinkFacts>, Mut<AntiAmplification>]>,
+                Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
+            ]];
+            datagram_identity: [List![
+                Mut<ConnectionIdsOf<$($t)+>>, Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<$($t)+>>>,
+            ]];
+            probe_pings: [Mut<PendingProbePings>];
+            validation: [Mut<PathValidationOf<$($t)+>>];
+            initial_discard: [List![
+                Mut<InitialKeys<<$($t)+ as StateMakerChoices>::Crypto>>, Mut<CryptoSender<CryptoSendBufferOf<$($t)+>>>,
+                Mut<ConnectionEventSink<EventsOf<$($t)+, $($p)+>>>,
+            ]];
+            recovery_fields: [List![
+                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<$($t)+, $($p)+>>>,
+                Under<HandshakeConfirmation, List![
+                    Mut<RecoveryCongestion<CongestionPartOf<$($t)+, $($p)+>>>,
+                    Ref<RecoveryRtt<RttOf<$($t)+, $($p)+>>>,
+                    Mut<RecoveryPmtu<PmtuOf<$($t)+, $($p)+>, InstantOf<$($t)+>>>,
+                    Mut<LinkPathCongestionState<InstantOf<$($t)+>>>, Mut<LinkPathEcnState<InstantOf<$($t)+>>>,
+                ]>,
+            ]];
+            accept_columns: [List![
+                Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Mut<PathSendJournalsOf<$($t)+, $($p)+>>,
+                Under<LinkPathRole<InstantOf<$($t)+>>, List![
+                    Mut<RecoveryLossDetection<$($t)+, $($p)+>>, Mut<LinkPathEcnState<InstantOf<$($t)+>>>,
+                ]>,
+                Mut<DatagramAcceptance>, Mut<PacketNumbers>, Mut<PathValidationOf<$($t)+>>,
+                Mut<IdleTimeout<InstantOf<$($t)+>>>,
+            ]];
+            unsent_fields: [List![
+                Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
+                Under<LinkPathRole<InstantOf<$($t)+>>, Ref<RecoveryRtt<RttOf<$($t)+, $($p)+>>>>,
+                Mut<PathSendJournalsOf<$($t)+, $($p)+>>,
+                ::nitori_driver::need::Cap<
+                    ReturnLostFramesInPlace<$($t)+, $($p)+, $q, $($own)+, $($tokens)+>,
+                >,
+            ]];
+            amplification_notice: [At<LinkClone<<$($t)+ as ConnectionChoices>::Link>, Fire<AmplificationCreditChanged>>];
+            destination_connection_ids_changed: [At<PacketNumbers, Fire<DestinationConnectionIdsChanged>>];
+            local_connection_ids_changed: [At<PacketNumbers, Fire<LocalConnectionIdsChanged>>];
+            cid_deadline_notice: [At<PacketNumbers, Fire<ConnectionIdDeadlinesChanged>>];
+            ack_pending_changed: [At<PacketNumbers, Fire<AckPendingChanged>>];
+            handshake_done_pending_changed: [At<HandshakeConfirmation, Fire<HandshakeDonePendingChanged>>];
+            new_token_pending_changed: [At<HandshakeConfirmation, Fire<NewTokenPendingChanged>>];
+            notify_send_intents: [At<HandshakeConfirmation, Fire<SendIntentsChanged>>];
+            initial_keys_discarded: [At<HandshakeConfirmation, Fire<KeysDiscarded<Initial>>>];
+            crypto_notice: [At<HandshakeConfirmation, Fire<CryptoOutputChanged>>];
+            send_keys_changed: [At<HandshakeConfirmation, Fire<SendKeysChanged>>];
+            pmtu_deadline_notice: [At<RecoveryRtt<RttOf<$($t)+, $($p)+>>, Fire<PmtuDeadlineChanged>>];
+            pmtu_concluded: [At<RecoveryRtt<RttOf<$($t)+, $($p)+>>, Fire<PmtuConcluded>>];
+            congestion_deadline_notice: [At<RecoveryRtt<RttOf<$($t)+, $($p)+>>, Fire<CongestionDeadlineChanged>>];
+            congestion_changed: [At<RecoveryRtt<RttOf<$($t)+, $($p)+>>, Fire<CongestionChanged>>];
+            has_recovery: [Under<LinkPathRole<InstantOf<$($t)+>>, Ref<RecoveryRtt<RttOf<$($t)+, $($p)+>>>>];
+            probe_timeout_notice: [At<RecoveryRtt<RttOf<$($t)+, $($p)+>>, Fire<ProbeTimeoutInputsChanged>>];
+            idle_deadline_changed: [Fire<IdleDeadlineChanged>];
+            validation_timing_changed: [Fire<ValidationTimingChanged>];
+            probe_pings_changed: [Fire<ProbePingsChanged>];
+            path_response_pending_changed: [Fire<PathResponsePendingChanged>];
+            path_challenge_pending_changed: [Fire<PathChallengePendingChanged>];
+        }
+    };
+    (@declare [$q:ident], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+];
+        $($phase:ident: [$($needs:tt)+];)+
+    ) => {
+        #[doc(hidden)]
+        pub struct SendPathCapability;
+
+        #[doc(hidden)]
+        #[allow(clippy::type_complexity)]
+        pub struct DeclaredSendPathLoan<'t, I: Pos>(
+            View<'t, <SendPathCapability as SendCapability>::Needs, I>,
+        );
+
+        #[::nitori_driver::export_needs]
+        impl ::nitori_driver::capability::Capability for SendPathCapability {
+            type Needs = SequentialNeeds<List![$($($needs)+),+]>;
+            type Object<'t, I: Pos> = DeclaredSendPathLoan<'t, I>;
+
+            fn assemble<'t, I: Pos>(view: View<'t, Self::Needs, I>) -> Self::Object<'t, I> {
+                DeclaredSendPathLoan(view)
+            }
+        }
+
+        type DeclaredSender = SendLinkPathWithNeeds<
+            $($t)+, $($p)+, SentStateOf<$($t)+, $($p)+>,
+            ::sakuya_wire::parts::In<0>, SendPathCapability,
+        >;
+        type SendLoanPosition = <<DeclaredSender as SendBindLoan<
+            $q, kind::LinkPath<$($t)+, $($p)+>, ::nitori_driver::need::Cap<SendPathCapability>,
+        >>::Position as Pos>::Inner;
+
+        impl DeclaredSendPathLoan<'_, SendLoanPosition> {
+            $crate::__v1_link_sender! { @methods [<SendLoanPosition as Pos>::Inner] [];
+                $($phase: [$($needs)+];)+
+            }
+        }
+
+        $crate::__v1_declared_send_phases! { [$q], [$($t)+], [$($p)+], [$($owner)+] }
+        $crate::__v1_declared_send_closing! { [$($t)+], [$($p)+] }
+    };
+    (@methods [$($position:tt)+] [$($skip:tt)*];) => {};
+    (@methods [$($position:tt)+] [$($skip:tt)*]; $phase:ident: [$($needs:tt)+]; $($rest:tt)*) => {
+        fn $phase<R>(
+            &mut self,
+            run: impl for<'s> FnOnce(View<'s, $($needs)+, <$($position)+ as Pos>::Head>) -> R,
+        ) -> R {
+            self.0.reborrow()$($skip)*.next(run).0
+        }
+
+        $crate::__v1_link_sender! { @methods [<$($position)+ as Pos>::Tail] [$($skip)* .skip()]; $($rest)* }
+    };
+}

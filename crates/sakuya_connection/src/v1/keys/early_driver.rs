@@ -53,13 +53,14 @@ impl<B: CryptoBackend> Numbered for ZeroRttSending<B> {
 }
 
 macro_rules! early_keys {
-    ($keys:ty, $start:ident) => {
-        impl<T, P, L> Build<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for $keys
+    ($keys:ident [$($arguments:tt)+], $start:ident) => {
+        #[nitori_driver::export_needs(export)]
+        impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>> for $keys<$($arguments)+>
         where
             T: Choices,
             P: LogicalPathKeys + PartStarts<T, P> + 'static,
             L: PartList<L>,
-            DriverPart<Part, T, P>:
+            DriverPart<Part, T, P, Layout>:
                 nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
         {
             fn build<I: Pos>(
@@ -74,34 +75,38 @@ macro_rules! early_keys {
     };
 }
 
-early_keys!(ZeroRttSending<T::Crypto>, None);
-early_keys!(ZeroRttReceiving<T::Crypto, InstantOf<T>>, NotYet);
+early_keys!(ZeroRttSending[T::Crypto], None);
+early_keys!(ZeroRttReceiving [T::Crypto, InstantOf<T>], NotYet);
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
     for ZeroRttSending<T::Crypto>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
 }
 
-type Table<T> = TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>;
 type ReceiveKeys<T> = ZeroRttReceiving<<T as StateMakerChoices>::Crypto, InstantOf<T>>;
 
-impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>> for ReceiveKeys<T>
+#[nitori_driver::export_needs(export)]
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
+    for ReceiveKeys<T>
 where
     T: Choices<Clock: 'static>,
     P: ConnectionErrorsOf + LogicalPathKeys + PartStarts<T, P> + 'static,
     L: PartList<L>,
-    DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
     type Needs = SequentialNeeds<
         List![
             List![
                 Mut<Self>,
-                Mut<Table<T>>,
+                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
                 WakerOf<Self>,
                 Clock<<T as ConnectionChoices>::Clock>
             ],
@@ -166,7 +171,7 @@ pub type BeginZeroRttRetirement<T, P> = ::nitori_driver::nitori_hetero::List![
     Ref<RecoveryPeerLimits>,
     Ref<IdleTimeout<InstantOf<T>>>,
     Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
-    Mut<Table<T>>,
+    Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
     WakerOf<OwnZeroRttKeysOf<T>>,
     Clock<<T as ConnectionChoices>::Clock>,
 ];

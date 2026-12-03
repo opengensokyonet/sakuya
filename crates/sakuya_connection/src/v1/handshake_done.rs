@@ -13,6 +13,12 @@
 
 mod driver;
 
+#[doc(hidden)]
+pub use driver::{
+    __nitori_Build_ClientOnlyState, __nitori_Build_HandshakeDoneSource,
+    __nitori_Component_ClientOnlyState, __nitori_Component_HandshakeDoneSource,
+};
+
 use core::fmt;
 use sakuya_wire_v1::frame::write::InFlightClass;
 use std::collections::VecDeque;

@@ -343,3 +343,7 @@ macro_rules! __v1_bind_close_operations {
         }
     };
 }
+
+mod declared;
+#[doc(hidden)]
+pub use declared::{__nitori_Capability_CloseConnection, CloseConnection};

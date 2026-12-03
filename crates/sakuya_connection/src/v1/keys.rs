@@ -25,6 +25,12 @@ pub use driver::{
     discard_initial_fields,
 };
 mod early_driver;
+
+#[doc(hidden)]
+pub use early_driver::{
+    __nitori_Build_ZeroRttReceiving, __nitori_Build_ZeroRttSending, __nitori_Component_ReceiveKeys,
+    __nitori_Component_ZeroRttSending,
+};
 #[doc(hidden)]
 pub use early_driver::{BeginZeroRttRetirement, RetireEarlyKeys, begin_zero_rtt_retirement};
 pub(super) mod timer;
