@@ -165,15 +165,11 @@ where
     E: for<'a> Point<Payload<'a> = ()>,
     Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
 {
+    #[rustfmt::skip]
     type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<LinkPathExpiry<InstantOf<T>>>,
         Ref<LinkPathRole<InstantOf<T>>>,
-        Mut<
-            nitori_driver_timer::TimerTable<
-                nitori_driver::call::ClockOf<Q>,
-                nitori_driver::call::PriorityOf<Q>,
-            >,
-        >,
+        Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
         WakerOf<LinkPathExpiry<InstantOf<T>>>,
     ];
 

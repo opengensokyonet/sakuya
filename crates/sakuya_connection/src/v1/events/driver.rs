@@ -33,6 +33,7 @@ mod number {
 /// Reports the connection’s first close reason to its event sink.
 pub struct ReportCloseReason<T, P>(PhantomData<fn() -> (T, P)>);
 
+#[nitori_driver::export_needs(export)]
 impl<T, P> Reaction<CloseReasonWritten> for ReportCloseReason<T, P>
 where
     T: Choices<Clock: 'static>,

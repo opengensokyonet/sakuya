@@ -62,8 +62,10 @@ pub type PathInput<T> =
 
 pub struct WakeValidation<T>(PhantomData<fn() -> T>);
 
+#[nitori_driver::export_needs(export)]
 impl<T: Choices> Reaction<PathValidationConcluded> for WakeValidation<T> {
-    type Needs = Mut<LogicalPathInput<T::Link, T::Receiver>>;
+    type Needs =
+        Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver>>;
 
     fn run<I: Pos>(input: View<'_, Self::Needs, I>, _: ()) {
         if !input.validation_changed {
@@ -223,7 +225,6 @@ macro_rules! __v1_bind_held_input_notices {
                 $($initial)+ => $crate::v1::input::driver::WakeHeldInputs<Choices, $($initial)+>,
                 $($($point)+ => $crate::v1::input::driver::WakeHeldInputs<Choices, $($point)+>,)*
             ]]];
-            WakeHeldInputsPlan on Root: [Under<HandshakeConfirmation, Mut<LogicalPathInput<<Choices as ConnectionChoices>::Link, <Choices as MakerChoices>::Receiver>>>];
             NotifyReceiveInitialInstalled on Path: [At<HandshakeConfirmation, Fire<$($initial)+>>];
             $($plan on Root: [Fire<$($point)+>];)*
         }

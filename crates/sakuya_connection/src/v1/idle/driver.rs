@@ -5,8 +5,10 @@ use core::marker::PhantomData;
 use nitori_driver::{
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{Clock, EmptyPos, Mut, Need, Pos, View, WakerOf},
+    need::{Clock, EmptyPos, Fire, Mut, Pos, Requests, SequentialNeeds, View, WakerOf},
     react::{Reaction, ReactionPoint},
+    request::NodeRequest,
+    structure::KeyAddress,
 };
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::list::List0;
@@ -15,11 +17,14 @@ use sakuya_stream_v1::connection::CloseReason;
 use crate::{
     clock::{ConnectionChoices, InstantOf},
     error::ConnectionErrorsOf,
-    kind::{self, ConnectionPriority},
-    part::{DriverComposition, DriverPart},
+    kind::{self, ConnectionPriority, ConnectionRequest},
+    part::DriverPart,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
-    v1::{Choices, DriverConnectionArgs, Part, max_idle_timeout},
+    v1::{
+        Choices, CloseCauseOf, DriverConnectionArgs, Part, close::CloseReasonRecord,
+        component_events::CloseReasonWritten, max_idle_timeout,
+    },
 };
 
 use super::IdleTimeout;
@@ -30,16 +35,6 @@ type TimerNeeds<T> = ::nitori_driver::nitori_hetero::List![
     WakerOf<IdleTimeout<InstantOf<T>>>,
     Clock<<T as ConnectionChoices>::Clock>
 ];
-
-/// The idle component's short loans and its existing close reaction runner.
-#[doc(hidden)]
-pub trait IdleTimeoutPlans<T, P> {
-    type Needs: Need;
-
-    fn expired<I: Pos>(loan: &mut View<'_, Self::Needs, I>) -> bool;
-    fn clear<I: Pos>(loan: &mut View<'_, Self::Needs, I>);
-    fn close<I: Pos>(loan: &mut View<'_, Self::Needs, I>);
-}
 
 mod number {
     #[derive(nitori_driver::id::Numbered)]
@@ -86,20 +81,50 @@ impl<T, P, L> Component<DriverPart<Part, T, P>, L, kind::Connection<T, P>>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
-    L: PartList<L> + DriverComposition,
-    L::Composition: IdleTimeoutPlans<T, P>,
+    L: PartList<L>,
     DriverPart<Part, T, P>: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = <L::Composition as IdleTimeoutPlans<T, P>>::Needs;
+    type Needs = SequentialNeeds<
+        nitori_driver::nitori_hetero::List![
+            nitori_driver::nitori_hetero::List![
+                Mut<Self>,
+                Mut<Timers<T>>,
+                WakerOf<Self>,
+                Clock<T::Clock>,
+            ],
+            Mut<CloseReasonRecord<CloseCauseOf<T, P>>>,
+            Fire<CloseReasonWritten>,
+            Requests<NodeRequest<kind::Connection<T, P>, kind::Connection<T, P>>>,
+        ],
+    >;
 
-    fn wake<I: Pos>(mut needs: View<'_, Self::Needs, I>) {
-        if L::Composition::expired::<I>(&mut needs) {
-            L::Composition::close::<I>(&mut needs);
+    fn wake<I: Pos>(steps: View<'_, Self::Needs, I>) {
+        use nitori_driver::nitori_hetero::{list, list_pat};
+        let (expired, steps) = steps.next(|list_pat![idle, timers, waker, clock]| {
+            poll_idle_timeout::<T>(idle, list![timers, waker, clock])
+        });
+        if !expired {
+            return;
         }
+        let (written, steps) =
+            steps.next(|record| record.record(CloseReason::IdleTimeout).is_some());
+        let steps = if written {
+            steps.next(|mut firing| firing.fire(())).1
+        } else {
+            steps.skip()
+        };
+        steps.next(|requests| {
+            requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::EndConnection,
+            ))
+        });
     }
 
-    fn end<I: Pos>(mut needs: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
-        L::Composition::clear::<I>(&mut needs);
+    fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+        steps.next(
+            |nitori_driver::nitori_hetero::list_pat![_, timers, waker, _]| timers.clear(&waker),
+        );
     }
 }
 
@@ -156,20 +181,6 @@ pub fn poll_idle_timeout<T: Choices<Clock: 'static>>(
     }
 }
 
-/// Record the timeout and end the connection after releasing its idle state.
-#[doc(hidden)]
-pub fn finish_idle_close<T, P>(
-    mut closing: impl crate::v1::close::roles_driver::CloseDisposition<T, P>,
-) where
-    T: Choices,
-    P: ConnectionErrorsOf,
-{
-    if closing.write_reason(CloseReason::IdleTimeout) {
-        closing.notify_close();
-    }
-    closing.end_connection();
-}
-
 fn update_timer<T: Choices<Clock: 'static>>(
     idle: &mut IdleTimeout<InstantOf<T>>,
     ::nitori_driver::nitori_hetero::list_pat![timers, waker, clock]: View<
@@ -222,7 +233,7 @@ macro_rules! __v1_idle_operations {
     };
 }
 
-/// Binds the idle timeout and applies its pending close after its state loan returns.
+/// Binds refreshes of the idle timer after sending and receiving.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_idle_component {
@@ -238,60 +249,6 @@ macro_rules! __v1_bind_idle_component {
                 Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
                 WakerOf<IdleTimeout<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
             ]];
-            IdleTimeoutInputs on Root: [List![
-                Mut<IdleTimeout<InstantOf<Choices>>>,
-                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-                WakerOf<IdleTimeout<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
-            ]];
-        }
-
-        $crate::__v1_bind_loan_scope!(
-            $q, $crate::kind::Connection<$choices, $parts>, $crate::kind::Connection<$choices, $parts>;
-            pub IdleTimeoutOperation, IdleTimeoutLoan;
-            depth [1 + <ClosingBatch as ::nitori_driver::driver::PlanDepth<
-                $q, $crate::kind::Connection<$choices, $parts>,
-            >>::DEPTH]
-        );
-
-        impl $crate::v1::idle::IdleTimeoutPlans<$choices, $parts> for $q {
-            type Needs = ::nitori_driver::driver::ScopedNeed<
-                $q, $crate::kind::Connection<$choices, $parts>, IdleTimeoutOperation,
-            >;
-
-            fn expired<I: ::nitori_driver::need::Pos>(
-                loan: &mut ::nitori_driver::need::View<'_, Self::Needs, I>,
-            ) -> bool {
-                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::{list, list_pat}};
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                <IdleTimeoutInputs as ScopedOperation<$q, Root>>::lend(
-                    loan.root.reborrow(), &loan.at, loan.context,
-                    |list_pat![state, timers, waker, clock]| {
-                        $crate::v1::idle::poll_idle_timeout::<$choices>(state, list![timers, waker, clock])
-                    },
-                ).expect("the idle component is borrowed on the live root")
-            }
-
-            fn clear<I: ::nitori_driver::need::Pos>(
-                loan: &mut ::nitori_driver::need::View<'_, Self::Needs, I>,
-            ) {
-                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                <IdleTimeoutInputs as ScopedOperation<$q, Root>>::lend(
-                    loan.root.reborrow(), &loan.at, loan.context,
-                    |list_pat![_, timers, waker, _]| timers.clear(&waker),
-                ).expect("the idle component ends before the root is removed");
-            }
-
-            fn close<I: ::nitori_driver::need::Pos>(
-                loan: &mut ::nitori_driver::need::View<'_, Self::Needs, I>,
-            ) {
-                use ::nitori_driver::driver::ScopedOperation;
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                <ClosingBatch as ScopedOperation<$q, Root>>::lend(
-                    loan.root.reborrow(), &loan.at, loan.context,
-                    |closing| $crate::v1::idle::finish_idle_close::<$choices, $parts>(closing),
-                ).expect("the root must lend its idle closing phase");
-            }
         }
     };
 }

@@ -203,7 +203,7 @@ macro_rules! __v1_bind_receive_migration {
                 let at = self.migration_link_at(over);
                 <FireLinkPathRoleChanged as ScopedOperation<$q, Link>>::lend(
                     self.root.reborrow(), &at, self.context, |mut firing| firing.fire(()),
-                ).flatten().expect("the changed link path must lend its role reaction");
+                ).expect("the changed link path must lend its role reaction");
             }
 
             fn challenge_changed(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
@@ -257,7 +257,7 @@ macro_rules! __v1_bind_receive_migration {
                 // The effective token change and its reaction share the live root.
                 <FireNewTokenPendingChanged as ScopedOperation<$q, Root>>::lend(
                     self.root.reborrow(), &KeyAddress::here(), self.context, |mut firing| firing.fire(()),
-                ).flatten().expect("the root must lend its new-token reaction");
+                ).expect("the root must lend its new-token reaction");
             }
         }
     };

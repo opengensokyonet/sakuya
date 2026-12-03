@@ -3,9 +3,7 @@
 pub(super) mod driver;
 
 #[doc(hidden)]
-pub use driver::{
-    IdleDeadlineChanged, IdleTimeoutPlans, RefreshIdleTimeout, finish_idle_close, poll_idle_timeout,
-};
+pub use driver::{IdleDeadlineChanged, RefreshIdleTimeout, poll_idle_timeout};
 
 use core::{ops::Add, time::Duration};
 

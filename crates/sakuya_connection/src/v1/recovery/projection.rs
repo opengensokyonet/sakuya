@@ -35,21 +35,26 @@ pub use super::{
         EndingLinkPhases, EndingRecords, PacketLossLoans, PacketLossReport, PrepareProbeDatagrams,
         ProbeDatagramPhases, ReturnEndingLink, ReturnTimedLosses, TimedLossPhases,
     },
-    pacing_driver::{CongestionDeadlineChanged, CongestionTimer, RefreshCongestionTimer, Update},
+    pacing_driver::{
+        __nitori_Reaction_RefreshCongestionTimer, CongestionDeadlineChanged, CongestionTimer,
+        RefreshCongestionTimer, Update,
+    },
     pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu, StartPmtuTimer},
     retirement_driver::{
-        Remove, RemoveRejectedEarlyData, RemoveRejectedRecoveryPackets, RemoveRetiredRecoverySpace,
-        RetireRecoverySpace, RetirementPhases,
+        __nitori_Reaction_RemoveRejectedRecoveryPackets,
+        __nitori_Reaction_RemoveRetiredRecoverySpace, RemoveRejectedEarlyData,
+        RemoveRejectedRecoveryPackets, RemoveRetiredRecoverySpace, RetireRecoverySpace,
     },
     timeout_driver::{
-        Apply, LossExpiry, LossTimeExpired, PeerTimerPhases, ProbeExpiry, ProbePlan,
-        ProbeRequested, RecoverAfterLossExpiry, RecoverAfterProbeExpiry, RecoveryPeerLimits,
-        RefreshTimersFromPeer, TimedLosses, TimedPacketsLost, TimeoutPhases,
+        __nitori_Reaction_RefreshTimersFromPeer, Apply, LossExpiry, LossTimeExpired, ProbeExpiry,
+        ProbePlan, ProbeRequested, RecoverAfterLossExpiry, RecoverAfterProbeExpiry,
+        RecoveryPeerLimits, RefreshTimersFromPeer, TimedLosses, TimedPacketsLost, TimeoutPhases,
     },
 };
 pub use crate::v1::pto::driver::{
-    DeadlineReads, ProbeTimeoutExpired, ProbeTimeoutInputsChanged, ProbeTimerWakePlan,
-    ProbeWakePhases, RefreshNeeds as ProbeRefreshNeeds, RefreshProbeTimeout, StartProbeTimeout,
+    __nitori_Reaction_RefreshProbeTimeout, DeadlineReads, ProbeTimeoutExpired,
+    ProbeTimeoutInputsChanged, ProbeTimerWakePlan, ProbeWakePhases,
+    RefreshNeeds as ProbeRefreshNeeds, RefreshProbeTimeout, StartProbeTimeout,
     TimerNeeds as ProbeTimerNeeds,
 };
 

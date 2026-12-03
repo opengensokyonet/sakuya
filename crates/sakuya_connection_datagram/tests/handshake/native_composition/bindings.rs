@@ -15,8 +15,7 @@ macro_rules! bind_native_datagram {
         sakuya_connection::__v1_bind_close_operations!(
             $driver,
             $choices,
-            $parts,
-            FireLinkPathRoleChanged
+            $parts
         );
         sakuya_connection::__v1_bind_idle_component!($driver, $choices, $parts);
         sakuya_connection::__v1_bind_connection_id_timer!(
@@ -57,7 +56,7 @@ macro_rules! bind_native_datagram {
             pmtu_concluded[FirePmtuConcluded]
         );
         sakuya_connection::__v1_receive_close_phase!($driver, $choices, $parts, ClosingBatch);
-        sakuya_connection::__v1_bind_receive_root_reactions!($driver, $choices, $parts; generation_changed [FireOneRttGenerationChanged], initial_discarded [FireInitialKeysDiscarded]);
+        sakuya_connection::__v1_bind_receive_root_reactions!($driver, $choices, $parts; generation_changed [FireOneRttGenerationChanged]);
         sakuya_connection::__v1_bind_receive_migration!($driver, $choices, $parts);
         sakuya_connection::__v1_bind_receive_retry_recovery!(
             $driver,
@@ -85,21 +84,17 @@ macro_rules! bind_native_datagram {
             $driver,
             $choices,
             $parts,
-            FireValidationTimingChanged,
+
             FireAmplificationCreditChanged
         );
         sakuya_connection::__v1_bind_frame_operations!($driver, $choices, $parts; ack acknowledge_v1, challenge v1::dispatch::path_driver::receive_path_challenge::<$choices, $parts>, response v1::dispatch::path_driver::receive_path_response::<$choices, $parts>);
 
         sakuya_connection::__v1_bind_peer_parameter_reactions!($driver, $choices, $parts);
         sakuya_connection::__v1_bind_peer_recovery_timers!(
-            [pub(super)] $driver,
+            pub(super) $driver,
             $choices,
             $parts,
             RefreshPeerRecoveryTimers,
-            PeerRecoveryTimersLoan,
-            loss_time[FireLossTimeChanged],
-            probe_timeout[FireProbeTimeoutInputsChanged],
-            congestion_deadline[FireCongestionDeadlineChanged]
         );
         sakuya_connection::__v1_bind_credit_reactions!(
             $driver,
@@ -128,8 +123,7 @@ macro_rules! bind_native_datagram {
             $choices,
             $parts,
             LossTimerOperation,
-            FireLossTimeExpired,
-            FireProbeTimeoutInputsChanged
+            FireLossTimeExpired
         );
         sakuya_connection::__v1_bind_key_timer!(
             OneRttKeysOperation,
@@ -155,14 +149,8 @@ macro_rules! bind_native_datagram {
             $driver,
             $choices,
             $parts,
-            V1Row<NativeLinkPath>,
             PathValidationOperation,
-            UpdateValidationTimingPlan,
-            FireLinkPathRoleChanged,
-            PathValidationConcludedReaction,
-            PathValidationConcludedLoan,
-            PathChallengePendingChangedReaction,
-            PathChallengePendingChangedLoan
+
         );
         sakuya_connection::__v1_bind_link_path_planner!(
             LinkPathPlannerOperation,

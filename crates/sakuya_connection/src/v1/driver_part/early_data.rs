@@ -19,16 +19,6 @@ macro_rules! __v1_early_data_reactions {
                         [$crate::v1::zero_rtt_rejection::RejectEarlyPackets<$choices, $parts, $q>]
                             with [RejectEarlyPacketsPlan]
                     }
-                reaction [FireRemoveRejectedEarlyData] [RemoveRejectedEarlyDataFiring]
-                    point [$crate::v1::recovery::projection::RemoveRejectedEarlyData]
-                    on [$crate::kind::Recovery<$choices, $parts>] from_scoped {
-                        [$crate::v1::recovery::projection::RemoveRejectedRecoveryPackets<
-                            $choices, $parts,
-                            $crate::v1::recovery::SentStateOf<$choices, $parts>,
-                            $crate::v1::recovery::LossStateOf<$choices, $parts>,
-                            $q,
-                        >] with [RecoveryRetirementOperation]
-                    }
                 reaction [FireZeroRttRejected] [ZeroRttRejectedFiring]
                     point [$crate::v1::component_events::ZeroRttRejected]
                     on [$crate::kind::Connection<$choices, $parts>] from_scoped {
@@ -45,7 +35,17 @@ macro_rules! __v1_early_data_reactions {
 #[macro_export]
 macro_rules! __v1_bind_early_data_reactions {
     ($q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_recovery_removal! { $q, $choices, $parts; [];
+            RejectPathRecoveries on Path: [
+                EachChild<PacketNumbers, LinkPathRole<InstantOf<Choices>>,
+                    EachChild<LinkPathRole<InstantOf<Choices>>, RecoveryRtt<RttOf<Choices, Protocol>>,
+                        Fire<RemoveRejectedEarlyData>>>
+            ];
+        }
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            RootLogicalPathAddresses on Root: [Under<HandshakeConfirmation, List![
+                Ref<KeyPhaseNumbers>, OwnAddress<KeyAddress<Root, Path>>,
+            ]>];
             TakeEarlyPacketRecords on Path: [List![
                 Mut<ZeroRttRejection>, Mut<PathSendJournalsOf<Choices, Protocol>>, OwnKey<PathKey<Protocol>>,
                 Under<KeyPhaseNumbers, Ref<LinkPathRole<InstantOf<Choices>>>>, Clock<ClockOf<Q>>,
@@ -174,27 +174,15 @@ macro_rules! __v1_bind_early_data_reactions {
             }
 
             fn remove_recoveries(&mut self, peer: $crate::v1::recovery::RecoveryPeerLimits) {
-                use ::nitori_driver::{driver::ScopedOperation, nitori_hetero::list_pat};
+                use ::nitori_driver::driver::ScopedOperation;
                 type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                type Recovery = $crate::kind::Recovery<$choices, $parts>;
-                let Some(recoveries) = <PathRecoveryAddresses as ScopedOperation<$q, Path>>::lend(
-                    self.root.reborrow(), &self.at, self.context, |rows| {
-                        rows.iter().map(|(_, list_pat![_, at])| at.clone()).collect::<Vec<_>>()
+                <RejectPathRecoveries as ScopedOperation<$q, Path>>::lend(
+                    self.root.reborrow(), &self.at, self.context, |mut links| {
+                        links.for_each_mut(|_, mut recovery| {
+                            recovery.for_each_mut(|_, mut firing| firing.fire(peer));
+                        });
                     },
-                ) else {
-                    return;
-                };
-                for at in recoveries {
-                    // Each address names a recovery present in this path batch.
-                    <FireRemoveRejectedEarlyData as ScopedOperation<$q, Recovery>>::lend(
-                        self.root.reborrow(),
-                        &at,
-                        self.context,
-                        |mut firing| firing.fire(peer),
-                    )
-                    .flatten()
-                    .expect("the live node must lend FireRemoveRejectedEarlyData");
-                }
+                );
             }
         }
     };

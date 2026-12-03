@@ -52,12 +52,7 @@ sakuya_connection::__v1_bind_link_ceiling!(
 sakuya_connection::__v1_bind_closing_reactions!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_planner_notices!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_planner_role!(MigrationChoices, MigrationClient, Parts);
-sakuya_connection::__v1_bind_close_operations!(
-    MigrationChoices,
-    MigrationClient,
-    Parts,
-    FireLinkPathRoleChanged
-);
+sakuya_connection::__v1_bind_close_operations!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_idle_component!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_connection_id_timer!(
     MigrationChoices,
@@ -104,7 +99,7 @@ sakuya_connection::__v1_receive_close_phase!(
     Parts,
     ClosingBatch
 );
-sakuya_connection::__v1_bind_receive_root_reactions!(MigrationChoices, MigrationClient, Parts; generation_changed [FireOneRttGenerationChanged], initial_discarded [FireInitialKeysDiscarded]);
+sakuya_connection::__v1_bind_receive_root_reactions!(MigrationChoices, MigrationClient, Parts; generation_changed [FireOneRttGenerationChanged]);
 sakuya_connection::__v1_bind_receive_migration!(MigrationChoices, MigrationClient, Parts);
 sakuya_connection::__v1_bind_receive_retry_recovery!(
     MigrationChoices,
@@ -133,7 +128,6 @@ sakuya_connection::__v1_bind_path_validation_frames!(
     MigrationChoices,
     MigrationClient,
     Parts,
-    FireValidationTimingChanged,
     FireAmplificationCreditChanged
 );
 sakuya_connection::__v1_bind_frame_operations!(MigrationChoices, MigrationClient, Parts; ack acknowledge_v1, challenge v1::dispatch::path_driver::receive_path_challenge::<MigrationClient, Parts>, response v1::dispatch::path_driver::receive_path_response::<MigrationClient, Parts>);
@@ -143,14 +137,10 @@ mod client_peer_recovery_timers {
     use super::*;
 
     sakuya_connection::__v1_bind_peer_recovery_timers!(
-        MigrationChoices,
+        pub MigrationChoices,
         MigrationClient,
         Parts,
         RefreshPeerRecoveryTimers,
-        PeerRecoveryTimersLoan,
-        loss_time[FireLossTimeChanged],
-        probe_timeout[FireProbeTimeoutInputsChanged],
-        congestion_deadline[FireCongestionDeadlineChanged]
     );
 }
 
@@ -183,8 +173,7 @@ sakuya_connection::__v1_bind_loss_timer!(
     MigrationClient,
     Parts,
     LossTimerOperation,
-    FireLossTimeExpired,
-    FireProbeTimeoutInputsChanged
+    FireLossTimeExpired
 );
 sakuya_connection::__v1_bind_key_timer!(
     OneRttKeysOperation,
@@ -210,14 +199,7 @@ sakuya_connection::__v1_bind_path_validation!(
     MigrationChoices,
     MigrationClient,
     Parts,
-    V1Row<LinkNode>,
     PathValidationOperation,
-    UpdateValidationTimingPlan,
-    FireLinkPathRoleChanged,
-    PathValidationConcludedReaction,
-    PathValidationConcludedLoan,
-    PathChallengePendingChangedReaction,
-    PathChallengePendingChangedLoan
 );
 sakuya_connection::__v1_bind_link_path_planner!(
     LinkPathPlannerOperation,
@@ -269,11 +251,9 @@ driver::__migration_composition!(
     }
     pub(super) operations MigrationOperations {
         [sakuya_connection::__v1_connection_root_constructor](MigrationChoices, MigrationClient, Parts, V1Row<Root>, RootStorage),
-        [sakuya_connection::__v1_connection_root_lifecycle](MigrationClient, Parts, V1Row<Root>, RootView<'a>),
-        [sakuya_connection::__v1_planner_notices](MigrationChoices, MigrationClient, Parts),
-        [sakuya_connection::__v1_link_path_reactions](MigrationChoices, MigrationClient, Parts, V1Row<LinkNode>, V1Row<Path>, LinkView<'a>),
+        [sakuya_connection::__v1_connection_root_lifecycle](MigrationClient, Parts),
         [sakuya_connection::__v1_close_operations](MigrationChoices, MigrationClient, Parts),
-        [sakuya_connection::__v1_link_path_lifecycle](MigrationChoices, MigrationClient, Parts, V1Row<LinkNode>, V1Row<Path>, LinkView<'a>),
+        [sakuya_connection::__v1_link_path_lifecycle](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_preferred_address_learning_operations](MigrationClient, Parts),
         [sakuya_connection::__v1_key_generation_reaction](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_peer_parameter_reactions](MigrationChoices, MigrationClient, Parts, RefreshPeerRecoveryTimers),
@@ -286,20 +266,18 @@ driver::__migration_composition!(
         [sakuya_connection::__v1_close_copy_fields](MigrationChoices, MigrationClient, Parts, BorrowCloseCopies),
         [sakuya_connection::__v1_early_data_reactions](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_recovery_feedback_reactions](MigrationClient, Parts, MigrationChoices),
-        [sakuya_connection::__v1_recovery_loss_phases](MigrationClient, Parts, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
+        [sakuya_connection::__v1_recovery_loss_phases](MigrationClient, Parts, probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
         [sakuya_connection::__v1_receive_idle_notification](MigrationClient, Parts, V1Row<Root>, PathView<'a>),
         [sakuya_connection::__v1_handshake_root_phases](local_parameters_sent, MigrationClient, Parts),
         [sakuya_connection::__v1_confirmation_operations](MigrationChoices, MigrationClient, Parts, DiscardHandshakePlan),
 
         [sakuya_connection::__v1_recovery_timers](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_recovery_refresh_reactions](MigrationChoices, MigrationClient, Parts, RecoveryView<'a>),
-        [sakuya_connection::__v1_space_retirement_operations](MigrationChoices, MigrationClient, Parts, V1Row<Path>),
-        [sakuya_connection::__v1_path_validation_reactions](MigrationChoices, MigrationClient, Parts, UpdateValidationTimingPlan),
+        [sakuya_connection::__v1_space_retirement_operations](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_root_crypto_contents](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_connection_id_receive_operations](MigrationChoices, MigrationClient, Parts, PathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
         [sakuya_connection::__v1_idle_operations](MigrationClient, Parts, V1Row<Root>, LinkView<'a>),
-        [sakuya_connection::__v1_seal_close_operations](MigrationChoices, MigrationClient, Parts, FireDestinationConnectionIdsChanged),
-        [sakuya_connection::__v1_closing_reactions](MigrationClient, Parts, V1Row<Root>, RootView<'a>),
+        [sakuya_connection::__v1_seal_close_operations](MigrationChoices, MigrationClient, Parts),
 
         [sakuya_connection::__v1_established_construction](MigrationChoices, MigrationClient, Parts, V1Row<EstablishedNode>, EstablishedStorage),
         [sakuya_connection::__v1_logical_path_construction](MigrationChoices, MigrationClient, Parts, V1Row<Path>, PathStorage),

@@ -61,6 +61,7 @@ where
 
 pub struct ReleaseExporter<X>(PhantomData<fn() -> X>);
 
+#[nitori_driver::export_needs(export)]
 impl<X: 'static> Reaction<CloseReasonWritten> for ReleaseExporter<X> {
     type Needs = List![Mut<ConnectionExporter<X>>];
 

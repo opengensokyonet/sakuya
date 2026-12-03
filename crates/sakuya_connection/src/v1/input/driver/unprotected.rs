@@ -455,7 +455,7 @@ macro_rules! __v1_bind_receive_retry {
 
             fn retry_destination_ids_changed(&mut self) {
                 // The receive call holds its live path for the entire Retry batch.
-                self.destinations_changed(|mut firing| firing.fire(())).expect("the Retry batch must lend its destinations_changed reaction");
+                self.destinations_changed(|mut firing| firing.fire(()));
             }
 
             fn retry_received(&mut self) {
@@ -465,7 +465,7 @@ macro_rules! __v1_bind_receive_retry {
 
             fn retry_send_keys_changed(&mut self) {
                 // The receive call holds its live path for the entire Retry batch.
-                self.send_keys_changed(|mut firing| firing.fire(())).expect("the Retry batch must lend its send_keys_changed reaction");
+                self.send_keys_changed(|mut firing| firing.fire(()));
             }
         }
     };

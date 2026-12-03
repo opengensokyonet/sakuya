@@ -519,13 +519,15 @@ macro_rules! __v1_bind_ack_loss_report {
                 summary: $crate::feedback::SummaryFeedback<'_, $crate::v1::feedback::FeedbackSummary<$crate::clock::InstantOf<$choices>>>,
                 space: ::sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind,
             ) {
-                use ::nitori_driver::{need::EmptyPos, nitori_hetero::list, react::Reaction};
                 use $crate::v1::{
                     component_events::{AckPendingChanged, SendIntentsChanged},
+                    confirmation::HandshakeConfirmation,
                     feedback::{self, FeedbackAction},
-                    operations::WakeLinkPlanner,
+                    operations::WakeLinkPlanners,
+                    spaces::PacketNumbers,
                 };
-                type Wake = WakeLinkPlanner<$choices, $parts>;
+                type WakePath = WakeLinkPlanners<$choices, $parts, AckPendingChanged, PacketNumbers>;
+                type WakeRoot = WakeLinkPlanners<$choices, $parts, SendIntentsChanged, HandshakeConfirmation>;
                 let action = if feedback::is_stream_feedback(&summary) {
                     if loan.streams.as_mut().is_some_and(|streams| {
                         feedback::return_stream_feedback_fields::<$choices, $parts>(
@@ -546,19 +548,13 @@ macro_rules! __v1_bind_ack_loss_report {
                         if feedback::restore_ack_fields::<$choices>(
                             ack.obligations, ack.timers, ack.waker, space, before,
                         ) {
-                            for (_, planner) in loan.planners.iter_mut().filter(|(own, _)| *own) {
-                                <Wake as Reaction<AckPendingChanged>>::run::<EmptyPos>(
-                                    list![&mut **planner], (),
-                                );
-                            }
+                            WakePath::wake(loan.planners.iter_mut().filter_map(
+                                |(own, planner)| own.then_some(&mut **planner)
+                            ));
                         }
                     }
                     FeedbackAction::SendIntentsChanged => {
-                        for (_, planner) in &mut loan.planners {
-                            <Wake as Reaction<SendIntentsChanged>>::run::<EmptyPos>(
-                                list![&mut **planner], (),
-                            );
-                        }
+                        WakeRoot::wake(loan.planners.iter_mut().map(|(_, planner)| &mut **planner));
                     }
                 }
             }

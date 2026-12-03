@@ -56,11 +56,9 @@ macro_rules! native_reset_composition {
             }
             operations Operations {
 
-                [sakuya_connection::__v1_connection_root_lifecycle]($choices, $parts, V1Row<Root>, RootView<'a>),
-                [sakuya_connection::__v1_planner_notices](DriverChoices, $choices, $parts),
-                [sakuya_connection::__v1_link_path_reactions](DriverChoices, $choices, $parts, V1Row<LinkPath>, V1Row<Path>, LinkPathView<'a>),
+                [sakuya_connection::__v1_connection_root_lifecycle]($choices, $parts),
                 [sakuya_connection::__v1_close_operations](DriverChoices, $choices, $parts),
-                [sakuya_connection::__v1_link_path_lifecycle](DriverChoices, $choices, $parts, V1Row<LinkPath>, V1Row<Path>, LinkPathView<'a>),
+                [sakuya_connection::__v1_link_path_lifecycle](DriverChoices, $choices, $parts),
                 [sakuya_connection::__v1_preferred_address_learning_operations]($choices, $parts),
                 [sakuya_connection::__v1_key_generation_reaction](DriverChoices, $choices, $parts),
                 [sakuya_connection::__v1_peer_parameter_reactions](DriverChoices, $choices, $parts, RefreshPeerRecoveryTimers),
@@ -73,7 +71,7 @@ macro_rules! native_reset_composition {
                 [sakuya_connection::__v1_close_copy_fields](DriverChoices, $choices, $parts, BorrowCloseCopies),
                 [sakuya_connection::__v1_early_data_reactions](DriverChoices, $choices, $parts),
                 [sakuya_connection::__v1_recovery_feedback_reactions]($choices, $parts, DriverChoices),
-                [sakuya_connection::__v1_recovery_loss_phases]($choices, $parts, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
+                [sakuya_connection::__v1_recovery_loss_phases]($choices, $parts, probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
                 [sakuya_connection::__v1_receive_idle_notification]($choices, $parts, V1Row<Root>, PathView<'a>),
                 [reset_parameters_operations]($choices, $parts),
                 [sakuya_connection::__v1_handshake_root_phases](local_parameters_sent, $choices, $parts),
@@ -81,13 +79,11 @@ macro_rules! native_reset_composition {
 
                 [sakuya_connection::__v1_recovery_timers](DriverChoices, $choices, $parts),
                 [sakuya_connection::__v1_recovery_refresh_reactions](DriverChoices, $choices, $parts, RecoveryView<'a>),
-                [sakuya_connection::__v1_space_retirement_operations](DriverChoices, $choices, $parts, V1Row<Path>),
-                [sakuya_connection::__v1_path_validation_reactions](DriverChoices, $choices, $parts, UpdateValidationTimingPlan),
+                [sakuya_connection::__v1_space_retirement_operations](DriverChoices, $choices, $parts),
                 [sakuya_connection::__v1_root_crypto_contents](DriverChoices, $choices, $parts),
                 [sakuya_connection::__v1_connection_id_receive_operations](DriverChoices, $choices, $parts, PathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
                 [sakuya_connection::__v1_idle_operations]($choices, $parts, V1Row<Root>, LinkPathView<'a>),
-                [sakuya_connection::__v1_seal_close_operations](DriverChoices, $choices, $parts, FireDestinationConnectionIdsChanged),
-                [sakuya_connection::__v1_closing_reactions]($choices, $parts, V1Row<Root>, RootView<'a>),
+                [sakuya_connection::__v1_seal_close_operations](DriverChoices, $choices, $parts),
 
                 [sakuya_connection::__v1_established_construction](DriverChoices, $choices, $parts, V1Row<Layer>, LayerStorage),
                 [sakuya_connection::__v1_logical_path_construction](DriverChoices, $choices, $parts, V1Row<Path>, PathStorage),

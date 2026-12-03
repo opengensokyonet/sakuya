@@ -22,9 +22,6 @@ macro_rules! __v1_recovery_feedback_reactions {
                         [$crate::v1::recovery::projection::ReturnTimedLosses<$choices, $parts, $q>]
                             with [RecoveryFeedbackPlan]
                     }
-                reaction [FirePacketsLost] [PacketsLostFiring]
-                    point [$crate::v1::component_events::PacketsLost]
-                    on [$crate::kind::Recovery<$choices, $parts>] from_scoped {}
             ]
         }
     };
@@ -36,51 +33,44 @@ macro_rules! __v1_recovery_feedback_reactions {
 macro_rules! __v1_bind_recovery_feedback {
     ($q:ty, $choices:ty, $parts:ty, $borrow:ident) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            ProbePingInputs on Recovery: [Mut<PendingProbePings>];
-            ProbePingPlanner on Recovery: [Mut<DriverLinkPathPlannerOf<Choices, Protocol>>];
             TimedLossEcnInputs on Recovery: [Mut<LinkPathEcnState<InstantOf<Choices>>>];
             TimedLossPmtuInputs on Recovery: [Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>];
+            NotifyPacketsLost on Recovery: [Fire<$crate::v1::component_events::PacketsLost>];
             EndingLinkFields on Link: [List![OwnAddress<KeyAddress<Root, Link>>, Clock<ClockOf<Q>>]];
             EndingLinkJournals on Link: [Mut<PathSendJournalsOf<Choices, Protocol>>];
             EndingLinkEcnOwners on Link: [Under<KeyPhaseNumbers, List![
                 Ref<RecoveryLossDetection<Choices, Protocol>>, Mut<LinkPathEcnState<InstantOf<Choices>>>,
             ]>];
         }
-
-        $crate::__v1_bind_recovery_feedback! {
-            @scope $q, $crate::kind::Recovery<$choices, $parts>,
-            RecoveryFeedbackPlan, RecoveryFeedbackLoan
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            reactions [V1Owner: [Link: [
+                $crate::v1::component_events::ProbePingsChanged =>
+                    $crate::v1::operations::WakeLinkPlanner<Choices, Protocol>,
+            ]]];
+            CompleteProbePings on Recovery: [SequentialNeeds<List![
+                Mut<PendingProbePings>,
+                At<LinkPathRole<InstantOf<Choices>>, Fire<$crate::v1::component_events::ProbePingsChanged>>,
+            ]>];
         }
-        $crate::__v1_bind_recovery_feedback! {
-            @scope $q, $crate::kind::LinkPath<$choices, $parts>,
-            ReturnEndingLinkPlan, EndingLinkFeedbackLoan
-        }
 
-        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::Recovery<$choices, $parts>>
-            for RecoveryFeedbackPlan
-        {
-            const DEPTH: usize = {
+        $crate::__v1_bind_loan_scope!(
+            $q, $crate::kind::Connection<$choices, $parts>, $crate::kind::Recovery<$choices, $parts>;
+            pub RecoveryFeedbackPlan, RecoveryFeedbackLoan;
+            depth [{
                 use ::nitori_driver::driver::PlanDepth;
                 type Recovery = $crate::kind::Recovery<$choices, $parts>;
                 let deadline = <FirePmtuDeadlineChanged as PlanDepth<$q, Recovery>>::DEPTH;
                 let concluded = <FirePmtuConcluded as PlanDepth<$q, Recovery>>::DEPTH;
-                let lost = <FirePacketsLost as PlanDepth<$q, Recovery>>::DEPTH;
-                let pmtu = if deadline > concluded {
-                    deadline
-                } else {
-                    concluded
-                };
-                1 + if pmtu > lost { pmtu } else { lost }
-            };
-        }
+                1 + if deadline > concluded { deadline } else { concluded }
+            }]
+        );
 
-        impl ::nitori_driver::driver::PlanDepth<$q, $crate::kind::LinkPath<$choices, $parts>>
-            for ReturnEndingLinkPlan
-        {
-            // The in-place reporter runs only ShortReaction with already
-            // borrowed disjoint fields. It does not lend another scoped plan.
-            const DEPTH: usize = 0;
-        }
+        // The in-place reporter runs only ShortReaction with already
+        // borrowed disjoint fields. It does not lend another scoped plan.
+        $crate::__v1_bind_loan_scope!(
+            $q, $crate::kind::Connection<$choices, $parts>, $crate::kind::LinkPath<$choices, $parts>;
+            pub ReturnEndingLinkPlan, EndingLinkFeedbackLoan; depth [0]
+        );
 
         impl
             $crate::v1::recovery::projection::RecoveryProjection<
@@ -133,18 +123,13 @@ macro_rules! __v1_bind_recovery_feedback {
         impl $crate::v1::recovery::projection::ProbeDatagramPhases<$choices, $parts>
             for RecoveryFeedbackLoan<'_>
         {
-            fn with_pings<R>(
+            fn queue_probe_pings(
                 &mut self,
-                apply: impl FnOnce(&mut $crate::v1::send::PendingProbePings) -> R,
-            ) -> R {
-                self.with_feedback_fields::<ProbePingInputs, _>(apply)
-            }
-
-            fn pings_changed(&mut self) {
-                use ::nitori_driver::driver::ShortReaction;
-                self.with_feedback_fields::<ProbePingPlanner, _>(|planner| {
-                    ShortReaction::<ProbePingsChangedReaction>::HANDLE
-                        .fire(::nitori_driver::nitori_hetero::list![planner], ());
+                queue: impl FnOnce(&mut $crate::v1::send::PendingProbePings),
+            ) {
+                self.with_feedback_fields::<CompleteProbePings, _>(|steps| {
+                    let (_, steps) = steps.next(queue);
+                    steps.next(|mut firing| firing.fire(()));
                 });
             }
         }
@@ -180,7 +165,7 @@ macro_rules! __v1_bind_recovery_feedback {
             }
 
             fn packets_lost(&mut self) {
-                self.fire::<FirePacketsLost>(|mut run| run.fire(()));
+                self.with_feedback_fields::<NotifyPacketsLost, _>(|mut firing| firing.fire(()));
             }
         }
 
@@ -289,38 +274,6 @@ macro_rules! __v1_bind_recovery_feedback {
                         visit(loss, ecn);
                     }
                 });
-            }
-        }
-    };
-    (@scope $q:ty, $kind:ty, $plan:ident, $loan:ident) => {
-        #[doc(hidden)]
-        pub struct $plan;
-
-        #[doc(hidden)]
-        pub struct $loan<'a> {
-            root: ::nitori_driver::call::RootMut<'a, $q>,
-            at: ::nitori_driver::structure::KeyAddress<::nitori_driver::call::RootOf<$q>, $kind>,
-            context: &'a mut ::nitori_driver::call::ContextOf<$q>,
-        }
-
-        impl ::nitori_driver::driver::ScopedOperation<$q, $kind> for $plan {
-            type View<'a> = $loan<'a>;
-
-            fn lend<R>(
-                root: ::nitori_driver::call::RootMut<'_, $q>,
-                at: &::nitori_driver::structure::KeyAddress<
-                    ::nitori_driver::call::RootOf<$q>,
-                    $kind,
-                >,
-                context: &mut ::nitori_driver::call::ContextOf<$q>,
-                f: impl for<'a> FnOnce(Self::View<'a>) -> R,
-            ) -> Option<R> {
-                ::nitori_driver::structure::resolve_node(&root, at.route())?;
-                Some(f($loan {
-                    root,
-                    at: at.clone(),
-                    context,
-                }))
             }
         }
     };

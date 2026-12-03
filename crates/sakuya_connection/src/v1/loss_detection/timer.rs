@@ -3,6 +3,7 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
+    call::Composition,
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
     need::{Clock, EmptyPos, Mut, Pos, Ref, View, WakerOf},
@@ -200,22 +201,40 @@ fn update<T, P>(
     }
 }
 
+type RefreshLossTypes<T, P, Q> = fn() -> (T, P, Q);
+
 /// Rearms recovery after an outstanding packet changes the loss deadline.
-pub struct RefreshLossTimer<T, P>(PhantomData<fn() -> (T, P)>);
+pub struct RefreshLossTimer<T, P, Q>(PhantomData<RefreshLossTypes<T, P, Q>>);
 
 /// The loss state and deadline fields required for a refresh.
 #[doc(hidden)]
 pub type RefreshLossNeeds<T, P> =
     ::nitori_driver::nitori_hetero::List![Mut<LossTimer<InstantOf<T>>>, Update<T, P>];
 
-impl<T, P> Reaction<LossTimeChanged> for RefreshLossTimer<T, P>
+#[nitori_driver::export_needs(export)]
+impl<T, P, Q> Reaction<LossTimeChanged> for RefreshLossTimer<T, P, Q>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
+    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
-    type Needs = RefreshLossNeeds<T, P>;
+    #[rustfmt::skip]
+    type Needs = ::nitori_driver::nitori_hetero::List![
+        Mut<LossTimer<InstantOf<T>>>,
+        ::nitori_driver::nitori_hetero::List![
+            Mut<
+                nitori_driver_timer::TimerTable<
+                    nitori_driver::call::ClockOf<Q>,
+                    nitori_driver::call::PriorityOf<Q>
+                >,
+            >,
+            WakerOf<LossTimer<InstantOf<T>>>,
+            Clock<nitori_driver::call::ClockOf<Q>>,
+            Ref<RecoveryLossDetection<T, P>>,
+        ],
+    ];
 
     fn run<I: Pos>(
         ::nitori_driver::nitori_hetero::list_pat![timer, needs]: View<'_, Self::Needs, I>,
@@ -231,15 +250,20 @@ where
 macro_rules! __v1_bind_loss_timer {
     (
         $q:ty, $choices:ty, $parts:ty, $plan:ident,
-        $expire:ty, $probe_inputs:ty $(,)?
+        $expire:ty $(,)?
     ) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            reactions [V1Owner: [Recovery: [
+                $crate::v1::recovery::projection::ProbeTimeoutInputsChanged =>
+                    $crate::v1::recovery::projection::RefreshProbeTimeout<Choices, Protocol, Q, Transport>,
+            ]]];
             LossTimerInputs on Recovery: [List![
                 Mut<LossTimer<InstantOf<Choices>>>,
                 Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
                 WakerOf<LossTimer<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
                 Ref<RecoveryLossDetection<Choices, Protocol>>,
             ]];
+            LossTimerProbeInputsChanged on Recovery: [Fire<$crate::v1::recovery::projection::ProbeTimeoutInputsChanged>];
         }
 
         $crate::__v1_bind_live_root!(
@@ -274,8 +298,7 @@ macro_rules! __v1_bind_loss_timer {
             }
 
             fn probe_inputs_changed(&mut self, peer: $crate::v1::recovery::projection::RecoveryPeerLimits) {
-                self.lend::<$probe_inputs, _>(|mut reaction| reaction.fire(peer))
-                    .expect("the live recovery must lend its probe-input reaction");
+                self.lend::<LossTimerProbeInputsChanged, _>(|mut reaction| reaction.fire(peer));
             }
         }
     };

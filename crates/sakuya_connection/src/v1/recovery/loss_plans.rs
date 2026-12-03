@@ -1,40 +1,40 @@
-//! The short recovery and congestion loans used at a timeout or space retirement.
+//! The short recovery and congestion loans used at a timeout.
 
 /// Combines the field loans with a composition's ordered reaction runners.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_recovery_loss_phases {
     (operations [$($callback:tt)+] ($($state:tt)*) ($choices:ty,$parts:ty,
-        loss_time [$loss:ty], probe_timeout [$pto:ty],
-        probe [$probe:ty], timed_losses [$timed:ty], congestion_deadline [$deadline:ty],
-        congestion_changed [$changed:ty], pmtu_deadline [$pmtu:ty], pmtu_concluded [$concluded:ty])
+        probe [$probe:ty], timed_losses [$timed:ty],
+        pmtu_deadline [$pmtu:ty], pmtu_concluded [$concluded:ty] $(,)?)
     ) => {
         $($callback)+! { $($state)* => [
             scoped [RecoveryTimeoutOperation] [RecoveryTimeoutLoan<'a>]
                 on [$crate::kind::Recovery<$choices,$parts>] {
                     phases {
                         apply => [ApplyRecoveryTimeout], rtt => [RecoveryPersistentRtt],
-                        probe => [$probe], timed_losses => [$timed], congestion_deadline => [$deadline],
-                        congestion_changed => [$changed], pmtu_deadline => [$pmtu], pmtu_concluded => [$concluded],
-                    }
-                }
-            scoped [RecoveryRetirementOperation] [RecoveryRetirementLoan<'a>]
-                on [$crate::kind::Recovery<$choices,$parts>] {
-                    phases {
-                        remove => [RemoveRecoveryPackets], loss_time => [$loss],
-                        congestion_deadline => [$deadline], congestion_changed => [$changed], probe_timeout => [$pto],
+                        probe => [$probe], timed_losses => [$timed],
+                        congestion => [NotifyRecoveryTimeoutCongestion],
+                        pmtu_deadline => [$pmtu], pmtu_concluded => [$concluded],
                     }
                 }
         ] }
     };
 }
 
-/// Selects the composition's timeout and retirement phases for the v1 reactions.
+/// Selects the composition's timeout phases for the v1 reactions.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_recovery_loss_phases {
     ($q:ty, $choices:ty, $parts:ty) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            reactions [V1Owner: [Recovery: [
+                $crate::v1::recovery::projection::CongestionDeadlineChanged =>
+                    $crate::v1::recovery::projection::RefreshCongestionTimer<Choices, Protocol,
+                        $crate::v1::recovery::projection::CongestionDeadlineChanged, Q>,
+                $crate::v1::component_events::CongestionChanged =>
+                    $crate::v1::operations::WakeLinkPlanner<Choices, Protocol>,
+            ]]];
             ApplyRecoveryTimeout on Recovery: [List![
                 Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
                 OwnAddress<KeyAddress<Root, Recovery>>,
@@ -49,28 +49,16 @@ macro_rules! __v1_bind_recovery_loss_phases {
                 Under<HandshakeConfirmation, Ref<LinkClone<Transport>>>,
                 Ref<RecoveryThresholds>, Ref<PacketNumbers>,
             ]];
-            RemoveRecoveryPackets on Recovery: [List![
-                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<Choices, Protocol>>>,
-                OwnAddress<KeyAddress<Root, Recovery>>,
-                Under<HandshakeConfirmation, List![
-                    OwnAddress<KeyAddress<Root, Recovery>>,
-                    Mut<RecoveryCongestion<CongestionPartOf<Choices, Protocol>>>,
-                    Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
-                    Mut<LinkPathCongestionState<InstantOf<Choices>>>,
-                    Mut<RecoveryLossDetection<Choices, Protocol>>,
-                    Mut<ProbeTimeout<InstantOf<Choices>>>,
-                    Mut<LinkPathEcnState<InstantOf<Choices>>>,
-                    Ref<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
-                ]>,
-                Under<HandshakeConfirmation, Ref<LinkClone<Transport>>>, Clock<ClockOf<Q>>,
-            ]];
             RecoveryPersistentRtt on Recovery: [Mut<RecoveryRtt<RttOf<Choices, Protocol>>>];
+            NotifyRecoveryTimeoutCongestion on Recovery: [SequentialNeeds<List![
+                Fire<$crate::v1::recovery::projection::CongestionDeadlineChanged>,
+                Fire<$crate::v1::component_events::CongestionChanged>,
+            ]>];
         }
 
         $crate::__v1_bind_recovery_loss_phases! {
             @plans $q, $choices, $parts;
             RecoveryTimeoutOperation => [RecoverAfterLossExpiry, RecoverAfterProbeExpiry],
-            RecoveryRetirementOperation => [RemoveRetiredRecoverySpace, RemoveRejectedRecoveryPackets],
         }
 
         impl $crate::v1::recovery::projection::TimeoutPhases<$choices, $parts>
@@ -123,13 +111,11 @@ macro_rules! __v1_bind_recovery_loss_phases {
                 self.timed_losses(|mut run| run.fire(losses))
                     .expect("the live node must lend its timed_losses reaction");
             }
-            fn congestion_deadline(&mut self, limit: Option<usize>) {
-                self.congestion_deadline(|mut run| run.fire(limit))
-                    .expect("the live node must lend its congestion_deadline reaction");
-            }
-            fn congestion_changed(&mut self) {
-                self.congestion_changed(|mut run| run.fire(()))
-                    .expect("the live node must lend its congestion_changed reaction");
+            fn congestion_updated(&mut self, limit: Option<usize>) {
+                self.congestion(|steps| {
+                    let (_, steps) = steps.next(|mut run| run.fire(limit));
+                    steps.next(|mut run| run.fire(()));
+                });
             }
             fn pmtu_deadline(&mut self) {
                 self.pmtu_deadline(|mut run| run.fire(()))
@@ -138,48 +124,6 @@ macro_rules! __v1_bind_recovery_loss_phases {
             fn pmtu_concluded(&mut self) {
                 self.pmtu_concluded(|mut run| run.fire(()))
                     .expect("the live node must lend its pmtu_concluded reaction");
-            }
-        }
-
-        impl $crate::v1::recovery::projection::RetirementPhases<$choices, $parts>
-            for RecoveryRetirementLoan<'_>
-        {
-            fn remove<R>(
-                &mut self,
-                f: impl for<'a> FnOnce($crate::v1::recovery::projection::Remove<'a, $choices, $parts>) -> R,
-            ) -> Option<R> {
-                use ::nitori_driver::nitori_hetero::list_pat;
-                use $crate::v1::recovery::projection::Remove;
-                Some(self.remove(|list_pat![factory, at, mut members, entries, clock]| {
-                    type Recovery = $crate::kind::Recovery<$choices, $parts>;
-                    let selected = (|| $crate::__v1_bind_recovery_loss_phases! {
-                        @selected $choices, $parts, factory, at, members, entries;
-                        list_pat![_, current, rtt, state, losses, pto, ecn, pmtu] => |congestion, link| {
-                            f(Remove { losses, state, pto, ecn, rtt, pmtu, congestion, clock, link })
-                        }
-                    })();
-                    ::nitori_driver::driver::expect_live_plan::<Recovery, RemoveRecoveryPackets, _>(selected, "scoped phase")
-                }))
-            }
-            // The retirement phases run while the same recovery is still attached.
-            fn loss_time(&mut self, peer: $crate::v1::recovery::projection::RecoveryPeerLimits) {
-                self.loss_time(|mut run| run.fire(peer))
-                    .expect("the live node must lend its loss_time reaction");
-            }
-            fn congestion_deadline(&mut self, limit: Option<usize>) {
-                self.congestion_deadline(|mut run| run.fire(limit))
-                    .expect("the live node must lend its congestion_deadline reaction");
-            }
-            fn congestion_changed(&mut self) {
-                self.congestion_changed(|mut run| run.fire(()))
-                    .expect("the live node must lend its congestion_changed reaction");
-            }
-            fn probe_timeout(
-                &mut self,
-                peer: $crate::v1::recovery::projection::RecoveryPeerLimits,
-            ) {
-                self.probe_timeout(|mut run| run.fire(peer))
-                    .expect("the live node must lend its probe_timeout reaction");
             }
         }
     };

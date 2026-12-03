@@ -3,13 +3,15 @@
 use core::{marker::PhantomData, time::Duration};
 
 use nitori_driver::{
+    call::Composition,
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{Clock, EmptyPos, Mut, Pos, Ref, View, WakerOf},
+    need::{At, Clock, EmptyPos, Mut, Pos, Ref, View, WakerOf},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::list::List0;
+use sakuya_link::Link;
 use sakuya_recovery_v1::{
     factory::LendCongestion, loss::LossThresholds, packet_number_space::PacketNumberSpaceKind,
     pto::PtoExpiry,
@@ -27,7 +29,7 @@ use crate::{
         amplification::AntiAmplification,
         confirmation::HandshakeConfirmation,
         keys::HandshakeKeys,
-        link::LinkFacts,
+        link::{LinkClone, LinkFacts},
         loss_detection::driver::RecoveryLossDetection,
         recovery::timeout_driver::{ProbeExpiry, RecoveryPeerLimits},
         recovery::{
@@ -36,7 +38,7 @@ use crate::{
             projection::{RecoveryNeeds, RecoveryProjection, RecoveryView},
         },
         spaces::{DEFAULT_MAX_ACK_DELAY, driver::PacketNumbers},
-        state_choices::StateSide,
+        state_choices::{StateMakerChoices, StateSide},
     },
 };
 
@@ -223,7 +225,9 @@ impl ReactionPoint for ProbeTimeoutInputsChanged {
 pub struct StartProbeTimeout<T, P>(PhantomData<fn() -> (T, P)>);
 
 /// Recompute the probe timeout after its inputs change.
-pub struct RefreshProbeTimeout<T, P>(PhantomData<fn() -> (T, P)>);
+pub struct RefreshProbeTimeout<T, P, Q, K>(PhantomData<ProbeRefreshTypes<T, P, Q, K>>);
+
+type ProbeRefreshTypes<T, P, Q, K> = fn() -> (T, P, Q, K);
 
 /// The connection timer table, this recovery's timer waker, and the driver clock.
 pub type TimerNeeds<T> = ::nitori_driver::nitori_hetero::List![
@@ -266,17 +270,81 @@ where
     }
 }
 
-impl<T, P> Reaction<ProbeTimeoutInputsChanged> for RefreshProbeTimeout<T, P>
+#[nitori_driver::export_needs(export)]
+impl<T, P, Q, K> Reaction<ProbeTimeoutInputsChanged> for RefreshProbeTimeout<T, P, Q, K>
 where
-    T: Choices<Clock: 'static>,
+    T: Choices<Clock: 'static, Link = K>,
     P: LogicalPathKeys + 'static,
+    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
+    K: Link + 'static,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
-    type Needs = RefreshNeeds<T, P>;
+    #[rustfmt::skip]
+    type Needs = ::nitori_driver::nitori_hetero::List![
+        Mut<ProbeTimeout<InstantOf<T>>>,
+        ::nitori_driver::nitori_hetero::List![
+            Mut<
+                nitori_driver_timer::TimerTable<
+                    nitori_driver::call::ClockOf<Q>,
+                    nitori_driver::call::PriorityOf<Q>
+                >,
+            >,
+            WakerOf<ProbeTimeout<InstantOf<T>>>,
+            Clock<nitori_driver::call::ClockOf<Q>>,
+        ],
+        ::nitori_driver::nitori_hetero::List![
+            Clock<nitori_driver::call::ClockOf<Q>>,
+            Ref<RecoveryLossDetection<T, P>>,
+            Ref<RecoveryRtt<RttOf<T, P>>>,
+            Ref<RecoveryThresholds>,
+            Ref<HandshakeConfirmation>,
+            Ref<PacketNumbers>,
+            Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+            Ref<LinkPathRole<InstantOf<T>>>,
+            At<
+                LinkClone<K>,
+                ::nitori_driver::nitori_hetero::List![Ref<AntiAmplification>, Ref<LinkFacts>],
+            >,
+        ],
+    ];
 
     fn run<I: Pos>(view: View<'_, Self::Needs, I>, peer: RecoveryPeerLimits) {
-        refresh::<T, P>(view, peer);
+        use nitori_hetero::{list, list_pat};
+        let list_pat![
+            timeout,
+            timer,
+            list_pat![
+                clock,
+                detection,
+                rtt,
+                thresholds,
+                confirmation,
+                numbers,
+                keys,
+                role,
+                list_pat![credit, facts]
+            ],
+        ] = view;
+        refresh::<T, P>(
+            list![
+                timeout,
+                timer,
+                list![
+                    clock,
+                    detection,
+                    rtt,
+                    thresholds,
+                    confirmation,
+                    numbers,
+                    keys,
+                    role,
+                    credit,
+                    facts
+                ],
+            ],
+            peer,
+        );
     }
 }
 

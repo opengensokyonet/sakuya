@@ -253,7 +253,7 @@ fn close(driver: &mut Driver<MigrationChoices>) {
             let reason =
                 CloseReason::Local(Arc::new(LocalCloseCause::Application(common::AppClose(7))));
             phases.record(|record| assert!(record.record(reason).is_some()));
-            phases.notify(|mut firing| firing.fire(())).unwrap();
+            phases.notify(|mut firing| firing.fire(()));
         })
         .unwrap()
         .unwrap();

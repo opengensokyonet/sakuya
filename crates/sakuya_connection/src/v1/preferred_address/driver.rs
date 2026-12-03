@@ -497,7 +497,6 @@ macro_rules! __v1_bind_preferred_address_learning {
                         self.context,
                         |mut firing| firing.fire(()),
                     )
-                    .flatten()
                     .expect(
                         "paths enumerated by this root reaction must lend their destination notice",
                     );

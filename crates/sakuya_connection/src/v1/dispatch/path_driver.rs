@@ -103,7 +103,7 @@ pub fn accept_path_echo<T: Choices>(
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_path_validation_frames {
-    ($q:ty, $choices:ty, $parts:ty, $timing:ty, $credit:ty) => {
+    ($q:ty, $choices:ty, $parts:ty, $credit:ty) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
             PathChallengeFields on Path: [List![
                 OwnKey<PathKey<Protocol>>, Under<KeyPhaseNumbers, Mut<PendingPathResponse>>,
@@ -114,7 +114,6 @@ macro_rules! __v1_bind_path_validation_frames {
             PathResponseCredit on Path: [Under<HandshakeConfirmation, List![
                 Mut<AntiAmplification>, Mut<LinkFacts>,
             ]>];
-            ConcludedPathInput on Link: [Mut<LogicalPathInput<<Choices as ConnectionChoices>::Link, <Choices as MakerChoices>::Receiver>>];
         }
 
         /// The phase selected for PATH_CHALLENGE and PATH_RESPONSE.
@@ -134,7 +133,7 @@ macro_rules! __v1_bind_path_validation_frames {
             for ReceivePathValidationFrames
         {
             const DEPTH: usize = {
-                let timing = <$timing as ::nitori_driver::driver::PlanDepth<
+                let timing = <FireValidationTimingChanged as ::nitori_driver::driver::PlanDepth<
                     $q,
                     $crate::kind::LinkPath<$choices, $parts>,
                 >>::DEPTH;
@@ -253,13 +252,12 @@ macro_rules! __v1_bind_path_validation_frames {
                 use ::nitori_driver::driver::ScopedOperation;
                 type Link = $crate::kind::LinkPath<$choices, $parts>;
                 let at = self.validation_link_at(over);
-                <$timing as ScopedOperation<$q, Link>>::lend(
+                <FireValidationTimingChanged as ScopedOperation<$q, Link>>::lend(
                     self.root.reborrow(),
                     &at,
                     self.context,
                     |mut firing| firing.fire(None),
                 )
-                .flatten()
                 .expect("the responding link path must lend its timing reaction");
             }
 
@@ -292,15 +290,11 @@ macro_rules! __v1_bind_path_validation_frames {
             }
 
             fn validation_concluded(&mut self, over: &$crate::clock::LinkIdOf<$choices>) {
-                use ::nitori_driver::driver::{ScopedOperation, ShortReaction};
+                use ::nitori_driver::driver::ScopedOperation;
                 type Link = $crate::kind::LinkPath<$choices, $parts>;
                 let at = self.validation_link_at(over);
-                <ConcludedPathInput as ScopedOperation<$q, Link>>::lend(
-                    self.root.reborrow(), &at, self.context, |input| {
-                        ShortReaction::<PathValidationConcludedReaction>::HANDLE.fire(
-                            PathValidationConcludedLoan::from_fields(input), (),
-                        );
-                    },
+                <FirePathValidationConcluded as ScopedOperation<$q, Link>>::lend(
+                    self.root.reborrow(), &at, self.context, |mut firing| firing.fire(()),
                 );
             }
 

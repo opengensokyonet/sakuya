@@ -145,9 +145,7 @@ macro_rules! __v1_accept_datagrams {
         if accepted.ack_eliciting {
             phases.idle_deadline_changed(|mut r| r.fire(()));
         }
-        phases
-            .validation_timing_changed(|mut r| r.fire(accepted.peer.max_ack_delay))
-            .expect("the live node must lend its validation_timing_changed reaction");
+        phases.validation_timing_changed(|mut r| r.fire(accepted.peer.max_ack_delay));
         if !accepted.retired.is_empty()
             && phases
                 .send_recovery(|recovery| {

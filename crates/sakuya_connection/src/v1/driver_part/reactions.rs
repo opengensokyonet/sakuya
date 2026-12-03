@@ -1,53 +1,45 @@
 //! Reactions to a root close, in the order of the protocol shares.
 
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_closing_reactions {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($choices:ty, $parts:ty, $row:ty, $view:ty $(, [$($observer:ident)::+])?)
-    ) => {
-        $($callback)+! {
-            $($state)* => [
-                reaction [FireSendKeysChanged] [SendKeysFiring] point [$crate::v1::send_planning::SendKeysChanged]
-                    on [$crate::kind::Connection<$choices, $parts>] from_scoped shares {
-                        [$crate::__v1_closing_reactions]($choices, $parts, send_keys_changed)
-                    }
-                reaction [FireClosing] [ClosingFiring] point [$crate::v1::component_events::CloseReasonWritten]
-                    on [$crate::kind::Connection<$choices, $parts>] from_scoped shares {
-                        [$crate::__v1_closing_reactions]($choices, $parts)
-                        $(, [$($observer)::+](close_reason_written))?
-                    }
-            ]
-        }
-    };
-    (reactions [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty, send_keys_changed)) => {
-        $($callback)+! {
-            $($state)* => [
-                [$crate::v1::operations::RefreshSendStrategy<$choices, $parts, $crate::v1::send_planning::SendKeysChanged>] with [RefreshClosingStrategy]
-            ]
-        }
-    };
-    (reactions [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                [$crate::v1::operations::UpdateHandleCloseReason<$choices, $parts>] with [CloseHandleInputs]
-                [$crate::v1::operations::CancelHandshake] with [CancelHandshakeInputs]
-                [$crate::v1::operations::ReleaseExporter<$crate::v1::operations::ExporterOf<$choices>>] with [ReleaseExporterInputs]
-                [$crate::v1::operations::ReportCloseReason<$choices, $parts>] with [ReportCloseInputs]
-                [$crate::v1::operations::WakePreferredAddressMigration<$choices, $crate::v1::component_events::CloseReasonWritten>] with [WakeClosingPaths]
-                [$crate::v1::operations::RefreshSendStrategy<$choices, $parts, $crate::v1::component_events::CloseReasonWritten>] with [RefreshClosingStrategy]
-            ]
-        }
-    };
-}
-
-/// Binds the descendant projections used by root close reactions.
+/// Binds the root close, send-key, and idle-timeout phases.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_closing_reactions {
-    ($q:ty, $choices:ty, $parts:ty) => {
-        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+    ($q:ty, $choices:ty, $parts:ty $(; observe [$($observer:tt)+] [$($reaction:tt)+])?) => {
+        $crate::__v1_bind_path_inputs! { @parts $q, $choices, $parts;
+            [$($($observer)+ => [])?];
+            reactions [V1Owner: [Root: [
+                $crate::v1::component_events::CloseReasonWritten =>
+                    $crate::v1::operations::UpdateHandleCloseReason<Choices, Protocol>,
+                $crate::v1::component_events::CloseReasonWritten =>
+                    $crate::v1::operations::CancelHandshake,
+                $crate::v1::component_events::CloseReasonWritten =>
+                    $crate::v1::operations::ReleaseExporter<ExporterOf<Choices>>,
+                $crate::v1::component_events::CloseReasonWritten =>
+                    $crate::v1::operations::ReportCloseReason<Choices, Protocol>,
+                $crate::v1::component_events::CloseReasonWritten =>
+                    $crate::v1::operations::WakePreferredAddressMigration<Choices, $crate::v1::component_events::CloseReasonWritten>,
+                $crate::v1::component_events::CloseReasonWritten =>
+                    $crate::v1::operations::RefreshSendStrategy<Choices, Protocol, $crate::v1::component_events::CloseReasonWritten>,
+                $crate::v1::send_planning::SendKeysChanged =>
+                    $crate::v1::operations::RefreshSendStrategy<Choices, Protocol, $crate::v1::send_planning::SendKeysChanged>,
+            ]] $(, $($observer)+: [Root: [
+                $crate::v1::component_events::CloseReasonWritten => $($reaction)+,
+            ]])?];
+            FireClosing on Root: [Fire<$crate::v1::component_events::CloseReasonWritten>];
+            FireSendKeysChanged on Root: [Fire<$crate::v1::send_planning::SendKeysChanged>];
+            NotifySendKeys on Link: [At<HandshakeConfirmation, Fire<$crate::v1::send_planning::SendKeysChanged>>];
+            NotifySendClosing on Link: [At<HandshakeConfirmation, Fire<$crate::v1::component_events::CloseReasonWritten>>];
+            NotifyReceiveSendKeys on Path: [At<HandshakeConfirmation, Fire<$crate::v1::send_planning::SendKeysChanged>>];
+            pub IdleTimeoutOperation on Root: [SequentialNeeds<List![
+                List![
+                    Mut<IdleTimeout<InstantOf<Choices>>>,
+                    Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                    WakerOf<IdleTimeout<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
+                ],
+                Mut<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
+                Fire<$crate::v1::component_events::CloseReasonWritten>,
+                Requests<NodeRequest<Root, Root>>,
+            ]>];
             WakeClosingPaths on Root: [Under<HandshakeConfirmation, Mut<PreferredAddressMigration<LinkIdOf<Choices>>>>];
             StartSendStrategyInputs on Root: [List![
                 Mut<SendStrategyCore<SendStrategyOf<Choices, Protocol>>>,
@@ -160,118 +152,66 @@ macro_rules! __v1_bind_confirm_handshake {
     };
 }
 
-/// Declares the validation notice and the role's ordered updates.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_link_path_reactions {
-    (
-        operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty, $row:ty, $path_row:ty, $view:ty)
-    ) => {
-        $($callback)+! {
-            $($state)* => [
-                reaction [FireLinkPathRoleChanged] [LinkPathRoleChangedLoan]
-                    point [$crate::role::LinkPathRoleChanged]
-                    on [$crate::kind::LinkPath<$choices, $parts>] from_scoped {
-                        [$crate::v1::operations::UpdateLinkPathExpiry<
-                            $choices, $crate::role::LinkPathRoleChanged, $q,
-                        >] with [LinkPathExpiryInputs]
-                        [$crate::v1::operations::UpdatePlannerRole<$choices, $parts, $q>] with [UpdatePlannerRolePlan]
-                    }
-                reaction [PathValidationConcludedReaction] [PathValidationConcludedLoan]
-                    point [$crate::v1::component_events::PathValidationConcluded]
-                    on [$crate::kind::LinkPath<$choices, $parts>] from [$view] {
-                        [$crate::v1::operations::WakeValidation<$choices>]
-                        wake WakeValidationValues output [scalar] {
-                            mut parent.path_input: <$path_row as $crate::v1::LogicalPathSlots>::path_input,
-                        }
-                    }
-            ]
-        }
-    };
-
-}
-
 /// Bind the role change, releasing the planner before notifying unfulfilled intents.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_planner_role {
     ($q:ty, $choices:ty, $parts:ty) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            LinkPathExpiryInputs on Link: [List![
-                Mut<LinkPathExpiry<InstantOf<Choices>>>,
-                Ref<LinkPathRole<InstantOf<Choices>>>,
-                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-                WakerOf<LinkPathExpiry<InstantOf<Choices>>>,
-            ]];
-            UpdatePlannerRolePlan on Link: [SequentialNeeds<List![
-                List![
-                    Mut<DriverLinkPathPlannerOf<Choices, Protocol>>,
-                    Ref<LinkPathRole<InstantOf<Choices>>>,
-                    Mut<SendStrategyCore<SendStrategyOf<Choices, Protocol>>>,
-                ],
-                Fire<SendIntentsUnfulfilled<Choices, Protocol>>,
-            ]>];
-        }
-        const _: fn() = ::nitori_driver::driver::check_reactions::<
-            $q,
-            $crate::kind::LinkPath<$choices, $parts>,
-            $crate::v1::operations::SendIntentsUnfulfilled<$choices, $parts>,
-            ::nitori_driver::nitori_hetero::List![],
-        >;
-    };
-}
-
-/// Declares root-wide or logical-path-local wake reactions.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_planner_notices {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)) => {
-        $($callback)+! {
-            $($state)* => [
-                reaction [FireHandshakeDonePendingChanged] [HandshakeDonePendingFiring]
-                    point [$crate::v1::component_events::HandshakeDonePendingChanged]
-                    on [$crate::kind::Connection<$choices, $parts>] from_scoped {
-                        [$crate::v1::operations::WakeLinkPlanners<$choices, $parts, $crate::v1::component_events::HandshakeDonePendingChanged, $crate::v1::confirmation::HandshakeConfirmation>] with [WakeRootPlanners]
-                    }
-                reaction [FireNewTokenPendingChanged] [NewTokenPendingFiring]
-                    point [$crate::v1::component_events::NewTokenPendingChanged]
-                    on [$crate::kind::Connection<$choices, $parts>] from_scoped {
-                        [$crate::v1::operations::WakeLinkPlanners<$choices, $parts, $crate::v1::component_events::NewTokenPendingChanged, $crate::v1::confirmation::HandshakeConfirmation>] with [WakeRootPlanners]
-                    }
-                reaction [FireSendIntentsChanged] [SendIntentsFiring]
-                    point [$crate::v1::component_events::SendIntentsChanged]
-                    on [$crate::kind::Connection<$choices, $parts>] from_scoped {
-                        [$crate::v1::operations::WakeLinkPlanners<$choices, $parts, $crate::v1::component_events::SendIntentsChanged, $crate::v1::confirmation::HandshakeConfirmation>] with [WakeRootPlanners]
-                    }
-                reaction [FireAckPendingChanged] [AckPendingFiring]
-                    point [$crate::v1::component_events::AckPendingChanged]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] from_scoped {
-                        [$crate::v1::operations::WakeLinkPlanners<$choices, $parts, $crate::v1::component_events::AckPendingChanged, $crate::v1::spaces::PacketNumbers>] with [WakePathPlanners]
-                    }
-                reaction [FireDestinationConnectionIdsChanged] [DestinationIdsFiring]
-                    point [$crate::v1::component_events::DestinationConnectionIdsChanged]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] from_scoped {
-                        [$crate::v1::operations::WakeLinkPlanners<$choices, $parts, $crate::v1::component_events::DestinationConnectionIdsChanged, $crate::v1::spaces::PacketNumbers>] with [WakePathPlanners]
-                    }
-                reaction [FireLocalConnectionIdsChanged] [LocalIdsFiring]
-                    point [$crate::v1::component_events::LocalConnectionIdsChanged]
-                    on [$crate::kind::LogicalPath<$choices, $parts>] from_scoped {
-                        [$crate::v1::operations::WakeLinkPlanners<$choices, $parts, $crate::v1::component_events::LocalConnectionIdsChanged, $crate::v1::spaces::PacketNumbers>] with [WakePathPlanners]
-                    }
-            ]
+            reactions [V1Owner: [Link: [
+                $crate::role::LinkPathRoleChanged =>
+                    $crate::v1::operations::UpdateLinkPathExpiry<Choices, $crate::role::LinkPathRoleChanged, Q>,
+                $crate::role::LinkPathRoleChanged =>
+                    $crate::v1::operations::UpdatePlannerRole<Choices, Protocol, Q>,
+            ]]];
+            pub FireLinkPathRoleChanged on Link: [Fire<$crate::role::LinkPathRoleChanged>];
+            ClosingPathSweep on Root: [EachChild<HandshakeConfirmation, PacketNumbers,
+                EachChild<PacketNumbers, LinkPathRole<InstantOf<Choices>>, SequentialNeeds<List![
+                    Mut<LinkPathRole<InstantOf<Choices>>>,
+                    Fire<$crate::role::LinkPathRoleChanged>,
+                    List![Requests<NodeRequest<Root, Path>>, Requests<NodeRequest<Root, Link>>],
+                ]>>>
+            ];
         }
     };
 }
 
-/// Connects the root and logical-path projections to their wake reactions.
+/// Binds the root and logical-path planner notifications.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_planner_notices {
     ($q:ty, $choices:ty, $parts:ty) => {
+        $crate::__v1_bind_planner_notices! { @bind $q, $choices, $parts;
+            root [
+                [$crate::v1::component_events::HandshakeDonePendingChanged] => FireHandshakeDonePendingChanged, NotifySendHandshakeDone;
+                [$crate::v1::component_events::NewTokenPendingChanged] => FireNewTokenPendingChanged, NotifySendNewToken;
+                [$crate::v1::component_events::SendIntentsChanged] => FireSendIntentsChanged, NotifySendIntents;
+            ];
+            path [
+                [$crate::v1::component_events::AckPendingChanged] => FireAckPendingChanged, NotifySendAckPending;
+                [$crate::v1::component_events::DestinationConnectionIdsChanged] => FireDestinationConnectionIdsChanged, NotifySendDestinationIds;
+                [$crate::v1::component_events::LocalConnectionIdsChanged] => FireLocalConnectionIdsChanged, NotifySendLocalIds;
+            ];
+        }
+    };
+    (@bind $q:ty, $choices:ty, $parts:ty;
+        root [$([$($root_point:tt)+] => $root_plan:ident, $root_send:ident;)*];
+        path [$([$($path_point:tt)+] => $path_plan:ident, $path_send:ident;)*];
+    ) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            WakeRootPlanners on Root: [Under<HandshakeConfirmation, Mut<DriverLinkPathPlannerOf<Choices, Protocol>>>];
-            WakePathPlanners on Path: [Under<PacketNumbers, Mut<DriverLinkPathPlannerOf<Choices, Protocol>>>];
+            reactions [V1Owner: [
+                Root: [
+                    $($($root_point)+ => $crate::v1::operations::WakeLinkPlanners<Choices, Protocol, $($root_point)+, HandshakeConfirmation>,)*
+                ],
+                Path: [
+                    $($($path_point)+ => $crate::v1::operations::WakeLinkPlanners<Choices, Protocol, $($path_point)+, PacketNumbers>,)*
+                ],
+            ]];
+            $($root_plan on Root: [Fire<$($root_point)+>];)*
+            $($path_plan on Path: [Fire<$($path_point)+>];)*
+            $($root_send on Link: [At<HandshakeConfirmation, Fire<$($root_point)+>>];)*
+            $($path_send on Link: [At<PacketNumbers, Fire<$($path_point)+>>];)*
+            NotifyCloseSealIds on Link: [At<PacketNumbers, Fire<$crate::v1::component_events::DestinationConnectionIdsChanged>>];
         }
     };
 }

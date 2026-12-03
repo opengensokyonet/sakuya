@@ -3,6 +3,7 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
+    call::Composition,
     component::{ArgsOf, Build, Component, EndCause, PartList},
     driver::child_key_step,
     id::Numbered,
@@ -291,20 +292,33 @@ impl CongestionTimerPoint for CongestionDeadlineChanged {
 }
 
 /// Update the pacing timer when recovery starts or the congestion deadline changes.
-pub struct RefreshCongestionTimer<T, P, E>(PhantomData<CongestionTimerReactionTypes<T, P, E>>);
+pub struct RefreshCongestionTimer<T, P, E, Q>(
+    PhantomData<CongestionTimerReactionTypes<T, P, E, Q>>,
+);
 
-type CongestionTimerReactionTypes<T, P, E> = fn() -> (T, P, E);
+type CongestionTimerReactionTypes<T, P, E, Q> = fn() -> (T, P, E, Q);
 
-impl<T, P, E> Reaction<E> for RefreshCongestionTimer<T, P, E>
+#[nitori_driver::export_needs(export)]
+impl<T, P, E, Q> Reaction<E> for RefreshCongestionTimer<T, P, E, Q>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
     E: CongestionTimerPoint,
+    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
-    type Needs =
-        ::nitori_driver::nitori_hetero::List![Mut<CongestionTimer<InstantOf<T>>>, Update<T, P>];
+    #[rustfmt::skip]
+    type Needs = ::nitori_driver::nitori_hetero::List![
+        Mut<CongestionTimer<InstantOf<T>>>,
+        ::nitori_driver::nitori_hetero::List![
+            Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+            WakerOf<CongestionTimer<InstantOf<T>>>,
+            Ref<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
+            Ref<RecoveryCongestion<CongestionPartOf<T, P>>>,
+            Clock<nitori_driver::call::ClockOf<Q>>,
+        ],
+    ];
 
     fn run<I: Pos>(
         ::nitori_driver::nitori_hetero::list_pat![timer, needs]: View<'_, Self::Needs, I>,

@@ -209,6 +209,7 @@ pub type HandshakeLoan<'a, Q, T, P> =
 macro_rules! __v1_bind_handshake_phases {
     ($q:ty, $choices:ty, $parts:ty $(, $server:ident)?) => {
         $crate::__v1_bind_handshake_inputs!($q, $choices, $parts);
+        $crate::__v1_bind_held_input_notices!($q, $choices, $parts);
         $crate::__v1_bind_live_root!(
             $q, $crate::kind::Connection<$choices, $parts>, HandshakeRootPlan, HandshakeRootLoan
         );
@@ -253,16 +254,16 @@ macro_rules! __v1_bind_handshake_phases {
                 notify_early_keys => FireZeroRttKeysInstalled,
                 notify_application_keys => FireOneRttKeysInstalled,
                 notify_early_keys_discarded => FireZeroRttKeysDiscarded,
+                notify_send_keys => FireSendKeysChanged,
+                notify_close_written => FireClosing,
+                notify_new_token => FireNewTokenPendingChanged,
+                notify_handshake_done => FireHandshakeDonePendingChanged,
             }
             $crate::__v1_bind_handshake_phases! { @reactions
                 notify_crypto_output => FireCryptoOutputChanged,
                 notify_peer_parameters => FirePeerTransportParametersKnown,
-                notify_send_keys => FireSendKeysChanged,
                 notify_early_rejected => FireZeroRttRejected,
                 notify_confirmed => FireHandshakeConfirmed,
-                notify_handshake_done => FireHandshakeDonePendingChanged,
-                notify_new_token => FireNewTokenPendingChanged,
-                notify_close_written => FireClosing,
             }
 
             fn active_peer(&mut self) -> Option<$crate::v1::connection_ids::PeerOf<$choices>> {

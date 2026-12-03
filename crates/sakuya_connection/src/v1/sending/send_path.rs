@@ -314,19 +314,7 @@ macro_rules! __v1_bind_send_path {
             }
 
             fn notify_close(&mut self) {
-                use ::nitori_driver::{
-                    driver::{ScopedOperation, expect_live_plan},
-                    structure::KeyAddress,
-                };
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                let result = <FireClosing as ScopedOperation<$q, Root>>::lend(
-                    self.root.reborrow(),
-                    &KeyAddress::here(),
-                    self.context,
-                    |mut firing| firing.fire(()),
-                )
-                .flatten();
-                expect_live_plan::<Root, FireClosing, _>(result, "send batch");
+                self.lend::<NotifySendClosing, _>(|mut firing| firing.fire(()));
             }
 
             fn end_data_sending(&mut self) {
@@ -699,17 +687,7 @@ macro_rules! __v1_bind_send_work {
 macro_rules! __v1_bind_send_notices {
     ($q:ty, $choices:ty, $parts:ty) => {
         $crate::__v1_bind_send_notices!(@one $q, $choices, $parts; Connection;
-            NotifySendHandshakeDone => FireHandshakeDonePendingChanged,
-            NotifySendNewToken => FireNewTokenPendingChanged,
-            NotifySendIntents => FireSendIntentsChanged,
-            NotifySendInitialDiscard => FireInitialKeysDiscarded,
             NotifySendCrypto => FireCryptoOutputChanged,
-            NotifySendKeys => FireSendKeysChanged,
-        );
-        $crate::__v1_bind_send_notices!(@one $q, $choices, $parts; LogicalPath;
-            NotifySendDestinationIds => FireDestinationConnectionIdsChanged,
-            NotifySendLocalIds => FireLocalConnectionIdsChanged,
-            NotifySendAckPending => FireAckPendingChanged,
         );
         $crate::__v1_bind_send_notices!(@one $q, $choices, $parts; LinkEntry;
             NotifySendCredit => FireAmplificationCreditChanged,

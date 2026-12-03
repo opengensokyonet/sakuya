@@ -4,14 +4,14 @@
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_recovery_timers {
-    (reactions [$($callback:tt)+] ($($state:tt)*) ($choices:ty, $parts:ty)) => {
+    (reactions [$($callback:tt)+] ($($state:tt)*) ($q:ty, $choices:ty, $parts:ty)) => {
         $($callback)+! { $($state)* => [
             [$crate::v1::recovery::projection::StartProbeTimeout<$choices, $parts>] with [StartProbeTimer]
             [$crate::v1::recovery::projection::StartPmtuTimer<
                 $choices, $parts, ::nitori_driver::react::NodeStarted<$crate::kind::Recovery<$choices, $parts>>,
             >] with [StartPmtuDeadline]
             [$crate::v1::recovery::projection::RefreshCongestionTimer<
-                $choices, $parts, ::nitori_driver::react::NodeStarted<$crate::kind::Recovery<$choices, $parts>>,
+                $choices, $parts, ::nitori_driver::react::NodeStarted<$crate::kind::Recovery<$choices, $parts>>, $q,
             >] with [StartPacingDeadline]
         ] }
     };
@@ -19,7 +19,7 @@ macro_rules! __v1_recovery_timers {
         $($callback)+! { $($state)* => [
             lifecycle started [StartRecovery] [StartRecoveryLoan]
                 on [$crate::kind::Recovery<$choices,$parts>] from_scoped shares {
-                    [$crate::__v1_recovery_timers]($choices,$parts)
+                    [$crate::__v1_recovery_timers]($q,$choices,$parts)
                     $(, [$($extra)::+]($($args)*))*
                 }
         ] }
@@ -41,6 +41,21 @@ macro_rules! __v1_bind_recovery_timers {
                 Ref<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>, Ref<LinkPathRole<InstantOf<Choices>>>,
                 At<LinkClone<Transport>, List![Ref<AntiAmplification>, Ref<LinkFacts>]>,
                 Ref<RecoveryPeerLimits>,
+            ]];
+            RefreshProbeTimer on Recovery: [List![
+                Mut<ProbeTimeout<InstantOf<Choices>>>,
+                List![
+                    Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                    WakerOf<ProbeTimeout<InstantOf<Choices>>>,
+                    Clock<ClockOf<Q>>,
+                ],
+                List![
+                    Clock<ClockOf<Q>>,
+                    Ref<RecoveryLossDetection<Choices, Protocol>>, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>,
+                    Ref<RecoveryThresholds>, Ref<HandshakeConfirmation>, Ref<PacketNumbers>,
+                    Ref<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>, Ref<LinkPathRole<InstantOf<Choices>>>,
+                    At<LinkClone<Transport>, List![Ref<AntiAmplification>, Ref<LinkFacts>]>,
+                ],
             ]];
             PmtuDeadlineInputs on Recovery: [List![
                 Mut<RecoveryPmtu<PmtuOf<Choices, Protocol>, InstantOf<Choices>>>,
@@ -113,7 +128,7 @@ macro_rules! __v1_bind_recovery_timers {
             $crate::__v1_bind_recovery_timers! {
                 @adapt $q, $choices, $parts;
                 StartPacingDeadline, PacingDeadlineInputs, [$crate::v1::recovery::projection::RefreshCongestionTimer<
-                    $choices, $parts, ::nitori_driver::react::NodeStarted<$crate::kind::Recovery<$choices, $parts>>,
+                    $choices, $parts, ::nitori_driver::react::NodeStarted<$crate::kind::Recovery<$choices, $parts>>, $q,
                 >];
                 list_pat![timer, timers, waker, factory, congestion, clock] =>
                     list![timer, list![timers, waker, factory, congestion, clock]]

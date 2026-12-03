@@ -522,22 +522,16 @@ macro_rules! __v1_receive_link_accounting {
 macro_rules! __v1_bind_receive_root_reactions {
     (
         $q:ty, $choices:ty, $parts:ty;
-        generation_changed [$generation:ty], initial_discarded [$discarded:ty]
+        generation_changed [$generation:ty]
     ) => {
         $crate::__v1_receive_close_phase!(@forward $q, $choices, $parts,
             NotifyReceiveGeneration, $generation
-        );
-        $crate::__v1_receive_close_phase!(@forward $q, $choices, $parts,
-            NotifyReceiveInitialDiscarded, $discarded
         );
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
             NotifyReceiveRetry on Path: [At<HandshakeConfirmation, Fire<RetryReceived>>];
         }
         $crate::__v1_receive_close_phase!(@forward $q, $choices, $parts,
             NotifyReceiveCryptoOutput, FireCryptoOutputChanged
-        );
-        $crate::__v1_receive_close_phase!(@forward $q, $choices, $parts,
-            NotifyReceiveSendKeys, FireSendKeysChanged
         );
     };
 }

@@ -64,7 +64,6 @@ macro_rules! __v1_bind_path_loans {
                 WakerOf<ConnectionIdTimer<InstantOf<Choices>>>,
                 Clock<LentClock>, Ref<ConnectionIdsOf<Choices>>
             ]];
-
         }
     };
     (@planner_reaction [$vis:vis] $q:ty, $choices:ty, $parts:ty, $kind:ident;

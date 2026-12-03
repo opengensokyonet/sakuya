@@ -144,8 +144,7 @@ macro_rules! __v1_bind_connection_id_receive_operations {
             pub fn destination_changed(&mut self, changed: bool) {
                 self.refresh_deadlines();
                 if changed {
-                    self.destination(|mut firing| firing.fire(()))
-                        .expect("every destination ID reaction has a live loan");
+                    self.destination(|mut firing| firing.fire(()));
                 }
             }
 
@@ -153,8 +152,7 @@ macro_rules! __v1_bind_connection_id_receive_operations {
             pub fn local_changed(&mut self, changed: bool) {
                 self.refresh_deadlines();
                 if changed {
-                    self.local(|mut firing| firing.fire(()))
-                        .expect("every local ID reaction has a live loan");
+                    self.local(|mut firing| firing.fire(()));
                 }
             }
         }

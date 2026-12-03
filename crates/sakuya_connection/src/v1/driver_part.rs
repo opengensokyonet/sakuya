@@ -17,7 +17,7 @@ use sakuya_wire_v1::{
 };
 
 use crate::{
-    clock::{InstantOf, LinkIdOf},
+    clock::{ConnectionChoices, InstantOf, LinkIdOf},
     dispatch::FrameReceivers,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback},
@@ -414,19 +414,19 @@ where
             List![
                 ReactsTo<NodeStarted<kind::Recovery<T, P>>, StartProbeTimeout<T, P>>,
                 ReactsTo<NodeStarted<kind::Recovery<T, P>>, StartPmtuTimer<T, P, NodeStarted<kind::Recovery<T, P>>>>,
-                ReactsTo<NodeStarted<kind::Recovery<T, P>>, RefreshCongestionTimer<T, P, NodeStarted<kind::Recovery<T, P>>>>,
-                ReactsTo<CongestionDeadlineChanged, RefreshCongestionTimer<T, P, CongestionDeadlineChanged>>,
+                ReactsTo<NodeStarted<kind::Recovery<T, P>>, RefreshCongestionTimer<T, P, NodeStarted<kind::Recovery<T, P>>, L::Composition>>,
+                ReactsTo<CongestionDeadlineChanged, RefreshCongestionTimer<T, P, CongestionDeadlineChanged, L::Composition>>,
                 ReactsTo<CongestionChanged, WakeLinkPlanner<T, P>>,
                 ReactsTo<PmtuDeadlineChanged, StartPmtuTimer<T, P, PmtuDeadlineChanged>>,
                 ReactsTo<PmtuConcluded, WakeLinkPlanner<T, P>>,
-                ReactsTo<LossTimeChanged, RefreshLossTimer<T, P>>,
+                ReactsTo<LossTimeChanged, RefreshLossTimer<T, P, L::Composition>>,
                 ReactsTo<LossTimeExpired<InstantOf<T>>, RecoverAfterLossExpiry<T, P, SentStateOf<T, P>, LossStateOf<T, P>, L::Composition>>,
                 ReactsTo<TimedPacketsLost<InstantOf<T>>, ReturnTimedLosses<T, P, L::Composition>>,
                 ReactsTo<ProbeTimeoutExpired<InstantOf<T>>, RecoverAfterProbeExpiry<T, P, SentStateOf<T, P>, LossStateOf<T, P>, L::Composition>>,
                 ReactsTo<ProbeRequested<InstantOf<T>>, PrepareProbeDatagrams<T, P, L::Composition>>,
-                ReactsTo<ProbeTimeoutInputsChanged, RefreshProbeTimeout<T, P>>,
-                ReactsTo<RetireRecoverySpace, RemoveRetiredRecoverySpace<T, P, SentStateOf<T, P>, LossStateOf<T, P>, L::Composition>>,
-                ReactsTo<RemoveRejectedEarlyData, RemoveRejectedRecoveryPackets<T, P, SentStateOf<T, P>, LossStateOf<T, P>, L::Composition>>,
+                ReactsTo<ProbeTimeoutInputsChanged, RefreshProbeTimeout<T, P, L::Composition, <T as ConnectionChoices>::Link>>,
+                ReactsTo<RetireRecoverySpace, RemoveRetiredRecoverySpace<T, P, SentStateOf<T, P>, LossStateOf<T, P>, <T as ConnectionChoices>::Link>>,
+                ReactsTo<RemoveRejectedEarlyData, RemoveRejectedRecoveryPackets<T, P, SentStateOf<T, P>, LossStateOf<T, P>, <T as ConnectionChoices>::Link>>,
             ],
         >,
     ];

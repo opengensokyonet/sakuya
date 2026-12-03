@@ -504,7 +504,7 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
         .operate_named()
         .set_link_role(&first_path, |mut phases| {
             phases.role(|role| *role = LinkPathRole::Settling(ms(120)));
-            phases.changed(|mut firing| firing.fire(())).unwrap();
+            phases.changed(|mut firing| firing.fire(()));
         })
         .unwrap()
         .unwrap();
@@ -676,7 +676,7 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
         .operate_named()
         .discard_initial_keys(&KeyAddress::here(), |mut phases| {
             phases.keys(|keys| assert!(keys.discard().is_some()));
-            phases.discarded(|mut firing| firing.fire(())).unwrap();
+            phases.discarded(|mut firing| firing.fire(()));
         })
         .unwrap()
         .unwrap();

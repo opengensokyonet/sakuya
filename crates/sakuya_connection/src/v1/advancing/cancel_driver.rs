@@ -86,6 +86,7 @@ where
 /// Stop advancing the handshake when the connection closes.
 pub struct CancelHandshake;
 
+#[nitori_driver::export_needs(export)]
 impl Reaction<CloseReasonWritten> for CancelHandshake {
     type Needs = List![Ref<HandshakeCancellation>];
 

@@ -125,15 +125,6 @@ pub fn close_rtt_estimate<I, R: RttEstimator<I>>(rtt: &RecoveryRtt<R>) -> RttEst
     rtt.0.estimate()
 }
 
-/// The two stored keys selecting one live link path in the close sweep.
-#[doc(hidden)]
-pub struct ClosingLinkKey<K, L> {
-    /// The logical path's key.
-    pub path: K,
-    /// The link's key within the logical path.
-    pub link: L,
-}
-
 /// The requests and reaction a visited link path needs.
 #[doc(hidden)]
 pub enum ClosingLinkAction {
@@ -190,10 +181,8 @@ macro_rules! __v1_close_operations {
                         notify => [FireClosing],
                         disposition => [ReadCloseDisposition],
                         deadline => [ReadCloseDeadline],
-                        paths => [ClosingPathKeys],
+                        paths => [ClosingPathSweep],
                         root_requests => [HandshakeRequests],
-                        path_requests => [ClosingPathRequests],
-                        recovery_requests => [ClosingRecoveryRequests],
                     }
                 }
             ]
@@ -205,20 +194,13 @@ macro_rules! __v1_close_operations {
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_close_operations {
-    ($q:ty, $choices:ty, $parts:ty, $role_changed:ty) => {
+    ($q:ty, $choices:ty, $parts:ty) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
             ReadCloseDeadline on Root: [List![
                 Ref<IdleTimeout<InstantOf<Choices>>>, Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
                 Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>>,
                 Clock<ClockOf<Q>>,
             ]];
-            ClosingPathKeys on Root: [Under<HandshakeConfirmation, List![
-                Ref<LinkPathRole<InstantOf<Choices>>>, OwnKey<LinkIdOf<Choices>>,
-                OwnAddress<KeyAddress<Root, Link>>,
-            ]>];
-            ChangeClosingLinkRole on Link: [Mut<LinkPathRole<InstantOf<Choices>>>];
-            ClosingPathRequests on Root: [Requests<NodeRequest<Root, Path>>];
-            ClosingRecoveryRequests on Root: [Requests<NodeRequest<Root, Link>>];
         }
         // Closing borrows a live root and enumerates paths within the same
         // batch. Requests only change the tree once the batch returns.
@@ -235,8 +217,7 @@ macro_rules! __v1_bind_close_operations {
             }
 
             fn notify_close(&mut self) {
-                self.notify(|mut firing| firing.fire(()))
-                    .expect("every declared close reaction has a root loan");
+                self.notify(|mut firing| firing.fire(()));
             }
 
             fn begin_closing(&mut self) {
@@ -270,13 +251,13 @@ macro_rules! __v1_bind_close_operations {
                 disposition: $crate::v1::close::roles_driver::Disposition,
             ) {
                 use ::nitori_driver::{
-                    driver::{ScopedOperation, child_key_step}, nitori_hetero::list_pat,
+                    nitori_hetero::list_pat,
                     request::NodeRequest, structure::KeyAddress,
                 };
                 use $crate::{
                     kind::{ConnectionRequest, LinkPathRequest, LogicalPathRequest},
                     v1::close::roles_driver::{
-                        ClosingLinkAction, ClosingLinkKey, Disposition, apply_link_role,
+                        ClosingLinkAction, Disposition, apply_link_role,
                         close_deadline, close_rtt_estimate,
                     },
                 };
@@ -296,62 +277,42 @@ macro_rules! __v1_bind_close_operations {
                         clock,
                     )
                 });
-                let paths: Vec<_> = self.paths(|paths| {
-                    paths.iter().map(|(_, list_pat![_, link, address])| {
-                        let path = child_key_step::<Root, Path, _>(address.route())
-                            .expect("a link path is below a logical path").key.clone();
-                        ClosingLinkKey { path, link: link.clone() }
-                    }).collect()
+                let keep = self.paths(|mut paths| {
+                    let mut keep = false;
+                    paths.for_each_mut(|path, mut links| {
+                        links.for_each_mut(|link, steps| {
+                            let (action, steps) = steps.next(|role| apply_link_role(role, mode, end));
+                            match action {
+                                ClosingLinkAction::End => {
+                                    let at = KeyAddress::<Root, Root>::child::<Path, _>(path.clone());
+                                    steps.skip().next(|list_pat![requests, _]| {
+                                        requests.push(NodeRequest::new(
+                                            at, LogicalPathRequest::EndLinkPath(link.clone()),
+                                        ));
+                                    });
+                                }
+                                ClosingLinkAction::Keep { changed, end_recovery } => {
+                                    keep = true;
+                                    let steps = if changed {
+                                        steps.next(|mut firing| firing.fire(())).1
+                                    } else {
+                                        steps.skip()
+                                    };
+                                    if end_recovery {
+                                        let at = KeyAddress::<Root, Root>::below::<Path, _, _>(
+                                            path.clone(),
+                                            KeyAddress::<Path, Path>::child::<Over, _>(link.clone()),
+                                        );
+                                        steps.next(|list_pat![_, requests]| {
+                                            requests.push(NodeRequest::new(at, LinkPathRequest::EndRecovery));
+                                        });
+                                    }
+                                }
+                            }
+                        });
+                    });
+                    keep
                 });
-                let mut keep = false;
-                for ClosingLinkKey { path, link } in paths {
-                    let on = KeyAddress::<Root, Root>::below::<Path, _, _>(
-                        path.clone(),
-                        KeyAddress::<Path, Path>::child::<Over, _>(link.clone()),
-                    );
-                    let action = <ChangeClosingLinkRole as ScopedOperation<$q, Over>>::lend(
-                        self.root.reborrow(),
-                        &on,
-                        self.context,
-                        |role| apply_link_role(role, mode, end),
-                    )
-                    .expect(
-                        "paths enumerated in the close batch remain live until requests settle",
-                    );
-                    match action {
-                        ClosingLinkAction::End => {
-                            let at = KeyAddress::<Root, Root>::child::<Path, _>(path);
-                            self.path_requests(|requests| {
-                                requests.push(NodeRequest::new(
-                                    at,
-                                    LogicalPathRequest::EndLinkPath(link),
-                                ))
-                            });
-                        }
-                        ClosingLinkAction::Keep {
-                            changed,
-                            end_recovery,
-                        } => {
-                            keep = true;
-                            if changed {
-                                <$role_changed as ScopedOperation<$q, Over>>::lend(
-                                    self.root.reborrow(),
-                                    &on,
-                                    self.context,
-                                    |mut firing| firing.fire(()),
-                                )
-                                .flatten()
-                                .expect("each declared role reaction has a link-path loan");
-                            }
-                            if end_recovery {
-                                self.recovery_requests(|requests| {
-                                    requests
-                                        .push(NodeRequest::new(on, LinkPathRequest::EndRecovery))
-                                });
-                            }
-                        }
-                    }
-                }
                 self.root_requests(|requests| {
                     requests.push(NodeRequest::new(
                         KeyAddress::here(),

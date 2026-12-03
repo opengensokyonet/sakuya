@@ -511,11 +511,7 @@ macro_rules! __v1_report_filled_datagram {
             );
             phases.connection_id_deadlines_changed();
             if changed || report.writes.retire_connection_id() {
-                phases
-                    .destination_connection_ids_changed(|mut r| r.fire(()))
-                    .expect(
-                        "the live node must lend its destination_connection_ids_changed reaction",
-                    );
+                phases.destination_connection_ids_changed(|mut r| r.fire(()));
             }
             if report.unvalidated {
                 phases
@@ -526,28 +522,18 @@ macro_rules! __v1_report_filled_datagram {
                 phases.probe_pings_changed(|mut r| r.fire(()));
             }
             phases.validation(|v| note_validation::<$choices>(v, len));
-            phases
-                .validation_timing_changed(|mut r| r.fire(report.peer.max_ack_delay))
-                .expect("the live node must lend its validation_timing_changed reaction");
+            phases.validation_timing_changed(|mut r| r.fire(report.peer.max_ack_delay));
         } else if report.writes.retire_connection_id() {
-            phases
-                .destination_connection_ids_changed(|mut r| r.fire(()))
-                .expect("the live node must lend its destination_connection_ids_changed reaction");
+            phases.destination_connection_ids_changed(|mut r| r.fire(()));
         }
         if report.writes.ack() {
-            phases
-                .ack_pending_changed(|mut r| r.fire(()))
-                .expect("the live node must lend its ack_pending_changed reaction");
+            phases.ack_pending_changed(|mut r| r.fire(()));
         }
         if report.writes.handshake_done() {
-            phases
-                .handshake_done_pending_changed(|mut r| r.fire(()))
-                .expect("the live node must lend its handshake_done_pending_changed reaction");
+            phases.handshake_done_pending_changed(|mut r| r.fire(()));
         }
         if report.writes.new_connection_id() {
-            phases
-                .local_connection_ids_changed(|mut r| r.fire(()))
-                .expect("the live node must lend its local_connection_ids_changed reaction");
+            phases.local_connection_ids_changed(|mut r| r.fire(()));
         }
         if report.writes.path_response() {
             phases.path_response_pending_changed(|mut r| r.fire(()));
@@ -556,9 +542,7 @@ macro_rules! __v1_report_filled_datagram {
             phases.path_challenge_pending_changed(|mut r| r.fire(()));
         }
         if report.writes.new_token() {
-            phases
-                .new_token_pending_changed(|mut r| r.fire(()))
-                .expect("the live node must lend its new_token_pending_changed reaction");
+            phases.new_token_pending_changed(|mut r| r.fire(()));
         }
         if report.charged {
             phases.congestion_deadline_changed(|mut r| r.fire(report.peer.max_udp_payload));
@@ -573,17 +557,13 @@ macro_rules! __v1_report_filled_datagram {
                 },
             )
         {
-            phases
-                .initial_keys_discarded(|mut r| r.fire(()))
-                .expect("the live node must lend its initial_keys_discarded reaction");
+            phases.initial_keys_discarded(|mut r| r.fire(()));
             if changed {
                 phases
                     .crypto_output_changed(|mut r| r.fire(()))
                     .expect("the live node must lend its crypto_output_changed reaction");
             }
-            phases
-                .send_keys_changed(|mut r| r.fire(()))
-                .expect("the live node must lend its send_keys_changed reaction");
+            phases.send_keys_changed(|mut r| r.fire(()));
         }
         report.blocked
     }};

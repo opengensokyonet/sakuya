@@ -133,6 +133,7 @@ where
 /// Updates the connection handle after the first close reason is recorded.
 pub struct UpdateHandleCloseReason<T, P>(PhantomData<fn() -> (T, P)>);
 
+#[nitori_driver::export_needs(export)]
 impl<T: Choices, P: ConnectionErrorsOf + 'static> Reaction<CloseReasonWritten>
     for UpdateHandleCloseReason<T, P>
 {

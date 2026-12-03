@@ -70,17 +70,6 @@ macro_rules! __v1_bind_handshake_inputs {
             ]];
             ApplicationCloseRequest: [Ref<CloseRequestCell<ApplicationErrorOf<Choices>>>];
             ReadCloseDisposition: [List![Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>, Ref<DatagramAcceptance>]];
-            CloseHandleInputs: [List![
-                Mut<ConnectionHandleStateOf<Choices, Protocol>>,
-                Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
-            ]];
-            ReportCloseInputs: [List![
-                Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
-                Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
-                Clock<ClockOf<Composition>>,
-            ]];
-            CancelHandshakeInputs: [List![Ref<HandshakeCancellation>]];
-            ReleaseExporterInputs: [List![Mut<ConnectionExporter<ExporterOf<Choices>>>]];
         }
     };
 

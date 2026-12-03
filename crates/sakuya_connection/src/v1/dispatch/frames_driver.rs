@@ -385,8 +385,7 @@ macro_rules! __v1_bind_frame_operations {
             }
 
             fn send_intents_changed(&mut self) {
-                self.lend_root::<FireSendIntentsChanged, _>(|mut firing| firing.fire(()))
-                    .expect("the root send-intent reactions have loans");
+                self.lend_root::<FireSendIntentsChanged, _>(|mut firing| firing.fire(()));
             }
         }
     };

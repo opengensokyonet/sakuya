@@ -227,7 +227,7 @@ macro_rules! __v1_bind_link_end {
                         // The close reason was written while the connection root was live.
                         <FireClosing as ScopedOperation<$q, Root>>::lend(
                             self.root.reborrow(), &KeyAddress::here(), self.context, |mut firing| firing.fire(()),
-                        ).flatten().expect("the root must lend the close-reason reaction");
+                        ).expect("the root must lend the close-reason reaction");
                         self.lend::<QueueEndedLinkClose, _>(|requests| requests.push(
                             ::nitori_driver::request::NodeRequest::new(
                                 ::nitori_driver::structure::KeyAddress::here(),

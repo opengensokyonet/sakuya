@@ -458,7 +458,8 @@ pub mod operations {
     };
     pub use crate::v1::idle::driver::__nitori_Reaction_RefreshIdleTimeout;
     pub use crate::v1::input::driver::{
-        __nitori_Reaction_WakeHeldInputs, WakeValidation, count_closing_arrival,
+        __nitori_Reaction_WakeHeldInputs, __nitori_Reaction_WakeValidation, WakeValidation,
+        count_closing_arrival,
     };
     pub use crate::v1::keys::driver::DiscardHandshake;
     pub use crate::v1::keys::timer::{
@@ -467,7 +468,8 @@ pub mod operations {
     pub use crate::v1::link_ceiling::driver::{CeilingInputs, CeilingPlans, DeclaredCeiling};
     pub use crate::v1::link_end::driver::{LinkEndAction, LinkEndInputs, LinkEndPlan, LinkEndScan};
     pub use crate::v1::loss_detection::timer::{
-        LossTimeChanged, LossTimer, RefreshLossNeeds, RefreshLossTimer,
+        __nitori_Reaction_RefreshLossTimer, LossTimeChanged, LossTimer, RefreshLossNeeds,
+        RefreshLossTimer,
     };
     pub use crate::v1::migration::driver::NoteLinkPathStarted;
     pub use crate::v1::preferred_address::driver::AwaitPreferredAddressValidation;
@@ -478,16 +480,22 @@ pub mod operations {
         StartSendStrategy, WakeLinkEntryPlanners, WakeLinkPlanner, WakeLinkPlanners,
     };
     pub use crate::v1::send_planning::link_path_driver::{
-        ObserveDescendantContents, SendIntentsUnfulfilled, UpdatePlannerRole,
+        __nitori_Reaction_UpdatePlannerRole, ObserveDescendantContents, SendIntentsUnfulfilled,
+        UpdatePlannerRole,
     };
     pub use crate::v1::spaces::ack_driver::{PathAckObligations, StartAckTimer};
     pub use crate::v1::spaces::receive_journals_driver::{AckRangeLimit, PathReceiveJournals};
     pub use crate::v1::{
-        advancing::{cancel_driver::CancelHandshake, exporter_driver::ReleaseExporter},
-        application_handles::connection::{
-            ExporterOf, driver::UpdateHandleCloseReason, established_driver::EstablishedLifecycle,
+        advancing::{
+            cancel_driver::{__nitori_Reaction_CancelHandshake, CancelHandshake},
+            exporter_driver::{__nitori_Reaction_ReleaseExporter, ReleaseExporter},
         },
-        events::driver::ReportCloseReason,
+        application_handles::connection::{
+            ExporterOf,
+            driver::{__nitori_Reaction_UpdateHandleCloseReason, UpdateHandleCloseReason},
+            established_driver::EstablishedLifecycle,
+        },
+        events::driver::{__nitori_Reaction_ReportCloseReason, ReportCloseReason},
         preferred_address::driver::{
             __nitori_Reaction_WakePreferredAddressMigration, LearnPreferredAddressId,
             PreferredAddressLearning, PreferredAddressLearningPhases,

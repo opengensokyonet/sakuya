@@ -5,7 +5,7 @@
 macro_rules! __v1_connection_root_lifecycle {
     (
         operations [$($callback:tt)+] ($($state:tt)*)
-        ($choices:ty, $parts:ty, $row:ty, $view:ty)
+        ($choices:ty, $parts:ty)
     ) => {
         $($callback)+! {
             $($state)* => [
@@ -133,7 +133,7 @@ macro_rules! __v1_link_path_handler {
 macro_rules! __v1_link_path_lifecycle {
     (
         operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty, $row:ty, $path_row:ty, $view:ty)
+        ($q:ty, $choices:ty, $parts:ty)
     ) => {
         $($callback)+! {
             $($state)* => [

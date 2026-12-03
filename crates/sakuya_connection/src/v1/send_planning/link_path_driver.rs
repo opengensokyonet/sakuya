@@ -302,8 +302,8 @@ where
     Intents<T, P>: 'static,
 {
     type Needs = SequentialNeeds<
-        nitori_hetero::List![
-            nitori_hetero::List![
+        nitori_driver::nitori_hetero::List![
+            nitori_driver::nitori_hetero::List![
                 Mut<DriverLinkPathPlannerOf<T, P>>,
                 Ref<LinkPathRole<InstantOf<T>>>,
                 Mut<SendStrategyCore<SendStrategyOf<T, P>>>,

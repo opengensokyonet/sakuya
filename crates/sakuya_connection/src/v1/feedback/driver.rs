@@ -448,7 +448,8 @@ macro_rules! __v1_bind_feedback_operations {
     };
     (@intents $this:ident; $q:ty, $choices:ty, $parts:ty, $send_intents:ty) => {{
         type Root = $crate::kind::Connection<$choices, $parts>;
-        // The root's publisher is shared by every logical path.
+        // The feedback batch still parks the root between contribution loans.
+        // Its scoped adapter lends that root to the declared send-intent Fire.
         <$send_intents as ::nitori_driver::driver::ScopedOperation<$q, Root>>::lend(
             $this.root.reborrow(), &::nitori_driver::structure::KeyAddress::here(), $this.context,
             |mut firing| firing.fire(()),

@@ -115,6 +115,14 @@ macro_rules! __v1_bind_connection_components {
                 TimerOwner: [Root: [timers: TimerTable<ClockOf<Q>, ConnectionPriority>]],
             ]
         }
+        $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
+            LinkPathExpiryInputs on Link: [List![
+                Mut<LinkPathExpiry<InstantOf<Choices>>>,
+                Ref<LinkPathRole<InstantOf<Choices>>>,
+                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                WakerOf<LinkPathExpiry<InstantOf<Choices>>>,
+            ]];
+        }
     };
 
     (@client_zero_rtt [$q:ty, $choices:ty, $parts:ty; $row:ty]) => {

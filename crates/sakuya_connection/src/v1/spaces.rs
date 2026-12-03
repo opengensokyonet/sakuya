@@ -20,9 +20,9 @@ pub(super) mod receive_journals_driver;
 pub(super) mod retirement_driver;
 #[doc(hidden)]
 pub use retirement_driver::{
-    RemovePathSpace, RemovePathSpacePhases, RetireDiscardedHandshakeSpace,
-    RetireDiscardedInitialSpace, RetireDiscardedSpacePhases, RetirePathSpace, RetiredSpaceFields,
-    RetiringSpace, SpaceRetirementPlans, discarded_space_peer,
+    __nitori_Reaction_RemovePathSpace, __nitori_Reaction_RetireDiscardedHandshakeSpace,
+    __nitori_Reaction_RetireDiscardedInitialSpace, RemovePathSpace, RetireDiscardedHandshakeSpace,
+    RetireDiscardedInitialSpace, RetirePathSpace, RetiringSpace,
 };
 pub(super) mod send_journals_driver;
 #[cfg(feature = "test-util")]

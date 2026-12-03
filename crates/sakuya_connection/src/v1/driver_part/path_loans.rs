@@ -27,19 +27,20 @@ macro_rules! __v1_bind_path_inputs {
             use ::sakuya_wire_v1::transport_parameters::TransportParameterSlots;
             use $crate::{
                 clock::{ConnectionChoices, InstantOf, LinkIdOf},
-                role::LinkPathRole,
+                role::{LinkPathRole, LinkPathRoleChanged},
                 share::PathKey,
                 v1::{
                     CloseCauseOf, CryptoReceiveBufferOf, CryptoSendBufferOf, EventsOf, MakerChoices,
                     Part as V1, Side,
                     aead_usage::AeadUsage,
                     application_handles::connection::ConnectionHandleStateOf,
+                    advancing::{ConnectionExporter, cancel_driver::HandshakeCancellation},
                     amplification::AntiAmplification,
                     close::CloseReasonRecord,
                     close_packet::ClosePacket,
                     close_request::DatagramAcceptance,
                     common_choices::V1Choices,
-                    component_events::RetryReceived,
+                    component_events::{AckPendingChanged, CongestionChanged, RetryReceived},
                     confirmation::HandshakeConfirmation,
                     connection_ids::{
                         ConnectionIdsOf, InitialDestinationConnectionIds, LinkPathResetTokenRegistrar,
@@ -56,7 +57,7 @@ macro_rules! __v1_bind_path_inputs {
                     loss_detection::RecoveryLossDetection,
                     migration::rules::{ConnectionMigrationOf, LinkPathMigrationOf},
                     operations::{
-                        AckRangeLimit, ConnectionIdTimer, ConnectionRecoveryFactory, LinkPathExpiry, LossTimer, PathAckObligations, PathReceiveJournals,
+                        AckRangeLimit, ConnectionIdTimer, ConnectionRecoveryFactory, ExporterOf, LinkPathExpiry, LossTimeChanged, LossTimer, PathAckObligations, PathReceiveJournals,
                         PathResetSignal, PreferredAddressMigration, RecoveryCongestion, RecoveryPmtu, RecoveryRtt, RecoveryThresholds,
                         SendIntentsUnfulfilled,
                     },
@@ -67,7 +68,7 @@ macro_rules! __v1_bind_path_inputs {
                     pto::ProbeTimeout,
                     recovery::{
                         CongestionPartOf, LinkPathCongestionState, PmtuOf, RecoveryFactoryOf,
-                        RecoveryPeerLimits, RttOf, projection::{CongestionTimer, FeedbackJournals as PathSendJournalsOf},
+                        RecoveryPeerLimits, RttOf, projection::{CongestionDeadlineChanged, CongestionTimer, FeedbackJournals as PathSendJournalsOf, ProbeTimeoutInputsChanged, RemoveRejectedEarlyData, RetireRecoverySpace},
                     },
                     send::PendingProbePings,
                     send_planning::{
@@ -75,7 +76,7 @@ macro_rules! __v1_bind_path_inputs {
                         SendStrategyPublisher,
                     },
                     sending::LinkPathSendingLimits,
-                    spaces::PacketNumbers,
+                    spaces::{PacketNumbers, RetirePathSpace},
                     state_choices::{AckObligationOf, StateMakerChoices, StateSide},
                     streams::native_set::DriverStreamSetOf,
                     zero_rtt_rejection::ZeroRttRejection,
@@ -144,14 +145,25 @@ macro_rules! __v1_bind_path_inputs {
                             => |_, from| $crate::kind::link_entry_at::<Choices, Protocol>(from);
                         [PacketNumbers] on [Path] => |_, from| {
                             let path = child_key_step::<Root, Path, _>(from)
-                                .expect("the CID update comes from a live link path");
+                                .expect("the borrow origin must be at or below a logical path for PacketNumbers");
                             KeyAddress::<Root, Root>::child::<Path, _>(path.key.clone())
+                        };
+                        [LinkPathRole<InstantOf<Choices>>] on [Link] => |_, from| {
+                            let path = child_key_step::<Root, Path, _>(from)
+                                .expect("the borrow origin must be below a logical path");
+                            let link = child_key_step::<Path, Link, _>(path.below)
+                                .expect("the borrow origin must be at or below a link path");
+                            KeyAddress::<Root, Root>::below::<Path, _, _>(
+                                path.key.clone(), KeyAddress::<Path, Path>::child::<Link, _>(link.key.clone()),
+                            )
                         };
                         [HandshakeConfirmation] on [Root] => |_, _| KeyAddress::<Root, Root>::here();
                     }
                 }
                 fields [V1Owner: [
                     Root: [
+                        handshake_cancellation: HandshakeCancellation,
+                        connection_exporter: ConnectionExporter<ExporterOf<Choices>>,
                         handle_state: ConnectionHandleStateOf<Choices, Protocol>,
                         handshake_confirmation: HandshakeConfirmation,
                         peer_transport_parameters: PeerTransportParameters<TransportParameterSlots<Protocol>>,

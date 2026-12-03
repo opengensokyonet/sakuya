@@ -410,10 +410,8 @@ pub trait ProbeDatagramPhases<T: Choices, P: LogicalPathKeys + FeedbackSummaries
 where
     FeedbackSummaryOf<T, P>: 'static,
 {
-    /// Borrows the PINGs queued for probe datagrams on this link path.
-    fn with_pings<R>(&mut self, apply: impl FnOnce(&mut PendingProbePings) -> R) -> R;
-    /// Notifies observers after the requested PINGs have been queued.
-    fn pings_changed(&mut self);
+    /// Queues PINGs for probe datagrams and notifies their link path.
+    fn queue_probe_pings(&mut self, queue: impl FnOnce(&mut PendingProbePings));
 }
 
 impl<T, P, Q> Reaction<ProbeRequested<InstantOf<T>>> for PrepareProbeDatagrams<T, P, Q>
@@ -455,10 +453,9 @@ where
                 }
             }
         }
-        needs.with_pings(|pings| {
+        needs.queue_probe_pings(|pings| {
             let _ = pings.probe(spaces.iter(), datagrams);
         });
-        needs.pings_changed();
     }
 }
 

@@ -173,7 +173,7 @@ pub trait DiscardHandshakePhases {
     fn discard(&mut self) -> Option<bool>;
 
     /// Fire Handshake keys discarded after releasing the discarded fields.
-    fn keys_discarded(&mut self) -> Option<()>;
+    fn keys_discarded(&mut self);
 
     /// Fire CRYPTO output changed after releasing the sender.
     fn crypto_output_changed(&mut self);
@@ -209,9 +209,7 @@ where
             return;
         };
         // Both notifications use the root that is currently running this reaction.
-        phases
-            .keys_discarded()
-            .expect("the root must lend its Handshake keys-discarded reaction");
+        phases.keys_discarded();
         if output_changed {
             phases.crypto_output_changed();
         }
@@ -251,8 +249,8 @@ macro_rules! __v1_bind_discard_handshake {
                 )
             }
 
-            fn keys_discarded(&mut self) -> ::core::option::Option<()> {
-                self.lend::<FireHandshakeKeysDiscarded, _>(|mut firing| firing.fire(()))
+            fn keys_discarded(&mut self) {
+                self.lend::<FireHandshakeKeysDiscarded, _>(|mut firing| firing.fire(()));
             }
 
             fn crypto_output_changed(&mut self) {

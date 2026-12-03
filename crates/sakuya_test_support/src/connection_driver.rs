@@ -121,15 +121,13 @@ sakuya_connection::__v1_bind_link_ceiling!(
     ClientWatchCeiling,
     ClientWatchCeilingLoan
 );
-sakuya_connection::__v1_bind_closing_reactions!(ClientDriver, ClientChoices, Parts);
+sakuya_connection::__v1_bind_closing_reactions!(
+    ClientDriver, ClientChoices, Parts;
+    observe [receive::ObserveReceive] [receive::ObserveCloseBeforeStream<Choices, Protocol>]
+);
 sakuya_connection::__v1_bind_planner_notices!(ClientDriver, ClientChoices, Parts);
 sakuya_connection::__v1_bind_planner_role!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_close_operations!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    FireLinkPathRoleChanged
-);
+sakuya_connection::__v1_bind_close_operations!(ClientDriver, ClientChoices, Parts);
 sakuya_connection::__v1_bind_idle_component!(ClientDriver, ClientChoices, Parts);
 sakuya_connection::__v1_bind_connection_id_timer!(
     ClientDriver,
@@ -171,7 +169,7 @@ sakuya_connection::__v1_bind_ack_operations!(
     pmtu_concluded[FirePmtuConcluded]
 );
 sakuya_connection::__v1_receive_close_phase!(ClientDriver, ClientChoices, Parts, ClosingBatch);
-sakuya_connection::__v1_bind_receive_root_reactions!(ClientDriver, ClientChoices, Parts; generation_changed [FireOneRttGenerationChanged], initial_discarded [FireInitialKeysDiscarded]);
+sakuya_connection::__v1_bind_receive_root_reactions!(ClientDriver, ClientChoices, Parts; generation_changed [FireOneRttGenerationChanged]);
 sakuya_connection::__v1_bind_receive_migration!(ClientDriver, ClientChoices, Parts);
 sakuya_connection::__v1_bind_receive_retry_recovery!(
     ClientDriver,
@@ -200,7 +198,6 @@ sakuya_connection::__v1_bind_path_validation_frames!(
     ClientDriver,
     ClientChoices,
     Parts,
-    FireValidationTimingChanged,
     FireAmplificationCreditChanged
 );
 sakuya_connection::__v1_bind_frame_operations!(ClientDriver, ClientChoices, Parts; ack acknowledge_v1, challenge v1::dispatch::path_driver::receive_path_challenge::<ClientChoices, Parts>, response v1::dispatch::path_driver::receive_path_response::<ClientChoices, Parts>);
@@ -210,14 +207,10 @@ mod client_peer_recovery_timers {
     use super::*;
 
     sakuya_connection::__v1_bind_peer_recovery_timers!(
-        ClientDriver,
+        pub ClientDriver,
         ClientChoices,
         Parts,
         RefreshPeerRecoveryTimers,
-        PeerRecoveryTimersLoan,
-        loss_time[FireLossTimeChanged],
-        probe_timeout[FireProbeTimeoutInputsChanged],
-        congestion_deadline[FireCongestionDeadlineChanged]
     );
 }
 
@@ -251,8 +244,7 @@ sakuya_connection::__v1_bind_loss_timer!(
     ClientChoices,
     Parts,
     LossTimerOperation,
-    FireLossTimeExpired,
-    FireProbeTimeoutInputsChanged
+    FireLossTimeExpired
 );
 sakuya_connection::__v1_bind_key_timer!(
     OneRttKeysOperation,
@@ -278,14 +270,7 @@ sakuya_connection::__v1_bind_path_validation!(
     ClientDriver,
     ClientChoices,
     Parts,
-    ClientV1Row<ClientLinkPath>,
     PathValidationOperation,
-    UpdateValidationTimingPlan,
-    FireLinkPathRoleChanged,
-    PathValidationConcludedReaction,
-    PathValidationConcludedLoan,
-    PathChallengePendingChangedReaction,
-    PathChallengePendingChangedLoan
 );
 sakuya_connection::__v1_bind_link_path_planner!(
     LinkPathPlannerOperation,
@@ -312,11 +297,9 @@ driver::__migration_composition!(
     }
     pub operations ClientOperations {
         [sakuya_connection::__v1_connection_root_constructor](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientRoot>, ClientRootStorage),
-        [sakuya_connection::__v1_connection_root_lifecycle](ClientChoices, Parts, ClientV1Row<ClientRoot>, ClientRootView<'a>),
-        [sakuya_connection::__v1_planner_notices](ClientDriver, ClientChoices, Parts),
-        [sakuya_connection::__v1_link_path_reactions](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientLinkPath>, ClientV1Row<ClientLogicalPath>, ClientLinkPathView<'a>),
+        [sakuya_connection::__v1_connection_root_lifecycle](ClientChoices, Parts),
         [sakuya_connection::__v1_close_operations](ClientDriver, ClientChoices, Parts),
-        [sakuya_connection::__v1_link_path_lifecycle](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientLinkPath>, ClientV1Row<ClientLogicalPath>, ClientLinkPathView<'a>),
+        [sakuya_connection::__v1_link_path_lifecycle](ClientDriver, ClientChoices, Parts),
         [sakuya_connection::__v1_preferred_address_learning_operations](ClientChoices, Parts),
         [sakuya_connection::__v1_key_generation_reaction](ClientDriver, ClientChoices, Parts),
         [sakuya_connection::__v1_peer_parameter_reactions](ClientDriver, ClientChoices, Parts, RefreshPeerRecoveryTimers),
@@ -329,20 +312,18 @@ driver::__migration_composition!(
         [sakuya_connection::__v1_close_copy_fields](ClientDriver, ClientChoices, Parts, BorrowCloseCopies),
         [sakuya_connection::__v1_early_data_reactions](ClientDriver, ClientChoices, Parts),
         [sakuya_connection::__v1_recovery_feedback_reactions](ClientChoices, Parts, ClientDriver),
-        [sakuya_connection::__v1_recovery_loss_phases](ClientChoices, Parts, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
+        [sakuya_connection::__v1_recovery_loss_phases](ClientChoices, Parts, probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
         [sakuya_connection::__v1_receive_idle_notification](ClientChoices, Parts, ClientV1Row<ClientRoot>, ClientLogicalPathView<'a>),
         [sakuya_connection::__v1_handshake_root_phases](local_parameters_sent, ClientChoices, Parts),
         [sakuya_connection::__v1_confirmation_operations](ClientDriver, ClientChoices, Parts, DiscardHandshakePlan, [receive::observe_receive_share]),
 
         [sakuya_connection::__v1_recovery_timers](ClientDriver, ClientChoices, Parts),
         [sakuya_connection::__v1_recovery_refresh_reactions](ClientDriver, ClientChoices, Parts, ClientRecoveryView<'a>),
-        [sakuya_connection::__v1_space_retirement_operations](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientLogicalPath>),
-        [sakuya_connection::__v1_path_validation_reactions](ClientDriver, ClientChoices, Parts, UpdateValidationTimingPlan),
+        [sakuya_connection::__v1_space_retirement_operations](ClientDriver, ClientChoices, Parts),
         [sakuya_connection::__v1_root_crypto_contents](ClientDriver, ClientChoices, Parts),
         [sakuya_connection::__v1_connection_id_receive_operations](ClientDriver, ClientChoices, Parts, ClientLogicalPathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
         [sakuya_connection::__v1_idle_operations](ClientChoices, Parts, ClientV1Row<ClientRoot>, ClientLinkPathView<'a>),
-        [sakuya_connection::__v1_seal_close_operations](ClientDriver, ClientChoices, Parts, FireDestinationConnectionIdsChanged),
-        [sakuya_connection::__v1_closing_reactions](ClientChoices, Parts, ClientV1Row<ClientRoot>, ClientRootView<'a>, [receive::observe_receive_share]),
+        [sakuya_connection::__v1_seal_close_operations](ClientDriver, ClientChoices, Parts),
 
         [sakuya_connection::__v1_established_construction](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientEstablished>, ClientEstablishedStorage),
         [sakuya_connection::__v1_logical_path_construction](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientLogicalPath>, ClientLogicalPathStorage),
@@ -513,12 +494,7 @@ mod server {
     sakuya_connection::__v1_bind_closing_reactions!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_planner_notices!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_planner_role!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_close_operations!(
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        FireLinkPathRoleChanged
-    );
+    sakuya_connection::__v1_bind_close_operations!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_idle_component!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_connection_id_timer!(
         ServerDriver,
@@ -560,7 +536,7 @@ mod server {
         pmtu_concluded[FirePmtuConcluded]
     );
     sakuya_connection::__v1_receive_close_phase!(ServerDriver, ServerChoices, Parts, ClosingBatch);
-    sakuya_connection::__v1_bind_receive_root_reactions!(ServerDriver, ServerChoices, Parts; generation_changed [FireOneRttGenerationChanged], initial_discarded [FireInitialKeysDiscarded]);
+    sakuya_connection::__v1_bind_receive_root_reactions!(ServerDriver, ServerChoices, Parts; generation_changed [FireOneRttGenerationChanged]);
     sakuya_connection::__v1_bind_receive_migration!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_receive_retry_recovery!(
         ServerDriver,
@@ -589,21 +565,16 @@ mod server {
         ServerDriver,
         ServerChoices,
         Parts,
-        FireValidationTimingChanged,
         FireAmplificationCreditChanged
     );
     sakuya_connection::__v1_bind_frame_operations!(ServerDriver, ServerChoices, Parts; ack acknowledge_v1, challenge v1::dispatch::path_driver::receive_path_challenge::<ServerChoices, Parts>, response v1::dispatch::path_driver::receive_path_response::<ServerChoices, Parts>);
 
     sakuya_connection::__v1_bind_peer_parameter_reactions!(ServerDriver, ServerChoices, Parts);
     sakuya_connection::__v1_bind_peer_recovery_timers!(
-        ServerDriver,
+        pub ServerDriver,
         ServerChoices,
         Parts,
         RefreshPeerRecoveryTimers,
-        PeerRecoveryTimersLoan,
-        loss_time[FireLossTimeChanged],
-        probe_timeout[FireProbeTimeoutInputsChanged],
-        congestion_deadline[FireCongestionDeadlineChanged]
     );
     sakuya_connection::__v1_bind_credit_reactions!(
         ServerDriver,
@@ -632,8 +603,7 @@ mod server {
         ServerChoices,
         Parts,
         LossTimerOperation,
-        FireLossTimeExpired,
-        FireProbeTimeoutInputsChanged
+        FireLossTimeExpired
     );
     sakuya_connection::__v1_bind_key_timer!(
         OneRttKeysOperation,
@@ -659,14 +629,7 @@ mod server {
         ServerDriver,
         ServerChoices,
         Parts,
-        ServerV1Row<ServerLinkPath>,
         PathValidationOperation,
-        UpdateValidationTimingPlan,
-        FireLinkPathRoleChanged,
-        PathValidationConcludedReaction,
-        PathValidationConcludedLoan,
-        PathChallengePendingChangedReaction,
-        PathChallengePendingChangedLoan
     );
     sakuya_connection::__v1_bind_link_path_planner!(
         LinkPathPlannerOperation,
@@ -770,11 +733,9 @@ mod server {
         }
         pub operations ServerOperations {
             [sakuya_connection::__v1_connection_root_constructor](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerRoot>, ServerRootStorage),
-            [sakuya_connection::__v1_connection_root_lifecycle](ServerChoices, Parts, ServerV1Row<ServerRoot>, ServerRootView<'a>),
-            [sakuya_connection::__v1_planner_notices](ServerDriver, ServerChoices, Parts),
-            [sakuya_connection::__v1_link_path_reactions](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerLinkPath>, ServerV1Row<ServerLogicalPath>, ServerLinkPathView<'a>),
+            [sakuya_connection::__v1_connection_root_lifecycle](ServerChoices, Parts),
             [sakuya_connection::__v1_close_operations](ServerDriver, ServerChoices, Parts),
-            [sakuya_connection::__v1_link_path_lifecycle](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerLinkPath>, ServerV1Row<ServerLogicalPath>, ServerLinkPathView<'a>),
+            [sakuya_connection::__v1_link_path_lifecycle](ServerDriver, ServerChoices, Parts),
             [sakuya_connection::__v1_preferred_address_learning_operations](ServerChoices, Parts),
             [sakuya_connection::__v1_key_generation_reaction](ServerDriver, ServerChoices, Parts),
             [sakuya_connection::__v1_peer_parameter_reactions](ServerDriver, ServerChoices, Parts, RefreshPeerRecoveryTimers),
@@ -787,21 +748,19 @@ mod server {
             [sakuya_connection::__v1_close_copy_fields](ServerDriver, ServerChoices, Parts, BorrowCloseCopies),
             [sakuya_connection::__v1_early_data_reactions](ServerDriver, ServerChoices, Parts),
             [sakuya_connection::__v1_recovery_feedback_reactions](ServerChoices, Parts, ServerDriver),
-            [sakuya_connection::__v1_recovery_loss_phases](ServerChoices, Parts, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
+            [sakuya_connection::__v1_recovery_loss_phases](ServerChoices, Parts, probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
             [sakuya_connection::__v1_receive_idle_notification](ServerChoices, Parts, ServerV1Row<ServerRoot>, ServerLogicalPathView<'a>),
             [sakuya_connection::__v1_handshake_root_phases](local_parameters_sent, ServerChoices, Parts),
             [sakuya_connection::__v1_confirmation_operations](ServerDriver, ServerChoices, Parts, DiscardHandshakePlan),
 
             [sakuya_connection::__v1_recovery_timers](ServerDriver, ServerChoices, Parts),
             [sakuya_connection::__v1_recovery_refresh_reactions](ServerDriver, ServerChoices, Parts, ServerRecoveryView<'a>),
-            [sakuya_connection::__v1_space_retirement_operations](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerLogicalPath>),
-            [sakuya_connection::__v1_path_validation_reactions](ServerDriver, ServerChoices, Parts, UpdateValidationTimingPlan),
+            [sakuya_connection::__v1_space_retirement_operations](ServerDriver, ServerChoices, Parts),
 
             [sakuya_connection::__v1_root_crypto_contents](ServerDriver, ServerChoices, Parts),
             [sakuya_connection::__v1_connection_id_receive_operations](ServerDriver, ServerChoices, Parts, ServerLogicalPathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
             [sakuya_connection::__v1_idle_operations](ServerChoices, Parts, ServerV1Row<ServerRoot>, ServerLinkPathView<'a>),
-            [sakuya_connection::__v1_seal_close_operations](ServerDriver, ServerChoices, Parts, FireDestinationConnectionIdsChanged),
-            [sakuya_connection::__v1_closing_reactions](ServerChoices, Parts, ServerV1Row<ServerRoot>, ServerRootView<'a>),
+            [sakuya_connection::__v1_seal_close_operations](ServerDriver, ServerChoices, Parts),
 
             [sakuya_connection::__v1_established_construction](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerEstablished>, ServerEstablishedStorage),
             [sakuya_connection::__v1_logical_path_construction](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerLogicalPath>, ServerLogicalPathStorage),

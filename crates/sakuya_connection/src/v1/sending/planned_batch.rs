@@ -458,8 +458,7 @@ macro_rules! __v1_bind_planned_batch {
                 self.publisher(|p| p.take_changed().is_some())
             }
             fn send_intents_changed(&mut self) {
-                self.notify_send_intents(|mut r| r.fire(()))
-                    .expect("the live node must lend its notify_send_intents reaction");
+                self.notify_send_intents(|mut r| r.fire(()));
             }
             fn filling_ended(
                 &mut self,

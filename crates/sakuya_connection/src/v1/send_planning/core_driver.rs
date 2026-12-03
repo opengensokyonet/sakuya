@@ -163,7 +163,22 @@ where
     type Needs = Under<A, Mut<DriverLinkPathPlannerOf<T, P>>>;
 
     fn run<I: Pos>(mut planners: View<'_, Self::Needs, I>, _: ()) {
-        for (_, planner) in planners.iter_mut() {
+        Self::wake(planners.iter_mut().map(|(_, planner)| &mut **planner));
+    }
+}
+
+impl<T, P, E, A> WakeLinkPlanners<T, P, E, A>
+where
+    T: Choices,
+    SendTypes<T, P>: HostSendStrategyTypes,
+{
+    /// Wake the planners selected by this reaction's lending scope.
+    #[doc(hidden)]
+    pub fn wake<'a>(planners: impl Iterator<Item = &'a mut DriverLinkPathPlannerOf<T, P>>)
+    where
+        Planner<T, P>: 'a,
+    {
+        for planner in planners {
             planner.wake();
         }
     }

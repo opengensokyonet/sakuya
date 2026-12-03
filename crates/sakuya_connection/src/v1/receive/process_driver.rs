@@ -315,7 +315,7 @@ macro_rules! __v1_bind_receive_packet {
 
             // The receive call just updated the IDs on its live logical path.
             fn destination_ids_changed(&mut self) {
-                self.destinations_changed(|mut firing| firing.fire(())).expect("the live node must lend its destinations_changed reaction");
+                self.destinations_changed(|mut firing| firing.fire(()));
             }
 
             fn allows_address(&mut self, over: &$crate::clock::LinkIdOf<$choices>, number: u64) -> bool {
@@ -377,7 +377,7 @@ macro_rules! __v1_bind_receive_packet {
 
             fn ack_pending_changed(&mut self) {
                 // The receiving path and its ancestors remain live for this batch.
-                self.ack_changed(|mut firing| firing.fire(())).expect("the receive call must lend its ack_changed reaction");
+                self.ack_changed(|mut firing| firing.fire(()));
             }
 
             fn packet_processed(&mut self, at: $crate::clock::InstantOf<$choices>) {
@@ -398,7 +398,7 @@ macro_rules! __v1_bind_receive_packet {
                 });
                 if let Some(output_changed) = discarded {
                     // The receiving path and its ancestors remain live for this batch.
-                    self.initial_discarded(|mut firing| firing.fire(())).expect("the receive call must lend its initial_discarded reaction");
+                    self.initial_discarded(|mut firing| firing.fire(()));
                     if output_changed {
                         // The receiving path and its ancestors remain live for this batch.
                         self.crypto_output_changed(|mut firing| firing.fire(())).expect("the receive call must lend its crypto_output_changed reaction");

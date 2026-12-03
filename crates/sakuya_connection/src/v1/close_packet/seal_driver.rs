@@ -268,25 +268,10 @@ where
 macro_rules! __v1_seal_close_operations {
     (
         operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty, $destination_changed:ty)
+        ($q:ty, $choices:ty, $parts:ty)
     ) => {
         $($callback)+! {
             $($state)* => [
-                scoped [NotifyCloseSealIds] [()] on [$crate::kind::LinkPath<$choices, $parts>] {
-                    |root, at, context| {
-                        use ::nitori_driver::{
-                            driver::{ScopedOperation, child_key_step}, structure::KeyAddress,
-                        };
-                        type Root = $crate::kind::Connection<$choices, $parts>;
-                        type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                        let key = child_key_step::<Root, Path, _>(at.route())?.key.clone();
-                        // The closing link path has a live logical parent throughout this batch.
-                        Some(<$destination_changed as ScopedOperation<$q, Path>>::lend(
-                            root, &KeyAddress::child::<Path, _>(key), context,
-                            |mut firing| firing.fire(()),
-                        ).flatten().expect("the closing link's parent must lend its destination ID reaction"))
-                    }
-                }
                 scoped seal_close [SealClosingLink] [SealClosingLoan<'a>]
                     on [$crate::kind::LinkPath<$choices, $parts>] {
                         phases {
@@ -409,7 +394,7 @@ macro_rules! __v1_bind_seal_close {
 
             fn close_destination_changed(&mut self) {
                 // Both close-packet notifications run before releasing the live link-path batch.
-                self.notify_ids(|()| ());
+                self.notify_ids(|mut firing| firing.fire(()));
             }
 
             fn close_packet_changed(&mut self) {

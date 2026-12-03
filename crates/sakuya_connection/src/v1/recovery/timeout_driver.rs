@@ -5,7 +5,8 @@ use core::{marker::PhantomData, time::Duration};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
-    need::{Pos, View},
+    need::{EachChild, Fire, Pos, Ref, SequentialNeeds, View},
+    nitori_hetero::List,
     react::{Reaction, ReactionPoint},
 };
 use sakuya_link::Link;
@@ -31,14 +32,19 @@ use crate::{
     clock::InstantOf,
     kind,
     part::DriverPart,
+    role::LinkPathRole,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, DriverConnectionArgs, Part,
         component_events::PeerTransportParametersKnown,
+        confirmation::HandshakeConfirmation,
         link::LinkClone,
-        loss_detection::{DeclaredBatch, LossFacts, declare_lost, driver::RecoveryLossDetection},
-        pto::driver::{ProbeTimeoutExpired, RecoveryThresholds},
+        loss_detection::{
+            DeclaredBatch, LossFacts, declare_lost, driver::RecoveryLossDetection,
+            timer::LossTimeChanged,
+        },
+        pto::driver::{ProbeTimeoutExpired, ProbeTimeoutInputsChanged, RecoveryThresholds},
         spaces::driver::PacketNumbers,
     },
 };
@@ -48,6 +54,7 @@ use super::{
     congestion_driver::SelectedCongestion,
     datagram_size_limits,
     driver::RecoveryRtt,
+    pacing_driver::CongestionDeadlineChanged,
     pmtu_driver::RecoveryPmtu,
     projection::{RecoveryNeeds, RecoveryProjection, RecoveryView},
 };
@@ -111,38 +118,44 @@ type TimerComposition<T, P, Q> = fn() -> (T, P, Q);
 /// Reapply the actual peer limits to the live recovery timers.
 pub struct RefreshTimersFromPeer<T, P, Q>(PhantomData<TimerComposition<T, P, Q>>);
 
-/// Visits live recoveries in tree order and refreshes each timer in turn.
-pub trait PeerTimerPhases {
-    /// Identifies a live recovery layer for the successive timer updates.
-    type Recovery;
-    /// Reads the peer limits that apply to all recoveries in this update.
-    fn peer(&mut self) -> RecoveryPeerLimits;
-    /// Collects the live recovery addresses in tree order before the first update.
-    fn recoveries(&mut self) -> Vec<Self::Recovery>;
-    /// Rearms the selected recovery's loss timer from its earliest loss time.
-    fn loss_time(&mut self, at: &Self::Recovery, peer: RecoveryPeerLimits);
-    /// Refreshes the selected recovery's probe timeout using the peer's ACK delay limit.
-    fn probe_timeout(&mut self, at: &Self::Recovery, peer: RecoveryPeerLimits);
-    /// Refreshes the congestion deadline using the peer's maximum UDP payload size.
-    fn congestion_deadline(&mut self, at: &Self::Recovery, limit: Option<usize>);
-}
-
-impl<T, P, Q> Reaction<PeerTransportParametersKnown> for RefreshTimersFromPeer<T, P, Q>
+#[nitori_driver::export_needs(export)]
+impl<T, P, Q: 'static> Reaction<PeerTransportParametersKnown> for RefreshTimersFromPeer<T, P, Q>
 where
     T: Choices,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
-    Q: RecoveryProjection<kind::Connection<T, P>, Self>,
-    for<'a> RecoveryView<'a, Q, kind::Connection<T, P>, Self>: PeerTimerPhases,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
-    type Needs = RecoveryNeeds<Q, kind::Connection<T, P>, Self>;
+    type Needs = SequentialNeeds<
+        List![
+            Ref<RecoveryPeerLimits>,
+            EachChild<HandshakeConfirmation, PacketNumbers,
+                EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
+                    EachChild<LinkPathRole<InstantOf<T>>, RecoveryLossDetection<T, P>,
+                        SequentialNeeds<List![
+                            Fire<LossTimeChanged>,
+                            Fire<ProbeTimeoutInputsChanged>,
+                            Fire<CongestionDeadlineChanged>,
+                        ]>,
+                    >,
+                >,
+            >,
+        ],
+    >;
 
-    fn run<I: Pos>(mut phases: View<'_, Self::Needs, I>, _: ()) {
-        let peer = phases.peer();
-        for at in phases.recoveries() {
-            phases.loss_time(&at, peer);
-            phases.probe_timeout(&at, peer);
-            phases.congestion_deadline(&at, peer.max_udp_payload);
-        }
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
+        let (peer, steps) = steps.next(|peer| *peer);
+        steps.next(|mut paths| {
+            paths.for_each_mut(|_, mut links| {
+                links.for_each_mut(|_, mut recoveries| {
+                    recoveries.for_each_mut(|_, steps| {
+                        let (_, steps) = steps.next(|mut firing| firing.fire(peer));
+                        let (_, steps) = steps.next(|mut firing| firing.fire(peer));
+                        steps.next(|mut firing| firing.fire(peer.max_udp_payload));
+                    });
+                });
+            });
+        });
     }
 }
 
@@ -274,10 +287,8 @@ where
     fn probe(&mut self, plan: ProbePlan<InstantOf<T>>);
     /// Reports newly lost packets so their frame contents can be returned.
     fn timed_losses(&mut self, losses: TimedLosses<'_, InstantOf<T>>);
-    /// Refreshes the congestion deadline with the peer's maximum UDP payload size.
-    fn congestion_deadline(&mut self, limit: Option<usize>);
-    /// Reports the updated congestion state after its deadline has been refreshed.
-    fn congestion_changed(&mut self);
+    /// Refreshes the congestion deadline with the peer's limit, then reports the change.
+    fn congestion_updated(&mut self, limit: Option<usize>);
     /// Refreshes the PMTU deadline when the policy reports a change from a lost size probe.
     fn pmtu_deadline(&mut self);
     /// Reports the PMTU policy's updated conclusion.
@@ -440,95 +451,42 @@ fn apply_timeout<T, P, S, Ls>(
             batches: &batches,
         });
     }
-    phases.congestion_deadline(peer.max_udp_payload);
-    phases.congestion_changed();
+    phases.congestion_updated(peer.max_udp_payload);
     if pmtu_changed {
         phases.pmtu_deadline();
         phases.pmtu_concluded();
     }
 }
 
-/// Selects the existing recovery timer runners when the root learns the peer's
-/// limits. Addresses are collected before the first callback.
+/// Binds the peer refresh across all live recoveries in tree order.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_peer_recovery_timers {
-    ([$vis:vis] $q:ty,$choices:ty,$parts:ty, $plan:ident,$loan:ident,
-        loss_time [$loss:ty], probe_timeout [$pto:ty], congestion_deadline [$deadline:ty]) => {
+    ($vis:vis $q:ty, $choices:ty, $parts:ty, $plan:ident $(,)?) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            ReadPeerTimerLimits on Root: [Ref<RecoveryPeerLimits>];
-            ReadPeerTimerRecoveries on Root: [Under<HandshakeConfirmation, List![
-                Ref<RecoveryRtt<RttOf<Choices, Protocol>>>, OwnAddress<KeyAddress<Root, Recovery>>,
+            reactions [V1Owner: [Recovery: [
+                $crate::v1::operations::LossTimeChanged =>
+                    $crate::v1::operations::RefreshLossTimer<Choices, Protocol, Q>,
+                $crate::v1::recovery::projection::ProbeTimeoutInputsChanged =>
+                    $crate::v1::recovery::projection::RefreshProbeTimeout<Choices, Protocol, Q, Transport>,
+                $crate::v1::recovery::projection::CongestionDeadlineChanged =>
+                    $crate::v1::recovery::projection::RefreshCongestionTimer<Choices, Protocol,
+                        $crate::v1::recovery::projection::CongestionDeadlineChanged, Q>,
+            ]]];
+            $vis $plan on Root: [SequentialNeeds<List![
+                Ref<RecoveryPeerLimits>,
+                EachChild<HandshakeConfirmation, PacketNumbers,
+                    EachChild<PacketNumbers, LinkPathRole<InstantOf<Choices>>,
+                        EachChild<LinkPathRole<InstantOf<Choices>>, RecoveryLossDetection<Choices, Protocol>,
+                            SequentialNeeds<List![
+                                Fire<$crate::v1::operations::LossTimeChanged>,
+                                Fire<$crate::v1::recovery::projection::ProbeTimeoutInputsChanged>,
+                                Fire<$crate::v1::recovery::projection::CongestionDeadlineChanged>,
+                            ]>,
+                        >,
+                    >,
+                >,
             ]>];
-        }
-        $vis struct $plan;
-        $vis struct $loan<'a> {
-            root: ::nitori_driver::call::RootMut<'a, $q>,
-            context: &'a mut ::nitori_driver::call::ContextOf<$q>,
-        }
-        impl ::nitori_driver::driver::ScopedOperation<$q,$crate::kind::Connection<$choices,$parts>> for $plan {
-            type View<'a> = $loan<'a>;
-            fn lend<R>(root: ::nitori_driver::call::RootMut<'_, $q>,
-                _: &::nitori_driver::structure::KeyAddress<::nitori_driver::call::RootOf<$q>,$crate::kind::Connection<$choices,$parts>>,
-                context: &mut ::nitori_driver::call::ContextOf<$q>, f: impl for<'a> FnOnce($loan<'a>)->R)->Option<R> {
-                Some(f($loan { root,context }))
-            }
-        }
-        impl ::nitori_driver::driver::PlanDepth<$q,$crate::kind::Connection<$choices,$parts>> for $plan {
-            const DEPTH: usize = {
-                type K = $crate::kind::Recovery<$choices,$parts>;
-                let l = <$loss as ::nitori_driver::driver::PlanDepth<$q,K>>::DEPTH;
-                let p = <$pto as ::nitori_driver::driver::PlanDepth<$q,K>>::DEPTH;
-                let d = <$deadline as ::nitori_driver::driver::PlanDepth<$q,K>>::DEPTH;
-                let m = if l > p { l } else { p };
-                1 + if m > d { m } else { d }
-            };
-        }
-        impl $crate::v1::recovery::projection::RecoveryProjection<$crate::kind::Connection<$choices,$parts>,
-            $crate::v1::recovery::projection::RefreshTimersFromPeer<$choices,$parts,$q>> for $q {
-            type Plan = $plan;
-        }
-        impl $crate::v1::recovery::projection::PeerTimerPhases for $loan<'_> {
-            type Recovery = ::nitori_driver::structure::KeyAddress<$crate::kind::Connection<$choices,$parts>,
-                $crate::kind::Recovery<$choices,$parts>>;
-            fn peer(&mut self) -> $crate::v1::recovery::projection::RecoveryPeerLimits {
-                use ::nitori_driver::{driver::ScopedOperation, structure::KeyAddress};
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                <ReadPeerTimerLimits as ScopedOperation<$q, Root>>::lend(
-                    self.root.reborrow(), &KeyAddress::here(), self.context, |peer| *peer,
-                ).expect("the root stays live during peer timer refresh")
-            }
-
-            fn recoveries(&mut self) -> Vec<Self::Recovery> {
-                use ::nitori_driver::{
-                    driver::ScopedOperation, nitori_hetero::list_pat, structure::KeyAddress,
-                };
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                <ReadPeerTimerRecoveries as ScopedOperation<$q, Root>>::lend(
-                    self.root.reborrow(), &KeyAddress::here(), self.context, |rows| {
-                        rows.iter().map(|(_, list_pat![_, address])| address.clone()).collect()
-                    },
-                ).expect("the root stays live during peer timer refresh")
-            }
-
-            $crate::__v1_bind_peer_recovery_timers!(@fire $q,$choices,$parts,loss_time,$loss,$crate::v1::recovery::projection::RecoveryPeerLimits);
-            $crate::__v1_bind_peer_recovery_timers!(@fire $q,$choices,$parts,probe_timeout,$pto,$crate::v1::recovery::projection::RecoveryPeerLimits);
-            $crate::__v1_bind_peer_recovery_timers!(@fire $q,$choices,$parts,congestion_deadline,$deadline,Option<usize>);
-        }
-    };
-    ($q:ty,$choices:ty,$parts:ty, $plan:ident,$loan:ident,
-        loss_time [$loss:ty], probe_timeout [$pto:ty], congestion_deadline [$deadline:ty]) => {
-        $crate::__v1_bind_peer_recovery_timers!(
-            [pub] $q, $choices, $parts, $plan, $loan,
-            loss_time [$loss], probe_timeout [$pto], congestion_deadline [$deadline]
-        );
-    };
-    (@fire $q:ty,$choices:ty,$parts:ty,$method:ident,$runner:ty,$payload:ty) => {
-        fn $method(&mut self, at: &Self::Recovery, payload: $payload) {
-            // The root scoped batch captured this address from the live recovery store.
-            <$runner as ::nitori_driver::driver::ScopedOperation<$q,$crate::kind::Recovery<$choices,$parts>>>::lend(
-                self.root.reborrow(),at,self.context,|mut run| run.fire(payload),
-            ).flatten().expect(concat!("the live recovery must lend its ", stringify!($method), " reaction"));
         }
     };
 }

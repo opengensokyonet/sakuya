@@ -15,8 +15,7 @@ macro_rules! bind_v1_plans {
         sakuya_connection::__v1_bind_close_operations!(
             $driver,
             $choices,
-            $protocol,
-            FireLinkPathRoleChanged
+            $protocol
         );
         sakuya_connection::__v1_bind_idle_component!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_connection_id_timer!(
@@ -68,7 +67,7 @@ macro_rules! bind_v1_plans {
             pmtu_concluded[FirePmtuConcluded]
         );
         sakuya_connection::__v1_receive_close_phase!($driver, $choices, $protocol, ClosingBatch);
-        sakuya_connection::__v1_bind_receive_root_reactions!($driver, $choices, $protocol; generation_changed [FireOneRttGenerationChanged], initial_discarded [FireInitialKeysDiscarded]);
+        sakuya_connection::__v1_bind_receive_root_reactions!($driver, $choices, $protocol; generation_changed [FireOneRttGenerationChanged]);
         sakuya_connection::__v1_bind_receive_migration!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_receive_retry_recovery!(
             $driver,
@@ -102,21 +101,17 @@ macro_rules! bind_v1_plans {
             $driver,
             $choices,
             $protocol,
-            FireValidationTimingChanged,
+
             FireAmplificationCreditChanged
         );
 
         sakuya_connection::__v1_bind_peer_parameter_reactions!($driver, $choices, $protocol);
         sakuya_connection::__v1_bind_peer_recovery_timers!(
-            [$vis]
+            $vis
             $driver,
             $choices,
             $protocol,
             RefreshPeerRecoveryTimers,
-            PeerRecoveryTimersLoan,
-            loss_time[FireLossTimeChanged],
-            probe_timeout[FireProbeTimeoutInputsChanged],
-            congestion_deadline[FireCongestionDeadlineChanged]
         );
         sakuya_connection::__v1_bind_credit_reactions!(
             $driver,
@@ -144,8 +139,7 @@ macro_rules! bind_v1_plans {
             $choices,
             $protocol,
             LossTimerOperation,
-            FireLossTimeExpired,
-            FireProbeTimeoutInputsChanged
+            FireLossTimeExpired
         );
         sakuya_connection::__v1_bind_key_timer!(
             OneRttKeysOperation,
@@ -171,14 +165,8 @@ macro_rules! bind_v1_plans {
             $driver,
             $choices,
             $protocol,
-            V1Row<LinkNode>,
             PathValidationOperation,
-            UpdateValidationTimingPlan,
-            FireLinkPathRoleChanged,
-            PathValidationConcludedReaction,
-            PathValidationConcludedLoan,
-            PathChallengePendingChangedReaction,
-            PathChallengePendingChangedLoan
+
         );
         sakuya_connection::__v1_bind_link_path_planner!(
             LinkPathPlannerOperation,

@@ -281,10 +281,10 @@ macro_rules! __reset_stream_at_bind_receive_operations {
                         return Receiver::missing_streams(closing);
                     };
                     if changed {
-                        // The frame loan keeps the root live. The N5 reaction still uses its old runner.
+                        // The frame loan keeps the root live for the declared send-intent firing.
                         <$send_intents as ScopedOperation<Q, Root>>::lend(
                             self.root.reborrow(), &KeyAddress::here(), self.context, |mut firing| firing.fire(()),
-                        ).flatten().expect(
+                        ).expect(
                             "the connection root must lend RESET_STREAM_AT's send-intent reaction plan",
                         );
                     }

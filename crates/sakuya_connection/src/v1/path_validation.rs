@@ -45,9 +45,7 @@ pub(super) mod driver;
 
 #[doc(hidden)]
 pub use driver::{
-    UpdateValidationTiming, ValidationNotice, ValidationRtts, ValidationTimingChanged,
-    ValidationTimingPhases, ValidationTimingPlan, ValidationWakePhases, ValidationWakePlan,
-    expire_validation, retime_validation, validation_needs_rtt,
+    __nitori_Reaction_UpdateValidationTiming, UpdateValidationTiming, ValidationTimingChanged,
 };
 
 use crate::share::PathKey;
