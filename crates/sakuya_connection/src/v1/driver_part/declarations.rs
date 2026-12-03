@@ -1,5 +1,7 @@
 mod contribution;
-pub use contribution::{__nitori_Capability_Contributed, Contributed};
+mod native_calls;
+mod native_layout;
+pub use contribution::{__nitori_Capability_Contributed, Contributed, V1OnlySum};
 
 use crate::v1::SendTypes;
 pub use crate::v1::{
@@ -199,14 +201,14 @@ pub use crate::v1::parameters::__nitori_Contribute_WritePartParameters;
 pub use crate::{
     kind::{
         self, __nitori_HandleRequest_Connection, __nitori_HandleRequest_LinkPath,
-        __nitori_HandleRequest_LogicalPath,
+        __nitori_HandleRequest_LogicalPath, ConnectionPriority,
     },
     v1::{
         MakerChoices,
         connection_ids::driver::__nitori_Reaction_ConfigurePreferredAddress,
-        handshake_done::ClientOnlyState,
-        keys::ZeroRttSending,
-        new_token::NoNewTokens,
+        handshake_done::{ClientOnlyState, HandshakeDoneSource},
+        keys::{ZeroRttReceiving, ZeroRttSending},
+        new_token::{NewTokenSource, NoNewTokens},
         operations::{
             __nitori_CallKind_PreferredAddressMigrationWithNeeds,
             __nitori_CallKind_WatchLinkCeilingWithNeeds, __nitori_CallKind_WatchLinkEndWithNeeds,
@@ -316,21 +318,30 @@ pub use crate::v1::{
 
 #[doc(hidden)]
 #[allow(clippy::type_complexity)]
-pub struct FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack>(
-    core::marker::PhantomData<fn() -> (Q, Own, Tokens, EarlyKeys, H, R, S, Ack)>,
+pub struct FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Mode = ()>(
+    core::marker::PhantomData<fn() -> (Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Mode)>,
 );
+
+/// The fixture drives handshake, receive and send through its own calls or scoped loans.
+#[doc(hidden)]
+pub struct ManualCalls;
 
 // The calls are named once and reused by each formal layout's part declaration.
 macro_rules! with_declared_v1_calls {
-    ($declare:ident) => {
+    ($declare:ident [$mode:ty] $(handshake $handshake:ident)?) => {
         $declare! {
+            mode [$mode];
             calls [
-                kind::Connection<T, P>: [H],
-                kind::LogicalPath<T, P>: [
-                    ReceiveLogicalPathWithNeeds<T, P, In<0>, In<0>, R>,
-                    PreferredAddressMigrationWithNeeds<T, P, Own>,
-                ],
-                kind::LinkPath<T, P>: [SendLinkPathWithNeeds<T, P, SentStateOf<T, P>, In<0>, S>],
+                $(
+                    kind::Connection<T, P>: [$handshake],
+                    kind::LogicalPath<T, P>: [
+                        ReceiveLogicalPathWithNeeds<T, P, In<0>, In<0>, R>,
+                        PreferredAddressMigrationWithNeeds<T, P, Own>,
+                    ],
+                    kind::LinkPath<T, P>: [
+                        SendLinkPathWithNeeds<T, P, SentStateOf<T, P>, In<0>, S>
+                    ],
+                )?
                 kind::LinkEntry<T, P>: [
                     WatchLinkCeilingWithNeeds<<T as ConnectionChoices>::Link>,
                     WatchLinkEndWithNeeds<T, P>,
@@ -341,12 +352,12 @@ macro_rules! with_declared_v1_calls {
 }
 
 macro_rules! declare_v1_part {
-    (calls [$($calls:tt)*];) => {
+    (mode [$mode:ty]; calls [$($calls:tt)*];) => {
 nitori_driver::part! { pub
     impl<L, T, P, Q: 'static, Own: 'static, Tokens: 'static, EarlyKeys: 'static,
         H: 'static, R: 'static, S: 'static, Ack: 'static>
         nitori_driver::component::Part<L>
-        for DriverPart<Part, T, P, FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack>>
+        for DriverPart<Part, T, P, FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, $mode>>
     where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys
@@ -572,7 +583,19 @@ nitori_driver::part! { pub
     };
 }
 
-with_declared_v1_calls!(declare_v1_part);
+with_declared_v1_calls!(declare_v1_part [()] handshake H);
+
+/// The v1 part with the extended fixtures' manual path call schedule.
+#[doc(hidden)]
+pub mod manual_calls {
+    use super::*;
+
+    // Keep the two part callbacks in separate modules. Each resolves the same
+    // DriverPart type head for a different layout parameter.
+    pub use super::DriverPart;
+
+    with_declared_v1_calls!(declare_v1_part[ManualCalls]);
+}
 
 pub use nitori_driver_timer::TimerTable;
 

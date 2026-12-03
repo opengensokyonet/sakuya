@@ -1,16 +1,15 @@
 //! Take a held packet through the native receiving coroutine.
 
+use nitori_driver::driver::ViewField;
+use sakuya_connection::v1::driver_declarations as decl;
+
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
-    call::{CallKind, Declared},
-    component::Part,
-    driver::ScopedNeed,
+    call::{CallFamily, CallKind, CallView, Declared},
     id::Numbered,
-    structure::Share,
+    need::Cap,
 };
-use nitori_hetero::{List, list::List0};
 use sakuya_connection::{
-    part::ConnectionPart,
     start::PartStart,
     v1::input::driver::{NextOwnedInput, receive_next_owned},
 };
@@ -18,7 +17,7 @@ use sakuya_connection::{
 use super::*;
 
 choices!(
-    ClientChoices,
+    pub ClientChoices,
     v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
     common::events::RecordingEvents,
     common::ending::IntentEndingSendStrategy<I>
@@ -27,35 +26,34 @@ choices!(
 type ProtocolParts = sakuya_wire::parts::List![v1::Part, watch::Part];
 type Root = Connection<ClientChoices, ProtocolParts>;
 type Path = LogicalPath<ClientChoices, ProtocolParts>;
-type Parts = List![
-    DriverPart<v1::Part, ClientChoices, ProtocolParts>,
-    DriverPart<watch::Part, ClientChoices, ProtocolParts>,
-    ObserveInput,
-    nitori_driver_timer::Part<ReceiveChoices>,
-];
 
-struct ReceiveChoices;
+pub struct ReceiveChoices;
 crate::native_composition::native_composition! {
-    mod views for ReceiveChoices, ClientChoices, ProtocolParts, Parts;
+    mod views for ReceiveChoices, ClientChoices, ProtocolParts;
     side client;
-    protocol_empty [watch::Part];
-    shares [[crate::native_composition::empty_share], [crate::native_composition::empty_share]]
-    content_empty [sakuya_connection::part::DriverPart<watch::Part, ClientChoices, ProtocolParts>, ObserveInput];
+    watch [watch::Part];
+    extra_parts [ObserveInput];
+
     operations {}
 }
 
 // This fixture takes the held input through its own observing call.
 impl PartStart<ClientChoices, ProtocolParts> for watch::Part {}
-impl<L> ConnectionPart<ClientChoices, ProtocolParts, L> for watch::Part {
-    type Args = ();
-}
-
 #[derive(Numbered)]
-struct ObserveInput;
+pub struct ObserveInput;
 
-impl<L> Part<L> for ObserveInput {
-    type Args = ();
-    type Shares = List![Share<Path, List0, List![ReceiveHeldPackets], List0>];
+use sakuya_connection::kind;
+type Choices = ClientChoices;
+type Protocol = ProtocolParts;
+
+nitori_driver::part! {
+    impl<L> nitori_driver::component::Part<L> for ObserveInput {
+        type Args = ();
+        components [];
+        calls [
+            kind::LogicalPath<Choices, Protocol>: [ReceiveHeldPackets],
+        ];
+    }
 }
 
 thread_local! {
@@ -63,9 +61,11 @@ thread_local! {
 }
 
 #[call]
-async fn receive_held_packets<W>(host: &mut impl LentAccess<Family = W>)
+pub async fn receive_held_packets<W>(host: &mut impl LentAccess<Family = W>)
 where
-    W: nitori_driver::call::CallFamily<Q = ReceiveChoices, K = Path, C = ReceiveHeldPackets>,
+    W: CallFamily<Q = ReceiveChoices, K = Path, C = ReceiveHeldPackets>,
+    for<'a> CallView<'a, ReceiveChoices, Path, ReceiveHeldPackets, <W as CallFamily>::KP>:
+        v1::input::driver::ReceiveQueuePhases<ClientChoices>,
 {
     loop {
         let NextOwnedInput::Packet(packet) =
@@ -77,8 +77,11 @@ where
     }
 }
 
+use self::views::ReceiveCapability;
+
+#[nitori_driver::export_needs]
 impl CallKind<ReceiveChoices, Path> for ReceiveHeldPackets {
-    type Needs = ScopedNeed<ReceiveChoices, Path, views::ReceiveBatch>;
+    type Needs = Cap<ReceiveCapability>;
     type Plan = Declared<views::ReceiveBatch>;
     type Op = Self;
 
@@ -125,7 +128,10 @@ fn the_native_receiver_takes_its_held_initial_once() {
     let packet = initial_packet(&TestLink(link()), Role::Server, false);
     let expected = packet.packet().bytes().clone();
     driver
-        .operate(&path, |views::LogicalPathView { path_input, .. }| {
+        .operate(&path, |view: views::LogicalPathView<'_>| {
+            let path_input =
+                ViewField::<decl::LogicalPathInput<TestLink, TestReceiver>>::into_field(view);
+
             hold_packet(path_input, packet)
         })
         .unwrap()

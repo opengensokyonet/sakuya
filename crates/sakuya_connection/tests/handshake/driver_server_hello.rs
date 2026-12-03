@@ -1,15 +1,12 @@
 //! Advance the native server from a ClientHello parsed with its first flight.
 
+use nitori_driver::driver::ViewField;
+use sakuya_connection::v1::driver_declarations as decl;
+
 use kasen_handshake::engine::CryptoLevel;
-use nitori_driver::{
-    driver::Driver,
-    request::NodeRequest,
-    structure::{KeyAddress, Share},
-};
-use nitori_hetero::{List, list::List0};
+use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority, ConnectionRequest},
-    part::{ConnectionPart, DriverPartsOf},
     share::SoleLogicalPath,
     start::PartStart,
     v1::{
@@ -28,7 +25,6 @@ use super::*;
 
 type ProtocolParts = sakuya_wire::parts::List![v1::Part, watch::Part];
 type Root = Connection<ServerChoices, ProtocolParts>;
-type DriverParts = DriverPartsOf<ServerChoices, ProtocolParts, ServerHelloChoices>;
 
 impl PartStart<ServerChoices, ProtocolParts> for watch::Part {}
 
@@ -47,17 +43,12 @@ type ServerHello = RunServerHandshake<
     MaxAck,
 >;
 
-impl<L> ConnectionPart<ServerChoices, ProtocolParts, L> for watch::Part {
-    type Args = ();
-    type Shares = List![Share<Root, List0, List![ServerHello], List0>];
-}
-
-struct ServerHelloChoices;
+pub struct ServerHelloChoices;
 crate::native_composition::native_composition! {
-    mod views for ServerHelloChoices, ServerChoices, ProtocolParts, DriverParts;
-    protocol_empty [watch::Part];
-    shares [[crate::native_composition::empty_share]]
-    content_empty [sakuya_connection::part::DriverPart<watch::Part, ServerChoices, ProtocolParts>];
+    mod views for ServerHelloChoices, ServerChoices, ProtocolParts;
+    watch [watch::Part];
+    watch_handshake [ServerHello];
+
     operations {}
 }
 
@@ -145,32 +136,43 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
 
     let observe = |driver: &mut Driver<ServerHelloChoices>| {
         driver
-            .operate(
-                &KeyAddress::here(),
-                |views::RootView { crypto_sender: sender, local_transport_parameters: local, peer_transport_parameters: peer, close_reason: closed, handshake_keys: keys, own_zero_rtt_keys: early, .. }| {
-                    assert!(!closed.is_written(), "server closed: {:?}", closed.reason());
-                    let local_id = local
-                        .sent()
-                        .and_then(|slots| {
-                            *sakuya_wire::parts::Lookup::<Option<InitialSourceConnectionId>, _>::get(slots)
-                        })
-                        .map(InitialSourceConnectionId::get);
-                    let peer_id = peer
-                        .known()
-                        .and_then(|slots| {
-                            *sakuya_wire::parts::Lookup::<Option<InitialSourceConnectionId>, _>::get(slots)
-                        })
-                        .map(InitialSourceConnectionId::get);
-                    (
-                        sender.has_unsent(CryptoLevel::Initial),
-                        local_id,
-                        peer_id,
-                        keys.send().is_some(),
-                        keys.receive().is_some(),
-                        matches!(early, v1::keys::ZeroRttReceiving::None),
-                    )
-                },
-            )
+            .operate(&KeyAddress::here(), |view: views::RootView<'_>| {
+                let nitori_hetero::list_pat![sender, local, peer, closed, keys, early] = view
+                    .into_fields::<nitori_hetero::List![
+                        decl::CryptoSender<decl::CryptoSendBufferOf<ServerChoices>>,
+                        decl::LocalTransportParameters<v1::Part>,
+                        decl::PeerTransportParameters<decl::TransportParameterSlots<ProtocolParts>>,
+                        decl::CloseReasonRecord<decl::CloseCauseOf<ServerChoices, ProtocolParts>>,
+                        decl::HandshakeKeys<RingBackend>,
+                        v1::keys::ZeroRttReceiving<RingBackend, Duration>,
+                    ]>();
+
+                assert!(!closed.is_written(), "server closed: {:?}", closed.reason());
+                let local_id = local
+                    .sent()
+                    .and_then(|slots| {
+                        *sakuya_wire::parts::Lookup::<Option<InitialSourceConnectionId>, _>::get(
+                            slots,
+                        )
+                    })
+                    .map(InitialSourceConnectionId::get);
+                let peer_id = peer
+                    .known()
+                    .and_then(|slots| {
+                        *sakuya_wire::parts::Lookup::<Option<InitialSourceConnectionId>, _>::get(
+                            slots,
+                        )
+                    })
+                    .map(InitialSourceConnectionId::get);
+                (
+                    sender.has_unsent(CryptoLevel::Initial),
+                    local_id,
+                    peer_id,
+                    keys.send().is_some(),
+                    keys.receive().is_some(),
+                    matches!(early, v1::keys::ZeroRttReceiving::None),
+                )
+            })
             .unwrap()
             .expect("the root exists")
     };
@@ -189,18 +191,16 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
     assert_eq!(driver.operate(&layer, |_| ()), Ok(Some(())));
     assert!(task.poll(&mut driver).is_pending());
     driver
-        .operate(
-            &KeyAddress::here(),
-            |views::RootView {
-                 crypto_sender: sender,
-                 keys,
-                 ..
-             }| {
-                assert!(sender.has_unsent(CryptoLevel::Handshake));
-                assert!(keys.send().is_some());
-                assert!(keys.receive().is_none());
-            },
-        )
+        .operate(&KeyAddress::here(), |view: views::RootView<'_>| {
+            let nitori_hetero::list_pat![sender, keys] = view.into_fields::<nitori_hetero::List![
+                decl::CryptoSender<decl::CryptoSendBufferOf<ServerChoices>>,
+                decl::OneRttKeys<RingBackend, Duration>,
+            ]>();
+
+            assert!(sender.has_unsent(CryptoLevel::Handshake));
+            assert!(keys.send().is_some());
+            assert!(keys.receive().is_none());
+        })
         .unwrap()
         .unwrap();
 }

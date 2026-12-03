@@ -328,12 +328,18 @@ where
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_client_handshake {
-    ($name:ident; owner [$($owner:tt)+]; side [$($own:tt)+];) => {
+    (
+        $name:ident; owner [$($owner:tt)+]; side [$($own:tt)+]; $(op [$op:ty];)?
+    ) => {
         $crate::__v1_client_handshake! {
             $name; for [Q, Choices, Protocol]; owner [$($owner)+]; side [$($own)+];
+            $(op [$op];)?
         }
     };
-    ($name:ident; for [$q:ident, $choices:ident, $parts:ident]; owner [$($owner:tt)+]; side [$($own:tt)+];) => {
+    (
+        $name:ident; for [$q:ident, $choices:ident, $parts:ident];
+        owner [$($owner:tt)+]; side [$($own:tt)+]; $(op [$op:ty];)?
+    ) => {
         #[doc(hidden)]
         pub struct $name;
 
@@ -350,12 +356,16 @@ macro_rules! __v1_client_handshake {
                 ::nitori_driver::nitori_hetero::List![],
             >>;
             type Plan = ::nitori_driver::call::Declared<Self>;
-            type Op = <<$choices as $crate::v1::common_choices::V1Choices>::Side as
-                $crate::v1::driver_declarations::HandshakeCall<$choices>>::Call;
+            type Op = $crate::__v1_client_handshake!(@operation [$choices] $([$op])?);
 
             fn start(start: &mut $crate::start::ConnectionStartOf<$choices, $parts>) -> Self::Op {
                 Self::Op::from_start(start)
             }
         }
+    };
+    (@operation [$choices:ident] [$op:ty]) => { $op };
+    (@operation [$choices:ident]) => {
+        <<$choices as $crate::v1::common_choices::V1Choices>::Side as
+            $crate::v1::driver_declarations::HandshakeCall<$choices>>::Call
     };
 }

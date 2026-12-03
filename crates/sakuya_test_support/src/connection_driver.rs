@@ -1,12 +1,8 @@
 //! Compositions shared by the connection integration tests.
 
-use nitori_driver as driver;
 use sakuya_connection::{
     clock::ConnectionChoices,
-    kind::{
-        Connection, ConnectionPriority, Established, LinkEntry, LinkPath, LogicalPath, Recovery,
-    },
-    part::DriverPart,
+    kind::ConnectionPriority,
     v1::{self, retry::ContinueOnRetry},
 };
 use sakuya_packet_protection_ring::RingBackend;
@@ -38,881 +34,173 @@ choices!(
 );
 
 type Parts = List![v1::Part];
-type DisableActiveMigration = driver::nitori_hetero::position::Next<
-    driver::nitori_hetero::position::Next<driver::nitori_hetero::position::In<2>>,
->;
-
-type ClientRoot = Connection<ClientChoices, Parts>;
-type ClientEstablished = Established<ClientChoices, Parts>;
-type ClientLinkEntry = LinkEntry<ClientChoices, Parts>;
-type ClientLogicalPath = LogicalPath<ClientChoices, Parts>;
-type ClientLinkPath = LinkPath<ClientChoices, Parts>;
-type ClientRecovery = Recovery<ClientChoices, Parts>;
-type ClientParts = List![
-    DriverPart<v1::Part, ClientChoices, Parts>,
-    receive::ObserveReceive,
-    nitori_driver_timer::Part<ClientDriver>,
-];
-
-type ServerRoot = Connection<ServerChoices, Parts>;
-type ServerEstablished = Established<ServerChoices, Parts>;
-type ServerLinkEntry = LinkEntry<ServerChoices, Parts>;
-type ServerLogicalPath = LogicalPath<ServerChoices, Parts>;
-type ServerLinkPath = LinkPath<ServerChoices, Parts>;
-type ServerRecovery = Recovery<ServerChoices, Parts>;
-type ServerParts = List![
-    DriverPart<v1::Part, ServerChoices, Parts>,
-    ceilings::ObserveCeilings,
-    nitori_driver_timer::Part<ServerDriver>,
-];
 
 /// Native client with a ranked send strategy and recorded events.
 pub struct ClientDriver;
 /// Native server with a ranked send strategy and recorded events.
 pub struct ServerDriver;
 
-macro_rules! write_and_observe_v1_frames {
-    ($driver:ty, $choices:ty, $observer:ty) => {
-        const _: fn() = v1::send::check_v1_writer_contribution::<$driver, $choices, Parts>;
+#[allow(
+    clippy::type_complexity,
+    clippy::too_many_arguments,
+    reason = "composition! generates the constructors and concrete loan types"
+)]
+mod client {
+    use nitori_driver::{
+        capability::Capability,
+        need::{EmptyPos, Members as _},
+        nitori_hetero::list_pat,
+    };
+    use sakuya_connection::{
+        kind,
+        v1::{
+            component_events::CryptoOutputChanged,
+            driver_declarations::*,
+            feedback::{
+                __nitori_Capability_ReturnSurvivingFeedback,
+                __nitori_Contribute_ReturnFrameFeedback, ReturnSurvivingFeedback,
+            },
+            send_planning::SendKeysChanged,
+        },
+    };
 
-        impl sakuya_connection::frame_source::driver::FrameWritePlans<Parts> for $driver {
-            type Loan<'a> = v1::send::V1FrameWriterLoan<'a, $choices, Parts>;
-            type Branches = List![v1::send::WriteV1Frames<$choices, Parts>];
-        }
+    use super::*;
+    use crate::common::TestLinkId;
+    use receive::{
+        __nitori_Reaction_ObserveCloseBeforeStream, __nitori_Reaction_ObserveConfirmation,
+        __nitori_part_ObserveReceive, ObserveCloseBeforeStream, ObserveConfirmation,
+        ObserveReceive,
+    };
 
-        impl v1::send::pending_driver::DriverContentPlans<
-            <Parts as sakuya_connection::send_strategy::SendIntentsOf>::SendIntents,
-        > for $driver {
-            type Loan<'a> = v1::send::pending_driver::GatherV1Content<'a, $choices>;
-            type Branches = List![
-                v1::send::pending_driver::GatherDriverContent<$choices, Parts, sakuya_wire::parts::In<0>>,
-                driver::capability::EmptyBranch<$observer>,
-                driver::capability::EmptyBranch<nitori_driver_timer::Part<$driver>>,
+    type Q = ClientDriver;
+    type Choices = ClientChoices;
+    type Protocol = Parts;
+
+    sakuya_connection::__v1_native_calls! {
+        for [Q, Choices, Protocol, TestClock, TestLinkId];
+        side client [ClientOnlyState<common::TestTokenSink, ContinueOnRetry, ()>];
+        extra_parts [ObserveReceive];
+
+        scoped {
+            [EnqueueInitialPath] on [kind::Connection<Choices, Protocol>] needs [List![
+                Requests<NodeRequest<
+                    kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>,
+                >>,
+                Requests<NodeRequest<
+                    kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>,
+                >>,
+            ]];
+            [ReceiveBatch] on [kind::LogicalPath<Choices, Protocol>]
+                needs [Cap<ReceiveCapability>];
+            [ConfirmHandshake] on [kind::Connection<Choices, Protocol>] needs [
+                SequentialNeeds<List![Mut<HandshakeConfirmation>, Fire<HandshakeConfirmed>]>
             ];
+            [UpdateHandshakeOutput] on [kind::Connection<Choices, Protocol>] needs [
+                SequentialNeeds<List![
+                    Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                    Fire<CryptoOutputChanged>,
+                    Mut<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>,
+                    Fire<SendKeysChanged>,
+                ]>
+            ];
+            [ApplyApplicationClose] on [kind::Connection<Choices, Protocol>] needs [
+                SequentialNeeds<List![
+                    Ref<CloseRequestCell<ApplicationErrorOf<Choices>>>,
+                    Cap<CloseConnection<Choices, Protocol>>,
+                ]>
+            ];
+            [ClosingPathPlan] on [kind::LogicalPath<Choices, Protocol>] needs [EachChild<
+                PacketNumbers,
+                ClosePacket,
+                SequentialNeeds<List![
+                    List![Ref<LinkPathRole<InstantOf<Choices>>>, Mut<ClosePacket>],
+                    Fire<ClosePacketChanged>,
+                ]>,
+            >];
         }
-    };
+    }
 }
 
-write_and_observe_v1_frames!(ClientDriver, ClientChoices, receive::ObserveReceive);
-write_and_observe_v1_frames!(ServerDriver, ServerChoices, ceilings::ObserveCeilings);
-
-type ClientV1Row<K> = <<K as nitori_driver::structure::KindFor<ClientParts>>::Data as
-    nitori_driver::nitori_hetero::list::NonEmpty>::Head;
-
-type ServerV1Row<K> = <<K as nitori_driver::structure::KindFor<ServerParts>>::Data as
-    nitori_driver::nitori_hetero::list::NonEmpty>::Head;
-
-macro_rules! empty_view_row {
-    ([$($callback:tt)+] ($($state:tt)*) ()) => {
-        $($callback)+! { $($state)* => [] }
-    };
-}
-
-sakuya_connection::__v1_connection_root_handler!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_link_path_handler!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_path_loans!([pub] ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_closing_paths!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_preferred_address!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_link_end!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_link_ceiling!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    ClientWatchCeiling,
-    ClientWatchCeilingLoan
-);
-sakuya_connection::__v1_bind_closing_reactions!(
-    ClientDriver, ClientChoices, Parts;
-    observe [receive::ObserveReceive] [receive::ObserveCloseBeforeStream<Choices, Protocol>]
-);
-sakuya_connection::__v1_bind_planner_notices!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_planner_role!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_close_operations!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_idle_component!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_connection_id_timer!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    ConnectionIdTimerOperation
-);
-sakuya_connection::__v1_bind_feedback_operations!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    FireSendIntentsChanged
-);
-sakuya_connection::__v1_bind_single_feedback_dispatch!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_preferred_address_learning!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_send_notices!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_send_work!(ClientDriver, ClientChoices, Parts, v1::recovery::SentStateOf<ClientChoices, Parts>, v1::recovery::LossStateOf<ClientChoices, Parts>, (driver::nitori_hetero::position::In<0>, driver::nitori_hetero::position::In<0>));
-sakuya_connection::__v1_bind_recovery_loss_phases!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_early_data_reactions!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_recovery_feedback!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    with_v1_loss_records
-);
-sakuya_connection::__v1_bind_ack_loss_report!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_ack_operations!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    v1::ack::driver::AckDelayExponentIndex<Parts>,
-    delivered[V1FeedbackDispatch],
-    lost[with_v1_loss_records],
-    loss_time[FireLossTimeChanged],
-    probe_timeout[FireProbeTimeoutInputsChanged],
-    congestion_deadline[FireCongestionDeadlineChanged],
-    congestion_changed[FireCongestionChanged],
-    pmtu_deadline[FirePmtuDeadlineChanged],
-    pmtu_concluded[FirePmtuConcluded]
-);
-sakuya_connection::__v1_receive_close_phase!(ClientDriver, ClientChoices, Parts, ClosingBatch);
-sakuya_connection::__v1_bind_receive_root_reactions!(ClientDriver, ClientChoices, Parts; generation_changed [FireOneRttGenerationChanged]);
-sakuya_connection::__v1_bind_receive_migration!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_receive_retry_recovery!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    RetryRecoveryLoan,
-    loss_time[FireLossTimeChanged],
-    probe_timeout[FireProbeTimeoutInputsChanged],
-    pmtu_deadline[FirePmtuDeadlineChanged],
-    congestion_deadline[FireCongestionDeadlineChanged],
-    pmtu_concluded[FirePmtuConcluded],
-    congestion_changed[FireCongestionChanged]
-);
-sakuya_connection::__v1_bind_receive_path!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    DisableActiveMigration,
-    ReceiveBatch,
-    ReceiveLoan;
-    frames [ReceiveV1FrameDispatch]
-);
-sakuya_connection::__v1_bind_receive_frames!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_frame_crypto_operations!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_path_validation_frames!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    FireAmplificationCreditChanged
-);
-sakuya_connection::__v1_bind_frame_operations!(ClientDriver, ClientChoices, Parts; ack acknowledge_v1, challenge v1::dispatch::path_driver::receive_path_challenge::<ClientChoices, Parts>, response v1::dispatch::path_driver::receive_path_response::<ClientChoices, Parts>);
-
-sakuya_connection::__v1_bind_peer_parameter_reactions!(ClientDriver, ClientChoices, Parts);
-mod client_peer_recovery_timers {
-    use super::*;
-
-    sakuya_connection::__v1_bind_peer_recovery_timers!(
-        pub ClientDriver,
-        ClientChoices,
-        Parts,
-        RefreshPeerRecoveryTimers,
-    );
-}
-
-use client_peer_recovery_timers::RefreshPeerRecoveryTimers;
-
-sakuya_connection::__v1_bind_credit_reactions!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    FireProbeTimeoutInputsChanged
-);
-sakuya_connection::__v1_bind_handshake_phases!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_confirm_handshake!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_discard_handshake!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    DiscardHandshakePlan,
-    DiscardHandshakeLoan
-);
-sakuya_connection::__v1_bind_recovery_refresh_reactions!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_space_retirement!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_recovery_wakes!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    probe_expired[FireProbeTimeoutExpired],
-);
-sakuya_connection::__v1_bind_loss_timer!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    LossTimerOperation,
-    FireLossTimeExpired
-);
-sakuya_connection::__v1_bind_key_timer!(
-    OneRttKeysOperation,
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    one_rtt
-);
-sakuya_connection::__v1_bind_handle_lifecycle!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_stream_set_end!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    StreamSetOperation,
-);
-sakuya_connection::__v1_bind_ack_timer!(
-    AckObligationsOperation,
-    ClientDriver,
-    ClientChoices,
-    Parts
-);
-sakuya_connection::__v1_bind_path_validation!(
-    ClientDriver,
-    ClientChoices,
-    Parts,
-    PathValidationOperation,
-);
-sakuya_connection::__v1_bind_link_path_planner!(
-    LinkPathPlannerOperation,
-    ClientDriver,
-    ClientChoices,
-    Parts,
-);
-sakuya_connection::__v1_bind_seal_close!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_root_crypto_contents!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_connection_id_receive_operations!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_bind_link_connection_id_operations!(ClientDriver, ClientChoices, Parts);
-sakuya_connection::__v1_parameter_writers!(ClientDriver, Parts, ClientChoices);
-sakuya_connection::__v1_bind_connection_components!(
-    ClientDriver, ClientChoices, Parts;
-    ClientV1Row<ClientRoot>, ClientV1Row<ClientLogicalPath>, ClientV1Row<ClientLinkPath>, ClientV1Row<ClientRecovery>; client_zero_rtt
-);
-
-driver::__migration_composition!(
-    impl for ClientDriver: ClientRoot, ClientParts, TestClock, ConnectionPriority;
-    pub root_view ClientRootView, ClientRootWakers from ClientRootStorage {
-        [sakuya_connection::__v1_connection_root_view](ClientV1Row<ClientRoot>),
-        [receive::observe_receive_share](),
-        [nitori_driver_timer::__migration_timer_root_view](ClientDriver),
-    }
-    pub operations ClientOperations {
-        [sakuya_connection::__v1_connection_root_constructor](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientRoot>, ClientRootStorage),
-        [sakuya_connection::__v1_connection_root_lifecycle](ClientChoices, Parts),
-        [sakuya_connection::__v1_close_operations](ClientDriver, ClientChoices, Parts),
-        [sakuya_connection::__v1_link_path_lifecycle](ClientDriver, ClientChoices, Parts),
-        [sakuya_connection::__v1_preferred_address_learning_operations](ClientChoices, Parts),
-        [sakuya_connection::__v1_key_generation_reaction](ClientDriver, ClientChoices, Parts),
-        [sakuya_connection::__v1_peer_parameter_reactions](ClientDriver, ClientChoices, Parts, RefreshPeerRecoveryTimers),
-        [sakuya_connection::__v1_credit_reactions](ClientDriver, ClientChoices, Parts, FireProbeTimeoutInputsChanged),
-        [sakuya_connection::__v1_send_condition_reads](ClientDriver, ClientChoices, Parts, ReadDatagramFacts, ReadSendViability),
-        [sakuya_connection::__v1_send_recovery_fields](ClientDriver, ClientChoices, Parts, BorrowSendRecovery),
-        [sakuya_connection::__v1_planned_batch_fields](ClientDriver, ClientChoices, Parts, ReadPacketOverheads, BorrowSendPlanner, BorrowSendPublisher, BorrowPendingPmtu),
-        [sakuya_connection::__v1_plan_and_fill_fields](ClientDriver, ClientChoices, Parts, BorrowPlanAndFill),
-        [sakuya_connection::__v1_accept_datagram_fields](ClientDriver, ClientChoices, Parts, BorrowAcceptDatagrams),
-        [sakuya_connection::__v1_close_copy_fields](ClientDriver, ClientChoices, Parts, BorrowCloseCopies),
-        [sakuya_connection::__v1_early_data_reactions](ClientDriver, ClientChoices, Parts),
-        [sakuya_connection::__v1_recovery_feedback_reactions](ClientChoices, Parts, ClientDriver),
-        [sakuya_connection::__v1_recovery_loss_phases](ClientChoices, Parts, probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
-        [sakuya_connection::__v1_receive_idle_notification](ClientChoices, Parts, ClientV1Row<ClientRoot>, ClientLogicalPathView<'a>),
-        [sakuya_connection::__v1_handshake_root_phases](local_parameters_sent, ClientChoices, Parts),
-        [sakuya_connection::__v1_confirmation_operations](ClientDriver, ClientChoices, Parts, DiscardHandshakePlan, [receive::observe_receive_share]),
-
-        [sakuya_connection::__v1_recovery_timers](ClientDriver, ClientChoices, Parts),
-        [sakuya_connection::__v1_recovery_refresh_reactions](ClientDriver, ClientChoices, Parts, ClientRecoveryView<'a>),
-        [sakuya_connection::__v1_space_retirement_operations](ClientDriver, ClientChoices, Parts),
-        [sakuya_connection::__v1_root_crypto_contents](ClientDriver, ClientChoices, Parts),
-        [sakuya_connection::__v1_connection_id_receive_operations](ClientDriver, ClientChoices, Parts, ClientLogicalPathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
-        [sakuya_connection::__v1_idle_operations](ClientChoices, Parts, ClientV1Row<ClientRoot>, ClientLinkPathView<'a>),
-        [sakuya_connection::__v1_seal_close_operations](ClientDriver, ClientChoices, Parts),
-
-        [sakuya_connection::__v1_established_construction](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientEstablished>, ClientEstablishedStorage),
-        [sakuya_connection::__v1_logical_path_construction](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientLogicalPath>, ClientLogicalPathStorage),
-        [sakuya_connection::__v1_link_path_construction](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientLinkPath>, ClientLinkPathStorage),
-        [sakuya_connection::__v1_recovery_construction](ClientDriver, ClientChoices, Parts, ClientV1Row<ClientRecovery>, ClientRecoveryStorage),
-
-        [nitori_driver_timer::__migration_timer_operations](ClientDriver),
-        [sakuya_connection::__v1_connection_root_view](ClientChoices, Parts, link_entry_operations, ClientDriver, ClientLinkEntryView<'a>, ClientLinkEntryStorage),
-        [sakuya_connection::__v1_connection_root_view](ClientChoices, Parts, planner_reactions, ClientLinkPathView<'a>, ClientRecoveryView<'a>),
-        [sakuya_connection::__v1_connection_root_view](ClientDriver, ClientChoices, Parts, logical_path_lifecycle, ClientV1Row<ClientLogicalPath>, ClientLogicalPathView<'a>),
-        [sakuya_connection::__v1_connection_root_view](ClientChoices, Parts, native_handshake, ClientDriver),
-    }
-    node_views {
-        pub ClientEstablishedView, ClientEstablishedWakers for [ClientEstablished] from ClientEstablishedStorage
-        via [[ClientRoot => ClientEstablished; ClientRootView]] {
-            [sakuya_connection::__v1_connection_node_view](established, ClientV1Row<ClientEstablished>),
-            [receive::observe_receive_share](),
-            [empty_view_row](),
-        }
-        pub ClientLinkEntryView, ClientLinkEntryWakers for [ClientLinkEntry] from ClientLinkEntryStorage
-        via [[ClientRoot => ClientLinkEntry; ClientRootView]] {
-            [sakuya_connection::__v1_connection_node_view](link_entry, ClientV1Row<ClientLinkEntry>),
-            [receive::observe_receive_share](),
-            [empty_view_row](),
-        }
-        pub ClientLogicalPathView, ClientLogicalPathWakers for [ClientLogicalPath] from ClientLogicalPathStorage
-        via [[ClientRoot => ClientLogicalPath; ClientRootView]] {
-            [sakuya_connection::__v1_connection_node_view](logical_path, ClientV1Row<ClientLogicalPath>),
-            [receive::observe_receive_share](),
-            [empty_view_row](),
-        }
-        pub ClientLinkPathView, ClientLinkPathWakers for [ClientLinkPath] from ClientLinkPathStorage key [common::TestLinkId]
-        via [
-            [ClientRoot => ClientLogicalPath; ClientRootView]
-            [ClientLogicalPath => ClientLinkPath; ClientLogicalPathView]
-        ] {
-            [sakuya_connection::__v1_connection_node_view](link_path, ClientV1Row<ClientLinkPath>, planner_reactions),
-            [receive::observe_receive_share](),
-            [empty_view_row](),
-        }
-        pub ClientRecoveryView, ClientRecoveryWakers for [ClientRecovery] from ClientRecoveryStorage
-        via [
-            [ClientRoot => ClientLogicalPath; ClientRootView]
-            [ClientLogicalPath => ClientLinkPath; ClientLogicalPathView]
-            [ClientLinkPath => ClientRecovery; ClientLinkPathView]
-        ] {
-            [sakuya_connection::__v1_connection_node_view](recovery, ClientV1Row<ClientRecovery>),
-            [receive::observe_receive_share](),
-            [empty_view_row](),
-        }
-    }
-    component_rows pub ClientComponentRows {
-        pub ClientRootStorage for [ClientRoot] {
-            [sakuya_connection::__v1_connection_root_view](ClientV1Row<ClientRoot>),
-            [receive::observe_receive_share](),
-            [nitori_driver_timer::__migration_timer_root_view](ClientDriver),
-        }
-        pub ClientEstablishedStorage for [ClientEstablished] {
-            [sakuya_connection::__v1_connection_node_view](established, ClientV1Row<ClientEstablished>),
-            [receive::observe_receive_share](),
-            [empty_view_row](),
-        }
-        pub ClientLinkEntryStorage for [ClientLinkEntry] {
-            [sakuya_connection::__v1_connection_node_view](link_entry, ClientV1Row<ClientLinkEntry>),
-            [receive::observe_receive_share](),
-            [empty_view_row](),
-        }
-        pub ClientLogicalPathStorage for [ClientLogicalPath] {
-            [sakuya_connection::__v1_connection_node_view](logical_path, ClientV1Row<ClientLogicalPath>),
-            [receive::observe_receive_share](),
-            [empty_view_row](),
-        }
-        pub ClientLinkPathStorage for [ClientLinkPath] {
-            [sakuya_connection::__v1_connection_node_view](link_path, ClientV1Row<ClientLinkPath>),
-            [receive::observe_receive_share](),
-            [empty_view_row](),
-        }
-        pub ClientRecoveryStorage for [ClientRecovery] {
-            [sakuya_connection::__v1_connection_node_view](recovery, ClientV1Row<ClientRecovery>),
-            [receive::observe_receive_share](),
-            [empty_view_row](),
-        }
-    }
-    kind_tables pub ClientKindPack, ClientKindTables {
-        connection: ClientRoot [StartConnection, ()]
-            handler [ConnectionRootHandler]
-            components [
-                HandshakeConfirmationOperation, HandshakeCancellationOperation, AntiAmplificationFactorOperation,
-                LocalTransportParametersOperation, PeerTransportParametersOperation, ResumedParametersPolicyOperation,
-                InitialKeysOperation, HandshakeKeysOperation, ClientZeroRttKeysOperation,
-                OneRttKeysOperation, PacketProtectionOperation, AeadUsageOperation,
-                CryptoReceiverOperation, CryptoSenderOperation, InitialPathReceiverOperation,
-                FirstFlightOperation, LogicalPathReceivingLimitsOperation, FirstLinkOperation,
-                FirstLocalConnectionIdOperation, LocalConnectionIdIssuerOperation, DestinationConnectionIdConfigOperation,
-                ConnectionResetTokenRegistryOperation, InitialDestinationConnectionIdsOperation, PeerHandshakeConnectionIdOperation,
-                ConnectionRecoveryFactoryOperation, RecoveryThresholdsOperation, RecoveryPeerLimitsOperation,
-                AckRangeLimitOperation, CloseReasonOperation, HandleStateOperation,
-                ImmediateClosePolicyOperation, CloseRequestOperation, DatagramAcceptanceOperation,
-                LinkPathSendingLimitsOperation, IdleTimeoutOperation, SideStateOperation,
-                NewTokensOperation, ConnectionExporterOperation, SendStrategyOperation,
-                SendStrategyPublisherOperation, StreamSetConfigOperation, ConnectionEventsOperation,
-                TimerTableOperation,
-            ],
-        established: ClientEstablished [(), ()]
-            components [
-                EstablishedLifecycleOperation, StreamSetOperation,
-            ]
-            build [BuildEstablished],
-        link_entry: ClientLinkEntry [(), ()]
-            components [
-                LinkCloneOperation, LinkFactsOperation, AntiAmplificationOperation,
-            ]
-            build [BuildLinkEntry],
-        logical_path: ClientLogicalPath [StartLogicalPath, ()]
-            handler [driver::call::NoNeeds]
-            components [
-                LogicalPathInputOperation, ConnectionIdsOperation, KeyPhaseNumbersOperation,
-                PacketNumbersOperation, ReceiveJournalsOperation, AckObligationsOperation,
-                ConnectionIdTimerOperation, ConnectionMigrationOperation, SendJournalsOperation,
-                PathResetSignalOperation, PacketNumberSpaceRetirementOperation, ZeroRttRejectionOperation,
-                PreferredAddressMigrationOperation,
-            ]
-            build [BuildLogicalPath],
-        link_path: ClientLinkPath [StartLinkPath, EndLinkPath] handler [LinkPathHandler]
-            components [
-                LinkPathRoleOperation, LinkPathExpiryOperation, PendingProbePingsOperation,
-                PendingPathResponseOperation, PendingPmtuProbeOperation, LocalConnectionIdUsedByPeerOperation,
-                LinkPathResetTokenRegistrarOperation, PathValidationOperation, LinkPathMigrationOperation,
-                ClosePacketOperation, LinkPathPlannerOperation,
-            ]
-            build [BuildLinkPath],
-        recovery: ClientRecovery [StartRecovery, ()]
-            components [
-                RecoveryRttOperation, RecoveryCongestionOperation, RecoveryPmtuOperation,
-                LinkPathCongestionOperation, LinkPathEcnOperation, RecoveryLossDetectionOperation,
-                ProbeTimeoutOperation, CongestionTimerOperation, LossTimerOperation,
-            ]
-            build [BuildRecovery],
-    }
-    root_build [BuildConnectionRoot]
-);
-impl v1::operations::CeilingPlans<TestLink> for ClientComponentRows {
-    type Mode = v1::operations::DeclaredCeiling<ClientDriver, ClientLinkEntry, ClientWatchCeiling>;
-}
-
+#[allow(
+    clippy::type_complexity,
+    clippy::too_many_arguments,
+    reason = "composition! generates the constructors and concrete loan types"
+)]
 mod server {
-    use super::*;
-    use ceilings::SeenCeilingsOperation;
-    use driver::{
-        call::{ContextOf, RootMut},
-        driver::{OperateError, ScopedOperation, expect_live_plan},
-        structure::{KeyAddress, resolve_node},
+    use ceilings::{
+        __nitori_Build_SeenCeilings, __nitori_Component_SeenCeilings,
+        __nitori_Reaction_ObserveCeilings, __nitori_part_ObserveCeilings, ObserveCeilings,
+        SeenCeilings,
     };
-    use sakuya_connection::v1::{
-        parameters::PeerTransportParameters, recovery::RecoveryPeerLimits,
+    use nitori_driver::{
+        capability::Capability,
+        need::{EmptyPos, Members as _},
+        nitori_hetero::list_pat,
+    };
+    use sakuya_connection::{
+        kind,
+        v1::{
+            driver_declarations::*,
+            feedback::{
+                __nitori_Capability_ReturnSurvivingFeedback,
+                __nitori_Contribute_ReturnFrameFeedback, ReturnSurvivingFeedback,
+            },
+            handshake_done::HandshakeDoneSource,
+            keys::ZeroRttReceiving,
+            new_token::NewTokenSource,
+        },
     };
     use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
 
-    ceilings::bind_server_watch_ceiling!();
-    sakuya_connection::__v1_bind_enqueue_initial_path!(ServerDriver, ServerChoices, Parts);
+    use super::*;
+    use crate::common::TestLinkId;
 
-    sakuya_connection::__v1_connection_root_handler!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_link_path_handler!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_path_loans!([pub] ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_closing_paths!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_preferred_address!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_link_end!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_closing_reactions!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_planner_notices!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_planner_role!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_close_operations!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_idle_component!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_connection_id_timer!(
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        ConnectionIdTimerOperation
-    );
-    sakuya_connection::__v1_bind_feedback_operations!(
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        FireSendIntentsChanged
-    );
-    sakuya_connection::__v1_bind_single_feedback_dispatch!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_preferred_address_learning!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_send_notices!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_send_work!(ServerDriver, ServerChoices, Parts, v1::recovery::SentStateOf<ServerChoices, Parts>, v1::recovery::LossStateOf<ServerChoices, Parts>, (driver::nitori_hetero::position::In<0>, driver::nitori_hetero::position::In<0>));
-    sakuya_connection::__v1_bind_recovery_loss_phases!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_early_data_reactions!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_recovery_feedback!(
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        with_v1_loss_records
-    );
-    sakuya_connection::__v1_bind_ack_loss_report!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_ack_operations!(
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        v1::ack::driver::AckDelayExponentIndex<Parts>,
-        delivered[V1FeedbackDispatch],
-        lost[with_v1_loss_records],
-        loss_time[FireLossTimeChanged],
-        probe_timeout[FireProbeTimeoutInputsChanged],
-        congestion_deadline[FireCongestionDeadlineChanged],
-        congestion_changed[FireCongestionChanged],
-        pmtu_deadline[FirePmtuDeadlineChanged],
-        pmtu_concluded[FirePmtuConcluded]
-    );
-    sakuya_connection::__v1_receive_close_phase!(ServerDriver, ServerChoices, Parts, ClosingBatch);
-    sakuya_connection::__v1_bind_receive_root_reactions!(ServerDriver, ServerChoices, Parts; generation_changed [FireOneRttGenerationChanged]);
-    sakuya_connection::__v1_bind_receive_migration!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_receive_retry_recovery!(
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        RetryRecoveryLoan,
-        loss_time[FireLossTimeChanged],
-        probe_timeout[FireProbeTimeoutInputsChanged],
-        pmtu_deadline[FirePmtuDeadlineChanged],
-        congestion_deadline[FireCongestionDeadlineChanged],
-        pmtu_concluded[FirePmtuConcluded],
-        congestion_changed[FireCongestionChanged]
-    );
-    sakuya_connection::__v1_bind_receive_path!(
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        DisableActiveMigration,
-        ReceiveBatch,
-        ReceiveLoan;
-        frames [ReceiveV1FrameDispatch]
-    );
-    sakuya_connection::__v1_bind_receive_frames!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_frame_crypto_operations!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_path_validation_frames!(
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        FireAmplificationCreditChanged
-    );
-    sakuya_connection::__v1_bind_frame_operations!(ServerDriver, ServerChoices, Parts; ack acknowledge_v1, challenge v1::dispatch::path_driver::receive_path_challenge::<ServerChoices, Parts>, response v1::dispatch::path_driver::receive_path_response::<ServerChoices, Parts>);
+    type Q = ServerDriver;
+    type Choices = ServerChoices;
+    type Protocol = Parts;
 
-    sakuya_connection::__v1_bind_peer_parameter_reactions!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_peer_recovery_timers!(
-        pub ServerDriver,
-        ServerChoices,
-        Parts,
-        RefreshPeerRecoveryTimers,
-    );
-    sakuya_connection::__v1_bind_credit_reactions!(
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        FireProbeTimeoutInputsChanged
-    );
-    sakuya_connection::__v1_bind_handshake_phases!(ServerDriver, ServerChoices, Parts, server);
-    sakuya_connection::__v1_bind_discard_handshake!(
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        DiscardHandshakePlan,
-        DiscardHandshakeLoan
-    );
-    sakuya_connection::__v1_bind_recovery_refresh_reactions!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_space_retirement!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_recovery_wakes!(
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        probe_expired[FireProbeTimeoutExpired],
-    );
-    sakuya_connection::__v1_bind_loss_timer!(
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        LossTimerOperation,
-        FireLossTimeExpired
-    );
-    sakuya_connection::__v1_bind_key_timer!(
-        OneRttKeysOperation,
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        one_rtt
-    );
-    sakuya_connection::__v1_bind_handle_lifecycle!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_stream_set_end!(
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        StreamSetOperation,
-    );
-    sakuya_connection::__v1_bind_ack_timer!(
-        AckObligationsOperation,
-        ServerDriver,
-        ServerChoices,
-        Parts
-    );
-    sakuya_connection::__v1_bind_path_validation!(
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        PathValidationOperation,
-    );
-    sakuya_connection::__v1_bind_link_path_planner!(
-        LinkPathPlannerOperation,
-        ServerDriver,
-        ServerChoices,
-        Parts,
-    );
-    sakuya_connection::__v1_bind_key_timer!(
-        ServerZeroRttKeysOperation,
-        ServerDriver,
-        ServerChoices,
-        Parts,
-        server_zero_rtt
-    );
-    sakuya_connection::__v1_bind_seal_close!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_root_crypto_contents!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_bind_connection_id_receive_operations!(
-        ServerDriver,
-        ServerChoices,
-        Parts
-    );
-    sakuya_connection::__v1_bind_link_connection_id_operations!(ServerDriver, ServerChoices, Parts);
-    sakuya_connection::__v1_parameter_writers!(ServerDriver, Parts, ServerChoices);
-    sakuya_connection::__v1_parameter_resumers!(ServerDriver, Parts, ServerChoices);
-    sakuya_connection::__v1_bind_connection_components!(
-        ServerDriver, ServerChoices, Parts;
-        ServerV1Row<ServerRoot>, ServerV1Row<ServerLogicalPath>, ServerV1Row<ServerLinkPath>, ServerV1Row<ServerRecovery>
-    );
+    sakuya_connection::__v1_native_calls! {
+        for [Q, Choices, Protocol, TestClock, TestLinkId];
+        side server [NewTokenSource<common::TestNewTokenIssuer>];
+        extra_parts [ObserveCeilings];
 
-    struct PublishPeerParameters;
-
-    /// The short loans used to publish and announce the peer's transport parameters.
-    pub struct PublishPeerParametersLoan<'a> {
-        root: RootMut<'a, ServerDriver>,
-        context: &'a mut ContextOf<ServerDriver>,
-    }
-
-    impl ScopedOperation<ServerDriver, ServerRoot> for PublishPeerParameters {
-        type View<'a> = PublishPeerParametersLoan<'a>;
-
-        fn lend<R>(
-            root: RootMut<'_, ServerDriver>,
-            at: &KeyAddress<ServerRoot, ServerRoot>,
-            context: &mut ContextOf<ServerDriver>,
-            run: impl for<'a> FnOnce(Self::View<'a>) -> R,
-        ) -> Option<R> {
-            resolve_node(&root, at.route())?;
-            Some(run(PublishPeerParametersLoan { root, context }))
+        scoped {
+            [EnqueueInitialPath] on [kind::Connection<Choices, Protocol>] needs [List![
+                Requests<NodeRequest<
+                    kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>,
+                >>,
+                Requests<NodeRequest<
+                    kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>,
+                >>,
+            ]];
+            [ReceiveBatch] on [kind::LogicalPath<Choices, Protocol>]
+                needs [Cap<ReceiveCapability>];
+            publish_peer_parameters [PublishPeerParameters]
+                on [kind::Connection<Choices, Protocol>] needs [
+                    SequentialNeeds<List![
+                        List![
+                            Mut<PeerTransportParameters<TransportParameterSlots<Protocol>>>,
+                            Mut<RecoveryPeerLimits>,
+                        ],
+                        Fire<PeerTransportParametersKnown>,
+                    ]>
+                ];
+            [ReceiveFirstFlight] on [kind::Connection<Choices, Protocol>] needs [List![
+                Mut<CryptoReceiver<CryptoReceiveBufferOf<Choices>>>,
+                Mut<FirstFlightStart<Choices>>,
+                Requests<NodeRequest<
+                    kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>,
+                >>,
+            ]];
         }
-    }
-
-    impl PublishPeerParametersLoan<'_> {
-        /// Lends the values written when accepting the peer's parameters.
-        pub fn parameters<R>(
-            &mut self,
-            run: impl for<'a> FnOnce(
-                List![
-                    &'a mut PeerTransportParameters<TransportParameterSlots<Parts>>,
-                    &'a mut RecoveryPeerLimits,
-                ],
-            ) -> R,
-        ) -> R {
-            self.lend::<HandshakePeerParameters, _>(run)
-        }
-
-        /// Lends a notification at the same live root.
-        pub fn known<R>(
-            &mut self,
-            run: impl for<'a> FnOnce(PeerParametersKnownFiring<'a>) -> R,
-        ) -> R {
-            self.lend::<FirePeerTransportParametersKnown, _>(run)
-        }
-
-        fn lend<P: ScopedOperation<ServerDriver, ServerRoot>, R>(
-            &mut self,
-            run: impl for<'a> FnOnce(P::View<'a>) -> R,
-        ) -> R {
-            let result = P::lend(self.root.reborrow(), &KeyAddress::here(), self.context, run);
-            expect_live_plan::<ServerRoot, P, _>(result, "publish peer parameters")
-        }
-    }
-
-    impl ServerOperations<'_> {
-        /// Runs peer parameter publication and its notifications in one batch.
-        pub fn publish_peer_parameters<R>(
-            &mut self,
-            at: &KeyAddress<ServerRoot, ServerRoot>,
-            run: impl for<'a> FnOnce(PublishPeerParametersLoan<'a>) -> R,
-        ) -> Result<Option<R>, OperateError> {
-            self.driver
-                .run_scoped::<ServerRoot, PublishPeerParameters, _>(at, run)
-        }
-    }
-
-    driver::__migration_composition!(
-        impl for ServerDriver: ServerRoot, ServerParts, TestClock, ConnectionPriority;
-        pub root_view ServerRootView, ServerRootWakers from ServerRootStorage {
-            [sakuya_connection::__v1_connection_root_view](ServerV1Row<ServerRoot>),
-            [ceilings::observe_ceilings_share](empty),
-            [nitori_driver_timer::__migration_timer_root_view](ServerDriver),
-        }
-        pub operations ServerOperations {
-            [sakuya_connection::__v1_connection_root_constructor](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerRoot>, ServerRootStorage),
-            [sakuya_connection::__v1_connection_root_lifecycle](ServerChoices, Parts),
-            [sakuya_connection::__v1_close_operations](ServerDriver, ServerChoices, Parts),
-            [sakuya_connection::__v1_link_path_lifecycle](ServerDriver, ServerChoices, Parts),
-            [sakuya_connection::__v1_preferred_address_learning_operations](ServerChoices, Parts),
-            [sakuya_connection::__v1_key_generation_reaction](ServerDriver, ServerChoices, Parts),
-            [sakuya_connection::__v1_peer_parameter_reactions](ServerDriver, ServerChoices, Parts, RefreshPeerRecoveryTimers),
-            [sakuya_connection::__v1_credit_reactions](ServerDriver, ServerChoices, Parts, FireProbeTimeoutInputsChanged),
-            [sakuya_connection::__v1_send_condition_reads](ServerDriver, ServerChoices, Parts, ReadDatagramFacts, ReadSendViability),
-            [sakuya_connection::__v1_send_recovery_fields](ServerDriver, ServerChoices, Parts, BorrowSendRecovery),
-            [sakuya_connection::__v1_planned_batch_fields](ServerDriver, ServerChoices, Parts, ReadPacketOverheads, BorrowSendPlanner, BorrowSendPublisher, BorrowPendingPmtu),
-            [sakuya_connection::__v1_plan_and_fill_fields](ServerDriver, ServerChoices, Parts, BorrowPlanAndFill),
-            [sakuya_connection::__v1_accept_datagram_fields](ServerDriver, ServerChoices, Parts, BorrowAcceptDatagrams),
-            [sakuya_connection::__v1_close_copy_fields](ServerDriver, ServerChoices, Parts, BorrowCloseCopies),
-            [sakuya_connection::__v1_early_data_reactions](ServerDriver, ServerChoices, Parts),
-            [sakuya_connection::__v1_recovery_feedback_reactions](ServerChoices, Parts, ServerDriver),
-            [sakuya_connection::__v1_recovery_loss_phases](ServerChoices, Parts, probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),
-            [sakuya_connection::__v1_receive_idle_notification](ServerChoices, Parts, ServerV1Row<ServerRoot>, ServerLogicalPathView<'a>),
-            [sakuya_connection::__v1_handshake_root_phases](local_parameters_sent, ServerChoices, Parts),
-            [sakuya_connection::__v1_confirmation_operations](ServerDriver, ServerChoices, Parts, DiscardHandshakePlan),
-
-            [sakuya_connection::__v1_recovery_timers](ServerDriver, ServerChoices, Parts),
-            [sakuya_connection::__v1_recovery_refresh_reactions](ServerDriver, ServerChoices, Parts, ServerRecoveryView<'a>),
-            [sakuya_connection::__v1_space_retirement_operations](ServerDriver, ServerChoices, Parts),
-
-            [sakuya_connection::__v1_root_crypto_contents](ServerDriver, ServerChoices, Parts),
-            [sakuya_connection::__v1_connection_id_receive_operations](ServerDriver, ServerChoices, Parts, ServerLogicalPathView<'a>, FireDestinationConnectionIdsChanged, FireLocalConnectionIdsChanged),
-            [sakuya_connection::__v1_idle_operations](ServerChoices, Parts, ServerV1Row<ServerRoot>, ServerLinkPathView<'a>),
-            [sakuya_connection::__v1_seal_close_operations](ServerDriver, ServerChoices, Parts),
-
-            [sakuya_connection::__v1_established_construction](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerEstablished>, ServerEstablishedStorage),
-            [sakuya_connection::__v1_logical_path_construction](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerLogicalPath>, ServerLogicalPathStorage),
-            [sakuya_connection::__v1_link_path_construction](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerLinkPath>, ServerLinkPathStorage),
-            [sakuya_connection::__v1_recovery_construction](ServerDriver, ServerChoices, Parts, ServerV1Row<ServerRecovery>, ServerRecoveryStorage),
-            [nitori_driver_timer::__migration_timer_operations](ServerDriver),
-            [sakuya_connection::__v1_connection_root_view](ServerChoices, Parts, link_entry_operations, ServerDriver, ServerLinkEntryView<'a>, ServerLinkEntryStorage, ceilings::build_seen_ceilings),
-            [sakuya_connection::__v1_connection_root_view](ServerChoices, Parts, planner_reactions, ServerLinkPathView<'a>, ServerRecoveryView<'a>),
-            [sakuya_connection::__v1_connection_root_view](ServerDriver, ServerChoices, Parts, logical_path_lifecycle, ServerV1Row<ServerLogicalPath>, ServerLogicalPathView<'a>),
-        }
-        node_views {
-            pub ServerEstablishedView, ServerEstablishedWakers for [ServerEstablished] from ServerEstablishedStorage
-            via [[ServerRoot => ServerEstablished; ServerRootView]] {
-                [sakuya_connection::__v1_connection_node_view](established, ServerV1Row<ServerEstablished>),
-                [ceilings::observe_ceilings_share](empty),
-                [empty_view_row](),
-            }
-            pub ServerLinkEntryView, ServerLinkEntryWakers for [ServerLinkEntry] from ServerLinkEntryStorage
-            via [[ServerRoot => ServerLinkEntry; ServerRootView]] {
-                [sakuya_connection::__v1_connection_node_view](link_entry, ServerV1Row<ServerLinkEntry>),
-                [ceilings::observe_ceilings_share](link_entry),
-                [empty_view_row](),
-            }
-            pub ServerLogicalPathView, ServerLogicalPathWakers for [ServerLogicalPath] from ServerLogicalPathStorage
-            via [[ServerRoot => ServerLogicalPath; ServerRootView]] {
-                [sakuya_connection::__v1_connection_node_view](logical_path, ServerV1Row<ServerLogicalPath>),
-                [ceilings::observe_ceilings_share](empty),
-                [empty_view_row](),
-            }
-            pub ServerLinkPathView, ServerLinkPathWakers for [ServerLinkPath] from ServerLinkPathStorage key [common::TestLinkId]
-            via [
-                [ServerRoot => ServerLogicalPath; ServerRootView]
-                [ServerLogicalPath => ServerLinkPath; ServerLogicalPathView]
-            ] {
-                [sakuya_connection::__v1_connection_node_view](link_path, ServerV1Row<ServerLinkPath>, planner_reactions),
-                [ceilings::observe_ceilings_share](empty),
-                [empty_view_row](),
-            }
-            pub ServerRecoveryView, ServerRecoveryWakers for [ServerRecovery] from ServerRecoveryStorage
-            via [
-                [ServerRoot => ServerLogicalPath; ServerRootView]
-                [ServerLogicalPath => ServerLinkPath; ServerLogicalPathView]
-                [ServerLinkPath => ServerRecovery; ServerLinkPathView]
-            ] {
-                [sakuya_connection::__v1_connection_node_view](recovery, ServerV1Row<ServerRecovery>),
-                [ceilings::observe_ceilings_share](empty),
-                [empty_view_row](),
-            }
-        }
-        component_rows pub ServerComponentRows {
-            pub ServerRootStorage for [ServerRoot] {
-                [sakuya_connection::__v1_connection_root_view](ServerV1Row<ServerRoot>),
-                [ceilings::observe_ceilings_share](empty),
-                [nitori_driver_timer::__migration_timer_root_view](ServerDriver),
-            }
-            pub ServerEstablishedStorage for [ServerEstablished] {
-                [sakuya_connection::__v1_connection_node_view](established, ServerV1Row<ServerEstablished>),
-                [ceilings::observe_ceilings_share](empty),
-                [empty_view_row](),
-            }
-            pub ServerLinkEntryStorage for [ServerLinkEntry] {
-                [sakuya_connection::__v1_connection_node_view](link_entry, ServerV1Row<ServerLinkEntry>),
-                [ceilings::observe_ceilings_share](link_entry),
-                [empty_view_row](),
-            }
-            pub ServerLogicalPathStorage for [ServerLogicalPath] {
-                [sakuya_connection::__v1_connection_node_view](logical_path, ServerV1Row<ServerLogicalPath>),
-                [ceilings::observe_ceilings_share](empty),
-                [empty_view_row](),
-            }
-            pub ServerLinkPathStorage for [ServerLinkPath] {
-                [sakuya_connection::__v1_connection_node_view](link_path, ServerV1Row<ServerLinkPath>),
-                [ceilings::observe_ceilings_share](empty),
-                [empty_view_row](),
-            }
-            pub ServerRecoveryStorage for [ServerRecovery] {
-                [sakuya_connection::__v1_connection_node_view](recovery, ServerV1Row<ServerRecovery>),
-                [ceilings::observe_ceilings_share](empty),
-                [empty_view_row](),
-            }
-        }
-        kind_tables pub ServerKindPack, ServerKindTables {
-            connection: ServerRoot [StartConnection, ()]
-                handler [ConnectionRootHandler]
-                components [
-                    HandshakeConfirmationOperation, HandshakeCancellationOperation, AntiAmplificationFactorOperation,
-                    LocalTransportParametersOperation, PeerTransportParametersOperation, ResumedParametersPolicyOperation,
-                    InitialKeysOperation, HandshakeKeysOperation, ServerZeroRttKeysOperation,
-                    OneRttKeysOperation, PacketProtectionOperation, AeadUsageOperation,
-                    CryptoReceiverOperation, CryptoSenderOperation, InitialPathReceiverOperation,
-                    FirstFlightOperation, LogicalPathReceivingLimitsOperation, FirstLinkOperation,
-                    FirstLocalConnectionIdOperation, LocalConnectionIdIssuerOperation, DestinationConnectionIdConfigOperation,
-                    ConnectionResetTokenRegistryOperation, InitialDestinationConnectionIdsOperation, PeerHandshakeConnectionIdOperation,
-                    ConnectionRecoveryFactoryOperation, RecoveryThresholdsOperation, RecoveryPeerLimitsOperation,
-                    AckRangeLimitOperation, CloseReasonOperation, HandleStateOperation,
-                    ImmediateClosePolicyOperation, CloseRequestOperation, DatagramAcceptanceOperation,
-                    LinkPathSendingLimitsOperation, IdleTimeoutOperation, SideStateOperation,
-                    NewTokensOperation, ConnectionExporterOperation, SendStrategyOperation,
-                    SendStrategyPublisherOperation, StreamSetConfigOperation, ConnectionEventsOperation,
-                    TimerTableOperation,
-                ],
-            established: ServerEstablished [(), ()]
-                components [
-                    EstablishedLifecycleOperation, StreamSetOperation,
-                ]
-                build [BuildEstablished],
-            link_entry: ServerLinkEntry [(), ()]
-                components [
-                    LinkCloneOperation, LinkFactsOperation, AntiAmplificationOperation,
-                    SeenCeilingsOperation,
-                ]
-                build [BuildLinkEntry],
-            logical_path: ServerLogicalPath [StartLogicalPath, ()]
-                handler [driver::call::NoNeeds]
-                components [
-                    LogicalPathInputOperation, ConnectionIdsOperation, KeyPhaseNumbersOperation,
-                    PacketNumbersOperation, ReceiveJournalsOperation, AckObligationsOperation,
-                    ConnectionIdTimerOperation, ConnectionMigrationOperation, SendJournalsOperation,
-                    PathResetSignalOperation, PacketNumberSpaceRetirementOperation, ZeroRttRejectionOperation,
-                    PreferredAddressMigrationOperation,
-                ]
-                build [BuildLogicalPath],
-            link_path: ServerLinkPath [StartLinkPath, EndLinkPath] handler [LinkPathHandler]
-                components [
-                    LinkPathRoleOperation, LinkPathExpiryOperation, PendingProbePingsOperation,
-                    PendingPathResponseOperation, PendingPmtuProbeOperation, LocalConnectionIdUsedByPeerOperation,
-                    LinkPathResetTokenRegistrarOperation, PathValidationOperation, LinkPathMigrationOperation,
-                    ClosePacketOperation, LinkPathPlannerOperation,
-                ]
-                build [BuildLinkPath],
-            recovery: ServerRecovery [StartRecovery, ()]
-                components [
-                    RecoveryRttOperation, RecoveryCongestionOperation, RecoveryPmtuOperation,
-                    LinkPathCongestionOperation, LinkPathEcnOperation, RecoveryLossDetectionOperation,
-                    ProbeTimeoutOperation, CongestionTimerOperation, LossTimerOperation,
-                ]
-                build [BuildRecovery],
-        }
-        root_build [BuildConnectionRoot]
-    );
-    impl v1::operations::CeilingPlans<TestLink> for ServerComponentRows {
-        type Mode = v1::operations::DeclaredCeiling<
-            ServerDriver,
-            ServerLinkEntry,
-            ceilings::ServerWatchCeiling,
-        >;
     }
 }
 
+pub use client::{
+    ApplyApplicationClose, ClosingPathPlan, ConfirmHandshake, EnqueueInitialPath, ReceiveBatch,
+    UpdateHandshakeOutput,
+};
 pub use server::{
     EnqueueInitialPath as ServerEnqueueInitialPath, ReceiveBatch as ServerReceiveBatch,
-    ServerEstablishedView, ServerEstablishedWakers, ServerLinkEntryView, ServerLinkEntryWakers,
-    ServerLinkPathView, ServerLinkPathWakers, ServerLogicalPathView, ServerLogicalPathWakers,
-    ServerOperations, ServerRecoveryView, ServerRecoveryWakers, ServerRootView, ServerRootWakers,
+    ReceiveFirstFlight,
 };

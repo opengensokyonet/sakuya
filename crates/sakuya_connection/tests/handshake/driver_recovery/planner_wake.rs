@@ -1,5 +1,8 @@
 //! Timer changes wake the planner on the Recovery's own link path.
 
+use nitori_driver::driver::ViewField;
+use sakuya_connection::v1::driver_declarations as decl;
+
 use std::{future::poll_fn, task::Poll};
 
 use super::{
@@ -21,7 +24,11 @@ fn wait_for_planner(driver: &mut Driver<DriverChoices>, link: &TestLinkId) -> Ou
     let mut filling = poll_fn(|cx| {
         Poll::Ready(
             driver
-                .operate(&at, |LinkPathView { planner, .. }| {
+                .operate(&at, |view: LinkPathView<'_>| {
+                    let planner = ViewField::<
+                        decl::DriverLinkPathPlannerOf<RecordingChoices, ProtocolParts>,
+                    >::into_field(view);
+
                     filling_ended::<RecordingChoices, ProtocolParts>(planner, false, true, cx)
                 })
                 .unwrap()
@@ -85,11 +92,9 @@ fn a_pacing_refill_wakes_its_link_path_planner() {
     let pacing_deadline = |driver: &mut Driver<DriverChoices>| {
         driver
             .operate(&recovery, |view: RecoveryView<'_>| {
-                view.parent
-                    .parent
-                    .parent
-                    .timers
-                    .get(&view.wakers.congestion_timer)
+                let waker = ViewField::<decl::CongestionTimer<Duration>>::waker(&view);
+                ViewField::<decl::TimerTable<TestClock, ConnectionPriority>>::field(&view)
+                    .get(&waker)
             })
             .unwrap()
             .expect("the recovery exists")

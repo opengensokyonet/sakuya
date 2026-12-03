@@ -1,19 +1,19 @@
 //! Record only the prefix of a sealed batch accepted by the link.
 
+use nitori_driver::driver::ViewField;
+use sakuya_connection::v1::driver_declarations as decl;
+
 use std::num::NonZeroUsize;
 
 use bytes::Bytes;
 use kasen_handshake::engine::CryptoLevel;
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
-    call::{CallFamily, CallKind, Declared},
-    driver::ScopedNeed,
-    structure::Share,
+    call::{CallFamily, CallKind, CallView, Declared},
+    need::Cap,
 };
-use nitori_hetero::{List, list::List0};
 use sakuya_connection::{
     frame_source::FrameSource,
-    part::ConnectionPart,
     start::PartStart,
     v1::{
         amplification::{AntiAmplification, AntiAmplificationFactor},
@@ -39,23 +39,17 @@ type LinkNode = LinkPath<RecordingChoices, ProtocolParts>;
 type Batch = DatagramBatchOf<RecordingChoices, ProtocolParts, ()>;
 const MTU: usize = 1200;
 
-pub(super) struct SendChoices;
-type Parts = DriverPartsOf<RecordingChoices, ProtocolParts, SendChoices>;
+pub struct SendChoices;
 crate::native_composition::native_composition! {
-    mod send_views [pub(in super::super)] for SendChoices, RecordingChoices, ProtocolParts, Parts;
-    protocol_empty [watch::Part];
-    shares [[crate::native_composition::empty_share]]
-    content_empty [sakuya_connection::part::DriverPart<watch::Part, RecordingChoices, ProtocolParts>];
+    mod send_views for SendChoices, RecordingChoices, ProtocolParts;
+    watch [watch::Part];
+    watch_calls [SendTestBatch];
+
     operations {}
 }
 use send_views::{LogicalPathView, RootView, RunLinkPathSend};
 
 impl PartStart<RecordingChoices, ProtocolParts> for watch::Part {}
-
-impl<L> ConnectionPart<RecordingChoices, ProtocolParts, L> for watch::Part {
-    type Args = ();
-    type Shares = List![Share<LinkNode, List0, List![SendTestBatch], List0>];
-}
 
 thread_local! {
     static BATCH: RefCell<Option<Batch>> = const { RefCell::new(None) };
@@ -66,6 +60,8 @@ thread_local! {
 pub async fn send_test_batch<W>(host: &mut impl LentAccess<Family = W>)
 where
     W: CallFamily<Q = SendChoices, K = LinkNode, C = SendTestBatch>,
+    for<'a> CallView<'a, SendChoices, LinkNode, SendTestBatch, <W as CallFamily>::KP>:
+        v1::sending::send_path::SendPathPhases<RecordingChoices, ProtocolParts, ()>,
 {
     let mut batch = BATCH.with_borrow_mut(|batch| batch.take().expect("a sealed batch is ready"));
     while !batch.is_empty() {
@@ -79,8 +75,11 @@ where
     }
 }
 
+use send_views::SendPathCapability;
+
+#[nitori_driver::export_needs]
 impl CallKind<SendChoices, LinkNode> for SendTestBatch {
-    type Needs = ScopedNeed<SendChoices, LinkNode, RunLinkPathSend>;
+    type Needs = Cap<SendPathCapability>;
     type Plan = Declared<RunLinkPathSend>;
     type Op = Self;
 
@@ -150,55 +149,50 @@ fn sealed_batch(
 
     let mut batch = Batch::new(count);
     driver
-        .operate(
-            &path,
-            |LogicalPathView {
-                 send_journals: journals,
-                 parent:
-                     RootView {
-                         initial_keys: keys,
-                         crypto_sender: sender,
-                         ..
-                     },
-                 ..
-             }| {
-                let mut controller = UnchargedCongestion::new();
-                let mut congestion = LinkPathCongestionState::new();
-                let mut amplification = AntiAmplification::new(AntiAmplificationFactor::MAX);
-                amplification.received(MTU);
-                let journals = journals.journals_mut().get_mut(Initial).unwrap();
-                let scid = cid(&SERVER_CID);
-                for _ in 0..count.get() {
-                    let mut datagram = batch.start_uncharged_datagram(
-                        ms(0),
-                        cid(&CLIENT_DCID),
-                        Role::Server,
-                        scid.length(),
-                        MTU,
-                        &mut congestion,
-                        &mut controller,
-                        &mut amplification,
-                        (),
-                    );
-                    {
-                        let packet = datagram
-                            .start_initial_packet(
-                                journals.start_attempt(link.clone()),
-                                keys.send().unwrap(),
-                                None,
-                                scid,
-                                Bytes::new(),
-                            )
-                            .unwrap()
-                            .open::<InFlightClass>();
-                        let _ = sender.write(Bytes::from_static(b"x")).unwrap();
-                        drop(sender.supply::<_, _, _>(CryptoLevel::Initial, packet));
-                        // Dropping the packet writer seals the last packet.
-                    }
-                    assert!(datagram.finish().is_some());
+        .operate(&path, |view: LogicalPathView<'_>| {
+            let nitori_hetero::list_pat![journals, keys, sender] = view
+                .into_fields::<nitori_hetero::List![
+                    decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
+                    decl::InitialKeys<RingBackend>,
+                    decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
+                ]>();
+
+            let mut controller = UnchargedCongestion::new();
+            let mut congestion = LinkPathCongestionState::new();
+            let mut amplification = AntiAmplification::new(AntiAmplificationFactor::MAX);
+            amplification.received(MTU);
+            let journals = journals.journals_mut().get_mut(Initial).unwrap();
+            let scid = cid(&SERVER_CID);
+            for _ in 0..count.get() {
+                let mut datagram = batch.start_uncharged_datagram(
+                    ms(0),
+                    cid(&CLIENT_DCID),
+                    Role::Server,
+                    scid.length(),
+                    MTU,
+                    &mut congestion,
+                    &mut controller,
+                    &mut amplification,
+                    (),
+                );
+                {
+                    let packet = datagram
+                        .start_initial_packet(
+                            journals.start_attempt(link.clone()),
+                            keys.send().unwrap(),
+                            None,
+                            scid,
+                            Bytes::new(),
+                        )
+                        .unwrap()
+                        .open::<InFlightClass>();
+                    let _ = sender.write(Bytes::from_static(b"x")).unwrap();
+                    drop(sender.supply::<_, _, _>(CryptoLevel::Initial, packet));
+                    // Dropping the packet writer seals the last packet.
                 }
-            },
-        )
+                assert!(datagram.finish().is_some());
+            }
+        })
         .unwrap()
         .unwrap();
 
@@ -212,37 +206,32 @@ fn a_partial_send_receipt_records_only_the_accepted_initial_datagram() {
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     let accepted = |driver: &mut Driver<SendChoices>| {
         driver
-            .operate(
-                &root,
-                |RootView {
-                     datagram_acceptance: accepted,
-                     ..
-                 }| *accepted,
-            )
+            .operate(&root, |view: RootView<'_>| {
+                let accepted = ViewField::<decl::DatagramAcceptance>::into_field(view);
+                *accepted
+            })
             .unwrap()
             .unwrap()
     };
     let take_sent = |driver: &mut Driver<SendChoices>| {
         driver
-            .operate(
-                &path,
-                |LogicalPathView {
-                     send_journals: journals,
-                     ..
-                 }| {
-                    let journals = journals.journals_mut().get_mut(Initial).unwrap();
-                    journals
-                        .take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::new(1).unwrap()))
-                        .map(|record| {
-                            let SentPacketState::Sent(at) = record.state else {
-                                panic!("the accepted packet has a send time");
-                            };
-                            assert_eq!(record.link_path, link);
-                            (record.number, at)
-                        })
-                        .collect::<Vec<_>>()
-                },
-            )
+            .operate(&path, |view: LogicalPathView<'_>| {
+                let journals = ViewField::<
+                        decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
+                    >::into_field(view);
+
+                let journals = journals.journals_mut().get_mut(Initial).unwrap();
+                journals
+                    .take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::new(1).unwrap()))
+                    .map(|record| {
+                        let SentPacketState::Sent(at) = record.state else {
+                            panic!("the accepted packet has a send time");
+                        };
+                        assert_eq!(record.link_path, link);
+                        (record.number, at)
+                    })
+                    .collect::<Vec<_>>()
+            })
             .unwrap()
             .unwrap()
     };
@@ -250,19 +239,14 @@ fn a_partial_send_receipt_records_only_the_accepted_initial_datagram() {
         advance_to(at);
         driver
             .run_scoped::<LinkNode, RunLinkPathSend, _>(&link_path, |mut work| {
-                sakuya_connection::__v1_accept_datagrams!(
-                    &mut work,
+                work.accept_datagrams(
                     batch,
                     SendAcceptance {
                         count: NonZeroUsize::MIN,
-                        at
+                        at,
                     },
                     at,
                     Some(MTU),
-                    RecordingChoices,
-                    ProtocolParts,
-                    (),
-                    ()
                 );
             })
             .unwrap()
@@ -304,35 +288,32 @@ fn the_native_sender_waits_for_the_link_and_settles_each_batch_prefix() {
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     let records = |driver: &mut Driver<SendChoices>| {
         driver
-            .operate(
-                &path,
-                |LogicalPathView {
-                     send_journals: journals,
-                     ..
-                 }| {
-                    let initial = journals.journals_mut().get_mut(Initial).unwrap();
-                    initial
-                        .take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::new(2).unwrap()))
-                        .map(|record| {
-                            assert_eq!(record.link_path, link);
-                            (record.number.get(), record.state)
-                        })
-                        .collect::<Vec<_>>()
-                },
-            )
+            .operate(&path, |view: LogicalPathView<'_>| {
+                let journals = ViewField::<
+                        decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
+                    >::into_field(view);
+
+                let initial = journals.journals_mut().get_mut(Initial).unwrap();
+                initial
+                    .take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::new(2).unwrap()))
+                    .map(|record| {
+                        assert_eq!(record.link_path, link);
+                        (record.number.get(), record.state)
+                    })
+                    .collect::<Vec<_>>()
+            })
             .unwrap()
             .unwrap()
     };
 
     let unsent_crypto = |driver: &mut Driver<SendChoices>| {
         driver
-            .operate(
-                &KeyAddress::here(),
-                |RootView {
-                     crypto_sender: sender,
-                     ..
-                 }| { sender.first_unsent(CryptoLevel::Initial) },
-            )
+            .operate(&KeyAddress::here(), |view: RootView<'_>| {
+                let sender = ViewField::<
+                    decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
+                >::into_field(view);
+                sender.first_unsent(CryptoLevel::Initial)
+            })
             .unwrap()
             .unwrap()
     };

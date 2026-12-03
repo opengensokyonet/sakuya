@@ -36,9 +36,13 @@ fn established_connection() -> (
     let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
     let wire_keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &receive);
     driver
-        .operate(&root, |ClientRootView { keys, requests, .. }| {
+        .operate(&root, |mut view| {
+            let keys =
+                ViewField::<v1::keys::OneRttKeys<RingBackend, std::time::Duration>>::field_mut(
+                    &mut view,
+                );
             let _ = keys.install(RingBackend, INITIAL_AEAD, send, receive);
-            requests.push(NodeRequest::new(
+            view.requests.push(NodeRequest::new(
                 root.clone(),
                 ConnectionRequest::AddEstablished,
             ));
@@ -97,15 +101,15 @@ fn the_stream_frame_reaches_the_established_stream_set() {
 fn a_stream_frame_without_an_established_layer_is_only_ignored_when_closing() {
     use core::marker::PhantomData;
 
-    use nitori_driver::need::EmptyPos;
     use sakuya_connection::{
         dispatch::{DispatchFacts, ReceivedProtection},
         kind::{Established, LogicalPath},
-        v1::{error::V1ConnectionErrorOf, receive::dispatch_driver::ReceiveFramePlans},
+        v1::error::V1ConnectionErrorOf,
     };
-    use sakuya_test_support::connection_driver::ReceiveV1FrameDispatch;
+    use sakuya_test_support::connection_driver::ReceiveBatch;
     use sakuya_wire::parts::uninject;
     use sakuya_wire_v1::frame::{FrameType, set::Frames};
+    use v1::receive::process_driver::ReceivePacketPhases as _;
 
     type Path = LogicalPath<ReceiveClient, Parts>;
     type Layer = Established<ReceiveClient, Parts>;
@@ -129,10 +133,8 @@ fn a_stream_frame_without_an_established_layer_is_only_ignored_when_closing() {
         let frame = frames.next().expect("one STREAM frame").unwrap();
         assert!(frames.next().is_none());
         driver
-            .run_scoped::<Path, ReceiveV1FrameDispatch, _>(&path, |mut loan| {
-                <ReceiveChoices as ReceiveFramePlans<ReceiveClient, Parts>>::dispatch::<EmptyPos>(
-                    &mut loan, frame, &packet, closing,
-                )
+            .run_scoped::<Path, ReceiveBatch, _>(&path, |mut loan| {
+                loan.dispatch_frame(link.id(), frame, &packet, closing)
             })
             .unwrap()
             .expect("the logical path is live")
@@ -166,12 +168,12 @@ fn a_stream_frame_after_the_peer_close_reaches_the_still_present_stream_set() {
     assert!(Outer::new().poll(&mut driver).is_pending());
     assert!(take_watched_stream().is_none());
     assert_eq!(
-        driver.operate(
-            &KeyAddress::here(),
-            |ClientRootView { close_reason, .. }| {
-                matches!(close_reason.reason(), Some(CloseReason::Peer(_)))
-            }
-        ),
+        driver.operate(&KeyAddress::here(), |view| {
+            let close_reason = ViewField::<
+                v1::close::CloseReasonRecord<v1::CloseCauseOf<ReceiveClient, Parts>>,
+            >::field(&view);
+            matches!(close_reason.reason(), Some(CloseReason::Peer(_)))
+        }),
         Ok(Some(true))
     );
     assert!(saw_complete_stream(id));

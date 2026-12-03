@@ -1,5 +1,8 @@
 //! Settle sent packets through the native ACK path.
 
+use nitori_driver::driver::ViewField;
+use sakuya_connection::v1::driver_declarations as decl;
+
 use core::num::NonZeroUsize;
 
 use bytes::Bytes;
@@ -62,26 +65,23 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
 
     let root = KeyAddress::<Root, Root>::here();
     driver
-        .operate(
-            &root,
-            |RootView {
-                 crypto_sender: sender,
-                 ..
-             }| {
-                let _ = sender.write(Bytes::from_static(b"ab")).unwrap();
-            },
-        )
+        .operate(&root, |view: RootView<'_>| {
+            let sender = ViewField::<
+                    decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
+                >::into_field(view);
+
+            let _ = sender.write(Bytes::from_static(b"ab")).unwrap();
+        })
         .unwrap()
         .unwrap();
     let unsent_crypto = |driver: &mut Driver<DriverChoices>| {
         driver
-            .operate(
-                &root,
-                |RootView {
-                     crypto_sender: sender,
-                     ..
-                 }| { sender.first_unsent(CryptoLevel::Initial) },
-            )
+            .operate(&root, |view: RootView<'_>| {
+                let sender = ViewField::<
+                    decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
+                >::into_field(view);
+                sender.first_unsent(CryptoLevel::Initial)
+            })
             .unwrap()
             .unwrap()
     };
@@ -92,11 +92,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         .operate_named()
         .path_requests(
             &root,
-            |crate::native_composition::PathRequestsLoan {
-                 root_requests,
-                 link_requests,
-                 ..
-             }| {
+            |nitori_hetero::list_pat![root_requests, link_requests, _]| {
                 root_requests.push(NodeRequest::new(
                     root.clone(),
                     ConnectionRequest::AddLogicalPath(SoleLogicalPath),
@@ -136,31 +132,29 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     let sent_at = ms(1);
     let record_packet = |driver: &mut Driver<DriverChoices>, link: &common::TestLinkId, at| {
         driver
-            .operate(
-                &path,
-                |LogicalPathView {
-                     send_journals: journals,
-                     ..
-                 }| {
-                    let journals = journals.journals_mut().get_mut(Initial).unwrap();
-                    let mut attempt = journals.start_attempt(link.clone());
-                    let number = attempt.packet_number();
-                    attempt.record_frame(
-                        InjectSummary::inject_summary(CryptoSummary {
-                            level: CryptoLevel::Initial,
-                            offset: VarInt::try_from(number.get()).unwrap(),
-                            len: 1,
-                        }),
-                        true,
-                        true,
-                    );
-                    let sealed = attempt.seal(BYTES, false, EcnMarking::NotEct).unwrap();
-                    if let Some(at) = at {
-                        journals.sent(sealed, at);
-                    }
-                    number
-                },
-            )
+            .operate(&path, |view: LogicalPathView<'_>| {
+                let journals = ViewField::<
+                        decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
+                    >::into_field(view);
+
+                let journals = journals.journals_mut().get_mut(Initial).unwrap();
+                let mut attempt = journals.start_attempt(link.clone());
+                let number = attempt.packet_number();
+                attempt.record_frame(
+                    InjectSummary::inject_summary(CryptoSummary {
+                        level: CryptoLevel::Initial,
+                        offset: VarInt::try_from(number.get()).unwrap(),
+                        len: 1,
+                    }),
+                    true,
+                    true,
+                );
+                let sealed = attempt.seal(BYTES, false, EcnMarking::NotEct).unwrap();
+                if let Some(at) = at {
+                    journals.sent(sealed, at);
+                }
+                number
+            })
             .unwrap()
             .unwrap()
     };
@@ -174,27 +168,26 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
             ),
         );
         driver
-            .operate(
-                &recovery,
-                |RecoveryView {
-                     loss_detection: losses,
-                     link_path_congestion: congestion,
-                     ..
-                 }| {
-                    losses.0.get_mut(Initial).unwrap().accept(
-                        number,
-                        sent_at,
-                        true,
-                        false,
-                        Some(InFlightCharge {
-                            bytes: BYTES,
-                            app_limited: false,
-                            sent_state: (),
-                        }),
-                    );
-                    congestion.add_in_flight(BYTES);
-                },
-            )
+            .operate(&recovery, |view: RecoveryView<'_>| {
+                let nitori_hetero::list_pat![losses, congestion] = view
+                    .into_fields::<nitori_hetero::List![
+                        decl::RecoveryLossDetection<RecordingChoices, ProtocolParts>,
+                        decl::LinkPathCongestionState<Duration>,
+                    ]>();
+
+                losses.0.get_mut(Initial).unwrap().accept(
+                    number,
+                    sent_at,
+                    true,
+                    false,
+                    Some(InFlightCharge {
+                        bytes: BYTES,
+                        app_limited: false,
+                        sent_state: (),
+                    }),
+                );
+                congestion.add_in_flight(BYTES);
+            })
             .unwrap()
             .unwrap();
         (recovery, number)
@@ -217,41 +210,34 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         .unwrap();
         driver
             .operate_named()
-            .receive_ack(&path, |mut phases| {
-                phases.run(|mut loan| {
-                    receive_ack::<
-                        RecordingChoices,
-                        ProtocolParts,
-                        DriverChoices,
-                        (),
-                        (),
-                        AckDelayExponentIndex<ProtocolParts>,
-                    >(&mut loan, &frame, &packet)
-                })
+            .receive_ack(&path, |mut loan| {
+                receive_ack::<
+                    RecordingChoices,
+                    ProtocolParts,
+                    DriverChoices,
+                    (),
+                    (),
+                    AckDelayExponentIndex<ProtocolParts>,
+                >(&mut loan, &frame, &packet)
             })
             .unwrap()
             .unwrap()
     };
     let observe = |driver: &mut Driver<DriverChoices>| {
         let largest = driver
-            .operate(
-                &path,
-                |LogicalPathView {
-                     packet_numbers: numbers,
-                     ..
-                 }| { numbers.0.get(Initial).unwrap().largest_acked() },
-            )
+            .operate(&path, |view: LogicalPathView<'_>| {
+                let numbers = ViewField::<decl::PacketNumbers>::into_field(view);
+                numbers.0.get(Initial).unwrap().largest_acked()
+            })
             .unwrap()
             .unwrap();
         let flight = recoveries.each_ref().map(|(recovery, _)| {
             driver
-                .operate(
-                    recovery,
-                    |RecoveryView {
-                         link_path_congestion: congestion,
-                         ..
-                     }| { congestion.bytes_in_flight() },
-                )
+                .operate(recovery, |view: RecoveryView<'_>| {
+                    let congestion =
+                        ViewField::<decl::LinkPathCongestionState<Duration>>::into_field(view);
+                    congestion.bytes_in_flight()
+                })
                 .unwrap()
                 .unwrap()
         });
@@ -297,53 +283,48 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     // Send the remaining CRYPTO byte on the first path. Its real frame
     // summary should return this byte to the sender when the path ends.
     driver
-        .operate(
-            &path,
-            |LogicalPathView {
-                 send_journals,
-                 parent:
-                     RootView {
-                         initial_keys,
-                         crypto_sender,
-                         ..
-                     },
-                 ..
-             }| {
-                let mut batch =
-                    DatagramBatchOf::<RecordingChoices, ProtocolParts, ()>::new(NonZeroUsize::MIN);
-                let mut congestion = LinkPathCongestionState::new();
-                let mut controller = UnchargedCongestion::new();
-                let mut amplification = AntiAmplification::new(AntiAmplificationFactor::MAX);
-                amplification.received(BYTES);
-                let scid = cid(&SERVER_CID);
-                let mut datagram = batch.start_uncharged_datagram(
-                    received_at,
-                    cid(&CLIENT_DCID),
-                    Role::Server,
-                    scid.length(),
-                    BYTES,
-                    &mut congestion,
-                    &mut controller,
-                    &mut amplification,
-                    (),
-                );
-                let journal = send_journals.journals_mut().get_mut(Initial).unwrap();
-                let packet = datagram
-                    .start_initial_packet(
-                        journal.start_attempt(links[0].clone()),
-                        initial_keys.send().unwrap(),
-                        None,
-                        scid,
-                        Bytes::new(),
-                    )
-                    .unwrap()
-                    .open::<InFlightClass>();
-                drop(crypto_sender.supply::<_, _, _>(CryptoLevel::Initial, packet));
-                assert!(datagram.finish().is_some());
-                let sealed = batch.take_first().unwrap().initial.unwrap().sealed;
-                journal.sent(sealed, received_at);
-            },
-        )
+        .operate(&path, |view: LogicalPathView<'_>| {
+            let nitori_hetero::list_pat![send_journals, initial_keys, crypto_sender] = view
+                .into_fields::<nitori_hetero::List![
+                    decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
+                    decl::InitialKeys<RingBackend>,
+                    decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
+                ]>();
+
+            let mut batch =
+                DatagramBatchOf::<RecordingChoices, ProtocolParts, ()>::new(NonZeroUsize::MIN);
+            let mut congestion = LinkPathCongestionState::new();
+            let mut controller = UnchargedCongestion::new();
+            let mut amplification = AntiAmplification::new(AntiAmplificationFactor::MAX);
+            amplification.received(BYTES);
+            let scid = cid(&SERVER_CID);
+            let mut datagram = batch.start_uncharged_datagram(
+                received_at,
+                cid(&CLIENT_DCID),
+                Role::Server,
+                scid.length(),
+                BYTES,
+                &mut congestion,
+                &mut controller,
+                &mut amplification,
+                (),
+            );
+            let journal = send_journals.journals_mut().get_mut(Initial).unwrap();
+            let packet = datagram
+                .start_initial_packet(
+                    journal.start_attempt(links[0].clone()),
+                    initial_keys.send().unwrap(),
+                    None,
+                    scid,
+                    Bytes::new(),
+                )
+                .unwrap()
+                .open::<InFlightClass>();
+            drop(crypto_sender.supply::<_, _, _>(CryptoLevel::Initial, packet));
+            assert!(datagram.finish().is_some());
+            let sealed = batch.take_first().unwrap().initial.unwrap().sealed;
+            journal.sent(sealed, received_at);
+        })
         .unwrap()
         .unwrap();
     assert_eq!(unsent_crypto(&mut driver), None);
@@ -351,7 +332,11 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
     // Model recovery ownership after migration: a marked PING stays in the
     // first link's journal, but the surviving recovery owns its ECN credit.
     let marked = driver
-        .operate(&path, |LogicalPathView { send_journals, .. }| {
+        .operate(&path, |view: LogicalPathView<'_>| {
+            let send_journals = ViewField::<
+                decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
+            >::into_field(view);
+
             let journal = send_journals.journals_mut().get_mut(Initial).unwrap();
             let mut packet = journal.start_attempt(links[0].clone());
             let number = packet.packet_number();
@@ -363,24 +348,23 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         .unwrap()
         .unwrap();
     driver
-        .operate(
-            &recoveries[1].0,
-            |RecoveryView {
-                 ecn,
-                 loss_detection,
-                 ..
-             }| {
-                loss_detection.0.get_mut(Initial).unwrap().accept(
-                    marked,
-                    received_at,
-                    true,
-                    false,
-                    None,
-                );
-                ecn.on_accepted(Initial, EcnMarking::Ect0);
-                assert_eq!(ecn.marked_outstanding(), 1);
-            },
-        )
+        .operate(&recoveries[1].0, |view: RecoveryView<'_>| {
+            let nitori_hetero::list_pat![ecn, loss_detection] = view
+                .into_fields::<nitori_hetero::List![
+                    decl::LinkPathEcnState<Duration>,
+                    decl::RecoveryLossDetection<RecordingChoices, ProtocolParts>,
+                ]>();
+
+            loss_detection.0.get_mut(Initial).unwrap().accept(
+                marked,
+                received_at,
+                true,
+                false,
+                None,
+            );
+            ecn.on_accepted(Initial, EcnMarking::Ect0);
+            assert_eq!(ecn.marked_outstanding(), 1);
+        })
         .unwrap()
         .unwrap();
     // Also leave a sealed record on that link and retain the other link's
@@ -397,31 +381,29 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
         .unwrap()
         .unwrap();
     assert_eq!(
-        driver.operate(
-            &recoveries[0].0,
-            |RecoveryView {
-                 link_path_congestion: congestion,
-                 ..
-             }| { congestion.bytes_in_flight() },
-        ),
+        driver.operate(&recoveries[0].0, |view: RecoveryView<'_>| {
+            let congestion = ViewField::<decl::LinkPathCongestionState<Duration>>::into_field(view);
+            congestion.bytes_in_flight()
+        },),
         Ok(None)
     );
 
     driver
-        .operate(
-            &path,
-            |LogicalPathView {
-                 send_journals: journals,
-                 ..
-             }| {
-                let journals = journals.journals_mut().get_mut(Initial).unwrap();
-                assert!(journals.take_link_path(&links[0]).next().is_none());
-            },
-        )
+        .operate(&path, |view: LogicalPathView<'_>| {
+            let journals =
+                ViewField::<decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>>::into_field(
+                    view,
+                );
+
+            let journals = journals.journals_mut().get_mut(Initial).unwrap();
+            assert!(journals.take_link_path(&links[0]).next().is_none());
+        })
         .unwrap()
         .unwrap();
     assert_eq!(
-        driver.operate(&recoveries[1].0, |RecoveryView { ecn, .. }| {
+        driver.operate(&recoveries[1].0, |view: RecoveryView<'_>| {
+            let ecn = ViewField::<decl::LinkPathEcnState<Duration>>::into_field(view);
+
             ecn.marked_outstanding()
         }),
         Ok(Some(0)),

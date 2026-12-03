@@ -1,5 +1,8 @@
 //! Move handshake bytes between native drivers without packet protection.
 
+use nitori_driver::driver::ViewField;
+use sakuya_connection::v1::driver_declarations as decl;
+
 use std::{cell::RefCell, collections::VecDeque, rc::Rc};
 
 use bytes::Bytes;
@@ -7,7 +10,6 @@ use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{driver::Driver, structure::KeyAddress};
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority},
-    part::DriverPartsOf,
     v1::{
         crypto::{
             CryptoReceiveBuffer, CryptoReceiver,
@@ -18,14 +20,12 @@ use sakuya_connection::{
 };
 use sakuya_var_int::VarInt;
 
-use sakuya_test_support::connection_driver::{
-    ServerChoices, ServerDriver as ServerBridge, ServerRootView,
-};
+use sakuya_test_support::connection_driver::{ServerChoices, ServerDriver as ServerBridge};
 
 use super::*;
 
 choices!(
-    CapturedClient,
+    pub CapturedClient,
     v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
     common::events::RecordingEvents,
     sakuya_connection::send_strategy::ranked::RankedSendStrategy<I>,
@@ -35,30 +35,17 @@ choices!(
 
 type ProtocolParts = sakuya_wire::parts::List![v1::Part];
 type ClientRoot = Connection<CapturedClient, ProtocolParts>;
-type ClientParts = DriverPartsOf<CapturedClient, ProtocolParts, ClientBridge>;
 
-struct ClientBridge;
-macro_rules! bridge_operations {
-    (operations [$($callback:tt)+] ($($state:tt)*) ()) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped install_handshake_keys [InstallTestHandshakeKeys] [InstallTestHandshakeKeysLoan<'a>] on [Root] {
-                    phases {
-                        keys => [InstallHandshakeKeys],
-                        installed => [FireHandshakeKeysInstalled],
-                    }
-                }
-            ]
-        }
-    };
-}
-
+pub struct ClientBridge;
 crate::native_composition::native_composition! {
-    mod views for ClientBridge, CapturedClient, ProtocolParts, ClientParts;
+    mod views for ClientBridge, CapturedClient, ProtocolParts;
     side client;
-    shares []
+
     operations {
-        [bridge_operations](),
+        install_handshake_keys [InstallTestHandshakeKeys] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
+            Mut<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>,
+            Fire<KeysInstalled<Handshake>>,
+        ]>];
     }
 }
 
@@ -132,7 +119,7 @@ impl CryptoCapture {
 }
 
 /// A regular send buffer that also records the engine's appended bytes.
-pub(super) struct ObservedCryptoSendBuffer {
+pub struct ObservedCryptoSendBuffer {
     inner: OffsetMapCryptoSendBuffer,
     level: CryptoLevel,
     frames: Frames,
@@ -219,28 +206,25 @@ fn crypto_capture_preserves_levels_and_offsets_across_driver_deliveries() {
 
     let write = |client: &mut Driver<ClientBridge>, level, bytes| {
         client
-            .operate(
-                &KeyAddress::here(),
-                |views::RootView {
-                     crypto_sender: sender,
-                     ..
-                 }| {
-                    sender.move_output_to(level);
-                    assert!(sender.write(Bytes::from_static(bytes)).is_ok());
-                },
-            )
+            .operate(&KeyAddress::here(), |view: views::RootView<'_>| {
+                let sender = ViewField::<
+                    decl::CryptoSender<decl::CryptoSendBufferOf<CapturedClient>>,
+                >::into_field(view);
+
+                sender.move_output_to(level);
+                assert!(sender.write(Bytes::from_static(bytes)).is_ok());
+            })
             .unwrap()
             .expect("the client root exists");
     };
     let deliver = |server: &mut Driver<ServerBridge>| {
         server
-            .operate(
-                &KeyAddress::here(),
-                |ServerRootView {
-                     crypto_receiver: receiver,
-                     ..
-                 }| capture.deliver(receiver),
-            )
+            .operate(&KeyAddress::here(), |view| {
+                let receiver = ViewField::<
+                    decl::CryptoReceiver<decl::CryptoReceiveBufferOf<ServerChoices>>,
+                >::into_field(view);
+                capture.deliver(receiver)
+            })
             .unwrap()
             .expect("the server root exists")
     };
@@ -253,36 +237,33 @@ fn crypto_capture_preserves_levels_and_offsets_across_driver_deliveries() {
     assert_eq!(deliver(&mut server), 0);
 
     let first_unsent = client
-        .operate(
-            &KeyAddress::here(),
-            |views::RootView {
-                 crypto_sender: sender,
-                 ..
-             }| sender.first_unsent(CryptoLevel::Initial),
-        )
+        .operate(&KeyAddress::here(), |view: views::RootView<'_>| {
+            let sender = ViewField::<
+                    decl::CryptoSender<decl::CryptoSendBufferOf<CapturedClient>>,
+                >::into_field(view);
+            sender.first_unsent(CryptoLevel::Initial)
+        })
         .unwrap();
     assert_eq!(first_unsent, Some(Some(VarInt::ZERO)));
 
     server
-        .operate(
-            &KeyAddress::here(),
-            |ServerRootView {
-                 crypto_receiver: peer,
-                 ..
-             }| {
-                for (level, expected) in [
-                    (CryptoLevel::Initial, &b"abcd"[..]),
-                    (CryptoLevel::Handshake, &b"ef"[..]),
-                ] {
-                    if peer.reading() != level {
-                        peer.move_input_to(level).unwrap();
-                    }
-                    let mut bytes = Vec::new();
-                    assert_eq!(peer.read_into(&mut bytes), expected.len());
-                    assert_eq!(bytes, expected);
+        .operate(&KeyAddress::here(), |view| {
+            let peer = ViewField::<
+                    decl::CryptoReceiver<decl::CryptoReceiveBufferOf<ServerChoices>>,
+                >::into_field(view);
+
+            for (level, expected) in [
+                (CryptoLevel::Initial, &b"abcd"[..]),
+                (CryptoLevel::Handshake, &b"ef"[..]),
+            ] {
+                if peer.reading() != level {
+                    peer.move_input_to(level).unwrap();
                 }
-            },
-        )
+                let mut bytes = Vec::new();
+                assert_eq!(peer.read_into(&mut bytes), expected.len());
+                assert_eq!(bytes, expected);
+            }
+        })
         .unwrap()
         .expect("the server root exists");
 }
@@ -413,15 +394,13 @@ mod authenticated_initial {
             panic!("the fixture made a protected Handshake packet");
         };
         driver
-            .operate(
-                &path,
-                |views::LogicalPathView {
-                     path_input: input, ..
-                 }| {
-                    let arrival = ArrivalFacts::new(TestLink(link()), ms(0), None);
-                    hold_packet(input, ReceivedPacket::new(packet, arrival));
-                },
-            )
+            .operate(&path, |view: views::LogicalPathView<'_>| {
+                let input =
+                    ViewField::<decl::LogicalPathInput<TestLink, TestReceiver>>::into_field(view);
+
+                let arrival = ArrivalFacts::new(TestLink(link()), ms(0), None);
+                hold_packet(input, ReceivedPacket::new(packet, arrival));
+            })
             .unwrap()
             .unwrap();
 
@@ -430,16 +409,18 @@ mod authenticated_initial {
             outer.poll(&mut std::future::poll_fn(|cx| {
                 driver
                     .operate(&path, |view: views::LogicalPathView<'_>| {
-                        let root = view.parent;
-
+                        let nitori_hetero::list_pat![input, initial, handshake, one_rtt, early, events] =
+                            view.into_fields::<nitori_hetero::List![
+                                decl::LogicalPathInput<TestLink, TestReceiver>,
+                                decl::InitialKeys<RingBackend>,
+                                decl::HandshakeKeys<RingBackend>,
+                                decl::OneRttKeys<RingBackend, Duration>,
+                                v1::keys::ZeroRttSending<RingBackend>,
+                                decl::ConnectionEventSink<decl::EventsOf<CapturedClient, ProtocolParts>>,
+                            ]>();
                         poll_path_input::<CapturedClient, ProtocolParts, EmptyPos>(
                             nitori_hetero::list![
-                                view.path_input,
-                                &*root.initial_keys,
-                                &*root.handshake_keys,
-                                &*root.keys,
-                                &*root.own_zero_rtt_keys,
-                                root.events,
+                                input, &*initial, &*handshake, &*one_rtt, &*early, events,
                             ],
                             cx,
                         )
@@ -452,11 +433,11 @@ mod authenticated_initial {
         let wakes_before = outer.wakes();
         driver
             .operate_named()
-            .install_handshake_keys(&root, |mut phases| {
-                phases.keys(|nitori_hetero::list_pat![_, handshake, _, _]| {
+            .install_handshake_keys(&root, |phases| {
+                let (_, installed) = phases.next(|handshake| {
                     let _ = handshake.install(keys);
                 });
-                phases.installed(|mut firing| firing.fire(()));
+                installed.next(|mut firing| firing.fire(()));
             })
             .unwrap()
             .unwrap();
@@ -467,18 +448,28 @@ mod authenticated_initial {
         };
         let opened = driver
             .operate(&path, |view: views::LogicalPathView<'_>| {
-                let root = view.parent;
-
+                let nitori_hetero::list_pat![
+                    initial, handshake, one_rtt, early, received, phases, peer, usage,
+                ] = view.into_fields::<nitori_hetero::List![
+                    decl::InitialKeys<RingBackend>,
+                    decl::HandshakeKeys<RingBackend>,
+                    decl::OneRttKeys<RingBackend, Duration>,
+                    v1::keys::ZeroRttSending<RingBackend>,
+                    decl::PathReceiveJournals<Duration>,
+                    decl::KeyPhaseNumbers,
+                    decl::PeerHandshakeConnectionId,
+                    decl::AeadUsage,
+                ]>();
                 open_packet::<CapturedClient, _, EmptyPos>(
                     nitori_hetero::list![
-                        &*root.initial_keys,
-                        &*root.handshake_keys,
-                        &*root.keys,
-                        &*root.own_zero_rtt_keys,
-                        &*view.receive_journals,
-                        &*view.key_phase_numbers,
-                        &*root.peer_handshake_connection_id,
-                        root.aead_usage,
+                        &*initial,
+                        &*handshake,
+                        &*one_rtt,
+                        &*early,
+                        &*received,
+                        &*phases,
+                        &*peer,
+                        usage,
                     ],
                     packet,
                     Some(LinkPathRole::Active),
@@ -543,32 +534,30 @@ mod authenticated_initial {
         };
         let peer_id = |driver: &mut Driver<ClientBridge>| {
             driver
-                .operate(
-                    &root,
-                    |views::RootView {
-                         peer_handshake_connection_id: peer,
-                         ..
-                     }| peer.get(),
-                )
+                .operate(&root, |view: views::RootView<'_>| {
+                    let peer = ViewField::<decl::PeerHandshakeConnectionId>::into_field(view);
+                    peer.get()
+                })
                 .unwrap()
                 .expect("the root exists")
         };
         let read_crypto = |driver: &mut Driver<ClientBridge>| {
             driver
-                .operate(
-                    &root,
-                    |views::RootView {
-                         crypto_receiver: receiver,
-                         close_reason: close,
-                         ..
-                     }| {
-                        assert!(!close.is_written());
-                        assert_eq!(receiver.reading(), CryptoLevel::Initial);
-                        let mut bytes = Vec::new();
-                        receiver.read_into(&mut bytes);
-                        bytes
-                    },
-                )
+                .operate(&root, |view: views::RootView<'_>| {
+                    let nitori_hetero::list_pat![receiver, close] = view
+                        .into_fields::<nitori_hetero::List![
+                            decl::CryptoReceiver<decl::CryptoReceiveBufferOf<CapturedClient>>,
+                            decl::CloseReasonRecord<
+                                decl::CloseCauseOf<CapturedClient, ProtocolParts>,
+                            >,
+                        ]>();
+
+                    assert!(!close.is_written());
+                    assert_eq!(receiver.reading(), CryptoLevel::Initial);
+                    let mut bytes = Vec::new();
+                    receiver.read_into(&mut bytes);
+                    bytes
+                })
                 .unwrap()
                 .expect("the root exists")
         };
@@ -593,8 +582,14 @@ mod authenticated_initial {
 
         let idle_deadline = |driver: &mut Driver<ClientBridge>| {
             driver
-                .operate(&root, |views::RootView { timers, wakers, .. }| {
-                    timers.get(&wakers.idle_timeout)
+                .operate(&root, |view: views::RootView<'_>| {
+                    let idle_timeout_waker = ViewField::<decl::IdleTimeout<Duration>>::waker(&view);
+                    let timers =
+                        ViewField::<decl::TimerTable<TestClock, ConnectionPriority>>::into_field(
+                            view,
+                        );
+
+                    timers.get(&idle_timeout_waker)
                 })
                 .unwrap()
                 .expect("the root exists")

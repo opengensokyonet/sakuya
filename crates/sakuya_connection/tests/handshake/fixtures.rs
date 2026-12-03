@@ -1,14 +1,14 @@
 include!("fixture_imports.rs");
 
 choices!(
-    ServerChoices,
+    pub ServerChoices,
     v1::Server<ServerEngine, common::TestNewTokenIssuer>,
     common::events::RecordingEvents
 );
 // the client's strategy plans as the ranked one does, and ends the intents
 // a test marks when its link path's role next changes
 choices!(
-    ClientChoices,
+    pub ClientChoices,
     v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
     common::events::RecordingEvents,
     common::ending::IntentEndingSendStrategy<I>

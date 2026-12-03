@@ -10,7 +10,7 @@ use nitori_driver::{
     },
 };
 use nitori_driver_timer::TimerTable;
-use nitori_hetero::{List, list_pat, sum::Sum1};
+use nitori_hetero::{List, list_pat};
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
     factory::LendCongestion, packet_number_space::PacketNumberSpaceKind, pmtu::PmtuPolicy,
@@ -31,6 +31,7 @@ use crate::{
         confirmation::HandshakeConfirmation,
         connection_ids::ConnectionIdsOf,
         crypto::send::CryptoSender,
+        driver_declarations::V1OnlySum,
         ecn::LinkPathEcnState,
         feedback::{
             FeedbackAction, FeedbackSummary, V1FeedbackFields, is_stream_feedback,
@@ -133,53 +134,49 @@ macro_rules! loss_feedback_inputs {
                     obligations, timers, waker, publisher, set, planners,
                 ] = &mut self.fields;
                 for summary in contents.summaries {
-                    match SummaryFeedback::Lost(summary).into_run() {
-                        Sum1::Next(tail) => match tail {},
-                        Sum1::V0(feedback) => {
-                            let action = if is_stream_feedback(&feedback) {
-                                if set.iter_mut().next().is_some_and(|(_, set)| {
-                                    return_stream_feedback_fields::<T, P>(set, publisher, feedback)
-                                }) {
-                                    FeedbackAction::SendIntentsChanged
-                                } else {
-                                    FeedbackAction::None
-                                }
-                            } else {
-                                V1FeedbackFields::<T> {
-                                    journals,
-                                    connection_ids,
-                                    side,
-                                    crypto,
-                                    tokens,
-                                }.return_feedback(feedback, contents.space)
-                            };
-                            match action {
-                                FeedbackAction::None => {}
-                                FeedbackAction::RestoreAck(before) => {
-                                    if restore_ack_fields::<T>(
-                                        obligations, timers, *waker, contents.space, before,
-                                    ) {
-                                        WakeLinkPlanners::<
-                                            T, P, AckPendingChanged, PacketNumbers,
-                                        >::wake(
-                                            planners.iter_mut().filter_map(
-                                                |(_, list_pat![key, planner])| {
-                                                    (key == path).then_some(&mut **planner)
-                                                }
-                                            ),
-                                        );
-                                    }
-                                }
-                                FeedbackAction::SendIntentsChanged => {
-                                    WakeLinkPlanners::<
-                                        T, P, SendIntentsChanged, HandshakeConfirmation,
-                                    >::wake(
-                                        planners.iter_mut().map(
-                                            |(_, list_pat![_, planner])| &mut **planner,
-                                        ),
-                                    );
-                                }
+                    let feedback = SummaryFeedback::Lost(summary.v1());
+                    let action = if is_stream_feedback(&feedback) {
+                        if set.iter_mut().next().is_some_and(|(_, set)| {
+                            return_stream_feedback_fields::<T, P>(set, publisher, feedback)
+                        }) {
+                            FeedbackAction::SendIntentsChanged
+                        } else {
+                            FeedbackAction::None
+                        }
+                    } else {
+                        V1FeedbackFields::<T> {
+                            journals,
+                            connection_ids,
+                            side,
+                            crypto,
+                            tokens,
+                        }.return_feedback(feedback, contents.space)
+                    };
+                    match action {
+                        FeedbackAction::None => {}
+                        FeedbackAction::RestoreAck(before) => {
+                            if restore_ack_fields::<T>(
+                                obligations, timers, *waker, contents.space, before,
+                            ) {
+                                WakeLinkPlanners::<
+                                    T, P, AckPendingChanged, PacketNumbers,
+                                >::wake(
+                                    planners.iter_mut().filter_map(
+                                        |(_, list_pat![key, planner])| {
+                                            (key == path).then_some(&mut **planner)
+                                        }
+                                    ),
+                                );
                             }
+                        }
+                        FeedbackAction::SendIntentsChanged => {
+                            WakeLinkPlanners::<
+                                T, P, SendIntentsChanged, HandshakeConfirmation,
+                            >::wake(
+                                planners.iter_mut().map(
+                                    |(_, list_pat![_, planner])| &mut **planner,
+                                ),
+                            );
                         }
                     }
                 }
@@ -382,7 +379,7 @@ recovery_feedback! {
         T: Choices<Clock: 'static>,
         P: LogicalPathKeys + ConnectionErrorsOf + StreamResetsOf + StreamSetPositions
             + FeedbackSummariesOf<
-                FeedbackSummaries<InstantOf<T>> = Sum1<FeedbackSummary<InstantOf<T>>>,
+                FeedbackSummaries<InstantOf<T>>: V1OnlySum<FeedbackSummary<InstantOf<T>>>,
             >
             + 'static,
         Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,

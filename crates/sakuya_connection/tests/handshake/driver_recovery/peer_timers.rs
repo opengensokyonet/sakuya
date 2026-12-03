@@ -1,5 +1,8 @@
 //! Refresh live recovery timers when peer transport parameters become known.
 
+use nitori_driver::driver::ViewField;
+use sakuya_connection::v1::driver_declarations as decl;
+
 use sakuya_connection::{
     kind::LinkEntry,
     v1::{
@@ -44,11 +47,7 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
         .operate_named()
         .path_requests(
             &root,
-            |crate::native_composition::PathRequestsLoan {
-                 confirmation,
-                 root_requests,
-                 link_requests,
-             }| {
+            |nitori_hetero::list_pat![root_requests, link_requests, confirmation]| {
                 // Application Data PTO is eligible only after confirmation.
                 *confirmation = HandshakeConfirmation::Confirmed;
                 root_requests.push(NodeRequest::new(
@@ -94,14 +93,11 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
     let recoveries = links.each_ref().map(|link| {
         let entry = KeyAddress::<Root, Root>::child::<Entry, _>(link.clone());
         driver
-            .operate(
-                &entry,
-                |LinkEntryView {
-                     link_facts: facts, ..
-                 }| {
-                    facts.validation = AddressValidation::Validated;
-                },
-            )
+            .operate(&entry, |view: LinkEntryView<'_>| {
+                let facts = ViewField::<decl::LinkFacts>::into_field(view);
+
+                facts.validation = AddressValidation::Validated;
+            })
             .unwrap()
             .unwrap();
         KeyAddress::<Root, Root>::below::<Path, _, _>(
@@ -114,27 +110,26 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
     });
     for (index, recovery) in recoveries.iter().enumerate() {
         driver
-            .operate(
-                recovery,
-                |RecoveryView {
-                     loss_detection: losses,
-                     link_path_congestion: congestion,
-                     ..
-                 }| {
-                    losses.0.get_mut(ApplicationData).unwrap().accept(
-                        PacketNumber::try_from(index as u64).unwrap(),
-                        ms(0),
-                        true,
-                        false,
-                        Some(InFlightCharge {
-                            bytes: 300,
-                            app_limited: false,
-                            sent_state: (),
-                        }),
-                    );
-                    congestion.add_in_flight(300);
-                },
-            )
+            .operate(recovery, |view: RecoveryView<'_>| {
+                let nitori_hetero::list_pat![losses, congestion] = view
+                    .into_fields::<nitori_hetero::List![
+                        decl::RecoveryLossDetection<RecordingChoices, ProtocolParts>,
+                        decl::LinkPathCongestionState<Duration>,
+                    ]>();
+
+                losses.0.get_mut(ApplicationData).unwrap().accept(
+                    PacketNumber::try_from(index as u64).unwrap(),
+                    ms(0),
+                    true,
+                    false,
+                    Some(InFlightCharge {
+                        bytes: 300,
+                        app_limited: false,
+                        sent_state: (),
+                    }),
+                );
+                congestion.add_in_flight(300);
+            })
             .unwrap()
             .unwrap();
     }
@@ -142,9 +137,7 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
     let notify = |driver: &mut Driver<DriverChoices>| {
         driver
             .operate_named()
-            .peer_parameters_known(&root, |mut phases| {
-                phases.notify(|mut firing| firing.fire(())).unwrap();
-            })
+            .peer_parameters_known(&root, |mut firing| firing.fire(()))
             .unwrap()
             .unwrap();
     };
@@ -152,11 +145,9 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
         recoveries.each_ref().map(|recovery| {
             driver
                 .operate(recovery, |view: RecoveryView<'_>| {
-                    view.parent
-                        .parent
-                        .parent
-                        .timers
-                        .get(&view.wakers.probe_timeout)
+                    let waker = ViewField::<decl::ProbeTimeout<Duration>>::waker(&view);
+                    ViewField::<decl::TimerTable<TestClock, ConnectionPriority>>::field(&view)
+                        .get(&waker)
                 })
                 .unwrap()
                 .unwrap()
@@ -172,19 +163,15 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
 
     let max_ack_delay = ms(75);
     driver
-        .operate(
-            &root,
-            |RootView {
-                 recovery_peer_limits: limits,
-                 ..
-             }| {
-                assert_eq!(*limits, RecoveryPeerLimits::default());
-                *limits = RecoveryPeerLimits {
-                    max_ack_delay: Some(max_ack_delay),
-                    max_udp_payload: Some(1350),
-                };
-            },
-        )
+        .operate(&root, |view: RootView<'_>| {
+            let limits = ViewField::<decl::RecoveryPeerLimits>::into_field(view);
+
+            assert_eq!(*limits, RecoveryPeerLimits::default());
+            *limits = RecoveryPeerLimits {
+                max_ack_delay: Some(max_ack_delay),
+                max_udp_payload: Some(1350),
+            };
+        })
         .unwrap()
         .unwrap();
     assert_eq!(deadlines(&mut driver), before);
@@ -208,7 +195,7 @@ fn known_peer_ack_delay_refreshes_the_probe_timeouts_of_all_active_links() {
         recoveries.each_ref().map(|recovery| {
             driver
                 .operate(recovery, |view: RecoveryView<'_>| {
-                    view.probe_timeout.backoff()
+                    ViewField::<decl::ProbeTimeout<Duration>>::field(&view).backoff()
                 })
                 .unwrap()
                 .unwrap()

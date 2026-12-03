@@ -1,11 +1,14 @@
 //! Hand a sealed Initial batch over while Retry or draining changes its path.
 
+use nitori_driver::driver::ViewField;
+use sakuya_connection::v1::driver_declarations as decl;
+
 use std::{cell::RefCell, num::NonZeroUsize};
 
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
-    call::{CallFamily, CallKind, Declared},
-    driver::ScopedNeed,
+    call::{CallFamily, CallKind, CallView, Declared},
+    need::Cap,
 };
 use sakuya_connection::{
     frame_source::FrameSource,
@@ -48,6 +51,8 @@ thread_local! {
 pub async fn send_test_batch<W>(host: &mut impl LentAccess<Family = W>)
 where
     W: CallFamily<Q = ClientHelloChoices, K = LinkNode, C = SendTestBatch>,
+    for<'a> CallView<'a, ClientHelloChoices, LinkNode, SendTestBatch, <W as CallFamily>::KP>:
+        v1::sending::send_path::SendPathPhases<ClientChoices, ProtocolParts, Sent>,
 {
     if let Some(mut batch) = SEALED.with_borrow_mut(Option::take) {
         host.handover_batch::<Sent>(&mut batch, None).await;
@@ -55,8 +60,11 @@ where
     }
 }
 
+use views::SendPathCapability;
+
+#[nitori_driver::export_needs]
 impl CallKind<ClientHelloChoices, LinkNode> for SendTestBatch {
-    type Needs = ScopedNeed<ClientHelloChoices, LinkNode, views::RunLinkPathSend>;
+    type Needs = Cap<SendPathCapability>;
     type Plan = Declared<views::RunLinkPathSend>;
     type Op = Self;
 
@@ -95,56 +103,51 @@ impl Handover {
         let mut batch = Batch::new(count);
         let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
         self.driver
-            .operate(
-                &path,
-                |views::LogicalPathView {
-                     send_journals: journals,
-                     parent:
-                         views::RootView {
-                             initial_keys: keys,
-                             crypto_sender: sender,
-                             initial_destination_connection_ids: ids,
-                             ..
-                         },
-                     ..
-                 }| {
-                    assert_eq!(ids.retry_source(), None);
-                    let mut controller = UnchargedCongestion::new();
-                    let mut congestion = LinkPathCongestionState::new();
-                    let mut amplification = AntiAmplification::new(AntiAmplificationFactor::MAX);
-                    amplification.received(MTU);
-                    let initial = journals.journals_mut().get_mut(Initial).unwrap();
-                    let scid = cid(&CLIENT_CID);
-                    for _ in 0..count.get() {
-                        let mut datagram = batch.start_uncharged_datagram(
-                            ms(0),
-                            ids.made_with(),
-                            Role::Client,
-                            scid.length(),
-                            MTU,
-                            &mut congestion,
-                            &mut controller,
-                            &mut amplification,
-                            (),
-                        );
-                        {
-                            let packet = datagram
-                                .start_initial_packet(
-                                    initial.start_attempt(self.over.clone()),
-                                    keys.send().unwrap(),
-                                    None,
-                                    scid,
-                                    Bytes::new(),
-                                )
-                                .unwrap()
-                                .open::<InFlightClass>();
-                            let _ = sender.write(Bytes::from_static(b"x")).unwrap();
-                            drop(sender.supply::<_, _, _>(CryptoLevel::Initial, packet));
-                        }
-                        assert!(datagram.finish().is_some());
+            .operate(&path, |view: views::LogicalPathView<'_>| {
+                let nitori_hetero::list_pat![journals, keys, sender, ids] = view
+                    .into_fields::<nitori_hetero::List![
+                        decl::PathSendJournalsOf<ClientChoices, ProtocolParts>,
+                        decl::InitialKeys<RingBackend>,
+                        decl::CryptoSender<decl::CryptoSendBufferOf<ClientChoices>>,
+                        decl::InitialDestinationConnectionIds,
+                    ]>();
+
+                assert_eq!(ids.retry_source(), None);
+                let mut controller = UnchargedCongestion::new();
+                let mut congestion = LinkPathCongestionState::new();
+                let mut amplification = AntiAmplification::new(AntiAmplificationFactor::MAX);
+                amplification.received(MTU);
+                let initial = journals.journals_mut().get_mut(Initial).unwrap();
+                let scid = cid(&CLIENT_CID);
+                for _ in 0..count.get() {
+                    let mut datagram = batch.start_uncharged_datagram(
+                        ms(0),
+                        ids.made_with(),
+                        Role::Client,
+                        scid.length(),
+                        MTU,
+                        &mut congestion,
+                        &mut controller,
+                        &mut amplification,
+                        (),
+                    );
+                    {
+                        let packet = datagram
+                            .start_initial_packet(
+                                initial.start_attempt(self.over.clone()),
+                                keys.send().unwrap(),
+                                None,
+                                scid,
+                                Bytes::new(),
+                            )
+                            .unwrap()
+                            .open::<InFlightClass>();
+                        let _ = sender.write(Bytes::from_static(b"x")).unwrap();
+                        drop(sender.supply::<_, _, _>(CryptoLevel::Initial, packet));
                     }
-                },
-            )
+                    assert!(datagram.finish().is_some());
+                }
+            })
             .unwrap()
             .unwrap();
         let outgoing = batch.outgoing().to_vec();
@@ -157,26 +160,21 @@ impl Handover {
         let source = cid(&SERVER_CID);
         receive_retry(&mut self.driver, &self.over, source, true);
         assert_eq!(
-            self.driver.operate(
-                &KeyAddress::here(),
-                |views::RootView {
-                     initial_destination_connection_ids: ids,
-                     ..
-                 }| ids.retry_source()
-            ),
+            self.driver
+                .operate(&KeyAddress::here(), |view: views::RootView<'_>| {
+                    let ids = ViewField::<decl::InitialDestinationConnectionIds>::into_field(view);
+                    ids.retry_source()
+                }),
             Ok(Some(Some(source)))
         );
     }
 
     fn acceptance(&mut self) -> DatagramAcceptance {
         self.driver
-            .operate(
-                &KeyAddress::here(),
-                |views::RootView {
-                     datagram_acceptance,
-                     ..
-                 }| *datagram_acceptance,
-            )
+            .operate(&KeyAddress::here(), |view: views::RootView<'_>| {
+                let datagram_acceptance = ViewField::<decl::DatagramAcceptance>::into_field(view);
+                *datagram_acceptance
+            })
             .unwrap()
             .unwrap()
     }
@@ -226,7 +224,10 @@ fn handover_leaves_the_sealed_batch_intact_on_a_draining_path() {
     assert!(matches!(
         handover
             .driver
-            .operate(&address, |views::LinkPathView { role, .. }| *role),
+            .operate(&address, |view: views::LinkPathView<'_>| {
+                let role = ViewField::<decl::LinkPathRole<Duration>>::into_field(view);
+                *role
+            }),
         Ok(Some(LinkPathRole::Draining(_)))
     ));
 
@@ -263,13 +264,18 @@ fn handover_after_retry_marks_acceptance_without_recording_stale_packets() {
             .driver
             .operate(
                 &KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath),
-                |views::LogicalPathView { send_journals, .. }| send_journals
-                    .journals_mut()
-                    .get_mut(Initial)
-                    .unwrap()
-                    .take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::new(1).unwrap()))
-                    .next()
-                    .is_none(),
+                |view: views::LogicalPathView<'_>| {
+                    let send_journals = ViewField::<
+                        decl::PathSendJournalsOf<ClientChoices, ProtocolParts>,
+                    >::into_field(view);
+                    send_journals
+                        .journals_mut()
+                        .get_mut(Initial)
+                        .unwrap()
+                        .take_acknowledged(&(PacketNumber::ZERO..=PacketNumber::new(1).unwrap()))
+                        .next()
+                        .is_none()
+                },
             )
             .unwrap()
             .unwrap()

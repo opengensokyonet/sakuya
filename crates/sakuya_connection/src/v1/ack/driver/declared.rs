@@ -85,10 +85,7 @@ macro_rules! __v1_declared_ack {
                 use $crate::feedback::SummaryFeedback;
                 for record in packets {
                     for summary in record.summaries {
-                        let summary = match summary {
-                            ::sakuya_wire::parts::Sum1::V0(summary) => summary,
-                            ::sakuya_wire::parts::Sum1::Next(tail) => match tail {},
-                        };
+                        let summary = $crate::v1::driver_declarations::V1OnlySum::into_v1(summary);
                         self.delivered(|feedback| feedback.dispatch::<FrameFeedback,
                             ReturnFrameFeedback<Choices, Protocol, Q, $($own)+, $($tokens)+>, _, _, _>(
                             SummaryFeedback::Delivered(summary), (at, space),

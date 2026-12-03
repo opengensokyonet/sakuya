@@ -1,9 +1,11 @@
 use super::*;
-use sakuya_test_support::connection_driver::{
-    ServerChoices, ServerDriver as DriverChoices, ServerEstablishedView, ServerRootView,
-};
+use sakuya_test_support::connection_driver::{ServerChoices, ServerDriver as DriverChoices};
 
-use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
+use nitori_driver::{
+    driver::{Driver, ViewField},
+    request::NodeRequest,
+    structure::KeyAddress,
+};
 use sakuya_connection::kind::{Connection, ConnectionPriority, ConnectionRequest, Established};
 
 #[test]
@@ -13,7 +15,8 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
     use sakuya_connection::v1::{
         aead_usage::{AeadUsage, KeyUpdateThreshold},
         confirmation::HandshakeConfirmation,
-        keys::{HandshakeKeys, OneRttKeys},
+        keys::{HandshakeKeys, OneRttKeys, PacketProtectionBackend},
+        parameters::LocalTransportParameters,
     };
 
     let mut args = server_driver_args!(ProtocolParts);
@@ -32,27 +35,32 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
         ConnectionPriority::Normal,
     );
     driver
-        .operate(
-            &KeyAddress::here(),
-            |ServerRootView {
-                 handshake_confirmation: confirmation,
-                 anti_amplification_factor: amplification,
-                 local_transport_parameters: local,
-                 handshake_keys: handshake,
-                 keys: application,
-                 packet_protection: backend,
-                 aead_usage: usage,
-                 ..
-             }| {
-                assert_eq!(*confirmation, HandshakeConfirmation::NotConfirmed);
-                assert_eq!(*amplification, factor);
-                assert_eq!(local.configured(), Some(&parameters));
-                assert!(matches!(handshake, HandshakeKeys::NotYet));
-                assert!(matches!(application, OneRttKeys::NotYet));
-                let RingBackend = backend.0;
-                assert_eq!(*usage, AeadUsage::with_threshold(threshold));
-            },
-        )
+        .operate(&KeyAddress::here(), |view| {
+            let nitori_hetero::list_pat![
+                confirmation,
+                amplification,
+                local,
+                handshake,
+                application,
+                backend,
+                usage,
+            ] = view.into_fields::<nitori_hetero::List![
+                HandshakeConfirmation,
+                AntiAmplificationFactor,
+                LocalTransportParameters<v1::Part>,
+                HandshakeKeys<RingBackend>,
+                OneRttKeys<RingBackend, std::time::Duration>,
+                PacketProtectionBackend<RingBackend>,
+                AeadUsage,
+            ]>();
+            assert_eq!(*confirmation, HandshakeConfirmation::NotConfirmed);
+            assert_eq!(*amplification, factor);
+            assert_eq!(local.configured(), Some(&parameters));
+            assert!(matches!(handshake, HandshakeKeys::NotYet));
+            assert!(matches!(application, OneRttKeys::NotYet));
+            let RingBackend = backend.0;
+            assert_eq!(*usage, AeadUsage::with_threshold(threshold));
+        })
         .unwrap()
         .unwrap();
 }
@@ -80,13 +88,15 @@ fn the_driver_tracks_the_identity_of_an_established_layer_across_rebuild() {
 
     let latest_layer = |driver: &mut Driver<DriverChoices>| {
         driver
-            .operate(
-                &root,
-                |ServerRootView {
-                     handle_state: state,
-                     ..
-                 }| { state.latest_layer() },
-            )
+            .operate(&root, |view| {
+                let state = ViewField::<
+                    v1::application_handles::connection::ConnectionHandleStateOf<
+                        ServerChoices,
+                        ProtocolParts,
+                    >,
+                >::field(&view);
+                state.latest_layer()
+            })
             .unwrap()
             .expect("the root exists")
     };
@@ -94,7 +104,8 @@ fn the_driver_tracks_the_identity_of_an_established_layer_across_rebuild() {
         |driver: &mut Driver<DriverChoices>| driver.operate(&layer, |_| ()).unwrap().is_some();
     let request_layer = |driver: &mut Driver<DriverChoices>, request| {
         driver
-            .operate(&root, |ServerRootView { requests, .. }| {
+            .operate(&root, |view| {
+                let requests = view.requests;
                 requests.push(NodeRequest::new(root.clone(), request))
             })
             .unwrap()
@@ -124,39 +135,41 @@ fn the_root_transfers_its_first_close_reason_to_the_retained_handle_state() {
     for (write_reason, request_end) in [(true, true), (true, false), (false, false)] {
         let mut driver = driver();
         let retained = driver
-            .operate(
-                &root,
-                |ServerRootView {
-                     handle_state: state,
-                     ..
-                 }| state.retain_after_end(),
-            )
+            .operate(&root, |view| {
+                let state = ViewField::<
+                    v1::application_handles::connection::ConnectionHandleStateOf<
+                        ServerChoices,
+                        ProtocolParts,
+                    >,
+                >::into_field(view);
+                state.retain_after_end()
+            })
             .unwrap()
             .unwrap();
         assert!(retained.closed().is_none());
 
         if write_reason {
             driver
-                .operate(
-                    &root,
-                    |ServerRootView {
-                         close_reason: record,
-                         ..
-                     }| {
-                        assert!(record.record(CloseReason::IdleTimeout).is_some());
-                        assert!(
-                            record
-                                .record(CloseReason::Aborted(AbortCause::DriverDropped))
-                                .is_none()
-                        );
-                    },
-                )
+                .operate(&root, |mut view| {
+                    let record = ViewField::<
+                        v1::close::CloseReasonRecord<
+                            v1::CloseCauseOf<ServerChoices, ProtocolParts>,
+                        >,
+                    >::field_mut(&mut view);
+                    assert!(record.record(CloseReason::IdleTimeout).is_some());
+                    assert!(
+                        record
+                            .record(CloseReason::Aborted(AbortCause::DriverDropped))
+                            .is_none()
+                    );
+                })
                 .unwrap()
                 .unwrap();
         }
         if request_end {
             driver
-                .operate(&root, |ServerRootView { requests, .. }| {
+                .operate(&root, |view| {
+                    let requests = view.requests;
                     requests.push(NodeRequest::new(
                         root.clone(),
                         ConnectionRequest::EndConnection,
@@ -183,7 +196,8 @@ mod stream_set {
     use sakuya_connection::v1::{
         application_handles::established_layer::TryOpenStreamError,
         send::SendTypes,
-        streams::{StreamSet, StreamsOf},
+        send_planning::{PublisherOf, SendStrategyPublisher},
+        streams::{StreamSet, StreamsOf, native_set::DriverStreamSetOf},
     };
     use sakuya_stream_sets::resets::StreamResetsOfParts;
     use sakuya_wire_v1::stream_id::{Directionality, StreamId};
@@ -195,10 +209,13 @@ mod stream_set {
         driver
             .operate_named()
             .publish_peer_parameters(&KeyAddress::here(), |mut phases| {
-                phases.parameters(|nitori_driver::nitori_hetero::list_pat![peer, _]| {
-                    assert!(peer.receive(parameters.known).is_some());
-                });
-                phases.known(|mut firing| firing.fire(()));
+                let (_, known) =
+                    phases
+                        .reborrow()
+                        .next(|nitori_driver::nitori_hetero::list_pat![peer, _]| {
+                            assert!(peer.receive(parameters.known).is_some());
+                        });
+                known.next(|mut firing| firing.fire(()));
             })
             .unwrap()
             .unwrap();
@@ -207,7 +224,8 @@ mod stream_set {
     fn establish(driver: &mut Driver<DriverChoices>) {
         let root = KeyAddress::<Root, Root>::here();
         driver
-            .operate(&root, |ServerRootView { requests, .. }| {
+            .operate(&root, |view| {
+                let requests = view.requests;
                 requests.push(NodeRequest::new(
                     root.clone(),
                     ConnectionRequest::AddEstablished,
@@ -222,29 +240,23 @@ mod stream_set {
     ) -> Result<StreamId, TryOpenStreamError<CloseCauseOf<ServerChoices, ProtocolParts>>> {
         let layer = KeyAddress::<Root, Root>::child::<Layer, _>(());
         driver
-            .operate(
-                &layer,
-                |ServerEstablishedView {
-                     stream_set: streams,
-                     parent:
-                         ServerRootView {
-                             send_strategy_publisher: publisher,
-                             ..
-                         },
-                     ..
-                 }| {
-                    <StreamsOf<ServerChoices, ProtocolParts> as StreamSet<
-                        CloseCauseOf<ServerChoices, ProtocolParts>,
-                        SendTypes<ServerChoices, ProtocolParts>,
-                        StreamResetsOfParts<ProtocolParts>,
-                    >>::open_held(
-                        streams.streams_mut(),
-                        publisher.publisher_mut(),
-                        Directionality::Bidirectional,
-                        None,
-                    )
-                },
-            )
+            .operate(&layer, |view| {
+                let nitori_hetero::list_pat![streams, publisher] = view
+                    .into_fields::<nitori_hetero::List![
+                        DriverStreamSetOf<ServerChoices, ProtocolParts>,
+                        SendStrategyPublisher<PublisherOf<ServerChoices, ProtocolParts>>,
+                    ]>();
+                <StreamsOf<ServerChoices, ProtocolParts> as StreamSet<
+                    CloseCauseOf<ServerChoices, ProtocolParts>,
+                    SendTypes<ServerChoices, ProtocolParts>,
+                    StreamResetsOfParts<ProtocolParts>,
+                >>::open_held(
+                    streams.streams_mut(),
+                    publisher.publisher_mut(),
+                    Directionality::Bidirectional,
+                    None,
+                )
+            })
             .unwrap()
             .unwrap()
     }

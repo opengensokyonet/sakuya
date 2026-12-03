@@ -1,5 +1,9 @@
-use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
-use nitori_hetero::{List, list, list::List0, list_pat};
+use nitori_driver::{
+    driver::{Driver, ViewField},
+    request::NodeRequest,
+    structure::KeyAddress,
+};
+use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
     clock::InstantOf,
     kind::{
@@ -7,25 +11,24 @@ use sakuya_connection::{
         LinkPathStart, LogicalPath, Recovery, RecoveryStart,
     },
     share::SoleLogicalPath,
+    v1::driver_declarations as decl,
 };
 
 use common::TestLinkId;
 
 use super::*;
 use nitori_driver::{
-    component::{ArgsOf, Build, Component, Part, PartList},
+    component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
     need::{Clock, Mut, Pos, View},
-    structure::Share,
 };
 use sakuya_connection::{
-    part::{ConnectionPart, DriverPart},
     start::PartStart,
     v1::{handshake_done::ClientOnlyStart, pto::ProbeTimeout},
 };
 
 choices!(
-    ClientChoices,
+    pub ClientChoices,
     v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
     common::events::RecordingEvents,
     common::ending::IntentEndingSendStrategy<I>
@@ -38,18 +41,25 @@ type LinkNode = LinkPath<ClientChoices, ProtocolParts>;
 type RecoveryNode = Recovery<ClientChoices, ProtocolParts>;
 
 #[derive(Numbered)]
-struct Receive;
+pub struct Receive;
 #[derive(Numbered)]
-struct ReceivePart;
-struct ReceiveOperation;
+pub struct ReceivePart;
+use sakuya_connection::kind;
+type Choices = ClientChoices;
+type Protocol = ProtocolParts;
 
-impl<L> Part<L> for ReceivePart {
-    type Args = ();
-    type Shares = List![Share<RecoveryNode, List![Receive], List0, List0>];
+nitori_driver::part! {
+    impl<L> nitori_driver::component::Part<L> for ReceivePart {
+        type Args = ();
+        constructors [
+            kind::Recovery<Choices, Protocol>: [One<Receive>],
+        ];
+    }
 }
 
+#[nitori_driver::export_needs]
 impl<L: PartList<L>> Build<ReceivePart, L, RecoveryNode> for Receive {
-    type BuildNeeds = List0;
+    type BuildNeeds = List![];
 
     fn build<P: Pos>(
         _: &mut <RecoveryNode as nitori_driver::structure::NodeKind>::Start,
@@ -61,6 +71,7 @@ impl<L: PartList<L>> Build<ReceivePart, L, RecoveryNode> for Receive {
     }
 }
 
+#[nitori_driver::export_needs]
 impl<L: PartList<L>> Component<ReceivePart, L, RecoveryNode> for Receive {
     type Needs = List![
         Mut<ProbeTimeout<InstantOf<ClientChoices>>>,
@@ -75,96 +86,20 @@ impl<L: PartList<L>> Component<ReceivePart, L, RecoveryNode> for Receive {
 
 // The test observes the timer before the send path picks up the probes.
 impl PartStart<ClientChoices, ProtocolParts> for watch::Part {}
-impl<L> ConnectionPart<ClientChoices, ProtocolParts, L> for watch::Part {
-    type Args = ();
-}
-
-type Parts = List![
-    DriverPart<v1::Part, ClientChoices, ProtocolParts>,
-    DriverPart<watch::Part, ClientChoices, ProtocolParts>,
-    ReceivePart,
-    nitori_driver_timer::Part<DriverChoices>,
-];
-struct DriverChoices;
-struct RecoveryWithReceive;
-
-impl RecoveryWithReceive {
-    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
-    fn from_fields<Rtt, Congestion, Pmtu, Flight, Ecn, Loss, Probe, CongestionTimer, LossTimer>(
-        rtt: Rtt,
-        congestion: Congestion,
-        pmtu: Pmtu,
-        flight: Flight,
-        ecn: Ecn,
-        loss: Loss,
-        probe: Probe,
-        congestion_timer: CongestionTimer,
-        loss_timer: LossTimer,
-    ) -> views::RecoveryStorage<
-        Rtt,
-        Congestion,
-        Pmtu,
-        Flight,
-        Ecn,
-        Loss,
-        Probe,
-        CongestionTimer,
-        LossTimer,
-        Receive,
-    > {
-        views::RecoveryStorage::from_fields(
-            rtt,
-            congestion,
-            pmtu,
-            flight,
-            ecn,
-            loss,
-            probe,
-            congestion_timer,
-            loss_timer,
-            Receive,
-        )
-    }
-}
-macro_rules! receive_share {
-    (operations [$($callback:tt)+] ($($state:tt)*) ()) => {
-        $($callback)+! {
-            $($state)* => [
-                call [ReceiveOperation] [ObserveReceiveLoan]
-                    needs [<Receive as Component<
-                        ReceivePart, nitori_driver::call::PartsOf<DriverChoices>, RecoveryNode,
-                    >>::Needs]
-                    on [RecoveryNode] from [RecoveryView<'a>] output [list] {
-                        lend ReceiveFields {
-                            mut probe_timeout: ProbeTimeout<InstantOf<ClientChoices>>,
-                            ref clock: nitori_driver::need::LentClock<TestClock>,
-                        }
-                    }
-                scoped reject_early_data [RejectTestEarlyData] [RejectTestEarlyDataLoan<'a>]
-                    on [Root] {
-                        phases { reject => [FireZeroRttRejected] }
-                    }
-            ]
-        }
-    };
-    ([$($callback:tt)+] ($($state:tt)*) (recovery)) => {
-        $($callback)+! { $($state)* => [receive: Receive] }
-    };
-    ([$($callback:tt)+] ($($state:tt)*) ($kind:ident)) => {
-        $($callback)+! { $($state)* => [] }
-    };
-}
-
+pub struct DriverChoices;
 crate::native_composition::native_composition! {
-    mod views for DriverChoices, ClientChoices, ProtocolParts, Parts;
+    mod views for DriverChoices, ClientChoices, ProtocolParts;
     side client;
-    protocol_empty [watch::Part];
-    shares [[crate::native_composition::empty_share], [receive_share]]
-    content_empty [sakuya_connection::part::DriverPart<watch::Part, ClientChoices, ProtocolParts>, ReceivePart];
-    recovery [RecoveryWithReceive, ReceiveOperation]
+    watch [watch::Part];
+    extra_parts [ReceivePart];
+
     operations {
-        [crate::native_composition::path_requests](DriverChoices),
-        [receive_share](),
+        path_requests [PathRequests] on [kind::Connection<Choices, Protocol>] needs [List![
+            Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
+            Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>>>,
+            Mut<HandshakeConfirmation>,
+        ]];
+        reject_early_data [RejectTestEarlyData] on [kind::Connection<Choices, Protocol>] needs [Fire<ZeroRttRejected>];
     }
 }
 #[cfg(feature = "test-util")]
@@ -219,11 +154,7 @@ fn client_with_recovery() -> (Driver<DriverChoices>, TestLinkId, RecoveryAddress
         .operate_named()
         .path_requests(
             &KeyAddress::here(),
-            |crate::native_composition::PathRequestsLoan {
-                 root_requests: root,
-                 link_requests: link_path,
-                 ..
-             }| {
+            |nitori_hetero::list_pat![root, link_path, _]| {
                 root.push(NodeRequest::new(
                     KeyAddress::here(),
                     ConnectionRequest::AddLogicalPath(SoleLogicalPath),
@@ -262,11 +193,12 @@ fn a_queued_probe_timeout_rechecks_the_deadline_after_receive() {
     let read = |driver: &mut Driver<DriverChoices>| {
         driver
             .operate(&recovery, |view: RecoveryView<'_>| {
-                let table = view.parent.parent.parent.timers;
-                (
-                    view.probe_timeout.backoff(),
-                    table.get(&view.wakers.probe_timeout),
-                )
+                let waker = ViewField::<ProbeTimeout<Duration>>::waker(&view);
+                let list_pat![probe, table] = view.into_fields::<List![
+                    ProbeTimeout<Duration>,
+                    decl::TimerTable<TestClock, ConnectionPriority>,
+                ]>();
+                (probe.backoff(), table.get(&waker))
             })
             .unwrap()
             .unwrap()
@@ -274,8 +206,10 @@ fn a_queued_probe_timeout_rechecks_the_deadline_after_receive() {
     let probes = |driver: &mut Driver<DriverChoices>| {
         driver
             .operate(&recovery, |view: RecoveryView<'_>| {
-                let state = view.link_path_congestion;
-                let pings = view.parent.pending_probe_pings;
+                let list_pat![state, pings] = view.into_fields::<List![
+                    decl::LinkPathCongestionState<Duration>,
+                    decl::PendingProbePings,
+                ]>();
                 (
                     state.probe_permits(),
                     pings.is_pending(
@@ -293,10 +227,11 @@ fn a_queued_probe_timeout_rechecks_the_deadline_after_receive() {
     advance_to(first);
     driver
         .operate(&recovery, |view: RecoveryView<'_>| {
-            let timers = view.parent.parent.parent.timers;
-            let pto = view.wakers.probe_timeout;
-            let receive = view.wakers.receive;
+            let pto = ViewField::<ProbeTimeout<Duration>>::waker(&view);
+            let receive = ViewField::<Receive>::waker(&view);
             let wakes = view.wakes;
+            let timers =
+                ViewField::<decl::TimerTable<TestClock, ConnectionPriority>>::into_field(view);
             // The table has dispatched the first expiry.
             timers.clear(&pto);
             wakes.wake(&pto, ConnectionPriority::Timer);

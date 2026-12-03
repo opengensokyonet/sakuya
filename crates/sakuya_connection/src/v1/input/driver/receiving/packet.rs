@@ -132,10 +132,7 @@ macro_rules! __v1_declared_receive_packet {
                 >,
                 closing: bool,
             ) -> Result<(), $crate::error::ConnectionErrorOf<Protocol>> {
-                let frame = match frame {
-                    ::sakuya_wire::parts::Sum1::V0(frame) => frame,
-                    ::sakuya_wire::parts::Sum1::Next(tail) => match tail {},
-                };
+                let frame = $crate::v1::driver_declarations::V1OnlySum::into_v1(frame);
                 self.frames(|loan| loan.dispatch::<FrameReceivers, $($receiver)+, _, _, _>(
                     frame, (facts, closing),
                 ))

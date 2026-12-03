@@ -193,7 +193,8 @@ pub struct ValidationFrameLoan<'a, T: Choices, P: LogicalPathKeys + 'static, I: 
 }
 
 impl<T: Choices, P: LogicalPathKeys + 'static, I: Pos> ValidationFrameLoan<'_, T, P, I> {
-    fn challenge(self, data: [u8; PATH_DATA_LEN], packet: &Facts<T, P>) {
+    /// Queue the challenge's response on the link that carried it.
+    pub fn challenge(self, data: [u8; PATH_DATA_LEN], packet: &Facts<T, P>) {
         let (path, steps) = self.steps.next(|path| path);
         steps.next(|mut links| {
             links.for_each_mut(|_, steps| {
@@ -206,7 +207,8 @@ impl<T: Choices, P: LogicalPathKeys + 'static, I: Pos> ValidationFrameLoan<'_, T
         });
     }
 
-    fn response(self, data: [u8; PATH_DATA_LEN], packet: &Facts<T, P>) {
+    /// Accept the matching challenge response and publish validation changes.
+    pub fn response(self, data: [u8; PATH_DATA_LEN], packet: &Facts<T, P>) {
         let (path, steps) = self.steps.next(|path| path);
         let mut accepted = false;
         steps.next(|mut links| {

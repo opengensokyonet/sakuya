@@ -6,6 +6,7 @@ use nitori_driver::{
     capability::{Capability, Contribute, DispatchRun},
     need::{Need, Pos, View},
 };
+use nitori_hetero::sum::{Sum, Sum0, Sum1, Sum2};
 
 /// Borrow one contribution while keeping the position of its needs.
 #[doc(hidden)]
@@ -32,5 +33,44 @@ impl<N: Need, I: Pos> ContributedLoan<'_, N, I> {
         C: Contribute<F, Needs = N> + DispatchRun<F, Item, Arg, R>,
     {
         C::dispatch_run::<I>(self.0, item, arg)
+    }
+}
+
+/// A protocol sum in which only native v1 can supply a value.
+///
+/// An observation part keeps its own slot even when it contributes no frame
+/// or summary. Match those empty slots exhaustively in both layouts.
+#[doc(hidden)]
+pub trait V1OnlySum<T>: Sum {
+    fn into_v1(self) -> T;
+    fn v1(&self) -> &T;
+}
+
+impl<T> V1OnlySum<T> for Sum1<T> {
+    fn into_v1(self) -> T {
+        self.extract()
+    }
+
+    fn v1(&self) -> &T {
+        match self {
+            Self::V0(value) => value,
+            Self::Next(empty) => match *empty {},
+        }
+    }
+}
+
+impl<T> V1OnlySum<T> for Sum2<T, Sum0> {
+    fn into_v1(self) -> T {
+        match self {
+            Self::V0(value) => value,
+            Self::V1(empty) | Self::Next(empty) => match empty {},
+        }
+    }
+
+    fn v1(&self) -> &T {
+        match self {
+            Self::V0(value) => value,
+            Self::V1(empty) | Self::Next(empty) => match *empty {},
+        }
     }
 }

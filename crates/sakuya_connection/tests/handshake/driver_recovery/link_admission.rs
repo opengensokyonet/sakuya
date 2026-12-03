@@ -1,5 +1,8 @@
 //! Admit a link through the native migration policy and node requests.
 
+use nitori_driver::driver::ViewField;
+use sakuya_connection::v1::driver_declarations as decl;
+
 use sakuya_connection::{kind::LinkEntry, v1::migration::SwitchTiming};
 
 use super::*;
@@ -62,19 +65,21 @@ fn the_native_migration_policy_adds_a_candidate_without_switching_the_active_pat
             KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
         );
         driver
-            .operate(&at, |LinkPathView { role, .. }| *role)
+            .operate(&at, |view: LinkPathView<'_>| {
+                let role = ViewField::<decl::LinkPathRole<Duration>>::into_field(view);
+                *role
+            })
             .unwrap()
     };
     let candidate_entry = |driver: &mut Driver<DriverChoices>| {
         driver
-            .operate(
-                &entry,
-                |LinkEntryView {
-                     link_clone: link,
-                     link_facts: facts,
-                     ..
-                 }| (link.0.id().clone(), facts.validation),
-            )
+            .operate(&entry, |view: LinkEntryView<'_>| {
+                let nitori_hetero::list_pat![link, facts] = view.into_fields::<nitori_hetero::List![
+    decl::LinkClone<TestLink>,
+    decl::LinkFacts,
+]>();
+                (link.0.id().clone(), facts.validation)
+            })
             .unwrap()
     };
     let request = |driver: &mut Driver<DriverChoices>| {

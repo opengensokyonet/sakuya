@@ -4,13 +4,11 @@ use core::marker::PhantomData;
 
 use nitori_crypto::Random;
 use nitori_driver::{
-    capability::{
-        CompositionContributions, Contribute, ContributionsOf, DispatchBranch, DispatchRun,
-    },
+    capability::{CompositionContributions, Contribute, DispatchBranch, DispatchRun},
     need::{Clock, EmptyPos, Members, Mut, Optional, Pos, Ref, TreePosition, Under, View, WakerOf},
 };
 use nitori_hetero::{
-    list::{List, NonEmpty, list, list_pat},
+    list::{List, list, list_pat},
     position::{In, Next},
     sum::{Sum6, Sum7},
 };
@@ -41,7 +39,6 @@ use crate::{
         path_response::{PathResponseSource, PathResponseSummary, PendingPathResponse},
         path_validation::{PathChallengeSource, PathChallengeSummary, PathValidationOf},
         pmtu_probe::{PendingPmtuProbe, PmtuProbeSummary},
-        receive::dispatch_driver::EmptyFrameContributions,
         send_planning::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
             StrategyPublisherFor,
@@ -282,16 +279,6 @@ pub fn check_writer_contributions<Q, Writers>()
 where
     Q: CompositionContributions<FrameWriters, Contributions = Writers>,
     Writers: nitori_hetero::list::List,
-{
-}
-
-/// Check a composition with only the v1 writer and empty following slots.
-#[doc(hidden)]
-pub fn check_v1_writer_contribution<Q, T, P>()
-where
-    Q: CompositionContributions<FrameWriters>,
-    ContributionsOf<Q, FrameWriters>:
-        NonEmpty<Head = WriteV1Frames<T, P>, Tail: EmptyFrameContributions>,
 {
 }
 

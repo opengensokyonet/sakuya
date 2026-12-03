@@ -1,0 +1,73 @@
+/// Declares the six-node tree and cross-node locators shared by native v1 compositions.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __v1_native_layout {
+    (
+        impl for $q:ident, $choices:ident, $protocol:ident, $clock:ident, $link_key:ident;
+        parts [$($parts:tt)*];
+        scoped { $($scoped:tt)* }
+    ) => {
+        use $crate::share::PathKey;
+
+        type LayoutRoot = kind::Connection<$choices, $protocol>;
+        type LayoutPath = kind::LogicalPath<$choices, $protocol>;
+        type LayoutLink = kind::LinkPath<$choices, $protocol>;
+        type LayoutRecovery = kind::Recovery<$choices, $protocol>;
+
+        fn below_link_path<K>(
+            from: &::nitori_driver::structure::KeyRoute<LayoutRoot>,
+            below: KeyAddress<LayoutLink, K>,
+        ) -> KeyAddress<LayoutRoot, K> {
+            let path = ::nitori_driver::driver::child_key_step::<LayoutRoot, LayoutPath, _>(from)
+                .expect("the borrow origin must be below a logical path");
+            let link = ::nitori_driver::driver::child_key_step::<LayoutPath, LayoutLink, _>(path.below)
+                .expect("the borrow origin must be at or below a link path");
+            KeyAddress::below::<LayoutPath, _, _>(
+                *path.key,
+                KeyAddress::below::<LayoutLink, _, _>(link.key.clone(), below),
+            )
+        }
+
+        ::nitori_driver::composition! {
+            impl for $q: kind::Connection<$choices, $protocol>, $clock, kind::ConnectionPriority;
+            parts [$($parts)*];
+            views {
+                pub RootView for kind::Connection<$choices, $protocol>;
+                pub EstablishedView for kind::Established<$choices, $protocol>
+                    under kind::Connection<$choices, $protocol>;
+                pub LinkEntryView for kind::LinkEntry<$choices, $protocol>
+                    under kind::Connection<$choices, $protocol> key $link_key;
+                pub LogicalPathView for kind::LogicalPath<$choices, $protocol>
+                    under kind::Connection<$choices, $protocol> key PathKey<$protocol>;
+                pub LinkPathView for kind::LinkPath<$choices, $protocol>
+                    under kind::LogicalPath<$choices, $protocol> key $link_key;
+                pub RecoveryView for kind::Recovery<$choices, $protocol>
+                    under kind::LinkPath<$choices, $protocol>;
+            }
+            handlers [
+                kind::Connection<$choices, $protocol>: kind::Connection<$choices, $protocol>,
+                kind::LogicalPath<$choices, $protocol>: kind::LogicalPath<$choices, $protocol>,
+                kind::LinkPath<$choices, $protocol>: kind::LinkPath<$choices, $protocol>,
+            ];
+            locators {
+                [LinkClone<<$choices as ConnectionChoices>::Link>]
+                    on [kind::LinkEntry<$choices, $protocol>] =>
+                    |_, from| kind::link_entry_at::<$choices, $protocol>(from);
+                [HandshakeConfirmation] on [kind::Connection<$choices, $protocol>] =>
+                    |_, _| KeyAddress::<LayoutRoot, LayoutRoot>::here();
+                [PacketNumbers] on [kind::LogicalPath<$choices, $protocol>] => |_, from| {
+                    let path = ::nitori_driver::driver::child_key_step::<LayoutRoot, LayoutPath, _>(from)
+                        .expect(
+                            "the borrow origin must be at or below a logical path for PacketNumbers",
+                        );
+                    KeyAddress::<LayoutRoot, LayoutRoot>::child::<LayoutPath, _>(*path.key)
+                };
+                [LinkPathRole<InstantOf<$choices>>] on [kind::LinkPath<$choices, $protocol>] =>
+                    |_, from| below_link_path(from, KeyAddress::here());
+                [RecoveryRtt<RttOf<$choices, $protocol>>] on [kind::Recovery<$choices, $protocol>] =>
+                    |_, from| below_link_path(from, KeyAddress::child::<LayoutRecovery, _>(()));
+            }
+            scoped { $($scoped)* }
+        }
+    };
+}

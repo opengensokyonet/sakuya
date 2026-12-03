@@ -1443,9 +1443,7 @@ where
 
 pub(super) mod writer_driver;
 #[doc(hidden)]
-pub use writer_driver::{
-    V1FrameWriterLoan, WriteV1Frames, check_v1_writer_contribution, check_writer_contributions,
-};
+pub use writer_driver::{V1FrameWriterLoan, WriteV1Frames, check_writer_contributions};
 
 #[cfg(test)]
 mod tests;

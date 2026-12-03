@@ -1,11 +1,10 @@
 //! Exercise recovery selection and ECN hold in the native send driver's loans.
 
+use nitori_driver::driver::ViewField;
+use sakuya_connection::v1::driver_declarations as decl;
+
 use nitori_hetero::List;
-use sakuya_connection::{
-    part::{ConnectionPart, DriverPart},
-    share::PathKey,
-    start::PartStart,
-};
+use sakuya_connection::{share::PathKey, start::PartStart};
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind::Initial;
 
@@ -17,65 +16,53 @@ type Root = Connection<RecordingChoices, ProtocolParts>;
 type Path = LogicalPath<RecordingChoices, ProtocolParts>;
 type LinkNode = LinkPath<RecordingChoices, ProtocolParts>;
 type RecoveryNode = Recovery<RecordingChoices, ProtocolParts>;
-type Parts = DriverPartsOf<RecordingChoices, ProtocolParts, SendChoices>;
-struct SendChoices;
+pub struct SendChoices;
 
 impl nitori_driver::id::Numbered for Watch {
     type Number = <crate::HandshakeWatchNumber as nitori_driver::id::Numbered>::Number;
 }
 
 impl PartStart<RecordingChoices, ProtocolParts> for Watch {}
-impl<L> ConnectionPart<RecordingChoices, ProtocolParts, L> for Watch {
-    type Args = ();
-    type Shares = nitori_hetero::list::List0;
-}
-
-macro_rules! test_send_loans {
-    (operations [$($callback:tt)+] ($($state:tt)*) ()) => {
-        pub(super) fn measure_recovery(
-            driver: &mut Driver<SendChoices>,
-            at: &KeyAddress<Root, LinkNode>,
-        ) -> usize {
-            let path = driver
-                .run_scoped::<LinkNode, ReadDatagramFacts, _>(at, |path| path)
-                .unwrap()
-                .expect("the link path has a link entry");
-            driver
-                .run_scoped::<LinkNode, BorrowSendRecovery, _>(at, |recovery| {
-                    let recovery = recovery.expect("the link path has a recovery");
-                    let bytes_in_flight = recovery.state.flight.bytes_in_flight();
-                    recovery.measure(&path, ms(0));
-                    bytes_in_flight
-                })
-                .unwrap()
-                .expect("the link path exists")
-        }
-
-        pub(super) fn hold_ecn(
-            driver: &mut Driver<SendChoices>,
-            at: &KeyAddress<Root, LinkNode>,
-        ) -> bool {
-            driver
-                .run_scoped::<LinkNode, BorrowPlanAndFill, _>(at, |fields| fields.hold_ecn)
-                .unwrap()
-                .expect("the link path exists")
-        }
-
-        $($callback)+! { $($state)* => [] }
-    };
-}
-
 crate::native_composition::native_composition! {
-    mod send_views for SendChoices, RecordingChoices, ProtocolParts, Parts;
-    protocol_empty [Watch];
-    shares [[crate::native_composition::empty_share]]
-    content_empty [DriverPart<Watch, RecordingChoices, ProtocolParts>];
+    mod send_views for SendChoices, RecordingChoices, ProtocolParts;
+    watch [Watch];
+
     operations {
-        [crate::native_composition::path_requests](SendChoices),
-        [test_send_loans](),
+        path_requests [PathRequests] on [kind::Connection<Choices, Protocol>] needs [List![
+            Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
+            Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>>>,
+            Mut<HandshakeConfirmation>,
+        ]];
     }
 }
-use send_views::RecoveryView;
+use send_views::{RecoveryView, RunLinkPathSend};
+
+fn measure_recovery(driver: &mut Driver<SendChoices>, at: &KeyAddress<Root, LinkNode>) -> usize {
+    let path = driver
+        .run_scoped::<LinkNode, RunLinkPathSend, _>(at, |mut loan| loan.path_facts(|path| path))
+        .unwrap()
+        .expect("the link path has a link entry");
+    driver
+        .run_scoped::<LinkNode, RunLinkPathSend, _>(at, |mut loan| {
+            loan.send_recovery(|recovery| {
+                let recovery = recovery.expect("the link path has a recovery");
+                let bytes_in_flight = recovery.state.flight.bytes_in_flight();
+                recovery.measure(&path, ms(0));
+                bytes_in_flight
+            })
+        })
+        .unwrap()
+        .expect("the link path exists")
+}
+
+fn hold_ecn(driver: &mut Driver<SendChoices>, at: &KeyAddress<Root, LinkNode>) -> bool {
+    driver
+        .run_scoped::<LinkNode, RunLinkPathSend, _>(at, |mut loan| {
+            loan.plan_and_fill_fields(|fields| fields.hold_ecn)
+        })
+        .unwrap()
+        .expect("the link path exists")
+}
 
 struct SendRecoveryFixture {
     driver: Driver<SendChoices>,
@@ -133,11 +120,7 @@ fn fixture() -> SendRecoveryFixture {
         .operate_named()
         .path_requests(
             &root,
-            |crate::native_composition::PathRequestsLoan {
-                 root_requests,
-                 link_requests,
-                 ..
-             }| {
+            |nitori_hetero::list_pat![root_requests, link_requests, _]| {
                 for path in [primary, other] {
                     root_requests.push(NodeRequest::new(
                         root.clone(),
@@ -205,23 +188,17 @@ fn the_sender_measures_its_own_recovery_and_passes_peers_in_tree_order() {
     } = fixture();
     for (index, recovery) in recoveries.iter().enumerate() {
         driver
-            .operate(
-                recovery,
-                |RecoveryView {
-                     link_path_congestion,
-                     ..
-                 }| {
-                    link_path_congestion.add_in_flight(1200 * (index + 1));
-                },
-            )
+            .operate(recovery, |view: RecoveryView<'_>| {
+                let link_path_congestion =
+                    ViewField::<decl::LinkPathCongestionState<Duration>>::into_field(view);
+
+                link_path_congestion.add_in_flight(1200 * (index + 1));
+            })
             .unwrap()
             .unwrap();
     }
     events.borrow_mut().clear();
-    assert_eq!(
-        send_views::measure_recovery(&mut driver, &current_path),
-        1200
-    );
+    assert_eq!(measure_recovery(&mut driver, &current_path), 1200);
     assert_eq!(
         events.borrow().as_slice(),
         &[FactoryEvent::CongestionLent {
@@ -239,7 +216,7 @@ fn the_sender_holds_ecn_only_for_another_link_on_its_logical_path() {
         recoveries: [current, first_sibling, second_sibling, other_path],
         ..
     } = fixture();
-    assert!(!send_views::hold_ecn(&mut driver, &current_path));
+    assert!(!hold_ecn(&mut driver, &current_path));
 
     for (recovery, should_hold) in [
         (current, false),
@@ -248,18 +225,22 @@ fn the_sender_holds_ecn_only_for_another_link_on_its_logical_path() {
         (other_path, false),
     ] {
         driver
-            .operate(&recovery, |RecoveryView { ecn, .. }| {
+            .operate(&recovery, |view: RecoveryView<'_>| {
+                let ecn = ViewField::<decl::LinkPathEcnState<Duration>>::into_field(view);
+
                 ecn.on_accepted(Initial, EcnMarking::Ect0);
             })
             .unwrap()
             .unwrap();
         assert_eq!(
-            send_views::hold_ecn(&mut driver, &current_path),
+            hold_ecn(&mut driver, &current_path),
             should_hold,
             "{recovery:?}"
         );
         driver
-            .operate(&recovery, |RecoveryView { ecn, .. }| {
+            .operate(&recovery, |view: RecoveryView<'_>| {
+                let ecn = ViewField::<decl::LinkPathEcnState<Duration>>::into_field(view);
+
                 ecn.on_acknowledged(Initial, 1);
             })
             .unwrap()

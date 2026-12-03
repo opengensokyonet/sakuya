@@ -3,7 +3,11 @@
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_declared_send_phases {
-    ([$q:ident], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+]) => {
+    (
+        [$q:ident], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+];
+        empty_content [$($empty_content:ty),*];
+        empty_writers [$($empty_writers:ty),*];
+    ) => {
         const _: () = {
             use ::core::{num::NonZeroUsize, task::{Context, Poll}};
             use ::nitori_driver::{capability::{BranchOwner, ContributionOf, DispatchBranch, EachRun, EmptyBranch},
@@ -50,6 +54,9 @@ macro_rules! __v1_declared_send_phases {
             type Sent = SentStateOf<SendChoices, SendProtocol>;
             type Lost = LossStateOf<SendChoices, SendProtocol>;
             type Batch = DatagramBatchOf<SendChoices, SendProtocol, Sent>;
+            type FillFields<'a> = PlannedDatagramFields<
+                'a, SendChoices, SendProtocol, V1FrameWriterLoan<'a, SendChoices, SendProtocol>,
+            >;
             type Root = kind::Connection<SendChoices, SendProtocol>;
             type Path = kind::LogicalPath<SendChoices, SendProtocol>;
             type Timer = ::nitori_driver_timer::Part<$q>;
@@ -71,12 +78,14 @@ macro_rules! __v1_declared_send_phases {
 
             impl DriverContentPlans<Intents> for $q {
                 type Loan<'t> = GatherV1Content<'t, SendChoices>;
-                type Branches = List![Gather, EmptyBranch<Timer>];
+                type Branches = List![Gather, $(EmptyBranch<$empty_content>,)* EmptyBranch<Timer>];
             }
 
             impl FrameWritePlans<SendProtocol> for $q {
                 type Loan<'t> = V1FrameWriterLoan<'t, SendChoices, SendProtocol>;
-                type Branches = List![ContributionOf<$($owner)+, FrameWriters, $q>];
+                type Branches = List![
+                    ContributionOf<$($owner)+, FrameWriters, $q>, $(EmptyBranch<$empty_writers>),*
+                ];
             }
 
             impl DeclaredSendPathLoan<'_, SendLoanPosition> {
@@ -86,7 +95,8 @@ macro_rules! __v1_declared_send_phases {
                     })
                 }
 
-                fn send_recovery<R>(
+                /// Lend the current recovery with its peers in storage order.
+                pub fn send_recovery<R>(
                     &mut self,
                     run: impl for<'a> FnOnce(Option<SendRecoveryFields<'a, SendChoices, SendProtocol>>) -> R,
                 ) -> R {
@@ -95,12 +105,52 @@ macro_rules! __v1_declared_send_phases {
                     })
                 }
 
-                fn path_facts<R>(&mut self, run: impl FnOnce(EvaluateDatagramNeeds<Transport>) -> R) -> R {
+                /// Read the live link path's datagram limits and amplification credit.
+                pub fn path_facts<R>(&mut self, run: impl FnOnce(EvaluateDatagramNeeds<Transport>) -> R) -> R {
                     self.read_datagram_facts(|list_pat![over, peer, role, confirmed, entries]| {
                         // A live path retains its link entry throughout a send batch.
                         let list_pat![link, facts, credit] = entries.get(&over)
                             .expect("the live send path must have a matching link entry");
                         run(EvaluateDatagramNeeds::new(&link.0, facts, credit, *peer, role.kind(), *confirmed))
+                    })
+                }
+
+                /// Lend the packet writers and the selected recovery for one datagram.
+                pub fn plan_and_fill_fields<R>(
+                    &mut self,
+                    run: impl for<'a> FnOnce(FillFields<'a>) -> R,
+                ) -> R {
+                    self.fill_fields(|list_pat![
+                        at, over, planner, core,
+                        list_pat![
+                            streams, publisher, ack, crypto, role, response, probe_pings, pmtu_probe,
+                            protection, validation, ids, own, tokens,
+                        ],
+                        close, numbers, initial, handshake, zero_rtt, one_rtt, sent, usage,
+                        factory, members, events, mut entries, peer, thresholds,
+                    ]| {
+                        let path = child_key_step::<Root, Path, _>(at.route())
+                            .expect("the send path has a logical parent")
+                            .key;
+                        let hold_ecn = members.iter().any(|(list_pat![key, link], list_pat![_, _, _, _, ecn])| {
+                            key == path && link != &over && ecn.marked_outstanding() > 0
+                        });
+                        let entry = entries.get_mut(&over).map(|list_pat![facts, credit]| (*facts, &mut **credit));
+                        with_send_recovery::<SendChoices, SendProtocol, _>(factory, members, |recovery| {
+                            let fields = PlannedDatagramFields::<SendChoices, SendProtocol, _> {
+                                planner, core,
+                                writer: V1FrameWriterLoan {
+                                    streams, publisher, ack, crypto, role, response, probe_pings, pmtu_probe,
+                                    protection, validation, ids, own, tokens,
+                                },
+                                close, over: over.clone(),
+                                packet: list![path.clone(), over, numbers, initial, handshake, zero_rtt, one_rtt, sent, usage],
+                                recovery, events, entry, peer: *peer,
+                                granularity: threshold_granularity(thresholds),
+                                hold_ecn,
+                            };
+                            run(fields)
+                        })
                     })
                 }
 
@@ -114,7 +164,8 @@ macro_rules! __v1_declared_send_phases {
                     })
                 }
 
-                fn accept_datagrams(
+                /// Settle the accepted prefix of the handed-over datagram batch.
+                pub fn accept_datagrams(
                     &mut self,
                     batch: &mut Batch,
                     receipt: SendAcceptance<Instant>,
@@ -267,39 +318,10 @@ macro_rules! __v1_declared_send_phases {
                     room: DatagramRoom<'_, Transport>,
                     cx: &mut Context<'_>,
                 ) -> Poll<PlannedDatagram<Option<FilledDatagram<SendChoices>>>> {
-                    self.fill_fields(|list_pat![
-                        at, over, planner, core,
-                        list_pat![
-                            streams, publisher, ack, crypto, role, response, probe_pings, pmtu_probe,
-                            protection, validation, ids, own, tokens,
-                        ],
-                        close, numbers, initial, handshake, zero_rtt, one_rtt, sent, usage,
-                        factory, members, events, mut entries, peer, thresholds,
-                    ]| {
-                        let path = child_key_step::<Root, Path, _>(at.route())
-                            .expect("the send path has a logical parent")
-                            .key;
-                        let hold_ecn = members.iter().any(|(list_pat![key, link], list_pat![_, _, _, _, ecn])| {
-                            key == path && link != &over && ecn.marked_outstanding() > 0
-                        });
-                        let entry = entries.get_mut(&over).map(|list_pat![facts, credit]| (*facts, &mut **credit));
-                        with_send_recovery::<SendChoices, SendProtocol, _>(factory, members, |recovery| {
-                            let fields = PlannedDatagramFields::<SendChoices, SendProtocol, _> {
-                                planner, core,
-                                writer: V1FrameWriterLoan {
-                                    streams, publisher, ack, crypto, role, response, probe_pings, pmtu_probe,
-                                    protection, validation, ids, own, tokens,
-                                },
-                                close, over: over.clone(),
-                                packet: list![path.clone(), over, numbers, initial, handshake, zero_rtt, one_rtt, sent, usage],
-                                recovery, events, entry, peer: *peer,
-                                granularity: threshold_granularity(thresholds),
-                                hold_ecn,
-                            };
-                            $crate::__v1_poll_plan_and_fill!(
-                                fields, batch, room, cx, SendChoices, SendProtocol, $q, Sent, (In<0>, In<0>)
-                            )
-                        })
+                    self.plan_and_fill_fields(|fields| {
+                        $crate::__v1_poll_plan_and_fill!(
+                            fields, batch, room, cx, SendChoices, SendProtocol, $q, Sent, (In<0>, In<0>)
+                        )
                     })
                 }
 

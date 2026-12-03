@@ -12,15 +12,20 @@ mod phases;
 macro_rules! __v1_link_sender {
     ([$q:ident], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
         [$($own:tt)+], [$($tokens:tt)+], [$($early:tt)+] $(,)?
+        $(; empty_content [$($empty_content:ty),* $(,)?];
+        empty_writers [$($empty_writers:ty),* $(,)?];
+        $(plan [$plan:ty];)?)?
     ) => {
         use ::nitori_driver::{
             capability::Capability as SendCapability,
             call::BindLoan as SendBindLoan,
         };
-        use $crate::v1::sending::send_path::SendLinkPathWithNeeds;
 
         $crate::__v1_link_sender! {
             @declare [$q], [$($t)+], [$($p)+], [$($owner)+];
+            empty_content [$($($empty_content),*)?];
+            empty_writers [$($($empty_writers),*)?];
+            plan [$($($plan)?)?];
             handover_fields: [SequentialNeeds<List![
                 Ref<InitialDestinationConnectionIds>,
                 List![
@@ -184,6 +189,9 @@ macro_rules! __v1_link_sender {
         }
     };
     (@declare [$q:ident], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+];
+        empty_content [$($empty_content:ty),*];
+        empty_writers [$($empty_writers:ty),*];
+        plan [$($plan:ty)?];
         $($phase:ident: [$($needs:tt)+];)+
     ) => {
         #[doc(hidden)]
@@ -205,10 +213,9 @@ macro_rules! __v1_link_sender {
             }
         }
 
-        type DeclaredSender = SendLinkPathWithNeeds<
-            $($t)+, $($p)+, SentStateOf<$($t)+, $($p)+>,
-            ::sakuya_wire::parts::In<0>, SendPathCapability,
-        >;
+        type DeclaredSender = $crate::__v1_link_sender! {
+            @sender_type [$($t)+], [$($p)+]; [$($plan)?]
+        };
         type SendLoanPosition = <<DeclaredSender as SendBindLoan<
             $q, kind::LinkPath<$($t)+, $($p)+>, ::nitori_driver::need::Cap<SendPathCapability>,
         >>::Position as Pos>::Inner;
@@ -219,8 +226,19 @@ macro_rules! __v1_link_sender {
             }
         }
 
-        $crate::__v1_declared_send_phases! { [$q], [$($t)+], [$($p)+], [$($owner)+] }
+        $crate::__v1_declared_send_phases! {
+            [$q], [$($t)+], [$($p)+], [$($owner)+];
+            empty_content [$($empty_content),*];
+            empty_writers [$($empty_writers),*];
+        }
         $crate::__v1_declared_send_closing! { [$($t)+], [$($p)+] }
+    };
+    (@sender_type [$($t:tt)+], [$($p:tt)+]; [$plan:ty]) => { $plan };
+    (@sender_type [$($t:tt)+], [$($p:tt)+]; []) => {
+        $crate::v1::sending::send_path::SendLinkPathWithNeeds<
+            $($t)+, $($p)+, SentStateOf<$($t)+, $($p)+>,
+            ::sakuya_wire::parts::In<0>, SendPathCapability,
+        >
     };
     (@methods [$($position:tt)+] [$($skip:tt)*];) => {};
     (@methods [$($position:tt)+] [$($skip:tt)*]; $phase:ident: [$($needs:tt)+]; $($rest:tt)*) => {

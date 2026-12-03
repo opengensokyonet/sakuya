@@ -28,8 +28,12 @@ use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, events, ms};
 use fixtures::*;
 use kasen_handshake::message::MessageLimits;
-use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
-use nitori_hetero::{list, list_pat};
+use nitori_driver::{
+    driver::{Driver, ViewField},
+    request::NodeRequest,
+    structure::KeyAddress,
+};
+use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
     kind::{
         Connection, ConnectionPriority, ConnectionRequest, Established, LinkPath, LinkPathRequest,
@@ -39,14 +43,17 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{
         self, Side,
-        advancing::HandshakeStart,
+        advancing::{ConnectionExporter, HandshakeStart},
         amplification::{AddressValidation, AntiAmplificationFactor},
+        application_handles::connection::{ConnectionHandleStateOf, ExporterOf},
+        close::CloseReasonRecord,
         close_request::CloseRequestCell,
         confirmation::HandshakeConfirmation,
         connection_ids::FirstLocalConnectionId,
         crypto::CryptoReceiveCapacities,
         first_flight::{FirstFlight, FirstFlightReadState, read_first_flight},
         handshake_done::ClientOnlyStart,
+        idle::IdleTimeout,
         input::InitialPathReceiver,
         keys::OneRttKeys,
         link::LinkFacts,
@@ -58,8 +65,8 @@ use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::connection_driver::{
-    ClientChoices, ClientDriver, ClientEstablishedView, ClientRootView, EnqueueInitialPath,
-    ServerChoices, ServerDriver, ServerEnqueueInitialPath, ServerEstablishedView, ServerRootView,
+    ClientChoices, ClientDriver, EnqueueInitialPath, ServerChoices, ServerDriver,
+    ServerEnqueueInitialPath,
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
@@ -127,18 +134,18 @@ macro_rules! add_initial_path {
 }
 
 macro_rules! handshake_complete {
-    ($driver:expr, $root:ty, $view:ident, $role:expr) => {{
+    ($driver:expr, $root:ty, $choices:ty, $role:expr) => {{
         let root = KeyAddress::<$root, $root>::here();
         $driver
             .operate(
                 &root,
-                |$view {
-                     keys,
-                     connection_exporter: exporter,
-                     handshake_confirmation: confirmation,
-                     close_reason: close,
-                     ..
-                 }| {
+                |view| {
+                    let list_pat![keys, exporter, confirmation, close] = view.into_fields::<List![
+                        OneRttKeys<RingBackend, std::time::Duration>,
+                        ConnectionExporter<ExporterOf<$choices>>,
+                        HandshakeConfirmation,
+                        CloseReasonRecord<v1::CloseCauseOf<$choices, Parts>>,
+                    ]>();
                     assert!(
                         !close.is_written(),
                         "{:?} closed: {:?}",
@@ -173,7 +180,7 @@ fn both_native_connections_complete_a_handshake_over_the_link() {
 }
 
 macro_rules! assert_idle_timeout_closes {
-    ($driver:expr, $outer:expr, $root:ty, $view:ident, $role:expr) => {{
+    ($driver:expr, $outer:expr, $root:ty, $choices:ty, $role:expr) => {{
         use std::sync::Arc;
 
         use sakuya_connection::v1::events::{CloseTrigger, EventInitiator};
@@ -185,18 +192,18 @@ macro_rules! assert_idle_timeout_closes {
         let (deadline, exporter, retained) = $driver
             .operate(
                 &root,
-                |$view {
-                     timers,
-                     wakers,
-                     connection_exporter,
-                     handle_state,
-                     ..
-                 }| {
+                |view| {
+                    let idle = ViewField::<IdleTimeout<std::time::Duration>>::waker(&view);
+                    let list_pat![timers, connection_exporter, handle_state] = view.into_fields::<List![
+                        nitori_driver_timer::TimerTable<TestClock, ConnectionPriority>,
+                        ConnectionExporter<ExporterOf<$choices>>,
+                        ConnectionHandleStateOf<$choices, Parts>,
+                    ]>();
                     let held = connection_exporter.exporter().expect("handshake exporter");
                     // The exporter component and the application handle each hold a reference.
                     assert_eq!(Arc::strong_count(held), 2);
                     (
-                        timers.get(&wakers.idle_timeout).expect("armed idle timer"),
+                        timers.get(&idle).expect("armed idle timer"),
                         Arc::downgrade(held),
                         handle_state.retain_after_end(),
                     )
@@ -223,7 +230,7 @@ macro_rules! assert_idle_timeout_closes {
 #[test]
 fn idle_timeout_notifies_handles_and_releases_the_exporter_before_ending() {
     with_native_handshake(|server, _, _, outer| {
-        assert_idle_timeout_closes!(server, outer, ServerRoot, ServerRootView, Role::Server);
+        assert_idle_timeout_closes!(server, outer, ServerRoot, ServerChoices, Role::Server);
     });
 }
 
@@ -235,7 +242,7 @@ fn client_idle_timeout_notifies_the_shared_close_observer() {
 
     with_native_handshake_drivers(|client, outer, _, _, _, _| {
         count_idle_closes();
-        assert_idle_timeout_closes!(client, outer, ClientRoot, ClientRootView, Role::Client);
+        assert_idle_timeout_closes!(client, outer, ClientRoot, ClientChoices, Role::Client);
         assert_eq!(take_idle_close_count(), Some(1));
     });
 }
@@ -340,8 +347,8 @@ fn with_native_handshake_drivers(
         poll_and_deliver(&server_outer, &mut server, &client_routing, &client_link);
         poll_and_deliver(&client_outer, &mut client, &server_routing, &server_link);
 
-        let client_done = handshake_complete!(client, ClientRoot, ClientRootView, Role::Client);
-        let server_done = handshake_complete!(server, ServerRoot, ServerRootView, Role::Server);
+        let client_done = handshake_complete!(client, ClientRoot, ClientChoices, Role::Client);
+        let server_done = handshake_complete!(server, ServerRoot, ServerChoices, Role::Server);
         if client_done && server_done {
             let client_layer = KeyAddress::<ClientRoot, ClientRoot>::child::<
                 Established<ClientChoices, Parts>,
@@ -351,14 +358,8 @@ fn with_native_handshake_drivers(
                 Established<ServerChoices, Parts>,
                 _,
             >(());
-            assert_eq!(
-                client.operate(&client_layer, |ClientEstablishedView { .. }| ()),
-                Ok(Some(()))
-            );
-            assert_eq!(
-                server.operate(&server_layer, |ServerEstablishedView { .. }| ()),
-                Ok(Some(()))
-            );
+            assert_eq!(client.operate(&client_layer, |_| ()), Ok(Some(())));
+            assert_eq!(server.operate(&server_layer, |_| ()), Ok(Some(())));
             for role in [Role::Client, Role::Server] {
                 let packets = events::recorded(role);
                 assert!(

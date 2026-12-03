@@ -24,7 +24,11 @@ use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, events, ms};
 use fixtures::*;
 use kasen_handshake::message::MessageLimits;
-use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
+use nitori_driver::{
+    driver::{Driver, ViewField},
+    request::NodeRequest,
+    structure::KeyAddress,
+};
 use nitori_hetero::list;
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority, ConnectionRequest, LinkPathStart},
@@ -48,7 +52,7 @@ use sakuya_link::{Link, MIN_DATAGRAM_SIZE};
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::connection_driver::{
-    ClientChoices as ReceiveClient, ClientDriver as ReceiveChoices, ClientRootView,
+    ClientChoices as ReceiveClient, ClientDriver as ReceiveChoices,
     receive::check_confirmation_state,
 };
 use sakuya_var_int::VarInt;
@@ -103,17 +107,17 @@ fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
     let root = KeyAddress::<Root, Root>::here();
     // The tests supply their own packets and install the 1-RTT keys directly.
     driver
-        .operate(
-            &root,
-            |ClientRootView {
-                 handshake_cancellation,
-                 ..
-             }| { handshake_cancellation.cancel() },
-        )
+        .operate(&root, |mut view| {
+            let handshake_cancellation = ViewField::<
+                v1::advancing::cancel_driver::HandshakeCancellation,
+            >::field_mut(&mut view);
+            handshake_cancellation.cancel()
+        })
         .unwrap()
         .unwrap();
     driver
-        .operate(&root, |ClientRootView { requests, .. }| {
+        .operate(&root, |view| {
+            let requests = view.requests;
             requests.push(NodeRequest::new(
                 root.clone(),
                 ConnectionRequest::AddLogicalPath(SoleLogicalPath),
@@ -168,18 +172,16 @@ fn the_receive_call_records_the_routed_initial_once() {
 
     let idle = |driver: &mut Driver<ReceiveChoices>| {
         driver
-            .operate(
-                &root,
-                |ClientRootView {
-                     timers,
-                     wakers,
-                     close_reason: close,
-                     ..
-                 }| {
-                    assert!(!close.is_written());
-                    timers.get(&wakers.idle_timeout)
-                },
-            )
+            .operate(&root, |view| {
+                let idle = ViewField::<v1::idle::IdleTimeout<std::time::Duration>>::waker(&view);
+                let nitori_hetero::list_pat![timers, close] = view
+                    .into_fields::<nitori_hetero::List![
+                        nitori_driver_timer::TimerTable<TestClock, ConnectionPriority>,
+                        v1::close::CloseReasonRecord<v1::CloseCauseOf<ReceiveClient, Parts>>,
+                    ]>();
+                assert!(!close.is_written());
+                timers.get(&idle)
+            })
             .unwrap()
             .unwrap()
     };

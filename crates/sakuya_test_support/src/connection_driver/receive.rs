@@ -7,17 +7,21 @@ use nitori_driver::{
     nitori_hetero::{List, list_pat},
     react::Reaction,
 };
-use sakuya_connection::v1::{
-    Choices, CloseCauseOf,
-    close::CloseReasonRecord,
-    component_events::{CloseReasonWritten, HandshakeConfirmed},
-    confirmation::HandshakeConfirmation,
-    events::{EventInitiator, StreamStateChange},
+use sakuya_connection::{
+    kind,
+    v1::{
+        Choices as V1Choices, CloseCauseOf,
+        close::CloseReasonRecord,
+        component_events::{CloseReasonWritten, HandshakeConfirmed},
+        confirmation::HandshakeConfirmation,
+        events::{EventInitiator, StreamStateChange},
+    },
 };
 use sakuya_stream_v1::{connection::CloseReason, receive::ReceiveStreamState};
 use sakuya_wire_v1::{role::Role, stream_id::StreamId};
 
-use super::{ClientChoices, ClientRoot, Parts};
+type Choices = super::ClientChoices;
+type Protocol = super::Parts;
 use crate::common::events;
 
 /// Runs the receive observations that a test has enabled.
@@ -25,34 +29,15 @@ use crate::common::events;
 pub struct ObserveReceive;
 
 nitori_driver::part! {
-    impl<L> Part<L> for ObserveReceive {
+    pub impl<L> Part<L> for ObserveReceive {
         type Args = ();
         components [];
-        reactions [ClientRoot: [
+        reactions [kind::Connection<Choices, Protocol>: [
             HandshakeConfirmed => ObserveConfirmation,
-            CloseReasonWritten => ObserveCloseBeforeStream<ClientChoices, Parts>,
+            CloseReasonWritten => ObserveCloseBeforeStream<Choices, Protocol>,
         ]];
     }
 }
-
-sakuya_connection::__v1_bind_path_inputs! { super::ClientDriver, ClientChoices, Parts;
-    pub(super) ObserveConfirmationInputs on Root: [List![Ref<HandshakeConfirmation>]];
-}
-
-macro_rules! observe_receive_share {
-    (reactions [$($callback:tt)+] ($($state:tt)*) (handshake_confirmed)) => {
-        $($callback)+! {
-            $($state)* => [
-                [$crate::connection_driver::receive::ObserveConfirmation]
-                with [$crate::connection_driver::receive::ObserveConfirmationInputs]
-            ]
-        }
-    };
-    ([$($callback:tt)+] ($($state:tt)*) ()) => {
-        $($callback)+! { $($state)* => [] }
-    };
-}
-pub(super) use observe_receive_share;
 
 #[derive(Clone, Copy)]
 enum ConfirmationObservation {
@@ -90,7 +75,7 @@ impl Reaction<HandshakeConfirmed> for ObserveConfirmation {
 pub struct ObserveCloseBeforeStream<T, P>(std::marker::PhantomData<fn() -> (T, P)>);
 
 #[nitori_driver::export_needs]
-impl<T: Choices, P: sakuya_connection::error::ConnectionErrorsOf + 'static>
+impl<T: V1Choices, P: sakuya_connection::error::ConnectionErrorsOf + 'static>
     Reaction<CloseReasonWritten> for ObserveCloseBeforeStream<T, P>
 {
     type Needs = List![Ref<CloseReasonRecord<CloseCauseOf<T, P>>>];

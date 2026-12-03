@@ -1,11 +1,12 @@
-use sakuya_test_support::connection_driver::{
-    ServerChoices, ServerDriver, ServerLogicalPathView, ServerRootView,
-};
+use sakuya_test_support::connection_driver::{ServerChoices, ServerDriver};
 
 use super::*;
 
 use nitori_driver::{
-    driver::Driver, nitori_hetero::list_pat, request::NodeRequest, structure::KeyAddress,
+    driver::{Driver, ViewField},
+    nitori_hetero::list_pat,
+    request::NodeRequest,
+    structure::KeyAddress,
 };
 use sakuya_connection::{
     connection_id::local::ConnectionIdIssuer,
@@ -67,70 +68,64 @@ fn a_server_prepares_its_preferred_address_with_a_new_registered_id() {
         );
 
         driver
-            .operate(
-                &KeyAddress::here(),
-                |ServerRootView {
-                     first_local_connection_id: first_local,
-                     local_connection_id_issuer: issuer,
-                     local_transport_parameters: local,
-                     ..
-                 }| {
-                    assert_eq!(*first_local, first);
-                    let advertised = sakuya_wire::parts::Lookup::<Option<PreferredAddress>, _>::get(
-                        local.configured().unwrap(),
-                    );
-                    let expected = expects_preferred.then(|| PreferredAddress {
-                        connection_id: NonEmptyCid::new(cid(&[0xc1; 8])).unwrap(),
-                        stateless_reset_token: StatelessResetToken::new([0xd1; 16]),
-                        ..configured
-                    });
-                    assert_eq!(*advertised, expected, "{first:?}, {registration:?}");
+            .operate(&KeyAddress::here(), |view| {
+                let nitori_hetero::list_pat![first_local, issuer, local] = view
+                    .into_fields::<nitori_hetero::List![
+                    v1::connection_ids::FirstLocalConnectionId,
+                    v1::connection_ids::LocalConnectionIdIssuer<
+                        <ServerChoices as v1::state_choices::StateMakerChoices>::ConnectionIdIssuer,
+                    >,
+                    v1::parameters::LocalTransportParameters<v1::Part>
+                ]>();
+                assert_eq!(*first_local, first);
+                let advertised = sakuya_wire::parts::Lookup::<Option<PreferredAddress>, _>::get(
+                    local.configured().unwrap(),
+                );
+                let expected = expects_preferred.then(|| PreferredAddress {
+                    connection_id: NonEmptyCid::new(cid(&[0xc1; 8])).unwrap(),
+                    stateless_reset_token: StatelessResetToken::new([0xd1; 16]),
+                    ..configured
+                });
+                assert_eq!(*advertised, expected, "{first:?}, {registration:?}");
 
-                    // The issuer kept at the root was advanced exactly when it issued the ID.
-                    let next = issuer.issuer_mut().issue();
-                    let index = 1 + u8::from(expects_preferred);
-                    assert_eq!(next.id.as_bytes(), &[0xc0 + index; 8]);
-                    assert_eq!(next.token, StatelessResetToken::new([0xd0 + index; 16]));
-                },
-            )
+                // The issuer kept at the root was advanced exactly when it issued the ID.
+                let next = issuer.issuer_mut().issue();
+                let index = 1 + u8::from(expects_preferred);
+                assert_eq!(next.id.as_bytes(), &[0xc0 + index; 8]);
+                assert_eq!(next.token, StatelessResetToken::new([0xd0 + index; 16]));
+            })
             .unwrap()
             .unwrap();
 
         driver
-            .operate(
-                &KeyAddress::here(),
-                |ServerRootView { requests, .. }| {
-                    requests.push(NodeRequest::new(
-                        KeyAddress::here(),
-                        ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-                    ));
-                },
-            )
+            .operate(&KeyAddress::here(), |view| {
+                let requests = view.requests;
+                requests.push(NodeRequest::new(
+                    KeyAddress::here(),
+                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+                ));
+            })
             .unwrap()
             .unwrap();
         let path = KeyAddress::<ServerRoot, ServerRoot>::child::<ServerPath, _>(SoleLogicalPath);
         driver
-            .operate(
-                &path,
-                |ServerLogicalPathView {
-                     connection_ids: ids,
-                     ..
-                 }| {
-                    assert_eq!(ids.local(), first.id());
-                    let actual: Vec<_> = ids.local_strategy().inner().active().collect();
-                    if expects_preferred {
-                        assert_eq!(
-                            actual,
-                            [
-                                (0, NonEmptyCid::new(first.id()).unwrap()),
-                                (1, NonEmptyCid::new(cid(&[0xc1; 8])).unwrap()),
-                            ],
-                        );
-                    } else {
-                        assert!(actual.is_empty());
-                    }
-                },
-            )
+            .operate(&path, |view| {
+                let ids =
+                    ViewField::<v1::connection_ids::ConnectionIdsOf<ServerChoices>>::field(&view);
+                assert_eq!(ids.local(), first.id());
+                let actual: Vec<_> = ids.local_strategy().inner().active().collect();
+                if expects_preferred {
+                    assert_eq!(
+                        actual,
+                        [
+                            (0, NonEmptyCid::new(first.id()).unwrap()),
+                            (1, NonEmptyCid::new(cid(&[0xc1; 8])).unwrap()),
+                        ],
+                    );
+                } else {
+                    assert!(actual.is_empty());
+                }
+            })
             .unwrap()
             .unwrap();
     }

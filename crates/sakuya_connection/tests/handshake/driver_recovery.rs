@@ -1,4 +1,7 @@
 //! Build both recovery layers through the actual version 1 shares.
+use nitori_driver::driver::ViewField;
+use sakuya_connection::v1::driver_declarations as decl;
+
 use std::{cell::RefCell, fmt::Debug, rc::Rc, time::Duration};
 
 use kasen_handshake::message::MessageLimits;
@@ -11,7 +14,6 @@ use sakuya_connection::{
         LinkPathStart, LogicalPath, Recovery, RecoveryStart,
     },
     layer::{LogicalPathKey, NodeKey},
-    part::DriverPartsOf,
     role::LinkPathRole,
     share::SoleLogicalPath,
     v1::{
@@ -62,17 +64,17 @@ enum FactoryEvent {
 }
 
 #[derive(Clone, Default)]
-struct RecordingConfig {
+pub struct RecordingConfig {
     inner: NewRenoRecoveryFactoryConfig,
     events: Rc<RefCell<Vec<FactoryEvent>>>,
 }
 
-struct RecordingFactory<V> {
+pub struct RecordingFactory<V> {
     inner: NewRenoRecoveryFactory<V>,
     events: Rc<RefCell<Vec<FactoryEvent>>>,
 }
 
-struct RecordingPmtu {
+pub struct RecordingPmtu {
     link: TestLinkId,
     deadline: Option<Duration>,
     events: Rc<RefCell<Vec<FactoryEvent>>>,
@@ -210,7 +212,7 @@ where
     }
 }
 
-struct RecordingChoices;
+pub struct RecordingChoices;
 impl ConnectionChoices for RecordingChoices {
     type Clock = TestClock;
     type Link = TestLink;
@@ -243,62 +245,46 @@ type Root = Connection<RecordingChoices, ProtocolParts>;
 type Path = LogicalPath<RecordingChoices, ProtocolParts>;
 type LinkNode = LinkPath<RecordingChoices, ProtocolParts>;
 type RecoveryNode = Recovery<RecordingChoices, ProtocolParts>;
-type DriverParts = DriverPartsOf<RecordingChoices, ProtocolParts, DriverChoices>;
-struct DriverChoices;
+pub struct DriverChoices;
 
-macro_rules! recovery_operations {
-    (operations [$($callback:tt)+] ($($state:tt)*) ($q:ty)) => {
-        sakuya_connection::__v1_bind_early_retirement!(
-            $q, RecordingChoices, ProtocolParts; pub(super) RetireTestEarlyKeys on Root
-        );
-        $($callback)+! {
-            $($state)* => [
-                scoped [BorrowTestLinkRole] [&'a mut LinkPathRole<Duration>] on [LinkNode] {
-                    |root, at, context| {
-                        Some(<$q as nitori_driver::driver::OperationView<LinkNode>>::view(root, at, context)?.role)
-                    }
-                }
-                scoped set_link_role [SetLinkRole] [SetLinkRoleLoan<'a>] on [LinkNode] {
-                    phases { role => [BorrowTestLinkRole], changed => [FireLinkPathRoleChanged] }
-                }
-                scoped [BorrowTestInitialKeys] [&'a mut v1::keys::InitialKeys<RingBackend>] on [Root] {
-                    |root, at, context| {
-                        Some(<$q as nitori_driver::driver::OperationView<Root>>::view(root, at, context)?.initial_keys)
-                    }
-                }
-                scoped discard_initial_keys [DiscardInitialKeys] [DiscardInitialKeysLoan<'a>] on [Root] {
-                    phases { keys => [BorrowTestInitialKeys], discarded => [FireInitialKeysDiscarded] }
-                }
-                scoped peer_parameters_known [PeerParametersKnown] [PeerParametersKnownLoan<'a>] on [Root] {
-                    phases { notify => [FirePeerTransportParametersKnown] }
-                }
-                scoped receive_ack [ReceiveAck] [ReceiveAckLoan<'a>] on [Path] {
-                    phases { run => [AckOperation] }
-                }
-                scoped receive_path_validation [ReceivePathValidation] [ReceivePathValidationLoan<'a>] on [Path] {
-                    phases { run => [ReceivePathValidationFrames] }
-                }
-                scoped [BorrowEarlyDataSeed] [
-                    (&'a mut v1::keys::ZeroRttReceiving<RingBackend, Duration>, &'a mut v1::idle::IdleTimeout<Duration>)
-                ] on [Root] {
-                    |root, at, context| {
-                        let view = <$q as nitori_driver::driver::OperationView<Root>>::view(root, at, context)?;
-                        Some((view.own_zero_rtt_keys, view.idle_timeout))
-                    }
-                }
-                scoped seed_early_data [SeedEarlyData] [SeedEarlyDataLoan<'a>] on [Root] {
-                    phases { fields => [BorrowEarlyDataSeed], installed => [FireZeroRttKeysInstalled] }
-                }
-            ]
-        }
-    };
-}
 crate::native_composition::native_composition! {
-    mod views for DriverChoices, RecordingChoices, ProtocolParts, DriverParts;
-    shares []
+    mod views for DriverChoices, RecordingChoices, ProtocolParts;
+
     operations {
-        [crate::native_composition::path_requests](DriverChoices),
-        [recovery_operations](DriverChoices),
+        path_requests [PathRequests] on [kind::Connection<Choices, Protocol>] needs [List![
+            Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>>>,
+            Requests<NodeRequest<kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>>>,
+            Mut<HandshakeConfirmation>,
+        ]];
+        set_link_role [SetLinkRole] on [kind::LinkPath<Choices, Protocol>] needs [SequentialNeeds<List![
+            Mut<LinkPathRole<InstantOf<Choices>>>,
+            Fire<LinkPathRoleChanged>,
+        ]>];
+        discard_initial_keys [DiscardInitialKeys] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
+            Mut<InitialKeys<<Choices as StateMakerChoices>::Crypto>>,
+            Fire<KeysDiscarded<Initial>>,
+        ]>];
+        peer_parameters_known [PeerParametersKnown] on [kind::Connection<Choices, Protocol>] needs [Fire<PeerTransportParametersKnown>];
+        receive_ack [ReceiveAck] on [kind::LogicalPath<Choices, Protocol>] needs [Cap<AckCapability>];
+        receive_path_validation [ReceivePathValidation] on [kind::LogicalPath<Choices, Protocol>] needs [
+            Cap<ReceiveValidationFrame<Choices, Protocol>>
+        ];
+        seed_early_data [SeedEarlyData] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
+            List![
+                Mut<ZeroRttReceiving<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
+                Mut<IdleTimeout<InstantOf<Choices>>>,
+            ],
+            Fire<KeysInstalled<ZeroRtt>>,
+        ]>];
+        [RetireTestEarlyKeys] on [kind::Connection<Choices, Protocol>] needs [List![
+            Mut<ZeroRttReceiving<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
+            Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>, Ref<IdleTimeout<InstantOf<Choices>>>,
+            Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>>,
+            Mut<TimerTable<<Choices as ConnectionChoices>::Clock, ConnectionPriority>>,
+            WakerOf<ZeroRttReceiving<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
+            Clock<<Choices as ConnectionChoices>::Clock>,
+        ]];
+        begin_closing [BeginClosing] on [kind::Connection<Choices, Protocol>] needs [Cap<CloseConnection<Choices, Protocol>>];
     }
 }
 use views::RootView;
@@ -384,10 +370,7 @@ fn add_recovery_layers<'a>(
         .operate_named()
         .path_requests(
             &KeyAddress::here(),
-            |crate::native_composition::PathRequestsLoan {
-                 link_requests: requests,
-                 ..
-             }| {
+            |nitori_hetero::list_pat![_, requests, _]| {
                 for (link, initial_rtt) in layers {
                     let path = KeyAddress::<Root, Root>::below::<Path, _, _>(
                         SoleLogicalPath,
@@ -474,10 +457,7 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
         .operate_named()
         .path_requests(
             &KeyAddress::here(),
-            |crate::native_composition::PathRequestsLoan {
-                 link_requests: requests,
-                 ..
-             }| {
+            |nitori_hetero::list_pat![_, requests, _]| {
                 requests.push(NodeRequest::new(
                     first_path.clone(),
                     LinkPathRequest::EndRecovery,
@@ -502,9 +482,9 @@ fn one_connection_factory_creates_recovery_once_for_each_link_path() {
 
     driver
         .operate_named()
-        .set_link_role(&first_path, |mut phases| {
-            phases.role(|role| *role = LinkPathRole::Settling(ms(120)));
-            phases.changed(|mut firing| firing.fire(()));
+        .set_link_role(&first_path, |phases| {
+            let (_, changed) = phases.next(|role| *role = LinkPathRole::Settling(ms(120)));
+            changed.next(|mut firing| firing.fire(()));
         })
         .unwrap()
         .unwrap();
@@ -561,11 +541,7 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
         .operate_named()
         .path_requests(
             &KeyAddress::here(),
-            |crate::native_composition::PathRequestsLoan {
-                 root_requests: root,
-                 link_requests,
-                 ..
-             }| {
+            |nitori_hetero::list_pat![root, link_requests, _]| {
                 root.push(NodeRequest::new(
                     KeyAddress::here(),
                     ConnectionRequest::AddLogicalPath(SoleLogicalPath),
@@ -601,70 +577,64 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
         .unwrap();
 
     driver
-        .operate(
-            &recovery,
-            |RecoveryView {
-                 loss_detection: losses,
-                 link_path_congestion: congestion,
-                 probe_timeout: pto,
-                 ..
-             }| {
-                // Supply the accounting left by a link that accepted one
-                // packet in each space, without running the packet sender.
-                for (space, bytes) in [(InitialSpace, 1200), (ApplicationData, 300)] {
-                    losses.0.get_mut(space).unwrap().accept(
-                        PacketNumber::ZERO,
-                        ms(0),
-                        true,
-                        false,
-                        Some(InFlightCharge {
-                            bytes,
-                            app_limited: false,
-                            sent_state: (),
-                        }),
-                    );
-                    congestion.add_in_flight(bytes);
-                }
-                pto.expired(ms(0));
-            },
-        )
+        .operate(&recovery, |view: RecoveryView<'_>| {
+            let nitori_hetero::list_pat![losses, congestion, pto] = view
+                .into_fields::<nitori_hetero::List![
+                    decl::RecoveryLossDetection<RecordingChoices, ProtocolParts>,
+                    decl::LinkPathCongestionState<Duration>,
+                    decl::ProbeTimeout<Duration>,
+                ]>();
+
+            // Supply the accounting left by a link that accepted one
+            // packet in each space, without running the packet sender.
+            for (space, bytes) in [(InitialSpace, 1200), (ApplicationData, 300)] {
+                losses.0.get_mut(space).unwrap().accept(
+                    PacketNumber::ZERO,
+                    ms(0),
+                    true,
+                    false,
+                    Some(InFlightCharge {
+                        bytes,
+                        app_limited: false,
+                        sent_state: (),
+                    }),
+                );
+                congestion.add_in_flight(bytes);
+            }
+            pto.expired(ms(0));
+        })
         .unwrap()
         .unwrap();
 
     let path_spaces = |driver: &mut Driver<DriverChoices>| {
         driver
-            .operate(
-                &path,
-                |LogicalPathView {
-                     packet_numbers: numbers,
-                     ..
-                 }| {
-                    [InitialSpace, Handshake, ApplicationData]
-                        .map(|space| numbers.0.get(space).is_some())
-                },
-            )
+            .operate(&path, |view: LogicalPathView<'_>| {
+                let numbers = ViewField::<decl::PacketNumbers>::into_field(view);
+
+                [InitialSpace, Handshake, ApplicationData]
+                    .map(|space| numbers.0.get(space).is_some())
+            })
             .unwrap()
             .unwrap()
     };
     let recovery_state = |driver: &mut Driver<DriverChoices>| {
         driver
-            .operate(
-                &recovery,
-                |RecoveryView {
-                     loss_detection: losses,
-                     link_path_congestion: congestion,
-                     probe_timeout: pto,
-                     ..
-                 }| {
-                    (
-                        losses.0.get(InitialSpace).is_some(),
-                        losses.0.get(Handshake).is_some(),
-                        losses.0.get(ApplicationData).unwrap().outstanding().len(),
-                        congestion.bytes_in_flight(),
-                        pto.backoff(),
-                    )
-                },
-            )
+            .operate(&recovery, |view: RecoveryView<'_>| {
+                let nitori_hetero::list_pat![losses, congestion, pto] = view
+                    .into_fields::<nitori_hetero::List![
+                        decl::RecoveryLossDetection<RecordingChoices, ProtocolParts>,
+                        decl::LinkPathCongestionState<Duration>,
+                        decl::ProbeTimeout<Duration>,
+                    ]>();
+
+                (
+                    losses.0.get(InitialSpace).is_some(),
+                    losses.0.get(Handshake).is_some(),
+                    losses.0.get(ApplicationData).unwrap().outstanding().len(),
+                    congestion.bytes_in_flight(),
+                    pto.backoff(),
+                )
+            })
             .unwrap()
             .unwrap()
     };
@@ -674,9 +644,9 @@ fn discarding_initial_keys_retires_its_space_and_releases_its_in_flight_charge()
     events.borrow_mut().clear();
     driver
         .operate_named()
-        .discard_initial_keys(&KeyAddress::here(), |mut phases| {
-            phases.keys(|keys| assert!(keys.discard().is_some()));
-            phases.discarded(|mut firing| firing.fire(()));
+        .discard_initial_keys(&KeyAddress::here(), |phases| {
+            let (_, discarded) = phases.next(|keys| assert!(keys.discard().is_some()));
+            discarded.next(|mut firing| firing.fire(()));
         })
         .unwrap()
         .unwrap();

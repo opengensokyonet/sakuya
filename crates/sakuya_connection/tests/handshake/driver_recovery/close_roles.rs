@@ -1,5 +1,8 @@
 //! Apply a local close to the native connection tree.
 
+use nitori_driver::driver::ViewField;
+use sakuya_connection::v1::driver_declarations as decl;
+
 use std::sync::Arc;
 
 use bytes::Bytes;
@@ -56,11 +59,7 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
         .operate_named()
         .path_requests(
             &root,
-            |crate::native_composition::PathRequestsLoan {
-                 root_requests,
-                 link_requests,
-                 ..
-             }| {
+            |nitori_hetero::list_pat![root_requests, link_requests, _]| {
                 root_requests.push(NodeRequest::new(
                     root.clone(),
                     ConnectionRequest::AddEstablished,
@@ -108,7 +107,10 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
     );
     type Role = LinkPathRole<Duration>;
     let role_at = |driver: &mut Driver<DriverChoices>, path: &KeyAddress<Root, LinkNode>| {
-        driver.operate(path, |LinkPathView { role, .. }| *role)
+        driver.operate(path, |view: LinkPathView<'_>| {
+            let role = ViewField::<decl::LinkPathRole<Duration>>::into_field(view);
+            *role
+        })
     };
     assert_eq!(driver.operate(&layer, |_| ()), Ok(Some(())));
     assert_eq!(driver.operate(&recovery, |_| ()), Ok(Some(())));
@@ -121,21 +123,19 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
     let at = ms(5);
     advance_to(at);
     driver
-        .operate(
-            &root,
-            |RootView {
-                 close_reason: close,
-                 ..
-             }| {
-                assert!(
-                    close
-                        .record(CloseReason::Local(Arc::new(LocalCloseCause::Application(
-                            common::AppClose(42)
-                        ),)))
-                        .is_some()
-                );
-            },
-        )
+        .operate(&root, |view: RootView<'_>| {
+            let close = ViewField::<
+                decl::CloseReasonRecord<decl::CloseCauseOf<RecordingChoices, ProtocolParts>>,
+            >::into_field(view);
+
+            assert!(
+                close
+                    .record(CloseReason::Local(Arc::new(LocalCloseCause::Application(
+                        common::AppClose(42)
+                    ),)))
+                    .is_some()
+            );
+        })
         .unwrap()
         .unwrap();
     driver
@@ -185,17 +185,16 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
         Ok(Some(Role::Draining(deadline)))
     );
     assert_eq!(
-        driver.operate(
-            &root,
-            |RootView {
-                 close_reason: record,
-                 ..
-             }| matches!(
+        driver.operate(&root, |view: RootView<'_>| {
+            let record = ViewField::<
+                decl::CloseReasonRecord<decl::CloseCauseOf<RecordingChoices, ProtocolParts>>,
+            >::into_field(view);
+            matches!(
                 record.reason(),
                 Some(CloseReason::Local(cause))
                     if matches!(&**cause, LocalCloseCause::Application(common::AppClose(42)))
             )
-        ),
+        }),
         Ok(Some(true))
     );
     advance_to(deadline);

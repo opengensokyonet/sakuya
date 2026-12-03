@@ -1,12 +1,12 @@
 //! Read the current datagram limits from a link path and its own link entry.
 
+use nitori_driver::driver::ViewField;
+use sakuya_connection::v1::driver_declarations as decl;
+
 use sakuya_connection::{
     dispatch::{DispatchFacts, ReceivedProtection},
     kind::LinkEntry,
-    v1::{
-        amplification::AntiAmplificationFactor,
-        dispatch::path_driver::{receive_path_challenge, receive_path_response},
-    },
+    v1::amplification::AntiAmplificationFactor,
 };
 
 use super::*;
@@ -49,11 +49,7 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
         .operate_named()
         .path_requests(
             &root,
-            |crate::native_composition::PathRequestsLoan {
-                 root_requests,
-                 link_requests,
-                 ..
-             }| {
+            |nitori_hetero::list_pat![root_requests, link_requests, _]| {
                 root_requests.push(NodeRequest::new(
                     root.clone(),
                     ConnectionRequest::AddLogicalPath(SoleLogicalPath),
@@ -90,15 +86,11 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
     for (link, received) in [(&active, 400), (&candidate, 800)] {
         let entry = KeyAddress::<Root, Root>::child::<Entry, _>(link.clone());
         driver
-            .operate(
-                &entry,
-                |LinkEntryView {
-                     anti_amplification: credit,
-                     ..
-                 }| {
-                    credit.received(received);
-                },
-            )
+            .operate(&entry, |view: LinkEntryView<'_>| {
+                let credit = ViewField::<decl::AntiAmplification>::into_field(view);
+
+                credit.received(received);
+            })
             .unwrap()
             .unwrap();
     }
@@ -106,7 +98,8 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
     let mut conditions = |link: &TestLinkId| {
         driver
             .run_scoped::<LinkNode, views::RunLinkPathSend, _>(&address(link), |mut work| {
-                sakuya_connection::__v1_evaluate_datagram!(&mut work, ms(0))
+                use v1::sending::planned_batch::FillBatchNeeds as _;
+                work.conditions(ms(0))
             })
             .unwrap()
             .expect("the link path exists")
@@ -145,25 +138,19 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
     for challenge in [*b"older___", *b"latest__"] {
         driver
             .operate_named()
-            .receive_path_validation(&path, |mut phases| {
-                phases.run(|loan| {
-                    receive_path_challenge::<RecordingChoices, ProtocolParts>(
-                        loan, challenge, &packet,
-                    );
-                });
+            .receive_path_validation(&path, |loan| {
+                loan.challenge(challenge, &packet);
             })
             .unwrap()
             .unwrap();
     }
     let mut pending = |link| {
         driver
-            .operate(
-                &address(link),
-                |LinkPathView {
-                     pending_path_response,
-                     ..
-                 }| pending_path_response.data(),
-            )
+            .operate(&address(link), |view: LinkPathView<'_>| {
+                let pending_path_response =
+                    ViewField::<decl::PendingPathResponse>::into_field(view);
+                pending_path_response.data()
+            })
             .unwrap()
             .unwrap()
     };
@@ -172,14 +159,8 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
 
     driver
         .operate_named()
-        .receive_path_validation(&path, |mut phases| {
-            phases.run(|loan| {
-                receive_path_response::<RecordingChoices, ProtocolParts>(
-                    loan,
-                    *b"latest__",
-                    &packet,
-                );
-            });
+        .receive_path_validation(&path, |loan| {
+            loan.response(*b"latest__", &packet);
         })
         .unwrap()
         .unwrap();
@@ -187,12 +168,10 @@ fn datagram_conditions_use_the_current_links_credit_and_recovery() {
         let entry = KeyAddress::<Root, Root>::child::<Entry, _>(link);
         assert_eq!(
             driver
-                .operate(
-                    &entry,
-                    |LinkEntryView {
-                         link_facts: facts, ..
-                     }| facts.validation
-                )
+                .operate(&entry, |view: LinkEntryView<'_>| {
+                    let facts = ViewField::<decl::LinkFacts>::into_field(view);
+                    facts.validation
+                })
                 .unwrap(),
             Some(AddressValidation::NotValidated)
         );

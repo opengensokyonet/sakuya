@@ -18,7 +18,7 @@ include!("handshake/fixture_imports.rs");
 handshake_args!();
 
 choices!(
-    ServerChoices,
+    pub ServerChoices,
     v1::Server<ServerEngine, common::TestNewTokenIssuer>,
     common::events::RecordingEvents
 );

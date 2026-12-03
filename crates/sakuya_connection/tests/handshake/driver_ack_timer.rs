@@ -11,7 +11,6 @@ use nitori_hetero::list;
 use sakuya_connection::{
     clock::ConnectionChoices,
     kind::{Connection, ConnectionPriority, ConnectionRequest, LogicalPath},
-    part::DriverPartsOf,
     share::SoleLogicalPath,
     v1::{
         self, MakerChoices,
@@ -28,7 +27,7 @@ use sakuya_recovery_v1::ack_obligation::{AckDue, AckObligation, Rfc9000AckObliga
 use sakuya_wire_v1::packet_number::PacketNumber;
 
 use super::{
-    CLIENT_DCID, Outer, Routing, SERVER_CID, ServerChoices, TestClock, TestLink, TestReceiver,
+    CLIENT_DCID, Outer, Routing, SERVER_CID, ServerEngine, TestClock, TestLink, TestReceiver,
     advance_to, args, cid, common, first_local, ms, server_capacities, server_engine, tls_clock,
 };
 
@@ -37,7 +36,7 @@ thread_local! {
     static EXPIRIES: RefCell<Vec<(Duration, AckDue<Duration>)>> = const { RefCell::new(Vec::new()) };
 }
 
-struct RecordingAck(Rfc9000AckObligation<Duration>);
+pub struct RecordingAck(Rfc9000AckObligation<Duration>);
 
 impl AckObligation<Duration> for RecordingAck {
     fn new(max_delay: Option<Duration>) -> Self {
@@ -85,7 +84,7 @@ impl AckObligation<Duration> for RecordingAck {
     }
 }
 
-struct AckChoices;
+pub struct AckChoices;
 
 impl ConnectionChoices for AckChoices {
     type Clock = TestClock;
@@ -93,7 +92,7 @@ impl ConnectionChoices for AckChoices {
 }
 
 impl V1Choices for AckChoices {
-    type Side = <ServerChoices as V1Choices>::Side;
+    type Side = v1::Server<ServerEngine, common::TestNewTokenIssuer>;
     type Host = Self;
 }
 
@@ -122,12 +121,11 @@ impl StateHostChoices<AckChoices> for AckChoices {
 type ProtocolParts = sakuya_wire::parts::List![v1::Part];
 type Root = Connection<AckChoices, ProtocolParts>;
 type Path = LogicalPath<AckChoices, ProtocolParts>;
-type DriverParts = DriverPartsOf<AckChoices, ProtocolParts, DriverChoices>;
 
-struct DriverChoices;
+pub struct DriverChoices;
 crate::native_composition::native_composition! {
-    mod views for DriverChoices, AckChoices, ProtocolParts, DriverParts;
-    shares []
+    mod views for DriverChoices, AckChoices, ProtocolParts;
+
     operations {}
 }
 use views::RootView;

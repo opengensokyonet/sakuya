@@ -3,11 +3,11 @@
 use bytes::Bytes;
 
 use nitori_driver::{
-    capability::{BranchParts, CompositionContributions, ContributionsOf, DispatchByPart},
+    capability::{BranchParts, CompositionContributions, DispatchByPart},
     need::{Need, Pos, View},
 };
 use nitori_hetero::{
-    list::{FullList, List, List0, NonEmpty, for_list_shapes},
+    list::List,
     sum::{Alternative, Sum},
 };
 use sakuya_link::Link;
@@ -19,10 +19,7 @@ use crate::{
     dispatch::{DispatchFacts, FrameFieldsErrors, FrameReceivers, PacketFacts},
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
-    v1::{
-        Choices, common_choices::CommonSide, dispatch::frames_driver::ReceiveV1Frames,
-        error::V1ConnectionErrorOf,
-    },
+    v1::{Choices, common_choices::CommonSide, error::V1ConnectionErrorOf},
 };
 
 use super::{OpenedPacket, read_close_frame, read_frames, received_protection};
@@ -119,37 +116,6 @@ pub fn check_frame_contributions<Q, Receivers>()
 where
     Q: CompositionContributions<FrameReceivers, Contributions = Receivers>,
     Receivers: List,
-{
-}
-
-/// Contribution slots for parts that receive no frames.
-#[doc(hidden)]
-pub trait EmptyFrameContributions: List {}
-
-impl EmptyFrameContributions for List0 {}
-
-macro_rules! empty_frame_contributions {
-    (empty $empty:path) => {};
-    (segment $krate:ident::list::$shape:ident; $rest:ident $tail:ident;
-        ($first:ident $first_field:ident) $(($slot:ident $field:ident))*
-    ) => {
-        impl<$($slot,)* $rest: FullList> EmptyFrameContributions
-            for $krate::list::$shape<(), $($slot,)* $rest>
-        where
-            Self: NonEmpty<Tail: EmptyFrameContributions>,
-        {
-        }
-    };
-}
-for_list_shapes!(empty_frame_contributions);
-
-/// Check the core contribution and the empty protocol and driver-only slots following it.
-#[doc(hidden)]
-pub fn check_v1_frame_contribution<Q, T, P>()
-where
-    Q: CompositionContributions<FrameReceivers>,
-    ContributionsOf<Q, FrameReceivers>:
-        NonEmpty<Head = ReceiveV1Frames<T, P, Q>, Tail: EmptyFrameContributions>,
 {
 }
 
@@ -262,49 +228,6 @@ macro_rules! __v1_bind_core_receive_branch {
                     },
                 );
                 expect_live_plan::<Path, Plan, _>(result, "v1 frame")
-            }
-        }
-    };
-}
-
-/// Dispatch the canonical frame sum of a v1-only composition.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_receive_frames {
-    ($q:ty, $choices:ty, $parts:ty) => {
-        $crate::__v1_bind_receive_frames!($q, $choices, $parts; empty []);
-    };
-    ($q:ty, $choices:ty, $parts:ty; empty [$($part:ty),* $(,)?]) => {
-        $crate::__v1_bind_frame_dispatch!($q, $choices, $parts; ReceiveV1FrameDispatch, ReceiveV1FrameLoan);
-        $crate::__v1_bind_core_receive_branch!($q, $choices, $parts; ReceiveV1Branch, ReceiveV1FrameLoan);
-        const _: fn() =
-            $crate::v1::receive::dispatch_driver::check_v1_frame_contribution::<$q, $choices, $parts>;
-
-        impl $crate::v1::receive::dispatch_driver::ReceiveFramePlans<$choices, $parts> for $q {
-            type Needs = ::nitori_driver::driver::ScopedNeed<
-                $q,
-                $crate::kind::LogicalPath<$choices, $parts>,
-                ReceiveV1FrameDispatch,
-            >;
-            type Branches = ::nitori_driver::nitori_hetero::List![
-                ReceiveV1Branch $(, ::nitori_driver::capability::EmptyBranch<$part>)*
-            ];
-
-            fn dispatch<I: ::nitori_driver::need::Pos>(
-                loan: &mut ::nitori_driver::need::View<'_, Self::Needs, I>,
-                frame: <$parts as ::sakuya_wire_v1::frame::set::FrameSet>::Run<::bytes::Bytes>,
-                facts: &$crate::dispatch::DispatchFacts<
-                    $crate::clock::InstantOf<$choices>,
-                    $crate::share::LinkPathIdentifierOf<$choices, $parts>,
-                >,
-                closing: bool,
-            ) -> Result<(), $crate::error::ConnectionErrorOf<$parts>> {
-                use ::nitori_driver::capability::DispatchByPart;
-                Self::Branches::dispatch(
-                    loan,
-                    frame,
-                    (facts, closing),
-                )
             }
         }
     };

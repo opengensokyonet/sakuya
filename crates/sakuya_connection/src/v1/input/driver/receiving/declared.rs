@@ -169,10 +169,7 @@ macro_rules! __v1_declared_receive_retry {
                         }
                         if !record.content_handed_back {
                             for summary in &record.summaries {
-                                let summary = match summary {
-                                    ::sakuya_wire::parts::Sum1::V0(summary) => summary,
-                                    ::sakuya_wire::parts::Sum1::Next(tail) => match *tail {},
-                                };
+                                let summary = $crate::v1::driver_declarations::V1OnlySum::v1(summary);
                                 self.retry_feedback(|feedback| feedback.dispatch::<FrameFeedback, $($feedback)+, _, _, _>(
                                     SummaryFeedback::Lost(summary), (at, space),
                                 ));

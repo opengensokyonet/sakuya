@@ -1,15 +1,17 @@
 //! The link watcher runs as a call on the real connection tree.
 
-use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
+use nitori_driver::{
+    driver::{Driver, ViewField},
+    request::NodeRequest,
+    structure::KeyAddress,
+};
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPathStart},
     role::LinkPathRole,
     share::SoleLogicalPath,
     v1::events::{CloseTrigger, EventInitiator},
 };
-use sakuya_test_support::connection_driver::{
-    ServerChoices, ServerDriver as DriverChoices, ServerLinkEntryView, ServerRootView,
-};
+use sakuya_test_support::connection_driver::{ServerChoices, ServerDriver as DriverChoices};
 
 use super::*;
 
@@ -20,13 +22,13 @@ type Entry = LinkEntry<ServerChoices, ProtocolParts>;
 fn ceilings(driver: &mut Driver<DriverChoices>, link: &common::TestLinkId) -> Option<Vec<usize>> {
     let entry = KeyAddress::<Root, Root>::child::<Entry, _>(link.clone());
     driver
-        .operate(
-            &entry,
-            |ServerLinkEntryView {
-                 seen_ceilings: seen,
-                 ..
-             }| { seen.recorded().map(<[usize]>::to_vec) },
-        )
+        .operate(&entry, |view| {
+            let seen =
+                ViewField::<sakuya_test_support::connection_driver::ceilings::SeenCeilings>::field(
+                    &view,
+                );
+            seen.recorded().map(<[usize]>::to_vec)
+        })
         .unwrap()
         .flatten()
 }
@@ -55,29 +57,27 @@ fn server_with_links(
         ConnectionPriority::Normal,
     );
     driver
-        .operate(
-            &KeyAddress::here(),
-            |ServerRootView { requests, .. }| {
+        .operate(&KeyAddress::here(), |view| {
+            let requests = view.requests;
+            requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::AddLogicalPath(SoleLogicalPath),
+            ));
+            for link in [first, second] {
                 requests.push(NodeRequest::new(
                     KeyAddress::here(),
-                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-                ));
-                for link in [first, second] {
-                    requests.push(NodeRequest::new(
-                        KeyAddress::here(),
-                        ConnectionRequest::AddLinkPath {
-                            path: SoleLogicalPath,
-                            link: link.clone(),
-                            start: LinkPathStart {
-                                link: TestLink(link.clone()),
-                                role: LinkPathRole::Candidate,
-                                peer_switched_local_id: false,
-                            },
+                    ConnectionRequest::AddLinkPath {
+                        path: SoleLogicalPath,
+                        link: link.clone(),
+                        start: LinkPathStart {
+                            link: TestLink(link.clone()),
+                            role: LinkPathRole::Candidate,
+                            peer_switched_local_id: false,
                         },
-                    ));
-                }
-            },
-        )
+                    },
+                ));
+            }
+        })
         .unwrap()
         .unwrap();
     driver
@@ -156,13 +156,10 @@ fn a_received_datagram_adds_credit_only_on_its_own_link() {
     let credit = |driver: &mut Driver<DriverChoices>, link: &common::TestLinkId| {
         let entry = KeyAddress::<Root, Root>::child::<Entry, _>(link.clone());
         driver
-            .operate(
-                &entry,
-                |ServerLinkEntryView {
-                     anti_amplification: credit,
-                     ..
-                 }| credit.credit(AddressValidation::NotValidated),
-            )
+            .operate(&entry, |view| {
+                let credit = ViewField::<v1::amplification::AntiAmplification>::field(&view);
+                credit.credit(AddressValidation::NotValidated)
+            })
             .unwrap()
             .unwrap()
     };

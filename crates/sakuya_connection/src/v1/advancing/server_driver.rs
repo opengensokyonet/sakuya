@@ -356,7 +356,7 @@ where
 #[macro_export]
 macro_rules! __v1_server_handshake {
     ($name:ident; for [$q:ident, $choices:ident, $parts:ident];
-        owner [$($owner:tt)+]; tokens [$($tokens:tt)+];
+        owner [$($owner:tt)+]; tokens [$($tokens:tt)+]; $(op [$op:ty];)?
     ) => {
         #[doc(hidden)]
         pub struct $name;
@@ -374,12 +374,16 @@ macro_rules! __v1_server_handshake {
                 PartNeeds<LocalParameterResumers, $q, $($owner)+>,
             >>;
             type Plan = ::nitori_driver::call::Declared<Self>;
-            type Op = <<$choices as $crate::v1::common_choices::V1Choices>::Side as
-                $crate::v1::driver_declarations::HandshakeCall<$choices>>::Call;
+            type Op = $crate::__v1_server_handshake!(@operation [$choices] $([$op])?);
 
             fn start(start: &mut $crate::start::ConnectionStartOf<$choices, $parts>) -> Self::Op {
                 Self::Op::from_start(start)
             }
         }
+    };
+    (@operation [$choices:ident] [$op:ty]) => { $op };
+    (@operation [$choices:ident]) => {
+        <<$choices as $crate::v1::common_choices::V1Choices>::Side as
+            $crate::v1::driver_declarations::HandshakeCall<$choices>>::Call
     };
 }

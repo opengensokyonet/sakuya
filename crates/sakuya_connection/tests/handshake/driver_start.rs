@@ -3,12 +3,14 @@ use sakuya_test_support::legacy_handshake::{
 };
 
 use super::*;
-use sakuya_test_support::connection_driver::{
-    ServerChoices, ServerDriver, ServerLinkEntryView, ServerLogicalPathView, ServerRootView,
-};
+use sakuya_test_support::connection_driver::{ReceiveFirstFlight, ServerChoices, ServerDriver};
 
 use kasen_handshake::engine::CryptoLevel;
-use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
+use nitori_driver::{
+    driver::{Driver, ViewField},
+    request::NodeRequest,
+    structure::KeyAddress,
+};
 use sakuya_connection::{
     kind::{
         Connection, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPathStart, LogicalPath,
@@ -95,14 +97,9 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
 
     let later_link = link();
     driver
-        .operate(
+        .run_scoped::<Root, ReceiveFirstFlight, _>(
             &KeyAddress::here(),
-            |ServerRootView {
-                 crypto_receiver: crypto,
-                 first_flight: first,
-                 requests,
-                 ..
-             }| {
+            |nitori_hetero::list_pat![crypto, first, requests]| {
                 // A fresh receiver would still wait for data at offset zero.
                 let following = b"after the ClientHello";
                 crypto
@@ -145,48 +142,37 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
     for (link, credit) in [(server_link, flight_bytes as u64 * 3), (later_link, 0)] {
         let address = KeyAddress::<Root, Root>::child::<Entry, _>(link);
         driver
-            .operate(
-                &address,
-                |ServerLinkEntryView {
-                     anti_amplification: limit,
-                     link_facts: facts,
-                     ..
-                 }| {
-                    assert_eq!(limit.credit(facts.validation), Some(credit));
-                },
-            )
+            .operate(&address, |view| {
+                let nitori_hetero::list_pat![limit, facts] =
+                    view.into_fields::<nitori_hetero::List![
+                        v1::amplification::AntiAmplification,
+                        v1::link::LinkFacts
+                    ]>();
+                assert_eq!(limit.credit(facts.validation), Some(credit));
+            })
             .unwrap()
             .unwrap();
     }
 
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     driver
-        .operate(
-            &path,
-            |ServerLogicalPathView {
-                 path_input: _,
-                 key_phase_numbers: key_phase,
-                 ..
-             }| { assert_eq!(*key_phase, KeyPhaseNumbers::new()) },
-        )
+        .operate(&path, |view| {
+            let key_phase = ViewField::<v1::key_phase::KeyPhaseNumbers>::field(&view);
+            assert_eq!(*key_phase, KeyPhaseNumbers::new())
+        })
         .unwrap()
         .expect("the first logical path kept its input");
     assert!(!receiver_poster.is_closed());
     driver
-        .operate(
-            &KeyAddress::here(),
-            |ServerRootView {
-                 peer_handshake_connection_id: peer,
-                 requests,
-                 ..
-             }| {
-                assert_eq!(peer.get(), Some(cid(&CLIENT_CID)));
-                requests.push(NodeRequest::new(
-                    KeyAddress::here(),
-                    ConnectionRequest::EndLogicalPath(SoleLogicalPath),
-                ));
-            },
-        )
+        .operate(&KeyAddress::here(), |view| {
+            let peer = ViewField::<v1::connection_ids::PeerHandshakeConnectionId>::field(&view);
+            assert_eq!(peer.get(), Some(cid(&CLIENT_CID)));
+            let requests = view.requests;
+            requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::EndLogicalPath(SoleLogicalPath),
+            ));
+        })
         .unwrap()
         .unwrap();
     assert!(receiver_poster.is_closed(), "the path owned the receiver");

@@ -4,9 +4,8 @@
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_bind_closing_reactions {
-    ($q:ty, $choices:ty, $parts:ty $(; observe [$($observer:tt)+] [$($reaction:tt)+])?) => {
+    ($q:ty, $choices:ty, $parts:ty) => {
         $crate::__v1_bind_closing_reactions! { @bind $q, $choices, $parts;
-            [$([ $($observer)+ ] => [ $($reaction)+ ])?];
             [
                 [$crate::v1::operations::UpdateHandleCloseReason<Choices, Protocol>],
                 [$crate::v1::operations::CancelHandshake],
@@ -19,22 +18,19 @@ macro_rules! __v1_bind_closing_reactions {
         }
     };
     (@bind $q:ty, $choices:ty, $parts:ty;
-        [$([$($observer:tt)+] => [$($other:tt)+])?];
         [$([$($close:tt)+],)+];
         [$($keys:tt)+]
     ) => {
         $crate::__v1_bind_path_inputs! { @declare $q, $choices, $parts;
-            [$($($observer)+ => [])?];
+            [];
             reactions [V1Owner: [Root: [
                 $($crate::v1::component_events::CloseReasonWritten => $($close)+,)+
                 $crate::v1::send_planning::SendKeysChanged => $($keys)+,
-            ]] $(, $($observer)+: [Root: [
-                $crate::v1::component_events::CloseReasonWritten => $($other)+,
-            ]])?];
+            ]]];
             checks [
                 const _: fn() = ::nitori_driver::driver::check_reactions::<
                     Q, Root, $crate::v1::component_events::CloseReasonWritten,
-                    List![$($($close)+),+ $(, $($other)+)?],
+                    List![$($($close)+),+],
                 >;
                 const _: fn() = ::nitori_driver::driver::check_reactions::<
                     Q, Root, $crate::v1::send_planning::SendKeysChanged, List![$($keys)+],
@@ -110,7 +106,7 @@ macro_rules! __v1_bind_reaction_plan {
 macro_rules! __v1_confirmation_operations {
     (
         operations [$($callback:tt)+] ($($state:tt)*)
-        ($q:ty, $choices:ty, $parts:ty, $discard:ty $(, [$($observer:ident)::+])?)
+        ($q:ty, $choices:ty, $parts:ty, $discard:ty)
     ) => {
         $($callback)+! {
             $($state)* => [
@@ -118,7 +114,6 @@ macro_rules! __v1_confirmation_operations {
                     point [$crate::v1::component_events::HandshakeConfirmed]
                     on [$crate::kind::Connection<$choices, $parts>] from_scoped shares {
                         [$crate::__v1_confirmation_operations]($q, $choices, $parts, $discard)
-                        $(, [$($observer)::+](handshake_confirmed))?
                     }
             ]
         }
@@ -130,39 +125,6 @@ macro_rules! __v1_confirmation_operations {
                 [$crate::v1::operations::RefreshSendStrategy<$choices, $parts, $crate::v1::component_events::HandshakeConfirmed>] with [RefreshClosingStrategy]
                 [$crate::v1::operations::WakePreferredAddressMigration<$choices, $crate::v1::component_events::HandshakeConfirmed>] with [WakeClosingPaths]
             ]
-        }
-    };
-}
-
-/// Let the native test driver confirm the handshake in a single driver batch.
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_bind_confirm_handshake {
-    ($q:ty, $choices:ty, $parts:ty) => {
-        $crate::__v1_bind_loan_scope!(
-            $q, $crate::kind::Connection<$choices, $parts>, $crate::kind::Connection<$choices, $parts>;
-            pub ConfirmHandshake, ConfirmHandshakeLoan;
-            depth [1 + <FireHandshakeConfirmed as ::nitori_driver::driver::PlanDepth<
-                $q, $crate::kind::Connection<$choices, $parts>,
-            >>::DEPTH]
-        );
-
-        impl ConfirmHandshakeLoan<'_> {
-            /// Confirm once and run the registered confirmation reactions.
-            pub fn confirm(&mut self) -> bool {
-                use ::nitori_driver::driver::{ScopedOperation, expect_live_plan};
-                type Root = $crate::kind::Connection<$choices, $parts>;
-                let changed = <HandshakeConfirmationState as ScopedOperation<$q, Root>>::lend(
-                    self.root.reborrow(), &self.at, self.context, |state| state.confirm().is_some(),
-                );
-                if !expect_live_plan::<Root, HandshakeConfirmationState, _>(changed, "confirmation") {
-                    return false;
-                }
-                <FireHandshakeConfirmed as ScopedOperation<$q, Root>>::lend(
-                    self.root.reborrow(), &self.at, self.context, |mut firing| firing.fire(()),
-                ).flatten().expect("the connection must lend its confirmation reactions");
-                true
-            }
         }
     };
 }

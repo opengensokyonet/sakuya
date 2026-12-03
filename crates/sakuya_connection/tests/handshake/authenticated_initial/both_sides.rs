@@ -1,9 +1,9 @@
-use nitori_driver::structure::Share;
-use nitori_hetero::{List, list::List0};
+use nitori_driver::driver::ViewField;
+use sakuya_connection::v1::driver_declarations as decl;
+
 use sakuya_connection::dispatch::ReceivedProtection;
 use sakuya_connection::{
     kind::{Established, LinkPath},
-    part::ConnectionPart,
     start::PartStart,
     v1::{
         advancing::{client_driver::RunClientHandshake, server_driver::RunServerHandshake},
@@ -20,7 +20,7 @@ use sakuya_wire_v1::frame::crypto::CryptoFrame;
 use super::*;
 
 choices!(
-    CapturedServer,
+    pub CapturedServer,
     v1::Server<ServerEngine, common::TestNewTokenIssuer>,
     common::events::RecordingEvents,
     sakuya_connection::send_strategy::ranked::RankedSendStrategy<I>,
@@ -36,6 +36,8 @@ type ServerPath = LogicalPath<CapturedServer, P>;
 type ClientLayer = Established<CapturedClient, P>;
 type ServerLayer = Established<CapturedServer, P>;
 
+impl PartStart<CapturedClient, P> for watch::Part {}
+impl PartStart<CapturedServer, P> for watch::Part {}
 // The 17 v1 slots start with a three-item segment followed by two
 // seven-item segments. The watch part contributes no parameters.
 type MaxUdp = Next<In<0>>;
@@ -76,49 +78,26 @@ type ServerCall = RunServerHandshake<
     MaxAck,
 >;
 
-impl PartStart<CapturedClient, P> for watch::Part {}
-impl PartStart<CapturedServer, P> for watch::Part {}
-impl<L> ConnectionPart<CapturedClient, P, L> for watch::Part {
-    type Args = ();
-    type Shares = List![Share<Client, List0, List![ClientCall], List0>];
-}
-impl<L> ConnectionPart<CapturedServer, P, L> for watch::Part {
-    type Args = ();
-    type Shares = List![Share<Server, List0, List![ServerCall], List0>];
-}
-
-struct ClientRun;
-struct ServerRun;
-type ClientParts = DriverPartsOf<CapturedClient, P, ClientRun>;
-type ServerParts = DriverPartsOf<CapturedServer, P, ServerRun>;
+pub struct ClientRun;
+pub struct ServerRun;
 crate::native_composition::native_composition! {
-    mod client_views for ClientRun, CapturedClient, P, ClientParts;
+    mod client_views for ClientRun, CapturedClient, P;
     side client;
-    protocol_empty [watch::Part];
-    shares [[crate::native_composition::empty_share]]
-    content_empty [sakuya_connection::part::DriverPart<watch::Part, CapturedClient, P>];
+    watch [watch::Part];
+    watch_handshake [ClientCall];
+
     operations {}
 }
 
-macro_rules! server_crypto_operations {
-    (operations [$($callback:tt)+] ($($state:tt)*) ()) => {
-        $($callback)+! {
-            $($state)* => [
-                scoped receive_test_crypto [ReceiveTestCrypto] [ReceiveTestCryptoLoan<'a>] on [Path] {
-                    phases { receive => [ReceiveV1Crypto], }
-                }
-            ]
-        }
-    };
-}
-
 crate::native_composition::native_composition! {
-    mod server_views for ServerRun, CapturedServer, P, ServerParts;
-    protocol_empty [watch::Part];
-    shares [[crate::native_composition::empty_share]]
-    content_empty [sakuya_connection::part::DriverPart<watch::Part, CapturedServer, P>];
+    mod server_views for ServerRun, CapturedServer, P;
+    watch [watch::Part];
+    watch_handshake [ServerCall];
+
     operations {
-        [server_crypto_operations](),
+        receive_test_crypto [ReceiveTestCrypto] on [kind::LogicalPath<Choices, Protocol>] needs [
+            Cap<ReceiveCryptoFrame<Choices, Protocol>>
+        ];
     }
 }
 
@@ -137,18 +116,23 @@ macro_rules! learn_initial {
             .unwrap();
         let result = $driver
             .operate(&path, |view: $views::LogicalPathView<'_>| {
-                let root = view.parent;
-
+                let nitori_hetero::list_pat![
+                    initial, handshake, one_rtt, early, received, phases, peer, usage,
+                ] = view.into_fields::<nitori_hetero::List![
+                    decl::InitialKeys<RingBackend>,
+                    decl::HandshakeKeys<RingBackend>,
+                    decl::OneRttKeys<RingBackend, Duration>,
+                    <<$choices as v1::common_choices::V1Choices>::Side as decl::StateSide>::OwnZeroRttKeys<
+                        RingBackend, Duration,
+                    >,
+                    decl::PathReceiveJournals<Duration>,
+                    decl::KeyPhaseNumbers,
+                    decl::PeerHandshakeConnectionId,
+                    decl::AeadUsage,
+                ]>();
                 open_packet::<$choices, _, EmptyPos>(
                     nitori_hetero::list![
-                        &*root.initial_keys,
-                        &*root.handshake_keys,
-                        &*root.keys,
-                        &*root.own_zero_rtt_keys,
-                        &*view.receive_journals,
-                        &*view.key_phase_numbers,
-                        &*root.peer_handshake_connection_id,
-                        root.aead_usage,
+                        &*initial, &*handshake, &*one_rtt, &*early, &*received, &*phases, &*peer, usage,
                     ],
                     initial_packet($link, $sender, false),
                     Some(LinkPathRole::Active),
@@ -163,10 +147,9 @@ macro_rules! learn_initial {
         $driver
             .operate(&path, |view: $views::LogicalPathView<'_>| {
                 note_peer_connection_id::<$choices, EmptyPos>(
-                    nitori_hetero::list![
-                        view.parent.peer_handshake_connection_id,
-                        view.connection_ids
-                    ],
+                    view.into_fields::<nitori_hetero::List![
+                        decl::PeerHandshakeConnectionId, decl::ConnectionIdsOf<$choices>,
+                    ]>(),
                     &opened,
                 )
             })
@@ -176,32 +159,32 @@ macro_rules! learn_initial {
 }
 
 macro_rules! transfer {
-    ($capture:expr, $driver:expr, $views:ident) => {{
+    ($capture:expr, $driver:expr, $views:ident, $choices:ty) => {{
         $driver
-            .operate(
-                &KeyAddress::here(),
-                |$views::RootView {
-                     crypto_receiver: receiver,
-                     ..
-                 }| { $capture.deliver(receiver) },
-            )
+            .operate(&KeyAddress::here(), |view: $views::RootView<'_>| {
+                let receiver = ViewField::<
+                    decl::CryptoReceiver<decl::CryptoReceiveBufferOf<$choices>>,
+                >::into_field(view);
+                $capture.deliver(receiver)
+            })
             .unwrap()
             .expect("the peer root exists")
     }};
 }
 
 macro_rules! completed {
-    ($driver:expr, $views:ident) => {
+    ($driver:expr, $views:ident, $choices:ty) => {
         $driver
             .operate(
                 &KeyAddress::here(),
-                |$views::RootView {
-                     keys,
-                     connection_exporter: exporter,
-                     handle_state: handle,
-                     close_reason: closed,
-                     ..
-                 }| {
+                |view: $views::RootView<'_>| {
+                    let nitori_hetero::list_pat![keys, exporter, handle, closed] = view.into_fields::<nitori_hetero::List![
+                        decl::OneRttKeys<RingBackend, Duration>,
+                        decl::ConnectionExporter<decl::ExporterOf<$choices>>,
+                        decl::ConnectionHandleStateOf<$choices, P>,
+                        decl::CloseReasonRecord<decl::CloseCauseOf<$choices, P>>,
+                    ]>();
+
                     assert!(
                         !closed.is_written(),
                         "handshake closed: {:?}",
@@ -323,10 +306,8 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
             .unwrap();
             server
                 .operate_named()
-                .receive_test_crypto(&path, |mut phases| {
-                    phases.receive(|mut loan| {
-                        receive_crypto::<CapturedServer, P>(&mut loan, frame, &packet)
-                    })
+                .receive_test_crypto(&path, |mut loan| {
+                    receive_crypto::<CapturedServer, P>(&mut loan, frame, &packet)
                 })
                 .unwrap()
                 .unwrap()
@@ -343,37 +324,36 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
         &link,
         Role::Server
     );
-    assert!(transfer!(server_capture, client, client_views) > 0);
+    assert!(transfer!(server_capture, client, client_views, CapturedClient) > 0);
 
     assert!(client_outer.poll(&mut client).is_pending());
-    assert!(transfer!(client_capture, server, server_views) > 0);
+    assert!(transfer!(client_capture, server, server_views, CapturedServer) > 0);
     assert!(server_outer.poll(&mut server).is_pending());
-    transfer!(server_capture, client, client_views);
+    transfer!(server_capture, client, client_views, CapturedClient);
     assert!(client_outer.poll(&mut client).is_pending());
 
-    assert!(completed!(client, client_views));
-    assert!(completed!(server, server_views));
+    assert!(completed!(client, client_views, CapturedClient));
+    assert!(completed!(server, server_views, CapturedServer));
     let client_layer = KeyAddress::<Client, Client>::child::<ClientLayer, _>(());
     let server_layer = KeyAddress::<Server, Server>::child::<ServerLayer, _>(());
     assert_eq!(client.operate(&client_layer, |_| ()), Ok(Some(())));
     assert_eq!(server.operate(&server_layer, |_| ()), Ok(Some(())));
 
     server
-        .operate(
-            &KeyAddress::here(),
-            |server_views::RootView {
-                 handshake_confirmation: confirmed,
-                 side_state: done,
-                 handshake_keys: keys,
-                 crypto_sender: sender,
-                 ..
-             }| {
-                assert_eq!(*confirmed, HandshakeConfirmation::Confirmed);
-                assert!(done.is_waiting());
-                assert!(matches!(keys, HandshakeKeys::Discarded));
-                assert!(sender.is_discarded(CryptoLevel::Handshake));
-            },
-        )
+        .operate(&KeyAddress::here(), |view: server_views::RootView<'_>| {
+            let nitori_hetero::list_pat![confirmed, done, keys, sender] = view
+                .into_fields::<nitori_hetero::List![
+                    decl::HandshakeConfirmation,
+                    v1::handshake_done::HandshakeDoneSource,
+                    decl::HandshakeKeys<RingBackend>,
+                    decl::CryptoSender<decl::CryptoSendBufferOf<CapturedServer>>,
+                ]>();
+
+            assert_eq!(*confirmed, HandshakeConfirmation::Confirmed);
+            assert!(done.is_waiting());
+            assert!(matches!(keys, HandshakeKeys::Discarded));
+            assert!(sender.is_discarded(CryptoLevel::Handshake));
+        })
         .unwrap()
         .unwrap();
 }

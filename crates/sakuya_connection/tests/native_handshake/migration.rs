@@ -1,7 +1,6 @@
 //! Settle the recovery changes between two path validations in one packet.
 
 use sakuya_connection::v1::migration::SwitchTiming;
-use sakuya_test_support::connection_driver::ServerLinkPathView;
 use sakuya_var_int::{VarIntField, codec::read_var_int};
 use sakuya_wire_v1::{
     connection_id::{NonEmptyCid, StatelessResetToken},
@@ -22,7 +21,9 @@ type LinkNode = LinkPath<ServerChoices, Parts>;
 
 fn seal(driver: &mut Driver<ServerDriver>, number: u32, payload: &[u8]) -> Bytes {
     driver
-        .operate(&KeyAddress::here(), |ServerRootView { keys, .. }| {
+        .operate(&KeyAddress::here(), |view| {
+            let keys =
+                ViewField::<v1::keys::OneRttKeys<RingBackend, std::time::Duration>>::field(&view);
             let keys = keys.receive().expect("the server has 1-RTT receive keys");
             let mut wire = vec![0x43]; // short header and four packet-number bytes
             wire.extend_from_slice(&SERVER_CID);
@@ -54,7 +55,9 @@ fn read_challenge(
         return None;
     }
     driver
-        .operate(&KeyAddress::here(), |ServerRootView { keys, .. }| {
+        .operate(&KeyAddress::here(), |view| {
+            let keys =
+                ViewField::<v1::keys::OneRttKeys<RingBackend, std::time::Duration>>::field(&view);
             let keys = keys.send().expect("the server has 1-RTT send keys");
             let mut wire = datagram.to_vec();
             let pn_offset = 1 + CLIENT_CID.len();
@@ -88,12 +91,14 @@ fn path_state(
         KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
     );
     driver
-        .operate(
-            &at,
-            |ServerLinkPathView {
-                 role, migration, ..
-             }| { (*role, migration.awaits_validation()) },
-        )
+        .operate(&at, |view| {
+            let nitori_hetero::list_pat![role, migration] = view
+                .into_fields::<nitori_hetero::List![
+                    LinkPathRole<std::time::Duration>,
+                    v1::migration::rules::LinkPathMigrationOf<ServerChoices>
+                ]>();
+            (*role, migration.awaits_validation())
+        })
         .unwrap()
         .expect("the link path exists")
 }
@@ -173,7 +178,6 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
     use std::{sync::Arc, task::Waker, time::Duration};
 
     use kasen_handshake::engine::CryptoLevel;
-    use sakuya_test_support::connection_driver::ServerLogicalPathView;
 
     with_native_handshake(|server, routing, original, outer| {
         common::set_migration(common::TestAdmission::Accept, SwitchTiming::Now);
@@ -187,11 +191,15 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
         };
         let fallback = |server: &mut Driver<ServerDriver>| {
             server
-                .operate(&link_at(original), |view: ServerLinkPathView<'_>| {
-                    (
-                        *view.role,
-                        view.parent.parent.timers.get(&view.wakers.expiry),
-                    )
+                .operate(&link_at(original), |view| {
+                    let expiry = ViewField::<
+                        v1::driver_declarations::LinkPathExpiry<std::time::Duration>,
+                    >::waker(&view);
+                    let role = *ViewField::<LinkPathRole<std::time::Duration>>::field(&view);
+                    let timers = ViewField::<
+                        nitori_driver_timer::TimerTable<TestClock, ConnectionPriority>,
+                    >::field(&view.parent.parent);
+                    (role, timers.get(&expiry))
                 })
                 .unwrap()
                 .expect("the fallback still exists")
@@ -218,8 +226,10 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
         assert!(outer.poll(server).is_pending());
         assert_eq!(path_state(server, &candidate).0, LinkPathRole::Active);
         let abandon = server
-            .operate(&link_at(&candidate), |view: ServerLinkPathView<'_>| {
-                view.path_validation.abandon_at().expect("timed validation")
+            .operate(&link_at(&candidate), |view| {
+                ViewField::<v1::path_validation::PathValidationOf<ServerChoices>>::field(&view)
+                    .abandon_at()
+                    .expect("timed validation")
             })
             .unwrap()
             .unwrap();
@@ -251,12 +261,13 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
         let concluded = Arc::new(Concluded(false.into()));
         let waker = Waker::from(concluded.clone());
         server
-            .operate(&path, |view: ServerLogicalPathView<'_>| {
+            .operate(&path, |mut view| {
+                let input =
+                    ViewField::<v1::input::LogicalPathInput<TestLink, TestReceiver>>::field_mut(
+                        &mut view,
+                    );
                 assert!(
-                    !v1::input::driver::check_queued_validation::<ServerChoices>(
-                        view.path_input,
-                        &waker,
-                    )
+                    !v1::input::driver::check_queued_validation::<ServerChoices>(input, &waker,)
                 );
             })
             .unwrap()
@@ -276,12 +287,12 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
         // the fallback's planner to send when it sees its role change.
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();
         server
-            .operate(&root, |view: ServerRootView<'_>| {
-                let _ = view
-                    .crypto_sender
-                    .write(Bytes::from_static(b"fallback"))
-                    .unwrap();
-                assert!(view.crypto_sender.has_unsent(CryptoLevel::OneRtt));
+            .operate(&root, |mut view| {
+                let sender = ViewField::<
+                    v1::crypto::send::CryptoSender<v1::CryptoSendBufferOf<ServerChoices>>,
+                >::field_mut(&mut view);
+                let _ = sender.write(Bytes::from_static(b"fallback")).unwrap();
+                assert!(sender.has_unsent(CryptoLevel::OneRtt));
             })
             .unwrap()
             .unwrap();
@@ -296,8 +307,11 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
                 .any(|(link, _)| link == original)
         );
         server
-            .operate(&root, |view: ServerRootView<'_>| {
-                assert!(!view.crypto_sender.has_unsent(CryptoLevel::OneRtt));
+            .operate(&root, |view| {
+                let sender = ViewField::<
+                    v1::crypto::send::CryptoSender<v1::CryptoSendBufferOf<ServerChoices>>,
+                >::field(&view);
+                assert!(!sender.has_unsent(CryptoLevel::OneRtt));
             })
             .unwrap()
             .unwrap();

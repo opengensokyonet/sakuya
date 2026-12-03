@@ -11,7 +11,7 @@ use nitori_driver::{
     },
     react::{Reaction, ReactionPoint},
 };
-use nitori_hetero::{List, list_pat, sum::Sum1};
+use nitori_hetero::{List, list_pat};
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind,
     send_journals::{SendJournals, SentPacketRecord},
@@ -28,6 +28,7 @@ use crate::{
         Choices, Side,
         component_events::ZeroRttRejected,
         confirmation::HandshakeConfirmation,
+        driver_declarations::V1OnlySum,
         feedback::{FeedbackSummary, ReturnSurvivingFeedback, SurvivingFeedback},
         key_phase::KeyPhaseNumbers,
         recovery::{
@@ -294,8 +295,9 @@ impl<T, P, Q, Own, Tokens> Reaction<EarlyPacketContentsLost<T, P>>
     for ReturnEarlyPacketFrames<T, P, Q, Own, Tokens>
 where
     T: Choices<Clock: 'static>,
-    P: FeedbackSummariesOf<FeedbackSummaries<InstantOf<T>> = Sum1<FeedbackSummary<InstantOf<T>>>>
-        + 'static,
+    P: FeedbackSummariesOf<
+            FeedbackSummaries<InstantOf<T>>: V1OnlySum<FeedbackSummary<InstantOf<T>>>,
+        > + 'static,
     Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
     T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
     Own: 'static,
@@ -310,14 +312,9 @@ where
         }: LostPacketContents<'_, InstantOf<T>, FeedbackSummaryOf<T, P>>,
     ) {
         for summary in summaries {
-            match SummaryFeedback::Lost(summary).into_run() {
-                Sum1::V0(summary) => {
-                    feedback
-                        .reborrow()
-                        .next(|mut loan| loan.surviving_feedback(summary, space));
-                }
-                Sum1::Next(tail) => match tail {},
-            }
+            feedback.reborrow().next(|mut loan| {
+                loan.surviving_feedback(SummaryFeedback::Lost(summary.v1()), space);
+            });
         }
     }
 }
