@@ -2,24 +2,18 @@
 //!
 //! This fixture follows the legacy `ConnectionDriver` until its removal.
 
-#[macro_use]
-#[path = "../../sakuya_connection/tests/common/handshake.rs"]
-#[allow(
-    missing_docs,
-    unused_imports,
-    unused_macros,
-    clippy::arc_with_non_send_sync,
-    reason = "the same fixture also defines the integration tests’ local server and routing harness"
-)]
-mod fixtures;
+#[path = "../../sakuya_connection/tests/common/handshake_watch.rs"]
+mod handshake_watch;
+#[path = "../../sakuya_connection/tests/common/tls_types.rs"]
+mod tls_types;
 
 use crate::common::{self, TestClock, TestLink, TestReceiver};
-use fixtures::PATH;
 use sakuya_connection::{
     clock::ConnectionChoices,
     driver::LendNode,
     layer::{LinkPathArgs, LogicalPathArgs},
     role::LinkPathRole,
+    share::SoleLogicalPath,
     shared::DrivenFromOutside,
     v1::{self, retry::ContinueOnRetry},
 };
@@ -27,13 +21,15 @@ use sakuya_link::LinkId;
 use sakuya_packet_protection_ring::RingBackend;
 
 pub use crate::handshake_state::{NOTED, Noted, noted};
-pub(crate) use fixtures::{ClientEngine, ServerEngine};
+pub(crate) use tls_types::{ClientEngine, ServerEngine};
 
 /// The handshake watch and its controls.
 pub mod watch {
-    pub use super::fixtures::watch::Part;
+    pub use super::handshake_watch::Part;
     pub use crate::handshake_state::{panic_client, set_client_role};
 }
+
+include!("../../sakuya_connection/tests/common/choices.rs");
 
 choices!(
     #[doc = "The client choices of the legacy handshake fixture."]
@@ -58,16 +54,23 @@ impl nitori_driver::id::Numbered for watch::Part {
 /// The client connection whose watch records the handshake's state.
 pub type ClientConnection = impl DrivenFromOutside + LendNode<ClientChoices, Parts> + 'static;
 
-/// Make the client's connection over the supplied link.
+/// Build the client's connection over the supplied link with the caller's
+/// handshake arguments.
 #[define_opaque(ClientConnection)]
 pub fn client_connection(
     args: v1::ConnectionArgs<ClientChoices, Parts>,
     link: LinkId<(), ()>,
 ) -> ClientConnection {
-    connection!(
-        ClientChoices,
-        args,
-        link,
-        [][common::nothing::<watch::Part>()]
+    <ClientChoices as sakuya_connection::composition::Composition<ClientChoices, Parts>>::connection(
+        TestClock,
+        sakuya_wire::parts::list![args, common::nothing::<watch::Part>()],
+        LogicalPathArgs { path: SoleLogicalPath },
+        LinkPathArgs {
+            path: SoleLogicalPath,
+            link: TestLink(link),
+            role: LinkPathRole::Active,
+            peer_switched_local_id: false,
+        },
     )
+    .0
 }
