@@ -31,6 +31,9 @@ use sakuya_wire_v1::transport_parameters::connection_id::InitialSourceConnection
 
 use super::*;
 
+#[path = "driver_client_hello/handover.rs"]
+mod handover;
+
 type ProtocolParts = sakuya_wire::parts::List![v1::Part, watch::Part];
 type Root = Connection<ClientChoices, ProtocolParts>;
 type Layer = Established<ClientChoices, ProtocolParts>;
@@ -71,7 +74,10 @@ type ClientHandshake = RunClientHandshake<
 
 impl<L> ConnectionPart<ClientChoices, ProtocolParts, L> for watch::Part {
     type Args = ();
-    type Shares = List![Share<Root, List0, List![ClientHandshake], List0>];
+    type Shares = List![
+        Share<Root, List0, List![ClientHandshake], List0>,
+        Share<LinkPath<ClientChoices, ProtocolParts>, List0, List![handover::SendTestBatch], List0>,
+    ];
 }
 
 struct ClientHelloChoices;
@@ -125,8 +131,12 @@ fn client_driver() -> Driver<ClientHelloChoices> {
     )
 }
 
-#[test]
-fn the_native_client_takes_only_its_first_valid_retry() {
+fn receive_retry(
+    driver: &mut Driver<ClientHelloChoices>,
+    over: &common::TestLinkId,
+    source: sakuya_wire_v1::connection_id::ConnectionId,
+    valid: bool,
+) {
     use bytes::BytesMut;
     use sakuya_connection::v1::input::driver::receive_unprotected;
     use sakuya_packet_protection_v1::retry::compute_retry_integrity_tag;
@@ -135,6 +145,37 @@ fn the_native_client_takes_only_its_first_valid_retry() {
         protected_packet::into_packets,
     };
 
+    type Path = LogicalPath<ClientChoices, ProtocolParts>;
+    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    let mut wire = Vec::new();
+    write_retry_packet_without_tag(&mut wire, 0, cid(&CLIENT_CID), source, b"retry-token");
+    let mut tag = compute_retry_integrity_tag(&RingBackend, &cid(&CLIENT_DCID), &wire);
+    if !valid {
+        tag[0] ^= 1;
+    }
+    wire.extend_from_slice(&tag);
+    let packet = into_packets(BytesMut::from(wire.as_slice()), ConnectionIdLength::ZERO)
+        .next()
+        .unwrap()
+        .unwrap();
+    assert!(
+        driver
+            .run_scoped::<Path, views::ReceiveBatch, _>(&path, |mut phases| {
+                receive_unprotected::<ClientChoices, ProtocolParts, _>(
+                    &mut phases,
+                    packet,
+                    over,
+                    ms(10),
+                )
+            })
+            .unwrap()
+            .unwrap()
+            .is_continue()
+    );
+}
+
+#[test]
+fn the_native_client_takes_only_its_first_valid_retry() {
     let mut driver = client_driver();
     let over = link();
     let root = KeyAddress::<Root, Root>::here();
@@ -170,7 +211,6 @@ fn the_native_client_takes_only_its_first_valid_retry() {
         ),
         Ok(Some(PacketNumber::ZERO))
     );
-    let original = cid(&CLIENT_DCID);
     let source = cid(&SERVER_CID);
     let retry_source = |driver: &mut Driver<ClientHelloChoices>| {
         driver
@@ -184,38 +224,11 @@ fn the_native_client_takes_only_its_first_valid_retry() {
             .unwrap()
             .unwrap()
     };
-    let receive = |driver: &mut Driver<ClientHelloChoices>, source, valid| {
-        let mut wire = Vec::new();
-        write_retry_packet_without_tag(&mut wire, 0, cid(&CLIENT_CID), source, b"retry-token");
-        let mut tag = compute_retry_integrity_tag(&RingBackend, &original, &wire);
-        if !valid {
-            tag[0] ^= 1;
-        }
-        wire.extend_from_slice(&tag);
-        let packet = into_packets(BytesMut::from(wire.as_slice()), ConnectionIdLength::ZERO)
-            .next()
-            .unwrap()
-            .unwrap();
-        assert!(
-            driver
-                .run_scoped::<Path, views::ReceiveBatch, _>(&path, |mut phases| {
-                    receive_unprotected::<ClientChoices, ProtocolParts, _>(
-                        &mut phases,
-                        packet,
-                        &over,
-                        ms(10),
-                    )
-                })
-                .unwrap()
-                .unwrap()
-                .is_continue()
-        );
-    };
-    receive(&mut driver, source, false);
+    receive_retry(&mut driver, &over, source, false);
     assert_eq!(retry_source(&mut driver), None);
-    receive(&mut driver, source, true);
+    receive_retry(&mut driver, &over, source, true);
     assert_eq!(retry_source(&mut driver), Some(source));
-    receive(&mut driver, cid(&[0x42; 8]), true);
+    receive_retry(&mut driver, &over, cid(&[0x42; 8]), true);
     assert_eq!(retry_source(&mut driver), Some(source));
 }
 
