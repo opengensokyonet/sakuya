@@ -21,14 +21,18 @@ pub trait ConnectionPart<T, P, L> {
     type Contributions = List0;
 }
 
+/// The layout supplied by a protocol part's associated shares.
+#[doc(hidden)]
+pub struct LegacyLayout;
+
 /// The driver part for protocol part `O`, choices `T`, and protocol parts `P`.
 ///
 /// Its number is that of `O`. A driver composition uses one set of choices
 /// and one protocol list, and contains each protocol part at most once.
 #[allow(clippy::type_complexity)]
-pub struct DriverPart<O, T, P>(PhantomData<fn() -> (O, T, P)>);
+pub struct DriverPart<O, T, P, R = LegacyLayout>(PhantomData<fn() -> (O, T, P, R)>);
 
-impl<O: Numbered, T, P> Numbered for DriverPart<O, T, P> {
+impl<O: Numbered, T, P, R> Numbered for DriverPart<O, T, P, R> {
     type Number = O::Number;
 }
 

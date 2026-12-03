@@ -48,20 +48,42 @@ pub trait V1Calls<T> {
     type Send;
 }
 
+// Collect the native calls by node kind.
+macro_rules! with_native_call_roster {
+    ($callback:ident, [$($t:tt)+], [$($p:tt)+], $handshake:tt) => {
+        $callback! {
+            $handshake
+            [
+                ReceiveLogicalPath<$($t)+, $($p)+, In<0>, In<0>, DisableActiveMigration>,
+                PreferredAddressMigrationCall<$($t)+, $($p)+>,
+            ]
+            [
+                SendLinkPath<$($t)+, $($p)+, SentStateOf<$($t)+, $($p)+>, LossStateOf<$($t)+, $($p)+>, (In<0>, In<0>), In<0>>,
+            ]
+        }
+    };
+}
+
+macro_rules! associated_calls {
+    ([$($handshake:tt)*] [$($receive:tt)*] [$($send:tt)*]) => {
+        type Handshake = List![$($handshake)*];
+        type Receive = List![$($receive)*];
+        type Send = List![$($send)*];
+    };
+}
+
 impl<T> V1Calls<T> for Parts
 where
     T: Choices,
     T::Side: HandshakeCall<T>,
     RecoveryFactoryOf<T, Parts>: LendCongestion<InstantOf<T>, OthersOf<'static, T, Parts>, Part = CongestionPartOf<T, Parts>>,
 {
-    type Handshake = List![<T::Side as HandshakeCall<T>>::Call];
-    type Receive = List![
-        ReceiveLogicalPath<T, Parts, In<0>, In<0>, DisableActiveMigration>,
-        PreferredAddressMigrationCall<T, Parts>,
-    ];
-    type Send = List![
-        SendLinkPath<T, Parts, SentStateOf<T, Parts>, LossStateOf<T, Parts>, (In<0>, In<0>), In<0>>
-    ];
+    with_native_call_roster!(
+        associated_calls,
+        [T],
+        [Parts],
+        [<T::Side as HandshakeCall<T>>::Call]
+    );
 }
 
 // The extended compositions still assemble their protocol calls separately.
