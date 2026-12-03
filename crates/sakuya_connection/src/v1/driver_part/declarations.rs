@@ -313,7 +313,10 @@ pub use crate::v1::{
 };
 
 #[doc(hidden)]
-#[allow(clippy::type_complexity)]
+#[allow(
+    clippy::type_complexity,
+    reason = "the layout ties the side components, calls and contributions to their owner"
+)]
 pub struct FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode, Extra, EarlyFeedback>(
     core::marker::PhantomData<
         fn() -> (
@@ -335,10 +338,12 @@ pub struct FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode, E
 
 /// The fixture drives handshake, receive and send through its own calls or scoped loans.
 #[doc(hidden)]
+#[cfg(feature = "test-util")]
 pub struct ManualCalls;
 
 /// Run the handshake while the fixture supplies and sends packets explicitly.
 #[doc(hidden)]
+#[cfg(feature = "test-util")]
 pub struct ManualPathCalls;
 
 // The calls are named once and reused by each formal layout's part declaration.
@@ -600,6 +605,7 @@ with_declared_v1_calls!(declare_v1_part [()] handshake H paths [R, S]);
 
 /// The v1 part with a root handshake and a fixture-controlled path schedule.
 #[doc(hidden)]
+#[cfg(feature = "test-util")]
 pub mod manual_path_calls {
     use super::*;
 
@@ -608,8 +614,9 @@ pub mod manual_path_calls {
     with_declared_v1_calls!(declare_v1_part [ManualPathCalls] handshake H);
 }
 
-/// The v1 part with the extended fixtures' manual path call schedule.
+/// The watch fixtures drive the handshake, receive and send through their own calls or loans.
 #[doc(hidden)]
+#[cfg(feature = "test-util")]
 pub mod manual_calls {
     use super::*;
 

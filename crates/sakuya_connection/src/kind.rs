@@ -134,6 +134,8 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LogicalPat
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for LinkPath<T, L> {
     type Children = ::nitori_driver::nitori_hetero::List![AtMostOne<Recovery<T, L>>];
+    /// The request handler attaches the parent path key to the request's
+    /// [`LinkPathStart`] before construction.
     type Start = LinkPathBuildStartOf<T, L>;
     type Request = LinkPathRequest;
     type Handler = Self;
@@ -144,6 +146,8 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Establishe
 }
 impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> NodeKind for Recovery<T, L> {
     type Children = ::nitori_driver::nitori_hetero::list::List0;
+    /// The request handler pairs the supplied [`RecoveryStart`] with the
+    /// link from the entry under the enclosing link path's key.
     type Start = RecoveryBuildStart<T::Link>;
 }
 
@@ -168,6 +172,9 @@ pub struct LinkPathStart<Lk, I> {
 }
 
 /// Inputs prepared by the connection before building a link path.
+///
+/// The request handler sets the private path key from the parent it edits.
+/// Builders consume the request's initial state without choosing that key.
 #[doc(hidden)]
 pub struct LinkPathBuildStart<K, Lk, I> {
     path: K,
@@ -183,11 +190,18 @@ impl<K, Lk, I> LinkPathBuildStart<K, Lk, I> {
 }
 
 /// The construction input for a link path of this connection.
+///
+/// This type is internal to driver construction. Callers supply
+/// [`LinkPathStart`] in [`ConnectionRequest::AddLinkPath`].
 #[doc(hidden)]
 pub type LinkPathBuildStartOf<T, P> =
     LinkPathBuildStart<PathKey<P>, <T as ConnectionChoices>::Link, InstantOf<T>>;
 
 /// Inputs prepared by a link path before building its recovery layer.
+///
+/// The handler obtains the private link from the entry that matches the
+/// path's key. Builders can read that link and consume the supplied RTT.
+/// Callers supply a [`RecoveryStart`] in [`LinkPathRequest::AddRecovery`].
 #[doc(hidden)]
 pub struct RecoveryBuildStart<Lk> {
     link: Lk,
@@ -202,7 +216,7 @@ impl<Lk> RecoveryBuildStart<Lk> {
     }
 }
 
-/// The RTT supplied by a request to create a recovery layer.
+/// The payload of [`LinkPathRequest::AddRecovery`].
 #[derive(Clone, Debug, Default)]
 pub struct RecoveryStart {
     /// The RTT measured before the layer is built: for a link path whose
@@ -227,7 +241,8 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
         path: K,
         /// The logical link that carries the path.
         link: Id,
-        /// The link clone, if needed, and the link path's initial state.
+        /// The link path's initial state, including the link to clone if
+        /// the connection needs a new entry.
         start: LinkPathStart<Lk, I>,
     },
     /// End the link's entry if no remaining link path uses it.
@@ -249,7 +264,8 @@ pub enum ConnectionRequest<K, Id, Lk, I> {
 impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
     HandleRequest<Self, ConnectionPriority> for Connection<T, L>
 {
-    // The link entries used by the connection's existing link paths.
+    // Look for paths across the connection. The role selects LinkPath
+    // members, since LinkEntry also has LinkIdOf<T> as its key type.
     type Needs = Under<
         HandshakeConfirmation,
         nitori_hetero::List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>],
@@ -317,8 +333,8 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
                 ) {
                     Ok(()) => {}
                     Err(ReplaceChildError::NoChild { .. }) => {
-                        // If closing ended the layer first, leave it absent.
-                        // This ordering is unverified in production, but allow it.
+                        // This request replaces an existing layer. If an earlier
+                        // close ended it, leave it absent.
                     }
                     Err(ReplaceChildError::SerialsExhausted { .. }) => {
                         panic!("process-wide node serials exhausted")
@@ -358,7 +374,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L> + 'static>
             UndeliveredReason::DriverDropped => {
                 // The driver will deliver no further requests.
             }
-            _ => {} // A new reason supplies no basis for retrying the request.
+            reason => panic!("unhandled undelivered reason for a connection request: {reason:?}"),
         }
     }
 }
@@ -478,10 +494,10 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
                 {
                     Ok(()) => {}
                     Err(MoveError::NoSource) => {
-                        panic!("Sakuya bug: recovery move source has no recovery layer")
+                        panic!("recovery move source has no recovery layer")
                     }
                     Err(MoveError::NoDestination) => {
-                        panic!("Sakuya bug: recovery move destination link path does not exist")
+                        panic!("recovery move destination link path does not exist")
                     }
                     Err(MoveError::Occupied { .. }) => {
                         panic!("recovery move destination already has a recovery layer")
@@ -503,7 +519,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
             UndeliveredReason::DriverDropped => {
                 // The driver will deliver no further requests.
             }
-            _ => {} // A new reason supplies no basis for retrying the request.
+            reason => panic!("unhandled undelivered reason for a logical path request: {reason:?}"),
         }
     }
 }
@@ -511,7 +527,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
 /// What a link path is asked: its recovery layer added and ended.
 #[derive(Clone, Debug)]
 pub enum LinkPathRequest {
-    /// Build the recovery layer, starting from the start.
+    /// Build the recovery layer with the supplied initial RTT, if any.
     AddRecovery(RecoveryStart),
     /// End the recovery layer.
     EndRecovery,
@@ -579,9 +595,9 @@ where
     use nitori_driver::driver::child_key_step;
 
     let path = child_key_step::<Connection<T, P>, LogicalPath<T, P>, _>(from)
-        .expect("the recovery request is handled on a logical path");
+        .expect("a link-entry loan must start below a logical path");
     let link = child_key_step::<LogicalPath<T, P>, LinkPath<T, P>, _>(path.below)
-        .expect("the recovery request is handled on a link path");
+        .expect("a link-entry loan must start at or below a link path");
     KeyAddress::child::<LinkEntry<T, P>, _>(link.key.clone())
 }
 
@@ -598,10 +614,6 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
     ) {
         match request {
             LinkPathRequest::AddRecovery(start) => {
-                assert!(
-                    edit.child::<Recovery<T, L>, _>(&()).is_none(),
-                    "Sakuya bug: recovery layer already exists on the link path"
-                );
                 // Link paths keep their same-key entry live until they end.
                 let link = edit.lend(|entry| entry.0.clone());
                 let start = RecoveryBuildStart {
@@ -611,7 +623,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
                 match edit.add_at::<Recovery<T, L>, _>((), start, ConnectionPriority::Normal) {
                     Ok(()) => {}
                     Err(AddChildError::Occupied { .. }) => {
-                        panic!("Sakuya bug: recovery layer already exists on the link path")
+                        panic!("recovery layer already exists on the link path")
                     }
                     Err(AddChildError::SerialsExhausted { .. }) => {
                         panic!("process-wide node serials exhausted")
@@ -645,7 +657,7 @@ impl<T: ConnectionChoices, L: LogicalPathKeys + 'static> HandleRequest<Self, Con
             UndeliveredReason::DriverDropped => {
                 // The driver will deliver no further requests.
             }
-            _ => {} // A new reason supplies no basis for retrying the request.
+            reason => panic!("unhandled undelivered reason for a link path request: {reason:?}"),
         }
     }
 }

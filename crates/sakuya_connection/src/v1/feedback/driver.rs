@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    call::{ClockOf, Composition, PriorityOf},
+    call::Composition,
     capability::{Capability, Contribute, DispatchRun},
     need::{
         At, Cap, ComponentWaker, Fire, Members, Mut, Pos, SequentialNeeds, Under, View, WakerOf,
@@ -20,7 +20,7 @@ use sakuya_recovery_v1::{
 use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 
 use crate::{
-    clock::InstantOf,
+    clock::{ConnectionChoices, InstantOf},
     error::ConnectionErrorsOf,
     feedback::{FrameFeedback, SummaryFeedback},
     frame_source::FrameSource,
@@ -77,7 +77,10 @@ impl<S, A> DispatchRun<EarlyFrameFeedback, SummaryFeedback<'_, S>, A, ()> for ()
 /// Regular v1 frame feedback with independent loans for the stream set and
 /// the surviving sources.
 #[doc(hidden)]
-#[allow(clippy::type_complexity)]
+#[allow(
+    clippy::type_complexity,
+    reason = "the marker carries the connection, layout and frame source types"
+)]
 pub struct ReturnFrameFeedback<T, P, Q, Own, Tokens>(PhantomData<fn() -> (T, P, Q, Own, Tokens)>);
 
 #[nitori_driver::export_needs(export)]
@@ -152,7 +155,10 @@ where
 
 /// Rejected early-data feedback to surviving v1 frame sources.
 #[doc(hidden)]
-#[allow(clippy::type_complexity)]
+#[allow(
+    clippy::type_complexity,
+    reason = "the marker carries the connection, layout and surviving source types"
+)]
 pub struct ReturnEarlyFrameFeedback<T, Q, Own, Tokens>(PhantomData<fn() -> (T, Q, Own, Tokens)>);
 
 #[nitori_driver::export_needs(export)]
@@ -195,42 +201,61 @@ where
 
 /// Feedback that needs only the packet number space and the surviving sources.
 #[doc(hidden)]
-#[allow(clippy::type_complexity)]
+#[allow(
+    clippy::type_complexity,
+    reason = "the marker carries the connection, layout and surviving source types"
+)]
 pub struct ReturnSurvivingFeedback<T, Q, Own, Tokens>(PhantomData<fn() -> (T, Q, Own, Tokens)>);
 
-#[nitori_driver::export_needs(export)]
-impl<T, Q, Own, Tokens> Capability for ReturnSurvivingFeedback<T, Q, Own, Tokens>
-where
-    T: Choices<Clock: 'static>,
-    Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
-    T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
-    Own: 'static,
-    Tokens: 'static,
-{
-    type Needs = SequentialNeeds<
-        List![
-            List![
-                Mut<PathReceiveJournals<InstantOf<T>>>,
-                Mut<ConnectionIdsOf<T>>,
-                Mut<Own>,
-                Mut<CryptoSender<CryptoSendBufferOf<T>>>,
-                Mut<Tokens>,
-            ],
-            List![
-                Mut<PathAckObligationsOf<T>>,
-                Mut<TimerTable<ClockOf<Q>, PriorityOf<Q>>>,
-                WakerOf<PathAckObligationsOf<T>>,
-            ],
-            Fire<AckPendingChanged>,
-            At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
-        ],
-    >;
+macro_rules! surviving_feedback_branches {
+    ($($method:ident => [$($needs:tt)+];)+) => {
+        #[nitori_driver::export_needs(export)]
+        impl<T, Q, Own, Tokens> Capability for ReturnSurvivingFeedback<T, Q, Own, Tokens>
+        where
+            T: Choices<Clock: 'static>,
+            Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
+            T::Side: Side<Own = Own> + StateSide<NewTokens = Tokens>,
+            Own: 'static,
+            Tokens: 'static,
+        {
+            type Needs = SequentialNeeds<List![$($($needs)+),+]>;
 
-    type Object<'a, I: Pos> = impl SurvivingFeedback<T>;
+            type Object<'a, I: Pos> = impl SurvivingFeedback<T>;
 
-    fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
-        SurvivingFeedbackLoan::<T, Q, Own, Tokens, I> { steps }
-    }
+            fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
+                SurvivingFeedbackLoan::<T, Q, Own, Tokens, I> { steps }
+            }
+        }
+
+        crate::__v1_receive_branches! {
+            @access [impl<
+                T: Choices<Clock: 'static, Side: Side<Own = Own> + StateSide<NewTokens = Tokens>>,
+                Q: Composition<Clock = T::Clock, Priority = ConnectionPriority>,
+                Own: 'static,
+                Tokens: 'static,
+                I: Pos,
+            > SurvivingFeedbackLoan<'_, T, Q, Own, Tokens, I>]
+                [<I as Pos>::Inner] [];
+            $($method => [$($needs)+];)+
+        }
+    };
+}
+
+surviving_feedback_branches! {
+    sources => [List![
+        Mut<PathReceiveJournals<InstantOf<T>>>,
+        Mut<ConnectionIdsOf<T>>,
+        Mut<Own>,
+        Mut<CryptoSender<CryptoSendBufferOf<T>>>,
+        Mut<Tokens>,
+    ]];
+    restore_ack => [List![
+        Mut<PathAckObligationsOf<T>>,
+        Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+        WakerOf<PathAckObligationsOf<T>>,
+    ]];
+    ack_pending_changed => [Fire<AckPendingChanged>];
+    send_intents_changed => [At<HandshakeConfirmation, Fire<SendIntentsChanged>>];
 }
 
 struct SurvivingFeedbackLoan<'a, T, Q, Own, Tokens, I: Pos>
@@ -258,7 +283,7 @@ where
         feedback: SummaryFeedback<'_, FeedbackSummary<InstantOf<T>>>,
         space: PacketNumberSpaceKind,
     ) {
-        let (action, steps) = self.steps.reborrow().next(
+        let action = self.sources(
             |list_pat![journals, connection_ids, side, crypto, tokens]| {
                 V1FeedbackFields::<T> {
                     journals,
@@ -273,15 +298,15 @@ where
         match action {
             FeedbackAction::None => {}
             FeedbackAction::RestoreAck(before) => {
-                let (changed, steps) = steps.next(|list_pat![obligations, timers, waker]| {
+                let changed = self.restore_ack(|list_pat![obligations, timers, waker]| {
                     restore_ack_fields::<T>(obligations, timers, waker, space, before)
                 });
                 if changed {
-                    steps.next(|mut firing| firing.fire(()));
+                    self.ack_pending_changed(|mut firing| firing.fire(()));
                 }
             }
             FeedbackAction::SendIntentsChanged => {
-                steps.skip().skip().next(|mut firing| firing.fire(()));
+                self.send_intents_changed(|mut firing| firing.fire(()));
             }
         }
     }

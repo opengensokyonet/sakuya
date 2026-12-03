@@ -221,7 +221,10 @@ macro_rules! __v1_link_sender {
         pub struct SendPathCapability;
 
         #[doc(hidden)]
-        #[allow(clippy::type_complexity)]
+        #[allow(
+            clippy::type_complexity,
+            reason = "the loan retains the complete send-path phase sequence"
+        )]
         pub struct DeclaredSendPathLoan<'t, I: Pos>(
             View<'t, <SendPathCapability as SendCapability>::Needs, I>,
         );

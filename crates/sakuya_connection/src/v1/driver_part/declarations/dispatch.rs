@@ -1,15 +1,19 @@
 //! Short loans for passing an item to its protocol part's contribution.
 
 /// Declares one non-overlapping loan per protocol part in protocol order.
-/// The dispatch form supports sums of one or two parts.
+/// The family name matches the registration; the macro imports it from the
+/// path supplied after `from`. Dispatch supports sums of one or two parts.
 #[doc(hidden)]
+#[cfg(feature = "test-util")]
 #[macro_export]
 macro_rules! __v1_part_loans {
     (
         for $q:ident; $capability:ident, $loan:ident;
-        family [$family:ident]; parts [$([$($owner:tt)+]),+ $(,)?];
+        family [$family:ident from $family_path:path]; parts [$([$($owner:tt)+]),+ $(,)?];
         use $mode:ident;
     ) => {
+        use $family_path as $family;
+
         #[doc(hidden)]
         pub struct $capability;
 

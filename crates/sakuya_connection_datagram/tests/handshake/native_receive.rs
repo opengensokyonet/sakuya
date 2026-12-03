@@ -18,13 +18,13 @@ use sakuya_connection::{
     share::{LinkPathIdentifierOf, SoleLogicalPath},
     v1::{CloseCauseOf, parameters::LocalTransportParameters, send::SendTypes},
 };
-use sakuya_wire::parts::{In, Lookup, PartsError, Sum2};
+use sakuya_wire::parts::{Lookup, PartsError, Sum2};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::frame::set::Frames;
 
 use super::native_feedback::{
-    Binding, DatagramOwner, NativeFeedback as NativeChoices, NativeQueues, PublisherComponent,
-    ReceiveFrameDispatch, queue_binding,
+    DatagramOwner, NativeFeedback as NativeChoices, NativeQueues, PublisherComponent,
+    ReceiveFrameDispatch,
 };
 use super::*;
 
@@ -39,11 +39,10 @@ type Cause = CloseCauseOf<ServerChoices, ProtocolParts>;
 type QueueTypes = SendTypes<ServerChoices, ProtocolParts>;
 type Packet = DispatchFacts<Duration, LinkPathIdentifierOf<ServerChoices, ProtocolParts>>;
 const _: ContributionOf<DatagramOwner, FrameReceivers, NativeChoices> =
-    infer_datagram_receiver::<ServerChoices, ProtocolParts, In<1>>();
+    infer_datagram_receiver::<ServerChoices, ProtocolParts, _>();
 
 #[test]
 fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logical_path() {
-    let _: fn() -> Binding = queue_binding;
     let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
     let mut driver = Driver::<NativeChoices>::new(
         TestClock,

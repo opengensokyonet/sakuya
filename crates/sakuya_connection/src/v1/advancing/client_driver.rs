@@ -284,8 +284,9 @@ where
 }
 
 /// Bind the client handshake to a named call in a declared composition.
-/// The default operation uses the v1-only parameter slots. For a client with
-/// more protocol parts, supply the operation with that composition's slots.
+/// The default operation supports a v1-only protocol list. Direct callers
+/// of this macro can provide an `op` with other parameter positions. The
+/// extension form of `__v1_native_calls!` supports server fixtures only.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_client_handshake {

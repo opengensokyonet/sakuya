@@ -296,9 +296,8 @@ pub fn poll_application_close<S, A, R>(
     }
 }
 
-/// Record the application's error and act only on the first written reason.
-#[doc(hidden)]
-pub fn close_into_record<T, P, State, Written, R>(
+// Construct the application reason once and act only when it was recorded.
+fn close_into_record<T, P, State, Written, R>(
     state: State,
     error: ApplicationErrorOf<T>,
     record: impl FnOnce(State, CloseReason<CloseCauseOf<T, P>>) -> (Option<Written>, State),
@@ -311,6 +310,31 @@ where
     let reason = CloseReason::Local(Arc::new(LocalCloseCause::Application(error)));
     let (written, state) = record(state, reason);
     written.map(|written| close(state, written))
+}
+
+/// Record an application close and apply it through a formal driver's close loan.
+///
+/// The loan publishes the first reason and enqueues the disposition on its
+/// composition. The legacy lineage driver has its own request and event
+/// delivery, while both use the same close record.
+#[doc(hidden)]
+#[cfg(feature = "test-util")]
+pub fn close_in_driver<T, P>(
+    closing: impl super::close::roles_driver::CloseDisposition<T, P>,
+    error: ApplicationErrorOf<T>,
+) where
+    T: Choices,
+    P: ConnectionErrorsOf,
+{
+    close_into_record::<T, P, _, _, _>(
+        closing,
+        error,
+        |mut closing, reason| (closing.write_reason(reason).then_some(()), closing),
+        |mut closing, ()| {
+            closing.notify_close();
+            closing.begin_closing();
+        },
+    );
 }
 
 /// Whether a link has accepted a datagram of the connection: whether the

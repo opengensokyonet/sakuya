@@ -11,9 +11,11 @@ use nitori_driver::{
     need::{Pos, View},
 };
 use sakuya_connection::{
+    dispatch::FrameReceivers,
     feedback::FrameFeedback,
+    frame_source::driver::FrameWriters,
     kind,
-    part::DriverComposition,
+    part::{DriverComposition, PartPosition},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStart, PartStarts},
     v1::{
@@ -44,7 +46,8 @@ impl<C, R: Clone + 'static> LocalTransportParametersArgs<Part> for DatagramConne
 use super::{
     DatagramChoices, DatagramConnectionArgs, DatagramQueuesConfig, DatagramQueuesConfigOf,
     DatagramQueuesRemains, DatagramQueuesRemainsOf, DatagramResumedParametersPolicyOf,
-    DatagramSide, Part, driver::BuildDatagramQueues,
+    DatagramSide, Part,
+    driver::{BuildDatagramQueues, DatagramQueueBinding, DatagramQueueContribution},
 };
 
 impl RememberedParameterLimits for Part {
@@ -157,23 +160,54 @@ where
 }
 
 /// The DATAGRAM part in a native driver composition.
-#[allow(clippy::type_complexity)]
-pub struct DatagramDriverPart<T, P, Q>(PhantomData<fn() -> (T, P, Q)>);
-impl<T, P, Q> Numbered for DatagramDriverPart<T, P, Q> {
+///
+/// `Binding` comes from [`infer_queue_binding`](crate::driver::infer_queue_binding)
+/// so the connection's event sink can choose its own DATAGRAM slot independently
+/// of the protocol part order.
+#[allow(
+    clippy::type_complexity,
+    reason = "the owner carries the composition and queue binding types"
+)]
+pub struct DatagramDriverPart<T, P, Q, Binding>(PhantomData<fn() -> (T, P, Q, Binding)>);
+impl<T, P, Q, Binding> Numbered for DatagramDriverPart<T, P, Q, Binding> {
     type Number = <Part as Numbered>::Number;
 }
 
 nitori_driver::part! {
-    pub impl<T, P, Q, L> nitori_driver::component::Part<L> for DatagramDriverPart<T, P, Q>
+    pub impl<T, P, Q, Binding: 'static, L> nitori_driver::component::Part<L>
+        for DatagramDriverPart<T, P, Q, Binding>
     where
         T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-        P: LogicalPathKeys + 'static,
+        P: LogicalPathKeys + PartPosition<sakuya_connection_datagram::Part, Index: 'static> + 'static,
         Q: Composition,
         PartsOf<Q>: DriverComposition,
     {
         type Args =
             DatagramConnectionArgs<DatagramQueuesConfigOf<T>, DatagramResumedParametersPolicyOf<T>>;
         type Contributions = List![
+            Contribution<DatagramQueueBinding, DatagramQueueContribution<Binding>>,
+            Contribution<
+                FrameReceivers,
+                sakuya_connection_datagram::driver::ReceiveDatagram<
+                    T, P, <P as PartPosition<sakuya_connection_datagram::Part>>::Index,
+                >,
+            >,
+            // This part has one intent and one feedback summary, each in its first slot.
+            Contribution<
+                FrameWriters,
+                sakuya_connection_datagram::driver::WriteDatagram<
+                    T,
+                    P,
+                    (
+                        <P as PartPosition<sakuya_connection_datagram::Part>>::Index,
+                        ::sakuya_wire::parts::In<0>,
+                    ),
+                    (
+                        <P as PartPosition<sakuya_connection_datagram::Part>>::Index,
+                        ::sakuya_wire::parts::In<0>,
+                    ),
+                >,
+            >,
             Contribution<FrameFeedback, sakuya_connection_datagram::driver::DatagramFrameFeedback<T, P>>,
             Contribution<
                 LocalParameterWriters, WritePartParameters<sakuya_connection_datagram::Part>

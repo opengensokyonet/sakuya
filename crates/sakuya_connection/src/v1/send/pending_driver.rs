@@ -198,7 +198,10 @@ where
 
 /// The v1 pending-content contribution with the registered side components.
 #[doc(hidden)]
-#[allow(clippy::type_complexity)]
+#[allow(
+    clippy::type_complexity,
+    reason = "the marker retains the types and slot of the pending content contribution"
+)]
 pub struct GatherDriverContentWithNeeds<T, P, I, Own, Tokens>(
     PhantomData<fn() -> (T, P, I, Own, Tokens)>,
 );
@@ -318,11 +321,15 @@ where
 }
 
 /// Declare one pending-content loan for each driver part, including empty slots.
-/// The family argument keeps the spelling of the registered contribution.
+/// The family name matches the registration. The macro imports it from the
+/// path supplied after `from`.
 #[doc(hidden)]
+#[cfg(feature = "test-util")]
 #[macro_export]
 macro_rules! __v1_gather_driver_contents {
-    (for [$q:ident, $protocol:ident]; family [$family:ident]; parts [$([$($owner:tt)+]),+ $(,)?];) => {
+    (for [$q:ident, $protocol:ident]; family [$family:ident from $family_path:path]; parts [$([$($owner:tt)+]),+ $(,)?];) => {
+        use $family_path as $family;
+
         #[doc(hidden)]
         pub struct GatherAllDriverContents;
 

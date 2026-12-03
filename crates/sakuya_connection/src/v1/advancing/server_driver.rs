@@ -23,7 +23,7 @@ use nitori_driver::{
     structure::KeyAddress,
 };
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire::parts::{Alternative, List, Lookup};
+use sakuya_wire::parts::{Alternative, Lookup};
 use sakuya_wire_v1::{
     role::Role,
     transport_parameters::{
@@ -37,7 +37,7 @@ use crate::{
     clock::InstantOf,
     error::{ConnectionErrorOf, ConnectionErrorsOf, TransportParameterValueErrorsOf},
     kind,
-    part::position::{ParameterPosition, PartPosition},
+    part::PartPosition,
     share::LogicalPathKeys,
     start::{ConnectionStartOf, FindPartStart, part_start},
     v1::{
@@ -62,6 +62,7 @@ use crate::{
 use super::crypto_driver::{HandshakeCallView, HandshakeCrypto};
 use super::keys_driver::{install_handshake, install_zero_rtt_receive};
 use super::one_rtt_driver::install_one_rtt_send;
+use super::parameters::{InitialSourceConnectionIdIndex, MaxAckDelayIndex, MaxUdpPayloadSizeIndex};
 use super::phases::{HandshakeInputs, ParameterInputs, ResumptionInputs};
 use super::server_finish_driver::complete_server;
 use super::{encode, read_peer, send_local, server_parameters};
@@ -304,22 +305,16 @@ where
     }
 }
 
-// Offsets of the three fields in v1's parameter list, in parameter ID order.
-type MaxUdpPayloadSizeOffset = List![(), (), ()];
-type MaxAckDelayOffset = List![(), (), (), (), (), (), (), (), (), (), ()];
-type InitialSourceConnectionIdOffset =
-    List![(), (), (), (), (), (), (), (), (), (), (), (), (), (), ()];
-
 /// Run a server handshake with indices derived from its protocol part order.
 #[doc(hidden)]
 pub type RunServerHandshakeIn<T, P, Ti> = RunServerHandshake<
     T,
     P,
     <P as PartPosition<Part>>::Index,
-    <P as ParameterPosition<Part, InitialSourceConnectionIdOffset>>::Index,
+    InitialSourceConnectionIdIndex<P>,
     Ti,
-    <P as ParameterPosition<Part, MaxUdpPayloadSizeOffset>>::Index,
-    <P as ParameterPosition<Part, MaxAckDelayOffset>>::Index,
+    MaxUdpPayloadSizeIndex<P>,
+    MaxAckDelayIndex<P>,
 >;
 
 /// Bind the server handshake to a named call in a declared composition.

@@ -7,6 +7,7 @@ use nitori_driver::{
     capability::{Contribute, DispatchBranch, DispatchRun},
     need::{Clock, EmptyPos, Members, Mut, Optional, Pos, Ref, TreePosition, Under, View, WakerOf},
 };
+use nitori_driver_timer::TimerTable;
 use nitori_hetero::{
     list::{List, list, list_pat},
     position::{In, Next},
@@ -158,7 +159,7 @@ where
             Mut<PathAckObligationsOf<T>>,
             Mut<KeyPhaseNumbers>,
             List![
-                Mut<nitori_driver_timer::TimerTable<T::Clock, ConnectionPriority>>,
+                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
                 WakerOf<PathAckObligationsOf<T>>,
             ],
             Clock<T::Clock>,
@@ -203,7 +204,7 @@ where
             Mut<PathAckObligationsOf<T>>,
             Mut<KeyPhaseNumbers>,
             List![
-                Mut<nitori_driver_timer::TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
                 WakerOf<PathAckObligationsOf<T>>,
             ],
             Clock<<T as ConnectionChoices>::Clock>,

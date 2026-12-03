@@ -16,16 +16,9 @@ macro_rules! native_reset_composition {
             need::{EmptyPos, Members as _},
             nitori_hetero::list_pat,
         };
-        use sakuya_connection::v1::{
-            driver_declarations::*,
-            feedback::{
-                ReturnSurvivingFeedback, __nitori_Capability_ReturnSurvivingFeedback,
-                __nitori_Contribute_ReturnFrameFeedback,
-            },
-        };
+        use sakuya_connection::v1::driver_declarations::*;
         use sakuya_connection_reset_stream_at::{
-            ResetStreamAtDriverPart, ResetStreamAtResumedParametersPolicyOf,
-            __nitori_Contribute_ReceiveResetStreamAt, __nitori_part_ResetStreamAtDriverPart,
+            ResetStreamAtDriverPart, ResetStreamAtResumedParametersPolicyOf, driver_declarations::*,
         };
 
         type Q = DriverChoices;

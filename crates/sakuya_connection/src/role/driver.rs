@@ -173,7 +173,7 @@ where
     type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<LinkPathExpiry<InstantOf<T>>>,
         Ref<LinkPathRole<InstantOf<T>>>,
-        Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+        Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<LinkPathExpiry<InstantOf<T>>>,
     ];
 

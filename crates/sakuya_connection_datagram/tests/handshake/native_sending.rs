@@ -9,10 +9,7 @@ use core::{
 use bytes::BytesMut;
 use datagram::{
     DatagramQueues,
-    driver::{
-        BoundDatagramQueues, DatagramQueueBinding, DatagramQueueContribution,
-        infer_datagram_writer, infer_queue_binding,
-    },
+    driver::infer_datagram_writer,
     send::{DatagramKey, DatagramSummary},
 };
 use kasen_handshake::{engine::CryptoLevel, schedule::TrafficSecret};
@@ -59,7 +56,7 @@ use sakuya_recovery_v1::{
     send_journals::{PacketSendAttempt, SendJournals},
 };
 use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
-use sakuya_wire::parts::{In, Sum1, Sum2, get};
+use sakuya_wire::parts::{Sum1, Sum2, get};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::{
     frame::write::FlightClass, packet_number::PacketNumber, stream_id::Directionality,
@@ -81,19 +78,13 @@ type Summary = FeedbackSummaryOf<ServerChoices, Parts>;
 type Sources = PartsFrameSources<OneRttPacket, Parts>;
 type Types = SendTypes<ServerChoices, Parts>;
 type Intents = <Sources as FrameSourceSet>::Intents;
-type Position = (In<1>, In<0>);
 const _: ContributionOf<DatagramOwner, FrameWriters, NativeSending> =
-    infer_datagram_writer::<ServerChoices, Parts, Position, Position>();
-
-pub type Binding = impl BoundDatagramQueues<ServerChoices, Parts>;
-
-#[define_opaque(Binding)]
-const _: Binding = infer_queue_binding::<ServerChoices, Parts, _, _, _>();
+    infer_datagram_writer::<ServerChoices, Parts, _, _>();
 
 pub struct NativeSending;
 native_datagram_composition! {
-    NativeSending, Parts, Binding;
-    order [last, 1];
+    NativeSending, Parts;
+    order [last];
     scoped {
         [InstallSendingKeys] on [kind::Connection<Choices, Protocol>] needs [
             SequentialNeeds<List![

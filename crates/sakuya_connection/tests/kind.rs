@@ -58,6 +58,9 @@ use sakuya_connection::{
 };
 use sakuya_link::{BindingId, Link, LinkId, OutgoingDatagram, ReceivedDatagram, SendAcceptance};
 
+#[path = "kind/request_delivery.rs"]
+mod request_delivery;
+
 // ---------------------------------------------------------------- the choices
 
 /// A clock that stays where it is: the structure reads no time.

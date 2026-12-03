@@ -14,7 +14,7 @@ use nitori_hetero::list::List0;
 use sakuya_recovery_v1::packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaces};
 
 use crate::{
-    clock::InstantOf,
+    clock::{ConnectionChoices, InstantOf},
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     kind::{self, ConnectionPriority},
     part::DriverPart,
@@ -186,7 +186,7 @@ where
                 Mut<PathReceiveJournals<InstantOf<T>>>,
                 Mut<PathSendJournalsOf<T, P>>,
                 Mut<PathAckObligationsOf<T>>,
-                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
                 WakerOf<PathAckObligationsOf<T>>,
             ],
             EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,

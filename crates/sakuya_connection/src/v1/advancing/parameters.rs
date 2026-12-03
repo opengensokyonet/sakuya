@@ -1,7 +1,7 @@
-//! Version 1's connection errors for peer transport parameters.
+//! Version 1's transport parameter positions and connection errors.
 
 use sakuya_stream_sets::resets::StreamResetsOf;
-use sakuya_wire::parts::{Alternative, PartsError};
+use sakuya_wire::parts::{Alternative, List, PartsError};
 use sakuya_wire_v1::{
     parameters::codec::ReadParametersError,
     transport_parameters::codec::ReadTransportParametersError,
@@ -9,6 +9,7 @@ use sakuya_wire_v1::{
 
 use crate::{
     error::{ConnectionErrorOf, TransportParameterValueErrorsOf},
+    part::position::ParameterPosition,
     v1::{
         Part,
         error::{ConnectionError, V1ConnectionErrorOf},
@@ -16,6 +17,20 @@ use crate::{
         receive::v1_error,
     },
 };
+
+// Offsets of the three fields in v1's parameter list, in parameter ID order.
+type MaxUdpPayloadSizeOffset = List![(), (), ()];
+type MaxAckDelayOffset = List![(), (), (), (), (), (), (), (), (), (), ()];
+type InitialSourceConnectionIdOffset =
+    List![(), (), (), (), (), (), (), (), (), (), (), (), (), (), ()];
+
+// Both handshakes read these v1 fields from the peer's parameter list.
+pub(in crate::v1) type MaxUdpPayloadSizeIndex<P> =
+    <P as ParameterPosition<Part, MaxUdpPayloadSizeOffset>>::Index;
+pub(in crate::v1) type MaxAckDelayIndex<P> =
+    <P as ParameterPosition<Part, MaxAckDelayOffset>>::Index;
+pub(in crate::v1) type InitialSourceConnectionIdIndex<P> =
+    <P as ParameterPosition<Part, InitialSourceConnectionIdOffset>>::Index;
 
 /// Version 1 checks the seven limits 0-RTT relies on
 /// ([`ZeroRttLimit`](crate::v1::parameters::ZeroRttLimit)). A lowered

@@ -1,5 +1,17 @@
-/// Declares the six-node tree and cross-node locators shared by native v1 compositions.
+/// Declares the six-node tree and cross-node locators shared by the native fixtures.
+///
+/// Needs use components as node anchors. Each selected component belongs to
+/// the indicated node throughout its lifetime: `HandshakeConfirmation` at
+/// the root, `PacketNumbers` on a logical path, `LinkPathRole` on a link path,
+/// `RecoveryRtt` on a Recovery and `LinkClone` on its same-key LinkEntry.
+/// These names in `At`, `Under` or `EachChild` select the node even when
+/// the need does not read that component. Keep the anchors on these nodes
+/// when changing the layout.
+///
+/// Bring `kind`, `KeyAddress`, and `v1::driver_declarations::*` into scope.
+/// The clock and link-key identifiers name the types supplied by the caller.
 #[doc(hidden)]
+#[cfg(feature = "test-util")]
 #[macro_export]
 macro_rules! __v1_native_layout {
     (

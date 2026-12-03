@@ -51,11 +51,16 @@ extern crate self as sakuya_connection_reset_stream_at;
 mod driver_part;
 
 #[doc(hidden)]
-pub use driver_part::{
-    __nitori_Contribute_ReadPeerResetStreamAt, __nitori_Contribute_ReceiveResetStreamAt,
-    __nitori_part_ResetStreamAtDriverPart, ReadPeerResetStreamAt, ReceiveResetStreamAt,
-    ResetStreamAtDriverPart,
-};
+pub use driver_part::ResetStreamAtDriverPart;
+
+/// Declarations used by formal compositions that include reliable stream reset.
+#[doc(hidden)]
+pub mod driver_declarations {
+    pub use super::driver_part::{
+        __nitori_Contribute_ReadPeerResetStreamAt, __nitori_Contribute_ReceiveResetStreamAt,
+        __nitori_part_ResetStreamAtDriverPart, ReadPeerResetStreamAt, ReceiveResetStreamAt,
+    };
+}
 
 use bytes::{Buf, Bytes};
 use kasen_handshake::extension::alpn::ProtocolName;

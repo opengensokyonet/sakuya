@@ -3,10 +3,11 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    call::{ClockOf, Composition, PriorityOf},
+    call::Composition,
     capability::Capability,
     need::{
-        At, Cap, Clock, Fire, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View, WakerOf,
+        At, Cap, Clock, Fire, Members, Mut, OwnKey, Pos, Ref, Sequential, SequentialNeeds, Under,
+        View, WakerOf,
     },
 };
 use nitori_driver_timer::TimerTable;
@@ -255,9 +256,22 @@ macro_rules! feedback_reaction {
     };
 }
 
+type TimedLossNotificationsPosition<I> =
+    <<<<I as Pos>::Inner as Pos>::Tail as Pos>::Tail as Pos>::Tail;
+
 macro_rules! recovery_feedback {
-    ([$($bounds:tt)+]; [$($lost_frame_inputs:tt)+]) => {
+    ([$($bounds:tt)+]; [$($lost_frame_inputs:tt)+]; $($method:ident => [$($needs:tt)+];)+) => {
         loss_feedback_inputs! { [$($lost_frame_inputs)+]; [$($bounds)+] }
+
+        struct TimedLossNotifications<'a, I: Pos> {
+            steps: Sequential<'a, List![$($($needs)+),+], TimedLossNotificationsPosition<I>, I::Branches>,
+        }
+
+        crate::__v1_receive_branches! {
+            @access [impl<I: Pos> TimedLossNotifications<'_, I>]
+                [TimedLossNotificationsPosition<I>] [];
+            $($method => [$($needs)+];)+
+        }
 
         feedback_reaction! {
             [ReturnTimedPacketLosses]; [TimedPacketsLost<InstantOf<T>>]; [$($bounds)+];
@@ -268,9 +282,7 @@ macro_rules! recovery_feedback {
                 ],
                 Mut<LinkPathEcnState<InstantOf<T>>>,
                 Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
-                Fire<PmtuDeadlineChanged>,
-                Fire<PmtuConcluded>,
-                Fire<PacketsLost>,
+                $($($needs)+,)+
             ]>];
             fn run<I: Pos>(
                 mut steps: View<'_, Self::Needs, I>,
@@ -311,20 +323,19 @@ macro_rules! recovery_feedback {
                     steps.reborrow().skip().next(|ecn| ecn.on_lost(*space, marked));
                 }
                 let pmtu = steps.skip().skip();
-                let lost = if !lost_sizes.is_empty() {
-                    let (changed, deadline) = pmtu.next(|pmtu| {
-                        pmtu.policy.on_packets(core::iter::empty(), lost_sizes.into_iter(), at)
-                    });
-                    if changed {
-                        let ((), conclusion) = deadline.next(|mut firing| firing.fire(()));
-                        conclusion.next(|mut firing| firing.fire(())).1
-                    } else {
-                        deadline.skip().skip()
-                    }
+                let (changed, steps) = if lost_sizes.is_empty() {
+                    (false, pmtu.skip())
                 } else {
-                    pmtu.skip().skip().skip()
+                    pmtu.next(|pmtu| {
+                        pmtu.policy.on_packets(core::iter::empty(), lost_sizes.into_iter(), at)
+                    })
                 };
-                lost.next(|mut firing| firing.fire(()));
+                let mut notify = TimedLossNotifications::<I> { steps };
+                if changed {
+                    notify.pmtu_deadline_changed(|mut firing| firing.fire(()));
+                    notify.pmtu_concluded(|mut firing| firing.fire(()));
+                }
+                notify.packets_lost(|mut firing| firing.fire(()));
             }
         }
 
@@ -464,17 +475,21 @@ recovery_feedback! {
         Mut<CryptoSender<CryptoSendBufferOf<T>>>,
         Mut<Tokens>,
         Mut<PathAckObligationsOf<T>>,
-        Mut<TimerTable<ClockOf<Q>, PriorityOf<Q>>>,
+        Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<PathAckObligationsOf<T>>,
         Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
         Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
         Under<HandshakeConfirmation, List![
             At<PacketNumbers, OwnKey<PathKey<P>>>, Mut<DriverLinkPathPlannerOf<T, P>>,
         ]>,
-    ], Cap<Extra>]]
+    ], Cap<Extra>]];
+    pmtu_deadline_changed => [Fire<PmtuDeadlineChanged>];
+    pmtu_concluded => [Fire<PmtuConcluded>];
+    packets_lost => [Fire<PacketsLost>];
 }
 /// Check the notifications that run while a retained packet record is lent.
 #[doc(hidden)]
+#[cfg(feature = "test-util")]
 #[macro_export]
 macro_rules! __v1_check_in_place_loss_feedback {
     ($q:ty, $choices:ty, $parts:ty) => {

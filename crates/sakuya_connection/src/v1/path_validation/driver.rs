@@ -295,9 +295,7 @@ where
             List![
                 Mut<PathValidationOf<T>>, Ref<ConnectionMigrationOf<T>>,
                 Ref<RecoveryThresholds>, Ref<LinkPathRole<InstantOf<T>>>,
-                Mut<nitori_driver_timer::TimerTable<
-                    nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>
-                >>,
+                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
                 WakerOf<PathValidationOf<T>>, Clock<nitori_driver::call::ClockOf<Q>>,
             ],
             List![
@@ -416,6 +414,8 @@ fn hold_validation_fallback<T: Choices, I: Pos>(
     let key = (fallback as &dyn core::any::Any)
         .downcast_ref()
         .expect("the link-path scope uses link identifiers");
+    // A missing fallback has no settling deadline to extend. Validation can
+    // still conclude when there is no fallback link left to hold.
     let _ = links.with_key(key, |child| {
         let (changed, next) = child.next(|role| hold_fallback(role, until).is_some());
         if changed {

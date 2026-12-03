@@ -11,7 +11,8 @@ pub use position::{FirstParameterPosition, PartPosition};
 
 /// The driver part for protocol part `O`, choices `T`, and protocol parts `P`.
 ///
-/// Its number is that of `O`. A driver composition uses one set of choices
+/// `R` is the layout that selects the part's calls, contributions and feedback
+/// for the composition. The driver part's number is that of `O`. A driver composition uses one set of choices
 /// and one protocol list, and contains each protocol part at most once.
 #[allow(clippy::type_complexity)]
 pub struct DriverPart<O, T, P, R>(PhantomData<fn() -> (O, T, P, R)>);

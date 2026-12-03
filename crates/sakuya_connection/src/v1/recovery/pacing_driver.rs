@@ -313,7 +313,7 @@ where
     type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<CongestionTimer<InstantOf<T>>>,
         ::nitori_driver::nitori_hetero::List![
-            Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+            Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
             WakerOf<CongestionTimer<InstantOf<T>>>,
             Ref<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
             Ref<RecoveryCongestion<CongestionPartOf<T, P>>>,

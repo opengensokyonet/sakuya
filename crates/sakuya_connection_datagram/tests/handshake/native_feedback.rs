@@ -1,12 +1,6 @@
 //! Borrow the DATAGRAM feedback contribution from a native logical path.
 
-use datagram::{
-    DatagramQueues,
-    driver::{
-        BoundDatagramQueues, DatagramQueueBinding, DatagramQueueContribution, infer_queue_binding,
-    },
-    send::DatagramSummary,
-};
+use datagram::{DatagramQueues, send::DatagramSummary};
 use nitori_driver::{
     driver::{Driver, ViewField},
     nitori_hetero::list_pat,
@@ -37,17 +31,10 @@ type Cause = CloseCauseOf<ServerChoices, ProtocolParts>;
 type QueueTypes = SendTypes<ServerChoices, ProtocolParts>;
 pub(super) type PublisherComponent =
     SendStrategyPublisher<PublisherOf<ServerChoices, ProtocolParts>>;
-pub type Binding = impl BoundDatagramQueues<ServerChoices, ProtocolParts>;
-
-#[define_opaque(Binding)]
-pub(super) fn queue_binding() -> Binding {
-    infer_queue_binding::<ServerChoices, ProtocolParts, _, _, _>()
-}
-
 pub struct NativeFeedback;
 native_datagram_composition! {
-    NativeFeedback, ProtocolParts, Binding;
-    order [last, 1];
+    NativeFeedback, ProtocolParts;
+    order [last];
     scoped {
         [UpdatePeerParameters] on [kind::Connection<Choices, Protocol>] needs [
             SequentialNeeds<List![
@@ -60,7 +47,6 @@ native_datagram_composition! {
 
 #[test]
 fn a_logical_path_borrows_native_datagram_feedback_with_and_without_a_layer() {
-    let _: fn() -> Binding = queue_binding;
     let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
     let mut driver = Driver::<NativeFeedback>::new(
         TestClock,

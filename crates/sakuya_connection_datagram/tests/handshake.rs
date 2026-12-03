@@ -153,10 +153,6 @@ mod locked_datagram {
     use sakuya_connection_datagram::{
         self as datagram, DatagramChoices, DatagramConnectionArgs, ServerReceivedDatagram,
         application::DetachedDatagrams,
-        driver::{
-            BoundDatagramQueues, DatagramQueueBinding, DatagramQueueContribution,
-            infer_queue_binding,
-        },
         locked::{LockedDatagramQueuesConfig, LockedDatagramQueuesFamily},
         send::{DatagramSettlement, DatagramState, DatagramTicketCredential},
     };
@@ -244,10 +240,6 @@ mod locked_datagram {
     use assert_datagram_handshake_limit;
 
     type DatagramFirst = List![datagram::Part, v1::Part];
-    pub type QueueBinding = impl BoundDatagramQueues<ServerChoices, DatagramFirst>;
-
-    #[define_opaque(QueueBinding)]
-    const _: QueueBinding = infer_queue_binding::<ServerChoices, DatagramFirst, _, _, _>();
 
     #[allow(
         clippy::type_complexity,
@@ -272,12 +264,12 @@ mod locked_datagram {
             structure::KeyAddress,
         };
         use sakuya_connection::{
-            dispatch::{DispatchFacts, FrameReceivers, ReceivedProtection},
+            dispatch::{DispatchFacts, ReceivedProtection},
             kind::{Connection, ConnectionPriority, ConnectionRequest, Established, LogicalPath},
             share::SoleLogicalPath,
             v1::{CloseCauseOf, send::SendTypes},
         };
-        use sakuya_wire::parts::{In, Sum2};
+        use sakuya_wire::parts::Sum2;
         use sakuya_wire_v1::frame::{FrameRun, set::Frames};
 
         type ProtocolParts = DatagramFirst;
@@ -286,13 +278,16 @@ mod locked_datagram {
         type Layer = Established<ServerChoices, ProtocolParts>;
         type LinkNode = sakuya_connection::kind::LinkPath<ServerChoices, ProtocolParts>;
 
-        const _: ContributionOf<DatagramOwner, FrameReceivers, DriverChoices> =
-            infer_datagram_receiver::<ServerChoices, ProtocolParts, In<0>>();
+        const _: ContributionOf<
+            DatagramOwner,
+            sakuya_connection::dispatch::FrameReceivers,
+            DriverChoices,
+        > = infer_datagram_receiver::<ServerChoices, ProtocolParts, _>();
 
         pub struct DriverChoices;
         native_datagram_composition! {
-            DriverChoices, ProtocolParts, QueueBinding;
-            order [first, 0];
+            DriverChoices, ProtocolParts;
+            order [first];
             scoped {
                 [InstallSendingKeys] on [kind::Connection<Choices, Protocol>] needs [
                     SequentialNeeds<List![

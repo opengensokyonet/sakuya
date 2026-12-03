@@ -102,7 +102,10 @@ where
 }
 
 /// Let the affected senders recheck shared inputs.
-#[allow(clippy::type_complexity)]
+#[allow(
+    clippy::type_complexity,
+    reason = "the reaction identity includes the choices, parts, point and anchor"
+)]
 pub struct WakeLinkPlanners<T, P, E, A>(PhantomData<fn() -> (T, P, E, A)>);
 
 /// Wake the planners that use the logical link that changed.

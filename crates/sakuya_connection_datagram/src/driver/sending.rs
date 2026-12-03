@@ -81,10 +81,9 @@ where
     LayerQueues<T, P>: 'static,
     PublisherOf<T, P>: 'static,
 {
-    // The packet writer borrows the publisher once and shares it between the
-    // selected v1 and DATAGRAM branches.
-    // The native sender borrows this queue through writer_extension's Under.
-    // Both writers use the publisher borrowed by the v1 contribution.
+    // Both writers use the publisher from the v1 contribution. Nitori accepts
+    // one contribution per loan, so the native sender borrows this queue directly
+    // through its writer_extension instead of borrowing a second contribution.
     type Needs = Under<HandshakeConfirmation, Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>>;
 }
 

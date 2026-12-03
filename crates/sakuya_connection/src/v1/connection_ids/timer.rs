@@ -104,59 +104,67 @@ where
     }
 }
 
-#[nitori_driver::export_needs(export)]
-impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
-    for ConnectionIdTimer<InstantOf<T>>
-where
-    T: Choices<Clock: 'static>,
-    P: LogicalPathKeys + 'static,
-    L: PartList<L>
-        + DriverComposition<Composition: Composition<Clock = T::Clock, Priority = ConnectionPriority>>,
-    DriverPart<Part, T, P, Layout>:
-        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
-{
-    type Needs = SequentialNeeds<
-        nitori_driver::nitori_hetero::List![
-            nitori_driver::nitori_hetero::List![
-                Mut<Self>,
-                Mut<
-                    nitori_driver_timer::TimerTable<
-                        nitori_driver::call::ClockOf<<L as DriverComposition>::Composition>,
-                        nitori_driver::call::PriorityOf<<L as DriverComposition>::Composition>,
-                    >,
-                >,
-                WakerOf<Self>,
-                Clock<nitori_driver::call::ClockOf<<L as DriverComposition>::Composition>>,
-                Mut<ConnectionIdsOf<T>>,
-                Mut<
-                    LocalConnectionIdIssuer<
-                        <T as crate::v1::state_choices::StateMakerChoices>::ConnectionIdIssuer,
-                    >,
-                >,
-            ],
-            Fire<DestinationConnectionIdsChanged>,
-            Fire<LocalConnectionIdsChanged>,
-        ],
-    >;
+macro_rules! connection_id_timer_branches {
+    ($($name:ident => [$($needs:tt)+];)+) => {
+        type ConnectionIdTimerNeeds<T> = SequentialNeeds<nitori_hetero::List![$($($needs)+),+]>;
 
-    fn wake<I: Pos>(steps: View<'_, Self::Needs, I>) {
-        let ((destination, local), steps) =
-            steps.next(|list_pat![timer, table, waker, clock, ids, issuer]| {
-                expire_connection_ids::<T>(timer, list![table, waker, clock], ids, issuer)
-            });
-        let steps = if destination {
-            steps.next(|mut firing| firing.fire(())).1
-        } else {
-            steps.skip()
-        };
-        if local {
-            steps.next(|mut firing| firing.fire(()));
+        struct ConnectionIdTimerWake<'a, T: Choices<Clock: 'static>, I: Pos> {
+            steps: View<'a, ConnectionIdTimerNeeds<T>, I>,
         }
-    }
 
-    fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
-        steps.next(|list_pat![_, table, waker, _, _, _]| table.clear(&waker));
-    }
+        crate::__v1_receive_branches! {
+            @access [impl<T: Choices<Clock: 'static>, I: Pos> ConnectionIdTimerWake<'_, T, I>]
+                [<I as Pos>::Inner] [];
+            $($name => [$($needs)+];)+
+        }
+
+        #[nitori_driver::export_needs(export)]
+        impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
+            for ConnectionIdTimer<InstantOf<T>>
+        where
+            T: Choices<Clock: 'static>,
+            P: LogicalPathKeys + 'static,
+            L: PartList<L>
+                + DriverComposition<Composition: Composition<Clock = T::Clock, Priority = ConnectionPriority>>,
+            DriverPart<Part, T, P, Layout>:
+                nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+        {
+            type Needs = SequentialNeeds<nitori_hetero::List![$($($needs)+),+]>;
+
+            fn wake<I: Pos>(steps: View<'_, Self::Needs, I>) {
+                let mut wake = ConnectionIdTimerWake::<T, I> { steps };
+                let (destination, local) = wake.timer_and_ids(
+                    |list_pat![timer, table, waker, clock, ids, issuer]| {
+                        expire_connection_ids::<T>(timer, list![table, waker, clock], ids, issuer)
+                    },
+                );
+                if destination {
+                    wake.destination_ids_changed(|mut firing| firing.fire(()));
+                }
+                if local {
+                    wake.local_ids_changed(|mut firing| firing.fire(()));
+                }
+            }
+
+            fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+                ConnectionIdTimerWake::<T, I> { steps }
+                    .timer_and_ids(|list_pat![_, table, waker, _, _, _]| table.clear(&waker));
+            }
+        }
+    };
+}
+
+connection_id_timer_branches! {
+    timer_and_ids => [nitori_hetero::List![
+        Mut<ConnectionIdTimer<InstantOf<T>>>,
+        Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+        WakerOf<ConnectionIdTimer<InstantOf<T>>>,
+        Clock<<T as ConnectionChoices>::Clock>,
+        Mut<ConnectionIdsOf<T>>,
+        Mut<LocalConnectionIdIssuer<<T as crate::v1::state_choices::StateMakerChoices>::ConnectionIdIssuer>>,
+    ]];
+    destination_ids_changed => [Fire<DestinationConnectionIdsChanged>];
+    local_ids_changed => [Fire<LocalConnectionIdsChanged>];
 }
 
 fn expire_connection_ids<T: Choices<Clock: 'static>>(
@@ -239,7 +247,7 @@ where
     #[rustfmt::skip]
     type Needs = ::nitori_driver::nitori_hetero::List![
         Mut<ConnectionIdTimer<InstantOf<T>>>,
-        Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+        Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<ConnectionIdTimer<InstantOf<T>>>,
         Clock<nitori_driver::call::ClockOf<Q>>,
         Ref<ConnectionIdsOf<T>>,

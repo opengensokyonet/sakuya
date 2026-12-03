@@ -102,62 +102,14 @@ where
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode, Extra, EarlyFeedback>
-    Component<
-        DriverPart<
-            Part,
-            T,
-            P,
-            crate::v1::driver_declarations::FormalLayout<
-                Q,
-                Own,
-                Tokens,
-                EarlyKeys,
-                H,
-                R,
-                S,
-                Ack,
-                Gather,
-                Mode,
-                Extra,
-                EarlyFeedback,
-            >,
-        >,
-        L,
-        kind::Recovery<T, P>,
-    > for ProbeTimeout<InstantOf<T>>
+impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Recovery<T, P>>
+    for ProbeTimeout<InstantOf<T>>
 where
-    Q: 'static,
-    Own: 'static,
-    Tokens: 'static,
-    EarlyKeys: 'static,
-    H: 'static,
-    R: 'static,
-    S: 'static,
-    Ack: 'static,
-    Gather: 'static,
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + 'static,
     L: PartList<L>,
-    DriverPart<
-        Part,
-        T,
-        P,
-        crate::v1::driver_declarations::FormalLayout<
-            Q,
-            Own,
-            Tokens,
-            EarlyKeys,
-            H,
-            R,
-            S,
-            Ack,
-            Gather,
-            Mode,
-            Extra,
-            EarlyFeedback,
-        >,
-    >: nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
+    DriverPart<Part, T, P, Layout>:
+        nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
     RecoveryFactoryOf<T, P>:
         LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
 {
@@ -346,7 +298,7 @@ type ProbeRefreshTypes<T, P, Q, K> = fn() -> (T, P, Q, K);
 
 /// The connection timer table, this recovery's timer waker, and the driver clock.
 type TimerNeeds<T> = ::nitori_driver::nitori_hetero::List![
-    Mut<TimerTable<<T as crate::clock::ConnectionChoices>::Clock, ConnectionPriority>>,
+    Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
     WakerOf<ProbeTimeout<InstantOf<T>>>,
     Clock<<T as crate::clock::ConnectionChoices>::Clock>,
 ];
@@ -428,12 +380,7 @@ macro_rules! probe_refresh_needs {
 probe_refresh_needs! { [
         Mut<ProbeTimeout<InstantOf<T>>>,
         ::nitori_driver::nitori_hetero::List![
-            Mut<
-                nitori_driver_timer::TimerTable<
-                    nitori_driver::call::ClockOf<Q>,
-                    nitori_driver::call::PriorityOf<Q>
-                >,
-            >,
+            Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
             WakerOf<ProbeTimeout<InstantOf<T>>>,
             Clock<nitori_driver::call::ClockOf<Q>>,
         ],

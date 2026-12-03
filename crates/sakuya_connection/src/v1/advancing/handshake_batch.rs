@@ -80,7 +80,10 @@ pub trait HandshakeParameterResumer {
 
 /// The needs of a handshake poll, with a composition's parameter contributions.
 #[doc(hidden)]
-#[allow(clippy::type_complexity)]
+#[allow(
+    clippy::type_complexity,
+    reason = "the marker carries the protocol, composition and each handshake phase type"
+)]
 pub struct HandshakeBatch<T, P, Q, Own, Early, Tokens, Writers, Resumers>(
     PhantomData<fn() -> (T, P, Q, Own, Early, Tokens, Writers, Resumers)>,
 );

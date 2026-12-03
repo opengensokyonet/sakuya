@@ -144,7 +144,7 @@ where
         Ref<RecoveryThresholds>,
         Ref<IdleTimeout<InstantOf<T>>>,
         Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
-        Mut<nitori_driver_timer::TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+        Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
         Clock<nitori_driver::call::ClockOf<Q>>,
     ];

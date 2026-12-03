@@ -5,7 +5,8 @@ use core::marker::PhantomData;
 use nitori_driver::{
     id::Numbered,
     need::{
-        At, Clock, Fire, LentClock, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View,
+        At, Clock, Fire, LentClock, Members, Mut, OwnKey, Pos, Ref, Sequential, SequentialNeeds,
+        Under, View,
     },
     react::{Reaction, ReactionPoint},
 };
@@ -97,9 +98,26 @@ enum Removal {
 
 // Expand the shared fields directly into the impls and the helper's view type.
 // `export_needs` reads the literal needs list before Rust resolves type aliases.
+type RejectEarlyNotificationsPosition<I> = <<I as Pos>::Inner as Pos>::Tail;
+
 macro_rules! recovery_removal {
-    ([$($fields:tt)+]) => {
+    ([$($fields:tt)+]; $($method:ident => [$($needs:tt)+];)+) => {
         type RemoveFields<T, P, Lk> = nitori_driver::nitori_hetero::List![$($fields)+];
+
+        struct RejectEarlyNotifications<'a, I: Pos> {
+            steps: Sequential<
+                'a,
+                nitori_driver::nitori_hetero::List![$($($needs)+),+],
+                RejectEarlyNotificationsPosition<I>,
+                I::Branches,
+            >,
+        }
+
+        crate::__v1_receive_branches! {
+            @access [impl<I: Pos> RejectEarlyNotifications<'_, I>]
+                [RejectEarlyNotificationsPosition<I>] [];
+            $($method => [$($needs)+];)+
+        }
 
         #[nitori_driver::export_needs(export)]
         impl<T, P, S, Ls, Lk> Reaction<RetireRecoverySpace>
@@ -169,10 +187,7 @@ macro_rules! recovery_removal {
             type Needs = SequentialNeeds<
                 nitori_driver::nitori_hetero::List![
                     nitori_driver::nitori_hetero::List![$($fields)+],
-                    Fire<LossTimeChanged>,
-                    Fire<CongestionDeadlineChanged>,
-                    Fire<CongestionChanged>,
-                    Fire<ProbeTimeoutInputsChanged>,
+                    $($($needs)+,)+
                 ],
             >;
 
@@ -184,19 +199,15 @@ macro_rules! recovery_removal {
                         peer,
                     )
                 });
-                let steps = if let Some(changed) = changed {
-                    let ((), steps) = steps.next(|mut firing| firing.fire(peer));
+                let mut notify = RejectEarlyNotifications::<I> { steps };
+                if let Some(changed) = changed {
+                    notify.loss_time_changed(|mut firing| firing.fire(peer));
                     if changed {
-                        let ((), steps) =
-                            steps.next(|mut firing| firing.fire(peer.max_udp_payload));
-                        steps.next(|mut firing| firing.fire(())).1
-                    } else {
-                        steps.skip().skip()
+                        notify.congestion_deadline_changed(|mut firing| firing.fire(peer.max_udp_payload));
+                        notify.congestion_changed(|mut firing| firing.fire(()));
                     }
-                } else {
-                    steps.skip().skip().skip()
-                };
-                steps.next(|mut firing| firing.fire(peer));
+                }
+                notify.probe_timeout_inputs_changed(|mut firing| firing.fire(peer));
             }
         }
     };
@@ -219,7 +230,12 @@ recovery_removal! { [
     ]>,
     At<LinkClone<Lk>, Ref<LinkClone<Lk>>>,
     Clock<<T as ConnectionChoices>::Clock>,
-] }
+];
+    loss_time_changed => [Fire<LossTimeChanged>];
+    congestion_deadline_changed => [Fire<CongestionDeadlineChanged>];
+    congestion_changed => [Fire<CongestionChanged>];
+    probe_timeout_inputs_changed => [Fire<ProbeTimeoutInputsChanged>];
+}
 
 fn remove_from_recovery<T, P, S, Ls, Lk, I>(
     fields: View<'_, RemoveFields<T, P, Lk>, I>,

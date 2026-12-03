@@ -5,8 +5,15 @@
 /// generates `WatchHandshake` for that part to register. The extension
 /// server fixtures run the declared root handshake and drive packet arrival and
 /// handover explicitly. The automatic path registry uses the v1 protocol index.
-/// The default client handshake operation expects the v1-only parameter layout.
-/// An extended client needs an explicit operation with its parameter positions.
+/// Client fixtures support a v1-only protocol list. The extension form
+/// reports a compile error for `side client`; it has no handshake-op slot.
+///
+/// Import `sakuya_connection::v1::driver_declarations::*`, `sakuya_connection::kind`,
+/// and `nitori_driver::structure::KeyAddress`. Supply the composition marker,
+/// choices, protocol list, clock and link key in `for`. Extension fixtures
+/// also import the owning crate's `driver_declarations::*` for its
+/// `__nitori_part_*` and `__nitori_Contribute_*` declarations and provide
+/// the `RunLinkPathSend` scope.
 ///
 /// The macro generates these capabilities and their loans:
 /// - `FrameDispatchCapability` and `FrameDispatchLoan`
@@ -26,15 +33,21 @@
 /// `contributions` holds the composition's extra contributions, in addition to
 /// the ones declared by the owners.
 #[doc(hidden)]
+#[cfg(feature = "test-util")]
 #[macro_export]
 macro_rules! __v1_native_calls {
     (
         for [$q:ident, $choices:ident, $protocol:ident, $clock:ident, $link_key:ident];
         side client [$($own:tt)+];
         $(watch [$watch:ty] handshake [$($watch_op:ty)?];)?
-        $(extension [$order:ident; $($extension:tt)+];
-            writer_extension [$($writer_extension:tt)*]; retained [$($retained:tt)+];
-            contributions [$($contributions:tt)*];)?
+        extension $extension:tt; $($rest:tt)*
+    ) => {
+        compile_error!("the extension form of __v1_native_calls! only supports side server");
+    };
+    (
+        for [$q:ident, $choices:ident, $protocol:ident, $clock:ident, $link_key:ident];
+        side client [$($own:tt)+];
+        $(watch [$watch:ty] handshake [$($watch_op:ty)?];)?
         extra_parts [$($extra:ident),*];
         scoped { $($scoped:tt)* }
     ) => {
@@ -44,9 +57,6 @@ macro_rules! __v1_native_calls {
             own [$($own)+]; tokens [NoNewTokens];
             keys [ZeroRttSending<<$choices as StateMakerChoices>::Crypto>];
             $(watch [$watch] handshake [$($watch_op)?];)?
-            $(extension [$order; $($extension)+];
-                writer_extension [$($writer_extension)*]; retained [$($retained)+];
-                contributions [$($contributions)*];)?
             extra_parts [$($extra),*];
             scoped { $($scoped)* }
         }
@@ -182,19 +192,19 @@ macro_rules! __v1_native_calls {
         }
         $crate::__v1_part_loans! {
             for $q; FrameDispatchCapability, FrameDispatchLoan;
-            family [FrameReceivers];
+            family [FrameReceivers from $crate::v1::driver_declarations::FrameReceivers];
             parts [$([$($before)+],)* [$($owner)+] $(, [$($after)+])* $(, [$($wire)+])*];
             use dispatch;
         }
         $crate::__v1_part_loans! {
             for $q; FrameFeedbackCapability, FrameFeedbackLoan;
-            family [FrameFeedback];
+            family [FrameFeedback from $crate::v1::driver_declarations::FrameFeedback];
             parts [$([$($before)+],)* [$($owner)+] $(, [$($after)+])* $(, [$($wire)+])*];
             use dispatch;
         }
         $crate::__v1_part_loans! {
             for $q; EarlyFrameFeedbackCapability, EarlyFrameFeedbackLoan;
-            family [EarlyFrameFeedback];
+            family [EarlyFrameFeedback from $crate::v1::driver_declarations::EarlyFrameFeedback];
             parts [$([$($before)+],)* [$($owner)+] $(, [$($after)+])* $(, [$($wire)+])*];
             use dispatch;
         }
@@ -216,13 +226,13 @@ macro_rules! __v1_native_calls {
         }
         $crate::__v1_part_loans! {
             for $q; WriteParametersCapability, WriteParametersLoan;
-            family [LocalParameterWriters];
+            family [LocalParameterWriters from $crate::v1::driver_declarations::LocalParameterWriters];
             parts [$([$($before)+],)* [$($owner)+] $(, [$($after)+])*];
             use each;
         }
         $crate::__v1_part_loans! {
             for $q; ResumeParametersCapability, ResumeParametersLoan;
-            family [LocalParameterResumers];
+            family [LocalParameterResumers from $crate::v1::driver_declarations::LocalParameterResumers];
             parts [$([$($before)+],)* [$($owner)+] $(, [$($after)+])*];
             use each;
         }
@@ -265,7 +275,7 @@ macro_rules! __v1_native_calls {
             $(plan [$plan];)?
         }
         $crate::__v1_gather_driver_contents! {
-            for [$q, $protocol]; family [DriverContents];
+            for [$q, $protocol]; family [DriverContents from $crate::v1::driver_declarations::DriverContents];
             parts [$([$($before)+],)* [$($owner)+], $([$($after)+],)* $([$extra],)* [::nitori_driver_timer::Part<$q>]];
         }
         $crate::__v1_native_layout! {
@@ -297,10 +307,10 @@ macro_rules! __v1_native_calls {
     (
         @bind $handshake:ident; op [$($op:ty)?]; side server;
         for [$q:ident, $choices:ident, $protocol:ident];
-        own [HandshakeDoneSource]; tokens [NewTokenSource<$($issuer:ident)::+>];
+        own [HandshakeDoneSource]; tokens [NewTokenSource<$issuer:ty>];
     ) => {
         $crate::__v1_server_handshake! {
-            $handshake; for [$q, $choices, $protocol]; issuer [$($issuer)::+];
+            $handshake; for [$q, $choices, $protocol]; issuer [$issuer];
             writers [WriteParametersCapability]; resumers [ResumeParametersCapability];
             $(op [$op];)?
         }
