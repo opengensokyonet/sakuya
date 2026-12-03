@@ -7,6 +7,7 @@ use kasen_handshake::engine::CryptoLevel;
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
     call::{CallFamily, CallKind, Declared},
+    driver::ScopedNeed,
     structure::Share,
 };
 use nitori_hetero::{List, list::List0};
@@ -18,10 +19,7 @@ use sakuya_connection::{
         amplification::{AntiAmplification, AntiAmplificationFactor},
         datagram_batch::UnchargedCongestion,
         recovery::LinkPathCongestionState,
-        sending::{
-            DatagramAcceptance, DatagramBatchOf,
-            handover_driver::{HandoverBatchExt, SendLoopNeeds},
-        },
+        sending::{DatagramAcceptance, DatagramBatchOf, handover_driver::HandoverBatchExt},
     },
 };
 use sakuya_link::SendAcceptance;
@@ -72,8 +70,7 @@ where
     let mut batch = BATCH.with_borrow_mut(|batch| batch.take().expect("a sealed batch is ready"));
     while !batch.is_empty() {
         let before = batch.len();
-        host.handover_batch::<(), RunLinkPathSend>(&mut batch, None)
-            .await;
+        host.handover_batch::<()>(&mut batch, None).await;
         assert!(
             batch.len() < before,
             "each test handover settles a datagram"
@@ -83,7 +80,7 @@ where
 }
 
 impl CallKind<SendChoices, LinkNode> for SendTestBatch {
-    type Needs = SendLoopNeeds<RecordingChoices, ProtocolParts, SendChoices, RunLinkPathSend>;
+    type Needs = ScopedNeed<SendChoices, LinkNode, RunLinkPathSend>;
     type Plan = Declared<RunLinkPathSend>;
     type Op = Self;
 

@@ -186,10 +186,7 @@ where
             return;
         }
 
-        host.handover_batch::<S, <<W as CallFamily>::Q as SendPathPlans<T, P, S, Ls, Padding>>::Plan>(
-            &mut batch, last_retry,
-        )
-        .await;
+        host.handover_batch::<S>(&mut batch, last_retry).await;
     }
 }
 
@@ -241,7 +238,9 @@ macro_rules! __v1_bind_send_path {
             for LinkPathSendLoan<'_>
         {
             fn sending_limits(&mut self) -> Option<::core::num::NonZeroUsize> {
-                Some(self.limits(|limits| limits.max_datagrams_per_send))
+                Some(self.lend::<LinkSendInputs, _>(|steps| {
+                    steps.next(|limits| limits.max_datagrams_per_send).0
+                }))
             }
 
             fn send_state(
@@ -305,7 +304,13 @@ macro_rules! __v1_bind_send_path {
                     $crate::v1::CloseCauseOf<$choices, $parts>,
                 >,
             ) -> bool {
-                self.write_reason(|reason_record| reason_record.record(reason).is_some())
+                self.lend::<LinkSendInputs, _>(|steps| {
+                    steps
+                        .skip()
+                        .skip()
+                        .next(|record| record.record(reason).is_some())
+                        .0
+                })
             }
 
             fn notify_close(&mut self) {
@@ -372,11 +377,13 @@ macro_rules! __v1_bind_send_path {
 macro_rules! __v1_bind_send_work {
     ($q:ty, $choices:ty, $parts:ty, $sent:ty, $lost:ty, $padding:ty) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            ReadLinkPathSendLimits on Link: [Ref<LinkPathSendingLimits>];
-            ReadLinkPathSendState on Link: [List![
-                Ref<InitialDestinationConnectionIds>, Ref<LinkPathRole<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
-            ]];
-            WriteSendCloseReason on Link: [Mut<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>];
+            LinkSendInputs on Link: [SequentialNeeds<List![
+                Ref<LinkPathSendingLimits>,
+                List![
+                    Ref<InitialDestinationConnectionIds>, Ref<LinkPathRole<InstantOf<Choices>>>, Clock<ClockOf<Q>>,
+                ],
+                Mut<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
+            ]>];
             BorrowDatagramIdentity on Link: [List![
                 Mut<ConnectionIdsOf<Choices>>, Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<Choices>>>,
             ]];
@@ -387,22 +394,11 @@ macro_rules! __v1_bind_send_work {
                 Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
             ]];
             BorrowSendEvents on Link: [Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>];
-            PrepareSendingKey on Link: [List![
-                Mut<OneRttKeys<Crypto, InstantOf<Choices>>>, Mut<AeadUsage>, Mut<KeyPhaseNumbers>,
-                Ref<PathSendJournalsOf<Choices, Protocol>>, Ref<HandshakeConfirmation>, Ref<RecoveryThresholds>,
-                Ref<RecoveryPeerLimits>, Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>>,
-            ]];
         }
+        $crate::__v1_handover_fields!($q, $choices, $parts);
         $crate::__v1_bind_send_work! { @batch $q, $choices, $parts;
-            limits => [ReadLinkPathSendLimits],
+            groups [LinkSendInputs, HandoverInputs, PrepareSendingKey];
             seal_packet => [SealClosingLink],
-            write_reason => [WriteSendCloseReason],
-            handover_retry => [ReadHandoverRetry],
-            handover_link => [ReadHandoverLink],
-            handover_keys => [ReadHandoverKeys],
-            handover_now => [ReadHandoverClock],
-            mark_accepted => [MarkDatagramAccepted],
-            state_fields => [ReadLinkPathSendState],
             path_facts => [ReadDatagramFacts],
             viability => [ReadSendViability],
             pending_pmtu => [BorrowPendingPmtu],
@@ -417,7 +413,6 @@ macro_rules! __v1_bind_send_work {
             give_up_fields => [GiveUpV1Datagrams],
             send_recovery => [BorrowSendRecovery],
             accept_fields => [BorrowAcceptDatagrams],
-            key_changes => [NotifySendGeneration],
             reports => [BorrowSendEvents],
             amplify => [BorrowCloseCopies],
             amplification_credit_changed => [NotifySendCredit],
@@ -460,10 +455,12 @@ macro_rules! __v1_bind_send_work {
             fn read_send_state(
                 &mut self,
             ) -> $crate::v1::sending::send_path::SendPathState<$crate::clock::InstantOf<$choices>> {
-                self.state_fields(|::nitori_driver::nitori_hetero::list_pat![ids, role, clock]| {
-                    $crate::v1::sending::send_path::SendPathState {
-                        retry: ids.retry_source(), role: *role, now: clock.now(),
-                    }
+                self.lend::<LinkSendInputs, _>(|steps| {
+                    steps.skip().next(|::nitori_driver::nitori_hetero::list_pat![ids, role, clock]| {
+                        $crate::v1::sending::send_path::SendPathState {
+                            retry: ids.retry_source(), role: *role, now: clock.now(),
+                        }
+                    }).0
                 })
             }
 
@@ -567,29 +564,29 @@ macro_rules! __v1_bind_send_work {
             work: &mut LinkPathSendLoan<'_>,
             now: $crate::clock::InstantOf<$choices>,
         ) -> Result<(), $crate::v1::aead_usage::AeadLimitReachedError> {
-            use ::nitori_driver::{driver::{ScopedOperation, expect_live_plan}, nitori_hetero::list_pat};
+            use ::nitori_driver::nitori_hetero::list_pat;
             use $crate::v1::{
                 close::roles_driver::close_rtt_estimate,
                 sending::key_update_driver::{SendKeyUpdateFields, report_send_key_update},
             };
-            type Link = $crate::kind::LinkPath<$choices, $parts>;
-            let prepared = <PrepareSendingKey as ScopedOperation<$q, Link>>::lend(
-                work.root.reborrow(), &work.at, work.context,
-                |list_pat![keys, usage, phases, journals, confirmed, thresholds, peer, rtts]| {
+            let generation = work.lend::<PrepareSendingKey, _>(|steps| -> Result<_, $crate::v1::aead_usage::AeadLimitReachedError> {
+                let (prepared, steps) = steps.next(|list_pat![keys, usage, phases, journals, confirmed, thresholds, peer, rtts]| {
                     SendKeyUpdateFields::<$choices, $parts> {
                         keys, usage, phases, journals, confirmed, thresholds, peer,
                     }
                     .prepare(now, rtts.iter().map(|(_, rtt)| close_rtt_estimate::<
                         $crate::clock::InstantOf<$choices>, _
                     >(rtt)))
-                },
-            );
-            let prepared = expect_live_plan::<Link, PrepareSendingKey, _>(prepared, "send batch");
-            if let Some(updated) = prepared? {
-                // The key update and notification share the live send batch.
-                work.key_changes(|mut firing| firing.fire(updated.peer_delay));
+                });
+                let Some(updated) = prepared? else {
+                    return Ok(None);
+                };
+                steps.next(|mut firing| firing.fire(updated.peer_delay));
+                Ok(Some(updated.generation))
+            })?;
+            if let Some(generation) = generation {
                 work.reports(|events| {
-                    report_send_key_update::<$choices, $parts>(events, now, updated.generation);
+                    report_send_key_update::<$choices, $parts>(events, now, generation);
                 });
             }
             Ok(())
@@ -621,7 +618,8 @@ macro_rules! __v1_bind_send_work {
             $crate::__v1_settle_handover!(work, batch, retry, link, receipt);
         }
     };
-    (@batch $q:ty, $choices:ty, $parts:ty; $($name:ident => [$loan:ty]),+ $(,)?) => {
+    (@batch $q:ty, $choices:ty, $parts:ty; groups [$($group:ty),+];
+        $($name:ident => [$loan:ty]),+ $(,)?) => {
         #[doc(hidden)]
         pub struct RunLinkPathSend;
 
@@ -661,6 +659,10 @@ macro_rules! __v1_bind_send_work {
                 const DEPTH: usize = {
                     let deepest = 0;
                     $(
+                        let depth = <$group as PlanDepth<$q, Link>>::DEPTH;
+                        let deepest = if depth > deepest { depth } else { deepest };
+                    )+
+                    $(
                         let depth = <$loan as PlanDepth<$q, Link>>::DEPTH;
                         let deepest = if depth > deepest { depth } else { deepest };
                     )+
@@ -670,15 +672,20 @@ macro_rules! __v1_bind_send_work {
             let _ = <RunLinkPathSend as PlanDepth<$q, Link>>::DEPTH;
 
             impl LinkPathSendLoan<'_> {
+                fn lend<Phase: ScopedOperation<$q, Link>, R>(
+                    &mut self,
+                    run: impl for<'a> FnOnce(Phase::View<'a>) -> R,
+                ) -> R {
+                    let result = Phase::lend(self.root.reborrow(), &self.at, self.context, run);
+                    expect_live_plan::<Link, Phase, _>(result, "send batch")
+                }
+
                 $(
                     pub(super) fn $name<R>(
                         &mut self,
                         run: impl for<'a> FnOnce(<$loan as ScopedOperation<$q, Link>>::View<'a>) -> R,
                     ) -> R {
-                        let result = <$loan as ScopedOperation<$q, Link>>::lend(
-                            self.root.reborrow(), &self.at, self.context, run,
-                        );
-                        expect_live_plan::<Link, $loan, _>(result, "send batch")
+                        self.lend::<$loan, _>(run)
                     }
                 )+
             }
@@ -717,7 +724,14 @@ macro_rules! __v1_bind_send_notices {
             NotifySendPathChallenge: [Fire<PathChallengePendingChanged>];
             NotifySendPmtuConcluded: [At<RecoveryRtt<RttOf<Choices, Protocol>>, Fire<PmtuConcluded>>];
             NotifySendCongestion: [At<RecoveryRtt<RttOf<Choices, Protocol>>, Fire<CongestionChanged>>];
-            NotifySendGeneration: [Fire<OneRttGenerationChanged>];
+            PrepareSendingKey: [SequentialNeeds<List![
+                List![
+                    Mut<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>, Mut<AeadUsage>, Mut<KeyPhaseNumbers>,
+                    Ref<PathSendJournalsOf<Choices, Protocol>>, Ref<HandshakeConfirmation>, Ref<RecoveryThresholds>,
+                    Ref<RecoveryPeerLimits>, Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<Choices, Protocol>>>>,
+                ],
+                Fire<OneRttGenerationChanged>,
+            ]>];
             NotifySendIdleDeadline: [Fire<IdleDeadlineChanged>];
         }
         $crate::__v1_send_reaction_at!(
@@ -730,7 +744,7 @@ macro_rules! __v1_bind_send_notices {
             use ::nitori_driver::{
                 call::{BindLoan, ClockOf, ContextOf, RootMut},
                 driver::{ScopedOperation, child_key_step},
-                need::{At, Clock, Fire, Mut, Ref, Under, View, WakerOf},
+                need::{At, Clock, Fire, Mut, Ref, SequentialNeeds, Under, View, WakerOf},
                 nitori_hetero::List,
                 structure::KeyAddress,
             };
@@ -743,7 +757,9 @@ macro_rules! __v1_bind_send_notices {
                         CongestionChanged, PathChallengePendingChanged, PathResponsePendingChanged,
                         PmtuConcluded, ProbePingsChanged,
                     },
+                    aead_usage::AeadUsage,
                     confirmation::HandshakeConfirmation,
+                    key_phase::KeyPhaseNumbers,
                     idle::{IdleDeadlineChanged, IdleTimeout, RefreshIdleTimeout},
                     keys::OneRttKeys,
                     operations::{
@@ -751,7 +767,7 @@ macro_rules! __v1_bind_send_notices {
                         WakeLinkPlanner, __nitori_Reaction_RefreshIdleTimeout,
                         __nitori_Reaction_UpdateKeyRetirement, __nitori_Reaction_WakeLinkPlanner,
                     },
-                    recovery::RttOf,
+                    recovery::{RecoveryPeerLimits, RttOf, projection::FeedbackJournals as PathSendJournalsOf},
                     send_planning::DriverLinkPathPlannerOf,
                     state_choices::StateMakerChoices,
                 },
@@ -813,6 +829,12 @@ macro_rules! __v1_bind_send_notices {
                                 idle_timeout: IdleTimeout<InstantOf<Choices>>,
                                 keys: OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>,
                                 recovery_thresholds: RecoveryThresholds,
+                                recovery_peer_limits: RecoveryPeerLimits,
+                                aead_usage: AeadUsage,
+                            ],
+                            Path: [
+                                key_phase_numbers: KeyPhaseNumbers,
+                                send_journals: PathSendJournalsOf<Choices, Protocol>,
                             ],
                             Link: [planner: DriverLinkPathPlannerOf<Choices, Protocol>],
                             Recovery: [rtt: RecoveryRtt<RttOf<Choices, Protocol>>],

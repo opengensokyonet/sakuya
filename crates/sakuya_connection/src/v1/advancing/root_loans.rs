@@ -6,18 +6,20 @@
 macro_rules! __v1_bind_handshake_inputs {
     ($q:ty, $choices:ty, $parts:ty) => {
         $crate::__v1_bind_handshake_inputs! { @bind $q, $choices, $parts;
-            HandshakeCryptoInput: [Mut<CryptoReceiver<CryptoReceiveBufferOf<Choices>>>];
-            HandshakeCryptoOutput: [Mut<CryptoSender<CryptoSendBufferOf<Choices>>>];
+            HandshakeExchangeInputs: [SequentialNeeds<List![
+                Mut<CryptoReceiver<CryptoReceiveBufferOf<Choices>>>,
+                Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                List![
+                    Ref<FirstLocalConnectionId>,
+                    Ref<InitialDestinationConnectionIds>,
+                    Mut<LocalTransportParameters<V1>>,
+                ],
+                List![
+                    Ref<PeerHandshakeConnectionId>, Ref<InitialDestinationConnectionIds>,
+                ],
+            ]>];
             HandshakeCloseRecord: [Mut<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>];
             HandshakeRequests: [Requests<NodeRequest<Root, Root>>];
-            HandshakeLocalParameters: [List![
-                Ref<FirstLocalConnectionId>,
-                Ref<InitialDestinationConnectionIds>,
-                Mut<LocalTransportParameters<V1>>,
-            ]];
-            HandshakePeerIds: [List![
-                Ref<PeerHandshakeConnectionId>, Ref<InitialDestinationConnectionIds>,
-            ]];
             HandshakePeerParameters: [List![
                 Mut<PeerTransportParameters<TransportParameterSlots<Protocol>>>,
                 Mut<RecoveryPeerLimits>,
@@ -29,28 +31,32 @@ macro_rules! __v1_bind_handshake_inputs {
                 Ref<PacketProtectionBackend<Crypto>>, Mut<HandshakeKeys<Crypto>>,
                 Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>, Clock<ClockOf<Composition>>,
             ]];
-            InstallEarlyKeys: [List![
-                Ref<PacketProtectionBackend<Crypto>>, Mut<OwnZeroRttKeysOf<Choices>>,
-                Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>, Clock<ClockOf<Composition>>,
-            ]];
-            InstallApplicationKeys: [List![
-                Ref<PacketProtectionBackend<Crypto>>, Mut<OneRttKeys<Crypto, InstantOf<Choices>>>,
-                Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>, Clock<ClockOf<Composition>>,
-            ]];
-            CompleteClientKeys: [List![
-                Ref<PacketProtectionBackend<Crypto>>,
-                Mut<OneRttKeys<Crypto, InstantOf<Choices>>>, Mut<OwnZeroRttKeysOf<Choices>>,
-            ]];
-            HandshakeHandle: [Mut<ConnectionHandleStateOf<Choices, Protocol>>];
-            HandshakeCompletion: [List![
-                Mut<ConnectionExporter<ExporterOf<Choices>>>, Mut<ConnectionHandleStateOf<Choices, Protocol>>,
-            ]];
+            HandshakeKeyInputs: [SequentialNeeds<List![
+                List![
+                    Ref<PacketProtectionBackend<Crypto>>, Mut<OwnZeroRttKeysOf<Choices>>,
+                    Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>, Clock<ClockOf<Composition>>,
+                ],
+                List![
+                    Ref<PacketProtectionBackend<Crypto>>, Mut<OneRttKeys<Crypto, InstantOf<Choices>>>,
+                    Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>, Clock<ClockOf<Composition>>,
+                ],
+                List![
+                    Ref<PacketProtectionBackend<Crypto>>,
+                    Mut<OneRttKeys<Crypto, InstantOf<Choices>>>, Mut<OwnZeroRttKeysOf<Choices>>,
+                ],
+            ]>];
+            HandshakeCompletionInputs: [SequentialNeeds<List![
+                Mut<ConnectionHandleStateOf<Choices, Protocol>>,
+                List![
+                    Mut<ConnectionExporter<ExporterOf<Choices>>>, Mut<ConnectionHandleStateOf<Choices, Protocol>>,
+                ],
+                Under<HandshakeConfirmation, List![
+                    Ref<LinkPathRole<InstantOf<Choices>>>, OwnKey<LinkIdOf<Choices>>,
+                ]>,
+            ]>];
             HandshakeConfirmationState: [Mut<HandshakeConfirmation>];
             HandshakeSideState: [Mut<<SideChoice as Side>::Own>];
             HandshakeNewTokens: [Mut<<SideChoice as StateSide>::NewTokens>];
-            HandshakeActivePeer: [Under<HandshakeConfirmation, List![
-                Ref<LinkPathRole<InstantOf<Choices>>>, OwnKey<LinkIdOf<Choices>>,
-            ]>];
             RefreshKeyRetirement: [List![
                 Mut<OneRttKeys<Crypto, InstantOf<Choices>>>, Ref<RecoveryThresholds>,
                 Ref<IdleTimeout<InstantOf<Choices>>>,
@@ -85,7 +91,7 @@ macro_rules! __v1_bind_handshake_inputs {
             use ::nitori_driver::{
                 call::{BindLoan, ClockOf, ContextOf, RootMut},
                 driver::ScopedOperation,
-                need::{Clock, Mut, OwnKey, Ref, Requests, Under, View, WakerOf},
+                need::{Clock, Mut, OwnKey, Ref, Requests, SequentialNeeds, Under, View, WakerOf},
                 nitori_hetero::List,
                 request::NodeRequest,
                 structure::KeyAddress,

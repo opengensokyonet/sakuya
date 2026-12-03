@@ -69,7 +69,7 @@ where
 {
     loop {
         let NextOwnedInput::Packet(packet) =
-            receive_next_owned::<W, ClientChoices, ProtocolParts, views::ReceiveBatch>(host).await
+            receive_next_owned::<W, ClientChoices, ProtocolParts>(host).await
         else {
             panic!("the fixture only provides held Initial packets");
         };

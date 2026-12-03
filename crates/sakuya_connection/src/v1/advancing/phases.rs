@@ -219,9 +219,9 @@ macro_rules! __v1_bind_handshake_phases {
 
         impl $crate::v1::advancing::phases::HandshakeInputs<$choices, $parts> for HandshakeRootLoan<'_> {
             $crate::__v1_bind_handshake_phases! { @direct
-                with_crypto_input => HandshakeCryptoInput: &mut $crate::v1::crypto::CryptoReceiver<$crate::v1::CryptoReceiveBufferOf<$choices>>,
-                with_crypto_output => HandshakeCryptoOutput: &mut $crate::v1::crypto::send::CryptoSender<$crate::v1::CryptoSendBufferOf<$choices>>,
-                with_handle => HandshakeHandle: &mut $crate::v1::application_handles::connection::ConnectionHandleStateOf<$choices, $parts>,
+                with_crypto_input => HandshakeExchangeInputs[]: &mut $crate::v1::crypto::CryptoReceiver<$crate::v1::CryptoReceiveBufferOf<$choices>>,
+                with_crypto_output => HandshakeExchangeInputs[skip]: &mut $crate::v1::crypto::send::CryptoSender<$crate::v1::CryptoSendBufferOf<$choices>>,
+                with_handle => HandshakeCompletionInputs[]: &mut $crate::v1::application_handles::connection::ConnectionHandleStateOf<$choices, $parts>,
                 with_confirmation => HandshakeConfirmationState: &mut $crate::v1::confirmation::HandshakeConfirmation,
                 with_side_state => HandshakeSideState: &mut <<$choices as $crate::v1::common_choices::V1Choices>::Side as $crate::v1::Side>::Own,
                 with_new_tokens => HandshakeNewTokens: &mut <<$choices as $crate::v1::common_choices::V1Choices>::Side as $crate::v1::state_choices::StateSide>::NewTokens,
@@ -229,9 +229,9 @@ macro_rules! __v1_bind_handshake_phases {
                 with_close_record => HandshakeCloseRecord: &mut $crate::v1::close::CloseReasonRecord<$crate::v1::CloseCauseOf<$choices, $parts>>,
             }
             $crate::__v1_bind_handshake_phases! { @fields
-                with_local_parameters => HandshakeLocalParameters:
+                with_local_parameters => HandshakeExchangeInputs[skip skip]:
                     $crate::v1::advancing::phases::LocalParametersFields<'_> => [$crate::v1::advancing::phases::LocalParametersFields] { first, destination, parameters },
-                with_peer_ids => HandshakePeerIds:
+                with_peer_ids => HandshakeExchangeInputs[skip skip skip]:
                     $crate::v1::advancing::phases::PeerIdFields<'_> => [$crate::v1::advancing::phases::PeerIdFields] { chosen, initial },
                 with_peer_parameters => HandshakePeerParameters:
                     $crate::v1::advancing::phases::PeerParametersFields<'_, $parts> => [$crate::v1::advancing::phases::PeerParametersFields] { parameters, limits },
@@ -239,13 +239,13 @@ macro_rules! __v1_bind_handshake_phases {
                     $crate::v1::advancing::phases::HandshakeEventFields<'_, $choices, $parts> => [$crate::v1::advancing::phases::HandshakeEventFields] { events, clock },
                 with_handshake_keys => InstallHandshakeKeys:
                     $crate::v1::advancing::phases::HandshakeKeyFields<'_, $choices, $parts> => [$crate::v1::advancing::phases::HandshakeKeyFields] { backend, keys, events, clock },
-                with_early_keys => InstallEarlyKeys:
+                with_early_keys => HandshakeKeyInputs[]:
                     $crate::v1::advancing::phases::EarlyKeyFields<'_, $choices, $parts> => [$crate::v1::advancing::phases::EarlyKeyFields] { backend, keys, events, clock },
-                with_application_keys => InstallApplicationKeys:
+                with_application_keys => HandshakeKeyInputs[skip]:
                     $crate::v1::advancing::phases::ApplicationKeyFields<'_, $choices, $parts> => [$crate::v1::advancing::phases::ApplicationKeyFields] { backend, keys, events, clock },
-                with_client_keys => CompleteClientKeys:
+                with_client_keys => HandshakeKeyInputs[skip skip]:
                     $crate::v1::advancing::phases::ClientKeyFields<'_, $choices> => [$crate::v1::advancing::phases::ClientKeyFields] { backend, keys, early },
-                with_completion => HandshakeCompletion:
+                with_completion => HandshakeCompletionInputs[skip]:
                     $crate::v1::advancing::phases::HandshakeCompletionFields<'_, $choices, $parts> => [$crate::v1::advancing::phases::HandshakeCompletionFields] { exporter, handle },
             }
             $crate::__v1_bind_handshake_phases! { @reactions
@@ -264,11 +264,11 @@ macro_rules! __v1_bind_handshake_phases {
             }
 
             fn active_peer(&mut self) -> Option<$crate::v1::connection_ids::PeerOf<$choices>> {
-                self.lend::<HandshakeActivePeer, _>(|paths| {
+                self.lend::<HandshakeCompletionInputs, _>(|steps| steps.skip().skip().next(|paths| {
                     paths.iter().find_map(|(_, ::nitori_driver::nitori_hetero::list_pat![role, link])| {
                         (**role == $crate::role::LinkPathRole::Active).then(|| link.peer.clone())
                     })
-                })
+                }).0)
             }
         }
 
@@ -290,18 +290,24 @@ macro_rules! __v1_bind_handshake_phases {
 
         $($crate::__v1_bind_handshake_phases!(@server $server; $q, $parts);)?
     };
-    (@direct $($method:ident => $plan:ident : $view:ty),+ $(,)?) => {$(
+    (@direct $($method:ident => $plan:ident $([$($skip:ident)*])? : $view:ty),+ $(,)?) => {$(
         fn $method<R>(&mut self, f: impl FnOnce($view) -> R) -> R {
-            self.lend::<$plan, _>(f)
+            $crate::__v1_bind_handshake_phases!(@lend self, $plan $([$($skip)*])?; f)
         }
     )+};
-    (@fields $($method:ident => $plan:ident : $view:ty => [$($constructor:tt)+] { $($field:ident),+ }),+ $(,)?) => {$(
+    (@fields $($method:ident => $plan:ident $([$($skip:ident)*])? : $view:ty => [$($constructor:tt)+] { $($field:ident),+ }),+ $(,)?) => {$(
         fn $method<R>(&mut self, f: impl FnOnce($view) -> R) -> R {
-            self.lend::<$plan, _>(|::nitori_driver::nitori_hetero::list_pat![$($field),+]| {
+            $crate::__v1_bind_handshake_phases!(@lend self, $plan $([$($skip)*])?; |::nitori_driver::nitori_hetero::list_pat![$($field),+]| {
                 f($($constructor)+ { $($field),+ })
             })
         }
     )+};
+    (@lend $loan:ident, $plan:ident [$($skip:ident)*]; $consume:expr) => {
+        $loan.lend::<$plan, _>(|steps| steps$(.$skip())*.next($consume).0)
+    };
+    (@lend $loan:ident, $plan:ident; $consume:expr) => {
+        $loan.lend::<$plan, _>($consume)
+    };
     (@reactions $($method:ident => $plan:ty),+ $(,)?) => {$(
         fn $method(&mut self) {
             self.lend::<$plan, _>(|mut firing| firing.fire(()))

@@ -101,7 +101,6 @@ macro_rules! native_datagram_composition {
                         => queues: datagram_queues: datagram::driver::DriverDatagramQueues<datagram::DatagramQueuesOf<$choices, $parts>>]),
                 [sakuya_connection::__v1_accept_datagram_fields]($driver, $choices, $parts, BorrowAcceptDatagrams),
                 [sakuya_connection::__v1_close_copy_fields]($driver, $choices, $parts, BorrowCloseCopies),
-                [sakuya_connection::__v1_handover_fields]($driver, $choices, $parts, ReadHandoverRetry, ReadHandoverLink, ReadHandoverKeys, ReadHandoverClock, MarkDatagramAccepted),
                 [sakuya_connection::__v1_early_data_reactions]($driver, $choices, $parts),
                 [sakuya_connection::__v1_recovery_feedback_reactions]($choices, $parts, $driver),
                 [sakuya_connection::__v1_recovery_loss_phases]($choices, $parts, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),

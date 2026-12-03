@@ -291,7 +291,6 @@ driver::__migration_composition!(
         [sakuya_connection::__v1_plan_and_fill_fields](MigrationChoices, MigrationClient, Parts, BorrowPlanAndFill),
         [sakuya_connection::__v1_accept_datagram_fields](MigrationChoices, MigrationClient, Parts, BorrowAcceptDatagrams),
         [sakuya_connection::__v1_close_copy_fields](MigrationChoices, MigrationClient, Parts, BorrowCloseCopies),
-        [sakuya_connection::__v1_handover_fields](MigrationChoices, MigrationClient, Parts, ReadHandoverRetry, ReadHandoverLink, ReadHandoverKeys, ReadHandoverClock, MarkDatagramAccepted),
         [sakuya_connection::__v1_early_data_reactions](MigrationChoices, MigrationClient, Parts),
         [sakuya_connection::__v1_recovery_feedback_reactions](MigrationClient, Parts, MigrationChoices),
         [sakuya_connection::__v1_recovery_loss_phases](MigrationClient, Parts, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),

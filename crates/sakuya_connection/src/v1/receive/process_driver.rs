@@ -200,16 +200,18 @@ macro_rules! __v1_bind_receive_packet {
                 Ref<PathReceiveJournals<InstantOf<Choices>>>, Ref<KeyPhaseNumbers>,
                 Ref<PeerHandshakeConnectionId>, Mut<AeadUsage>,
             ]];
-            ReadIncomingPacketJournal on Path: [Ref<PathReceiveJournals<InstantOf<Choices>>>];
+            ReceiveJournalInputs on Path: [SequentialNeeds<List![
+                Ref<PathReceiveJournals<InstantOf<Choices>>>,
+                Mut<KeyPhaseNumbers>,
+                List![
+                    Mut<PathReceiveJournals<InstantOf<Choices>>>, Ref<AckRangeLimit>, Mut<PathAckObligationsOf<Choices>>,
+                    Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
+                    WakerOf<PathAckObligationsOf<Choices>>,
+                ],
+            ]>];
             BorrowIncomingPeerId on Path: [List![Mut<PeerHandshakeConnectionId>, Mut<ConnectionIdsOf<Choices>>]];
-            BorrowPacketKeyPhases on Path: [Mut<KeyPhaseNumbers>];
             BorrowReceiveGeneration on Path: [List![Mut<OneRttKeys<Crypto, InstantOf<Choices>>>, Ref<RecoveryPeerLimits>]];
             BorrowReceiveGenerationEvents on Path: [List![Mut<AeadUsage>, Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>]];
-            RecordIncomingPacket on Path: [List![
-                Mut<PathReceiveJournals<InstantOf<Choices>>>, Ref<AckRangeLimit>, Mut<PathAckObligationsOf<Choices>>,
-                Mut<nitori_driver_timer::TimerTable<nitori_driver::call::ClockOf<Q>, nitori_driver::call::PriorityOf<Q>>>,
-                WakerOf<PathAckObligationsOf<Choices>>,
-            ]];
             DiscardReceivedInitial on Path: [List![
                 Mut<InitialKeys<Crypto>>, Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
                 Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
@@ -222,7 +224,7 @@ macro_rules! __v1_bind_receive_packet {
                 &mut self,
                 run: impl FnOnce(&mut $crate::v1::key_phase::KeyPhaseNumbers) -> R,
             ) -> R {
-                self.key_phases(run)
+                self.lend::<ReceiveJournalInputs, _>(|steps| steps.skip().next(run).0)
             }
 
             fn promote_receive_key<R>(
@@ -287,7 +289,9 @@ macro_rules! __v1_bind_receive_packet {
                 &mut self,
                 packet: &$crate::v1::receive::OpenedPacket<<$choices as $crate::clock::ConnectionChoices>::Link>,
             ) -> Result<::sakuya_recovery_v1::receive_journals::Admission, $crate::v1::receive::DropReason> {
-                self.read_journal(|journal| $crate::v1::receive::record_driver::admit_packet(journal, packet))
+                self.lend::<ReceiveJournalInputs, _>(|steps| {
+                    steps.next(|journal| $crate::v1::receive::record_driver::admit_packet(journal, packet)).0
+                })
             }
 
             fn start_zero_rtt_retirement(&mut self) {
@@ -362,10 +366,12 @@ macro_rules! __v1_bind_receive_packet {
                 facts: &$crate::dispatch::PacketFacts,
             ) -> $crate::v1::receive::record_driver::RecordedPacket {
                 use ::nitori_driver::nitori_hetero::{list, list_pat};
-                self.record_packet(|list_pat![journals, max_ranges, acks, timers, waker]| {
-                    $crate::v1::receive::record_driver::record_packet::<$choices, ::nitori_driver::need::EmptyPos>(
-                        list![journals, max_ranges, acks, list![timers, waker]], packet, admission, facts,
-                    )
+                self.lend::<ReceiveJournalInputs, _>(|steps| {
+                    steps.skip().skip().next(|list_pat![journals, max_ranges, acks, timers, waker]| {
+                        $crate::v1::receive::record_driver::record_packet::<
+                            $choices, ::nitori_driver::need::EmptyPos,
+                        >(list![journals, max_ranges, acks, list![timers, waker]], packet, admission, facts)
+                    }).0
                 })
             }
 
@@ -375,7 +381,9 @@ macro_rules! __v1_bind_receive_packet {
             }
 
             fn packet_processed(&mut self, at: $crate::clock::InstantOf<$choices>) {
-                self.borrow_idle(|idle| idle.packet_processed(at));
+                self.lend::<ReceiveObservationInputs, _>(|steps| {
+                    steps.skip().skip().skip().next(|idle| idle.packet_processed(at));
+                });
             }
 
             fn idle_deadline_changed(&mut self, _over: &$crate::clock::LinkIdOf<$choices>) {

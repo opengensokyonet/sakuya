@@ -71,7 +71,6 @@ macro_rules! native_reset_composition {
                 [sakuya_connection::__v1_plan_and_fill_fields](DriverChoices, $choices, $parts, BorrowPlanAndFill),
                 [sakuya_connection::__v1_accept_datagram_fields](DriverChoices, $choices, $parts, BorrowAcceptDatagrams),
                 [sakuya_connection::__v1_close_copy_fields](DriverChoices, $choices, $parts, BorrowCloseCopies),
-                [sakuya_connection::__v1_handover_fields](DriverChoices, $choices, $parts, ReadHandoverRetry, ReadHandoverLink, ReadHandoverKeys, ReadHandoverClock, MarkDatagramAccepted),
                 [sakuya_connection::__v1_early_data_reactions](DriverChoices, $choices, $parts),
                 [sakuya_connection::__v1_recovery_feedback_reactions]($choices, $parts, DriverChoices),
                 [sakuya_connection::__v1_recovery_loss_phases]($choices, $parts, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),

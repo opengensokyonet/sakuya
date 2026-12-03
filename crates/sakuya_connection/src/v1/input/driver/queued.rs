@@ -6,10 +6,7 @@ use core::{
 };
 
 use nitori_call::{LentAccess, call};
-use nitori_driver::{
-    call::{CallFamily, CallKind, Composition, LoanHost, LoanNeeds},
-    driver::{ScopedNeed, ScopedOperation},
-};
+use nitori_driver::call::{CallFamily, CallView, Composition, LoanHost, LoanNeeds};
 use sakuya_datagram_routing_v1::claim::{
     candidate::{DatagramClaimAccess, DatagramClaimAttempt, DatagramClaimOutcome},
     delivery::DatagramDelivery,
@@ -112,22 +109,19 @@ pub fn check_queued_validation<T: Choices>(queue: &mut PathInput<T>, waker: &Wak
 /// Take the next owned input at receive priority, claiming a competing
 /// datagram only when its route and current packet protection allow it.
 #[call]
-pub async fn receive_next_owned<W, T, P, Plan>(
+pub async fn receive_next_owned<W, T, P>(
     host: &mut impl LentAccess<Family = W>,
 ) -> NextOwnedInput<T::Link>
 where
     W: CallFamily<K = LogicalPath<T, P>>,
     <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>,
-    <W as CallFamily>::C: CallKind<
-            <W as CallFamily>::Q,
-            <W as CallFamily>::K,
-            Needs = ScopedNeed<<W as CallFamily>::Q, LogicalPath<T, P>, Plan>,
-        >,
-    Plan: for<'a> ScopedOperation<
-            <W as CallFamily>::Q,
-            LogicalPath<T, P>,
-            View<'a>: ReceiveQueuePhases<T>,
-        > + 'static,
+    for<'a> CallView<
+        'a,
+        <W as CallFamily>::Q,
+        <W as CallFamily>::K,
+        <W as CallFamily>::C,
+        <W as CallFamily>::KP,
+    >: ReceiveQueuePhases<T>,
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
     <T::Link as Link>::Payload: AsRef<[u8]>,
@@ -260,31 +254,63 @@ macro_rules! __v1_receive_close_phase {
 macro_rules! __v1_bind_receive_queue {
     ($loan:ty, $q:ty, $choices:ty, $parts:ty) => {
         $crate::__v1_bind_path_inputs! { $q, $choices, $parts;
-            ReadReceiveReset on Path: [Ref<PathResetSignal>];
-            HasReceiveResetPaths on Path: [Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<Choices>>>>];
-            BorrowReceiveQueue on Path: [Mut<LogicalPathInput<Transport, Receiver>>];
-            PollReceiveQueue on Path: [List![
-                Mut<LogicalPathInput<Transport, Receiver>>, Ref<InitialKeys<Crypto>>, Ref<HandshakeKeys<Crypto>>,
-                Ref<OneRttKeys<Crypto, InstantOf<Choices>>>, Ref<OwnZeroRttKeysOf<Choices>>,
-                Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
-            ]];
-            JudgeReceiveQueueCandidate on Path: [List![
-                Ref<PeerHandshakeConnectionId>, Ref<OneRttKeys<Crypto, InstantOf<Choices>>>,
-                Ref<KeyPhaseNumbers>, Ref<PathReceiveJournals<InstantOf<Choices>>>,
-            ]];
+            ReceiveResetInputs on Path: [SequentialNeeds<List![
+                Ref<PathResetSignal>,
+                Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<Choices>>>>,
+            ]>];
+            ReceiveQueueInputs on Path: [SequentialNeeds<List![
+                Mut<LogicalPathInput<Transport, Receiver>>,
+                List![
+                    Mut<LogicalPathInput<Transport, Receiver>>, Ref<InitialKeys<Crypto>>, Ref<HandshakeKeys<Crypto>>,
+                    Ref<OneRttKeys<Crypto, InstantOf<Choices>>>, Ref<OwnZeroRttKeysOf<Choices>>,
+                    Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
+                ],
+                List![
+                    Ref<PeerHandshakeConnectionId>, Ref<OneRttKeys<Crypto, InstantOf<Choices>>>,
+                    Ref<KeyPhaseNumbers>, Ref<PathReceiveJournals<InstantOf<Choices>>>,
+                ],
+            ]>];
             ReadReceiveLinkRole on Path: [Under<KeyPhaseNumbers, Ref<LinkPathRole<InstantOf<Choices>>>>];
-            ReadReceiveClosed on Path: [Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>];
-            BorrowReceiveEvents on Path: [Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>];
+            ReceiveObservationInputs on Path: [SequentialNeeds<List![
+                Ref<CloseReasonRecord<CloseCauseOf<Choices, Protocol>>>,
+                Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
+                Clock<ClockOf<Q>>,
+                Mut<IdleTimeout<InstantOf<Choices>>>,
+            ]>];
             ReadReceivePathKey on Path: [OwnKey<PathKey<Protocol>>];
-            ReadReceiveClock on Path: [Clock<ClockOf<Q>>];
-            BorrowReceiveIdle on Path: [Mut<IdleTimeout<InstantOf<Choices>>>];
         }
+        impl $loan {
+            fn queue<R>(
+                &mut self,
+                run: impl FnOnce(&mut $crate::v1::input::driver::PathInput<$choices>) -> R,
+            ) -> R {
+                self.lend::<ReceiveQueueInputs, _>(|steps| steps.next(run).0)
+            }
+
+            fn close_written<R>(
+                &mut self,
+                run: impl FnOnce(&$crate::v1::close::CloseReasonRecord<$crate::v1::CloseCauseOf<$choices, $parts>>) -> R,
+            ) -> R {
+                self.lend::<ReceiveObservationInputs, _>(|steps| steps.next(run).0)
+            }
+
+            fn events<R>(
+                &mut self,
+                run: impl FnOnce(&mut $crate::v1::events::ConnectionEventSink<$crate::v1::EventsOf<$choices, $parts>>) -> R,
+            ) -> R {
+                self.lend::<ReceiveObservationInputs, _>(|steps| steps.skip().next(run).0)
+            }
+        }
+
         impl $crate::v1::input::driver::ReceiveQueuePhases<$choices> for $loan {
             fn reset_received(&mut self, waker: &::core::task::Waker) -> bool {
-                self.reset_signal(|signal| {
-                    $crate::v1::input::driver::ResetSignal { signal }.received(waker)
-                }) && self.reset_has_paths(|links| {
-                    links.iter().any(|(_, role)| !matches!(**role, $crate::role::LinkPathRole::Draining(_)))
+                self.lend::<ReceiveResetInputs, _>(|steps| {
+                    let (received, steps) = steps.next(|signal| {
+                        $crate::v1::input::driver::ResetSignal { signal }.received(waker)
+                    });
+                    received && steps.next(|links| {
+                        links.iter().any(|(_, role)| !matches!(**role, $crate::role::LinkPathRole::Draining(_)))
+                    }).0
                 })
             }
 
@@ -308,9 +334,11 @@ macro_rules! __v1_bind_receive_queue {
                     <$choices as $crate::v1::MakerChoices>::Receiver,
                 >,
             > {
-                self.poll_queue(|queue| $crate::v1::input::driver::poll_path_input::<
-                    $choices, $parts, ::nitori_driver::need::EmptyPos,
-                >(queue, cx))
+                self.lend::<ReceiveQueueInputs, _>(|steps| steps.skip().next(|queue| {
+                    $crate::v1::input::driver::poll_path_input::<
+                        $choices, $parts, ::nitori_driver::need::EmptyPos,
+                    >(queue, cx)
+                }).0)
             }
 
             fn judge<'a>(
@@ -324,9 +352,11 @@ macro_rules! __v1_bind_receive_queue {
             ) -> ::sakuya_datagram_routing_v1::claim::candidate::DatagramClaimOutcome<'a, (), (),
                 $crate::v1::input::driver::ReceiveDatagram<$choices>,
             > {
-                self.judge_candidate(|inputs| $crate::v1::input::driver::judge_candidate::<
-                    $choices, ::nitori_driver::need::EmptyPos,
-                >(inputs, access, route))
+                self.lend::<ReceiveQueueInputs, _>(|steps| steps.skip().skip().next(|inputs| {
+                    $crate::v1::input::driver::judge_candidate::<
+                        $choices, ::nitori_driver::need::EmptyPos,
+                    >(inputs, access, route)
+                }).0)
             }
 
             fn hold_candidate(&mut self, candidate: $crate::v1::input::driver::ReceiveCandidate<$choices>) {

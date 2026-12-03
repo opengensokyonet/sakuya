@@ -134,7 +134,6 @@ macro_rules! native_composition {
                     [sakuya_connection::__v1_plan_and_fill_fields]($driver, $choices, $protocol, BorrowPlanAndFill),
                     [sakuya_connection::__v1_accept_datagram_fields]($driver, $choices, $protocol, BorrowAcceptDatagrams),
                     [sakuya_connection::__v1_close_copy_fields]($driver, $choices, $protocol, BorrowCloseCopies),
-                    [sakuya_connection::__v1_handover_fields]($driver, $choices, $protocol, ReadHandoverRetry, ReadHandoverLink, ReadHandoverKeys, ReadHandoverClock, MarkDatagramAccepted),
                     [sakuya_connection::__v1_early_data_reactions]($driver, $choices, $protocol),
                     [sakuya_connection::__v1_recovery_feedback_reactions]($choices, $protocol, $driver),
                     [sakuya_connection::__v1_recovery_loss_phases]($choices, $protocol, loss_time [FireLossTimeChanged], probe_timeout [FireProbeTimeoutInputsChanged], probe [FireProbeRequested], timed_losses [FireTimedPacketsLost], congestion_deadline [FireCongestionDeadlineChanged], congestion_changed [FireCongestionChanged], pmtu_deadline [FirePmtuDeadlineChanged], pmtu_concluded [FirePmtuConcluded]),

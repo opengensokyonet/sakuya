@@ -123,10 +123,7 @@ where
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
     loop {
-        let (mut datagram, at, mut next) = match host
-            .receive_next_owned::<<W::Q as ReceivePathPlans<T, P, D>>::Plan>()
-            .await
-        {
+        let (mut datagram, at, mut next) = match host.receive_next_owned().await {
             NextOwnedInput::Validation => {
                 let (at, next) = host.with(|mut driver| {
                     let phases = driver.needs();
@@ -558,31 +555,20 @@ macro_rules! __v1_bind_receive_path {
     ) => {
         // Packets can skip phases, and successive frames can borrow the same fields again.
         $crate::__v1_bind_receive_path! { @batch $q, $choices, $parts; $plan, $loan;
-            reset_signal => [ReadReceiveReset],
-            reset_has_paths => [HasReceiveResetPaths],
-            queue => [BorrowReceiveQueue],
-            poll_queue => [PollReceiveQueue],
-            judge_candidate => [JudgeReceiveQueueCandidate],
+            groups [ReceiveResetInputs, ReceiveQueueInputs, ReceiveObservationInputs, ReceiveJournalInputs];
             closing => [ReceiveClosing],
-            close_written => [ReadReceiveClosed],
-            events => [BorrowReceiveEvents],
-            clock_read => [ReadReceiveClock],
             link_role_read => [ReadReceiveLinkRole],
             path_key_read => [ReadReceivePathKey],
             open_packet => [BorrowIncomingPacketOpening],
-            read_journal => [ReadIncomingPacketJournal],
             retire_early => [BeginReceiveEarlyRetirement],
             learn_peer => [BorrowIncomingPeerId],
             destinations_changed => [FireDestinationConnectionIdsChanged],
             check_address => [CheckReceiveAddress],
-            key_phases => [BorrowPacketKeyPhases],
             receive_generation => [BorrowReceiveGeneration],
             generation_changed => [NotifyReceiveGeneration],
             generation_events => [BorrowReceiveGenerationEvents],
             frames => [$frames],
-            record_packet => [RecordIncomingPacket],
             ack_changed => [FireAckPendingChanged],
-            borrow_idle => [BorrowReceiveIdle],
             idle_changed => [NotifyReceiveIdle],
             discard_initial => [DiscardReceivedInitial],
             initial_discarded => [NotifyReceiveInitialDiscarded],
@@ -614,7 +600,7 @@ macro_rules! __v1_bind_receive_path {
 
         impl $crate::v1::input::driver::ReceivePathPhases<$choices, $parts> for $loan<'_> {
             fn receive_now(&mut self) -> $crate::clock::InstantOf<$choices> {
-                self.clock_read(|clock| clock.now())
+                self.lend::<ReceiveObservationInputs, _>(|steps| steps.skip().skip().next(|clock| clock.now()).0)
             }
 
             fn receive_queue<R>(
@@ -690,11 +676,25 @@ macro_rules! __v1_bind_receive_path {
         }
     };
     (@batch $q:ty, $choices:ty, $parts:ty; $plan:ident, $loan:ident;
+        groups [$($group:ty),+];
         $($name:ident => [$phase:ty]),+ $(,)?
     ) => {
         $crate::__v1_bind_frame_dispatch!(@scope $q, $choices, $parts; [] $plan, $loan);
 
         impl $loan<'_> {
+            fn lend<Phase, R>(
+                &mut self,
+                run: impl for<'a> FnOnce(Phase::View<'a>) -> R,
+            ) -> R
+            where
+                Phase: ::nitori_driver::driver::ScopedOperation<$q, $crate::kind::LogicalPath<$choices, $parts>>,
+            {
+                use ::nitori_driver::driver::expect_live_plan;
+                type Path = $crate::kind::LogicalPath<$choices, $parts>;
+                let result = Phase::lend(self.root.reborrow(), &self.path, self.context, run);
+                expect_live_plan::<Path, Phase, _>(result, "receive batch")
+            }
+
             $(
                 #[doc = concat!("Runs the `", stringify!($name), "` phase with a short loan.")]
                 pub fn $name<R>(
@@ -703,12 +703,7 @@ macro_rules! __v1_bind_receive_path {
                         $q, $crate::kind::LogicalPath<$choices, $parts>,
                     >>::View<'a>) -> R,
                 ) -> R {
-                    use ::nitori_driver::driver::{ScopedOperation, expect_live_plan};
-                    type Path = $crate::kind::LogicalPath<$choices, $parts>;
-                    let result = <$phase as ScopedOperation<$q, Path>>::lend(
-                        self.root.reborrow(), &self.path, self.context, run,
-                    );
-                    expect_live_plan::<Path, $phase, _>(result, "receive batch")
+                    self.lend::<$phase, _>(run)
                 }
             )+
         }
@@ -720,6 +715,10 @@ macro_rules! __v1_bind_receive_path {
                 use ::nitori_driver::driver::PlanDepth;
                 type Path = $crate::kind::LogicalPath<$choices, $parts>;
                 let deepest = 0;
+                $(
+                    let depth = <$group as PlanDepth<$q, Path>>::DEPTH;
+                    let deepest = if depth > deepest { depth } else { deepest };
+                )+
                 $(
                     let depth = <$phase as PlanDepth<$q, Path>>::DEPTH;
                     let deepest = if depth > deepest { depth } else { deepest };
