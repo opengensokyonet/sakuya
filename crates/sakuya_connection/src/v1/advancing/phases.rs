@@ -4,6 +4,7 @@ use nitori_driver::{
     need::{LentClock, RequestBox},
     request::NodeRequest,
 };
+use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire_v1::{
     parameters::ParametersOf,
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},
@@ -157,7 +158,11 @@ where
     fn notify_confirmed(&mut self);
     fn notify_handshake_done(&mut self);
     fn notify_new_token(&mut self);
-    fn notify_close_written(&mut self);
+    /// Write `reason` as the first reason the connection closes for and,
+    /// when it is the first, close the connection as for any reason of this
+    /// endpoint: notify the reactions and begin the closing period. A
+    /// record written already stays as it is.
+    fn close(&mut self, reason: CloseReason<CloseCauseOf<T, P>>);
 }
 
 /// The joined parameters and whether any part published its values for the first time.

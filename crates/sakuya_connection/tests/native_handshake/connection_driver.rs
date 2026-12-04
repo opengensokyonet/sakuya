@@ -189,10 +189,6 @@ fn an_application_close_is_applied_before_what_was_received() {
 /// period with its close packet sealed and sent, and its driver ends once the period is
 /// over.
 #[test]
-#[ignore = "a handshake failure never begins closing: the link path stays Active, no close \
-            packet is sealed, and the connection sends no CONNECTION_CLOSE \
-            (advancing/client_driver.rs and server_driver.rs write the record and notify, \
-            but do not call begin_closing)"]
 fn a_failed_handshake_closes_sends_the_close_and_ends_after_the_closing_period() {
     type ClientCause = v1::CloseCauseOf<ClientChoices, Parts>;
     with_native_drivers(
@@ -219,12 +215,20 @@ fn a_failed_handshake_closes_sends_the_close_and_ends_after_the_closing_period()
                         if matches!(&*cause, LocalCloseCause::Handshake(error) if error.alert().is_some())
                 )
             };
+            // The client's datagrams are kept from the poll it closes in: the close
+            // packet goes out in that poll.
+            let mut sent_when_closed = Vec::new();
             for tick in 0..=100 {
                 advance_to(ms(tick));
                 poll_and_deliver(server_outer, server, client_routing, client_link);
-                poll_and_deliver(client_outer, client, server_routing, server_link);
+                assert!(client_outer.poll(client).is_pending());
+                let sent = common::take_sent();
                 if client_closed() {
+                    sent_when_closed = sent;
                     break;
+                }
+                for (_, datagram) in sent {
+                    server_routing.deliver(datagram, server_link);
                 }
             }
             assert!(client_closed(), "{:?}", events::recorded(Role::Client));
@@ -258,32 +262,28 @@ fn a_failed_handshake_closes_sends_the_close_and_ends_after_the_closing_period()
                         client_link.clone()
                     ),
                 );
-            let mut sealed = None;
-            let mut close_sent = false;
-            for step in 1..=20 {
-                advance_to(common::now() + ms(step));
-                assert!(client_outer.poll(client).is_pending(), "the closing period");
-                sealed = client
-                    .operate(&link_path, |view| {
-                        ViewField::<ClosePacket>::into_field(view)
-                            .sealed()
-                            .map(|sealed| sealed.datagram().clone())
-                    })
-                    .unwrap()
-                    .expect("the closing link path exists");
-                let sent = common::take_sent();
-                close_sent |= sealed
-                    .as_ref()
-                    .is_some_and(|sealed| sent.iter().any(|(_, datagram)| datagram == sealed));
-                for (_, datagram) in sent {
-                    server_routing.deliver(datagram, server_link);
-                }
-                if close_sent {
-                    break;
-                }
+            let (closing, sealed) = client
+                .operate(&link_path, |view| {
+                    let list_pat![role, close] =
+                        view.into_fields::<List![LinkPathRole<std::time::Duration>, ClosePacket]>();
+                    (
+                        matches!(role, LinkPathRole::Closing(_)),
+                        close.sealed().map(|sealed| sealed.datagram().clone()),
+                    )
+                })
+                .unwrap()
+                .expect("the closing link path exists");
+            assert!(closing, "the link path is closing");
+            let sealed = sealed.expect("no close packet was sealed");
+            assert!(
+                sent_when_closed
+                    .iter()
+                    .any(|(_, datagram)| *datagram == sealed),
+                "the sealed close packet was not sent"
+            );
+            for (_, datagram) in sent_when_closed {
+                server_routing.deliver(datagram, server_link);
             }
-            assert!(sealed.is_some(), "no close packet was sealed");
-            assert!(close_sent, "the sealed close packet was not sent");
 
             // The server takes it as the peer's close.
             assert!(server_outer.poll(server).is_pending());

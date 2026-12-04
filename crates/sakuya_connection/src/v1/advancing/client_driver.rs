@@ -248,9 +248,7 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Iu, Ia, Check>(
     host.with(|mut driver| {
         let phases = driver.needs();
         let reason = CloseReason::Local(Arc::new(LocalCloseCause::Handshake(error)));
-        if phases.with_close_record(|record| record.record(reason).is_some()) {
-            phases.notify_close_written();
-        }
+        phases.close(reason);
     });
 }
 

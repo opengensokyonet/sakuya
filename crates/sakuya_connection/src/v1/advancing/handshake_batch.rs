@@ -11,6 +11,7 @@ use nitori_driver::{
     nitori_hetero::{List, list_pat},
     request::NodeRequest,
 };
+use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire_v1::{
     parameters::ParametersOf,
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},
@@ -26,13 +27,15 @@ use crate::{
     v1::{
         Choices, CloseCauseOf, EventsOf, Part, Side,
         application_handles::connection::{ConnectionHandleStateOf, ExporterOf},
-        close::CloseReasonRecord,
+        close::{
+            CloseReasonRecord,
+            roles_driver::{CloseConnection, CloseDisposition},
+        },
         common_choices::V1Choices,
         component_events::{
-            CloseReasonWritten, CryptoOutputChanged, HandshakeConfirmed,
-            HandshakeDonePendingChanged, KeysDiscarded, KeysInstalled,
-            LocalTransportParametersSent, NewTokenPendingChanged, PeerTransportParametersKnown,
-            ZeroRttRejected,
+            CryptoOutputChanged, HandshakeConfirmed, HandshakeDonePendingChanged, KeysDiscarded,
+            KeysInstalled, LocalTransportParametersSent, NewTokenPendingChanged,
+            PeerTransportParametersKnown, ZeroRttRejected,
             level::{Handshake, OneRtt, ZeroRtt},
         },
         confirmation::HandshakeConfirmation,
@@ -219,7 +222,7 @@ handshake_branches! {
     confirmed => [Fire<HandshakeConfirmed>];
     handshake_done => [Fire<HandshakeDonePendingChanged>];
     new_token => [Fire<NewTokenPendingChanged>];
-    close_written => [Fire<CloseReasonWritten>];
+    closing => [Cap<CloseConnection<T, P>>];
 }
 
 /// The view of a handshake batch, retaining the generated borrow position.
@@ -393,7 +396,15 @@ where
     fire_method!(notify_confirmed, confirmed);
     fire_method!(notify_handshake_done, handshake_done);
     fire_method!(notify_new_token, new_token);
-    fire_method!(notify_close_written, close_written);
+
+    fn close(&mut self, reason: CloseReason<CloseCauseOf<T, P>>) {
+        self.closing(|mut closing| {
+            if closing.write_reason(reason) {
+                closing.notify_close();
+                closing.begin_closing();
+            }
+        });
+    }
 }
 
 impl<T, P, Q, Own, Early, Tokens, Writers, Resumers, I> ParameterInputs<P>
