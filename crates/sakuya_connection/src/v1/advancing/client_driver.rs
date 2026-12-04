@@ -14,7 +14,7 @@ use kasen_handshake::{
 use nitori_call::{LentAccess, call};
 use nitori_driver::call::{CallFamily, Composition, LoanHost, LoanNeeds};
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire::parts::{Alternative, List, Lookup};
+use sakuya_wire::parts::{Alternative, Lookup};
 use sakuya_wire_v1::{
     role::Role,
     transport_parameters::{
@@ -38,6 +38,7 @@ use crate::{
         application_handles::connection::ClientHandshakeFacts,
         close::LocalCloseCause,
         common_choices::{CommonSide, V1Choices},
+        connection_ids::local_driver::ActiveConnectionIdLimitOffset,
         error::{ConnectionError, V1ConnectionErrorOf},
         events::{EventInitiator, PacketEvents},
         keys::ZeroRttSending,
@@ -306,7 +307,6 @@ pub type RunClientHandshakeIn<T, P, Check> = RunClientHandshake<
     Check,
 >;
 
-type ActiveConnectionIdLimitOffset = List![(), (), (), (), (), (), (), (), (), (), (), (), (), ()];
 /// Version 1's witness for checking the peer's seven 0-RTT limits.
 #[doc(hidden)]
 pub type CheckV1ZeroRtt<P> = ((

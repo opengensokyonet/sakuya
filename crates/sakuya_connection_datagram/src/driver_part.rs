@@ -24,6 +24,7 @@ use sakuya_connection::{
     v1::{
         Choices,
         component_events::PeerTransportParametersKnown,
+        driver_declarations::EndedIntentFeedback,
         parameters::{
             LocalParameterResumers, LocalParameterWriters, LocalTransportParameters,
             LocalTransportParametersArgs, PartResumedParametersPolicy, PartSlots,
@@ -256,6 +257,7 @@ nitori_driver::part! {
                 >,
             >,
             Contribution<FrameFeedback, sakuya_connection_datagram::driver::DatagramFrameFeedback<T, P>>,
+            Contribution<EndedIntentFeedback, sakuya_connection_datagram::driver::ReturnDatagramEndedIntent<T, P>>,
             Contribution<
                 LocalParameterWriters, WritePartParameters<sakuya_connection_datagram::Part>
             >,

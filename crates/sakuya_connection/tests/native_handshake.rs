@@ -27,6 +27,10 @@ mod migration;
 
 #[path = "native_handshake/connection_driver.rs"]
 mod connection_driver;
+#[path = "native_handshake/connection_events.rs"]
+mod connection_events;
+#[path = "native_handshake/connection_ids.rs"]
+mod connection_ids;
 #[path = "native_handshake/handles.rs"]
 mod handles;
 #[path = "native_handshake/idle.rs"]

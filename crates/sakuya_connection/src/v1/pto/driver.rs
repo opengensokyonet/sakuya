@@ -9,7 +9,7 @@ use nitori_driver::{
     call::Composition,
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{At, Clock, EmptyPos, Mut, Pos, Ref, View, WakerOf},
+    need::{At, Clock, EmptyPos, Members, Mut, Pos, Ref, Under, View, WakerOf, Wakes},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
@@ -24,13 +24,14 @@ use crate::{
     clock::InstantOf,
     kind::{self, ConnectionPriority},
     part::DriverPart,
-    role::LinkPathRole,
+    role::{LinkPathRole, LinkPathRoleChanged},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices, DriverConnectionArgs, Part,
         amplification::AntiAmplification,
         confirmation::HandshakeConfirmation,
+        key_phase::KeyPhaseNumbers,
         keys::HandshakeKeys,
         link::{LinkClone, LinkFacts},
         loss_detection::driver::RecoveryLossDetection,
@@ -135,6 +136,7 @@ where
                         LinkClone<<T as ConnectionChoices>::Link>,
                         ::nitori_hetero::List![Ref<AntiAmplification>, Ref<LinkFacts>],
                     >,
+                    Ref<RecoveryPeerLimits>,
                 ],
             ],
             Fire<ProbeTimeoutExpired<InstantOf<T>>>,
@@ -155,7 +157,8 @@ where
                     pn,
                     hs,
                     role,
-                    list_pat![credit, facts]
+                    list_pat![credit, facts],
+                    peer
                 ]
             ]| {
                 let inputs = list![
@@ -170,8 +173,15 @@ where
                     credit,
                     facts
                 ];
-                let armed = timeout.armed?;
                 let list_pat![timers, waker, clock] = timer;
+                if core::mem::take(&mut timeout.path_changed) {
+                    return Some(ProbeRearm {
+                        now: clock.now(),
+                        peer: *peer,
+                        expired: None,
+                    });
+                }
+                let armed = timeout.armed?;
                 if timers.get(&waker).is_some() {
                     // A stale wake for a timer that has already been rearmed.
                     return None;
@@ -218,7 +228,8 @@ where
                     pn,
                     hs,
                     role,
-                    list_pat![credit, facts]
+                    list_pat![credit, facts],
+                    _
                 ]
             ]| {
                 let inputs = list![
@@ -240,6 +251,33 @@ where
     fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
         use nitori_hetero::list_pat;
         steps.next(|list_pat![_, list_pat![table, waker, _], _]| table.clear(&waker));
+    }
+}
+
+/// Rearm after the role changes and any recovery move has been applied.
+#[doc(hidden)]
+pub struct RefreshProbeTimeoutAfterRoleChange<T>(PhantomData<fn() -> T>);
+
+#[nitori_driver::export_needs(export)]
+impl<T: Choices> Reaction<LinkPathRoleChanged> for RefreshProbeTimeoutAfterRoleChange<T> {
+    type Needs = ::nitori_driver::nitori_hetero::List![
+        Under<KeyPhaseNumbers, ::nitori_driver::nitori_hetero::List![
+            Mut<ProbeTimeout<InstantOf<T>>>,
+            WakerOf<ProbeTimeout<InstantOf<T>>>,
+        ]>,
+        Wakes<ConnectionPriority>,
+    ];
+
+    fn run<I: Pos>(
+        ::nitori_driver::nitori_hetero::list_pat![mut recoveries, wakes]: View<'_, Self::Needs, I>,
+        _: (),
+    ) {
+        for (_, ::nitori_driver::nitori_hetero::list_pat![timeout, waker]) in recoveries.iter_mut()
+        {
+            timeout.path_changed = true;
+            // The waker follows the recovery if this batch moves it to a new link.
+            wakes.wake(waker, ConnectionPriority::Receive);
+        }
     }
 }
 

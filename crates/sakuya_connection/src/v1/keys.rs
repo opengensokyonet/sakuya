@@ -18,6 +18,7 @@
 //! [`component_events`](super::component_events), which the caller
 //! publishes.
 
+pub(super) mod closing_driver;
 pub(super) mod driver;
 #[doc(hidden)]
 pub use driver::discard_initial_fields;

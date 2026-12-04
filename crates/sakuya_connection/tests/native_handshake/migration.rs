@@ -1,13 +1,14 @@
 //! Settle the recovery changes between two path validations in one packet.
 
-use sakuya_connection::v1::migration::SwitchTiming;
-use sakuya_var_int::{VarIntField, codec::read_var_int};
+use sakuya_connection::{
+    connection_id::DestinationConnectionIdStrategy,
+    v1::{connection_ids::ConnectionIdsOf, migration::SwitchTiming},
+};
+use sakuya_var_int::codec::read_var_int;
 use sakuya_wire_v1::{
-    connection_id::{NonEmptyCid, StatelessResetToken},
     frame::{
         Frame, FrameTypeValue, PATH_DATA_LEN,
         codec::read_fields,
-        new_connection_id::{NewConnectionIdFrame, codec::write_new_connection_id_frame},
         path_response::{PathResponseFrame, codec::write_path_response_frame},
         ping::{PingFrame, codec::write_ping_frame},
     },
@@ -103,28 +104,55 @@ fn path_state(
         .expect("the link path exists")
 }
 
+fn with_migration_handshake<const N: usize>(
+    body: impl FnOnce(
+        &mut ConnectionDriver<ServerDriver>,
+        &Routing,
+        &TestLinkId,
+        &Outer,
+        [TestLinkId; N],
+    ),
+) {
+    with_native_handshake_drivers(
+        |client, client_outer, client_routing, client_link, server, routing, original, outer| {
+            let candidates = std::array::from_fn(|_| link());
+            let path = KeyAddress::<ServerRoot, ServerRoot>::child::<Path, _>(SoleLogicalPath);
+            let deadline = common::now() + ms(100);
+            loop {
+                let spare = server
+                    .operate(&path, |view| {
+                        let ids = ViewField::<ConnectionIdsOf<ServerChoices>>::field(&view);
+                        <common::TestDestinationConnectionIds as DestinationConnectionIdStrategy<
+                            TestLinkId,
+                            std::time::Duration,
+                            common::TestResetTokenRegistrar,
+                        >>::offer(ids.destination(), &candidates[0])
+                        .filter(|id| id.sequence != 0)
+                        .count()
+                    })
+                    .unwrap()
+                    .expect("the handshake has an active logical path");
+                if spare >= N {
+                    break;
+                }
+                assert!(
+                    common::now() < deadline,
+                    "the server received {spare} spare connection IDs by {deadline:?}, expected {N}"
+                );
+                advance_to(common::now() + ms(1));
+                poll_and_deliver(client_outer, client, routing, original);
+                poll_and_deliver(outer, server, client_routing, client_link);
+            }
+            common::take_sent_markings();
+            body(server, routing, original, outer, candidates);
+        },
+    );
+}
+
 #[test]
 fn the_second_validation_sees_the_first_migrations_recovery_layer() {
-    with_native_handshake(|server, routing, original, outer| {
+    with_migration_handshake(|server, routing, original, outer, candidates: [_; 2]| {
         common::set_migration(common::TestAdmission::Accept, SwitchTiming::AfterValidation);
-        let candidates = [link(), link()];
-
-        // Each candidate needs an unused destination CID to send its challenge.
-        let mut ids = Vec::new();
-        for sequence in 1..=2_u8 {
-            let frame = NewConnectionIdFrame::new(
-                VarIntField::shortest(VarInt::from(sequence)),
-                VarIntField::shortest(VarInt::ZERO),
-                NonEmptyCid::try_from(&[sequence; CLIENT_CID.len()][..]).unwrap(),
-                StatelessResetToken::new([sequence; StatelessResetToken::LEN]),
-            )
-            .unwrap();
-            write_new_connection_id_frame(&mut ids, frame);
-        }
-        routing.deliver(seal(server, 99, &ids), original);
-        assert!(outer.poll(server).is_pending());
-        common::take_sent();
-        common::take_sent_markings();
 
         let mut payload = Vec::new();
         write_ping_frame(&mut payload, PingFrame);
@@ -179,9 +207,8 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
 
     use kasen_handshake::engine::CryptoLevel;
 
-    with_native_handshake(|server, routing, original, outer| {
+    with_migration_handshake(|server, routing, original, outer, [candidate]| {
         common::set_migration(common::TestAdmission::Accept, SwitchTiming::Now);
-        let candidate = link();
         let path = KeyAddress::<ServerRoot, ServerRoot>::child::<Path, _>(SoleLogicalPath);
         let link_at = |id: &TestLinkId| {
             KeyAddress::<ServerRoot, ServerRoot>::below::<Path, _, _>(
@@ -204,20 +231,6 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
                 .unwrap()
                 .expect("the fallback still exists")
         };
-
-        let mut ids = Vec::new();
-        let frame = NewConnectionIdFrame::new(
-            VarIntField::shortest(VarInt::from(1_u8)),
-            VarIntField::shortest(VarInt::ZERO),
-            NonEmptyCid::try_from(&[1; CLIENT_CID.len()][..]).unwrap(),
-            StatelessResetToken::new([1; StatelessResetToken::LEN]),
-        )
-        .unwrap();
-        write_new_connection_id_frame(&mut ids, frame);
-        routing.deliver(seal(server, 99, &ids), original);
-        assert!(outer.poll(server).is_pending());
-        common::take_sent();
-        common::take_sent_markings();
 
         let mut ping = Vec::new();
         write_ping_frame(&mut ping, PingFrame);

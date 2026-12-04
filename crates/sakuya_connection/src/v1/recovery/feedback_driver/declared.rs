@@ -34,7 +34,7 @@ use crate::{
     share::{LogicalPathKeys, PathKey},
     v1::{
         Choices, CloseCauseOf, Part, SendParametersOf, Side, StreamSetFamilyOf,
-        component_events::{AckPendingChanged, PacketsLost, PmtuConcluded, SendIntentsChanged},
+        component_events::{AckPendingChanged, PacketsLost, PmtuConcluded},
         confirmation::HandshakeConfirmation,
         connection_ids::ConnectionIdsOf,
         crypto::send::CryptoSender,
@@ -49,6 +49,7 @@ use crate::{
         send_planning::{
             ComponentPublishing, DriverLinkPathPlannerOf, HostSendStrategyTypes, PublisherOf,
             SendStrategyPublisher, StrategyPublisherFor, core_driver::WakeLinkPlanners,
+            link_path_driver::notify_intents_changed,
         },
         spaces::{
             ack_driver::PathAckObligationsOf, driver::PacketNumbers,
@@ -224,13 +225,9 @@ macro_rules! loss_feedback_inputs {
                             }
                         }
                         FeedbackAction::SendIntentsChanged => {
-                            WakeLinkPlanners::<
-                                T, P, SendIntentsChanged, HandshakeConfirmation,
-                            >::wake(
-                                planners.iter_mut().map(
-                                    |(_, list_pat![_, planner])| &mut **planner,
-                                ),
-                            );
+                            for (_, list_pat![_, planner]) in planners.iter_mut() {
+                                notify_intents_changed::<T, P>(planner, publisher);
+                            }
                         }
                     }
                 }
@@ -490,6 +487,7 @@ recovery_feedback! {
 /// Check the notifications that run while a retained packet record is lent.
 #[doc(hidden)]
 #[macro_export]
+#[rustfmt::skip]
 macro_rules! __v1_check_in_place_loss_feedback {
     ($q:ty, $choices:ty, $parts:ty) => {
         const _: fn() = || {
@@ -498,9 +496,8 @@ macro_rules! __v1_check_in_place_loss_feedback {
                 kind::{Connection, LogicalPath},
                 v1::{
                     component_events::{AckPendingChanged, SendIntentsChanged},
-                    confirmation::HandshakeConfirmation,
+                    driver_declarations::{NotifySendIntents, PacketNumbers},
                     operations::WakeLinkPlanners,
-                    driver_declarations::PacketNumbers,
                 },
             };
             check_reactions::<
@@ -513,7 +510,7 @@ macro_rules! __v1_check_in_place_loss_feedback {
                 $q,
                 Connection<$choices, $parts>,
                 SendIntentsChanged,
-                List![WakeLinkPlanners<$choices, $parts, SendIntentsChanged, HandshakeConfirmation>],
+                List![NotifySendIntents<$choices, $parts>],
             >();
         };
     };

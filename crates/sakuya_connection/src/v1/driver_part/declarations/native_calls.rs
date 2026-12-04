@@ -97,7 +97,7 @@ macro_rules! __v1_native_calls {
                 manual_calls::DriverPart<Part, $choices, $protocol, FormalLayout<
                     $q, $($own)+, $($tokens)+, $($early)+,
                     (), ReceiveCapability, SendPathCapability, AckCapability, GatherAllDriverContents, ManualCalls,
-                    NoAdditionalFeedback, EarlyFrameFeedbackCapability,
+                    NoAdditionalFeedback, (EarlyFrameFeedbackCapability, EndedIntentCapability),
                 >>
             ];
             own [$($own)+]; tokens [$($tokens)+]; keys [$($early)+];
@@ -150,7 +150,7 @@ macro_rules! __v1_native_calls {
                 $($driver)+<Part, $choices, $protocol, FormalLayout<
                     $q, $($own)+, $($tokens)+, $($early)+,
                     $handshake, ReceiveCapability, SendPathCapability, AckCapability, GatherAllDriverContents,
-                    $mode, $($retained)+, EarlyFrameFeedbackCapability,
+                    $mode, $($retained)+, (EarlyFrameFeedbackCapability, EndedIntentCapability),
                 >>
             ];
             own [$($own)+]; tokens [$($tokens)+]; keys [$($early)+];
@@ -213,6 +213,23 @@ macro_rules! __v1_native_calls {
                 for summary in summaries {
                     loan.dispatch($crate::feedback::SummaryFeedback::Lost(summary).into_run(), (at, space));
                 }
+            }
+        }
+        $crate::__v1_part_loans! {
+            for $q; EndedIntentCapability, EndedIntentLoan;
+            family [EndedIntentFeedback from $crate::v1::driver_declarations::EndedIntentFeedback];
+            parts [$([$($before)+],)* [$($owner)+] $(, [$($after)+])* $(, [$($wire)+])*];
+            use each;
+        }
+        impl $crate::v1::driver_declarations::ReturnEndedIntents<
+            <$protocol as $crate::send_strategy::SendIntentsOf>::SendIntents,
+        > for EndedIntentCapability
+        {
+            fn return_intent<I: ::nitori_driver::need::Pos>(
+                loan: &mut Self::Object<'_, I>,
+                mut intent: &<$protocol as $crate::send_strategy::SendIntentsOf>::SendIntents,
+            ) {
+                loan.each(&mut intent);
             }
         }
         $crate::__v1_part_loans! {

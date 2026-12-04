@@ -104,6 +104,7 @@ pub struct ProbeTimeout<I> {
     expired_at: Option<I>,
     anti_deadlock_since: Option<I>,
     armed: Option<driver::ArmedProbeTimeout<I>>,
+    path_changed: bool,
 }
 
 impl<I: Ord + Copy + Add<Duration, Output = I> + CheckedAdd<Duration>> ProbeTimeout<I> {
@@ -114,6 +115,7 @@ impl<I: Ord + Copy + Add<Duration, Output = I> + CheckedAdd<Duration>> ProbeTime
             expired_at: None,
             anti_deadlock_since: None,
             armed: None,
+            path_changed: false,
         }
     }
 

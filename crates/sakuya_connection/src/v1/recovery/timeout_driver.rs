@@ -11,6 +11,7 @@ use nitori_driver::{
 };
 use sakuya_link::Link;
 use sakuya_recovery_v1::{
+    congestion::CongestionController,
     factory::LendCongestion,
     loss::loss_delay,
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaceSet, PacketNumberSpaceState},
@@ -36,9 +37,10 @@ use crate::{
     share::{LogicalPathKeys, PathKey},
     start::{ConnectionStartOf, PartStarts},
     v1::{
-        Choices, DriverConnectionArgs, Part,
+        Choices, DriverConnectionArgs, EventsOf, Part,
         component_events::{CongestionChanged, PeerTransportParametersKnown, PmtuConcluded},
         confirmation::HandshakeConfirmation,
+        events::{ConnectionEventSink, ConnectionEvents, LossTrigger, LostPacket, RecoveryMetrics},
         link::LinkClone,
         loss_detection::{
             DeclaredBatch, LossFacts, declare_lost, driver::RecoveryLossDetection,
@@ -292,6 +294,7 @@ where
 
 struct TimeoutOutcome<I> {
     batches: Vec<(PacketNumberSpaceKind, DeclaredBatch<I>)>,
+    metrics: Option<RecoveryMetrics>,
     probe: Option<ProbePlan<I>>,
     pmtu_changed: bool,
 }
@@ -339,7 +342,11 @@ where
     };
     let mut pmtu_changed = false;
     let mut probe = None;
-    let batches = congestion.lend(|mut access| {
+    let (batches, window) = congestion.lend(|mut access| {
+        let window = |access: &_| {
+            <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED
+                .then(|| CongestionController::window(access))
+        };
         if let Some(expiry) = probe_expiry
             && facts.limits.supports_minimum()
             && let PtoAction::Probe { datagrams, spaces } = access.on_pto_expired(&expiry)
@@ -350,7 +357,7 @@ where
                 spaces: spaces.with(expiry.expired_space),
                 datagrams,
             });
-            return Vec::new();
+            return (Vec::new(), window(&access));
         }
         let delay = loss_delay(&facts.rtt, &facts.thresholds);
         let threshold = facts.thresholds.packet_threshold();
@@ -376,10 +383,19 @@ where
             });
             batches.push((space, batch));
         }
-        batches
+        (batches, window(&access))
+    });
+    let metrics = window.map(|congestion_window| RecoveryMetrics {
+        min_rtt: facts.rtt.min,
+        smoothed_rtt: facts.rtt.smoothed,
+        latest_rtt: facts.rtt.latest,
+        rtt_variance: facts.rtt.variation,
+        congestion_window,
+        bytes_in_flight: state.bytes_in_flight(),
     });
     TimeoutOutcome {
         batches,
+        metrics,
         probe,
         pmtu_changed,
     }
@@ -405,6 +421,7 @@ macro_rules! timeout_reaction {
             P: LogicalPathKeys + 'static,
             S: 'static,
             Ls: Clone + 'static,
+            EventsOf<T, P>: 'static,
             RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
                 InstantOf<T>, OthersOf<'a, T, P>, Part = CongestionPartOf<T, P>,
                 SentState = S, LossState = Ls,
@@ -474,6 +491,7 @@ timeout_branches! {
         Ref<RecoveryThresholds>,
         Ref<PacketNumbers>,
     ]];
+    events => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
     probe_requested => [Fire<ProbeRequested<InstantOf<T>>>];
     recovery_rtt => [Mut<RecoveryRtt<RttOf<T, P>>>];
     packets_lost => [Fire<TimedPacketsLost<InstantOf<T>>>];
@@ -494,6 +512,7 @@ fn apply_declared_timeout<T, P, S, Ls, I>(
     S: 'static,
     Ls: Clone + 'static,
     I: Pos,
+    EventsOf<T, P>: 'static,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
             InstantOf<T>,
             OthersOf<'a, T, P>,
@@ -505,6 +524,7 @@ fn apply_declared_timeout<T, P, S, Ls, I>(
     let mut loan = TimeoutSteps::<T, P, I> { steps };
     let TimeoutOutcome {
         batches,
+        metrics,
         probe,
         pmtu_changed,
     } = loan.recovery_fields(
@@ -561,6 +581,30 @@ fn apply_declared_timeout<T, P, S, Ls, I>(
             )
         },
     );
+    if let Some(metrics) = metrics {
+        loan.events(|sink| {
+            if let Some(events) = sink.active() {
+                let trigger = if probe_expiry.is_some() {
+                    LossTrigger::ProbeTimeout
+                } else {
+                    LossTrigger::TimeThreshold
+                };
+                for (space, batch) in &batches {
+                    for number in &batch.numbers {
+                        events.packet_lost(
+                            at,
+                            &LostPacket {
+                                space: *space,
+                                number: number.get(),
+                                trigger: Some(trigger),
+                            },
+                        );
+                    }
+                }
+                events.recovery_metrics(at, &metrics);
+            }
+        });
+    }
     if let Some(probe) = probe {
         loan.probe_requested(|mut firing| firing.fire(probe));
     }

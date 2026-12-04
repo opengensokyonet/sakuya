@@ -60,7 +60,8 @@ mod learning;
 
 #[doc(hidden)]
 pub use learning::{
-    __nitori_Reaction_LearnPreferredAddressIdWithNeeds, LearnPreferredAddressIdWithNeeds,
+    __nitori_Reaction_LearnPeerIdsOnPathStart, __nitori_Reaction_LearnPreferredAddressIdWithNeeds,
+    LearnPeerIdsOnPathStart, LearnPreferredAddressIdWithNeeds,
 };
 
 mod number {

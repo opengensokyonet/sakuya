@@ -81,12 +81,16 @@ pub use crate::v1::{
         LinkPathResetTokenRegistrar, LocalConnectionIdIssuer, LocalConnectionIdUsedByPeer,
         PeerHandshakeConnectionId, ResetTokenRegistrarOf,
         driver::ConfigurePreferredAddress,
+        local_driver::{RefreshLocalConnectionIds, StartLocalConnectionIds},
         reset_token_driver::{AddLinkPathToConnectionIds, PathResetSignal},
         timer::{ConnectionIdDeadlinesChanged, ConnectionIdTimer, RefreshConnectionIdTimer},
     },
     crypto::{CryptoReceiver, send::CryptoSender},
     ecn::LinkPathEcnState,
-    events::{ConnectionEventSink, driver::ReportCloseReason},
+    events::{
+        ConnectionEventSink,
+        driver::{ReportCloseReason, ReportPreviousKeyDiscarded, ScheduleConnectionStart},
+    },
     feedback::driver::EarlyFrameFeedback,
     first_flight::FirstFlightStart,
     idle::{
@@ -243,8 +247,16 @@ pub use crate::v1::{
     application_handles::connection::driver::__nitori_Reaction_UpdateHandleCloseReason,
     close::__nitori_Reaction_EndWithLastLinkPath,
     component_events::LocalTransportParametersSent,
-    connection_ids::reset_token_driver::__nitori_Reaction_AddLinkPathToConnectionIds,
-    events::driver::__nitori_Reaction_ReportCloseReason,
+    connection_ids::{
+        local_driver::{
+            __nitori_Reaction_RefreshLocalConnectionIds, __nitori_Reaction_StartLocalConnectionIds,
+        },
+        reset_token_driver::__nitori_Reaction_AddLinkPathToConnectionIds,
+    },
+    events::driver::{
+        __nitori_Reaction_ReportCloseReason, __nitori_Reaction_ReportPreviousKeyDiscarded,
+        __nitori_Reaction_ScheduleConnectionStart,
+    },
     feedback::driver::{
         __nitori_Capability_ReturnSurvivingFeedback, __nitori_Contribute_ReturnEarlyFrameFeedback,
         __nitori_Contribute_ReturnFrameFeedback, ReturnEarlyFrameFeedback, ReturnFrameFeedback,
@@ -254,17 +266,27 @@ pub use crate::v1::{
         __nitori_Reaction_RefreshIdleInputs, __nitori_Reaction_RefreshIdleInputsOnRecoveryEnd,
         __nitori_Reaction_RefreshIdleTimeout, RefreshIdleInputs, RefreshIdleInputsOnRecoveryEnd,
     },
-    keys::driver::{__nitori_Reaction_DiscardHandshakeWithNeeds, DiscardHandshakeWithNeeds},
     keys::timer::__nitori_Reaction_UpdateKeyRetirement,
+    keys::{
+        closing_driver::{
+            __nitori_Reaction_ReconcileClosingKeys, __nitori_Reaction_ReconcileKeysOnLinkEnd,
+            ReconcileClosingKeys, ReconcileKeysOnLinkEnd,
+        },
+        driver::{__nitori_Reaction_DiscardHandshakeWithNeeds, DiscardHandshakeWithNeeds},
+    },
     loss_detection::timer::__nitori_Reaction_RefreshLossTimer,
     migration::driver::__nitori_Reaction_NoteLinkPathStarted,
     path_validation::driver::__nitori_Reaction_UpdateValidationTiming,
     preferred_address::driver::{
         __nitori_Reaction_AwaitPreferredAddressValidation,
-        __nitori_Reaction_LearnPreferredAddressIdWithNeeds, LearnPreferredAddressIdWithNeeds,
+        __nitori_Reaction_LearnPeerIdsOnPathStart,
+        __nitori_Reaction_LearnPreferredAddressIdWithNeeds, LearnPeerIdsOnPathStart,
+        LearnPreferredAddressIdWithNeeds,
     },
     pto::driver::{
-        __nitori_Reaction_RefreshProbeTimeout, __nitori_Reaction_StartProbeTimeoutWithNeeds,
+        __nitori_Reaction_RefreshProbeTimeout,
+        __nitori_Reaction_RefreshProbeTimeoutAfterRoleChange,
+        __nitori_Reaction_StartProbeTimeoutWithNeeds, RefreshProbeTimeoutAfterRoleChange,
         StartProbeTimeoutWithNeeds,
     },
     recovery::{
@@ -297,8 +319,14 @@ pub use crate::v1::{
             StartSendStrategyWithNeeds,
         },
         link_path_driver::{
+            __nitori_Reaction_NotifySendIntents,
             __nitori_Reaction_ObserveDescendantContentsWithNeeds,
-            __nitori_Reaction_UpdatePlannerRole, ObserveDescendantContentsWithNeeds,
+            __nitori_Reaction_UpdatePlannerRole, NotifySendIntents,
+            ObserveDescendantContentsWithNeeds,
+        },
+        unfulfilled_driver::{
+            __nitori_Contribute_ReturnV1EndedIntent, __nitori_Reaction_ReturnUnfulfilledIntents,
+            EndedIntentFeedback, ReturnEndedIntents, ReturnUnfulfilledIntents, ReturnV1EndedIntent,
         },
     },
     spaces::{
@@ -321,7 +349,7 @@ pub use crate::v1::{
     clippy::type_complexity,
     reason = "the layout ties the side components, calls and contributions to their owner"
 )]
-pub struct FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode, Extra, EarlyFeedback>(
+pub struct FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode, Extra, Feedback>(
     core::marker::PhantomData<
         fn() -> (
             Q,
@@ -335,7 +363,7 @@ pub struct FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, Mode, E
             Gather,
             Mode,
             Extra,
-            EarlyFeedback,
+            Feedback,
         ),
     >,
 );
@@ -379,9 +407,9 @@ macro_rules! declare_v1_part {
     (mode [$mode:ty]; calls [$($calls:tt)*];) => {
 nitori_driver::part! { pub
     impl<L, T, P, Q: 'static, Extra: 'static, Own: 'static, Tokens: 'static, EarlyKeys: 'static,
-        H: 'static, R: 'static, S: 'static, Ack: 'static, Gather: 'static, EarlyFeedback: 'static>
+        H: 'static, R: 'static, S: 'static, Ack: 'static, Gather: 'static, EarlyFeedback: 'static, IntentFeedback: 'static>
         nitori_driver::component::Part<L>
-        for DriverPart<Part, T, P, FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, $mode, Extra, EarlyFeedback>>
+        for DriverPart<Part, T, P, FormalLayout<Q, Own, Tokens, EarlyKeys, H, R, S, Ack, Gather, $mode, Extra, (EarlyFeedback, IntentFeedback)>>
     where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys
@@ -417,6 +445,7 @@ nitori_driver::part! { pub
         Contribution<DriverContents, GatherDriverContentWithNeeds<T, P, <P as PartPosition<Part>>::Index, Own, Tokens>>,
         Contribution<FrameWriters, FormalWriteV1Frames<T, P, Own, Tokens>>,
         Contribution<FrameFeedback, ReturnFrameFeedback<T, P, Q, Own, Tokens>>,
+        Contribution<EndedIntentFeedback, ReturnV1EndedIntent<T, P>>,
         Contribution<EarlyFrameFeedback, ReturnEarlyFrameFeedback<T, Q, Own, Tokens>>,
         Contribution<FrameReceivers, ReceiveFrames<T, P, Own, Ack>>,
     ];
@@ -518,6 +547,7 @@ nitori_driver::part! { pub
     calls [$($calls)*];
     reactions [
         kind::Connection<T, P>: [
+            NodeStarted<kind::Connection<T, P>> => ScheduleConnectionStart<T, P>,
             NodeStarted<kind::Connection<T, P>> => ConfigurePreferredAddress<T, P>,
             NodeEnding<kind::LinkPath<T, P>> => ReturnEndingLinkPackets<T, P, Q, Own, Tokens, Extra>,
             NodeEnding<kind::LinkPath<T, P>> => kind::ReleaseLinkEntry<T, P>,
@@ -529,18 +559,26 @@ nitori_driver::part! { pub
             NodeEnding<kind::Recovery<T, P>> => RefreshIdleInputsOnRecoveryEnd<T, P>,
             ProbeTimeoutInputsChanged => RefreshIdleInputs<T, P, ProbeTimeoutInputsChanged>,
             OneRttGenerationChanged => UpdateKeyRetirement<T, P, Q>,
+            PreviousKeyDiscarded<InstantOf<T>> => ReportPreviousKeyDiscarded<T, P>,
             CloseReasonWritten => UpdateHandleCloseReason<T, P>,
             CloseReasonWritten => CancelHandshake,
             CloseReasonWritten => ReleaseExporter<ExporterOf<T>>,
             CloseReasonWritten => ReportCloseReason<T, P>,
+            CloseReasonWritten => ReconcileClosingKeys<T, P, CloseReasonWritten, EarlyKeys>,
+            LinkPathRoleChanged => ReconcileClosingKeys<T, P, LinkPathRoleChanged, EarlyKeys>,
+            ClosePacketChanged => ReconcileClosingKeys<T, P, ClosePacketChanged, EarlyKeys>,
+            NodeEnding<kind::LinkPath<T, P>> => ReconcileKeysOnLinkEnd<T, P, EarlyKeys>,
             ZeroRttRejected => RejectEarlyDataOnPaths,
+            ZeroRttRejected => RefreshLocalConnectionIds<T, P, ZeroRttRejected>,
             CryptoOutputChanged => ObserveDescendantContentsWithNeeds<T, P, Q, Gather>,
             HandshakeDonePendingChanged => WakeLinkPlanners<T, P, HandshakeDonePendingChanged, HandshakeConfirmation>,
             NewTokenPendingChanged => WakeLinkPlanners<T, P, NewTokenPendingChanged, HandshakeConfirmation>,
             NodeStarted<kind::Connection<T, P>> => StartSendStrategyWithNeeds<T, P, EarlyKeys>,
             SendKeysChanged => RefreshSendStrategyWithNeeds<T, P, SendKeysChanged, EarlyKeys>,
             HandshakeConfirmed => DiscardHandshakeWithNeeds<T, P>,
+            HandshakeConfirmed => RefreshLocalConnectionIds<T, P, HandshakeConfirmed>,
             HandshakeConfirmed => RefreshSendStrategyWithNeeds<T, P, HandshakeConfirmed, EarlyKeys>,
+            HandshakeConfirmed => WakeLinkPlanners<T, P, HandshakeConfirmed, HandshakeConfirmation>,
             HandshakeConfirmed => WakePreferredAddressMigration<T, HandshakeConfirmed>,
             CloseReasonWritten => WakePreferredAddressMigration<T, CloseReasonWritten>,
             KeysDiscarded<Initial> => RetireDiscardedInitialSpace<T, P>,
@@ -552,10 +590,13 @@ nitori_driver::part! { pub
             KeysDiscarded<Initial> => WakeHeldInputs<T, KeysDiscarded<Initial>>,
             KeysDiscarded<Handshake> => WakeHeldInputs<T, KeysDiscarded<Handshake>>,
             KeysDiscarded<ZeroRtt> => WakeHeldInputs<T, KeysDiscarded<ZeroRtt>>,
+            KeysDiscarded<OneRtt> => WakeHeldInputs<T, KeysDiscarded<OneRtt>>,
             PeerTransportParametersKnown => LearnPreferredAddressIdWithNeeds<T, P>,
+            PeerTransportParametersKnown => RefreshLocalConnectionIds<T, P, PeerTransportParametersKnown>,
             PeerTransportParametersKnown => RefreshTimersFromPeer<T, P>,
+            PeerTransportParametersKnown => WakeLinkPlanners<T, P, PeerTransportParametersKnown, HandshakeConfirmation>,
             PeerTransportParametersKnown => RefreshStreamSetFromPeer<T, P, Q>,
-            SendIntentsChanged => WakeLinkPlanners<T, P, SendIntentsChanged, HandshakeConfirmation>,
+            SendIntentsChanged => NotifySendIntents<T, P>,
             CloseReasonWritten => RefreshSendStrategyWithNeeds<T, P, CloseReasonWritten, EarlyKeys>,
         ],
         kind::LinkEntry<T, P>: [
@@ -565,6 +606,9 @@ nitori_driver::part! { pub
         ],
         kind::LogicalPath<T, P>: [
             NodeStarted<kind::LogicalPath<T, P>> => StartAckTimer<T>,
+            NodeStarted<kind::LogicalPath<T, P>> => StartLocalConnectionIds<T, P>,
+            NodeStarted<kind::LogicalPath<T, P>> => LearnPeerIdsOnPathStart<T, P>,
+            LinkPathRoleChanged => RefreshProbeTimeoutAfterRoleChange<T>,
             AckPendingChanged => WakeLinkPlanners<T, P, AckPendingChanged, PacketNumbers>,
             DestinationConnectionIdsChanged => WakeLinkPlanners<T, P, DestinationConnectionIdsChanged, PacketNumbers>,
             LocalConnectionIdsChanged => WakeLinkPlanners<T, P, LocalConnectionIdsChanged, PacketNumbers>,
@@ -578,6 +622,9 @@ nitori_driver::part! { pub
             NodeStarted<kind::LinkPath<T, P>> => UpdateLinkPathExpiry<T, NodeStarted<kind::LinkPath<T, P>>, Q>,
             LinkPathRoleChanged => UpdateLinkPathExpiry<T, LinkPathRoleChanged, Q>,
             LinkPathRoleChanged => UpdatePlannerRole<T, P, Q>,
+            SendIntentsUnfulfilled<T, P> => ReturnUnfulfilledIntents<T, P, IntentFeedback>,
+            NodeStarted<kind::Recovery<T, P>> => WakeLinkPlanner<T, P>,
+            NodeEnding<kind::Recovery<T, P>> => WakeLinkPlanner<T, P>,
             ClosePacketChanged => WakeLinkPlanner<T, P>,
             ProbePingsChanged => WakeLinkPlanner<T, P>,
             PathChallengePendingChanged => WakeLinkPlanner<T, P>,

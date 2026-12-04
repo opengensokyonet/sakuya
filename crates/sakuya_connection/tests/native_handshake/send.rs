@@ -277,6 +277,8 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         .unwrap()
         .unwrap();
     assert!(Outer::new().poll(&mut driver).is_pending());
+    // Confirmation lets the sender issue a spare connection ID (RFC 9000 §5.1.1).
+    // That packet is the first seal with the newly updated 1-RTT keys.
     assert_eq!(
         driver.operate(&root, |view| {
             let list_pat![keys, aead_usage] =
@@ -286,7 +288,7 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
                 aead_usage.sealed_with_current(),
             )
         }),
-        Ok(Some((1, 0))),
+        Ok(Some((1, 1))),
     );
     assert_eq!(
         driver.operate(&path, |view| {
@@ -295,6 +297,39 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         }),
         Ok(Some(Some(PacketNumber::ZERO))),
     );
+    let sent = common::take_sent();
+    let [(_, datagram)] = sent.as_slice() else {
+        panic!("confirmation sends a single datagram: {sent:?}");
+    };
+    assert_eq!(datagram[0] & 0x80, 0, "the CID is sent in a 1-RTT packet");
+    driver
+        .operate(&root, |view| {
+            use sakuya_var_int::codec::read_var_int;
+            use sakuya_wire_v1::frame::{Frame, FrameTypeValue, codec::read_fields};
+
+            let keys = ViewField::<OneRttKeys<RingBackend, Duration>>::field(&view);
+            let keys = keys.send().unwrap();
+            let mut wire = datagram.to_vec();
+            let pn_offset = 1 + CLIENT_DCID.len();
+            let number = keys.header().remove(&mut wire, pn_offset).unwrap();
+            let header_len = pn_offset + number.encoded_len().get();
+            let mut payload: &[u8] = keys
+                .packet()
+                .open(number.decode(None), &mut wire, header_len)
+                .unwrap();
+            while !payload.is_empty() {
+                let kind = FrameTypeValue::of(read_var_int(&mut payload).unwrap()).unwrap();
+                if matches!(
+                    read_fields(&mut payload, kind).unwrap(),
+                    Frame::NewConnectionId(_)
+                ) {
+                    return;
+                }
+            }
+            panic!("the packet sealed after confirmation carries NEW_CONNECTION_ID");
+        })
+        .unwrap()
+        .unwrap();
 
     let close = driver
         .operate(&root, |view| {

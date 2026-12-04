@@ -57,6 +57,8 @@ mod numbers {
     #[derive(Numbered)]
     pub struct OneRttKeysInstalled;
     #[derive(Numbered)]
+    pub struct OneRttKeysDiscarded;
+    #[derive(Numbered)]
     pub struct OneRttKeys;
     #[derive(Numbered)]
     pub struct PacketProtectionBackend;
@@ -115,6 +117,14 @@ impl Numbered for KeysInstalled<OneRtt> {
 }
 
 impl ReactionPoint for KeysInstalled<OneRtt> {
+    type Payload<'a> = ();
+}
+
+impl Numbered for KeysDiscarded<OneRtt> {
+    type Number = <numbers::OneRttKeysDiscarded as Numbered>::Number;
+}
+
+impl ReactionPoint for KeysDiscarded<OneRtt> {
     type Payload<'a> = ();
 }
 

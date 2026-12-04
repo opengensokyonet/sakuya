@@ -101,6 +101,7 @@ pub(super) mod driver;
 #[doc(hidden)]
 pub use driver::BuildSendStrategy;
 pub(super) mod link_path_driver;
+pub(super) mod unfulfilled_driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub use core_driver::SendKeysChanged;

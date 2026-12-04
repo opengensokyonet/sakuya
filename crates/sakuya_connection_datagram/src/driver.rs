@@ -4,9 +4,12 @@ mod feedback;
 mod receiving;
 mod retained_feedback;
 mod sending;
-#[doc(hidden)]
-pub use feedback::__nitori_Contribute_DatagramFrameFeedback;
 pub use feedback::DatagramFrameFeedback;
+#[doc(hidden)]
+pub use feedback::{
+    __nitori_Contribute_DatagramFrameFeedback, __nitori_Contribute_ReturnDatagramEndedIntent,
+    ReturnDatagramEndedIntent,
+};
 #[doc(hidden)]
 pub use receiving::__nitori_Contribute_ReceiveDatagram;
 pub use receiving::{ReceiveDatagram, infer_datagram_receiver};

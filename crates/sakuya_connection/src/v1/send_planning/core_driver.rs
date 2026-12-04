@@ -6,7 +6,7 @@ use nitori_driver::{
     id::Numbered,
     need::{EmptyPos, Members, Mut, OwnKey, Pos, Ref, Under, View},
     nitori_hetero::{List, list, list_pat},
-    react::{NodeStarted, Reaction, ReactionPoint},
+    react::{NodeStarted, Point, Reaction, ReactionPoint},
 };
 
 use crate::{
@@ -89,7 +89,7 @@ where
     P: 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     Planner<T, P>: 'static,
-    E: for<'a> ReactionPoint<Payload<'a> = ()>,
+    E: for<'a> Point<Payload<'a> = ()>,
 {
     type Needs = ::nitori_driver::nitori_hetero::List![Mut<DriverLinkPathPlannerOf<T, P>>];
 

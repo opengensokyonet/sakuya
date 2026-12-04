@@ -62,8 +62,8 @@ pub mod driver_declarations {
     pub use crate::driver::{
         __nitori_Build_BuildDatagramQueues, __nitori_Capability_DatagramRetainedFeedback,
         __nitori_Component_DriverDatagramQueuesOf, __nitori_Contribute_DatagramFrameFeedback,
-        __nitori_Contribute_ReceiveDatagram, __nitori_Contribute_WriteDatagram,
-        __nitori_Reaction_UpdateDatagramPeer,
+        __nitori_Contribute_ReceiveDatagram, __nitori_Contribute_ReturnDatagramEndedIntent,
+        __nitori_Contribute_WriteDatagram, __nitori_Reaction_UpdateDatagramPeer,
     };
     pub use crate::driver_part::{
         __nitori_Build_DatagramQueuesConfig, __nitori_Build_DatagramQueuesRemainsOf,

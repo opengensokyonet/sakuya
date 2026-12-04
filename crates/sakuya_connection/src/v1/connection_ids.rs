@@ -33,6 +33,7 @@
 //! when it ends.
 
 pub(super) mod driver;
+pub(super) mod local_driver;
 #[doc(hidden)]
 pub mod receive_driver;
 pub(super) mod reset_token_driver;
