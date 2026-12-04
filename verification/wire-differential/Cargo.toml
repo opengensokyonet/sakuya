@@ -13,9 +13,9 @@ description = "Differential and robustness checks of sakuya_wire and sakuya_pack
 [dependencies]
 bytes = "1.12.1"
 either = { version = "1.17.0", default-features = false }
-nitori_crypto = { git = "https://github.com/opengensokyonet/nitori", rev = "0a8553d2d8934816d253429a1b9af38781ff50ae" }
-nitori_io = { git = "https://github.com/opengensokyonet/nitori", rev = "0a8553d2d8934816d253429a1b9af38781ff50ae" }
-kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "301e62aa0c3568ebaa809c320cf27d6bde046af0" }
+nitori_crypto = { git = "https://github.com/opengensokyonet/nitori", rev = "dfbe1d00e9a25f31432492f4d3d9024febbbd97c" }
+nitori_io = { git = "https://github.com/opengensokyonet/nitori", rev = "dfbe1d00e9a25f31432492f4d3d9024febbbd97c" }
+kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "6fb8628e3e7d8a4b8eafcba5806610c3ae65f9f9" }
 proptest = "1.12.0"
 quinn-proto = { version = "=0.11.19", default-features = false, features = ["rustls-ring"] }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
