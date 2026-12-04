@@ -24,7 +24,7 @@ use crate::{
     DatagramSide, DatagramSummary, Part, Urgency,
 };
 
-use super::{DatagramFrameFeedback, DriverDatagramQueues};
+use super::{DatagramFrameFeedback, DriverDatagramQueuesOf};
 
 /// The DATAGRAM contribution to losses retained in a send journal.
 #[doc(hidden)]
@@ -39,7 +39,7 @@ where
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<T, P>: 'static,
 {
-    type Needs = Under<HandshakeConfirmation, Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>>;
+    type Needs = Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<T, P>>>;
     type Object<'a, I: Pos> = View<'a, Self::Needs, I>;
 
     fn assemble<'a, I: Pos>(queues: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {

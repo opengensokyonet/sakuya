@@ -55,4 +55,5 @@ macro_rules! host_side {
 host_side!(client, ClientChoices);
 host_side!(server, ServerChoices);
 
+mod datagram_handles;
 mod link;

@@ -41,7 +41,9 @@ use sakuya_connection::{
     start::PartStarts,
     v1::{
         Choices, CloseCauseOf, EventsOf, SharedEventsOf,
-        application_handles::connection::ConnectionHandleStateOf,
+        application_handles::connection::{
+            ConnectionHandleStateOf, LayerId, RetainedHandleStateOf,
+        },
         close::CloseReasonRecord,
         component_events::{PeerTransportParametersKnown, SendIntentsChanged},
         confirmation::HandshakeConfirmation,
@@ -54,7 +56,7 @@ use sakuya_connection::{
         },
     },
 };
-use sakuya_stream_v1::connection::LayerEnd;
+use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 use sakuya_wire_v1::{
     parameters::ParametersOf,
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},
@@ -64,7 +66,8 @@ use super::{
     DatagramChoices, DatagramConnectionArgs, DatagramEvent, DatagramEventSink, DatagramIntent,
     DatagramLayerRemainsOf, DatagramQueues, DatagramQueuesConfig, DatagramQueuesConfigOf,
     DatagramQueuesFacts, DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramQueuesRemainsOf,
-    DatagramResumedParametersPolicyOf, DatagramSide, Lookup, MaxDatagramFrameSize, Urgency,
+    DatagramResumedParametersPolicyOf, DatagramSide, Lookup, MaxDatagramFrameSize,
+    RetainedDatagramRemains, Urgency,
 };
 
 /// The contribution that locates the DATAGRAM parameter, intent and event.
@@ -79,15 +82,56 @@ impl<B: 'static> Contribute<DatagramQueueBinding> for DatagramQueueContribution<
     type Needs = List0;
 }
 
-/// The DATAGRAM queues owned by an established layer in the driver.
-pub struct DriverDatagramQueues<X>(pub X);
+/// The DATAGRAM queues `X` owned by an established layer in the driver
+/// (`DriverDatagramQueues`).
+///
+/// Dropped with the tree after a panic, where no end hook runs, the
+/// queues are told the layer ended as the connection did, and what they
+/// leave goes into the part's slot outside the tree: `R` is the
+/// connection handle's records outside the tree, which have the reason by
+/// then, and `Y` what one layer's queues leave.
+pub struct DriverDatagramQueues<X, R, Y>(pub X, Option<QueuesAfterPanic<X, R, Y>>);
+
+/// The queues of the established layer of the choices `T` and the
+/// protocol parts `P` in the driver.
+#[doc(hidden)]
+pub type DriverDatagramQueuesOf<T, P> = DriverDatagramQueues<
+    DatagramQueuesOf<T, P>,
+    RetainedHandleStateOf<T, P>,
+    DatagramLayerRemainsOf<T>,
+>;
+
+/// What the queues `X` are told with when they are dropped with the tree
+/// after a panic (`QueuesAfterPanic`), until their end hook ran.
+struct QueuesAfterPanic<X, R, Y> {
+    /// The connection handle's records outside the tree.
+    handle: R,
+    /// The part's slot outside the tree.
+    remains: RetainedDatagramRemains<Y>,
+    /// The layer the queues are of.
+    layer: LayerId,
+    /// Tells the queues their end and moves what they leave into the slot;
+    /// written where the queues' operations are known.
+    notify: fn(&mut X, &Self),
+}
+
+/// Dropped without the end hook having run, which happens only after a
+/// panic through an entry of the driver: the queues are told the layer
+/// ended, and what they leave goes into the part's slot.
+impl<X, R, Y> Drop for DriverDatagramQueues<X, R, Y> {
+    fn drop(&mut self) {
+        if let Some(after) = self.1.take() {
+            (after.notify)(&mut self.0, &after);
+        }
+    }
+}
 
 mod number {
     #[derive(nitori_driver::id::Numbered)]
     pub struct DriverDatagramQueues;
 }
 
-impl<X> Numbered for DriverDatagramQueues<X> {
+impl<X, R, Y> Numbered for DriverDatagramQueues<X, R, Y> {
     type Number = <number::DriverDatagramQueues as Numbered>::Number;
 }
 
@@ -95,9 +139,42 @@ type StrategyCore<T, P> = SendStrategyCore<SendStrategyOf<T, P>>;
 type ConfiguredQueues<T> = DatagramQueuesConfig<DatagramQueuesConfigOf<T>>;
 type Queues<T, P> = DatagramQueuesOf<T, P>;
 
+/// The queues are dropped with the tree after a panic: they are told the
+/// layer ended as the connection did, for the reason the connection
+/// handle's records outside the tree have, and what they leave goes into
+/// the part's slot.
+///
+/// It does not panic, as it runs while the panic unwinds: the queues'
+/// `driver_panicked` and `remains` only mark and move, and the records and
+/// the slot take their locks whatever a holder that panicked left of them.
+fn queues_panicked<T, P>(
+    queues: &mut Queues<T, P>,
+    after: &QueuesAfterPanic<Queues<T, P>, RetainedHandleStateOf<T, P>, DatagramLayerRemainsOf<T>>,
+) where
+    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
+    P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
+    Queues<T, P>:
+        DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>, Remains = DatagramLayerRemainsOf<T>>,
+{
+    // invariant: the nodes are dropped as they are after a panic, each
+    // node's components before its children (nitori's `Node` has its
+    // `data` before its `children`), so the connection node's handle state
+    // put the records out of the tree, with a reason, before the
+    // established layer's queues are dropped; the fallback is the reason
+    // it would have put
+    let reason = after
+        .handle
+        .closed()
+        .unwrap_or(CloseReason::Aborted(AbortCause::Panicked));
+    queues.driver_panicked(LayerEnd::ConnectionClosed(reason));
+    after.remains.append_layer(after.layer, queues.remains());
+}
+
 /// Save the ending layer's remaining datagrams after notifying send planners.
 fn keep_datagram_remains<T, P>(
-    queues: &mut DriverDatagramQueues<Queues<T, P>>,
+    queues: &mut DriverDatagramQueuesOf<T, P>,
     handle: &ConnectionHandleStateOf<T, P>,
     store: &mut DatagramQueuesRemainsOf<T>,
 ) where
@@ -276,7 +353,8 @@ where
         + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
-    Queues<T, P>: 'static,
+    Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>, Remains = DatagramLayerRemainsOf<T>>
+        + 'static,
     EventsOf<T, P>: 'static,
     SendStrategyOf<T, P>: 'static,
     Owner: nitori_driver::component::Part<
@@ -297,29 +375,41 @@ where
         Ref<DatagramQueuesConfig<DatagramQueuesConfigOf<T>>>,
         Ref<ConnectionEventSink<EventsOf<T, P>>>,
         Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+        Mut<ConnectionHandleStateOf<T, P>>,
+        Mut<DatagramQueuesRemainsOf<T>>,
     ];
-    type Output = List![DriverDatagramQueues<DatagramQueuesOf<T, P>>];
+    type Output = List![DriverDatagramQueuesOf<T, P>];
 
+    /// The queues are built with what tells them their end if they are
+    /// dropped with the tree after a panic: the connection handle's
+    /// records outside the tree, the part's slot, and the layer's
+    /// identity.
     fn build<I: Pos>(
         _: &mut (),
         _: &DatagramConnectionArgs<DatagramQueuesConfigOf<T>, DatagramResumedParametersPolicyOf<T>>,
         _: &ArgsOf<L>,
-        list_pat![parameters, config, events, core]: View<'_, Self::BuildNeeds, I>,
+        list_pat![parameters, config, events, core, handle, kept]: View<'_, Self::BuildNeeds, I>,
     ) -> Self::Output {
         type Q<L> = <L as DriverComposition>::Composition;
         let peer = parameters
             .slots()
             .map(Bound::<Q<L>>::peer)
             .unwrap_or_default();
-        list![DriverDatagramQueues(Bound::<Q<L>>::build(
-            peer, config, events, core
-        ))]
+        let after = QueuesAfterPanic {
+            handle: handle.retain_after_end(),
+            remains: kept.retain_after_end(),
+            layer: handle.building_layer(),
+            notify: queues_panicked::<T, P>,
+        };
+        list![DriverDatagramQueues(
+            Bound::<Q<L>>::build(peer, config, events, core),
+            Some(after),
+        )]
     }
 }
 
 #[nitori_driver::export_needs(export)]
-impl<T, P, L, Owner> Component<Owner, L, kind::Established<T, P>>
-    for DriverDatagramQueues<DatagramQueuesOf<T, P>>
+impl<T, P, L, Owner> Component<Owner, L, kind::Established<T, P>> for DriverDatagramQueuesOf<T, P>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
     P: LogicalPathKeys
@@ -348,19 +438,23 @@ where
     type Needs = SequentialNeeds<
         List![
             List![
-                Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>,
+                Mut<DriverDatagramQueuesOf<T, P>>,
                 Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
                 Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
             ],
             At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
             List![
-                Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>,
+                Mut<DriverDatagramQueuesOf<T, P>>,
                 Ref<ConnectionHandleStateOf<T, P>>,
                 Mut<DatagramQueuesRemainsOf<T>>,
             ],
         ],
     >;
 
+    /// The queues are told the layer ended, the reactions to the changed
+    /// send intents run if the publisher changed, and what the queues
+    /// leave is kept at the connection node; from then on, dropping the
+    /// queues tells them nothing.
     fn end<I: Pos>(needs: View<'_, Self::Needs, I>, cause: EndCause<'_, EstablishedEnd>) {
         type Q<L> = <L as DriverComposition>::Composition;
         let (changed, next) = needs.next(|list_pat![queues, record, publish]| {
@@ -377,6 +471,7 @@ where
         };
         next.next(|list_pat![queues, handle, remains]| {
             keep_datagram_remains::<T, P>(queues, handle, remains);
+            queues.1 = None;
         });
     }
 }
@@ -401,7 +496,7 @@ where
 {
     type Needs = List![
         Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-        Under<HandshakeConfirmation, Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>>,
+        Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<T, P>>>,
     ];
 
     fn run<I: Pos>(list_pat![parameters, mut queues]: View<'_, Self::Needs, I>, _: ()) {

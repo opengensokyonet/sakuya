@@ -15,7 +15,10 @@
 mod driver;
 
 #[doc(hidden)]
-pub use driver::{__nitori_Build_CloseReasonRecord, __nitori_Component_CloseReasonRecord};
+pub use driver::{
+    __nitori_Build_CloseReasonRecord, __nitori_Component_CloseReasonRecord,
+    __nitori_Reaction_EndWithLastLinkPath, EndWithLastLinkPath,
+};
 #[doc(hidden)]
 pub mod roles_driver;
 

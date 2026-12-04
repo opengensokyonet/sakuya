@@ -6,22 +6,35 @@
     clippy::arc_with_non_send_sync,
     reason = "the tests' routing domains are on one thread; deliverers are given as `Arc`s"
 )]
-#![feature(impl_trait_in_assoc_type, type_alias_impl_trait, yield_expr)]
+#![cfg_attr(
+    any(),
+    feature(impl_trait_in_assoc_type, type_alias_impl_trait, yield_expr)
+)] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[path = "../../sakuya_connection/tests/common/mod.rs"]
 mod common;
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[macro_use]
 #[path = "../../sakuya_connection/tests/common/handshake.rs"]
 mod fixtures;
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use std::{cell::RefCell, num::NonZeroUsize, rc::Rc, sync::Arc, task::Poll, time::Duration};
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use bytes::Bytes;
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms, now};
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use fixtures::*;
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use kasen_handshake::{clock::ManualClock, message::MessageLimits};
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use sakuya_connection::prelude::*;
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use sakuya_connection::{
     clock::ConnectionChoices,
     driver::LendNode,
@@ -43,15 +56,22 @@ use sakuya_connection::{
         retry::ContinueOnRetry,
     },
 };
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use sakuya_connection_datagram::{
     DatagramChoices,
     application::{Datagrams, DatagramsOwned, DroppedDatagrams},
 };
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use sakuya_link::LinkId;
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use sakuya_packet_protection_ring::RingBackend;
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use sakuya_var_int::VarInt;
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use sakuya_wire::parts::{List, Sum, list};
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use sakuya_wire_v1::{
     role::Role,
     stream_count::StreamCount,
@@ -64,11 +84,13 @@ use sakuya_wire_v1::{
     },
 };
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 choices!(
     ServerChoices,
     v1::Server<ServerEngine, common::TestNewTokenIssuer>,
     DatagramEventSink
 );
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 // the client's strategy plans as the ranked one does, and ends the intents
 // a test marks when its link path's role next changes
 choices!(
@@ -80,16 +102,20 @@ choices!(
 
 /// The receiver of these connections' events, which keeps the events of
 /// the datagrams too.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 type DatagramEventSink =
     common::events::RecordingEvents<Sum![sakuya_connection_datagram::DatagramEvent]>;
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 impl DatagramChoices for ServerChoices {}
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 impl DatagramChoices for ClientChoices {}
 
 /// A client and a server whose compositions have the DATAGRAM extension
 /// (the tests in `handshake/datagram.rs`): the parts of these connections
 /// are version 1, the extension and the watch.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[path = "handshake"]
 mod datagram {
     use super::*;

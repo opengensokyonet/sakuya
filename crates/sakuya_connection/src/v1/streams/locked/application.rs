@@ -56,7 +56,6 @@
 //! part keeps only its last result — a reader returns the same end or
 //! error again, a writer reports that the stream was closed or reset.
 
-use crate::v1::common_choices::V1Choices;
 use alloc::sync::Arc;
 use core::{
     future::{Future, poll_fn, ready},
@@ -95,34 +94,38 @@ use crate::v1::streams::set_state::{
     ChunkOf, ConnectionReceive, ReadErrorOf, ReceivingEnd, SendingEnd, WriteLimitReasonOf,
     new_receiving_end, new_sending_end, read_block, read_count,
 };
+use nitori_driver::{driver::Lend, need::Mut, nitori_hetero::list_pat};
+
 use crate::{
-    driver::LendNode,
+    connection_driver::ConnectionDriver,
     error::ConnectionErrorsOf,
+    kind,
     send_strategy::IntentPublisher,
-    share::{LineageLists, LineagePartList, RemainsOf},
+    share::LogicalPathKeys,
     shared::SharedConnection,
-    take::GetAt,
+    start::PartStarts,
     v1::{
-        CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
+        Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
         application_handles::{
-            connection::{ConnectionHandleRemainsOf, ConnectionHandleStateOf, keep_waker},
+            connection::keep_waker,
             credential::CredentialPointer,
             established_layer::{
                 AcceptDetachedStreams, EstablishedLayerHandle, LayerSelection, OpenDetachedStreams,
                 TryOpenStreamError,
             },
+            shared_stream::StreamAccess,
             stream::{AllAcknowledgedError, StreamRead, StreamReader, StreamWrite, StreamWriter},
         },
         events::{EventInitiator, NoEvents, SharedEvents},
         send::SendTypes,
-        send_planning::{ComponentPublishing, HostSendStrategyTypes},
+        send_planning::{ComponentPublishing, HostSendStrategyTypes, PublisherOf},
         streams::{
             StreamReaderCredential, StreamSet, StreamWriterCredential, StreamsOf,
+            native_set::{DriverStreamSetOf, StreamSetPositions},
             send::StreamIntent,
         },
     },
 };
-use nitori_hetero::list::Lookup;
 use sakuya_stream_v1::connection_send_credit::ConnectionSendFlowController;
 
 #[cfg(test)]
@@ -1269,46 +1272,49 @@ fn tried<X, Lc>(opened: Result<X, OpenRefused<Lc>>) -> Result<X, TryOpenStreamEr
     })
 }
 
+/// What opening and accepting with independent shares borrow of the
+/// established layer: the stream set, whose handle has the set's shared
+/// state.
+#[doc(hidden)]
+pub type DetachedSetNeeds<T, L> = nitori_driver::nitori_hetero::List![Mut<DriverStreamSetOf<T, L>>];
+
 /// The handle of the established layer `T`, `L`, `S`, `A` whose stream set
 /// is the locked one: `K`, `Rs`, `P` and `E` are its parameters, as its
-/// handle names them.
-///
-/// `Ie`, `Ic` and `Ir` are where the connection handle's state is in the
-/// layer's lineage and in the connection node's, and where version 1's part
-/// is in what the parts keep after the end; `Is` and `In` where the stream
-/// set and the send strategy's intake are in the layer's lineage, `I` the
-/// place of the stream intents in the composition's sum of intents.
-impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A>
+/// handle names them. `Q` is the composition of the connection.
+impl<T, L, S, A, Q> EstablishedLayerHandle<T, L, S, A>
 where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L> + Lend<kind::Established<T, L>, DetachedSetNeeds<T, L>>,
+    SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: 'static,
+    PublisherOf<T, L>: 'static,
 {
     /// Lend the layer once to `op`, with the stream set's shared state;
     /// otherwise how the layer ended.
     #[allow(clippy::type_complexity)] // the set of four type parameters
-    fn with_set<R, K, H, Rs, P, E, Ie, Ic, Ir, Is>(
+    fn with_set<R, K, H, Rs, P, E>(
         &self,
         op: impl FnOnce(&Arc<StreamSetShare<CloseCauseOf<T, L>, K, H, Rs, P, E>>) -> R,
     ) -> Result<R, LayerEnd<CloseCauseOf<T, L>>>
     where
         Rs: StreamResets,
-        SendTypes<T, L>: HostSendStrategyTypes,
-        StreamSetFamilyOf<T>:
-            ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
         StreamsOf<T, L>: StreamSet<
                 CloseCauseOf<T, L>,
                 SendTypes<T, L>,
                 StreamResetsOfParts<L>,
                 Handle = LockedStreamSetHandle<CloseCauseOf<T, L>, K, H, Rs, P, E>,
             >,
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Established:
-            GetAt<ConnectionHandleStateOf<T, L>, Ie> + GetAt<StreamsOf<T, L>, Is>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     {
-        self.lend_layer::<_, Ie, Ic, Ir>(|lineage, _| {
-            let shared = lineage.get::<StreamsOf<T, L>, Is>().handle().shared;
+        self.lend_layer::<DetachedSetNeeds<T, L>, _>(|list_pat![set]| {
+            let shared = set.streams_mut().handle().shared;
             op(&shared)
         })
     }
@@ -1320,12 +1326,18 @@ where
 /// and publishes the streams' intents through the set's intake. What it
 /// opens holds the set's shared state, apart from the connection, and the
 /// credential itself.
-impl<T, L, S, A, K, H, Rs, P, E, Ie, Ic, Ir, Is> OpenDetachedStreams<(Ie, Ic, Ir, Is)>
-    for EstablishedLayerHandle<T, L, S, A>
+impl<T, L, S, A, Q, K, H, Rs, P, E, I> OpenDetachedStreams<I> for EstablishedLayerHandle<T, L, S, A>
 where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L> + Lend<kind::Established<T, L>, DetachedSetNeeds<T, L>>,
+    I: 'static,
     A: LayerSelection,
     Rs: StreamResets,
     E: SharedEvents,
@@ -1338,11 +1350,8 @@ where
             SendTypes<T, L>,
             StreamResetsOfParts<L>,
             Handle = LockedStreamSetHandle<CloseCauseOf<T, L>, K, H, Rs, P, E>,
-        >,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + GetAt<StreamsOf<T, L>, Is>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
+        > + 'static,
+    PublisherOf<T, L>: 'static,
 {
     type SendShare = LockedStreamSendShare<CloseCauseOf<T, L>, K, Rs, P, H, E>;
     type ReceiveShare = ReceiveShareOf<CloseCauseOf<T, L>, K, Rs, P, H, E, A>;
@@ -1360,7 +1369,7 @@ where
         >,
     > {
         poll_fn(move |cx| {
-            self.with_set::<_, K, H, Rs, P, E, Ie, Ic, Ir, Is>(|shared| {
+            self.with_set::<_, K, H, Rs, P, E>(|shared| {
                 waited(open_bi_now(shared, Some(cx.waker())))
             })
             .unwrap_or_else(|end| Poll::Ready(Err(LayerEndedError::new(end))))
@@ -1376,7 +1385,7 @@ where
         >,
     > {
         poll_fn(move |cx| {
-            self.with_set::<_, K, H, Rs, P, E, Ie, Ic, Ir, Is>(|shared| {
+            self.with_set::<_, K, H, Rs, P, E>(|shared| {
                 waited(open_uni_now::<_, _, _, _, _, A::Role, _>(
                     shared,
                     Some(cx.waker()),
@@ -1395,17 +1404,15 @@ where
         ),
         TryOpenStreamError<CloseCauseOf<T, L>>,
     > {
-        self.with_set::<_, K, H, Rs, P, E, Ie, Ic, Ir, Is>(|shared| {
-            tried(open_bi_now(shared, None))
-        })
-        .unwrap_or_else(|end| Err(LayerEndedError::new(end).into()))
+        self.with_set::<_, K, H, Rs, P, E>(|shared| tried(open_bi_now(shared, None)))
+            .unwrap_or_else(|end| Err(LayerEndedError::new(end).into()))
     }
 
     fn try_open_uni_detached(
         &self,
     ) -> Result<StreamWriter<Self::SendShare, NoSendOptions>, TryOpenStreamError<CloseCauseOf<T, L>>>
     {
-        self.with_set::<_, K, H, Rs, P, E, Ie, Ic, Ir, Is>(|shared| {
+        self.with_set::<_, K, H, Rs, P, E>(|shared| {
             tried(open_uni_now::<_, _, _, _, _, A::Role, _>(shared, None))
         })
         .unwrap_or_else(|end| Err(LayerEndedError::new(end).into()))
@@ -1415,13 +1422,20 @@ where
 /// The handle of an established layer whose stream set is the locked one
 /// accepts the peer's streams with independent shares from the set's
 /// queues, in the order their first frames arrived; each poll lends the
-/// layer once, and the places are as for opening.
-impl<T, L, S, A, K, H, Rs, P, E, Ie, Ic, Ir, Is> AcceptDetachedStreams<(Ie, Ic, Ir, Is)>
+/// layer once, and `I` is as for opening.
+impl<T, L, S, A, Q, K, H, Rs, P, E, I> AcceptDetachedStreams<I>
     for EstablishedLayerHandle<T, L, S, A>
 where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L> + Lend<kind::Established<T, L>, DetachedSetNeeds<T, L>>,
+    I: 'static,
     A: LayerSelection,
     Rs: StreamResets,
     E: SharedEvents,
@@ -1434,11 +1448,8 @@ where
             SendTypes<T, L>,
             StreamResetsOfParts<L>,
             Handle = LockedStreamSetHandle<CloseCauseOf<T, L>, K, H, Rs, P, E>,
-        >,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + GetAt<StreamsOf<T, L>, Is>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
+        > + 'static,
+    PublisherOf<T, L>: 'static,
 {
     type SendShare = LockedStreamSendShare<CloseCauseOf<T, L>, K, Rs, P, H, E>;
     type ReceiveShare = ReceiveShareOf<CloseCauseOf<T, L>, K, Rs, P, H, E, A>;
@@ -1456,7 +1467,7 @@ where
         >,
     > {
         poll_fn(move |cx| {
-            self.with_set::<_, K, H, Rs, P, E, Ie, Ic, Ir, Is>(|shared| poll_accept_bi(shared, cx))
+            self.with_set::<_, K, H, Rs, P, E>(|shared| poll_accept_bi(shared, cx))
                 .unwrap_or_else(|end| Poll::Ready(Err(LayerEndedError::new(end))))
         })
     }
@@ -1467,7 +1478,7 @@ where
         Output = Result<StreamReader<Self::ReceiveShare>, LayerEndedError<CloseCauseOf<T, L>>>,
     > {
         poll_fn(move |cx| {
-            self.with_set::<_, K, H, Rs, P, E, Ie, Ic, Ir, Is>(|shared| poll_accept_uni(shared, cx))
+            self.with_set::<_, K, H, Rs, P, E>(|shared| poll_accept_uni(shared, cx))
                 .unwrap_or_else(|end| Poll::Ready(Err(LayerEndedError::new(end))))
         })
     }

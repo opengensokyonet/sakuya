@@ -11,8 +11,8 @@
 //! connection once, is lent the established layer while it is the
 //! capability's own, and has the layer's queues do it
 //! ([`DatagramQueues::send_held`] and the others), lent the send
-//! strategy's publisher, whose changes it hands on at the connection
-//! afterwards; a ticket names its datagram to the queues by lending them
+//! strategy's publisher; when it changed, the reactions to the changed
+//! send intents run afterwards; a ticket names its datagram to the queues by lending them
 //! its credential. The last holder of a
 //! ticket's credential hands it back to the queues when it drops its
 //! ticket, which withdraws the datagram, or when it releases it, which
@@ -20,8 +20,18 @@
 //!
 //! Once the layer ended, a capability reads what its queues left
 //! ([`DatagramLayerRemains`]): in the connection node while the connection
-//! runs, in what the parts keep after its end; a receive reads what was not
-//! read until nothing is left, then reports the end.
+//! runs, and once the connection's tree ended, in the part's slot outside
+//! the tree ([`RetainedDatagramRemains`](super::RetainedDatagramRemains)),
+//! which the connection's driver holds, in the same borrow of the
+//! connection; a receive reads what was not read until nothing is left,
+//! then reports the end. Who waits on the queues is woken by the queues as
+//! their layer ends, also after a panic.
+//!
+//! The capabilities work with every composition `composition!` writes
+//! with the extension ([`DatagramAccess`]); the trait parameter `I` of
+//! [`Datagrams`] and the others is the place of the datagram intents in
+//! the composition's sum of intents, which follows from where the part is
+//! in the composition's parts.
 
 use core::{
     fmt,
@@ -30,60 +40,137 @@ use core::{
     task::Poll,
 };
 use sakuya_connection::v1::common_choices::V1Choices;
+use sakuya_connection::v1::confirmation::HandshakeConfirmation;
 
 use bytes::Bytes;
+use nitori_driver::{
+    driver::Lend,
+    need::{At, Fire, Mut, SequentialNeeds},
+    nitori_hetero::{List, list_pat},
+    structure::KeyAddress,
+};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     send_options::{NoSendOptions, destination::AnyActiveLinkPath, urgency::Urgency},
 };
-use sakuya_wire::parts::{List, Lookup, list_pat};
+use sakuya_wire::parts::In;
 
 use super::{
     DatagramChoices, DatagramLayerRemains, DatagramLayerRemainsOf, DatagramQueues,
-    DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramQueuesRemainsOf, DatagramSide,
+    DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramQueuesRemainsOf, DatagramSide, Part,
+    RetainedDatagramRemainsOf,
     application::{
         DatagramFrameLimits, DatagramSend, DatagramWriter, Datagrams, DroppedDatagrams,
         SendDatagramError,
     },
+    driver::DriverDatagramQueuesOf,
     send::{
         DatagramIntent, DatagramSettlement, DatagramState, DatagramTicketCredential,
         DatagramWithdrawCause, WithdrawReport,
     },
 };
 use sakuya_connection::{
-    driver::LendNode,
+    connection_driver::{ConnectionDriver, FindPartKept, part_kept},
     error::ConnectionErrorsOf,
-    share::{LineageLists, LineagePartList, RemainsOf},
+    kind,
+    part::PartPosition,
+    share::LogicalPathKeys,
     shared::SharedConnection,
-    take::{GetAt, Take, TakeEach},
+    start::PartStarts,
     v1::{
-        Choices, CloseCauseOf,
+        Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
         application_handles::{
-            connection::{ConnectionHandleRemainsOf, ConnectionHandleStateOf},
             credential::CredentialPointer,
-            established_layer::{
-                EstablishedLayerHandle, LayerGone, LayerReach, SharedEstablishedLayer,
-            },
+            established_layer::{EstablishedLayerHandle, SharedEstablishedLayer},
+            shared_stream::StreamAccess,
         },
+        component_events::SendIntentsChanged,
         send::SendTypes,
         send_planning::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
             StrategyPublisherFor,
         },
+        streams::{StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
     },
 };
 
 /// What a datagram received is on the side of the choices `T`.
 type ReceivedOf<T> = <<T as V1Choices>::Side as DatagramSide>::Received;
 
-/// What a lend of the layer takes: the queues, and the send strategy's
-/// publisher they are lent.
-type QueuesTakes<T, L> = List![DatagramQueuesOf<T, L>, SendStrategyPublisher<PublisherOf<T, L>>];
+/// What the capabilities of the queues through the shared connection
+/// borrow of the established layer: the queues and the send strategy's
+/// publisher they are lent; and then, when the publisher changed, the
+/// reactions to the changed send intents.
+#[doc(hidden)]
+pub type QueuesNeeds<T, L> = SequentialNeeds<
+    List![
+        List![
+            Mut<DriverDatagramQueuesOf<T, L>>,
+            Mut<SendStrategyPublisher<PublisherOf<T, L>>>,
+        ],
+        At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
+    ],
+>;
+
+/// What they borrow of the connection node once their layer is gone: what
+/// it keeps of the queues of the layers that ended.
+#[doc(hidden)]
+pub type KeptQueuesNeeds<T> = List![Mut<DatagramQueuesRemainsOf<T>>];
+
+/// A composition whose connections the DATAGRAM capabilities through the
+/// shared connection work with (`DatagramAccess`): the streams through the
+/// shared connection work with it ([`StreamAccess`]), its established
+/// layer lends the queues with the send strategy's publisher and the
+/// reactions to the changed send intents ([`QueuesNeeds`]), its connection
+/// node lends what it keeps ([`KeptQueuesNeeds`]), and its connection's
+/// driver holds the part's slot ([`retained_remains`](Self::retained_remains)).
+/// Every composition `composition!` writes with the extension is one.
+pub trait DatagramAccess<T, L>:
+    StreamAccess<T, L>
+    + Lend<kind::Established<T, L>, QueuesNeeds<T, L>>
+    + Lend<kind::Connection<T, L>, KeptQueuesNeeds<T>>
+where
+    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
+    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + StreamSetPositions + 'static,
+    SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: 'static,
+    PublisherOf<T, L>: 'static,
+    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
+    DatagramQueuesOf<T, L>: 'static,
+{
+    /// The DATAGRAM part's slot among what the parts keep outside the
+    /// tree, which `driver` holds.
+    #[doc(hidden)]
+    fn retained_remains(driver: &ConnectionDriver<Self>) -> &RetainedDatagramRemainsOf<T>;
+}
+
+impl<Q, T, L> DatagramAccess<T, L> for Q
+where
+    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
+    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + StreamSetPositions + 'static,
+    SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: 'static,
+    PublisherOf<T, L>: 'static,
+    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
+    DatagramQueuesOf<T, L>: 'static,
+    Q: StreamAccess<T, L>
+        + Lend<kind::Established<T, L>, QueuesNeeds<T, L>>
+        + Lend<kind::Connection<T, L>, KeptQueuesNeeds<T>>,
+    L: FindPartKept<Part, T, L>,
+    DatagramLayerRemainsOf<T>: 'static,
+{
+    fn retained_remains(driver: &ConnectionDriver<Q>) -> &RetainedDatagramRemainsOf<T> {
+        part_kept::<Part, T, L>(driver.parts_kept())
+    }
+}
 
 /// What an operation through the shared connection reaches of the queues
 /// of a layer: the queues and the publisher they are lent, while the layer
 /// is there; otherwise how it ended and what its queues left, which is
-/// there unless the layer had no queues.
+/// there unless the layer had no queues, or the tree is not yet dropped
+/// after a panic.
 enum QueuesReach<'a, T: Choices<Side: DatagramSide, Host: DatagramChoices>, L: ConnectionErrorsOf>
 where
     SendTypes<T, L>: HostSendStrategyTypes,
@@ -96,94 +183,100 @@ where
     ),
 }
 
-/// Lend what `op` reaches of the queues of the layer `layer` once: see [`QueuesReach`]. What the queues did through the
-/// publisher is handed on at the connection afterwards.
-///
-/// `Ie`, `Ic` and `Ir` are where the connection handle's state is in the
-/// layer's lineage and in the connection node's, and where version 1's part
-/// is in what the parts keep after the end; `Iq` and `In` where the queues
-/// and the send strategy's publisher are in the layer's lineage; `Ik` and
-/// `Irq` where what the queues of the layers that ended left is in the
-/// connection node and in what the parts keep after the end.
-fn reach_queues<T, L, S, R, Ie, Ic, Ir, Iq, In, Ik, Irq>(
+/// Lend what `op` reaches of the queues of the layer `layer` once: see
+/// [`QueuesReach`]. When the publisher changed there, the reactions to the
+/// changed send intents run afterwards. Once the layer is gone, the
+/// connection node is lent while the tree runs, and once the tree ended,
+/// the part's slot the connection's driver holds is read, in the same
+/// borrow of the connection.
+fn reach_queues<T, L, Q, S, R>(
     layer: &SharedEstablishedLayer<S>,
     op: impl FnOnce(QueuesReach<'_, T, L>) -> R,
 ) -> R
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + StreamSetPositions + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: DatagramAccess<T, L>,
     SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: 'static,
+    PublisherOf<T, L>: 'static,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
-    RemainsOf<T, L>:
-        Lookup<ConnectionHandleRemainsOf<T, L>, Ir> + Lookup<DatagramQueuesRemainsOf<T>, Irq>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, List![Iq, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection:
-        GetAt<ConnectionHandleStateOf<T, L>, Ic> + GetAt<DatagramQueuesRemainsOf<T>, Ik>,
+    DatagramQueuesOf<T, L>: 'static,
 {
+    let id = layer.id();
     let mut op = Some(op);
-    let reached = layer.lend_layer_or::<T, L, _, Ie, Ic, Ir>(|reach| {
+    let reached = layer.lend_layer::<T, L, Q, QueuesNeeds<T, L>, _>(|needs| {
+        // invariant: the loan runs at most once, and only then is `op` taken
         let op = op.take().expect("called once");
-        match reach {
-            LayerReach::Layer(lineage, _) => {
-                let (list_pat![mut queues, mut publisher], mut rest) =
-                    Take::<QueuesTakes<T, L>, List![Iq, In]>::take(lineage);
-                let result = op(QueuesReach::Queues(&mut queues, publisher.publisher_mut()));
-                if let Some(changed) = publisher.take_changed() {
-                    rest.publish(changed);
-                }
-                result
-            }
-            LayerReach::Gone(LayerGone::Connection(mut lineage), end) => {
-                let mut kept = lineage.get_mut::<DatagramQueuesRemainsOf<T>, Ik>();
-                op(QueuesReach::Gone(kept.layer_mut(layer.id()), end))
-            }
-            LayerReach::Gone(LayerGone::Ended(remains), end) => {
-                let kept = Lookup::<DatagramQueuesRemainsOf<T>, Irq>::get_mut(remains);
-                op(QueuesReach::Gone(kept.layer_mut(layer.id()), end))
-            }
+        let ((result, changed), notify) = needs.next(|list_pat![queues, publisher]| {
+            let result = op(QueuesReach::Queues(
+                &mut queues.0,
+                publisher.publisher_mut(),
+            ));
+            (result, publisher.take_changed().is_some())
+        });
+        if changed {
+            notify.next(|mut firing| firing.fire(()));
         }
+        result
     });
-    match reached {
-        Ok(done) => done,
-        Err(end) => {
-            let op = op.take().expect("not called");
-            op(QueuesReach::Gone(None, end))
+    let end = match reached {
+        Ok(done) => return done,
+        Err(end) => end,
+    };
+    // invariant: `lend_layer` gives how the layer ended only when it did
+    // not lend it
+    let mut rest = Some((op.take().expect("not called"), end));
+    let mut run = |remains: Option<&mut DatagramLayerRemainsOf<T>>| {
+        // invariant: each path below runs `op` at most once
+        let (op, end) = rest.take().expect("called once");
+        op(QueuesReach::Gone(remains, end))
+    };
+    layer.connection().with(|driver| {
+        let lent = driver
+            .lend::<_, KeptQueuesNeeds<T>, _>(&KeyAddress::here(), |list_pat![kept]| {
+                run(kept.layer_mut(id))
+            });
+        if let Ok(Some(done)) = lent {
+            return done;
         }
-    }
+        // The tree ended: what the connection node kept is in the part's
+        // slot, unless the tree is not yet dropped after a panic.
+        Q::retained_remains(driver)
+            .read_layer(id, &mut run)
+            .unwrap_or_else(|| run(None))
+    })
 }
 
 /// Reading how many datagrams were dropped on the handle of the
-/// established layer `T`, `L`, `S`, `A`, whatever its queues.
-///
-/// `Ie`, `Ic` and `Ir` are where the connection handle's state is in the
-/// layer's lineage and in the connection node's, and where version 1's part
-/// is in what the parts keep after the end; `Iq` and `In` where the queues
-/// and the send strategy's publisher are in the layer's lineage; `Ik` and
-/// `Irq` where what the queues of the layers that ended left is in the
-/// connection node and in what the parts keep after the end. The compiler
-/// infers them.
-impl<T, L, S, A, Ie, Ic, Ir, Iq, In, Ik, Irq> DroppedDatagrams<(Ie, Ic, Ir, Iq, In, Ik, Irq)>
-    for EstablishedLayerHandle<T, L, S, A>
+/// established layer `T`, `L`, `S`, `A`, whatever its queues: `Q` is the
+/// composition of the connection, and `I` as for [`Datagrams`]. Once the
+/// connection's tree ended, it reads the part's slot.
+impl<T, L, S, A, Q, Ix> DroppedDatagrams<(Ix, In<0>)> for EstablishedLayerHandle<T, L, S, A>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamSetPositions
+        + PartPosition<Part, Index = Ix>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: DatagramAccess<T, L>,
+    Ix: 'static,
     SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: 'static,
+    PublisherOf<T, L>: 'static,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>>,
+    DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>> + 'static,
     DatagramLayerRemainsOf<T>: DatagramLayerRemains,
-    RemainsOf<T, L>:
-        Lookup<ConnectionHandleRemainsOf<T, L>, Ir> + Lookup<DatagramQueuesRemainsOf<T>, Irq>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, List![Iq, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection:
-        GetAt<ConnectionHandleStateOf<T, L>, Ic> + GetAt<DatagramQueuesRemainsOf<T>, Ik>,
 {
     fn dropped_datagrams(&self) -> u64 {
-        reach_queues::<T, L, S, _, Ie, Ic, Ir, Iq, In, Ik, Irq>(self.reach(), |reach| match reach {
-            QueuesReach::Queues(queues, _) => queues.dropped_datagrams(),
+        reach_queues::<T, L, Q, S, _>(self.reach(), |reach| match reach {
+            QueuesReach::Queues(queues, ..) => queues.dropped_datagrams(),
             QueuesReach::Gone(kept, _) => kept.map_or(0, |kept| kept.dropped()),
         })
     }
@@ -194,30 +287,35 @@ where
 /// each poll of a receive, lends the layer once. The writer holds the
 /// connection and the layer's identity; a ticket also holds its datagram's
 /// key and its credential. Once the layer ended, a receive reads what the
-/// queues left until nothing is left, then reports the end. The places are
-/// as for [`DroppedDatagrams`], and `Ij` is the place of the datagram intents in the composition's sum
-/// of intents.
-impl<T, L, S, A, Ie, Ic, Ir, Iq, In, Ik, Irq, Ij> Datagrams<(Ie, Ic, Ir, Iq, In, Ik, Irq, Ij)>
-    for EstablishedLayerHandle<T, L, S, A>
+/// queues left until nothing is left, then reports the end; once the
+/// connection's tree ended, it reads the part's slot.
+/// `Q` is the composition of the connection, and `I`, the place of the
+/// datagram intents in its sum of intents, is that of the part's first
+/// intent.
+impl<T, L, S, A, Q, Ix> Datagrams<(Ix, In<0>)> for EstablishedLayerHandle<T, L, S, A>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamSetPositions
+        + PartPosition<Part, Index = Ix>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: DatagramAccess<T, L>,
+    Ix: 'static,
     SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: 'static,
+    PublisherOf<T, L>: 'static,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
     DatagramQueuesOf<T, L>:
-        DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>, Received = ReceivedOf<T>>,
+        DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>, Received = ReceivedOf<T>> + 'static,
     DatagramLayerRemainsOf<T>: DatagramLayerRemains<Received = ReceivedOf<T>>,
-    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, Ij>,
-    RemainsOf<T, L>:
-        Lookup<ConnectionHandleRemainsOf<T, L>, Ir> + Lookup<DatagramQueuesRemainsOf<T>, Irq>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, List![Iq, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection:
-        GetAt<ConnectionHandleStateOf<T, L>, Ic> + GetAt<DatagramQueuesRemainsOf<T>, Ik>,
+    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, (Ix, In<0>)>,
 {
     type Received = ReceivedOf<T>;
-    type SendCapability = SharedDatagramSend<T, L, S, (Ie, Ic, Ir, Iq, In, Ik, Irq, Ij)>;
+    type SendCapability = SharedDatagramSend<T, L, S, (Ix, In<0>)>;
     type CloseCause = CloseCauseOf<T, L>;
 
     fn datagram_writer(&self) -> DatagramWriter<Self::SendCapability, NoSendOptions> {
@@ -231,14 +329,12 @@ where
         &self,
     ) -> impl Future<Output = Result<ReceivedOf<T>, LayerEndedError<CloseCauseOf<T, L>>>> {
         poll_fn(move |cx| {
-            reach_queues::<T, L, S, _, Ie, Ic, Ir, Iq, In, Ik, Irq>(self.reach(), |reach| {
-                match reach {
-                    QueuesReach::Queues(queues, _) => queues.poll_receive(cx),
-                    QueuesReach::Gone(kept, end) => Poll::Ready(
-                        kept.and_then(|kept| kept.pop_received())
-                            .ok_or_else(|| LayerEndedError::new(end)),
-                    ),
-                }
+            reach_queues::<T, L, Q, S, _>(self.reach(), |reach| match reach {
+                QueuesReach::Queues(queues, _) => queues.poll_receive(cx),
+                QueuesReach::Gone(kept, end) => Poll::Ready(
+                    kept.and_then(|kept| kept.pop_received())
+                        .ok_or_else(|| LayerEndedError::new(end)),
+                ),
             })
         })
     }
@@ -246,9 +342,8 @@ where
 
 /// The capability of the send queue through the shared connection
 /// (`SharedDatagramSend`), which a [`DatagramWriter`] holds: the connection
-/// in its wrapper and the layer's identity. `I` is where the components it
-/// is lent are and the place of the datagram intents, as [`Datagrams`]
-/// names them. It holds no credential: dropping it means nothing to the
+/// in its wrapper and the layer's identity. `I` is the place of the
+/// datagram intents, as [`Datagrams`] names it. It holds no credential: dropping it means nothing to the
 /// protocol. A clone sends to the same queue.
 pub struct SharedDatagramSend<T, L, S, I> {
     layer: SharedEstablishedLayer<S>,
@@ -273,29 +368,31 @@ impl<T, L, S, I> fmt::Debug for SharedDatagramSend<T, L, S, I> {
 
 /// Datagrams are sent with an urgency, to any active link path; each send
 /// lends the layer once, and the queues keep the datagram for its ticket.
-impl<T, L, S, Ie, Ic, Ir, Iq, In, Ik, Irq, Ij> DatagramSend
-    for SharedDatagramSend<T, L, S, (Ie, Ic, Ir, Iq, In, Ik, Irq, Ij)>
+impl<T, L, S, Q, Ix> DatagramSend for SharedDatagramSend<T, L, S, (Ix, In<0>)>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamSetPositions
+        + PartPosition<Part, Index = Ix>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: DatagramAccess<T, L>,
+    Ix: 'static,
     SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: 'static,
+    PublisherOf<T, L>: 'static,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>>,
+    DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>> + 'static,
     DatagramLayerRemainsOf<T>: DatagramLayerRemains,
-    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, Ij>,
-    RemainsOf<T, L>:
-        Lookup<ConnectionHandleRemainsOf<T, L>, Ir> + Lookup<DatagramQueuesRemainsOf<T>, Irq>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, List![Iq, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection:
-        GetAt<ConnectionHandleStateOf<T, L>, Ic> + GetAt<DatagramQueuesRemainsOf<T>, Ik>,
+    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, (Ix, In<0>)>,
 {
     type Parameters = Urgency;
     type Destination = AnyActiveLinkPath;
     type CloseCause = CloseCauseOf<T, L>;
-    type Ticket =
-        SharedDatagramTicket<T, L, S, (Ie, Ic, Ir, Iq, In, Ik, Irq, Ij), DatagramTicketCredential>;
+    type Ticket = SharedDatagramTicket<T, L, S, (Ix, In<0>), DatagramTicketCredential>;
 
     fn send_with(
         &self,
@@ -303,34 +400,25 @@ where
         parameters: &Urgency,
         destination: &AnyActiveLinkPath,
     ) -> Result<Self::Ticket, SendDatagramError<CloseCauseOf<T, L>>> {
-        let key =
-            reach_queues::<T, L, S, _, Ie, Ic, Ir, Iq, In, Ik, Irq>(
-                &self.layer,
-                |reach| match reach {
-                    QueuesReach::Queues(queues, publish) => {
-                        queues.send_held::<Ij, _>(publish, payload, parameters, destination)
-                    }
-                    QueuesReach::Gone(_, end) => Err(LayerEndedError::new(end).into()),
-                },
-            )?;
+        let key = reach_queues::<T, L, Q, S, _>(&self.layer, |reach| match reach {
+            QueuesReach::Queues(queues, publish) => {
+                queues.send_held::<(Ix, In<0>), _>(publish, payload, parameters, destination)
+            }
+            QueuesReach::Gone(_, end) => Err(LayerEndedError::new(end).into()),
+        })?;
         Ok(SharedDatagramTicket {
             layer: self.layer.clone(),
             credential: Some(DatagramTicketCredential::new(key)),
-            give_back: SharedDatagramTicket::<
-                T,
-                L,
-                S,
-                (Ie, Ic, Ir, Iq, In, Ik, Irq, Ij),
-                DatagramTicketCredential,
-            >::give_back,
+            give_back:
+                SharedDatagramTicket::<T, L, S, (Ix, In<0>), DatagramTicketCredential>::give_back,
             places: PhantomData,
         })
     }
 
     /// Nothing fits once the layer ended.
     fn datagram_limits(&self) -> DatagramFrameLimits {
-        reach_queues::<T, L, S, _, Ie, Ic, Ir, Iq, In, Ik, Irq>(&self.layer, |reach| match reach {
-            QueuesReach::Queues(queues, _) => queues.limits(),
+        reach_queues::<T, L, Q, S, _>(&self.layer, |reach| match reach {
+            QueuesReach::Queues(queues, ..) => queues.limits(),
             QueuesReach::Gone(..) => DatagramFrameLimits {
                 guaranteed: 0,
                 peer: 0,
@@ -431,27 +519,31 @@ impl<T, L, S: Clone, I> SharedDatagramTicket<T, L, S, I, DatagramTicketCredentia
 /// withdrawn as the layer ended.
 const GONE: DatagramWithdrawCause = DatagramWithdrawCause::LayerEnded;
 
-/// The ticket's operations, whatever the queues; the places are as for
-/// [`Datagrams`]. `C` lends the credential it points to
+/// The ticket's operations, whatever the queues; `Q` and `I` are as for
+/// [`Datagrams`]. Once the connection's tree ended, they read what the
+/// queues left in the part's slot. `C` lends the credential it points to
 /// ([`CredentialPointer::credential`]), as the credential itself,
 /// [`Arc`](alloc::sync::Arc) and [`Rc`](alloc::rc::Rc) do.
-impl<T, L, S, C, Ie, Ic, Ir, Iq, In, Ik, Irq, Ij>
-    SharedDatagramTicket<T, L, S, (Ie, Ic, Ir, Iq, In, Ik, Irq, Ij), C>
+impl<T, L, S, C, Q, Ix> SharedDatagramTicket<T, L, S, (Ix, In<0>), C>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamSetPositions
+        + PartPosition<Part, Index = Ix>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: DatagramAccess<T, L>,
+    Ix: 'static,
     SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: 'static,
+    PublisherOf<T, L>: 'static,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>>,
+    DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>> + 'static,
     DatagramLayerRemainsOf<T>: DatagramLayerRemains,
-    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, Ij>,
-    RemainsOf<T, L>:
-        Lookup<ConnectionHandleRemainsOf<T, L>, Ir> + Lookup<DatagramQueuesRemainsOf<T>, Irq>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, List![Iq, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection:
-        GetAt<ConnectionHandleStateOf<T, L>, Ic> + GetAt<DatagramQueuesRemainsOf<T>, Ik>,
+    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, (Ix, In<0>)>,
     C: CredentialPointer<DatagramTicketCredential>,
 {
     /// Hand `credential` back: the queues forget the datagram it names for
@@ -468,8 +560,10 @@ where
         held: &DatagramTicketCredential,
     ) -> WithdrawReport {
         let key = held.key();
-        reach_queues::<T, L, S, _, Ie, Ic, Ir, Iq, In, Ik, Irq>(layer, |reach| match reach {
-            QueuesReach::Queues(queues, publish) => queues.withdraw_held::<Ij, _>(publish, held),
+        reach_queues::<T, L, Q, S, _>(layer, |reach| match reach {
+            QueuesReach::Queues(queues, publish) => {
+                queues.withdraw_held::<(Ix, In<0>), _>(publish, held)
+            }
             QueuesReach::Gone(Some(kept), _) => {
                 kept.take_ticket(key).unwrap_or(WithdrawReport::Withdrawn)
             }
@@ -486,8 +580,8 @@ where
         };
         let key = credential.key();
         let held = &credential;
-        reach_queues::<T, L, S, _, Ie, Ic, Ir, Iq, In, Ik, Irq>(&self.layer, |reach| match reach {
-            QueuesReach::Queues(queues, _) => queues.release_held(held),
+        reach_queues::<T, L, Q, S, _>(&self.layer, |reach| match reach {
+            QueuesReach::Queues(queues, ..) => queues.release_held(held),
             QueuesReach::Gone(Some(kept), _) => {
                 let _ = kept.take_ticket(key);
             }
@@ -497,23 +591,26 @@ where
 }
 
 /// What the ticket reads and waits for borrows its credential.
-impl<T, L, S, C, Ie, Ic, Ir, Iq, In, Ik, Irq, Ij>
-    SharedDatagramTicket<T, L, S, (Ie, Ic, Ir, Iq, In, Ik, Irq, Ij), C>
+impl<T, L, S, C, Q, Ix> SharedDatagramTicket<T, L, S, (Ix, In<0>), C>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamSetPositions
+        + PartPosition<Part, Index = Ix>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: DatagramAccess<T, L>,
+    Ix: 'static,
     SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: 'static,
+    PublisherOf<T, L>: 'static,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>>,
+    DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>> + 'static,
     DatagramLayerRemainsOf<T>: DatagramLayerRemains,
-    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, Ij>,
-    RemainsOf<T, L>:
-        Lookup<ConnectionHandleRemainsOf<T, L>, Ir> + Lookup<DatagramQueuesRemainsOf<T>, Irq>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, List![Iq, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection:
-        GetAt<ConnectionHandleStateOf<T, L>, Ic> + GetAt<DatagramQueuesRemainsOf<T>, Ik>,
+    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, (Ix, In<0>)>,
     C: CredentialPointer<DatagramTicketCredential>,
 {
     /// The datagram as this holder names it to the queues.
@@ -531,7 +628,7 @@ where
         let Some(held) = self.held() else {
             return DatagramState::Withdrawn(GONE);
         };
-        reach_queues::<T, L, S, _, Ie, Ic, Ir, Iq, In, Ik, Irq>(&self.layer, |reach| match reach {
+        reach_queues::<T, L, Q, S, _>(&self.layer, |reach| match reach {
             QueuesReach::Queues(queues, publish) => queues.ticket_state::<_>(publish, held),
             QueuesReach::Gone(Some(kept), _) => kept
                 .ticket_state(held.key())
@@ -550,38 +647,38 @@ where
             let Some(held) = self.held() else {
                 return Poll::Ready(DatagramSettlement::Withdrawn(GONE));
             };
-            reach_queues::<T, L, S, _, Ie, Ic, Ir, Iq, In, Ik, Irq>(
-                &self.layer,
-                |reach| match reach {
-                    QueuesReach::Queues(queues, _) => queues.poll_ticket_settled(held, cx),
-                    QueuesReach::Gone(Some(kept), _) => Poll::Ready(
-                        kept.ticket_settlement(held.key())
-                            .unwrap_or(DatagramSettlement::Withdrawn(GONE)),
-                    ),
-                    QueuesReach::Gone(None, _) => Poll::Ready(DatagramSettlement::Withdrawn(GONE)),
-                },
-            )
+            reach_queues::<T, L, Q, S, _>(&self.layer, |reach| match reach {
+                QueuesReach::Queues(queues, _) => queues.poll_ticket_settled(held, cx),
+                QueuesReach::Gone(Some(kept), _) => Poll::Ready(
+                    kept.ticket_settlement(held.key())
+                        .unwrap_or(DatagramSettlement::Withdrawn(GONE)),
+                ),
+                QueuesReach::Gone(None, _) => Poll::Ready(DatagramSettlement::Withdrawn(GONE)),
+            })
         })
     }
 }
 
-impl<T, L, S, Ie, Ic, Ir, Iq, In, Ik, Irq, Ij>
-    SharedDatagramTicket<T, L, S, (Ie, Ic, Ir, Iq, In, Ik, Irq, Ij), DatagramTicketCredential>
+impl<T, L, S, Q, Ix> SharedDatagramTicket<T, L, S, (Ix, In<0>), DatagramTicketCredential>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamSetPositions
+        + PartPosition<Part, Index = Ix>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: DatagramAccess<T, L>,
+    Ix: 'static,
     SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: 'static,
+    PublisherOf<T, L>: 'static,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>>,
+    DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>> + 'static,
     DatagramLayerRemainsOf<T>: DatagramLayerRemains,
-    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, Ij>,
-    RemainsOf<T, L>:
-        Lookup<ConnectionHandleRemainsOf<T, L>, Ir> + Lookup<DatagramQueuesRemainsOf<T>, Irq>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, QueuesTakes<T, L>, List![Iq, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection:
-        GetAt<ConnectionHandleStateOf<T, L>, Ic> + GetAt<DatagramQueuesRemainsOf<T>, Ik>,
+    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, (Ix, In<0>)>,
 {
     /// Withdraw the datagram, as
     /// [`DatagramTicket::withdraw`](super::send::DatagramTicket::withdraw)

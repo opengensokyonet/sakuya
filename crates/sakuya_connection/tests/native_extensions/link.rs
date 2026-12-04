@@ -60,9 +60,7 @@ macro_rules! endpoint {
     ) => {
         pub(super) fn $send(&mut self, payload: &'static [u8]) {
             type Publisher = SendStrategyPublisher<PublisherOf<$choices, Protocol>>;
-            type Queues = datagram::driver::DriverDatagramQueues<
-                datagram::DatagramQueuesOf<$choices, Protocol>,
-            >;
+            type Queues = datagram::driver::DriverDatagramQueuesOf<$choices, Protocol>;
 
             let layer = KeyAddress::<$root, $root>::child::<Established<$choices, Protocol>, _>(());
             self.$driver
@@ -102,9 +100,7 @@ macro_rules! endpoint {
         }
 
         pub(super) fn $receive(&mut self) -> Option<$received> {
-            type Queues = datagram::driver::DriverDatagramQueues<
-                datagram::DatagramQueuesOf<$choices, Protocol>,
-            >;
+            type Queues = datagram::driver::DriverDatagramQueuesOf<$choices, Protocol>;
             let layer = KeyAddress::<$root, $root>::child::<Established<$choices, Protocol>, _>(());
             let received = self
                 .$driver

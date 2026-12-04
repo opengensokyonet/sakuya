@@ -105,10 +105,11 @@ fn server_args(
 macro_rules! extension_declarations {
     (datagram) => {
         use sakuya_connection_datagram::{
-            DatagramQueuesConfig, DatagramQueuesConfigOf, DatagramQueuesOf,
-            DatagramQueuesRemainsOf, DatagramResumedParametersPolicyOf,
+            DatagramQueuesConfig, DatagramQueuesConfigOf, DatagramQueuesRemainsOf,
+            DatagramResumedParametersPolicyOf,
             driver::{
-                BoundDatagramQueues, BuildDatagramQueues, DriverDatagramQueues, infer_queue_binding,
+                BoundDatagramQueues, BuildDatagramQueues, DriverDatagramQueuesOf,
+                infer_queue_binding,
             },
             driver_declarations::*,
         };
@@ -235,7 +236,7 @@ macro_rules! formal_pair {
             @entries
             before [$($before)* (datagram [
                 [DatagramDriverPart<Choices, Protocol, Q, QueueBinding>]
-                [sakuya_connection_datagram::Part] [write DriverDatagramQueues<DatagramQueuesOf<Choices, Protocol>>]
+                [sakuya_connection_datagram::Part] [write DriverDatagramQueuesOf<Choices, Protocol>]
             ])]; after [$($after)*];
             before [$($remaining),*]; $($tail)*
         );
@@ -261,7 +262,7 @@ macro_rules! formal_pair {
             @entries before [$($before)*];
             after [$($after)* (datagram [
                 [DatagramDriverPart<Choices, Protocol, Q, QueueBinding>]
-                [sakuya_connection_datagram::Part] [write DriverDatagramQueues<DatagramQueuesOf<Choices, Protocol>>]
+                [sakuya_connection_datagram::Part] [write DriverDatagramQueuesOf<Choices, Protocol>]
             ])];
             before []; after [$($remaining),*]; $($tail)*
         );

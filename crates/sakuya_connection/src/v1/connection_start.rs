@@ -3,8 +3,13 @@
 use core::num::NonZeroUsize;
 
 use kasen_handshake::server::engine::FirstClientHello;
+use nitori_driver::{call::Composition, driver::Driver};
 
-use crate::{share::LogicalPathKeys, start::PartStart};
+use crate::{
+    connection_driver::{PartKeeps, RetainPart},
+    share::LogicalPathKeys,
+    start::PartStart,
+};
 
 use super::{
     Choices, ConnectionArgs, ImmediateClosePolicyOf, Part, Side,
@@ -32,6 +37,16 @@ pub struct ConnectionStart<T: Choices> {
 
 impl<T: Choices, P> PartStart<T, P> for Part {
     type Start = ConnectionStart<T>;
+}
+
+/// Version 1 keeps nothing outside the tree of its own: the connection's
+/// driver holds the connection handle's records itself.
+impl<T, P> PartKeeps<T, P> for Part {
+    type Kept = ();
+}
+
+impl<T, P, Q: Composition> RetainPart<T, P, Q> for Part {
+    fn retain(_: &mut Driver<Q>) {}
 }
 
 /// The version 1 construction arguments that the driver keeps.

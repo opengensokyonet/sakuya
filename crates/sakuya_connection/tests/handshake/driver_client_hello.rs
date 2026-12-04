@@ -35,6 +35,15 @@ type Root = Connection<ClientChoices, ProtocolParts>;
 type Layer = Established<ClientChoices, ProtocolParts>;
 
 impl PartStart<ClientChoices, ProtocolParts> for watch::Part {}
+impl sakuya_connection::connection_driver::PartKeeps<ClientChoices, ProtocolParts> for watch::Part {
+    type Kept = ();
+}
+impl<Q: nitori_driver::call::Composition>
+    sakuya_connection::connection_driver::RetainPart<ClientChoices, ProtocolParts, Q>
+    for watch::Part
+{
+    fn retain(_: &mut nitori_driver::driver::Driver<Q>) {}
+}
 
 // The 17 v1 slots start with a three-item segment followed by two
 // seven-item segments. The watch part contributes no parameters.

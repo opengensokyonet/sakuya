@@ -31,7 +31,10 @@ use nitori_driver::{
 };
 use nitori_hetero::list;
 use sakuya_connection::{
-    kind::{Connection, ConnectionPriority, ConnectionRequest, LinkPathStart},
+    kind::{
+        Connection, ConnectionPriority, ConnectionRequest, LinkPath, LinkPathRequest,
+        LinkPathStart, LogicalPath, RecoveryStart,
+    },
     role::LinkPathRole,
     share::SoleLogicalPath,
     v1::{
@@ -106,6 +109,8 @@ fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
     let link = TestLink(link());
     let root = KeyAddress::<Root, Root>::here();
     // The tests supply their own packets and install the 1-RTT keys directly.
+    // The link path gets its recovery layer as a connection's first one does
+    // (`start_initial_path`), so that a close has its period to wait.
     driver
         .operate(&root, |mut view| {
             let handshake_cancellation = ViewField::<
@@ -137,6 +142,19 @@ fn receiving_connection() -> (Driver<ReceiveChoices>, Routing, TestLink) {
         })
         .unwrap()
         .unwrap();
+    let active = KeyAddress::<Root, Root>::below::<LogicalPath<ReceiveClient, Parts>, _, _>(
+        SoleLogicalPath,
+        KeyAddress::child::<LinkPath<ReceiveClient, Parts>, _>(link.id().clone()),
+    );
+    driver
+        .operate(&active, |view| {
+            view.requests.push(NodeRequest::new(
+                active.clone(),
+                LinkPathRequest::AddRecovery(RecoveryStart::default()),
+            ));
+        })
+        .unwrap()
+        .expect("the active link path was added");
 
     (driver, routing, link)
 }

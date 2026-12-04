@@ -23,10 +23,10 @@ use sakuya_wire_datagram::DatagramFrame;
 
 use crate::{
     ConnectionError, DatagramChoices, DatagramIntent, DatagramQueues, DatagramQueuesFamilyOf,
-    DatagramQueuesOf, DatagramSide, Urgency, check_announced, deliver_received_datagram,
+    DatagramSide, Urgency, check_announced, deliver_received_datagram,
 };
 
-use super::{DriverDatagramQueues, Queues};
+use super::{DriverDatagramQueuesOf, Queues};
 use sakuya_connection::v1::send_planning::{ComponentPublishing, HostSendStrategyTypes};
 
 /// The DATAGRAM contribution to [`FrameReceivers`]. `I` is the inferred
@@ -53,7 +53,7 @@ where
 {
     type Needs = List![
         Ref<LocalTransportParameters<sakuya_connection_datagram::Part>>,
-        Under<HandshakeConfirmation, Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>>,
+        Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<T, P>>>,
     ];
 }
 

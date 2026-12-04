@@ -116,8 +116,8 @@ use sakuya_connection::{
     call::CallBundle,
     clock::InstantOf,
     component::LineageOf,
+    connection_driver::ConnectionDriver,
     dispatch::{DispatchFacts, FrameDispatch, FrameFieldsErrorPart},
-    driver::LendNode,
     error::{ConnectionErrorPart, ConnectionErrorsOf, TransportParameterValueErrorPart},
     frame_source::{EstablishedSourceComponentsPart, FrameSourcePart, PacketKind},
     layer::{self, LogicalPath},
@@ -125,16 +125,16 @@ use sakuya_connection::{
     send_strategy::{AnyActiveLinkPath, IntentPublisher, SendIntentPart},
     share::{
         FlatMut, LayerShare, LineageLists, LineagePartList, LinkPathIdentifierOf,
-        LogicalPathKeyShare, NodeData, RemainsOf,
+        LogicalPathKeyShare, NodeData,
     },
     shared::SharedConnection,
+    start::PartStarts,
     take::{GetAt, TakeEach},
     v1::{
         Choices, CloseCauseOf, HostOf, StreamSetFamilyOf,
         application_handles::{
-            connection::{ConnectionHandleRemainsOf, ConnectionHandleStateOf},
             credential::CredentialPointer,
-            shared_stream::{HeldSetTakes, SharedStreamSend},
+            shared_stream::{SharedStreamSend, StreamAccess},
             stream::{StreamWrite, StreamWriter},
         },
         close::{CloseReasonRecord, TransportClose},
@@ -152,7 +152,8 @@ use sakuya_connection::{
         },
         streams::{
             StreamSet, StreamSetFrameError, StreamWriterCredential, StreamsOf,
-            locked::application::LockedStreamSendShare, send::StreamIntent,
+            locked::application::LockedStreamSendShare, native_set::StreamSetPositions,
+            send::StreamIntent,
         },
     },
 };
@@ -425,16 +426,22 @@ where
 
 /// A writer through the shared connection resets at a reliable size
 /// through the stream set, whatever it is ([`SharedStreamSend::reset_with`]).
-impl<T, L, S, C, Ie, Ic, Ir, Is, In, I> StreamResetAt
-    for SharedStreamSend<T, L, S, (Ie, Ic, Ir, Is, In, I), C>
+impl<T, L, S, C, Q, I> StreamResetAt for SharedStreamSend<T, L, S, I, C>
 where
     T: Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
     StreamResetsOfParts<L>: StreamResets<
             ResetRequest = ResetStreamAtRequest,
             ResetRequestError<CloseCauseOf<T, L>> = ResetAtError<CloseCauseOf<T, L>>,
         >,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L>,
+    I: 'static,
     C: CredentialPointer<StreamWriterCredential>,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
@@ -445,10 +452,6 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     fn reset_at(
         &mut self,

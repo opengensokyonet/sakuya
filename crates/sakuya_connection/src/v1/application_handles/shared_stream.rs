@@ -20,7 +20,7 @@
 //! the set by lending it the credential, and the set does it ([`StreamSet::poll_write`] and the
 //! others), lent the send strategy's publisher.
 
-use crate::v1::common_choices::V1Choices;
+use crate::v1::confirmation::HandshakeConfirmation;
 use core::{
     fmt,
     future::{Future, poll_fn},
@@ -34,7 +34,6 @@ use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsOfPar
 
 use bytes::{Buf, BufMut};
 use kasen_handshake::role;
-use nitori_hetero::list::Lookup;
 use nitori_io::{ChunkSegment, Read, ReadChunk, ReadSegment};
 use sakuya_stream_v1::{
     connection::LayerEndedError,
@@ -50,8 +49,14 @@ use sakuya_wire_v1::{
     stream_id::{Directionality, StreamId},
 };
 
+use nitori_driver::{
+    driver::Lend,
+    need::{At, Fire, Mut, SequentialNeeds},
+    nitori_hetero::{List, list_pat},
+};
+
 use super::{
-    connection::{ConnectionHandleRemainsOf, ConnectionHandleStateOf},
+    connection::ConnectionAccess,
     credential::CredentialPointer,
     established_layer::{
         AcceptStreams, EstablishedLayerHandle, LayerSelection, OpenStreams, SharedEstablishedLayer,
@@ -59,16 +64,16 @@ use super::{
     },
     stream::{AllAcknowledgedError, StreamRead, StreamReader, StreamWrite, StreamWriter},
 };
-use nitori_hetero::list::{List, list_pat};
-
 use crate::{
-    driver::LendNode,
+    connection_driver::ConnectionDriver,
     error::ConnectionErrorsOf,
-    share::{LineageLists, LineagePartList, RemainsOf},
+    kind,
+    share::LogicalPathKeys,
     shared::SharedConnection,
-    take::{GetAt, Take, TakeEach},
+    start::PartStarts,
     v1::{
-        CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
+        Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
+        component_events::SendIntentsChanged,
         send::SendTypes,
         send_planning::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
@@ -76,6 +81,7 @@ use crate::{
         },
         streams::{
             StreamReaderCredential, StreamSet, StreamWriterCredential, StreamsOf, held_part_gone,
+            native_set::{DriverStreamSetOf, StreamSetPositions},
             send::StreamIntent,
         },
     },
@@ -89,10 +95,10 @@ type Reclaim<S, Cr> = fn(&SharedEstablishedLayer<S>, Cr);
 /// connection (`SharedStreamSend`), which a [`StreamWriter`] holds.
 ///
 /// `T` is the composition's choices, `L` its list of parts, `S` the
-/// connection in the wrapper the host chose, `I` where the components it
-/// is lent are in the connection's nodes and the place of the stream
-/// intents in the composition's sum of intents, and `C` the pointer to the
-/// writer's credential. It can be cloned where `C` can: opened or accepted
+/// connection in the wrapper the host chose, `I` the place of the stream
+/// intents in the composition's sum of intents, which follows from its
+/// parts ([`StreamSetPositions`]), and `C` the pointer to the writer's
+/// credential. It can be cloned where `C` can: opened or accepted
 /// with the credential itself, it is turned into one with a shared
 /// credential by [`into_shared`](Self::into_shared). Once the last holder
 /// of the credential drops its capability, the writer gives the stream up.
@@ -321,12 +327,52 @@ impl<T, L, S: Clone, I, Ro>
 
 // ---- opening, accepting, and handing the credentials back ----
 
-/// What a lend of the layer takes to open, accept and hand back: the stream
-/// set, and the send strategy's publisher it is lent.
-pub type HeldSetTakes<T, L> = List![StreamsOf<T, L>, SendStrategyPublisher<PublisherOf<T, L>>];
+/// What the capabilities through the shared connection, and opening and
+/// accepting with them, borrow of the established layer: the stream set
+/// and the send strategy's publisher it is lent, and then, when the
+/// publisher changed, the reactions to the changed send intents.
+#[doc(hidden)]
+pub type HeldSetNeeds<T, L> = SequentialNeeds<
+    List![
+        List![
+            Mut<DriverStreamSetOf<T, L>>,
+            Mut<SendStrategyPublisher<PublisherOf<T, L>>>,
+        ],
+        At<HandshakeConfirmation, Fire<SendIntentsChanged>>,
+    ],
+>;
+
+/// A composition whose connections the streams through the shared
+/// connection work with (`StreamAccess`): the connection handle works with
+/// it ([`ConnectionAccess`]), and its established layer lends the stream
+/// set with the send strategy's publisher, and the reactions to the
+/// changed send intents ([`HeldSetNeeds`]). Every composition
+/// `composition!` writes is one.
+pub trait StreamAccess<T: Choices, L>:
+    ConnectionAccess<T, L> + Lend<kind::Established<T, L>, HeldSetNeeds<T, L>>
+where
+    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + StreamSetPositions + 'static,
+    SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: 'static,
+    PublisherOf<T, L>: 'static,
+{
+}
+
+impl<Q, T, L> StreamAccess<T, L> for Q
+where
+    T: Choices,
+    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + StreamSetPositions + 'static,
+    SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: 'static,
+    PublisherOf<T, L>: 'static,
+    Q: ConnectionAccess<T, L> + Lend<kind::Established<T, L>, HeldSetNeeds<T, L>>,
+{
+}
 
 /// The sending capability the handle of an established layer opens and
-/// accepts, at the places `I`.
+/// accepts, with the stream intents at the place `I`.
 type SendOf<T, L, S, I> = SharedStreamSend<T, L, S, I, StreamWriterCredential>;
 
 /// The receiving capability, as [`SendOf`], on the side of the layer's
@@ -334,21 +380,25 @@ type SendOf<T, L, S, I> = SharedStreamSend<T, L, S, I, StreamWriterCredential>;
 type ReceiveOf<T, L, S, I, A> =
     SharedStreamReceive<T, L, S, I, StreamReaderCredential, <A as LayerSelection>::Role>;
 
-/// The places of the components and of the stream intents, as the
-/// capabilities name them.
-type Places<Ie, Ic, Ir, Is, In, I> = (Ie, Ic, Ir, Is, In, I);
-
-/// Lend the layer `layer` once to `op`, with the stream set
-/// and the send strategy's publisher it is lent; what the set did there is
-/// handed on at the connection afterwards. Otherwise how the layer ended.
-fn with_held_set<T, L, S, R, Ie, Ic, Ir, Is, In, I>(
+/// Lend the layer `layer` once to `op`, with the stream set and the send
+/// strategy's publisher it is lent; when the publisher changed there, the
+/// reactions to the changed send intents run afterwards. Otherwise how the
+/// layer ended.
+fn with_held_set<T, L, Q, S, R, I>(
     layer: &SharedEstablishedLayer<S>,
     op: impl FnOnce(&mut StreamsOf<T, L>, &mut PublisherOf<T, L>) -> R,
 ) -> Result<R, LayerEndedError<CloseCauseOf<T, L>>>
 where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L>,
+    I: 'static,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
     StreamsOf<T, L>: StreamSet<
@@ -358,18 +408,15 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     layer
-        .lend_layer::<T, L, _, Ie, Ic, Ir>(|lineage, _| {
-            let (list_pat![mut set, mut publisher], mut rest) =
-                Take::<HeldSetTakes<T, L>, List![Is, In]>::take(lineage);
-            let result = op(&mut set, publisher.publisher_mut());
-            if let Some(changed) = publisher.take_changed() {
-                rest.publish(changed);
+        .lend_layer::<T, L, Q, HeldSetNeeds<T, L>, _>(|needs| {
+            let ((result, changed), notify) = needs.next(|list_pat![set, publisher]| {
+                let result = op(set.streams_mut(), publisher.publisher_mut());
+                (result, publisher.take_changed().is_some())
+            });
+            if changed {
+                notify.next(|mut firing| firing.fire(()));
             }
             result
         })
@@ -378,20 +425,22 @@ where
 
 /// Opening, accepting and handing back, written once for every stream set.
 ///
-/// `Ie`, `Ic` and `Ir` are where the connection handle's state is in the
-/// layer's lineage and in the connection node's, and where version 1's part
-/// is in what the parts keep after the end; `Is` and `In` where the stream
-/// set and the send strategy's publisher are in the layer's lineage, `I`
-/// the place of the stream intents in the composition's sum of intents.
+/// `Q` is the composition of the connection, and `I` the place of the
+/// stream intents in its sum of intents, which follows from its parts.
 impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
     /// Hand the writer's `credential` back to the stream set.
-    fn reclaim_writer<Ie, Ic, Ir, Is, In, I>(
-        layer: &SharedEstablishedLayer<S>,
-        credential: StreamWriterCredential,
-    ) where
-        T: V1Choices,
-        L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-        S: SharedConnection<Driver: LendNode<T, L>>,
+    fn reclaim_writer<Q, I>(layer: &SharedEstablishedLayer<S>, credential: StreamWriterCredential)
+    where
+        T: Choices,
+        L: LogicalPathKeys
+            + PartStarts<T, L>
+            + ConnectionErrorsOf
+            + StreamResetsOf
+            + StreamSetPositions<Intent = I>
+            + 'static,
+        S: SharedConnection<Driver = ConnectionDriver<Q>>,
+        Q: StreamAccess<T, L>,
+        I: 'static,
         SendTypes<T, L>: HostSendStrategyTypes,
         StreamSetFamilyOf<T>:
             ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
@@ -402,24 +451,25 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
                 SendParameters = SendParametersOf<T>,
             >,
         PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>
-            + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     {
-        let _ = with_held_set::<T, L, S, _, Ie, Ic, Ir, Is, In, I>(layer, |set, publish| {
+        let _ = with_held_set::<T, L, Q, S, _, I>(layer, |set, publish| {
             set.reclaim_writer::<I, _>(publish, credential);
         });
     }
 
     /// Hand the reader's `credential` back to the stream set.
-    fn reclaim_reader<Ie, Ic, Ir, Is, In, I>(
-        layer: &SharedEstablishedLayer<S>,
-        credential: StreamReaderCredential,
-    ) where
-        T: V1Choices,
-        L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-        S: SharedConnection<Driver: LendNode<T, L>>,
+    fn reclaim_reader<Q, I>(layer: &SharedEstablishedLayer<S>, credential: StreamReaderCredential)
+    where
+        T: Choices,
+        L: LogicalPathKeys
+            + PartStarts<T, L>
+            + ConnectionErrorsOf
+            + StreamResetsOf
+            + StreamSetPositions<Intent = I>
+            + 'static,
+        S: SharedConnection<Driver = ConnectionDriver<Q>>,
+        Q: StreamAccess<T, L>,
+        I: 'static,
         SendTypes<T, L>: HostSendStrategyTypes,
         StreamSetFamilyOf<T>:
             ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
@@ -430,26 +480,26 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
                 SendParameters = SendParametersOf<T>,
             >,
         PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>
-            + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     {
-        let _ = with_held_set::<T, L, S, _, Ie, Ic, Ir, Is, In, I>(layer, |set, publish| {
+        let _ = with_held_set::<T, L, Q, S, _, I>(layer, |set, publish| {
             set.reclaim_reader::<I, _>(publish, credential);
         });
     }
 
     /// The writer of `id`.
     #[allow(clippy::type_complexity)] // a writer of five type parameters
-    fn held_writer<Ie, Ic, Ir, Is, In, I>(
-        &self,
-        id: StreamId,
-    ) -> StreamWriter<SendOf<T, L, S, Places<Ie, Ic, Ir, Is, In, I>>, NoSendOptions>
+    fn held_writer<Q, I>(&self, id: StreamId) -> StreamWriter<SendOf<T, L, S, I>, NoSendOptions>
     where
-        T: V1Choices,
-        L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-        S: SharedConnection<Driver: LendNode<T, L>>,
+        T: Choices,
+        L: LogicalPathKeys
+            + PartStarts<T, L>
+            + ConnectionErrorsOf
+            + StreamResetsOf
+            + StreamSetPositions<Intent = I>
+            + 'static,
+        S: SharedConnection<Driver = ConnectionDriver<Q>>,
+        Q: StreamAccess<T, L>,
+        I: 'static,
         SendTypes<T, L>: HostSendStrategyTypes,
         StreamSetFamilyOf<T>:
             ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
@@ -460,28 +510,28 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
                 SendParameters = SendParametersOf<T>,
             >,
         PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>
-            + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     {
         StreamWriter::new(SharedStreamSend::new(
             self.reach().clone(),
             StreamWriterCredential::new(id),
-            Self::reclaim_writer::<Ie, Ic, Ir, Is, In, I>,
+            Self::reclaim_writer::<Q, I>,
         ))
     }
 
     /// The reader of `id`.
     #[allow(clippy::type_complexity)] // a reader of six type parameters
-    fn held_reader<Ie, Ic, Ir, Is, In, I>(
-        &self,
-        id: StreamId,
-    ) -> StreamReader<ReceiveOf<T, L, S, Places<Ie, Ic, Ir, Is, In, I>, A>>
+    fn held_reader<Q, I>(&self, id: StreamId) -> StreamReader<ReceiveOf<T, L, S, I, A>>
     where
-        T: V1Choices,
-        L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-        S: SharedConnection<Driver: LendNode<T, L>>,
+        T: Choices,
+        L: LogicalPathKeys
+            + PartStarts<T, L>
+            + ConnectionErrorsOf
+            + StreamResetsOf
+            + StreamSetPositions<Intent = I>
+            + 'static,
+        S: SharedConnection<Driver = ConnectionDriver<Q>>,
+        Q: StreamAccess<T, L>,
+        I: 'static,
         SendTypes<T, L>: HostSendStrategyTypes,
         StreamSetFamilyOf<T>:
             ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
@@ -492,30 +542,33 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
                 SendParameters = SendParametersOf<T>,
             >,
         PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>
-            + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
         A: LayerSelection,
     {
         StreamReader::new(SharedStreamReceive::new(
             self.reach().clone(),
             StreamReaderCredential::new(id),
-            Self::reclaim_reader::<Ie, Ic, Ir, Is, In, I>,
+            Self::reclaim_reader::<Q, I>,
         ))
     }
 
     /// Open a stream of `directionality` now; at the limit, keep `waker` if
     /// one is given.
-    fn open_held_now<Ie, Ic, Ir, Is, In, I>(
+    fn open_held_now<Q, I>(
         &self,
         directionality: Directionality,
         waker: Option<&core::task::Waker>,
     ) -> Result<StreamId, TryOpenStreamError<CloseCauseOf<T, L>>>
     where
-        T: V1Choices,
-        L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-        S: SharedConnection<Driver: LendNode<T, L>>,
+        T: Choices,
+        L: LogicalPathKeys
+            + PartStarts<T, L>
+            + ConnectionErrorsOf
+            + StreamResetsOf
+            + StreamSetPositions<Intent = I>
+            + 'static,
+        S: SharedConnection<Driver = ConnectionDriver<Q>>,
+        Q: StreamAccess<T, L>,
+        I: 'static,
         SendTypes<T, L>: HostSendStrategyTypes,
         StreamSetFamilyOf<T>:
             ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
@@ -526,12 +579,8 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
                 SendParameters = SendParametersOf<T>,
             >,
         PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>
-            + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     {
-        with_held_set::<T, L, S, _, Ie, Ic, Ir, Is, In, I>(self.reach(), |set, publish| {
+        with_held_set::<T, L, Q, S, _, I>(self.reach(), |set, publish| {
             set.open_held::<I, _>(publish, directionality, waker)
         })
         .unwrap_or_else(|ended| Err(ended.into()))
@@ -539,15 +588,22 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
 
     /// The next stream of `directionality` the peer opened, or `Pending`
     /// with the waker of `cx` kept.
-    fn poll_accept_held_now<Ie, Ic, Ir, Is, In, I>(
+    fn poll_accept_held_now<Q, I>(
         &self,
         cx: &mut core::task::Context<'_>,
         directionality: Directionality,
     ) -> Poll<Result<StreamId, LayerEndedError<CloseCauseOf<T, L>>>>
     where
-        T: V1Choices,
-        L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-        S: SharedConnection<Driver: LendNode<T, L>>,
+        T: Choices,
+        L: LogicalPathKeys
+            + PartStarts<T, L>
+            + ConnectionErrorsOf
+            + StreamResetsOf
+            + StreamSetPositions<Intent = I>
+            + 'static,
+        S: SharedConnection<Driver = ConnectionDriver<Q>>,
+        Q: StreamAccess<T, L>,
+        I: 'static,
         SendTypes<T, L>: HostSendStrategyTypes,
         StreamSetFamilyOf<T>:
             ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
@@ -558,12 +614,8 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
                 SendParameters = SendParametersOf<T>,
             >,
         PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>
-            + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     {
-        with_held_set::<T, L, S, _, Ie, Ic, Ir, Is, In, I>(self.reach(), |set, _| {
+        with_held_set::<T, L, Q, S, _, I>(self.reach(), |set, _| {
             set.poll_accept_held(cx, directionality)
         })
         .unwrap_or_else(|ended| Poll::Ready(Err(ended)))
@@ -583,14 +635,21 @@ fn waited<X, C>(opened: Result<X, TryOpenStreamError<C>>) -> Poll<Result<X, Laye
 /// the shared connection, whatever its stream set: each try, and each poll
 /// of a wait, lends the layer once and has the set open a stream whose
 /// parts it keeps for their holders, lent the send strategy's publisher, with
-/// `I` the place of the stream intents. What it opens holds the connection, the layer's
+/// `I` the place of the stream intents, which follows from the
+/// composition's parts. What it opens holds the connection, the layer's
 /// identity, the stream's ID and the credential itself.
-impl<T, L, S, A, Ie, Ic, Ir, Is, In, I> OpenStreams<(Ie, Ic, Ir, Is, In, I)>
-    for EstablishedLayerHandle<T, L, S, A>
+impl<T, L, S, A, Q, I> OpenStreams<I> for EstablishedLayerHandle<T, L, S, A>
 where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L>,
+    I: 'static,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
     StreamsOf<T, L>: StreamSet<
@@ -600,14 +659,10 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     A: LayerSelection,
 {
-    type SendCapability = SendOf<T, L, S, Places<Ie, Ic, Ir, Is, In, I>>;
-    type ReceiveCapability = ReceiveOf<T, L, S, Places<Ie, Ic, Ir, Is, In, I>, A>;
+    type SendCapability = SendOf<T, L, S, I>;
+    type ReceiveCapability = ReceiveOf<T, L, S, I, A>;
     type CloseCause = CloseCauseOf<T, L>;
 
     fn open_bi(
@@ -622,11 +677,8 @@ where
         >,
     > {
         poll_fn(move |cx| {
-            waited(self.open_held_now::<Ie, Ic, Ir, Is, In, I>(
-                Directionality::Bidirectional,
-                Some(cx.waker()),
-            ))
-            .map_ok(|id| (self.held_writer(id), self.held_reader(id)))
+            waited(self.open_held_now::<Q, I>(Directionality::Bidirectional, Some(cx.waker())))
+                .map_ok(|id| (self.held_writer(id), self.held_reader(id)))
         })
     }
 
@@ -639,11 +691,8 @@ where
         >,
     > {
         poll_fn(move |cx| {
-            waited(self.open_held_now::<Ie, Ic, Ir, Is, In, I>(
-                Directionality::Unidirectional,
-                Some(cx.waker()),
-            ))
-            .map_ok(|id| self.held_writer(id))
+            waited(self.open_held_now::<Q, I>(Directionality::Unidirectional, Some(cx.waker())))
+                .map_ok(|id| self.held_writer(id))
         })
     }
 
@@ -656,7 +705,7 @@ where
         ),
         TryOpenStreamError<CloseCauseOf<T, L>>,
     > {
-        self.open_held_now::<Ie, Ic, Ir, Is, In, I>(Directionality::Bidirectional, None)
+        self.open_held_now::<Q, I>(Directionality::Bidirectional, None)
             .map(|id| (self.held_writer(id), self.held_reader(id)))
     }
 
@@ -666,21 +715,27 @@ where
         StreamWriter<Self::SendCapability, NoSendOptions>,
         TryOpenStreamError<CloseCauseOf<T, L>>,
     > {
-        self.open_held_now::<Ie, Ic, Ir, Is, In, I>(Directionality::Unidirectional, None)
+        self.open_held_now::<Q, I>(Directionality::Unidirectional, None)
             .map(|id| self.held_writer(id))
     }
 }
 
 /// The handle of an established layer accepts the peer's streams through
 /// the shared connection, whatever its stream set, in the order their
-/// first frames arrived; each poll lends the layer once, and the places
-/// are as for opening.
-impl<T, L, S, A, Ie, Ic, Ir, Is, In, I> AcceptStreams<(Ie, Ic, Ir, Is, In, I)>
-    for EstablishedLayerHandle<T, L, S, A>
+/// first frames arrived; each poll lends the layer once, and `I` is as for
+/// opening.
+impl<T, L, S, A, Q, I> AcceptStreams<I> for EstablishedLayerHandle<T, L, S, A>
 where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L>,
+    I: 'static,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
     StreamsOf<T, L>: StreamSet<
@@ -690,14 +745,10 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
     A: LayerSelection,
 {
-    type SendCapability = SendOf<T, L, S, Places<Ie, Ic, Ir, Is, In, I>>;
-    type ReceiveCapability = ReceiveOf<T, L, S, Places<Ie, Ic, Ir, Is, In, I>, A>;
+    type SendCapability = SendOf<T, L, S, I>;
+    type ReceiveCapability = ReceiveOf<T, L, S, I, A>;
     type CloseCause = CloseCauseOf<T, L>;
 
     fn accept_bi(
@@ -712,7 +763,7 @@ where
         >,
     > {
         poll_fn(move |cx| {
-            self.poll_accept_held_now::<Ie, Ic, Ir, Is, In, I>(cx, Directionality::Bidirectional)
+            self.poll_accept_held_now::<Q, I>(cx, Directionality::Bidirectional)
                 .map_ok(|id| (self.held_writer(id), self.held_reader(id)))
         })
     }
@@ -723,7 +774,7 @@ where
         Output = Result<StreamReader<Self::ReceiveCapability>, LayerEndedError<CloseCauseOf<T, L>>>,
     > {
         poll_fn(move |cx| {
-            self.poll_accept_held_now::<Ie, Ic, Ir, Is, In, I>(cx, Directionality::Unidirectional)
+            self.poll_accept_held_now::<Q, I>(cx, Directionality::Unidirectional)
                 .map_ok(|id| self.held_reader(id))
         })
     }
@@ -750,17 +801,25 @@ type SharedReadErrorOf<T, L> =
 /// What the operations of a sending capability reach, whatever the stream
 /// set: the layer is lent once, with the set and the send strategy's
 /// publisher it is lent, and the set finds the part by the stream's ID the
-/// credential lent to it names; what the set published there is handed on
-/// at the connection afterwards. Once the layer ended, how it ended.
+/// credential lent to it names; when the set published there, the
+/// reactions to the changed send intents run afterwards. Once the layer
+/// ended, how it ended.
 ///
 /// `C` lends the credential it points to
 /// ([`CredentialPointer::credential`]), as the credential itself,
 /// [`Arc`](alloc::sync::Arc) and [`Rc`](alloc::rc::Rc) do.
-impl<T, L, S, C, Ie, Ic, Ir, Is, In, I> SharedStreamSend<T, L, S, (Ie, Ic, Ir, Is, In, I), C>
+impl<T, L, S, C, Q, I> SharedStreamSend<T, L, S, I, C>
 where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L>,
+    I: 'static,
     C: CredentialPointer<StreamWriterCredential>,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
@@ -771,10 +830,6 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     /// Lend the layer once to `op`, with the stream set, the publisher it
     /// is lent and the part this capability holds; otherwise how the layer
@@ -789,9 +844,7 @@ where
             return Err(held_part_gone(None));
         };
         let held = pointer.credential();
-        with_held_set::<T, L, S, _, Ie, Ic, Ir, Is, In, I>(&self.layer, |set, publish| {
-            op(set, publish, held)
-        })
+        with_held_set::<T, L, Q, S, _, I>(&self.layer, |set, publish| op(set, publish, held))
     }
 
     /// Resets the stream as `request` asks, a request of the reset kind
@@ -814,12 +867,18 @@ where
 
 /// What the operations of a receiving capability reach, as for a sending
 /// one; each also keeps whether the stream had data in 0-RTT packets.
-impl<T, L, S, C, Ie, Ic, Ir, Is, In, I, Ro>
-    SharedStreamReceive<T, L, S, (Ie, Ic, Ir, Is, In, I), C, Ro>
+impl<T, L, S, C, Q, I, Ro> SharedStreamReceive<T, L, S, I, C, Ro>
 where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L>,
+    I: 'static,
     C: CredentialPointer<StreamReaderCredential>,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
@@ -830,10 +889,6 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     /// Lend the layer once to `op`, as [`SharedStreamSend::with_held`]
     /// does, after keeping whether the stream had data in 0-RTT packets.
@@ -846,7 +901,7 @@ where
             return Err(held_part_gone(None));
         };
         let held = pointer.credential();
-        with_held_set::<T, L, S, _, Ie, Ic, Ir, Is, In, I>(&self.layer, |set, publish| {
+        with_held_set::<T, L, Q, S, _, I>(&self.layer, |set, publish| {
             if set.received_zero_rtt(held) {
                 self.zero_rtt.store(true, Ordering::Relaxed);
             }
@@ -857,12 +912,18 @@ where
 
 /// A writer through the shared connection writes through the stream set,
 /// whatever it is ([`StreamSet::poll_write`] and the others).
-impl<T, L, S, C, Ie, Ic, Ir, Is, In, I> StreamWrite
-    for SharedStreamSend<T, L, S, (Ie, Ic, Ir, Is, In, I), C>
+impl<T, L, S, C, Q, I> StreamWrite for SharedStreamSend<T, L, S, I, C>
 where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L>,
+    I: 'static,
     C: CredentialPointer<StreamWriterCredential>,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
@@ -873,10 +934,6 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     type Parameters = SendParametersOf<T>;
     type Destination = AnyActiveLinkPath;
@@ -928,12 +985,18 @@ where
 }
 
 /// A reader through the shared connection stops through the stream set.
-impl<T, L, S, C, Ie, Ic, Ir, Is, In, I, Ro> StreamRead
-    for SharedStreamReceive<T, L, S, (Ie, Ic, Ir, Is, In, I), C, Ro>
+impl<T, L, S, C, Q, I, Ro> StreamRead for SharedStreamReceive<T, L, S, I, C, Ro>
 where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L>,
+    I: 'static,
     C: CredentialPointer<StreamReaderCredential>,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
@@ -944,10 +1007,6 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     type CloseCause = CloseCauseOf<T, L>;
 
@@ -958,12 +1017,18 @@ where
 }
 
 /// A reader through the shared connection reads through the stream set.
-impl<T, L, S, C, Ie, Ic, Ir, Is, In, I, Ro> Read
-    for StreamReader<SharedStreamReceive<T, L, S, (Ie, Ic, Ir, Is, In, I), C, Ro>>
+impl<T, L, S, C, Q, I, Ro> Read for StreamReader<SharedStreamReceive<T, L, S, I, C, Ro>>
 where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L>,
+    I: 'static,
     C: CredentialPointer<StreamReaderCredential>,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
@@ -974,10 +1039,6 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     type Error = SharedReadErrorOf<T, L>;
     type Metadata = ();
@@ -1008,12 +1069,18 @@ where
 
 /// A reader through the shared connection reads blocks through the stream
 /// set, cut at the maximum.
-impl<T, L, S, C, Ie, Ic, Ir, Is, In, I, Ro> ReadChunk
-    for StreamReader<SharedStreamReceive<T, L, S, (Ie, Ic, Ir, Is, In, I), C, Ro>>
+impl<T, L, S, C, Q, I, Ro> ReadChunk for StreamReader<SharedStreamReceive<T, L, S, I, C, Ro>>
 where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L>,
+    I: 'static,
     C: CredentialPointer<StreamReaderCredential>,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
@@ -1024,10 +1091,6 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     type Chunk = <HeldSetOf<T, L> as StreamSet<
         CloseCauseOf<T, L>,
@@ -1074,12 +1137,18 @@ where
 ///     reader.received_zero_rtt()
 /// }
 /// ```
-impl<T, L, S, C, Ie, Ic, Ir, Is, In, I>
-    StreamReader<SharedStreamReceive<T, L, S, (Ie, Ic, Ir, Is, In, I), C, role::Server>>
+impl<T, L, S, C, Q, I> StreamReader<SharedStreamReceive<T, L, S, I, C, role::Server>>
 where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L>,
+    I: 'static,
     C: CredentialPointer<StreamReaderCredential>,
     SendTypes<T, L>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
@@ -1090,10 +1159,6 @@ where
             SendParameters = SendParametersOf<T>,
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + TakeEach<'v, HeldSetTakes<T, L>, List![Is, In]>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     /// Whether a STREAM frame of the stream arrived in a 0-RTT packet and
     /// was taken: data the client sent in 0-RTT, which an attacker may

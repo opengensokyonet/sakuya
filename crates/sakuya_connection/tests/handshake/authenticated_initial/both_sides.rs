@@ -37,7 +37,23 @@ type ClientLayer = Established<CapturedClient, P>;
 type ServerLayer = Established<CapturedServer, P>;
 
 impl PartStart<CapturedClient, P> for watch::Part {}
+impl sakuya_connection::connection_driver::PartKeeps<CapturedClient, P> for watch::Part {
+    type Kept = ();
+}
+impl<Q: nitori_driver::call::Composition>
+    sakuya_connection::connection_driver::RetainPart<CapturedClient, P, Q> for watch::Part
+{
+    fn retain(_: &mut nitori_driver::driver::Driver<Q>) {}
+}
 impl PartStart<CapturedServer, P> for watch::Part {}
+impl sakuya_connection::connection_driver::PartKeeps<CapturedServer, P> for watch::Part {
+    type Kept = ();
+}
+impl<Q: nitori_driver::call::Composition>
+    sakuya_connection::connection_driver::RetainPart<CapturedServer, P, Q> for watch::Part
+{
+    fn retain(_: &mut nitori_driver::driver::Driver<Q>) {}
+}
 // The 17 v1 slots start with a three-item segment followed by two
 // seven-item segments. The watch part contributes no parameters.
 type MaxUdp = Next<In<0>>;

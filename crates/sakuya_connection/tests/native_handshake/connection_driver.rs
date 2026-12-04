@@ -3,6 +3,8 @@
 //! connection handle's records stay outside the tree and its waits wake.
 //! An application close request is applied before what was received. A
 //! failed handshake closes, sends its close and ends after the closing period.
+//! A closing and a draining connection each end when their last link path's
+//! period is over, not at the idle timeout.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -300,6 +302,94 @@ fn a_failed_handshake_closes_sends_the_close_and_ends_after_the_closing_period()
             advance_to(common::now() + ms(60_000));
             assert_eq!(client_outer.poll(client), Poll::Ready(()));
             assert!(handshake_failure(client.remains().closed()));
+        },
+    );
+}
+
+/// The client closes after the handshake and the server drains on its close;
+/// each driver ends at the instant its link path's period is over, long
+/// before the idle timeout.
+#[test]
+fn closing_and_draining_end_with_the_last_link_path() {
+    with_native_handshake_drivers(
+        |client,
+         client_outer,
+         _,
+         client_link,
+         server,
+         server_routing,
+         server_link,
+         server_outer| {
+            let close = client
+                .operate(&KeyAddress::<ClientRoot, ClientRoot>::here(), |view| {
+                    ViewField::<CloseRequestCell<common::AppClose>>::into_field(view).clone()
+                })
+                .unwrap()
+                .expect("the connected client has a live root");
+            close.request(common::AppClose(5));
+            assert!(client_outer.poll(client).is_pending());
+            for (_, datagram) in common::take_sent() {
+                server_routing.deliver(datagram, server_link);
+            }
+            assert!(server_outer.poll(server).is_pending());
+
+            let client_end = client
+                .operate(
+                    &KeyAddress::<ClientRoot, ClientRoot>::below::<
+                        LogicalPath<ClientChoices, Parts>,
+                        _,
+                        _,
+                    >(
+                        SoleLogicalPath,
+                        KeyAddress::child::<LinkPath<ClientChoices, Parts>, _>(client_link.clone()),
+                    ),
+                    |view| match *ViewField::<LinkPathRole<std::time::Duration>>::field(&view) {
+                        LinkPathRole::Closing(at) => at,
+                        role => panic!("the client's link path is closing, not {role:?}"),
+                    },
+                )
+                .unwrap()
+                .expect("the closing client has its link path");
+            let server_end = server
+                .operate(
+                    &KeyAddress::<ServerRoot, ServerRoot>::below::<
+                        LogicalPath<ServerChoices, Parts>,
+                        _,
+                        _,
+                    >(
+                        SoleLogicalPath,
+                        KeyAddress::child::<LinkPath<ServerChoices, Parts>, _>(server_link.clone()),
+                    ),
+                    |view| match *ViewField::<LinkPathRole<std::time::Duration>>::field(&view) {
+                        LinkPathRole::Draining(at) => at,
+                        role => panic!("the server's link path is draining, not {role:?}"),
+                    },
+                )
+                .unwrap()
+                .expect("the draining server has its link path");
+
+            let (mut client_ended, mut server_ended) = (None, None);
+            while client_ended.is_none() || server_ended.is_none() {
+                assert!(
+                    common::now() < ms(1_000),
+                    "a driver did not end within a second"
+                );
+                advance_to(common::now() + ms(1));
+                common::take_sent();
+                if client_ended.is_none() && client_outer.poll(client).is_ready() {
+                    client_ended = Some(common::now());
+                }
+                if server_ended.is_none() && server_outer.poll(server).is_ready() {
+                    server_ended = Some(common::now());
+                }
+            }
+            for (ended, end) in [(client_ended, client_end), (server_ended, server_end)] {
+                let ended = ended.expect("both ended");
+                assert!(
+                    end <= ended && ended < end + ms(1),
+                    "ended at {ended:?}, the period at {end:?}"
+                );
+            }
         },
     );
 }

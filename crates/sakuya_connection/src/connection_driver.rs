@@ -15,8 +15,13 @@
 //! [`driver`](crate::driver), the old driver's, until the connection
 //! moves.
 mod host;
+mod kept;
 
 pub use host::NativeComposition;
+#[doc(hidden)]
+pub use kept::{
+    FindPartKept, PartKeeps, PartsKeep, PartsKeptOf, PartsRetain, RetainPart, part_kept,
+};
 
 use core::{
     future::Future,
@@ -55,6 +60,7 @@ pub trait ConnectionComposition: Composition {
     /// The connection's list of protocol parts.
     type Protocol: LogicalPathKeys
         + PartStarts<Self::Choices, Self::Protocol>
+        + PartsKeep<Self::Choices, Self::Protocol>
         + ConnectionErrorsOf
         + 'static;
 }
@@ -63,7 +69,7 @@ impl<Q, T, P> ConnectionComposition for Q
 where
     Q: Composition<Root = kind::Connection<T, P>, Priority = ConnectionPriority>,
     T: v1::Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + PartsKeep<T, P> + ConnectionErrorsOf + 'static,
 {
     type Choices = T;
     type Protocol = P;
@@ -105,11 +111,15 @@ type StartPosition<Q, T, P> = <Q as Lend<kind::Connection<T, P>, StartInitialPat
 /// ([`remains`](Self::remains)): the reason the connection closed for,
 /// the handshake's facts and the identities and ends of the layers whose
 /// handles were given. After a panic through an entry the reason is
-/// `Aborted(Panicked)` unless the connection handle already had one.
+/// `Aborted(Panicked)` unless the connection handle already had one. What
+/// the protocol parts keep outside the tree stays readable too
+/// ([`parts_kept`](Self::parts_kept)).
 pub struct ConnectionDriver<Q: ConnectionComposition> {
     /// The driver, until the future that drives the connection is dropped.
     driver: Option<Driver<Q>>,
     kept: RetainedHandleStateOf<Q::Choices, Q::Protocol>,
+    /// The protocol parts' slots, taken as the driver was made.
+    parts_kept: PartsKeptOf<Q::Choices, Q::Protocol>,
     close: CloseRequestCell<ApplicationErrorOf<Q::Choices>>,
     /// The waker of the last poll, woken after a panic in an operation.
     outer: Option<Waker>,
@@ -123,7 +133,7 @@ where
         + Lend<kind::Connection<T, P>, StartInitialPath<T, P>>,
     kind::Connection<T, P>: KindFor<PartsOf<Q>>,
     T: v1::Choices,
-    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    P: LogicalPathKeys + PartStarts<T, P> + PartsRetain<T, P, Q> + ConnectionErrorsOf + 'static,
 {
     /// The driver of a new connection: its root built from `start` and
     /// the parts' arguments `args`, read on `clock`, with the logical path
@@ -151,6 +161,7 @@ where
             // its root.
             Ok(None) | Err(_) => unreachable!("a fresh connection driver has its root"),
         };
+        let parts_kept = P::retain(&mut driver);
         let started = driver.lend::<_, StartInitialPath<T, P>, _>(&root, |requests| {
             start_initial_path::<T, P, StartPosition<Q, T, P>>(requests, path, link);
         });
@@ -162,6 +173,7 @@ where
         Self {
             driver: Some(driver),
             kept,
+            parts_kept,
             close,
             outer: None,
         }
@@ -173,6 +185,13 @@ impl<Q: ConnectionComposition> ConnectionDriver<Q> {
     #[doc(hidden)]
     pub fn remains(&self) -> &RetainedHandleStateOf<Q::Choices, Q::Protocol> {
         &self.kept
+    }
+
+    /// What the protocol parts keep outside the tree, one slot per part in
+    /// protocol order; [`part_kept`] finds a part's.
+    #[doc(hidden)]
+    pub fn parts_kept(&self) -> &PartsKeptOf<Q::Choices, Q::Protocol> {
+        &self.parts_kept
     }
 
     /// Run `op` on the driver, and wake the future that drives the
@@ -202,6 +221,20 @@ impl<Q: ConnectionComposition> ConnectionDriver<Q> {
         Q: OperationView<K>,
     {
         self.enter(|driver| driver.operate(at, f))
+    }
+
+    /// Record the application's close with `error` and begin closing at
+    /// once, as [`ConnectionOperations::close_application`] does; nothing
+    /// once the tree ended. A panic stops the driver as in
+    /// [`operate`](Self::operate).
+    pub(crate) fn close_application(
+        &mut self,
+        error: ApplicationErrorOf<Q::Choices>,
+    ) -> Result<Option<()>, OperateError>
+    where
+        Q: ConnectionOperations,
+    {
+        self.enter(|driver| Q::close_application(driver, error))
     }
 
     /// Borrow the needs `N` at `at` for `f`; see [`Driver::lend`]. A panic

@@ -4,12 +4,15 @@ use core::marker::PhantomData;
 
 use nitori_driver::nitori_hetero::{List, list::List0};
 use nitori_driver::{
+    call::Composition,
     capability::{Contribute, Contribution, DispatchBranch, EachRun},
     component::Part as DriverPart,
+    driver::Driver,
     id::Numbered,
     need::{EmptyPos, Pos, View},
 };
 use sakuya_connection::{
+    connection_driver::{PartKeeps, RetainPart},
     dispatch::FrameReceivers,
     kind,
     part::FirstParameterPosition,
@@ -38,6 +41,15 @@ mod receiving;
 pub use receiving::{__nitori_Contribute_ReceiveResetStreamAt, ReceiveResetStreamAt};
 
 impl<T, P> PartStart<T, P> for Part {}
+
+/// The extension keeps nothing outside the connection's tree.
+impl<T, P> PartKeeps<T, P> for Part {
+    type Kept = ();
+}
+
+impl<T, P, Q: Composition> RetainPart<T, P, Q> for Part {
+    fn retain(_: &mut Driver<Q>) {}
+}
 
 impl<R: Clone + 'static> LocalTransportParametersArgs<Part> for ResetStreamAtConnectionArgs<R> {
     type ResumedParametersPolicy = R;

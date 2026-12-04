@@ -23,11 +23,12 @@
 //!
 //! The connection handle holds the connection in its wrapper
 //! ([`SharedConnection`]) and nothing else: each of its operations borrows
-//! the connection once and is lent the connection node
-//! ([`LendNode::lend`]). A wait reads the state and keeps its waker there
-//! until the state changes. Once the connection ended, the state is gone,
-//! and the waits read what it kept ([`ConnectionHandleRemains`], the part's
-//! [`LayerShare::Remains`](crate::share::LayerShare::Remains)).
+//! the connection once and is lent the state at the connection node
+//! ([`Lend`]). A wait reads the state and keeps its waker there until the
+//! state changes. Once the connection's tree ended, the state is gone, and
+//! the waits read what it kept outside the tree
+//! ([`ConnectionHandleRemains`], through
+//! [`ConnectionDriver::remains`]).
 //!
 //! What a wait gives depends on what happened, not on when it is called
 //! (application-handles «连接先结束时各个等待的结果»): a handshake that
@@ -67,26 +68,26 @@ use kasen_handshake::{
 use nitori_hetero::list::Lookup;
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, ConnectionClosedError, LayerEnd};
 
+use nitori_driver::{driver::Lend, need::Mut, nitori_hetero::list_pat, structure::KeyAddress};
+
 use super::established_layer::EstablishedLayerHandle;
+use crate::connection_driver::{ConnectionDriver, ConnectionOperations};
+use crate::kind;
+use crate::start::PartStarts;
 use crate::{
     call::CallBundle,
     clock::InstantOf,
     component::{ArgsOf, Build, DataComponent, LineageOf, ParentsOf, RequestOf},
     component_event::{EventSubscriptions, TriggeredEvents},
-    driver::{LendNode, NotLent},
-    error::{ConnectionErrorOf, ConnectionErrorsOf},
+    error::ConnectionErrorsOf,
     layer,
     others::OtherNodes,
-    share::{LineageLists, LineagePartList, RemainsOf},
+    share::{LineageLists, LineagePartList, LogicalPathKeys, RemainsOf},
     shared::SharedConnection,
     take::GetAt,
     v1::{
-        ApplicationErrorOf, Choices, CloseCauseOf, EventsOf, V1Choices,
-        close::{CloseReasonRecord, TransportClose},
-        close_request::DatagramAcceptance,
-        close_request::close_in_lineage,
+        ApplicationErrorOf, Choices, CloseCauseOf, V1Choices, close::CloseReasonRecord,
         component_events::CloseReasonWritten,
-        events::ConnectionEventSink,
     },
 };
 
@@ -374,6 +375,22 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
         self.layers_built.checked_sub(1).map(LayerId)
     }
 
+    /// The identity of the established layer being built, read by a part
+    /// of it as it is built, whatever the order of the parts'
+    /// constructors: version 1's marks the layer built, and the parts
+    /// listed before version 1 build before it.
+    #[doc(hidden)]
+    pub fn building_layer(&self) -> LayerId {
+        // invariant: a layer is built only where the connection has no
+        // current layer: the first one, and one that replaces a layer
+        // whose 0-RTT was rejected, which ends first and is told
+        // `ZeroRttRejected` (`Edit::replace` ends the old child before it
+        // adds the new one), which ends it here; so the connection has a
+        // current layer while one is built only once version 1's
+        // constructor ran for it
+        self.current.unwrap_or(LayerId(self.layers_built))
+    }
+
     /// Give the layer built once its selection came.
     fn give_when_complete(&mut self) {
         if self.built.is_none() || self.selection.is_none() {
@@ -634,55 +651,71 @@ where
 
 // ---- reading the state through the connection ----
 
+/// What the connection handle borrows of the connection node: its state.
+#[doc(hidden)]
+pub type HandleStateNeeds<T, L> = nitori_hetero::List![Mut<ConnectionHandleStateOf<T, L>>];
+
+/// A composition whose connections the connection handle works with
+/// (`ConnectionAccess`): its root is a connection of the choices `T` with
+/// the parts `L`, it lends the state of the connection node
+/// ([`HandleStateNeeds`]), and it has the application's close. Every
+/// composition `composition!` writes is one.
+pub trait ConnectionAccess<T: Choices, L>:
+    ConnectionOperations<Choices = T, Protocol = L, Root = kind::Connection<T, L>>
+    + Lend<kind::Connection<T, L>, HandleStateNeeds<T, L>>
+where
+    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
+{
+}
+
+impl<Q, T, L> ConnectionAccess<T, L> for Q
+where
+    T: Choices,
+    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
+    Q: ConnectionOperations<Choices = T, Protocol = L, Root = kind::Connection<T, L>>
+        + Lend<kind::Connection<T, L>, HandleStateNeeds<T, L>>,
+{
+}
+
 /// `Ready` with what `look` finds in what the state of the connection
 /// node keeps, and in its exporter, or `Pending` with the waker of `cx`
 /// kept in the state until it changes: `connection` is borrowed once, and
-/// lent the connection node. Once the connection ended, `look` reads what
-/// the state kept, without an exporter, and finds something.
-///
-/// `I` is where the state is in the connection node's lineage, `Ir` where
-/// version 1's part is in what the parts keep after the end.
-pub(crate) fn poll_kept<T, L, S, R, I, Ir>(
+/// lent the connection node. Once the tree ended, `look` reads what the
+/// state kept outside it, without an exporter, and finds something.
+pub(crate) fn poll_kept<T, L, Q, S, R>(
     connection: &S,
     cx: &mut Context<'_>,
     look: impl Fn(&ConnectionHandleRemainsOf<T, L>, &Option<Arc<ExporterOf<T>>>) -> Option<R>,
 ) -> Poll<R>
 where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, I>,
+    T: Choices,
+    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: ConnectionAccess<T, L>,
 {
     connection.with(|driver| {
-        let lent = driver.lend::<layer::Connection, _>((), |mut lineage, _| {
-            let found = {
-                let state = lineage.get::<ConnectionHandleStateOf<T, L>, I>();
-                look(&state.kept, &state.exporter)
-            };
-            if found.is_none() {
-                lineage
-                    .get_mut::<ConnectionHandleStateOf<T, L>, I>()
-                    .keep_waker(cx.waker());
-            }
-            (found, None)
-        });
-        match lent {
-            Ok(Some(found)) => Poll::Ready(found),
-            // the connection node is there from the connection's making on
-            Ok(None) | Err(NotLent::Absent) => Poll::Pending,
-            Err(NotLent::Ended(remains)) => {
-                let kept = Lookup::<ConnectionHandleRemainsOf<T, L>, Ir>::get_mut(remains);
-                match look(kept.ended(), &None) {
-                    Some(found) => Poll::Ready(found),
-                    None => {
-                        // invariant: with the reason there, every wait finds
-                        // its result
-                        debug_assert!(false, "a wait finds nothing once the connection ended");
-                        Poll::Pending
-                    }
+        let lent =
+            driver.lend::<_, HandleStateNeeds<T, L>, _>(&KeyAddress::here(), |list_pat![state]| {
+                let found = look(&state.kept, &state.exporter);
+                if found.is_none() {
+                    state.keep_waker(cx.waker());
                 }
-            }
+                found
+            });
+        match lent {
+            Ok(Some(Some(found))) => Poll::Ready(found),
+            Ok(Some(None)) => Poll::Pending,
+            // The tree ended: its root's end hook, the driving future's
+            // drop or the state's drop after a panic kept the records.
+            Ok(None) | Err(_) => match driver.remains().read(|kept| look(kept, &None)).flatten() {
+                Some(found) => Poll::Ready(found),
+                None => {
+                    // invariant: with the reason there, every wait finds
+                    // its result
+                    debug_assert!(false, "a wait finds nothing once the connection ended");
+                    Poll::Pending
+                }
+            },
         }
     })
 }
@@ -700,8 +733,8 @@ where
 /// borrow the handle and nothing else, and every task that waits gets the
 /// same result.
 ///
-/// The type parameters of the methods are where the components they read
-/// are, which the compiler infers.
+/// The connection is a [`ConnectionDriver`] of a composition with
+/// [`ConnectionAccess`]: every composition `composition!` writes.
 pub struct ConnectionHandle<T, L, S> {
     connection: S,
     types: PhantomData<fn() -> (T, L)>,
@@ -717,11 +750,12 @@ impl<T, L, S> ConnectionHandle<T, L, S> {
     }
 }
 
-impl<T, L, S> ConnectionHandle<T, L, S>
+impl<T, L, S, Q> ConnectionHandle<T, L, S>
 where
     T: Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: ConnectionAccess<T, L>,
 {
     /// Ask to close the connection with `error`. When the connection's
     /// record of why it closed has no reason yet, the request becomes the
@@ -731,30 +765,17 @@ where
     /// once, with nothing sent. Once the connection ended, nothing happens.
     ///
     /// [`closed`]: Self::closed
-    pub fn close<Ic, Ia, Iev>(&self, error: ApplicationErrorOf<T>)
-    where
-        ConnectionErrorOf<L>: TransportClose,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>
-            + GetAt<DatagramAcceptance, Ia>
-            + GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>,
-    {
+    pub fn close(&self, error: ApplicationErrorOf<T>) {
         self.connection.with(|driver| {
             // an ended connection has nothing to close
-            let _ = driver.lend::<layer::Connection, _>((), |mut lineage, now| {
-                let request = close_in_lineage::<T, L, Ic, Ia, Iev>(&mut lineage, error, now);
-                ((), request)
-            });
+            let _ = driver.close_application(error);
         });
     }
 
     /// The reason the connection closed for, once it did: the first in its
     /// record, the same for every caller.
-    pub fn closed<I, Ir>(&self) -> impl Future<Output = CloseReason<CloseCauseOf<T, L>>> + '_
-    where
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, I>,
-    {
-        poll_fn(|cx| poll_kept::<T, L, S, _, I, Ir>(&self.connection, cx, |kept, _| kept.closed()))
+    pub fn closed(&self) -> impl Future<Output = CloseReason<CloseCauseOf<T, L>>> + '_ {
+        poll_fn(|cx| poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, _| kept.closed()))
     }
 
     /// The facts of the handshake, once it completed; also after the
@@ -764,18 +785,14 @@ where
     ///
     /// [`ConnectionClosedError`] when the connection closed before the
     /// handshake completed.
-    pub fn handshake_completed<I, Ir>(
+    pub fn handshake_completed(
         &self,
     ) -> impl Future<Output = Result<HandshakeFactsOf<T>, ConnectionClosedError<CloseCauseOf<T, L>>>> + '_
     where
         HandshakeFactsOf<T>: Clone,
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, I>,
     {
         poll_fn(|cx| {
-            poll_kept::<T, L, S, _, I, Ir>(&self.connection, cx, |kept, _| {
-                kept.handshake_completed()
-            })
+            poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, _| kept.handshake_completed())
         })
     }
 
@@ -792,32 +809,26 @@ where
     /// [`ConnectionClosedError`] when the connection closed before it was
     /// settled.
     #[allow(clippy::type_complexity)]
-    pub fn early<I, Ir>(
+    pub fn early(
         &self,
     ) -> impl Future<
         Output = Result<
             Option<EstablishedLayerHandle<T, L, S, LayerSelectionOf<T>>>,
             ConnectionClosedError<CloseCauseOf<T, L>>,
         >,
-    > + '_
-    where
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, I>,
-    {
+    > + '_ {
         poll_fn(|cx| {
-            let taken = poll_kept::<T, L, S, _, I, Ir>(&self.connection, cx, |kept, _| {
+            let taken = poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, _| {
                 kept.early()
                     .map(|early| early.map(|given| given.map(|given| self.layer(given))))
             });
             if let Poll::Ready(Ok(Some(_))) = &taken {
                 // an ended connection has nothing left to mark
                 self.connection.with(|driver| {
-                    let _ = driver.lend::<layer::Connection, _>((), |mut lineage, _| {
-                        lineage
-                            .get_mut::<ConnectionHandleStateOf<T, L>, I>()
-                            .early_taken = true;
-                        ((), None)
-                    });
+                    let _ = driver.lend::<_, HandleStateNeeds<T, L>, _>(
+                        &KeyAddress::here(),
+                        |list_pat![state]| state.early_taken = true,
+                    );
                 });
             }
             taken
@@ -833,20 +844,16 @@ where
     /// [`ConnectionClosedError`] when the connection closed before the
     /// handshake completed.
     #[allow(clippy::type_complexity)]
-    pub fn established<I, Ir>(
+    pub fn established(
         &self,
     ) -> impl Future<
         Output = Result<
             EstablishedLayerHandle<T, L, S, LayerSelectionOf<T>>,
             ConnectionClosedError<CloseCauseOf<T, L>>,
         >,
-    > + '_
-    where
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, I>,
-    {
+    > + '_ {
         poll_fn(|cx| {
-            poll_kept::<T, L, S, _, I, Ir>(&self.connection, cx, |kept, _| {
+            poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, _| {
                 kept.established()
                     .map(|established| established.map(|given| self.layer(given)))
             })
@@ -862,17 +869,13 @@ where
     /// [`ConnectionClosedError`] when the connection closed before the
     /// handshake completed.
     #[allow(clippy::type_complexity)]
-    pub fn exporter<I, Ir>(
+    pub fn exporter(
         &self,
     ) -> impl Future<
         Output = Result<Option<Arc<ExporterOf<T>>>, ConnectionClosedError<CloseCauseOf<T, L>>>,
-    > + '_
-    where
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, I>,
-    {
+    > + '_ {
         poll_fn(|cx| {
-            poll_kept::<T, L, S, _, I, Ir>(&self.connection, cx, |kept, exporter| {
+            poll_kept::<T, L, Q, S, _>(&self.connection, cx, |kept, exporter| {
                 kept.exporter(exporter)
             })
         })

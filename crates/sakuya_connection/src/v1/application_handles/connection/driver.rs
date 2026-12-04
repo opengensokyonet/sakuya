@@ -54,6 +54,19 @@ impl<C, F, A> RetainedHandleState<C, F, A> {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(remains);
     }
 
+    /// Run `read` on the records kept, once they were: `None` before the
+    /// tree ended.
+    pub(crate) fn read<R>(
+        &self,
+        read: impl FnOnce(&ConnectionHandleRemains<C, F, A>) -> R,
+    ) -> Option<R> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(read)
+    }
+
     /// Read the first close reason after the root's end hooks have finished.
     #[doc(hidden)]
     pub fn closed(&self) -> Option<CloseReason<C>> {

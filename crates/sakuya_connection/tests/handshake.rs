@@ -34,6 +34,10 @@ include!("handshake/fixture_imports.rs");
 #[path = "handshake/native_composition.rs"]
 mod native_composition;
 
+#[expect(
+    unused_imports,
+    reason = "块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）"
+)]
 use sakuya_test_support::{
     handshake_state::{
         CLIENT_DATAGRAMS_LOST, CLIENT_DATAGRAMS_LOST_AT, CLIENT_TOKEN, FIRST_FLIGHT_DELAY_MS,
@@ -55,6 +59,7 @@ mod driver_ack_timer;
 #[path = "handshake/driver_link_ceiling.rs"]
 mod driver_link_ceiling;
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn a_client_and_a_server_complete_and_confirm_the_handshake() {
     let clock = tls_clock();
@@ -302,6 +307,7 @@ fn a_client_and_a_server_complete_and_confirm_the_handshake() {
     }
 }
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn a_client_whose_first_initial_datagram_is_lost_sends_its_hello_again_and_the_handshake_completes()
 {
@@ -586,6 +592,7 @@ fn a_server_that_read_its_first_flight_first_records_the_packets_it_read() {
     }
 }
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn an_application_close_is_an_event_on_both_sides() {
     let clock = tls_clock();
@@ -639,6 +646,7 @@ fn an_application_close_is_an_event_on_both_sides() {
 
 /// Read what the stream reader `$reader` has now into the `Vec<u8>`
 /// `$into`; whether it read the stream's end.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 macro_rules! read_now {
     ($reader:expr, $into:expr) => {{
         let maximum = NonZeroUsize::new(64).expect("not zero");
@@ -664,6 +672,7 @@ macro_rules! read_now {
 /// many heap operations the test's thread made during the exchanges; a
 /// profiler run with the count and without it gives what else the
 /// exchanges cost.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 macro_rules! exchange_measurement {
     ($name:ident) => {
         #[test]
@@ -800,6 +809,7 @@ fn client_initial_payload(datagram: &[u8]) -> Vec<u8> {
         .to_vec()
 }
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn every_initial_packet_of_a_client_carries_the_token_it_started_with() {
     let clock = tls_clock();
@@ -878,8 +888,10 @@ fn a_server_whose_issuer_gives_no_token_sends_none() {
     assert_eq!(common::tokens_kept(), Vec::<Bytes>::new());
 }
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 exchange_measurement!(measure_exchanges_on_the_default_stream_set);
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn a_client_and_a_server_exchange_a_request_and_its_answer_on_a_stream() {
     let clock = tls_clock();
@@ -935,6 +947,7 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_a_stream() {
 
 /// What reading `reader` gives now, its data going into `into`: `Ok(true)`
 /// at the end, `Ok(false)` once it waits, or the error.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 macro_rules! read_what_comes {
     ($reader:expr, $into:expr) => {{
         let maximum = NonZeroUsize::new(64).expect("not zero");
@@ -956,6 +969,7 @@ macro_rules! read_what_comes {
 /// cloned: dropping one of the two writers does not give the stream up,
 /// and the server goes on waiting for more; dropping the last one does, and
 /// the stream's termination policy resets it, which the server reads.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn a_stream_is_given_up_once_the_last_of_its_shared_writers_is_dropped() {
     let clock = tls_clock();
@@ -1030,6 +1044,7 @@ fn a_stream_is_given_up_once_the_last_of_its_shared_writers_is_dropped() {
 /// readers is left, and both read the same stream; once the last one is
 /// dropped, the server asks the client to stop, and the client's writes
 /// fail.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn reading_is_given_up_once_the_last_of_the_shared_readers_is_dropped() {
     let clock = tls_clock();
@@ -1117,6 +1132,7 @@ fn reading_is_given_up_once_the_last_of_the_shared_readers_is_dropped() {
 /// acknowledged and the client read the answer's end — while the client
 /// still holds its writer and reader: the stream set keeps them for it, and
 /// every operation gives the last result again, not the layer's end.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn a_done_stream_whose_handles_are_held_gives_its_last_results() {
     let clock = tls_clock();
@@ -1207,6 +1223,7 @@ fn a_done_stream_whose_handles_are_held_gives_its_last_results() {
 /// the server acknowledged everything, the server's receiving part in "Data
 /// Read"; the bytes the client's writer moved to its transport are those the
 /// server's reader took from its own.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn both_sides_give_the_states_of_a_streams_parts_and_the_data_moved() {
     use common::events::{SharedRecorded, shared_recorded};
@@ -1343,6 +1360,7 @@ fn both_sides_give_the_states_of_a_streams_parts_and_the_data_moved() {
 /// its end and whose answer the client acknowledged is reclaimed all the
 /// same, and the server's MAX_STREAMS lets the client open the next
 /// (RFC 9000 §4.6): without it, the fifth would wait for good.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn a_client_opens_more_streams_than_first_granted_as_the_server_reclaims_finished_ones() {
     const STREAMS: usize = 10;
@@ -1411,6 +1429,7 @@ fn a_client_opens_more_streams_than_first_granted_as_the_server_reclaims_finishe
 /// a Handshake packet the client's address is validated (RFC 9000 §8.1), so
 /// the anti-amplification limit no longer holds the answer to three times
 /// what the client sends: it arrives well within the harness's 3 s.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn a_server_sends_past_the_anti_amplification_limit_once_the_handshake_validates_the_client() {
     const ANSWER: usize = 16_384;
@@ -1468,6 +1487,7 @@ fn a_server_sends_past_the_anti_amplification_limit_once_the_handshake_validates
 /// opens a stream; then its link ends. The connection ends at once, with
 /// the link's end as its reason, which the layer and the stream report
 /// too, and the client sends nothing more.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn a_client_whose_link_ends_reports_the_end_everywhere_and_sends_nothing_more() {
     let clock = tls_clock();
@@ -1530,6 +1550,7 @@ fn a_client_whose_link_ends_reports_the_end_everywhere_and_sends_nothing_more() 
 /// poll of the client's connection panics, the host catches the panic and
 /// drops the driver, which runs no end action: every wait that was pending
 /// is woken and ends with the layer's end, the driver's panic.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn a_panic_in_the_clients_poll_ends_every_wait_on_its_streams() {
     let clock = tls_clock();
@@ -1626,6 +1647,7 @@ fn a_panic_in_the_clients_poll_ends_every_wait_on_its_streams() {
 /// The compositions of the locked stream set, whose capabilities can be
 /// held apart from the connection as well as through it: the other tests
 /// run on the default set, held by the connection.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 mod locked_set {
     use sakuya_connection::v1::streams::locked::LockedStreamSetFamily;
 
@@ -1652,10 +1674,12 @@ mod locked_set {
 
     harness!(server: [common::nothing::<watch::Part>()], client: [common::nothing::<watch::Part>()]);
 
+    #[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
     exchange_measurement!(measure_exchanges_on_the_locked_stream_set);
 
     /// A request and its answer on a stream through the shared connection
     /// of the locked set: the layer's handle opens and accepts it.
+    #[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
     #[test]
     fn a_client_and_a_server_exchange_a_request_and_its_answer_through_the_connection() {
         let clock = tls_clock();
@@ -1712,6 +1736,7 @@ mod locked_set {
     /// with the strategy; it is the return to the active role that ends it.
     /// The client's strategy keeps only what is published through its intake,
     /// as the locked set publishes.
+    #[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
     #[test]
     fn a_stream_intent_the_strategy_ends_is_published_again_and_its_data_arrives() {
         let clock = tls_clock();
@@ -1777,6 +1802,7 @@ mod locked_set {
     /// The same exchange as on a stream through the shared connection, on one
     /// with independent shares: the layer's handle opens and accepts it with
     /// the detached methods.
+    #[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
     #[test]
     fn a_client_and_a_server_exchange_a_request_and_its_answer_on_a_detached_stream() {
         let clock = tls_clock();

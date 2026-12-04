@@ -75,17 +75,18 @@ use sakuya_stream_v1::{
         urgency::Urgency,
     },
 };
-use sakuya_wire::parts::Lookup;
+use sakuya_wire::parts::In;
 use sakuya_wire_datagram::{DatagramFrame, MaxDatagramFrameSize};
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
 use super::{
     DatagramChoices, DatagramDropped, DatagramEvent, DatagramEventSink, DatagramLayerRemains,
     DatagramOverflow, DatagramQueueBounds, DatagramQueues, DatagramQueuesFacts,
-    DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramSide,
+    DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramSide, Part,
     application::{
         DatagramFrameLimits, DatagramSend, DatagramWriter, DetachedDatagrams, SendDatagramError,
     },
+    driver::DriverDatagramQueuesOf,
     frame_len_with_length, lock, peer_limits,
     send::{
         DatagramCell, DatagramIntent, DatagramKey, DatagramProgress, DatagramSettlement,
@@ -93,32 +94,39 @@ use super::{
         DatagramWithdrawCause, DriverPanicFlag, WithdrawReport, Withdrawal, held_datagram_gone,
         write_datagram,
     },
+    shared::DatagramAccess,
+};
+use nitori_driver::{
+    driver::Lend,
+    need::Ref,
+    nitori_hetero::{List, list_pat},
 };
 use sakuya_connection::{
-    driver::LendNode,
+    connection_driver::ConnectionDriver,
     error::ConnectionErrorsOf,
     feedback::InjectSummary,
+    kind,
+    part::PartPosition,
     send_strategy::{
         IntentTicketChanges, IntentTicketState, IntentTicketWithdraw, PublishOutcome,
         SendIntentHandle, SharedPublishTo, SharedSendStrategy,
     },
-    share::{LineageLists, LineagePartList, RemainsOf},
+    share::LogicalPathKeys,
     shared::SharedConnection,
-    take::GetAt,
+    start::PartStarts,
     v1::{
-        Choices, CloseCauseOf,
+        Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
         application_handles::{
-            connection::{
-                ConnectionHandleRemainsOf, ConnectionHandleStateOf, keep_waker, wake_all,
-            },
+            connection::{keep_waker, wake_all},
             established_layer::EstablishedLayerHandle,
         },
         events::{DataLocation, NoEvents, SharedEvents},
         send::SendTypes,
         send_planning::{
             ComponentIntake, ComponentPublishing, HostSendStrategyTypes, IntakeOf, IntakeTicketOf,
-            PlacedIntakeHandle, StrategyPublisherForTicket, StrategyPublisherOf,
+            PlacedIntakeHandle, PublisherOf, StrategyPublisherForTicket, StrategyPublisherOf,
         },
+        streams::{StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
     },
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
@@ -901,21 +909,35 @@ impl<Lc, K, S: DatagramSide, H, E> LockedDatagramQueuesHandle<Lc, K, S, H, E> {
     }
 }
 
+/// What a writer with an independent share of the send queue borrows of
+/// the established layer when it is taken: the queues, whose handle has
+/// their shared state.
+#[doc(hidden)]
+pub type DetachedQueuesNeeds<T, L> = List![Ref<DriverDatagramQueuesOf<T, L>>];
+
 /// The capability of the locked queues with an independent share of the
 /// send queue: the writer lends the layer once, when it is taken, and holds
 /// the queues' shared state, where the handle of the intake they publish
 /// through is, from then on, apart from the connection; one taken once the
-/// layer ended reports the end. `Ie`, `Ic` and `Ir` are where the
-/// connection handle's state is in the layer's lineage and in the
-/// connection node's, and where version 1's part is in what the parts keep
-/// after the end; `Iq` where the queues are in the layer's lineage.
-impl<T, L, S, A, K, D, H, E, Ie, Ic, Ir, Iq> DetachedDatagrams<(Ie, Ic, Ir, Iq)>
+/// layer ended reports the end. `Q` is the composition of the connection,
+/// and `I` as for [`Datagrams`](super::application::Datagrams).
+impl<T, L, S, A, Q, Ix, K, D, H, E> DetachedDatagrams<(Ix, In<0>)>
     for EstablishedLayerHandle<T, L, S, A>
 where
     T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamSetPositions
+        + PartPosition<Part, Index = Ix>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: DatagramAccess<T, L> + Lend<kind::Established<T, L>, DetachedQueuesNeeds<T, L>>,
+    Ix: 'static,
     SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: 'static,
+    PublisherOf<T, L>: 'static,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
     K: IntentTicketWithdraw + IntentTicketState,
     D: DatagramSide,
@@ -924,19 +946,15 @@ where
             CloseCauseOf<T, L>,
             SendTypes<T, L>,
             Handle = LockedDatagramQueuesHandle<CloseCauseOf<T, L>, K, D, H, E>,
-        >,
+        > + 'static,
     H: SendIntentHandle<DatagramIntent<Urgency>, AnyActiveLinkPath, Outcome = K>,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Established:
-        GetAt<ConnectionHandleStateOf<T, L>, Ie> + GetAt<DatagramQueuesOf<T, L>, Iq>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
 {
     type SendShare = LockedDatagramSendShare<CloseCauseOf<T, L>, K, D, H, E>;
 
     fn datagram_writer_detached(&self) -> DatagramWriter<Self::SendShare, NoSendOptions> {
         let queue = self
-            .lend_layer::<_, Ie, Ic, Ir>(|lineage, _| {
-                SendQueueReach::Queues(lineage.get::<DatagramQueuesOf<T, L>, Iq>().handle().shared)
+            .lend_layer::<DetachedQueuesNeeds<T, L>, _>(|list_pat![queues]| {
+                SendQueueReach::Queues(queues.0.handle().shared)
             })
             .unwrap_or_else(SendQueueReach::Ended);
         DatagramWriter::new(LockedDatagramSendShare { queue })

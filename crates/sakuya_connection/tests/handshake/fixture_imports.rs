@@ -12,10 +12,30 @@ use common::events::Recorded;
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms, now};
 use fixtures::*;
 use kasen_handshake::{clock::ManualClock, message::MessageLimits};
+#[allow(
+    unused_imports,
+    reason = "块 3 停用了用句柄的测试，块 5 迁到新 driver 后恢复；本文件被多个目标 include"
+)]
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
+#[allow(
+    unused_imports,
+    reason = "块 3 停用了用句柄的测试，块 5 迁到新 driver 后恢复；本文件被多个目标 include"
+)]
 use sakuya_connection::prelude::*;
+#[allow(
+    unused_imports,
+    reason = "块 3 停用了用句柄的测试，块 5 迁到新 driver 后恢复；本文件被多个目标 include"
+)]
 use sakuya_connection::v1::events::{CloseTrigger, ConnectionState, EventInitiator, KeyChange};
+#[allow(
+    unused_imports,
+    reason = "块 3 停用了用句柄的测试，块 5 迁到新 driver 后恢复；本文件被多个目标 include"
+)]
 use sakuya_connection::v1::streams::{StreamReaderCredential, StreamWriterCredential};
+#[allow(
+    unused_imports,
+    reason = "块 3 停用了用句柄的测试，块 5 迁到新 driver 后恢复；本文件被多个目标 include"
+)]
 use sakuya_connection::{
     clock::ConnectionChoices,
     driver::LendNode,
@@ -41,13 +61,25 @@ use sakuya_connection::{
         retry::ContinueOnRetry,
     },
 };
+#[allow(
+    unused_imports,
+    reason = "块 3 停用了用句柄的测试，块 5 迁到新 driver 后恢复；本文件被多个目标 include"
+)]
 use sakuya_link::{LinkId, MIN_DATAGRAM_SIZE};
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
+#[allow(
+    unused_imports,
+    reason = "块 3 停用了用句柄的测试，块 5 迁到新 driver 后恢复；本文件被多个目标 include"
+)]
 use sakuya_recovery_v1::{
     loss::LossThresholds, packet_number_space::PacketNumberSpaceKind,
     receive_journals::MaxAckRanges,
 };
+#[allow(
+    unused_imports,
+    reason = "块 3 停用了用句柄的测试，块 5 迁到新 driver 后恢复；本文件被多个目标 include"
+)]
 use sakuya_stream_v1::{
     connection::{AbortCause, CloseReason, ImmediateClose, LayerEnd},
     receive::read::ReadError,
@@ -55,6 +87,10 @@ use sakuya_stream_v1::{
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
+#[allow(
+    unused_imports,
+    reason = "块 3 停用了用句柄的测试，块 5 迁到新 driver 后恢复；本文件被多个目标 include"
+)]
 use sakuya_wire_v1::header::VERSION;
 use sakuya_wire_v1::{
     role::Role,

@@ -61,7 +61,7 @@ extern crate self as sakuya_connection_datagram;
 pub mod driver_declarations {
     pub use crate::driver::{
         __nitori_Build_BuildDatagramQueues, __nitori_Capability_DatagramRetainedFeedback,
-        __nitori_Component_DriverDatagramQueues, __nitori_Contribute_DatagramFrameFeedback,
+        __nitori_Component_DriverDatagramQueuesOf, __nitori_Contribute_DatagramFrameFeedback,
         __nitori_Contribute_ReceiveDatagram, __nitori_Contribute_WriteDatagram,
         __nitori_Reaction_UpdateDatagramPeer,
     };
@@ -77,7 +77,7 @@ pub mod owned;
 pub mod send;
 pub mod shared;
 
-use alloc::vec::Vec;
+use alloc::{sync::Arc, vec::Vec};
 use core::{
     fmt,
     num::NonZeroUsize,
@@ -87,6 +87,7 @@ use sakuya_connection::share::LogicalPathKeys;
 use sakuya_connection::v1::common_choices::V1Choices;
 use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsPart};
 use sakuya_wire_v1::frame::write::InFlightClass;
+use std::sync::Mutex;
 
 use bytes::{Buf, Bytes};
 use kasen_handshake::extension::alpn::ProtocolName;
@@ -1094,22 +1095,41 @@ where
 
 /// What the queues of the layers that ended leave (`DatagramQueuesRemains`),
 /// by layer: `X` is what one layer's leave ([`DatagramQueues::Remains`]).
-/// The connection node keeps it from the first layer's end on, and it is
-/// the part's share of what the parts keep after the connection's end.
+/// The connection node keeps it from the first layer's end on; once the
+/// connection's tree ended, it is kept outside it, in the part's slot
+/// ([`RetainedDatagramRemains`]), which the connection's driver takes as
+/// it is made and holds. Who waits on the queues is woken by the queues
+/// themselves, as their layer ends or after a panic.
 pub struct DatagramQueuesRemains<X> {
-    layers: Vec<(LayerId, X)>,
+    layers: KeptLayers<X>,
+    /// Where the layers go once the tree ended, once the driver took it.
+    kept_on_end: Option<RetainedDatagramRemains<X>>,
+}
+
+/// What the queues of the layers that ended left, by layer.
+struct KeptLayers<X>(Vec<(LayerId, X)>);
+
+impl<X> KeptLayers<X> {
+    fn layer_mut(&mut self, id: LayerId) -> Option<&mut X> {
+        self.0
+            .iter_mut()
+            .find_map(|(kept, remains)| (*kept == id).then_some(remains))
+    }
 }
 
 impl<X> Default for DatagramQueuesRemains<X> {
     fn default() -> Self {
-        Self { layers: Vec::new() }
+        Self {
+            layers: KeptLayers(Vec::new()),
+            kept_on_end: None,
+        }
     }
 }
 
 impl<X> fmt::Debug for DatagramQueuesRemains<X> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DatagramQueuesRemains")
-            .field("layers", &self.layers.len())
+            .field("layers", &self.layers.0.len())
             .finish_non_exhaustive()
     }
 }
@@ -1117,14 +1137,101 @@ impl<X> fmt::Debug for DatagramQueuesRemains<X> {
 impl<X> DatagramQueuesRemains<X> {
     /// Keep what the queues of the layer `id` left.
     fn keep(&mut self, id: LayerId, remains: X) {
-        self.layers.push((id, remains));
+        self.layers.0.push((id, remains));
     }
 
     /// What the queues of the layer `id` left, if it ended.
     pub(crate) fn layer_mut(&mut self, id: LayerId) -> Option<&mut X> {
-        self.layers
-            .iter_mut()
-            .find_map(|(kept, remains)| (*kept == id).then_some(remains))
+        self.layers.layer_mut(id)
+    }
+
+    /// The slot what is kept goes into once the tree ended: the same for
+    /// every caller.
+    pub(crate) fn retain_after_end(&mut self) -> RetainedDatagramRemains<X> {
+        self.kept_on_end
+            .get_or_insert_with(RetainedDatagramRemains::new)
+            .clone()
+    }
+
+    /// The tree ends: what is kept goes into the slot, if one was taken.
+    pub(crate) fn tree_ended(&mut self) {
+        if let Some(slot) = self.kept_on_end.take() {
+            slot.append(core::mem::replace(&mut self.layers, KeptLayers(Vec::new())));
+        }
+    }
+}
+
+/// Dropped with the tree; without the tree's end having run, which happens
+/// only after a panic through an entry of the driver, what is kept goes
+/// into the slot here. The queues of the layer the connection had then
+/// add theirs as they are dropped ([`driver::DriverDatagramQueues`]).
+impl<X> Drop for DatagramQueuesRemains<X> {
+    fn drop(&mut self) {
+        self.tree_ended();
+    }
+}
+
+/// What the queues of the layers that ended left, kept outside the
+/// connection's tree once it ended (`RetainedDatagramRemains`): the
+/// DATAGRAM part's slot ([`PartKeeps`](sakuya_connection::connection_driver::PartKeeps)),
+/// which the connection's driver takes as it is made and holds. The
+/// connection node adds what it kept as the tree ends, and after a panic
+/// the queues of the layer the connection had add theirs as they are
+/// dropped; in whichever order, both stay. A clone is the same slot.
+#[doc(hidden)]
+pub struct RetainedDatagramRemains<X>(Arc<Mutex<Option<KeptLayers<X>>>>);
+
+/// The slot of what the queues of the choices `T` left.
+#[doc(hidden)]
+pub type RetainedDatagramRemainsOf<T> = RetainedDatagramRemains<DatagramLayerRemainsOf<T>>;
+
+impl<X> RetainedDatagramRemains<X> {
+    fn new() -> Self {
+        Self(Arc::new(Mutex::new(None)))
+    }
+
+    /// Add `layers` to what the slot keeps. It takes the lock whatever a
+    /// holder that panicked left of it, as it may run while a panic
+    /// unwinds.
+    fn append(&self, layers: KeptLayers<X>) {
+        lock(&self.0)
+            .get_or_insert_with(|| KeptLayers(Vec::new()))
+            .0
+            .extend(layers.0);
+    }
+
+    /// Add what the queues of the layer `id` left; as
+    /// [`append`](Self::append).
+    pub(crate) fn append_layer(&self, id: LayerId, remains: X) {
+        lock(&self.0)
+            .get_or_insert_with(|| KeptLayers(Vec::new()))
+            .0
+            .push((id, remains));
+    }
+
+    /// Run `read` on what the queues of the layer `id` left, if they left
+    /// it: `None` before the tree ended.
+    pub(crate) fn read_layer<R>(
+        &self,
+        id: LayerId,
+        read: impl FnOnce(Option<&mut X>) -> R,
+    ) -> Option<R> {
+        lock(&self.0)
+            .as_mut()
+            .map(|layers| read(layers.layer_mut(id)))
+    }
+}
+
+impl<X> Clone for RetainedDatagramRemains<X> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<X> fmt::Debug for RetainedDatagramRemains<X> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RetainedDatagramRemains")
+            .finish_non_exhaustive()
     }
 }
 

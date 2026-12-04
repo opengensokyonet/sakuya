@@ -19,11 +19,11 @@ use sakuya_connection::{
 use sakuya_wire::parts::Sum1;
 
 use crate::{
-    DatagramChoices, DatagramIntent, DatagramQueues, DatagramQueuesFamilyOf, DatagramQueuesOf,
-    DatagramSide, DatagramSummary, Urgency,
+    DatagramChoices, DatagramIntent, DatagramQueues, DatagramQueuesFamilyOf, DatagramSide,
+    DatagramSummary, Urgency,
 };
 
-use super::{DriverDatagramQueues, Queues};
+use super::{DriverDatagramQueuesOf, Queues};
 
 /// The DATAGRAM part of the driver's frame feedback.
 pub struct DatagramFrameFeedback<T, P>(PhantomData<fn() -> (T, P)>);
@@ -37,7 +37,7 @@ where
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
     Queues<T, P>: 'static,
 {
-    type Needs = Under<HandshakeConfirmation, Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>>;
+    type Needs = Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<T, P>>>;
 }
 
 impl<T, P, A> DispatchRun<FrameFeedback, SummaryFeedback<'_, Sum1<DatagramSummary>>, A, ()>
@@ -73,7 +73,7 @@ where
     /// Return a summary to the queue held by a combined journal and feedback loan.
     #[doc(hidden)]
     pub fn return_feedback(
-        queues: Option<&mut DriverDatagramQueues<Queues<T, P>>>,
+        queues: Option<&mut DriverDatagramQueuesOf<T, P>>,
         feedback: SummaryFeedback<'_, Sum1<DatagramSummary>>,
     ) {
         let Some(queues) = queues else {

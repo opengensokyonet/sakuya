@@ -2,15 +2,18 @@
 
 use core::marker::PhantomData;
 
-use nitori_driver::nitori_hetero::List;
+use nitori_driver::nitori_hetero::{List, list_pat};
 use nitori_driver::{
     call::{Composition, PartsOf},
     capability::Contribution,
-    component::{ArgsOf, Component, PartList},
+    component::{ArgsOf, Component, EndCause, PartList},
+    driver::{Driver, Lend},
     id::Numbered,
-    need::{Pos, View},
+    need::{Mut, Pos, View},
+    structure::KeyAddress,
 };
 use sakuya_connection::{
+    connection_driver::{PartKeeps, RetainPart},
     dispatch::FrameReceivers,
     feedback::FrameFeedback,
     frame_source::driver::FrameWriters,
@@ -31,6 +34,41 @@ use sakuya_connection::{
 
 impl<T, P> PartStart<T, P> for Part {}
 
+/// The extension keeps what the queues of the layers that ended left
+/// outside the connection's tree, so that the capabilities through the
+/// shared connection read it once the tree ended.
+impl<T, P> PartKeeps<T, P> for Part
+where
+    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
+    DatagramLayerRemainsOf<T>: 'static,
+{
+    type Kept = RetainedDatagramRemainsOf<T>;
+}
+
+/// The slot is taken from what the connection node keeps, which fills it
+/// as the tree ends, or as it is dropped after a panic.
+impl<T, P, Q> RetainPart<T, P, Q> for Part
+where
+    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    Q: Composition<Root = kind::Connection<T, P>>
+        + Lend<kind::Connection<T, P>, KeptQueuesNeeds<T>>,
+    DatagramLayerRemainsOf<T>: 'static,
+{
+    fn retain(driver: &mut Driver<Q>) -> RetainedDatagramRemainsOf<T> {
+        let lent = driver
+            .lend::<_, KeptQueuesNeeds<T>, _>(&KeyAddress::here(), |list_pat![kept]| {
+                kept.retain_after_end()
+            });
+        match lent {
+            Ok(Some(slot)) => slot,
+            // invariant: the connection's driver takes the slots as it is
+            // made, and a fresh driver has its root
+            Ok(None) | Err(_) => unreachable!("a fresh connection driver has its root"),
+        }
+    }
+}
+
 impl<C, R: Clone + 'static> LocalTransportParametersArgs<Part> for DatagramConnectionArgs<C, R> {
     type ResumedParametersPolicy = R;
 
@@ -44,10 +82,11 @@ impl<C, R: Clone + 'static> LocalTransportParametersArgs<Part> for DatagramConne
 }
 
 use super::{
-    DatagramChoices, DatagramConnectionArgs, DatagramQueuesConfig, DatagramQueuesConfigOf,
-    DatagramQueuesRemains, DatagramQueuesRemainsOf, DatagramResumedParametersPolicyOf,
-    DatagramSide, Part,
+    DatagramChoices, DatagramConnectionArgs, DatagramLayerRemainsOf, DatagramQueuesConfig,
+    DatagramQueuesConfigOf, DatagramQueuesRemains, DatagramQueuesRemainsOf,
+    DatagramResumedParametersPolicyOf, DatagramSide, Part, RetainedDatagramRemainsOf,
     driver::{BuildDatagramQueues, DatagramQueueBinding, DatagramQueueContribution},
+    shared::KeptQueuesNeeds,
 };
 
 impl RememberedParameterLimits for Part {
@@ -143,6 +182,9 @@ where
     }
 }
 
+/// As the tree ends, what the queues of the layers that ended left goes
+/// into the part's slot, which the connection's driver holds
+/// (`DatagramQueuesRemains::tree_ended`); the layers end before it.
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Owner> Component<Owner, L, kind::Connection<T, P>> for DatagramQueuesRemainsOf<T>
 where
@@ -157,6 +199,11 @@ where
         >,
     L: PartList<L>,
 {
+    type Needs = List![Mut<DatagramQueuesRemainsOf<T>>];
+
+    fn end<I: Pos>(list_pat![remains]: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
+        remains.tree_ended();
+    }
 }
 
 /// The DATAGRAM part in a native driver composition.
@@ -229,7 +276,7 @@ nitori_driver::part! {
                 One<DatagramQueuesRemainsOf<T>>,
             ],
             kind::Established<T, P>: [
-                Group<BuildDatagramQueues<T, P>> => [DriverDatagramQueues<DatagramQueuesOf<T, P>>],
+                Group<BuildDatagramQueues<T, P>> => [DriverDatagramQueuesOf<T, P>],
             ],
         ];
         reactions [
@@ -258,7 +305,7 @@ macro_rules! __datagram_part_entry {
                 DatagramQueuesRemainsOf, DatagramResumedParametersPolicyOf,
                 driver::{
                     BoundDatagramQueues, BuildDatagramQueues, DatagramRetainedFeedback,
-                    DriverDatagramQueues, infer_queue_binding,
+                    DriverDatagramQueuesOf, infer_queue_binding,
                 },
                 driver_declarations::*,
             };
@@ -269,7 +316,7 @@ macro_rules! __datagram_part_entry {
             #[define_opaque(QueueBinding)]
             const _: QueueBinding = infer_queue_binding::<Choices, Protocol, _, _, _>();
         } [DatagramDriverPart<Choices, Protocol, Q, QueueBinding>]
-          [write DriverDatagramQueues<DatagramQueuesOf<Choices, Protocol>>]
+          [write DriverDatagramQueuesOf<Choices, Protocol>]
           [[DatagramRetainedFeedback<Choices, Protocol>]]] }
     };
 }

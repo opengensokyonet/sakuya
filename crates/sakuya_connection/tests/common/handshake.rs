@@ -648,10 +648,12 @@ fn client_connection(
 handshake_args!();
 
 /// The server's connection of these parts.
+#[allow(dead_code, reason = "块 3 停用了用句柄的测试，块 5 迁到新 driver 后恢复")]
 type ServerConnection = impl DrivenFromOutside + LendNode<ServerChoices, Parts> + 'static;
 
 /// The server's connection made with `args`, over `link`.
 #[define_opaque(ServerConnection)]
+#[allow(dead_code, reason = "块 3 停用了用句柄的测试，块 5 迁到新 driver 后恢复")]
 fn server_connection(
     args: v1::ConnectionArgs<ServerChoices, Parts>,
     link: LinkId<(), ()>,
@@ -660,6 +662,7 @@ fn server_connection(
 }
 
 /// What a run of a handshake left.
+#[allow(dead_code, reason = "块 3 停用了用句柄的测试，块 5 迁到新 driver 后恢复")]
 struct Run {
     /// The datagrams the client sent, in order.
     client_sent: Vec<Bytes>,
@@ -680,8 +683,10 @@ struct Run {
     #[allow(dead_code, reason = "only the measurements read it")]
     driver_wakes: usize,
     /// The client's connection handle.
+    #[allow(dead_code, reason = "块 3 停用了用句柄的测试，块 5 迁到新 driver 后恢复")]
     client_handle: ConnectionHandle<ClientChoices, Parts, Rc<RefCell<ClientConnection>>>,
     /// The server's connection handle.
+    #[allow(dead_code, reason = "块 3 停用了用句柄的测试，块 5 迁到新 driver 后恢复")]
     server_handle: ConnectionHandle<ServerChoices, Parts, Rc<RefCell<Later<ServerConnection>>>>,
     /// The client's link.
     #[allow(dead_code, reason = "not every harness's tests end the link")]
@@ -692,6 +697,7 @@ struct Run {
 /// so, or for at most 3 s of the tests' clock; `done` is called once every
 /// millisecond, after the datagrams of that millisecond went across, and
 /// may act on the connections' handles.
+#[allow(dead_code, reason = "块 3 停用了用句柄的测试，块 5 迁到新 driver 后恢复")]
 fn handshake(
     client: ClientEngine,
     clock: &Arc<ManualClock<TlsSynchronization>>,

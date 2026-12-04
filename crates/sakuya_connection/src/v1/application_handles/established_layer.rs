@@ -13,13 +13,12 @@
 //! Opening and accepting are capabilities version 1 gives the handle, a
 //! trait each: through the shared connection for every stream set, with
 //! independent shares for a stream set that gives them; the trait's
-//! parameter is where the components it uses are and the place of the
-//! stream intent in the composition's sum of intents, inferred where it is
-//! called. Their futures borrow the handle; the futures of the `Owned`
-//! traits ([`OpenStreamsOwned`], [`AcceptStreamsOwned`] and their detached
-//! forms) hold a clone of it instead.
+//! parameter is the place of the stream intent in the composition's sum
+//! of intents, which follows from the composition's parts. Their futures
+//! borrow the handle; the futures of the `Owned` traits
+//! ([`OpenStreamsOwned`], [`AcceptStreamsOwned`] and their detached forms)
+//! hold a clone of it instead.
 
-use crate::v1::common_choices::V1Choices;
 use alloc::sync::Arc;
 use core::{
     fmt,
@@ -29,27 +28,31 @@ use core::{
 
 use bytes::Bytes;
 use kasen_handshake::{extension::alpn::ProtocolName, role, server::targets::SelectedTarget};
-use nitori_hetero::list::Lookup;
 use sakuya_stream_v1::{
     connection::{AbortCause, CloseReason, LayerEnd, LayerEndedError},
     send_options::NoSendOptions,
 };
 use snafu::Snafu;
 
+use nitori_driver::{
+    driver::{Lend, Lent},
+    need::Need,
+    nitori_hetero::list_pat,
+    structure::KeyAddress,
+};
+
 use super::{
-    connection::{ConnectionHandleRemainsOf, ConnectionHandleStateOf, LayerId, poll_kept},
+    connection::{ConnectionAccess, HandleStateNeeds, LayerId, poll_kept},
     stream::{StreamReader, StreamWriter},
 };
 use crate::{
-    clock::InstantOf,
-    component::LineageOf,
-    driver::{LendNode, NotLent},
+    connection_driver::ConnectionDriver,
     error::ConnectionErrorsOf,
-    layer,
-    share::{LineageLists, LineagePartList, RemainsOf},
+    kind,
+    share::LogicalPathKeys,
     shared::SharedConnection,
-    take::GetAt,
-    v1::CloseCauseOf,
+    start::PartStarts,
+    v1::{Choices, CloseCauseOf},
 };
 
 /// The handle of an established layer in the application's hands
@@ -97,6 +100,13 @@ impl<S> SharedEstablishedLayer<S> {
     pub fn id(&self) -> LayerId {
         self.id
     }
+
+    /// The connection the layer is of, in its wrapper: a part's capability
+    /// borrows it for the connection node once the layer is gone.
+    #[doc(hidden)]
+    pub fn connection(&self) -> &S {
+        &self.connection
+    }
 }
 
 /// It shows which layer it is, not the connection.
@@ -108,47 +118,39 @@ impl<S> fmt::Debug for SharedEstablishedLayer<S> {
     }
 }
 
-impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A>
+impl<T, L, S, A, Q> EstablishedLayerHandle<T, L, S, A>
 where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    S: SharedConnection<Driver: LendNode<T, L>>,
+    T: Choices,
+    L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: ConnectionAccess<T, L>,
 {
     /// How the layer ended, once it did; called again, the same end at
-    /// once. `I` is where the connection handle's state is in the
-    /// connection node's lineage, `Ir` where version 1's part is in what
-    /// the parts keep after the end; the compiler infers them.
-    pub fn ended<I, Ir>(&self) -> impl Future<Output = LayerEnd<CloseCauseOf<T, L>>> + '_
-    where
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, I>,
-    {
+    /// once.
+    pub fn ended(&self) -> impl Future<Output = LayerEnd<CloseCauseOf<T, L>>> + '_ {
         poll_fn(|cx| {
-            poll_kept::<T, L, S, _, I, Ir>(&self.layer.connection, cx, |kept, _| {
+            poll_kept::<T, L, Q, S, _>(&self.layer.connection, cx, |kept, _| {
                 kept.layer_end(self.layer.id)
             })
         })
     }
 
-    /// Lend the layer to `op` once, while it is this handle's: the
-    /// connection is borrowed for it, and has the layer's node. Otherwise
-    /// how the layer ended.
-    ///
-    /// `Ie` is where the connection handle's state is in the layer's
-    /// lineage, `Ic` where it is in the connection node's, `Ir` where
-    /// version 1's part is in what the parts keep after the end.
-    pub fn lend_layer<R, Ie, Ic, Ir>(
+    /// Lend the needs `N` of the layer to `op` once, while it is this
+    /// handle's: the connection is borrowed for it, and has the layer's
+    /// node. Otherwise how the layer ended.
+    #[doc(hidden)]
+    pub fn lend_layer<N: Need, R>(
         &self,
-        op: impl for<'v> FnOnce(LineageOf<'v, T, L, layer::Established>, InstantOf<T>) -> R,
+        op: impl for<'a> FnOnce(Lent<'a, Q, kind::Established<T, L>, N>) -> R,
     ) -> Result<R, LayerEnd<CloseCauseOf<T, L>>>
     where
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
+        Q: Lend<kind::Established<T, L>, N>,
     {
-        self.layer.lend_layer::<T, L, R, Ie, Ic, Ir>(op)
+        self.layer.lend_layer::<T, L, Q, N, R>(op)
     }
+}
 
+impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
     /// The layer reached through the shared connection: the connection in
     /// its wrapper and the layer's identity.
     pub fn reach(&self) -> &SharedEstablishedLayer<S> {
@@ -156,114 +158,55 @@ where
     }
 }
 
-/// What a lend of a layer reaches (`LayerReach`): the layer, while it is
-/// the connection's, or else how it ended and what keeps its records.
-pub enum LayerReach<'a, 'v, T: V1Choices, L: LineagePartList<T> + ConnectionErrorsOf> {
-    /// The layer's lineage, and the instant.
-    Layer(LineageOf<'v, T, L, layer::Established>, InstantOf<T>),
-    /// The layer is gone.
-    Gone(LayerGone<'a, 'v, T, L>, LayerEnd<CloseCauseOf<T, L>>),
-}
-
-/// What keeps the records of a layer that is gone (`LayerGone`): the
-/// connection node, while the connection runs, or what the parts keep
-/// after the connection's end.
-pub enum LayerGone<'a, 'v, T: V1Choices, L: LineagePartList<T>> {
-    /// The connection runs.
-    Connection(LineageOf<'v, T, L, layer::Connection>),
-    /// The connection ended.
-    Ended(&'a mut RemainsOf<T, L>),
-}
-
 impl<S> SharedEstablishedLayer<S> {
-    /// Lend the layer to `op` once, while it is the connection's: the
-    /// connection is borrowed for it, and has the layer's node. Otherwise
-    /// how the layer ended. See [`EstablishedLayerHandle::lend_layer`].
-    pub fn lend_layer<T, L, R, Ie, Ic, Ir>(
+    /// Lend the needs `N` of the layer to `op` once, while it is the
+    /// connection's: the connection is borrowed for it, and has the
+    /// layer's node. Otherwise how the layer ended, read at the connection
+    /// node, or outside the tree once it ended.
+    #[doc(hidden)]
+    pub fn lend_layer<T, L, Q, N: Need, R>(
         &self,
-        op: impl for<'v> FnOnce(LineageOf<'v, T, L, layer::Established>, InstantOf<T>) -> R,
+        op: impl for<'a> FnOnce(Lent<'a, Q, kind::Established<T, L>, N>) -> R,
     ) -> Result<R, LayerEnd<CloseCauseOf<T, L>>>
     where
-        T: V1Choices,
-        L: LineagePartList<T> + ConnectionErrorsOf,
-        S: SharedConnection<Driver: LendNode<T, L>>,
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
-    {
-        self.lend_layer_or::<T, L, _, Ie, Ic, Ir>(|reach| match reach {
-            LayerReach::Layer(lineage, now) => Ok(op(lineage, now)),
-            LayerReach::Gone(_, end) => Err(end),
-        })
-        .and_then(|done| done)
-    }
-
-    /// Lend what `op` reaches of the layer once: the layer while it is the
-    /// connection's, or else how it ended and what keeps its records. The
-    /// connection is borrowed once.
-    pub fn lend_layer_or<T, L, R, Ie, Ic, Ir>(
-        &self,
-        op: impl for<'a, 'v> FnOnce(LayerReach<'a, 'v, T, L>) -> R,
-    ) -> Result<R, LayerEnd<CloseCauseOf<T, L>>>
-    where
-        T: V1Choices,
-        L: LineagePartList<T> + ConnectionErrorsOf,
-        S: SharedConnection<Driver: LendNode<T, L>>,
-        RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-        for<'v> <L as LineageLists<'v, T>>::Established: GetAt<ConnectionHandleStateOf<T, L>, Ie>,
-        for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<ConnectionHandleStateOf<T, L>, Ic>,
+        T: Choices,
+        L: LogicalPathKeys + PartStarts<T, L> + ConnectionErrorsOf + 'static,
+        S: SharedConnection<Driver = ConnectionDriver<Q>>,
+        Q: ConnectionAccess<T, L> + Lend<kind::Established<T, L>, N>,
     {
         let id = self.id;
-        let mut op = Some(op);
         self.connection.with(|driver| {
-            let lent = driver.lend::<layer::Established, _>((), |lineage, now| {
-                if !lineage
-                    .get::<ConnectionHandleStateOf<T, L>, Ie>()
-                    .is_current(id)
-                {
-                    return (None, None);
+            let root = KeyAddress::here();
+            // The layer's identity is read first, at the connection node:
+            // both loans run in the same borrow of the connection.
+            let current = driver.lend::<_, HandleStateNeeds<T, L>, _>(&root, |list_pat![state]| {
+                if state.is_current(id) {
+                    None
+                } else {
+                    Some(state.kept().layer_end(id).unwrap_or_else(unknown_end))
                 }
-                let op = op.take().expect("called once");
-                (Some(op(LayerReach::Layer(lineage, now))), None)
             });
-            let ended = |remains: &mut RemainsOf<T, L>| {
-                Lookup::<ConnectionHandleRemainsOf<T, L>, Ir>::get_mut(remains)
-                    .ended()
-                    .layer_end(id)
+            let ended = |driver: &ConnectionDriver<Q>| {
+                driver
+                    .remains()
+                    .read(|kept| kept.layer_end(id))
+                    .flatten()
                     .unwrap_or_else(unknown_end)
             };
-            match lent {
-                Ok(Some(done)) => return Ok(done),
-                // another layer, or none: this one ended
-                Ok(None) | Err(NotLent::Absent) => {}
-                Err(NotLent::Ended(remains)) => {
-                    let end = ended(remains);
-                    let op = op.take().expect("called once");
-                    return Ok(op(LayerReach::Gone(LayerGone::Ended(remains), end)));
-                }
+            match current {
+                Ok(Some(None)) => {}
+                Ok(Some(Some(end))) => return Err(end),
+                Ok(None) | Err(_) => return Err(ended(driver)),
             }
-            let lent = driver.lend::<layer::Connection, _>((), |lineage, _| {
-                let end = lineage
-                    .get::<ConnectionHandleStateOf<T, L>, Ic>()
-                    .kept()
-                    .layer_end(id)
-                    .unwrap_or_else(unknown_end);
-                let op = op.take().expect("called once");
-                (
-                    op(LayerReach::Gone(LayerGone::Connection(lineage), end)),
-                    None,
-                )
-            });
-            match lent {
-                Ok(done) => Ok(done),
-                Err(NotLent::Ended(remains)) => {
-                    let end = ended(remains);
-                    let op = op.take().expect("called once");
-                    Ok(op(LayerReach::Gone(LayerGone::Ended(remains), end)))
-                }
-                // invariant: the connection node is there from the
-                // connection's making on, and a layer's handle comes after
-                Err(NotLent::Absent) => Err(unknown_end()),
+            let layer = KeyAddress::<kind::Connection<T, L>, kind::Connection<T, L>>::child::<
+                kind::Established<T, L>,
+                _,
+            >(());
+            match driver.lend::<_, N, _>(&layer, op) {
+                Ok(Some(done)) => Ok(done),
+                // invariant: the layer the connection has now is there in
+                // the same borrow; a panic in `op` ended the tree
+                Ok(None) | Err(_) => Err(ended(driver)),
             }
         })
     }
@@ -350,13 +293,11 @@ impl<T> LayerSelection for SelectedTarget<T> {
 /// the credential itself, and the set keeps it for its holders until the
 /// credential comes back.
 ///
-/// `I` is where the components the capability is lent are in the
-/// connection's nodes and where the stream intents are in the
-/// composition's sum of intents, as a tuple; the compiler infers it. The
-/// futures borrow the handle: several tasks may open streams on the same
-/// handle at once. A stream comes with
-/// [`NoSendOptions`]: its parameters and destination are set before it is
-/// written to, unless they have defaults.
+/// `I` is where the stream intents are in the composition's sum of
+/// intents, which follows from the composition's parts. The futures borrow
+/// the handle: several tasks may open streams on the same handle at once.
+/// A stream comes with [`NoSendOptions`]: its parameters and destination
+/// are set before it is written to, unless they have defaults.
 pub trait OpenStreams<I> {
     /// The capability of a stream's sending part through the shared
     /// connection, which its writer holds.
@@ -623,13 +564,11 @@ where
 /// from the connection, as [`OpenStreams`] opens them through the shared
 /// connection.
 ///
-/// `I` is where the components the capability is lent are in the
-/// connection's nodes and where the stream intents are in the
-/// composition's sum of intents, as a tuple; the compiler infers it. The
-/// futures borrow the handle: several tasks may open streams on the same
-/// handle at once. A stream comes with
-/// [`NoSendOptions`]: its parameters and destination are set before it is
-/// written to, unless they have defaults.
+/// `I` is where the stream intents are in the composition's sum of
+/// intents, which follows from the composition's parts. The futures borrow
+/// the handle: several tasks may open streams on the same handle at once.
+/// A stream comes with [`NoSendOptions`]: its parameters and destination
+/// are set before it is written to, unless they have defaults.
 pub trait OpenDetachedStreams<I> {
     /// This side's share of a stream's sending part, which its writer holds.
     type SendShare;

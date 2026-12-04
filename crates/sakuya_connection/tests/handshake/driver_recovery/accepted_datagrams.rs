@@ -50,6 +50,17 @@ crate::native_composition::native_composition! {
 use send_views::{LogicalPathView, RootView, RunLinkPathSend};
 
 impl PartStart<RecordingChoices, ProtocolParts> for watch::Part {}
+impl sakuya_connection::connection_driver::PartKeeps<RecordingChoices, ProtocolParts>
+    for watch::Part
+{
+    type Kept = ();
+}
+impl<Q: nitori_driver::call::Composition>
+    sakuya_connection::connection_driver::RetainPart<RecordingChoices, ProtocolParts, Q>
+    for watch::Part
+{
+    fn retain(_: &mut nitori_driver::driver::Driver<Q>) {}
+}
 
 thread_local! {
     static BATCH: RefCell<Option<Batch>> = const { RefCell::new(None) };

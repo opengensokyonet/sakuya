@@ -32,13 +32,13 @@ use sakuya_wire::parts::Sum1;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
 use crate::{
-    DatagramChoices, DatagramIntent, DatagramQueues, DatagramQueuesFamilyOf, DatagramQueuesOf,
-    DatagramSide, Part, Urgency, send::DatagramSummary,
+    DatagramChoices, DatagramIntent, DatagramQueues, DatagramQueuesFamilyOf, DatagramSide, Part,
+    Urgency, send::DatagramSummary,
 };
 
-use super::{DriverDatagramQueues, Queues};
+use super::{DriverDatagramQueuesOf, Queues};
 
-type LayerQueues<T, P> = DriverDatagramQueues<Queues<T, P>>;
+type LayerQueues<T, P> = DriverDatagramQueuesOf<T, P>;
 type Publisher<T, P> = SendStrategyPublisher<PublisherOf<T, P>>;
 
 /// The DATAGRAM frame-writing contribution. The composition infers the
@@ -84,7 +84,7 @@ where
     // Both writers use the publisher from the v1 contribution. Nitori accepts
     // one contribution per loan, so the native sender borrows this queue directly
     // through its writer_extension instead of borrowing a second contribution.
-    type Needs = Under<HandshakeConfirmation, Mut<DriverDatagramQueues<DatagramQueuesOf<T, P>>>>;
+    type Needs = Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<T, P>>>;
 }
 
 impl<T, P, I, S> FrameSource for DatagramWriter<'_, T, P, I, S>

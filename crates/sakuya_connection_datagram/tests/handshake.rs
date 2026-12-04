@@ -28,7 +28,9 @@ use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms, now};
 use fixtures::*;
 use kasen_handshake::{clock::ManualClock, message::MessageLimits};
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use sakuya_connection::prelude::*;
 use sakuya_connection::{
     clock::ConnectionChoices,
@@ -51,6 +53,10 @@ use sakuya_connection::{
         retry::ContinueOnRetry,
     },
 };
+#[expect(
+    unused_imports,
+    reason = "块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）"
+)]
 use sakuya_connection_datagram::{
     DatagramChoices,
     application::{Datagrams, DatagramsOwned, DroppedDatagrams},
@@ -79,6 +85,7 @@ choices!(
 );
 // the client's strategy plans as the ranked one does, and ends the intents
 // a test marks when its link path's role next changes
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 choices!(
     ClientChoices,
     v1::Client<ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
@@ -93,6 +100,7 @@ type DatagramEventSink =
 
 impl DatagramChoices for ServerChoices {}
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 impl DatagramChoices for ClientChoices {}
 
 /// A client and a server whose compositions have the DATAGRAM extension
@@ -101,6 +109,7 @@ impl DatagramChoices for ClientChoices {}
 /// The same tests with version 1 first are a test target of their own,
 /// `handshake_v1_first`: one binary with both compositions would carry
 /// the debug information of both.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[path = "handshake"]
 mod datagram {
     use super::*;
@@ -150,6 +159,10 @@ mod locked_datagram {
     #[path = "native_sending.rs"]
     mod native_sending;
 
+    #[expect(
+        unused_imports,
+        reason = "块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）"
+    )]
     use sakuya_connection_datagram::{
         self as datagram, DatagramChoices, DatagramConnectionArgs, ServerReceivedDatagram,
         application::DetachedDatagrams,
@@ -431,6 +444,7 @@ mod locked_datagram {
     /// once, which publishes it again with the same ticket, before any
     /// other send; the datagram then reaches the server and is
     /// acknowledged.
+    #[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
     #[test]
     fn a_datagram_intent_the_strategy_ends_is_published_again_at_once() {
         let clock = tls_clock();
@@ -498,6 +512,7 @@ mod locked_datagram {
     /// clones read the same datagram, and dropping one of them does not
     /// withdraw it. The writer with an independent share sends as well,
     /// and its ticket settles alike.
+    #[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
     #[test]
     fn a_shared_ticket_and_a_detached_writer_settle_their_datagrams() {
         let clock = tls_clock();

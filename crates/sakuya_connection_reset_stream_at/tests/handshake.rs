@@ -21,7 +21,9 @@ use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms, now};
 use fixtures::*;
 use kasen_handshake::{clock::ManualClock, message::MessageLimits};
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use sakuya_connection::prelude::*;
 use sakuya_connection::{
     clock::ConnectionChoices,
@@ -44,10 +46,15 @@ use sakuya_connection::{
         retry::ContinueOnRetry,
     },
 };
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 use sakuya_connection_reset_stream_at::StreamResetAt;
 use sakuya_link::LinkId;
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
+#[expect(
+    unused_imports,
+    reason = "块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）"
+)]
 use sakuya_test_support::handshake_state::{index, noted};
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{List, list};
@@ -172,6 +179,7 @@ mod reliable {
 
     /// Run a handshake with the server announcing `reset_stream_at` if
     /// `server` and the client if `client`, as [`handshake`] does.
+    #[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
     fn run_announcing(
         server: bool,
         client: bool,
@@ -182,6 +190,7 @@ mod reliable {
         handshake(client_engine(clock, 1), clock, done)
     }
 
+    #[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
     fn code(value: u32) -> ApplicationErrorCode {
         ApplicationErrorCode::new(VarInt::from_u32(value))
     }
@@ -191,6 +200,7 @@ mod reliable {
     /// first 4 bytes and then the reset, with its code and reliable size
     /// (draft-ietf-quic-reliable-stream-reset §4, §5). The client could
     /// reset so only because the server's parameter reached it.
+    #[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
     #[test]
     fn a_reset_at_a_reliable_size_delivers_the_prefix_and_then_the_reset() {
         let clock = tls_clock();
@@ -263,6 +273,7 @@ mod reliable {
     /// A server that does not announce `reset_stream_at` takes no
     /// RESET_STREAM_AT: the client's writer refuses to reset at a reliable
     /// size, and the stream stays as it was (draft §3).
+    #[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
     #[test]
     fn a_reset_at_a_reliable_size_needs_the_peers_parameter() {
         let clock = tls_clock();

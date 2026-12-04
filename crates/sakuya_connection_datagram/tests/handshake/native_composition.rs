@@ -13,10 +13,10 @@ macro_rules! native_datagram_composition {
         };
         use sakuya_connection::v1::driver_declarations::*;
         use sakuya_connection_datagram::{
-            DatagramQueuesConfig, DatagramQueuesConfigOf, DatagramQueuesOf,
+            DatagramQueuesConfig, DatagramQueuesConfigOf,
             DatagramQueuesRemainsOf, DatagramResumedParametersPolicyOf,
             driver::{
-                BoundDatagramQueues, BuildDatagramQueues, DriverDatagramQueues, infer_queue_binding,
+                BoundDatagramQueues, BuildDatagramQueues, DriverDatagramQueuesOf, infer_queue_binding,
             },
             driver_declarations::*,
         };
@@ -30,14 +30,14 @@ macro_rules! native_datagram_composition {
         const _: QueueBinding = infer_queue_binding::<Choices, Protocol, _, _, _>();
 
         pub(super) type DatagramOwner = DatagramDriverPart<Choices, Protocol, Q, QueueBinding>;
-        pub(super) type NativeQueues = DriverDatagramQueues<DatagramQueuesOf<Choices, Protocol>>;
+        pub(super) type NativeQueues = DriverDatagramQueuesOf<Choices, Protocol>;
 
         sakuya_connection::__v1_native_calls! {
             for [Q, Choices, Protocol, TestClock, TestLinkId];
             side server [NewTokenSource<common::TestNewTokenIssuer>];
             manual_paths [
                 $order; [DatagramDriverPart<Choices, Protocol, Q, QueueBinding>]
-                [sakuya_connection_datagram::Part] [write DriverDatagramQueues<DatagramQueuesOf<Choices, Protocol>>]
+                [sakuya_connection_datagram::Part] [write DriverDatagramQueuesOf<Choices, Protocol>]
             ];
             retained [::sakuya_connection_datagram::driver::DatagramRetainedFeedback<Choices, Protocol>];
             contributions [];

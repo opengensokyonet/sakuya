@@ -86,6 +86,15 @@ impl<L: PartList<L>> Component<ReceivePart, L, RecoveryNode> for Receive {
 
 // The test observes the timer before the send path picks up the probes.
 impl PartStart<ClientChoices, ProtocolParts> for watch::Part {}
+impl sakuya_connection::connection_driver::PartKeeps<ClientChoices, ProtocolParts> for watch::Part {
+    type Kept = ();
+}
+impl<Q: nitori_driver::call::Composition>
+    sakuya_connection::connection_driver::RetainPart<ClientChoices, ProtocolParts, Q>
+    for watch::Part
+{
+    fn retain(_: &mut nitori_driver::driver::Driver<Q>) {}
+}
 pub struct DriverChoices;
 crate::native_composition::native_composition! {
     mod views for DriverChoices, ClientChoices, ProtocolParts;

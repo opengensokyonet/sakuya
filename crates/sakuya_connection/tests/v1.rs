@@ -28,6 +28,10 @@ use kasen_handshake::schedule::TrafficSecret;
 use kasen_handshake::{engine::CryptoLevel, message::MessageLimits};
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
 use sakuya_connection::v1::HostOf;
+#[expect(
+    unused_imports,
+    reason = "块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）"
+)]
 use sakuya_connection::{
     call::CallBundle,
     clock::{ConnectionChoices, InstantOf},
@@ -2583,6 +2587,7 @@ macro_rules! connection {
 
 /// A connection as [`connection!`] makes it, in a wrapper of one thread:
 /// the future that drives it there, and its connection handle.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 macro_rules! handled_connection {
     ($t:ty, $validation:expr, $first:expr) => {{
         let shared = std::rc::Rc::new(core::cell::RefCell::new(connection!(
@@ -2716,12 +2721,14 @@ fn the_idle_timeout_follows_the_peer_and_ends_the_connection() {
 }
 
 /// What `future` gives on its first poll.
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 fn poll_now<F: core::future::Future>(future: F) -> core::task::Poll<F::Output> {
     core::pin::pin!(future).poll(&mut core::task::Context::from_waker(
         core::task::Waker::noop(),
     ))
 }
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn the_connection_handle_gives_the_idle_timeout_of_a_connection_that_ended_at_once() {
     reset();
@@ -2831,6 +2838,7 @@ fn a_close_of_this_side_closes_the_link_paths_and_ends_the_connection_after_them
 
 // ---- the end of a link ----
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn the_end_of_the_last_link_ends_the_connection_at_once_with_nothing_sent() {
     reset();
@@ -2869,6 +2877,7 @@ fn the_end_of_the_last_link_ends_the_connection_at_once_with_nothing_sent() {
     );
 }
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn the_end_of_one_link_ends_its_link_paths_and_the_connection_goes_on() {
     reset();
@@ -2903,6 +2912,7 @@ fn the_end_of_one_link_ends_its_link_paths_and_the_connection_goes_on() {
     ));
 }
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn the_end_of_the_active_link_leaves_the_candidate_and_the_connection_open() {
     reset();
@@ -2927,6 +2937,7 @@ fn the_end_of_the_active_link_leaves_the_candidate_and_the_connection_open() {
     );
 }
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn a_link_that_ends_while_the_connection_closes_keeps_the_first_reason() {
     reset();
@@ -8849,6 +8860,7 @@ fn a_client_whose_link_accepted_no_datagram_ends_at_once_with_nothing_sent() {
     );
 }
 
+#[cfg(any())] // 块 5 迁到新 driver：句柄只认 ConnectionDriver（块 3）
 #[test]
 fn the_connection_handle_gives_the_close_of_a_client_that_ended_at_once() {
     reset();

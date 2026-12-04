@@ -27,6 +27,8 @@ mod migration;
 
 #[path = "native_handshake/connection_driver.rs"]
 mod connection_driver;
+#[path = "native_handshake/handles.rs"]
+mod handles;
 #[cfg(feature = "test-util")]
 #[path = "native_handshake/retransmit.rs"]
 mod retransmit;

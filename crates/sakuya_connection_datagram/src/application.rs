@@ -8,10 +8,10 @@
 //! implementation may add traits of its own. [`Datagrams`] sends and
 //! receives through the shared connection; queues that give a share of
 //! their send queue apart from the connection also give
-//! [`DetachedDatagrams`]. The places of the components the capability is
-//! lent and of the datagram intent in the composition's sum of intents are
-//! the capability's parameter `I`, inferred where it is called; the writer
-//! keeps them in its type, so that they need not be named.
+//! [`DetachedDatagrams`]. The place of the datagram intent in the
+//! composition's sum of intents is the capability's parameter `I`, which
+//! follows from where the part is in the composition's parts; the writer
+//! keeps it in its type, so that it need not be named.
 //!
 //! A writer carries the send parameters and destination its datagrams are
 //! sent with: [`NoSendOptions`] as made, a [`SendOptions`] once set
@@ -242,9 +242,9 @@ impl<E, O: fmt::Debug> fmt::Debug for DatagramWriter<E, O> {
 /// DATAGRAM extension gives the handle of an established layer, for the
 /// layer's queues, through the shared connection.
 ///
-/// `I` is where the components the capability is lent are in the
-/// connection's nodes and where the datagram intents are in the
-/// composition's sum of intents; the compiler infers it. The future of
+/// `I` is where the datagram intents are in the composition's sum of
+/// intents, which follows from where the part is in the composition's
+/// parts. The future of
 /// [`recv_datagram`](Self::recv_datagram) borrows the handle: several tasks
 /// may receive on the same handle at once; [`DatagramsOwned`] gives one
 /// that holds a clone of it instead.
@@ -300,8 +300,7 @@ where
 /// queue was full (`DroppedDatagrams`); it only grows, and is still read
 /// once the layer ended.
 ///
-/// `I` is where the components the capability is lent are in the
-/// connection's nodes; the compiler infers it.
+/// `I` is as for [`Datagrams`].
 pub trait DroppedDatagrams<I> {
     /// How many datagrams the layer received were dropped.
     fn dropped_datagrams(&self) -> u64;
@@ -312,9 +311,7 @@ pub trait DroppedDatagrams<I> {
 /// [`Datagrams`]. The writer and the tickets it gives hold the share apart
 /// from the connection.
 ///
-/// `I` is where the components the capability is lent are in the
-/// connection's nodes and where the datagram intents are in the
-/// composition's sum of intents; the compiler infers it.
+/// `I` is as for [`Datagrams`].
 pub trait DetachedDatagrams<I> {
     /// This side's share of the send queue, which a writer holds.
     type SendShare: DatagramSend;
