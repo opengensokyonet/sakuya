@@ -257,34 +257,7 @@ pub(crate) fn h3() -> ProtocolName<Bytes> {
 }
 
 pub(crate) fn server_engine(clock: &Arc<ManualClock<TlsSynchronization>>) -> ServerEngine {
-    let mut targets = SniTargets::new();
-    targets.insert("example.com", "web", vec![h3()]);
-    ServerHandshake::new(
-        AwsLcBackend,
-        PreferenceTable::new(
-            vec![
-                CipherSuite::TLS_AES_128_GCM_SHA256,
-                CipherSuite::TLS_AES_256_GCM_SHA384,
-            ],
-            vec![NamedGroup::X25519, NamedGroup::SECP256R1],
-            GroupPreference::KeyShareFirst,
-        ),
-        ZeroRttOnceTicketTable::new(
-            AwsLcBackend,
-            Arc::clone(clock),
-            2,
-            TicketLifetime::new(3600).unwrap(),
-            true,
-            16,
-        ),
-        PassThroughLayers,
-        targets,
-        CertifiedKey::new(vec![Bytes::from(pki::leaf())], pki::key(2)).unwrap(),
-        NoCertificateRequest,
-        Arc::clone(clock),
-        (),
-        ServerHandshakeSettings::default(),
-    )
+    server_engine_with_tickets(clock, server_tickets(clock))
 }
 
 /// The client's engine, whose verifier trusts `root(root_seed)`.
@@ -292,31 +265,12 @@ pub(crate) fn client_engine(
     clock: &Arc<ManualClock<TlsSynchronization>>,
     root_seed: u8,
 ) -> ClientEngine {
-    ClientHandshake::new(
-        AwsLcBackend,
-        PreferenceOffering::new(
-            vec![
-                CipherSuite::TLS_AES_128_GCM_SHA256,
-                CipherSuite::TLS_AES_256_GCM_SHA384,
-            ],
-            vec![NamedGroup::X25519, NamedGroup::SECP256R1],
-            vec![NamedGroup::X25519],
-        )
-        .unwrap(),
-        Arc::new(TakeOnceTicketMap::new(
-            Arc::clone(clock),
-            Duration::from_secs(86_400),
-            4,
-        )),
-        pki::verifier(root_seed, clock),
-        NoClientCertificate,
-        Arc::clone(clock),
-        (),
-        ServerTarget::from_host_name("example.com").unwrap(),
-        Some(ProtocolNameList::new(vec![h3()]).unwrap()),
-        ClientHandshakeSettings::default(),
-    )
+    client_engine_with_tickets(clock, root_seed, client_tickets(clock))
 }
+
+#[path = "handshake_engines.rs"]
+mod handshake_engines;
+pub(crate) use handshake_engines::*;
 
 include!("choices.rs");
 

@@ -18,11 +18,19 @@ use crate::{
     },
 };
 
-// Offsets of the three fields in v1's parameter list, in parameter ID order.
+// Offsets in v1's transport parameters, in parameter ID order.
+type OriginalDestinationConnectionIdOffset = List![];
 type MaxUdpPayloadSizeOffset = List![(), (), ()];
 type MaxAckDelayOffset = List![(), (), (), (), (), (), (), (), (), (), ()];
 type InitialSourceConnectionIdOffset =
     List![(), (), (), (), (), (), (), (), (), (), (), (), (), (), ()];
+
+type RetrySourceConnectionIdOffset = <InitialSourceConnectionIdOffset as List>::Prepended<()>;
+
+pub(super) type OriginalDestinationConnectionIdIndex<P> =
+    <P as ParameterPosition<Part, OriginalDestinationConnectionIdOffset>>::Index;
+pub(super) type RetrySourceConnectionIdIndex<P> =
+    <P as ParameterPosition<Part, RetrySourceConnectionIdOffset>>::Index;
 
 // Both handshakes read these v1 fields from the peer's parameter list.
 pub(in crate::v1) type MaxUdpPayloadSizeIndex<P> =

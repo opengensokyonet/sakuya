@@ -8,12 +8,7 @@ use crate::{
     v1::{
         Choices, Client, EventsOf, Part, Side,
         address_token::AddressTokenSink,
-        advancing::{
-            client_driver::RunClientHandshake,
-            parameters::{
-                InitialSourceConnectionIdIndex, MaxAckDelayIndex, MaxUdpPayloadSizeIndex,
-            },
-        },
+        advancing::client_driver::{CheckV1ZeroRtt, RunClientHandshakeIn},
         application_handles::connection::ClientHandshakeFacts,
         common_choices::CommonSide,
         events::PacketEvents,
@@ -33,24 +28,6 @@ type Parts = sakuya_wire::parts::List![Part];
 /// The disable_active_migration slot within version 1’s transport parameters.
 #[doc(hidden)]
 pub type DisableActiveMigrationIndex = Next<Next<In<2>>>;
-type ActiveConnectionIdLimit = Next<Next<In<4>>>;
-type RetrySourceConnectionId = Next<Next<In<6>>>;
-type InitialMaxData = Next<In<1>>;
-type InitialMaxStreamDataBidiLocal = Next<In<2>>;
-type InitialMaxStreamDataBidiRemote = Next<In<3>>;
-type InitialMaxStreamDataUni = Next<In<4>>;
-type InitialMaxStreamsBidi = Next<In<5>>;
-type InitialMaxStreamsUni = Next<In<6>>;
-type CheckAcceptedZeroRtt = List![((
-    ActiveConnectionIdLimit,
-    InitialMaxData,
-    InitialMaxStreamDataBidiLocal,
-    InitialMaxStreamDataBidiRemote,
-    InitialMaxStreamDataUni,
-    InitialMaxStreamsBidi,
-    InitialMaxStreamsUni,
-),)];
-
 /// Selects the default client handshake for a v1-only protocol list.
 pub trait HandshakeCall<T> {
     /// The root's handshake call.
@@ -75,15 +52,5 @@ where
     Parts: FindPartStart<Part, T, Parts>,
     EventsOf<T, Parts>: PacketEvents<InstantOf<T>, Parts> + 'static,
 {
-    type Call = RunClientHandshake<
-        T,
-        Parts,
-        In<0>,
-        InitialSourceConnectionIdIndex<Parts>,
-        In<0>,
-        RetrySourceConnectionId,
-        MaxUdpPayloadSizeIndex<Parts>,
-        MaxAckDelayIndex<Parts>,
-        CheckAcceptedZeroRtt,
-    >;
+    type Call = RunClientHandshakeIn<T, Parts, List![CheckV1ZeroRtt<Parts>]>;
 }

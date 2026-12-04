@@ -1,15 +1,23 @@
 //! Compose the native reliable-reset fixtures in protocol part order.
 //!
-//! The root runs the formal handshake. Fixtures drive the path phases directly.
+//! The fixtures can borrow individual handshake and frame capabilities.
 
 macro_rules! native_reset_composition {
     ($choices:ty, $parts:ty, v1_first) => {
-        native_reset_composition!($choices, $parts; last);
+        native_reset_composition! {
+            $choices, $parts;
+            before [];
+            after [[ResetStreamAtDriverPart<Choices, Protocol>] [sakuya_connection_reset_stream_at::Part] [empty]];
+        }
     };
     ($choices:ty, $parts:ty, extension_first) => {
-        native_reset_composition!($choices, $parts; first);
+        native_reset_composition! {
+            $choices, $parts;
+            before [[ResetStreamAtDriverPart<Choices, Protocol>] [sakuya_connection_reset_stream_at::Part] [empty]];
+            after [];
+        }
     };
-    ($choices:ty, $parts:ty; $order:ident) => {
+    ($choices:ty, $parts:ty; before $before:tt; after $after:tt;) => {
         use common::TestLinkId;
         use nitori_driver::{
             capability::Capability,
@@ -28,18 +36,13 @@ macro_rules! native_reset_composition {
         sakuya_connection::__v1_native_calls! {
             for [Q, Choices, Protocol, TestClock, TestLinkId];
             side server [NewTokenSource<common::TestNewTokenIssuer>];
-            extension [$order; ResetStreamAtDriverPart<Choices, Protocol>];
-            writer_extension [$order; empty sakuya_connection_reset_stream_at::Part;];
+            extensions before $before; after $after;
             retained [NoAdditionalFeedback];
             contributions [];
             extra_parts [];
             scoped {
                 [HandshakeParameters] on [kind::Connection<Choices, Protocol>]
                     needs [Cap<DeclaredHandshakeBatch>];
-                [ReceiveBatch] on [kind::LogicalPath<Choices, Protocol>]
-                    needs [Cap<ReceiveCapability>];
-                [RunLinkPathSend] on [kind::LinkPath<Choices, Protocol>]
-                    needs [Cap<SendPathCapability>];
                 [DispatchResetFrames] on [kind::LogicalPath<Choices, Protocol>]
                     needs [Cap<FrameDispatchCapability>];
                 [ChangePeerParameters] on [kind::Connection<Choices, Protocol>] needs [

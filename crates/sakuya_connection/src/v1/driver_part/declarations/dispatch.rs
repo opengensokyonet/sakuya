@@ -2,7 +2,7 @@
 
 /// Declares one non-overlapping loan per protocol part in protocol order.
 /// The family name matches the registration; the macro imports it from the
-/// path supplied after `from`. Dispatch supports sums of one or two parts.
+/// path supplied after `from`. Dispatch supports sums of up to three parts.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_part_loans {
@@ -61,36 +61,46 @@ macro_rules! __v1_part_loans {
         }
     };
     (@dispatch $loan:ident, $q:ident; [$family:ident]; [$($first:tt)+], [$($second:tt)+]) => {
+        $crate::__v1_part_loans! {
+            @sum_dispatch $loan, $q; [$family]; Sum2;
+            A V0 [] [$($first)+], B V1 [.skip()] [$($second)+]
+        }
+    };
+    (@dispatch $loan:ident, $q:ident; [$family:ident];
+        [$($first:tt)+], [$($second:tt)+], [$($third:tt)+]
+    ) => {
+        $crate::__v1_part_loans! {
+            @sum_dispatch $loan, $q; [$family]; Sum3;
+            A V0 [] [$($first)+], B V1 [.skip()] [$($second)+], C V2 [.skip().skip()] [$($third)+]
+        }
+    };
+    (@sum_dispatch $loan:ident, $q:ident; [$family:ident]; $sum:ident;
+        $($item:ident $variant:ident [$($skip:tt)*] [$($owner:tt)+]),+
+    ) => {
         impl<I: ::nitori_driver::need::Pos> $loan<'_, I> {
             /// Give a frame or summary to its contributing part.
-            pub fn dispatch<A, B, Arg, R>(
+            #[doc(hidden)]
+            pub fn dispatch<$($item,)+ Arg, R>(
                 &mut self,
-                item: ::nitori_driver::nitori_hetero::sum::Sum2<A, B>,
+                item: ::nitori_driver::nitori_hetero::sum::$sum<$($item),+>,
                 arg: Arg,
             ) -> R
             where
-                ::nitori_driver::capability::ContributionOf<$($first)+, $family, $q>:
-                    ::nitori_driver::capability::DispatchRun<$family, A, Arg, R>,
-                ::nitori_driver::capability::ContributionOf<$($second)+, $family, $q>:
-                    ::nitori_driver::capability::DispatchRun<$family, B, Arg, R>,
+                $(::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>:
+                    ::nitori_driver::capability::DispatchRun<$family, $item, Arg, R>,)+
             {
                 let steps = self.steps.reborrow();
                 match item {
-                    ::nitori_driver::nitori_hetero::sum::Sum2::V0(item) => steps.next(|view| {
-                        view.dispatch::<
-                            $family,
-                            ::nitori_driver::capability::ContributionOf<$($first)+, $family, $q>,
-                            _, _, _,
-                        >(item, arg)
-                    }).0,
-                    ::nitori_driver::nitori_hetero::sum::Sum2::V1(item) => steps.skip().next(|view| {
-                        view.dispatch::<
-                            $family,
-                            ::nitori_driver::capability::ContributionOf<$($second)+, $family, $q>,
-                            _, _, _,
-                        >(item, arg)
-                    }).0,
-                    ::nitori_driver::nitori_hetero::sum::Sum2::Next(never) => match never {},
+                    $(::nitori_driver::nitori_hetero::sum::$sum::$variant(item) => {
+                        steps$($skip)*.next(|view| {
+                            view.dispatch::<
+                                $family,
+                                ::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>,
+                                _, _, _,
+                            >(item, arg)
+                        }).0
+                    },)+
+                    ::nitori_driver::nitori_hetero::sum::$sum::Next(never) => match never {},
                 }
             }
         }

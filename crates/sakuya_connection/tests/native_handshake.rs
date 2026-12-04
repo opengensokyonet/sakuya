@@ -11,6 +11,9 @@ use sakuya_test_support::common;
 #[allow(unused_macros, reason = "only the construction fixtures are needed")]
 #[path = "common/handshake.rs"]
 mod fixtures;
+#[macro_use]
+#[path = "common/native_link.rs"]
+mod native_link;
 
 #[cfg(feature = "test-util")]
 #[path = "common/protected_initial.rs"]
@@ -25,12 +28,13 @@ mod migration;
 #[path = "native_handshake/retransmit.rs"]
 mod retransmit;
 
-use std::{future::Future, num::NonZeroUsize, task::Poll};
+use std::{num::NonZeroUsize, task::Poll};
 
 use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, events, ms};
 use fixtures::*;
 use kasen_handshake::message::MessageLimits;
+use native_link::poll_and_deliver;
 use nitori_driver::{
     driver::{Driver, ViewField},
     structure::KeyAddress,
@@ -89,47 +93,6 @@ handshake_args!();
 type Parts = sakuya_wire::parts::List![v1::Part];
 type ClientRoot = Connection<ClientChoices, Parts>;
 type ServerRoot = Connection<ServerChoices, Parts>;
-
-macro_rules! handshake_complete {
-    ($driver:expr, $root:ty, $choices:ty, $role:expr) => {{
-        let root = KeyAddress::<$root, $root>::here();
-        $driver
-            .operate(
-                &root,
-                |view| {
-                    let list_pat![keys, exporter, confirmation, close] = view.into_fields::<List![
-                        OneRttKeys<RingBackend, std::time::Duration>,
-                        ConnectionExporter<ExporterOf<$choices>>,
-                        HandshakeConfirmation,
-                        CloseReasonRecord<v1::CloseCauseOf<$choices, Parts>>,
-                    ]>();
-                    assert!(
-                        !close.is_written(),
-                        "{:?} closed: {:?}",
-                        $role,
-                        close.reason()
-                    );
-                    matches!(keys, OneRttKeys::Live(_))
-                        && exporter.exporter().is_some()
-                        && *confirmation == HandshakeConfirmation::Confirmed
-                },
-            )
-            .unwrap()
-            .expect("the connection root exists")
-    }};
-}
-
-fn poll_and_deliver<F: Future + Unpin>(
-    outer: &Outer,
-    sender: &mut F,
-    peer: &Routing,
-    peer_link: &TestLinkId,
-) {
-    assert!(outer.poll(sender).is_pending());
-    for (_, datagram) in common::take_sent() {
-        peer.deliver(datagram, peer_link);
-    }
-}
 
 #[test]
 fn both_native_connections_complete_a_handshake_over_the_link() {
@@ -379,8 +342,10 @@ fn with_native_handshake_drivers_with_first_flight(
         poll_and_deliver(&server_outer, &mut server, &client_routing, &client_link);
         poll_and_deliver(&client_outer, &mut client, &server_routing, &server_link);
 
-        let client_done = handshake_complete!(client, ClientRoot, ClientChoices, Role::Client);
-        let server_done = handshake_complete!(server, ServerRoot, ServerChoices, Role::Server);
+        let client_done =
+            handshake_complete!(client, ClientRoot, ClientChoices, Parts, Role::Client);
+        let server_done =
+            handshake_complete!(server, ServerRoot, ServerChoices, Parts, Role::Server);
         if client_done && server_done {
             let client_layer = KeyAddress::<ClientRoot, ClientRoot>::child::<
                 Established<ClientChoices, Parts>,

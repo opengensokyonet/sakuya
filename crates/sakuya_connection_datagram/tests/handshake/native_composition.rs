@@ -35,9 +35,9 @@ macro_rules! native_datagram_composition {
         sakuya_connection::__v1_native_calls! {
             for [Q, Choices, Protocol, TestClock, TestLinkId];
             side server [NewTokenSource<common::TestNewTokenIssuer>];
-            extension [$order; DatagramDriverPart<Choices, Protocol, Q, QueueBinding>];
-            writer_extension [
-                $order; contribution [DatagramDriverPart<Choices, Protocol, Q, QueueBinding>]; queues [DriverDatagramQueues<DatagramQueuesOf<Choices, Protocol>>]
+            manual_paths [
+                $order; [DatagramDriverPart<Choices, Protocol, Q, QueueBinding>]
+                [sakuya_connection_datagram::Part] [write DriverDatagramQueues<DatagramQueuesOf<Choices, Protocol>>]
             ];
             retained [::sakuya_connection_datagram::driver::DatagramRetainedFeedback<Choices, Protocol>];
             contributions [];

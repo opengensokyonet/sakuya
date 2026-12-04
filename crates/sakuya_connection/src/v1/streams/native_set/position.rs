@@ -16,13 +16,17 @@ pub trait StreamSetPositions {
     type Intent: 'static;
 }
 
-type InitialMaxDataOffset = List![(), (), (), ()];
-type InitialMaxStreamDataBidiLocalOffset = <InitialMaxDataOffset as List>::Prepended<()>;
-type InitialMaxStreamDataBidiRemoteOffset =
+pub(in crate::v1) type InitialMaxDataOffset = List![(), (), (), ()];
+pub(in crate::v1) type InitialMaxStreamDataBidiLocalOffset =
+    <InitialMaxDataOffset as List>::Prepended<()>;
+pub(in crate::v1) type InitialMaxStreamDataBidiRemoteOffset =
     <InitialMaxStreamDataBidiLocalOffset as List>::Prepended<()>;
-type InitialMaxStreamDataUniOffset = <InitialMaxStreamDataBidiRemoteOffset as List>::Prepended<()>;
-type InitialMaxStreamsBidiOffset = <InitialMaxStreamDataUniOffset as List>::Prepended<()>;
-type InitialMaxStreamsUniOffset = <InitialMaxStreamsBidiOffset as List>::Prepended<()>;
+pub(in crate::v1) type InitialMaxStreamDataUniOffset =
+    <InitialMaxStreamDataBidiRemoteOffset as List>::Prepended<()>;
+pub(in crate::v1) type InitialMaxStreamsBidiOffset =
+    <InitialMaxStreamDataUniOffset as List>::Prepended<()>;
+pub(in crate::v1) type InitialMaxStreamsUniOffset =
+    <InitialMaxStreamsBidiOffset as List>::Prepended<()>;
 pub(in crate::v1) type AckDelayExponentOffset = <InitialMaxStreamsUniOffset as List>::Prepended<()>;
 
 type ParameterSlot<P, Offset> = <P as ParameterPosition<Part, Offset>>::Index;

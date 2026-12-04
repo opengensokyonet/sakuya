@@ -15,14 +15,42 @@ macro_rules! __v1_link_sender {
         ; empty_content_before [$([$($empty_before:tt)+]),* $(,)?];
         empty_content_after [$([$($empty_after:tt)+]),* $(,)?];
         empty_writers [$($empty_writers:ty),* $(,)?];
-        writer_extension [
-            $($order:ident;
-                $(empty $extension:ty;)?
-                $(contribution [$($extra_owner:tt)+]; queues [$queues:ty])?
-            )?
-        ];
+        writer_before [$([$($before:tt)+] [$before_part:ty] $before_writer:tt),*];
+        writer_after [$([$($after:tt)+] [$after_part:ty] $after_writer:tt),*];
         retained [$($retained:tt)+];
         $(plan [$plan:ty];)?
+    ) => {
+        $crate::__v1_link_sender! {
+            @find_writer [];
+            $(([$($before)+] $before_writer))* $(([$($after)+] $after_writer))*;
+            [$q], [$($t)+], [$($p)+], [$($owner)+],
+            [$($own)+], [$($tokens)+], [$($early)+];
+            empty_content_before [$([$($empty_before)+]),*];
+            empty_content_after [$([$($empty_after)+]),*];
+            empty_writers [$($empty_writers),*];
+            writer_before [$([$($before)+] [$before_part] $before_writer),*];
+            writer_after [$([$($after)+] [$after_part] $after_writer),*];
+            retained [$($retained)+];
+            plan [$($plan)?];
+        }
+    };
+    (@find_writer $writer:tt; ($owner:tt [empty]) $($rest:tt)*) => {
+        $crate::__v1_link_sender! { @find_writer $writer; $($rest)* }
+    };
+    (@find_writer []; ($owner:tt [write $queues:ty]) $($rest:tt)*) => {
+        $crate::__v1_link_sender! { @find_writer [$owner [$queues]]; $($rest)* }
+    };
+    (
+        @find_writer [$([$($extra_owner:tt)+] [$queues:ty])?]; ;
+        [$q:ident], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
+        [$($own:tt)+], [$($tokens:tt)+], [$($early:tt)+];
+        empty_content_before $empty_before:tt;
+        empty_content_after $empty_after:tt;
+        empty_writers $empty_writers:tt;
+        writer_before $writer_before:tt;
+        writer_after $writer_after:tt;
+        retained [$($retained:tt)+];
+        plan $plan:tt;
     ) => {
         use ::nitori_driver::{
             capability::Capability as SendCapability,
@@ -31,16 +59,12 @@ macro_rules! __v1_link_sender {
 
         $crate::__v1_link_sender! {
             @declare [$q], [$($t)+], [$($p)+], [$($owner)+];
-            empty_content_before [$([$($empty_before)+]),*];
-            empty_content_after [$([$($empty_after)+]),*];
-            empty_writers [$($empty_writers),*];
-            writer_extension [
-                $($order;
-                    $(empty $extension)?
-                    $(contribution [$($extra_owner)+]; queues [$queues])?
-                )?
-            ];
-            plan [$($plan)?];
+            empty_content_before $empty_before;
+            empty_content_after $empty_after;
+            empty_writers $empty_writers;
+            writer_before $writer_before; writer_after $writer_after;
+            writer_extension [$([$($extra_owner)+] [$queues])?];
+            plan $plan;
             handover_fields: [SequentialNeeds<List![
                 Ref<InitialDestinationConnectionIds>,
                 List![
@@ -129,12 +153,8 @@ macro_rules! __v1_link_sender {
                 Mut<DriverLinkPathPlannerOf<$($t)+, $($p)+>>,
                 Mut<SendStrategyCore<SendStrategyOf<$($t)+, $($p)+>>>,
                 ::nitori_driver::capability::PartNeeds<FrameWriters, $q, $($owner)+>,
-                // The two writers share the publisher in the v1 contribution.
-                // Borrow the extension queue alongside it in the same packet plan.
-                // Match the extension writer's declared Needs. The v1 loan above already
-                // holds the shared publisher. Use the writer's PartNeeds here once the
-                // same branch can borrow two contributions.
-                List![$($(Under<HandshakeConfirmation, Mut<$queues>>)?)?],
+                // The v1 loan already holds the publisher shared by both writers.
+                List![$(Under<HandshakeConfirmation, Mut<$queues>>)?],
                 Ref<ClosePacket>, Ref<PacketNumbers>,
                 Ref<InitialKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
                 Ref<HandshakeKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
@@ -213,6 +233,7 @@ macro_rules! __v1_link_sender {
         empty_content_before [$([$($empty_before:tt)+]),*];
         empty_content_after [$([$($empty_after:tt)+]),*];
         empty_writers [$($empty_writers:ty),*];
+        writer_before $writer_before:tt; writer_after $writer_after:tt;
         writer_extension $extension_writer:tt;
         plan [$($plan:ty)?];
         $($phase:ident: [$($needs:tt)+];)+
@@ -257,6 +278,7 @@ macro_rules! __v1_link_sender {
             empty_content_before [$([$($empty_before)+]),*];
             empty_content_after [$([$($empty_after)+]),*];
             empty_writers [$($empty_writers),*];
+            writer_before $writer_before; writer_after $writer_after;
             writer_extension $extension_writer;
         }
         $crate::__v1_declared_send_closing! { [$($t)+], [$($p)+] }

@@ -43,7 +43,7 @@ use super::{
 };
 
 pub mod peer_reset_support;
-mod position;
+pub(in crate::v1) mod position;
 mod receive;
 mod refresh;
 mod send;

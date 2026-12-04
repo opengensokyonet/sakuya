@@ -14,7 +14,7 @@ use kasen_handshake::{
 use nitori_call::{LentAccess, call};
 use nitori_driver::call::{CallFamily, Composition, LoanHost, LoanNeeds};
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire::parts::{Alternative, Lookup};
+use sakuya_wire::parts::{Alternative, List, Lookup};
 use sakuya_wire_v1::{
     role::Role,
     transport_parameters::{
@@ -30,6 +30,7 @@ use crate::{
     clock::InstantOf,
     error::{ConnectionErrorOf, ConnectionErrorsOf, TransportParameterValueErrorsOf},
     kind,
+    part::{PartPosition, position::ParameterPosition},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, FindPartStart, part_start},
     v1::{
@@ -44,6 +45,11 @@ use crate::{
         receive::v1_error,
         recovery::timeout_driver::RecoveryPeerLimits,
         state_choices::StateSide,
+        streams::native_set::position::{
+            InitialMaxDataOffset, InitialMaxStreamDataBidiLocalOffset,
+            InitialMaxStreamDataBidiRemoteOffset, InitialMaxStreamDataUniOffset,
+            InitialMaxStreamsBidiOffset, InitialMaxStreamsUniOffset,
+        },
     },
 };
 
@@ -51,6 +57,10 @@ use super::client_early_driver::start_client_early;
 use super::client_finish_driver::complete_client;
 use super::crypto_driver::{HandshakeCallView, HandshakeCrypto};
 use super::keys_driver::install_handshake;
+use super::parameters::{
+    InitialSourceConnectionIdIndex, MaxAckDelayIndex, MaxUdpPayloadSizeIndex,
+    OriginalDestinationConnectionIdIndex, RetrySourceConnectionIdIndex,
+};
 use super::phases::{HandshakeInputs, ParameterInputs};
 use super::{client_parameters, encode, read_peer, send_local};
 
@@ -283,17 +293,42 @@ where
     }
 }
 
+/// Run a client handshake with indices derived from its protocol part order.
+/// `Check` contains the 0-RTT parameter witnesses in that same order.
+#[doc(hidden)]
+pub type RunClientHandshakeIn<T, P, Check> = RunClientHandshake<
+    T,
+    P,
+    <P as PartPosition<Part>>::Index,
+    InitialSourceConnectionIdIndex<P>,
+    OriginalDestinationConnectionIdIndex<P>,
+    RetrySourceConnectionIdIndex<P>,
+    MaxUdpPayloadSizeIndex<P>,
+    MaxAckDelayIndex<P>,
+    Check,
+>;
+
+type ActiveConnectionIdLimitOffset = List![(), (), (), (), (), (), (), (), (), (), (), (), (), ()];
+/// Version 1's witness for checking the peer's seven 0-RTT limits.
+#[doc(hidden)]
+pub type CheckV1ZeroRtt<P> = ((
+    <P as ParameterPosition<Part, ActiveConnectionIdLimitOffset>>::Index,
+    <P as ParameterPosition<Part, InitialMaxDataOffset>>::Index,
+    <P as ParameterPosition<Part, InitialMaxStreamDataBidiLocalOffset>>::Index,
+    <P as ParameterPosition<Part, InitialMaxStreamDataBidiRemoteOffset>>::Index,
+    <P as ParameterPosition<Part, InitialMaxStreamDataUniOffset>>::Index,
+    <P as ParameterPosition<Part, InitialMaxStreamsBidiOffset>>::Index,
+    <P as ParameterPosition<Part, InitialMaxStreamsUniOffset>>::Index,
+),);
+
 /// Bind the client handshake to a named call in a declared composition.
-/// The default operation supports a v1-only protocol list. Direct callers
-/// of this macro can provide an `op` with other parameter positions. The
-/// extension form of `__v1_native_calls!` supports server fixtures only.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_client_handshake {
     (
         $name:ident; for [$q:ident, $choices:ident, $parts:ident];
         side [$($own:tt)+]; writers [$writers:ident]; resumers [$resumers:ident];
-        $(op [$op:ty];)?
+        check [$check:ty]; $(op [$op:ty];)?
     ) => {
         #[doc(hidden)]
         pub struct $name;
@@ -311,16 +346,17 @@ macro_rules! __v1_client_handshake {
                 $resumers,
             >>;
             type Plan = ::nitori_driver::call::Declared<Self>;
-            type Op = $crate::__v1_client_handshake!(@operation [$choices] $([$op])?);
+            type Op = $crate::__v1_client_handshake!(
+                @operation [$choices, $parts, $check] $([$op])?
+            );
 
             fn start(start: &mut $crate::start::ConnectionStartOf<$choices, $parts>) -> Self::Op {
                 Self::Op::from_start(start)
             }
         }
     };
-    (@operation [$choices:ident] [$op:ty]) => { $op };
-    (@operation [$choices:ident]) => {
-        <<$choices as $crate::v1::common_choices::V1Choices>::Side as
-            $crate::v1::driver_declarations::HandshakeCall<$choices>>::Call
+    (@operation [$choices:ident, $parts:ident, $check:ty] [$op:ty]) => { $op };
+    (@operation [$choices:ident, $parts:ident, $check:ty]) => {
+        $crate::v1::advancing::client_driver::RunClientHandshakeIn<$choices, $parts, $check>
     };
 }

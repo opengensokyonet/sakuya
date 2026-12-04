@@ -8,6 +8,8 @@ macro_rules! __v1_declared_send_phases {
         empty_content_before [$([$($empty_before:tt)+]),*];
         empty_content_after [$([$($empty_after:tt)+]),*];
         empty_writers [$($empty_writers:ty),*];
+        writer_before [$([$($before:tt)+] [$before_part:ty] $before_writer:tt),*];
+        writer_after [$([$($after:tt)+] [$after_part:ty] $after_writer:tt),*];
         writer_extension $extension_writer:tt;
     ) => {
         const _: () = {
@@ -92,9 +94,12 @@ macro_rules! __v1_declared_send_phases {
 
             impl FrameWritePlans<SendProtocol> for $q {
                 type Loan<'t> = PacketWriter<'t>;
-                type Branches = $crate::__v1_declared_send_phases! {
-                    @extra_branches [$q] [$($owner)+] [$($empty_writers),*] $extension_writer
-                };
+                type Branches = List![
+                    $($crate::__v1_declared_send_phases!(@branch [$q] [$($before)+] [$before_part] $before_writer),)*
+                    ContributionOf<$($owner)+, FrameWriters, $q>,
+                    $($crate::__v1_declared_send_phases!(@branch [$q] [$($after)+] [$after_part] $after_writer),)*
+                    $(EmptyBranch<$empty_writers>),*
+                ];
             }
 
             impl DeclaredSendPathLoan<'_, SendLoanPosition> {
@@ -312,7 +317,7 @@ macro_rules! __v1_declared_send_phases {
                     self.plan_and_fill_fields(|fields| {
                         $crate::__v1_poll_plan_and_fill!(
                             fields, batch, room, cx, SendChoices, SendProtocol, $q, Sent,
-                            $crate::__v1_declared_send_phases!(@padding $extension_writer)
+                            (<SendProtocol as $crate::part::PartPosition<$crate::v1::Part>>::Index, In<0>)
                         )
                     })
                 }
@@ -372,7 +377,7 @@ macro_rules! __v1_declared_send_phases {
         };
     };
     (@check_extra_writer [$q:ident]
-        [$order:ident; contribution [$($owner:tt)+]; queues [$queues:ty]]
+        [[$($owner:tt)+] [$queues:ty]]
     ) => {
         fn check_writer_needs<W>()
         where
@@ -387,40 +392,19 @@ macro_rules! __v1_declared_send_phases {
         const _: fn() = check_writer_needs::<ContributionOf<$($owner)+, FrameWriters, $q>>;
     };
     (@check_extra_writer [$q:ident] $empty:tt) => {};
-    (@extra_type [$loan:lifetime] [$order:ident; contribution [$($owner:tt)+]; queues [$queues:ty]]) => {
+    (@extra_type [$loan:lifetime] [[$($owner:tt)+] [$queues:ty]]) => {
         Option<&$loan mut $queues>
     };
     (@extra_type [$loan:lifetime] $empty:tt) => { () };
-    (@extra_loan $loan:ident [$order:ident; contribution [$($owner:tt)+]; queues [$queues:ty]]) => {{
+    (@extra_loan $loan:ident [[$($owner:tt)+] [$queues:ty]]) => {{
         let list_pat![queues] = $loan;
         queues
     }};
     (@extra_loan $loan:ident $empty:tt) => {{ let _ = $loan; }};
-    (@extra_branches [$q:ident] [$($owner:tt)+] [$($empty:ty),*] []) => {
-        List![ContributionOf<$($owner)+, FrameWriters, $q>, $(EmptyBranch<$empty>),*]
+    (@branch [$q:ident] $owner:tt [$part:ty] [empty]) => {
+        EmptyBranch<$part>
     };
-    (@extra_branches [$q:ident] [$($owner:tt)+] [$($empty:ty),*]
-        [$order:ident; empty $ext:ty]
-    ) => {
-        $crate::__v1_declared_send_phases! {
-            @ordered $order [ContributionOf<$($owner)+, FrameWriters, $q>]
-            [EmptyBranch<$ext>] [$($empty),*]
-        }
+    (@branch [$q:ident] [$($owner:tt)+] [$part:ty] [write $queues:ty]) => {
+        ContributionOf<$($owner)+, FrameWriters, $q>
     };
-    (@extra_branches [$q:ident] [$($owner:tt)+] [$($empty:ty),*]
-        [$order:ident; contribution [$($ext:tt)+]; queues [$queues:ty]]
-    ) => {
-        $crate::__v1_declared_send_phases! {
-            @ordered $order [ContributionOf<$($owner)+, FrameWriters, $q>]
-            [ContributionOf<$($ext)+, FrameWriters, $q>] [$($empty),*]
-        }
-    };
-    (@ordered first [$core:ty] [$extension:ty] [$($empty:ty),*]) => {
-        List![$extension, $core, $(EmptyBranch<$empty>),*]
-    };
-    (@ordered last [$core:ty] [$extension:ty] [$($empty:ty),*]) => {
-        List![$core, $extension, $(EmptyBranch<$empty>),*]
-    };
-    (@padding [first; $($ext:tt)+]) => { (In<1>, In<0>) };
-    (@padding $rest:tt) => { (In<0>, In<0>) };
 }

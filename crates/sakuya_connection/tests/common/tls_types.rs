@@ -33,16 +33,20 @@ pub type Verifier = WebPkiVerifier<
 
 // ---- the engines ----
 
+pub type ServerTickets = ZeroRttOnceTicketTable<
+    &'static str,
+    AwsLcBackend,
+    Arc<ManualClock<TlsSynchronization>>,
+    TlsSynchronization,
+    RandomState,
+>;
+pub type ClientTickets =
+    Arc<TakeOnceTicketMap<Arc<ManualClock<TlsSynchronization>>, TlsSynchronization, RandomState>>;
+
 pub type ServerEngine = ServerHandshake<
     AwsLcBackend,
     PreferenceTable,
-    ZeroRttOnceTicketTable<
-        &'static str,
-        AwsLcBackend,
-        Arc<ManualClock<TlsSynchronization>>,
-        TlsSynchronization,
-        RandomState,
-    >,
+    ServerTickets,
     PassThroughLayers,
     SniTargets<&'static str>,
     CertifiedKey<Ed25519SigningKey>,
@@ -54,7 +58,7 @@ pub type ServerEngine = ServerHandshake<
 pub type ClientEngine = ClientHandshake<
     AwsLcBackend,
     PreferenceOffering<TlsSynchronization, RandomState>,
-    Arc<TakeOnceTicketMap<Arc<ManualClock<TlsSynchronization>>, TlsSynchronization, RandomState>>,
+    ClientTickets,
     Verifier,
     NoClientCertificate,
     Arc<ManualClock<TlsSynchronization>>,
