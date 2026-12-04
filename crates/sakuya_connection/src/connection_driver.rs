@@ -14,6 +14,10 @@
 //! This module is the connection of the nitori driver; it stands beside
 //! [`driver`](crate::driver), the old driver's, until the connection
 //! moves.
+mod host;
+
+pub use host::NativeComposition;
+
 use core::{
     future::Future,
     pin::Pin,

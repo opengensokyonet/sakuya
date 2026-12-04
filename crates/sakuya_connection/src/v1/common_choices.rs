@@ -189,6 +189,38 @@ pub struct Client<Tls, Tk, Rp, Lc>(Marker<(Tls, Tk, Rp, Lc)>);
 /// What a side type holds of its parameters: nothing.
 type Marker<T> = PhantomData<fn() -> T>;
 
+/// The server side's issuer of new tokens by name (`ServerSideTypes`), for
+/// [`composition!`](crate::composition!), which writes the server's
+/// components with it.
+#[doc(hidden)]
+pub trait ServerSideTypes {
+    /// The issuer `Ti` of [`Server`].
+    type Issuer;
+}
+
+impl<Tls, Ti> ServerSideTypes for Server<Tls, Ti> {
+    type Issuer = Ti;
+}
+
+/// The client side's parameters by name (`ClientSideTypes`), for
+/// [`composition!`](crate::composition!), which writes the client's
+/// components with them.
+#[doc(hidden)]
+pub trait ClientSideTypes {
+    /// The token sink `Tk` of [`Client`].
+    type TokenSink;
+    /// The Retry policy `Rp` of [`Client`].
+    type RetryPolicy;
+    /// The link connector `Lc` of [`Client`].
+    type LinkConnector;
+}
+
+impl<Tls, Tk, Rp, Lc> ClientSideTypes for Client<Tls, Tk, Rp, Lc> {
+    type TokenSink = Tk;
+    type RetryPolicy = Rp;
+    type LinkConnector = Lc;
+}
+
 impl<Tls, Tk, Rp, Lc> Debug for Client<Tls, Tk, Rp, Lc> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("Client")

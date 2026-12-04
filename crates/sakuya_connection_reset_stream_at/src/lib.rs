@@ -165,6 +165,10 @@ use sakuya_connection::{
 #[derive(Debug, nitori_driver::id::Numbered)]
 pub struct Part;
 
+/// What `sakuya_connection::composition!` writes for the extension.
+#[doc(hidden)]
+pub use crate::__reset_stream_at_part_entry as Part;
+
 /// What the host chooses for the extension, on its own type: the type
 /// that is its choices for version 1 ([`HostOf`]). A composition with the
 /// extension has choices `T` with `T: Choices<Host: ResetStreamAtChoices>`.

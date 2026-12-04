@@ -166,3 +166,16 @@ impl RememberedParameterLimits for Part {
         super::reset_stream_at_kept(remembered, configured)
     }
 }
+
+/// What `sakuya_connection::composition!` writes for the reliable stream
+/// reset extension: its driver part, which writes no frames from a queue
+/// and keeps no summaries. The hidden macro of [`Part`].
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __reset_stream_at_part_entry {
+    ([$($next:tt)+] [$($state:tt)*]) => {
+        $($next)+! { $($state)* [ext {
+            use $crate::{ResetStreamAtResumedParametersPolicyOf, driver_declarations::*};
+        } [ResetStreamAtDriverPart<Choices, Protocol>] [empty] []] }
+    };
+}

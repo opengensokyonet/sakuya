@@ -89,6 +89,11 @@ path = "../sakuya_connection/tests/native_handshake/default_features.rs"
 required-features = ["handshake-state"]
 
 [[test]]
+name = "native_host_line"
+path = "../sakuya_connection/tests/native_extensions/host_line.rs"
+required-features = ["handshake-state"]
+
+[[test]]
 name = "native_v1_datagram"
 path = "../sakuya_connection/tests/native_extensions/v1_datagram.rs"
 required-features = ["handshake-state"]

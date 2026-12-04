@@ -180,9 +180,28 @@ where
 /// connection's future is `Send`, and says so to whoever makes it through
 /// the composition: the opaque positions keep `Send` from being inferred
 /// from the composition's types anywhere else.
+///
+/// On the nitori driver the line names the role and lists the protocol
+/// parts in protocol order, each by the path of its type:
+/// `composition!(impl Send for Mine: server Choices, [v1::Part, datagram::Part])`,
+/// and `client` for a client's choices. It implements
+/// [`NativeComposition`](crate::connection_driver::NativeComposition); see
+/// the [host module](crate::connection_driver) for what it writes.
 #[macro_export]
 #[allow_internal_unstable(impl_trait_in_assoc_type)]
 macro_rules! composition {
+    (impl for $c:ty: server $t:ty, [$($parts:tt)*]) => {
+        $crate::__native_composition! { @next [[] [$c] [server] [$t]] [[] [] []] [$($parts)*] }
+    };
+    (impl for $c:ty: client $t:ty, [$($parts:tt)*]) => {
+        $crate::__native_composition! { @next [[] [$c] [client] [$t]] [[] [] []] [$($parts)*] }
+    };
+    (impl Send for $c:ty: server $t:ty, [$($parts:tt)*]) => {
+        $crate::__native_composition! { @next [[Send] [$c] [server] [$t]] [[] [] []] [$($parts)*] }
+    };
+    (impl Send for $c:ty: client $t:ty, [$($parts:tt)*]) => {
+        $crate::__native_composition! { @next [[Send] [$c] [client] [$t]] [[] [] []] [$($parts)*] }
+    };
     (impl for $c:ty: $t:ty, $l:ty) => {
         impl $crate::composition::Composition<$t, $l> for $c {
             type ConnectionCalls = impl Sized + 'static;
