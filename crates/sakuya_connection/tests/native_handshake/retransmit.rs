@@ -111,7 +111,7 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
             .unwrap()
             .expect("the client has a sending path");
 
-        let backoff = |client: &mut Driver<ClientDriver>| {
+        let backoff = |client: &mut ConnectionDriver<ClientDriver>| {
             client
                 .operate(&recovery, |view| {
                     ViewField::<ProbeTimeout<Duration>>::field(&view).backoff()
@@ -119,7 +119,7 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
                 .unwrap()
                 .expect("the client has recovery state")
         };
-        let acknowledged = |client: &mut Driver<ClientDriver>, cx: &mut Context<'_>| {
+        let acknowledged = |client: &mut ConnectionDriver<ClientDriver>, cx: &mut Context<'_>| {
             client
                 .operate(&client_layer, |view| {
                     let set =

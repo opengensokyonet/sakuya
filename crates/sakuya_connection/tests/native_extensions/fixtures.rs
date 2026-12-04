@@ -142,11 +142,10 @@ macro_rules! formal_side {
         mod $module {
             use nitori_driver::{
                 capability::Capability,
-                driver::Driver,
                 need::{EmptyPos, Members as _},
                 nitori_hetero::list_pat,
             };
-            use sakuya_connection::v1::driver_declarations::*;
+            use sakuya_connection::{connection_driver::ConnectionDriver, v1::driver_declarations::*};
 
             use super::{KeyAddress, Protocol, SoleLogicalPath, TestClock, TestLink, TestLinkId, v1};
 
@@ -163,24 +162,15 @@ macro_rules! formal_side {
                 retained [$($retained)+];
                 contributions [];
                 extra_parts [];
-                scoped {
-                    [StartPath] on [kind::Connection<Choices, Protocol>] needs [List![
-                        Requests<NodeRequest<
-                            kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>,
-                        >>,
-                        Requests<NodeRequest<
-                            kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>,
-                        >>,
-                    ]];
-                }
+                scoped {}
             }
 
             pub(super) fn new_driver(
                 args: v1::ConnectionArgs<Choices, Protocol>,
                 link: &TestLinkId,
-            ) -> Driver<Q> {
+            ) -> ConnectionDriver<Q> {
                 let (start, args) = args.into_driver_inputs();
-                let mut driver = kind::driver_with_initial_path::<Q, Choices, Protocol, StartPath>(
+                let mut driver = ConnectionDriver::<Q>::new(
                     TestClock,
                     ::nitori_driver::nitori_hetero::list![$(extension_start!($before),)* start $(, extension_start!($after))*],
                     ::nitori_driver::nitori_hetero::list![$(extension_args!($before),)* args $(, extension_args!($after))*, ()],

@@ -7,10 +7,11 @@ mod native_link;
 use std::task::{Context, Poll, Waker};
 
 use nitori_driver::{
-    driver::{Driver, ViewField},
+    driver::ViewField,
     nitori_hetero::{List, list_pat},
 };
 use sakuya_connection::{
+    connection_driver::ConnectionDriver,
     kind::{Connection, Established, LinkPath, LogicalPath},
     v1::{
         advancing::ConnectionExporter,
@@ -42,8 +43,8 @@ type Slots = TransportParameterSlots<Protocol>;
 pub(super) const DEADLINE_MILLIS: u64 = 100;
 
 pub(super) struct Pair {
-    pub(super) client: Driver<client::Q>,
-    pub(super) server: Driver<server::Q>,
+    pub(super) client: ConnectionDriver<client::Q>,
+    pub(super) server: ConnectionDriver<server::Q>,
     client_outer: common::Outer,
     server_outer: common::Outer,
     client_routing: Routing,

@@ -46,9 +46,8 @@
 
 pub(in crate::v1) mod driver;
 pub(in crate::v1) mod established_driver;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
-pub use driver::RetainedHandleState;
+pub use driver::{RetainedHandleState, RetainedHandleStateOf};
 
 use crate::v1::common_choices::CommonSide;
 use alloc::{sync::Arc, vec::Vec};
@@ -345,9 +344,11 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
         wake_all(&mut self.wakers);
     }
 
-    /// Keep `waker` until the state changes.
-    pub(crate) fn keep_waker(&mut self, waker: &Waker) {
-        keep_waker(&mut self.wakers, waker);
+    test_util_pub! {
+        /// Keep `waker` until the state changes.
+        pub fn keep_waker(&mut self, waker: &Waker) {
+            keep_waker(&mut self.wakers, waker);
+        }
     }
 
     /// What is kept after the connection ended, as it is now.

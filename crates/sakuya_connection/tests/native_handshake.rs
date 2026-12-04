@@ -24,6 +24,9 @@ mod send;
 
 #[path = "native_handshake/migration.rs"]
 mod migration;
+
+#[path = "native_handshake/connection_driver.rs"]
+mod connection_driver;
 #[cfg(feature = "test-util")]
 #[path = "native_handshake/retransmit.rs"]
 mod retransmit;
@@ -35,16 +38,11 @@ use common::{Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, e
 use fixtures::*;
 use kasen_handshake::message::MessageLimits;
 use native_link::poll_and_deliver;
-use nitori_driver::{
-    driver::{Driver, ViewField},
-    structure::KeyAddress,
-};
+use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
-    kind::{
-        Connection, ConnectionPriority, Established, LinkPath, LogicalPath,
-        driver_with_initial_path,
-    },
+    connection_driver::ConnectionDriver,
+    kind::{Connection, ConnectionPriority, Established, LinkPath, LogicalPath},
     role::LinkPathRole,
     share::SoleLogicalPath,
     v1::{
@@ -71,8 +69,7 @@ use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::connection_driver::{
-    ClientChoices, ClientDriver, EnqueueInitialPath, ServerChoices, ServerDriver,
-    ServerEnqueueInitialPath,
+    ClientChoices, ClientDriver, ServerChoices, ServerDriver,
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
@@ -209,7 +206,7 @@ fn ending_the_last_link_records_its_reason_and_ends_the_connection() {
 }
 
 fn with_native_handshake(
-    after_handshake: impl FnOnce(&mut Driver<ServerDriver>, &Routing, &TestLinkId, &Outer),
+    after_handshake: impl FnOnce(&mut ConnectionDriver<ServerDriver>, &Routing, &TestLinkId, &Outer),
 ) {
     with_native_handshake_drivers(|_, _, _, _, server, routing, link, outer| {
         after_handshake(server, routing, link, outer);
@@ -218,11 +215,11 @@ fn with_native_handshake(
 
 fn with_native_handshake_drivers(
     after_handshake: impl FnOnce(
-        &mut Driver<ClientDriver>,
+        &mut ConnectionDriver<ClientDriver>,
         &Outer,
         &Routing,
         &TestLinkId,
-        &mut Driver<ServerDriver>,
+        &mut ConnectionDriver<ServerDriver>,
         &Routing,
         &TestLinkId,
         &Outer,
@@ -239,11 +236,11 @@ enum ServerFirstFlight {
 fn with_native_handshake_drivers_with_first_flight(
     server_first_flight: ServerFirstFlight,
     after_handshake: impl FnOnce(
-        &mut Driver<ClientDriver>,
+        &mut ConnectionDriver<ClientDriver>,
         &Outer,
         &Routing,
         &TestLinkId,
-        &mut Driver<ServerDriver>,
+        &mut ConnectionDriver<ServerDriver>,
         &Routing,
         &TestLinkId,
         &Outer,
@@ -269,14 +266,13 @@ fn with_native_handshake_drivers_with_first_flight(
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let mut client =
-        driver_with_initial_path::<ClientDriver, ClientChoices, Parts, EnqueueInitialPath>(
-            TestClock,
-            list![client_start],
-            list![client_args, (), ()],
-            SoleLogicalPath,
-            TestLink(client_link.clone()),
-        );
+    let mut client = ConnectionDriver::<ClientDriver>::new(
+        TestClock,
+        list![client_start],
+        list![client_args, (), ()],
+        SoleLogicalPath,
+        TestLink(client_link.clone()),
+    );
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
 
@@ -324,14 +320,13 @@ fn with_native_handshake_drivers_with_first_flight(
         server_start.first_client_hello.is_some(),
         matches!(server_first_flight, ServerFirstFlight::Read),
     );
-    let mut server =
-        driver_with_initial_path::<ServerDriver, ServerChoices, Parts, ServerEnqueueInitialPath>(
-            TestClock,
-            list![server_start],
-            list![server_args, false, ()],
-            SoleLogicalPath,
-            TestLink(server_link.clone()),
-        );
+    let mut server = ConnectionDriver::<ServerDriver>::new(
+        TestClock,
+        list![server_start],
+        list![server_args, false, ()],
+        SoleLogicalPath,
+        TestLink(server_link.clone()),
+    );
 
     // Drain each side's accepted datagrams before polling the other side.
     // Their TestLinks share the same thread-local send log.

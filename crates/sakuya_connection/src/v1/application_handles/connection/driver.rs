@@ -24,7 +24,10 @@ use crate::{
     },
 };
 
-use super::{ConnectionHandleRemains, ConnectionHandleState, ConnectionHandleStateOf, wake_all};
+use super::{
+    ConnectionHandleRemains, ConnectionHandleState, ConnectionHandleStateOf, HandshakeFactsOf,
+    LayerSelectionOf, wake_all,
+};
 
 mod number {
     #[derive(nitori_driver::id::Numbered)]
@@ -34,8 +37,12 @@ mod number {
 /// The records transferred out of the driver after the root ends.
 pub struct RetainedHandleState<C, F, A>(Arc<Mutex<Option<ConnectionHandleRemains<C, F, A>>>>);
 
+/// The records of the choices `T` and the list of parts `L` kept after the
+/// root ends.
+pub type RetainedHandleStateOf<T, L> =
+    RetainedHandleState<CloseCauseOf<T, L>, HandshakeFactsOf<T>, LayerSelectionOf<T>>;
+
 impl<C, F, A> RetainedHandleState<C, F, A> {
-    #[cfg(feature = "test-util")]
     fn new() -> Self {
         Self(Arc::new(Mutex::new(None)))
     }
@@ -48,7 +55,7 @@ impl<C, F, A> RetainedHandleState<C, F, A> {
     }
 
     /// Read the first close reason after the root's end hooks have finished.
-    #[cfg(feature = "test-util")]
+    #[doc(hidden)]
     pub fn closed(&self) -> Option<CloseReason<C>> {
         self.0
             .lock()
@@ -64,13 +71,30 @@ impl<C, F, A> Clone for RetainedHandleState<C, F, A> {
     }
 }
 
-#[cfg(feature = "test-util")]
 impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
     /// Keep the handle records available after the driver has ended.
+    #[doc(hidden)]
     pub fn retain_after_end(&mut self) -> RetainedHandleState<C, F, A> {
         self.kept_on_end
             .get_or_insert_with(RetainedHandleState::new)
             .clone()
+    }
+}
+
+/// Dropped with the tree without its end hook having run, which happens
+/// only after a panic through an entry of the driver: the records go out
+/// of the tree with the reason `Aborted(Panicked)` unless the connection
+/// handle already had one, and every wait wakes.
+impl<C, F, X, A> Drop for ConnectionHandleState<C, F, X, A> {
+    fn drop(&mut self) {
+        if let Some(keeps) = self.kept_on_end.take() {
+            if self.kept.closed.is_none() {
+                self.kept.closed = Some(CloseReason::Aborted(AbortCause::Panicked));
+            }
+            self.exporter = None;
+            keeps.store(self.take_remains());
+        }
+        wake_all(&mut self.wakers);
     }
 }
 

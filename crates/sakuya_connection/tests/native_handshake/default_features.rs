@@ -13,10 +13,7 @@ mod common;
 #[path = "../common/handshake.rs"]
 mod fixtures;
 
-use std::{
-    num::NonZeroUsize,
-    task::{Context, Poll, Waker},
-};
+use std::{num::NonZeroUsize, task::Poll};
 
 use bytes::Bytes;
 use common::{TestClock, TestLink, TestLinkId, TestReceiver, ms};
@@ -25,13 +22,15 @@ use kasen_handshake::message::MessageLimits;
 use nitori_driver::{driver::OperateError, nitori_hetero::list, structure::KeyAddress};
 use sakuya_connection::{
     clock::ConnectionChoices,
-    kind::{Connection, LinkPath, LogicalPath, Recovery, driver_with_initial_path},
+    connection_driver::ConnectionDriver,
+    kind::{Connection, LinkPath, LogicalPath, Recovery},
     share::SoleLogicalPath,
     v1::{
         self, Side,
         advancing::HandshakeStart,
         amplification::{AddressValidation, AntiAmplificationFactor},
-        close_request::{CloseRequestCell, poll_application_close_in_driver},
+        close::LocalCloseCause,
+        close_request::CloseRequestCell,
         connection_ids::FirstLocalConnectionId,
         crypto::CryptoReceiveCapacities,
         first_flight::FirstFlight,
@@ -44,6 +43,7 @@ use sakuya_connection::{
 };
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
+use sakuya_stream_v1::connection::CloseReason;
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{
     stream_count::StreamCount,
@@ -93,20 +93,7 @@ macro_rules! native_side {
                 side $side [$($side_args)+];
                 extra_parts [];
 
-                scoped {
-                    [StartPath] on [kind::Connection<Choices, Protocol>] needs [List![
-                        Requests<NodeRequest<
-                            kind::Connection<Choices, Protocol>, kind::Connection<Choices, Protocol>,
-                        >>,
-                        Requests<NodeRequest<
-                            kind::Connection<Choices, Protocol>, kind::LinkPath<Choices, Protocol>,
-                        >>,
-                    ]];
-                    [ApplyClose] on [kind::Connection<Choices, Protocol>] needs [SequentialNeeds<List![
-                        Ref<CloseRequestCell<ApplicationErrorOf<Choices>>>,
-                        Cap<CloseConnection<Choices, Protocol>>,
-                    ]>];
-                }
+                scoped {}
             }
         }
     };
@@ -153,14 +140,13 @@ fn constructs_both_v1_drivers_before_polling() {
     );
     let close = client_args.common.close_request.clone();
     let (start, client_args) = client_args.into_driver_inputs();
-    let mut client =
-        driver_with_initial_path::<client::Q, ClientChoices, Protocol, client::StartPath>(
-            TestClock,
-            list![start],
-            list![client_args, ()],
-            SoleLogicalPath,
-            TestLink(client_link.clone()),
-        );
+    let mut client = ConnectionDriver::<client::Q>::new(
+        TestClock,
+        list![start],
+        list![client_args, ()],
+        SoleLogicalPath,
+        TestLink(client_link.clone()),
+    );
     assert_eq!(
         client.operate(&initial_recovery::<ClientChoices>(client_link), |_| ()),
         Ok(Some(()))
@@ -179,29 +165,28 @@ fn constructs_both_v1_drivers_before_polling() {
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    let mut server =
-        driver_with_initial_path::<server::Q, ServerChoices, Protocol, server::StartPath>(
-            TestClock,
-            list![start],
-            list![args, ()],
-            SoleLogicalPath,
-            TestLink(server_link.clone()),
-        );
+    let mut server = ConnectionDriver::<server::Q>::new(
+        TestClock,
+        list![start],
+        list![args, ()],
+        SoleLogicalPath,
+        TestLink(server_link.clone()),
+    );
     assert_eq!(
         server.operate(&initial_recovery::<ServerChoices>(server_link), |_| ()),
         Ok(Some(()))
     );
 
     let root = KeyAddress::here();
-    let mut cx = Context::from_waker(Waker::noop());
     close.request(common::AppClose(42));
-    assert_eq!(
-        client.run_scoped::<_, client::ApplyClose, _>(&root, |steps| {
-            poll_application_close_in_driver::<ClientChoices, Protocol>(steps, &mut cx)
-        }),
-        Ok(Some(Some(()))),
-    );
-    assert_eq!(client.operate(&root, |_| ()), Err(OperateError::Ended));
+    // The request is applied at the start of the poll, before any call: the
+    // client had no datagram accepted by its link, so it ends with nothing sent.
     assert_eq!(common::Outer::new().poll(&mut client), Poll::Ready(()));
+    assert_eq!(client.operate(&root, |_| ()), Err(OperateError::Ended));
+    assert!(matches!(
+        client.remains().closed(),
+        Some(CloseReason::Local(cause))
+            if matches!(*cause, LocalCloseCause::Application(common::AppClose(42)))
+    ));
     assert!(common::take_sent().is_empty());
 }

@@ -960,6 +960,9 @@ impl Outer {
     pub fn wakes(&self) -> usize {
         self.counter.0.load(Ordering::SeqCst)
     }
+    pub fn waker(&self) -> &Waker {
+        &self.waker
+    }
     pub fn poll<F: Future + Unpin>(&self, future: &mut F) -> Poll<F::Output> {
         Pin::new(future).poll(&mut Context::from_waker(&self.waker))
     }

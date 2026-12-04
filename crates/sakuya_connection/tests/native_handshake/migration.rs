@@ -19,7 +19,7 @@ use super::*;
 type Path = LogicalPath<ServerChoices, Parts>;
 type LinkNode = LinkPath<ServerChoices, Parts>;
 
-fn seal(driver: &mut Driver<ServerDriver>, number: u32, payload: &[u8]) -> Bytes {
+fn seal(driver: &mut ConnectionDriver<ServerDriver>, number: u32, payload: &[u8]) -> Bytes {
     driver
         .operate(&KeyAddress::here(), |view| {
             let keys =
@@ -48,7 +48,7 @@ fn seal(driver: &mut Driver<ServerDriver>, number: u32, payload: &[u8]) -> Bytes
 }
 
 fn read_challenge(
-    driver: &mut Driver<ServerDriver>,
+    driver: &mut ConnectionDriver<ServerDriver>,
     datagram: &Bytes,
 ) -> Option<[u8; PATH_DATA_LEN]> {
     if datagram[0] & 0x80 != 0 {
@@ -83,7 +83,7 @@ fn read_challenge(
 }
 
 fn path_state(
-    driver: &mut Driver<ServerDriver>,
+    driver: &mut ConnectionDriver<ServerDriver>,
     link: &TestLinkId,
 ) -> (LinkPathRole<std::time::Duration>, bool) {
     let at = KeyAddress::<ServerRoot, ServerRoot>::below::<Path, _, _>(
@@ -189,7 +189,7 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
                 KeyAddress::<Path, Path>::child::<LinkNode, _>(id.clone()),
             )
         };
-        let fallback = |server: &mut Driver<ServerDriver>| {
+        let fallback = |server: &mut ConnectionDriver<ServerDriver>| {
             server
                 .operate(&link_at(original), |view| {
                     let expiry = ViewField::<
