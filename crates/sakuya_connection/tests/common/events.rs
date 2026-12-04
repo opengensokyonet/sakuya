@@ -88,6 +88,9 @@ thread_local! {
     static ON_CLOSE: RefCell<[Option<CloseObserver>; 2]> = const { RefCell::new([None, None]) };
     /// What each side recorded: the server's first.
     static RECORDED: RefCell<[Vec<Recorded>; 2]> = const { RefCell::new([Vec::new(), Vec::new()]) };
+    static LAST_RECOVERY_METRICS: RefCell<[Option<RecoveryMetrics>; 2]> = const {
+        RefCell::new([None, None])
+    };
     /// What each side's shared handle recorded, apart: the server's first.
     static SHARED: RefCell<[Vec<SharedRecorded>; 2]> =
         const { RefCell::new([Vec::new(), Vec::new()]) };
@@ -104,6 +107,7 @@ fn index(role: Role) -> usize {
 pub fn reset() {
     ON_CLOSE.with_borrow_mut(|observers| *observers = [None, None]);
     RECORDED.with(|r| *r.borrow_mut() = [Vec::new(), Vec::new()]);
+    LAST_RECOVERY_METRICS.with_borrow_mut(|metrics| *metrics = [None, None]);
     SHARED.with(|r| *r.borrow_mut() = [Vec::new(), Vec::new()]);
 }
 
@@ -117,6 +121,12 @@ pub fn on_close(role: Role, observe: impl FnOnce() + 'static) {
 /// What the side `role` recorded so far.
 pub fn recorded(role: Role) -> Vec<Recorded> {
     RECORDED.with(|r| r.borrow()[index(role)].clone())
+}
+
+/// The most recent recovery metrics from this side.
+#[doc(hidden)]
+pub fn last_recovery_metrics(role: Role) -> Option<RecoveryMetrics> {
+    LAST_RECOVERY_METRICS.with_borrow(|metrics| metrics[index(role)])
 }
 
 /// What the shared handle of the side `role` recorded so far, on the test's
@@ -242,6 +252,7 @@ impl<I, P: fmt::Debug + 'static> ConnectionEvents<I> for RecordingEvents<P> {
         });
     }
     fn recovery_metrics(&mut self, _: I, metrics: &RecoveryMetrics) {
+        LAST_RECOVERY_METRICS.with_borrow_mut(|last| last[index(self.role)] = Some(*metrics));
         self.push(Recorded::Metrics {
             congestion_window: metrics.congestion_window,
             bytes_in_flight: metrics.bytes_in_flight,

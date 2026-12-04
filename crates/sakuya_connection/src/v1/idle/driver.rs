@@ -1,29 +1,48 @@
 //! Schedule the connection's idle timeout and record its silent end.
 
-use core::marker::PhantomData;
+use core::{marker::PhantomData, ops::Add, time::Duration};
 
 use nitori_driver::{
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{Clock, EmptyPos, Fire, Mut, Pos, Requests, SequentialNeeds, View, WakerOf},
-    react::{Reaction, ReactionPoint},
+    need::{
+        At, Clock, EmptyPos, Fire, Members, Mut, OwnAddress, Pos, Ref, Requests, SequentialNeeds,
+        Under, View, WakerOf,
+    },
+    nitori_hetero::{List, list_pat},
+    react::{NodeEnding, Point, Reaction, ReactionPoint},
     request::NodeRequest,
     structure::KeyAddress,
 };
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::list::List0;
+use sakuya_recovery_v1::rtt::{RttEstimate, RttEstimator};
 use sakuya_stream_v1::connection::CloseReason;
+use sakuya_wire::parts::{List as ParameterList, Lookup};
+use sakuya_wire_v1::{
+    parameters::ParametersOf,
+    transport_parameters::{
+        TransportParameterSlots, TransportParameterSpace, integer::MaxIdleTimeout,
+    },
+};
 
 use crate::{
     clock::{ConnectionChoices, InstantOf},
     error::ConnectionErrorsOf,
     kind::{self, ConnectionPriority, ConnectionRequest},
-    part::DriverPart,
+    part::{DriverPart, position::ParameterPosition},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
-        Choices, CloseCauseOf, DriverConnectionArgs, Part, close::CloseReasonRecord,
-        component_events::CloseReasonWritten, max_idle_timeout,
+        Choices, CloseCauseOf, DriverConnectionArgs, Part,
+        close::CloseReasonRecord,
+        component_events::CloseReasonWritten,
+        confirmation::HandshakeConfirmation,
+        keys::timer::longest_pto,
+        max_idle_timeout,
+        parameters::{LocalTransportParameters, PeerTransportParameters},
+        pto::driver::RecoveryThresholds,
+        recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
     },
 };
 
@@ -56,6 +75,139 @@ impl Numbered for IdleDeadlineChanged {
 
 impl ReactionPoint for IdleDeadlineChanged {
     type Payload<'a> = ();
+}
+
+type MaxIdleTimeoutOffset = ParameterList![()];
+type MaxIdleTimeoutSlot<P> = <P as ParameterPosition<Part, MaxIdleTimeoutOffset>>::Index;
+type IdleInputTypes<T, P, E> = fn() -> (T, P, E);
+
+/// Refresh the idle inputs after a transport parameter or recovery change.
+#[doc(hidden)]
+pub struct RefreshIdleInputs<T, P, E>(PhantomData<IdleInputTypes<T, P, E>>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, E> Reaction<E> for RefreshIdleInputs<T, P, E>
+where
+    T: Choices,
+    P: LogicalPathKeys
+        + ParametersOf<TransportParameterSpace>
+        + ParameterPosition<Part, MaxIdleTimeoutOffset>
+        + 'static,
+    TransportParameterSlots<P>: Lookup<Option<MaxIdleTimeout>, MaxIdleTimeoutSlot<P>> + 'static,
+    E: Point,
+{
+    type Needs = SequentialNeeds<
+        List![
+            List![
+                Mut<IdleTimeout<InstantOf<T>>>,
+                Ref<LocalTransportParameters<Part>>,
+                Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+                Ref<RecoveryThresholds>,
+                Ref<RecoveryPeerLimits>,
+                Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+            ],
+            At<HandshakeConfirmation, Fire<IdleDeadlineChanged>>,
+        ],
+    >;
+
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: E::Payload<'_>) {
+        let (changed, fire) =
+            steps.next(|list_pat![idle, local, peer, thresholds, limits, rtts]| {
+                refresh_inputs(
+                    idle,
+                    local,
+                    peer,
+                    thresholds,
+                    limits,
+                    rtts.iter().map(|(_, rtt)| rtt.0.estimate()),
+                )
+            });
+        if changed {
+            fire.next(|mut firing| firing.fire(()));
+        }
+    }
+}
+
+/// Refresh the idle inputs using the recovery layers that will remain.
+#[doc(hidden)]
+pub struct RefreshIdleInputsOnRecoveryEnd<T, P>(PhantomData<fn() -> (T, P)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P> Reaction<NodeEnding<kind::Recovery<T, P>>> for RefreshIdleInputsOnRecoveryEnd<T, P>
+where
+    T: Choices,
+    P: LogicalPathKeys
+        + ParametersOf<TransportParameterSpace>
+        + ParameterPosition<Part, MaxIdleTimeoutOffset>
+        + PartStarts<T, P>
+        + 'static,
+    TransportParameterSlots<P>: Lookup<Option<MaxIdleTimeout>, MaxIdleTimeoutSlot<P>> + 'static,
+{
+    type Needs = SequentialNeeds<
+        List![
+            List![
+                Mut<IdleTimeout<InstantOf<T>>>,
+                Ref<LocalTransportParameters<Part>>,
+                Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+                Ref<RecoveryThresholds>,
+                Ref<RecoveryPeerLimits>,
+                OwnAddress<KeyAddress<kind::Connection<T, P>, kind::Recovery<T, P>>>,
+                Under<HandshakeConfirmation, List![
+                    OwnAddress<KeyAddress<kind::Connection<T, P>, kind::Recovery<T, P>>>,
+                    Ref<RecoveryRtt<RttOf<T, P>>>,
+                ]>,
+            ],
+            At<HandshakeConfirmation, Fire<IdleDeadlineChanged>>,
+        ],
+    >;
+
+    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, (): ()) {
+        let (changed, fire) = steps.next(
+            |list_pat![idle, local, peer, thresholds, limits, ending, rtts]| {
+                // NodeEnding runs before the ending recovery is removed.
+                let remaining = rtts
+                    .iter()
+                    .filter(|(_, list_pat![address, _])| *address != ending)
+                    .map(|(_, list_pat![_, rtt])| rtt.0.estimate());
+                refresh_inputs(idle, local, peer, thresholds, limits, remaining)
+            },
+        );
+        if changed {
+            fire.next(|mut firing| firing.fire(()));
+        }
+    }
+}
+
+fn refresh_inputs<I, S, Ip>(
+    idle: &mut IdleTimeout<I>,
+    local: &LocalTransportParameters<Part>,
+    peer: &PeerTransportParameters<S>,
+    thresholds: &RecoveryThresholds,
+    limits: &RecoveryPeerLimits,
+    rtts: impl Iterator<Item = RttEstimate>,
+) -> bool
+where
+    I: Ord + Copy + Add<Duration, Output = I>,
+    S: Lookup<Option<MaxIdleTimeout>, Ip>,
+{
+    let local = local
+        .sent()
+        .or(local.configured())
+        .and_then(max_idle_timeout);
+    let peer = peer.known().map(max_idle_timeout).unwrap_or(idle.peer());
+    let pto = longest_pto(
+        rtts,
+        thresholds.0.granularity(),
+        limits.max_ack_delay,
+        idle.probe_timeout(),
+    );
+    if (idle.local(), idle.peer(), idle.probe_timeout()) == (local, peer, pto) {
+        return false;
+    }
+    idle.set_local(local);
+    idle.set_peer(peer);
+    idle.set_probe_timeout(pto);
+    true
 }
 
 #[nitori_driver::export_needs(export)]

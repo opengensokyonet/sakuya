@@ -29,6 +29,8 @@ mod migration;
 mod connection_driver;
 #[path = "native_handshake/handles.rs"]
 mod handles;
+#[path = "native_handshake/idle.rs"]
+mod idle;
 #[cfg(feature = "test-util")]
 #[path = "native_handshake/retransmit.rs"]
 mod retransmit;
@@ -74,6 +76,7 @@ use sakuya_test_support::connection_driver::{
     ClientChoices, ClientDriver, ServerChoices, ServerDriver,
 };
 use sakuya_var_int::VarInt;
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     role::Role,
@@ -300,6 +303,24 @@ fn with_native_drivers(
         &Outer,
     ),
 ) {
+    with_native_drivers_with_idle_timeouts(server_first_flight, client_root_seed, None, body);
+}
+
+fn with_native_drivers_with_idle_timeouts(
+    server_first_flight: ServerFirstFlight,
+    client_root_seed: u8,
+    idle_timeouts: Option<[u32; 2]>,
+    body: impl FnOnce(
+        &mut ConnectionDriver<ClientDriver>,
+        &Outer,
+        &Routing,
+        &TestLinkId,
+        &mut ConnectionDriver<ServerDriver>,
+        &Routing,
+        &TestLinkId,
+        &Outer,
+    ),
+) {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
@@ -309,7 +330,7 @@ fn with_native_drivers(
     let client_link = link();
     let server_link = link();
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
-    let (client_start, client_args) = args::<ClientChoices, Parts>(
+    let mut client_args = args::<ClientChoices, Parts>(
         HandshakeStart::new(client_engine(&clock, client_root_seed), limits),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
         AddressValidation::Validated,
@@ -318,8 +339,13 @@ fn with_native_drivers(
         client_receiver,
         &client_routing,
         first_local(&CLIENT_CID, 0xc1),
-    )
-    .into_driver_inputs();
+    );
+    if let Some([client_idle_timeout, _]) = idle_timeouts {
+        *Lookup::<Option<MaxIdleTimeout>, _>::get_mut(
+            &mut client_args.common.transport_parameters,
+        ) = Some(MaxIdleTimeout::new(VarInt::from_u32(client_idle_timeout)));
+    }
+    let (client_start, client_args) = client_args.into_driver_inputs();
     let mut client = ConnectionDriver::<ClientDriver>::new(
         TestClock,
         list![client_start],
@@ -359,7 +385,7 @@ fn with_native_drivers(
         }
         ServerFirstFlight::Datagrams => FirstFlight::Datagrams(datagrams.collect()),
     };
-    let (server_start, server_args) = args::<ServerChoices, Parts>(
+    let mut server_args = args::<ServerChoices, Parts>(
         HandshakeStart::new(server_engine(&clock), limits),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
@@ -368,8 +394,13 @@ fn with_native_drivers(
         server_receiver,
         &server_routing,
         first_local(&SERVER_CID, 0x5e),
-    )
-    .into_driver_inputs();
+    );
+    if let Some([_, server_idle_timeout]) = idle_timeouts {
+        *Lookup::<Option<MaxIdleTimeout>, _>::get_mut(
+            &mut server_args.common.transport_parameters,
+        ) = Some(MaxIdleTimeout::new(VarInt::from_u32(server_idle_timeout)));
+    }
+    let (server_start, server_args) = server_args.into_driver_inputs();
     assert_eq!(
         server_start.first_client_hello.is_some(),
         matches!(server_first_flight, ServerFirstFlight::Read),
