@@ -9,14 +9,12 @@
 
 use alloc::sync::Arc;
 use core::fmt;
-use sakuya_connection::share::LineageLists;
-
 use nitori_clock::MonotonicClock as _;
 use nitori_crypto::{Random as _, RandomError};
 use sakuya_connection::{
-    driver::LendNode,
+    connection_driver::{ConnectionDriver, NativeComposition, PartsKeep},
     error::ConnectionErrorsOf,
-    shared::DrivenFromOutside,
+    start::PartStarts,
     v1::{
         address_token::fits_initial_packet, advancing::HandshakeStart,
         amplification::AddressValidation, close_request::CloseRequestCell,
@@ -141,9 +139,9 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
     /// Starts the connection: chooses the destination connection ID of its
     /// first Initial, generates and registers its first local connection
     /// ID, takes a token for the server name from the configuration's store
-    /// of address validation tokens, then makes the connection, which the
-    /// host puts in a wrapper, drives from there and takes the
-    /// application's handles from
+    /// of address validation tokens, then returns the [`ConnectionDriver`] of
+    /// the role's composition. The host can wrap it to drive it and
+    /// take the application's handles from it
     /// ([`SharedConnection`](sakuya_connection::shared::SharedConnection)).
     /// The connection sends its first Initial when first polled.
     ///
@@ -161,16 +159,23 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
     /// the endpoint's clock, as it may be after its configuration was
     /// replaced; when the endpoint's random source gives no destination
     /// connection ID, as the client must not choose a predictable one.
+    #[expect(
+        clippy::type_complexity,
+        reason = "the endpoint returns the concrete driver of the role's composition"
+    )]
     pub fn start(
         mut self,
     ) -> Result<
-        impl DrivenFromOutside + LendNode<C::Choices, ConnectionPartsOf<C::Parts>> + 'static,
+        ConnectionDriver<
+            <C::Composition as NativeComposition<C::Choices, ConnectionPartsOf<C::Parts>>>::Composition,
+        >,
         StartOutgoingError<Self>,
     >
     where
-        ConnectionPartsOf<C::Parts>: ConnectionErrorsOf,
-        for<'v> ConnectionPartsOf<C::Parts>: LineageLists<'v, C::Choices>,
-    {
+        ConnectionPartsOf<C::Parts>: ConnectionErrorsOf
+        + PartStarts<C::Choices, ConnectionPartsOf<C::Parts>>
+        + PartsKeep<C::Choices, ConnectionPartsOf<C::Parts>>,
+{
         if self.domain.is_closed() {
             return Err(StartOutgoingError::EndpointClosed {
                 half: self,

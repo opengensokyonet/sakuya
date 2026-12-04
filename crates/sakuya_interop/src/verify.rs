@@ -37,7 +37,7 @@ use webpki::EndEntityCert;
 /// certificate without verifying the chain; see the
 /// [module documentation](self).
 #[derive(Clone, Debug)]
-pub(crate) struct LeafKeyVerifier {
+pub struct LeafKeyVerifier {
     support: VerifierSupport,
 }
 
@@ -85,7 +85,7 @@ impl CertificateVerifier for LeafKeyVerifier {
 
 /// The server's leaf certificate gives no public key.
 #[derive(Debug, Snafu)]
-pub(crate) enum LeafKeyError {
+pub enum LeafKeyError {
     /// The Certificate message has no certificate.
     #[snafu(display("server sent no certificate"))]
     NoCertificate,

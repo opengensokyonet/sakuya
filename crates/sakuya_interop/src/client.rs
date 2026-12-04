@@ -275,7 +275,7 @@ async fn fetch_all(
             }
         };
         let connection = match outgoing.start() {
-            Ok(started) => MutexSharedConnection::new(started),
+            Ok(started) => started,
             Err(error) => {
                 eprintln!(
                     "sakuya client: connection {number} cannot start: {}",
@@ -285,6 +285,7 @@ async fn fetch_all(
                 break;
             }
         };
+        let connection = MutexSharedConnection::new(connection);
         let handle = ConnectionHandle::new(connection.clone());
         let connection = SharedConnectionDriver::new(connection);
         crate::assert_send(&connection);

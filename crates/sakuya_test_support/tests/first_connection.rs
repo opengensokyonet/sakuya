@@ -12,6 +12,8 @@
 //! The server presents an Ed25519 certificate for example.com, issued by a
 //! test root that the client's [`TestRootsVerifier`] trusts.
 
+#![feature(impl_trait_in_assoc_type)]
+#![recursion_limit = "1024"]
 #![cfg(target_os = "linux")]
 
 use core::{
@@ -122,7 +124,10 @@ const DEADLINE: Duration = Duration::from_secs(5);
 // ---- the endpoint's choices ----
 
 /// The endpoints of the test: UDP on tokio.
-struct Udp;
+pub struct Udp;
+
+type UdpSynchronization =
+    sakuya_endpoint_v1::synchronization::RefCellEndpointSynchronization<std::hash::RandomState>;
 
 impl EndpointChoices for Udp {
     type Links = Sum![UdpLink<TokioClock>];
@@ -133,14 +138,13 @@ impl EndpointChoices for Udp {
     type WallClock = SystemClock;
     type ConnectionIds = CountingConnectionIds;
     type Recognizer = ConnectionIdLengths;
-    type Synchronization =
-        sakuya_endpoint_v1::synchronization::RefCellEndpointSynchronization<std::hash::RandomState>;
+    type Synchronization = UdpSynchronization;
 }
 
 /// Connection IDs of eight bytes from a counter shared by the endpoint,
 /// with tokens from the same count.
 #[derive(Clone)]
-struct CountingConnectionIds(Arc<AtomicU64>);
+pub struct CountingConnectionIds(Arc<AtomicU64>);
 
 impl ConnectionIdGenerator for CountingConnectionIds {
     type Config = Self;
@@ -166,7 +170,7 @@ impl ConnectionIdGenerator for CountingConnectionIds {
 
 /// The application's error type for closing.
 #[derive(Debug, PartialEq, Eq)]
-struct AppClose(u32);
+pub struct AppClose(u32);
 impl fmt::Display for AppClose {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "the application closed with {}", self.0)
@@ -181,7 +185,7 @@ impl v1::close::ApplicationClose for AppClose {
 
 /// What the tests choose of version 1: their application error, and the
 /// default of everything else; the endpoint fixes the rest.
-struct Mine;
+pub struct Mine;
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
@@ -205,11 +209,10 @@ type Server = AcceptingServer<
     LoadStatelessRetryPolicy,
 >;
 /// Where the client keeps the address validation tokens servers give it.
-type ClientTokens =
-    BoundedAddressTokenStore<ServerTarget, sakuya_endpoint_v1::choices::SynchronizationOf<Udp>>;
+type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
 type Client = ConnectingClient<Mine, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
-sakuya_connection::composition!(impl for Mine: ServerChoices, Parts);
-sakuya_connection::composition!(impl for Mine: ClientChoices, Parts);
+sakuya_connection::composition!(impl for Mine: server ServerChoices, [v1::Part]);
+sakuya_connection::composition!(impl for Mine: client ClientChoices, [v1::Part]);
 
 // ---- the handshakes ----
 
@@ -250,7 +253,7 @@ fn h3() -> ProtocolName<Bytes> {
 
 /// Makes each server connection's engine afresh.
 #[derive(Clone)]
-struct ServerStarts;
+pub struct ServerStarts;
 
 impl ServerHandshakeConfig for ServerStarts {
     type Start = ServerEngine;
@@ -298,7 +301,7 @@ impl ServerHandshakeConfig for ServerStarts {
 
 /// The labels the client's engines logged a secret under.
 #[derive(Default)]
-struct RecordedLabels(Mutex<Vec<KeyLogLabel>>);
+pub struct RecordedLabels(Mutex<Vec<KeyLogLabel>>);
 
 impl KeyLog for RecordedLabels {
     fn log(&self, label: KeyLogLabel, _: &HelloRandom, _: &[u8]) {
@@ -321,7 +324,7 @@ impl RecordedLabels {
 /// Makes each client connection's engine, which logs to `labels` and
 /// trusts the test root.
 #[derive(Clone)]
-struct ClientStarts {
+pub struct ClientStarts {
     labels: Arc<RecordedLabels>,
     tickets: Arc<TakeOnceTicketMap<SystemClock, TlsSynchronization, RandomState>>,
 }

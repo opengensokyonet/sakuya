@@ -18,7 +18,9 @@
 //! The connections' events are received by [`QlogWriter`]; the scenarios
 //! that read them give a directory under Cargo's directory for the tests'
 //! temporary files, the others none, which records nothing.
-#![feature(type_alias_impl_trait)]
+
+#![feature(impl_trait_in_assoc_type)]
+#![recursion_limit = "1024"]
 
 use core::{
     fmt,
@@ -73,8 +75,8 @@ use sakuya_connection::v1::application_handles::connection::ConnectionHandle;
 use sakuya_connection::v1::retry::ContinueOnRetry;
 use sakuya_connection::v1::{self, close::LocalCloseCause};
 use sakuya_connection::{
-    driver::LendNode,
-    shared::{DrivenFromOutside, SharedConnectionDriver},
+    connection_driver::{ConnectionDriver, NativeComposition},
+    shared::SharedConnectionDriver,
 };
 use sakuya_datagram_routing_v1::route::recognizer::{ConnectionIdGenerator, ConnectionIdLengths};
 use sakuya_endpoint_v1::role::{ClientConnectionChoices, ServerConnectionChoices};
@@ -90,8 +92,7 @@ use sakuya_endpoint_v1::{
     },
     endpoint::Endpoint,
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
-    incoming::{Incoming, IncomingStream, TerminableIncoming},
-    outgoing::Outgoing,
+    incoming::{Incoming, IncomingStream},
     retry::{CapacityFraction, LoadStatelessRetryPolicy},
     role::{AcceptingServer, ConnectingClient, NoClient, NoServer},
 };
@@ -154,9 +155,12 @@ fn client_address() -> SocketAddr {
 // ==== the composition ====
 
 /// The endpoints of the test: the network in memory, on tokio's clock.
-struct InMemory;
+pub struct InMemory;
 
 type Link = MemoryLink<TokioClock>;
+
+type InMemorySynchronization =
+    sakuya_endpoint_v1::synchronization::RefCellEndpointSynchronization<std::hash::RandomState>;
 
 impl EndpointChoices for InMemory {
     type Links = Sum![Link];
@@ -167,14 +171,13 @@ impl EndpointChoices for InMemory {
     type WallClock = SystemClock;
     type ConnectionIds = CountingConnectionIds;
     type Recognizer = ConnectionIdLengths;
-    type Synchronization =
-        sakuya_endpoint_v1::synchronization::RefCellEndpointSynchronization<std::hash::RandomState>;
+    type Synchronization = InMemorySynchronization;
 }
 
 /// Connection IDs of eight bytes from a counter shared by the endpoint,
 /// with tokens from the same count.
 #[derive(Clone)]
-struct CountingConnectionIds(Arc<AtomicU64>);
+pub struct CountingConnectionIds(Arc<AtomicU64>);
 
 impl ConnectionIdGenerator for CountingConnectionIds {
     type Config = Self;
@@ -198,7 +201,7 @@ impl ConnectionIdGenerator for CountingConnectionIds {
 
 /// The application's error type for closing.
 #[derive(Debug, PartialEq, Eq)]
-struct AppClose(u32);
+pub struct AppClose(u32);
 impl fmt::Display for AppClose {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "the application closed with {}", self.0)
@@ -213,7 +216,7 @@ impl v1::close::ApplicationClose for AppClose {
 
 /// What the tests choose of version 1: their application error, qlog for
 /// the connections' events, and the default of everything else.
-struct Mine;
+pub struct Mine;
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
@@ -235,13 +238,10 @@ type Server = AcceptingServer<
     AeadAddressTokens<AwsLcBackend>,
     LoadStatelessRetryPolicy,
 >;
-type ClientTokens = BoundedAddressTokenStore<
-    ServerTarget,
-    sakuya_endpoint_v1::choices::SynchronizationOf<InMemory>,
->;
+type ClientTokens = BoundedAddressTokenStore<ServerTarget, InMemorySynchronization>;
 type Client = ConnectingClient<Mine, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
-sakuya_connection::composition!(impl for Mine: ServerChoices, Parts);
-sakuya_connection::composition!(impl for Mine: ClientChoices, Parts);
+sakuya_connection::composition!(impl for Mine: server ServerChoices, [v1::Part]);
+sakuya_connection::composition!(impl for Mine: client ClientChoices, [v1::Part]);
 
 /// The family the TLS stores keep their shared state in.
 type TlsSynchronization = MutexSynchronization;
@@ -279,7 +279,7 @@ fn h3() -> ProtocolName<Bytes> {
 }
 
 #[derive(Clone)]
-struct ServerStarts;
+pub struct ServerStarts;
 
 impl ServerHandshakeConfig for ServerStarts {
     type Start = ServerEngine;
@@ -326,7 +326,7 @@ impl ServerHandshakeConfig for ServerStarts {
 }
 
 #[derive(Clone)]
-struct ClientStarts {
+pub struct ClientStarts {
     tickets: Arc<TakeOnceTicketMap<SystemClock, TlsSynchronization, RandomState>>,
 }
 
@@ -569,21 +569,11 @@ impl Addresses {
 }
 
 /// A server's connection of the tests.
-type ServerConnection = impl DrivenFromOutside + LendNode<ServerChoices, Parts> + 'static;
+type ServerConnection =
+    ConnectionDriver<<Mine as NativeComposition<ServerChoices, Parts>>::Composition>;
 /// A client's connection of the tests.
-type ClientConnection = impl DrivenFromOutside + LendNode<ClientChoices, Parts> + 'static;
-
-/// The connection `half` accepts.
-#[define_opaque(ServerConnection)]
-fn accepted(half: TerminableIncoming<InMemory, Server>) -> ServerConnection {
-    half.accept().unwrap()
-}
-
-/// The connection `outgoing` starts.
-#[define_opaque(ClientConnection)]
-fn started(outgoing: Outgoing<InMemory, Client>) -> ClientConnection {
-    outgoing.start().unwrap()
-}
+type ClientConnection =
+    ConnectionDriver<<Mine as NativeComposition<ClientChoices, Parts>>::Composition>;
 
 /// Two endpoints on a network in memory, with a connection between them
 /// whose handshake has completed on both sides.
@@ -665,7 +655,7 @@ impl Pair {
         )
         .await
         .unwrap();
-        let client_connection = Rc::new(RefCell::new(started(outgoing)));
+        let client_connection = Rc::new(RefCell::new(outgoing.start().unwrap()));
         let client_conn = ConnectionHandle::new(client_connection.clone());
         let client_connection = spawn_local(SharedConnectionDriver::new(client_connection));
 
@@ -674,7 +664,7 @@ impl Pair {
         else {
             panic!("the server endpoint ends before a connection comes");
         };
-        let server_connection = Rc::new(RefCell::new(accepted(half)));
+        let server_connection = Rc::new(RefCell::new(half.accept().unwrap()));
         let server_conn = ConnectionHandle::new(server_connection.clone());
         let server_connection = spawn_local(SharedConnectionDriver::new(server_connection));
 

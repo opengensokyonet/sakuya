@@ -17,7 +17,6 @@ use core::{
     pin::Pin,
     task::{Context, Poll, Waker},
 };
-use sakuya_connection::share::LineageLists;
 use sakuya_stream_sets::resets::StreamResetsOf;
 use std::{
     collections::VecDeque,
@@ -37,10 +36,10 @@ use nitori_io::SplitTo;
 use nitori_sync::{SharedState as _, Synchronization as _};
 use sakuya_connection::v1::input::LogicalPathDatagramReceiver as _;
 use sakuya_connection::{
+    connection_driver::{ConnectionDriver, NativeComposition, PartsKeep},
     dispatch::FrameFieldsErrors,
-    driver::LendNode,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    shared::DrivenFromOutside,
+    start::PartStarts,
     v1::{
         CryptoReceiveBufferOf,
         advancing::HandshakeStart,
@@ -286,9 +285,10 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     }
 
     /// Accepts the connection: generates and registers its first local
-    /// connection ID, then makes the connection, which the host puts in a
-    /// wrapper, drives from there and takes the application's handles
-    /// from ([`SharedConnection`](sakuya_connection::shared::SharedConnection)).
+    /// connection ID, then returns the [`ConnectionDriver`] of the role's
+    /// composition. The host can wrap it to drive it and take the
+    /// application's handles from it
+    /// ([`SharedConnection`](sakuya_connection::shared::SharedConnection)).
     ///
     /// # Errors
     ///
@@ -301,16 +301,23 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         clippy::result_large_err,
         reason = "the error gives the incoming connection back by value"
     )]
+    #[expect(
+        clippy::type_complexity,
+        reason = "the endpoint returns the concrete driver of the role's composition"
+    )]
     pub fn accept(
         mut self,
     ) -> Result<
-        impl DrivenFromOutside + LendNode<S::Choices, ConnectionPartsOf<S::Parts>> + 'static,
+        ConnectionDriver<
+            <S::Composition as NativeComposition<S::Choices, ConnectionPartsOf<S::Parts>>>::Composition,
+        >,
         AcceptIncomingError<Self>,
     >
     where
-        ConnectionPartsOf<S::Parts>: ConnectionErrorsOf,
-        for<'v> ConnectionPartsOf<S::Parts>: LineageLists<'v, S::Choices>,
-    {
+        ConnectionPartsOf<S::Parts>: ConnectionErrorsOf
+        + PartStarts<S::Choices, ConnectionPartsOf<S::Parts>>
+        + PartsKeep<S::Choices, ConnectionPartsOf<S::Parts>>,
+{
         if self.domain.is_closed() {
             return Err(AcceptIncomingError::EndpointClosed {
                 half: self,

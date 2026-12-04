@@ -109,7 +109,9 @@ use crate::{hq, key_log::KeyLogFile, verify::LeafKeyVerifier};
 // ---- the endpoint's choices ----
 
 /// The endpoints of the programs: UDP on tokio.
-pub(crate) struct Udp;
+pub struct Udp;
+
+type UdpSynchronization = sakuya_sync_std::endpoint::LockingEndpointSynchronization;
 
 impl EndpointChoices for Udp {
     type Links = Sum![UdpLink<TokioClock>];
@@ -122,7 +124,7 @@ impl EndpointChoices for Udp {
     type Recognizer = ConnectionIdLengths;
     /// The family of `std` locks: the programs spawn locally, yet keep the
     /// composition an endpoint on several threads would have.
-    type Synchronization = sakuya_sync_std::endpoint::LockingEndpointSynchronization;
+    type Synchronization = UdpSynchronization;
 }
 
 /// The length of the connection IDs this side issues.
@@ -130,7 +132,7 @@ const CID_LENGTH: u8 = 8;
 
 /// Connection IDs and stateless reset tokens drawn at random.
 #[derive(Clone)]
-pub(crate) struct RandomConnectionIds;
+pub struct RandomConnectionIds;
 
 impl ConnectionIdGenerator for RandomConnectionIds {
     type Config = Self;
@@ -160,7 +162,7 @@ impl ConnectionIdGenerator for RandomConnectionIds {
 /// The application's reason for closing a connection: an application error
 /// code.
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct HqClose(pub(crate) u32);
+pub struct HqClose(pub(crate) u32);
 
 impl fmt::Display for HqClose {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -180,7 +182,7 @@ impl v1::close::ApplicationClose for HqClose {
 /// for the connections' events, written where `QLOGDIR` says, and the
 /// default of everything else. The endpoint fixes the rest
 /// ([`ServerChoices`], [`ClientChoices`]).
-pub(crate) struct InteropChoices;
+pub struct InteropChoices;
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T>
     for InteropChoices
@@ -222,8 +224,8 @@ pub(crate) type QlogWriterParts = List![
     sakuya_qlog_datagram::Part,
     sakuya_qlog_reset_stream_at::Part
 ];
-sakuya_connection::composition!(impl Send for InteropChoices: ServerChoices, Parts);
-sakuya_connection::composition!(impl Send for InteropChoices: ClientChoices, Parts);
+sakuya_connection::composition!(impl Send for InteropChoices: server ServerChoices, [v1::Part, datagram::Part, reset_stream_at::Part]);
+sakuya_connection::composition!(impl Send for InteropChoices: client ClientChoices, [v1::Part, datagram::Part, reset_stream_at::Part]);
 
 pub(crate) type Server = AcceptingServer<
     InteropChoices,
@@ -233,8 +235,7 @@ pub(crate) type Server = AcceptingServer<
     RetryPolicy,
 >;
 /// Where the client keeps the address validation tokens servers give it.
-pub(crate) type ClientTokens =
-    BoundedAddressTokenStore<ServerTarget, sakuya_endpoint_v1::choices::SynchronizationOf<Udp>>;
+pub(crate) type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
 pub(crate) type Client =
     ConnectingClient<InteropChoices, EndpointParts, ClientStarts, ClientTokens, ContinueOnRetry>;
 
@@ -260,7 +261,7 @@ impl<Peer> StatelessRetryPolicy<Peer> for RetryPolicy {
 
 /// The key log of the programs: the file `SSLKEYLOGFILE` names, or none.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct OptionalKeyLog(Option<Arc<KeyLogFile>>);
+pub struct OptionalKeyLog(Option<Arc<KeyLogFile>>);
 
 impl OptionalKeyLog {
     /// The key log appending to `path`, or none without a path.
@@ -284,7 +285,7 @@ impl KeyLog for OptionalKeyLog {
 /// The signing key of the server's certificate, shared by the engines of
 /// its connections.
 #[derive(Clone, Debug)]
-pub(crate) struct SharedKey(Arc<EcdsaSigningKey>);
+pub struct SharedKey(Arc<EcdsaSigningKey>);
 
 impl SigningKey for SharedKey {
     type Error = <EcdsaSigningKey as SigningKey>::Error;
@@ -358,7 +359,7 @@ fn groups() -> Vec<NamedGroup> {
 
 /// Makes each server connection's engine.
 #[derive(Clone)]
-pub(crate) struct ServerStarts {
+pub struct ServerStarts {
     chain: Vec<Bytes>,
     key: SharedKey,
     cipher_suites: Vec<CipherSuite>,
@@ -479,7 +480,7 @@ impl ServerHandshakeConfig for ServerStarts {
 /// from its leaf certificate without verifying the chain
 /// ([`LeafKeyVerifier`]).
 #[derive(Clone)]
-pub(crate) struct ClientStarts {
+pub struct ClientStarts {
     verifier: LeafKeyVerifier,
     cipher_suites: Vec<CipherSuite>,
     tickets: Arc<WatchedTicketStore>,
@@ -511,7 +512,7 @@ impl ClientStarts {
 
 /// The client's tickets, in memory, counting the ones stored: a connection
 /// that is to be resumed waits for a ticket before it closes.
-pub(crate) struct WatchedTicketStore {
+pub struct WatchedTicketStore {
     tickets: TakeOnceTicketMap<SystemClock, TlsSynchronization, RandomState>,
     stored: watch::Sender<usize>,
 }

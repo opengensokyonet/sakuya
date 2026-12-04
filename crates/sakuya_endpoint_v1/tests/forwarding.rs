@@ -26,7 +26,8 @@
 //! CRYPTO data; later datagrams are forwarded as they are.
 
 #![cfg(target_os = "linux")]
-#![feature(type_alias_impl_trait)]
+#![feature(impl_trait_in_assoc_type)]
+#![recursion_limit = "1024"]
 
 use core::{
     fmt,
@@ -85,16 +86,14 @@ use nitori_hetero::{
 };
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use nitori_sync::MutexSynchronization;
+use sakuya_connection::connection_driver::{ConnectionDriver, NativeComposition};
 use sakuya_connection::prelude::*;
+use sakuya_connection::shared::{DrivenFromOutside, SharedConnectionDriver};
 use sakuya_connection::v1::{
     self,
     application_handles::connection::ConnectionHandle,
     first_flight::{InitialPacketLayout, PacketLayout},
     retry::ContinueOnRetry,
-};
-use sakuya_connection::{
-    driver::LendNode,
-    shared::{DrivenFromOutside, SharedConnectionDriver},
 };
 use sakuya_datagram_routing_v1::route::recognizer::{ConnectionIdGenerator, ConnectionIdLengths};
 use sakuya_endpoint_v1::{
@@ -109,8 +108,7 @@ use sakuya_endpoint_v1::{
     },
     endpoint::Endpoint,
     handshake::{ClientHandshakeConfig, ServerHandshakeConfig},
-    incoming::{Incoming, IncomingStream, TerminableIncoming},
-    outgoing::Outgoing,
+    incoming::{Incoming, IncomingStream},
     passthrough::PassthroughHandoff,
     retry::{CapacityFraction, LoadStatelessRetryPolicy},
     role::ServerConnectionChoices,
@@ -160,9 +158,11 @@ const BATCH: usize = 8;
 // ---- the endpoints' choices ----
 
 /// The endpoints of the tests: UDP on tokio.
-struct Udp;
+pub struct Udp;
 
 type Links = Sum![UdpLink<TokioClock>];
+type UdpSynchronization =
+    sakuya_endpoint_v1::synchronization::RefCellEndpointSynchronization<RandomState>;
 
 impl EndpointChoices for Udp {
     type Links = Links;
@@ -173,15 +173,14 @@ impl EndpointChoices for Udp {
     type WallClock = SystemClock;
     type ConnectionIds = Ids;
     type Recognizer = ConnectionIdLengths;
-    type Synchronization =
-        sakuya_endpoint_v1::synchronization::RefCellEndpointSynchronization<std::hash::RandomState>;
+    type Synchronization = UdpSynchronization;
 }
 
 /// Connection IDs of eight bytes, with tokens from the same bytes: from a
 /// counter the endpoint shares, or, for a connection given them, from a
 /// list prepared beforehand.
 #[derive(Clone)]
-enum Ids {
+pub enum Ids {
     /// From the counter.
     Counting(Arc<AtomicU64>),
     /// From the list; how many it gave is counted in the cell.
@@ -223,7 +222,7 @@ fn counted(n: u64) -> ConnectionId {
 
 /// The application's error type for closing.
 #[derive(Debug, PartialEq, Eq)]
-struct AppClose(u32);
+pub struct AppClose(u32);
 impl fmt::Display for AppClose {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "the application closed with {}", self.0)
@@ -238,7 +237,7 @@ impl v1::close::ApplicationClose for AppClose {
 
 /// What the tests choose of version 1: their application error, and the
 /// default of everything else.
-struct Mine;
+pub struct Mine;
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
@@ -251,8 +250,8 @@ type ClientChoices =
     ClientConnectionChoices<Udp, Mine, ClientStarts, ClientTokens, ContinueOnRetry>;
 
 type Parts = List![v1::Part];
-sakuya_connection::composition!(impl for Mine: ServerChoices, Parts);
-sakuya_connection::composition!(impl for Mine: ClientChoices, Parts);
+sakuya_connection::composition!(impl for Mine: server ServerChoices, [v1::Part]);
+sakuya_connection::composition!(impl for Mine: client ClientChoices, [v1::Part]);
 
 type Server = AcceptingServer<
     Mine,
@@ -261,26 +260,15 @@ type Server = AcceptingServer<
     AeadAddressTokens<AwsLcBackend>,
     LoadStatelessRetryPolicy,
 >;
-type ClientTokens =
-    BoundedAddressTokenStore<ServerTarget, sakuya_endpoint_v1::choices::SynchronizationOf<Udp>>;
+type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
 type Client = ConnectingClient<Mine, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
 
 /// A server's connection of the tests.
-type ServerConnection = impl DrivenFromOutside + LendNode<ServerChoices, Parts> + 'static;
+type ServerConnection =
+    ConnectionDriver<<Mine as NativeComposition<ServerChoices, Parts>>::Composition>;
 /// A client's connection of the tests.
-type ClientConnection = impl DrivenFromOutside + LendNode<ClientChoices, Parts> + 'static;
-
-/// The connection `half` accepts.
-#[define_opaque(ServerConnection)]
-fn accepted(half: TerminableIncoming<Udp, Server>) -> ServerConnection {
-    half.accept().unwrap()
-}
-
-/// The connection `outgoing` starts.
-#[define_opaque(ClientConnection)]
-fn started(outgoing: Outgoing<Udp, Client>) -> ClientConnection {
-    outgoing.start().unwrap()
-}
+type ClientConnection =
+    ConnectionDriver<<Mine as NativeComposition<ClientChoices, Parts>>::Composition>;
 
 /// Spawn `connection` in a wrapper of one thread and give its handle.
 fn spawned<T, L, D: DrivenFromOutside + 'static>(
@@ -343,7 +331,7 @@ fn h3() -> ProtocolName<Bytes> {
 /// Makes each server connection's engine for `name`, with a certificate
 /// of `key(seed)` for that name alone.
 #[derive(Clone)]
-struct ServerStarts {
+pub struct ServerStarts {
     name: &'static str,
     seed: u8,
 }
@@ -394,7 +382,7 @@ impl ServerHandshakeConfig for ServerStarts {
 
 /// Makes each client connection's engine, which trusts `root(1)`.
 #[derive(Clone)]
-struct ClientStarts {
+pub struct ClientStarts {
     tickets: Arc<TakeOnceTicketMap<SystemClock, TlsSynchronization, RandomState>>,
 }
 
@@ -600,7 +588,10 @@ async fn relay(
                 .map(|name| name.host_name().clone());
             match name.as_deref() {
                 Some(b"a.example") => {
-                    state.accepted.borrow_mut().push(spawned(accepted(half)));
+                    state
+                        .accepted
+                        .borrow_mut()
+                        .push(spawned(half.accept().unwrap()));
                 }
                 Some(b"b.example") => {
                     let handoff = half.into_passthrough_handoff().unwrap();
@@ -879,7 +870,7 @@ async fn backend(
         state
             .accepted
             .borrow_mut()
-            .push((spawned(accepted(half)), ids, given));
+            .push((spawned(half.accept().unwrap()), ids, given));
     }
 }
 
@@ -1020,7 +1011,7 @@ fn a_relay_serves_one_connection_and_forwards_another_on_the_same_socket() {
             )
             .await
             .unwrap();
-            clients.push(spawned(started(outgoing)));
+            clients.push(spawned(outgoing.start().unwrap()));
         }
         let [served, forwarded]: [ClientHandle; 2] = clients.try_into().ok().unwrap();
 

@@ -14,7 +14,7 @@ use core::{fmt, marker::PhantomData, num::NonZeroUsize};
 
 use sakuya_connection::{
     clock::ConnectionChoices,
-    composition::Composition,
+    connection_driver::NativeComposition,
     layer::Connection,
     share::{LayerShares, LogicalPathKeys, SoleLogicalPath},
     v1,
@@ -149,8 +149,8 @@ pub trait AcceptingServerRole<E: EndpointChoices>:
     type Tokens: AddressTokens<PeerOf<E>> + Clone;
     /// When to answer a new Initial with a stateless Retry.
     type RetryPolicy: StatelessRetryPolicy<PeerOf<E>> + Clone;
-    /// Where the positions of the role's connections are inferred.
-    type Composition: Composition<Self::Choices, ConnectionPartsOf<Self::Parts>>;
+    /// The composition that makes and drives the role's connections.
+    type Composition: NativeComposition<Self::Choices, ConnectionPartsOf<Self::Parts>>;
 }
 
 /// The side of the connections of a server role of an endpoint of the
@@ -208,8 +208,8 @@ pub trait ConnectingClientRole<E: EndpointChoices>:
         + 'static;
     /// What decides whether a connection goes on after a valid Retry.
     type RetryPolicy: v1::retry::ClientRetryPolicy + Clone + 'static;
-    /// Where the positions of the role's connections are inferred.
-    type Composition: Composition<Self::Choices, ConnectionPartsOf<Self::Parts>>;
+    /// The composition that makes and drives the role's connections.
+    type Composition: NativeComposition<Self::Choices, ConnectionPartsOf<Self::Parts>>;
 }
 
 // ---- the choices of the roles' connections ----
@@ -469,7 +469,7 @@ impl<E, U, L, H, Tk, Rp> ServerRole<E> for AcceptingServer<U, L, H, Tk, Rp>
 where
     E: EndpointChoices,
     U: v1::HostChoices<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>
-        + Composition<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>, ConnectionPartsOf<L>>,
+        + NativeComposition<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>, ConnectionPartsOf<L>>,
     L: EndpointPartList<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>,
     H: ServerHandshakeConfig + 'static,
     Tk: AddressTokens<PeerOf<E>> + Clone + 'static,
@@ -517,7 +517,7 @@ impl<E, U, L, H, Tk, Rp> AcceptingServerRole<E> for AcceptingServer<U, L, H, Tk,
 where
     E: EndpointChoices,
     U: v1::HostChoices<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>
-        + Composition<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>, ConnectionPartsOf<L>>,
+        + NativeComposition<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>, ConnectionPartsOf<L>>,
     L: EndpointPartList<ServerConnectionChoices<E, U, H, IssuerOf<E, Tk>>>,
     H: ServerHandshakeConfig + 'static,
     Tk: AddressTokens<PeerOf<E>> + Clone + 'static,
@@ -549,7 +549,7 @@ impl<E, U, L, H, St, Rp> ClientRole<E> for ConnectingClient<U, L, H, St, Rp>
 where
     E: EndpointChoices,
     U: v1::HostChoices<ClientConnectionChoices<E, U, H, St, Rp>>
-        + Composition<ClientConnectionChoices<E, U, H, St, Rp>, ConnectionPartsOf<L>>,
+        + NativeComposition<ClientConnectionChoices<E, U, H, St, Rp>, ConnectionPartsOf<L>>,
     L: EndpointPartList<ClientConnectionChoices<E, U, H, St, Rp>>,
     H: ClientHandshakeConfig + 'static,
     St: AddressTokenStore<H::ServerName> + Clone + 'static,
@@ -576,7 +576,7 @@ impl<E, U, L, H, St, Rp> ConnectingClientRole<E> for ConnectingClient<U, L, H, S
 where
     E: EndpointChoices,
     U: v1::HostChoices<ClientConnectionChoices<E, U, H, St, Rp>>
-        + Composition<ClientConnectionChoices<E, U, H, St, Rp>, ConnectionPartsOf<L>>,
+        + NativeComposition<ClientConnectionChoices<E, U, H, St, Rp>, ConnectionPartsOf<L>>,
     L: EndpointPartList<ClientConnectionChoices<E, U, H, St, Rp>>,
     H: ClientHandshakeConfig + 'static,
     St: AddressTokenStore<H::ServerName> + Clone + 'static,

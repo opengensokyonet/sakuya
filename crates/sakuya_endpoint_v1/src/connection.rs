@@ -2,15 +2,11 @@
 //! connection ID, making the issuer of the later ones and making the
 //! connection.
 
-use sakuya_connection::share::LineageLists;
 use sakuya_connection::{
-    composition::Composition,
-    driver::LendNode,
+    connection_driver::{ConnectionDriver, NativeComposition, PartsKeep},
     error::ConnectionErrorsOf,
-    layer::{LinkPathArgs, LogicalPathArgs},
-    role::LinkPathRole,
     share::SoleLogicalPath,
-    shared::DrivenFromOutside,
+    start::PartStarts,
     v1::{
         self,
         connection_ids::{FirstLocalConnectionId, LocalConnectionIdIssuer},
@@ -152,28 +148,16 @@ pub(crate) fn make_connection<T, EL, C>(
     configs: <EL as PartConfigs<T, ConnectionPartsOf<EL>>>::Configs,
     core: CoreFacts<T>,
     link: T::Link,
-) -> impl DrivenFromOutside + LendNode<T, ConnectionPartsOf<EL>> + 'static
+) -> ConnectionDriver<<C as NativeComposition<T, ConnectionPartsOf<EL>>>::Composition>
 where
     T: v1::Choices,
     EL: EndpointPartList<T>,
-    ConnectionPartsOf<EL>: ConnectionErrorsOf,
-    for<'v> ConnectionPartsOf<EL>: LineageLists<'v, T>,
-    C: Composition<T, ConnectionPartsOf<EL>>,
+    ConnectionPartsOf<EL>: ConnectionErrorsOf
+        + PartStarts<T, ConnectionPartsOf<EL>>
+        + PartsKeep<T, ConnectionPartsOf<EL>>,
+    C: NativeComposition<T, ConnectionPartsOf<EL>>,
 {
     let mut facts = ConnectionFacts::new(core);
     let args = EL::connection_args(configs, &mut facts);
-    let (driver, _) = C::connection(
-        clock,
-        args,
-        LogicalPathArgs {
-            path: SoleLogicalPath,
-        },
-        LinkPathArgs {
-            path: SoleLogicalPath,
-            link,
-            role: LinkPathRole::Active,
-            peer_switched_local_id: false,
-        },
-    );
-    driver
+    C::connection(clock, args, SoleLogicalPath, link)
 }

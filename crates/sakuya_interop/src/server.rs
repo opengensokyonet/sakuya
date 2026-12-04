@@ -204,7 +204,7 @@ async fn serve(
         let facts = half.facts().clone();
         let peer = facts.peer;
         let connection = match half.accept() {
-            Ok(accepted) => MutexSharedConnection::new(accepted),
+            Ok(accepted) => accepted,
             Err(error) => {
                 eprintln!(
                     "sakuya server: connection {number} from {peer:?} cannot be accepted: {}",
@@ -214,6 +214,7 @@ async fn serve(
             }
         };
         eprintln!("sakuya server: connection {number}: {facts:?}");
+        let connection = MutexSharedConnection::new(connection);
         let handle = ConnectionHandle::new(connection.clone());
         let connection = SharedConnectionDriver::new(connection);
         crate::assert_send(&connection);
@@ -224,9 +225,6 @@ async fn serve(
                 Ok(()) => eprintln!("sakuya server: connection {number} ended"),
                 Err(error) => eprintln!("sakuya server: connection {number} panicked: {error}"),
             }
-            // `closed` may stay pending when the connection ended where it
-            // recorded its reason (sakuya main 8878066), so it is not waited
-            // for long
             match tokio::time::timeout(REASON_WAIT, watched.closed()).await {
                 Ok(reason) => eprintln!("sakuya server: connection {number} closed: {reason:?}"),
                 Err(_) => eprintln!("sakuya server: connection {number}: no close reason"),
