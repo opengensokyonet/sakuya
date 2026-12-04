@@ -25,9 +25,7 @@ use crate::{
 };
 
 use super::super::CandidateOf;
-#[cfg(feature = "test-util")]
-use super::PathInput;
-use super::{DatagramOf, HeldInput, LogicalPathDatagramReceiver, NextInput};
+use super::{DatagramOf, HeldInput, LogicalPathDatagramReceiver, NextInput, PathInput};
 
 /// A candidate held by the selected receiver.
 #[doc(hidden)]
@@ -43,12 +41,10 @@ pub type ReceiveCandidate<T> = CandidateOf<
 
 /// The datagram crossing the receive call's claim boundary.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 pub type ReceiveDatagram<T> = DatagramOf<<T as ConnectionChoices>::Link>;
 
 /// The protected packet held by the receive call.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 pub type ReceivePacket<T> = ReceivedPacket<
     <<T as ConnectionChoices>::Link as Link>::Payload,
     <T as ConnectionChoices>::Link,
@@ -94,7 +90,6 @@ pub trait ReceiveQueuePhases<T: Choices> {
 
 /// Consume a validation notification or record the call's current waker.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 pub fn check_queued_validation<T: Choices>(queue: &mut PathInput<T>, waker: &Waker) -> bool {
     if core::mem::take(&mut queue.validation_changed) {
         return true;
@@ -185,7 +180,6 @@ where
 
 /// Keep a rejected contender until its first packet's keys are available.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 pub fn hold_receive_candidate<T: Choices>(
     queue: &mut PathInput<T>,
     candidate: ReceiveCandidate<T>,

@@ -46,12 +46,16 @@ use core::{
 use std::sync::{Mutex, MutexGuard};
 
 use futures_util::task::AtomicWaker;
+use nitori_driver::{
+    need::{BranchSource, Cap, Pos, Ref, Sequential},
+    nitori_hetero::List,
+};
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire_v1::role::Role;
 
 use super::{
     Choices, CloseCauseOf, EventsOf,
-    close::{CloseReasonRecord, LocalCloseCause, TransportClose},
+    close::{CloseReasonRecord, LocalCloseCause, TransportClose, roles_driver::CloseConnection},
     events::ConnectionEventSink,
 };
 use crate::v1::ApplicationErrorOf;
@@ -63,7 +67,8 @@ use crate::{
     layer,
     others::OtherNodes,
     request::StructureRequest,
-    share::{ConnectionArgsOf, LineageLists, LineagePartList},
+    share::{ConnectionArgsOf, LineageLists, LineagePartList, LogicalPathKeys},
+    start::PartStarts,
     take::GetAt,
 };
 
@@ -296,6 +301,29 @@ pub fn poll_application_close<S, A, R>(
     }
 }
 
+type ApplicationCloseSteps<T, P> = List![
+    Ref<CloseRequestCell<ApplicationErrorOf<T>>>,
+    Cap<CloseConnection<T, P>>
+];
+
+/// Apply a pending application close in the current driver operation.
+#[doc(hidden)]
+pub fn poll_application_close_in_driver<T, P>(
+    steps: Sequential<'_, ApplicationCloseSteps<T, P>, impl Pos, impl BranchSource>,
+    cx: &mut Context<'_>,
+) -> Option<()>
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+{
+    poll_application_close(
+        || steps.next(|cell| cell.poll_take(cx)),
+        |remaining, error| {
+            remaining.next(|closing| close_in_driver::<T, P>(closing, error));
+        },
+    )
+}
+
 // Construct the application reason once and act only when it was recorded.
 fn close_into_record<T, P, State, Written, R>(
     state: State,
@@ -318,7 +346,6 @@ where
 /// composition. The legacy lineage driver has its own request and event
 /// delivery, while both use the same close record.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 pub fn close_in_driver<T, P>(
     closing: impl super::close::roles_driver::CloseDisposition<T, P>,
     error: ApplicationErrorOf<T>,

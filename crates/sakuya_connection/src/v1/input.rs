@@ -442,9 +442,6 @@ mod next_input {
     }
 }
 
-#[cfg(not(feature = "test-util"))]
-pub(super) mod driver;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub mod driver;
 

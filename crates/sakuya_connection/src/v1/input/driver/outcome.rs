@@ -117,7 +117,6 @@ pub(super) fn close_for_receive<T, P>(
 
 /// Report a dropped packet to its connection sink, if packet events are active.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 pub fn report_receive_drop<T, P>(
     sink: &mut crate::v1::events::ConnectionEventSink<crate::v1::EventsOf<T, P>>,
     at: InstantOf<T>,

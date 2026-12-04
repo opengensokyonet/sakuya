@@ -382,7 +382,6 @@ where
 
 /// Account for datagram bytes while borrowing only the matched link entry.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 pub fn count_received_on_link(
     credit: &mut crate::v1::amplification::AntiAmplification,
     facts: &crate::v1::link::LinkFacts,
@@ -410,7 +409,6 @@ pub fn validate_received_link(
 
 /// A server discards Initial keys when it receives a Handshake packet.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 pub fn receive_can_validate_link<T: Choices>(
     initial: &crate::v1::keys::InitialKeys<
         <T as crate::v1::state_choices::StateMakerChoices>::Crypto,

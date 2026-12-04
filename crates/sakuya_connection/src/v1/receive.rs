@@ -275,9 +275,6 @@ where
     }
 }
 
-#[cfg(not(feature = "test-util"))]
-use opening::Opening;
-#[cfg(feature = "test-util")]
 #[doc(hidden)]
 pub use opening::Opening;
 

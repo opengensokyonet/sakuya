@@ -489,7 +489,6 @@ recovery_feedback! {
 }
 /// Check the notifications that run while a retained packet record is lent.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 #[macro_export]
 macro_rules! __v1_check_in_place_loss_feedback {
     ($q:ty, $choices:ty, $parts:ty) => {

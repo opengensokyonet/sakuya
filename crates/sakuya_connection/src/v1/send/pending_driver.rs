@@ -324,7 +324,6 @@ where
 /// The family name matches the registration. The macro imports it from the
 /// path supplied after `from`.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 #[macro_export]
 macro_rules! __v1_gather_driver_contents {
     (for [$q:ident, $protocol:ident]; family [$family:ident from $family_path:path]; parts [$([$($owner:tt)+]),+ $(,)?];) => {

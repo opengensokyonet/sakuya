@@ -1,31 +1,36 @@
 //! Borrow a logical path's input queue and wake it when receive keys change.
 
-use core::marker::PhantomData;
+use core::{
+    marker::PhantomData,
+    task::{Context, Poll},
+};
 
 use nitori_driver::{
-    need::{Members, Mut, Pos, Under, View},
+    need::{Members, Mut, Pos, Ref, Under, View},
     react::{Point, Reaction},
 };
-
-use crate::{
-    clock::ConnectionChoices,
-    v1::{
-        Choices, MakerChoices, component_events::PathValidationConcluded,
-        confirmation::HandshakeConfirmation,
+use sakuya_datagram_routing_v1::{
+    claim::{
+        candidate::{DatagramClaimAccess, DatagramClaimOutcome},
+        route_match::DatagramRouteMatchInfo,
     },
+    route::interpretation::FirstPacketInterpretation,
 };
+use sakuya_link::Link;
+use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 
 pub use super::next_input::NextInput;
-use super::{DatagramOf, HeldInput, LogicalPathDatagramReceiver, LogicalPathInput};
-
-#[cfg(feature = "test-util")]
-use super::{ReceivableLevels, first_packet_opens, report_first_flight};
-#[cfg(feature = "test-util")]
+use super::{
+    DatagramOf, HeldInput, LogicalPathDatagramReceiver, LogicalPathInput, ReceivableLevels,
+    first_packet_opens, report_first_flight,
+};
 use crate::{
-    clock::InstantOf,
+    clock::{ConnectionChoices, InstantOf},
     v1::{
-        EventsOf, OwnZeroRttKeysOf,
+        Choices, EventsOf, MakerChoices, OwnZeroRttKeysOf,
         common_choices::CommonSide,
+        component_events::PathValidationConcluded,
+        confirmation::HandshakeConfirmation,
         connection_ids::PeerHandshakeConnectionId,
         events::{ConnectionEventSink, PacketEvents},
         key_phase::KeyPhaseNumbers,
@@ -38,22 +43,6 @@ use crate::{
         state_choices::StateMakerChoices,
     },
 };
-#[cfg(feature = "test-util")]
-use core::task::{Context, Poll};
-#[cfg(feature = "test-util")]
-use nitori_driver::need::Ref;
-#[cfg(feature = "test-util")]
-use sakuya_datagram_routing_v1::{
-    claim::{
-        candidate::{DatagramClaimAccess, DatagramClaimOutcome},
-        route_match::DatagramRouteMatchInfo,
-    },
-    route::interpretation::FirstPacketInterpretation,
-};
-#[cfg(feature = "test-util")]
-use sakuya_link::Link;
-#[cfg(feature = "test-util")]
-use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 
 /// A native logical path’s owned receive inputs.
 #[doc(hidden)]
@@ -78,7 +67,7 @@ impl<T: Choices> Reaction<PathValidationConcluded> for WakeValidation<T> {
 }
 
 /// The input queue, the current packet keys and the first-flight event sink.
-#[cfg(feature = "test-util")]
+#[doc(hidden)]
 pub type PollPathInput<T, P> = ::nitori_driver::nitori_hetero::List![
     Mut<PathInput<T>>,
     Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
@@ -89,7 +78,7 @@ pub type PollPathInput<T, P> = ::nitori_driver::nitori_hetero::List![
 ];
 
 /// Keep a packet whose receive keys are still pending.
-#[cfg(feature = "test-util")]
+#[doc(hidden)]
 pub fn hold_packet<Lk: Link, R: LogicalPathDatagramReceiver<Lk>>(
     input: &mut LogicalPathInput<Lk, R>,
     packet: ReceivedPacket<Lk::Payload, Lk>,
@@ -99,7 +88,7 @@ pub fn hold_packet<Lk: Link, R: LogicalPathDatagramReceiver<Lk>>(
 
 /// Poll the input queue in order. An input held for keys can wake this poll
 /// once the handshake installs or refuses the keys it was waiting for.
-#[cfg(feature = "test-util")]
+#[doc(hidden)]
 pub fn poll_path_input<T, P, I>(
     ::nitori_driver::nitori_hetero::list_pat![input, initial, handshake, one_rtt, early, events]: View<'_, PollPathInput<T, P>, I>,
     cx: &mut Context<'_>,
@@ -129,7 +118,7 @@ where
 }
 
 /// The current peer identity and receive state used to judge a candidate.
-#[cfg(feature = "test-util")]
+#[doc(hidden)]
 pub type JudgeCandidateNeeds<T> = ::nitori_driver::nitori_hetero::List![
     Ref<PeerHandshakeConnectionId>,
     Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
@@ -139,7 +128,7 @@ pub type JudgeCandidateNeeds<T> = ::nitori_driver::nitori_hetero::List![
 
 /// Claim a matching long header or a short header whose first packet opens.
 /// Keep a short header eligible to be reconsidered if its keys have not come.
-#[cfg(feature = "test-util")]
+#[doc(hidden)]
 pub fn judge_candidate<'a, T, I>(
     ::nitori_driver::nitori_hetero::list_pat![peer, keys, phases, journals]: View<
         '_,
@@ -218,7 +207,6 @@ pub fn count_closing_arrival<I>(
 mod queued;
 /// Stop accepting input after this path reported a fatal receive error.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 pub fn stop_receive_input<T: Choices>(queue: &mut PathInput<T>) {
     queue.use_up();
 }
@@ -226,26 +214,26 @@ pub fn stop_receive_input<T: Choices>(queue: &mut PathInput<T>) {
 pub use queued::{NextOwnedInput, ReceiveNextOwnedExt, ReceiveQueuePhases};
 
 #[cfg(feature = "test-util")]
+pub use queued::receive_next_owned;
+#[doc(hidden)]
 pub use queued::{
     ReceiveCandidate, ReceiveDatagram, ReceivePacket, check_queued_validation,
-    hold_receive_candidate, receive_next_owned,
+    hold_receive_candidate,
 };
 
-#[cfg(feature = "test-util")]
 mod reset;
-#[cfg(feature = "test-util")]
+#[doc(hidden)]
 pub use reset::ResetSignal;
 
 mod unprotected;
 #[cfg(feature = "test-util")]
-pub use unprotected::{
-    InstallRetry, RetryJournals, RetrySideState, ValidateUnprotected, install_retry,
-    take_retry_records,
-};
+pub use unprotected::{InstallRetry, RetryJournals};
 pub use unprotected::{ReceiveRetryPhases, receive_unprotected};
+#[doc(hidden)]
+pub use unprotected::{RetrySideState, ValidateUnprotected, install_retry, take_retry_records};
 
 mod outcome;
-#[cfg(feature = "test-util")]
+#[doc(hidden)]
 pub use outcome::report_receive_drop;
 pub use outcome::{ReceiveOutcomePhases, ReceiveProgress, finish_receive};
 
@@ -255,10 +243,7 @@ pub use receiving::validate_received_link;
 pub use receiving::{
     __nitori_CallKind_ReceiveLogicalPathWithNeeds, __nitori_Capability_ReceiveEarlyRetirement,
     __nitori_Capability_ReceiveRetryRecovery, ReceiveEarlyRetirement, ReceiveLogicalPathWithNeeds,
-    ReceiveRetryRecovery,
+    ReceivePathPhases, ReceiveRetryRecovery, count_received_on_link, receive_can_validate_link,
 };
 #[cfg(feature = "test-util")]
-pub use receiving::{
-    ReceivePathExt, ReceivePathPhases, count_received_on_link, receive_can_validate_link,
-    receive_path,
-};
+pub use receiving::{ReceivePathExt, receive_path};

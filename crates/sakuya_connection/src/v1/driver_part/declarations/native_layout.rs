@@ -11,7 +11,6 @@
 /// Bring `kind`, `KeyAddress`, and `v1::driver_declarations::*` into scope.
 /// The clock and link-key identifiers name the types supplied by the caller.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 #[macro_export]
 macro_rules! __v1_native_layout {
     (

@@ -311,13 +311,9 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
     let mut close_poll = Context::from_waker(Waker::noop());
     driver
         .run_scoped::<Root, ApplyApplicationClose, _>(&root, |steps| {
-            v1::close_request::poll_application_close(
-                || steps.next(|cell| cell.poll_take(&mut close_poll)),
-                |close, error| {
-                    close.next(|closing| {
-                        v1::close_request::close_in_driver::<SendClient, Parts>(closing, error);
-                    });
-                },
+            v1::close_request::poll_application_close_in_driver::<SendClient, Parts>(
+                steps,
+                &mut close_poll,
             )
             .expect("the application requested close");
         })

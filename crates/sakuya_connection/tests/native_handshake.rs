@@ -33,14 +33,13 @@ use fixtures::*;
 use kasen_handshake::message::MessageLimits;
 use nitori_driver::{
     driver::{Driver, ViewField},
-    request::NodeRequest,
     structure::KeyAddress,
 };
 use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
     kind::{
-        Connection, ConnectionPriority, ConnectionRequest, Established, LinkPath, LinkPathRequest,
-        LinkPathStart, LogicalPath, RecoveryStart,
+        Connection, ConnectionPriority, Established, LinkPath, LogicalPath,
+        driver_with_initial_path,
     },
     role::LinkPathRole,
     share::SoleLogicalPath,
@@ -91,51 +90,6 @@ type Parts = sakuya_wire::parts::List![v1::Part];
 type ClientRoot = Connection<ClientChoices, Parts>;
 type ServerRoot = Connection<ServerChoices, Parts>;
 
-macro_rules! add_initial_path {
-    (@operate client, $driver:expr, $at:expr, $enqueue:expr) => {
-        $driver.run_scoped::<ClientRoot, EnqueueInitialPath, _>($at, $enqueue)
-    };
-    (@operate server, $driver:expr, $at:expr, $enqueue:expr) => {
-        $driver.run_scoped::<ServerRoot, ServerEnqueueInitialPath, _>($at, $enqueue)
-    };
-    ($side:ident, $driver:expr, $root:ty, $choices:ty, $link:expr) => {{
-        type Path = LogicalPath<$choices, Parts>;
-        type LinkNode = LinkPath<$choices, Parts>;
-
-        let root = KeyAddress::<$root, $root>::here();
-        let link = $link.clone();
-        let active = KeyAddress::<$root, $root>::below::<Path, _, _>(
-            SoleLogicalPath,
-            KeyAddress::<Path, Path>::child::<LinkNode, _>(link.clone()),
-        );
-        add_initial_path!(@operate $side, $driver, &root, |needs| {
-                let list_pat![root_requests, link_requests] = needs;
-                root_requests.push(NodeRequest::new(
-                    root.clone(),
-                    ConnectionRequest::AddLogicalPath(SoleLogicalPath),
-                ));
-                root_requests.push(NodeRequest::new(
-                    root.clone(),
-                    ConnectionRequest::AddLinkPath {
-                        path: SoleLogicalPath,
-                        link: link.clone(),
-                        start: LinkPathStart {
-                            link: TestLink(link),
-                            role: LinkPathRole::Active,
-                            peer_switched_local_id: false,
-                        },
-                    },
-                ));
-                link_requests.push(NodeRequest::new(
-                    active,
-                    LinkPathRequest::AddRecovery(RecoveryStart::default()),
-                ));
-        })
-            .unwrap()
-            .expect("the connection root exists");
-    }};
-}
-
 macro_rules! handshake_complete {
     ($driver:expr, $root:ty, $choices:ty, $role:expr) => {{
         let root = KeyAddress::<$root, $root>::here();
@@ -180,6 +134,14 @@ fn poll_and_deliver<F: Future + Unpin>(
 #[test]
 fn both_native_connections_complete_a_handshake_over_the_link() {
     with_native_handshake(|_, _, _, _| ());
+}
+
+#[test]
+fn both_native_connections_complete_a_handshake_without_server_preread() {
+    with_native_handshake_drivers_with_first_flight(
+        ServerFirstFlight::Datagrams,
+        |_, _, _, _, _, _, _, _| (),
+    );
 }
 
 macro_rules! assert_idle_timeout_closes {
@@ -303,6 +265,27 @@ fn with_native_handshake_drivers(
         &Outer,
     ),
 ) {
+    with_native_handshake_drivers_with_first_flight(ServerFirstFlight::Read, after_handshake);
+}
+
+enum ServerFirstFlight {
+    Read,
+    Datagrams,
+}
+
+fn with_native_handshake_drivers_with_first_flight(
+    server_first_flight: ServerFirstFlight,
+    after_handshake: impl FnOnce(
+        &mut Driver<ClientDriver>,
+        &Outer,
+        &Routing,
+        &TestLinkId,
+        &mut Driver<ServerDriver>,
+        &Routing,
+        &TestLinkId,
+        &Outer,
+    ),
+) {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
@@ -323,13 +306,14 @@ fn with_native_handshake_drivers(
         first_local(&CLIENT_CID, 0xc1),
     )
     .into_driver_inputs();
-    let mut client = Driver::<ClientDriver>::new(
-        TestClock,
-        list![client_start],
-        list![client_args, (), ()],
-        ConnectionPriority::Normal,
-    );
-    add_initial_path!(client, client, ClientRoot, ClientChoices, client_link);
+    let mut client =
+        driver_with_initial_path::<ClientDriver, ClientChoices, Parts, EnqueueInitialPath>(
+            TestClock,
+            list![client_start],
+            list![client_args, (), ()],
+            SoleLogicalPath,
+            TestLink(client_link.clone()),
+        );
     let client_outer = Outer::new();
     assert!(client_outer.poll(&mut client).is_pending());
 
@@ -337,44 +321,54 @@ fn with_native_handshake_drivers(
     assert!(!first_flight.is_empty(), "the client sent its first flight");
     assert!(first_flight[0].1.len() >= MIN_DATAGRAM_SIZE);
     let (server_routing, mut server_receiver) = Routing::new(&[client_dcid, cid(&SERVER_CID)]);
-    let mut read = FirstFlightReadState::<ServerChoices>::new(
-        &RingBackend,
-        &client_dcid,
-        &server_capacities(),
-        MaxAckRanges::DEFAULT,
-        16,
-    );
-    let first_flight = first_flight
+    let datagrams = first_flight
         .into_iter()
         .map(|(_, payload)| arrived(payload, &server_link));
-    assert!(matches!(
-        poll_now(read_first_flight::<ServerChoices, Parts, _, _, _, _>(
-            &mut read,
-            first_flight,
-            &mut server_receiver,
-            limits,
-        )),
-        Poll::Ready(Ok(()))
-    ));
+    let first_flight = match server_first_flight {
+        ServerFirstFlight::Read => {
+            let mut read = FirstFlightReadState::<ServerChoices>::new(
+                &RingBackend,
+                &client_dcid,
+                &server_capacities(),
+                MaxAckRanges::DEFAULT,
+                16,
+            );
+            assert!(matches!(
+                poll_now(read_first_flight::<ServerChoices, Parts, _, _, _, _>(
+                    &mut read,
+                    datagrams,
+                    &mut server_receiver,
+                    limits,
+                )),
+                Poll::Ready(Ok(()))
+            ));
+            FirstFlight::Read(read)
+        }
+        ServerFirstFlight::Datagrams => FirstFlight::Datagrams(datagrams.collect()),
+    };
     let (server_start, server_args) = args::<ServerChoices, Parts>(
         HandshakeStart::new(server_engine(&clock), limits),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),
-        FirstFlight::Read(read),
+        first_flight,
         server_receiver,
         &server_routing,
         first_local(&SERVER_CID, 0x5e),
     )
     .into_driver_inputs();
-    assert!(server_start.first_client_hello.is_some());
-    let mut server = Driver::<ServerDriver>::new(
-        TestClock,
-        list![server_start],
-        list![server_args, false, ()],
-        ConnectionPriority::Normal,
+    assert_eq!(
+        server_start.first_client_hello.is_some(),
+        matches!(server_first_flight, ServerFirstFlight::Read),
     );
-    add_initial_path!(server, server, ServerRoot, ServerChoices, server_link);
+    let mut server =
+        driver_with_initial_path::<ServerDriver, ServerChoices, Parts, ServerEnqueueInitialPath>(
+            TestClock,
+            list![server_start],
+            list![server_args, false, ()],
+            SoleLogicalPath,
+            TestLink(server_link.clone()),
+        );
 
     // Drain each side's accepted datagrams before polling the other side.
     // Their TestLinks share the same thread-local send log.

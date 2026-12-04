@@ -2,14 +2,11 @@
 
 use core::{ops::ControlFlow, time::Duration};
 
-#[cfg(feature = "test-util")]
-use nitori_driver::need::{Mut, OwnKey, Pos};
 use nitori_driver::{
     id::Numbered,
-    need::{Ref, View},
+    need::{Mut, OwnKey, Pos, Ref, View},
     react::ReactionPoint,
 };
-#[cfg(feature = "test-util")]
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind,
     send_journals::{SendJournals, SentPacketRecord},
@@ -19,31 +16,24 @@ use sakuya_wire_v1::{protected_packet::Packet, role::Role};
 
 use crate::{
     clock::{InstantOf, LinkIdOf},
+    connection_id::DestinationConnectionIdStrategy,
     error::ConnectionErrorsOf,
-    share::LogicalPathKeys,
+    feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
+    share::{LinkPathIdentifierOf, LogicalPathKeys, PathKey},
     start::PartStarts,
     v1::{
         Choices, Side,
         common_choices::{CommonSide, V1Choices},
         component_events::RetryReceived,
-        connection_ids::{InitialDestinationConnectionIds, PeerHandshakeConnectionId},
-        keys::PacketProtectionBackend,
-        retry::{RetryDecision, check_retry},
+        connection_ids::{
+            ConnectionIdsOf, InitialDestinationConnectionIds, PeerHandshakeConnectionId,
+            ResetTokenRegistrarOf,
+        },
+        keys::{InitialKeys, PacketProtectionBackend},
+        retry::{RetryDecision, check_retry, retry_initial_keys},
+        spaces::send_journals_driver::PathSendJournalsOf,
         state_choices::StateMakerChoices,
         version_negotiation::check_version_negotiation,
-    },
-};
-
-#[cfg(feature = "test-util")]
-use crate::{
-    connection_id::DestinationConnectionIdStrategy,
-    feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
-    share::{LinkPathIdentifierOf, PathKey},
-    v1::{
-        connection_ids::{ConnectionIdsOf, ResetTokenRegistrarOf},
-        keys::InitialKeys,
-        retry::retry_initial_keys,
-        spaces::send_journals_driver::PathSendJournalsOf,
     },
 };
 
@@ -70,18 +60,15 @@ pub type ValidateUnprotected<T> = ::nitori_driver::nitori_hetero::List![
 ];
 /// The path journals from which a Retry removes old packet records.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 pub type RetryJournals<T, P> =
     ::nitori_driver::nitori_hetero::List![OwnKey<PathKey<P>>, Mut<PathSendJournalsOf<T, P>>,];
 
 /// An owned old record, after it has left the send journal.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 pub type RetryRecord<T, P> =
     SentPacketRecord<InstantOf<T>, FeedbackSummaryOf<T, P>, LinkPathIdentifierOf<T, P>>;
 /// The fields updated when the connection accepts a Retry packet.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 pub type InstallRetry<T> = ::nitori_driver::nitori_hetero::List![
     Backend<T>,
     Mut<InitialKeys<<T as StateMakerChoices>::Crypto>>,
@@ -189,7 +176,6 @@ where
 
 /// Remove the records of one space, releasing the journal before any feedback runs.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 pub fn take_retry_records<T, P, I: Pos>(
     ::nitori_driver::nitori_hetero::list_pat![path, journals]: View<'_, RetryJournals<T, P>, I>,
     over: &LinkIdOf<T>,
@@ -209,7 +195,6 @@ where
 
 /// Install the Initial keys and destination CID from the accepted Retry.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 pub fn install_retry<T: Choices, I: Pos>(
     ::nitori_driver::nitori_hetero::list_pat![backend, keys, ids, path_ids]: View<
         '_,

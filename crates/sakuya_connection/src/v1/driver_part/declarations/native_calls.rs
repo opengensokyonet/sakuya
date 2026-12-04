@@ -38,7 +38,6 @@
 /// `contributions` holds the composition's extra contributions, in addition to
 /// the ones declared by the owners.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 #[macro_export]
 macro_rules! __v1_native_calls {
     (

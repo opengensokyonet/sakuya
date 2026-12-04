@@ -4,7 +4,6 @@
 /// The family name matches the registration; the macro imports it from the
 /// path supplied after `from`. Dispatch supports sums of one or two parts.
 #[doc(hidden)]
-#[cfg(feature = "test-util")]
 #[macro_export]
 macro_rules! __v1_part_loans {
     (
