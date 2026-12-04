@@ -37,6 +37,7 @@ use sakuya_wire_v1::{
     application_error::ApplicationErrorCode, encryption_level::EncryptionLevel,
     transport_error::TransportErrorCode,
 };
+use std::sync::{Arc, Mutex};
 
 use super::component_events::CloseReasonWritten;
 use crate::{component_event::Happened, layer::EstablishedEnd};
@@ -279,6 +280,30 @@ impl<C> ImmediateClosePolicy<C> for PassThroughImmediateClosePolicy {
     }
 }
 
+/// The first close reason, shared with readers outside the tree.
+#[derive(Debug)]
+pub(crate) struct RetainedCloseReason<C>(Mutex<Option<CloseReason<C>>>);
+
+impl<C> RetainedCloseReason<C> {
+    pub(crate) fn new() -> Self {
+        Self(Mutex::new(None))
+    }
+
+    pub(crate) fn keep(&self, reason: &CloseReason<C>) {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get_or_insert_with(|| reason.clone());
+    }
+
+    pub(crate) fn reason(&self) -> Option<CloseReason<C>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
 /// The record of why a connection closed: empty until the first reason is
 /// written, which stays.
 ///
@@ -288,12 +313,24 @@ impl<C> ImmediateClosePolicy<C> for PassThroughImmediateClosePolicy {
 #[derive(Debug)]
 pub struct CloseReasonRecord<C> {
     reason: Option<CloseReason<C>>,
+    retained: Option<Arc<RetainedCloseReason<C>>>,
 }
 
 impl<C> CloseReasonRecord<C> {
     /// An empty record.
     pub const fn new() -> Self {
-        Self { reason: None }
+        Self {
+            reason: None,
+            retained: None,
+        }
+    }
+
+    /// Share the first reason with what the connection driver keeps outside the tree.
+    pub(crate) fn retain_reason(&mut self, retained: Arc<RetainedCloseReason<C>>) {
+        if let Some(reason) = self.reason() {
+            retained.keep(reason);
+        }
+        self.retained = Some(retained);
     }
 
     /// Write `reason`, if no reason was written before; the first one
@@ -302,6 +339,9 @@ impl<C> CloseReasonRecord<C> {
     pub fn record(&mut self, reason: CloseReason<C>) -> Option<Happened<CloseReasonWritten>> {
         if self.reason.is_some() {
             return None;
+        }
+        if let Some(retained) = &self.retained {
+            retained.keep(&reason);
         }
         self.reason = Some(reason);
         Some(Happened::new())

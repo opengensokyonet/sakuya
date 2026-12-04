@@ -56,7 +56,7 @@ use sakuya_connection::{
         },
     },
 };
-use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
+use sakuya_stream_v1::connection::LayerEnd;
 use sakuya_wire_v1::{
     parameters::ParametersOf,
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},
@@ -86,10 +86,10 @@ impl<B: 'static> Contribute<DatagramQueueBinding> for DatagramQueueContribution<
 /// (`DriverDatagramQueues`).
 ///
 /// Dropped with the tree after a panic, where no end hook runs, the
-/// queues are told the layer ended as the connection did, and what they
+/// queues are told how their layer ended, and what they
 /// leave goes into the part's slot outside the tree: `R` is the
-/// connection handle's records outside the tree, which have the reason by
-/// then, and `Y` what one layer's queues leave.
+/// connection handle's records outside the tree, and `Y` what one layer's
+/// queues leave.
 pub struct DriverDatagramQueues<X, R, Y>(pub X, Option<QueuesAfterPanic<X, R, Y>>);
 
 /// The queues of the established layer of the choices `T` and the
@@ -140,9 +140,7 @@ type ConfiguredQueues<T> = DatagramQueuesConfig<DatagramQueuesConfigOf<T>>;
 type Queues<T, P> = DatagramQueuesOf<T, P>;
 
 /// The queues are dropped with the tree after a panic: they are told the
-/// layer ended as the connection did, for the reason the connection
-/// handle's records outside the tree have, and what they leave goes into
-/// the part's slot.
+/// layer's end, and what they leave goes into the part's slot.
 ///
 /// It does not panic, as it runs while the panic unwinds: the queues'
 /// `driver_panicked` and `remains` only mark and move, and the records and
@@ -158,17 +156,9 @@ fn queues_panicked<T, P>(
     Queues<T, P>:
         DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>, Remains = DatagramLayerRemainsOf<T>>,
 {
-    // invariant: the nodes are dropped as they are after a panic, each
-    // node's components before its children (nitori's `Node` has its
-    // `data` before its `children`), so the connection node's handle state
-    // put the records out of the tree, with a reason, before the
-    // established layer's queues are dropped; the fallback is the reason
-    // it would have put
-    let reason = after
-        .handle
-        .closed()
-        .unwrap_or(CloseReason::Aborted(AbortCause::Panicked));
-    queues.driver_panicked(LayerEnd::ConnectionClosed(reason));
+    // Both the layer end and the first close reason are retained as they
+    // are recorded, before the tree is dropped.
+    queues.driver_panicked(after.handle.layer_end_after_panic(Some(after.layer)));
     after.remains.append_layer(after.layer, queues.remains());
 }
 

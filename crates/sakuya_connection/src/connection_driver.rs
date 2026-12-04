@@ -44,8 +44,9 @@ use crate::{
     shared::DrivenFromOutside,
     start::PartStarts,
     v1::{
-        self, ApplicationErrorOf,
+        self, ApplicationErrorOf, CloseCauseOf,
         application_handles::connection::{ConnectionHandleStateOf, RetainedHandleStateOf},
+        close::CloseReasonRecord,
         close_request::CloseRequestCell,
     },
 };
@@ -89,10 +90,11 @@ pub trait ConnectionOperations: ConnectionComposition {
 }
 
 /// What the driver lends at the root when it is made: the connection
-/// handle's state, to keep its records outside the tree, and the cell of
-/// the application's close request.
+/// handle's state and close record, to keep their values outside the tree,
+/// and the cell of the application's close request.
 type RootRecords<T, P> = ::nitori_driver::nitori_hetero::List![
     Mut<ConnectionHandleStateOf<T, P>>,
+    Mut<CloseReasonRecord<CloseCauseOf<T, P>>>,
     Ref<CloseRequestCell<ApplicationErrorOf<T>>>,
 ];
 
@@ -111,7 +113,7 @@ type StartPosition<Q, T, P> = <Q as Lend<kind::Connection<T, P>, StartInitialPat
 /// ([`remains`](Self::remains)): the reason the connection closed for,
 /// the handshake's facts and the identities and ends of the layers whose
 /// handles were given. After a panic through an entry the reason is
-/// `Aborted(Panicked)` unless the connection handle already had one. What
+/// `Aborted(Panicked)` unless the close record already had one. What
 /// the protocol parts keep outside the tree stays readable too
 /// ([`parts_kept`](Self::parts_kept)).
 pub struct ConnectionDriver<Q: ConnectionComposition> {
@@ -150,8 +152,10 @@ where
         let root = KeyAddress::here();
         let lent = driver.lend::<_, RootRecords<T, P>, _>(
             &root,
-            |::nitori_driver::nitori_hetero::list_pat![state, close]| {
-                (state.retain_after_end(), close.clone())
+            |::nitori_driver::nitori_hetero::list_pat![state, record, close]| {
+                let kept = state.retain_after_end();
+                record.retain_reason(kept.close_record_slot());
+                (kept, close.clone())
             },
         );
         let (kept, close) = match lent {

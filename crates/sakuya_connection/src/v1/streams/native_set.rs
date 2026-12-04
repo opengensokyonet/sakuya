@@ -11,7 +11,6 @@ use nitori_driver::{
     nitori_hetero::{List, list_pat},
 };
 use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsOfParts};
-use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 use sakuya_wire_v1::{
     parameters::ParametersOf,
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},
@@ -26,7 +25,9 @@ use crate::{
     v1::{
         Choices, CloseCauseOf, EventsOf, Part, SendParametersOf, SharedEventsOf, StreamSetConfigOf,
         StreamSetFamilyOf,
-        application_handles::connection::{ConnectionHandleStateOf, RetainedHandleStateOf},
+        application_handles::connection::{
+            ConnectionHandleStateOf, LayerId, RetainedHandleStateOf,
+        },
         close::CloseReasonRecord,
         common_choices::CommonSide,
         component_events::SendIntentsChanged,
@@ -61,13 +62,13 @@ pub(in crate::v1) use send::supply_stream_frame;
 /// The established layer's stream set, with positions for peer limits and send intents.
 ///
 /// Dropped with the tree after a panic, where no end hook runs, the set is
-/// told the layer ended as the connection did: `R` is the connection
-/// handle's records outside the tree, which have the reason by then.
+/// told its end from `R`, the connection handle's records outside the tree.
 pub struct DriverStreamSet<S, Peer, Intent, R> {
     streams: S,
     /// What tells the set its end if it is dropped with the tree after a
     /// panic, until its end hook ran.
     after_panic: Option<SetAfterPanic<S, R>>,
+    layer: Option<LayerId>,
     positions: PhantomData<fn() -> (Peer, Intent)>,
 }
 
@@ -78,7 +79,7 @@ struct SetAfterPanic<S, R> {
     handle: R,
     /// Tells the set its end; written where the set's operations are
     /// known.
-    notify: fn(&mut S, &R),
+    notify: fn(&mut S, &R, Option<LayerId>),
 }
 
 /// Dropped without the end hook having run, which happens only after a
@@ -87,7 +88,7 @@ struct SetAfterPanic<S, R> {
 impl<S, Peer, Intent, R> Drop for DriverStreamSet<S, Peer, Intent, R> {
     fn drop(&mut self) {
         if let Some(after) = self.after_panic.take() {
-            (after.notify)(&mut self.streams, &after.handle);
+            (after.notify)(&mut self.streams, &after.handle, self.layer);
         }
     }
 }
@@ -101,31 +102,25 @@ pub type DriverStreamSetOf<T, P> = DriverStreamSet<
     RetainedHandleStateOf<T, P>,
 >;
 
-/// The stream set is dropped with the tree after a panic: it is told the
-/// layer ended as the connection did, for the reason the connection
-/// handle's records outside the tree have.
+/// Tell the stream set its end when it is dropped with the tree after a panic.
 ///
 /// It does not panic, as it runs while the panic unwinds: the set's
 /// `driver_panicked` only marks and wakes, and the records take their
 /// lock whatever a holder that panicked left of it.
-fn set_panicked<T, P>(streams: &mut StreamsOf<T, P>, handle: &RetainedHandleStateOf<T, P>)
-where
+fn set_panicked<T, P>(
+    streams: &mut StreamsOf<T, P>,
+    handle: &RetainedHandleStateOf<T, P>,
+    layer: Option<LayerId>,
+) where
     T: Choices,
     P: ConnectionErrorsOf + StreamResetsOf,
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     StreamsOf<T, P>: StreamSet<CloseCauseOf<T, P>, SendTypes<T, P>, StreamResetsOfParts<P>>,
 {
-    // invariant: the nodes are dropped as they are after a panic, each
-    // node's components before its children (nitori's `Node` has its
-    // `data` before its `children`), so the connection node's handle state
-    // put the records out of the tree, with a reason, before the
-    // established layer's set is dropped; the fallback is the reason it
-    // would have put
-    let reason = handle
-        .closed()
-        .unwrap_or(CloseReason::Aborted(AbortCause::Panicked));
-    streams.driver_panicked(LayerEnd::ConnectionClosed(reason));
+    // Both the layer end and the first close reason are retained as they
+    // are recorded, before the tree is dropped.
+    streams.driver_panicked(handle.layer_end_after_panic(layer));
 }
 
 #[nitori_driver::export_needs(export)]
@@ -251,7 +246,8 @@ where
             I,
         >,
     ) -> Self {
-        build_stream_set::<T, P, Peer, Intent>(
+        let layer = handle.building_layer();
+        let mut set = build_stream_set::<T, P, Peer, Intent>(
             local,
             peer,
             config,
@@ -259,7 +255,9 @@ where
             core,
             handle.retain_after_end(),
             read_peer_reset_support::<L::Composition, _, _>,
-        )
+        );
+        set.layer = Some(layer);
+        set
     }
 }
 
@@ -334,6 +332,7 @@ where
             handle,
             notify: set_panicked::<T, P>,
         }),
+        layer: None,
         positions: PhantomData,
     }
 }

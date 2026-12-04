@@ -7,8 +7,8 @@
 //! Such a capability holds the connection in its wrapper and the identity
 //! of its layer; a ticket also holds the pointer to its credential
 //! ([`CredentialPointer`]), which names its datagram's key
-//! ([`DatagramTicketCredential`]). Each operation borrows the
-//! connection once, is lent the established layer while it is the
+//! ([`DatagramTicketCredential`]). Each operation first borrows the
+//! connection to be lent the established layer while it is the
 //! capability's own, and has the layer's queues do it
 //! ([`DatagramQueues::send_held`] and the others), lent the send
 //! strategy's publisher; when it changed, the reactions to the changed
@@ -19,13 +19,13 @@
 //! does not.
 //!
 //! Once the layer ended, a capability reads what its queues left
-//! ([`DatagramLayerRemains`]): in the connection node while the connection
-//! runs, and once the connection's tree ended, in the part's slot outside
-//! the tree ([`RetainedDatagramRemains`](super::RetainedDatagramRemains)),
-//! which the connection's driver holds, in the same borrow of the
-//! connection; a receive reads what was not read until nothing is left,
-//! then reports the end. Who waits on the queues is woken by the queues as
-//! their layer ends, also after a panic.
+//! ([`DatagramLayerRemains`]) in a second borrow of the connection. If the
+//! connection node cannot be lent then, the capability reads the part's
+//! slot outside the tree
+//! ([`RetainedDatagramRemains`](super::RetainedDatagramRemains)), held by
+//! the connection's driver. A receive drains the unread datagrams, then
+//! reports the end. Who waits on the queues is woken by the queues as their
+//! layer ends, also after a panic.
 //!
 //! The capabilities work with every composition `composition!` writes
 //! with the extension ([`DatagramAccess`]); the trait parameter `I` of
@@ -185,10 +185,9 @@ where
 
 /// Lend what `op` reaches of the queues of the layer `layer` once: see
 /// [`QueuesReach`]. When the publisher changed there, the reactions to the
-/// changed send intents run afterwards. Once the layer is gone, the
-/// connection node is lent while the tree runs, and once the tree ended,
-/// the part's slot the connection's driver holds is read, in the same
-/// borrow of the connection.
+/// changed send intents run afterwards. Once the layer is gone, a second
+/// borrow of the connection lends the connection node. If that loan
+/// fails, the part's slot held by the connection's driver is read.
 fn reach_queues<T, L, Q, S, R>(
     layer: &SharedEstablishedLayer<S>,
     op: impl FnOnce(QueuesReach<'_, T, L>) -> R,

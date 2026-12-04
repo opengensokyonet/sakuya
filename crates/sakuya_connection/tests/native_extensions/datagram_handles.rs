@@ -5,18 +5,22 @@
 
 use std::{
     cell::RefCell,
-    panic::{AssertUnwindSafe, catch_unwind},
+    panic::{AssertUnwindSafe, catch_unwind, panic_any, resume_unwind},
+    pin::pin,
     rc::Rc,
     task::Poll,
 };
 
 use bytes::Bytes;
-use nitori_driver::structure::KeyAddress;
+use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::{
     connection_driver::ConnectionDriver,
     kind::Connection,
-    shared::SharedConnection,
-    v1::{application_handles::connection::ConnectionHandle, close::LocalCloseCause},
+    shared::{DrivenFromOutside, SharedConnection},
+    v1::{
+        application_handles::connection::ConnectionHandle,
+        close::{CloseReasonRecord, LocalCloseCause},
+    },
 };
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 
@@ -26,7 +30,7 @@ use super::{
 };
 use datagram::{
     application::Datagrams,
-    send::{DatagramSettlement, DatagramState},
+    send::{DatagramSettlement, DatagramState, DatagramWithdrawCause},
 };
 
 type ServerRoot = Connection<ServerChoices, Protocol>;
@@ -227,6 +231,104 @@ fn what_the_queues_left_is_read_after_a_panic() {
             Poll::Ready(DatagramSettlement::Lost)
         );
     });
+}
+
+/// Queue a ticket without polling the driver again, then register each wait
+/// on a separate waker so one wake cannot stand in for another.
+fn assert_pending_datagram_waits_end(
+    finish: impl FnOnce(&Server<'_>),
+    expected: impl Fn(&CloseReason<ServerCause>) -> bool,
+) {
+    with_server(|server| {
+        let handle = ConnectionHandle::<ServerChoices, Protocol, _>::new(server.clone());
+        let Poll::Ready(Ok(layer)) = poll_now(handle.established()) else {
+            panic!("the handshake completed");
+        };
+        let mut ticket = layer
+            .datagram_writer()
+            .send(Bytes::from_static(b"queued before the end"))
+            .expect("the client accepts DATAGRAM");
+
+        let recv_waker = common::Outer::new();
+        let settled_waker = common::Outer::new();
+        let closed_waker = common::Outer::new();
+        let mut recv = pin!(layer.recv_datagram());
+        let mut settled = pin!(ticket.settled());
+        let mut closed = pin!(handle.closed());
+        assert!(recv_waker.poll(&mut recv).is_pending());
+        assert!(settled_waker.poll(&mut settled).is_pending());
+        assert!(closed_waker.poll(&mut closed).is_pending());
+        let recv_before = recv_waker.wakes();
+        let settled_before = settled_waker.wakes();
+        let closed_before = closed_waker.wakes();
+
+        finish(server);
+
+        assert!(recv_waker.wakes() > recv_before, "receive woke");
+        assert!(settled_waker.wakes() > settled_before, "settlement woke");
+        assert!(closed_waker.wakes() > closed_before, "close woke");
+        let Poll::Ready(Err(error)) = recv_waker.poll(&mut recv) else {
+            panic!("the empty queue reports the layer's end");
+        };
+        assert!(matches!(error.end(), LayerEnd::ConnectionClosed(reason) if expected(reason)));
+        assert_eq!(
+            settled_waker.poll(&mut settled),
+            Poll::Ready(DatagramSettlement::Withdrawn(
+                DatagramWithdrawCause::LayerEnded
+            ))
+        );
+        assert!(matches!(closed_waker.poll(&mut closed), Poll::Ready(reason) if expected(&reason)));
+    });
+}
+
+struct OperationPanic;
+
+fn panic_in_server_operation(server: &Server<'_>, first_reason: Option<CloseReason<ServerCause>>) {
+    let root = KeyAddress::<ServerRoot, ServerRoot>::here();
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        server.with(|driver| {
+            let _ = driver.operate(&root, |mut view| {
+                if let Some(reason) = first_reason {
+                    let record = ViewField::<CloseReasonRecord<ServerCause>>::field_mut(&mut view);
+                    assert!(record.record(reason).is_some());
+                }
+                panic_any(OperationPanic);
+            });
+        });
+    }));
+    let payload = unwound.expect_err("the operation panicked");
+    if !payload.is::<OperationPanic>() {
+        resume_unwind(payload);
+    }
+    assert!(
+        server
+            .with(|driver| common::Outer::new().poll(driver))
+            .is_ready()
+    );
+}
+
+#[test]
+fn pending_datagrams_keep_the_first_reason_when_the_close_reaction_did_not_run() {
+    assert_pending_datagram_waits_end(
+        |server| panic_in_server_operation(server, Some(CloseReason::IdleTimeout)),
+        |reason| matches!(reason, CloseReason::IdleTimeout),
+    );
+}
+
+#[test]
+fn a_panic_wakes_pending_datagram_waits() {
+    assert_pending_datagram_waits_end(
+        |server| panic_in_server_operation(server, None),
+        |reason| matches!(reason, CloseReason::Aborted(AbortCause::Panicked)),
+    );
+}
+
+#[test]
+fn dropping_the_driver_wakes_pending_datagram_waits() {
+    assert_pending_datagram_waits_end(
+        |server| server.with(DrivenFromOutside::driving_dropped),
+        |reason| matches!(reason, CloseReason::Aborted(AbortCause::DriverDropped)),
+    );
 }
 
 fn link_deadline() -> u64 {

@@ -491,7 +491,10 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
                 state.built = None;
             }
             if let Some(record) = state.kept.layers.iter_mut().find(|record| record.id == id) {
-                record.end.get_or_insert(end);
+                let end = record.end.get_or_insert(end);
+                if let Some(kept) = &state.kept_on_end {
+                    kept.keep_layer_end(id, end.clone());
+                }
             }
         });
     }

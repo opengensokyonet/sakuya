@@ -204,8 +204,8 @@ impl<S> SharedEstablishedLayer<S> {
             >(());
             match driver.lend::<_, N, _>(&layer, op) {
                 Ok(Some(done)) => Ok(done),
-                // invariant: the layer the connection has now is there in
-                // the same borrow; a panic in `op` ended the tree
+                // The layer is missing or the tree has ended. A panic in
+                // `op` unwinds out of this call.
                 Ok(None) | Err(_) => Err(ended(driver)),
             }
         })
