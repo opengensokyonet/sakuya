@@ -246,6 +246,58 @@ fn with_native_handshake_drivers_with_first_flight(
         &Outer,
     ),
 ) {
+    with_native_drivers(
+        server_first_flight,
+        1,
+        |client,
+         client_outer,
+         client_routing,
+         client_link,
+         server,
+         server_routing,
+         server_link,
+         server_outer| {
+            run_native_handshake(
+                client,
+                client_outer,
+                client_routing,
+                client_link,
+                server,
+                server_routing,
+                server_link,
+                server_outer,
+            );
+            after_handshake(
+                client,
+                client_outer,
+                client_routing,
+                client_link,
+                server,
+                server_routing,
+                server_link,
+                server_outer,
+            );
+        },
+    );
+}
+
+/// Both drivers, with the client's first flight sent and the server given it, before
+/// either is polled again. The client's verifier trusts the root of `client_root_seed`;
+/// seed 1 is the one the server's certificate chains to.
+fn with_native_drivers(
+    server_first_flight: ServerFirstFlight,
+    client_root_seed: u8,
+    body: impl FnOnce(
+        &mut ConnectionDriver<ClientDriver>,
+        &Outer,
+        &Routing,
+        &TestLinkId,
+        &mut ConnectionDriver<ServerDriver>,
+        &Routing,
+        &TestLinkId,
+        &Outer,
+    ),
+) {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
@@ -256,7 +308,7 @@ fn with_native_handshake_drivers_with_first_flight(
     let server_link = link();
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let (client_start, client_args) = args::<ClientChoices, Parts>(
-        HandshakeStart::new(client_engine(&clock, 1), limits),
+        HandshakeStart::new(client_engine(&clock, client_root_seed), limits),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
         AddressValidation::Validated,
         client_capacities(),
@@ -328,19 +380,43 @@ fn with_native_handshake_drivers_with_first_flight(
         TestLink(server_link.clone()),
     );
 
+    let server_outer = Outer::new();
+    body(
+        &mut client,
+        &client_outer,
+        &client_routing,
+        &client_link,
+        &mut server,
+        &server_routing,
+        &server_link,
+        &server_outer,
+    );
+}
+
+/// Poll both sides until their handshakes complete.
+#[allow(clippy::too_many_arguments, reason = "the fixture's eight parts")]
+fn run_native_handshake(
+    client: &mut ConnectionDriver<ClientDriver>,
+    client_outer: &Outer,
+    client_routing: &Routing,
+    client_link: &TestLinkId,
+    server: &mut ConnectionDriver<ServerDriver>,
+    server_routing: &Routing,
+    server_link: &TestLinkId,
+    server_outer: &Outer,
+) {
     // Drain each side's accepted datagrams before polling the other side.
     // Their TestLinks share the same thread-local send log.
-    let server_outer = Outer::new();
     let deadline = ms(100);
     for tick in 0..=100 {
         advance_to(ms(tick));
-        poll_and_deliver(&server_outer, &mut server, &client_routing, &client_link);
-        poll_and_deliver(&client_outer, &mut client, &server_routing, &server_link);
+        poll_and_deliver(server_outer, server, client_routing, client_link);
+        poll_and_deliver(client_outer, client, server_routing, server_link);
 
         let client_done =
-            handshake_complete!(client, ClientRoot, ClientChoices, Parts, Role::Client);
+            handshake_complete!(*client, ClientRoot, ClientChoices, Parts, Role::Client);
         let server_done =
-            handshake_complete!(server, ServerRoot, ServerChoices, Parts, Role::Server);
+            handshake_complete!(*server, ServerRoot, ServerChoices, Parts, Role::Server);
         if client_done && server_done {
             let client_layer = KeyAddress::<ClientRoot, ClientRoot>::child::<
                 Established<ClientChoices, Parts>,
@@ -376,16 +452,6 @@ fn with_native_handshake_drivers_with_first_flight(
                     "{role:?} opened a Handshake packet: {packets:?}"
                 );
             }
-            after_handshake(
-                &mut client,
-                &client_outer,
-                &client_routing,
-                &client_link,
-                &mut server,
-                &server_routing,
-                &server_link,
-                &server_outer,
-            );
             return;
         }
     }

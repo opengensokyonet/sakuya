@@ -1,7 +1,8 @@
 //! The connection driver's three ends after a handshake: the root ends,
 //! the driving future is dropped, an operation panics. In each the
 //! connection handle's records stay outside the tree and its waits wake.
-//! An application close request is applied before what was received.
+//! An application close request is applied before what was received. A
+//! failed handshake closes, sends its close and ends after the closing period.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -10,6 +11,7 @@ use sakuya_connection::{
     shared::DrivenFromOutside,
     v1::{
         close::LocalCloseCause,
+        close_packet::ClosePacket,
         events::{CloseTrigger, EventInitiator},
     },
 };
@@ -178,6 +180,126 @@ fn an_application_close_is_applied_before_what_was_received() {
                     .any(|event| matches!(event, events::Recorded::Received { .. })),
                 "the queued datagram was received in the same poll: {this_poll:?}"
             );
+        },
+    );
+}
+
+/// The client trusts another root than the server's certificate chains to, so its
+/// handshake fails on verifying the server. It records the failure, enters the closing
+/// period with its close packet sealed and sent, and its driver ends once the period is
+/// over.
+#[test]
+#[ignore = "a handshake failure never begins closing: the link path stays Active, no close \
+            packet is sealed, and the connection sends no CONNECTION_CLOSE \
+            (advancing/client_driver.rs and server_driver.rs write the record and notify, \
+            but do not call begin_closing)"]
+fn a_failed_handshake_closes_sends_the_close_and_ends_after_the_closing_period() {
+    type ClientCause = v1::CloseCauseOf<ClientChoices, Parts>;
+    with_native_drivers(
+        ServerFirstFlight::Read,
+        3,
+        |client,
+         client_outer,
+         client_routing,
+         client_link,
+         server,
+         server_routing,
+         server_link,
+         server_outer| {
+            let client_closed = || {
+                events::recorded(Role::Client).contains(&events::Recorded::Closed {
+                    initiator: EventInitiator::Local,
+                    trigger: CloseTrigger::Error,
+                })
+            };
+            let handshake_failure = |reason: Option<CloseReason<ClientCause>>| {
+                matches!(
+                    reason,
+                    Some(CloseReason::Local(cause))
+                        if matches!(&*cause, LocalCloseCause::Handshake(error) if error.alert().is_some())
+                )
+            };
+            for tick in 0..=100 {
+                advance_to(ms(tick));
+                poll_and_deliver(server_outer, server, client_routing, client_link);
+                poll_and_deliver(client_outer, client, server_routing, server_link);
+                if client_closed() {
+                    break;
+                }
+            }
+            assert!(client_closed(), "{:?}", events::recorded(Role::Client));
+
+            // The live record holds the handshake's failure, with its alert, and the
+            // connection is closing, not ended.
+            let root = KeyAddress::<ClientRoot, ClientRoot>::here();
+            let reason = client
+                .operate(&root, |view| {
+                    ViewField::<CloseReasonRecord<ClientCause>>::into_field(view)
+                        .reason()
+                        .cloned()
+                })
+                .unwrap()
+                .expect("the closing client still has its root");
+            assert!(handshake_failure(reason), "not a handshake failure");
+            assert!(client.remains().closed().is_none(), "not ended yet");
+
+            // Its link path is closing, with the close packet sealed and sent.
+            let link_path =
+                KeyAddress::<ClientRoot, ClientRoot>::below::<
+                    LogicalPath<ClientChoices, Parts>,
+                    _,
+                    _,
+                >(
+                    SoleLogicalPath,
+                    KeyAddress::<
+                        LogicalPath<ClientChoices, Parts>,
+                        LogicalPath<ClientChoices, Parts>,
+                    >::child::<LinkPath<ClientChoices, Parts>, _>(
+                        client_link.clone()
+                    ),
+                );
+            let mut sealed = None;
+            let mut close_sent = false;
+            for step in 1..=20 {
+                advance_to(common::now() + ms(step));
+                assert!(client_outer.poll(client).is_pending(), "the closing period");
+                sealed = client
+                    .operate(&link_path, |view| {
+                        ViewField::<ClosePacket>::into_field(view)
+                            .sealed()
+                            .map(|sealed| sealed.datagram().clone())
+                    })
+                    .unwrap()
+                    .expect("the closing link path exists");
+                let sent = common::take_sent();
+                close_sent |= sealed
+                    .as_ref()
+                    .is_some_and(|sealed| sent.iter().any(|(_, datagram)| datagram == sealed));
+                for (_, datagram) in sent {
+                    server_routing.deliver(datagram, server_link);
+                }
+                if close_sent {
+                    break;
+                }
+            }
+            assert!(sealed.is_some(), "no close packet was sealed");
+            assert!(close_sent, "the sealed close packet was not sent");
+
+            // The server takes it as the peer's close.
+            assert!(server_outer.poll(server).is_pending());
+            assert!(
+                events::recorded(Role::Server).contains(&events::Recorded::Closed {
+                    initiator: EventInitiator::Remote,
+                    trigger: CloseTrigger::PeerClose,
+                }),
+                "{:?}",
+                events::recorded(Role::Server)
+            );
+
+            // Past the closing period, the driver ends and keeps the same reason.
+            advance_to(common::now() + ms(60_000));
+            assert_eq!(client_outer.poll(client), Poll::Ready(()));
+            assert!(handshake_failure(client.remains().closed()));
         },
     );
 }
