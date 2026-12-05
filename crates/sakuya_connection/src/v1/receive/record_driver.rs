@@ -4,7 +4,7 @@ use nitori_driver::need::{Mut, Pos, Ref, View, WakerOf};
 use nitori_driver_timer::TimerTable;
 use sakuya_recovery_v1::{
     ack_obligation::{AckDue, AckObligation},
-    receive_journals::Admission,
+    receive_journals::{Admission, ReceiveJournals},
 };
 
 use crate::{
@@ -13,6 +13,7 @@ use crate::{
     kind::ConnectionPriority,
     v1::{
         Choices,
+        send::shortest_ack_frame,
         spaces::{
             ack_driver::PathAckObligationsOf,
             receive_journals_driver::{AckRangeLimit, PathReceiveJournals},
@@ -81,15 +82,31 @@ where
             ack_pending_changed: false,
         };
     };
+    // A due ACK in this space is the same planning input while its minimum
+    // length stays the same. Its ranges still change in the journals.
+    let before = acks
+        .spaces
+        .get(space)
+        .and_then(|ack| due_ack_len(ack, journals));
     let (highest_numbered, run_below) = record_received(journals, admission, at, ecn, max_ranges.0);
     let ack_pending_changed = acks.spaces.get_mut(space).is_some_and(|ack| {
-        let due_before = ack.due() == AckDue::Now;
         owe_ack(ack, packet.number(), at, ecn, facts, run_below);
-        due_before || ack.due() == AckDue::Now
+        due_ack_len(ack, journals) != before
     });
     acks.update_timer::<<T as ConnectionChoices>::Clock>(timer);
     RecordedPacket {
         highest_numbered,
         ack_pending_changed,
+    }
+}
+
+fn due_ack_len<I: Copy>(
+    ack: &impl AckObligation<I>,
+    journals: &ReceiveJournals<I>,
+) -> Option<usize> {
+    if matches!(ack.due(), AckDue::Now) {
+        shortest_ack_frame(journals)
+    } else {
+        None
     }
 }

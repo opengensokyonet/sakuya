@@ -3,7 +3,7 @@ use sakuya_wire_v1::{header::VERSION, packet_number::PacketNumber};
 
 use super::*;
 
-fn client_initial(number: u32, frames: &[u8]) -> Bytes {
+pub(super) fn client_initial(number: u32, frames: &[u8]) -> Bytes {
     let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
     let keys = v1::keys::DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client);
     let mut packet = vec![0xc3]; // Initial with a four-byte packet number

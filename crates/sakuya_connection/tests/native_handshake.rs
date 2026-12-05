@@ -1,5 +1,6 @@
 //! Complete a client and server handshake using the native v1 parts and a routed in-memory link.
 
+#![feature(impl_trait_in_assoc_type)]
 #![recursion_limit = "1024"]
 #![allow(
     clippy::arc_with_non_send_sync,
@@ -24,6 +25,9 @@ mod send;
 
 #[path = "native_handshake/migration.rs"]
 mod migration;
+
+#[path = "native_handshake/ack_planning.rs"]
+mod ack_planning;
 
 #[path = "native_handshake/close.rs"]
 mod close;
