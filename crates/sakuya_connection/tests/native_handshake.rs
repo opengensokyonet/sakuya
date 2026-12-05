@@ -25,6 +25,9 @@ mod send;
 #[path = "native_handshake/migration.rs"]
 mod migration;
 
+#[path = "native_handshake/close.rs"]
+mod close;
+
 #[path = "native_handshake/connection_driver.rs"]
 mod connection_driver;
 #[path = "native_handshake/connection_events.rs"]

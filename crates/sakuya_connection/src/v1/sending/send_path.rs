@@ -35,7 +35,9 @@ use crate::{
 };
 
 use super::{
-    DatagramBatchOf, give_up_driver::PendingDatagram, handover_driver::HandoverBatchExt as _,
+    DatagramBatchOf,
+    give_up_driver::PendingDatagram,
+    handover_driver::{HandoverBatchExt as _, WakePendingHandover},
 };
 
 mod declared;
@@ -162,7 +164,7 @@ where
         <W as CallFamily>::K,
         <W as CallFamily>::C,
         <W as CallFamily>::KP,
-    >: SendPathPhases<T, P, S>,
+    >: SendPathPhases<T, P, S> + WakePendingHandover,
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,

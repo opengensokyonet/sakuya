@@ -18,7 +18,10 @@ use sakuya_connection::{
         datagram_batch::UnchargedCongestion,
         dispatch::core_driver::receive_peer_close,
         recovery::{LinkPathCongestionState, SentStateOf},
-        sending::{DatagramAcceptance, DatagramBatchOf, handover_driver::HandoverBatchExt},
+        sending::{
+            DatagramAcceptance, DatagramBatchOf,
+            handover_driver::{HandoverBatchExt, WakePendingHandover},
+        },
     },
 };
 use sakuya_link::OutgoingDatagram;
@@ -52,7 +55,8 @@ pub async fn send_test_batch<W>(host: &mut impl LentAccess<Family = W>)
 where
     W: CallFamily<Q = ClientHelloChoices, K = LinkNode, C = SendTestBatch>,
     for<'a> CallView<'a, ClientHelloChoices, LinkNode, SendTestBatch, <W as CallFamily>::KP>:
-        v1::sending::send_path::SendPathPhases<ClientChoices, ProtocolParts, Sent>,
+        v1::sending::send_path::SendPathPhases<ClientChoices, ProtocolParts, Sent>
+            + WakePendingHandover,
 {
     if let Some(mut batch) = SEALED.with_borrow_mut(Option::take) {
         host.handover_batch::<Sent>(&mut batch, None).await;

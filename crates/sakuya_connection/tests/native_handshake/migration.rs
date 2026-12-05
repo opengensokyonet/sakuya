@@ -330,3 +330,116 @@ fn a_failed_active_validation_holds_then_restores_its_fallback() {
             .unwrap();
     });
 }
+
+#[test]
+fn a_validation_given_up_with_a_late_timer_still_finds_its_fallback() {
+    use sakuya_connection::{
+        kind::LinkEntry,
+        v1::{
+            amplification::AntiAmplification,
+            keys::{DirectionKeys, InitialKeys, LevelKeys},
+            link::LinkFacts,
+            path_validation::PathValidationOf,
+        },
+    };
+    use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
+
+    with_migration_handshake(|server, routing, original, outer, [candidate]| {
+        // Model a server that has 1-RTT receive keys and can still receive
+        // Initial packets. The candidate has not been address validated.
+        let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
+        let keys = LevelKeys {
+            send: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.server),
+            receive: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client),
+        };
+        let root = KeyAddress::<ServerRoot, ServerRoot>::here();
+        let retained = server
+            .operate(&root, |mut view| {
+                let initial = ViewField::<InitialKeys<RingBackend>>::field_mut(&mut view);
+                assert!(matches!(initial, InitialKeys::Discarded));
+                *initial = InitialKeys::Live(Box::new(keys));
+                ViewField::<ConnectionHandleStateOf<ServerChoices, Parts>>::field_mut(&mut view)
+                    .retain_after_end()
+            })
+            .unwrap()
+            .unwrap();
+        common::set_migration(common::TestAdmission::Accept, SwitchTiming::Now);
+
+        let mut ping = Vec::new();
+        write_ping_frame(&mut ping, PingFrame);
+        advance_to(common::now() + ms(10));
+        routing.deliver(seal(server, 1001, &ping), &candidate);
+        assert!(outer.poll(server).is_pending());
+        assert_eq!(path_state(server, &candidate).0, LinkPathRole::Active);
+        assert!(matches!(
+            path_state(server, original).0,
+            LinkPathRole::Settling(_)
+        ));
+
+        let sent = common::take_sent();
+        let markings = common::take_sent_markings();
+        let challenge = |server: &mut ConnectionDriver<ServerDriver>, id: &TestLinkId| {
+            sent.iter()
+                .zip(&markings)
+                .filter(|(_, (link, _))| link == id)
+                .find_map(|((_, datagram), _)| {
+                    read_challenge(server, datagram).map(|data| (datagram.len(), data))
+                })
+                .expect("the link sent a PATH_CHALLENGE")
+        };
+        let (size, _) = challenge(server, &candidate);
+        assert!(size < MIN_DATAGRAM_SIZE);
+        let (size, challenge) = challenge(server, original);
+        assert_eq!(size, MIN_DATAGRAM_SIZE);
+
+        let mut response = Vec::new();
+        write_path_response_frame(&mut response, PathResponseFrame::new(challenge));
+        advance_to(common::now() + ms(3));
+        routing.deliver(seal(server, 1002, &response), original);
+        assert!(outer.poll(server).is_pending());
+
+        let link_at = KeyAddress::<ServerRoot, ServerRoot>::below::<Path, _, _>(
+            SoleLogicalPath,
+            KeyAddress::child::<LinkNode, _>(candidate),
+        );
+        let (retry, abandon) = server
+            .operate(&link_at, |view| {
+                let state = ViewField::<PathValidationOf<ServerChoices>>::field(&view);
+                (state.resend_at().unwrap(), state.abandon_at().unwrap())
+            })
+            .unwrap()
+            .unwrap();
+        advance_to(retry);
+        assert!(outer.poll(server).is_pending());
+        advance_to(abandon - ms(550));
+        assert!(outer.poll(server).is_pending());
+        let LinkPathRole::Settling(expires) = path_state(server, original).0 else {
+            panic!("the original link provides the settling fallback");
+        };
+
+        // Both deadlines expire before the driver gets another turn.
+        let late = abandon.max(expires) + ms(200);
+        advance_to(late);
+        assert!(
+            outer.poll(server).is_pending(),
+            "the connection ended at {late:?}: {:?}",
+            retained.closed()
+        );
+        assert!(server.operate(&link_at, |_| ()).unwrap().is_none());
+        assert_eq!(path_state(server, original), (LinkPathRole::Active, false));
+
+        let entry = KeyAddress::<ServerRoot, ServerRoot>::child::<LinkEntry<ServerChoices, Parts>, _>(
+            original.clone(),
+        );
+        let validation = server
+            .operate(&entry, |view| {
+                let state = ViewField::<LinkFacts>::field(&view).validation;
+                (
+                    state,
+                    ViewField::<AntiAmplification>::field(&view).credit(state),
+                )
+            })
+            .unwrap();
+        assert_eq!(validation, Some((AddressValidation::Validated, None)));
+    });
+}

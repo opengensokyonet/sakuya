@@ -71,6 +71,13 @@ mod number {
 pub struct DriverLinkPathPlanner<P, J>(Option<LinkPathPlanner<P, J>>);
 
 impl<P, J> DriverLinkPathPlanner<P, J> {
+    /// Keep the sender's waker while its link is holding a batch.
+    #[doc(hidden)]
+    pub fn keep_send_waker(&mut self, waker: &core::task::Waker) {
+        let planner = self.0.as_mut().expect("a live link path has its planner");
+        planner.keep_waker(waker);
+    }
+
     pub(super) fn wake(&mut self) {
         if let Some(planner) = &mut self.0 {
             planner.wake();

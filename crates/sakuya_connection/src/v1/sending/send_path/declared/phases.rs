@@ -13,7 +13,7 @@ macro_rules! __v1_declared_send_phases {
         writer_extension $extension_writer:tt;
     ) => {
         const _: () = {
-            use ::core::{num::NonZeroUsize, task::{Context, Poll}};
+            use ::core::{num::NonZeroUsize, task::{Context, Poll, Waker}};
             use $crate::composition::__private::nitori_driver::{capability::{BranchOwner, ContributionOf, DispatchBranch, EachRun, EmptyBranch},
                 driver::child_key_step, need::EmptyPos,
                 nitori_hetero::{list, list_pat}, structure::KeyAddress,
@@ -39,6 +39,7 @@ macro_rules! __v1_declared_send_phases {
                         },
                         fill_datagram_driver::{DatagramRoom, FilledDatagram},
                         give_up_driver::PendingDatagram,
+                        handover_driver::WakePendingHandover,
                         key_update_driver::{prepare_sending_key, report_send_key_update},
                         planned_batch::{
                             FillBatchNeeds, PlannedDatagramFields, filling_ended, poll_planned_batch,
@@ -191,6 +192,12 @@ macro_rules! __v1_declared_send_phases {
                     $crate::__v1_accept_datagrams!(
                         self, batch, receipt, now, ceiling, SendChoices, SendProtocol, Sent, Lost
                     )
+                }
+            }
+
+            impl WakePendingHandover for DeclaredSendPathLoan<'_, SendLoanPosition> {
+                fn wake_handover_on_role_change(&mut self, waker: &Waker) {
+                    self.planner(|planner| planner.keep_send_waker(waker));
                 }
             }
 

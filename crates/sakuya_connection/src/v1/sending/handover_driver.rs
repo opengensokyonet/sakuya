@@ -1,5 +1,11 @@
 //! Hand a batch to its link with no driver state borrowed across the send.
 
+use core::{
+    future::{Future, poll_fn},
+    pin::pin,
+    task::{Poll, Waker},
+};
+
 use nitori_call::{LentAccess, call};
 use nitori_driver::call::{CallFamily, CallView, Composition, LoanHost, LoanNeeds};
 use sakuya_link::Link;
@@ -10,9 +16,16 @@ use crate::{
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     kind::{ConnectionPriority, LinkPath},
+    role::LinkPathRole,
     share::LogicalPathKeys,
     v1::Choices,
 };
+
+/// Register the sender for role changes while its link is holding a batch.
+#[doc(hidden)]
+pub trait WakePendingHandover {
+    fn wake_handover_on_role_change(&mut self, waker: &Waker);
+}
 
 /// Prepare the link and batch in one operation, await its receipt, and
 /// settle it using a fresh view of the same path.
@@ -30,7 +43,7 @@ pub async fn handover_batch<W, T, P, S>(
         <W as CallFamily>::K,
         <W as CallFamily>::C,
         <W as CallFamily>::KP,
-    >: SendPathPhases<T, P, S>,
+    >: SendPathPhases<T, P, S> + WakePendingHandover,
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,
@@ -42,11 +55,36 @@ pub async fn handover_batch<W, T, P, S>(
     }) else {
         return;
     };
-    let acceptance = link.send(batch.outgoing()).await.ok();
+    let result = {
+        let mut send = pin!(link.send(batch.outgoing()));
+        poll_fn(|cx| {
+            let may_send = host.with(|mut driver| {
+                driver
+                    .needs()
+                    .send_state()
+                    .is_some_and(|state| !matches!(state.role, LinkPathRole::Draining(_)))
+            });
+            if !may_send {
+                return Poll::Ready(None);
+            }
+            let sent = send.as_mut().poll(cx);
+            if sent.is_pending() {
+                host.with(|mut driver| {
+                    driver.needs().wake_handover_on_role_change(cx.waker());
+                });
+            }
+            sent.map(Some)
+        })
+        .await
+    };
+    // Cancellation drops the future and leaves the batch to the ending sender.
+    let Some(result) = result else {
+        return;
+    };
     host.with(|mut driver| {
         driver
             .needs()
-            .settle_handover(batch, sealed_after_retry, &link, acceptance);
+            .settle_handover(batch, sealed_after_retry, &link, result.ok());
     });
 }
 

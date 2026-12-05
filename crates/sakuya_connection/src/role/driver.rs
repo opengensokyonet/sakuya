@@ -5,7 +5,10 @@ use nitori_driver::{
     component::{ArgsOf, Build, Component, EndCause, Part, PartList},
     driver::child_key_step,
     id::Numbered,
-    need::{Clock, EmptyPos, Mut, OwnAddress, OwnKey, Pos, Ref, Requests, View, WakerOf},
+    need::{
+        Clock, EmptyPos, Members, Mut, OwnAddress, OwnKey, Pos, Ref, Requests, Under, View,
+        WakerOf, Wakes,
+    },
     react::{Point, Reaction, ReactionPoint},
     request::NodeRequest,
     structure::KeyAddress,
@@ -18,6 +21,10 @@ use crate::{
     kind::{self, ConnectionPriority, LogicalPathRequest},
     share::LogicalPathKeys,
     start::PartStarts,
+    v1::{
+        Choices, key_phase::KeyPhaseNumbers, migration::rules::ConnectionMigrationOf,
+        path_validation::PathValidationOf,
+    },
 };
 
 use super::{LinkPathRole, LinkPathRoleChanged};
@@ -92,7 +99,7 @@ impl<O, L, T, P> Component<O, L, kind::LinkPath<T, P>> for LinkPathExpiry<Instan
 where
     O: Part<L>,
     L: PartList<L>,
-    T: ConnectionChoices<Clock: 'static>,
+    T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,
 {
     type Needs = ::nitori_driver::nitori_hetero::List![
@@ -106,11 +113,27 @@ where
         OwnKey<LinkIdOf<T>>,
         Requests<NodeRequest<kind::Connection<T, P>, kind::LogicalPath<T, P>>>,
         Clock<<T as ConnectionChoices>::Clock>,
+        ::nitori_driver::nitori_hetero::List![
+            Ref<ConnectionMigrationOf<T>>,
+            Under<KeyPhaseNumbers, ::nitori_driver::nitori_hetero::List![
+                Ref<LinkPathRole<InstantOf<T>>>,
+                Ref<PathValidationOf<T>>,
+                WakerOf<PathValidationOf<T>>,
+            ]>,
+            Wakes<ConnectionPriority>,
+        ],
     ];
 
     fn wake<I: Pos>(
         ::nitori_driver::nitori_hetero::list_pat![
-            expiry, timer, role, address, link, requests, clock
+            expiry,
+            timer,
+            role,
+            address,
+            link,
+            requests,
+            clock,
+            ::nitori_driver::nitori_hetero::list_pat![migration, paths, wakes]
         ]: View<'_, Self::Needs, I>,
     ) {
         if timer.0.get(&timer.1).is_some() {
@@ -119,10 +142,23 @@ where
         let Some(at) = expiry.armed else {
             return;
         };
-        if role
-            .end_time()
-            .is_some_and(|due| due <= clock.now().max(at))
-        {
+        let now = clock.now().max(at);
+        if role.end_time().is_some_and(|due| due <= now) {
+            // Timers due together can be queued in registration order. Let
+            // an already queued validation failure use its fallback first.
+            if matches!(role, LinkPathRole::Settling(_))
+                && migration.fallback() == Some(&link)
+                && paths.iter().any(
+                    |(_, ::nitori_driver::nitori_hetero::list_pat![role, validation, waker])| {
+                        **role == LinkPathRole::Active
+                            && validation.abandon_at().is_some_and(|due| due <= now)
+                            && timer.0.get(waker).is_none()
+                    },
+                )
+            {
+                wakes.wake(&timer.1, ConnectionPriority::Timer);
+                return;
+            }
             let path = child_key_step::<kind::Connection<T, P>, kind::LogicalPath<T, P>, _>(
                 address.route(),
             )
@@ -145,6 +181,7 @@ where
         ::nitori_driver::nitori_hetero::list_pat![
             _,
             ::nitori_driver::nitori_hetero::list_pat![timers, waker],
+            _,
             _,
             _,
             _,

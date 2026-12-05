@@ -19,7 +19,10 @@ use sakuya_connection::{
         amplification::{AntiAmplification, AntiAmplificationFactor},
         datagram_batch::UnchargedCongestion,
         recovery::LinkPathCongestionState,
-        sending::{DatagramAcceptance, DatagramBatchOf, handover_driver::HandoverBatchExt},
+        sending::{
+            DatagramAcceptance, DatagramBatchOf,
+            handover_driver::{HandoverBatchExt, WakePendingHandover},
+        },
     },
 };
 use sakuya_link::SendAcceptance;
@@ -72,7 +75,8 @@ pub async fn send_test_batch<W>(host: &mut impl LentAccess<Family = W>)
 where
     W: CallFamily<Q = SendChoices, K = LinkNode, C = SendTestBatch>,
     for<'a> CallView<'a, SendChoices, LinkNode, SendTestBatch, <W as CallFamily>::KP>:
-        v1::sending::send_path::SendPathPhases<RecordingChoices, ProtocolParts, ()>,
+        v1::sending::send_path::SendPathPhases<RecordingChoices, ProtocolParts, ()>
+            + WakePendingHandover,
 {
     let mut batch = BATCH.with_borrow_mut(|batch| batch.take().expect("a sealed batch is ready"));
     while !batch.is_empty() {
