@@ -59,7 +59,7 @@ use sakuya_wire_v1::frame::{PATH_DATA_LEN, path_challenge::PathChallengeFrame};
 
 use super::component_events::PathChallengePendingChanged;
 use crate::{
-    clock::{CheckedAdd, InstantOf},
+    clock::InstantOf,
     component_event::Happened,
     feedback::InjectSummary,
     frame_source::{FrameSource, FrameSourceKind, IgnoredFeedback},
@@ -229,7 +229,7 @@ impl<I> Default for PathValidation<I> {
     }
 }
 
-impl<I: Copy + Ord + CheckedAdd<Duration> + core::ops::Sub<Output = Duration>> PathValidation<I> {
+impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
     /// Whether a PATH_CHALLENGE is to be written.
     pub fn is_due(&self) -> bool {
         self.due
@@ -318,7 +318,7 @@ impl<I: Copy + Ord + CheckedAdd<Duration> + core::ops::Sub<Output = Duration>> P
     /// The link accepted datagrams of the link path at `at`: the
     /// challenges sealed and not accepted yet count as sent then, and the
     /// next is due no sooner than the time to it after the last of them.
-    pub(crate) fn accepted(&mut self, at: I) {
+    pub(crate) fn accepted(&mut self, at: I, checked_add: impl Fn(I, Duration) -> Option<I>) {
         let mut sent = false;
         for challenge in &mut self.challenges {
             if let ChallengeDatagram::Sealed { expanded } = challenge.datagram {
@@ -329,7 +329,7 @@ impl<I: Copy + Ord + CheckedAdd<Duration> + core::ops::Sub<Output = Duration>> P
         if sent && let Some(resend_at) = self.resend_at {
             // a time past what the instant type represents keeps the one
             // there is
-            let later = at.checked_add(self.resend_after).unwrap_or(resend_at);
+            let later = checked_add(at, self.resend_after).unwrap_or(resend_at);
             self.resend_at = Some(resend_at.max(later));
         }
     }
@@ -469,7 +469,7 @@ impl<'l, I> PathChallengeSource<'l, I> {
 
 impl<I> FrameSource for PathChallengeSource<'_, I>
 where
-    I: Copy + Ord + CheckedAdd<Duration> + core::ops::Sub<Output = Duration>,
+    I: Copy + Ord + core::ops::Sub<Output = Duration>,
 {
     type Summary = PathChallengeSummary;
     type Class = InFlightClass;

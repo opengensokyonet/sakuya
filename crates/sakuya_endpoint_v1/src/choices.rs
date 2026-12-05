@@ -5,7 +5,6 @@ use alloc::sync::Arc;
 use core::{
     fmt,
     task::{Context, Poll},
-    time::Duration,
 };
 
 use nitori_hetero::{
@@ -17,7 +16,6 @@ use nitori_hetero::{
 use nitori_clock::MonotonicClock;
 use nitori_crypto::Random;
 use nitori_sync::Synchronization;
-use sakuya_connection::clock::CheckedAdd;
 use sakuya_connection::v1::{
     input::LogicalPathDatagramReceiver, stateless_reset::StatelessResetSignal,
 };
@@ -52,7 +50,7 @@ use crate::{
 pub trait EndpointChoices: 'static {
     /// The links of the endpoint's bindings, as a sum such as
     /// `Sum![UdpLink<C>]`.
-    type Links: LinkSum<Payload: AsRef<[u8]>, Instant: CheckedAdd<Duration>>;
+    type Links: LinkSum<Payload: AsRef<[u8]>>;
     /// The types of the endpoint's bindings, as a list such as
     /// `List![UdpBinding<C>]`. A binding is added only when
     /// its type is in the list ([`ListedBinding`]); what the endpoint keeps

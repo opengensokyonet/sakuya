@@ -24,12 +24,15 @@ macro_rules! __v1_declared_migration {
                     Ref<RecoveryRtt<RttOf<Choices, Protocol>>>, At<LinkPathRole<InstantOf<Choices>>, OwnKey<LinkIdOf<Choices>>>,
                 ]>,
             ]];
-            state => [Mut<ConnectionMigrationOf<Choices>>];
+            state => [List![Mut<ConnectionMigrationOf<Choices>>, Clock<<Choices as ConnectionChoices>::Clock>]];
             links => [Under<PacketNumbers, List![OwnKey<LinkIdOf<Choices>>, Ref<LinkPathRole<InstantOf<Choices>>>]>];
-            member => [Under<PacketNumbers, List![
-                OwnKey<LinkIdOf<Choices>>, Mut<LinkPathRole<InstantOf<Choices>>>,
-                Mut<LinkPathMigrationOf<Choices>>, Mut<LocalConnectionIdUsedByPeer>, Mut<PathValidationOf<Choices>>,
-            ]>];
+            member => [List![
+                Under<PacketNumbers, List![
+                    OwnKey<LinkIdOf<Choices>>, Mut<LinkPathRole<InstantOf<Choices>>>,
+                    Mut<LinkPathMigrationOf<Choices>>, Mut<LocalConnectionIdUsedByPeer>, Mut<PathValidationOf<Choices>>,
+                ]>,
+                Clock<<Choices as ConnectionChoices>::Clock>,
+            ]];
             role_notices => [EachChild<PacketNumbers, LinkPathRole<InstantOf<Choices>>,
                 SequentialNeeds<List![OwnKey<LinkIdOf<Choices>>, Fire<LinkPathRoleChanged>]>,
             >];
@@ -83,8 +86,11 @@ macro_rules! __v1_declared_migration {
             }
 
             fn with_migration<R>(
-                &mut self, run: impl FnOnce(&mut ConnectionMigrationOf<Choices>) -> R,
-            ) -> R { self.state(run) }
+                &mut self, run: impl FnOnce(
+                    &mut ConnectionMigrationOf<Choices>,
+                    &$crate::composition::__private::nitori_driver::need::LentClock<<Choices as ConnectionChoices>::Clock>,
+                ) -> R,
+            ) -> R { self.state(|list_pat![migration, clock]| run(migration, clock)) }
 
             fn link_keys(&mut self) -> Vec<LinkIdOf<Choices>> {
                 self.links(|links| links.iter().map(|(_, list_pat![key, _])| key.clone()).collect())
@@ -95,10 +101,10 @@ macro_rules! __v1_declared_migration {
                 run: impl FnOnce($crate::v1::migration::rules::native::MigrationMember<'_, Choices>) -> R,
             ) -> Option<R> {
                 use $crate::v1::migration::rules::native::MigrationMember;
-                self.member(|mut links| {
+                self.member(|list_pat![mut links, clock]| {
                     let (_, list_pat![_, role, migration, used, validation]) = links.iter_mut()
                         .find(|(_, fields)| &fields.0 == over)?;
-                    Some(run(MigrationMember { role, migration, used, validation }))
+                    Some(run(MigrationMember { role, migration, used, validation, clock }))
                 })
             }
 

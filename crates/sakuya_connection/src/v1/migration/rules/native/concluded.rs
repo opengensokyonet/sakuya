@@ -96,13 +96,14 @@ where
             let active = active
                 .filter(|path| &path.link != over)
                 .map(Gathered::state);
-            let Some((switch, effects)) = phases.with_migration(|migration| {
+            let Some((switch, effects)) = phases.with_migration(|migration, clock| {
                 let MigrationStep::Switch(switch) = migration.on_validated(
                     &here.state(),
                     awaiting,
                     active.as_ref(),
                     initial_rtt,
                     now,
+                    |at, by| clock.checked_add(at, by),
                 ) else {
                     return None;
                 };
@@ -129,14 +130,14 @@ where
         }
         PathValidationConclusion::MinimumSupported => {
             if was_active {
-                phases.with_migration(|migration| migration.drop_fallback());
+                phases.with_migration(|migration, _| migration.drop_fallback());
             }
             Ok(false)
         }
         PathValidationConclusion::Failed | PathValidationConclusion::MinimumUnsupported => {
             let address = matches!(conclusion, PathValidationConclusion::Failed);
             let others_await = paths.iter().any(|path| path.awaits && &path.link != over);
-            let Some((failed, nothing_left)) = phases.with_migration(|migration| {
+            let Some((failed, nothing_left)) = phases.with_migration(|migration, clock| {
                 let fallback = migration
                     .fallback()
                     .and_then(|link| paths.iter().find(|path| &path.link == link))
@@ -145,7 +146,12 @@ where
                     migration.set_failed_active(Some(over.clone()));
                     return None;
                 }
-                let failed = migration.on_validation_failed(&here.state(), fallback.as_ref(), now);
+                let failed = migration.on_validation_failed(
+                    &here.state(),
+                    fallback.as_ref(),
+                    now,
+                    |at, by| clock.checked_add(at, by),
+                );
                 let nothing_left = matches!(failed, FailedValidation::End(_))
                     && migration.failed_active().is_some()
                     && migration.failed_active() == active.map(|path| &path.link)

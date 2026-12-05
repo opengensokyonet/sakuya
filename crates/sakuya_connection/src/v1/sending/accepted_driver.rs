@@ -1,5 +1,6 @@
 //! Settle an accepted datagram batch through the native link path.
 
+use nitori_driver::need::LentClock;
 use sakuya_link::SendAcceptance;
 use sakuya_recovery_v1::{congestion::RemovedPacket, factory::LendCongestion};
 
@@ -42,6 +43,7 @@ where
     pub numbers: &'a mut PacketNumbers,
     pub validation: &'a mut PathValidationOf<T>,
     pub idle: &'a mut IdleTimeout<InstantOf<T>>,
+    pub clock: &'a LentClock<T::Clock>,
 }
 
 pub struct AcceptedDatagrams<S> {
@@ -85,7 +87,9 @@ where
     );
     *fields.first = DatagramAcceptance::Accepted;
     accepted.mark_numbers(&mut fields.numbers.0);
-    fields.validation.accepted(acceptance.at);
+    fields
+        .validation
+        .accepted(acceptance.at, |at, by| fields.clock.checked_add(at, by));
     if accepted.ack_eliciting {
         fields.idle.ack_eliciting_sent(acceptance.at);
     }

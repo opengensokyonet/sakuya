@@ -74,6 +74,7 @@ impl Sending {
             &mut self.numbers,
             pn(number),
             now,
+            Duration::checked_add,
             || {
                 asked = true;
                 PTO

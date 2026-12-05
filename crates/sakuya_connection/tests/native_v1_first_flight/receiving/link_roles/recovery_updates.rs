@@ -121,7 +121,7 @@ fn the_idle_timeout_is_at_least_three_probe_timeouts_of_the_current_rtt() {
     let deadline = |server: &mut Tree| {
         server
             .operate(&KeyAddress::here(), |view| {
-                ViewField::<IdleTimeout<Duration>>::field(&view).deadline()
+                ViewField::<IdleTimeout<Duration>>::field(&view).deadline(Duration::checked_add)
             })
             .unwrap()
             .unwrap()

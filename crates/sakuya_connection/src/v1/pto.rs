@@ -16,8 +16,6 @@ use sakuya_recovery_v1::{
     rtt::RttEstimate,
 };
 
-use crate::clock::CheckedAdd;
-
 use super::confirmation::HandshakeConfirmation;
 
 /// The probe timeout of a link path (RFC 9002 §6.2): how many times it
@@ -52,7 +50,7 @@ pub struct ProbeTimeout<I> {
     path_changed: bool,
 }
 
-impl<I: Ord + Copy + Add<Duration, Output = I> + CheckedAdd<Duration>> ProbeTimeout<I> {
+impl<I: Ord + Copy + Add<Duration, Output = I>> ProbeTimeout<I> {
     /// Not expired yet.
     pub const fn new() -> Self {
         Self {

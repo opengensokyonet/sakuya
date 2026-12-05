@@ -80,7 +80,7 @@ fn the_connection_handle_gives_the_idle_timeout_of_a_connection_that_ended_at_on
                 view.into_fields::<List![IdleTimeout<Duration>, TimerTable<TestClock, ConnectionPriority>]>();
             assert_eq!(idle.local(), Some(ms(30_000)));
             assert_eq!(idle.peer(), Some(ms(10_000)));
-            assert_eq!(idle.deadline(), Some(ms(10_005)));
+            assert_eq!(idle.deadline(Duration::checked_add), Some(ms(10_005)));
             timers.get(&waker).expect("the Initial armed the idle timer")
         })
         .unwrap()

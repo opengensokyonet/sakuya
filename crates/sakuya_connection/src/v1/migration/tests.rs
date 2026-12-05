@@ -393,11 +393,20 @@ fn a_switch_takes_only_the_non_probing_packet_of_the_highest_number_on_another_l
     let mut migration = migration(SwitchTiming::Now);
     let active = state(&a, LinkPathRole::Active, true);
     let arrival = state(&b, LinkPathRole::Candidate, false);
-    let processed =
-        |migration: &mut ConnectionMigration<_, _, _>,
-         arrival: &LinkPathState<'_, _, _, _>,
-         active: Option<&LinkPathState<'_, _, _, _>>,
-         moves| { migration.on_processed(arrival, false, active, moves, false, ms(1000)) };
+    let processed = |migration: &mut ConnectionMigration<_, _, _>,
+                     arrival: &LinkPathState<'_, _, _, _>,
+                     active: Option<&LinkPathState<'_, _, _, _>>,
+                     moves| {
+        migration.on_processed(
+            arrival,
+            false,
+            active,
+            moves,
+            false,
+            ms(1000),
+            Duration::checked_add,
+        )
+    };
     assert_eq!(
         processed(&mut migration, &arrival, Some(&active), false),
         MigrationStep::Stay
@@ -421,6 +430,7 @@ fn a_port_change_moves_the_recovery_layer_and_the_active_one_becomes_a_candidate
         true,
         false,
         ms(1000),
+        Duration::checked_add,
     );
     assert_eq!(
         step,
@@ -440,6 +450,7 @@ fn a_port_change_moves_the_recovery_layer_and_the_active_one_becomes_a_candidate
         true,
         false,
         ms(1100),
+        Duration::checked_add,
     );
     assert_eq!(
         step,
@@ -465,6 +476,7 @@ fn a_new_address_gets_a_new_layer_and_the_active_one_settles() {
         true,
         true,
         ms(1000),
+        Duration::checked_add,
     );
     // three probe timeouts of the link path that settles
     assert_eq!(
@@ -485,6 +497,7 @@ fn a_new_address_gets_a_new_layer_and_the_active_one_settles() {
         true,
         false,
         ms(1100),
+        Duration::checked_add,
     );
     assert_eq!(
         step,
@@ -556,6 +569,7 @@ fn a_move_that_names_other_link_paths_gets_a_new_layer() {
         true,
         false,
         ms(1000),
+        Duration::checked_add,
     );
     assert_eq!(
         step,
@@ -574,10 +588,26 @@ fn a_switch_after_validation_waits_and_is_made_once_validated() {
     let mut migration = migration(SwitchTiming::AfterValidation);
     let candidate = state(&b, LinkPathRole::Candidate, false);
     let active = state(&a, LinkPathRole::Active, true);
-    let step = migration.on_processed(&candidate, false, Some(&active), true, false, ms(1000));
+    let step = migration.on_processed(
+        &candidate,
+        false,
+        Some(&active),
+        true,
+        false,
+        ms(1000),
+        Duration::checked_add,
+    );
     assert_eq!(step, MigrationStep::Await(SwitchRecovery::New));
     // later packets there do not ask again
-    let step = migration.on_processed(&candidate, true, Some(&active), true, false, ms(1010));
+    let step = migration.on_processed(
+        &candidate,
+        true,
+        Some(&active),
+        true,
+        false,
+        ms(1010),
+        Duration::checked_add,
+    );
     assert_eq!(step, MigrationStep::Stay);
     assert_eq!(migration.policy.asked, 1);
     // validated with the response back over it: the new layer starts with
@@ -588,6 +618,7 @@ fn a_switch_after_validation_waits_and_is_made_once_validated() {
         Some(&active),
         Some(ms(30)),
         ms(1030),
+        Duration::checked_add,
     );
     assert_eq!(
         step,
@@ -608,7 +639,8 @@ fn a_switch_after_validation_waits_and_is_made_once_validated() {
             None,
             None,
             None,
-            ms(1040)
+            ms(1040),
+            Duration::checked_add
         ),
         MigrationStep::Stay
     );
@@ -621,9 +653,15 @@ fn a_move_after_validation_moves_the_layer_of_the_active_link_path_then() {
     let mut migration = migration(SwitchTiming::AfterValidation);
     let candidate = state(&b, LinkPathRole::Candidate, false);
     let active = state(&a, LinkPathRole::Active, true);
-    let MigrationStep::Await(recovery) =
-        migration.on_processed(&candidate, false, Some(&active), true, false, ms(1000))
-    else {
+    let MigrationStep::Await(recovery) = migration.on_processed(
+        &candidate,
+        false,
+        Some(&active),
+        true,
+        false,
+        ms(1000),
+        Duration::checked_add,
+    ) else {
         panic!("the switch waits")
     };
     let step = migration.on_validated(
@@ -632,6 +670,7 @@ fn a_move_after_validation_moves_the_layer_of_the_active_link_path_then() {
         Some(&active),
         Some(ms(30)),
         ms(1030),
+        Duration::checked_add,
     );
     assert_eq!(
         step,
@@ -655,6 +694,7 @@ fn the_active_link_path_validated_needs_no_fallback() {
         true,
         false,
         ms(1000),
+        Duration::checked_add,
     );
     assert!(matches!(step, MigrationStep::Switch(_)));
     assert_eq!(migration.fallback(), Some(&a));
@@ -664,6 +704,7 @@ fn the_active_link_path_validated_needs_no_fallback() {
         None,
         None,
         ms(1030),
+        Duration::checked_add,
     );
     assert_eq!(step, MigrationStep::Stay);
     assert_eq!(migration.fallback(), None);
@@ -676,7 +717,12 @@ fn a_failed_validation_ends_a_candidate_and_reverts_the_active_link_path() {
     let c = link("192.0.2.5:1000");
     let mut migration = migration(SwitchTiming::Now);
     assert_eq!(
-        migration.on_validation_failed(&state(&c, LinkPathRole::Candidate, false), None, ms(900)),
+        migration.on_validation_failed(
+            &state(&c, LinkPathRole::Candidate, false),
+            None,
+            ms(900),
+            Duration::checked_add
+        ),
         FailedValidation::End(c)
     );
     let step = migration.on_processed(
@@ -686,12 +732,14 @@ fn a_failed_validation_ends_a_candidate_and_reverts_the_active_link_path() {
         true,
         false,
         ms(1000),
+        Duration::checked_add,
     );
     assert!(matches!(step, MigrationStep::Switch(_)));
     let outcome = migration.on_validation_failed(
         &state(&b, LinkPathRole::Active, false),
         Some(&state(&a, LinkPathRole::Settling(ms(1300)), true)),
         ms(1200),
+        Duration::checked_add,
     );
     assert_eq!(
         outcome,
@@ -707,7 +755,12 @@ fn a_failed_validation_ends_a_candidate_and_reverts_the_active_link_path() {
     assert_eq!(migration.fallback(), None);
     // nothing validated is left to revert to
     assert_eq!(
-        migration.on_validation_failed(&state(&b, LinkPathRole::Active, false), None, ms(1200)),
+        migration.on_validation_failed(
+            &state(&b, LinkPathRole::Active, false),
+            None,
+            ms(1200),
+            Duration::checked_add
+        ),
         FailedValidation::NoFallback
     );
 }
@@ -724,12 +777,14 @@ fn a_failed_validation_after_a_port_change_moves_the_layer_back() {
         true,
         false,
         ms(1000),
+        Duration::checked_add,
     );
     assert!(matches!(step, MigrationStep::Switch(_)));
     let outcome = migration.on_validation_failed(
         &state(&b, LinkPathRole::Active, false),
         Some(&state(&a, LinkPathRole::Candidate, true)),
         ms(1200),
+        Duration::checked_add,
     );
     assert_eq!(
         outcome,
@@ -756,6 +811,7 @@ fn an_ended_link_path_is_no_fallback_and_moves_nothing_back() {
         true,
         false,
         ms(1000),
+        Duration::checked_add,
     );
     assert!(matches!(step, MigrationStep::Switch(_)));
     migration.link_path_ended(&a);
@@ -823,6 +879,7 @@ fn moved_to_preferred() -> Moved {
         true,
         true,
         ms(1000),
+        Duration::checked_add,
     );
     assert_eq!(step, MigrationStep::Await(SwitchRecovery::New));
     assert_eq!(migration.policy().asked, 0, "the policy is not asked");
@@ -833,6 +890,7 @@ fn moved_to_preferred() -> Moved {
         Some(&active),
         Some(ms(20)),
         ms(1020),
+        Duration::checked_add,
     );
     let MigrationStep::Switch(switch) = step else {
         panic!("the validation makes the switch, not {step:?}")
@@ -865,11 +923,27 @@ fn a_packet_processed_at_the_old_local_end_without_switching_back_switches_nothi
     let active = state_at(&preferred, LinkPathRole::Active, true);
     migration.holds_back = Some(original.clone());
     assert_eq!(
-        migration.on_processed(&settling, false, Some(&active), true, false, ms(1100)),
+        migration.on_processed(
+            &settling,
+            false,
+            Some(&active),
+            true,
+            false,
+            ms(1100),
+            Duration::checked_add
+        ),
         MigrationStep::Stay
     );
     // the next one, which the policy lets switch back, does
-    let step = migration.on_processed(&settling, false, Some(&active), true, false, ms(1110));
+    let step = migration.on_processed(
+        &settling,
+        false,
+        Some(&active),
+        true,
+        false,
+        ms(1110),
+        Duration::checked_add,
+    );
     assert!(
         matches!(&step, MigrationStep::Switch(switch) if switch.to == original),
         "{step:?}"

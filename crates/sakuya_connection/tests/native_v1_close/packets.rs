@@ -579,12 +579,12 @@ fn a_frame_the_packet_type_cannot_carry_ends_the_connection() {
     // frame must prevent it from being processed, so the idle deadline
     // stays unset and the server sends a close without an ACK.
     assert_eq!(
-        server
-            .connection
-            .borrow_mut()
-            .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-                ViewField::<IdleTimeout<Duration>>::into_field(view).deadline()
-            },),
+        server.connection.borrow_mut().operate(
+            &KeyAddress::<ServerRoot, ServerRoot>::here(),
+            |view| {
+                ViewField::<IdleTimeout<Duration>>::into_field(view).deadline(Duration::checked_add)
+            },
+        ),
         Ok(Some(None))
     );
     let sent = common::take_sent();

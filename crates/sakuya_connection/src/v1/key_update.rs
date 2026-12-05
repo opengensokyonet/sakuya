@@ -48,7 +48,6 @@ use super::{
     key_phase::KeyPhaseNumbers,
     keys::{OneRttKeys, Promotion},
 };
-use crate::clock::CheckedAdd;
 
 /// The peer updated its keys again before this side acknowledged the
 /// first update with the keys it made current (RFC 9001 §6.2).
@@ -97,6 +96,7 @@ impl AckWithOldKeysError {
 
 /// Prepare the next 1-RTT packet's sending generation. Compute the probe
 /// timeout only if the update must wait for the acknowledgment interval.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn prepare_send_generation<B, I, F>(
     keys: &mut OneRttKeys<B, I>,
     usage: &mut AeadUsage,
@@ -104,14 +104,15 @@ pub(super) fn prepare_send_generation<B, I, F>(
     phases: &mut KeyPhaseNumbers,
     number: PacketNumber,
     now: I,
+    checked_add: impl Fn(I, Duration) -> Option<I>,
     probe_timeout: F,
 ) -> Result<Option<u64>, AeadLimitReachedError>
 where
     B: CryptoBackend,
-    I: Copy + Ord + CheckedAdd<Duration>,
+    I: Copy + Ord,
     F: FnOnce() -> Duration,
 {
-    let initiate = update_now(keys, usage, confirmation, now, probe_timeout)?;
+    let initiate = update_now(keys, usage, confirmation, now, checked_add, probe_timeout)?;
     let changed = initiate && keys.initiate_update().is_some();
     if initiate {
         usage.send_keys_updated();
@@ -145,11 +146,12 @@ fn update_now<B, I, F>(
     usage: &AeadUsage,
     confirmation: HandshakeConfirmation,
     now: I,
+    checked_add: impl Fn(I, Duration) -> Option<I>,
     probe_timeout: F,
 ) -> Result<bool, AeadLimitReachedError>
 where
     B: CryptoBackend,
-    I: Copy + Ord + CheckedAdd<Duration>,
+    I: Copy + Ord,
     F: FnOnce() -> Duration,
 {
     let Some(send) = keys.send() else {
@@ -183,9 +185,9 @@ where
         UpdatePermission::Now => true,
         // a wait past what the instant type represents never ends: the
         // closing packet's reserve is not waited for
-        UpdatePermission::AfterAcknowledgment(at) => at
-            .checked_add(probe_timeout().saturating_mul(3))
-            .is_some_and(|end| now >= end),
+        UpdatePermission::AfterAcknowledgment(at) => {
+            checked_add(at, probe_timeout().saturating_mul(3)).is_some_and(|end| now >= end)
+        }
     })
 }
 

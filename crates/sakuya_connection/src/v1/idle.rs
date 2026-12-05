@@ -5,7 +5,7 @@ pub(super) mod driver;
 #[doc(hidden)]
 pub use driver::{IdleDeadlineChanged, RefreshIdleTimeout, poll_idle_timeout};
 
-use core::{ops::Add, time::Duration};
+use core::time::Duration;
 
 /// When the connection ends silently for having been idle.
 ///
@@ -30,7 +30,7 @@ pub struct IdleTimeout<I> {
     armed: Option<I>,
 }
 
-impl<I: Ord + Copy + Add<Duration, Output = I>> IdleTimeout<I> {
+impl<I: Ord + Copy> IdleTimeout<I> {
     /// This side advertises `local` (`None`, or zero, for no idle timeout);
     /// the timer has not started.
     pub fn new(local: Option<Duration>) -> Self {
@@ -89,8 +89,8 @@ impl<I: Ord + Copy + Add<Duration, Output = I>> IdleTimeout<I> {
     }
 
     /// The instant the connection ends for having been idle, if it can.
-    pub fn deadline(&self) -> Option<I> {
-        Some(self.restarted_at? + self.timeout()?)
+    pub fn deadline(&self, checked_add: impl Fn(I, Duration) -> Option<I>) -> Option<I> {
+        checked_add(self.restarted_at?, self.timeout()?)
     }
 
     /// A packet from the peer that arrived at `now` was processed.

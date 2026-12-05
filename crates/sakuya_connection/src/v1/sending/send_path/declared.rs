@@ -122,6 +122,7 @@ macro_rules! __v1_link_sender {
                     Mut<AeadUsage>, Mut<KeyPhaseNumbers>, Ref<PathSendJournalsOf<$($t)+, $($p)+>>,
                     Ref<HandshakeConfirmation>, Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>,
                     Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<$($t)+, $($p)+>>>>,
+                    Clock<<$($t)+ as ConnectionChoices>::Clock>,
                 ],
                 Fire<OneRttGenerationChanged>,
             ]>];
@@ -195,7 +196,7 @@ macro_rules! __v1_link_sender {
                     Mut<RecoveryLossDetection<$($t)+, $($p)+>>, Mut<LinkPathEcnState<InstantOf<$($t)+>>>,
                 ]>,
                 Mut<DatagramAcceptance>, Mut<PacketNumbers>, Mut<PathValidationOf<$($t)+>>,
-                Mut<IdleTimeout<InstantOf<$($t)+>>>,
+                Mut<IdleTimeout<InstantOf<$($t)+>>>, Clock<<$($t)+ as ConnectionChoices>::Clock>,
             ]];
             unsent_fields: [List![
                 Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,

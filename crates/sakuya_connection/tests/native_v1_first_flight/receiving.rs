@@ -196,7 +196,7 @@ fn received() -> Vec<(EncryptionLevel, u64)> {
 fn idle_deadline(driver: &mut Server) -> Option<Duration> {
     driver
         .operate(&KeyAddress::here(), |view| {
-            ViewField::<IdleTimeout<Duration>>::field(&view).deadline()
+            ViewField::<IdleTimeout<Duration>>::field(&view).deadline(Duration::checked_add)
         })
         .unwrap()
         .unwrap()

@@ -326,21 +326,25 @@ fn idle_timeout_is_the_smaller_advertised_and_at_least_three_ptos() {
     assert_eq!(idle.timeout(), Some(ms(33_000)));
     let mut none = IdleTimeout::<core::time::Duration>::new(None);
     none.set_peer(None);
-    assert_eq!(none.deadline(), None);
+    assert_eq!(none.deadline(Duration::checked_add), None);
 }
 
 #[test]
 fn idle_timer_restarts_on_the_first_ack_eliciting_send_only() {
     let mut idle = IdleTimeout::new(Some(ms(1000)));
-    assert_eq!(idle.deadline(), None, "the timer has not started");
+    assert_eq!(
+        idle.deadline(Duration::checked_add),
+        None,
+        "the timer has not started"
+    );
     idle.ack_eliciting_sent(ms(100));
-    assert_eq!(idle.deadline(), Some(ms(1100)));
+    assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1100)));
     idle.ack_eliciting_sent(ms(200));
-    assert_eq!(idle.deadline(), Some(ms(1100)));
+    assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1100)));
     idle.packet_processed(ms(300));
-    assert_eq!(idle.deadline(), Some(ms(1300)));
+    assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1300)));
     idle.ack_eliciting_sent(ms(400));
-    assert_eq!(idle.deadline(), Some(ms(1400)));
+    assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1400)));
 }
 
 #[test]
@@ -349,17 +353,17 @@ fn idle_timer_does_not_move_back_for_a_packet_that_arrived_earlier() {
     idle.packet_processed(ms(40));
     idle.ack_eliciting_sent(ms(50));
     idle.packet_processed(ms(5));
-    assert_eq!(idle.deadline(), Some(ms(1050)));
+    assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1050)));
     idle.ack_eliciting_sent(ms(60));
     assert_eq!(
-        idle.deadline(),
+        idle.deadline(Duration::checked_add),
         Some(ms(1050)),
         "a send since the restart at 50 is still recorded"
     );
     let mut idle = IdleTimeout::new(Some(ms(1000)));
     idle.packet_processed(ms(40));
     idle.packet_processed(ms(5));
-    assert_eq!(idle.deadline(), Some(ms(1040)));
+    assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1040)));
 }
 
 #[test]

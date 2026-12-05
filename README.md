@@ -32,7 +32,7 @@ Each package has its own documentation in its `src/lib.rs`; `cargo doc --workspa
 
 ### Connections
 
-- `crates/sakuya_connection`: the structure a QUIC connection is composed in, a tree of nodes driven as one future, with QUIC version 1 as its first part; it depends on `sakuya_stream_sets`, `sakuya_stream_receive_buffer_fragmented`, `sakuya_stream_v1`, `sakuya_recovery_v1`, `sakuya_packet_protection_v1`, `sakuya_datagram_routing_v1`, `sakuya_link`, `sakuya_clock`, `nitori_clock`, `sakuya_wire`, `sakuya_wire_v1` and `sakuya_var_int`.
+- `crates/sakuya_connection`: the structure a QUIC connection is composed in, a tree of nodes driven as one future, with QUIC version 1 as its first part; it depends on `sakuya_stream_sets`, `sakuya_stream_receive_buffer_fragmented`, `sakuya_stream_v1`, `sakuya_recovery_v1`, `sakuya_packet_protection_v1`, `sakuya_datagram_routing_v1`, `sakuya_link`, `nitori_clock`, `sakuya_wire`, `sakuya_wire_v1` and `sakuya_var_int`.
 
 ### Endpoints
 
@@ -41,7 +41,6 @@ Each package has its own documentation in its `src/lib.rs`; `cargo doc --workspa
 
 ### Host adapters
 
-- `crates/sakuya_clock`: checked addition for the clock instants used by connections. The clock itself is `nitori_clock`'s `MonotonicClock`.
 - `crates/sakuya_link`: the `Link` trait, a channel for whole datagrams between this side and one peer, the link binding traits and the identity of a link; it depends on `nitori_id` and `nitori_io`.
 - `crates/sakuya_udp_tokio`: UDP link bindings and links over a tokio runtime, on Linux, with ECN, GSO and GRO; it depends on `sakuya_link` and `nitori_clock`, and makes its socket calls through `nix` and `rustix`.
 - `crates/sakuya_sync_std`: the wrappers and tables for an endpoint's shared state that synchronize with the locks of std, for hosts whose handles, drivers and connections are on several threads; it depends on `sakuya_connection`, `sakuya_datagram_routing_v1`, `sakuya_endpoint_v1` and `nitori_sync`.

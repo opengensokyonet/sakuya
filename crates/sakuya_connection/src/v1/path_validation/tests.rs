@@ -26,7 +26,7 @@ fn send(
     validation.written([data; 8]);
     validation.datagram_sealed(len);
     validation.timed_with(at, resend_after, abandon_after, Duration::checked_add);
-    validation.accepted(at);
+    validation.accepted(at, Duration::checked_add);
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn the_timing_counts_from_the_datagram_accepted() {
     // timed when written, accepted later
     validation.timed_with(ms(0), ms(1000), ms(3000), Duration::checked_add);
     assert_eq!(validation.resend_at(), Some(ms(1000)));
-    validation.accepted(ms(50));
+    validation.accepted(ms(50), Duration::checked_add);
     assert_eq!(validation.resend_at(), Some(ms(1050)));
     assert_eq!(validation.abandon_at(), Some(ms(3000)));
     // the RTT counts from the acceptance
@@ -249,7 +249,7 @@ fn the_timing_counts_from_a_datagram_accepted_later_than_now() {
     validation.written([1; 8]);
     validation.datagram_sealed(1200);
     // the link accepted it after the instant the timing is taken at
-    validation.accepted(ms(60));
+    validation.accepted(ms(60), Duration::checked_add);
     validation.timed_with(ms(50), ms(1000), ms(3000), Duration::checked_add);
     assert_eq!(validation.resend_at(), Some(ms(1060)));
     assert_eq!(validation.abandon_at(), Some(ms(3060)));

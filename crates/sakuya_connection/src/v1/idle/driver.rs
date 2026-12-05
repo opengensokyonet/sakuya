@@ -1,6 +1,6 @@
 //! Schedule the connection's idle timeout and record its silent end.
 
-use core::{marker::PhantomData, ops::Add, time::Duration};
+use core::marker::PhantomData;
 
 use nitori_driver::{
     component::{ArgsOf, Build, Component, EndCause, PartList},
@@ -187,7 +187,7 @@ fn refresh_inputs<I, S, Ip>(
     rtts: impl Iterator<Item = RttEstimate>,
 ) -> bool
 where
-    I: Ord + Copy + Add<Duration, Output = I>,
+    I: Ord + Copy,
     S: Lookup<Option<MaxIdleTimeout>, Ip>,
 {
     let local = local
@@ -324,10 +324,7 @@ pub fn poll_idle_timeout<T: Choices<Clock: 'static>>(
         return false;
     };
     let clock = timer.2;
-    let due = idle
-        .restarted_at
-        .zip(idle.timeout())
-        .and_then(|(at, delay)| clock.checked_add(at, delay));
+    let due = idle.deadline(|at, by| clock.checked_add(at, by));
     if due.is_some_and(|at| at <= clock.now().max(armed)) {
         idle.armed = None;
         true
@@ -345,10 +342,7 @@ fn update_timer<T: Choices<Clock: 'static>>(
         EmptyPos,
     >,
 ) {
-    idle.armed = idle
-        .restarted_at
-        .zip(idle.timeout())
-        .and_then(|(at, delay)| clock.checked_add(at, delay));
+    idle.armed = idle.deadline(|at, by| clock.checked_add(at, by));
     if let Some(at) = idle.armed {
         timers.set(at, &waker, ConnectionPriority::Timer);
     } else {

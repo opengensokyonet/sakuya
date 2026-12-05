@@ -45,7 +45,7 @@ macro_rules! assert_negotiated_idle_timeout {
                 } else {
                     assert_eq!(period, advertised);
                 }
-                let deadline = idle.deadline().expect("idle deadline after handshake traffic");
+                let deadline = idle.deadline(Duration::checked_add).expect("idle deadline after handshake traffic");
                 assert_eq!(timers.get(&idle_waker), Some(deadline));
                 let restarted_at = deadline - period;
                 let earliest_deadline = restarted_at + advertised.max(floor);

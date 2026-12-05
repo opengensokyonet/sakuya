@@ -300,7 +300,8 @@ fn a_closing_link_path_reads_only_for_a_close() {
     let observed = |server: &mut Tree| {
         server
             .operate(&KeyAddress::here(), |mut view| {
-                let idle = ViewField::<IdleTimeout<Duration>>::field(&view).deadline();
+                let idle = ViewField::<IdleTimeout<Duration>>::field(&view)
+                    .deadline(Duration::checked_add);
                 let reason =
                     ViewField::<CloseReasonRecord<CloseCauseOf<ServerChoices, Parts>>>::field(
                         &view,

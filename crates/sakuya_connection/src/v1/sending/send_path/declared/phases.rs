@@ -172,11 +172,11 @@ macro_rules! __v1_declared_send_phases {
                 }
 
                 fn accept_fields<R>(&mut self, run: impl FnOnce(AcceptDatagrams<'_, SendChoices, SendProtocol>) -> R) -> R {
-                    self.accept_columns(|list_pat![rejection, peer, journals, recovery, first, numbers, validation, idle]| {
+                    self.accept_columns(|list_pat![rejection, peer, journals, recovery, first, numbers, validation, idle, clock]| {
                         run(AcceptDatagrams {
                             rejection, peer: *peer, journals,
                             recovery: recovery.map(|list_pat![loss, ecn]| (loss, ecn)),
-                            first, numbers, validation, idle,
+                            first, numbers, validation, idle, clock,
                         })
                     })
                 }

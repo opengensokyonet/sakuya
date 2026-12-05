@@ -1,13 +1,16 @@
 //! Apply movement and destination ID changes from an admitted packet.
 
-use nitori_driver::{need::RequestBox, request::NodeRequest, structure::KeyAddress};
+use nitori_driver::{
+    need::{LentClock, RequestBox},
+    request::NodeRequest,
+    structure::KeyAddress,
+};
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind, pto::probe_timeout, rtt::RttEstimator,
 };
 use sakuya_wire_v1::role::Role;
 
 use crate::{
-    clock::CheckedAdd,
     kind::{LinkPath, LinkPathRequest, LogicalPath, LogicalPathRequest, RecoveryStart},
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
@@ -34,6 +37,7 @@ pub struct MigrationMember<'a, T: Choices> {
     pub migration: &'a mut LinkPathMigrationOf<T>,
     pub used: &'a mut LocalConnectionIdUsedByPeer,
     pub validation: &'a mut PathValidationOf<T>,
+    pub clock: &'a LentClock<T::Clock>,
 }
 
 /// Read the optional recovery of this particular link path.
@@ -71,7 +75,10 @@ pub trait ApplyProcessedPacket<T: Choices, P: LogicalPathKeys + PartStarts<T, P>
         ) -> R,
     ) -> Option<R>;
     fn with_recovery_paths<R>(&mut self, read: impl FnOnce(RecoveryPaths<'_, T, P>) -> R) -> R;
-    fn with_migration<R>(&mut self, run: impl FnOnce(&mut ConnectionMigrationOf<T>) -> R) -> R;
+    fn with_migration<R>(
+        &mut self,
+        run: impl FnOnce(&mut ConnectionMigrationOf<T>, &LentClock<T::Clock>) -> R,
+    ) -> R;
     /// The current logical path's link keys in child storage order.
     fn link_keys(&mut self) -> Vec<LinkIdOf<T>>;
     fn with_member<R>(
@@ -115,7 +122,7 @@ where
     };
     if moves
         && on_active
-        && phases.with_migration(|migration| {
+        && phases.with_migration(|migration, _| {
             migration.failed_active().is_none() && migration.take_may_await()
         })
     {
@@ -150,7 +157,7 @@ where
     let switched_id = !zero && active.is_none_or(|index| paths[index].used != paths[arrival].used);
     let here = paths[arrival].state();
     let there = active.map(|index| paths[index].state());
-    let (step, effects) = phases.with_migration(|migration| {
+    let (step, effects) = phases.with_migration(|migration, clock| {
         let step = migration.on_processed(
             &here,
             paths[arrival].awaits,
@@ -158,6 +165,7 @@ where
             moves,
             switched_id,
             now,
+            |at, by| clock.checked_add(at, by),
         );
         if matches!(step, MigrationStep::Await(_)) {
             migration.switch_awaits();
@@ -255,7 +263,7 @@ where
                 until = path
                     .validation
                     .abandon_at()
-                    .and_then(|at| at.checked_add(effects.granularity));
+                    .and_then(|at| path.clock.checked_add(at, effects.granularity));
             }
             if effects.challenge {
                 let _ = path.validation.challenge_due();

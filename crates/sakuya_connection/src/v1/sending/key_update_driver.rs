@@ -2,7 +2,9 @@
 
 use core::time::Duration;
 
-use nitori_driver::need::{BranchSource, Fire, Members, Mut, Pos, Ref, Sequential, Under};
+use nitori_driver::need::{
+    BranchSource, Clock, Fire, LentClock, Members, Mut, Pos, Ref, Sequential, Under,
+};
 use nitori_hetero::{List, list_pat};
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind,
@@ -12,7 +14,7 @@ use sakuya_recovery_v1::{
 };
 
 use crate::{
-    clock::InstantOf,
+    clock::{ConnectionChoices, InstantOf},
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     share::LogicalPathKeys,
     v1::{
@@ -64,6 +66,7 @@ where
     pub fn prepare(
         self,
         now: InstantOf<T>,
+        clock: &LentClock<T::Clock>,
         estimates: impl Iterator<Item = RttEstimate>,
     ) -> Result<Option<UpdatedSendKey>, AeadLimitReachedError> {
         let Self {
@@ -76,17 +79,26 @@ where
             peer,
         } = self;
         let next = journals.0.application_data.next_packet_number();
-        let changed = prepare_send_generation(keys, usage, *confirmed, phases, next, now, || {
-            let granularity = thresholds.0.granularity();
-            let fallback = probe_timeout(
-                &RttEstimate::initial(INITIAL_RTT),
-                granularity,
-                PacketNumberSpaceKind::ApplicationData,
-                peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY),
-                0,
-            );
-            longest_pto(estimates, granularity, peer.max_ack_delay, fallback)
-        })?;
+        let changed = prepare_send_generation(
+            keys,
+            usage,
+            *confirmed,
+            phases,
+            next,
+            now,
+            |at, by| clock.checked_add(at, by),
+            || {
+                let granularity = thresholds.0.granularity();
+                let fallback = probe_timeout(
+                    &RttEstimate::initial(INITIAL_RTT),
+                    granularity,
+                    PacketNumberSpaceKind::ApplicationData,
+                    peer.max_ack_delay.unwrap_or(DEFAULT_MAX_ACK_DELAY),
+                    0,
+                );
+                longest_pto(estimates, granularity, peer.max_ack_delay, fallback)
+            },
+        )?;
         Ok(changed.map(|generation| UpdatedSendKey {
             generation,
             peer_delay: peer.max_ack_delay,
@@ -104,6 +116,7 @@ type PrepareSendingKey<T, P> = List![
         Ref<RecoveryThresholds>,
         Ref<RecoveryPeerLimits>,
         Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+        Clock<<T as ConnectionChoices>::Clock>,
     ],
     Fire<OneRttGenerationChanged>,
 ];
@@ -120,7 +133,7 @@ where
 {
     let (prepared, steps) = steps.next(
         |list_pat![
-            keys, usage, phases, journals, confirmed, thresholds, peer, rtts
+            keys, usage, phases, journals, confirmed, thresholds, peer, rtts, clock
         ]| {
             SendKeyUpdateFields::<T, P> {
                 keys,
@@ -133,6 +146,7 @@ where
             }
             .prepare(
                 now,
+                clock,
                 rtts.iter()
                     .map(|(_, rtt)| close_rtt_estimate::<InstantOf<T>, _>(rtt)),
             )

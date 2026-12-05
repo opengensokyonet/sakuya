@@ -42,7 +42,7 @@ use super::{
     PeerMovedContext, SettlingContext, SwitchRecovery, SwitchTiming,
 };
 use crate::{
-    clock::{CheckedAdd, ConnectionChoices, InstantOf, LinkIdOf},
+    clock::{ConnectionChoices, InstantOf, LinkIdOf},
     component_event::Happened,
     role::LinkPathRole,
     v1::{
@@ -194,7 +194,8 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
     /// moves nothing. A link path at another local end than the active
     /// one's waits for its validation, with a new recovery layer, without
     /// asking the policy (RFC 9000 §9.6.2).
-    pub fn on_processed<I: Copy + CheckedAdd>(
+    #[allow(clippy::too_many_arguments)]
+    pub fn on_processed<I: Copy>(
         &mut self,
         arrival: &LinkPathState<'_, Lo, P, I>,
         awaits: bool,
@@ -202,6 +203,7 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
         moves: bool,
         peer_switched_local_id: bool,
         now: I,
+        checked_add: impl Fn(I, Duration) -> Option<I>,
     ) -> MigrationStep<Lo, P, I>
     where
         M: MigrationPolicy<Lo, P, I>,
@@ -252,20 +254,21 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
             // with no active link path, nothing else is there to send on
             SwitchRecovery::New
         };
-        MigrationStep::Switch(self.switch(arrival, active, recovery, None, now))
+        MigrationStep::Switch(self.switch(arrival, active, recovery, None, now, checked_add))
     }
 
     /// The link path `validated` was validated; `awaiting` is the switch to
     /// it that waited for this, if one did, and `initial_rtt` the time from
     /// its PATH_CHALLENGE to the response, when the response came back over
     /// it. `active` is the active link path, unless `validated` is.
-    pub fn on_validated<I: Copy + CheckedAdd>(
+    pub fn on_validated<I: Copy>(
         &mut self,
         validated: &LinkPathState<'_, Lo, P, I>,
         awaiting: Option<SwitchRecovery<Lo, P>>,
         active: Option<&LinkPathState<'_, Lo, P, I>>,
         initial_rtt: Option<Duration>,
         now: I,
+        checked_add: impl Fn(I, Duration) -> Option<I>,
     ) -> MigrationStep<Lo, P, I>
     where
         M: MigrationPolicy<Lo, P, I>,
@@ -282,17 +285,18 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
             validation: AddressValidation::Validated,
             ..*validated
         };
-        MigrationStep::Switch(self.switch(&state, active, recovery, initial_rtt, now))
+        MigrationStep::Switch(self.switch(&state, active, recovery, initial_rtt, now, checked_add))
     }
 
     /// The path validation of `failed` gave up. `active` is the active link
     /// path, unless `failed` is; `fallback` is the fallback, when there is
     /// one.
-    pub fn on_validation_failed<I: Copy + CheckedAdd>(
+    pub fn on_validation_failed<I: Copy>(
         &mut self,
         failed: &LinkPathState<'_, Lo, P, I>,
         fallback: Option<&LinkPathState<'_, Lo, P, I>>,
         now: I,
+        checked_add: impl Fn(I, Duration) -> Option<I>,
     ) -> FailedValidation<Lo, P, I>
     where
         M: MigrationPolicy<Lo, P, I>,
@@ -309,7 +313,7 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
             }
             _ => SwitchRecovery::New,
         };
-        let switch = self.switch(fallback, Some(failed), recovery, None, now);
+        let switch = self.switch(fallback, Some(failed), recovery, None, now, checked_add);
         FailedValidation::Revert {
             switch,
             end: failed.link.clone(),
@@ -319,13 +323,14 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
     /// The switch of the active link path from `from` to `to` with
     /// `recovery`, as the [parent module](super) says; the fallback and the
     /// change the layer moved by follow it.
-    fn switch<I: Copy + CheckedAdd>(
+    fn switch<I: Copy>(
         &mut self,
         to: &LinkPathState<'_, Lo, P, I>,
         from: Option<&LinkPathState<'_, Lo, P, I>>,
         recovery: SwitchRecovery<Lo, P>,
         initial_rtt: Option<Duration>,
         now: I,
+        checked_add: impl Fn(I, Duration) -> Option<I>,
     ) -> Switch<Lo, P, I>
     where
         M: MigrationPolicy<Lo, P, I>,
@@ -357,7 +362,7 @@ impl<M, Lo: Clone + PartialEq, P: Clone> ConnectionMigration<M, Lo, P> {
                     let settling = self.policy.settling_for(&SettlingContext { pto });
                     // an end past what the instant type represents is none:
                     // the link path settles until now
-                    LinkPathRole::Settling(now.checked_add(settling).unwrap_or(now))
+                    LinkPathRole::Settling(checked_add(now, settling).unwrap_or(now))
                 }
                 _ => LinkPathRole::Candidate,
             };

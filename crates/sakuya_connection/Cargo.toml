@@ -23,7 +23,6 @@ nitori_crypto.workspace = true
 nitori_io.workspace = true
 nitori_hetero.workspace = true
 kasen_handshake.workspace = true
-sakuya_clock.workspace = true
 nitori_clock.workspace = true
 nitori_driver.workspace = true
 nitori_driver_timer.workspace = true
