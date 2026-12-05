@@ -14,24 +14,24 @@ macro_rules! __v1_part_loans {
         use $family_path as $family;
 
         #[doc(hidden)]
-        pub struct $capability;
+        pub struct $capability<Scope = $q>(::core::marker::PhantomData<fn() -> Scope>);
 
-        #[::nitori_driver::export_needs]
-        impl ::nitori_driver::capability::Capability for $capability {
-            type Needs = ::nitori_driver::need::SequentialNeeds<::nitori_driver::nitori_hetero::List![
-                $(::nitori_driver::need::Cap<$crate::v1::driver_declarations::Contributed<
-                    ::nitori_driver::capability::PartNeeds<$family, $q, $($owner)+>>>),+
+        #[$crate::composition::__private::nitori_driver::export_needs]
+        impl $crate::composition::__private::nitori_driver::capability::Capability for $capability {
+            type Needs = $crate::composition::__private::nitori_driver::need::SequentialNeeds<$crate::composition::__private::nitori_driver::nitori_hetero::List![
+                $($crate::composition::__private::nitori_driver::need::Cap<$crate::v1::driver_declarations::Contributed<
+                    $crate::composition::__private::nitori_driver::capability::PartNeeds<$family, $q, $($owner)+>>>),+
             ]>;
-            type Object<'a, I: ::nitori_driver::need::Pos> = $loan<'a, I>;
+            type Object<'a, I: $crate::composition::__private::nitori_driver::need::Pos> = $loan<'a, I>;
 
-            fn assemble<'a, I: ::nitori_driver::need::Pos>(steps: ::nitori_driver::need::View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
+            fn assemble<'a, I: $crate::composition::__private::nitori_driver::need::Pos>(steps: $crate::composition::__private::nitori_driver::need::View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
                 $loan { steps }
             }
         }
 
         #[doc(hidden)]
-        pub struct $loan<'a, I: ::nitori_driver::need::Pos> {
-            steps: ::nitori_driver::need::View<'a, <$capability as ::nitori_driver::capability::Capability>::Needs, I>,
+        pub struct $loan<'a, I: $crate::composition::__private::nitori_driver::need::Pos> {
+            steps: $crate::composition::__private::nitori_driver::need::View<'a, <$capability as $crate::composition::__private::nitori_driver::capability::Capability>::Needs, I>,
         }
 
         $crate::__v1_part_loans! {
@@ -39,21 +39,21 @@ macro_rules! __v1_part_loans {
         }
     };
     (@dispatch $loan:ident, $q:ident; [$family:ident]; [$($first:tt)+]) => {
-        impl<I: ::nitori_driver::need::Pos> $loan<'_, I> {
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $loan<'_, I> {
             /// Give a frame or summary to its contributing part.
             pub fn dispatch<A, Arg, R>(
                 &mut self,
-                item: ::nitori_driver::nitori_hetero::sum::Sum1<A>,
+                item: $crate::composition::__private::nitori_driver::nitori_hetero::sum::Sum1<A>,
                 arg: Arg,
             ) -> R
             where
-                ::nitori_driver::capability::ContributionOf<$($first)+, $family, $q>:
-                    ::nitori_driver::capability::DispatchRun<$family, A, Arg, R>,
+                $crate::composition::__private::nitori_driver::capability::ContributionOf<$($first)+, $family, $q>:
+                    $crate::composition::__private::nitori_driver::capability::DispatchRun<$family, A, Arg, R>,
             {
                 self.steps.reborrow().next(|view| {
                     view.dispatch::<
                         $family,
-                        ::nitori_driver::capability::ContributionOf<$($first)+, $family, $q>,
+                        $crate::composition::__private::nitori_driver::capability::ContributionOf<$($first)+, $family, $q>,
                         _, _, _,
                     >(item.extract(), arg)
                 }).0
@@ -77,47 +77,47 @@ macro_rules! __v1_part_loans {
     (@sum_dispatch $loan:ident, $q:ident; [$family:ident]; $sum:ident;
         $($item:ident $variant:ident [$($skip:tt)*] [$($owner:tt)+]),+
     ) => {
-        impl<I: ::nitori_driver::need::Pos> $loan<'_, I> {
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $loan<'_, I> {
             /// Give a frame or summary to its contributing part.
             #[doc(hidden)]
             pub fn dispatch<$($item,)+ Arg, R>(
                 &mut self,
-                item: ::nitori_driver::nitori_hetero::sum::$sum<$($item),+>,
+                item: $crate::composition::__private::nitori_driver::nitori_hetero::sum::$sum<$($item),+>,
                 arg: Arg,
             ) -> R
             where
-                $(::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>:
-                    ::nitori_driver::capability::DispatchRun<$family, $item, Arg, R>,)+
+                $($crate::composition::__private::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>:
+                    $crate::composition::__private::nitori_driver::capability::DispatchRun<$family, $item, Arg, R>,)+
             {
                 let steps = self.steps.reborrow();
                 match item {
-                    $(::nitori_driver::nitori_hetero::sum::$sum::$variant(item) => {
+                    $($crate::composition::__private::nitori_driver::nitori_hetero::sum::$sum::$variant(item) => {
                         steps$($skip)*.next(|view| {
                             view.dispatch::<
                                 $family,
-                                ::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>,
+                                $crate::composition::__private::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>,
                                 _, _, _,
                             >(item, arg)
                         }).0
                     },)+
-                    ::nitori_driver::nitori_hetero::sum::$sum::Next(never) => match never {},
+                    $crate::composition::__private::nitori_driver::nitori_hetero::sum::$sum::Next(never) => match never {},
                 }
             }
         }
     };
     (@each $loan:ident, $q:ident; [$family:ident]; $([$($owner:tt)+]),+) => {
-        impl<I: ::nitori_driver::need::Pos> $loan<'_, I> {
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $loan<'_, I> {
             /// Visit the contributing parts in order.
             pub fn each<Arg>(&mut self, arg: &mut Arg)
             where
-                $(::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>:
-                    ::nitori_driver::capability::EachRun<$family, Arg>,)+
+                $($crate::composition::__private::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>:
+                    $crate::composition::__private::nitori_driver::capability::EachRun<$family, Arg>,)+
             {
                 let steps = self.steps.reborrow();
                 $(
                     let (_, steps) = steps.next(|view| view.each::<
                         $family,
-                        ::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>,
+                        $crate::composition::__private::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>,
                         _,
                     >(arg));
                 )+

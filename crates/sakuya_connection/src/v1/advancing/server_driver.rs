@@ -325,10 +325,10 @@ macro_rules! __v1_server_handshake {
         $(op [$op:ty];)?
     ) => {
         #[doc(hidden)]
-        pub struct DeclaredHandshakeBatch;
+        pub struct DeclaredHandshakeBatch<Scope = $q>(::core::marker::PhantomData<fn() -> Scope>);
 
-        #[::nitori_driver::export_needs]
-        impl ::nitori_driver::capability::Capability for DeclaredHandshakeBatch {
+        #[$crate::composition::__private::nitori_driver::export_needs]
+        impl $crate::composition::__private::nitori_driver::capability::Capability for DeclaredHandshakeBatch {
             type Needs = Cap<HandshakeBatch<
                 $choices,
                 $parts,
@@ -339,11 +339,11 @@ macro_rules! __v1_server_handshake {
                 $writers,
                 $resumers,
             >>;
-            type Object<'a, I: ::nitori_driver::need::Pos> =
-                ::nitori_driver::need::View<'a, Self::Needs, I>;
+            type Object<'a, I: $crate::composition::__private::nitori_driver::need::Pos> =
+                $crate::composition::__private::nitori_driver::need::View<'a, Self::Needs, I>;
 
-            fn assemble<'a, I: ::nitori_driver::need::Pos>(
-                view: ::nitori_driver::need::View<'a, Self::Needs, I>,
+            fn assemble<'a, I: $crate::composition::__private::nitori_driver::need::Pos>(
+                view: $crate::composition::__private::nitori_driver::need::View<'a, Self::Needs, I>,
             ) -> Self::Object<'a, I> {
                 view
             }
@@ -352,10 +352,10 @@ macro_rules! __v1_server_handshake {
         #[doc(hidden)]
         pub struct $name;
 
-        #[::nitori_driver::export_needs]
-        impl ::nitori_driver::call::CallKind<$q, kind::Connection<$choices, $parts>> for $name {
+        #[$crate::composition::__private::nitori_driver::export_needs]
+        impl $crate::composition::__private::nitori_driver::call::CallKind<$q, kind::Connection<$choices, $parts>> for $name {
             type Needs = Cap<DeclaredHandshakeBatch>;
-            type Plan = ::nitori_driver::call::Declared<Self>;
+            type Plan = $crate::composition::__private::nitori_driver::call::Declared<Self>;
             type Op = $crate::__v1_server_handshake!(
                 @operation [$choices, $parts, $($issuer)+] $([$op])?
             );

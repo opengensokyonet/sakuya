@@ -325,30 +325,31 @@ where
 /// path supplied after `from`.
 #[doc(hidden)]
 #[macro_export]
+#[allow_internal_unstable(impl_trait_in_assoc_type)]
 macro_rules! __v1_gather_driver_contents {
     (for [$q:ident, $protocol:ident]; family [$family:ident from $family_path:path]; parts [$([$($owner:tt)+]),+ $(,)?];) => {
         use $family_path as $family;
 
         #[doc(hidden)]
-        pub struct GatherAllDriverContents;
+        pub struct GatherAllDriverContents<Scope = $q>(::core::marker::PhantomData<fn() -> Scope>);
 
-        #[::nitori_driver::export_needs]
-        impl ::nitori_driver::capability::Capability for GatherAllDriverContents {
-            type Needs = ::nitori_driver::need::SequentialNeeds<::nitori_driver::nitori_hetero::List![
-                $(::nitori_driver::need::Cap<$crate::v1::driver_declarations::Contributed<
-                    ::nitori_driver::capability::PartNeeds<$family, $q, $($owner)+>,
+        #[$crate::composition::__private::nitori_driver::export_needs]
+        impl $crate::composition::__private::nitori_driver::capability::Capability for GatherAllDriverContents {
+            type Needs = $crate::composition::__private::nitori_driver::need::SequentialNeeds<$crate::composition::__private::nitori_driver::nitori_hetero::List![
+                $($crate::composition::__private::nitori_driver::need::Cap<$crate::v1::driver_declarations::Contributed<
+                    $crate::composition::__private::nitori_driver::capability::PartNeeds<$family, $q, $($owner)+>,
                 >>),+
             ]>;
-            type Object<'a, I: ::nitori_driver::need::Pos> = impl FnOnce(
+            type Object<'a, I: $crate::composition::__private::nitori_driver::need::Pos> = impl FnOnce(
                 &mut $crate::send_strategy::DriverContent<<$protocol as $crate::send_strategy::SendIntentsOf>::SendIntents>,
             );
 
-            fn assemble<'a, I: ::nitori_driver::need::Pos>(steps: ::nitori_driver::need::View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
+            fn assemble<'a, I: $crate::composition::__private::nitori_driver::need::Pos>(steps: $crate::composition::__private::nitori_driver::need::View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
                 move |content| {
                     $(
                         let (_, steps) = steps.next(|part| part.each::<
                             $family,
-                            ::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>,
+                            $crate::composition::__private::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>,
                             _,
                         >(content));
                     )+
@@ -360,8 +361,8 @@ macro_rules! __v1_gather_driver_contents {
         impl $crate::v1::send::pending_driver::GatherDriverContents<
             <$protocol as $crate::send_strategy::SendIntentsOf>::SendIntents, $q,
         > for GatherAllDriverContents {
-            fn gather<I: ::nitori_driver::need::Pos>(
-                loan: <Self as ::nitori_driver::capability::Capability>::Object<'_, I>,
+            fn gather<I: $crate::composition::__private::nitori_driver::need::Pos>(
+                loan: <Self as $crate::composition::__private::nitori_driver::capability::Capability>::Object<'_, I>,
                 content: &mut $crate::send_strategy::DriverContent<<$protocol as $crate::send_strategy::SendIntentsOf>::SendIntents>,
             ) {
                 loan(content);
@@ -369,7 +370,7 @@ macro_rules! __v1_gather_driver_contents {
         }
 
         const _: fn() = $crate::v1::send::pending_driver::check_driver_content_parts::<
-            $q, ::nitori_driver::nitori_hetero::List![$($($owner)+),+],
+            $q, $crate::composition::__private::nitori_driver::nitori_hetero::List![$($($owner)+),+],
         >;
     };
 }

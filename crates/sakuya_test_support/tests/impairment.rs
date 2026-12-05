@@ -19,8 +19,7 @@
 //! that read them give a directory under Cargo's directory for the tests'
 //! temporary files, the others none, which records nothing.
 
-#![feature(impl_trait_in_assoc_type)]
-#![recursion_limit = "1024"]
+#![recursion_limit = "512"]
 
 use core::{
     fmt,
@@ -155,7 +154,7 @@ fn client_address() -> SocketAddr {
 // ==== the composition ====
 
 /// The endpoints of the test: the network in memory, on tokio's clock.
-pub struct InMemory;
+struct InMemory;
 
 type Link = MemoryLink<TokioClock>;
 
@@ -177,7 +176,7 @@ impl EndpointChoices for InMemory {
 /// Connection IDs of eight bytes from a counter shared by the endpoint,
 /// with tokens from the same count.
 #[derive(Clone)]
-pub struct CountingConnectionIds(Arc<AtomicU64>);
+struct CountingConnectionIds(Arc<AtomicU64>);
 
 impl ConnectionIdGenerator for CountingConnectionIds {
     type Config = Self;
@@ -201,7 +200,7 @@ impl ConnectionIdGenerator for CountingConnectionIds {
 
 /// The application's error type for closing.
 #[derive(Debug, PartialEq, Eq)]
-pub struct AppClose(u32);
+struct AppClose(u32);
 impl fmt::Display for AppClose {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "the application closed with {}", self.0)
@@ -216,7 +215,7 @@ impl v1::close::ApplicationClose for AppClose {
 
 /// What the tests choose of version 1: their application error, qlog for
 /// the connections' events, and the default of everything else.
-pub struct Mine;
+struct Mine;
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
@@ -279,7 +278,7 @@ fn h3() -> ProtocolName<Bytes> {
 }
 
 #[derive(Clone)]
-pub struct ServerStarts;
+struct ServerStarts;
 
 impl ServerHandshakeConfig for ServerStarts {
     type Start = ServerEngine;
@@ -326,7 +325,7 @@ impl ServerHandshakeConfig for ServerStarts {
 }
 
 #[derive(Clone)]
-pub struct ClientStarts {
+struct ClientStarts {
     tickets: Arc<TakeOnceTicketMap<SystemClock, TlsSynchronization, RandomState>>,
 }
 

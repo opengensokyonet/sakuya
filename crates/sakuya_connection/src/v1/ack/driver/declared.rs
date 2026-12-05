@@ -8,6 +8,7 @@ macro_rules! __v1_declared_ack {
         $name:ident; own [$($own:tt)+]; tokens [$($tokens:tt)+]; retained [$($retained:tt)+]; delay [$($delay:tt)+];
     ) => {
         $crate::__v1_receive_branches! { $name, DeclaredAck;
+            @scope [Choices];
             validation => [List![
                 Ref<PathSendJournalsOf<Choices, Protocol>>, Ref<ZeroRttRejection>, Ref<KeyPhaseNumbers>,
                 Mut<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,

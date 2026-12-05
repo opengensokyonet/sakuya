@@ -26,8 +26,7 @@
 //! CRYPTO data; later datagrams are forwarded as they are.
 
 #![cfg(target_os = "linux")]
-#![feature(impl_trait_in_assoc_type)]
-#![recursion_limit = "1024"]
+#![recursion_limit = "512"]
 
 use core::{
     fmt,
@@ -158,7 +157,7 @@ const BATCH: usize = 8;
 // ---- the endpoints' choices ----
 
 /// The endpoints of the tests: UDP on tokio.
-pub struct Udp;
+struct Udp;
 
 type Links = Sum![UdpLink<TokioClock>];
 type UdpSynchronization =
@@ -180,7 +179,7 @@ impl EndpointChoices for Udp {
 /// counter the endpoint shares, or, for a connection given them, from a
 /// list prepared beforehand.
 #[derive(Clone)]
-pub enum Ids {
+enum Ids {
     /// From the counter.
     Counting(Arc<AtomicU64>),
     /// From the list; how many it gave is counted in the cell.
@@ -222,7 +221,7 @@ fn counted(n: u64) -> ConnectionId {
 
 /// The application's error type for closing.
 #[derive(Debug, PartialEq, Eq)]
-pub struct AppClose(u32);
+struct AppClose(u32);
 impl fmt::Display for AppClose {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "the application closed with {}", self.0)
@@ -237,7 +236,7 @@ impl v1::close::ApplicationClose for AppClose {
 
 /// What the tests choose of version 1: their application error, and the
 /// default of everything else.
-pub struct Mine;
+struct Mine;
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
@@ -331,7 +330,7 @@ fn h3() -> ProtocolName<Bytes> {
 /// Makes each server connection's engine for `name`, with a certificate
 /// of `key(seed)` for that name alone.
 #[derive(Clone)]
-pub struct ServerStarts {
+struct ServerStarts {
     name: &'static str,
     seed: u8,
 }
@@ -382,7 +381,7 @@ impl ServerHandshakeConfig for ServerStarts {
 
 /// Makes each client connection's engine, which trusts `root(1)`.
 #[derive(Clone)]
-pub struct ClientStarts {
+struct ClientStarts {
     tickets: Arc<TakeOnceTicketMap<SystemClock, TlsSynchronization, RandomState>>,
 }
 

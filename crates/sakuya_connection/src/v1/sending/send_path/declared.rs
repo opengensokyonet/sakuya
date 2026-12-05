@@ -52,7 +52,7 @@ macro_rules! __v1_link_sender {
         retained [$($retained:tt)+];
         plan $plan:tt;
     ) => {
-        use ::nitori_driver::{
+        use $crate::composition::__private::nitori_driver::{
             capability::Capability as SendCapability,
             call::BindLoan as SendBindLoan,
         };
@@ -85,7 +85,7 @@ macro_rules! __v1_link_sender {
                 Ref<InitialDestinationConnectionIds>, Ref<LinkPathRole<InstantOf<$($t)+>>>,
                 Clock<<$($t)+ as ConnectionChoices>::Clock>,
             ]];
-            close: [::nitori_driver::need::Cap<CloseConnection<$($t)+, $($p)+>>];
+            close: [$crate::composition::__private::nitori_driver::need::Cap<CloseConnection<$($t)+, $($p)+>>];
             seal_facts: [List![
                 Under<KeyPhaseNumbers, List![Ref<ClosePacket>, Ref<LinkPathRole<InstantOf<$($t)+>>>]>,
                 Under<HandshakeConfirmation, List![
@@ -152,7 +152,7 @@ macro_rules! __v1_link_sender {
                 OwnKey<LinkIdOf<$($t)+>>,
                 Mut<DriverLinkPathPlannerOf<$($t)+, $($p)+>>,
                 Mut<SendStrategyCore<SendStrategyOf<$($t)+, $($p)+>>>,
-                ::nitori_driver::capability::PartNeeds<FrameWriters, $q, $($owner)+>,
+                $crate::composition::__private::nitori_driver::capability::PartNeeds<FrameWriters, $q, $($owner)+>,
                 // The v1 loan already holds the publisher shared by both writers.
                 List![$(Under<HandshakeConfirmation, Mut<$queues>>)?],
                 Ref<ClosePacket>, Ref<PacketNumbers>,
@@ -201,7 +201,7 @@ macro_rules! __v1_link_sender {
                 Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
                 Under<LinkPathRole<InstantOf<$($t)+>>, Ref<RecoveryRtt<RttOf<$($t)+, $($p)+>>>>,
                 Mut<PathSendJournalsOf<$($t)+, $($p)+>>,
-                ::nitori_driver::need::Cap<
+                $crate::composition::__private::nitori_driver::need::Cap<
                     ReturnLostFramesInPlace<$($t)+, $($p)+, $q, $($own)+, $($tokens)+, $($retained)+>,
                 >,
             ]];
@@ -239,7 +239,7 @@ macro_rules! __v1_link_sender {
         $($phase:ident: [$($needs:tt)+];)+
     ) => {
         #[doc(hidden)]
-        pub struct SendPathCapability;
+        pub struct SendPathCapability<Scope = $q>(::core::marker::PhantomData<fn() -> Scope>);
 
         #[doc(hidden)]
         #[allow(
@@ -250,8 +250,8 @@ macro_rules! __v1_link_sender {
             View<'t, <SendPathCapability as SendCapability>::Needs, I>,
         );
 
-        #[::nitori_driver::export_needs]
-        impl ::nitori_driver::capability::Capability for SendPathCapability {
+        #[$crate::composition::__private::nitori_driver::export_needs]
+        impl $crate::composition::__private::nitori_driver::capability::Capability for SendPathCapability {
             type Needs = SequentialNeeds<List![$($($needs)+),+]>;
             type Object<'t, I: Pos> = DeclaredSendPathLoan<'t, I>;
 
@@ -264,7 +264,7 @@ macro_rules! __v1_link_sender {
             @sender_type [$($t)+], [$($p)+]; [$($plan)?]
         };
         type SendLoanPosition = <<DeclaredSender as SendBindLoan<
-            $q, kind::LinkPath<$($t)+, $($p)+>, ::nitori_driver::need::Cap<SendPathCapability>,
+            $q, kind::LinkPath<$($t)+, $($p)+>, $crate::composition::__private::nitori_driver::need::Cap<SendPathCapability>,
         >>::Position as Pos>::Inner;
 
         impl DeclaredSendPathLoan<'_, SendLoanPosition> {

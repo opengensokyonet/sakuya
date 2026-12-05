@@ -66,7 +66,9 @@ macro_rules! __v1_prepare_handover {
                 return None;
             }
             let (link, steps) = steps.next(
-                |::nitori_driver::nitori_hetero::list_pat![role, over, entries]| {
+                |$crate::composition::__private::nitori_driver::nitori_hetero::list_pat![
+                    role, over, entries
+                ]| {
                     if matches!(role, $crate::role::LinkPathRole::Draining(_)) {
                         return None;
                     }
@@ -83,7 +85,7 @@ macro_rules! __v1_prepare_handover {
                     $choices,
                     $parts,
                     $sent,
-                    ::nitori_driver::need::EmptyPos,
+                    $crate::composition::__private::nitori_driver::need::EmptyPos,
                 >(keys, batch)
             });
             let mut discarded = discarded.peekable();
@@ -97,7 +99,7 @@ macro_rules! __v1_prepare_handover {
             phases.give_up(
                 discarded,
                 now,
-                ::sakuya_link::Link::max_datagram_size(&link).ok(),
+                $crate::composition::__private::sakuya_link::Link::max_datagram_size(&link).ok(),
             );
         }
         (!batch.is_empty()).then_some(link)
@@ -128,7 +130,8 @@ macro_rules! __v1_settle_handover {
             }
         });
         if let Some(now) = now {
-            let ceiling = ::sakuya_link::Link::max_datagram_size($link).ok();
+            let ceiling =
+                $crate::composition::__private::sakuya_link::Link::max_datagram_size($link).ok();
             match $accepted {
                 Some(receipt) => phases.accept_datagrams(batch, receipt, now, ceiling),
                 None => {

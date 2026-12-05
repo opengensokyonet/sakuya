@@ -189,8 +189,10 @@ macro_rules! __v1_poll_plan_and_fill {
         let room = $room;
         let mut writer = fields.writer;
         let planned = {
-            let ::nitori_driver::nitori_hetero::list_pat![journals, acks, _, _, _] = &writer.ack;
-            let contents = ::nitori_driver::nitori_hetero::list![
+            let $crate::composition::__private::nitori_driver::nitori_hetero::list_pat![
+                journals, acks, _, _, _
+            ] = &writer.ack;
+            let contents = $crate::composition::__private::nitori_driver::nitori_hetero::list![
                 &**acks,
                 &**journals,
                 &*writer.crypto,

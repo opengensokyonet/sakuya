@@ -143,12 +143,13 @@ macro_rules! __native_composition {
             )]
             mod composition {
                 use super::*;
-                use ::nitori_driver::{
+                use $crate::composition::__private::nitori_driver::{
                     capability::Capability,
                     need::{EmptyPos, Members as _},
                     nitori_hetero::list_pat,
                     structure::KeyAddress,
                 };
+                use $crate::composition::__private::nitori_driver;
                 use $crate::v1::driver_declarations::*;
                 $($($bdecl)*)*
                 $($($adecl)*)*
@@ -157,9 +158,12 @@ macro_rules! __native_composition {
                 pub type Choices = $t;
                 /// The connection's protocol parts.
                 pub type Protocol =
-                    ::nitori_driver::nitori_hetero::List![$($($bpath)+,)* $($v1)+ $(, $($apath)+)*];
-                /// The composition.
-                pub struct Q;
+                    $crate::composition::__private::nitori_driver::nitori_hetero::List![$($($bpath)+,)* $($v1)+ $(, $($apath)+)*];
+                /// Gives the generated impls the visibility of their inputs.
+                #[doc(hidden)]
+                pub struct CompositionMarker<T, L>(::core::marker::PhantomData<fn() -> (T, L)>);
+                #[doc(hidden)]
+                pub type Q = CompositionMarker<Choices, Protocol>;
                 type CompositionClock = <Choices as $crate::clock::ConnectionChoices>::Clock;
                 type CompositionLinkKey = $crate::clock::LinkIdOf<Choices>;
 
@@ -178,7 +182,7 @@ macro_rules! __native_composition {
                     path: $crate::share::PathKey<Protocol>,
                     link: <Choices as $crate::clock::ConnectionChoices>::Link,
                 ) -> $crate::connection_driver::ConnectionDriver<Q> {
-                    use ::nitori_driver::nitori_hetero::list::{
+                    use $crate::composition::__private::nitori_driver::nitori_hetero::list::{
                         Append as _, HeadTail, List0, NonEmpty as _,
                     };
                     // The parts' arguments, in protocol order, split into
@@ -247,6 +251,7 @@ macro_rules! __native_composition {
             contributions [];
             extra_parts [];
             scoped {}
+            @host [host]
         }
     };
     (@role client; $($rest:tt)*) => {
@@ -264,6 +269,7 @@ macro_rules! __native_composition {
             contributions [];
             extra_parts [];
             scoped {}
+            @host [host]
         }
     };
     (@role $other:ident; $($rest:tt)*) => {

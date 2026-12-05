@@ -11,6 +11,7 @@ macro_rules! __v1_declared_receive {
         migration [$($migration:tt)+];
     ) => {
         $crate::__v1_receive_branches! { $name, DeclaredReceive;
+            @scope [Choices];
             reset => [Ref<PathResetSignal>];
             reset_roles => [Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<Choices>>>>];
             roles => [Under<PacketNumbers, List![OwnKey<LinkIdOf<Choices>>, Ref<LinkPathRole<InstantOf<Choices>>>]>];
@@ -132,17 +133,17 @@ macro_rules! __v1_declared_receive {
 #[macro_export]
 macro_rules! __v1_declared_receive_retry {
     ([$($feedback:tt)+]) => {
-        impl<I: ::nitori_driver::need::Pos>
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos>
             $crate::v1::input::driver::ReceiveRetryPhases<Choices, Protocol>
             for DeclaredReceive<'_, I>
         {
             fn validate_unprotected<R>(
                 &mut self,
                 read: impl FnOnce(
-                    ::nitori_driver::need::View<
+                    $crate::composition::__private::nitori_driver::need::View<
                         '_,
                         $crate::v1::input::driver::ValidateUnprotected<Choices>,
-                        ::nitori_driver::need::EmptyPos,
+                        $crate::composition::__private::nitori_driver::need::EmptyPos,
                     >,
                 ) -> R,
             ) -> R {
@@ -164,7 +165,7 @@ macro_rules! __v1_declared_receive_retry {
                         $crate::v1::input::driver::take_retry_records::<
                             Choices,
                             Protocol,
-                            ::nitori_driver::need::EmptyPos,
+                            $crate::composition::__private::nitori_driver::need::EmptyPos,
                         >(fields, over, space)
                     });
                     for record in records {
@@ -203,7 +204,7 @@ macro_rules! __v1_declared_receive_retry {
                 self.retry_install(|fields| {
                     $crate::v1::input::driver::install_retry::<
                         Choices,
-                        ::nitori_driver::need::EmptyPos,
+                        $crate::composition::__private::nitori_driver::need::EmptyPos,
                     >(fields, source)
                 });
             }
@@ -299,7 +300,7 @@ macro_rules! __v1_declared_receive_path {
                 destination: ::sakuya_wire_v1::connection_id::ConnectionId,
                 at: InstantOf<Choices>,
             ) -> bool {
-                use ::nitori_driver::need::Members as _;
+                use $crate::composition::__private::nitori_driver::need::Members as _;
                 use $crate::v1::migration::rules::native::{AdmitLinkPath, MigrationPath, RequestLinkPath, request_link_path};
                 self.admission(|list_pat![path, ids, parameters, migration, root_requests, path_requests, links, entries]| {
                     let paths = links.iter().map(|(_, list_pat![link, role, migration, used])| MigrationPath {

@@ -5,7 +5,7 @@
 macro_rules! __v1_declared_send_closing {
     ([$($t:tt)+], [$($p:tt)+]) => {
         const _: () = {
-            use ::nitori_driver::{need::EmptyPos, nitori_hetero::list_pat};
+            use $crate::composition::__private::nitori_driver::{need::EmptyPos, nitori_hetero::list_pat};
             use $crate::v1::close_packet::seal_driver::{
                 CloseSealFacts, CloseSealState, CloseSealStore, SealClosePhases,
             };

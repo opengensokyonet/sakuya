@@ -6,34 +6,43 @@
 macro_rules! __v1_receive_branches {
     (
         $capability:ident, $loan:ident;
+        $(@scope [$scope:ty];)?
         $($method:ident => [$($needs:tt)+];)+
     ) => {
-        pub struct $capability;
+        $crate::__v1_receive_branches! { @marker $capability; [$($scope)?] }
 
-        #[::nitori_driver::export_needs]
-        impl ::nitori_driver::capability::Capability for $capability {
-            type Needs = ::nitori_driver::need::SequentialNeeds<
-                ::nitori_driver::nitori_hetero::List![$($($needs)+,)+],
+        #[$crate::composition::__private::nitori_driver::export_needs]
+        impl $crate::composition::__private::nitori_driver::capability::Capability for $capability {
+            type Needs = $crate::composition::__private::nitori_driver::need::SequentialNeeds<
+                $crate::composition::__private::nitori_driver::nitori_hetero::List![$($($needs)+,)+],
             >;
-            type Object<'a, I: ::nitori_driver::need::Pos> = $loan<'a, I>;
-            fn assemble<'a, I: ::nitori_driver::need::Pos>(
-                steps: ::nitori_driver::need::View<'a, Self::Needs, I>,
+            type Object<'a, I: $crate::composition::__private::nitori_driver::need::Pos> = $loan<'a, I>;
+            fn assemble<'a, I: $crate::composition::__private::nitori_driver::need::Pos>(
+                steps: $crate::composition::__private::nitori_driver::need::View<'a, Self::Needs, I>,
             ) -> Self::Object<'a, I> {
                 $loan { steps }
             }
         }
 
-        pub struct $loan<'a, I: ::nitori_driver::need::Pos> {
-            steps: ::nitori_driver::need::View<
-                'a, <$capability as ::nitori_driver::capability::Capability>::Needs, I,
+        pub struct $loan<'a, I: $crate::composition::__private::nitori_driver::need::Pos> {
+            steps: $crate::composition::__private::nitori_driver::need::View<
+                'a, <$capability as $crate::composition::__private::nitori_driver::capability::Capability>::Needs, I,
             >,
         }
 
         $crate::__v1_receive_branches! {
-            @access [impl<'a, I: ::nitori_driver::need::Pos> $loan<'a, I>]
-                [<I as ::nitori_driver::need::Pos>::Inner] [];
+            @access [impl<'a, I: $crate::composition::__private::nitori_driver::need::Pos> $loan<'a, I>]
+                [<I as $crate::composition::__private::nitori_driver::need::Pos>::Inner] [];
             $($method => [$($needs)+];)+
         }
+    };
+    (@marker $capability:ident; []) => {
+        #[doc(hidden)]
+        pub struct $capability;
+    };
+    (@marker $capability:ident; [$scope:ty]) => {
+        #[doc(hidden)]
+        pub struct $capability<Scope = $scope>(::core::marker::PhantomData<fn() -> Scope>);
     };
     (
         @access [$($impl:tt)+] [$($position:tt)+] [$($skip:tt)*];
@@ -43,8 +52,8 @@ macro_rules! __v1_receive_branches {
         $($impl)+ {
             fn $method<R>(
                 &mut self,
-                use_fields: impl for<'s> FnOnce(::nitori_driver::need::View<
-                    's, $($needs)+, <$($position)+ as ::nitori_driver::need::Pos>::Head,
+                use_fields: impl for<'s> FnOnce($crate::composition::__private::nitori_driver::need::View<
+                    's, $($needs)+, <$($position)+ as $crate::composition::__private::nitori_driver::need::Pos>::Head,
                 >) -> R,
             ) -> R {
                 self.steps.reborrow() $($skip)* .next(use_fields).0
@@ -52,7 +61,7 @@ macro_rules! __v1_receive_branches {
         }
         $crate::__v1_receive_branches! {
             @access [$($impl)+]
-                [<$($position)+ as ::nitori_driver::need::Pos>::Tail] [$($skip)* .skip()];
+                [<$($position)+ as $crate::composition::__private::nitori_driver::need::Pos>::Tail] [$($skip)* .skip()];
             $($rest)*
         }
     };

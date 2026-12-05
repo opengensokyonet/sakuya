@@ -14,11 +14,11 @@ macro_rules! __v1_declared_send_phases {
     ) => {
         const _: () = {
             use ::core::{num::NonZeroUsize, task::{Context, Poll}};
-            use ::nitori_driver::{capability::{BranchOwner, ContributionOf, DispatchBranch, EachRun, EmptyBranch},
+            use $crate::composition::__private::nitori_driver::{capability::{BranchOwner, ContributionOf, DispatchBranch, EachRun, EmptyBranch},
                 driver::child_key_step, need::EmptyPos,
                 nitori_hetero::{list, list_pat}, structure::KeyAddress,
             };
-            use ::sakuya_link::SendAcceptance;
+            use $crate::composition::__private::sakuya_link::SendAcceptance;
             use ::sakuya_stream_v1::connection::CloseReason;
             use ::sakuya_wire::parts::In;
             use ::sakuya_wire_v1::connection_id::ConnectionId;
@@ -65,10 +65,11 @@ macro_rules! __v1_declared_send_phases {
             type FillFields<'a> = PlannedDatagramFields<'a, SendChoices, SendProtocol, PacketWriter<'a>>;
             type Root = kind::Connection<SendChoices, SendProtocol>;
             type Path = kind::LogicalPath<SendChoices, SendProtocol>;
-            type Timer = ::nitori_driver_timer::Part<$q>;
+            type Timer = $crate::composition::__private::nitori_driver_timer::Part<$q>;
             type Intents = <SendTypes<SendChoices, SendProtocol> as SendStrategyTypes>::SendIntents;
 
-            pub struct Gather;
+            #[doc(hidden)]
+            pub struct Gather<Scope = $q>(::core::marker::PhantomData<fn() -> Scope>);
 
             impl BranchOwner for Gather {
                 type Part = $($owner)+;
@@ -381,11 +382,11 @@ macro_rules! __v1_declared_send_phases {
     ) => {
         fn check_writer_needs<W>()
         where
-            W: ::nitori_driver::capability::Contribute<
+            W: $crate::composition::__private::nitori_driver::capability::Contribute<
                 FrameWriters,
-                Needs = ::nitori_driver::need::Under<
+                Needs = $crate::composition::__private::nitori_driver::need::Under<
                     $crate::v1::confirmation::HandshakeConfirmation,
-                    ::nitori_driver::need::Mut<$queues>,
+                    $crate::composition::__private::nitori_driver::need::Mut<$queues>,
                 >,
             >,
         {}

@@ -11,7 +11,6 @@ connection-driver = [
     "handshake-state",
     "dep:nitori_call",
     "dep:nitori_driver",
-    "dep:nitori_driver_timer",
     "dep:nitori_io",
     "sakuya_connection/test-util",
     "dep:sakuya_datagram_routing_v1",
@@ -31,7 +30,6 @@ handshake-state = [
 [dependencies]
 nitori_call = { workspace = true, optional = true, features = ["std"] }
 nitori_driver = { workspace = true, optional = true }
-nitori_driver_timer = { workspace = true, optional = true }
 nitori_io = { workspace = true, optional = true, features = ["std"] }
 sakuya_connection = { workspace = true, optional = true }
 sakuya_datagram_routing_v1 = { workspace = true, optional = true }
@@ -57,8 +55,6 @@ time.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 nitori_call = { workspace = true, features = ["std"] }
-nitori_driver.workspace = true
-nitori_driver_timer.workspace = true
 nitori_io = { workspace = true, features = ["std"] }
 nitori_sync = { workspace = true, features = ["std"] }
 kasen_handshake = { workspace = true, features = ["std"] }

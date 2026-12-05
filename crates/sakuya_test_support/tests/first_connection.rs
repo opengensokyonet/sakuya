@@ -12,8 +12,7 @@
 //! The server presents an Ed25519 certificate for example.com, issued by a
 //! test root that the client's [`TestRootsVerifier`] trusts.
 
-#![feature(impl_trait_in_assoc_type)]
-#![recursion_limit = "1024"]
+#![recursion_limit = "512"]
 #![cfg(target_os = "linux")]
 
 use core::{
@@ -124,7 +123,7 @@ const DEADLINE: Duration = Duration::from_secs(5);
 // ---- the endpoint's choices ----
 
 /// The endpoints of the test: UDP on tokio.
-pub struct Udp;
+struct Udp;
 
 type UdpSynchronization =
     sakuya_endpoint_v1::synchronization::RefCellEndpointSynchronization<std::hash::RandomState>;
@@ -144,7 +143,7 @@ impl EndpointChoices for Udp {
 /// Connection IDs of eight bytes from a counter shared by the endpoint,
 /// with tokens from the same count.
 #[derive(Clone)]
-pub struct CountingConnectionIds(Arc<AtomicU64>);
+struct CountingConnectionIds(Arc<AtomicU64>);
 
 impl ConnectionIdGenerator for CountingConnectionIds {
     type Config = Self;
@@ -170,7 +169,7 @@ impl ConnectionIdGenerator for CountingConnectionIds {
 
 /// The application's error type for closing.
 #[derive(Debug, PartialEq, Eq)]
-pub struct AppClose(u32);
+struct AppClose(u32);
 impl fmt::Display for AppClose {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "the application closed with {}", self.0)
@@ -185,7 +184,7 @@ impl v1::close::ApplicationClose for AppClose {
 
 /// What the tests choose of version 1: their application error, and the
 /// default of everything else; the endpoint fixes the rest.
-pub struct Mine;
+struct Mine;
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
@@ -253,7 +252,7 @@ fn h3() -> ProtocolName<Bytes> {
 
 /// Makes each server connection's engine afresh.
 #[derive(Clone)]
-pub struct ServerStarts;
+struct ServerStarts;
 
 impl ServerHandshakeConfig for ServerStarts {
     type Start = ServerEngine;
@@ -301,7 +300,7 @@ impl ServerHandshakeConfig for ServerStarts {
 
 /// The labels the client's engines logged a secret under.
 #[derive(Default)]
-pub struct RecordedLabels(Mutex<Vec<KeyLogLabel>>);
+struct RecordedLabels(Mutex<Vec<KeyLogLabel>>);
 
 impl KeyLog for RecordedLabels {
     fn log(&self, label: KeyLogLabel, _: &HelloRandom, _: &[u8]) {
@@ -324,7 +323,7 @@ impl RecordedLabels {
 /// Makes each client connection's engine, which logs to `labels` and
 /// trusts the test root.
 #[derive(Clone)]
-pub struct ClientStarts {
+struct ClientStarts {
     labels: Arc<RecordedLabels>,
     tickets: Arc<TakeOnceTicketMap<SystemClock, TlsSynchronization, RandomState>>,
 }

@@ -6,8 +6,7 @@
 //! Ed25519 root that the client's verifier trusts; both are built here.
 
 #![cfg(target_os = "linux")]
-#![feature(impl_trait_in_assoc_type)]
-#![recursion_limit = "1024"]
+#![recursion_limit = "512"]
 
 use core::{
     fmt,
@@ -134,7 +133,7 @@ const DEADLINE: Duration = Duration::from_secs(5);
 // ---- the endpoint's choices ----
 
 /// The endpoints of the tests: UDP on tokio.
-pub struct Udp;
+struct Udp;
 
 type Links = Sum![UdpLink<TokioClock>];
 type UdpSynchronization = sakuya_sync_std::endpoint::LockingEndpointSynchronization;
@@ -156,7 +155,7 @@ impl EndpointChoices for Udp {
 /// Connection IDs of eight bytes from a counter shared by the endpoint,
 /// with tokens from the same count.
 #[derive(Clone)]
-pub struct CountingConnectionIds(Arc<AtomicU64>);
+struct CountingConnectionIds(Arc<AtomicU64>);
 
 impl ConnectionIdGenerator for CountingConnectionIds {
     type Config = Self;
@@ -182,7 +181,7 @@ impl ConnectionIdGenerator for CountingConnectionIds {
 
 /// The application's error type for closing.
 #[derive(Debug, PartialEq, Eq)]
-pub struct AppClose(u32);
+struct AppClose(u32);
 impl fmt::Display for AppClose {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "the application closed with {}", self.0)
@@ -197,7 +196,7 @@ impl v1::close::ApplicationClose for AppClose {
 
 /// What the tests choose of version 1: their application error, and the
 /// default of everything else; the endpoint fixes the rest.
-pub struct Mine;
+struct Mine;
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Mine {
     type ApplicationError = AppClose;
@@ -229,7 +228,7 @@ type Client = ConnectingClient<Mine, Parts, ClientStarts, ClientTokens, Continue
 /// What the client's connections choose where they send NEW_CONNECTION_ID
 /// in 0-RTT: as [`Mine`], with a local connection ID strategy that issues
 /// as soon as it is told a limit ([`EagerConnectionIds`]).
-pub struct Eager;
+struct Eager;
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T> for Eager {
     type ApplicationError = AppClose;
@@ -284,7 +283,7 @@ fn disclose(what: Disclosed) {
 /// (§12.5, §7.4.1); sakuya's own waits for the confirmation. It notes what
 /// it does ([`take_disclosed`]).
 #[derive(Debug)]
-pub struct EagerConnectionIds<R, I>(SequenceMapLocalConnectionIdStrategy<R, I>);
+struct EagerConnectionIds<R, I>(SequenceMapLocalConnectionIdStrategy<R, I>);
 
 impl<Id, R, I> LocalConnectionIdStrategy<Id, I, R> for EagerConnectionIds<R, I>
 where
@@ -454,7 +453,7 @@ type ServerTickets = ZeroRttOnceTicketTable<
 /// Makes each server connection's engine afresh, on one table of tickets
 /// that the engines share (a clone of the table shares it).
 #[derive(Clone)]
-pub struct ServerStarts {
+struct ServerStarts {
     tickets: ServerTickets,
 }
 
@@ -509,7 +508,7 @@ impl ServerHandshakeConfig for ServerStarts {
 
 /// The labels the client's engines logged a secret under.
 #[derive(Default)]
-pub struct RecordedLabels(Mutex<Vec<KeyLogLabel>>);
+struct RecordedLabels(Mutex<Vec<KeyLogLabel>>);
 
 impl KeyLog for RecordedLabels {
     fn log(&self, label: KeyLogLabel, _: &HelloRandom, _: &[u8]) {
@@ -531,7 +530,7 @@ impl RecordedLabels {
 
 /// Makes each client connection's engine, which logs to `labels`.
 #[derive(Clone)]
-pub struct ClientStarts {
+struct ClientStarts {
     labels: Arc<RecordedLabels>,
     tickets: Arc<WatchedTickets>,
 }
@@ -551,7 +550,7 @@ impl ClientStarts {
 
 /// The client's tickets, counting the ones stored: a connection that is to
 /// be resumed waits for a ticket before it closes.
-pub struct WatchedTickets {
+struct WatchedTickets {
     tickets: TakeOnceTicketMap<SystemClock, TlsSynchronization, RandomState>,
     stored: tokio::sync::watch::Sender<usize>,
 }

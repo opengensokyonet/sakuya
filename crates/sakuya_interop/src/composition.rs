@@ -109,7 +109,7 @@ use crate::{hq, key_log::KeyLogFile, verify::LeafKeyVerifier};
 // ---- the endpoint's choices ----
 
 /// The endpoints of the programs: UDP on tokio.
-pub struct Udp;
+pub(crate) struct Udp;
 
 type UdpSynchronization = sakuya_sync_std::endpoint::LockingEndpointSynchronization;
 
@@ -132,7 +132,7 @@ const CID_LENGTH: u8 = 8;
 
 /// Connection IDs and stateless reset tokens drawn at random.
 #[derive(Clone)]
-pub struct RandomConnectionIds;
+pub(crate) struct RandomConnectionIds;
 
 impl ConnectionIdGenerator for RandomConnectionIds {
     type Config = Self;
@@ -162,7 +162,7 @@ impl ConnectionIdGenerator for RandomConnectionIds {
 /// The application's reason for closing a connection: an application error
 /// code.
 #[derive(Debug, PartialEq, Eq)]
-pub struct HqClose(pub(crate) u32);
+pub(crate) struct HqClose(pub(crate) u32);
 
 impl fmt::Display for HqClose {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -182,7 +182,7 @@ impl v1::close::ApplicationClose for HqClose {
 /// for the connections' events, written where `QLOGDIR` says, and the
 /// default of everything else. The endpoint fixes the rest
 /// ([`ServerChoices`], [`ClientChoices`]).
-pub struct InteropChoices;
+pub(crate) struct InteropChoices;
 
 impl<T: v1::state_choices::StateMakerChoices> v1::common_choices::CommonHostChoices<T>
     for InteropChoices
@@ -261,7 +261,7 @@ impl<Peer> StatelessRetryPolicy<Peer> for RetryPolicy {
 
 /// The key log of the programs: the file `SSLKEYLOGFILE` names, or none.
 #[derive(Clone, Debug, Default)]
-pub struct OptionalKeyLog(Option<Arc<KeyLogFile>>);
+pub(crate) struct OptionalKeyLog(Option<Arc<KeyLogFile>>);
 
 impl OptionalKeyLog {
     /// The key log appending to `path`, or none without a path.
@@ -285,7 +285,7 @@ impl KeyLog for OptionalKeyLog {
 /// The signing key of the server's certificate, shared by the engines of
 /// its connections.
 #[derive(Clone, Debug)]
-pub struct SharedKey(Arc<EcdsaSigningKey>);
+pub(crate) struct SharedKey(Arc<EcdsaSigningKey>);
 
 impl SigningKey for SharedKey {
     type Error = <EcdsaSigningKey as SigningKey>::Error;
@@ -359,7 +359,7 @@ fn groups() -> Vec<NamedGroup> {
 
 /// Makes each server connection's engine.
 #[derive(Clone)]
-pub struct ServerStarts {
+pub(crate) struct ServerStarts {
     chain: Vec<Bytes>,
     key: SharedKey,
     cipher_suites: Vec<CipherSuite>,
@@ -480,7 +480,7 @@ impl ServerHandshakeConfig for ServerStarts {
 /// from its leaf certificate without verifying the chain
 /// ([`LeafKeyVerifier`]).
 #[derive(Clone)]
-pub struct ClientStarts {
+pub(crate) struct ClientStarts {
     verifier: LeafKeyVerifier,
     cipher_suites: Vec<CipherSuite>,
     tickets: Arc<WatchedTicketStore>,
@@ -512,7 +512,7 @@ impl ClientStarts {
 
 /// The client's tickets, in memory, counting the ones stored: a connection
 /// that is to be resumed waits for a ticket before it closes.
-pub struct WatchedTicketStore {
+pub(crate) struct WatchedTicketStore {
     tickets: TakeOnceTicketMap<SystemClock, TlsSynchronization, RandomState>,
     stored: watch::Sender<usize>,
 }

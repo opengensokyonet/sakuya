@@ -491,7 +491,7 @@ recovery_feedback! {
 macro_rules! __v1_check_in_place_loss_feedback {
     ($q:ty, $choices:ty, $parts:ty) => {
         const _: fn() = || {
-            use ::nitori_driver::{driver::check_reactions, nitori_hetero::List};
+            use $crate::composition::__private::nitori_driver::{driver::check_reactions, nitori_hetero::List};
             use $crate::{
                 kind::{Connection, LogicalPath},
                 v1::{

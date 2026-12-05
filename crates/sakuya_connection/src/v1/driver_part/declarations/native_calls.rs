@@ -59,6 +59,7 @@ macro_rules! __v1_native_calls {
             retained $retained:tt; contributions $contributions:tt;)?
         extra_parts $extra:tt;
         scoped $scoped:tt
+        $(@host $host:tt)?
     ) => {
         $crate::__v1_native_calls! {
             @formal_extensions $([$before $after $retained $contributions])?;
@@ -66,6 +67,7 @@ macro_rules! __v1_native_calls {
             own $own; tokens $tokens; keys $early;
             extra_parts $extra;
             scoped $scoped
+            $(@host $host)?
         }
     };
     (@formal_extensions; $($rest:tt)*) => {
@@ -141,6 +143,7 @@ macro_rules! __v1_native_calls {
         own [$($own:tt)+]; tokens [$($tokens:tt)+]; keys [$($early:tt)+];
         extra_parts $extra:tt;
         scoped $scoped:tt
+        $(@host $host:tt)?
     ) => {
         $crate::__v1_native_calls! {
             @owner wire []; before $before; after $after;
@@ -157,6 +160,7 @@ macro_rules! __v1_native_calls {
             extra_parts $extra; empty_writers [];
             plan $plan; contributions $contributions; retained [$($retained)+];
             scoped $scoped
+            $(@host $host)?
         }
     };
     (
@@ -171,6 +175,7 @@ macro_rules! __v1_native_calls {
         $(contributions [$($contributions:tt)*];)?
         retained [$($retained:tt)+];
         scoped { $($scoped:tt)* }
+        $(@host $host:tt)?
     ) => {
         $crate::__v1_native_calls! {
             @handshake [$($handshake)*]; side $side; for [$q, $choices, $protocol];
@@ -202,7 +207,7 @@ macro_rules! __v1_native_calls {
         impl $crate::v1::zero_rtt_rejection::EarlyPacketFeedback<$choices, $protocol>
             for EarlyFrameFeedbackCapability
         {
-            fn report<I: ::nitori_driver::need::Pos>(
+            fn report<I: $crate::composition::__private::nitori_driver::need::Pos>(
                 loan: &mut Self::Object<'_, I>,
                 $crate::v1::recovery::LostPacketContents { at, space, summaries }:
                     $crate::v1::recovery::LostPacketContents<
@@ -225,7 +230,7 @@ macro_rules! __v1_native_calls {
             <$protocol as $crate::send_strategy::SendIntentsOf>::SendIntents,
         > for EndedIntentCapability
         {
-            fn return_intent<I: ::nitori_driver::need::Pos>(
+            fn return_intent<I: $crate::composition::__private::nitori_driver::need::Pos>(
                 loan: &mut Self::Object<'_, I>,
                 mut intent: &<$protocol as $crate::send_strategy::SendIntentsOf>::SendIntents,
             ) {
@@ -244,14 +249,14 @@ macro_rules! __v1_native_calls {
             parts [$([$($before)+],)* [$($owner)+] $(, [$($after)+])*];
             use each;
         }
-        impl<I: ::nitori_driver::need::Pos> $crate::v1::advancing::HandshakeParameterWriter<$protocol>
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $crate::v1::advancing::HandshakeParameterWriter<$protocol>
             for WriteParametersLoan<'_, I>
         {
             fn write(&mut self, writing: &mut $crate::v1::parameters::WritingParameters<$protocol>) {
                 self.each(writing);
             }
         }
-        impl<I: ::nitori_driver::need::Pos> $crate::v1::advancing::HandshakeParameterResumer
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $crate::v1::advancing::HandshakeParameterResumer
             for ResumeParametersLoan<'_, I>
         {
             fn resume(&mut self, resuming: &mut $crate::v1::parameters::ResumingParameters<'_>) {
@@ -286,25 +291,26 @@ macro_rules! __v1_native_calls {
         }
         $crate::__v1_gather_driver_contents! {
             for [$q, $protocol]; family [DriverContents from $crate::v1::driver_declarations::DriverContents];
-            parts [$([$($before)+],)* [$($owner)+], $([$($after)+],)* $([$extra],)* [::nitori_driver_timer::Part<$q>]];
+            parts [$([$($before)+],)* [$($owner)+], $([$($after)+],)* $([$extra],)* [$crate::composition::__private::nitori_driver_timer::Part<$q>]];
         }
         $crate::__v1_native_layout! {
             impl for $q, $choices, $protocol, $clock, $link_key;
-            parts [$($($before)+,)* $($owner)+, $($($after)+,)* $($extra,)* ::nitori_driver_timer::Part<$q>];
+            parts [$($($before)+,)* $($owner)+, $($($after)+,)* $($extra,)* $crate::composition::__private::nitori_driver_timer::Part<$q>];
             $(contributions [$($contributions)*];)?
             scoped {
                 [CloseFromApplication] on [kind::Connection<$choices, $protocol>]
                     needs [Cap<CloseConnection<$choices, $protocol>>];
                 $($scoped)*
             }
+            $(@host $host)?
         }
         impl $crate::connection_driver::ConnectionOperations for $q {
             fn close_application(
-                driver: &mut ::nitori_driver::driver::Driver<Self>,
+                driver: &mut $crate::composition::__private::nitori_driver::driver::Driver<Self>,
                 error: $crate::v1::ApplicationErrorOf<$choices>,
             ) -> ::core::result::Result<
                 ::core::option::Option<()>,
-                ::nitori_driver::driver::OperateError,
+                $crate::composition::__private::nitori_driver::driver::OperateError,
             > {
                 driver.run_scoped::<kind::Connection<$choices, $protocol>, CloseFromApplication, _>(
                     &KeyAddress::here(),

@@ -4,8 +4,9 @@
 #[macro_export]
 macro_rules! __v1_declared_migration {
     ($name:ident; tokens [$($tokens:tt)+];) => {
-        use ::nitori_driver::need::Members as _;
+        use $crate::composition::__private::nitori_driver::need::Members as _;
         $crate::__v1_receive_branches! { $name, DeclaredMigration;
+            @scope [Choices];
             arrival_fields => [List![
                 Ref<ConnectionIdsOf<Choices>>,
                 Under<PacketNumbers, List![

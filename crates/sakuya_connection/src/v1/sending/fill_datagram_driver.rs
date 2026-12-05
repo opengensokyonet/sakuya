@@ -505,9 +505,9 @@ macro_rules! __v1_report_filled_datagram {
         let report = report_filled_datagram($filled);
         if let Some(len) = report.size {
             let changed = phases.datagram_identity(
-                |::nitori_driver::nitori_hetero::list_pat![ids, registrar]| {
-                    report.identity.used(ids, registrar, len)
-                },
+                |$crate::composition::__private::nitori_driver::nitori_hetero::list_pat![
+                    ids, registrar
+                ]| { report.identity.used(ids, registrar, len) },
             );
             phases.connection_id_deadlines_changed();
             if changed || report.writes.retire_connection_id() {
@@ -548,7 +548,9 @@ macro_rules! __v1_report_filled_datagram {
         }
         if report.discard_initial
             && let Some(changed) = phases.initial_discard(
-                |::nitori_driver::nitori_hetero::list_pat![keys, crypto, events]| {
+                |$crate::composition::__private::nitori_driver::nitori_hetero::list_pat![
+                    keys, crypto, events
+                ]| {
                     $crate::v1::keys::discard_initial_fields::<$choices, $parts>(
                         keys, crypto, events, report.at,
                     )

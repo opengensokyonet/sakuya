@@ -29,8 +29,7 @@
 //! certificate, which the handshake verifies CertificateVerify with;
 //! nothing here is for a production composition.
 
-#![feature(impl_trait_in_assoc_type)]
-#![recursion_limit = "1024"]
+#![recursion_limit = "512"]
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 

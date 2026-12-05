@@ -331,8 +331,8 @@ macro_rules! __v1_client_handshake {
         #[doc(hidden)]
         pub struct $name;
 
-        #[::nitori_driver::export_needs]
-        impl ::nitori_driver::call::CallKind<$q, kind::Connection<$choices, $parts>> for $name {
+        #[$crate::composition::__private::nitori_driver::export_needs]
+        impl $crate::composition::__private::nitori_driver::call::CallKind<$q, kind::Connection<$choices, $parts>> for $name {
             type Needs = Cap<HandshakeBatch<
                 $choices,
                 $parts,
@@ -343,7 +343,7 @@ macro_rules! __v1_client_handshake {
                 $writers,
                 $resumers,
             >>;
-            type Plan = ::nitori_driver::call::Declared<Self>;
+            type Plan = $crate::composition::__private::nitori_driver::call::Declared<Self>;
             type Op = $crate::__v1_client_handshake!(
                 @operation [$choices, $parts, $check] $([$op])?
             );

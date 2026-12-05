@@ -18,7 +18,9 @@ macro_rules! __v1_native_layout {
         parts [$($parts:tt)*];
         $(contributions [$($contributions:tt)*];)?
         scoped { $($scoped:tt)* }
+        $(@host $host:tt)?
     ) => {
+        use $crate::composition::__private::nitori_driver_timer;
         use $crate::share::PathKey;
 
         type LayoutRoot = kind::Connection<$choices, $protocol>;
@@ -27,12 +29,12 @@ macro_rules! __v1_native_layout {
         type LayoutRecovery = kind::Recovery<$choices, $protocol>;
 
         fn below_link_path<K>(
-            from: &::nitori_driver::structure::KeyRoute<LayoutRoot>,
+            from: &$crate::composition::__private::nitori_driver::structure::KeyRoute<LayoutRoot>,
             below: KeyAddress<LayoutLink, K>,
         ) -> KeyAddress<LayoutRoot, K> {
-            let path = ::nitori_driver::driver::child_key_step::<LayoutRoot, LayoutPath, _>(from)
+            let path = $crate::composition::__private::nitori_driver::driver::child_key_step::<LayoutRoot, LayoutPath, _>(from)
                 .expect("the borrow origin must be below a logical path");
-            let link = ::nitori_driver::driver::child_key_step::<LayoutPath, LayoutLink, _>(path.below)
+            let link = $crate::composition::__private::nitori_driver::driver::child_key_step::<LayoutPath, LayoutLink, _>(path.below)
                 .expect("the borrow origin must be at or below a link path");
             KeyAddress::below::<LayoutPath, _, _>(
                 *path.key,
@@ -40,7 +42,8 @@ macro_rules! __v1_native_layout {
             )
         }
 
-        ::nitori_driver::composition! {
+        $crate::__v1_native_layout! {
+            @compose [$($host)?];
             impl for $q: kind::Connection<$choices, $protocol>, $clock, kind::ConnectionPriority $(, List![$($contributions)*])?;
             parts [$($parts)*];
             views {
@@ -68,7 +71,7 @@ macro_rules! __v1_native_layout {
                 [HandshakeConfirmation] on [kind::Connection<$choices, $protocol>] =>
                     |_, _| KeyAddress::<LayoutRoot, LayoutRoot>::here();
                 [PacketNumbers] on [kind::LogicalPath<$choices, $protocol>] => |_, from| {
-                    let path = ::nitori_driver::driver::child_key_step::<LayoutRoot, LayoutPath, _>(from)
+                    let path = $crate::composition::__private::nitori_driver::driver::child_key_step::<LayoutRoot, LayoutPath, _>(from)
                         .expect(
                             "the borrow origin must be at or below a logical path for PacketNumbers",
                         );
@@ -80,6 +83,16 @@ macro_rules! __v1_native_layout {
                     |_, from| below_link_path(from, KeyAddress::child::<LayoutRecovery, _>(()));
             }
             scoped { $($scoped)* }
+        }
+    };
+    (@compose []; $($layout:tt)*) => {
+        $crate::composition::__private::nitori_driver::composition! { $($layout)* }
+    };
+    (@compose [[host]]; $($layout:tt)*) => {
+        use $crate::composition::__private::nitori_driver as __sakuya_nitori_driver;
+
+        $crate::composition::__private::nitori_driver::__composition_with_driver! {
+            [__sakuya_nitori_driver] $($layout)*
         }
     };
 }

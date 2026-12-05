@@ -2,7 +2,7 @@
 #[macro_export]
 macro_rules! __v1_declared_receive_packet {
     () => {
-        impl<I: ::nitori_driver::need::Pos> $crate::v1::receive::opened_driver::ReceiveKeyPhases<Choices, Protocol> for DeclaredReceive<'_, I> {
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $crate::v1::receive::opened_driver::ReceiveKeyPhases<Choices, Protocol> for DeclaredReceive<'_, I> {
             fn phase_numbers<R>(
                 &mut self,
                 run: impl FnOnce(&mut $crate::v1::key_phase::KeyPhaseNumbers) -> R,
@@ -17,7 +17,7 @@ macro_rules! __v1_declared_receive_packet {
                     Option<::core::time::Duration>,
                 ) -> R,
             ) -> R {
-                self.receive_generation(|::nitori_driver::nitori_hetero::list_pat![keys, peer]| {
+                self.receive_generation(|$crate::composition::__private::nitori_driver::nitori_hetero::list_pat![keys, peer]| {
                     promote(keys, peer.max_ack_delay)
                 })
             }
@@ -34,19 +34,19 @@ macro_rules! __v1_declared_receive_packet {
                     &mut $crate::v1::events::ConnectionEventSink<$crate::v1::EventsOf<Choices, Protocol>>,
                 ),
             ) {
-                self.generation_events(|::nitori_driver::nitori_hetero::list_pat![usage, events]| {
+                self.generation_events(|$crate::composition::__private::nitori_driver::nitori_hetero::list_pat![usage, events]| {
                     report(usage, events)
                 });
             }
         }
 
-        impl<I: ::nitori_driver::need::Pos> $crate::v1::receive::process_driver::ReceivePacketPhases<Choices, Protocol> for DeclaredReceive<'_, I> {
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $crate::v1::receive::process_driver::ReceivePacketPhases<Choices, Protocol> for DeclaredReceive<'_, I> {
             fn link_role(
                 &mut self,
                 over: &$crate::clock::LinkIdOf<Choices>,
             ) -> Option<$crate::role::LinkPathRole<$crate::clock::InstantOf<Choices>>> {
                 self.roles(|links| {
-                    use ::nitori_driver::{need::Members, nitori_hetero::list_pat};
+                    use $crate::composition::__private::nitori_driver::{need::Members, nitori_hetero::list_pat};
                     links.iter().find_map(|(_, list_pat![key, role])| (key == over).then(|| **role))
                 })
             }
@@ -61,13 +61,13 @@ macro_rules! __v1_declared_receive_packet {
                 role: Option<$crate::role::LinkPathRole<$crate::clock::InstantOf<Choices>>>,
             ) -> Result<
                 $crate::v1::receive::Opening<
-                    <<Choices as $crate::clock::ConnectionChoices>::Link as ::sakuya_link::Link>::Payload,
+                    <<Choices as $crate::clock::ConnectionChoices>::Link as $crate::composition::__private::sakuya_link::Link>::Payload,
                     <Choices as $crate::clock::ConnectionChoices>::Link,
                 >,
                 $crate::v1::aead_usage::AeadLimitReachedError,
             > {
                 self.open_packet(|inputs| $crate::v1::receive::packet_driver::open_packet::<
-                    Choices, _, ::nitori_driver::need::EmptyPos,
+                    Choices, _, $crate::composition::__private::nitori_driver::need::EmptyPos,
                 >(inputs, packet, role))
             }
 
@@ -89,7 +89,7 @@ macro_rules! __v1_declared_receive_packet {
                 packet: &$crate::v1::receive::OpenedPacket<<Choices as $crate::clock::ConnectionChoices>::Link>,
             ) -> bool {
                 self.learn_peer(|fields| $crate::v1::receive::packet_driver::note_peer_connection_id::<
-                    Choices, ::nitori_driver::need::EmptyPos,
+                    Choices, $crate::composition::__private::nitori_driver::need::EmptyPos,
                 >(fields, packet))
             }
 
@@ -99,7 +99,7 @@ macro_rules! __v1_declared_receive_packet {
             }
 
             fn allows_address(&mut self, over: &$crate::clock::LinkIdOf<Choices>, number: u64) -> bool {
-                use ::nitori_driver::{need::Members, nitori_hetero::list_pat};
+                use $crate::composition::__private::nitori_driver::{need::Members, nitori_hetero::list_pat};
                 use $crate::v1::migration::rules::native::{ArrivalPath, check_address};
                 self.check_address(|list_pat![migration, mut links]| {
                     let mut paths: Vec<_> = links.iter_mut().map(
@@ -141,11 +141,11 @@ macro_rules! __v1_declared_receive_packet {
                 admission: ::sakuya_recovery_v1::receive_journals::Admission,
                 facts: &$crate::dispatch::PacketFacts,
             ) -> $crate::v1::receive::record_driver::RecordedPacket {
-                use ::nitori_driver::nitori_hetero::{list, list_pat};
+                use $crate::composition::__private::nitori_driver::nitori_hetero::{list, list_pat};
                 self.journals(|steps| {
                     steps.skip().skip().next(|list_pat![journals, max_ranges, acks, timers, waker]| {
                         $crate::v1::receive::record_driver::record_packet::<
-                            Choices, ::nitori_driver::need::EmptyPos,
+                            Choices, $crate::composition::__private::nitori_driver::need::EmptyPos,
                         >(list![journals, max_ranges, acks, list![timers, waker]], packet, admission, facts)
                     }).0
                 })
@@ -167,7 +167,7 @@ macro_rules! __v1_declared_receive_packet {
             }
 
             fn discard_initial_after_handshake(&mut self, at: $crate::clock::InstantOf<Choices>) {
-                let discarded = self.discard_initial(|::nitori_driver::nitori_hetero::list_pat![keys, crypto, events]| {
+                let discarded = self.discard_initial(|$crate::composition::__private::nitori_driver::nitori_hetero::list_pat![keys, crypto, events]| {
                     $crate::v1::keys::discard_initial_fields::<Choices, Protocol>(keys, crypto, events, at)
                 });
                 if let Some(output_changed) = discarded {

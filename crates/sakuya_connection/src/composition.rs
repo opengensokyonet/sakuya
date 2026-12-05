@@ -172,6 +172,12 @@ where
     PhantomData
 }
 
+/// Dependencies used by exported driver declarations.
+#[doc(hidden)]
+pub mod __private {
+    pub use {nitori_driver, nitori_driver_timer, sakuya_link};
+}
+
 /// Write the [`Composition`] `$c` of the choices `$t` and the list of parts
 /// `$l`: `composition!(impl for Mine: Choices, Parts)`. `$c` is a type of
 /// the crate that writes it, often the host's choices.

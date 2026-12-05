@@ -2,11 +2,11 @@
 #[macro_export]
 macro_rules! __v1_declared_receive_queue {
     () => {
-        impl<I: ::nitori_driver::need::Pos> $crate::v1::input::driver::ReceiveQueuePhases<Choices> for DeclaredReceive<'_, I> {
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $crate::v1::input::driver::ReceiveQueuePhases<Choices> for DeclaredReceive<'_, I> {
             fn reset_received(&mut self, waker: &::core::task::Waker) -> bool {
                 self.reset(|signal| $crate::v1::input::driver::ResetSignal { signal }.received(waker))
                     && self.reset_roles(|links| {
-                        use ::nitori_driver::need::Members as _;
+                        use $crate::composition::__private::nitori_driver::need::Members as _;
                         links.iter().any(|(_, role)| !matches!(**role, $crate::role::LinkPathRole::Draining(_)))
                     })
             }
@@ -33,7 +33,7 @@ macro_rules! __v1_declared_receive_queue {
             > {
                 self.poll_fields(|queue| {
                     $crate::v1::input::driver::poll_path_input::<
-                        Choices, Protocol, ::nitori_driver::need::EmptyPos,
+                        Choices, Protocol, $crate::composition::__private::nitori_driver::need::EmptyPos,
                     >(queue, cx)
                 })
             }
@@ -44,14 +44,14 @@ macro_rules! __v1_declared_receive_queue {
                     $crate::v1::input::driver::ReceiveDatagram<Choices>,
                 >,
                 route: &::sakuya_datagram_routing_v1::claim::route_match::DatagramRouteMatchInfo<
-                    <<Choices as $crate::clock::ConnectionChoices>::Link as ::sakuya_link::Link>::Local,
+                    <<Choices as $crate::clock::ConnectionChoices>::Link as $crate::composition::__private::sakuya_link::Link>::Local,
                 >,
             ) -> ::sakuya_datagram_routing_v1::claim::candidate::DatagramClaimOutcome<'a, (), (),
                 $crate::v1::input::driver::ReceiveDatagram<Choices>,
             > {
                 self.judge_fields(|inputs| {
                     $crate::v1::input::driver::judge_candidate::<
-                        Choices, ::nitori_driver::need::EmptyPos,
+                        Choices, $crate::composition::__private::nitori_driver::need::EmptyPos,
                     >(inputs, access, route)
                 })
             }
@@ -61,7 +61,7 @@ macro_rules! __v1_declared_receive_queue {
             }
         }
 
-        impl<I: ::nitori_driver::need::Pos> $crate::v1::input::driver::ReceiveOutcomePhases<Choices, Protocol> for DeclaredReceive<'_, I> {
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $crate::v1::input::driver::ReceiveOutcomePhases<Choices, Protocol> for DeclaredReceive<'_, I> {
             fn receive_is_closing(&mut self) -> bool {
                 self.read_reason(|record| record.is_written())
             }
