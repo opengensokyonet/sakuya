@@ -18,7 +18,6 @@
 //!
 //! [`LinkPathCongestionState::pmtu_probe_awaited`]: super::recovery::LinkPathCongestionState::pmtu_probe_awaited
 
-use crate::v1::state_choices::StateChoices;
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire_v1::frame::ping::PingFrame;
@@ -26,18 +25,13 @@ use sakuya_wire_v1::frame::write::InFlightClass;
 
 use super::{component_events::PmtuProbePendingChanged, confirmation::HandshakeConfirmation};
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
-    component::{ArgsOf, Build, ParentsOf, PassiveDataComponent},
     component_event::Happened,
     feedback::InjectSummary,
-    frame_source::{FindFrameSource, FrameSource, FrameSourceKind, IgnoredFeedback},
-    layer,
+    frame_source::{FrameSource, FrameSourceKind, IgnoredFeedback},
     send_strategy::{
         LinkPathRoleKind, MinimumLengths, SendIntent,
         ranked::{RankedIntent, SendPriority, SendRank},
     },
-    share::LineagePartList,
-    take::{ComponentMut, GetAt, Lineage},
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 
@@ -184,38 +178,3 @@ impl FrameSourceKind for PmtuProbeFrames {
     /// only in the link path's lineage.
     type Feedback = IgnoredFeedback<Self>;
 }
-
-/// The PING is written by the link path's [`PendingPmtuProbe`] in the
-/// lineage.
-impl<T: ConnectionChoices, L, V, Ip> FindFrameSource<T, L, V, Ip> for PmtuProbeFrames
-where
-    V: GetAt<PendingPmtuProbe, Ip>,
-{
-    type Source<'l, 'r>
-        = &'l mut PendingPmtuProbe
-    where
-        V: 'l,
-        'r: 'l;
-
-    fn find<'l, 'r>(lineage: &'l mut Lineage<'r, V>, _: InstantOf<T>) -> Self::Source<'l, 'r> {
-        // found to write its PING, which clears the probe to send
-        lineage.publish(Happened::<PmtuProbePendingChanged>::new());
-        ComponentMut::into_mut(lineage.get_mut::<PendingPmtuProbe, Ip>())
-    }
-}
-
-/// A link path starts with no probe to send.
-impl<T: StateChoices, L> Build<T, L, layer::LinkPath, ()> for PendingPmtuProbe
-where
-    L: LineagePartList<T>,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::LinkPath>,
-        _: &mut ArgsOf<T, L, layer::LinkPath>,
-    ) -> Self {
-        Self::default()
-    }
-}
-/// It has no deadline and subscribes to nothing; filling and the link path's
-/// planner set it from the probing policy, and the sending call writes it.
-impl PassiveDataComponent for PendingPmtuProbe {}

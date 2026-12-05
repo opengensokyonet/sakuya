@@ -26,10 +26,6 @@
 //!   known. A server always closes so: what the client sent before the
 //!   server accepted it shows the client knows of the connection.
 
-use crate::share::FindArgs;
-use crate::v1::common_args::{CommonConnectionArgs, common_args};
-use crate::v1::common_choices::CommonSide;
-use crate::v1::common_choices::V1Choices;
 mod driver;
 
 #[doc(hidden)]
@@ -41,7 +37,7 @@ pub use driver::{
 use alloc::sync::Arc;
 use core::{
     fmt,
-    task::{Context, Poll, Waker},
+    task::{Context, Poll},
 };
 use std::sync::{Mutex, MutexGuard};
 
@@ -51,26 +47,13 @@ use nitori_driver::{
     nitori_hetero::List,
 };
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire_v1::role::Role;
 
 use super::{
-    Choices, CloseCauseOf, EventsOf,
-    close::{CloseReasonRecord, LocalCloseCause, TransportClose, roles_driver::CloseConnection},
-    events::ConnectionEventSink,
+    Choices, CloseCauseOf,
+    close::{LocalCloseCause, roles_driver::CloseConnection},
 };
 use crate::v1::ApplicationErrorOf;
-use crate::{
-    call::CallBundle,
-    clock::InstantOf,
-    component::{ArgsOf, Build, DataComponent, LineageOf, ParentsOf, RequestOf},
-    error::{ConnectionErrorOf, ConnectionErrorsOf},
-    layer,
-    others::OtherNodes,
-    request::StructureRequest,
-    share::{ConnectionArgsOf, LineageLists, LineagePartList, LogicalPathKeys},
-    start::PartStarts,
-    take::GetAt,
-};
+use crate::{error::ConnectionErrorsOf, share::LogicalPathKeys, start::PartStarts};
 
 /// The cell an application's request to close a connection is put in,
 /// shared by its clones: the application's side puts the request in, the
@@ -188,103 +171,6 @@ impl<A> fmt::Debug for CloseRequestCell<A> {
     }
 }
 
-/// The connection node keeps a clone of the cell the connection was made
-/// with.
-impl<T: V1Choices, L, I> Build<T, L, layer::Connection, (I,)>
-    for CloseRequestCell<ApplicationErrorOf<T>>
-where
-    L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: FindArgs<CommonConnectionArgs<T, L>, I>,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::Connection>,
-        args: &mut ArgsOf<T, L, layer::Connection>,
-    ) -> Self {
-        common_args::<T, L, I>(args).close_request.clone()
-    }
-}
-
-/// It acts before the calls: it takes the application's request out and
-/// writes it into the record of why the connection closed, as the
-/// [module documentation](self) says. It subscribes to nothing and has
-/// no deadline; it takes the record mutably only to write it.
-impl<T: Choices, L, I, Ic, Ia, Iev> DataComponent<T, L, layer::Connection, (I, Ic, Ia, Iev)>
-    for CloseRequestCell<ApplicationErrorOf<T>>
-where
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    ConnectionErrorOf<L>: TransportClose,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<CloseRequestCell<ApplicationErrorOf<T>>, I>
-        + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>
-        + GetAt<DatagramAcceptance, Ia>
-        + GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>,
-{
-    const ACTS_BEFORE_CALLS: bool = true;
-
-    fn before_calls<'v, B: CallBundle>(
-        lineage: LineageOf<'v, T, L, layer::Connection>,
-        _: &mut OtherNodes<'v, T, L, B>,
-        now: InstantOf<T>,
-        waker: &Waker,
-    ) -> Option<RequestOf<T, L>> {
-        poll_application_close(
-            || {
-                let request = lineage
-                    .get::<CloseRequestCell<ApplicationErrorOf<T>>, I>()
-                    .poll_take(&mut Context::from_waker(waker));
-                (request, lineage)
-            },
-            |mut lineage, error| close_in_lineage::<T, L, Ic, Ia, Iev>(&mut lineage, error, now),
-        )
-        .flatten()
-    }
-}
-
-/// The application asked to close the connection with `error`: write it
-/// into the record of why the connection closed, as the
-/// [module documentation](self) says, and publish the record written;
-/// `None`, or the request to end the connection at once. A record written
-/// already stays as it is. `Ic`, `Ia` and `Iev` are where the record, the
-/// datagram acceptance and the event sink are in the connection node's
-/// lineage.
-///
-/// The cell that acts before the calls takes a request this way, and so
-/// does the connection handle, lent the connection node.
-pub(crate) fn close_in_lineage<'v, T, L, Ic, Ia, Iev>(
-    lineage: &mut LineageOf<'v, T, L, layer::Connection>,
-    error: ApplicationErrorOf<T>,
-    now: InstantOf<T>,
-) -> Option<RequestOf<T, L>>
-where
-    T: Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    ConnectionErrorOf<L>: TransportClose,
-    for<'x> <L as LineageLists<'x, T>>::Connection: GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>
-        + GetAt<DatagramAcceptance, Ia>
-        + GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>,
-{
-    close_into_record::<T, L, _, _, _>(
-        lineage,
-        error,
-        |lineage, reason| {
-            let written = lineage
-                .get_mut::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>()
-                .record(reason);
-            (written, lineage)
-        },
-        |lineage, written| {
-            let unknown_to_peer = <T::Side as CommonSide>::ROLE == Role::Client
-                && *lineage.get::<DatagramAcceptance, Ia>() == DatagramAcceptance::NoneAccepted;
-            lineage.publish(written);
-            // An unseen client connection ends before the record's handler runs.
-            if unknown_to_peer {
-                super::connection_closed_into_events::<T, L, Ic, Iev>(lineage, now);
-            }
-            unknown_to_peer.then_some(StructureRequest::EndConnection)
-        },
-    )
-    .flatten()
-}
-
 /// Continue with the close operation after taking the application's request.
 ///
 /// The first step returns the pending or ready request and the remaining state.
@@ -343,8 +229,7 @@ where
 /// Record an application close and apply it through a formal driver's close loan.
 ///
 /// The loan publishes the first reason and enqueues the disposition on its
-/// composition. The legacy lineage driver has its own request and event
-/// delivery, while both use the same close record.
+/// composition.
 #[doc(hidden)]
 pub fn close_in_driver<T, P>(
     closing: impl super::close::roles_driver::CloseDisposition<T, P>,
@@ -384,7 +269,7 @@ mod tests {
     use super::*;
     use std::{
         sync::atomic::{AtomicUsize, Ordering},
-        task::Wake,
+        task::{Wake, Waker},
     };
 
     #[derive(Default)]

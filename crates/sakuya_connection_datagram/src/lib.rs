@@ -83,33 +83,32 @@ use core::{
     num::NonZeroUsize,
     task::{Context, Poll},
 };
-use sakuya_connection::share::LogicalPathKeys;
+
 use sakuya_connection::v1::common_choices::V1Choices;
-use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsPart};
+use sakuya_stream_sets::resets::{StreamResets, StreamResetsPart};
 use sakuya_wire_v1::frame::write::InFlightClass;
 use std::sync::Mutex;
 
 use bytes::{Buf, Bytes};
-use kasen_handshake::extension::alpn::ProtocolName;
 use nitori_io::SplitTo;
 use sakuya_stream_v1::{
-    connection::{AbortCause, CloseReason, LayerEnd, LayerEndedError},
+    connection::{LayerEnd, LayerEndedError},
     send_options::{
         destination::{AnyActiveLinkPath, Unfulfilled},
         urgency::Urgency,
     },
 };
 use sakuya_var_int::{VarInt, VarIntWidth};
-use sakuya_wire::parts::{List, List0, Lookup, PartsError, Sum, Sum1, list, list_pat};
+use sakuya_wire::parts::{List, List0, Lookup, PartsError, Sum, Sum1, list};
 use sakuya_wire_datagram::{
     DatagramFrame, DatagramTypeValue, FrameType, MaxDatagramFrameSize, codec,
 };
-use sakuya_wire_v1::parameters::{KeyedParameter, ParametersOf, ParametersPart};
+use sakuya_wire_v1::parameters::{KeyedParameter, ParametersPart};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     frame::set::{FrameFieldsError, FrameSetPart, FrameTypeValues},
     transport_error::TransportErrorCode,
-    transport_parameters::{TransportParameterSlots, TransportParameterSpace},
+    transport_parameters::TransportParameterSpace,
 };
 use snafu::{Snafu, ensure};
 
@@ -121,46 +120,26 @@ use self::{
     },
 };
 use sakuya_connection::{
-    call::CallBundle,
-    clock::InstantOf,
-    component::{
-        ArgsOf, Build, DataComponent, LineageOf, ParentsOf, PassiveDataComponent, RequestOf,
-    },
-    component_event::{EventSubscriptions, TriggeredEvents},
-    dispatch::{DispatchFacts, FrameDispatch, FrameFieldsErrorPart},
+    dispatch::FrameFieldsErrorPart,
     error::{ConnectionErrorPart, ConnectionErrorsOf, TransportParameterValueErrorPart},
     feedback::InjectSummary,
-    frame_source::{
-        EstablishedSourceComponentsPart, FrameSourceItemsOf, FrameSourcePart, PacketKind,
-    },
-    layer::{self, LogicalPath},
-    others::OtherNodes,
+    frame_source::{FrameSourceItemsOf, FrameSourcePart, PacketKind},
+    layer::{self},
     send_strategy::{IntentTicketChanges, PlannedPacketKind, PublishOutcome, SendIntentPart},
-    share::{
-        ConnectionArgsOf, FlatMut, LayerShare, LineageLists, LineagePartList, LinkPathIdentifierOf,
-        LogicalPathKeyShare, NodeData, RemainsOf,
-    },
-    take::{GetAt, TakeEach},
+    share::{LayerShare, LogicalPathKeyShare},
     v1::{
-        Choices, Client, CloseCauseOf, EventsOf, HostOf, Server, SharedEventsOf, Side,
-        application_handles::connection::{ConnectionHandleStateOf, LayerId},
-        close::{CloseReasonRecord, TransportClose},
-        component_events::PeerTransportParametersKnown,
-        events::{
-            ConnectionEventSink, ConnectionEvents, DataLocation, PartEventSum, SharedEvents,
-            SharedEventsPart, give_part_event,
-        },
+        Choices, Client, CloseCauseOf, HostOf, Server, SharedEventsOf, Side,
+        application_handles::connection::LayerId,
+        close::TransportClose,
+        events::{DataLocation, PartEventSum, SharedEvents, SharedEventsPart, give_part_event},
         parameters::{
-            AcceptedZeroRttParametersPart, ConfigureLocalTransportParametersPart, InNode,
-            LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
-            PartSlots, PeerTransportParameters, ResumeLocalTransportParametersPart,
-            ResumedParametersPolicy, UseConfiguredParameters, resume_part,
+            AcceptedZeroRttParametersPart, LocalTransportParameters, PartResumedParametersPolicy,
+            PartSlots, ResumedParametersPolicy, UseConfiguredParameters,
         },
         send::SendTypes,
         send_planning::{
-            ComponentIntake, ComponentPublishing, HostSendStrategyTypes, PublisherOf,
-            SendStrategyCore, SendStrategyOf, SendStrategyPublisher, StrategyPublisherFor,
-            StrategyPublisherForTicket, StrategyPublisherOf,
+            ComponentPublishing, HostSendStrategyTypes, StrategyPublisherForTicket,
+            StrategyPublisherOf,
         },
     },
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
@@ -221,7 +200,7 @@ pub type DatagramResumedParametersPolicyOf<T> =
 /// through and the ticket they keep for an intent ([`ComponentPublishing`]),
 /// `S`, the side, which gives what a datagram received is, and `E`, the
 /// handle the events of the datagrams are given through
-/// ([`ConnectionEvents::Shared`]);
+/// ([`ConnectionEvents::Shared`](sakuya_connection::v1::events::ConnectionEvents::Shared));
 /// all take the same configuration.
 pub trait DatagramQueuesFamily: 'static {
     /// What the composition configures the queues with; the connection
@@ -388,7 +367,7 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     type Handle: Clone;
     /// The handle the queues give the events of the datagrams through: the
     /// connection's
-    /// ([`ConnectionEvents::Shared`]).
+    /// ([`ConnectionEvents::Shared`](sakuya_connection::v1::events::ConnectionEvents::Shared)).
     type Events;
     /// What the queues leave once their layer ended, for the application
     /// to read after: what it has not read of the datagrams received, how
@@ -399,7 +378,7 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     type Remains;
     /// What the queues publish through apart from the publisher they are
     /// lent, got from the strategy's core when they are built
-    /// ([`ComponentIntake`]): `()` for queues that publish through the
+    /// ([`ComponentIntake`](sakuya_connection::v1::send_planning::ComponentIntake)): `()` for queues that publish through the
     /// publisher.
     type Intake;
     /// What the application reads of one datagram received: the side's
@@ -881,20 +860,6 @@ impl SendIntentPart for Part {
     }
 }
 
-/// The driver holds no datagram of its own: every one is published through
-/// the intake.
-impl<T: sakuya_connection::clock::ConnectionChoices, L: LogicalPathKeys, V>
-    sakuya_connection::frame_source::DriverContentPart<T, L, V, ()> for Part
-{
-    fn pending<J>(
-        _: &sakuya_connection::take::Lineage<'_, V>,
-        _: &LinkPathIdentifierOf<T, L>,
-        _: &mut sakuya_connection::send_strategy::DriverContent<J>,
-        _: impl Fn(Sum![DatagramIntent<Urgency>]) -> J,
-    ) {
-    }
-}
-
 /// DATAGRAM frames go in 0-RTT and 1-RTT packets of an active link path,
 /// as the frames of streams do; they are not probing frames, so a
 /// candidate's packets do not carry them.
@@ -944,9 +909,6 @@ impl<C: Default, R: Default> Default for DatagramConnectionArgs<C, R> {
 #[derive(Debug)]
 pub struct DatagramQueuesConfig<C>(pub C);
 
-/// It has no deadline and subscribes to nothing; the queues are made from it.
-impl<C> PassiveDataComponent for DatagramQueuesConfig<C> {}
-
 /// The connection node keeps the extension's transport parameters as this
 /// side sends them, and the configuration of the queues, both from the
 /// part's `Args`, and what the queues of each layer that ended leave; so do
@@ -977,16 +939,6 @@ where
     type Calls = List0;
 }
 
-/// The DATAGRAM frame source finds the queues of the established layer.
-impl<T: Choices<Side: DatagramSide, Host: DatagramChoices>, L: ConnectionErrorsOf>
-    EstablishedSourceComponentsPart<T, L> for Part
-where
-    SendTypes<T, L>: HostSendStrategyTypes,
-    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
-{
-    type Components = List![DatagramQueuesOf<T, L>];
-}
-
 macro_rules! no_share {
     ($($lv:ident),*) => {$(
         /// The extension keeps nothing in this layer.
@@ -998,53 +950,11 @@ macro_rules! no_share {
 }
 no_share!(LinkEntry, LogicalPath, LinkPath, Recovery);
 
-/// The extension's transport parameters start as configured, and its
-/// policy on resumption is the one the connection was made with.
-impl<T: Choices<Side: DatagramSide, Host: DatagramChoices>, L>
-    ConfigureLocalTransportParametersPart<T, L> for Part
-{
-    type ResumedParametersPolicy = DatagramResumedParametersPolicyOf<T>;
-
-    fn configured(
-        args: &DatagramConnectionArgs<DatagramQueuesConfigOf<T>, Self::ResumedParametersPolicy>,
-    ) -> PartSlots<Self> {
-        args.configured()
-    }
-
-    fn resumed_parameters_policy(
-        args: &DatagramConnectionArgs<DatagramQueuesConfigOf<T>, Self::ResumedParametersPolicy>,
-    ) -> Self::ResumedParametersPolicy {
-        args.resumed_parameters_policy()
-    }
-}
-
 /// Whether the `max_datagram_frame_size` in `sent` is not lower than the
 /// `remembered` one, each 0 when absent: a server that accepts 0-RTT must
 /// not lower it (RFC 9221 §3).
 fn datagram_limit_kept(remembered: &PartSlots<Part>, sent: &PartSlots<Part>) -> bool {
     sent.0.unwrap_or_default() >= remembered.0.unwrap_or_default()
-}
-
-/// The extension holds to its `max_datagram_frame_size`: sending the
-/// configured one, it accepts 0-RTT only when that is not lower than the
-/// one remembered, each 0 when absent (RFC 9221 §3).
-impl<V, I, Ip, Pol> ResumeLocalTransportParametersPart<V, InNode<(I, Ip, Pol)>> for Part
-where
-    V: GetAt<LocalTransportParameters<Part>, I> + GetAt<PartResumedParametersPolicy<Part, Pol>, Ip>,
-    Pol: ResumedParametersPolicy<PartSlots<Part>>,
-{
-    fn resume_local(
-        lineage: &mut sakuya_connection::take::Lineage<'_, V>,
-        remembered: &Bytes,
-        application_protocol: Option<&ProtocolName<Bytes>>,
-    ) -> bool {
-        resume_part::<Self, V, I, Ip, Pol>(
-            lineage,
-            remembered,
-            application_protocol,
-            datagram_limit_kept,
-        )
-    }
 }
 
 /// The extension checks its `max_datagram_frame_size` on a client whose
@@ -1068,28 +978,6 @@ where
             }
         );
         Ok(())
-    }
-}
-
-/// The connection keeps the configuration it was made with.
-impl<T: Choices<Side: DatagramSide, Host: DatagramChoices>, L, I>
-    Build<T, L, layer::Connection, (Part, I)> for DatagramQueuesConfig<DatagramQueuesConfigOf<T>>
-where
-    L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: Lookup<
-            DatagramConnectionArgs<DatagramQueuesConfigOf<T>, DatagramResumedParametersPolicyOf<T>>,
-            I,
-        >,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::Connection>,
-        args: &mut ArgsOf<T, L, layer::Connection>,
-    ) -> Self {
-        let args: &DatagramConnectionArgs<
-            DatagramQueuesConfigOf<T>,
-            DatagramResumedParametersPolicyOf<T>,
-        > = Lookup::get(args);
-        DatagramQueuesConfig(args.queues.clone())
     }
 }
 
@@ -1235,66 +1123,6 @@ impl<X> fmt::Debug for RetainedDatagramRemains<X> {
     }
 }
 
-/// It starts empty.
-impl<T: Choices<Side: DatagramSide, Host: DatagramChoices>, L>
-    Build<T, L, layer::Connection, (Part, ())> for DatagramQueuesRemainsOf<T>
-where
-    L: LineagePartList<T>,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::Connection>,
-        _: &mut ArgsOf<T, L, layer::Connection>,
-    ) -> Self {
-        Self::default()
-    }
-}
-
-/// It has no deadline and subscribes to nothing: the queues' end actions
-/// add to it. Once the connection ended, it goes into what the parts keep.
-impl<T, L, I, Ir> DataComponent<T, L, layer::Connection, (Part, I, Ir)>
-    for DatagramQueuesRemainsOf<T>
-where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    L: LineagePartList<T>,
-    RemainsOf<T, L>: Lookup<Self, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<Self, I>,
-{
-    fn remains<'v>(
-        lineage: &mut LineageOf<'v, T, L, layer::Connection>,
-        out: &mut RemainsOf<T, L>,
-    ) {
-        let kept = core::mem::take(&mut *lineage.get_mut::<Self, I>());
-        *Lookup::<Self, Ir>::get_mut(out) = kept;
-    }
-}
-
-/// Keep what the queues `queues` of the layer that ends left in the
-/// connection node, `Ih` being where the connection handle's state is in
-/// `lineage` and `Ik` where the record is.
-fn keep_remains<T, L, X, Ih, Ik, V>(
-    lineage: &mut sakuya_connection::take::Lineage<'_, V>,
-    queues: &mut X,
-) where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    X: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>, Remains = DatagramLayerRemainsOf<T>>,
-    V: GetAt<ConnectionHandleStateOf<T, L>, Ih> + GetAt<DatagramQueuesRemainsOf<T>, Ik>,
-{
-    let Some(id) = lineage
-        .get::<ConnectionHandleStateOf<T, L>, Ih>()
-        .latest_layer()
-    else {
-        // invariant: the state hears of every layer as it is built
-        debug_assert!(false, "an established layer ends that was not built");
-        return;
-    };
-    let remains = queues.remains();
-    lineage
-        .get_mut::<DatagramQueuesRemainsOf<T>, Ik>()
-        .keep(id, remains);
-}
-
 // ---- the events ----
 
 /// An event of a datagram, the extension's own
@@ -1384,235 +1212,11 @@ impl<E: fmt::Debug> fmt::Debug for DatagramEventSink<E> {
     }
 }
 
-/// Where the queues are among the established layer's components.
-#[derive(Debug)]
-pub struct ChosenDatagramQueues;
-
 // The two kinds of queues this extension gives are components of the
 // established layer. The connection's traits for a component are
 // implemented by the component's type, and a part can implement them only
 // for its own types, so each kind has its own implementations, written
 // once here.
-macro_rules! queues_component {
-    ([$($g:tt)*] $queues:ty) => {
-        /// The queues are made when the established layer is built, from the
-        /// peer's `max_datagram_frame_size` as received and the configuration the
-        /// connection node keeps; a layer built before the peer's parameters are
-        /// known takes the peer's as absent: nothing is sent. The queues ask the
-        /// core of the send strategy for what they publish through apart from the
-        /// publisher ([`ComponentIntake`]), `Ij` being the place of the datagram
-        /// intents in the sum of intents.
-        ///
-        /// When the layer ends, the queues hear how it ended, rejected or for the
-        /// reason in the record of why the connection closed, lent the send
-        /// strategy's publisher, `In`, to withdraw the intents of what waits, and
-        /// what changed there is handed on at the connection; what they leave
-        /// then goes into the connection node, under the layer's identity, which
-        /// the connection handle's state gives.
-        impl<T, L, $($g)*, Ip, Ic, Ir, Iev, Ih, Ik, Isc, In, Jm, Ij, Je>
-            Build<
-                T,
-                L,
-                layer::Established,
-                (ChosenDatagramQueues, (Ip, Ic, Ir, Iev, Ih, Ik, Isc, In), (Jm, Ij, Je)),
-            > for $queues
-        where
-            T: Choices<
-                Side: DatagramSide,
-                Host: DatagramChoices<
-                    DatagramQueues: DatagramQueuesFamily<
-                        Queues<
-                            CloseCauseOf<T, L>,
-                            SendTypes<T, L>,
-                            <T as V1Choices>::Side,
-                            SharedEventsOf<T, L>,
-                        > = Self,
-                    >,
-                >,
-            >,
-            L: LineagePartList<T> + ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
-            SendTypes<T, L>: HostSendStrategyTypes,
-            DatagramQueuesFamilyOf<T>: ComponentIntake<SendTypes<T, L>, DatagramIntent<Urgency>, Ij>,
-            Self: DatagramQueues<
-                    CloseCauseOf<T, L>,
-                    SendTypes<T, L>,
-                    Config = DatagramQueuesConfigOf<T>,
-                    Events = SharedEventsOf<T, L>,
-                    Remains = DatagramLayerRemainsOf<T>,
-                    Intake = <DatagramQueuesFamilyOf<T> as ComponentPublishing<
-                        SendTypes<T, L>,
-                        DatagramIntent<Urgency>,
-                    >>::Intake,
-                >,
-            TransportParameterSlots<L>: Lookup<Option<MaxDatagramFrameSize>, Jm>,
-            for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<PeerTransportParameters<TransportParameterSlots<L>>, Ip>
-                + GetAt<DatagramQueuesConfig<DatagramQueuesConfigOf<T>>, Ic>
-                + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>
-                + GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>
-                + GetAt<ConnectionHandleStateOf<T, L>, Ih>
-                + GetAt<DatagramQueuesRemainsOf<T>, Ik>
-                + GetAt<SendStrategyCore<SendStrategyOf<T, L>>, Isc>
-                + GetAt<SendStrategyPublisher<PublisherOf<T, L>>, In>,
-            PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, Ij>,
-            <SharedEventsOf<T, L> as SharedEvents>::PartEvents: PartEventSum<DatagramEvent, Je>,
-        {
-            fn build<'v>(
-                parents: &mut ParentsOf<'v, T, L, layer::Established>,
-                _: &mut ArgsOf<T, L, layer::Established>,
-            ) -> Self {
-                // a client's early layer runs on the remembered parameters, as
-                // 0-RTT keeps to them (RFC 9221 §3)
-                let peer = parents
-                    .get::<PeerTransportParameters<TransportParameterSlots<L>>, Ip>()
-                    .slots()
-                    .and_then(|slots| *Lookup::<Option<MaxDatagramFrameSize>, Jm>::get(slots))
-                    .unwrap_or_default();
-                let config = parents
-                    .get::<DatagramQueuesConfig<DatagramQueuesConfigOf<T>>, Ic>()
-                    .0
-                    .clone();
-                let events = DatagramEventSink::new::<Je>(
-                    parents
-                        .get::<ConnectionEventSink<EventsOf<T, L>>, Iev>()
-                        .events()
-                        .shared(),
-                );
-                let intake = {
-                    let mut core = parents.get_mut::<SendStrategyCore<SendStrategyOf<T, L>>, Isc>();
-                    match core.strategy_mut() {
-                        Some(strategy) => <DatagramQueuesFamilyOf<T> as ComponentIntake<
-                            SendTypes<T, L>,
-                            DatagramIntent<Urgency>,
-                            Ij,
-                        >>::intake(strategy),
-                        // every link path drained, so nothing the queues publish is
-                        // sent: a core of their own gives what they ask for
-                        None => <DatagramQueuesFamilyOf<T> as ComponentIntake<
-                            SendTypes<T, L>,
-                            DatagramIntent<Urgency>,
-                            Ij,
-                        >>::intake(&mut SendStrategyOf::<T, L>::default()),
-                    }
-                };
-                Self::new(DatagramQueuesFacts { peer }, config, events, intake)
-            }
-
-            fn end<'v, B: CallBundle>(
-                mut self,
-                parents: &mut ParentsOf<'v, T, L, layer::Established>,
-                others: &mut OtherNodes<'v, T, L, B>,
-            ) {
-                if let Some(end) = sakuya_connection::v1::streams::layer_end::<T, L, B, Ir>(parents, others) {
-                    let changed = {
-                        let mut publisher =
-                            parents.get_mut::<SendStrategyPublisher<PublisherOf<T, L>>, In>();
-                        self.layer_ended::<Ij, _>(publisher.publisher_mut(), end);
-                        publisher.take_changed()
-                    };
-                    if let Some(changed) = changed {
-                        parents.publish(changed);
-                    }
-                }
-                keep_remains::<T, L, Self, Ih, Ik, _>(parents, &mut self);
-            }
-        }
-
-        /// The queues have no deadline: the dispatch of frames and the application
-        /// change them. They subscribe to the peer's transport parameters becoming
-        /// known: once they are, the queues take the peer's
-        /// `max_datagram_frame_size` of this handshake
-        /// ([`DatagramQueues::peer_transport_parameters_known`]), `Ip` and `Jm`
-        /// being where the parameters are and the size among their slots; queues
-        /// built on the known parameters get the same again.
-        ///
-        /// When the driver panicked, they are told the layer's end
-        /// ([`DatagramQueues::driver_panicked`]), for the reason in the record of
-        /// why the connection closed, which the dropped future wrote, and what they
-        /// leave goes into the connection node, as at the layer's end.
-        impl<T, L, $($g)*, Iq, Ir, Ih, Ik, Ip, Jm>
-            DataComponent<T, L, layer::Established, (ChosenDatagramQueues, Iq, Ir, Ih, Ik, (Ip, Jm))>
-                for $queues
-        where
-            T: Choices<
-                Side: DatagramSide,
-                Host: DatagramChoices<
-                    DatagramQueues: DatagramQueuesFamily<
-                        Queues<
-                            CloseCauseOf<T, L>,
-                            SendTypes<T, L>,
-                            <T as V1Choices>::Side,
-                            SharedEventsOf<T, L>,
-                        > = Self,
-                    >,
-                >,
-            >,
-            L: LineagePartList<T> + ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
-            SendTypes<T, L>: HostSendStrategyTypes,
-            DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
-            Self: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>, Remains = DatagramLayerRemainsOf<T>>,
-            TransportParameterSlots<L>: Lookup<Option<MaxDatagramFrameSize>, Jm>,
-            for<'v> <L as LineageLists<'v, T>>::Established: GetAt<Self, Iq>
-                + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>
-                + GetAt<ConnectionHandleStateOf<T, L>, Ih>
-                + GetAt<DatagramQueuesRemainsOf<T>, Ik>
-                + GetAt<PeerTransportParameters<TransportParameterSlots<L>>, Ip>,
-        {
-            fn subscribes(out: &mut EventSubscriptions) {
-                out.add::<PeerTransportParametersKnown>();
-            }
-
-            fn on_events<'v, B: CallBundle>(
-                _: TriggeredEvents<'_>,
-                mut lineage: LineageOf<'v, T, L, layer::Established>,
-                _: &mut OtherNodes<'v, T, L, B>,
-                _: InstantOf<T>,
-            ) -> Option<RequestOf<T, L>> {
-                let peer = lineage
-                    .get::<PeerTransportParameters<TransportParameterSlots<L>>, Ip>()
-                    .known()
-                    .map(|slots| {
-                        Lookup::<Option<MaxDatagramFrameSize>, Jm>::get(slots).unwrap_or_default()
-                    })?;
-                lineage
-                    .get_mut::<Self, Iq>()
-                    .peer_transport_parameters_known(peer);
-                None
-            }
-
-            fn future_dropped<'v>(
-                lineage: &mut LineageOf<'v, T, L, layer::Established>,
-                cause: AbortCause,
-            ) {
-                if cause != AbortCause::Panicked {
-                    return;
-                }
-                let reason = lineage
-                    .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>()
-                    .reason()
-                    .cloned()
-                    .unwrap_or(CloseReason::Aborted(AbortCause::Panicked));
-                let remains = {
-                    let mut queues = lineage.get_mut::<Self, Iq>();
-                    queues.driver_panicked(LayerEnd::ConnectionClosed(reason));
-                    queues.remains()
-                };
-                let Some(id) = lineage
-                    .get::<ConnectionHandleStateOf<T, L>, Ih>()
-                    .latest_layer()
-                else {
-                    // invariant: as at the layer's end
-                    debug_assert!(false, "an established layer was not built");
-                    return;
-                };
-                lineage
-                    .get_mut::<DatagramQueuesRemainsOf<T>, Ik>()
-                    .keep(id, remains);
-            }
-        }
-    };
-}
-queues_component!([Lc, K, S: DatagramSide, E] owned::OwnedDatagramQueues<Lc, K, S, E>);
-queues_component!([Lc, K, S: DatagramSide, H, E] locked::LockedDatagramQueues<Lc, K, S, H, E>);
 
 // ---- the frames received ----
 
@@ -1703,48 +1307,6 @@ where
     };
     queues.on_datagram_frame(level, frame);
     Ok(())
-}
-
-/// A DATAGRAM frame goes to the queues of the established layer, with the
-/// encryption level of its packet, once this side's parameters as sent show
-/// that it announced support and a limit the frame keeps to (RFC 9221 §3);
-/// the kind of the frame was checked against the packet and the role, as
-/// every frame's is, before.
-///
-/// Without an established layer the frame is ignored once the record of why
-/// the connection closed is written, as version 1's frames of streams are.
-impl<T, L, Il, Ir, Iq> FrameDispatch<T, L, (Il, Ir, Iq)> for Part
-where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    L: LineagePartList<T> + ConnectionErrorsOf + StreamResetsOf,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>> + 'static,
-    for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<LocalTransportParameters<Part>, Il>
-        + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>,
-    for<'s> NodeData<T, L, layer::Established>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::Established> as FlatMut<'s>>::Out:
-        TakeEach<'s, List![DatagramQueuesOf<T, L>], Iq>,
-{
-    fn dispatch<'v, B: CallBundle>(
-        lineage: &mut LineageOf<'v, T, L, LogicalPath>,
-        others: &mut OtherNodes<'v, T, L, B>,
-        run: DatagramFrame<Bytes>,
-        packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
-    ) -> Result<(), ConnectionError> {
-        check_announced(lineage.get::<LocalTransportParameters<Part>, Il>(), &run)?;
-        let mut queues = others.borrow_established::<List![DatagramQueuesOf<T, L>], Iq>();
-        let closing = queues.is_none()
-            && lineage
-                .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>()
-                .is_written();
-        deliver_received_datagram::<_, SendTypes<T, L>, _>(
-            queues.as_mut().map(|list_pat![queues]| &mut **queues),
-            closing,
-            packet.level(),
-            run,
-        )
-    }
 }
 
 impl<L> FrameFieldsErrorPart<L> for Part {

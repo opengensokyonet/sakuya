@@ -29,16 +29,10 @@
 #[cfg(test)]
 use crate::v1::send::FrameSourceId;
 
-use crate::v1::common_choices::V1Choices;
-use core::marker::PhantomData;
-use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsOfParts};
+use sakuya_stream_sets::resets::StreamResets;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
-use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_v1::send_options::{
-    destination::Unfulfilled,
-    urgency::{SendUrgency, Urgency},
-};
+use sakuya_stream_v1::send_options::urgency::{SendUrgency, Urgency};
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
@@ -46,25 +40,19 @@ use sakuya_wire_v1::{
     stream_id::{Directionality, StreamId},
 };
 
-use nitori_hetero::list::{List, list_pat};
-
-use super::{StreamSet, StreamsOf};
+use super::StreamSet;
 use crate::v1::{SendParametersOf, StreamSetFamilyOf};
 use crate::{
-    clock::InstantOf,
     feedback::InjectSummary,
-    frame_source::{FindFrameSource, FrameSource, FrameSourceKind},
+    frame_source::FrameSourceKind,
     send_strategy::{
         MinimumLengths, SendIntent,
         ranked::{RankedIntent, SendPriority, SendRank},
     },
-    take::{GetOptionalAt, Lineage, Reborrow, Take, TakeEach},
     v1::{
-        CloseCauseOf,
         send::SendTypes,
         send_planning::{
-            ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
-            StrategyPublisherFor, StrategyPublisherOf,
+            ComponentPublishing, HostSendStrategyTypes, StrategyPublisherFor, StrategyPublisherOf,
         },
     },
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
@@ -443,124 +431,6 @@ pub trait StreamFrameKind: FrameSourceKind {
     fn key(item: Self::Item<'_>) -> StreamIntentKey;
 }
 
-/// A frame source of the streams in a lineage `V` (`LineageStreamFrameSource`):
-/// it writes the frames of the kind `F` through the stream set `X`, which the
-/// lend appended to the lineage, and lends the set the publisher of the send
-/// strategy of the strategy types `I`, in the connection node. `Lc` and `Rs`
-/// are the set's close cause and reset kind; `Ip` is the position of the
-/// publisher in the lineage, `Is` that of the set, and `Ij` the place of the
-/// stream intents in the sum of intents.
-pub struct LineageStreamFrameSource<'l, 'r, V, X, Lc, I, Rs, F, Ip, Is, Ij> {
-    lineage: &'l mut Lineage<'r, V>,
-    #[allow(clippy::type_complexity)] // a marker of eight type parameters
-    types: PhantomData<StreamSourceTypes<X, Lc, I, Rs, F, Ip, Is, Ij>>,
-}
-
-/// What [`LineageStreamFrameSource`] takes its components by.
-type StreamSourceTypes<X, Lc, I, Rs, F, Ip, Is, Ij> = fn() -> (X, Lc, I, Rs, F, Ip, Is, Ij);
-
-/// The strategy's publisher, as a frame source of the streams takes it out
-/// of its lineage.
-type PublisherTake<I> = List![SendStrategyPublisher<StrategyPublisherOf<I>>];
-
-impl<V, X, Lc, I, Rs, F, Ip, Is, Ij> core::fmt::Debug
-    for LineageStreamFrameSource<'_, '_, V, X, Lc, I, Rs, F, Ip, Is, Ij>
-{
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("LineageStreamFrameSource")
-    }
-}
-
-impl<'l, 'r, V, X, Lc, I, Rs, F, Ip, Is, Ij>
-    LineageStreamFrameSource<'l, 'r, V, X, Lc, I, Rs, F, Ip, Is, Ij>
-{
-    fn new(lineage: &'l mut Lineage<'r, V>) -> Self {
-        Self {
-            lineage,
-            types: PhantomData,
-        }
-    }
-}
-
-/// Without the established layer, nothing is written and nothing taken
-/// back: the streams ended with it. What the set published, resized or
-/// withdrawn through the publisher as it took a frame back is handed on at
-/// the connection; what it did as it wrote is handed on by the sending call
-/// once it filled its datagrams.
-impl<V, X, Lc, I, Rs, F, Ip, Is, Ij> FrameSource
-    for LineageStreamFrameSource<'_, '_, V, X, Lc, I, Rs, F, Ip, Is, Ij>
-where
-    for<'s> V: Reborrow<'s>,
-    for<'s> <V as Reborrow<'s>>::Out: TakeEach<'s, PublisherTake<I>, List![Ip]>,
-    for<'s> <<V as Reborrow<'s>>::Out as TakeEach<'s, PublisherTake<I>, List![Ip]>>::Rest:
-        GetOptionalAt<X, Is>,
-    X: StreamSet<Lc, I, Rs>,
-    I: HostSendStrategyTypes,
-    Rs: StreamResets,
-    StrategyPublisherOf<I>: StrategyPublisherFor<StreamIntent<X::SendParameters>, Ij> + 'static,
-    F: StreamFrameKind,
-{
-    type Summary = F::FrameSummary;
-    type Class = InFlightClass;
-    type Item<'b> = F::Item<'b>;
-
-    fn supply<W, Q, Idx>(
-        &mut self,
-        item: F::Item<'_>,
-        packet: OpenPacket<W, InFlightClass, Q>,
-    ) -> Supplied<W, InFlightClass, Q>
-    where
-        W: PacketWriting,
-        SummaryOf<W>: InjectSummary<F::FrameSummary, Idx>,
-        Q: PacketPosition,
-    {
-        let (list_pat![mut publisher], mut rest) =
-            Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
-        match rest.get_optional_mut::<X, Is>() {
-            Some(mut set) => F::supply::<X, Lc, I, Rs, Ij, W, Q, Idx>(
-                &mut *set,
-                publisher.publisher_mut(),
-                item,
-                packet,
-            ),
-            None => Supplied::Open(packet),
-        }
-    }
-
-    fn delivered(&mut self, _: PacketNumberSpaceKind, summary: F::FrameSummary) {
-        let (list_pat![mut publisher], mut rest) =
-            Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
-        if let Some(mut set) = rest.get_optional_mut::<X, Is>() {
-            set.on_frame_delivered::<Ij, _>(publisher.publisher_mut(), F::set_summary(summary));
-        }
-        if let Some(changed) = publisher.take_changed() {
-            rest.publish(changed);
-        }
-    }
-
-    fn lost(&mut self, _: PacketNumberSpaceKind, summary: &F::FrameSummary) {
-        let (list_pat![mut publisher], mut rest) =
-            Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
-        if let Some(mut set) = rest.get_optional_mut::<X, Is>() {
-            set.on_frame_lost::<Ij, _>(publisher.publisher_mut(), F::set_summary(*summary));
-        }
-        if let Some(changed) = publisher.take_changed() {
-            rest.publish(changed);
-        }
-    }
-
-    fn unfulfilled(&mut self, item: F::Item<'_>, cause: Unfulfilled) {
-        let (list_pat![mut publisher], mut rest) =
-            Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
-        if let Some(mut set) = rest.get_optional_mut::<X, Is>() {
-            set.on_intent_unfulfilled::<Ij, _>(publisher.publisher_mut(), F::key(item), cause);
-        }
-        if let Some(changed) = publisher.take_changed() {
-            rest.publish(changed);
-        }
-    }
-}
-
 /// The kinds of the stream set's frame sources: their items, summaries and
 /// how each is given to the set and found in a lineage.
 macro_rules! stream_frame_kinds {
@@ -613,44 +483,6 @@ macro_rules! stream_frame_kinds {
             }
         }
 
-        /// The frames are written by the stream set of the established
-        /// layer, which the lend appends to the lineage, lent the send
-        /// strategy's publisher in the connection node.
-        impl<T, L, V, Ip, Is, Ij> FindFrameSource<T, L, V, (Ip, Is, Ij)> for $kind
-        where
-            T: V1Choices,
-            L: crate::error::ConnectionErrorsOf + StreamResetsOf,
-            SendTypes<T, L>: HostSendStrategyTypes,
-            StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-            StreamsOf<T, L>: StreamSet<CloseCauseOf<T, L>, SendTypes<T, L>, StreamResetsOfParts<L>, SendParameters = SendParametersOf<T>>,
-            PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, Ij> + 'static,
-            for<'s> V: Reborrow<'s>,
-            for<'s> <V as Reborrow<'s>>::Out: TakeEach<'s, PublisherTake<SendTypes<T, L>>, List![Ip]>,
-            for<'s> <<V as Reborrow<'s>>::Out as TakeEach<'s, PublisherTake<SendTypes<T, L>>, List![Ip]>>::Rest:
-                GetOptionalAt<StreamsOf<T, L>, Is>,
-        {
-            type Source<'l, 'r>
-                = LineageStreamFrameSource<
-                'l,
-                'r,
-                V,
-                StreamsOf<T, L>,
-                CloseCauseOf<T, L>,
-                SendTypes<T, L>,
-                StreamResetsOfParts<L>,
-                $kind,
-                Ip,
-                Is,
-                Ij,
-            >
-            where
-                V: 'l,
-                'r: 'l;
-
-            fn find<'l, 'r>(lineage: &'l mut Lineage<'r, V>, _: InstantOf<T>) -> Self::Source<'l, 'r> {
-                LineageStreamFrameSource::new(lineage)
-            }
-        }
     )*};
 }
 

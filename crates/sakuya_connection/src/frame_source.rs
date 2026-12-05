@@ -1,36 +1,17 @@
-//! Frame sources: what writes the planned content into a packet and takes
-//! back what comes of it, and how the parts' frame sources make up the
-//! sets each kind of packet carries.
+//! Frame sources write planned content into packets.
 //!
-//! A frame source ([`FrameSource`]) gets one planned item at a time, with
-//! an open packet of its class, and hands back what it holds afterwards;
-//! each frame it writes leaves a summary in the packet's record, which
-//! comes back to it when the packet is delivered or lost. An intent of it
-//! that was refused, or that the strategy ended, comes back to it as
-//! unfulfilled.
+//! A source ([`FrameSource`]) gets one planned item at a time, with an open
+//! packet of its class. Each frame it writes leaves a summary in the packet
+//! record for delivery or loss feedback.
 //!
-//! What the driver's own components have to send is not published: each
-//! part says what its components in a lineage have to send now
-//! ([`DriverContentPart`]), and the list of parts gathers it
-//! ([`DriverContentOf`]).
-//!
-//! A part lists the kinds of its frame sources ([`FrameSourceKind`], in
-//! [`SendIntentPart::FrameSources`]); each kind says how its source is
-//! found in a lineage ([`FindFrameSource`]). The items, the summaries and
-//! the handing of an item or a summary to its source follow from the list
-//! ([`FrameSourceKinds`], [`SupplyFrameSources`], [`FeedFrameSources`]).
-//! Each part says, for each kind of packet ([`PacketKind`]), which of its
-//! intents that packet may carry and as what item ([`FrameSourcePart`]);
-//! the set of a composition is the sum of its parts' ([`PartsFrameSources`]),
-//! with a part that has nothing for a kind of packet giving no items. The
-//! filling hands an item to the part it belongs to
-//! ([`PartsFrameSourceDispatch`]), which finds the frame source in the view
-//! it is given and sets the packet's class to that source's.
+//! A part lists its frame source kinds in [`SendIntentPart::FrameSources`]
+//! and specifies which intents each kind of packet may carry
+//! ([`PacketKind`], [`FrameSourcePart`]). A composition combines its parts'
+//! frame sources in protocol order ([`PartsFrameSources`]).
 
 use core::marker::PhantomData;
 use sakuya_wire_v1::frame::write::FlightClassType;
 
-use nitori_hetero::list::{NonEmpty, for_list_shapes};
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire::parts::{
@@ -39,14 +20,9 @@ use sakuya_wire::parts::{
 };
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
     feedback::InjectSummary,
-    send_strategy::{
-        DriverContent, FrameSourceSet, PlannedPacketKind, SendIntentPart, SendIntentsOf,
-    },
-    share::{LinkPathIdentifierOf, LogicalPathKeys},
-    take::{AppendEach, Lineage, OptionalRefs},
-    write::{ClassOfSource, OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
+    send_strategy::{FrameSourceSet, PlannedPacketKind, SendIntentPart},
+    write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 
 #[doc(hidden)]
@@ -147,10 +123,8 @@ pub trait FrameSourceKind {
     /// The summary of one frame of the source.
     type Summary<I>;
     /// The kind whose source the summaries and the unfulfilled intents of
-    /// this kind go back to ([`FeedFrameSources`]): by default the kind
-    /// itself. A kind whose source is found only in the lineages it writes
-    /// in, and whose frames need nothing when they come back, names
-    /// [`IgnoredFeedback`] of itself, which is found in any lineage.
+    /// this kind use. Kinds whose frames need no feedback name
+    /// [`IgnoredFeedback`] instead.
     type Feedback: FrameSourceKind + ?Sized = Self;
 }
 
@@ -164,67 +138,6 @@ pub struct IgnoredFeedback<K>(PhantomData<fn() -> K>);
 impl<K: FrameSourceKind> FrameSourceKind for IgnoredFeedback<K> {
     type Item<'a> = K::Item<'a>;
     type Summary<I> = K::Summary<I>;
-}
-
-/// The source of [`IgnoredFeedback`]: it writes nothing, and nothing is
-/// done when a frame of its kind comes back.
-#[derive(Debug)]
-pub struct IgnoringFrameSource<K, I>(PhantomData<fn() -> (K, I)>);
-
-impl<K: FrameSourceKind, I> FrameSource for IgnoringFrameSource<K, I> {
-    type Summary = K::Summary<I>;
-    type Class = sakuya_wire_v1::frame::write::InFlightClass;
-    type Item<'a> = K::Item<'a>;
-
-    fn supply<W, P, Idx>(
-        &mut self,
-        _: Self::Item<'_>,
-        packet: OpenPacket<W, Self::Class, P>,
-    ) -> Supplied<W, Self::Class, P>
-    where
-        W: PacketWriting,
-        SummaryOf<W>: InjectSummary<Self::Summary, Idx>,
-        P: PacketPosition,
-    {
-        Supplied::Open(packet)
-    }
-
-    fn delivered(&mut self, _: PacketNumberSpaceKind, _: Self::Summary) {}
-
-    fn lost(&mut self, _: PacketNumberSpaceKind, _: &Self::Summary) {}
-
-    fn unfulfilled(&mut self, _: Self::Item<'_>, _: Unfulfilled) {}
-}
-
-impl<T: ConnectionChoices, L, V, K: FrameSourceKind> FindFrameSource<T, L, V, ()>
-    for IgnoredFeedback<K>
-{
-    type Source<'l, 'r>
-        = IgnoringFrameSource<K, InstantOf<T>>
-    where
-        V: 'l,
-        'r: 'l;
-
-    fn find<'l, 'r>(_: &'l mut Lineage<'r, V>, _: InstantOf<T>) -> Self::Source<'l, 'r> {
-        IgnoringFrameSource(PhantomData)
-    }
-}
-
-/// How a frame source of this kind is found in a lineage: implemented by
-/// the marker type of the kind.
-///
-/// `T` is the choices, `L` the composition's list of parts, `V` the list
-/// of the lineage and `H` what the impl infers the positions of what it
-/// finds by.
-pub trait FindFrameSource<T: ConnectionChoices, L, V, H>: FrameSourceKind {
-    /// The source, borrowing what it is made of from the lineage.
-    type Source<'l, 'r>: for<'a> FrameSource<Item<'a> = Self::Item<'a>, Summary = Self::Summary<InstantOf<T>>>
-    where
-        V: 'l,
-        'r: 'l;
-
-    /// The source in `lineage` at `now`.
-    fn find<'l, 'r>(lineage: &'l mut Lineage<'r, V>, now: InstantOf<T>) -> Self::Source<'l, 'r>;
 }
 
 /// The kinds of frame sources a part lists: a list of
@@ -247,93 +160,6 @@ impl FrameSourceKinds for List0 {
 pub type FrameSourceItemsOf<'a, P> =
     <<P as SendIntentPart>::FrameSources as FrameSourceKinds>::Items<'a>;
 
-/// Handing an item to the frame source of its kind: implemented for every
-/// list of kinds that implement [`FindFrameSource`].
-///
-/// `S` is the summary of the composition's send attempts, which takes the
-/// summary of every kind; `Hs` holds, for each kind, the positions of its
-/// impl and the place of its summary in `S`.
-pub trait SupplyFrameSources<T: ConnectionChoices, L, V, S, Hs>: FrameSourceKinds {
-    /// Give `item` to its frame source in `lineage` at `now`, setting the
-    /// packet's class to that source's, and hand back what the source
-    /// handed back.
-    fn supply<W, P>(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        item: Self::Items<'_>,
-        packet: OpenPacket<W, ClassOfSource, P>,
-        fill: &W::FillToken,
-    ) -> Supplied<W, ClassOfSource, P>
-    where
-        W: PacketWriting,
-        W::Attempt: sakuya_recovery_v1::send_journals::PacketSendAttempt<Summary = S>,
-        P: PacketPosition;
-}
-
-impl<T: ConnectionChoices, L, V, S> SupplyFrameSources<T, L, V, S, List0> for List0 {
-    fn supply<W, P>(
-        _: &mut Lineage<'_, V>,
-        _: InstantOf<T>,
-        item: Sum0,
-        _: OpenPacket<W, ClassOfSource, P>,
-        _: &W::FillToken,
-    ) -> Supplied<W, ClassOfSource, P>
-    where
-        W: PacketWriting,
-        W::Attempt: sakuya_recovery_v1::send_journals::PacketSendAttempt<Summary = S>,
-        P: PacketPosition,
-    {
-        match item {}
-    }
-}
-
-/// Handing a summary back to the frame source of its kind: implemented for
-/// every list of kinds that implement [`FindFrameSource`].
-///
-/// `Hs` holds, for each kind, the positions of its impl.
-pub trait FeedFrameSources<T: ConnectionChoices, L, V, Hs>: FrameSourceKinds {
-    /// The packet of `space` that the frame of `summary` was written into
-    /// was acknowledged; see [`FrameSource::delivered`].
-    fn delivered(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        space: PacketNumberSpaceKind,
-        summary: Self::Summaries<InstantOf<T>>,
-    );
-
-    /// The packet of `space` that the frame of `summary` was written into
-    /// was declared lost; see [`FrameSource::lost`].
-    fn lost(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        space: PacketNumberSpaceKind,
-        summary: &Self::Summaries<InstantOf<T>>,
-    );
-
-    /// The intent that `item` stands for was not fulfilled for `cause`;
-    /// see [`FrameSource::unfulfilled`].
-    fn unfulfilled(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        item: Self::Items<'_>,
-        cause: Unfulfilled,
-    );
-}
-
-impl<T: ConnectionChoices, L, V> FeedFrameSources<T, L, V, List0> for List0 {
-    fn delivered(_: &mut Lineage<'_, V>, _: InstantOf<T>, _: PacketNumberSpaceKind, summary: Sum0) {
-        match summary {}
-    }
-
-    fn lost(_: &mut Lineage<'_, V>, _: InstantOf<T>, _: PacketNumberSpaceKind, summary: &Sum0) {
-        match *summary {}
-    }
-
-    fn unfulfilled(_: &mut Lineage<'_, V>, _: InstantOf<T>, item: Sum0, _: Unfulfilled) {
-        match item {}
-    }
-}
-
 use protocol_sources::FullFrameSourceKinds;
 
 macro_rules! frame_source_kinds {
@@ -346,94 +172,6 @@ macro_rules! frame_source_kinds {
             type Summaries<I> = $sum<$($kind::Summary<I>,)+ R::TailSummaries<I>>;
         }
 
-        impl<T, L, V, S, $($kind, $need, $index,)+ R, Hs>
-            SupplyFrameSources<T, L, V, S, $list<$(($need, $index),)+ Hs>>
-                for $list<$($kind,)+ R>
-        where
-            T: ConnectionChoices,
-            $($kind: FindFrameSource<T, L, V, $need>,
-              S: InjectSummary<$kind::Summary<InstantOf<T>>, $index>,)+
-            Hs: FullList,
-            R: FullFrameSourceKinds + SupplyFrameSources<T, L, V, S, Hs>,
-            for<'a> R: FrameSourceKinds<Items<'a> = R::TailItems<'a>>,
-        {
-            fn supply<W, P>(
-                lineage: &mut Lineage<'_, V>,
-                now: InstantOf<T>,
-                item: Self::Items<'_>,
-                packet: OpenPacket<W, ClassOfSource, P>,
-                fill: &W::FillToken,
-            ) -> Supplied<W, ClassOfSource, P>
-            where
-                W: PacketWriting,
-                W::Attempt: sakuya_recovery_v1::send_journals::PacketSendAttempt<Summary = S>,
-                P: PacketPosition,
-            {
-                match item {
-                    $($sum::$variant(item) => driver::PacketForFrameSource::new(packet, fill)
-                        .supply::<_, $index>(&mut $kind::find(lineage, now), item),)+
-                    $sum::Next(rest) => R::supply(lineage, now, rest, packet, fill),
-                }
-            }
-        }
-
-        impl<T, L, V, $($kind, $need,)+ R, Hs>
-            FeedFrameSources<T, L, V, $list<$($need,)+ Hs>> for $list<$($kind,)+ R>
-        where
-            T: ConnectionChoices,
-            $($kind: FrameSourceKind,
-              $kind::Feedback: for<'a> FindFrameSource<
-                  T,
-                  L,
-                  V,
-                  $need,
-                  Item<'a> = $kind::Item<'a>,
-                  Summary<InstantOf<T>> = $kind::Summary<InstantOf<T>>,
-              >,)+
-            Hs: FullList,
-            R: FullFrameSourceKinds + FeedFrameSources<T, L, V, Hs>
-                + FrameSourceKinds<Summaries<InstantOf<T>> = R::TailSummaries<InstantOf<T>>>,
-            for<'a> R: FrameSourceKinds<Items<'a> = R::TailItems<'a>>,
-        {
-            fn delivered(
-                lineage: &mut Lineage<'_, V>,
-                now: InstantOf<T>,
-                space: PacketNumberSpaceKind,
-                summary: Self::Summaries<InstantOf<T>>,
-            ) {
-                match summary {
-                    $($sum::$variant(summary) =>
-                        $kind::Feedback::find(lineage, now).delivered(space, summary),)+
-                    $sum::Next(rest) => R::delivered(lineage, now, space, rest),
-                }
-            }
-
-            fn lost(
-                lineage: &mut Lineage<'_, V>,
-                now: InstantOf<T>,
-                space: PacketNumberSpaceKind,
-                summary: &Self::Summaries<InstantOf<T>>,
-            ) {
-                match summary {
-                    $($sum::$variant(summary) =>
-                        $kind::Feedback::find(lineage, now).lost(space, summary),)+
-                    $sum::Next(rest) => R::lost(lineage, now, space, rest),
-                }
-            }
-
-            fn unfulfilled(
-                lineage: &mut Lineage<'_, V>,
-                now: InstantOf<T>,
-                item: Self::Items<'_>,
-                cause: Unfulfilled,
-            ) {
-                match item {
-                    $($sum::$variant(item) =>
-                        $kind::Feedback::find(lineage, now).unfulfilled(item, cause),)+
-                    $sum::Next(rest) => R::unfulfilled(lineage, now, rest, cause),
-                }
-            }
-        }
     };
 }
 
@@ -447,114 +185,7 @@ frame_source_kinds!(List7, Sum7; (A NA IA V0) (B NB IB V1) (C NC IC V2) (D ND ID
 
 // ---- what the driver's own components have to send ----
 
-/// What one part's own components have to send on a link path at this
-/// moment (`DriverContentPart`), read from a lineage: implemented by the
-/// marker type of the part. A part whose content is all published through
-/// the intake has none.
-///
-/// `T` is the choices, `L` the composition's list of parts, `V` the list
-/// of the lineage and `H` what the impl infers the positions of what it
-/// reads by.
-pub trait DriverContentPart<T: ConnectionChoices, L: LogicalPathKeys, V, H>:
-    SendIntentPart
-{
-    /// Put what the part's components in `lineage` have to send on
-    /// `link_path` now into `out`: each intent made a value of the
-    /// composition's sum by `inject`, and the facts of the link path's
-    /// sealed close packet if the part keeps it.
-    fn pending<J>(
-        lineage: &Lineage<'_, V>,
-        link_path: &LinkPathIdentifierOf<T, L>,
-        out: &mut DriverContent<J>,
-        inject: impl Fn(Self::SendIntents) -> J,
-    );
-}
-
-/// What the own components of a list of parts have to send on a link path
-/// at this moment, part by part ([`DriverContentPart`]); `Hs` holds, for
-/// each part, the positions of its impl.
-pub trait DriverContentOf<T: ConnectionChoices, L: LogicalPathKeys, V, Hs>: SendIntentsOf {
-    /// Put what every part's components in `lineage` have to send on
-    /// `link_path` now into `out`, each intent made a value of `J` by
-    /// `inject`.
-    fn pending<J>(
-        lineage: &Lineage<'_, V>,
-        link_path: &LinkPathIdentifierOf<T, L>,
-        out: &mut DriverContent<J>,
-        inject: impl Fn(Self::SendIntents) -> J,
-    );
-}
-
-impl<T: ConnectionChoices, L: LogicalPathKeys, V> DriverContentOf<T, L, V, List0> for List0 {
-    fn pending<J>(
-        _: &Lineage<'_, V>,
-        _: &LinkPathIdentifierOf<T, L>,
-        _: &mut DriverContent<J>,
-        _: impl Fn(Sum0) -> J,
-    ) {
-    }
-}
-
 // ---- what the frame sources find of the established layer ----
-
-/// The components of the established layer the part's frame sources find in
-/// a lineage (`EstablishedSourceComponentsPart`): a list of component
-/// types, `List0` when they find none there.
-///
-/// The established layer is no node of a link path's or a logical path's
-/// lineage; a lend that hands frames or their summaries to frame sources
-/// borrows the components of the whole composition from it and appends
-/// them to the lineage, each as a borrow that is `None` while there is no
-/// such layer ([`OptionalRefs`]).
-///
-/// `T` is the choices of the composition, `L` the full list of parts.
-pub trait EstablishedSourceComponentsPart<T, L> {
-    /// The component types, in the order they are appended.
-    type Components;
-}
-
-/// The components of the established layer the frame sources of a list of
-/// parts find in a lineage: each part's, joined in the order of the list
-/// ([`EstablishedSourceComponentsPart`]). `L` is the full list of parts.
-///
-pub trait EstablishedSourceComponentsOf<T, L> {
-    /// The component types, in the order they are appended.
-    type Components: OptionalRefs;
-}
-
-impl<T, L> EstablishedSourceComponentsOf<T, L> for List0 {
-    type Components = List0;
-}
-
-type LocalComponents<T, L, P> =
-    <<P as NonEmpty>::Head as EstablishedSourceComponentsPart<T, L>>::Components;
-type RemainingComponents<T, L, P> =
-    <<P as NonEmpty>::Tail as EstablishedSourceComponentsOf<T, L>>::Components;
-
-macro_rules! established_source_components {
-    (empty $empty:path) => {};
-    (segment $krate:ident::list::$shape:ident; $r:ident $tail:ident; $(($ty:ident $value:ident))+) => {
-        impl<T, L, $($ty,)+ $r: FullList> EstablishedSourceComponentsOf<T, L>
-            for $krate::list::$shape<$($ty,)+ $r>
-        where
-            Self: NonEmpty<
-                Head: EstablishedSourceComponentsPart<T, L>,
-                Tail: EstablishedSourceComponentsOf<T, L>,
-            >,
-            LocalComponents<T, L, Self>: AppendEach<RemainingComponents<T, L, Self>, Out: OptionalRefs>,
-        {
-            type Components = <LocalComponents<T, L, Self> as
-                AppendEach<RemainingComponents<T, L, Self>>>::Out;
-        }
-    };
-}
-
-for_list_shapes!(established_source_components);
-
-/// The components of the established layer the frame sources of the list
-/// of parts `L` of the choices `T` find in a lineage.
-pub type EstablishedSourceComponentsOfParts<T, L> =
-    <L as EstablishedSourceComponentsOf<T, L>>::Components;
 
 // ---- kinds of packets ----
 
@@ -615,53 +246,5 @@ impl<K: PacketKind> FrameSourceSet for PartsFrameSources<K, List0> {
 }
 
 // ---- handing an item to its part ----
-
-/// Handing an item of a list of parts to the frame source it belongs to,
-/// among those its part lists.
-///
-/// It is implemented for every list whose parts' lists of frame sources
-/// implement [`SupplyFrameSources`]; `T` is the choices, `L` the whole
-/// composition, `V` the list of the lineage the sending call finds the
-/// frame sources in, `S` the summary of the composition's send attempts,
-/// and `Hs` the positions of each part's impl.
-pub trait PartsFrameSourceDispatch<T: ConnectionChoices, L, K: PacketKind, V, S, Hs>:
-    Sized
-where
-    PartsFrameSources<K, Self>: FrameSourceSet,
-{
-    /// Give `item` to its frame source in `lineage` at `now`, setting the
-    /// packet's class to that source's, and hand back what the source
-    /// handed back.
-    fn supply<W, P>(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        item: <PartsFrameSources<K, Self> as FrameSourceSet>::Item<'_>,
-        packet: OpenPacket<W, ClassOfSource, P>,
-        fill: &W::FillToken,
-    ) -> Supplied<W, ClassOfSource, P>
-    where
-        W: PacketWriting,
-        W::Attempt: sakuya_recovery_v1::send_journals::PacketSendAttempt<Summary = S>,
-        P: PacketPosition;
-}
-
-impl<T: ConnectionChoices, L, K: PacketKind, V, S> PartsFrameSourceDispatch<T, L, K, V, S, List0>
-    for List0
-{
-    fn supply<W, P>(
-        _: &mut Lineage<'_, V>,
-        _: InstantOf<T>,
-        item: Sum0,
-        _: OpenPacket<W, ClassOfSource, P>,
-        _: &W::FillToken,
-    ) -> Supplied<W, ClassOfSource, P>
-    where
-        W: PacketWriting,
-        W::Attempt: sakuya_recovery_v1::send_journals::PacketSendAttempt<Summary = S>,
-        P: PacketPosition,
-    {
-        match item {}
-    }
-}
 
 mod protocol_sources;

@@ -23,7 +23,6 @@
 //! from elsewhere for a migration and challenges its old path from there
 //! switches back once it receives it (§9.3.3, SHOULD).
 
-use crate::v1::state_choices::StateChoices;
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire_v1::frame::write::InFlightClass;
@@ -31,19 +30,13 @@ use sakuya_wire_v1::frame::{PATH_DATA_LEN, path_response::PathResponseFrame, pin
 
 use super::component_events::PathResponsePendingChanged;
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
-    component::{ArgsOf, Build, ParentsOf, PassiveDataComponent},
     component_event::Happened,
     feedback::InjectSummary,
-    frame_source::{FindFrameSource, FrameSource, FrameSourceKind, IgnoredFeedback},
-    layer,
-    role::LinkPathRole,
+    frame_source::{FrameSource, FrameSourceKind, IgnoredFeedback},
     send_strategy::{
         MinimumLengths, SendIntent,
         ranked::{RankedIntent, SendPriority, SendRank},
     },
-    share::LineagePartList,
-    take::{ComponentMut, GetAt, Lineage},
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 
@@ -200,42 +193,3 @@ impl FrameSourceKind for PathResponseFrames {
     /// only in the link path's lineage.
     type Feedback = IgnoredFeedback<Self>;
 }
-
-/// The frames are written from the link path's [`PendingPathResponse`] in
-/// the lineage, with a PING when its role is `Active`.
-impl<T: ConnectionChoices, L, V, Ip, Ir> FindFrameSource<T, L, V, (Ip, Ir)> for PathResponseFrames
-where
-    V: GetAt<PendingPathResponse, Ip> + GetAt<LinkPathRole<InstantOf<T>>, Ir>,
-{
-    type Source<'l, 'r>
-        = PathResponseSource<'l>
-    where
-        V: 'l,
-        'r: 'l;
-
-    fn find<'l, 'r>(lineage: &'l mut Lineage<'r, V>, _: InstantOf<T>) -> Self::Source<'l, 'r> {
-        let ping = *lineage.get::<LinkPathRole<InstantOf<T>>, Ir>() == LinkPathRole::Active;
-        // found to write the response, which then waits no more
-        lineage.publish(Happened::<PathResponsePendingChanged>::new());
-        PathResponseSource {
-            pending: ComponentMut::into_mut(lineage.get_mut::<PendingPathResponse, Ip>()),
-            ping,
-        }
-    }
-}
-
-/// A link path starts with no challenge to answer.
-impl<T: StateChoices, L> Build<T, L, layer::LinkPath, ()> for PendingPathResponse
-where
-    L: LineagePartList<T>,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::LinkPath>,
-        _: &mut ArgsOf<T, L, layer::LinkPath>,
-    ) -> Self {
-        Self::default()
-    }
-}
-/// It has no deadline and subscribes to nothing; the frame dispatch sets it, and
-/// the sending call writes it.
-impl PassiveDataComponent for PendingPathResponse {}

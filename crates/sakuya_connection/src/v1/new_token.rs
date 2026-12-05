@@ -24,33 +24,26 @@ pub use driver::{
     __nitori_Component_NoNewTokens,
 };
 
-use crate::v1::state_choices::StateChoices;
 use alloc::collections::VecDeque;
 use core::fmt;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
 use bytes::Bytes;
-use nitori_hetero::list::Lookup;
+
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_var_int::{VarInt, VarIntWidth};
 use sakuya_wire_v1::frame::new_token::NewTokenFrame;
 
-use super::{
-    Choices, ConnectionArgs, Server, address_token::ConnectionNewTokenIssuer,
-    component_events::NewTokenPendingChanged, own_args,
-};
+use super::{address_token::ConnectionNewTokenIssuer, component_events::NewTokenPendingChanged};
 use crate::{
-    component::{ArgsOf, Build, ParentsOf, PassiveDataComponent},
     component_event::Happened,
     feedback::InjectSummary,
     frame_source::FrameSource,
-    layer,
     send_strategy::{
         MinimumLengths, SendIntent,
         ranked::{RankedIntent, SendPriority, SendRank},
     },
-    share::{ConnectionArgsOf, LineagePartList},
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 
@@ -223,28 +216,6 @@ impl<Ti> FrameSource for NewTokenSource<Ti> {
     fn unfulfilled(&mut self, (): (), _: Unfulfilled) {}
 }
 
-/// A server's connection starts with the issuer [`ConnectionArgs::side`]
-/// gives, having issued nothing yet.
-impl<T, L, I, Tls, Ti> Build<T, L, layer::Connection, (I,)> for NewTokenSource<Ti>
-where
-    T: Choices<Side = Server<Tls, Ti>>,
-    Server<Tls, Ti>: super::Side<Start = ServerOnlyStart<Ti>>,
-    L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: Lookup<ConnectionArgs<T, L>, I>,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::Connection>,
-        args: &mut ArgsOf<T, L, layer::Connection>,
-    ) -> Self {
-        let issuer = own_args::<T, L, I>(args).side.take_issuer();
-        Self::new(issuer)
-    }
-}
-/// It has no deadline and subscribes to nothing; the advancing call and the
-/// rules of connection migration issue its tokens, and the sending call and
-/// the settling of its packets change it.
-impl<Ti> PassiveDataComponent for NewTokenSource<Ti> {}
-
 /// What a client keeps of NEW_TOKEN frames to send: nothing, as a client
 /// sends none (RFC 9000 §19.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -276,20 +247,6 @@ impl FrameSource for NoNewTokens {
     /// A client has no token waiting, so none goes unfulfilled.
     fn unfulfilled(&mut self, (): (), _: Unfulfilled) {}
 }
-
-impl<T: StateChoices, L> Build<T, L, layer::Connection, ()> for NoNewTokens
-where
-    L: LineagePartList<T>,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::Connection>,
-        _: &mut ArgsOf<T, L, layer::Connection>,
-    ) -> Self {
-        Self
-    }
-}
-/// It has no deadline and subscribes to nothing, and never changes.
-impl PassiveDataComponent for NoNewTokens {}
 
 /// What issues the NEW_TOKEN tokens of a side for links whose peers are
 /// `Peer`: a server's [`NewTokenSource`] with its issuer; a client's

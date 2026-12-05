@@ -11,33 +11,26 @@
 //!   with link bindings an endpoint takes and impairments (loss,
 //!   reordering, duplication, corruption, blackholes, path MTU changes,
 //!   rebinding) that follow from a seed, on tokio's paused time.
-//! - `common` and `connection_driver`, with the `connection-driver`
+//! - `common` and `connection_driver`, with the `native-driver`
 //!   feature: the fixtures of `sakuya_connection`'s integration tests and the
 //!   native client and server driver compositions they share, so that each
 //!   composition is proved once here instead of in every test target.
-//! - `handshake_state`, with the `handshake-state` feature: observations
-//!   and controls shared by the legacy handshake fixtures.
-//! - `legacy_handshake`, with the `connection-driver` feature: the legacy
-//!   client shared by the connection's handshake and native driver tests.
 //!
 //! The impairment tests of this package receive the connections' events with
 //! `sakuya_qlog_v1` and read the files back.
 
 #![deny(unsafe_code)]
+#![cfg_attr(all(feature = "native-driver", not(test)), recursion_limit = "1024")]
 #![cfg_attr(
-    all(feature = "connection-driver", not(test)),
-    recursion_limit = "1024"
-)]
-#![cfg_attr(
-    all(feature = "connection-driver", not(test)),
-    feature(impl_trait_in_assoc_type, type_alias_impl_trait)
+    all(feature = "native-driver", not(test)),
+    feature(impl_trait_in_assoc_type)
 )]
 #![warn(missing_docs)]
 
-#[cfg(all(feature = "connection-driver", not(test)))]
+#[cfg(all(feature = "native-driver", not(test)))]
 extern crate self as sakuya_test_support;
 
-#[cfg(all(feature = "connection-driver", not(test)))]
+#[cfg(all(feature = "native-driver", not(test)))]
 #[path = "../../sakuya_connection/tests/common/mod.rs"]
 #[allow(
     missing_docs,
@@ -45,12 +38,8 @@ extern crate self as sakuya_test_support;
     reason = "the integration tests' fixtures, shared as they are; their routing domains run on one thread"
 )]
 pub mod common;
-#[cfg(all(feature = "connection-driver", not(test)))]
+#[cfg(all(feature = "native-driver", not(test)))]
 pub mod connection_driver;
-#[cfg(feature = "handshake-state")]
-pub mod handshake_state;
-#[cfg(all(feature = "connection-driver", not(test)))]
-pub mod legacy_handshake;
 pub mod measure;
 pub mod network;
 pub mod pki;

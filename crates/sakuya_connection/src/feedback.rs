@@ -1,52 +1,19 @@
-//! What the frames of a sent packet leave in its record, and how the record
-//! hands it back to the frame sources once the packet is delivered or lost.
+//! Feedback from frames written into a packet.
 //!
-//! Each frame written into a packet leaves one feedback summary in the
-//! packet's record. A part's summary is the sum of the summaries of the
-//! kinds of frame sources it lists
-//! ([`FrameSourceKinds::Summaries`]); the composition's summary is the sum
-//! of the parts' summaries in the order of the list of parts
-//! ([`FeedbackSummaryOf`]), and the send journals of every packet number
-//! space keep it. The summaries carry the instant type of the choices, so
-//! that a summary can hold a deadline; they do not depend on the list of
-//! parts.
+//! Each written frame leaves a summary in the send journal. The composition
+//! combines its parts' summaries in protocol order ([`FeedbackSummaryOf`]).
+//! [`InjectSummary`] places a frame's summary at its position in that sum.
 //!
-//! When a packet is acknowledged, each of its summaries goes back by value
-//! to the frame source that wrote it: the packet is delivered. When it is
-//! declared lost, each is lent to the source, and stays in the record kept
-//! for a late acknowledgment, which then delivers it. The list of parts
-//! hands each summary to the part it belongs to, and the part's list of
-//! kinds to the source of its kind ([`PartsSendFeedback`]).
-//!
-//! Feedback is given where the packet is settled: in the dispatch of an
-//! ACK frame on a logical path, in an expiry of a link path's recovery
-//! layer that declares packets lost, in a sending call whose datagrams'
-//! send result is unknown, and in the end of a link path, which hands back
-//! what it had not settled as lost. Each sees the lineage of its node, with
-//! what it took out of it; the feedback traits are generic over that
-//! lineage (`V`), so that the same frame sources serve them all.
-//!
-//! A frame source puts the summary of a frame it writes into the
-//! composition's summary at its part's place, then at its own place in
-//! that part's sum ([`InjectSummary`]); the compiler infers both.
+//! When a packet is acknowledged, the frame sources receive their summaries
+//! by value. When a packet is declared lost, the sources borrow their
+//! summaries, which the journal keeps for a possible late acknowledgment.
 mod driver;
+mod protocol_feedback;
 pub use driver::{FeedbackRun, FeedbackRunOf, FrameFeedback, SummaryFeedback};
 
-use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_v1::send_options::destination::Unfulfilled;
-use sakuya_wire::parts::{
-    FullList, FullSum, List0, List1, List2, List3, List4, List5, List6, List7, Sum0, Sum1, Sum2,
-    Sum3, Sum4, Sum5, Sum6, Sum7,
-};
+use sakuya_wire::parts::{List0, Sum0};
 
-mod protocol_feedback;
-
-use crate::{
-    clock::{ConnectionChoices, InstantOf},
-    frame_source::{FeedFrameSources, FrameSourceKinds},
-    send_strategy::{NestedAlternative, SendIntentPart, SendIntentsOf},
-    take::Lineage,
-};
+use crate::{clock::InstantOf, send_strategy::NestedAlternative};
 
 /// The summaries of a list of parts: the sum of the summaries of the
 /// frame sources each part lists, in the order of the parts.
@@ -78,65 +45,6 @@ where
 {
     fn inject_summary(summary: S) -> Self {
         C::inject_nested(summary)
-    }
-}
-
-/// Handing a summary back to the frame source of a list of parts that
-/// wrote it.
-///
-/// It is implemented for every list whose parts' lists of frame sources
-/// implement [`FeedFrameSources`]; `L` is the whole composition, `V` the
-/// lineage where the feedback is given and `Hs` the positions of each
-/// part's impl. Each summary comes with the packet number space of the
-/// packet it was written into.
-///
-/// An intent not fulfilled goes back the same way, whatever kind of packet
-/// would have carried it: its part gives the item it stands for
-/// ([`SendIntentPart::intent_item`]).
-pub trait PartsSendFeedback<T: ConnectionChoices, L, V, Hs>:
-    FeedbackSummariesOf + SendIntentsOf
-{
-    /// The packet the frame of `summary` was written into was acknowledged.
-    fn delivered(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        space: PacketNumberSpaceKind,
-        summary: Self::FeedbackSummaries<InstantOf<T>>,
-    );
-
-    /// The packet the frame of `summary` was written into was declared
-    /// lost, or its send result is unknown, or its link path ended before
-    /// it was settled. `summary` stays in the packet's record while it is
-    /// kept, for a late acknowledgment.
-    fn lost(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        space: PacketNumberSpaceKind,
-        summary: &Self::FeedbackSummaries<InstantOf<T>>,
-    );
-
-    /// `intent` was not fulfilled for `cause`: the frame source it belongs
-    /// to takes it back
-    /// ([`FrameSource::unfulfilled`](crate::frame_source::FrameSource::unfulfilled)).
-    fn unfulfilled(
-        lineage: &mut Lineage<'_, V>,
-        now: InstantOf<T>,
-        intent: &Self::SendIntents,
-        cause: Unfulfilled,
-    );
-}
-
-impl<T: ConnectionChoices, L, V> PartsSendFeedback<T, L, V, List0> for List0 {
-    fn delivered(_: &mut Lineage<'_, V>, _: InstantOf<T>, _: PacketNumberSpaceKind, summary: Sum0) {
-        match summary {}
-    }
-
-    fn lost(_: &mut Lineage<'_, V>, _: InstantOf<T>, _: PacketNumberSpaceKind, summary: &Sum0) {
-        match *summary {}
-    }
-
-    fn unfulfilled(_: &mut Lineage<'_, V>, _: InstantOf<T>, intent: &Sum0, _: Unfulfilled) {
-        match *intent {}
     }
 }
 

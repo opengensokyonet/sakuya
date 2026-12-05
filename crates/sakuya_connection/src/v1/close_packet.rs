@@ -14,8 +14,8 @@
 //!
 //! The close of each level follows from this endpoint's reason in the
 //! record of why the connection closed: the close its error gives
-//! ([`LocalCloseCause::immediate_close`]), adjusted by the connection's
-//! [`ImmediateClosePolicy`] for the level, and then, in Initial and
+//! ([`LocalCloseCause::immediate_close`](super::close::LocalCloseCause::immediate_close)), adjusted by the connection's
+//! [`ImmediateClosePolicy`](super::close::ImmediateClosePolicy) for the level, and then, in Initial and
 //! Handshake packets, an application close becomes a transport close with
 //! APPLICATION_ERROR and no reason phrase (RFC 9000 §10.2.3). A reason
 //! phrase that does not fit is cut to its longest prefix that does,
@@ -26,7 +26,7 @@
 //! its reason phrases keep within the anti-amplification credit of the
 //! logical link; a client's datagram with an Initial packet is padded to
 //! 1200 bytes (§14.1). A reason that gives no close, the end of a link
-//! ([`LocalCloseCause::LinkEnded`]), seals nothing: it ends the connection
+//! ([`LocalCloseCause::LinkEnded`](super::close::LocalCloseCause::LinkEnded)), seals nothing: it ends the connection
 //! at once, and no link path closes for it.
 //!
 //! The destination connection ID is the first the link path is offered,
@@ -50,73 +50,37 @@ pub use driver::{
 #[doc(hidden)]
 pub mod seal_driver;
 
-use crate::role::LinkPathRoleChanged;
-use crate::v1::common_choices::{CommonSide, V1Choices};
-use crate::v1::state_choices::{StateMakerChoices, StateSide};
 use core::{fmt, marker::PhantomData};
 use sakuya_wire_v1::frame::write::AckOnlyClass;
-use std::sync::Arc;
 
 use bytes::{Bytes, BytesMut};
-use nitori_hetero::list::Lookup;
-use nitori_hetero::list::{List, list_pat};
-use sakuya_link::{EcnMarking, Link as _};
+
+use sakuya_link::EcnMarking;
 use sakuya_packet_protection_v1::backend::CryptoBackend;
 use sakuya_recovery_v1::{
-    packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaceState, PacketNumberSpaces},
-    send_journals::{PacketSendAttempt, SendJournals},
+    packet_number_space::PacketNumberSpaceKind, send_journals::PacketSendAttempt,
 };
-use sakuya_stream_v1::connection::{CloseReason, ImmediateClose, TransportImmediateClose};
+use sakuya_stream_v1::connection::{ImmediateClose, TransportImmediateClose};
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
-use sakuya_wire_v1::{connection_id::ConnectionId, parameters::ParametersOf};
+use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     frame::connection_close::{CloseErrorCode, ConnectionCloseFrame},
     packet_number::PacketNumber,
     role::Role,
     transport_error::TransportErrorCode,
-    transport_parameters::{
-        TransportParameterSlots, TransportParameterSpace, integer::MaxUdpPayloadSize,
-    },
 };
 
 use super::{
-    Choices, CloseCauseOf, EventsOf, OwnZeroRttKeysOf, Side,
     aead_usage::AeadUsage,
-    application_handles::connection::ConnectionHandleStateOf,
-    close::{CloseReasonRecord, ImmediateClosePolicy, LocalCloseCause, TransportClose},
-    component_events::{ClosePacketChanged, DestinationConnectionIdsChanged},
-    confirmation::HandshakeConfirmation,
-    connection_ids::{ConnectionIdsOf, LinkPathResetTokenRegistrar, ResetTokenRegistrarOf},
+    component_events::ClosePacketChanged,
     datagram_batch::{DatagramState, SealedInDatagram},
-    events::{ConnectionEventSink, ConnectionEvents, PacketEvents, PlainPacket, SealObserver},
-    keys::{DirectionKeys, HandshakeKeys, InitialKeys, OneRttKeys, OneRttSendKeys},
+    events::{ConnectionEvents, PlainPacket, SealObserver},
+    keys::{DirectionKeys, OneRttSendKeys},
     packet_writer::{FILL_TOKEN, PacketStart, PacketWriter},
-    recovery::peer_max_udp_payload_size,
-    send::SendTypes,
-    send_planning::{
-        DatagramLimitsReads, HostSendStrategyTypes, NextPacketNumber, datagram_limits,
-        packet_overheads,
-    },
-    spaces::SendJournalsOf,
+    send_planning::{NextPacketNumber, packet_overheads},
 };
-use crate::role::LinkPathRole;
-use crate::v1::ImmediateClosePolicyOf;
-use crate::{
-    call::CallBundle,
-    clock::{InstantOf, LinkIdOf},
-    component::{ArgsOf, Build, DataComponent, LineageOf, ParentsOf, RequestOf},
-    component_event::{EventSubscriptions, Happened, TriggeredEvents},
-    connection_id::{DestinationConnectionIdStrategy, datagram::DatagramConnectionId},
-    error::{ConnectionErrorOf, ConnectionErrorsOf},
-    feedback::FeedbackSummariesOf,
-    layer::{self, NodeKey},
-    others::OtherNodes,
-    send_strategy::PlannedPacketKind,
-    share::{FlatMut, LineageLists, LineagePartList, NodeData},
-    take::{GetAt, ReadEach, Reborrow, Take, TakeEach},
-    write::PaddingSummary,
-};
+use crate::{component_event::Happened, send_strategy::PlannedPacketKind, write::PaddingSummary};
 
 /// The close packet of a link path, in the link path's node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -200,7 +164,7 @@ fn space_index(space: PacketNumberSpaceKind) -> usize {
     }
 }
 
-/// The connection's [`ImmediateClosePolicy`] `P`, in the connection node.
+/// The connection's [`ImmediateClosePolicy`](super::close::ImmediateClosePolicy) `P`, in the connection node.
 #[derive(Debug)]
 pub struct ConnectionImmediateClosePolicy<P>(P);
 
@@ -577,282 +541,6 @@ fn write_close_datagram<B: CryptoBackend, O: SealObserver>(
 }
 
 // ---- the component ----
-
-/// A link path's close packet starts unsealed.
-impl<T: Choices, L> Build<T, L, layer::LinkPath, ()> for ClosePacket
-where
-    L: LineagePartList<T>,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::LinkPath>,
-        _: &mut ArgsOf<T, L, layer::LinkPath>,
-    ) -> Self {
-        ClosePacket::Unsealed
-    }
-}
-
-/// What sealing takes out of the link path's lineage first, which nothing
-/// reads: the connection's close policy and the count of the AEAD's usage.
-type SealTakes<T> = List![
-    ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>,
-    AeadUsage,
-];
-
-/// What sealing reads from what is left: the keys of each level, the send
-/// journals and the packet number states of the spaces, whether the
-/// handshake is confirmed, the data only this side has, which gives the
-/// token of its Initial packets, and the state the connection handle
-/// reads, which tells whether the application took the early layer.
-type SealReads<T, L> = List![
-    InitialKeys<<T as StateMakerChoices>::Crypto>,
-    HandshakeKeys<<T as StateMakerChoices>::Crypto>,
-    OwnZeroRttKeysOf<T>,
-    OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>,
-    SendJournalsOf<T, L>,
-    PacketNumberSpaces<PacketNumberSpaceState>,
-    HandshakeConfirmation,
-    <<T as V1Choices>::Side as Side>::Own,
-    ConnectionHandleStateOf<T, L>,
-];
-
-/// What a sealed close packet takes then: itself, and the connection IDs
-/// and the registrar of the link path's reset tokens, which learn of the
-/// connection ID's use.
-type SealedTakes<T> = List![
-    ClosePacket,
-    ConnectionIdsOf<T>,
-    LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
-];
-
-/// What is left of a link path's lineage once sealing took [`SealTakes`].
-type SealRest<'x, T, L, It> =
-    <<L as LineageLists<'x, T>>::LinkPath as TakeEach<'x, SealTakes<T>, It>>::Rest;
-
-/// The positions the close packet takes by: `Ip` of itself, `Ir` of the
-/// role, `Ic` of the record of why the connection closed and `Iid` of the
-/// connection IDs, which it looks at first; `Il` of what the limits of a
-/// datagram are read from and `Ipp` of the peer's `max_udp_payload_size`;
-/// `It` of [`SealTakes`], `Iw` of [`SealReads`] in what is left and `Is` of
-/// [`SealedTakes`]; and `Jc` of the close packet of every other link path.
-type Positions<Ip, Ir, Ic, Iid, Il, Ipp, It, Iw, Is, Jc, Iev> =
-    ((Ip, Ir, Ic, Iid), (Il, Ipp), (It, Iw, Is), Jc, Iev);
-
-/// The close packet subscribes to the link path's role changed and to the
-/// destination connection IDs of its logical path changed: it is sealed
-/// once the role is `Closing` and the peer's connection ID is known, as the
-/// [module documentation](self) says.
-impl<T, L, Ip, Ir, Ic, Iid, Il, Ipp, It, Iw, Is, Jc, Iev>
-    DataComponent<T, L, layer::LinkPath, Positions<Ip, Ir, Ic, Iid, Il, Ipp, It, Iw, Is, Jc, Iev>>
-    for ClosePacket
-where
-    T: Choices,
-    L: LineagePartList<T>
-        + FeedbackSummariesOf
-        + ParametersOf<TransportParameterSpace>
-        + ConnectionErrorsOf,
-    ConnectionErrorOf<L>: TransportClose,
-    ImmediateClosePolicyOf<T>: ImmediateClosePolicy<CloseCauseOf<T, L>>,
-    TransportParameterSlots<L>: Lookup<Option<MaxUdpPayloadSize>, Ipp>,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    for<'v, 's> <L as LineageLists<'v, T>>::LinkPath:
-        Reborrow<'s, Out = <L as LineageLists<'s, T>>::LinkPath>,
-    for<'x> <L as LineageLists<'x, T>>::LinkPath: GetAt<ClosePacket, Ip>
-        + GetAt<LinkPathRole<InstantOf<T>>, Ir>
-        + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>
-        + GetAt<ConnectionIdsOf<T>, Iid>
-        + ReadEach<DatagramLimitsReads<T, L>, Il>
-        + TakeEach<'x, SealTakes<T>, It>
-        + TakeEach<'x, SealedTakes<T>, Is>
-        + GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>,
-    EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
-    for<'x> SealRest<'x, T, L, It>: TakeEach<'x, SealReads<T, L>, Iw>,
-    for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out: GetAt<ClosePacket, Jc>,
-{
-    fn subscribes(out: &mut EventSubscriptions) {
-        out.add::<LinkPathRoleChanged>()
-            .add::<DestinationConnectionIdsChanged>();
-    }
-
-    fn on_events<'v, B: CallBundle>(
-        _: TriggeredEvents<'_>,
-        mut lineage: LineageOf<'v, T, L, layer::LinkPath>,
-        others: &mut OtherNodes<'v, T, L, B>,
-        now: InstantOf<T>,
-    ) -> Option<RequestOf<T, L>> {
-        if lineage.get::<ClosePacket, Ip>().is_sealed()
-            || !matches!(
-                lineage.get::<LinkPathRole<InstantOf<T>>, Ir>(),
-                LinkPathRole::Closing(_)
-            )
-        {
-            return None;
-        }
-        // a link path closes only for this endpoint's own reason; the
-        // others end the connection without a closing period
-        let Some(CloseReason::Local(cause)) = lineage
-            .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>()
-            .reason()
-        else {
-            return None;
-        };
-        let cause = Arc::clone(cause);
-        let Some(close) = LocalCloseCause::immediate_close(&*cause) else {
-            // invariant: a reason that gives no close, the end of a link,
-            // is written only when it ends the connection at once, with no
-            // link path left to close
-            debug_assert!(false, "a link path closes for a reason without a close");
-            return None;
-        };
-        let NodeKey::LinkPath(path, link) = others.here().clone() else {
-            unreachable!("a link path's lend carries its key")
-        };
-        // the peer's connection ID: none is offered before it is known
-        let offered = DestinationConnectionIdStrategy::<
-            LinkIdOf<T>,
-            InstantOf<T>,
-            ResetTokenRegistrarOf<T>,
-        >::offer(
-            lineage.get::<ConnectionIdsOf<T>, Iid>().destination(),
-            &link,
-        )
-        .next()?;
-        let scid = lineage.get::<ConnectionIdsOf<T>, Iid>().local();
-        // the packet numbers the close packets of the logical path's other
-        // link paths took
-        let mut taken: [Option<PacketNumber>; 3] = [None; 3];
-        others.each_link_path_read::<ClosePacket, Jc>(|key, packet| {
-            let NodeKey::LinkPath(other, _) = key else {
-                return;
-            };
-            let Some(sealed) = packet.sealed().filter(|_| *other == path) else {
-                return;
-            };
-            for (slot, number) in taken.iter_mut().zip(sealed.packet_numbers) {
-                *slot = (*slot).max(number);
-            }
-        });
-        let nitori_hetero::list::list_pat![link_clone, facts, amplification, peer] =
-            lineage.read_each::<DatagramLimitsReads<T, L>, Il>();
-        let max_len = datagram_limits(
-            link_clone.0.max_datagram_size().ok(),
-            peer_max_udp_payload_size::<L, Ipp>(peer),
-            None,
-            None,
-        )
-        .max_udp_payload();
-        let budget = amplification
-            .credit(facts.validation)
-            .map_or(max_len, |credit| {
-                usize::try_from(credit).unwrap_or(usize::MAX).min(max_len)
-            });
-        let mut shape = ClosePacketShape {
-            dcid: offered.id,
-            scid,
-            initial_token: Bytes::new(),
-            role: <T::Side as CommonSide>::ROLE,
-            max_len,
-            budget,
-        };
-
-        let record = <EventsOf<T, L> as ConnectionEvents<InstantOf<T>>>::ENABLED
-            && lineage
-                .get_mut::<ConnectionEventSink<EventsOf<T, L>>, Iev>()
-                .active::<InstantOf<T>>()
-                .is_some();
-        let mut copies = SealedCopies::<EventsOf<T, L>, InstantOf<T>> {
-            record,
-            packets: Vec::new(),
-            events: PhantomData,
-        };
-        let sealed = {
-            let (list_pat![mut policy, mut usage], rest) =
-                Take::<SealTakes<T>, It>::take(lineage.reborrow());
-            let (
-                list_pat![
-                    initial,
-                    handshake,
-                    zero_rtt,
-                    one_rtt,
-                    journals,
-                    numbers,
-                    confirmation,
-                    own,
-                    handle_state
-                ],
-                _,
-            ) = rest.take_read::<SealReads<T, L>, Iw>();
-            shape.initial_token = <T::Side as Side>::initial_token(own);
-            let level_close = |level| {
-                close_at_level(
-                    policy.policy_mut().adjust(&cause, level, close.clone()),
-                    level,
-                )
-            };
-            let next = |space: PacketNumberSpaceKind| {
-                let next = journals.get(space)?.next_packet_number();
-                let past_taken = taken[space_index(space)].and_then(|number| number.checked_add(1));
-                Some(next.max(past_taken.unwrap_or(next)))
-            };
-            let largest = |space| {
-                numbers
-                    .get(space)
-                    .and_then(PacketNumberSpaceState::largest_acked)
-            };
-            // once the handshake is confirmed, only 1-RTT (RFC 9000 §10.2.3)
-            let confirmed = *confirmation == HandshakeConfirmation::Confirmed;
-            let early_taken = handle_state.early_taken();
-            let keys = CloseKeys {
-                initial: initial.send().filter(|_| !confirmed),
-                early: <T::Side as StateSide>::zero_rtt_send_keys(zero_rtt).filter(|_| early_taken),
-                handshake: handshake.send().filter(|_| !confirmed),
-                one_rtt: one_rtt.send(),
-            };
-            let levels = keys.levels(|space| Some((next(space)?, largest(space))), level_close);
-            write_close_datagram(levels, shape, &mut usage, &mut copies)?
-        };
-        if <EventsOf<T, L> as ConnectionEvents<InstantOf<T>>>::ENABLED
-            && let Some(events) = lineage
-                .get_mut::<ConnectionEventSink<EventsOf<T, L>>, Iev>()
-                .active::<InstantOf<T>>()
-        {
-            for packet in &copies.packets {
-                events.packet_sent(
-                    now,
-                    &PlainPacket {
-                        level: packet.level,
-                        number: packet.number,
-                        bytes: &packet.bytes,
-                        header_len: packet.header_len,
-                        wire_len: packet.wire_len,
-                        pmtu_probe: false,
-                    },
-                );
-            }
-        }
-
-        let (list_pat![mut packet, mut ids, mut registrar], mut rest) =
-            Take::<SealedTakes<T>, Is>::take(lineage);
-        let chosen = DatagramConnectionId::<_, _, _, InstantOf<T>>::choose_first(
-            ids.destination(),
-            &link,
-            |each| each.sequence == offered.sequence,
-        );
-        if let Some(chosen) = chosen
-            && chosen.used(
-                ids.destination_mut(),
-                registrar.registrar_mut(),
-                &link,
-                sealed.datagram.len(),
-            )
-        {
-            rest.publish(Happened::<DestinationConnectionIdsChanged>::new());
-        }
-        *packet = ClosePacket::Sealed(sealed);
-        rest.publish(Happened::<ClosePacketChanged>::new());
-        None
-    }
-}
 
 #[cfg(test)]
 mod tests;

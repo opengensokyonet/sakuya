@@ -3,7 +3,7 @@
 //! the frames it takes, and how version 1 builds and ends it.
 //!
 //! The established layer of version 1 holds one stream set, of the kind the
-//! host chooses ([`CommonHostChoices::Streams`]). It is made when the layer is
+//! host chooses ([`CommonHostChoices::Streams`](super::common_choices::CommonHostChoices::Streams)). It is made when the layer is
 //! built, from the transport parameters of both sides and this side's role
 //! ([`StreamSetFacts`]) and from the configuration the connection was made
 //! with ([`StreamSetConfig`]); when the layer ends, every stream hears of it
@@ -40,9 +40,6 @@ mod set_state;
 #[cfg(test)]
 pub(crate) mod test_resets;
 
-use crate::share::FindArgs;
-use crate::v1::common_args::{CommonConnectionArgs, common_args};
-use crate::v1::common_choices::{CommonHostChoices, CommonSide, V1Choices};
 use core::{
     num::NonZeroUsize,
     task::{Context, Poll, Waker},
@@ -69,7 +66,7 @@ use sakuya_stream_v1::{
     stream_id_ledger::{ReceivingPartFrameError, SendingPartFrameError},
 };
 use sakuya_wire::parts::Lookup;
-use sakuya_wire_v1::parameters::ParametersOf;
+
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
     encryption_level::EncryptionLevel,
@@ -82,12 +79,9 @@ use sakuya_wire_v1::{
     role::Role,
     stream_id::{Directionality, StreamId},
     transport_error::TransportErrorCode,
-    transport_parameters::{
-        TransportParameterSlots, TransportParameterSpace,
-        integer::{
-            InitialMaxData, InitialMaxStreamDataBidiLocal, InitialMaxStreamDataBidiRemote,
-            InitialMaxStreamDataUni, InitialMaxStreamsBidi, InitialMaxStreamsUni,
-        },
+    transport_parameters::integer::{
+        InitialMaxData, InitialMaxStreamDataBidiLocal, InitialMaxStreamDataBidiRemote,
+        InitialMaxStreamDataUni, InitialMaxStreamsBidi, InitialMaxStreamsUni,
     },
 };
 use snafu::Snafu;
@@ -99,45 +93,24 @@ use self::send::{
 };
 use super::{
     CloseCauseOf,
-    application_handles::{
-        connection::ConnectionHandleStateOf, established_layer::TryOpenStreamError,
-        stream::AllAcknowledgedError,
-    },
-    close::CloseReasonRecord,
-    component_events::PeerTransportParametersKnown,
-    events::{ConnectionEventSink, ConnectionEvents, SharedEvents},
-    parameters::{LocalTransportParameters, PeerTransportParameters},
+    application_handles::{established_layer::TryOpenStreamError, stream::AllAcknowledgedError},
+    events::SharedEvents,
     send::SendTypes,
     send_planning::{
-        ComponentIntake, ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyCore,
-        SendStrategyOf, SendStrategyPublisher, StrategyPublisherFor, StrategyPublisherForTicket,
-        StrategyPublisherOf,
+        ComponentPublishing, HostSendStrategyTypes, StrategyPublisherForTicket, StrategyPublisherOf,
     },
 };
-use crate::v1::{EventsOf, SendParametersOf, SharedEventsOf, StreamSetConfigOf, StreamSetFamilyOf};
+use crate::v1::{SharedEventsOf, StreamSetFamilyOf};
 use crate::{
-    call::CallBundle,
-    clock::InstantOf,
-    component::{
-        ArgsOf, Build, DataComponent, LineageOf, ParentsOf, PassiveDataComponent, RequestOf,
-    },
-    component_event::{EventSubscriptions, TriggeredEvents},
-    error::ConnectionErrorsOf,
     feedback::InjectSummary,
-    layer::{self, EstablishedEnd},
-    others::OtherNodes,
-    share::{ConnectionArgsOf, LineageLists, LineagePartList},
-    take::{GetAt, Take, TakeEach},
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
-use sakuya_stream_sets::resets::{
-    PeerResetSupportFrom, StreamResets, StreamResetsOf, StreamResetsOfParts,
-};
+use sakuya_stream_sets::resets::{StreamResets, StreamResetsOfParts};
 
 /// A kind of stream set: one stream set type for each `Lc`, `I`, `X` and `E`
 /// ([`StreamSet`]), which all take the same configuration and send with the
 /// same parameters. The host chooses the kind
-/// ([`CommonHostChoices::Streams`]); the connection
+/// ([`CommonHostChoices::Streams`](super::common_choices::CommonHostChoices::Streams)); the connection
 /// gives the four types, which follow from the list of parts.
 pub trait StreamSetFamily: 'static {
     /// What the composition configures the stream set with; the connection
@@ -151,7 +124,7 @@ pub trait StreamSetFamily: 'static {
     /// what the set publishes through and the ticket it keeps for a stream
     /// intent ([`ComponentPublishing`]), `X`, how the streams are reset,
     /// and `E`, the handle the events of the streams are given through
-    /// ([`ConnectionEvents::Shared`]); a set that gives no events may drop
+    /// ([`ConnectionEvents::Shared`](super::events::ConnectionEvents::Shared)); a set that gives no events may drop
     /// it. Version 1 asks for it to be a [`StreamSet`] where it uses it.
     type Set<Lc, I: HostSendStrategyTypes, X: StreamResets, E: SharedEvents + Clone + 'static>
     where
@@ -201,12 +174,12 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
     type SendParameters;
 
     /// The handle the set gives the events of its streams through: the
-    /// connection's ([`ConnectionEvents::Shared`]).
+    /// connection's ([`ConnectionEvents::Shared`](super::events::ConnectionEvents::Shared)).
     type Events;
 
     /// What the set publishes through apart from the publisher it is lent,
     /// got from the strategy's core when the set is built
-    /// ([`ComponentIntake`]): `()` for a set that publishes through the
+    /// ([`ComponentIntake`](super::send_planning::ComponentIntake)): `()` for a set that publishes through the
     /// publisher.
     type Intake;
 
@@ -1074,333 +1047,3 @@ pub type StreamsOf<T, L> = <StreamSetFamilyOf<T> as StreamSetFamily>::Set<
 /// until the established layer is built.
 #[derive(Debug)]
 pub struct StreamSetConfig<C>(pub C);
-
-/// The connection keeps the configuration it was made with.
-impl<T: V1Choices, L, I> Build<T, L, layer::Connection, (I,)>
-    for StreamSetConfig<StreamSetConfigOf<T>>
-where
-    L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: FindArgs<CommonConnectionArgs<T, L>, I>,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::Connection>,
-        args: &mut ArgsOf<T, L, layer::Connection>,
-    ) -> Self {
-        StreamSetConfig(common_args::<T, L, I>(args).stream_set.clone())
-    }
-}
-/// It has no deadline and subscribes to nothing; the stream set is made from it.
-impl<C> PassiveDataComponent for StreamSetConfig<C> {}
-
-/// Where the stream set is among the established layer's components.
-#[derive(Debug)]
-pub struct ChosenStreamSet;
-
-/// The stream set is made when the established layer is built: from this
-/// side's role, this side's transport parameters as sent and the peer's as
-/// received, and the configuration the connection node keeps.
-///
-/// Version 1 asks for the layer once both are there
-/// ([`EstablishedLayerChange::Ready`](super::advancing::EstablishedLayerChange::Ready)). A
-/// layer another part asks for before takes this side's parameters as
-/// configured, and the peer's as absent: no stream and no data.
-///
-/// What the peer allows the resets of the composition is taken from its
-/// parameters as received, as the peer's flow control parameters are
-/// ([`PeerResetSupportFrom`]); absent, what a peer whose parameters are not
-/// known allows. A client's early layer takes it from the remembered ones,
-/// until those of this handshake are known (see the set's
-/// [`DataComponent`]).
-///
-/// The set gives the events of its streams through the handle of the
-/// connection's event receiver ([`ConnectionEvents::shared`]), and asks the
-/// core of the send strategy for what it publishes through apart from the
-/// publisher ([`ComponentIntake`]), `Ij` being the place of the stream
-/// intents in the sum of intents.
-///
-/// When the layer ends, every stream hears how it ended, rejected or for
-/// the reason in the record of why the connection closed,
-/// and the set withdraws its intents through the send strategy's
-/// publisher, `In`, lent it there; what changed there is handed on at the
-/// connection.
-///
-/// The state of the connection handle in the connection node hears that
-/// the layer was built, so that it gives the layer's handle, and the
-/// layer's end when it ends.
-impl<T, L, X, Il, Ip, Ic, Ir, Ih, Iev, Isc, In, Jl, Jp, Jr, Ij>
-    Build<
-        T,
-        L,
-        layer::Established,
-        (ChosenStreamSet, (Il, Ip, Ic, Ir, Ih, Iev, Isc, In), (Jl, Jp, Jr, Ij)),
-    > for X
-where
-    T: V1Choices<
-        Host: CommonHostChoices<
-            T,
-            Streams: StreamSetFamily<
-                Set<
-                    CloseCauseOf<T, L>,
-                    SendTypes<T, L>,
-                    StreamResetsOfParts<L>,
-                    SharedEventsOf<T, L>,
-                > = X,
-            >,
-        >,
-    >,
-    L: LineagePartList<T>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + ParametersOf<TransportParameterSpace>,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentIntake<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>, Ij>,
-    X: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            Config = StreamSetConfigOf<T>,
-            SendParameters = SendParametersOf<T>,
-            Events = SharedEventsOf<T, L>,
-            Intake = <StreamSetFamilyOf<T> as ComponentPublishing<
-                SendTypes<T, L>,
-                StreamIntent<SendParametersOf<T>>,
-            >>::Intake,
-        >,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, Ij>,
-    TransportParameterSlots: FlowControlParameterSlots<Jl>,
-    TransportParameterSlots<L>: FlowControlParameterSlots<Jp>,
-    StreamResetsOfParts<L>: PeerResetSupportFrom<TransportParameterSlots<L>, Jr>,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<LocalTransportParameters<crate::v1::Part>, Il>
-        + GetAt<PeerTransportParameters<TransportParameterSlots<L>>, Ip>
-        + GetAt<StreamSetConfig<StreamSetConfigOf<T>>, Ic>
-        + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>
-        + GetAt<ConnectionHandleStateOf<T, L>, Ih>
-        + GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>
-        + GetAt<SendStrategyCore<SendStrategyOf<T, L>>, Isc>
-        + GetAt<SendStrategyPublisher<PublisherOf<T, L>>, In>,
-{
-    fn build<'v>(
-        parents: &mut ParentsOf<'v, T, L, layer::Established>,
-        _: &mut ArgsOf<T, L, layer::Established>,
-    ) -> Self {
-        let granted_to_peer =
-            match parents.get::<LocalTransportParameters<crate::v1::Part>, Il>() {
-                LocalTransportParameters::Sent(sent) => sent,
-                LocalTransportParameters::Configured(configured) => configured,
-            }
-            .flow_control_parameters();
-        // a client's early layer runs on the remembered parameters, as
-        // 0-RTT keeps to them (RFC 9000 §7.4.1)
-        let peer = parents
-            .get::<PeerTransportParameters<TransportParameterSlots<L>>, Ip>()
-            .slots();
-        let granted_by_peer = peer
-            .map(FlowControlParameterSlots::flow_control_parameters)
-            .unwrap_or_default();
-        let peer_reset_support = peer
-            .map(<StreamResetsOfParts<L> as PeerResetSupportFrom<TransportParameterSlots<L>, Jr>>::peer_reset_support)
-            .unwrap_or_default();
-        let config = parents
-            .get::<StreamSetConfig<StreamSetConfigOf<T>>, Ic>()
-            .0
-            .clone();
-        let events = parents
-            .get::<ConnectionEventSink<EventsOf<T, L>>, Iev>()
-            .events()
-            .shared();
-        let intake = {
-            let mut core = parents.get_mut::<SendStrategyCore<SendStrategyOf<T, L>>, Isc>();
-            match core.strategy_mut() {
-                Some(strategy) => <StreamSetFamilyOf<T> as ComponentIntake<
-                    SendTypes<T, L>,
-                    StreamIntent<SendParametersOf<T>>,
-                    Ij,
-                >>::intake(strategy),
-                // every link path drained, so nothing the set publishes is
-                // sent: a core of its own gives what it asks for
-                None => <StreamSetFamilyOf<T> as ComponentIntake<
-                    SendTypes<T, L>,
-                    StreamIntent<SendParametersOf<T>>,
-                    Ij,
-                >>::intake(&mut SendStrategyOf::<T, L>::default()),
-            }
-        };
-        let set = X::new(
-            StreamSetFacts {
-                role: <T::Side as CommonSide>::ROLE,
-                granted_to_peer,
-                granted_by_peer,
-                peer_reset_support,
-            },
-            config,
-            events,
-            intake,
-        );
-        parents
-            .get_mut::<ConnectionHandleStateOf<T, L>, Ih>()
-            .layer_built();
-        set
-    }
-
-    fn end<'v, B: CallBundle>(
-        mut self,
-        parents: &mut ParentsOf<'v, T, L, layer::Established>,
-        others: &mut OtherNodes<'v, T, L, B>,
-    ) {
-        let Some(end) = layer_end::<T, L, B, Ir>(parents, others) else {
-            // invariant: read in the layer's end action, the end is known
-            debug_assert!(false, "the established layer ends without a reason");
-            return;
-        };
-        let changed = {
-            let mut publisher = parents.get_mut::<SendStrategyPublisher<PublisherOf<T, L>>, In>();
-            self.layer_ended::<Ij, _>(publisher.publisher_mut(), end.clone());
-            publisher.take_changed()
-        };
-        if let Some(changed) = changed {
-            parents.publish(changed);
-        }
-        parents
-            .get_mut::<ConnectionHandleStateOf<T, L>, Ih>()
-            .layer_ended(end);
-    }
-}
-
-/// How the established layer ends, as its end actions read it: rejected,
-/// when the request to end it says so (RFC 9001 §4.6.2), and otherwise for
-/// the reason in the record of why the connection closed.
-///
-/// A rejected layer is built anew only while the record is empty, so the
-/// two cannot both hold. `None` while the layer has not ended: the record
-/// is empty and the layer was not rejected. No end of the layer leaves it
-/// so, as whatever ends it otherwise writes the record first, and a dropped
-/// future writes it before any node ends; read in an end action, it is
-/// `Some`.
-pub fn layer_end<'v, T, L, B, Ir>(
-    parents: &mut ParentsOf<'v, T, L, layer::Established>,
-    others: &OtherNodes<'v, T, L, B>,
-) -> Option<LayerEnd<CloseCauseOf<T, L>>>
-where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    B: CallBundle,
-    for<'x> <L as LineageLists<'x, T>>::Connection:
-        GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>,
-{
-    if others.established_end() == Some(EstablishedEnd::ZeroRttRejected) {
-        return Some(LayerEnd::ZeroRttRejected);
-    }
-    parents
-        .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>()
-        .reason()
-        .cloned()
-        .map(LayerEnd::ConnectionClosed)
-}
-
-/// What the stream set takes from its layer's lineage to hear of the
-/// peer's transport parameters: itself, and the send strategy's publisher
-/// it is lent.
-type SetAndPublisher<X, T, L> = nitori_hetero::List![X, SendStrategyPublisher<PublisherOf<T, L>>];
-
-/// The stream set has no deadline: the dispatch of frames and the
-/// application change it. It subscribes to the peer's transport parameters
-/// becoming known: once they are, it takes the limits they grant and what
-/// they allow the resets ([`StreamSet::peer_transport_parameters_known`]), lent the send
-/// strategy's publisher, and what changed there is handed on at the
-/// connection. A layer built on the known parameters gets the same limits
-/// again; a client's early layer, built on the remembered ones, gets the
-/// server's of this handshake (RFC 9000 §7.4.1).
-///
-/// When the driver panicked, it is told the layer's end
-/// ([`StreamSet::driver_panicked`]), for the reason in the record of why
-/// the connection closed, which the dropped future wrote.
-///
-/// `Ip` is where the peer's transport parameters are in the lineage, `Jp`
-/// and `Jr` where the flow control parameters and those that allow the
-/// resets are among their slots, `In` where the publisher is, and `Ij` the
-/// place of the stream intents in the sum of intents.
-impl<T, L, X, Is, Ir, Ip, Jp, Jr, In, Ij>
-    DataComponent<T, L, layer::Established, (ChosenStreamSet, Is, Ir, (Ip, Jp, Jr, In, Ij))> for X
-where
-    T: V1Choices<
-        Host: CommonHostChoices<
-            T,
-            Streams: StreamSetFamily<
-                Set<
-                    CloseCauseOf<T, L>,
-                    SendTypes<T, L>,
-                    StreamResetsOfParts<L>,
-                    SharedEventsOf<T, L>,
-                > = X,
-            >,
-        >,
-    >,
-    L: LineagePartList<T>
-        + ConnectionErrorsOf
-        + StreamResetsOf
-        + ParametersOf<TransportParameterSpace>,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    X: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
-        > + 'static,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, Ij>,
-    TransportParameterSlots<L>: FlowControlParameterSlots<Jp>,
-    StreamResetsOfParts<L>: PeerResetSupportFrom<TransportParameterSlots<L>, Jr>,
-    for<'v> <L as LineageLists<'v, T>>::Established: GetAt<X, Is>
-        + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>
-        + GetAt<PeerTransportParameters<TransportParameterSlots<L>>, Ip>
-        + TakeEach<'v, SetAndPublisher<X, T, L>, nitori_hetero::List![Is, In]>,
-{
-    fn subscribes(out: &mut EventSubscriptions) {
-        out.add::<PeerTransportParametersKnown>();
-    }
-
-    fn on_events<'v, B: CallBundle>(
-        _: TriggeredEvents<'_>,
-        lineage: LineageOf<'v, T, L, layer::Established>,
-        _: &mut OtherNodes<'v, T, L, B>,
-        _: InstantOf<T>,
-    ) -> Option<RequestOf<T, L>> {
-        let (granted, reset_support) = lineage
-            .get::<PeerTransportParameters<TransportParameterSlots<L>>, Ip>()
-            .known()
-            .map(|known| {
-                (
-                    FlowControlParameterSlots::<Jp>::flow_control_parameters(known),
-                    <StreamResetsOfParts<L> as PeerResetSupportFrom<TransportParameterSlots<L>, Jr>>::peer_reset_support(known),
-                )
-            })?;
-        let (nitori_hetero::list::list_pat![mut set, mut publisher], mut rest) =
-            Take::<SetAndPublisher<X, T, L>, nitori_hetero::List![Is, In]>::take(lineage);
-        set.peer_transport_parameters_known::<Ij, _>(
-            publisher.publisher_mut(),
-            granted,
-            reset_support,
-        );
-        if let Some(changed) = publisher.take_changed() {
-            rest.publish(changed);
-        }
-        None
-    }
-
-    fn future_dropped<'v>(
-        lineage: &mut LineageOf<'v, T, L, layer::Established>,
-        cause: AbortCause,
-    ) {
-        if cause != AbortCause::Panicked {
-            return;
-        }
-        let reason = lineage
-            .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>()
-            .reason()
-            .cloned()
-            .unwrap_or(CloseReason::Aborted(AbortCause::Panicked));
-        lineage
-            .get_mut::<X, Is>()
-            .driver_panicked(LayerEnd::ConnectionClosed(reason));
-    }
-}

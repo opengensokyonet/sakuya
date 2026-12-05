@@ -36,10 +36,8 @@
 //! §6.2.2). A validation that reaches the instant it gives up at fails;
 //! the second one failing says the path cannot carry 1200 bytes, and is
 //! unusable (§8.2.4, §14). The conclusions wait in the link path, in
-//! order, for the rules of connection migration ([`MigrationRules`]),
-//! which the logical path's receiving call applies.
-//!
-//! [`MigrationRules`]: super::migration::rules::MigrationRules
+//! order, for the logical path's receiving call to apply the
+//! [migration rules](super::migration::rules).
 
 pub(super) mod driver;
 
@@ -48,56 +46,27 @@ pub use driver::{
     __nitori_Reaction_UpdateValidationTiming, UpdateValidationTiming, ValidationTimingChanged,
 };
 
-use crate::share::PathKey;
-use crate::v1::state_choices::StateChoices;
 use alloc::collections::VecDeque;
 use core::time::Duration;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
-use nitori_crypto::Random;
-use nitori_hetero::list::List;
-use nitori_hetero::list::list_pat;
 use sakuya_recovery_v1::{
-    packet_number_space::PacketNumberSpaceKind,
-    pto::probe_timeout,
-    rtt::{INITIAL_RTT, RttEstimate, RttEstimator},
+    packet_number_space::PacketNumberSpaceKind, pto::probe_timeout, rtt::RttEstimate,
 };
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
-use sakuya_wire::parts::Lookup;
-use sakuya_wire_v1::parameters::ParametersOf;
-use sakuya_wire_v1::{
-    frame::{PATH_DATA_LEN, path_challenge::PathChallengeFrame},
-    transport_parameters::{
-        TransportParameterSlots, TransportParameterSpace, integer::MaxAckDelay,
-    },
-};
 
-use super::{
-    LinkPathRoleReads,
-    component_events::{PacketsSent, PathChallengePendingChanged, PathValidationConcluded},
-    keys::PacketProtectionBackend,
-    migration::{
-        MigrationPolicy, PathChallengeContext, rules::ConnectionMigrationOf, rules::hold_fallback,
-    },
-    recovery::RttOf,
-    spaces::{DEFAULT_MAX_ACK_DELAY, peer_max_ack_delay},
-};
+use sakuya_wire_v1::frame::{PATH_DATA_LEN, path_challenge::PathChallengeFrame};
+
+use super::component_events::PathChallengePendingChanged;
 use crate::{
-    call::CallBundle,
-    clock::{CheckedAdd, InstantOf, LinkIdOf},
-    component::{ArgsOf, Build, DataComponent, LineageOf, ParentsOf, RequestOf},
-    component_event::{EventSubscriptions, Happened, TriggeredEvents},
+    clock::{CheckedAdd, InstantOf},
+    component_event::Happened,
     feedback::InjectSummary,
-    frame_source::{FindFrameSource, FrameSource, FrameSourceKind, IgnoredFeedback},
-    layer::{self, NodeKey},
-    others::OtherNodes,
-    role::LinkPathRole,
+    frame_source::{FrameSource, FrameSourceKind, IgnoredFeedback},
     send_strategy::{
         MinimumLengths, SendIntent,
         ranked::{RankedIntent, SendPriority, SendRank},
     },
-    share::{FlatMut, LineageLists, LineagePartList, NodeData},
-    take::{ComponentMut, GetAt, Lineage, ReadEach, TakeEach},
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 
@@ -371,15 +340,6 @@ impl<I: Copy + Ord + CheckedAdd<Duration> + core::ops::Sub<Output = Duration>> P
         self.untimed.then_some(self.attempts)
     }
 
-    /// The timing of the challenge written last is taken at `now`: the next
-    /// is due after `resend_after`, and the validation gives up after
-    /// `abandon_after` from its first challenge, counted from when the link
-    /// accepted the challenge if that is later than `now`. `None` past what the
-    /// instant type represents: no deadline then.
-    pub(crate) fn timed(&mut self, now: I, resend_after: Duration, abandon_after: Duration) {
-        self.timed_with(now, resend_after, abandon_after, CheckedAdd::checked_add);
-    }
-
     fn timed_with(
         &mut self,
         now: I,
@@ -561,54 +521,6 @@ impl FrameSourceKind for PathChallengeFrames {
     type Feedback = IgnoredFeedback<Self>;
 }
 
-/// The frames are written by the link path's [`PathValidation`] in the
-/// lineage, with data drawn from the connection's cryptographic backend,
-/// which is to give random bytes ([`Random`]).
-impl<T, L, V, Ipv, Ib> FindFrameSource<T, L, V, (Ipv, Ib)> for PathChallengeFrames
-where
-    T: StateChoices,
-    T::Crypto: Random,
-    V: GetAt<PathValidationOf<T>, Ipv> + GetAt<PacketProtectionBackend<T::Crypto>, Ib>,
-{
-    type Source<'l, 'r>
-        = PathChallengeSource<'l, InstantOf<T>>
-    where
-        V: 'l,
-        'r: 'l;
-
-    fn find<'l, 'r>(lineage: &'l mut Lineage<'r, V>, _: InstantOf<T>) -> Self::Source<'l, 'r> {
-        let data = lineage
-            .get::<PacketProtectionBackend<T::Crypto>, Ib>()
-            .0
-            .random::<PATH_DATA_LEN>()
-            .ok();
-        // found to write a challenge, which then is due no more
-        lineage.publish(Happened::<PathChallengePendingChanged>::new());
-        PathChallengeSource {
-            validation: ComponentMut::into_mut(lineage.get_mut::<PathValidationOf<T>, Ipv>()),
-            data,
-        }
-    }
-}
-
-/// A candidate starts with a challenge due (RFC 9000 §9.6.3); any other
-/// link path starts with nothing to validate.
-impl<T: StateChoices, L> Build<T, L, layer::LinkPath, ()> for PathValidationOf<T>
-where
-    L: LineagePartList<T>,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::LinkPath>,
-        args: &mut ArgsOf<T, L, layer::LinkPath>,
-    ) -> Self {
-        let mut validation = Self::default();
-        if args.role == LinkPathRole::Candidate {
-            let _due = validation.challenge_due();
-        }
-        validation
-    }
-}
-
 /// The probe timeout of a path from `rtt`, in the Application Data space,
 /// with the peer's `max_ack_delay`.
 fn pto_of(rtt: &RttEstimate, granularity: Duration, max_ack_delay: Duration) -> Duration {
@@ -619,202 +531,6 @@ fn pto_of(rtt: &RttEstimate, granularity: Duration, max_ack_delay: Duration) -> 
         max_ack_delay,
         0,
     )
-}
-
-/// Its deadline is the next challenge due or the validation giving up: the
-/// first makes a challenge due, the second fails the validation, unless the
-/// link path closes, which drops it. It subscribes to its own challenges
-/// written, whose timing it takes from the migration policy then, and to
-/// the link path's packets sent. The link path's sending call marks the
-/// challenges sent at the instant the link accepted them, which their RTT
-/// and their timing count from.
-/// When the active link path's validation sets the instant it gives up at,
-/// the fallback in `Settling` keeps at least until one timer granularity
-/// past it ([`hold_fallback`]): the failure, which the logical path's
-/// receiving call acts on, then finds it still there. When the active link
-/// path's validation fails, the fallback keeps one granularity past then
-/// as well, for a timer that fires late.
-///
-/// The timing's probe timeouts are read from the recovery layers: the link
-/// path's own, the active link path's, and the one of a new path, from the
-/// initial RTT (RFC 9002 §6.2.2).
-impl<T, L, Ipv, Ir, Iv, Ima, Irt, Imig, Ilr, Ix>
-    DataComponent<T, L, layer::LinkPath, ((Ipv, Ir, Iv), (Ima, Irt), (Imig, Ilr, Ix))>
-    for PathValidationOf<T>
-where
-    T: StateChoices,
-    L: LineagePartList<T> + ParametersOf<TransportParameterSpace>,
-    TransportParameterSlots<L>: Lookup<Option<MaxAckDelay>, Ima>,
-    super::MigrationPolicyOf<T>: MigrationPolicy<
-            <T::Link as sakuya_link::Link>::Local,
-            <T::Link as sakuya_link::Link>::Peer,
-            InstantOf<T>,
-        >,
-    for<'v> <L as LineageLists<'v, T>>::LinkPath: GetAt<PathValidationOf<T>, Ipv>
-        + GetAt<LinkPathRole<InstantOf<T>>, Ir>
-        + ReadEach<LinkPathRoleReads<T, L>, Iv>
-        + GetAt<ConnectionMigrationOf<T>, Imig>,
-    for<'s> NodeData<T, L, layer::Recovery>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::Recovery> as FlatMut<'s>>::Out: GetAt<RttOf<T, L>, Irt>,
-    for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out: GetAt<LinkPathRole<InstantOf<T>>, Ilr>
-        + TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Ix>,
-{
-    const DEADLINE: bool = true;
-
-    fn subscribes(out: &mut EventSubscriptions) {
-        out.add::<PathChallengePendingChanged>()
-            .add::<PacketsSent>();
-    }
-
-    fn deadline<'v>(lineage: &LineageOf<'v, T, L, layer::LinkPath>) -> Option<InstantOf<T>> {
-        lineage.get::<PathValidationOf<T>, Ipv>().deadline()
-    }
-
-    fn expire<'v, B: CallBundle>(
-        mut lineage: LineageOf<'v, T, L, layer::LinkPath>,
-        others: &mut OtherNodes<'v, T, L, B>,
-        now: InstantOf<T>,
-    ) -> Option<RequestOf<T, L>> {
-        let role = *lineage.get::<LinkPathRole<InstantOf<T>>, Ir>();
-        let closing = matches!(role, LinkPathRole::Closing(_) | LinkPathRole::Draining(_));
-        let (failed, due) = {
-            let mut validation = lineage.get_mut::<PathValidationOf<T>, Ipv>();
-            if closing {
-                validation.dropped();
-                return None;
-            }
-            (validation.expired(now), validation.is_due())
-        };
-        if failed {
-            // the fallback was held one timer granularity past the instant
-            // the validation gives up at; a timer that fires late reaches
-            // both in one turn, and the fallback would end before the
-            // logical path's receiving call, woken for the failure, reverts
-            // to it (RFC 9000 §9.3.2): it keeps one granularity past now
-            let fallback = lineage
-                .get::<ConnectionMigrationOf<T>, Imig>()
-                .fallback()
-                .cloned();
-            if role == LinkPathRole::Active
-                && let Some(fallback) = fallback
-            {
-                let list_pat![_, thresholds, _] =
-                    lineage.read_each::<LinkPathRoleReads<T, L>, Iv>();
-                if let Some(until) = now.checked_add(thresholds.granularity()) {
-                    let NodeKey::LinkPath(path, _) = others.here().clone() else {
-                        unreachable!("a link path's lend carries its key")
-                    };
-                    hold_settling::<T, L, B, Ix>(others, &path, &fallback, until);
-                }
-            }
-            lineage.publish(Happened::<PathValidationConcluded>::new());
-        } else if due {
-            lineage.publish(Happened::<PathChallengePendingChanged>::new());
-        }
-        None
-    }
-
-    fn on_events<'v, B: CallBundle>(
-        _: TriggeredEvents<'_>,
-        mut lineage: LineageOf<'v, T, L, layer::LinkPath>,
-        others: &mut OtherNodes<'v, T, L, B>,
-        now: InstantOf<T>,
-    ) -> Option<RequestOf<T, L>> {
-        let attempt = lineage
-            .get::<PathValidationOf<T>, Ipv>()
-            .untimed_attempt()?;
-        let NodeKey::LinkPath(path, link) = others.here().clone() else {
-            unreachable!("a link path's lend carries its key")
-        };
-        let list_pat![peer, thresholds, _] = lineage.read_each::<LinkPathRoleReads<T, L>, Iv>();
-        let max_ack_delay = peer_max_ack_delay::<L, Ima>(peer).unwrap_or(DEFAULT_MAX_ACK_DELAY);
-        let granularity = thresholds.granularity();
-        let initial_pto = pto_of(
-            &RttEstimate::initial(INITIAL_RTT),
-            granularity,
-            max_ack_delay,
-        );
-        let active = *lineage.get::<LinkPathRole<InstantOf<T>>, Ir>() == LinkPathRole::Active;
-        let mut actives = Vec::new();
-        others.each_link_path_read::<LinkPathRole<InstantOf<T>>, Ilr>(|key, role| {
-            if *role == LinkPathRole::Active
-                && let NodeKey::LinkPath(each, over) = key
-                && *each == path
-            {
-                actives.push(over.clone());
-            }
-        });
-        let mut path_pto = None;
-        let mut active_pto = None;
-        others.each_recovery_read::<RttOf<T, L>, Irt>(|key, rtt| {
-            let Some(rtt) = rtt else { return };
-            let pto = pto_of(&rtt.estimate(), granularity, max_ack_delay);
-            match key {
-                // the lent link path's own layer
-                NodeKey::Recovery(each, over) if *each == path && *over == link => {
-                    path_pto = Some(pto);
-                }
-                NodeKey::Recovery(each, over) if *each == path && actives.contains(over) => {
-                    active_pto = Some(pto);
-                }
-                _ => {}
-            }
-        });
-        if active {
-            active_pto = path_pto;
-        }
-        let migration = lineage.get::<ConnectionMigrationOf<T>, Imig>();
-        let timing = migration.policy().challenge_timing(&PathChallengeContext {
-            attempt,
-            path_pto,
-            active_pto: active_pto.unwrap_or(initial_pto),
-            initial_pto,
-        });
-        let fallback = migration.fallback().cloned();
-        // never more often than the probe timeout (RFC 9000 §9.4, §8.2.1)
-        let resend_after = timing.resend_after.max(path_pto.unwrap_or(initial_pto));
-        let abandon_at = {
-            let mut validation = lineage.get_mut::<PathValidationOf<T>, Ipv>();
-            validation.timed(now, resend_after, timing.abandon_after);
-            validation.abandon_at()
-        };
-        // one timer granularity past it, so that the failure, which the
-        // logical path's receiving call acts on, finds the fallback there
-        if active
-            && let (Some(fallback), Some(until)) = (
-                fallback,
-                abandon_at.and_then(|at| at.checked_add(granularity)),
-            )
-        {
-            hold_settling::<T, L, B, Ix>(others, &path, &fallback, until);
-        }
-        None
-    }
-}
-
-/// The link path over `link` of the logical path `path`, when it is
-/// `Settling`, keeps at least until `until` ([`hold_fallback`]); the change
-/// is published at it.
-pub(crate) fn hold_settling<T, L, B, Ix>(
-    others: &mut OtherNodes<'_, T, L, B>,
-    path: &PathKey<L>,
-    link: &LinkIdOf<T>,
-    until: InstantOf<T>,
-) where
-    T: StateChoices,
-    L: LineagePartList<T>,
-    B: CallBundle,
-    for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        TakeEach<'s, List![LinkPathRole<InstantOf<T>>], Ix>,
-{
-    let held = others
-        .link_path::<List![LinkPathRole<InstantOf<T>>], Ix>(path, link)
-        .and_then(|list_pat![mut role]| hold_fallback(&mut *role, until));
-    if let Some(held) = held {
-        others.publish_at(&NodeKey::LinkPath(path.clone(), link.clone()), held);
-    }
 }
 
 #[cfg(test)]

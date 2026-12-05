@@ -1,10 +1,8 @@
 //! What the state of a connection of version 1 makes its components from,
 //! given once by whoever makes the connection ([`StateConnectionArgs`]);
 //! version 1's arguments of the connection node hold them
-//! ([`ConnectionArgs::state`](super::ConnectionArgs::state)), and a
-//! component finds them with [`FindArgs`].
+//! ([`ConnectionArgs::state`](super::ConnectionArgs::state)).
 
-use crate::share::LineagePartList;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 
 use super::{
@@ -17,11 +15,7 @@ use super::{
     recovery::RecoveryConfigOf,
     state_choices::{CryptoReceiveBufferOf, StateChoices},
 };
-use crate::{
-    component::ArgsOf,
-    layer,
-    share::{ConnectionArgsOf, FindArgs, LogicalPathKeys},
-};
+use crate::share::LogicalPathKeys;
 
 /// What the state of a connection of version 1 needs to make its
 /// components in the connection node, given once by whoever makes the
@@ -87,17 +81,4 @@ pub struct StateConnectionStart<T: StateChoices> {
     pub crypto_receiver: Option<CryptoReceiver<CryptoReceiveBufferOf<T>>>,
     /// The local ID issuer with the first connection ID's routing registration.
     pub local_connection_id_issuer: LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
-}
-
-/// The arguments the state of a connection of version 1 makes its
-/// components from, among the parts' arguments `args` of the connection
-/// node; `I` is where they are, which the compiler infers.
-pub fn state_args<T: StateChoices, L, I>(
-    args: &mut ArgsOf<T, L, layer::Connection>,
-) -> &mut StateConnectionArgs<T, L>
-where
-    ConnectionArgsOf<T, L>: FindArgs<StateConnectionArgs<T, L>, I>,
-    L: LineagePartList<T> + LogicalPathKeys,
-{
-    args.find_args_mut()
 }

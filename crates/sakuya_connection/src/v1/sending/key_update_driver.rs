@@ -23,7 +23,7 @@ use crate::{
         confirmation::HandshakeConfirmation,
         events::{ConnectionEventSink, ConnectionEvents, EventInitiator, KeyChange},
         key_phase::KeyPhaseNumbers,
-        key_update::update_now,
+        key_update::prepare_send_generation,
         keys::{
             OneRttKeys,
             timer::{OneRttGenerationChanged, longest_pto},
@@ -76,7 +76,7 @@ where
             peer,
         } = self;
         let next = journals.0.application_data.next_packet_number();
-        let initiate = update_now(keys, usage, *confirmed, now, || {
+        let changed = prepare_send_generation(keys, usage, *confirmed, phases, next, now, || {
             let granularity = thresholds.0.granularity();
             let fallback = probe_timeout(
                 &RttEstimate::initial(INITIAL_RTT),
@@ -87,18 +87,7 @@ where
             );
             longest_pto(estimates, granularity, peer.max_ack_delay, fallback)
         })?;
-        let changed = initiate && keys.initiate_update().is_some();
-        if initiate {
-            usage.send_keys_updated();
-        }
-        let Some(send) = keys.send() else {
-            return Ok(None);
-        };
-        let generation = send.generation().generation();
-        if phases.lowest_sent(generation).is_none() {
-            phases.sent(generation, next);
-        }
-        Ok(changed.then_some(UpdatedSendKey {
+        Ok(changed.map(|generation| UpdatedSendKey {
             generation,
             peer_delay: peer.max_ack_delay,
         }))

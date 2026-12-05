@@ -28,7 +28,7 @@
 //! state changes. Once the connection's tree ended, the state is gone, and
 //! the waits read what it kept outside the tree
 //! ([`ConnectionHandleRemains`], through
-//! [`ConnectionDriver::remains`]).
+//! [`ConnectionDriver::remains`](crate::connection_driver::ConnectionDriver::remains)).
 //!
 //! What a wait gives depends on what happened, not on when it is called
 //! (application-handles «连接先结束时各个等待的结果»): a handshake that
@@ -65,7 +65,7 @@ use kasen_handshake::{
     extension::alpn::ProtocolName,
     server::targets::SelectedTarget,
 };
-use nitori_hetero::list::Lookup;
+
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, ConnectionClosedError, LayerEnd};
 
 use nitori_driver::{driver::Lend, need::Mut, nitori_hetero::list_pat, structure::KeyAddress};
@@ -75,20 +75,10 @@ use crate::connection_driver::{ConnectionDriver, ConnectionOperations};
 use crate::kind;
 use crate::start::PartStarts;
 use crate::{
-    call::CallBundle,
-    clock::InstantOf,
-    component::{ArgsOf, Build, DataComponent, LineageOf, ParentsOf, RequestOf},
-    component_event::{EventSubscriptions, TriggeredEvents},
     error::ConnectionErrorsOf,
-    layer,
-    others::OtherNodes,
-    share::{LineageLists, LineagePartList, LogicalPathKeys, RemainsOf},
+    share::LogicalPathKeys,
     shared::SharedConnection,
-    take::GetAt,
-    v1::{
-        ApplicationErrorOf, Choices, CloseCauseOf, V1Choices, close::CloseReasonRecord,
-        component_events::CloseReasonWritten,
-    },
+    v1::{ApplicationErrorOf, Choices, CloseCauseOf, V1Choices},
 };
 
 #[cfg(test)]
@@ -160,7 +150,7 @@ enum EarlyLayer {
 /// the handshake when it completed, whether it had a layer before the
 /// handshake completed, and the identity, selection and end of each layer
 /// whose handle was given. Version 1's part of what the parts keep after
-/// the end ([`RemainsOf`]).
+/// the end.
 ///
 /// `C` is this endpoint's reason for closing, `F` the facts of the side's
 /// handshake, `A` what a layer runs with of the handshake's selection. The
@@ -428,11 +418,6 @@ impl<C, F, X, A> ConnectionHandleState<C, F, X, A> {
         });
     }
 
-    /// Whether the state has the reason the connection closed for.
-    pub(crate) fn is_closed(&self) -> bool {
-        self.kept.closed.is_some()
-    }
-
     /// The hello this side sends first is written, and this side has no
     /// established layer before its handshake completes: a client that
     /// sends no 0-RTT.
@@ -544,113 +529,6 @@ pub type ConnectionHandleRemainsOf<T, L> =
     ConnectionHandleRemains<CloseCauseOf<T, L>, HandshakeFactsOf<T>, LayerSelectionOf<T>>;
 
 // ---- the state in the connection node ----
-
-/// The record of why the connection closed and the state are made
-/// together: no connection starts closing.
-///
-/// When the connection node ends, the state takes the record's reason. A
-/// connection that ends at once where its reason is written, as at the
-/// idle timeout, ends before the state's handler runs; without this end the
-/// state would never learn the reason.
-impl<T, L> Build<T, L, layer::Connection, ()>
-    for nitori_hetero::List![
-        CloseReasonRecord<CloseCauseOf<T, L>>,
-        ConnectionHandleStateOf<T, L>
-    ]
-where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::Connection>,
-        _: &mut ArgsOf<T, L, layer::Connection>,
-    ) -> Self {
-        nitori_hetero::list::list![CloseReasonRecord::new(), ConnectionHandleState::new()]
-    }
-
-    fn end<'v, B: CallBundle>(
-        self,
-        _: &mut ParentsOf<'v, T, L, layer::Connection>,
-        _: &mut OtherNodes<'v, T, L, B>,
-    ) {
-        let nitori_hetero::list::list_pat![record, mut state] = self;
-        match record.reason() {
-            Some(reason) => state.connection_closed(reason.clone()),
-            // invariant: the connection ends where its reason is written, or
-            // once the record that has one asks for it, and a dropped future
-            // writes it before any node ends
-            None => debug_assert!(false, "the connection ends without a reason"),
-        }
-    }
-}
-
-/// The state subscribes to the reason for closing written and takes the
-/// reason from the record of why the connection closed. When the
-/// connection's future is dropped it takes the reason the record has then,
-/// or [`CloseReason::Aborted`] with the cause; after a panic, which runs no
-/// end action, it also ends the layer the connection has. Once the
-/// connection ended, what it keeps goes into version 1's
-/// [`ConnectionHandleRemains`].
-impl<T, L, I, Ic, Ir> DataComponent<T, L, layer::Connection, (I, Ic, Ir)>
-    for ConnectionHandleStateOf<T, L>
-where
-    T: V1Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    RemainsOf<T, L>: Lookup<ConnectionHandleRemainsOf<T, L>, Ir>,
-    for<'v> <L as LineageLists<'v, T>>::Connection:
-        GetAt<Self, I> + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>,
-{
-    fn subscribes(out: &mut EventSubscriptions) {
-        out.add::<CloseReasonWritten>();
-    }
-
-    fn on_events<'v, B: CallBundle>(
-        _: TriggeredEvents<'_>,
-        mut lineage: LineageOf<'v, T, L, layer::Connection>,
-        _: &mut OtherNodes<'v, T, L, B>,
-        _: InstantOf<T>,
-    ) -> Option<RequestOf<T, L>> {
-        if !lineage.get::<Self, I>().is_closed()
-            && let Some(reason) = lineage
-                .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>()
-                .reason()
-                .cloned()
-        {
-            lineage.get_mut::<Self, I>().connection_closed(reason);
-        }
-        None
-    }
-
-    fn future_dropped<'v>(lineage: &mut LineageOf<'v, T, L, layer::Connection>, cause: AbortCause) {
-        let reason = lineage
-            .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>()
-            .reason()
-            .cloned()
-            .unwrap_or(CloseReason::Aborted(cause));
-        let mut state = lineage.get_mut::<Self, I>();
-        state.connection_closed(reason.clone());
-        if cause == AbortCause::Panicked {
-            state.layer_ended(LayerEnd::ConnectionClosed(reason));
-        }
-    }
-
-    fn remains<'v>(
-        lineage: &mut LineageOf<'v, T, L, layer::Connection>,
-        out: &mut RemainsOf<T, L>,
-    ) {
-        // the record has the reason by now, the state may not yet
-        let reason = lineage
-            .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>()
-            .reason()
-            .cloned();
-        let mut state = lineage.get_mut::<Self, I>();
-        if let Some(reason) = reason {
-            state.connection_closed(reason);
-        }
-        *Lookup::<ConnectionHandleRemainsOf<T, L>, Ir>::get_mut(out) = state.take_remains();
-        wake_all(&mut state.wakers);
-    }
-}
 
 // ---- reading the state through the connection ----
 

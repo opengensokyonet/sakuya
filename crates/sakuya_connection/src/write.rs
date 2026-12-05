@@ -34,10 +34,8 @@ use sakuya_wire_v1::frame::write::{
 use snafu::{Snafu, ensure};
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
     feedback::InjectSummary,
-    frame_source::{FindFrameSource, FrameSource, FrameSourceKind},
-    take::Lineage,
+    frame_source::{FrameSource, FrameSourceKind},
 };
 
 /// The summary of the PADDING a packet writer writes: it has nothing to
@@ -85,19 +83,6 @@ impl FrameSource for PaddingFrameSource {
     /// PADDING is never planned: it has no intents.
     fn unfulfilled(&mut self, item: Infallible, _: Unfulfilled) {
         match item {}
-    }
-}
-
-/// PADDING's source is in no lineage: it holds nothing.
-impl<T: ConnectionChoices, L, V> FindFrameSource<T, L, V, ()> for PaddingFrames {
-    type Source<'l, 'r>
-        = PaddingFrameSource
-    where
-        V: 'l,
-        'r: 'l;
-
-    fn find<'l, 'r>(_: &'l mut Lineage<'r, V>, _: InstantOf<T>) -> PaddingFrameSource {
-        PaddingFrameSource
     }
 }
 

@@ -8,10 +8,11 @@ use sakuya_connection::{
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_wire::parts::List;
 
-use crate::{
-    common::{self, TestClock, TestLink, TestReceiver},
-    legacy_handshake::{ClientEngine, ServerEngine},
-};
+use crate::common::{self, TestClock, TestLink, TestReceiver};
+use tls_types::{ClientEngine, ServerEngine};
+
+#[path = "../../sakuya_connection/tests/common/tls_types.rs"]
+mod tls_types;
 
 include!("../../sakuya_connection/tests/common/choices.rs");
 

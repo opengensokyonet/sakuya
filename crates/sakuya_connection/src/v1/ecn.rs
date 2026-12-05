@@ -53,7 +53,7 @@
 //!   path marking for the space, at the send time of the largest
 //!   acknowledged packet (RFC 9002 §7.1, Appendix B.7), unless its
 //!   validation failed.
-use crate::v1::state_choices::StateChoices;
+
 use core::time::Duration;
 
 use nitori_driver::{
@@ -73,9 +73,8 @@ use sakuya_wire_v1::packet_number::PacketNumber;
 
 use crate::{
     clock::{ConnectionChoices, InstantOf},
-    component::{ArgsOf, Build, ParentsOf, PassiveDataComponent},
-    kind, layer,
-    share::{LineagePartList, LogicalPathKeys},
+    kind,
+    share::LogicalPathKeys,
 };
 
 /// What the protocol defines for ECN on a link path: where its validation
@@ -422,20 +421,6 @@ impl<I: Copy> LinkPathEcnState<I> {
         *outstanding = outstanding.saturating_sub(marked);
     }
 }
-
-/// A recovery layer built anew starts unvalidated.
-impl<T: StateChoices, L> Build<T, L, layer::Recovery, ()> for LinkPathEcnState<InstantOf<T>>
-where
-    L: LineagePartList<T>,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::Recovery>,
-        _: &mut ArgsOf<T, L, layer::Recovery>,
-    ) -> Self {
-        Self::new()
-    }
-}
-impl<I> PassiveDataComponent for LinkPathEcnState<I> {}
 
 mod number {
     use super::Numbered;

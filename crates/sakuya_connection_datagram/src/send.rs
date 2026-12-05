@@ -22,10 +22,8 @@
 use core::{
     fmt,
     future::{Future, poll_fn},
-    marker::PhantomData,
     task::{Context, Poll, Waker},
 };
-use sakuya_wire::parts::{List, list_pat};
 use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass, ToPacketEndFrame};
 use std::sync::{
     Arc, Mutex,
@@ -33,7 +31,7 @@ use std::sync::{
 };
 
 use bytes::Bytes;
-use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
+
 use sakuya_stream_v1::send_options::{
     destination::{DestinationFallback, SendDestination, Unfulfilled},
     urgency::{SendUrgency, Urgency},
@@ -41,34 +39,20 @@ use sakuya_stream_v1::send_options::{
 use sakuya_var_int::{VarInt, VarIntWidth};
 use sakuya_wire_datagram::DatagramFrame;
 
-use super::{
-    DatagramChoices, DatagramQueues, DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramSide,
-    frame_len_with_length,
-};
+use super::frame_len_with_length;
 use crate::lock;
-use sakuya_connection::v1::Choices;
+
 use sakuya_connection::{
-    clock::InstantOf,
-    error::ConnectionErrorsOf,
     feedback::InjectSummary,
-    frame_source::{FindFrameSource, FrameSource, FrameSourceKind},
+    frame_source::FrameSourceKind,
     send_strategy::{
         IntentState, IntentTicketState, IntentTicketWithdraw, MinimumLengths, SendIntent,
         SendIntentHandle,
         ranked::{RankedIntent, SendPriority, SendRank},
     },
-    take::{GetOptionalAt, Lineage, Reborrow, Take, TakeEach},
     v1::application_handles::{
         connection::{keep_waker, wake_all},
         credential::CredentialPointer,
-    },
-    v1::{
-        CloseCauseOf,
-        send::SendTypes,
-        send_planning::{
-            ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
-            StrategyPublisherFor, StrategyPublisherOf,
-        },
     },
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
@@ -592,152 +576,6 @@ pub enum DatagramFrames {}
 impl FrameSourceKind for DatagramFrames {
     type Item<'a> = &'a DatagramIntent<Urgency>;
     type Summary<I> = DatagramSummary;
-}
-
-/// The frames are written by the queues of the established layer, which
-/// the lend appends to the lineage, lent the send strategy's publisher in
-/// the connection node; what comes of them, and an intent not fulfilled,
-/// go to the queues too.
-impl<T, L, V, Ip, Iq, Ij> FindFrameSource<T, L, V, (Ip, Iq, Ij)> for DatagramFrames
-where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
-    L: ConnectionErrorsOf,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
-    DatagramQueuesOf<T, L>: DatagramQueues<CloseCauseOf<T, L>, SendTypes<T, L>>,
-    PublisherOf<T, L>: StrategyPublisherFor<DatagramIntent<Urgency>, Ij> + 'static,
-    for<'s> V: Reborrow<'s>,
-    for<'s> <V as Reborrow<'s>>::Out: TakeEach<'s, PublisherTake<SendTypes<T, L>>, List![Ip]>,
-    for<'s> <<V as Reborrow<'s>>::Out as TakeEach<'s, PublisherTake<SendTypes<T, L>>, List![Ip]>>::Rest:
-        GetOptionalAt<DatagramQueuesOf<T, L>, Iq>,
-{
-    type Source<'l, 'r>
-        = LineageDatagramFrameSource<
-        'l,
-        'r,
-        V,
-        DatagramQueuesOf<T, L>,
-        CloseCauseOf<T, L>,
-        SendTypes<T, L>,
-        Ip,
-        Iq,
-        Ij,
-    >
-    where
-        V: 'l,
-        'r: 'l;
-
-    fn find<'l, 'r>(lineage: &'l mut Lineage<'r, V>, _: InstantOf<T>) -> Self::Source<'l, 'r> {
-        LineageDatagramFrameSource::new(lineage)
-    }
-}
-
-/// The DATAGRAM frame source in a lineage `V`
-/// (`LineageDatagramFrameSource`): it writes the frames through the queues
-/// `Q` of the established layer, which the lend appended to the lineage at
-/// the position `Iq`, and lends them the publisher of the send strategy of
-/// the strategy types `I`, at the position `Ip`. `Lc` is the queues' close
-/// cause, and `Ij` the place of the datagram intents in the sum of intents.
-pub struct LineageDatagramFrameSource<'l, 'r, V, Q, Lc, I, Ip, Iq, Ij> {
-    lineage: &'l mut Lineage<'r, V>,
-    types: PhantomData<DatagramSourceTypes<Q, Lc, I, Ip, Iq, Ij>>,
-}
-
-/// What [`LineageDatagramFrameSource`] takes its components by.
-type DatagramSourceTypes<Q, Lc, I, Ip, Iq, Ij> = fn() -> (Q, Lc, I, Ip, Iq, Ij);
-
-/// The strategy's publisher, as the DATAGRAM frame source takes it out of
-/// its lineage.
-type PublisherTake<I> = List![SendStrategyPublisher<StrategyPublisherOf<I>>];
-
-impl<V, Q, Lc, I, Ip, Iq, Ij> fmt::Debug
-    for LineageDatagramFrameSource<'_, '_, V, Q, Lc, I, Ip, Iq, Ij>
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("LineageDatagramFrameSource")
-    }
-}
-
-impl<'l, 'r, V, Q, Lc, I, Ip, Iq, Ij> LineageDatagramFrameSource<'l, 'r, V, Q, Lc, I, Ip, Iq, Ij> {
-    /// The source in `lineage`.
-    pub(crate) fn new(lineage: &'l mut Lineage<'r, V>) -> Self {
-        Self {
-            lineage,
-            types: PhantomData,
-        }
-    }
-}
-
-/// Without the established layer, nothing is written and nothing taken
-/// back: the datagrams ended with it. What the queues published or
-/// withdrew through the publisher as their intent was not fulfilled is
-/// handed on at the connection; what they did as they wrote is handed on by
-/// the sending call once it filled its datagrams.
-impl<V, Q, Lc, I, Ip, Iq, Ij> FrameSource
-    for LineageDatagramFrameSource<'_, '_, V, Q, Lc, I, Ip, Iq, Ij>
-where
-    for<'s> V: Reborrow<'s>,
-    for<'s> <V as Reborrow<'s>>::Out: TakeEach<'s, PublisherTake<I>, List![Ip]>,
-    for<'s> <<V as Reborrow<'s>>::Out as TakeEach<'s, PublisherTake<I>, List![Ip]>>::Rest:
-        GetOptionalAt<Q, Iq>,
-    Q: DatagramQueues<Lc, I>,
-    I: HostSendStrategyTypes,
-    StrategyPublisherOf<I>: StrategyPublisherFor<DatagramIntent<Urgency>, Ij> + 'static,
-{
-    type Summary = DatagramSummary;
-    type Class = InFlightClass;
-    type Item<'a> = &'a DatagramIntent<Urgency>;
-
-    fn supply<W, R, Idx>(
-        &mut self,
-        intent: &DatagramIntent<Urgency>,
-        packet: OpenPacket<W, InFlightClass, R>,
-    ) -> Supplied<W, InFlightClass, R>
-    where
-        W: PacketWriting,
-        SummaryOf<W>: InjectSummary<DatagramSummary, Idx>,
-        R: PacketPosition,
-    {
-        let (list_pat![mut publisher], mut rest) =
-            Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
-        match rest.get_optional_mut::<Q, Iq>() {
-            Some(mut queues) => queues.supply_datagram::<Ij, _, W, R, Idx>(
-                publisher.publisher_mut(),
-                intent.key(),
-                packet,
-            ),
-            None => Supplied::Open(packet),
-        }
-    }
-
-    fn delivered(&mut self, _: PacketNumberSpaceKind, summary: DatagramSummary) {
-        let (_, mut rest) = Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
-        if let Some(mut queues) = rest.get_optional_mut::<Q, Iq>() {
-            queues.on_frame_delivered(summary);
-        }
-    }
-
-    /// A lost DATAGRAM is not sent again (RFC 9221 §5.1).
-    fn lost(&mut self, _: PacketNumberSpaceKind, summary: &DatagramSummary) {
-        let (_, mut rest) = Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
-        if let Some(mut queues) = rest.get_optional_mut::<Q, Iq>() {
-            queues.on_frame_lost(*summary);
-        }
-    }
-
-    /// The queues let the datagram's destination decide at once: it is
-    /// published again, with the same ticket, while the destination
-    /// degrades, and withdrawn once it has nothing left.
-    fn unfulfilled(&mut self, intent: &DatagramIntent<Urgency>, cause: Unfulfilled) {
-        let (list_pat![mut publisher], mut rest) =
-            Take::<PublisherTake<I>, List![Ip]>::take(self.lineage.reborrow());
-        if let Some(mut queues) = rest.get_optional_mut::<Q, Iq>() {
-            queues.on_intent_unfulfilled::<Ij, _>(publisher.publisher_mut(), intent.key(), cause);
-        }
-        if let Some(changed) = publisher.take_changed() {
-            rest.publish(changed);
-        }
-    }
 }
 
 // ---- the holders through the shared connection ----

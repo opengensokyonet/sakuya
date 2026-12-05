@@ -64,6 +64,7 @@ where
 {
 }
 
+/// Releases the TLS exporter when the connection records its close.
 pub struct ReleaseExporter<X>(PhantomData<fn() -> X>);
 
 #[nitori_driver::export_needs(export)]

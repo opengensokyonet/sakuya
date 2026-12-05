@@ -1,5 +1,4 @@
 use super::*;
-use crate::send_strategy::SendIntentsOf;
 
 pub trait FullFrameSourceKinds: FullList + FrameSourceKinds {
     type TailItems<'a>: FullSum;
@@ -28,26 +27,6 @@ where
 
 macro_rules! protocol_sources {
     ($list:ident, $sum:ident; $(($part:ident $need:ident $variant:ident $slot:literal))+) => {
-        impl<T, L, V, $($part, $need,)+ R, Rs> DriverContentOf<T, L, V, $list<$($need,)+ Rs>>
-            for $list<$($part,)+ R>
-        where
-            T: ConnectionChoices,
-            L: LogicalPathKeys,
-            $($part: DriverContentPart<T, L, V, $need>,)+
-            Rs: FullList,
-            R: FullList + DriverContentOf<T, L, V, Rs> + SendIntentsOf<SendIntents: FullSum, FrameSourceIds: FullSum>,
-        {
-            fn pending<J>(
-                lineage: &Lineage<'_, V>,
-                link_path: &LinkPathIdentifierOf<T, L>,
-                out: &mut DriverContent<J>,
-                inject: impl Fn(Self::SendIntents) -> J,
-            ) {
-                $($part::pending(lineage, link_path, out, |i| inject($sum::$variant(i)));)+
-                R::pending(lineage, link_path, out, |i| inject($sum::Next(i)));
-            }
-        }
-
         impl<K: PacketKind, $($part,)+ R> FrameSourceSet for PartsFrameSources<K, $list<$($part,)+ R>>
         where
             $($part: FrameSourcePart<K>,)+
@@ -68,37 +47,6 @@ macro_rules! protocol_sources {
             }
         }
 
-        impl<T, L, K, V, S, $($part, $need,)+ R, Rs>
-            PartsFrameSourceDispatch<T, L, K, V, S, $list<$($need,)+ Rs>>
-                for $list<$($part,)+ R>
-        where
-            T: ConnectionChoices,
-            K: PacketKind,
-            $($part: FrameSourcePart<K>,
-              $part::FrameSources: SupplyFrameSources<T, L, V, S, $need>,)+
-            Rs: FullList,
-            R: FullList + PartsFrameSourceDispatch<T, L, K, V, S, Rs>,
-            PartsFrameSources<K, R>: FrameSourceSet<Intents: FullSum>,
-            for<'a> <PartsFrameSources<K, R> as FrameSourceSet>::Item<'a>: FullSum,
-        {
-            fn supply<W, Q>(
-                lineage: &mut Lineage<'_, V>,
-                now: InstantOf<T>,
-                item: <PartsFrameSources<K, Self> as FrameSourceSet>::Item<'_>,
-                packet: OpenPacket<W, ClassOfSource, Q>,
-                fill: &W::FillToken,
-            ) -> Supplied<W, ClassOfSource, Q>
-            where
-                W: PacketWriting,
-                W::Attempt: sakuya_recovery_v1::send_journals::PacketSendAttempt<Summary = S>,
-                Q: PacketPosition,
-            {
-                match item {
-                    $($sum::$variant(item) => <$part::FrameSources as SupplyFrameSources<T, L, V, S, $need>>::supply(lineage, now, item, packet, fill),)+
-                    $sum::Next(rest) => R::supply(lineage, now, rest, packet, fill),
-                }
-            }
-        }
     };
 }
 

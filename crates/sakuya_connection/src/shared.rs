@@ -7,8 +7,8 @@
 //! wrapper is the host's, `Rc<RefCell<…>>` for a connection that stays on
 //! one thread, or a mutex for one whose handles are on other threads (in a
 //! crate with `std`, as `sakuya_sync_std`'s). Each operation of a handle
-//! borrows the connection once and lends the node it needs
-//! ([`ConnectionDriver::lend`](crate::driver::ConnectionDriver::lend)).
+//! borrows the connection once and accesses the state it needs through
+//! the [`ConnectionDriver`](crate::connection_driver::ConnectionDriver).
 //! The host spawns the future on the wrapper, not the connection itself.
 use alloc::rc::Rc;
 use core::{
@@ -43,8 +43,7 @@ impl<D> SharedConnection for Rc<RefCell<D>> {
 /// polled as a future, and told when that future is dropped, since the
 /// connection itself stays in its wrapper.
 pub trait DrivenFromOutside: Future<Output = ()> + Unpin {
-    /// The future that drives it is dropped; see
-    /// [`ConnectionDriver::driving_dropped`](crate::driver::ConnectionDriver::driving_dropped).
+    /// Handle the drop of the future that drives the connection.
     fn driving_dropped(&mut self);
 }
 

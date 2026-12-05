@@ -24,9 +24,9 @@
 //!   connection with PROTOCOL_VIOLATION
 //!   ([`ConnectionError::ZeroRttExtensionDisabled`]).
 //! - **Sending.** A stream writer resets at a reliable size only when the
-//!   peer announced the parameter: the stream set takes what the peer
-//!   allows from the peer's parameters when it is made
-//!   ([`PeerResetSupportFrom`]), and otherwise the reset fails with
+//!   peer announced the parameter. When the stream set is built, it reads
+//!   the peer's support from the transport parameters. Without support,
+//!   the reset fails with
 //!   [`ResetAtError::NotSupportedByPeer`]; no RESET_STREAM_AT is sent then.
 //!   A client's early layer is made on the remembered parameters and takes
 //!   the server's of this handshake once they are known (RFC 9000 §7.4.1):
@@ -61,7 +61,6 @@ pub mod driver_declarations {
 }
 
 use bytes::{Buf, Bytes};
-use kasen_handshake::extension::alpn::ProtocolName;
 use nitori_io::SplitTo;
 use sakuya_connection::share::LogicalPathKeys;
 use sakuya_stream_reset_stream_at::{
@@ -73,8 +72,7 @@ use sakuya_stream_sets::reset_stream_at::{
     receive::ResetStreamAtReceiver, send::ResetStreamAtSender,
 };
 use sakuya_stream_sets::resets::{
-    OnResetStreamErrorOf, PeerResetSupportFrom, StreamResets, StreamResetsOf, StreamResetsOfParts,
-    StreamResetsPart,
+    OnResetStreamErrorOf, StreamResets, StreamResetsOf, StreamResetsOfParts, StreamResetsPart,
 };
 use sakuya_stream_sets::send::StreamSender;
 use sakuya_stream_sets::send::termination::ResetOnAbandonTermination;
@@ -93,7 +91,7 @@ use sakuya_stream_v1::{
     stream_id_ledger::ReceivingPartFrameType,
 };
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{List, List0, Lookup, PartsError, Sum, Sum0, list_pat};
+use sakuya_wire::parts::{List, List0, Lookup, PartsError, Sum, Sum0};
 use sakuya_wire_reset_stream_at::{
     FrameType, ResetStreamAt, ResetStreamAtFrame,
     codec::{self, ReadResetStreamAtFrameError},
@@ -109,27 +107,19 @@ use sakuya_wire_v1::{
     transport_error::TransportErrorCode,
     transport_parameters::TransportParameterSpace,
 };
-use snafu::{ResultExt, Snafu, ensure};
+use snafu::{Snafu, ensure};
 
 use sakuya_connection::v1::SendParametersOf;
 use sakuya_connection::{
-    call::CallBundle,
-    clock::InstantOf,
-    component::LineageOf,
     connection_driver::ConnectionDriver,
-    dispatch::{DispatchFacts, FrameDispatch, FrameFieldsErrorPart},
+    dispatch::FrameFieldsErrorPart,
     error::{ConnectionErrorPart, ConnectionErrorsOf, TransportParameterValueErrorPart},
-    frame_source::{EstablishedSourceComponentsPart, FrameSourcePart, PacketKind},
-    layer::{self, LogicalPath},
-    others::OtherNodes,
+    frame_source::{FrameSourcePart, PacketKind},
+    layer::{self},
     send_strategy::{AnyActiveLinkPath, IntentPublisher, SendIntentPart},
-    share::{
-        FlatMut, LayerShare, LineageLists, LineagePartList, LinkPathIdentifierOf,
-        LogicalPathKeyShare, NodeData,
-    },
+    share::{LayerShare, LogicalPathKeyShare},
     shared::SharedConnection,
     start::PartStarts,
-    take::{GetAt, TakeEach},
     v1::{
         Choices, CloseCauseOf, HostOf, StreamSetFamilyOf,
         application_handles::{
@@ -137,18 +127,15 @@ use sakuya_connection::{
             shared_stream::{SharedStreamSend, StreamAccess},
             stream::{StreamWrite, StreamWriter},
         },
-        close::{CloseReasonRecord, TransportClose},
+        close::TransportClose,
         events::SharedEvents,
         parameters::{
-            AcceptedZeroRttParametersPart, ConfigureLocalTransportParametersPart, InNode,
-            LocalTransportParameters, LocalTransportParametersArgs, PartResumedParametersPolicy,
-            PartSlots, ResumeLocalTransportParametersPart, ResumedParametersPolicy,
-            UseConfiguredParameters, resume_part,
+            AcceptedZeroRttParametersPart, LocalTransportParameters, PartResumedParametersPolicy,
+            PartSlots, ResumedParametersPolicy, UseConfiguredParameters,
         },
         send::SendTypes,
         send_planning::{
-            ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
-            StrategyPublisherFor,
+            ComponentPublishing, HostSendStrategyTypes, PublisherOf, StrategyPublisherFor,
         },
         streams::{
             StreamSet, StreamSetFrameError, StreamWriterCredential, StreamsOf,
@@ -307,18 +294,6 @@ pub struct ResetStreamAtRequest {
     pub code: ApplicationErrorCode,
     /// How many of the stream's first bytes are still delivered reliably.
     pub reliable_size: VarInt,
-}
-
-/// The peer allows RESET_STREAM_AT when its parameters hold
-/// `reset_stream_at`.
-impl<S, I> PeerResetSupportFrom<S, I> for ReliableStreamResets
-where
-    S: Lookup<Option<ResetStreamAt>, I>,
-{
-    fn peer_reset_support(slots: &S) -> Option<PeerResetStreamAtSupport> {
-        Lookup::<Option<ResetStreamAt>, I>::get(slots)
-            .map(PeerResetStreamAtSupport::from_peer_parameter)
-    }
 }
 
 /// The streams of the composition reset reliably.
@@ -600,24 +575,6 @@ impl SendIntentPart for Part {
     }
 }
 
-/// The extension has no content of its own to send.
-impl<T: sakuya_connection::clock::ConnectionChoices, L: LogicalPathKeys, V>
-    sakuya_connection::frame_source::DriverContentPart<T, L, V, ()> for Part
-{
-    fn pending<J>(
-        _: &sakuya_connection::take::Lineage<'_, V>,
-        _: &LinkPathIdentifierOf<T, L>,
-        _: &mut sakuya_connection::send_strategy::DriverContent<J>,
-        _: impl Fn(Sum0) -> J,
-    ) {
-    }
-}
-
-/// The extension has no frame source of its own.
-impl<T, L> EstablishedSourceComponentsPart<T, L> for Part {
-    type Components = List0;
-}
-
 impl<K: PacketKind> FrameSourcePart<K> for Part {
     fn item(intent: &Sum0) -> Option<Sum0> {
         match *intent {}
@@ -647,52 +604,10 @@ macro_rules! no_share {
 }
 no_share!(LinkEntry, LogicalPath, LinkPath, Established, Recovery);
 
-/// The extension's transport parameter starts as configured, and its
-/// policy on resumption is the one the connection was made with.
-impl<T: Choices<Host: ResetStreamAtChoices>, L> ConfigureLocalTransportParametersPart<T, L>
-    for Part
-{
-    type ResumedParametersPolicy = ResetStreamAtResumedParametersPolicyOf<T>;
-
-    fn configured(
-        args: &ResetStreamAtConnectionArgs<Self::ResumedParametersPolicy>,
-    ) -> PartSlots<Self> {
-        args.configured()
-    }
-
-    fn resumed_parameters_policy(
-        args: &ResetStreamAtConnectionArgs<Self::ResumedParametersPolicy>,
-    ) -> Self::ResumedParametersPolicy {
-        args.resumed_parameters_policy()
-    }
-}
-
 /// Whether `sent` keeps `reset_stream_at` when it is `remembered`: a
 /// server that accepts 0-RTT must not leave it out (§3).
 fn reset_stream_at_kept(remembered: &PartSlots<Part>, sent: &PartSlots<Part>) -> bool {
     remembered.0.is_none() || sent.0.is_some()
-}
-
-/// The extension holds to its parameter: sending the configured one, it
-/// accepts 0-RTT only when it does not leave out a `reset_stream_at` that
-/// was remembered (§3).
-impl<V, I, Ip, Pol> ResumeLocalTransportParametersPart<V, InNode<(I, Ip, Pol)>> for Part
-where
-    V: GetAt<LocalTransportParameters<Part>, I> + GetAt<PartResumedParametersPolicy<Part, Pol>, Ip>,
-    Pol: ResumedParametersPolicy<PartSlots<Part>>,
-{
-    fn resume_local(
-        lineage: &mut sakuya_connection::take::Lineage<'_, V>,
-        remembered: &Bytes,
-        application_protocol: Option<&ProtocolName<Bytes>>,
-    ) -> bool {
-        resume_part::<Self, V, I, Ip, Pol>(
-            lineage,
-            remembered,
-            application_protocol,
-            reset_stream_at_kept,
-        )
-    }
 }
 
 /// A client whose 0-RTT the server accepted checks that the server kept a
@@ -763,69 +678,6 @@ fn check_announced<R>(local: &LocalTransportParameters<Part>) -> Result<(), Conn
         .is_some_and(|slots| Lookup::<Option<ResetStreamAt>, _>::get(slots).is_some());
     ensure!(announced, NotAnnouncedSnafu);
     Ok(())
-}
-
-/// A RESET_STREAM_AT frame goes to the stream set of the established layer,
-/// lent the send strategy's publisher the connection node keeps, once this
-/// side's parameters as sent show that it announced
-/// `reset_stream_at`; the kind of the frame was checked against the packet
-/// and the role, as every frame's is, before.
-///
-/// Without an established layer the frame is ignored once the record of why
-/// the connection closed is written, as version 1's frames of streams are.
-impl<T, L, Il, Ir, Is, Ii, Idx> FrameDispatch<T, L, (Il, Ir, Is, Ii, Idx)> for Part
-where
-    T: Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    StreamResetsOfParts<L>: StreamResets<ResetFrame = ResetStreamAtFrame>,
-    StreamsOf<T, L>: StreamSet<
-            CloseCauseOf<T, L>,
-            SendTypes<T, L>,
-            StreamResetsOfParts<L>,
-            SendParameters = SendParametersOf<T>,
-        > + 'static,
-    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, Idx>,
-    for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<LocalTransportParameters<Part>, Il>
-        + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>
-        + GetAt<SendStrategyPublisher<PublisherOf<T, L>>, Ii>,
-    for<'s> NodeData<T, L, layer::Established>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::Established> as FlatMut<'s>>::Out:
-        TakeEach<'s, List![StreamsOf<T, L>], Is>,
-{
-    fn dispatch<'v, B: CallBundle>(
-        lineage: &mut LineageOf<'v, T, L, LogicalPath>,
-        others: &mut OtherNodes<'v, T, L, B>,
-        run: ResetStreamAtFrame,
-        _: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
-    ) -> Result<(), ResetStreamAtConnectionErrorOf<L>> {
-        check_announced(lineage.get::<LocalTransportParameters<Part>, Il>())?;
-        let Some(list_pat![mut streams]) =
-            others.borrow_established::<List![StreamsOf<T, L>], Is>()
-        else {
-            if lineage
-                .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ir>()
-                .is_written()
-            {
-                return Ok(());
-            }
-            debug_assert!(
-                false,
-                "a RESET_STREAM_AT frame arrived without an established layer"
-            );
-            return NoEstablishedLayerSnafu.fail();
-        };
-        let (taken, changed) = {
-            let mut publisher = lineage.get_mut::<SendStrategyPublisher<PublisherOf<T, L>>, Ii>();
-            let taken = streams.on_reset_frame::<Idx, _>(publisher.publisher_mut(), run);
-            (taken, publisher.take_changed())
-        };
-        if let Some(changed) = changed {
-            lineage.publish(changed);
-        }
-        taken.context(StreamSetSnafu)
-    }
 }
 
 impl<L: StreamResetsOf> FrameFieldsErrorPart<L> for Part {

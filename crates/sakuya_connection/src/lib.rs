@@ -1,30 +1,9 @@
-//! QUIC connections for sakuya: the tree of a connection's state and the
-//! driver of its calls.
+//! QUIC connections for sakuya.
 //!
-//! A connection is one future, [`driver::ConnectionDriver`], polled from
-//! the moment it is made until it ends. Its state is a tree of nodes
-//! ([`tree`]): the connection, its logical link entries and logical paths,
-//! the link paths of each logical path, and two kinds of child nodes that
-//! come and go, the established layer and the recovery layer
-//! ([`layer`]). A composition is a list of parts (`sakuya_wire::parts::List![v1::Part, …]`) and
-//! a type of choices; every part has a share in every layer
-//! ([`share::LayerShare`]): its data components ([`component`]) and the
-//! kinds of its calls ([`call`]).
-//!
-//! The driver wakes exactly the calls whose wakers were called, folding the
-//! wakes between two polls into one wake of its own waker ([`driver`]). It
-//! lends each call, on each poll, the data of its node and of
-//! the nodes above it ([`take::Lineage`]) and the other nodes
-//! ([`others::OtherNodes`]). What a lend changes it publishes as
-//! component events ([`component_event`]), and what it writes of the
-//! components with a deadline is recorded; the driver then hands the events
-//! to what subscribes to them and reads those deadlines again, round after
-//! round until nothing more happens. Calls hand over
-//! [`request::StructureRequest`]s to build, end or move nodes; expiries and
-//! the handlers of events return them; the driver applies them at once. What reaches the
-//! connection from outside its tree is taken in at the start of each poll,
-//! before any call, by the components that act before the calls. Time
-//! comes from one [`clock::MonotonicClock`], read once in each poll.
+//! A connection is one future, [`connection_driver::ConnectionDriver`].
+//! The nitori driver runs the connection, link entry, logical path, link
+//! path, established, and recovery nodes. The host declares its choices
+//! and protocol parts with [`composition!`](crate::composition!).
 //!
 //! QUIC version 1 is the part [`v1::Part`]. Its shares hold the keys of each
 //! encryption level, the transport parameters, the entries of the logical
@@ -66,8 +45,7 @@
 #![feature(
     allow_internal_unstable,
     associated_type_defaults,
-    impl_trait_in_assoc_type,
-    yield_expr
+    impl_trait_in_assoc_type
 )]
 #![expect(
     internal_features,
@@ -91,30 +69,28 @@ macro_rules! test_util_pub {
     };
 }
 
-pub mod call;
 pub mod clock;
-pub mod component;
+
 pub mod component_event;
 pub mod composition;
 pub mod connection_driver;
 pub mod connection_id;
 pub mod dispatch;
-pub mod driver;
+
 pub mod error;
 pub mod feedback;
 pub mod frame_source;
 pub mod kind;
 pub mod layer;
-pub mod others;
+
 pub mod part;
 pub mod prelude;
-pub mod request;
+
 pub mod role;
 pub mod send_strategy;
 pub mod share;
 pub mod shared;
 pub mod start;
-pub mod take;
-pub mod tree;
+
 pub mod v1;
 pub mod write;

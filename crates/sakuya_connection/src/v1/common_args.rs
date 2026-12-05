@@ -1,10 +1,8 @@
 //! What every part of version 1 makes its components from, given once by
 //! whoever makes the connection ([`CommonConnectionArgs`]); version 1's
 //! arguments of the connection node hold them
-//! ([`ConnectionArgs::common`](super::ConnectionArgs::common)), and a
-//! component finds them with [`FindArgs`].
+//! ([`ConnectionArgs::common`](super::ConnectionArgs::common)).
 
-use crate::share::LineagePartList;
 use sakuya_wire_v1::{connection_id::ConnectionId, transport_parameters::TransportParameterSlots};
 
 use super::{
@@ -14,11 +12,6 @@ use super::{
         ApplicationErrorOf, EventsConfigOf, ResumedParametersPolicyOf, StreamSetConfigOf, V1Choices,
     },
     link::LinkFacts,
-};
-use crate::{
-    component::ArgsOf,
-    layer,
-    share::{ConnectionArgsOf, FindArgs},
 };
 
 /// What every part of version 1 needs to make its components in the
@@ -57,17 +50,4 @@ pub struct CommonConnectionArgs<T: V1Choices, L> {
     /// ([`CommonHostChoices::Events`](super::common_choices::CommonHostChoices::Events)); its default records nothing for
     /// [`NoEvents`](super::events::NoEvents).
     pub events: EventsConfigOf<T, L>,
-}
-
-/// The arguments every part of version 1 makes its components from, among
-/// the parts' arguments `args` of the connection node; `I` is where they
-/// are, which the compiler infers.
-pub fn common_args<T: V1Choices, L, I>(
-    args: &mut ArgsOf<T, L, layer::Connection>,
-) -> &mut CommonConnectionArgs<T, L>
-where
-    ConnectionArgsOf<T, L>: FindArgs<CommonConnectionArgs<T, L>, I>,
-    L: LineagePartList<T>,
-{
-    args.find_args_mut()
 }

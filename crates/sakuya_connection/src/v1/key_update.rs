@@ -18,14 +18,14 @@
 //! AEAD_LIMIT_REACHED.
 //!
 //! The sending call of a link path makes the check before each filling
-//! (`prepare_one_rtt_packets`), which also notes the number of the next
+//! (`prepare_send_generation`), which also notes the number of the next
 //! packet of the Application Data space as sent with the generation the
 //! 1-RTT packets from it on are sealed with, for the logical path; the
 //! filling stops at a 1-RTT packet that would leave only the closing one,
 //! and the next filling checks again. An ACK
 //! frame of the Application Data space whose Largest Acknowledged is at
 //! least the lowest number the logical path sent with the current sending
-//! generation confirms that generation (`ack_received`).
+//! generation confirms that generation (`ack_confirms_send`).
 //!
 //! Two rules of §6.2 that an endpoint may enforce close the connection with
 //! KEY_UPDATE_ERROR: the peer updates a second time
@@ -48,10 +48,7 @@ use super::{
     key_phase::KeyPhaseNumbers,
     keys::{OneRttKeys, Promotion},
 };
-use crate::{
-    clock::CheckedAdd,
-    take::{GetAt, Lineage},
-};
+use crate::clock::CheckedAdd;
 
 /// The peer updated its keys again before this side acknowledged the
 /// first update with the keys it made current (RFC 9001 §6.2).
@@ -98,28 +95,13 @@ impl AckWithOldKeysError {
     }
 }
 
-/// Before 1-RTT packets numbered from `number` on are started on a logical
-/// path at `now`: initiate a key update when one is due and may be
-/// initiated, as the [module documentation](self) says, and note `number`
-/// as sent with the sending generation the packets are sealed with. No
-/// packet of the space numbered from `number` on is sealed with older keys
-/// (RFC 9001 §6.4).
-///
-/// The lineage holds the connection's 1-RTT keys at `Io`, its AEAD usage
-/// at `Iu` and whether the handshake is confirmed at `Ih`, and the logical
-/// path's key phase numbers at `Ikp`. `probe_timeout` gives the current
-/// probe timeout, the largest among the link paths; it is asked only when
-/// an update is due. The keys and the usage are taken mutably only to
-/// initiate, the numbers only for the first packet of a sending generation.
-/// The generation a key update initiated now made, if one did.
-///
-/// # Errors
-///
-/// [`AeadLimitReachedError::ConfidentialityLimitReached`]: the current
-/// sending generation may seal only the closing packet within its AEAD's
-/// limit, and no key update may be initiated. Nothing is changed then.
-pub(crate) fn prepare_one_rtt_packets<B, I, V, F, Io, Iu, Ih, Ikp>(
-    lineage: &mut Lineage<'_, V>,
+/// Prepare the next 1-RTT packet's sending generation. Compute the probe
+/// timeout only if the update must wait for the acknowledgment interval.
+pub(super) fn prepare_send_generation<B, I, F>(
+    keys: &mut OneRttKeys<B, I>,
+    usage: &mut AeadUsage,
+    confirmation: HandshakeConfirmation,
+    phases: &mut KeyPhaseNumbers,
     number: PacketNumber,
     now: I,
     probe_timeout: F,
@@ -127,45 +109,21 @@ pub(crate) fn prepare_one_rtt_packets<B, I, V, F, Io, Iu, Ih, Ikp>(
 where
     B: CryptoBackend,
     I: Copy + Ord + CheckedAdd<Duration>,
-    V: GetAt<OneRttKeys<B, I>, Io>
-        + GetAt<AeadUsage, Iu>
-        + GetAt<HandshakeConfirmation, Ih>
-        + GetAt<KeyPhaseNumbers, Ikp>,
     F: FnOnce() -> Duration,
 {
-    let initiate = update_now(
-        lineage.get::<OneRttKeys<B, I>, Io>(),
-        lineage.get::<AeadUsage, Iu>(),
-        *lineage.get::<HandshakeConfirmation, Ih>(),
-        now,
-        probe_timeout,
-    )?;
-    let mut initiated = false;
+    let initiate = update_now(keys, usage, confirmation, now, probe_timeout)?;
+    let changed = initiate && keys.initiate_update().is_some();
     if initiate {
-        let updated = lineage.get_mut::<OneRttKeys<B, I>, Io>().initiate_update();
-        initiated = updated.is_some();
-        if let Some(updated) = updated {
-            lineage.publish(updated);
-        }
-        lineage.get_mut::<AeadUsage, Iu>().send_keys_updated();
+        usage.send_keys_updated();
     }
-    let Some(generation) = lineage
-        .get::<OneRttKeys<B, I>, Io>()
-        .send()
-        .map(|keys| keys.generation().generation())
-    else {
+    let Some(send) = keys.send() else {
         return Ok(None);
     };
-    if lineage
-        .get::<KeyPhaseNumbers, Ikp>()
-        .lowest_sent(generation)
-        .is_none()
-    {
-        lineage
-            .get_mut::<KeyPhaseNumbers, Ikp>()
-            .sent(generation, number);
+    let generation = send.generation().generation();
+    if phases.lowest_sent(generation).is_none() {
+        phases.sent(generation, number);
     }
-    Ok(initiated.then_some(generation))
+    Ok(changed.then_some(generation))
 }
 
 /// Whether a key update may be initiated, as the keys stand.
@@ -182,7 +140,7 @@ enum UpdatePermission<I> {
 
 /// Whether to initiate a key update before the next 1-RTT packet is sealed
 /// with `keys`, whose use is counted in `usage`, at `now`.
-pub(super) fn update_now<B, I, F>(
+fn update_now<B, I, F>(
     keys: &OneRttKeys<B, I>,
     usage: &AeadUsage,
     confirmation: HandshakeConfirmation,
@@ -229,44 +187,6 @@ where
             .checked_add(probe_timeout().saturating_mul(3))
             .is_some_and(|end| now >= end),
     })
-}
-
-/// An ACK frame whose Largest Acknowledged is `largest` arrived at `at`, in
-/// the Application Data space of a logical path, in a packet opened with
-/// the 1-RTT key generation `opened_with`: check it against the newer keys
-/// this side sealed with, and let it confirm the current sending
-/// generation, as the [module documentation](self) says.
-///
-/// The lineage holds the connection's 1-RTT keys at `Io` and the logical
-/// path's key phase numbers at `Ikp`. The keys are taken mutably only when
-/// the frame confirms the sending generation.
-///
-/// # Errors
-///
-/// [`AckWithOldKeysError`]: the frame acknowledges a packet
-/// sealed with newer keys than `opened_with`. Nothing is confirmed then.
-pub(crate) fn ack_received<B, I, V, Io, Ikp>(
-    lineage: &mut Lineage<'_, V>,
-    opened_with: u64,
-    largest: PacketNumber,
-    at: I,
-) -> Result<(), AckWithOldKeysError>
-where
-    B: CryptoBackend,
-    I: Copy,
-    V: GetAt<OneRttKeys<B, I>, Io> + GetAt<KeyPhaseNumbers, Ikp>,
-{
-    let numbers = *lineage.get::<KeyPhaseNumbers, Ikp>();
-    let confirms = ack_confirms_send(
-        lineage.get::<OneRttKeys<B, I>, Io>(),
-        &numbers,
-        opened_with,
-        largest,
-    )?;
-    if confirms && let OneRttKeys::Live(keys) = &mut *lineage.get_mut::<OneRttKeys<B, I>, Io>() {
-        keys.send_confirmed(at);
-    }
-    Ok(())
 }
 
 pub(super) fn ack_confirms_send<B: CryptoBackend, I: Copy>(

@@ -1,25 +1,15 @@
-//! Frame dispatch: how the frames of a packet reach the components that
-//! handle them.
+//! Frame dispatch: how a packet's frames reach their receivers.
 //!
-//! Each part of a composition reads its own frames, as the part of the
-//! frame set it is ([`FrameSetPart`]), and dispatches them: the marker type
-//! of the part implements [`FrameDispatch`], which hands a run of its frames
-//! to the components it concerns, its own and other parts', taken from the
-//! lent logical path. A part handles only its own frames. The list of parts
-//! dispatches a run to the part that read it ([`FrameSetDispatch`]), written
-//! once for every list; a failure is the part's own connection error, at the
-//! part's position in the composition's connection error.
+//! Each part reads its own frames as part of the composition's frame set
+//! ([`FrameSetPart`]) and contributes their handlers to [`FrameReceivers`].
+//! A frame failure is the part's connection error at its position in the
+//! composition's connection error.
 //!
-//! Frames are dispatched in the order of the packet, each exactly once and
-//! synchronously; once one fails, the rest of the packet is not dispatched.
-//! What a packet comes to as a whole, such as whether it is ack-eliciting,
-//! is summed from the kinds of its frames alone ([`PacketFacts`]), and is
-//! used after every frame of the packet was handled.
-use bytes::Bytes;
+//! Frames are dispatched in packet order. The first failure stops dispatch
+//! of the remaining frames. [`PacketFacts`] records the properties of the
+//! packet as a whole, such as whether it was ack-eliciting.
 use nitori_hetero::{
-    list::{
-        FullList, List0, List1, List2, List3, List4, List5, List6, List7, NonEmpty, for_list_shapes,
-    },
+    list::{FullList, NonEmpty, for_list_shapes},
     sum::{Sum, Sum0},
 };
 use sakuya_wire_v1::connection_id::ConnectionId;
@@ -28,15 +18,7 @@ use sakuya_wire_v1::{
     frame::set::{FrameKind, FrameSet, FrameSetPart},
 };
 
-use crate::{
-    call::CallBundle,
-    clock::{ConnectionChoices, InstantOf},
-    component::LineageOf,
-    error::{ConnectionErrorPart, ConnectionErrorsIn},
-    layer::LogicalPath,
-    others::OtherNodes,
-    share::{LineageLists, LinkPathIdentifierOf},
-};
+use crate::error::{ConnectionErrorPart, ConnectionErrorsIn};
 
 /// The driver's contribution family for frames read in protocol part order.
 ///
@@ -50,7 +32,7 @@ pub struct FrameReceivers;
 ///
 /// It is read only; each branch of a dispatch hands on just what the
 /// component it calls needs. `I` is the type of instants, `P` what
-/// identifies a link path ([`LinkPathIdentifierOf`]).
+/// identifies a link path ([`LinkPathIdentifierOf`](crate::share::LinkPathIdentifierOf)).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DispatchFacts<I, P> {
     protection: ReceivedProtection,
@@ -146,30 +128,6 @@ impl<I: Copy, P> DispatchFacts<I, P> {
     }
 }
 
-/// How the frames of one part reach the state of a connection: implemented
-/// by the marker type of the part.
-///
-/// `L` is the composition's list of parts and `H` what the impl infers the
-/// positions of the components it takes by.
-pub trait FrameDispatch<T: ConnectionChoices, L, H>: FrameFieldsErrorPart<L>
-where
-    for<'v> L: LineageLists<'v, T>,
-{
-    /// Hand `run`, read from a packet the logical path received, to the
-    /// components it concerns: the logical path's lineage and the other
-    /// nodes are those a call of the logical path is lent.
-    ///
-    /// # Errors
-    ///
-    /// The frames break a rule the part enforces; the connection closes.
-    fn dispatch<'v, Bundle: CallBundle>(
-        lineage: &mut LineageOf<'v, T, L, LogicalPath>,
-        others: &mut OtherNodes<'v, T, L, Bundle>,
-        run: Self::Run<Bytes>,
-        packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
-    ) -> Result<(), Self::ConnectionError>;
-}
-
 /// The connection error a failure of reading a part's frame fields becomes.
 pub trait FrameFieldsErrorPart<L>: FrameSetPart + ConnectionErrorPart<L> {
     /// Turn a failure of reading one of this part's frames into its error.
@@ -184,10 +142,9 @@ pub trait FrameFieldsErrors<L>: FrameSet<FieldsError: Sum> + ConnectionErrorsIn<
 
 type First<P> = <P as NonEmpty>::Head;
 type Rest<P> = <P as NonEmpty>::Tail;
-type FirstFieldsError<P> = <First<P> as FrameSetPart>::FieldsError;
-type FirstRun<P> = <First<P> as FrameSetPart>::Run<Bytes>;
 type RemainingFieldsErrors<P> = <Rest<P> as FrameSet>::FieldsError;
-type RemainingRuns<P> = <Rest<P> as FrameSet>::Run<Bytes>;
+type FirstFieldsError<P> = <First<P> as FrameSetPart>::FieldsError;
+
 type RemainingConnectionErrors<L, P> = <Rest<P> as ConnectionErrorsIn<L>>::ConnectionErrors;
 
 macro_rules! frame_fields_errors {
@@ -217,93 +174,6 @@ macro_rules! frame_fields_errors {
 }
 
 for_list_shapes!(frame_fields_errors);
-
-/// Dispatching a run to the part of a list that read it.
-///
-/// It is implemented for every list whose parts implement
-/// [`FrameDispatch`]; `L` is the whole composition and `Hs` the positions of
-/// each part's impl.
-pub trait FrameSetDispatch<T: ConnectionChoices, L, Hs>: FrameFieldsErrors<L>
-where
-    for<'v> L: LineageLists<'v, T>,
-{
-    /// Hand `run` to the part that read it.
-    ///
-    /// # Errors
-    ///
-    /// The part's failure, at the part's position.
-    fn dispatch<'v, Bundle: CallBundle>(
-        lineage: &mut LineageOf<'v, T, L, LogicalPath>,
-        others: &mut OtherNodes<'v, T, L, Bundle>,
-        run: Self::Run<Bytes>,
-        packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
-    ) -> Result<(), <Self as ConnectionErrorsIn<L>>::ConnectionErrors>;
-}
-
-macro_rules! frame_set_dispatch {
-    (empty $empty:path) => {
-        impl<T: ConnectionChoices, L> FrameSetDispatch<T, L, List0> for $empty
-        where
-            for<'v> L: LineageLists<'v, T>,
-        {
-            fn dispatch<'v, Bundle: CallBundle>(
-                _: &mut LineageOf<'v, T, L, LogicalPath>,
-                _: &mut OtherNodes<'v, T, L, Bundle>,
-                run: Sum0,
-                _: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
-            ) -> Result<(), Sum0> {
-                match run {}
-            }
-        }
-    };
-    ($shape:ident; $(($ty:ident $need:ident))+) => {
-        impl<T, L, $($ty, $need,)+ R, Hs> FrameSetDispatch<T, L, $shape<$($need,)+ Hs>>
-            for $shape<$($ty,)+ R>
-        where
-            T: ConnectionChoices,
-            for<'v> L: LineageLists<'v, T>,
-            R: FullList,
-            Hs: FullList,
-            $shape<$($need,)+ Hs>: NonEmpty,
-            Self: NonEmpty<
-                    Head: FrameDispatch<T, L, First<$shape<$($need,)+ Hs>>>,
-                    Tail: FrameSetDispatch<T, L, Rest<$shape<$($need,)+ Hs>>>,
-                >
-                + FrameFieldsErrors<L>
-                + FrameSet<Run<Bytes> = <RemainingRuns<Self> as Sum>::Prepended<FirstRun<Self>>>
-                + ConnectionErrorsIn<
-                    L,
-                    ConnectionErrors = <RemainingConnectionErrors<L, Self> as Sum>::Prepended<
-                        <First<Self> as ConnectionErrorPart<L>>::ConnectionError,
-                    >,
-                >,
-            RemainingRuns<Self>: Sum,
-        {
-            fn dispatch<'v, Bundle: CallBundle>(
-                lineage: &mut LineageOf<'v, T, L, LogicalPath>,
-                others: &mut OtherNodes<'v, T, L, Bundle>,
-                run: Self::Run<Bytes>,
-                packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
-            ) -> Result<(), Self::ConnectionErrors> {
-                match RemainingRuns::<Self>::split_head(run) {
-                    Ok(run) => First::<Self>::dispatch(lineage, others, run, packet)
-                        .map_err(RemainingConnectionErrors::<L, Self>::inject_head),
-                    Err(rest) => Rest::<Self>::dispatch(lineage, others, rest, packet)
-                        .map_err(Sum::inject_tail),
-                }
-            }
-        }
-    };
-}
-
-frame_set_dispatch!(empty List0);
-frame_set_dispatch!(List1; (A NA));
-frame_set_dispatch!(List2; (A NA) (B NB));
-frame_set_dispatch!(List3; (A NA) (B NB) (C NC));
-frame_set_dispatch!(List4; (A NA) (B NB) (C NC) (D ND));
-frame_set_dispatch!(List5; (A NA) (B NB) (C NC) (D ND) (E NE));
-frame_set_dispatch!(List6; (A NA) (B NB) (C NC) (D ND) (E NE) (F NF));
-frame_set_dispatch!(List7; (A NA) (B NB) (C NC) (D ND) (E NE) (F NF) (G NG));
 
 /// What the frames of one packet come to, from their kinds alone, once every
 /// frame was handled.

@@ -67,22 +67,6 @@ fn a_peer_parameter_with_a_value_is_a_transport_parameter_error() {
     ));
 }
 
-/// The peer's `reset_stream_at` is what lets the sending parts send
-/// RESET_STREAM_AT.
-#[test]
-fn the_peer_allows_reset_stream_at_with_its_parameter() {
-    let announced = list![Some(ResetStreamAt)];
-    assert!(
-        <ReliableStreamResets as PeerResetSupportFrom<_, _>>::peer_reset_support(&announced)
-            .is_some()
-    );
-    let left_out: List![Option<ResetStreamAt>] = list![None];
-    assert!(
-        <ReliableStreamResets as PeerResetSupportFrom<_, _>>::peer_reset_support(&left_out)
-            .is_none()
-    );
-}
-
 /// A server that resumes does not leave out `reset_stream_at` when it was
 /// remembered and it sends the configured parameters (§3).
 #[test]
@@ -98,14 +82,14 @@ fn a_resumed_reset_stream_at_is_not_left_out() {
         (left_out, announced, true),
     ];
     for (remembered, configured, accepted) in cases {
-        let (outcome, settled, _) = resume::<Part, _>(
+        let (outcome, settled, _) = resume::<Part>(
             configured,
             ResumedParametersDecision::UseConfigured,
             &encoded::<Part>(remembered),
         );
         assert_eq!((outcome, settled), (accepted, configured));
     }
-    let (accepted, settled, _) = resume::<Part, _>(
+    let (accepted, settled, _) = resume::<Part>(
         left_out,
         ResumedParametersDecision::UseRemembered,
         &encoded::<Part>(announced),

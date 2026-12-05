@@ -8,92 +8,45 @@
 //! subscribe to those events and read the components again. Each remembers
 //! what it told the strategy last, so the same fact is told once.
 
-use crate::role::LinkPathRoleChanged;
-use crate::share::LinkPathIdentifierOf;
-use crate::v1::common_choices::{CommonHostChoices, CommonSide, V1Choices};
-use crate::v1::state_choices::{StateMakerChoices, StateSide};
+use crate::v1::common_choices::{CommonHostChoices, CommonSide};
+
 use core::{fmt, task::Waker};
 use sakuya_wire_v1::frame::write::FlightClass;
-use std::sync::Arc;
 
-use sakuya_link::Link;
 use sakuya_packet_protection_v1::{backend::AEAD_TAG_LEN, packet_number::TruncatedPacketNumber};
 use sakuya_var_int::{VarInt, VarIntWidth};
-use sakuya_wire::parts::{Alternative, Lookup};
-use sakuya_wire_v1::{
-    encryption_level::EncryptionLevel,
-    packet_number::PacketNumber,
-    role::Role,
-    transport_parameters::{
-        TransportParameterSlots, TransportParameterSpace, integer::MaxUdpPayloadSize,
-    },
-};
-use sakuya_wire_v1::{header::SAMPLE_DISTANCE, parameters::ParametersOf};
+
+use sakuya_wire_v1::header::SAMPLE_DISTANCE;
+use sakuya_wire_v1::{encryption_level::EncryptionLevel, packet_number::PacketNumber, role::Role};
 
 use sakuya_recovery_v1::{
-    congestion::CongestionController,
-    pacing::Pacer,
     packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaceState, PacketNumberSpaces},
-    pmtu::PmtuPolicy,
     send_journals::SendJournals,
 };
 
-use sakuya_stream_v1::{connection::CloseReason, send_options::destination::Unfulfilled};
+use sakuya_stream_v1::connection::CloseReason;
 
 use super::{
-    Choices, CloseCauseOf, OwnZeroRttKeysOf, Side,
-    amplification::AntiAmplification,
-    close::{CloseReasonRecord, LocalCloseCause},
-    component_events::{
-        AckPendingChanged, AckReceived, AmplificationCreditChanged, ClosePacketChanged,
-        CloseReasonWritten, CongestionChanged, CryptoOutputChanged,
-        DestinationConnectionIdsChanged, HandshakeConfirmed, HandshakeDonePendingChanged,
-        KeysDiscarded, KeysInstalled, LinkCeilingChanged, LocalConnectionIdsChanged,
-        NewTokenPendingChanged, PacketsSent, PathChallengePendingChanged,
-        PathResponsePendingChanged, PeerTransportParametersKnown, PmtuConcluded,
-        PmtuProbePendingChanged, ProbePingsChanged, RetryReceived, SendIntentsChanged,
-        SpaceRetired, level,
-    },
-    confirmation::HandshakeConfirmation,
+    Choices,
+    component_events::SendIntentsChanged,
     connection_ids::{ConnectionIdsOf, ResetTokenRegistrarOf},
-    error::{ConnectionError, V1ConnectionErrorOf},
-    feedback::LineageFeedback,
-    keys::{HandshakeKeys, InitialKeys, OneRttKeys},
-    link::{LinkClone, LinkFacts},
-    parameters::PeerTransportParameters,
-    pmtu_probe::PendingPmtuProbe,
-    receive::v1_error,
-    recovery::{CongestionPartOf, LinkPathCongestionState, PmtuOf, peer_max_udp_payload_size},
     send::SendTypes,
     spaces::SendJournalsOf,
 };
-use crate::role::LinkPathRole;
 use crate::v1::HostOf;
 use crate::{
-    call::CallBundle,
     clock::{InstantOf, LinkIdOf},
-    component::{
-        ArgsOf, Build, DataComponent, LineageOf, ParentsOf, PassiveDataComponent, RequestOf,
-    },
-    component_event::{EventSubscriptions, Happened, NodeEnding, NodeStarted, TriggeredEvents},
+    component_event::Happened,
     connection_id::DestinationConnectionIdStrategy,
-    error::ConnectionErrorsOf,
     feedback::FeedbackSummariesOf,
-    frame_source::{
-        DriverContentOf, EstablishedSourceComponentsOf, EstablishedSourceComponentsOfParts,
-    },
-    layer::{self, NodeKey},
-    others::OtherNodes,
     send_strategy::{
         AnyActiveLinkPath, DatagramLimits, DriverContent, FrameSourceSet, IntentPublisher,
         IntentState, IntentTicketChanges, IntentTicketRelease, IntentTicketResize,
-        IntentTicketState, IntentTicketWithdraw, LinkPathRoleKind, LinkPathSendPlanner,
-        MinimumLengths, Observe, PacketOverheads, PlacedPublisher, PlanChange, PlannedPacketKind,
-        PublishOutcome, PublishTo, SendIntent, SendIntentHandle, SendIntentPublisher,
-        SendIntentsOf, SendStrategy, SendStrategyTypes, SharedPublishTo, SharedSendStrategy,
+        IntentTicketState, IntentTicketWithdraw, LinkPathRoleKind, MinimumLengths, Observe,
+        PacketOverheads, PlacedPublisher, PlanChange, PlannedPacketKind, PublishOutcome, PublishTo,
+        SendIntent, SendIntentHandle, SendIntentPublisher, SendStrategy, SendStrategyTypes,
+        SharedPublishTo, SharedSendStrategy,
     },
-    share::{FlatMut, FlatRef, LineageLists, LineagePartList, LogicalPathKeys, NodeData},
-    take::{GetAt, ReadEach, Take, TakeEach},
 };
 
 pub(super) mod core_driver;
@@ -361,29 +314,6 @@ impl<R: SendIntentPublisher> SendStrategyPublisher<R> {
     }
 }
 
-/// The core and its publisher are made together: the core as the choices'
-/// strategy makes it by default, and the publisher empty.
-impl<T: Choices, L> Build<T, L, layer::Connection, ()>
-    for nitori_hetero::List![
-        SendStrategyCore<SendStrategyOf<T, L>>,
-        SendStrategyPublisher<PublisherOf<T, L>>
-    ]
-where
-    L: LineagePartList<T>,
-    SendTypes<T, L>: HostSendStrategyTypes,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::Connection>,
-        _: &mut ArgsOf<T, L, layer::Connection>,
-    ) -> Self {
-        let StrategyComponents {
-            strategy,
-            publisher,
-        } = make_strategy::<T, L>();
-        nitori_hetero::list::list![strategy, publisher]
-    }
-}
-
 struct StrategyComponents<T: Choices, L>
 where
     SendTypes<T, L>: HostSendStrategyTypes,
@@ -401,10 +331,6 @@ where
         publisher: SendStrategyPublisher(PublisherOf::<T, L>::default()),
     }
 }
-
-/// It has no deadline and subscribes to nothing: whatever publishes through
-/// it tells the planners.
-impl<R> PassiveDataComponent for SendStrategyPublisher<R> {}
 
 // ---- the core ----
 
@@ -539,87 +465,6 @@ impl<S> SendStrategyCore<S> {
             }
         }
         change
-    }
-}
-
-/// The core is told when the keys to send at a level are first in place,
-/// when the handshake is confirmed, and, in the poll the reason is
-/// recorded, that no link path will be active again: it subscribes to the
-/// keys of each level installed, to the handshake confirmed, to the reason
-/// for closing written and to the connection built, which has its Initial
-/// keys from the start. What may change a plan wakes the sending call of
-/// every link path, through its planner (`Kp`).
-///
-/// The core is dropped by the planner told last that its link path drains
-/// (`SendStrategyCore::drop_strategy`).
-impl<T: Choices, L, I, Ii, Ih, Iz, Io, If, Ic, Kp>
-    DataComponent<T, L, layer::Connection, (I, Ii, Ih, Iz, Io, If, Ic, Kp)>
-    for SendStrategyCore<SendStrategyOf<T, L>>
-where
-    L: LineagePartList<T> + LogicalPathKeys + crate::error::ConnectionErrorsOf,
-    SendTypes<T, L>: SendStrategyTypes<CloseCause = CloseCauseOf<T, L>>,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    for<'v> <L as LineageLists<'v, T>>::Connection: GetAt<Self, I>
-        + GetAt<InitialKeys<T::Crypto>, Ii>
-        + GetAt<HandshakeKeys<T::Crypto>, Ih>
-        + GetAt<OwnZeroRttKeysOf<T>, Iz>
-        + GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, Io>
-        + GetAt<HandshakeConfirmation, If>
-        + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>,
-    for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        TakeEach<'s, nitori_hetero::List![LinkPathPlannerOf<T, L>], Kp>,
-{
-    fn subscribes(out: &mut EventSubscriptions) {
-        out.add::<KeysInstalled<level::Initial>>()
-            .add::<KeysInstalled<level::Handshake>>()
-            .add::<KeysInstalled<level::ZeroRtt>>()
-            .add::<KeysInstalled<level::OneRtt>>()
-            .add::<HandshakeConfirmed>()
-            .add::<CloseReasonWritten>()
-            .add::<NodeStarted<layer::Connection>>();
-    }
-
-    fn on_events<'v, B: CallBundle>(
-        _: TriggeredEvents<'_>,
-        mut lineage: LineageOf<'v, T, L, layer::Connection>,
-        others: &mut OtherNodes<'v, T, L, B>,
-        _: InstantOf<T>,
-    ) -> Option<RequestOf<T, L>> {
-        lineage.get::<Self, I>().strategy()?;
-        let record = lineage.get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>();
-        let observed = ToldEvents {
-            initial_keys: lineage.get::<InitialKeys<T::Crypto>, Ii>().send().is_some(),
-            handshake_keys: lineage
-                .get::<HandshakeKeys<T::Crypto>, Ih>()
-                .send()
-                .is_some(),
-            zero_rtt_keys: <T::Side as StateSide>::zero_rtt_send_keys(
-                lineage.get::<OwnZeroRttKeysOf<T>, Iz>(),
-            )
-            .is_some(),
-            one_rtt_keys: lineage
-                .get::<OneRttKeys<T::Crypto, InstantOf<T>>, Io>()
-                .send()
-                .is_some(),
-            confirmed: *lineage.get::<HandshakeConfirmation, If>()
-                == HandshakeConfirmation::Confirmed,
-            closed: record.is_written(),
-        };
-        let reason = if lineage.get::<Self, I>().told.closed {
-            None
-        } else {
-            record.reason().cloned()
-        };
-        let change = lineage
-            .get_mut::<Self, I>()
-            .update::<SendTypes<T, L>>(observed, reason.as_ref());
-        if change.is_possible() {
-            others.each_link_path::<nitori_hetero::List![LinkPathPlannerOf<T, L>], Kp>(
-                |_, nitori_hetero::list::list_pat![mut planner]| planner.wake(),
-            );
-        }
-        None
     }
 }
 
@@ -929,499 +774,9 @@ where
         })
 }
 
-/// A link path's planner is made by the core when the link path is built,
-/// in the role its request gives it, and handed back to the core when the
-/// link path ends; the intents the planner ends then go back to their frame
-/// sources as not fulfilled, in the parents with the components of the
-/// established layer the frame sources find appended.
-///
-/// `Ic` is the place of the core among the parents, `Hf` that of each
-/// part's frame sources for handing intents back, and `Is` of
-/// the established layer's components the frame sources find.
-impl<T: Choices, L, Ic, Hf, Is> Build<T, L, layer::LinkPath, (Ic, Hf, Is)>
-    for LinkPathPlannerOf<T, L>
-where
-    L: LineagePartList<T> + LogicalPathKeys + FeedbackSummariesOf,
-    SendTypes<T, L>: SendStrategyTypes<LinkPathIdentifier = LinkPathIdentifierOf<T, L>>,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    for<'v> <L as LineageLists<'v, T>>::LinkPathParents: GetAt<SendStrategyCore<SendStrategyOf<T, L>>, Ic>
-        + LineageFeedback<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>,
-    L: EstablishedSourceComponentsOf<T, L>,
-    for<'s> NodeData<T, L, layer::Established>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::Established> as FlatMut<'s>>::Out:
-        TakeEach<'s, EstablishedSourceComponentsOfParts<T, L>, Is>,
-{
-    fn build<'v>(
-        parents: &mut ParentsOf<'v, T, L, layer::LinkPath>,
-        args: &mut ArgsOf<T, L, layer::LinkPath>,
-    ) -> Self {
-        let role = args.role.kind();
-        let identifier = L::link_path_identifier(&args.path, &args.link);
-        let mut core = parents.get_mut::<SendStrategyCore<SendStrategyOf<T, L>>, Ic>();
-        let planner = match core.strategy_mut() {
-            Some(strategy) => strategy.add_link_path(identifier, role),
-            // every link path drained, so no datagram goes again: a core
-            // of its own plans for it, and it is never asked to
-            None => SendStrategyOf::<T, L>::default().add_link_path(identifier, role),
-        };
-        Self::new(planner, role)
-    }
-
-    fn end<'v, B: CallBundle>(
-        self,
-        parents: &mut ParentsOf<'v, T, L, layer::LinkPath>,
-        others: &mut OtherNodes<'v, T, L, B>,
-    ) {
-        let mut ended = Vec::new();
-        if let Some(strategy) = parents
-            .get_mut::<SendStrategyCore<SendStrategyOf<T, L>>, Ic>()
-            .strategy_mut()
-        {
-            self.planner.ended(strategy, &mut ended);
-        }
-        if ended.is_empty() {
-            return;
-        }
-        let now = others.now();
-        let mut established =
-            others.borrow_established_optional::<EstablishedSourceComponentsOfParts<T, L>, Is>();
-        LineageFeedback::<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>::unfulfilled_each(
-            parents,
-            &mut established,
-            now,
-            ended,
-            Unfulfilled::Ended,
-        );
-    }
-}
-
-/// A planner is told when its link path's role changes; what the link
-/// path can send whenever what limits it changes: the logical link's
-/// datagram size ceiling and the anti-amplification credit, the peer's
-/// transport parameters, and the congestion control, its fixed state and
-/// the datagram size probing policy in the link path's recovery layer; and
-/// what each kind of packet takes beyond its frames whenever what it
-/// follows from changes: the connection IDs, the packet number states and
-/// send journals of the spaces, and the keys of each level. It subscribes
-/// to the events of all of these, and to its link path and its recovery
-/// layer built and the recovery layer ending; it only reads the components.
-///
-/// Before it gathers the driver's content, it copies the datagram size probe
-/// to send ([`PendingPmtuProbe`]) from the probing policy, whose
-/// conclusion changed it subscribes to: the policy's probe on an `Active`
-/// link path once the handshake, which it subscribes to as confirmed too,
-/// is confirmed, unless a probe of that size awaits its result in the fixed
-/// congestion state. It changes the component only when the probe to send
-/// changes.
-///
-/// It also subscribes to what the driver's own components have to send on
-/// the link path changed ([`DriverContentOf`]): the ACK frames, the CRYPTO
-/// output, a server's HANDSHAKE_DONE and NEW_TOKEN frames, the connection IDs, the probe's
-/// PINGs, the response to a PATH_CHALLENGE, the datagram size probe, the
-/// link path's PATH_CHALLENGE and the close packet. When that content has an intent the sending call did not
-/// see last, by its frame source and least room, that fits an empty
-/// datagram as the link path can send now, or the close packet's facts
-/// changed, the sending call is woken; content that does not fit wakes it
-/// once the link path's conditions change so that it does, and content gone
-/// since is forgotten as seen.
-///
-/// An `Active` link path that does not carry 1200 bytes stops sending
-/// (RFC 9000 §14.2); when no other link path of the connection can send,
-/// that is, none is `Active` and carries 1200 bytes, as its planner was
-/// last told, and none is a candidate still being validated, the
-/// connection closes with NO_VIABLE_PATH: the record of why it closed
-/// takes the error, unless a reason is there already.
-///
-/// The intents the planner ends when its role changes go back to their
-/// frame sources as not fulfilled, in the rest of the lineage with the
-/// components of the established layer the frame sources find appended:
-/// `Ik` is the place of the core there, `Hf` that of each part's frame
-/// sources for handing intents back, and `Is` of the
-/// established layer's components; the frame sources borrow the strategy's
-/// publisher there themselves, and the planner reads it, at `Ipb`, only
-/// after. `Hd` holds the positions each part reads its content by.
-impl<
-    T: Choices,
-    L,
-    Ip,
-    Ir,
-    It,
-    Il,
-    Io,
-    Ipp,
-    Jc,
-    Js,
-    Jm,
-    Ic,
-    Ier,
-    Kr,
-    Kp,
-    Ik,
-    Hf,
-    Is,
-    Ipb,
-    Hd,
-    Ipm,
-    Ihc,
->
-    DataComponent<
-        T,
-        L,
-        layer::LinkPath,
-        (
-            Ip,
-            Ir,
-            It,
-            Il,
-            Io,
-            Ipp,
-            (Jc, Js, Jm),
-            (Ic, Ier, Kr, Kp),
-            (Ik, Hf, Is, Ipb),
-            Hd,
-            (Ipm, Ihc),
-        ),
-    > for LinkPathPlannerOf<T, L>
-where
-    L: LineagePartList<T> + FeedbackSummariesOf + ParametersOf<TransportParameterSpace>,
-    L: ConnectionErrorsOf,
-    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ier>,
-    <SendTypes<T, L> as SendStrategyTypes>::SendIntents: From<<L as SendIntentsOf>::SendIntents>,
-    <SendTypes<T, L> as SendStrategyTypes>::FrameSourceId: PartialEq,
-    SendTypes<T, L>: SendStrategyTypes<CloseCause = CloseCauseOf<T, L>>,
-    for<'v> L: DriverContentOf<T, L, <L as LineageLists<'v, T>>::LinkPath, Hd>,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    LinkPathSendPlannerOf<T, L>: Observe<DatagramLimits> + Observe<PacketOverheads>,
-    TransportParameterSlots<L>: Lookup<Option<MaxUdpPayloadSize>, Ipp>,
-    CongestionPartOf<T, L>: CongestionController<InstantOf<T>> + Pacer<InstantOf<T>>,
-    for<'v> <L as LineageLists<'v, T>>::LinkPath: GetAt<Self, Ip>
-        + GetAt<LinkPathRole<InstantOf<T>>, Ir>
-        + ReadEach<DatagramLimitsReads<T, L>, Il>
-        + ReadEach<PacketOverheadsReads<T, L>, Io>
-        + TakeEach<'v, nitori_hetero::List![Self], It>
-        + GetAt<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>
-        + GetAt<PendingPmtuProbe, Ipm>
-        + GetAt<HandshakeConfirmation, Ihc>,
-    for<'v> <<L as LineageLists<'v, T>>::LinkPath as TakeEach<'v, nitori_hetero::List![Self], It>>::Rest:
-        GetAt<SendStrategyCore<SendStrategyOf<T, L>>, Ik>
-            + GetAt<SendStrategyPublisher<PublisherOf<T, L>>, Ipb>
-            + LineageFeedback<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>,
-    L: EstablishedSourceComponentsOf<T, L>,
-    for<'s> NodeData<T, L, layer::Established>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::Established> as FlatMut<'s>>::Out:
-        TakeEach<'s, EstablishedSourceComponentsOfParts<T, L>, Is>,
-    for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
-    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out: Lookup<&'a CongestionPartOf<T, L>, Jc>
-        + Lookup<&'a LinkPathCongestionState<InstantOf<T>>, Js>
-        + Lookup<&'a PmtuOf<T, L>, Jm>,
-    for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        GetAt<LinkPathRole<InstantOf<T>>, Kr> + GetAt<Self, Kp>,
-{
-    fn subscribes(out: &mut EventSubscriptions) {
-        // the role and what limits the link path
-        out.add::<LinkPathRoleChanged>()
-            .add::<LinkCeilingChanged>()
-            .add::<AmplificationCreditChanged>()
-            .add::<PeerTransportParametersKnown>()
-            .add::<CongestionChanged>()
-            .add::<PmtuConcluded>()
-            .add::<NodeStarted<layer::LinkPath>>()
-            .add::<NodeStarted<layer::Recovery>>()
-            .add::<NodeEnding<layer::Recovery>>();
-        // what the packet overheads follow from
-        out.add::<DestinationConnectionIdsChanged>()
-            .add::<AckReceived>()
-            .add::<PacketsSent>()
-            .add::<SpaceRetired>()
-            .add::<RetryReceived>()
-            .add::<KeysInstalled<level::Initial>>()
-            .add::<KeysInstalled<level::Handshake>>()
-            .add::<KeysInstalled<level::ZeroRtt>>()
-            .add::<KeysInstalled<level::OneRtt>>()
-            .add::<KeysDiscarded<level::Initial>>()
-            .add::<KeysDiscarded<level::Handshake>>()
-            .add::<KeysDiscarded<level::ZeroRtt>>()
-            .add::<KeysDiscarded<level::OneRtt>>();
-        // what the driver's content is read from
-        out.add::<AckPendingChanged>()
-            .add::<CryptoOutputChanged>()
-            .add::<HandshakeDonePendingChanged>()
-            .add::<LocalConnectionIdsChanged>()
-            .add::<ProbePingsChanged>()
-            .add::<PathResponsePendingChanged>()
-            .add::<PathChallengePendingChanged>()
-            .add::<NewTokenPendingChanged>()
-            .add::<ClosePacketChanged>()
-            .add::<PmtuProbePendingChanged>();
-        // what the datagram size probe to send is copied from
-        out.add::<HandshakeConfirmed>();
-        // what the publisher took may change the plan
-        out.add::<SendIntentsChanged>();
-    }
-
-    fn on_events<'v, B: CallBundle>(
-        _: TriggeredEvents<'_>,
-        mut lineage: LineageOf<'v, T, L, layer::LinkPath>,
-        others: &mut OtherNodes<'v, T, L, B>,
-        now: InstantOf<T>,
-    ) -> Option<RequestOf<T, L>> {
-        let role = lineage.get::<LinkPathRole<InstantOf<T>>, Ir>().kind();
-        let limits = read_datagram_limits::<T, L, B, Il, Ipp, Jc, Js, Jm>(&lineage, others, role);
-        if role == LinkPathRoleKind::Active
-            && !limits.supports_minimum()
-            && !lineage
-                .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>()
-                .is_written()
-            && !another_can_send::<T, L, B, Kr, Kp>(others)
-        {
-            let error = v1_error::<L, Ier>(ConnectionError::NoViablePath);
-            let written = lineage
-                .get_mut::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>()
-                .record(CloseReason::Local(Arc::new(LocalCloseCause::Connection(
-                    error,
-                ))));
-            if let Some(written) = written {
-                lineage.publish(written);
-            }
-        }
-        let NodeKey::LinkPath(path, link) = others.here() else {
-            unreachable!("a link path's lend carries its key")
-        };
-        let identifier = L::link_path_identifier(path, link);
-        // the datagram size probe to send, copied from the probing policy
-        // after its events
-        let confirmation = *lineage.get::<HandshakeConfirmation, Ihc>();
-        let wanted = others.recovery_ref().and_then(|flat| {
-            let state: &&LinkPathCongestionState<InstantOf<T>> = Lookup::<_, Js>::get(&flat);
-            let pmtu: &&PmtuOf<T, L> = Lookup::<_, Jm>::get(&flat);
-            PendingPmtuProbe::wanted(
-                role,
-                confirmation,
-                || pmtu.probe_size(),
-                state.pmtu_probe_awaited(),
-            )
-        });
-        if lineage.get::<PendingPmtuProbe, Ipm>().size() != wanted {
-            let changed = lineage.get_mut::<PendingPmtuProbe, Ipm>().set(wanted);
-            lineage.publish(changed);
-        }
-        let overheads = read_packet_overheads::<T, L, Io>(
-            &lineage,
-            link,
-            limits.capacity_for(FlightClass::AckOnly),
-        );
-        // what the driver's components have to send, gathered with the
-        // room of the last gathering
-        let mut content = core::mem::take(&mut lineage.get_mut::<Self, Ip>().driver);
-        content.clear();
-        <L as DriverContentOf<T, L, _, Hd>>::pending(
-            &lineage,
-            &identifier,
-            &mut content,
-            From::from,
-        );
-        let mut told = lineage.get_mut::<Self, Ip>();
-        told.observe_contents::<SendTypes<T, L>>(content, role, Some(&limits), Some(&overheads));
-        let reason = lineage
-            .get::<CloseReasonRecord<CloseCauseOf<T, L>>, Ic>()
-            .reason()
-            .cloned();
-        // the publisher stays in the rest: the frame sources that take back
-        // what the planner ends borrow it there
-        let (nitori_hetero::list::list_pat![mut planner], mut rest) =
-            Take::<nitori_hetero::List![Self], It>::take(lineage);
-        let told_anew = planner.role != role
-            || planner.limits != Some(limits)
-            || planner.overheads != Some(overheads);
-        if planner.role != role {
-            planner.role = role;
-            let mut ended = Vec::new();
-            if let Some(strategy) = rest
-                .get_mut::<SendStrategyCore<SendStrategyOf<T, L>>, Ik>()
-                .strategy_mut()
-            {
-                let change = planner.planner.role_changed(strategy, role, &mut ended);
-                planner.wake_if(change);
-            }
-            if !ended.is_empty() {
-                let mut established = others
-                    .borrow_established_optional::<EstablishedSourceComponentsOfParts<T, L>, Is>();
-                LineageFeedback::<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>::unfulfilled_each(
-                    &mut rest,
-                    &mut established,
-                    now,
-                    ended,
-                    Unfulfilled::Ended,
-                );
-            }
-        }
-        // the planner told last that its link path drains, after every
-        // other one was, drops the core: no datagram goes again
-        if told_anew
-            && role == LinkPathRoleKind::Draining
-            && all_others_drained::<T, L, B, Kp>(others)
-        {
-            rest.get_mut::<SendStrategyCore<SendStrategyOf<T, L>>, Ik>()
-                .drop_strategy::<SendTypes<T, L>>(reason);
-            *rest
-                .get_mut::<SendStrategyPublisher<PublisherOf<T, L>>, Ipb>()
-                .publisher_mut() = PublisherOf::<T, L>::default();
-        }
-        if planner.limits != Some(limits) {
-            planner.limits = Some(limits);
-            let change = planner.planner.observe(limits);
-            planner.wake_if(change);
-        }
-        if planner.overheads != Some(overheads) {
-            planner.overheads = Some(overheads);
-            let change = planner.planner.observe(overheads);
-            planner.wake_if(change);
-        }
-        // the room the planner leaves with the publisher follows what it
-        // was told, and what the publisher took may have reached it
-        let mut publisher = rest.get_mut::<SendStrategyPublisher<PublisherOf<T, L>>, Ipb>();
-        let change = planner.planner.intents_changed(publisher.publisher_mut());
-        planner.wake_if(change);
-        if told_anew {
-            planner.told_anew();
-        }
-        None
-    }
-}
-
-/// Whether every link path other than the lent one was told it drains, as
-/// its planner was last told.
-fn all_others_drained<'v, T, L, B, Kp>(others: &mut OtherNodes<'v, T, L, B>) -> bool
-where
-    T: Choices,
-    L: LineagePartList<T>,
-    B: CallBundle,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        GetAt<LinkPathPlannerOf<T, L>, Kp>,
-{
-    let mut drained = true;
-    others.each_link_path_read::<LinkPathPlannerOf<T, L>, Kp>(|_, planner| {
-        drained &= planner.role == LinkPathRoleKind::Draining;
-    });
-    drained
-}
-
-/// Whether a link path other than the lent one can send: one `Active` that
-/// carries 1200 bytes, as its planner was last told, or a candidate still
-/// being validated.
-fn another_can_send<'v, T, L, B, Kr, Kp>(others: &mut OtherNodes<'v, T, L, B>) -> bool
-where
-    T: Choices,
-    L: LineagePartList<T>,
-    B: CallBundle,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        GetAt<LinkPathRole<InstantOf<T>>, Kr> + GetAt<LinkPathPlannerOf<T, L>, Kp>,
-{
-    let mut roles = Vec::new();
-    others.each_link_path_read::<LinkPathRole<InstantOf<T>>, Kr>(|key, role| {
-        roles.push((key.clone(), role.kind()));
-    });
-    let mut can = false;
-    others.each_link_path_read::<LinkPathPlannerOf<T, L>, Kp>(|key, planner| {
-        let Some((_, role)) = roles.iter().find(|(each, _)| each == key) else {
-            return;
-        };
-        can |= match role {
-            LinkPathRoleKind::Candidate => true,
-            LinkPathRoleKind::Active => planner
-                .limits
-                .is_some_and(|limits| limits.supports_minimum()),
-            _ => false,
-        };
-    });
-    can
-}
-
 // ---- what a link path can send ----
-pub(super) use super::recovery::{CongestionAllowance, datagram_limits};
-
-/// What a link path's planner reads from the nodes above it to tell its
-/// strategy what the link path can send: the logical link, its facts and
-/// anti-amplification state, and the peer's transport parameters.
-pub(super) type DatagramLimitsReads<T, L> = nitori_hetero::List![
-    LinkClone<<T as crate::clock::ConnectionChoices>::Link>,
-    LinkFacts,
-    AntiAmplification,
-    PeerTransportParameters<TransportParameterSlots<L>>,
-];
-
-/// What a link path in `role` can send in its next new datagram, read from
-/// the link path's lend without taking anything: the pacer is not
-/// refilled, so its allowance is what its last refill left. A candidate
-/// without a recovery layer sends datagrams of 1200 bytes, held by the
-/// anti-amplification limit alone ([`CongestionAllowance::UNCONTROLLED`]).
-fn read_datagram_limits<'v, T, L, B, Il, Ipp, Jc, Js, Jm>(
-    lineage: &LineageOf<'v, T, L, layer::LinkPath>,
-    others: &OtherNodes<'v, T, L, B>,
-    role: LinkPathRoleKind,
-) -> DatagramLimits
-where
-    T: Choices,
-    L: LineagePartList<T> + ParametersOf<TransportParameterSpace>,
-    B: CallBundle,
-    TransportParameterSlots<L>: Lookup<Option<MaxUdpPayloadSize>, Ipp>,
-    CongestionPartOf<T, L>: CongestionController<InstantOf<T>> + Pacer<InstantOf<T>>,
-    for<'x> <L as LineageLists<'x, T>>::LinkPath: ReadEach<DatagramLimitsReads<T, L>, Il>,
-    for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
-    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out: Lookup<&'a CongestionPartOf<T, L>, Jc>
-        + Lookup<&'a LinkPathCongestionState<InstantOf<T>>, Js>
-        + Lookup<&'a PmtuOf<T, L>, Jm>,
-{
-    let nitori_hetero::list::list_pat![link, facts, amplification, peer] =
-        lineage.read_each::<DatagramLimitsReads<T, L>, Il>();
-    let recovery = others.recovery_ref().map(|flat| {
-        let controller: &&CongestionPartOf<T, L> = Lookup::<_, Jc>::get(&flat);
-        let state: &&LinkPathCongestionState<InstantOf<T>> = Lookup::<_, Js>::get(&flat);
-        let pmtu: &&PmtuOf<T, L> = Lookup::<_, Jm>::get(&flat);
-        (
-            pmtu.conclusion(),
-            CongestionAllowance {
-                window_left: state.window_left(*controller),
-                pacing_allowance: Pacer::allowance(*controller),
-                pacing_release_pending: Pacer::next_release(*controller).is_some(),
-                probe_permits: state.probe_permits(),
-            },
-        )
-    });
-    let recovery = recovery.or_else(|| {
-        (role == LinkPathRoleKind::Candidate)
-            .then_some((DatagramLimits::MINIMUM, CongestionAllowance::UNCONTROLLED))
-    });
-    datagram_limits(
-        link.0.max_datagram_size().ok(),
-        peer_max_udp_payload_size::<L, Ipp>(peer),
-        amplification.credit(facts.validation),
-        recovery,
-    )
-}
 
 // ---- what a packet takes beyond its frames ----
-
-/// What a link path's planner reads from the nodes above it to tell its
-/// strategy what each kind of packet takes beyond its frames: the
-/// connection IDs, the packet number states and the send journals of the
-/// spaces, the keys of each level, and the data only this side has, which
-/// gives the token of its Initial packets.
-pub(super) type PacketOverheadsReads<T, L> = nitori_hetero::List![
-    ConnectionIdsOf<T>,
-    PacketNumberSpaces<PacketNumberSpaceState>,
-    SendJournalsOf<T, L>,
-    InitialKeys<<T as StateMakerChoices>::Crypto>,
-    HandshakeKeys<<T as StateMakerChoices>::Crypto>,
-    OwnZeroRttKeysOf<T>,
-    OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>,
-    <<T as V1Choices>::Side as Side>::Own,
-];
 
 /// Which levels have keys to send packets with now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1482,41 +837,6 @@ where
         <T::Side as CommonSide>::ROLE,
     );
     (shortest, overheads)
-}
-
-/// What each kind of packet takes beyond its frames on the link path over
-/// `link`, read from the link path's lend without taking anything, for
-/// datagrams of at most `max_len` bytes.
-fn read_packet_overheads<'v, T, L, Io>(
-    lineage: &LineageOf<'v, T, L, layer::LinkPath>,
-    link: &LinkIdOf<T>,
-    max_len: usize,
-) -> PacketOverheads
-where
-    T: Choices,
-    L: LineagePartList<T> + FeedbackSummariesOf,
-    for<'x> <L as LineageLists<'x, T>>::LinkPath: ReadEach<PacketOverheadsReads<T, L>, Io>,
-{
-    let nitori_hetero::list::list_pat![
-        ids, numbers, journals, initial, handshake, zero_rtt, one_rtt, own
-    ] = lineage.read_each::<PacketOverheadsReads<T, L>, Io>();
-    let keys = SendKeyLevels {
-        initial: initial.send().is_some(),
-        handshake: handshake.send().is_some(),
-        zero_rtt: <T::Side as StateSide>::zero_rtt_send_keys(zero_rtt).is_some(),
-        one_rtt: one_rtt.send().is_some(),
-    };
-    let initial_token_len = <T::Side as Side>::initial_token(own).len();
-    link_path_packet_overheads::<T, L>(
-        ids,
-        link,
-        numbers,
-        journals,
-        keys,
-        initial_token_len,
-        max_len,
-    )
-    .1
 }
 
 /// The bytes of the Version field of a long header (RFC 9000 §17.2).

@@ -10,10 +10,7 @@
 //! tree. A panic in an operation from outside (a handle's) does not reach
 //! the future that drives the connection: the driver wakes that future, so
 //! that its next poll drops the tree and wakes the handles that wait.
-//!
-//! This module is the connection of the nitori driver; it stands beside
-//! [`driver`](crate::driver), the old driver's, until the connection
-//! moves.
+
 mod host;
 mod kept;
 

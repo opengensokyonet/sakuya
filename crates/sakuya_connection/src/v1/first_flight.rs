@@ -574,10 +574,9 @@ impl<T: Choices> fmt::Debug for FirstFlightStart<T> {
 /// other is dropped and counts toward nothing, as the anti-amplification
 /// limit is of what came from the client's address (RFC 9000 §8.1).
 ///
-/// The positions are found from the composition `L` as for
-/// [`receive_packet`](super::receive::receive_packet): `Ie` of version 1's
-/// error in the connection's error and `Iv` of version 1's run among the
-/// runs of the frame set.
+/// The composition `L` determines the two positions: `Ie` is the position
+/// of version 1's error in the connection's error, and `Iv` is the position
+/// of version 1's run in the frame set.
 ///
 /// # Errors
 ///

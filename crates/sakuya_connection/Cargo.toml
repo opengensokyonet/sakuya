@@ -10,7 +10,7 @@ description = "QUIC connections for sakuya: the tree of a connection's state and
 # Functions that check a destination connection ID strategy against the
 # protocol's contract: the `connection_id::strategy_checks` module.
 connection_id_strategy_checks = []
-# What only tests use: making stream credentials, publishers, lineages and
+# What only tests use: making stream credentials, publishers and
 # open packets of their own, packet writers of their own, reading what a
 # publisher was given, and what the tests of settling on resumption share.
 test-util = []
@@ -47,5 +47,5 @@ nitori_sync = { workspace = true, features = ["std"] }
 sakuya_link.workspace = true
 sakuya_recovery_v1.workspace = true
 sakuya_packet_protection_ring.workspace = true
-sakuya_test_support = { path = "../sakuya_test_support", features = ["connection-driver"] }
+sakuya_test_support = { path = "../sakuya_test_support", features = ["native-driver"] }
 time.workspace = true

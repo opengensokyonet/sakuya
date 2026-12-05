@@ -63,9 +63,8 @@ pub trait StreamResets: 'static {
     type SendTermination: SendTerminationPolicy<Self::Local, WriteLimitReason = Infallible>;
 
     /// What the peer's transport parameters allow the sending parts beyond
-    /// RFC 9000's resets, taken when the stream set is made
-    /// ([`PeerResetSupportFrom`]); its default is what a peer whose
-    /// parameters are not known allows.
+    /// RFC 9000's resets. The default is what a peer with unknown
+    /// transport parameters allows.
     type PeerSupport: Copy + Default + fmt::Debug + Send + Sync + 'static;
 
     /// The reset frame of this kind besides RESET_STREAM, which a receiving
@@ -246,20 +245,6 @@ impl StreamResets for Rfc9000StreamResets {
     {
         match request {}
     }
-}
-
-/// The reset kind `Self` takes what the peer allows its sending parts
-/// ([`StreamResets::PeerSupport`]) from the peer's transport parameter
-/// slots `S`; `I` is where the parameters it reads are, which the compiler
-/// infers.
-pub trait PeerResetSupportFrom<S, I>: StreamResets {
-    /// What the peer allows, as its parameters in `slots` state.
-    fn peer_reset_support(slots: &S) -> Self::PeerSupport;
-}
-
-/// RFC 9000's resets need nothing of the peer's parameters.
-impl<S> PeerResetSupportFrom<S, ()> for Rfc9000StreamResets {
-    fn peer_reset_support(_: &S) {}
 }
 
 /// How a part changes the reset kind of the parts after it.

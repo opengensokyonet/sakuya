@@ -16,11 +16,6 @@ use sakuya_wire_v1::{
     transport_parameters::TransportParameterSpace,
 };
 
-// The test-support library still builds its legacy client with this part.
-#[cfg(not(test))]
-#[path = "handshake_legacy_watch.rs"]
-mod legacy;
-
 /// The part that notes what the tests look at; it has nothing else.
 pub struct Part<F = List0>(core::marker::PhantomData<fn() -> F>);
 impl<F: sakuya_wire::parts::list::List> LogicalPathKeyShare for Part<F> {

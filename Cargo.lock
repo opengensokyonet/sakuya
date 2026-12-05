@@ -1173,7 +1173,6 @@ dependencies = [
  "nitori_crypto",
  "nitori_crypto_aws_lc",
  "nitori_driver",
- "nitori_driver_timer",
  "nitori_io",
  "nitori_sync",
  "rustls-pki-types",

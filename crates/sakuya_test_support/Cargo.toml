@@ -7,15 +7,13 @@ license.workspace = true
 description = "What sakuya's tests and test programs share: test certificates, a verifier that skips CT, counters of allocations and wakes, and a network in memory with impairments that follow from a seed"
 
 [features]
-connection-driver = [
+native-driver = [
     "handshake-state",
     "dep:nitori_call",
     "dep:nitori_driver",
-    "dep:nitori_io",
     "sakuya_connection/test-util",
     "dep:sakuya_datagram_routing_v1",
     "dep:sakuya_packet_protection_ring",
-    "dep:sakuya_stream_sets",
     "dep:sakuya_var_int",
     "dep:sakuya_wire",
     "nitori_sync/std",
@@ -30,12 +28,10 @@ handshake-state = [
 [dependencies]
 nitori_call = { workspace = true, optional = true, features = ["std"] }
 nitori_driver = { workspace = true, optional = true }
-nitori_io = { workspace = true, optional = true, features = ["std"] }
 sakuya_connection = { workspace = true, optional = true }
 sakuya_datagram_routing_v1 = { workspace = true, optional = true }
 sakuya_packet_protection_ring = { workspace = true, optional = true }
 sakuya_recovery_v1 = { workspace = true, optional = true }
-sakuya_stream_sets = { workspace = true, optional = true }
 sakuya_stream_v1 = { workspace = true, optional = true }
 sakuya_var_int = { workspace = true, optional = true }
 sakuya_wire = { workspace = true, optional = true }
@@ -78,7 +74,7 @@ sakuya_wire_reset_stream_at.workspace = true
 sakuya_wire_v1.workspace = true
 tokio = { workspace = true, features = ["rt", "sync", "time", "test-util"] }
 
-# sakuya_connection's own dev graph enables its test-util via connection-driver.
+# sakuya_connection's own dev graph enables its test-util via native-driver.
 [[test]]
 name = "native_default_features"
 path = "../sakuya_connection/tests/native_handshake/default_features.rs"

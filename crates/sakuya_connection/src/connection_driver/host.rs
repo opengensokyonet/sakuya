@@ -23,9 +23,6 @@ use super::{ConnectionDriver, ConnectionOperations};
 /// protocol parts `L` on the nitori driver (`NativeComposition`):
 /// `composition!(impl for Mine: server Choices, [parts])` implements it
 /// for `Mine`.
-///
-/// It stands beside [`Composition`](crate::composition::Composition), the
-/// old driver's, until the endpoint moves to the nitori driver.
 pub trait NativeComposition<
     T: v1::Choices,
     L: LogicalPathKeys + LayerShares<T, L, layer::Connection>,
@@ -60,7 +57,7 @@ macro_rules! __v1_part_entry {
 /// entry in turn, then write the composition.
 #[doc(hidden)]
 #[macro_export]
-#[allow_internal_unstable(impl_trait_in_assoc_type, type_alias_impl_trait, yield_expr)]
+#[allow_internal_unstable(impl_trait_in_assoc_type, type_alias_impl_trait)]
 macro_rules! __native_composition {
     // Ask the next part for its entry.
     (@next $h:tt $acc:tt [:: $($seg:ident)::+ $(, $($rest:tt)*)?]) => {

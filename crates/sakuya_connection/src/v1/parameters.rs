@@ -4,7 +4,7 @@
 //!
 //! A server that resumes a connection settles each part's own parameters
 //! against those the ticket remembers
-//! ([`ResumeLocalTransportParameters`]): each part's policy
+//! ([`ResumePartParameters`]): each part's policy
 //! ([`ResumedParametersPolicy`]) picks one of the three ways RFC 9000
 //! §7.4.1 allows, and the part holds to the rules of its parameters that
 //! 0-RTT relies on.
@@ -19,6 +19,7 @@ pub use driver::{
 };
 mod local_driver;
 mod parts;
+
 mod resume_driver;
 pub use driver::LocalTransportParametersArgs;
 #[doc(hidden)]
@@ -32,7 +33,7 @@ pub use resume_driver::{
     LocalParameterResumers, RememberedParameterLimits, ResumePartParameters, ResumingParameters,
 };
 
-use core::{convert::Infallible, fmt, marker::PhantomData};
+use core::{fmt, marker::PhantomData};
 
 use bytes::Bytes;
 use kasen_handshake::extension::alpn::ProtocolName;
@@ -61,9 +62,6 @@ use super::component_events::{LocalTransportParametersSent, PeerTransportParamet
 use crate::{
     component_event::Happened,
     error::{ConnectionErrorOf, ConnectionErrorPart, ConnectionErrorsIn, ConnectionErrorsOf},
-    layer,
-    share::LayerShare,
-    take::{GetAt, Lineage},
 };
 use sakuya_stream_sets::resets::StreamResetsOf;
 
@@ -295,32 +293,10 @@ impl<P: ParametersPart<TransportParameterSpace>> LocalTransportParameters<P> {
     }
 }
 
-/// The place of a part's transport parameters among the components of the
-/// connection node: [`InNode`] for a part that defines parameters, at the
-/// position `I`, which the compiler infers.
-#[derive(Debug)]
-pub enum InNode<I> {
-    #[doc(hidden)]
-    _Never(PhantomData<I>, Infallible),
-}
-
 /// The place of the transport parameters of a part that defines none: there
 /// is no component.
 #[derive(Debug)]
 pub enum NoParameters {}
-
-/// A part's share of the transport parameters this side sends: its slots,
-/// sent from its own [`LocalTransportParameters`] in the connection node,
-/// whose components are `V`. `I` is where they are, [`InNode`] or
-/// [`NoParameters`]; the compiler infers it.
-///
-/// It is implemented for every part: one that defines parameters keeps
-/// them in the connection node, one that defines none has none to send.
-pub trait SendLocalTransportParametersPart<V, I>: ParametersPart<TransportParameterSpace> {
-    /// The part's slots as sent: those configured the first time, as they
-    /// were sent afterwards.
-    fn send_local(lineage: &mut Lineage<'_, V>) -> PartSlots<Self>;
-}
 
 /// The slots of the transport parameter types of the part `P` alone.
 pub type PartSlots<P> =
@@ -342,47 +318,6 @@ where
     };
     let slots = local.sent().expect("the parameters are sent").clone();
     (slots, sent)
-}
-
-/// A part that defines parameters sends those it keeps, as configured the
-/// first time.
-impl<P, V, I> SendLocalTransportParametersPart<V, InNode<I>> for P
-where
-    P: ParametersPart<TransportParameterSpace>,
-    PartSlots<P>: Clone,
-    V: GetAt<LocalTransportParameters<P>, I>,
-{
-    fn send_local(lineage: &mut Lineage<'_, V>) -> PartSlots<P> {
-        let (slots, sent) =
-            send_configured_parameters(&mut lineage.get_mut::<LocalTransportParameters<P>, I>());
-        if let Some(sent) = sent {
-            lineage.publish(sent);
-        }
-        slots
-    }
-}
-
-/// A part that defines no parameters has none to send.
-impl<P, V> SendLocalTransportParametersPart<V, NoParameters> for P
-where
-    P: ParametersPart<TransportParameterSpace, Parameters = List0>,
-{
-    fn send_local(_: &mut Lineage<'_, V>) -> PartSlots<P> {
-        List0
-    }
-}
-
-/// The transport parameters this side sends, of a list of parts: each
-/// part's slots ([`SendLocalTransportParametersPart`]), joined in the order
-/// of the parts. `Is` holds the place of each part's; the compiler infers
-/// it.
-///
-/// A part settles its own before they are joined: version 1 settles its
-/// connection IDs as its advancing call sends them; the others send theirs
-/// as configured.
-pub trait SendLocalTransportParameters<V, Is>: ParametersOf<TransportParameterSpace> {
-    /// The slots of every part, as sent.
-    fn send_local(lineage: &mut Lineage<'_, V>) -> TransportParameterSlots<Self>;
 }
 
 // ---- resumption ----
@@ -484,83 +419,6 @@ impl<P, Pol: fmt::Debug> fmt::Debug for PartResumedParametersPolicy<P, Pol> {
     }
 }
 
-/// A part `Self` that defines transport parameters and
-/// configures them in its `Args`, the connection layer's
-/// ([`LayerShare::Args`]): the connection node keeps the part's
-/// [`LocalTransportParameters`] and [`PartResumedParametersPolicy`], made
-/// from what this gives, for the choices `T` and the list of parts `L`.
-pub trait ConfigureLocalTransportParametersPart<T, L>:
-    ParametersPart<TransportParameterSpace> + LayerShare<T, L, layer::Connection>
-{
-    /// What decides how the part's parameters go when a server resumes a
-    /// connection ([`ResumedParametersPolicy`]).
-    type ResumedParametersPolicy;
-
-    /// The slots of the part's parameters as configured in `args`, which
-    /// this side sends unless a server that resumes settles them otherwise.
-    fn configured(args: &Self::Args) -> PartSlots<Self>;
-
-    /// The policy on resumption configured in `args`.
-    fn resumed_parameters_policy(args: &Self::Args) -> Self::ResumedParametersPolicy;
-}
-
-/// A part's share of settling this side's transport parameters for a
-/// connection a server resumes, from its own
-/// [`LocalTransportParameters`] and [`PartResumedParametersPolicy`] in the
-/// connection node, whose components are `V`. `I` is where they are,
-/// [`InNode`] or [`NoParameters`]; the compiler infers it.
-///
-/// A part that defines parameters implements it with the rules of its
-/// parameters that 0-RTT relies on; one that defines none accepts at once.
-pub trait ResumeLocalTransportParametersPart<V, I>:
-    ParametersPart<TransportParameterSpace>
-{
-    /// Settle the part's configured parameters for the resumption, before
-    /// they are sent: read the part's own from `remembered`, the whole
-    /// encoding of the parameters this side sent on the connection the
-    /// ticket came from (the other parts' are ignored), let the policy pick
-    /// with `application_protocol`, the one selected, and hold to the
-    /// part's rules. Return whether the part accepts 0-RTT.
-    ///
-    /// Remembered parameters that do not read reject 0-RTT. Parameters sent
-    /// already stay as they were, and reject it.
-    fn resume_local(
-        lineage: &mut Lineage<'_, V>,
-        remembered: &Bytes,
-        application_protocol: Option<&ProtocolName<Bytes>>,
-    ) -> bool;
-}
-
-/// A part that defines no parameters has nothing to settle, and accepts.
-impl<P, V> ResumeLocalTransportParametersPart<V, NoParameters> for P
-where
-    P: ParametersPart<TransportParameterSpace, Parameters = List0>,
-{
-    fn resume_local(_: &mut Lineage<'_, V>, _: &Bytes, _: Option<&ProtocolName<Bytes>>) -> bool {
-        true
-    }
-}
-
-/// Settling this side's transport parameters for a connection a server
-/// resumes, of a list of parts: each part's
-/// ([`ResumeLocalTransportParametersPart`]), in the order of the parts.
-/// `Is` holds the place of each part's; the compiler infers it.
-///
-/// The connection accepts 0-RTT when every part accepts. Every part settles
-/// its own even when another rejects: a part whose policy picked the
-/// remembered values sends them all the same, and they are valid values to
-/// send.
-pub trait ResumeLocalTransportParameters<V, Is>: ParametersOf<TransportParameterSpace> {
-    /// Settle every part's configured parameters, as
-    /// [`ResumeLocalTransportParametersPart::resume_local`] says; return
-    /// whether every part accepts 0-RTT.
-    fn resume_local(
-        lineage: &mut Lineage<'_, V>,
-        remembered: &Bytes,
-        application_protocol: Option<&ProtocolName<Bytes>>,
-    ) -> bool;
-}
-
 /// Slots that take, slot by slot, the parameter of other slots of the same
 /// types where those hold one.
 pub trait OverlaySlots {
@@ -600,50 +458,6 @@ where
             (configured.clone(), kept)
         }
     }
-}
-
-/// [`ResumeLocalTransportParametersPart::resume_local`] for the part `P`,
-/// whose configured parameters are at `I` and whose policy `Pol` is at
-/// `Ip` among the components `V`, with the rules `limits_kept` of its
-/// parameters: whether parameters sent keep the rules that 0-RTT relies
-/// on against the remembered ones.
-pub fn resume_part<P, V, I, Ip, Pol>(
-    lineage: &mut Lineage<'_, V>,
-    remembered: &Bytes,
-    application_protocol: Option<&ProtocolName<Bytes>>,
-    limits_kept: impl FnOnce(&PartSlots<P>, &PartSlots<P>) -> bool,
-) -> bool
-where
-    P: ParametersPart<TransportParameterSpace>,
-    List![P]: ParametersOf<
-            TransportParameterSpace,
-            Parameters = <P as ParametersPart<TransportParameterSpace>>::Parameters,
-        >,
-    PartSlots<P>: Clone + OverlaySlots,
-    V: GetAt<LocalTransportParameters<P>, I> + GetAt<PartResumedParametersPolicy<P, Pol>, Ip>,
-    Pol: ResumedParametersPolicy<PartSlots<P>>,
-{
-    let Some(configured) = lineage
-        .get::<LocalTransportParameters<P>, I>()
-        .configured()
-        .cloned()
-    else {
-        return false;
-    };
-    let policy = &mut lineage
-        .get_mut::<PartResumedParametersPolicy<P, Pol>, Ip>()
-        .policy;
-    let (settled, accepted) = resumed_configuration::<P, Pol>(
-        &configured,
-        policy,
-        remembered,
-        application_protocol,
-        limits_kept,
-    );
-    lineage
-        .get_mut::<LocalTransportParameters<P>, I>()
-        .settle_configured(|_| settled);
-    accepted
 }
 
 fn resumed_configuration<P, Pol>(
@@ -795,33 +609,6 @@ where
                 sent,
             )
         })
-    }
-}
-
-/// Version 1 holds to the seven limits 0-RTT relies on: sending the
-/// configured parameters, it accepts 0-RTT only when none of
-/// `active_connection_id_limit`, `initial_max_data`, the three
-/// `initial_max_stream_data_*` and the two `initial_max_streams_*` is
-/// lower than the one remembered, each its default when absent (RFC 9000
-/// §7.4.1). Its connection IDs are not among the parameters 0-RTT
-/// remembers; they are filled in when the parameters are sent.
-impl<V, I, Ip, Pol> ResumeLocalTransportParametersPart<V, InNode<(I, Ip, Pol)>> for super::Part
-where
-    V: GetAt<LocalTransportParameters<crate::v1::Part>, I>
-        + GetAt<PartResumedParametersPolicy<crate::v1::Part, Pol>, Ip>,
-    Pol: ResumedParametersPolicy<TransportParameterSlots>,
-{
-    fn resume_local(
-        lineage: &mut Lineage<'_, V>,
-        remembered: &Bytes,
-        application_protocol: Option<&ProtocolName<Bytes>>,
-    ) -> bool {
-        resume_part::<Self, V, I, Ip, Pol>(
-            lineage,
-            remembered,
-            application_protocol,
-            v1_limits_kept,
-        )
     }
 }
 
@@ -1038,10 +825,13 @@ pub mod resume_tests {
     };
 
     use super::{
-        InNode, LocalTransportParameters, PartResumedParametersPolicy, PartSlots,
-        ResumeLocalTransportParametersPart, ResumedParametersDecision, ResumedParametersPolicy,
+        LocalTransportParameters, OverlaySlots, PartResumedParametersPolicy, PartSlots,
+        RememberedParameterLimits, ResumedParametersDecision, ResumedParametersPolicy,
     };
-    use crate::take::{Lineage, TakenPositions};
+    use nitori_driver::{capability::EachRun, need::EmptyPos};
+    use sakuya_wire_v1::parameters::ParametersOf;
+
+    use super::resume_driver::{ResumePartParameters, ResumingParameters};
 
     /// A policy that picks `0`, and keeps what it was asked with.
     #[derive(Debug, Clone)]
@@ -1086,30 +876,24 @@ pub mod resume_tests {
     /// `decision`, settles on against `remembered`: whether it accepts,
     /// what it is to send, and what its policy was asked with.
     #[allow(clippy::type_complexity)] // the outcome of a settling
-    pub fn resume<P, I>(
+    pub fn resume<P>(
         configured: PartSlots<P>,
         decision: ResumedParametersDecision,
         remembered: &Bytes,
     ) -> (bool, PartSlots<P>, Option<(PartSlots<P>, PartSlots<P>)>)
     where
-        P: ParametersPart<TransportParameterSpace>,
-        PartSlots<P>: Clone,
-        for<'a> P: ResumeLocalTransportParametersPart<
-                List![
-                    &'a mut LocalTransportParameters<P>,
-                    &'a mut PartResumedParametersPolicy<P, Picks<PartSlots<P>>>
-                ],
-                InNode<I>,
-            >,
+        P: RememberedParameterLimits + 'static,
+        List![P]: ParametersOf<TransportParameterSpace, Parameters = P::Parameters>,
+        PartSlots<P>: Clone + OverlaySlots + 'static,
     {
         let mut local = LocalTransportParameters::Configured(configured);
         let mut policy = PartResumedParametersPolicy::new(Picks(decision, None));
-        let taken = TakenPositions::default();
-        let accepted = {
-            let mut lineage =
-                Lineage::new(nitori_hetero::list::list![&mut local, &mut policy], &taken);
-            P::resume_local(&mut lineage, remembered, None)
-        };
+        let mut resuming = ResumingParameters::new(remembered, None);
+        ResumePartParameters::<P, Picks<PartSlots<P>>>::each_run::<EmptyPos>(
+            nitori_hetero::list::list![&mut local, &mut policy],
+            &mut resuming,
+        );
+        let accepted = resuming.accepted();
         let settled = local.configured().expect("still configured").clone();
         (accepted, settled, policy.policy().1.clone())
     }
@@ -1459,7 +1243,7 @@ mod tests {
         fn configured_values_that_lower_a_limit_reject_0_rtt() {
             let remembered = encoded::<Part>(limits(10).known);
             for configured in each_lowered() {
-                let (accepted, settled, _) = resume::<Part, _>(
+                let (accepted, settled, _) = resume::<Part>(
                     configured,
                     ResumedParametersDecision::UseConfigured,
                     &remembered,
@@ -1474,7 +1258,7 @@ mod tests {
         fn configured_values_that_lower_no_limit_accept_0_rtt() {
             let remembered = encoded::<Part>(limits(10).known);
             for configured in [limits(10).known, limits(20).known] {
-                let (accepted, settled, _) = resume::<Part, _>(
+                let (accepted, settled, _) = resume::<Part>(
                     configured,
                     ResumedParametersDecision::UseConfigured,
                     &remembered,
@@ -1601,7 +1385,7 @@ mod tests {
             let mut configured = limits(5);
             configured.set(MaxIdleTimeout::new(VarInt::from_u32(30_000)));
             configured.set(MaxAckDelay::new(VarInt::from_u32(20)).unwrap());
-            let (accepted, settled, asked) = resume::<Part, _>(
+            let (accepted, settled, asked) = resume::<Part>(
                 configured.known,
                 ResumedParametersDecision::UseRemembered,
                 &encoded::<Part>(remembered.known),
@@ -1621,7 +1405,7 @@ mod tests {
         #[test]
         fn a_policy_that_rejects_sends_the_configured_values() {
             let configured = limits(20).known;
-            let (accepted, settled, _) = resume::<Part, _>(
+            let (accepted, settled, _) = resume::<Part>(
                 configured,
                 ResumedParametersDecision::Reject,
                 &encoded::<Part>(limits(10).known),
@@ -1639,7 +1423,7 @@ mod tests {
                 ResumedParametersDecision::UseConfigured,
                 ResumedParametersDecision::UseRemembered,
             ] {
-                let (accepted, settled, asked) = resume::<Part, _>(configured, decision, &broken);
+                let (accepted, settled, asked) = resume::<Part>(configured, decision, &broken);
                 assert!(!accepted);
                 assert_eq!(settled, configured);
                 assert!(asked.is_none(), "the policy is not asked");
@@ -1651,7 +1435,7 @@ mod tests {
             let mut encoding = encoded::<Part>(limits(10).known).to_vec();
             // a parameter no type of version 1 claims
             encoding.extend_from_slice(&[0x2a, 0x00]);
-            let (accepted, _, asked) = resume::<Part, _>(
+            let (accepted, _, asked) = resume::<Part>(
                 limits(10).known,
                 ResumedParametersDecision::UseConfigured,
                 &Bytes::from(encoding),

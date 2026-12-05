@@ -24,27 +24,22 @@ use sakuya_wire_v1::frame::write::InFlightClass;
 use std::collections::VecDeque;
 
 use bytes::Bytes;
-use nitori_hetero::list::Lookup;
+
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire_v1::frame::handshake_done::HandshakeDoneFrame;
 
 use super::link_connector::{LinkConnector, OwnLinkConnector};
 use super::{
-    Choices, Client, ConnectionArgs,
     address_token::AddressTokenSink,
     component_events::HandshakeDonePendingChanged,
     feedback::HandshakeDoneSummary,
-    own_args,
     retry::{ClientRetryPolicy, ReceivedRetry, RetryDecision},
 };
 use crate::{
-    component::{ArgsOf, Build, ParentsOf, PassiveDataComponent},
     component_event::Happened,
     feedback::InjectSummary,
     frame_source::FrameSource,
-    layer,
-    share::{ConnectionArgsOf, LineagePartList},
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 use sakuya_link::Link;
@@ -126,22 +121,6 @@ impl FrameSource for HandshakeDoneSource {
     /// The frame is the driver's content, which no strategy ends.
     fn unfulfilled(&mut self, (): (), _: Unfulfilled) {}
 }
-
-/// No connection starts with its handshake complete.
-impl<T: Choices, L> Build<T, L, layer::Connection, ()> for HandshakeDoneSource
-where
-    L: LineagePartList<T>,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::Connection>,
-        _: &mut ArgsOf<T, L, layer::Connection>,
-    ) -> Self {
-        Self::NotDue
-    }
-}
-/// It has no deadline and subscribes to nothing; the advancing call makes it due,
-/// and the sending call and the settling of its packets change it.
-impl PassiveDataComponent for HandshakeDoneSource {}
 
 /// What a client's [`ClientOnlyState`] is made from, which the connection
 /// node takes once when it is built.
@@ -287,26 +266,6 @@ impl<Tk, Rp, Lc> FrameSource for ClientOnlyState<Tk, Rp, Lc> {
     /// A client has no HANDSHAKE_DONE waiting, so none goes unfulfilled.
     fn unfulfilled(&mut self, (): (), _: Unfulfilled) {}
 }
-
-/// A client's connection starts with what [`ConnectionArgs::side`] gives,
-/// having received no token yet.
-impl<T, L, I, Tls, Tk, Rp, Lc> Build<T, L, layer::Connection, (I,)> for ClientOnlyState<Tk, Rp, Lc>
-where
-    T: Choices<Side = Client<Tls, Tk, Rp, Lc>>,
-    Client<Tls, Tk, Rp, Lc>: super::Side<Start = ClientOnlyStart<Tk, Rp, Lc>>,
-    L: LineagePartList<T>,
-    ConnectionArgsOf<T, L>: Lookup<ConnectionArgs<T, L>, I>,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::Connection>,
-        args: &mut ArgsOf<T, L, layer::Connection>,
-    ) -> Self {
-        Self::take_start(&mut own_args::<T, L, I>(args).side)
-    }
-}
-/// It has no deadline and subscribes to nothing; the receiving of NEW_TOKEN frames
-/// and of a Retry changes it, and the sending call reads its token.
-impl<Tk, Rp, Lc> PassiveDataComponent for ClientOnlyState<Tk, Rp, Lc> {}
 
 /// A client keeps the connector it was started with.
 impl<L: Link, Tk, Rp, Lc: LinkConnector<L>> OwnLinkConnector<L> for ClientOnlyState<Tk, Rp, Lc> {

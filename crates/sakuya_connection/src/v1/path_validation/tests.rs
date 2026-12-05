@@ -25,7 +25,7 @@ fn send(
 ) {
     validation.written([data; 8]);
     validation.datagram_sealed(len);
-    validation.timed(at, resend_after, abandon_after);
+    validation.timed_with(at, resend_after, abandon_after, Duration::checked_add);
     validation.accepted(at);
 }
 
@@ -188,7 +188,7 @@ fn the_timing_counts_from_the_datagram_accepted() {
     validation.written([1; 8]);
     validation.datagram_sealed(1200);
     // timed when written, accepted later
-    validation.timed(ms(0), ms(1000), ms(3000));
+    validation.timed_with(ms(0), ms(1000), ms(3000), Duration::checked_add);
     assert_eq!(validation.resend_at(), Some(ms(1000)));
     validation.accepted(ms(50));
     assert_eq!(validation.resend_at(), Some(ms(1050)));
@@ -208,7 +208,7 @@ fn a_challenge_not_accepted_yet_validates_without_an_rtt() {
     let mut validation = due();
     validation.written([1; 8]);
     validation.datagram_sealed(1200);
-    validation.timed(ms(0), ms(1000), ms(3000));
+    validation.timed_with(ms(0), ms(1000), ms(3000), Duration::checked_add);
     assert_eq!(
         validation.responded([1; 8], true, ms(80)),
         Some(PathValidationConclusion::Validated {
@@ -250,7 +250,7 @@ fn the_timing_counts_from_a_datagram_accepted_later_than_now() {
     validation.datagram_sealed(1200);
     // the link accepted it after the instant the timing is taken at
     validation.accepted(ms(60));
-    validation.timed(ms(50), ms(1000), ms(3000));
+    validation.timed_with(ms(50), ms(1000), ms(3000), Duration::checked_add);
     assert_eq!(validation.resend_at(), Some(ms(1060)));
     assert_eq!(validation.abandon_at(), Some(ms(3060)));
 }

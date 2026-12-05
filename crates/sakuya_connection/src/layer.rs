@@ -138,7 +138,7 @@ pub struct LinkPathArgs<K, Lk, I> {
 pub struct EstablishedArgs {}
 
 /// Why the established layer ends, as its end actions see it
-/// ([`OtherNodes::established_end`](crate::others::OtherNodes::established_end)).
+/// The driver makes the reason available to established-layer handles.
 ///
 /// The request that ends the layer carries it: an empty record of why the
 /// connection closed does not tell a rejected 0-RTT from a dropped future.
@@ -189,23 +189,6 @@ pub enum NodeKey<K, Id> {
     /// The recovery layer of a link path.
     Recovery(K, Id),
 }
-
-impl<K, Id> NodeKey<K, Id> {
-    /// The index of the node's layer ([`Layer::INDEX`]).
-    pub(crate) fn layer_index(&self) -> usize {
-        match self {
-            Self::Connection => Connection::INDEX,
-            Self::LinkEntry(_) => LinkEntry::INDEX,
-            Self::LogicalPath(_) => LogicalPath::INDEX,
-            Self::LinkPath(..) => LinkPath::INDEX,
-            Self::Established => Established::INDEX,
-            Self::Recovery(..) => Recovery::INDEX,
-        }
-    }
-}
-
-/// The key of a node of the choices `T` and the list of parts `L`.
-pub type NodeKeyOf<T, L> = NodeKey<PathKey<L>, LinkIdOf<T>>;
 
 /// What a key of a logical path must be.
 pub trait LogicalPathKey: Clone + Eq + Ord + Debug + 'static {}

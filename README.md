@@ -41,7 +41,7 @@ Each package has its own documentation in its `src/lib.rs`; `cargo doc --workspa
 
 ### Host adapters
 
-- `crates/sakuya_clock`: transitional; only `CheckedAdd`, checked addition for instants, which goes when the connection moves to the nitori driver (the clock itself is `nitori_clock`'s `MonotonicClock`).
+- `crates/sakuya_clock`: checked addition for the clock instants used by connections. The clock itself is `nitori_clock`'s `MonotonicClock`.
 - `crates/sakuya_link`: the `Link` trait, a channel for whole datagrams between this side and one peer, the link binding traits and the identity of a link; it depends on `nitori_id` and `nitori_io`.
 - `crates/sakuya_udp_tokio`: UDP link bindings and links over a tokio runtime, on Linux, with ECN, GSO and GRO; it depends on `sakuya_link` and `nitori_clock`, and makes its socket calls through `nix` and `rustix`.
 - `crates/sakuya_sync_std`: the wrappers and tables for an endpoint's shared state that synchronize with the locks of std, for hosts whose handles, drivers and connections are on several threads; it depends on `sakuya_connection`, `sakuya_datagram_routing_v1`, `sakuya_endpoint_v1` and `nitori_sync`.

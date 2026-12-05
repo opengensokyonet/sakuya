@@ -13,7 +13,7 @@ use std::{rc::Rc, sync::Barrier};
 
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{In, Sum1, list};
+use sakuya_wire::parts::{In, Sum1};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::frame::NoLength;
 
@@ -26,9 +26,7 @@ use crate::{
     },
 };
 use sakuya_connection::v1::events::PartEventSum;
-use sakuya_connection::v1::send_planning::SendStrategyPublisher;
 use sakuya_connection::{
-    frame_source::FrameSource,
     send_strategy::{
         DatagramFillPlan, DatagramLimits, FrameSourceCursor, LinkPathRoleKind, LinkPathSendPlanner,
         Observe, PacketOverheads, PlannedDatagram, PlannedPacket, SendStrategy,
@@ -582,15 +580,13 @@ fn a_withdrawal_racing_the_supply_takes_place_or_reports_the_datagram_consumed()
     assert_eq!(withdrawn + consumed, 400);
 }
 
-/// An intent the strategy gave out but that was not fulfilled is published
-/// again at once, through the queues the DATAGRAM frame source finds in its
-/// lineage: the next plan carries the datagram, with no send in between.
+/// When the queues learn an intent was not fulfilled, the next plan
+/// carries its datagram again, with no send in between.
 #[test]
 fn an_unfulfilled_datagram_is_published_again_at_once() {
     let (mut queues, mut core, _handle, writer) =
         sending(1200, bounds(1, 1000, DatagramOverflow::RejectNew));
     let mut planner = planner(&mut core);
-    let mut publisher = SendStrategyPublisher::new(Publisher::default());
     let ticket = writer.send(Bytes::from_static(b"again")).expect("taken");
     let driver = sakuya_connection::send_strategy::DriverContent::default();
     let Poll::Ready(PlannedDatagram::Fill(mut plan)) = planner.poll_plan(
@@ -607,26 +603,11 @@ fn an_unfulfilled_datagram_is_published_again_at_once() {
     let item = FrameSourceCursor::<TestSources>::next(&mut cursor).expect("the datagram's item");
     let out = Rc::new(RefCell::new(Written::default()));
     let packet = OpenPacket::<_, ClassOfSource, NotLast>::new(SummaryWriter::new(1500, &out), &());
-    let taken = sakuya_connection::take::TakenPositions::default();
-    let mut lineage = sakuya_connection::take::Lineage::new(
-        list![
-            &mut publisher,
-            Some(sakuya_connection::take::ComponentMut::new(
-                &mut queues,
-                sakuya_connection::take::Sink::Nowhere,
-                1
-            ))
-        ],
-        &taken,
-    );
     let _ = item.supply(packet, |intent, open| {
-        // not written: the intent is not fulfilled instead
-        crate::send::LineageDatagramFrameSource::<_, Queues, (), TestTypes, _, _, _>::new(
-            &mut lineage,
-        )
-        .unfulfilled(
-            intent,
-            sakuya_stream_v1::send_options::destination::Unfulfilled::Ended,
+        lent(&mut queues).on_intent_unfulfilled::<(In<0>, In<0>), _>(
+            &mut Publisher::default(),
+            intent.key(),
+            Unfulfilled::Ended,
         );
         Supplied::Open(open)
     });

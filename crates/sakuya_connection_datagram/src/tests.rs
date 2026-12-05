@@ -180,7 +180,7 @@ fn a_resumed_max_datagram_frame_size_is_not_lowered() {
     ];
     for (configured, accepted) in cases {
         let configured = list![configured];
-        let outcome = resume::<Part, _>(
+        let outcome = resume::<Part>(
             configured,
             ResumedParametersDecision::UseConfigured,
             &remembered,
@@ -192,10 +192,10 @@ fn a_resumed_max_datagram_frame_size_is_not_lowered() {
     for configured in [None, Some(size(0))] {
         let configured = list![configured];
         let (accepted, ..) =
-            resume::<Part, _>(configured, ResumedParametersDecision::UseConfigured, &none);
+            resume::<Part>(configured, ResumedParametersDecision::UseConfigured, &none);
         assert!(accepted);
     }
-    let (accepted, settled, _) = resume::<Part, _>(
+    let (accepted, settled, _) = resume::<Part>(
         list![Some(size(100))],
         ResumedParametersDecision::UseRemembered,
         &remembered,

@@ -1,7 +1,7 @@
 //! The queues held directly: the bounds of each queue, writing by the key,
 //! what comes of a datagram written, the intents not fulfilled, the
 //! datagrams held through the shared connection, the layer's end and the
-//! driver's panic, and the DATAGRAM frame source in a lineage.
+//! driver's panic.
 use alloc::sync::Arc;
 use core::{
     cell::RefCell,
@@ -9,9 +9,8 @@ use core::{
 };
 use std::rc::Rc;
 
-use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{In, list};
+use sakuya_wire::parts::In;
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 
 use super::*;
@@ -20,19 +19,14 @@ use crate::{
         Core, CountingWake, Planner, RecordedDatagram, Recording, active, bounds, frame, idle,
         limits,
     },
-    send::{
-        LineageDatagramFrameSource,
-        tests::{Nowhere, SummaryWriter, TestSide, TestTypes, Written, datagram_summary, inner},
-    },
+    send::tests::{Nowhere, SummaryWriter, TestSide, TestTypes, Written, datagram_summary, inner},
 };
 use sakuya_connection::v1::events::PartEventSum;
 use sakuya_connection::{
-    frame_source::FrameSource,
     send_strategy::{
         DatagramLimits, LinkPathSendPlanner, Observe, SendStrategy,
         ranked::{KeyIntentTicket, PublisherChange, RankedSendPublisher},
     },
-    v1::send_planning::SendStrategyPublisher,
     write::{Last, NotLast},
 };
 
@@ -767,85 +761,6 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
     assert_eq!(remains.pop_received(), Some(Bytes::from_static(b"unread")));
     assert_eq!(remains.ticket_state(sent), Some(DatagramState::Lost));
     assert_eq!(remains.ticket_state(waiting), None, "handed back");
-}
-
-// ---- the frame source ----
-
-/// The DATAGRAM frame source in a lineage writes through the queues, takes
-/// back what comes of the frame through them, and has them publish again
-/// an intent not fulfilled; without the established layer it writes
-/// nothing and takes nothing back.
-#[test]
-fn the_frame_source_in_a_lineage_goes_through_the_queues() {
-    let mut queues = sending(1200, DatagramQueueBounds::default());
-    let mut publisher = SendStrategyPublisher::new(Publisher::default());
-    let again = send(&mut queues, publisher.publisher_mut(), b"again").expect("taken");
-    let written_key = send(&mut queues, publisher.publisher_mut(), b"written").expect("taken");
-    let _ = seen(publisher.publisher_mut());
-    let taken = sakuya_connection::take::TakenPositions::default();
-    let out = Rc::new(RefCell::new(Written::default()));
-    {
-        let mut lineage = sakuya_connection::take::Lineage::new(
-            list![
-                &mut publisher,
-                Some(sakuya_connection::take::ComponentMut::new(
-                    &mut queues,
-                    sakuya_connection::take::Sink::Nowhere,
-                    1
-                ))
-            ],
-            &taken,
-        );
-        let mut source =
-            LineageDatagramFrameSource::<_, Queues, (), TestTypes, _, _, _>::new(&mut lineage);
-        source.unfulfilled(
-            &DatagramIntent::new(again, 5, Urgency::default()),
-            Unfulfilled::Ended,
-        );
-        let packet =
-            OpenPacket::<_, InFlightClass, NotLast>::new(SummaryWriter::new(100, &out), &());
-        let _ = source.supply::<_, _, (In<0>, In<0>)>(
-            &DatagramIntent::new(written_key, 7, Urgency::default()),
-            packet,
-        );
-        let summary = datagram_summary(out.borrow().summaries[0]);
-        source.lost(PacketNumberSpaceKind::ApplicationData, &summary);
-        source.delivered(PacketNumberSpaceKind::ApplicationData, summary);
-    }
-    assert_eq!(out.borrow().bytes.len(), 9);
-    assert_eq!(
-        seen(publisher.publisher_mut()),
-        [Seen::Withdrawn(0), Seen::Published(2, again)]
-    );
-    assert_eq!(
-        state(&mut queues, publisher.publisher(), &held(written_key)),
-        DatagramState::Acknowledged
-    );
-
-    let out = Rc::new(RefCell::new(Written::default()));
-    {
-        let mut lineage = sakuya_connection::take::Lineage::new(
-            list![
-                &mut publisher,
-                None::<sakuya_connection::take::ComponentMut<'_, Queues>>
-            ],
-            &taken,
-        );
-        let mut source =
-            LineageDatagramFrameSource::<_, Queues, (), TestTypes, _, _, _>::new(&mut lineage);
-        let packet =
-            OpenPacket::<_, InFlightClass, NotLast>::new(SummaryWriter::new(100, &out), &());
-        let _ = source.supply::<_, _, (In<0>, In<0>)>(
-            &DatagramIntent::new(again, 5, Urgency::default()),
-            packet,
-        );
-        source.unfulfilled(
-            &DatagramIntent::new(again, 5, Urgency::default()),
-            Unfulfilled::Ended,
-        );
-    }
-    assert!(out.borrow().bytes.is_empty());
-    assert_eq!(seen(publisher.publisher_mut()), []);
 }
 
 /// The queues are `Send` where what they hold is.

@@ -5,7 +5,6 @@
 //! deadlines in their state and are handed the instant as an argument.
 use core::time::Duration;
 
-// Transitional: both re-exports go with the old driver.
 pub use nitori_clock::MonotonicClock;
 pub use sakuya_clock::CheckedAdd;
 use sakuya_link::{Link, LinkId};

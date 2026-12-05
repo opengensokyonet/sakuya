@@ -10,7 +10,6 @@ description = "The DATAGRAM extension of QUIC (RFC 9221) as a part of sakuya's c
 bytes.workspace = true
 nitori_driver.workspace = true
 nitori_io.workspace = true
-kasen_handshake.workspace = true
 sakuya_connection.workspace = true
 sakuya_link.workspace = true
 sakuya_recovery_v1.workspace = true
@@ -23,6 +22,7 @@ sakuya_wire_datagram.workspace = true
 snafu.workspace = true
 
 [dev-dependencies]
+kasen_handshake.workspace = true
 futures-util.workspace = true
 nitori_call.workspace = true
 nitori_crypto.workspace = true

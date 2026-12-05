@@ -2,16 +2,15 @@
 //! duplicate detection, the dispatch of each frame and the record of the
 //! packet.
 //!
-//! [`receive_packet`] takes one packet cut from a datagram, with the facts
-//! of the datagram's arrival ([`ReceivedPacket`]), and goes through it in
-//! order:
+//! The receiving call takes a packet cut from a datagram with its
+//! arrival facts ([`ReceivedPacket`]). It handles the packet in this order.
 //!
 //! 1. The role of the link path the packet arrived on decides how far it is
 //!    read. A packet with no link path in this logical path is dropped,
 //!    except a server's 1-RTT packet, which is opened and checked for a
 //!    duplicate and then handed back to wait for a link path
-//!    ([`PacketOutcome::AwaitingLinkPath`]), to be received from step 4 on
-//!    with [`receive_opened`]; a packet on a draining link path is dropped;
+//!    ([`PacketOutcome::AwaitingLinkPath`]). Processing resumes at step 4
+//!    after the link path is built. A packet on a draining link path is dropped;
 //!    on a closing one it is only searched for a CONNECTION_CLOSE frame. A
 //!    client drops an Initial packet that carries a token, which a server
 //!    never sends (RFC 9000 §17.2.2). Once a packet
@@ -65,7 +64,7 @@
 //! outcome of a processed packet says whether it is non-probing and has the
 //! highest packet number of its space, for the caller to act on
 //! ([`migration`](super::migration)).
-use crate::v1::common_choices::CommonSide;
+
 use crate::v1::state_choices::StateSide;
 use core::{fmt, marker::PhantomData, ops::Range};
 use sakuya_stream_sets::resets::StreamResetsOf;
@@ -80,8 +79,7 @@ use sakuya_packet_protection_v1::{
     packet_key::{OpenPacketError, PacketKey},
 };
 use sakuya_recovery_v1::{
-    ack_obligation::{AckDue, AckObligation},
-    packet_number_space::PacketNumberSpaces,
+    ack_obligation::AckObligation,
     receive_journals::{Admission, MaxAckRanges, ReceiveJournals},
 };
 use sakuya_wire::parts::PartsError;
@@ -99,39 +97,22 @@ use sakuya_wire_v1::{
 };
 
 use super::{
-    Choices, EventsOf, OwnZeroRttKeysOf,
-    aead_usage::AeadUsage,
-    component_events::AckPendingChanged,
-    connection_ids::{ConnectionIdsOf, PeerHandshakeConnectionId, ResetTokenRegistrarOf},
+    Choices, OwnZeroRttKeysOf,
+    connection_ids::PeerHandshakeConnectionId,
     dispatch::permitted,
     error::{ConnectionError, V1ConnectionErrorOf},
-    events::{
-        ConnectionEventSink, ConnectionEvents, EventInitiator, KeyChange, PacketEvents, PlainPacket,
-    },
-    idle::IdleTimeout,
+    events::{ConnectionEventSink, ConnectionEvents, PacketEvents, PlainPacket},
     key_phase::KeyPhaseNumbers,
-    key_update::check_peer_update,
     keys::{
         DirectionKeys, HandshakeKeys, InitialKeys, OneRttKeys, OneRttReceiveKeys,
         ZeroRttReceiveKeys,
     },
-    migration::rules::MigrationRules,
-    spaces::AckObligationsOf,
 };
 use crate::role::LinkPathRole;
 use crate::{
-    call::CallBundle,
-    clock::{InstantOf, LinkIdOf},
-    component::LineageOf,
-    component_event::Happened,
-    dispatch::{
-        DispatchFacts, FrameFieldsErrors, FrameSetDispatch, PacketFacts, ReceivedProtection,
-    },
+    clock::InstantOf,
+    dispatch::{FrameFieldsErrors, PacketFacts, ReceivedProtection},
     error::{ConnectionErrorOf, ConnectionErrorsOf},
-    layer::{self, LogicalPath, NodeKey},
-    others::OtherNodes,
-    share::{FlatMut, LineageLists, LineagePartList, LinkPathIdentifierOf, NodeData},
-    take::GetAt,
 };
 
 #[doc(hidden)]
@@ -217,8 +198,8 @@ pub enum PacketOutcome<P, Lk: Link> {
     Held(ReceivedPacket<P, Lk>),
     /// The packet opened and is no duplicate, but arrived over a logical
     /// link with no link path in this logical path: it waits, opened, for
-    /// one to be built, and is received with [`receive_opened`] then. Only
-    /// a server's 1-RTT packets wait so.
+    /// one to be built before processing resumes. Only a server's 1-RTT
+    /// packets wait this way.
     AwaitingLinkPath(OpenedPacket<Lk>),
     /// The packet is dropped without a trace.
     Dropped(DropReason),
@@ -319,265 +300,6 @@ where
 
 pub use super::events::DropReason;
 
-/// Receive one packet on the logical path that `lineage` and `others` are
-/// the lend of; the steps are those of the [module documentation](self).
-///
-/// The positions are found from the composition: `Ii`, `Ih`, `Io`, `Iz` of
-/// the keys of the four levels, `Ij` of the receive journals, `Im` of their
-/// maximum number of ACK ranges, `Ia` of the ACK obligations, `It` of the
-/// idle timeout, `Iu` of the AEAD usage and `Ikp` of the key phase numbers,
-/// among the components of the logical path's lineage; `Ir` of the role
-/// among a link path's; `Ie` of
-/// version 1's error in the connection's error; `Ik` of version 1's frame
-/// kinds among the kinds of the frame set; `Hd` of what each part's
-/// dispatch takes.
-///
-/// # Errors
-///
-/// The connection error the packet causes: the integrity limit exceeded,
-/// reserved bits set, a second key update of the peer's before the first
-/// was acknowledged, a frame that does not read
-/// or is not permitted, a failure of the part that handles a frame, or no
-/// frames at all. The packet is then not recorded.
-pub fn receive_packet<
-    'v,
-    T,
-    L,
-    B,
-    P,
-    Ii,
-    Ih,
-    Io,
-    Iz,
-    Ij,
-    Im,
-    Ia,
-    It,
-    Iu,
-    Ikp,
-    Ir,
-    Ie,
-    Ik,
-    Hd,
-    Icid,
-    Iph,
-    Iev,
-    Hm,
->(
-    lineage: &mut LineageOf<'v, T, L, LogicalPath>,
-    others: &mut OtherNodes<'v, T, L, B>,
-    packet: ReceivedPacket<P, T::Link>,
-) -> Result<PacketOutcome<P, T::Link>, ConnectionErrorOf<L>>
-where
-    T: Choices,
-    L: LineagePartList<T> + FrameSetDispatch<T, L, Hd> + StreamResetsOf,
-    L: MigrationRules<T, Hm>,
-    B: CallBundle,
-    P: AsMut<[u8]> + Into<Bytes>,
-    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Kind: Alternative<FrameType, Ik>,
-    for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<InitialKeys<T::Crypto>, Ii>
-        + GetAt<HandshakeKeys<T::Crypto>, Ih>
-        + GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, Io>
-        + GetAt<OwnZeroRttKeysOf<T>, Iz>
-        + GetAt<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>
-        + GetAt<MaxAckRanges, Im>
-        + GetAt<AckObligationsOf<T>, Ia>
-        + GetAt<IdleTimeout<InstantOf<T>>, It>
-        + GetAt<AeadUsage, Iu>
-        + GetAt<KeyPhaseNumbers, Ikp>
-        + GetAt<ConnectionIdsOf<T>, Icid>
-        + GetAt<PeerHandshakeConnectionId, Iph>
-        + GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>,
-    EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
-    for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        GetAt<LinkPathRole<InstantOf<T>>, Ir>,
-{
-    let role = arrival_role::<T, L, B, Ir>(others, packet.arrival());
-    let closing = match check_packet_route(
-        packet.packet(),
-        role,
-        <T::Side as CommonSide>::ROLE,
-        lineage.get::<PeerHandshakeConnectionId, Iph>(),
-    ) {
-        Ok(closing) => closing,
-        Err(drop) => return Ok(PacketOutcome::Dropped(drop)),
-    };
-    let opened =
-        match open_packet::<T, L, P, Ii, Ih, Io, Iz, Ij, Iu, Ikp, Ie>(lineage, packet, closing)? {
-            Opening::Opened(opened) => opened,
-            Opening::Done(outcome) => return Ok(outcome),
-        };
-    if role.is_none() {
-        // a duplicate builds nothing; the packet is admitted once processed
-        let number = opened.opened.number;
-        let fresh = lineage
-            .get::<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>()
-            .get(space_of(opened.level))
-            .and_then(|journals| journals.admit(number))
-            .is_some();
-        if !fresh {
-            return Ok(PacketOutcome::Dropped(DropReason::Duplicate { number }));
-        }
-        return Ok(PacketOutcome::AwaitingLinkPath(opened));
-    }
-    process::<T, L, B, P, Ii, Ih, Io, Iz, Ij, Im, Ia, It, Iu, Ikp, Ir, Ie, Ik, Hd, Icid, Iph, Iev, Hm>(
-        lineage, others, opened, closing,
-    )
-}
-
-/// Receive `opened`, a packet [`receive_packet`] handed back as
-/// [`PacketOutcome::AwaitingLinkPath`], once the link path it waited for is
-/// built: from the steps of the [module documentation](self) after the
-/// removal of the protection on. With no link path over its logical link
-/// still, it is dropped. The positions are those of [`receive_packet`].
-///
-/// # Errors
-///
-/// Those of [`receive_packet`].
-pub fn receive_opened<
-    'v,
-    T,
-    L,
-    B,
-    P,
-    Ii,
-    Ih,
-    Io,
-    Iz,
-    Ij,
-    Im,
-    Ia,
-    It,
-    Iu,
-    Ikp,
-    Ir,
-    Ie,
-    Ik,
-    Hd,
-    Icid,
-    Iph,
-    Iev,
-    Hm,
->(
-    lineage: &mut LineageOf<'v, T, L, LogicalPath>,
-    others: &mut OtherNodes<'v, T, L, B>,
-    opened: OpenedPacket<T::Link>,
-) -> Result<PacketOutcome<P, T::Link>, ConnectionErrorOf<L>>
-where
-    T: Choices,
-    L: LineagePartList<T> + FrameSetDispatch<T, L, Hd> + StreamResetsOf,
-    L: MigrationRules<T, Hm>,
-    B: CallBundle,
-    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Kind: Alternative<FrameType, Ik>,
-    for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<InitialKeys<T::Crypto>, Ii>
-        + GetAt<HandshakeKeys<T::Crypto>, Ih>
-        + GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, Io>
-        + GetAt<OwnZeroRttKeysOf<T>, Iz>
-        + GetAt<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>
-        + GetAt<MaxAckRanges, Im>
-        + GetAt<AckObligationsOf<T>, Ia>
-        + GetAt<IdleTimeout<InstantOf<T>>, It>
-        + GetAt<AeadUsage, Iu>
-        + GetAt<KeyPhaseNumbers, Ikp>
-        + GetAt<ConnectionIdsOf<T>, Icid>
-        + GetAt<PeerHandshakeConnectionId, Iph>
-        + GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>,
-    EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
-    for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        GetAt<LinkPathRole<InstantOf<T>>, Ir>,
-{
-    let role = arrival_role::<T, L, B, Ir>(others, &opened.arrival);
-    let closing = match role {
-        None => return Ok(PacketOutcome::Dropped(DropReason::NoLinkPath)),
-        Some(LinkPathRole::Draining(_)) => return Ok(PacketOutcome::Dropped(DropReason::Draining)),
-        Some(role) => matches!(role, LinkPathRole::Closing(_)),
-    };
-    process::<T, L, B, P, Ii, Ih, Io, Iz, Ij, Im, Ia, It, Iu, Ikp, Ir, Ie, Ik, Hd, Icid, Iph, Iev, Hm>(
-        lineage, others, opened, closing,
-    )
-}
-
-/// Remove both layers of protection of `packet`, the one received on a
-/// link path `closing` or not, as steps 2 and 3 of the [module
-/// documentation](self) say; what is done with a packet that does not open,
-/// or waits for its keys.
-///
-/// # Errors
-///
-/// The integrity limit exceeded.
-#[allow(clippy::type_complexity)] // the positions of what it takes
-fn open_packet<T, L, P, Ii, Ih, Io, Iz, Ij, Iu, Ikp, Ie>(
-    lineage: &mut LineageOf<'_, T, L, LogicalPath>,
-    packet: ReceivedPacket<P, T::Link>,
-    closing: bool,
-) -> Result<Opening<P, T::Link>, ConnectionErrorOf<L>>
-where
-    T: Choices,
-    L: LineagePartList<T> + ConnectionErrorsOf,
-    P: AsMut<[u8]> + Into<Bytes>,
-    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
-    for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<InitialKeys<T::Crypto>, Ii>
-        + GetAt<HandshakeKeys<T::Crypto>, Ih>
-        + GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, Io>
-        + GetAt<OwnZeroRttKeysOf<T>, Iz>
-        + GetAt<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>
-        + GetAt<AeadUsage, Iu>
-        + GetAt<KeyPhaseNumbers, Ikp>,
-{
-    let level = packet.packet().level();
-    let space = space_of(level);
-    let (packet, arrival) = packet.into_parts();
-    let keys = match receive_keys::<T, L, Ii, Ih, Io, Iz>(lineage, level) {
-        LevelReceiveKeys::Ready(keys) => keys,
-        LevelReceiveKeys::NotYet if !closing => {
-            return Ok(Opening::Done(PacketOutcome::Held(ReceivedPacket::new(
-                packet, arrival,
-            ))));
-        }
-        LevelReceiveKeys::NotYet | LevelReceiveKeys::Gone => {
-            return Ok(Opening::Done(PacketOutcome::Dropped(
-                DropReason::NoReceiveKeys { level },
-            )));
-        }
-    };
-    // A space is gone only where its keys were discarded before this path
-    // was built, and they do not come back.
-    let Some(journals) = lineage
-        .get::<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>()
-        .get(space)
-    else {
-        return Ok(Opening::Done(PacketOutcome::Dropped(
-            DropReason::NoReceiveKeys { level },
-        )));
-    };
-    let largest = journals.largest().map(|(number, _)| number);
-    let Some(pn_offset) = packet_number_offset(&packet) else {
-        return Ok(Opening::Done(PacketOutcome::Dropped(
-            DropReason::NotProtected,
-        )));
-    };
-    match open_with_keys(packet, arrival, keys, pn_offset, largest, || {
-        lineage.get::<KeyPhaseNumbers, Ikp>()
-    }) {
-        Ok(opened) => Ok(Opening::Opened(opened)),
-        Err((reason, aead)) => {
-            if fails_authentication(&reason) {
-                lineage
-                    .get_mut::<AeadUsage, Iu>()
-                    .authentication_failed(aead)
-                    .map_err(|source| {
-                        v1_error::<L, Ie>(ConnectionError::AeadLimitReached { source })
-                    })?;
-            }
-            Ok(Opening::Done(PacketOutcome::Dropped(reason)))
-        }
-    }
-}
-
 fn open_with_keys<'k, B, Lk, P>(
     packet: ProtectedPacket<P>,
     arrival: ArrivalFacts<Lk>,
@@ -626,259 +348,6 @@ where
     })
 }
 
-/// Receive `opened` on the logical path of `lineage`, its link path
-/// `closing` or not: the steps of the [module documentation](self) after
-/// the removal of the protection.
-#[allow(clippy::too_many_lines)] // the steps in order
-fn process<
-    'v,
-    T,
-    L,
-    B,
-    P,
-    Ii,
-    Ih,
-    Io,
-    Iz,
-    Ij,
-    Im,
-    Ia,
-    It,
-    Iu,
-    Ikp,
-    Ir,
-    Ie,
-    Ik,
-    Hd,
-    Icid,
-    Iph,
-    Iev,
-    Hm,
->(
-    lineage: &mut LineageOf<'v, T, L, LogicalPath>,
-    others: &mut OtherNodes<'v, T, L, B>,
-    opened: OpenedPacket<T::Link>,
-    closing: bool,
-) -> Result<PacketOutcome<P, T::Link>, ConnectionErrorOf<L>>
-where
-    T: Choices,
-    L: LineagePartList<T> + FrameSetDispatch<T, L, Hd> + StreamResetsOf,
-    L: MigrationRules<T, Hm>,
-    B: CallBundle,
-    <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Kind: Alternative<FrameType, Ik>,
-    for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<InitialKeys<T::Crypto>, Ii>
-        + GetAt<HandshakeKeys<T::Crypto>, Ih>
-        + GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, Io>
-        + GetAt<OwnZeroRttKeysOf<T>, Iz>
-        + GetAt<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>
-        + GetAt<MaxAckRanges, Im>
-        + GetAt<AckObligationsOf<T>, Ia>
-        + GetAt<IdleTimeout<InstantOf<T>>, It>
-        + GetAt<AeadUsage, Iu>
-        + GetAt<KeyPhaseNumbers, Ikp>
-        + GetAt<ConnectionIdsOf<T>, Icid>
-        + GetAt<PeerHandshakeConnectionId, Iph>
-        + GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>,
-    EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
-    for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        GetAt<LinkPathRole<InstantOf<T>>, Ir>,
-{
-    let OpenedPacket {
-        bytes,
-        opened,
-        level,
-        one_rtt,
-        initial_scid,
-        destination,
-        arrival,
-    } = opened;
-    let space = space_of(level);
-    // the first 1-RTT packet a server opens while it reads 0-RTT makes the
-    // 0-RTT keys retire (RFC 9001 §4.9.3); taken only to change them
-    if one_rtt.is_some()
-        && <T::Side as StateSide>::zero_rtt_awaits_retirement(
-            lineage.get::<OwnZeroRttKeysOf<T>, Iz>(),
-        )
-        && let Some(retiring) = <T::Side as StateSide>::retire_zero_rtt(
-            &mut *lineage.get_mut::<OwnZeroRttKeysOf<T>, Iz>(),
-        )
-    {
-        lineage.publish(retiring);
-    }
-    // the first Initial packet that opens sets the connection ID the peer
-    // chose, which this side sends with (RFC 9000 §7.2)
-    if let Some(scid) = initial_scid
-        && lineage
-            .get::<PeerHandshakeConnectionId, Iph>()
-            .get()
-            .is_none()
-    {
-        lineage
-            .get_mut::<PeerHandshakeConnectionId, Iph>()
-            .opened(scid);
-        let changed = lineage
-            .get_mut::<ConnectionIdsOf<T>, Icid>()
-            .handshake_connection_id::<LinkIdOf<T>, InstantOf<T>, ResetTokenRegistrarOf<T>>(scid);
-        if let Some(changed) = changed {
-            lineage.publish(changed);
-        }
-    }
-    let payload = bytes.slice(opened.payload.clone());
-    let at = arrival.at();
-    let NodeKey::LogicalPath(path) = others.here() else {
-        unreachable!("a logical path's lend carries its key")
-    };
-    let link_path = L::link_path_identifier(path, arrival.link().id());
-    let protection = received_protection(level, one_rtt);
-    let facts = DispatchFacts::new(protection, destination, at, link_path);
-    if closing {
-        // a closing side records no packet, so only those it processed
-        // before it closed are known to be duplicates
-        if <EventsOf<T, L> as ConnectionEvents<InstantOf<T>>>::ENABLED
-            && lineage
-                .get::<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>()
-                .get(space)
-                .is_some_and(|journals| journals.admit(opened.number).is_some())
-        {
-            packet_received::<T, L, Iev>(lineage, at, level, &opened, &bytes);
-        }
-        find_close::<T, L, B, Ik, Hd>(lineage, others, payload, &facts)?;
-        return Ok(PacketOutcome::Closing);
-    }
-    if reserved_bits_set(level, opened.first_byte) {
-        return Err(v1_error::<L, Ie>(ConnectionError::ReservedBitsSet {
-            level,
-        }));
-    }
-    let number = opened.number;
-    let admission = lineage
-        .get::<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>()
-        .get(space)
-        .and_then(|journals| journals.admit(number));
-    let Some(admission) = admission else {
-        return Ok(PacketOutcome::Dropped(DropReason::Duplicate { number }));
-    };
-    if !<L as MigrationRules<T, Hm>>::opened(lineage, others, arrival.link().id(), number.get()) {
-        return Ok(PacketOutcome::Dropped(DropReason::OldLocalAddress));
-    }
-    if <EventsOf<T, L> as ConnectionEvents<InstantOf<T>>>::ENABLED {
-        packet_received::<T, L, Iev>(lineage, at, level, &opened, &bytes);
-    }
-    match one_rtt {
-        // taken only to change it
-        Some((ReceiveGeneration::Current, current, lowest))
-            if lowest.is_none_or(|lowest| number < lowest) =>
-        {
-            lineage
-                .get_mut::<KeyPhaseNumbers, Ikp>()
-                .received(current, number);
-        }
-        Some((ReceiveGeneration::Next, ..)) => {
-            // a level that only receives, as the connection closes, has
-            // nothing to derive with: the packet is processed all the same
-            let promotion = lineage
-                .get_mut::<OneRttKeys<T::Crypto, InstantOf<T>>, Io>()
-                .promote_next();
-            if let Some((promotion, changed)) = promotion {
-                lineage.publish(changed);
-                check_peer_update(lineage.get::<KeyPhaseNumbers, Ikp>(), promotion, number)
-                    .map_err(|source| v1_error::<L, Ie>(ConnectionError::KeyUpdate { source }))?;
-                if promotion.send_updated {
-                    lineage.get_mut::<AeadUsage, Iu>().send_keys_updated();
-                }
-                if <EventsOf<T, L> as ConnectionEvents<InstantOf<T>>>::ENABLED
-                    && let Some(events) = lineage
-                        .get_mut::<ConnectionEventSink<EventsOf<T, L>>, Iev>()
-                        .active::<InstantOf<T>>()
-                {
-                    // the sending generation behind: the peer initiated it
-                    let (own, generation) = (<T::Side as CommonSide>::ROLE, promotion.generation);
-                    let trigger = if promotion.send_updated {
-                        EventInitiator::Remote
-                    } else {
-                        EventInitiator::Local
-                    };
-                    events.key_updated(at, KeyChange::updated(own.peer(), generation, trigger));
-                    if promotion.send_updated {
-                        events.key_updated(at, KeyChange::updated(own, generation, trigger));
-                    }
-                }
-                lineage
-                    .get_mut::<KeyPhaseNumbers, Ikp>()
-                    .promoted(promotion.generation, number);
-            }
-        }
-        Some((ReceiveGeneration::Current | ReceiveGeneration::Previous, ..)) | None => {}
-    }
-
-    let packet_facts = read_frames::<L, Ie, _>(
-        payload,
-        level,
-        <T::Side as CommonSide>::ROLE,
-        core::convert::identity,
-        |_, run| {
-            <L as FrameSetDispatch<T, L, Hd>>::dispatch(lineage, others, run, &facts)
-                .map_err(PartsError)
-        },
-    )?;
-
-    let ecn = arrival.ecn();
-    let max_ranges = *lineage.get::<MaxAckRanges, Im>();
-    // a space does not go while its packets are dispatched
-    let highest_numbered = if let Some(journals) = lineage
-        .get_mut::<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>()
-        .get_mut(space)
-    {
-        let (highest_numbered, run_below) =
-            record_received(journals, admission, at, ecn, max_ranges);
-        let mut pending_changed = false;
-        if let Some(obligation) = lineage.get_mut::<AckObligationsOf<T>, Ia>().get_mut(space) {
-            let due_before = obligation.due() == AckDue::Now;
-            owe_ack(obligation, number, at, ecn, &packet_facts, run_below);
-            // an ACK frame due now, or one that was and now acknowledges
-            // more
-            pending_changed = due_before || obligation.due() == AckDue::Now;
-        }
-        if pending_changed {
-            lineage.publish(Happened::<AckPendingChanged>::new());
-        }
-        highest_numbered
-    } else {
-        false
-    };
-    lineage
-        .get_mut::<IdleTimeout<InstantOf<T>>, It>()
-        .packet_processed(at);
-    if level == EncryptionLevel::Handshake
-        && <T::Side as CommonSide>::ROLE == Role::Server
-        && !matches!(
-            lineage.get::<InitialKeys<T::Crypto>, Ii>(),
-            InitialKeys::Discarded
-        )
-    {
-        let discarded = lineage.get_mut::<InitialKeys<T::Crypto>, Ii>().discard();
-        if let Some(discarded) = discarded {
-            lineage.publish(discarded);
-        }
-        if <EventsOf<T, L> as ConnectionEvents<InstantOf<T>>>::ENABLED
-            && let Some(events) = lineage
-                .get_mut::<ConnectionEventSink<EventsOf<T, L>>, Iev>()
-                .active::<InstantOf<T>>()
-        {
-            for sender in [Role::Client, Role::Server] {
-                let level = EncryptionLevel::Initial;
-                events.key_discarded(at, KeyChange::new(level, sender));
-            }
-        }
-    }
-    Ok(PacketOutcome::Processed {
-        highest_numbered,
-        non_probing: packet_facts.is_non_probing(),
-    })
-}
-
 fn received_protection(
     level: EncryptionLevel,
     one_rtt: Option<(ReceiveGeneration, u64, Option<PacketNumber>)>,
@@ -900,26 +369,6 @@ fn received_protection(
         // generations, which `one_rtt` holds
         (None, EncryptionLevel::OneRtt) => unreachable!("1-RTT keys open with a generation"),
     }
-}
-
-/// Give the connection's events the packet of `level` arrived at `at`,
-/// `opened` in `bytes`, as received; the first of the Handshake level
-/// starts the handshake.
-fn packet_received<T, L, Iev>(
-    lineage: &mut LineageOf<'_, T, L, LogicalPath>,
-    at: InstantOf<T>,
-    level: EncryptionLevel,
-    opened: &Opened,
-    bytes: &[u8],
-) where
-    T: Choices,
-    L: LineagePartList<T>,
-    for<'x> <L as LineageLists<'x, T>>::LogicalPath:
-        GetAt<ConnectionEventSink<EventsOf<T, L>>, Iev>,
-    EventsOf<T, L>: PacketEvents<InstantOf<T>, L>,
-{
-    let mut sink = lineage.get_mut::<ConnectionEventSink<EventsOf<T, L>>, Iev>();
-    report_received::<_, L, _>(&mut sink, at, level, opened, bytes);
 }
 
 fn report_received<E, P, I>(
@@ -1030,33 +479,6 @@ pub(super) fn owe_ack<I: Copy, X: AckObligation<I>>(
     );
 }
 
-/// The role of the link path of this logical path that the packet arrived
-/// on; `None` when it has none.
-fn arrival_role<T, L, B, Ir>(
-    others: &mut OtherNodes<'_, T, L, B>,
-    arrival: &ArrivalFacts<T::Link>,
-) -> Option<LinkPathRole<InstantOf<T>>>
-where
-    T: Choices,
-    L: LineagePartList<T>,
-    B: CallBundle,
-    for<'s> NodeData<T, L, layer::LinkPath>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::LinkPath> as FlatMut<'s>>::Out:
-        GetAt<LinkPathRole<InstantOf<T>>, Ir>,
-{
-    let NodeKey::LogicalPath(path) = others.here().clone() else {
-        unreachable!("a logical path's lend carries its key")
-    };
-    let key = NodeKey::LinkPath(path, arrival.link().id().clone());
-    let mut found = None;
-    others.each_link_path_read::<LinkPathRole<InstantOf<T>>, Ir>(|each, role| {
-        if *each == key {
-            found = Some(*role);
-        }
-    });
-    found
-}
-
 /// The Destination Connection ID of `packet`; one longer than version 1
 /// allows is none of this side's connection IDs, and stands for none of
 /// them, as the empty one.
@@ -1138,34 +560,6 @@ pub(super) enum ReceiveKeys<'k, B: CryptoBackend, I> {
     OneRtt(&'k OneRttReceiveKeys<B, I>),
 }
 
-/// The receive keys of `level`.
-///
-/// A server's 1-RTT level that has only its sending half has not come for
-/// receiving: a 1-RTT packet is not read before the handshake completes
-/// (RFC 9001 §5.7). The 0-RTT keys are the side's
-/// ([`Side::zero_rtt_receive_keys`]): a server's are not decided before
-/// its ServerHello is written, a client never has any.
-pub(super) fn receive_keys<'k, T, L, Ii, Ih, Io, Iz>(
-    lineage: &'k LineageOf<'_, T, L, LogicalPath>,
-    level: EncryptionLevel,
-) -> LevelReceiveKeys<ReceiveKeys<'k, T::Crypto, InstantOf<T>>>
-where
-    T: Choices,
-    L: LineagePartList<T>,
-    for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<InitialKeys<T::Crypto>, Ii>
-        + GetAt<HandshakeKeys<T::Crypto>, Ih>
-        + GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, Io>
-        + GetAt<OwnZeroRttKeysOf<T>, Iz>,
-{
-    select_receive_keys::<T>(
-        level,
-        || lineage.get::<InitialKeys<T::Crypto>, Ii>(),
-        || lineage.get::<HandshakeKeys<T::Crypto>, Ih>(),
-        || lineage.get::<OneRttKeys<T::Crypto, InstantOf<T>>, Io>(),
-        || lineage.get::<OwnZeroRttKeysOf<T>, Iz>(),
-    )
-}
-
 pub(super) fn select_receive_keys<'k, T: Choices>(
     level: EncryptionLevel,
     initial: impl FnOnce() -> &'k InitialKeys<T::Crypto>,
@@ -1196,19 +590,6 @@ pub(super) fn select_receive_keys<'k, T: Choices>(
             LevelReceiveKeys::Gone => LevelReceiveKeys::Gone,
         },
     }
-}
-
-/// The receive keys of 1-RTT; as [`receive_keys`] says, a server's level
-/// with only its sending half has not come for receiving.
-pub(super) fn one_rtt_receive_keys<'k, T, L, Io>(
-    lineage: &'k LineageOf<'_, T, L, LogicalPath>,
-) -> LevelReceiveKeys<&'k OneRttReceiveKeys<T::Crypto, InstantOf<T>>>
-where
-    T: Choices,
-    L: LineagePartList<T>,
-    for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<OneRttKeys<T::Crypto, InstantOf<T>>, Io>,
-{
-    select_one_rtt_receive_keys(lineage.get::<OneRttKeys<T::Crypto, InstantOf<T>>, Io>())
 }
 
 pub(super) fn select_one_rtt_receive_keys<B: CryptoBackend, I: Copy>(
@@ -1383,32 +764,6 @@ pub(super) fn reserved_bits_set(level: EncryptionLevel, first_byte: u8) -> bool 
         EncryptionLevel::Initial | EncryptionLevel::ZeroRtt | EncryptionLevel::Handshake => 0x0c,
     };
     first_byte & reserved != 0
-}
-
-/// Read the frames of `payload`, received on a closing link path, and
-/// dispatch the first CONNECTION_CLOSE frame the packet may carry, if any;
-/// the other frames, and a failure of reading, are passed over.
-fn find_close<'v, T, L, B, Ik, Hd>(
-    lineage: &mut LineageOf<'v, T, L, LogicalPath>,
-    others: &mut OtherNodes<'v, T, L, B>,
-    payload: Bytes,
-    facts: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, L>>,
-) -> Result<(), ConnectionErrorOf<L>>
-where
-    T: Choices,
-    L: LineagePartList<T> + FrameSetDispatch<T, L, Hd> + StreamResetsOf,
-    B: CallBundle,
-    <L as FrameSet>::Kind: Alternative<FrameType, Ik>,
-{
-    read_close_frame::<L, Ik, _>(
-        payload,
-        facts.level(),
-        <T::Side as CommonSide>::ROLE,
-        |run| {
-            <L as FrameSetDispatch<T, L, Hd>>::dispatch(lineage, others, run, facts)
-                .map_err(PartsError)
-        },
-    )
 }
 
 fn read_close_frame<L, Ik, E>(

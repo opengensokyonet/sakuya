@@ -10,7 +10,6 @@ description = "The reliable stream reset extension of QUIC (RESET_STREAM_AT) as 
 bytes.workspace = true
 nitori_driver.workspace = true
 nitori_io.workspace = true
-kasen_handshake.workspace = true
 sakuya_connection.workspace = true
 sakuya_stream_sets = { workspace = true, features = ["reset_stream_at"] }
 sakuya_stream_v1.workspace = true
@@ -22,6 +21,7 @@ sakuya_wire_reset_stream_at.workspace = true
 snafu.workspace = true
 
 [dev-dependencies]
+kasen_handshake.workspace = true
 futures-util.workspace = true
 nitori_call.workspace = true
 nitori_crypto.workspace = true

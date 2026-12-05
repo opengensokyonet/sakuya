@@ -24,52 +24,17 @@
 use core::{ops::Range, time::Duration};
 
 use bytes::Bytes;
-use nitori_hetero::list::list_pat;
 use sakuya_packet_protection_v1::{
     backend::CryptoBackend,
     initial::{INITIAL_AEAD, InitialSecrets},
     retry::{VerifyRetryIntegrityError, verify_retry_integrity_tag},
 };
-use sakuya_recovery_v1::{
-    factory::RecoveryFactory,
-    loss_detection::LossDetectionState,
-    packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaces},
-    send_journals::{SendJournals as _, SentPacketState},
-};
+
 use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::header::{LongPacket, TypeFields};
 use snafu::Snafu;
 
-use super::{
-    Choices,
-    component_events::{CongestionChanged, RttSampled},
-    ecn::LinkPathEcnState,
-    feedback::LineageFeedback,
-    keys::{DirectionKeys, LevelKeys},
-    link::LinkClone,
-    pto::ProbeTimeout,
-    recovery::{CongestionPartOf, LinkPathCongestionState, PmtuOf, RecoveryFactoryOf, RttOf},
-    send::SendTypes,
-    send_planning::{ComponentPublishing, HostSendStrategyTypes},
-    spaces::SendJournalsOf,
-    streams::send::StreamIntent,
-};
-use crate::v1::SendParametersOf;
-use crate::v1::StreamSetFamilyOf;
-use crate::{
-    call::CallBundle,
-    clock::{InstantOf, LinkIdOf},
-    component::LineageOf,
-    component_event::Happened,
-    error::ConnectionErrorsOf,
-    feedback::FeedbackSummariesOf,
-    frame_source::{EstablishedSourceComponentsOf, EstablishedSourceComponentsOfParts},
-    layer::{self, LogicalPath, NodeKey},
-    others::OtherNodes,
-    share::{FlatMut, LineageLists, LineagePartList, NodeData},
-    take::{GetAt, TakeEach},
-};
-use nitori_hetero::list::List;
+use super::keys::{DirectionKeys, LevelKeys};
 
 /// A valid Retry, as the client's [`ClientRetryPolicy`] sees it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -250,148 +215,6 @@ pub fn retry_initial_keys<B: CryptoBackend>(backend: &B, source: &ConnectionId) 
         send: DirectionKeys::derive(backend, INITIAL_AEAD, &secrets.client),
         receive: DirectionKeys::derive(backend, INITIAL_AEAD, &secrets.server),
     }
-}
-
-/// What starting over the recovery state takes from a link path's
-/// recovery layer, with the loss detection states of the controller's `S`
-/// and `Ls`.
-pub(super) type RestartRecoveryTakes<T, L, S, Ls> = List![
-    RttOf<T, L>,
-    CongestionPartOf<T, L>,
-    PmtuOf<T, L>,
-    LinkPathCongestionState<InstantOf<T>>,
-    PacketNumberSpaces<LossDetectionState<InstantOf<T>, S, Ls>>,
-    ProbeTimeout<InstantOf<T>>,
-    LinkPathEcnState<InstantOf<T>>
-];
-
-/// Start the recovery state of the link path over `link` over at `now`,
-/// as a client does once it goes on after a Retry (RFC 9002 §6.3), in the
-/// lend of its logical path, `lineage` and `others`.
-///
-/// What the link path sent and has not seen settled leaves the send
-/// journals, in every space, and the summaries of its frames go back to
-/// their frame sources as lost, as when a link path ends: the ClientHello
-/// is sent again. Its recovery layer is then as if built anew: the recovery
-/// factory makes the RTT estimate, the stored part of congestion control
-/// and the probing policy again, with the interval from the earliest of
-/// those packets to `now` as the initial RTT (RFC 9002 §6.3, MAY), and
-/// nothing is in flight, no loss is pending, the probe timeout has no
-/// backoff and ECN is unvalidated. Packet numbers go on (RFC 9000 §17.2.5.3).
-///
-/// `go_on` decides in between, given the lineage and that interval, `None`
-/// when nothing was left to measure it from: the recovery layer is made
-/// anew only when it says so, and what `restart_recovery` returns. A
-/// client that gives up ends the connection, so what was taken from the
-/// journals is not missed.
-///
-/// The positions: `Ij` of the send journals, `If` of the recovery factory,
-/// `Il` of the link's clone in an entry, `Ik` of what this takes from a
-/// recovery layer, `Hf` of the frame sources fed back and `Is` of the
-/// frame sources in an established layer.
-pub(super) fn restart_recovery<'v, T, L, B, S, Ls, Ij, If, Il, Ik, Hf, Is>(
-    lineage: &mut LineageOf<'v, T, L, LogicalPath>,
-    others: &mut OtherNodes<'v, T, L, B>,
-    link: &LinkIdOf<T>,
-    now: InstantOf<T>,
-    go_on: impl FnOnce(&mut LineageOf<'v, T, L, LogicalPath>, Option<Duration>) -> bool,
-) -> bool
-where
-    T: Choices,
-    L: LineagePartList<T>
-        + FeedbackSummariesOf
-        + ConnectionErrorsOf
-        + EstablishedSourceComponentsOf<T, L>,
-    B: CallBundle,
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
-    S: 'static,
-    Ls: 'static,
-    RecoveryFactoryOf<T, L>: RecoveryFactory<T::Link>,
-    for<'x> <L as LineageLists<'x, T>>::LogicalPath: GetAt<SendJournalsOf<T, L>, Ij>
-        + GetAt<RecoveryFactoryOf<T, L>, If>
-        + LineageFeedback<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>,
-    for<'s> NodeData<T, L, layer::LinkEntry>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::LinkEntry> as FlatMut<'s>>::Out:
-        TakeEach<'s, List![LinkClone<T::Link>], Il>,
-    for<'x> NodeData<T, L, layer::Recovery>: FlatMut<'x>,
-    for<'x> <NodeData<T, L, layer::Recovery> as FlatMut<'x>>::Out:
-        TakeEach<'x, RestartRecoveryTakes<T, L, S, Ls>, Ik>,
-    for<'s> NodeData<T, L, layer::Established>: FlatMut<'s>,
-    for<'s> <NodeData<T, L, layer::Established> as FlatMut<'s>>::Out:
-        TakeEach<'s, EstablishedSourceComponentsOfParts<T, L>, Is>,
-{
-    let NodeKey::LogicalPath(path) = others.here().clone() else {
-        unreachable!("a logical path's lend carries its key")
-    };
-    let identifier = L::link_path_identifier(&path, link);
-    let mut earliest: Option<InstantOf<T>> = None;
-    let mut established =
-        others.borrow_established_optional::<EstablishedSourceComponentsOfParts<T, L>, Is>();
-    for space in PacketNumberSpaceKind::ALL {
-        let mut all_journals = lineage.get_mut::<SendJournalsOf<T, L>, Ij>();
-        let Some(journals) = all_journals.get_mut(space) else {
-            continue;
-        };
-        let unsettled: Vec<_> = journals.take_link_path(&identifier).collect();
-        for record in &unsettled {
-            if let SentPacketState::Sent(at) = record.state {
-                earliest = Some(earliest.map_or(at, |e| e.min(at)));
-            }
-        }
-        LineageFeedback::<T, L, EstablishedSourceComponentsOfParts<T, L>, Hf>::lost_each(
-            lineage,
-            &mut established,
-            now,
-            space,
-            unsettled
-                .iter()
-                .filter(|record| !record.content_handed_back)
-                .flat_map(|record| &record.summaries),
-        );
-    }
-    drop(established);
-    let initial_rtt = earliest.map(|at| now - at).filter(|rtt| !rtt.is_zero());
-    if !go_on(lineage, initial_rtt) {
-        return false;
-    }
-    let Some(list_pat![clone]) = others.link_entry::<List![LinkClone<T::Link>], Il>(link) else {
-        return true;
-    };
-    let clone = clone.0.clone();
-    let mut factory = lineage.get_mut::<RecoveryFactoryOf<T, L>, If>();
-    let restarted = others.with_recovery_at::<RestartRecoveryTakes<T, L, S, Ls>, Ik, _>(
-        &path,
-        link,
-        |list_pat![
-            mut rtt,
-            mut part,
-            mut pmtu,
-            mut state,
-            mut detections,
-            mut pto,
-            mut ecn
-        ],
-         _| {
-            let (new_rtt, new_part, new_pmtu) = factory.create(&clone, initial_rtt);
-            *rtt = new_rtt;
-            *part = new_part;
-            *pmtu = new_pmtu;
-            *state = LinkPathCongestionState::new();
-            for (_, detection) in detections.iter_mut() {
-                *detection = LossDetectionState::new();
-            }
-            *pto = ProbeTimeout::new();
-            *ecn = LinkPathEcnState::new();
-        },
-    );
-    if restarted.is_some() {
-        // congestion control and the RTT estimate start anew
-        let recovery = NodeKey::Recovery(path, link.clone());
-        others.publish_at(&recovery, Happened::<CongestionChanged>::new());
-        others.publish_at(&recovery, Happened::<RttSampled>::new());
-    }
-    true
 }
 
 #[cfg(test)]

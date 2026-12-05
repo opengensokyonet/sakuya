@@ -14,6 +14,8 @@ use sakuya_connection::{
 };
 use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
 
+use crate::DatagramSide;
+
 /// The side of the queues' tests: it reads the bytes, which come in 1-RTT
 /// packets.
 #[derive(Debug)]

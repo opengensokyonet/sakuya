@@ -5,17 +5,13 @@ use core::time::Duration;
 
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
-use nitori_hetero::list::list;
 use sakuya_packet_protection_ring::RingBackend;
 use sakuya_wire_v1::header::KeyPhase;
 
 use super::*;
-use crate::{
-    take::TakenPositions,
-    v1::{
-        keys::OneRttSendKeys,
-        receive::{ReceiveGeneration, open_one_rtt},
-    },
+use crate::v1::{
+    keys::OneRttSendKeys,
+    receive::{ReceiveGeneration, open_one_rtt},
 };
 
 const AEAD: AeadAlgorithm = AeadAlgorithm::Aes128Gcm;
@@ -41,8 +37,7 @@ fn ms(millis: u64) -> Duration {
     Duration::from_millis(millis)
 }
 
-/// What the lineage of a sending call holds of the key update, as its
-/// components.
+/// The key state held by the connection and its logical path.
 struct Sending {
     keys: OneRttKeys<RingBackend, Duration>,
     usage: AeadUsage,
@@ -64,37 +59,27 @@ impl Sending {
         }
     }
 
-    /// Prepare the packet `number` at `now`; what came of it, whether the
-    /// probe timeout was asked for, and the positions taken mutably: 0 for
-    /// the keys, 1 for the usage, 3 for the numbers.
+    /// Prepare packet `number` at `now`, recording whether the probe
+    /// timeout was asked for.
     fn prepare(
         &mut self,
         number: u64,
         now: Duration,
-    ) -> (Result<Option<u64>, AeadLimitReachedError>, bool, Vec<usize>) {
-        let mut taken = TakenPositions::default();
+    ) -> (Result<Option<u64>, AeadLimitReachedError>, bool) {
         let mut asked = false;
-        let result = {
-            let mut lineage = Lineage::new(
-                list![
-                    &mut self.keys,
-                    &mut self.usage,
-                    &mut self.confirmation,
-                    &mut self.numbers
-                ],
-                &taken,
-            );
-            prepare_one_rtt_packets::<RingBackend, _, _, _, _, _, _, _>(
-                &mut lineage,
-                pn(number),
-                now,
-                || {
-                    asked = true;
-                    PTO
-                },
-            )
-        };
-        (result, asked, taken.drain().collect())
+        let result = prepare_send_generation(
+            &mut self.keys,
+            &mut self.usage,
+            self.confirmation,
+            &mut self.numbers,
+            pn(number),
+            now,
+            || {
+                asked = true;
+                PTO
+            },
+        );
+        (result, asked)
     }
 
     /// An ACK frame up to `largest` arrived at `at` in a packet opened with
@@ -105,9 +90,12 @@ impl Sending {
         largest: u64,
         at: Duration,
     ) -> Result<(), AckWithOldKeysError> {
-        let taken = TakenPositions::default();
-        let mut lineage = Lineage::new(list![&mut self.keys, &mut self.numbers], &taken);
-        ack_received::<RingBackend, _, _, _, _>(&mut lineage, opened_with, pn(largest), at)
+        if ack_confirms_send(&self.keys, &self.numbers, opened_with, pn(largest))?
+            && let OneRttKeys::Live(keys) = &mut self.keys
+        {
+            keys.send_confirmed(at);
+        }
+        Ok(())
     }
 
     fn send(&self) -> &OneRttSendKeys<RingBackend> {
@@ -153,16 +141,14 @@ fn sealed(keys: &OneRttSendKeys<RingBackend>, number: u64) -> Vec<u8> {
 #[test]
 fn below_three_quarters_of_the_limit_nothing_is_initiated() {
     let mut sending = Sending::new(AEAD, DUE - 1, HandshakeConfirmation::Confirmed);
-    let (result, asked, taken) = sending.prepare(5, ms(10));
+    let (result, asked) = sending.prepare(5, ms(10));
     assert!(matches!(result, Ok(None)));
     assert!(!asked);
-    // the first packet of the generation is noted, and nothing else taken
-    assert_eq!(taken, [3]);
     assert_eq!(sending.send_generation(), 0);
     assert_eq!(sending.numbers.lowest_sent(0), Some(pn(5)));
-    // the packets that follow take nothing
-    let (_, _, taken) = sending.prepare(6, ms(11));
-    assert!(taken.is_empty());
+    let (result, asked) = sending.prepare(6, ms(11));
+    assert!(matches!(result, Ok(None)));
+    assert!(!asked);
     assert_eq!(sending.numbers.lowest_sent(0), Some(pn(5)));
 }
 
@@ -173,12 +159,11 @@ fn at_three_quarters_the_first_update_is_initiated_and_the_peer_opens_it() {
     sending.prepare(3, ms(10)).0.unwrap();
     let before = sealed(sending.send(), 3);
     sending.usage.sealed();
-    let (result, asked, taken) = sending.prepare(4, ms(11));
+    let (result, asked) = sending.prepare(4, ms(11));
     // the generation it made
     assert!(matches!(result, Ok(Some(1))));
     // the first generation waits for no acknowledgment
     assert!(!asked);
-    assert_eq!(taken, [0, 1, 3]);
     assert_eq!(sending.send_generation(), 1);
     assert_eq!(sending.send().key_phase(), KeyPhase::One);
     assert_eq!(sending.usage.sealed_with_current(), 0);
@@ -217,7 +202,7 @@ fn chacha20_poly1305_never_initiates() {
         LIMIT * 4,
         HandshakeConfirmation::Confirmed,
     );
-    let (result, asked, _) = sending.prepare(0, ms(10));
+    let (result, asked) = sending.prepare(0, ms(10));
     assert!(result.is_ok());
     assert!(!asked);
     assert_eq!(sending.send_generation(), 0);
@@ -226,18 +211,16 @@ fn chacha20_poly1305_never_initiates() {
 #[test]
 fn no_update_before_the_handshake_is_confirmed() {
     let mut sending = Sending::new(AEAD, DUE, HandshakeConfirmation::NotConfirmed);
-    let (result, _, taken) = sending.prepare(0, ms(10));
+    let (result, _) = sending.prepare(0, ms(10));
     assert!(result.is_ok());
-    assert_eq!(taken, [3]);
     assert_eq!(sending.send_generation(), 0);
     // one below the limit the keys may seal only the closing packet
     sending.usage = AeadUsage::having_sealed(LIMIT - 1);
-    let (result, _, taken) = sending.prepare(1, ms(11));
+    let (result, _) = sending.prepare(1, ms(11));
     assert!(matches!(
         result,
         Err(AeadLimitReachedError::ConfidentialityLimitReached)
     ));
-    assert!(taken.is_empty());
     assert_eq!(sending.send_generation(), 0);
     // a server whose keys only send has no confirmed handshake either
     let mut keys = OneRttKeys::<_, Duration>::NotYet;
@@ -257,7 +240,7 @@ fn a_second_update_waits_for_an_acknowledgment_then_three_probe_timeouts() {
     assert_eq!(sending.send_generation(), 1);
     sending.usage = AeadUsage::having_sealed(DUE);
     // nothing of generation 1 is acknowledged yet
-    let (result, asked, _) = sending.prepare(11, ms(20));
+    let (result, asked) = sending.prepare(11, ms(20));
     assert!(result.is_ok());
     assert!(!asked);
     assert_eq!(sending.send_generation(), 1);
@@ -272,13 +255,12 @@ fn a_second_update_waits_for_an_acknowledgment_then_three_probe_timeouts() {
     sending.ack(1, 11, ms(45)).unwrap();
     assert_eq!(sending.confirmed_at(), Some(ms(40)));
     // three probe timeouts from the acknowledgment
-    let (result, asked, _) = sending.prepare(12, ms(339));
+    let (result, asked) = sending.prepare(12, ms(339));
     assert!(result.is_ok());
     assert!(asked);
     assert_eq!(sending.send_generation(), 1);
-    let (result, _, taken) = sending.prepare(13, ms(340));
+    let (result, _) = sending.prepare(13, ms(340));
     assert!(result.is_ok());
-    assert_eq!(taken, [0, 1, 3]);
     assert_eq!(sending.send_generation(), 2);
     assert_eq!(sending.numbers.lowest_sent(2), Some(pn(13)));
     assert_eq!(sending.confirmed_at(), None);
@@ -292,18 +274,17 @@ fn with_only_the_closing_packet_left_an_unacknowledged_update_closes_and_an_ackn
     sending.usage = AeadUsage::having_sealed(LIMIT - 2);
     assert!(sending.prepare(11, ms(20)).0.is_ok());
     sending.usage.sealed();
-    let (result, _, taken) = sending.prepare(12, ms(21));
+    let (result, _) = sending.prepare(12, ms(21));
     assert!(matches!(
         result,
         Err(AeadLimitReachedError::ConfidentialityLimitReached)
     ));
-    assert!(taken.is_empty());
     assert_eq!(sending.send_generation(), 1);
     // acknowledged: the closing packet's reserve does not wait the three probe timeouts
     drop(sending.keys.promote_next().unwrap());
     sending.ack(1, 10, ms(30)).unwrap();
     assert_eq!(sending.confirmed_at(), Some(ms(30)));
-    let (result, asked, _) = sending.prepare(12, ms(31));
+    let (result, asked) = sending.prepare(12, ms(31));
     assert!(result.is_ok());
     assert!(!asked);
     assert_eq!(sending.send_generation(), 2);

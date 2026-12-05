@@ -8,7 +8,7 @@
 //! the items a packet of each kind may carry, and the frame sources that
 //! write them.
 
-use crate::v1::state_choices::{StateChoices, StateSide};
+use crate::v1::state_choices::StateChoices;
 use core::{marker::PhantomData, time::Duration};
 use sakuya_wire_v1::frame::write::{AckOnlyClass, FlightClass, InFlightClass};
 
@@ -18,8 +18,8 @@ use nitori_hetero::{
     sum::{Sum, Sum4, Sum6, Sum7},
 };
 use sakuya_recovery_v1::{
-    ack_obligation::{AckDue, AckObligation},
-    packet_number_space::{PacketNumberSpaceKind, PacketNumberSpaces},
+    ack_obligation::AckDue,
+    packet_number_space::PacketNumberSpaceKind,
     pto::{ProbeCount, SecondProbe},
     receive_journals::ReceiveJournals,
 };
@@ -35,50 +35,36 @@ use sakuya_wire_v1::frame::{
 use sakuya_wire_v1::packet_number::PacketNumber;
 
 use super::{
-    AckObligationsOf, Choices, CloseCauseOf, Part, Side,
-    close_packet::ClosePacket,
-    component_events::{
-        AckPendingChanged, CryptoOutputChanged, DestinationConnectionIdsChanged,
-        HandshakeDonePendingChanged, LocalConnectionIdsChanged, NewTokenPendingChanged,
-        ProbePingsChanged,
-    },
-    connection_ids::ConnectionIdsOf,
+    CloseCauseOf, Part,
+    component_events::ProbePingsChanged,
     crypto::send::{CryptoSendBuffer, CryptoSender},
     feedback::{AckSummary, CryptoSummary, HandshakeDoneSummary, ProbePingSummary},
-    key_phase::KeyPhaseNumbers,
     new_token::{NewTokenIntent, NewTokenSummary},
-    path_response::{PathResponseFrames, PathResponseIntent, PendingPathResponse},
-    path_validation::{PathChallengeFrames, PathChallengeIntent, PathValidationOf},
-    pmtu_probe::{PendingPmtuProbe, PmtuProbeFrames, PmtuProbeIntent},
+    path_response::{PathResponseFrames, PathResponseIntent},
+    path_validation::{PathChallengeFrames, PathChallengeIntent},
+    pmtu_probe::{PmtuProbeFrames, PmtuProbeIntent},
     streams::send::{
         DataBlockedFrames, MaxDataFrames, MaxStreamDataFrames, MaxStreamsFrames, ResetStreamFrames,
         StopSendingFrames, StreamDataBlockedFrames, StreamFrames, StreamIntent, StreamIntentKey,
         StreamsBlockedFrames,
     },
 };
-use crate::v1::{
-    AckObligationOf, CryptoSendBufferOf, DestinationConnectionIdsOf, LocalConnectionIdsOf,
-};
 use crate::{
-    clock::InstantOf,
-    component::{ArgsOf, Build, ParentsOf, PassiveDataComponent},
     component_event::Happened,
     connection_id::local::{NewConnectionIdIntent, NewConnectionIdSummary},
     error::ConnectionErrorsOf,
     feedback::InjectSummary,
     frame_source::{
-        DriverContentPart, FindFrameSource, FrameSource, FrameSourceItemsOf, FrameSourceKind,
-        FrameSourcePart, HandshakePacket, IgnoredFeedback, InitialPacket, OneRttPacket,
-        OneRttProbePacket, PacketKind, PartsFrameSources, SettlingProbePacket, ZeroRttPacket,
+        FrameSource, FrameSourceItemsOf, FrameSourceKind, FrameSourcePart, HandshakePacket,
+        IgnoredFeedback, InitialPacket, OneRttPacket, OneRttProbePacket, PacketKind,
+        PartsFrameSources, SettlingProbePacket, ZeroRttPacket,
     },
-    layer,
     send_strategy::{
-        DriverContent, FrameSourceSet, MinimumLengths, PlannedPacketKind, SendIntent,
-        SendIntentPart, SendIntentsOf, SendStrategyTypes,
+        FrameSourceSet, MinimumLengths, PlannedPacketKind, SendIntent, SendIntentPart,
+        SendIntentsOf, SendStrategyTypes,
         ranked::{RankedIntent, SendPriority, SendRank},
     },
-    share::{LineagePartList, LinkPathIdentifierOf, LogicalPathKeys},
-    take::{ComponentMut, GetAt, Lineage},
+    share::{LinkPathIdentifierOf, LogicalPathKeys},
     write::{OpenPacket, PacketPosition, PacketWriting, PaddingFrames, SummaryOf, Supplied},
 };
 
@@ -911,22 +897,6 @@ impl FrameSource for PendingProbePings {
     fn unfulfilled(&mut self, _: PacketNumberSpaceKind, _: Unfulfilled) {}
 }
 
-/// A link path starts with no probe.
-impl<T: StateChoices, L> Build<T, L, layer::LinkPath, ()> for PendingProbePings
-where
-    L: LineagePartList<T>,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::LinkPath>,
-        _: &mut ArgsOf<T, L, layer::LinkPath>,
-    ) -> Self {
-        Self::default()
-    }
-}
-/// It has no deadline and subscribes to nothing; the probe timeout of the link
-/// path's recovery layer sets it, and the sending call writes it.
-impl PassiveDataComponent for PendingProbePings {}
-
 // ---- where the frame sources are ----
 
 /// The ACK frames of a logical path's packet number spaces, as a kind of
@@ -937,32 +907,6 @@ pub enum AckFrames {}
 impl FrameSourceKind for AckFrames {
     type Item<'a> = PacketNumberSpaceKind;
     type Summary<I> = AckSummary<I>;
-}
-
-/// The ACK frames are made from the receive journals, ACK obligations and
-/// key phase numbers of the logical path in the lineage. Found to write an
-/// ACK frame or to hear of one acknowledged or lost, which changes the ACK
-/// frames to send.
-impl<T, L, V, Ij, Ia, Ikp> FindFrameSource<T, L, V, (Ij, Ia, Ikp)> for AckFrames
-where
-    T: StateChoices,
-    V: GetAt<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>
-        + GetAt<AckObligationsOf<T>, Ia>
-        + GetAt<KeyPhaseNumbers, Ikp>,
-{
-    type Source<'l, 'r>
-        = AckFrameSource<
-        LineageAckFrameState<'l, 'r, V, InstantOf<T>, AckObligationOf<T>, (Ij, Ia, Ikp)>,
-        InstantOf<T>,
-    >
-    where
-        V: 'l,
-        'r: 'l;
-
-    fn find<'l, 'r>(lineage: &'l mut Lineage<'r, V>, now: InstantOf<T>) -> Self::Source<'l, 'r> {
-        lineage.publish(Happened::<AckPendingChanged>::new());
-        AckFrameSource::new(LineageAckFrameState::new(lineage), now)
-    }
 }
 
 /// The PING of a probe timeout, as a kind of frame source.
@@ -977,24 +921,6 @@ impl FrameSourceKind for ProbePingFrames {
     type Feedback = IgnoredFeedback<Self>;
 }
 
-/// The PINGs are written by the link path's [`PendingProbePings`] in the
-/// lineage; found to write one, which changes the PINGs to send.
-impl<T: StateChoices, L, V, Ip> FindFrameSource<T, L, V, Ip> for ProbePingFrames
-where
-    V: GetAt<PendingProbePings, Ip>,
-{
-    type Source<'l, 'r>
-        = &'l mut PendingProbePings
-    where
-        V: 'l,
-        'r: 'l;
-
-    fn find<'l, 'r>(lineage: &'l mut Lineage<'r, V>, _: InstantOf<T>) -> Self::Source<'l, 'r> {
-        lineage.publish(Happened::<ProbePingsChanged>::new());
-        ComponentMut::into_mut(lineage.get_mut::<PendingProbePings, Ip>())
-    }
-}
-
 /// The RETIRE_CONNECTION_ID frames of the destination connection ID
 /// strategy, as a kind of frame source: the strategy writes them.
 #[derive(Debug)]
@@ -1003,26 +929,6 @@ pub enum RetireConnectionIdFrames {}
 impl FrameSourceKind for RetireConnectionIdFrames {
     type Item<'a> = u64;
     type Summary<I> = RetireConnectionIdSummary;
-}
-
-/// The RETIRE_CONNECTION_ID frames are written by the destination
-/// connection ID strategy of the logical path in the lineage. Whenever it
-/// is found, its connection IDs may change.
-impl<T, L, V, Ic> FindFrameSource<T, L, V, Ic> for RetireConnectionIdFrames
-where
-    T: StateChoices,
-    V: GetAt<ConnectionIdsOf<T>, Ic>,
-{
-    type Source<'l, 'r>
-        = &'l mut DestinationConnectionIdsOf<T>
-    where
-        V: 'l,
-        'r: 'l;
-
-    fn find<'l, 'r>(lineage: &'l mut Lineage<'r, V>, _: InstantOf<T>) -> Self::Source<'l, 'r> {
-        lineage.publish(Happened::<DestinationConnectionIdsChanged>::new());
-        ComponentMut::into_mut(lineage.get_mut::<ConnectionIdsOf<T>, Ic>()).destination_mut()
-    }
 }
 
 /// The NEW_CONNECTION_ID frames of the local connection ID strategy, as a
@@ -1035,26 +941,6 @@ impl FrameSourceKind for NewConnectionIdFrames {
     type Summary<I> = NewConnectionIdSummary;
 }
 
-/// The NEW_CONNECTION_ID frames are written by the local connection ID
-/// strategy of the logical path in the lineage. Whenever it is found, its
-/// connection IDs may change.
-impl<T, L, V, Ic> FindFrameSource<T, L, V, Ic> for NewConnectionIdFrames
-where
-    T: StateChoices,
-    V: GetAt<ConnectionIdsOf<T>, Ic>,
-{
-    type Source<'l, 'r>
-        = &'l mut LocalConnectionIdsOf<T>
-    where
-        V: 'l,
-        'r: 'l;
-
-    fn find<'l, 'r>(lineage: &'l mut Lineage<'r, V>, _: InstantOf<T>) -> Self::Source<'l, 'r> {
-        lineage.publish(Happened::<LocalConnectionIdsChanged>::new());
-        ComponentMut::into_mut(lineage.get_mut::<ConnectionIdsOf<T>, Ic>()).local_strategy_mut()
-    }
-}
-
 /// The CRYPTO frames of the encryption levels, as a kind of frame source.
 #[derive(Debug)]
 pub enum CryptoFrames {}
@@ -1062,99 +948,6 @@ pub enum CryptoFrames {}
 impl FrameSourceKind for CryptoFrames {
     type Item<'a> = CryptoLevel;
     type Summary<I> = CryptoSummary;
-}
-
-/// The CRYPTO frames are written from the connection's CRYPTO output; found
-/// to write them or to hear of them acknowledged or lost, which changes
-/// what they have to send.
-impl<T, L, V, Is> FindFrameSource<T, L, V, Is> for CryptoFrames
-where
-    T: StateChoices,
-    V: GetAt<CryptoSender<CryptoSendBufferOf<T>>, Is>,
-{
-    type Source<'l, 'r>
-        = LineageCryptoFrameSource<'l, 'r, V, CryptoSendBufferOf<T>, Is>
-    where
-        V: 'l,
-        'r: 'l;
-
-    fn find<'l, 'r>(lineage: &'l mut Lineage<'r, V>, _: InstantOf<T>) -> Self::Source<'l, 'r> {
-        lineage.publish(Happened::<CryptoOutputChanged>::new());
-        LineageCryptoFrameSource::new(lineage)
-    }
-}
-
-/// The CRYPTO frames of the connection's output, in a lineage: they are
-/// written from its [`CryptoSender`], whose first unsent offset of each
-/// level is what the driver gathers as the level's intent, also once a
-/// frame of it is lost. `B` is the buffer of a level, `H` the position of
-/// the sender.
-pub struct LineageCryptoFrameSource<'l, 'r, V, B, H> {
-    lineage: &'l mut Lineage<'r, V>,
-    types: PhantomData<SourceTypes<B, H>>,
-}
-
-/// What [`LineageCryptoFrameSource`] takes its components by: the buffer
-/// of a level and the position.
-type SourceTypes<B, H> = fn() -> (B, H);
-
-impl<V, B, H> core::fmt::Debug for LineageCryptoFrameSource<'_, '_, V, B, H> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("LineageCryptoFrameSource")
-    }
-}
-
-impl<'l, 'r, V, B, H> LineageCryptoFrameSource<'l, 'r, V, B, H> {
-    pub(crate) fn new(lineage: &'l mut Lineage<'r, V>) -> Self {
-        Self {
-            lineage,
-            types: PhantomData,
-        }
-    }
-}
-
-impl<V, B, Is> FrameSource for LineageCryptoFrameSource<'_, '_, V, B, Is>
-where
-    B: CryptoSendBuffer,
-    V: GetAt<CryptoSender<B>, Is>,
-{
-    type Summary = CryptoSummary;
-    type Class = InFlightClass;
-    type Item<'b> = CryptoLevel;
-
-    fn supply<W, P, Idx>(
-        &mut self,
-        level: CryptoLevel,
-        packet: OpenPacket<W, InFlightClass, P>,
-    ) -> Supplied<W, InFlightClass, P>
-    where
-        W: PacketWriting,
-        SummaryOf<W>: InjectSummary<CryptoSummary, Idx>,
-        P: PacketPosition,
-    {
-        self.lineage
-            .get_mut::<CryptoSender<B>, Is>()
-            .supply::<W, P, Idx>(level, packet)
-    }
-
-    fn delivered(&mut self, _: PacketNumberSpaceKind, summary: CryptoSummary) {
-        self.lineage.get_mut::<CryptoSender<B>, Is>().acknowledged(
-            summary.level,
-            summary.offset,
-            summary.len,
-        );
-    }
-
-    fn lost(&mut self, _: PacketNumberSpaceKind, summary: &CryptoSummary) {
-        self.lineage.get_mut::<CryptoSender<B>, Is>().lost(
-            summary.level,
-            summary.offset,
-            summary.len,
-        );
-    }
-
-    /// A CRYPTO intent is the driver's content, which no strategy ends.
-    fn unfulfilled(&mut self, _: CryptoLevel, _: Unfulfilled) {}
 }
 
 impl<B: CryptoSendBuffer> FrameSource for CryptoSender<B> {
@@ -1196,27 +989,6 @@ impl FrameSourceKind for HandshakeDoneFrames {
     type Summary<I> = HandshakeDoneSummary;
 }
 
-/// The HANDSHAKE_DONE frame is written by the [`Own`](Side::Own) data of
-/// the side, in the connection node: a server's sends it, a client's writes
-/// nothing. Found to write it or to hear of it lost, which changes whether
-/// it is to be sent.
-impl<T, L, V, Io> FindFrameSource<T, L, V, Io> for HandshakeDoneFrames
-where
-    T: Choices,
-    V: GetAt<<T::Side as Side>::Own, Io>,
-{
-    type Source<'l, 'r>
-        = &'l mut <T::Side as Side>::Own
-    where
-        V: 'l,
-        'r: 'l;
-
-    fn find<'l, 'r>(lineage: &'l mut Lineage<'r, V>, _: InstantOf<T>) -> Self::Source<'l, 'r> {
-        lineage.publish(Happened::<HandshakeDonePendingChanged>::new());
-        ComponentMut::into_mut(lineage.get_mut::<<T::Side as Side>::Own, Io>())
-    }
-}
-
 /// A server's NEW_TOKEN frames, as a kind of frame source.
 #[derive(Debug)]
 pub enum NewTokenFrames {}
@@ -1226,165 +998,7 @@ impl FrameSourceKind for NewTokenFrames {
     type Summary<I> = NewTokenSummary;
 }
 
-/// The NEW_TOKEN frames are written by the [`NewTokens`](super::state_choices::StateSide::NewTokens)
-/// data of the side, in the connection node: a server's sends them, a
-/// client's writes nothing. Found to write them or to hear of them
-/// acknowledged or lost, which changes the tokens to send.
-impl<T, L, V, Int> FindFrameSource<T, L, V, Int> for NewTokenFrames
-where
-    T: StateChoices,
-    V: GetAt<<T::Side as StateSide>::NewTokens, Int>,
-{
-    type Source<'l, 'r>
-        = &'l mut <T::Side as StateSide>::NewTokens
-    where
-        V: 'l,
-        'r: 'l;
-
-    fn find<'l, 'r>(lineage: &'l mut Lineage<'r, V>, _: InstantOf<T>) -> Self::Source<'l, 'r> {
-        lineage.publish(Happened::<NewTokenPendingChanged>::new());
-        ComponentMut::into_mut(lineage.get_mut::<<T::Side as StateSide>::NewTokens, Int>())
-    }
-}
-
-/// The ACK frame state of a logical path, in a lineage. An ACK frame of
-/// the Application Data space is written in a 1-RTT packet, and the key
-/// phase numbers learn of it (RFC 9001 §6.2). `I` is the type of instants,
-/// `O` the ACK obligation of a space, `H` the positions of the components.
-pub struct LineageAckFrameState<'l, 'r, V, I, O, H> {
-    lineage: &'l mut Lineage<'r, V>,
-    types: PhantomData<StateTypes<I, O, H>>,
-}
-
-/// What [`LineageAckFrameState`] takes its components by: the instants,
-/// the ACK obligations and the positions.
-type StateTypes<I, O, H> = fn() -> (I, O, H);
-
-impl<V, I, O, H> core::fmt::Debug for LineageAckFrameState<'_, '_, V, I, O, H> {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str("LineageAckFrameState")
-    }
-}
-
-impl<'l, 'r, V, I, O, H> LineageAckFrameState<'l, 'r, V, I, O, H> {
-    fn new(lineage: &'l mut Lineage<'r, V>) -> Self {
-        Self {
-            lineage,
-            types: PhantomData,
-        }
-    }
-}
-
-impl<V, I, O, Ij, Ia, Ikp> AckFrameState<I> for LineageAckFrameState<'_, '_, V, I, O, (Ij, Ia, Ikp)>
-where
-    I: Copy,
-    O: AckObligation<I>,
-    V: GetAt<PacketNumberSpaces<ReceiveJournals<I>>, Ij>
-        + GetAt<PacketNumberSpaces<O>, Ia>
-        + GetAt<KeyPhaseNumbers, Ikp>,
-{
-    fn journals(&self, space: PacketNumberSpaceKind) -> Option<&ReceiveJournals<I>> {
-        self.lineage
-            .get::<PacketNumberSpaces<ReceiveJournals<I>>, Ij>()
-            .get(space)
-    }
-
-    fn ack_written(&mut self, space: PacketNumberSpaceKind, largest: PacketNumber) -> AckDue<I> {
-        if let Some(journals) = self
-            .lineage
-            .get_mut::<PacketNumberSpaces<ReceiveJournals<I>>, Ij>()
-            .get_mut(space)
-        {
-            journals.on_ack_written();
-        }
-        if space == PacketNumberSpaceKind::ApplicationData {
-            self.lineage
-                .get_mut::<KeyPhaseNumbers, Ikp>()
-                .ack_frame_sent(largest);
-        }
-        self.lineage
-            .get_mut::<PacketNumberSpaces<O>, Ia>()
-            .get_mut(space)
-            .map_or(AckDue::NotDue, |obligation| obligation.ack_written(largest))
-    }
-
-    fn ack_delivered(&mut self, space: PacketNumberSpaceKind, largest: PacketNumber) {
-        if let Some(journals) = self
-            .lineage
-            .get_mut::<PacketNumberSpaces<ReceiveJournals<I>>, Ij>()
-            .get_mut(space)
-        {
-            journals.acknowledged_up_to(largest);
-        }
-    }
-
-    fn ack_lost(&mut self, space: PacketNumberSpaceKind, before: AckDue<I>) {
-        if let Some(obligation) = self
-            .lineage
-            .get_mut::<PacketNumberSpaces<O>, Ia>()
-            .get_mut(space)
-        {
-            obligation.ack_lost(before);
-        }
-    }
-}
-
 // ---- what the driver's components of version 1 have to send ----
-
-/// Version 1's own components say what they have to send: for each packet
-/// number space where its ACK obligation says an ACK frame is due now, the
-/// shortest ACK frame its receive journals give, and where it only wants
-/// one in a packet sent anyway, the same as content that rides along
-/// ([`AckIntent::piggyback`]); the PING of each space
-/// the link path's last probe timeout wants; the retirements the
-/// destination connection ID strategy has waiting; a server's
-/// HANDSHAKE_DONE while it waits, and its NEW_TOKEN frames while one
-/// waits; the CRYPTO data unsent at each level,
-/// from its first unsent offset, whether or not the level has keys to send
-/// with; the disclosures the local connection ID strategy has waiting; the
-/// response to the latest PATH_CHALLENGE that arrived on the link path; the
-/// link path's datagram size probe to send; the link path's PATH_CHALLENGE
-/// while one is due; and the link path's sealed close packet, with the
-/// datagrams received since.
-impl<T, L, V, Ia, Ij, Is, Io, Int, Ic, Ipp, Ipr, Icp, Ipm, Ipv>
-    DriverContentPart<T, L, V, ((Ia, Ij), Is, (Io, Int), Ic, (Ipp, Ipr, Icp, Ipm, Ipv))> for Part
-where
-    T: Choices,
-    L: LogicalPathKeys,
-    V: GetAt<AckObligationsOf<T>, Ia>
-        + GetAt<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>
-        + GetAt<CryptoSender<CryptoSendBufferOf<T>>, Is>
-        + GetAt<<T::Side as Side>::Own, Io>
-        + GetAt<<T::Side as StateSide>::NewTokens, Int>
-        + GetAt<ConnectionIdsOf<T>, Ic>
-        + GetAt<PendingProbePings, Ipp>
-        + GetAt<PendingPathResponse, Ipr>
-        + GetAt<ClosePacket, Icp>
-        + GetAt<PendingPmtuProbe, Ipm>
-        + GetAt<PathValidationOf<T>, Ipv>,
-{
-    fn pending<J>(
-        lineage: &Lineage<'_, V>,
-        _: &LinkPathIdentifierOf<T, L>,
-        out: &mut DriverContent<J>,
-        inject: impl Fn(SendIntents) -> J,
-    ) {
-        pending_driver::PendingFrames::<T> {
-            obligations: lineage.get::<AckObligationsOf<T>, Ia>(),
-            journals: lineage.get::<PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>, Ij>(),
-            crypto: lineage.get::<CryptoSender<CryptoSendBufferOf<T>>, Is>(),
-            side: lineage.get::<<T::Side as Side>::Own, Io>(),
-            new_tokens: lineage.get::<<T::Side as StateSide>::NewTokens, Int>(),
-            ids: lineage.get::<ConnectionIdsOf<T>, Ic>(),
-            probe_pings: lineage.get::<PendingProbePings, Ipp>(),
-            path_response: lineage.get::<PendingPathResponse, Ipr>(),
-            pmtu_probe: lineage.get::<PendingPmtuProbe, Ipm>(),
-            validation: lineage.get::<PathValidationOf<T>, Ipv>(),
-            close: lineage.get::<ClosePacket, Icp>(),
-        }
-        .gather(out, inject);
-    }
-}
 
 /// The types a composition of version 1 gives its send strategy: the
 /// parts' intents and frame sources, version 1's link path identifier and

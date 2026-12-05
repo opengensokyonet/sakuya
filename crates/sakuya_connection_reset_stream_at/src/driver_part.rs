@@ -117,9 +117,7 @@ nitori_driver::part! {
 }
 
 /// Reliable stream reset's reader of the peer's parameters: the peer allows
-/// RESET_STREAM_AT when they hold `reset_stream_at`, as
-/// [`PeerResetSupportFrom`](sakuya_stream_sets::resets::PeerResetSupportFrom)
-/// reads it for the other driver. `P` is the protocol's list of parts, which
+/// RESET_STREAM_AT when they hold `reset_stream_at`. `P` is the protocol's list of parts, which
 /// places this part's slot among the parameters.
 pub struct ReadPeerResetStreamAt<P>(PhantomData<fn() -> P>);
 

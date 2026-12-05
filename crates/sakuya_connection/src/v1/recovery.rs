@@ -11,7 +11,7 @@
 //!
 //! The types the choices give are not named here: their components are
 //! implemented for any type of the trait, told apart by a marker in the
-//! position the driver infers (`ChosenRttEstimator` and the like).
+//! position the driver infers.
 //!
 //! Every use of a link path's congestion state goes through the factory's
 //! [`LendCongestion`]: the fixed code takes the factory and this link
@@ -36,26 +36,23 @@ pub(super) mod timeout_driver;
 pub use timeout_driver::RecoveryPeerLimits;
 
 use crate::send_strategy::DatagramLimits;
-use crate::share::{FindArgs, LogicalPathKeys, PartList};
+use crate::share::LogicalPathKeys;
 use crate::v1::common_choices::V1Choices;
-use crate::v1::state_args::{StateConnectionArgs, state_args};
-use crate::v1::state_choices::{StateChoices, StateHostChoices};
-use core::{fmt, marker::PhantomData};
+use crate::v1::state_choices::StateHostChoices;
+use core::fmt;
 
 use nitori_driver::{
     component as driver_component,
     id::Numbered,
     need::{Pos, View},
 };
-use nitori_hetero::list::List;
-use sakuya_link::Link;
+
 use sakuya_recovery_v1::{
     congestion::{CongestionContext, CongestionController},
     factory::{LendCongestion, RecoveryFactory},
     pacing::{Pacer, PacingInput},
-    pmtu::PmtuPolicy,
     pto::ProbeCount,
-    rtt::{RttEstimate, RttEstimator},
+    rtt::RttEstimate,
 };
 use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::parameters::ParametersOf;
@@ -64,28 +61,13 @@ use sakuya_wire_v1::transport_parameters::{
 };
 
 use crate::{
-    call::CallBundle,
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
-    component::{
-        ArgsOf, Build, DataComponent, LineageOf, ParentsOf, PassiveDataComponent, RequestOf,
-    },
-    component_event::Happened,
     kind,
-    layer::{self, NodeKey},
-    others::OtherNodes,
-    share::{
-        ConnectionArgsOf, FlatRef, LineageLists, LineagePartList, LinkPathIdentifierOf, NodeData,
-        PathKey,
-    },
-    take::{GetAt, ReadEach, Take, TakeEach},
+    layer::NodeKey,
+    share::{LinkPathIdentifierOf, PathKey},
 };
 
-use super::{
-    component_events::{CongestionChanged, PmtuConcluded},
-    link::LinkClone,
-    loss_detection::LossFactsReads,
-    parameters::PeerTransportParameters,
-};
+use super::parameters::PeerTransportParameters;
 
 /// The recovery factory of the choices `T` for the list of parts `L`.
 pub type RecoveryFactoryOf<T, L> =
@@ -114,181 +96,6 @@ pub type SentStateOf<T, L> =
 /// of losses; the same for every lend.
 pub type LossStateOf<T, L> =
     <RecoveryFactoryOf<T, L> as LendCongestion<InstantOf<T>, OthersOf<'static, T, L>>>::LossState;
-
-/// Where the recovery factory is among the connection's components.
-#[derive(Debug)]
-pub struct ChosenRecoveryFactory;
-/// Where the RTT estimate is among a recovery layer's components.
-#[derive(Debug)]
-pub struct ChosenRttEstimator;
-/// Where the stored part of congestion control is among a recovery
-/// layer's components.
-#[derive(Debug)]
-pub struct ChosenCongestionPart;
-/// Where the datagram size probing policy is among a recovery layer's
-/// components.
-#[derive(Debug)]
-pub struct ChosenPmtuPolicy;
-/// How the three parts the factory makes for a link path are built.
-#[derive(Debug)]
-pub struct ChosenRecoveryParts;
-
-// ---- the factory, in the connection node ----
-
-/// The factory is made from its configuration when the connection is.
-impl<T, L, X, I> Build<T, L, layer::Connection, (ChosenRecoveryFactory, I)> for X
-where
-    T: StateChoices<Host: StateHostChoices<T, Recovery<LinkPathIdentifierOf<T, L>> = X>>,
-    L: LineagePartList<T>,
-    X: RecoveryFactory<T::Link>,
-    ConnectionArgsOf<T, L>: FindArgs<StateConnectionArgs<T, L>, I>,
-    L: LogicalPathKeys,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::Connection>,
-        args: &mut ArgsOf<T, L, layer::Connection>,
-    ) -> Self {
-        X::new(&state_args::<T, L, I>(args).recovery)
-    }
-}
-impl<T, L, X> DataComponent<T, L, layer::Connection, ChosenRecoveryFactory> for X
-where
-    T: StateChoices<Host: StateHostChoices<T, Recovery<LinkPathIdentifierOf<T, L>> = X>>,
-    L: LineagePartList<T>,
-{
-}
-
-// ---- what the factory makes, in the recovery layer ----
-
-/// The factory makes the three for the link path over the link in the
-/// entry above, with the initial RTT the layer is built with.
-impl<T, L, R, C, P, If, Il> Build<T, L, layer::Recovery, (ChosenRecoveryParts, If, Il)>
-    for List![R, C, P]
-where
-    T: StateChoices,
-    L: LineagePartList<T>,
-    RecoveryFactoryOf<T, L>: RecoveryFactory<T::Link, Rtt = R, CongestionPart = C, Pmtu = P>,
-    for<'v> <L as LineageLists<'v, T>>::LinkPath:
-        GetAt<RecoveryFactoryOf<T, L>, If> + GetAt<LinkClone<T::Link>, Il>,
-{
-    fn build<'v>(
-        parents: &mut ParentsOf<'v, T, L, layer::Recovery>,
-        args: &mut ArgsOf<T, L, layer::Recovery>,
-    ) -> Self {
-        // The clone is cloned again so that the factory can be changed while
-        // the link is read; a recovery layer is built rarely.
-        let link = parents.get::<LinkClone<T::Link>, Il>().0.clone();
-        let (rtt, congestion, pmtu) = parents
-            .get_mut::<RecoveryFactoryOf<T, L>, If>()
-            .create(&link, args.initial_rtt);
-        nitori_hetero::list::list![rtt, congestion, pmtu]
-    }
-}
-
-/// The RTT estimate changes only with what the calls give it.
-impl<T, L, X> DataComponent<T, L, layer::Recovery, ChosenRttEstimator> for X
-where
-    T: StateChoices,
-    L: LineagePartList<T>,
-    X: RttEstimator<InstantOf<T>>,
-{
-}
-
-/// The probing policy's deadline is its own. When it comes and the policy
-/// reports that its queries changed, its conclusion changed.
-impl<T, L, X, I> DataComponent<T, L, layer::Recovery, (ChosenPmtuPolicy, I)> for X
-where
-    T: StateChoices,
-    L: LineagePartList<T>,
-    X: PmtuPolicy<T::Link> + 'static,
-    for<'v> <L as LineageLists<'v, T>>::Recovery: GetAt<X, I>,
-{
-    const DEADLINE: bool = true;
-    fn deadline<'v>(lineage: &LineageOf<'v, T, L, layer::Recovery>) -> Option<InstantOf<T>> {
-        lineage.get::<X, I>().next_deadline()
-    }
-    fn expire<'v, B: CallBundle>(
-        mut lineage: LineageOf<'v, T, L, layer::Recovery>,
-        _: &mut OtherNodes<'v, T, L, B>,
-        now: InstantOf<T>,
-    ) -> Option<RequestOf<T, L>> {
-        if lineage.get_mut::<X, I>().on_deadline(now) {
-            lineage.publish(Happened::<PmtuConcluded>::new());
-        }
-        None
-    }
-}
-
-/// The stored part's deadline is the earliest of the lent access, which the
-/// factory reads from the part: the next release of pacing among them.
-/// When it comes, the pacer is refilled; when pacing reports that this
-/// changed its allowance or its next release, what congestion control
-/// allows changed.
-impl<T, L, X, If, Ix, Iq, Ipp, It, Jx, Jr>
-    DataComponent<T, L, layer::Recovery, (ChosenCongestionPart, If, Ix, (Iq, Ipp, It), (Jx, Jr))>
-    for X
-where
-    T: StateChoices,
-    L: LineagePartList<T>,
-    L: ParametersOf<TransportParameterSpace>,
-    X: 'static,
-    RecoveryFactoryOf<T, L>: RecoveryFactory<T::Link, CongestionPart = X>
-        + for<'s> LendCongestion<InstantOf<T>, OthersOf<'s, T, L>, Part = X>,
-    TransportParameterSlots<L>: Lookup<Option<MaxUdpPayloadSize>, Ipp>,
-    for<'v> <L as LineageLists<'v, T>>::Recovery: GetAt<RecoveryFactoryOf<T, L>, If>
-        + GetAt<X, Ix>
-        + ReadEach<LossFactsReads<T, L>, Iq>
-        + TakeEach<'v, List![RecoveryFactoryOf<T, L>, X], It>,
-    for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
-    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out:
-        Lookup<&'a X, Jx> + Lookup<&'a RttOf<T, L>, Jr>,
-{
-    const DEADLINE: bool = true;
-    fn deadline<'v>(lineage: &LineageOf<'v, T, L, layer::Recovery>) -> Option<InstantOf<T>> {
-        let factory = lineage.get::<RecoveryFactoryOf<T, L>, If>();
-        factory.next_deadline(lineage.get::<X, Ix>())
-    }
-    fn expire<'v, B: CallBundle>(
-        lineage: LineageOf<'v, T, L, layer::Recovery>,
-        others: &mut OtherNodes<'v, T, L, B>,
-        now: InstantOf<T>,
-    ) -> Option<RequestOf<T, L>> {
-        let nitori_hetero::list::list_pat![_, rtt, pmtu, peer, link] =
-            lineage.read_each::<LossFactsReads<T, L>, Iq>();
-        let rtt = rtt.estimate();
-        let size = max_datagram_size_in_use(
-            pmtu.conclusion(),
-            peer_max_udp_payload_size::<L, Ipp>(peer),
-            link.0.max_datagram_size().ok(),
-        );
-        let (nitori_hetero::list::list_pat![mut factory, mut part], mut rest) =
-            Take::<List![RecoveryFactoryOf<T, L>, X], It>::take(lineage);
-        let refilled = lend_congestion::<T, L, B, Jx, Jr, _>(
-            &mut *factory,
-            &mut *part,
-            others,
-            |mut access| refill(&mut access, now, &rtt, size),
-        );
-        if refilled {
-            rest.publish(Happened::<CongestionChanged>::new());
-        }
-        None
-    }
-}
-
-/// The fixed state starts with nothing in flight.
-impl<T: StateChoices, L> Build<T, L, layer::Recovery, ()> for LinkPathCongestionState<InstantOf<T>>
-where
-    L: LineagePartList<T>,
-{
-    fn build<'v>(
-        _: &mut ParentsOf<'v, T, L, layer::Recovery>,
-        _: &mut ArgsOf<T, L, layer::Recovery>,
-    ) -> Self {
-        Self::new()
-    }
-}
-impl<I> PassiveDataComponent for LinkPathCongestionState<I> {}
 
 mod number {
     use super::Numbered;
@@ -333,38 +140,6 @@ where
 
 // ---- lending ----
 
-/// Lend this link path's congestion access, with the other link paths'
-/// recovery layers read only, and use it.
-///
-/// `factory` and `part` are this link path's; the view is made from
-/// `others` here, so that the one place that takes them is the same for
-/// sending, an ACK and an expiry of the probe timeout.
-pub fn lend_congestion<'s, T, L, B, Ix, Ir, O>(
-    factory: &mut RecoveryFactoryOf<T, L>,
-    part: &mut CongestionPartOf<T, L>,
-    others: &'s OtherNodes<'_, T, L, B>,
-    use_access: impl for<'a> FnOnce(
-        <RecoveryFactoryOf<T, L> as LendCongestion<InstantOf<T>, OthersOf<'a, T, L>>>::Access<'a>,
-    ) -> O,
-) -> O
-where
-    T: StateChoices,
-    L: PartList<T>,
-    B: CallBundle,
-    RecoveryFactoryOf<T, L>: RecoveryFactory<T::Link>
-        + for<'a> LendCongestion<InstantOf<T>, OthersOf<'a, T, L>, Part = CongestionPartOf<T, L>>,
-    for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
-    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out:
-        Lookup<&'a CongestionPartOf<T, L>, Ix> + Lookup<&'a RttOf<T, L>, Ir>,
-{
-    let layers = RecoveryLayers::<T, L, B, Ix, Ir> {
-        others,
-        positions: PhantomData,
-    };
-    let view = OtherCongestionParts { each: &layers };
-    use_access(factory.lend(part, &view))
-}
-
 /// The other link paths' recovery layers, read only, as a recovery factory
 /// sees them when it lends one link path's congestion access: for each, its
 /// key, the part of its congestion control and its RTT estimate.
@@ -400,33 +175,6 @@ pub(crate) type EachPart<'f, K, Id, P> = dyn FnMut(&NodeKey<K, Id>, &P, RttEstim
 /// are.
 pub(crate) trait EachCongestionPart<K, Id, P> {
     fn each(&self, each: &mut EachPart<'_, K, Id, P>);
-}
-
-/// The recovery layers reached from a lend, read by the positions of the
-/// part and of the RTT estimate in a layer.
-struct RecoveryLayers<'s, 'v, T: ConnectionChoices, L: PartList<T>, B: CallBundle, Ix, Ir> {
-    others: &'s OtherNodes<'v, T, L, B>,
-    positions: PhantomData<fn() -> (Ix, Ir)>,
-}
-
-impl<T, L, B, Ix, Ir> EachCongestionPart<PathKey<L>, LinkIdOf<T>, CongestionPartOf<T, L>>
-    for RecoveryLayers<'_, '_, T, L, B, Ix, Ir>
-where
-    T: StateChoices,
-    L: PartList<T>,
-    B: CallBundle,
-    for<'a> NodeData<T, L, layer::Recovery>: FlatRef<'a>,
-    for<'a> <NodeData<T, L, layer::Recovery> as FlatRef<'a>>::Out:
-        Lookup<&'a CongestionPartOf<T, L>, Ix> + Lookup<&'a RttOf<T, L>, Ir>,
-{
-    fn each(&self, each: &mut EachPart<'_, PathKey<L>, LinkIdOf<T>, CongestionPartOf<T, L>>) {
-        self.others.each_recovery(|key, data| {
-            let flat = data.flat_ref();
-            let part: &&CongestionPartOf<T, L> = Lookup::<_, Ix>::get(&flat);
-            let rtt: &&RttOf<T, L> = Lookup::<_, Ir>::get(&flat);
-            each(key, part, rtt.estimate());
-        });
-    }
 }
 
 // ---- the fixed state ----

@@ -23,10 +23,7 @@
 //! as does exhaustion of the process-wide node serials. A new logical
 //! path starts its calls at receive priority; other children start at
 //! normal priority.
-//!
-//! This module is the structure of the nitori driver; it stands beside
-//! [`layer`](crate::layer) and [`request`](crate::request), the old
-//! driver's, until the connection moves.
+
 use core::{marker::PhantomData, time::Duration};
 
 use nitori_driver::{
