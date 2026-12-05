@@ -1,7 +1,3 @@
-use sakuya_test_support::legacy_handshake::{
-    ClientChoices as LegacyClientChoices, Parts as LegacyParts, client_connection,
-};
-
 use super::*;
 use sakuya_test_support::connection_driver::{ReceiveFirstFlight, ServerChoices, ServerDriver};
 
@@ -35,17 +31,7 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
     let clock = tls_clock();
     let client_dcid = cid(&CLIENT_DCID);
     let (client_routing, client_receiver) = Routing::new(&[client_dcid]);
-    let client_args = args::<LegacyClientChoices, LegacyParts>(
-        HandshakeStart::new(client_engine(&clock, 1), MessageLimits::default()),
-        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
-        AddressValidation::Validated,
-        client_capacities(),
-        FirstFlight::Datagrams(Vec::new()),
-        client_receiver,
-        &client_routing,
-        first_local(&CLIENT_CID, 0xc1),
-    );
-    let mut client = client_connection(client_args, link());
+    let mut client = first_flight_client(&clock, &client_routing, client_receiver);
     assert!(Outer::new().poll(&mut client).is_pending());
     let sent = common::take_sent();
     assert!(!sent.is_empty(), "the client sent its first flight");

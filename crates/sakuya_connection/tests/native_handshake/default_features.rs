@@ -1,5 +1,5 @@
 //! External expansion of the two v1 layouts using the ordinary connection dependency.
-#![feature(impl_trait_in_assoc_type, yield_expr)]
+#![feature(impl_trait_in_assoc_type)]
 #![recursion_limit = "1024"]
 #![allow(
     clippy::arc_with_non_send_sync,

@@ -1,7 +1,7 @@
 //! The host's line composes both roles from the parts it lists, with
 //! version 1 between the extensions; the drivers it makes negotiate both
 //! extensions over the link and exchange datagrams.
-#![feature(impl_trait_in_assoc_type, yield_expr)]
+#![feature(impl_trait_in_assoc_type)]
 #![recursion_limit = "1024"]
 #![allow(
     clippy::arc_with_non_send_sync,

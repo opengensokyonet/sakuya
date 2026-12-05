@@ -1,7 +1,7 @@
 //! Preferred-address migration through the v1 driver's logical-path call.
 
 #![recursion_limit = "1024"]
-#![feature(impl_trait_in_assoc_type, yield_expr)]
+#![feature(impl_trait_in_assoc_type)]
 #![allow(
     clippy::arc_with_non_send_sync,
     reason = "the test uses an in-memory routing domain on one thread"

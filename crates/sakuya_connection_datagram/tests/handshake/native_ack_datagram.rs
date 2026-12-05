@@ -1,5 +1,8 @@
 //! Dispatch CRYPTO and ACK from one protected Initial through the native receiver.
 
+use sakuya_connection_datagram::send::{DatagramSettlement, DatagramState};
+use std::time::Duration;
+
 use bytes::BytesMut;
 use datagram::{
     DatagramLayerRemains,
@@ -135,7 +138,7 @@ fn server() -> (Driver<NativeChoices>, TestLink) {
 
     common::reset_links();
     advance_to(ms(0));
-    let (start, args) = server_driver_args!(ProtocolParts).into_driver_inputs();
+    let (start, args) = empty_server_args!(ProtocolParts).into_driver_inputs();
     let mut driver = Driver::<NativeChoices>::new(
         TestClock,
         list![start, ()],

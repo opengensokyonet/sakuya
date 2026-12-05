@@ -4,6 +4,7 @@ use core::{
     num::NonZeroUsize,
     slice,
     task::{Context, Waker},
+    time::Duration,
 };
 
 use bytes::BytesMut;
@@ -59,13 +60,19 @@ use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
 use sakuya_wire::parts::{In, Sum1, Sum2, get};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::{
-    frame::write::FlightClass, packet_number::PacketNumber, stream_id::Directionality,
+    frame::write::FlightClass,
+    packet_number::PacketNumber,
+    stream_count::StreamCount,
+    stream_id::Directionality,
+    transport_parameters::integer::{
+        InitialMaxData, InitialMaxStreamDataBidiRemote, InitialMaxStreamsBidi,
+    },
 };
 
 // The owned queues publish directly into the ranked publisher, where the
 // test can take the actual published intents and fix their order in a packet.
 use super::*;
-use crate::ServerChoices;
+use crate::OwnedServerChoices as ServerChoices;
 
 type Parts = List![v1::Part, datagram::Part];
 type Root = Connection<ServerChoices, Parts>;
@@ -178,7 +185,7 @@ impl FrameSourceCursor<Sources> for Plan<'_> {
 }
 
 fn server(established: bool) -> (Driver<NativeSending>, LinkAddress) {
-    let (start, v1) = server_driver_args!(Parts).into_driver_inputs();
+    let (start, v1) = empty_server_args!(Parts).into_driver_inputs();
     let mut driver = Driver::<NativeSending>::new(
         TestClock,
         list![start, ()],

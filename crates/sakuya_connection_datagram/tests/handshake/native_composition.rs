@@ -6,40 +6,43 @@ macro_rules! native_datagram_composition {
         order [$order:ident];
         scoped { $($scoped:tt)* }
     ) => {
+        sakuya_connection_datagram::__datagram_part_entry!([native_datagram_bound] [
+            $driver, $protocol;
+            order [$order];
+            scoped { $($scoped)* }
+        ]);
+    };
+}
+
+macro_rules! native_datagram_bound {
+    (
+        $driver:ident, $protocol:ty;
+        order [$order:ident];
+        scoped { $($scoped:tt)* }
+        [ext { $($fields:tt)* } [$($part:tt)+] [$($writer:tt)+] [[$($retained:tt)+]]]
+    ) => {
         use common::TestLinkId;
         use nitori_driver::{
             capability::Capability,
             need::{EmptyPos, Members as _},
         };
         use sakuya_connection::v1::driver_declarations::*;
-        use sakuya_connection_datagram::{
-            DatagramQueuesConfig, DatagramQueuesConfigOf,
-            DatagramQueuesRemainsOf, DatagramResumedParametersPolicyOf,
-            driver::{
-                BoundDatagramQueues, BuildDatagramQueues, DriverDatagramQueuesOf, infer_queue_binding,
-            },
-            driver_declarations::*,
-        };
 
         type Q = $driver;
         type Choices = ServerChoices;
         type Protocol = $protocol;
-        pub type QueueBinding = impl BoundDatagramQueues<Choices, Protocol>;
-
-        #[define_opaque(QueueBinding)]
-        const _: QueueBinding = infer_queue_binding::<Choices, Protocol, _, _, _>();
-
-        pub(super) type DatagramOwner = DatagramDriverPart<Choices, Protocol, Q, QueueBinding>;
+        $($fields)*
+        pub(super) type DatagramOwner = $($part)+;
         pub(super) type NativeQueues = DriverDatagramQueuesOf<Choices, Protocol>;
 
         sakuya_connection::__v1_native_calls! {
             for [Q, Choices, Protocol, TestClock, TestLinkId];
             side server [NewTokenSource<common::TestNewTokenIssuer>];
             manual_paths [
-                $order; [DatagramDriverPart<Choices, Protocol, Q, QueueBinding>]
-                [sakuya_connection_datagram::Part] [write DriverDatagramQueuesOf<Choices, Protocol>]
+                $order; [$($part)+]
+                [sakuya_connection_datagram::Part] [$($writer)+]
             ];
-            retained [::sakuya_connection_datagram::driver::DatagramRetainedFeedback<Choices, Protocol>];
+            retained [$($retained)+];
             contributions [];
             extra_parts [];
             scoped {

@@ -82,10 +82,11 @@ pub enum SharedRecorded {
     Part(String),
 }
 
-type CloseObserver = Box<dyn FnOnce()>;
+type EventObserver = Box<dyn FnOnce()>;
 
 thread_local! {
-    static ON_CLOSE: RefCell<[Option<CloseObserver>; 2]> = const { RefCell::new([None, None]) };
+    static ON_PACKET_SENT: RefCell<[Option<EventObserver>; 2]> = const { RefCell::new([None, None]) };
+    static ON_CLOSE: RefCell<[Option<EventObserver>; 2]> = const { RefCell::new([None, None]) };
     /// What each side recorded: the server's first.
     static RECORDED: RefCell<[Vec<Recorded>; 2]> = const { RefCell::new([Vec::new(), Vec::new()]) };
     static LAST_RECOVERY_METRICS: RefCell<[Option<RecoveryMetrics>; 2]> = const {
@@ -105,10 +106,16 @@ fn index(role: Role) -> usize {
 
 /// Forget what both sides recorded.
 pub fn reset() {
+    ON_PACKET_SENT.with(|observers| observers.replace([None, None]));
     ON_CLOSE.with_borrow_mut(|observers| *observers = [None, None]);
     RECORDED.with(|r| *r.borrow_mut() = [Vec::new(), Vec::new()]);
     LAST_RECOVERY_METRICS.with_borrow_mut(|metrics| *metrics = [None, None]);
     SHARED.with(|r| *r.borrow_mut() = [Vec::new(), Vec::new()]);
+}
+
+/// Observe the next packet sent by this side.
+pub fn on_packet_sent(role: Role, observe: impl FnOnce() + 'static) {
+    ON_PACKET_SENT.with(|observers| observers.borrow_mut()[index(role)] = Some(Box::new(observe)));
 }
 
 /// Observe the side at its close event, before its root ends.
@@ -304,6 +311,11 @@ impl<I, L, P: fmt::Debug + 'static> PacketEvents<I, L> for RecordingEvents<P> {
             number: packet.number,
             whole: packet.header_len > 0 && !packet.payload().is_empty(),
         });
+        let observe =
+            ON_PACKET_SENT.with(|observers| observers.borrow_mut()[index(self.role)].take());
+        if let Some(observe) = observe {
+            observe();
+        }
     }
     fn parameters_set(&mut self, _: I, initiator: EventInitiator, _: &TransportParameterSlots<L>)
     where

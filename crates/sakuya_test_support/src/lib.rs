@@ -30,7 +30,7 @@
 )]
 #![cfg_attr(
     all(feature = "connection-driver", not(test)),
-    feature(impl_trait_in_assoc_type, type_alias_impl_trait, yield_expr)
+    feature(impl_trait_in_assoc_type, type_alias_impl_trait)
 )]
 #![warn(missing_docs)]
 

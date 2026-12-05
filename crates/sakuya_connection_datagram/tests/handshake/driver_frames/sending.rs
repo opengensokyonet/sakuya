@@ -1,5 +1,7 @@
 //! Fill packets with the DATAGRAM-first connection's declared writers.
 
+use std::num::NonZeroUsize;
+
 use super::*;
 
 #[test]
@@ -27,7 +29,7 @@ fn the_datagram_first_sender_writes_both_parts_and_pads_in_the_v1_slot() {
     const APPLICATION_CRYPTO: &[u8] = b"application crypto";
     common::reset_links();
     advance_to(ms(0));
-    let (start, args) = server_driver_args!(ProtocolParts).into_driver_inputs();
+    let (start, args) = empty_server_args!(ProtocolParts).into_driver_inputs();
     let mut driver = Driver::<DriverChoices>::new(
         TestClock,
         list![(), start],

@@ -1,5 +1,7 @@
 //! Deliver a wire DATAGRAM through the native frame receiver and locked queues.
 
+use std::time::Duration;
+
 use core::{
     marker::PhantomData,
     task::{Context, Waker},
@@ -43,7 +45,7 @@ const _: ContributionOf<DatagramOwner, FrameReceivers, NativeChoices> =
 
 #[test]
 fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logical_path() {
-    let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
+    let (start, v1) = empty_server_args!(ProtocolParts).into_driver_inputs();
     let mut driver = Driver::<NativeChoices>::new(
         TestClock,
         list![start, ()],

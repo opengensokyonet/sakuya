@@ -52,6 +52,7 @@ macro_rules! native_reset_composition {
                     ]>
                 ];
             }
+            @host [host]
         }
     };
 }

@@ -1,4 +1,4 @@
-#![feature(impl_trait_in_assoc_type, yield_expr)]
+#![feature(impl_trait_in_assoc_type)]
 #![recursion_limit = "2048"]
 #![allow(
     clippy::arc_with_non_send_sync,

@@ -1,22 +1,33 @@
 //! Build and update the reliable stream set through the driver's tree.
 
 use core::{marker::PhantomData, task::Context};
+use std::task::Poll;
 
+use bytes::Bytes;
+use kasen_handshake::message::MessageLimits;
 use nitori_driver::{
     driver::{Driver, ViewField},
     request::NodeRequest,
     structure::KeyAddress,
 };
 use sakuya_connection::{
+    clock::ConnectionChoices,
     dispatch::{DispatchFacts, ReceivedProtection},
     error::ConnectionErrorOf,
     kind::{Connection, ConnectionPriority, ConnectionRequest},
     share::SoleLogicalPath,
     v1::{
-        CloseCauseOf, SendParametersOf,
-        advancing::phases::{ParameterInputs, ResumptionInputs},
+        self, CloseCauseOf, SendParametersOf,
+        advancing::{
+            HandshakeStart,
+            phases::{ParameterInputs, ResumptionInputs},
+        },
+        amplification::AddressValidation,
         application_handles::established_layer::TryOpenStreamError,
-        parameters::{PeerTransportParameters, ResumingParameters},
+        close::CloseReasonRecord,
+        first_flight::{FirstFlight, FirstFlightReadState, read_first_flight},
+        new_token::ServerOnlyStart,
+        parameters::{LocalTransportParameters, PeerTransportParameters, ResumingParameters},
         send::SendTypes,
         send_planning::PublisherOf,
         streams::{
@@ -25,23 +36,47 @@ use sakuya_connection::{
         },
     },
 };
-use sakuya_connection_reset_stream_at::{ReliableStreamResets, ResetStreamAtRequest};
-use sakuya_var_int::VarIntField;
-use sakuya_wire::parts::uninject;
-use sakuya_wire_reset_stream_at::{ResetStreamAtFrame, codec::write_reset_stream_at_frame};
+use sakuya_connection_reset_stream_at::{
+    self as reset_stream_at, ReliableStreamResets, ResetAtError, ResetStreamAtChoices,
+    ResetStreamAtRequest,
+};
+use sakuya_packet_protection_ring::RingBackend;
+use sakuya_recovery_v1::receive_journals::MaxAckRanges;
+use sakuya_stream_v1::receive::read::ReadError;
+use sakuya_var_int::{VarInt, VarIntField};
+use sakuya_wire::parts::{List, list, uninject};
+use sakuya_wire_reset_stream_at::{
+    ResetStreamAt, ResetStreamAtFrame, codec::write_reset_stream_at_frame,
+};
 use sakuya_wire_v1::{
+    application_error::ApplicationErrorCode,
     encryption_level::EncryptionLevel,
     frame::{
         set::Frames,
         stream::{StreamFrame, codec::write_stream_frame},
     },
+    role::Role,
+    stream_count::StreamCount,
     stream_id::{Directionality, StreamId},
-    transport_parameters::{TransportParameterSlots, codec::write_transport_parameters},
+    transport_parameters::{
+        TransportParameterSlots, TransportParameters, codec::write_transport_parameters,
+        integer::InitialMaxStreamsBidi,
+    },
 };
 
-use super::*;
+use crate::fixtures::{
+    CLIENT_DCID, Routing, SERVER_CID, ServerEngine, args, arrived, cid, first_local, link,
+    poll_now, server_capacities, server_engine, tls_clock,
+};
+use crate::{client, common, extension_args::extension_args};
+use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
 
+#[macro_use]
+#[path = "native_set/native_composition.rs"]
+mod native_composition;
+#[path = "native_set/build.rs"]
 mod build;
+#[path = "native_set/refresh.rs"]
 mod refresh;
 
 choices!(
@@ -74,8 +109,63 @@ macro_rules! native_stream_set {
             pub struct DriverChoices;
             native_reset_composition!(ServerChoices, Parts, $name);
 
+            fn server_arguments(preread: bool) -> v1::ConnectionArgs<ServerChoices, Parts> {
+                let clock = tls_clock();
+                let client_dcid = cid(&CLIENT_DCID);
+                let (routing, mut receiver) = Routing::new(&[client_dcid, cid(&SERVER_CID)]);
+                let limits = MessageLimits::default();
+                let first_flight = if preread {
+                    common::reset_links();
+                    advance_to(ms(0));
+                    let (client_routing, client_receiver) = Routing::new(&[client_dcid]);
+                    let mut client = client::start(
+                        true,
+                        &clock,
+                        TestLink(link()),
+                        client_receiver,
+                        &client_routing,
+                    );
+                    assert!(Outer::new().poll(&mut client).is_pending());
+                    let sent = common::take_sent();
+                    assert!(!sent.is_empty(), "the client sends its first flight");
+                    let server_link = link();
+                    let mut read = FirstFlightReadState::<ServerChoices>::new(
+                        &RingBackend,
+                        &client_dcid,
+                        &server_capacities(),
+                        MaxAckRanges::DEFAULT,
+                        16,
+                    );
+                    let datagrams = sent
+                        .into_iter()
+                        .map(|(_, payload)| arrived(payload, &server_link));
+                    assert!(matches!(
+                        poll_now(read_first_flight::<ServerChoices, Parts, _, _, _, _>(
+                            &mut read,
+                            datagrams,
+                            &mut receiver,
+                            limits,
+                        )),
+                        Poll::Ready(Ok(()))
+                    ));
+                    FirstFlight::Read(read)
+                } else {
+                    FirstFlight::Datagrams(Vec::new())
+                };
+                args(
+                    HandshakeStart::new(server_engine(&clock), limits),
+                    ServerOnlyStart::new(common::TestNewTokenIssuer),
+                    AddressValidation::NotValidated,
+                    server_capacities(),
+                    first_flight,
+                    receiver,
+                    &routing,
+                    first_local(&SERVER_CID, 0x5e),
+                )
+            }
+
             fn driver(announce_reset: bool) -> Driver<DriverChoices> {
-                driver_with_args(announce_reset, server_driver_args!(Parts))
+                driver_with_args(announce_reset, server_arguments(false))
             }
 
             fn driver_with_args(
@@ -83,10 +173,7 @@ macro_rules! native_stream_set {
                 args: v1::ConnectionArgs<ServerChoices, Parts>,
             ) -> Driver<DriverChoices> {
                 let ($start_var, $v1) = args.into_driver_inputs();
-                let $extension = ResetStreamAtConnectionArgs {
-                    transport_parameters: list![announce_reset.then_some(ResetStreamAt)],
-                    resumed_parameters_policy: UseConfiguredParameters,
-                };
+                let $extension = extension_args(announce_reset);
                 Driver::new(TestClock, list![$($start),*], list![$($args),*, ()], ConnectionPriority::Normal)
             }
 
@@ -230,9 +317,7 @@ macro_rules! native_stream_set {
 
             #[test]
             fn the_formal_handshake_writes_the_reset_stream_at_parameter() {
-                let mut driver = driver_with_args(true, server_driver_args!(
-                    Parts; first_flight via super::super::client_connection
-                ));
+                let mut driver = driver_with_args(true, server_arguments(true));
                 let root = KeyAddress::<Root, Root>::here();
                 driver.operate(&root, |view| {
                     view.requests.push(NodeRequest::new(
@@ -402,21 +487,4 @@ macro_rules! native_stream_set {
 use build::build_cases;
 use refresh::refresh_cases;
 
-native_stream_set!(
-    v1_first,
-    [v1::Part, reset_stream_at::Part],
-    start,
-    [start, ()],
-    [v1, extension],
-    v1,
-    extension
-);
-native_stream_set!(
-    extension_first,
-    [reset_stream_at::Part, v1::Part],
-    start,
-    [(), start],
-    [extension, v1],
-    v1,
-    extension
-);
+native_stream_set_order!();

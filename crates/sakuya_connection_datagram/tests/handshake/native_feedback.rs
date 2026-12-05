@@ -47,7 +47,7 @@ native_datagram_composition! {
 
 #[test]
 fn a_logical_path_borrows_native_datagram_feedback_with_and_without_a_layer() {
-    let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
+    let (start, v1) = empty_server_args!(ProtocolParts).into_driver_inputs();
     let mut driver = Driver::<NativeFeedback>::new(
         TestClock,
         list![start, ()],

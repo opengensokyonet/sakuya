@@ -122,21 +122,21 @@ type ProtocolParts = sakuya_wire::parts::List![v1::Part];
 type Root = Connection<AckChoices, ProtocolParts>;
 type Path = LogicalPath<AckChoices, ProtocolParts>;
 
-pub struct DriverChoices;
-crate::native_composition::native_composition! {
-    mod views for DriverChoices, AckChoices, ProtocolParts;
-
-    operations {}
-}
-use views::RootView;
+struct AckHost;
+sakuya_connection::composition!(impl for AckHost: server AckChoices, [v1::Part]);
+type DriverChoices = <AckHost as sakuya_connection::connection_driver::NativeComposition<
+    AckChoices,
+    ProtocolParts,
+>>::Composition;
 
 fn request_path(
     driver: &mut Driver<DriverChoices>,
     request: <Root as nitori_driver::structure::NodeKind>::Request,
 ) {
     driver
-        .operate(&KeyAddress::here(), |RootView { requests, .. }| {
-            requests.push(NodeRequest::new(KeyAddress::here(), request))
+        .operate(&KeyAddress::here(), |view| {
+            view.requests
+                .push(NodeRequest::new(KeyAddress::here(), request))
         })
         .unwrap()
         .unwrap();

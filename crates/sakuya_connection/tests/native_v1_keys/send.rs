@@ -1,0 +1,301 @@
+use std::{num::NonZeroU64, time::Duration};
+
+use nitori_driver::{driver::ViewField, structure::KeyAddress};
+use sakuya_connection::v1::{
+    ack::AckError,
+    aead_usage::{AeadLimitReachedError, AeadUsage, KeyUpdateThreshold},
+    close::LocalCloseCause,
+    confirmation::HandshakeConfirmation,
+    error::ConnectionError,
+    events::EventInitiator,
+    key_phase::KeyPhaseNumbers,
+    keys::OneRttKeys,
+    zero_rtt_rejection::ZeroRttRejection,
+};
+use sakuya_link::MIN_DATAGRAM_SIZE;
+use sakuya_packet_protection_ring::RingBackend;
+use sakuya_stream_v1::connection::CloseReason;
+use sakuya_var_int::{VarInt, VarIntField};
+use sakuya_wire::parts::{In, get};
+use sakuya_wire_v1::{
+    frame::{
+        Frame,
+        ack::{AckFrame, EcnCounts, codec::write_ack_frame},
+        path_challenge::{PathChallengeFrame, codec::write_path_challenge_frame},
+    },
+    packet_number::PacketNumber,
+    role::Role,
+};
+
+use super::{
+    peer::{self, PING},
+    receive::{update, updates},
+};
+use crate::{
+    common::{self, advance_to, ms},
+    fixtures::{Server, ServerRoot},
+};
+
+type Keys = OneRttKeys<RingBackend, Duration>;
+
+fn usage(server: &Server, threshold: Option<NonZeroU64>, sealed: u64, confirmed: bool) {
+    server
+        .connection
+        .borrow_mut()
+        .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |mut view| {
+            let usage = ViewField::<AeadUsage>::field_mut(&mut view);
+            *usage = AeadUsage::with_threshold(KeyUpdateThreshold {
+                after_packets: threshold,
+            });
+            for _ in 0..sealed {
+                usage.sealed();
+            }
+            let confirmation = ViewField::<HandshakeConfirmation>::field_mut(&mut view);
+            if confirmed {
+                let _ = confirmation.confirm();
+            }
+        })
+        .unwrap()
+        .unwrap();
+}
+
+fn send_state(server: &Server) -> (u64, Option<Duration>, Option<PacketNumber>) {
+    server
+        .connection
+        .borrow_mut()
+        .operate(&peer::path(), |view| {
+            let keys = ViewField::<Keys>::field(&view.parent);
+            let Keys::Live(keys) = keys else {
+                panic!("both directions are installed")
+            };
+            let send = keys.send().generation().generation();
+            (
+                send,
+                keys.send_confirmed_at(),
+                ViewField::<KeyPhaseNumbers>::field(&view).lowest_sent(send),
+            )
+        })
+        .unwrap()
+        .unwrap()
+}
+
+fn probe(number: u32, server: &mut Server, generation: u64) -> PacketNumber {
+    let mut challenge = Vec::new();
+    write_path_challenge_frame(&mut challenge, PathChallengeFrame::new([7; 8]));
+    peer::receive(server, 0, number, &challenge);
+    let sent = peer::take_one_rtt(generation);
+    let response = sent
+        .iter()
+        .find(|packet| {
+            packet
+                .frames
+                .iter()
+                .any(|frame| matches!(frame, Frame::PathResponse(_)))
+        })
+        .expect("the active link answered the challenge");
+    assert_eq!(
+        response.dcid,
+        crate::handshake::cid(&crate::handshake::CLIENT_CID)
+    );
+    assert!(response.size <= MIN_DATAGRAM_SIZE);
+    response.number
+}
+
+fn acknowledge(
+    server: &mut Server,
+    number: u32,
+    first: PacketNumber,
+    last: PacketNumber,
+    ecn: bool,
+) {
+    let zero = VarIntField::shortest(VarInt::ZERO);
+    let ack = AckFrame::from_packet_ranges(
+        [first..=last],
+        zero,
+        ecn.then_some(EcnCounts {
+            ect0: zero,
+            ect1: zero,
+            ce: zero,
+        }),
+    )
+    .unwrap();
+    let mut payload = Vec::new();
+    write_ack_frame(&mut payload, ack);
+    peer::receive(server, 0, number, &payload);
+}
+
+fn check_error(server: &Server, check: impl FnOnce(&ConnectionError) -> bool) {
+    let CloseReason::Local(cause) = peer::reason(server) else {
+        panic!("expected local close")
+    };
+    let LocalCloseCause::Connection(error) = &*cause else {
+        panic!("expected connection error")
+    };
+    let error = get::<_, In<0>, _>(&error.0).unwrap();
+    assert!(check(error), "{error:?}");
+}
+
+#[test]
+fn an_ack_of_a_packet_of_the_sending_generation_confirms_it() {
+    let mut server = peer::server();
+    peer::install_one_rtt(&server);
+    advance_to(ms(6));
+    let old = probe(0, &mut server, 0);
+    // Model the previously sent packet below the first 1-RTT packet of
+    // this sending generation, retaining the actual send journal.
+    server
+        .connection
+        .borrow_mut()
+        .operate(&peer::path(), |view| {
+            *ViewField::<KeyPhaseNumbers>::into_field(view) = KeyPhaseNumbers::new();
+        })
+        .unwrap()
+        .unwrap();
+    advance_to(ms(12));
+    let first = probe(1, &mut server, 0);
+    advance_to(ms(17));
+    let next = probe(2, &mut server, 0);
+    assert_eq!(send_state(&server), (0, None, Some(first)));
+
+    advance_to(ms(50));
+    acknowledge(&mut server, 3, old, old, false);
+    assert_eq!(send_state(&server), (0, None, Some(first)));
+    advance_to(ms(60));
+    acknowledge(&mut server, 4, first, first, false);
+    assert_eq!(send_state(&server), (0, Some(ms(60)), Some(first)));
+    advance_to(ms(70));
+    acknowledge(&mut server, 5, next, next, false);
+    assert_eq!(send_state(&server), (0, Some(ms(60)), Some(first)));
+}
+
+#[test]
+fn an_ack_under_older_keys_of_a_packet_with_newer_ones_closes_the_connection() {
+    let mut server = peer::server();
+    peer::install_one_rtt(&server);
+    advance_to(ms(6));
+    let old = probe(0, &mut server, 0);
+    usage(&server, NonZeroU64::new(1), 1, true);
+    advance_to(ms(8));
+    let new = probe(1, &mut server, 1);
+    assert_eq!(send_state(&server), (1, None, Some(new)));
+    advance_to(ms(20));
+    acknowledge(&mut server, 2, old, old, false);
+    assert!(peer::live(&server));
+    advance_to(ms(21));
+    acknowledge(&mut server, 3, new, new, false);
+    check_error(&server, |error| {
+        matches!(error,
+            ConnectionError::Ack { source: AckError::AckWithOldKeys { source } }
+            if source.largest == new && source.lowest_newer == new
+        )
+    });
+}
+
+#[test]
+fn an_ack_of_a_rejected_0rtt_packet_closes_the_connection() {
+    let mut server = peer::server();
+    peer::install_one_rtt(&server);
+    advance_to(ms(6));
+    let early = probe(0, &mut server, 0);
+    advance_to(ms(8));
+    let late = probe(1, &mut server, 0);
+    server
+        .connection
+        .borrow_mut()
+        .operate(&peer::path(), |view| {
+            *ViewField::<ZeroRttRejection>::into_field(view) =
+                ZeroRttRejection::Rejected { first_after: late };
+        })
+        .unwrap()
+        .unwrap();
+    advance_to(ms(20));
+    acknowledge(&mut server, 2, late, late, false);
+    assert!(peer::live(&server));
+    advance_to(ms(21));
+    acknowledge(&mut server, 3, early, late, true);
+    check_error(&server, |error| {
+        matches!(error,
+            ConnectionError::Ack { source: AckError::RejectedZeroRttPacketAcknowledged { acknowledged, ecn_counts: true }}
+            if *acknowledged == early
+        )
+    });
+}
+
+fn check_key_update(threshold: Option<NonZeroU64>, sealed: u64, expected_generation: u64) {
+    let mut server = peer::server();
+    peer::install_one_rtt(&server);
+    advance_to(ms(6));
+    let first = probe(0, &mut server, 0);
+    usage(&server, threshold, sealed, true);
+    assert_eq!(send_state(&server), (0, None, Some(first)));
+
+    advance_to(ms(10));
+    peer::receive(&mut server, 0, 1, PING);
+    assert!(peer::take_one_rtt(0).is_empty());
+    advance_to(ms(35));
+    assert!(server.poll().is_pending());
+    let sent = peer::take_one_rtt(expected_generation);
+    let acked = sent
+        .iter()
+        .find(|packet| {
+            packet.at == ms(35) && packet.frames.iter().any(|frame| matches!(frame, Frame::Ack(ack)
+            if ack.packet_ranges().any(|range| range.contains(&PacketNumber::new(1).unwrap()))
+        ))
+        })
+        .expect("the delayed ACK was sent");
+    let lowest = if expected_generation == 0 {
+        first
+    } else {
+        acked.number
+    };
+    assert_eq!(
+        send_state(&server),
+        (expected_generation, None, Some(lowest))
+    );
+    let expected =
+        (expected_generation == 1).then(|| update(Role::Server, 1, EventInitiator::Local));
+    assert_eq!(updates(), expected.into_iter().collect::<Vec<_>>());
+}
+
+#[test]
+fn the_sending_call_initiates_a_key_update_at_three_quarters_of_the_confidentiality_limit() {
+    check_key_update(None, 3 << 21, 1);
+}
+
+#[test]
+fn the_sending_call_initiates_a_key_update_once_the_threshold_of_packets_was_sealed() {
+    check_key_update(NonZeroU64::new(100), 100, 1);
+}
+
+#[test]
+fn the_sending_call_initiates_no_key_update_below_the_threshold_of_packets() {
+    check_key_update(NonZeroU64::new(100), 50, 0);
+}
+
+#[test]
+fn the_sending_call_closes_with_aead_limit_reached_when_only_the_closing_packet_is_left() {
+    let mut server = peer::server();
+    peer::install_one_rtt(&server);
+    usage(&server, None, (1 << 23) - 1, false);
+    assert_eq!(send_state(&server).0, 0);
+    advance_to(ms(10));
+    peer::receive(&mut server, 0, 0, PING);
+    advance_to(ms(35));
+    assert!(server.poll().is_pending());
+    check_error(&server, |error| {
+        matches!(
+            error,
+            ConnectionError::AeadLimitReached {
+                source: AeadLimitReachedError::ConfidentialityLimitReached
+            }
+        )
+    });
+    assert!(
+        common::take_sent()
+            .iter()
+            .all(|(_, datagram)| datagram[0] & 0x80 != 0),
+        "the unconfirmed connection emits no 1-RTT packet"
+    );
+    assert!(updates().is_empty());
+    common::take_sent_markings();
+}

@@ -1,0 +1,458 @@
+//! The recording server and packet fixtures shared by native sender tests.
+
+#[path = "../common/handshake_native.rs"]
+mod handshake;
+#[path = "../native_v1_packets/wire.rs"]
+mod wire;
+
+use crate::{common, congestion};
+use std::task::Poll;
+pub(super) use std::time::Duration;
+
+pub(super) use bytes::Bytes;
+use bytes::BytesMut;
+pub(super) use common::{
+    Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, events, ms,
+    strategy::{self, EventLoggingSendStrategy, take_strategy_events},
+};
+pub(super) use handshake::{
+    CLIENT_CID, CLIENT_DCID, Routing, SERVER_CID, ServerEngine, args, arrived, cid, first_local,
+    link, server_capacities, server_engine, tls_clock,
+};
+use kasen_handshake::{message::MessageLimits, schedule::TrafficSecret};
+use nitori_crypto::HashAlgorithm;
+use nitori_driver::request::NodeRequest;
+pub(super) use nitori_driver::{driver::ViewField, structure::KeyAddress};
+use nitori_hetero::list;
+pub(super) use nitori_hetero::list_pat;
+use sakuya_connection::{
+    clock::ConnectionChoices,
+    connection_driver::ConnectionDriver,
+    kind::{Connection, ConnectionRequest, LinkPath, LinkPathStart, LogicalPath, Recovery},
+    v1::{
+        self,
+        advancing::{HandshakeStart, cancel_driver::HandshakeCancellation},
+        amplification::AntiAmplificationFactor,
+        close_request::CloseRequestCell,
+        common_choices::{CommonHostChoices, V1Choices},
+        first_flight::FirstFlight,
+        keys::DirectionKeys,
+        new_token::ServerOnlyStart,
+        state_choices::{StateHostChoices, StateMakerChoices},
+    },
+};
+pub(super) use sakuya_connection::{
+    role::LinkPathRole, share::SoleLogicalPath, v1::amplification::AddressValidation,
+};
+pub(super) use sakuya_link::MIN_DATAGRAM_SIZE;
+use sakuya_packet_protection_ring::RingBackend;
+use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
+
+pub(super) use sakuya_wire_v1::packet_number::PacketNumber;
+use sakuya_wire_v1::{
+    header::TypeFields,
+    protected_packet::{Packet, ProtectedPacket, into_packets},
+};
+
+pub(crate) struct ServerChoices;
+
+impl ConnectionChoices for ServerChoices {
+    type Clock = TestClock;
+    type Link = TestLink;
+}
+
+impl V1Choices for ServerChoices {
+    type Side = v1::Server<ServerEngine, common::TestNewTokenIssuer>;
+    type Host = Self;
+}
+
+impl StateMakerChoices for ServerChoices {
+    type Crypto = RingBackend;
+    type ResetTokenRegistry = common::TestResetTokenRegistry;
+    type ConnectionIdIssuer = common::TestConnectionIdIssuer;
+}
+
+impl v1::MakerChoices for ServerChoices {
+    type Receiver = TestReceiver;
+}
+
+impl CommonHostChoices<Self> for ServerChoices {
+    type ApplicationError = common::AppClose;
+    type SendStrategy<I: sakuya_connection::send_strategy::SendStrategyTypes> =
+        EventLoggingSendStrategy<I>;
+    type ImmediateClosePolicy = common::TestImmediateClosePolicy;
+    type Events<L> = common::events::RecordingEvents;
+}
+
+impl StateHostChoices<Self> for ServerChoices {
+    type Recovery<V: Clone + Eq + std::fmt::Debug + 'static> = congestion::RecordingRecovery<V>;
+    type DestinationConnectionIds = common::TestDestinationConnectionIds;
+    type LocalConnectionIds = common::TestLocalConnectionIds;
+    type MigrationPolicy = common::TestMigrationPolicy;
+}
+
+pub(super) type Parts = sakuya_wire::parts::List![v1::Part];
+pub(super) type Root = Connection<ServerChoices, Parts>;
+pub(super) type Path = LogicalPath<ServerChoices, Parts>;
+pub(super) type LinkNode = LinkPath<ServerChoices, Parts>;
+pub(super) type RecoveryNode = Recovery<ServerChoices, Parts>;
+
+#[allow(
+    clippy::type_complexity,
+    clippy::too_many_arguments,
+    reason = "the composition generates constructors and concrete loan types"
+)]
+mod driver {
+    use nitori_driver::{
+        capability::Capability,
+        need::{EmptyPos, Members as _},
+        nitori_hetero::list_pat,
+    };
+    use sakuya_connection::{
+        kind,
+        v1::{
+            component_events::CryptoOutputChanged, driver_declarations::*, keys::OneRttKeys,
+            new_token::NewTokenSource, send_planning::SendKeysChanged,
+        },
+    };
+
+    use super::{Parts as Protocol, ServerChoices as Choices, TestClock, TestLinkId, common};
+
+    pub(crate) struct Q;
+    sakuya_connection::__v1_native_calls! {
+        for [Q, Choices, Protocol, TestClock, TestLinkId];
+        side server [NewTokenSource<common::TestNewTokenIssuer>];
+        extra_parts [];
+        scoped {
+            install_handshake_keys [InstallHandshakeKeys] on [kind::Connection<Choices, Protocol>] needs [
+                SequentialNeeds<List![
+                    Mut<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>,
+                    Fire<SendKeysChanged>,
+                ]>
+            ];
+            install_application_keys [InstallApplicationKeys] on [kind::Connection<Choices, Protocol>] needs [
+                SequentialNeeds<List![
+                    Mut<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
+                    Fire<SendKeysChanged>,
+                ]>
+            ];
+            report_confirmation [ReportConfirmation] on [kind::Connection<Choices, Protocol>] needs [
+                SequentialNeeds<List![
+                    Mut<HandshakeConfirmation>,
+                    Fire<HandshakeConfirmed>,
+                ]>
+            ];
+            write_crypto [WriteCrypto] on [kind::Connection<Choices, Protocol>] needs [
+                SequentialNeeds<List![
+                    Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                    Fire<CryptoOutputChanged>,
+                ]>
+            ];
+            refresh_probe [RefreshProbe] on [kind::Recovery<Choices, Protocol>] needs [
+                SequentialNeeds<List![
+                    Ref<RecoveryPeerLimits>,
+                    Fire<ProbeTimeoutInputsChanged>,
+                ]>
+            ];
+            discard_initial [DiscardInitial] on [kind::Connection<Choices, Protocol>] needs [
+                SequentialNeeds<List![
+                    List![
+                        Mut<InitialKeys<<Choices as StateMakerChoices>::Crypto>>,
+                        Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
+                        Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
+                    ],
+                    Fire<KeysDiscarded<Initial>>,
+                    Fire<CryptoOutputChanged>,
+                ]>
+            ];
+        }
+        @host [host]
+    }
+}
+
+pub(super) struct Server {
+    pub(super) driver: ConnectionDriver<driver::Q>,
+    routing: Routing,
+    pub(super) link: TestLinkId,
+    outer: Outer,
+}
+
+impl Server {
+    pub(super) fn new(validation: AddressValidation, ceiling: usize, first: Option<Bytes>) -> Self {
+        common::reset_links();
+        common::reset_migration();
+        strategy::plan_normally();
+        strategy::forget_stale_overheads();
+        events::reset();
+        take_strategy_events();
+        congestion::take();
+        advance_to(ms(0));
+        let link = link();
+        common::set_link_ceiling(&link, ceiling);
+        let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+        let mut inputs = args::<ServerChoices, Parts>(
+            HandshakeStart::new(server_engine(&tls_clock()), MessageLimits::default()),
+            ServerOnlyStart::new(common::TestNewTokenIssuer),
+            validation,
+            server_capacities(),
+            FirstFlight::Datagrams(
+                first
+                    .into_iter()
+                    .map(|packet| arrived(packet, &link))
+                    .collect(),
+            ),
+            receiver,
+            &routing,
+            first_local(&SERVER_CID, 0x5e),
+        );
+        inputs.common.anti_amplification = AntiAmplificationFactor::new(2).unwrap();
+        let (start, args) = inputs.into_driver_inputs();
+        let mut driver = ConnectionDriver::<driver::Q>::new(
+            TestClock,
+            list![start],
+            list![args, ()],
+            SoleLogicalPath,
+            TestLink(link.clone()),
+        );
+        driver
+            .operate(&KeyAddress::<Root, Root>::here(), |mut view| {
+                ViewField::<HandshakeCancellation>::field_mut(&mut view).cancel()
+            })
+            .unwrap()
+            .unwrap();
+        Self {
+            driver,
+            routing,
+            link,
+            outer: Outer::new(),
+        }
+    }
+
+    pub(super) fn poll(&mut self, at: Duration) -> Poll<()> {
+        advance_to(at);
+        self.outer.poll(&mut self.driver)
+    }
+
+    pub(super) fn receive(&mut self, at: Duration, packet: Bytes) {
+        advance_to(at);
+        self.routing.deliver(packet, &self.link);
+        assert!(self.poll(at).is_pending());
+    }
+
+    pub(super) fn add_candidate(&mut self, candidate: TestLinkId) {
+        let here = KeyAddress::<Root, Root>::here();
+        self.driver
+            .operate(&here, |view| {
+                view.requests.push(NodeRequest::new(
+                    here.clone(),
+                    ConnectionRequest::AddLinkPath {
+                        path: SoleLogicalPath,
+                        link: candidate.clone(),
+                        start: LinkPathStart {
+                            link: TestLink(candidate),
+                            role: LinkPathRole::Candidate,
+                            peer_switched_local_id: false,
+                        },
+                    },
+                ));
+            })
+            .unwrap()
+            .unwrap()
+    }
+
+    pub(super) fn install_handshake_keys(&mut self) {
+        self.driver
+            .operate_named(|mut ops| {
+                ops.install_handshake_keys(&KeyAddress::here(), |steps| {
+                    let (_, steps) = steps.next(|keys| {
+                        let _ = keys.install(v1::keys::LevelKeys {
+                            send: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret(0x5e)),
+                            receive: DirectionKeys::derive(
+                                &RingBackend,
+                                INITIAL_AEAD,
+                                &secret(0xc1),
+                            ),
+                        });
+                    });
+                    steps.next(|mut notify| notify.fire(()));
+                })
+            })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    pub(super) fn install_application_keys(&mut self) {
+        self.driver
+            .operate_named(|mut ops| {
+                ops.install_application_keys(&KeyAddress::here(), |steps| {
+                    let (_, steps) = steps.next(|keys| {
+                        let _ = keys.install(RingBackend, INITIAL_AEAD, secret(0x5e), secret(0xc1));
+                    });
+                    steps.next(|mut notify| notify.fire(()));
+                })
+            })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    pub(super) fn discard_initial_keys(&mut self, at: Duration) {
+        advance_to(at);
+        self.driver
+            .operate_named(|mut ops| {
+                ops.discard_initial(&KeyAddress::here(), |steps| {
+                    let (changed, steps) = steps.next(|list_pat![keys, crypto, events]| {
+                        v1::keys::discard_initial_fields::<ServerChoices, Parts>(
+                            keys, crypto, events, at,
+                        )
+                    });
+                    let ((), steps) = steps.next(|mut notify| notify.fire(()));
+                    if changed.expect("the Initial keys were live") {
+                        steps.next(|mut notify| notify.fire(()));
+                    }
+                })
+            })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    pub(super) fn confirm(&mut self, at: Duration) {
+        advance_to(at);
+        self.driver
+            .operate_named(|mut ops| {
+                ops.report_confirmation(&KeyAddress::here(), |steps| {
+                    let (changed, steps) =
+                        steps.next(|confirmation| confirmation.confirm().is_some());
+                    assert!(changed);
+                    steps.next(|mut notify| notify.fire(()));
+                })
+            })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    pub(super) fn write_crypto(&mut self, data: Bytes) {
+        self.driver
+            .operate_named(|mut ops| {
+                ops.write_crypto(&KeyAddress::here(), |steps| {
+                    let (_, steps) = steps.next(|sender| {
+                        let _ = sender.write(data).unwrap();
+                    });
+                    steps.next(|mut notify| notify.fire(()));
+                })
+            })
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
+    pub(super) fn application_close(&mut self) {
+        self.driver
+            .operate(&KeyAddress::<Root, Root>::here(), |view| {
+                ViewField::<CloseRequestCell<common::AppClose>>::field(&view)
+                    .request(common::AppClose(7));
+            })
+            .unwrap()
+            .unwrap();
+    }
+
+    pub(super) fn role(&mut self, link: &TestLinkId) -> Option<LinkPathRole<Duration>> {
+        self.driver
+            .operate(&link_address(link), |view| {
+                *ViewField::<LinkPathRole<Duration>>::field(&view)
+            })
+            .unwrap()
+    }
+}
+
+pub(super) fn link_address(link: &TestLinkId) -> KeyAddress<Root, LinkNode> {
+    KeyAddress::<Root, Root>::below::<Path, _, _>(
+        SoleLogicalPath,
+        KeyAddress::child::<LinkNode, _>(link.clone()),
+    )
+}
+
+pub(super) fn strategy_events(prefix: &str) -> Vec<String> {
+    take_strategy_events()
+        .into_iter()
+        .filter(|event| event.starts_with(prefix))
+        .collect()
+}
+
+pub(super) fn secret(byte: u8) -> TrafficSecret {
+    TrafficSecret::new(HashAlgorithm::Sha256, &[byte; 32]).unwrap()
+}
+
+pub(super) const PING: &[u8] = &[0x01];
+pub(super) const ACK_ZERO: &[u8] = &[0x02, 0, 0, 0, 0];
+
+pub(super) fn initial(number: u32, payload: &[u8]) -> Bytes {
+    let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
+    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client);
+    wire::protected_long(
+        0xc3,
+        &CLIENT_DCID,
+        &CLIENT_CID,
+        &keys,
+        number,
+        payload,
+        MIN_DATAGRAM_SIZE,
+    )
+}
+
+pub(super) fn one_rtt_from_client(number: u32, payload: &[u8]) -> Bytes {
+    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret(0xc1));
+    let mut packet = vec![0x43];
+    packet.extend_from_slice(&SERVER_CID);
+    let offset = packet.len();
+    packet.extend_from_slice(&number.to_be_bytes());
+    packet.extend_from_slice(payload);
+    packet.extend_from_slice(&[0; 16]);
+    keys.packet
+        .seal(
+            PacketNumber::new(u64::from(number)).unwrap(),
+            &mut packet,
+            offset + 4,
+        )
+        .unwrap();
+    keys.header.apply(&mut packet, offset).unwrap();
+    Bytes::from(packet)
+}
+
+pub(super) fn open_initial(datagram: &Bytes, number: PacketNumber) -> Bytes {
+    let dcid = cid(&CLIENT_CID);
+    let mut packets = into_packets(BytesMut::from(datagram.as_ref()), dcid.length());
+    let Some(Ok(Packet::Protected(ProtectedPacket::Initial(header, mut packet)))) = packets.next()
+    else {
+        panic!("the server sent a protected Initial");
+    };
+    assert_eq!(*header.dcid(), dcid);
+    assert!(packets.next().is_none());
+    let TypeFields::Initial { protected, .. } = header.fields() else {
+        panic!("the header is Initial");
+    };
+    let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
+    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.server);
+    let offset = protected.start;
+    let truncated = keys.header.remove(&mut packet, offset).unwrap();
+    let payload = keys
+        .packet
+        .open(number, &mut packet, offset + truncated.encoded_len().get())
+        .unwrap();
+    Bytes::copy_from_slice(payload)
+}
+
+pub(super) fn open_one_rtt(datagram: &Bytes, number: PacketNumber) -> Bytes {
+    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret(0x5e));
+    let mut packet = datagram.to_vec();
+    let offset = 1 + CLIENT_CID.len();
+    let truncated = keys.header.remove(&mut packet, offset).unwrap();
+    let payload = keys
+        .packet
+        .open(number, &mut packet, offset + truncated.encoded_len().get())
+        .unwrap();
+    Bytes::copy_from_slice(payload)
+}

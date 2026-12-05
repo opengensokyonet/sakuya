@@ -45,7 +45,7 @@ fn slots_with_datagram_limit(size: u32) -> Slots {
 
 #[test]
 fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
-    let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
+    let (start, v1) = empty_server_args!(ProtocolParts).into_driver_inputs();
     let mut driver = Driver::<NativeChoices>::new(
         TestClock,
         list![start, ()],
@@ -144,7 +144,7 @@ fn the_native_datagram_queues_follow_peer_parameters_and_layer_rebuild() {
 fn the_native_driver_writes_each_parts_local_parameters_once() {
     use sakuya_wire_v1::transport_parameters::integer::InitialMaxData;
 
-    let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
+    let (start, v1) = empty_server_args!(ProtocolParts).into_driver_inputs();
     let mut datagram = datagram_args();
     let maximum = MaxDatagramFrameSize::new(VarInt::from_u32(4096));
     datagram.transport_parameters = list![Some(maximum)];
@@ -182,8 +182,7 @@ fn the_native_driver_writes_each_parts_local_parameters_once() {
 
 #[test]
 fn the_formal_datagram_handshake_writes_its_local_limit() {
-    let (start, v1) = server_driver_args!(ProtocolParts; first_flight via super::client_connection)
-        .into_driver_inputs();
+    let (start, v1) = preread_server_args!(ProtocolParts).into_driver_inputs();
     let maximum = MaxDatagramFrameSize::new(VarInt::from_u32(4096));
     let mut datagram = datagram_args();
     datagram.transport_parameters = list![Some(maximum)];
@@ -211,7 +210,7 @@ fn the_native_server_rejects_early_data_if_its_datagram_limit_fell() {
         write_transport_parameters(&mut encoded, parameters, Role::Server).unwrap();
         let remembered = Bytes::from(encoded);
 
-        let (start, v1) = server_driver_args!(ProtocolParts).into_driver_inputs();
+        let (start, v1) = empty_server_args!(ProtocolParts).into_driver_inputs();
         let mut datagram = datagram_args();
         datagram.transport_parameters = list![Some(configured)];
         let mut driver = Driver::<NativeChoices>::new(

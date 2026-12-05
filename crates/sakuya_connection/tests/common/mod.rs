@@ -36,7 +36,6 @@ use sakuya_link::{EcnMarking, Link, LinkId, MIN_DATAGRAM_SIZE, OutgoingDatagram,
 
 pub mod ending;
 pub mod events;
-pub mod parts;
 pub mod strategy;
 
 thread_local! {

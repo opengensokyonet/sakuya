@@ -1,5 +1,10 @@
 include!("fixture_imports.rs");
 
+use sakuya_connection::connection_driver::ConnectionDriver;
+use sakuya_test_support::connection_driver::{
+    ClientChoices as FirstFlightClientChoices, ClientDriver,
+};
+
 choices!(
     pub ServerChoices,
     v1::Server<ServerEngine, common::TestNewTokenIssuer>,
@@ -17,11 +22,38 @@ choices!(
 /// The parts of the tests' connections: version 1, and the part that notes
 /// what the tests look at.
 type Parts = sakuya_wire::parts::List![v1::Part, watch::Part];
-handshake_args!();
 
 #[derive(nitori_driver::id::Numbered)]
 pub struct HandshakeWatchNumber;
 
 impl nitori_driver::id::Numbered for watch::Part {
     type Number = <HandshakeWatchNumber as nitori_driver::id::Numbered>::Number;
+}
+
+/// Construct a native client with the first-flight inputs used by the server
+/// driver tests.
+fn first_flight_client(
+    clock: &Arc<ManualClock<TlsSynchronization>>,
+    routing: &Routing,
+    receiver: TestReceiver,
+) -> ConnectionDriver<ClientDriver> {
+    type Protocol = sakuya_wire::parts::List![v1::Part];
+    let (start, args) = args::<FirstFlightClientChoices, Protocol>(
+        HandshakeStart::new(client_engine(clock, 1), MessageLimits::default()),
+        ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+        AddressValidation::Validated,
+        client_capacities(),
+        FirstFlight::Datagrams(Vec::new()),
+        receiver,
+        routing,
+        first_local(&CLIENT_CID, 0xc1),
+    )
+    .into_driver_inputs();
+    ConnectionDriver::<ClientDriver>::new(
+        TestClock,
+        nitori_hetero::list![start],
+        nitori_hetero::list![args, (), ()],
+        PATH,
+        TestLink(link()),
+    )
 }
