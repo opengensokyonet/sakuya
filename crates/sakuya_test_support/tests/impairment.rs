@@ -239,8 +239,8 @@ type Server = AcceptingServer<
 >;
 type ClientTokens = BoundedAddressTokenStore<ServerTarget, InMemorySynchronization>;
 type Client = ConnectingClient<Mine, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
-sakuya_connection::composition!(impl for Mine: server ServerChoices, [v1::Part]);
-sakuya_connection::composition!(impl for Mine: client ClientChoices, [v1::Part]);
+sakuya_connection::composition!(impl for Mine: ServerChoices => sakuya_v1_test_server);
+sakuya_connection::composition!(impl for Mine: ClientChoices => sakuya_v1_test_client);
 
 /// The family the TLS stores keep their shared state in.
 type TlsSynchronization = MutexSynchronization;

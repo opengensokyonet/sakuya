@@ -20,41 +20,8 @@ use super::{
 };
 
 /// Give this test a scoped role change so it runs the link path's reactions.
-#[allow(
-    clippy::type_complexity,
-    clippy::too_many_arguments,
-    reason = "the composition generates the concrete loan and call types"
-)]
 mod client {
-    use nitori_driver::{
-        capability::Capability,
-        need::{EmptyPos, Members as _},
-        nitori_hetero::list_pat,
-        structure::KeyAddress,
-    };
-    use sakuya_connection::{kind, v1::driver_declarations::*};
-
-    use crate::{
-        ClientChoices as Choices, Parts as Protocol, TestClock,
-        common::{self, TestLinkId},
-    };
-
-    pub struct Q;
-
-    sakuya_connection::__v1_native_calls! {
-        for [Q, Choices, Protocol, TestClock, TestLinkId];
-        side client [ClientOnlyState<common::TestTokenSink, crate::ContinueOnRetry, ()>];
-        extra_parts [];
-        scoped {
-            change_role [ChangeRole] on [kind::LinkPath<Choices, Protocol>] needs [
-                SequentialNeeds<List![
-                    Mut<LinkPathRole<InstantOf<Choices>>>,
-                    Fire<LinkPathRoleChanged>,
-                ]>
-            ];
-        }
-        @host [host]
-    }
+    pub type Q = sakuya_v1_test_client::Composition<crate::ClientChoices>;
 }
 
 pub(super) use client::Q as ClientDriver;

@@ -1,6 +1,5 @@
 //! A native link path returns the intents its planner ends to the stream set.
 
-#![feature(impl_trait_in_assoc_type)]
 #![recursion_limit = "1024"]
 
 use sakuya_test_support::common;

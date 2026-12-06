@@ -490,28 +490,34 @@ recovery_feedback! {
 #[rustfmt::skip]
 macro_rules! __v1_check_in_place_loss_feedback {
     ($q:ty, $choices:ty, $parts:ty) => {
-        const _: fn() = || {
-            use $crate::composition::__private::nitori_driver::{driver::check_reactions, nitori_hetero::List};
-            use $crate::{
-                kind::{Connection, LogicalPath},
-                v1::{
-                    component_events::{AckPendingChanged, SendIntentsChanged},
-                    driver_declarations::{NotifySendIntents, PacketNumbers},
-                    operations::WakeLinkPlanners,
-                },
-            };
-            check_reactions::<
-                $q,
-                LogicalPath<$choices, $parts>,
-                AckPendingChanged,
-                List![WakeLinkPlanners<$choices, $parts, AckPendingChanged, PacketNumbers>],
-            >();
-            check_reactions::<
-                $q,
-                Connection<$choices, $parts>,
-                SendIntentsChanged,
-                List![NotifySendIntents<$choices, $parts>],
-            >();
+        $crate::__v1_check_in_place_loss_feedback!(@gen [[]]; $q, $choices, $parts);
+    };
+    (@gen [[$($g_decl_trail:tt)*]]; $q:ty, $choices:ty, $parts:ty) => {
+        const _: () = {
+            #[allow(dead_code)]
+            fn __check_in_place_loss_feedback<$($g_decl_trail)*>() {
+                use $crate::composition::__private::nitori_driver::{driver::check_reactions, nitori_hetero::List};
+                use $crate::{
+                    kind::{Connection, LogicalPath},
+                    v1::{
+                        component_events::{AckPendingChanged, SendIntentsChanged},
+                        driver_declarations::{NotifySendIntents, PacketNumbers},
+                        operations::WakeLinkPlanners,
+                    },
+                };
+                check_reactions::<
+                    $q,
+                    LogicalPath<$choices, $parts>,
+                    AckPendingChanged,
+                    List![WakeLinkPlanners<$choices, $parts, AckPendingChanged, PacketNumbers>],
+                >();
+                check_reactions::<
+                    $q,
+                    Connection<$choices, $parts>,
+                    SendIntentsChanged,
+                    List![NotifySendIntents<$choices, $parts>],
+                >();
+            }
         };
     };
 }

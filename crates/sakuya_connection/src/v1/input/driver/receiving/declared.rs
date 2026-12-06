@@ -10,7 +10,24 @@ macro_rules! __v1_declared_receive {
         frames [$($receiver:tt)+]; feedback [$($feedback:tt)+];
         migration [$($migration:tt)+];
     ) => {
-        $crate::__v1_receive_branches! { $name, DeclaredReceive;
+        $crate::__v1_declared_receive! {
+            @gen [[] [] [] []];
+            $name;
+            side [$($own)+]; keys [$($early)+];
+            frames [$($receiver)+]; feedback [$($feedback)+];
+            migration [$($migration)+];
+        }
+    };
+    (
+        @gen [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]];
+        $name:ident;
+        side [$($own:tt)+]; keys [$($early:tt)+];
+        frames [$($receiver:tt)+]; feedback [$($feedback:tt)+];
+        migration [$($migration:tt)+];
+    ) => {
+        $crate::__v1_receive_branches! {
+            @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
+            $name, DeclaredReceive;
             @scope [Choices];
             reset => [Ref<PathResetSignal>];
             reset_roles => [Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<Choices>>>>];
@@ -123,15 +140,15 @@ macro_rules! __v1_declared_receive {
 
         // The link scopes in this capability bind to LogicalPath's LinkPath
         // store, whose key is LinkIdOf<Choices>.
-        fn receive_link_key<K: 'static>(over: &LinkIdOf<Choices>) -> &K {
+        fn receive_link_key<T: 'static, K: 'static>(over: &T) -> &K {
             (over as &dyn ::core::any::Any).downcast_ref()
                 .expect("the link-path scope uses link identifiers")
         }
 
-        $crate::__v1_declared_receive_queue!();
-        $crate::__v1_declared_receive_packet!();
-        $crate::__v1_declared_receive_retry!([$($feedback)+]);
-        $crate::__v1_declared_receive_path!();
+        $crate::__v1_declared_receive_queue!(@gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]]);
+        $crate::__v1_declared_receive_packet!(@gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]]);
+        $crate::__v1_declared_receive_retry!(@gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]]; [$($feedback)+]);
+        $crate::__v1_declared_receive_path!(@gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]]);
     };
 }
 
@@ -139,9 +156,12 @@ macro_rules! __v1_declared_receive {
 #[macro_export]
 macro_rules! __v1_declared_receive_retry {
     ([$($feedback:tt)+]) => {
-        impl<I: $crate::composition::__private::nitori_driver::need::Pos>
+        $crate::__v1_declared_receive_retry!(@gen [[] [] [] []]; [$($feedback)+]);
+    };
+    (@gen [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]]; [$($feedback:tt)+]) => {
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos $($g_decl_lead)*>
             $crate::v1::input::driver::ReceiveRetryPhases<Choices, Protocol>
-            for DeclaredReceive<'_, I>
+            for DeclaredReceive<'_, I $($g_args_lead)*>
         {
             fn validate_unprotected<R>(
                 &mut self,
@@ -250,8 +270,11 @@ macro_rules! __v1_declared_receive_retry {
 #[macro_export]
 macro_rules! __v1_declared_receive_path {
     () => {
-        impl<I: Pos> $crate::v1::input::driver::ReceivePathPhases<Choices, Protocol>
-            for DeclaredReceive<'_, I>
+        $crate::__v1_declared_receive_path!(@gen [[] [] [] []]);
+    };
+    (@gen [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]]) => {
+        impl<I: Pos $($g_decl_lead)*> $crate::v1::input::driver::ReceivePathPhases<Choices, Protocol>
+            for DeclaredReceive<'_, I $($g_args_lead)*>
         {
             fn receive_now(&mut self) -> InstantOf<Choices> {
                 self.now(|clock| clock.now())

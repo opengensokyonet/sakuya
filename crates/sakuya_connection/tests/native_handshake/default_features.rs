@@ -1,5 +1,4 @@
 //! External expansion of the two v1 layouts using the ordinary connection dependency.
-#![feature(impl_trait_in_assoc_type)]
 #![recursion_limit = "1024"]
 #![allow(
     clippy::arc_with_non_send_sync,
@@ -69,46 +68,13 @@ choices!(
 );
 type Protocol = sakuya_wire::parts::List![v1::Part];
 
-macro_rules! native_side {
-    ($module:ident, $choices:ident, $side:ident [$($side_args:tt)+]) => {
-        #[allow(
-            clippy::type_complexity,
-            clippy::too_many_arguments,
-            reason = "the composition generates constructors and concrete loan types"
-        )]
-        mod $module {
-            use nitori_driver::{
-                capability::Capability,
-                need::{EmptyPos, Members as _},
-                nitori_hetero::list_pat,
-            };
-            use sakuya_connection::v1::driver_declarations::*;
-
-            use super::{KeyAddress, Protocol, TestClock, TestLinkId};
-
-            pub struct Q;
-            type Choices = super::$choices;
-            sakuya_connection::__v1_native_calls! {
-                for [Q, Choices, Protocol, TestClock, TestLinkId];
-                side $side [$($side_args)+];
-                extra_parts [];
-
-                scoped {}
-            }
-        }
-    };
+mod client {
+    pub type Q = sakuya_v1_test_client::Composition<super::ClientChoices>;
 }
 
-native_side!(
-    client,
-    ClientChoices,
-    client [ClientOnlyState<super::common::TestTokenSink, super::ContinueOnRetry, ()>]
-);
-native_side!(
-    server,
-    ServerChoices,
-    server [NewTokenSource<super::common::TestNewTokenIssuer>]
-);
+mod server {
+    pub type Q = sakuya_v1_test_server::Composition<super::ServerChoices>;
+}
 
 fn initial_recovery<T: v1::Choices<Link = TestLink>>(
     link: TestLinkId,

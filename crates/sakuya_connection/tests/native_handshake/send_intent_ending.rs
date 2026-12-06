@@ -78,37 +78,8 @@ type ServerRoot = Connection<ServerChoices, Parts>;
 type ClientPath = LogicalPath<ClientChoices, Parts>;
 type ClientLink = LinkPath<ClientChoices, Parts>;
 
-#[allow(
-    clippy::type_complexity,
-    clippy::too_many_arguments,
-    reason = "the composition generates constructors and concrete loan types"
-)]
 mod client {
-    use nitori_driver::{
-        capability::Capability,
-        need::{EmptyPos, Members as _},
-        nitori_hetero::list_pat,
-    };
-    use sakuya_connection::{kind, v1::driver_declarations::*};
-
-    use super::{KeyAddress, Parts as Protocol, TestClock, TestLinkId};
-
-    pub struct Q;
-    type Choices = super::ClientChoices;
-
-    sakuya_connection::__v1_native_calls! {
-        for [Q, Choices, Protocol, TestClock, TestLinkId];
-        side client [ClientOnlyState<super::common::TestTokenSink, super::ContinueOnRetry, ()>];
-        extra_parts [];
-        scoped {
-            change_role [ChangeRole] on [kind::LinkPath<Choices, Protocol>] needs [
-                SequentialNeeds<List![
-                    Mut<LinkPathRole<InstantOf<Choices>>>,
-                    Fire<LinkPathRoleChanged>,
-                ]>
-            ];
-        }
-    }
+    pub type Q = sakuya_v1_test_client::Composition<super::ClientChoices>;
 }
 
 fn set_role(

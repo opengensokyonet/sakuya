@@ -4,8 +4,19 @@
 #[macro_export]
 macro_rules! __v1_declared_migration {
     ($name:ident; tokens [$($tokens:tt)+];) => {
+        $crate::__v1_declared_migration! {
+            @gen [[] [] [] []];
+            $name; tokens [$($tokens)+];
+        }
+    };
+    (
+        @gen [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]];
+        $name:ident; tokens [$($tokens:tt)+];
+    ) => {
         use $crate::composition::__private::nitori_driver::need::Members as _;
-        $crate::__v1_receive_branches! { $name, DeclaredMigration;
+        $crate::__v1_receive_branches! {
+            @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
+            $name, DeclaredMigration;
             @scope [Choices];
             arrival_fields => [List![
                 Ref<ConnectionIdsOf<Choices>>,
@@ -54,8 +65,8 @@ macro_rules! __v1_declared_migration {
             token_notice => [At<HandshakeConfirmation, Fire<NewTokenPendingChanged>>];
         }
 
-        impl<I: Pos> $crate::v1::migration::rules::native::ApplyProcessedPacket<Choices, Protocol>
-            for DeclaredMigration<'_, I>
+        impl<I: Pos $($g_decl_lead)*> $crate::v1::migration::rules::native::ApplyProcessedPacket<Choices, Protocol>
+            for DeclaredMigration<'_, I $($g_args_lead)*>
         {
             fn arrival<R>(
                 &mut self, over: &LinkIdOf<Choices>,
@@ -152,8 +163,8 @@ macro_rules! __v1_declared_migration {
             }
         }
 
-        impl<I: Pos> $crate::v1::migration::rules::native::ApplyValidation<Choices, Protocol>
-            for DeclaredMigration<'_, I>
+        impl<I: Pos $($g_decl_lead)*> $crate::v1::migration::rules::native::ApplyValidation<Choices, Protocol>
+            for DeclaredMigration<'_, I $($g_args_lead)*>
         {
             fn with_tokens<R>(&mut self, run: impl FnOnce(&mut $($tokens)+) -> R) -> R {
                 self.tokens(run)

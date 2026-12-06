@@ -87,7 +87,7 @@ type LinkNode = LinkPath<RecordingChoices, Parts>;
 type RecoveryNode = Recovery<RecordingChoices, Parts>;
 struct Host;
 
-sakuya_connection::composition!(impl for Host: server RecordingChoices, [v1::Part]);
+sakuya_connection::composition!(impl for Host: RecordingChoices => sakuya_v1_test_server);
 type Composition = <Host as NativeComposition<RecordingChoices, Parts>>::Composition;
 
 struct Server {

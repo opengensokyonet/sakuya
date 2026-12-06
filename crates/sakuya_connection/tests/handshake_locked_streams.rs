@@ -49,7 +49,7 @@ choices!(
 );
 
 struct Mine;
-sakuya_connection::composition!(impl for Mine: server ServerChoices, [v1::Part]);
+sakuya_connection::composition!(impl for Mine: ServerChoices => sakuya_v1_test_server);
 
 type Parts = sakuya_wire::parts::List![v1::Part];
 use locked_streams::ClientDriver;

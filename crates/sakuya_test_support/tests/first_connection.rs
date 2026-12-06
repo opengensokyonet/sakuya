@@ -210,8 +210,8 @@ type Server = AcceptingServer<
 /// Where the client keeps the address validation tokens servers give it.
 type ClientTokens = BoundedAddressTokenStore<ServerTarget, UdpSynchronization>;
 type Client = ConnectingClient<Mine, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
-sakuya_connection::composition!(impl for Mine: server ServerChoices, [v1::Part]);
-sakuya_connection::composition!(impl for Mine: client ClientChoices, [v1::Part]);
+sakuya_connection::composition!(impl for Mine: ServerChoices => sakuya_v1_test_server);
+sakuya_connection::composition!(impl for Mine: ClientChoices => sakuya_v1_test_client);
 
 // ---- the handshakes ----
 

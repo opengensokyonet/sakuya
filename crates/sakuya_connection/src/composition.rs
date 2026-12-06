@@ -32,6 +32,12 @@ macro_rules! composition {
     (impl Send for $c:ty: server $t:ty, [$($parts:tt)*]) => {
         $crate::__native_composition! { @next [[Send] [$c] [server] [$t]] [[] [] []] [$($parts)*] }
     };
+    (impl for $c:ty: $t:ty => $($family:ident)::+) => {
+        $crate::__native_composition! { @bind [[] [$c] [$t] [$($family)::+]] }
+    };
+    (impl Send for $c:ty: $t:ty => $($family:ident)::+) => {
+        $crate::__native_composition! { @bind [[Send] [$c] [$t] [$($family)::+]] }
+    };
     (impl Send for $c:ty: client $t:ty, [$($parts:tt)*]) => {
         $crate::__native_composition! { @next [[Send] [$c] [client] [$t]] [[] [] []] [$($parts)*] }
     };

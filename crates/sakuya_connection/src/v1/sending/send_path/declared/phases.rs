@@ -4,7 +4,28 @@
 #[macro_export]
 macro_rules! __v1_declared_send_phases {
     (
-        [$q:ident], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+];
+        [$q:ty], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+];
+        empty_content_before [$([$($empty_before:tt)+]),*];
+        empty_content_after [$([$($empty_after:tt)+]),*];
+        empty_writers [$($empty_writers:ty),*];
+        writer_before [$([$($before:tt)+] [$before_part:ty] $before_writer:tt),*];
+        writer_after [$([$($after:tt)+] [$after_part:ty] $after_writer:tt),*];
+        writer_extension $extension_writer:tt;
+    ) => {
+        $crate::__v1_declared_send_phases! {
+            @gen [[] [] [] []];
+            [$q], [$($t)+], [$($p)+], [$($owner)+];
+            empty_content_before [$([$($empty_before)+]),*];
+            empty_content_after [$([$($empty_after)+]),*];
+            empty_writers [$($empty_writers),*];
+            writer_before [$([$($before)+] [$before_part] $before_writer),*];
+            writer_after [$([$($after)+] [$after_part] $after_writer),*];
+            writer_extension $extension_writer;
+        }
+    };
+    (
+        @gen [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]];
+        [$q:ty], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+];
         empty_content_before [$([$($empty_before:tt)+]),*];
         empty_content_after [$([$($empty_after:tt)+]),*];
         empty_writers [$($empty_writers:ty),*];
@@ -52,50 +73,47 @@ macro_rules! __v1_declared_send_phases {
             };
             use $crate::v1::send::pending_driver::{DriverContents, DriverContentPlans, GatherV1Content};
 
-            type SendChoices = $($t)+;
             type SendProtocol = $($p)+;
-            type Instant = InstantOf<SendChoices>;
-            type Transport = <SendChoices as ConnectionChoices>::Link;
-            type Sent = SentStateOf<SendChoices, SendProtocol>;
-            type Lost = LossStateOf<SendChoices, SendProtocol>;
-            type Batch = DatagramBatchOf<SendChoices, SendProtocol, Sent>;
-            type PacketWriter<'a> = V1FrameWriterLoan<
-                'a, SendChoices, SendProtocol,
+            type Instant<T> = InstantOf<T>;
+            type Transport<T> = <T as ConnectionChoices>::Link;
+            type Sent<T> = SentStateOf<T, SendProtocol>;
+            type Lost<T> = LossStateOf<T, SendProtocol>;
+            type Batch<T> = DatagramBatchOf<T, SendProtocol, Sent<T>>;
+            type PacketWriter<'a, T> = V1FrameWriterLoan<
+                'a, T, SendProtocol,
                 $crate::__v1_declared_send_phases!(@extra_type ['a] $extension_writer),
             >;
-            type FillFields<'a> = PlannedDatagramFields<'a, SendChoices, SendProtocol, PacketWriter<'a>>;
-            type Root = kind::Connection<SendChoices, SendProtocol>;
-            type Path = kind::LogicalPath<SendChoices, SendProtocol>;
-            type Timer = $crate::composition::__private::nitori_driver_timer::Part<$q>;
-            type Intents = <SendTypes<SendChoices, SendProtocol> as SendStrategyTypes>::SendIntents;
+            type FillFields<'a, T> = PlannedDatagramFields<'a, T, SendProtocol, PacketWriter<'a, T>>;
+            type Root<T> = kind::Connection<T, SendProtocol>;
+            type Path<T> = kind::LogicalPath<T, SendProtocol>;
+            type Intents<T> = <SendTypes<T, SendProtocol> as SendStrategyTypes>::SendIntents;
 
-            #[doc(hidden)]
-            pub struct Gather<Scope = $q>(::core::marker::PhantomData<fn() -> Scope>);
+            $crate::__v1_declared_send_phases! { @gather_marker [[$($g_decl_trail)*]] [$q] }
 
-            impl BranchOwner for Gather {
+            impl<$($g_decl_trail)*> BranchOwner for Gather $($g_args)* {
                 type Part = $($owner)+;
             }
 
-            impl DispatchBranch<GatherV1Content<'_, SendChoices>, (), &mut DriverContent<Intents>, ()> for Gather {
-                fn run(fields: &mut GatherV1Content<'_, SendChoices>, (): (), content: &mut DriverContent<Intents>) {
+            impl<$($g_decl_trail)*> DispatchBranch<GatherV1Content<'_, $($t)+>, (), &mut DriverContent<Intents<$($t)+>>, ()> for Gather $($g_args)* {
+                fn run(fields: &mut GatherV1Content<'_, $($t)+>, (): (), content: &mut DriverContent<Intents<$($t)+>>) {
                     <ContributionOf<$($owner)+, DriverContents, $q> as EachRun<
-                        DriverContents, DriverContent<Intents>,
+                        DriverContents, DriverContent<Intents<$($t)+>>,
                     >>::each_run::<EmptyPos>(*fields, content);
                 }
             }
 
-            impl DriverContentPlans<Intents> for $q {
-                type Loan<'t> = GatherV1Content<'t, SendChoices>;
+            impl<$($g_decl_trail)*> DriverContentPlans<Intents<$($t)+>> for $q {
+                type Loan<'t> = GatherV1Content<'t, $($t)+>;
                 type Branches = List![
-                    $(EmptyBranch<$($empty_before)+>,)* Gather,
-                    $(EmptyBranch<$($empty_after)+>,)* EmptyBranch<Timer>,
+                    $(EmptyBranch<$($empty_before)+>,)* Gather $($g_args)*,
+                    $(EmptyBranch<$($empty_after)+>,)* EmptyBranch<$crate::composition::__private::nitori_driver_timer::Part<$q>>,
                 ];
             }
 
-            $crate::__v1_declared_send_phases! { @check_extra_writer [$q] $extension_writer }
+            $crate::__v1_declared_send_phases! { @check_extra_writer [[$($g_decl_trail)*]] [$q] $extension_writer }
 
-            impl FrameWritePlans<SendProtocol> for $q {
-                type Loan<'t> = PacketWriter<'t>;
+            impl<$($g_decl_trail)*> FrameWritePlans<SendProtocol> for $q {
+                type Loan<'t> = PacketWriter<'t, $($t)+>;
                 type Branches = List![
                     $($crate::__v1_declared_send_phases!(@branch [$q] [$($before)+] [$before_part] $before_writer),)*
                     ContributionOf<$($owner)+, FrameWriters, $q>,
@@ -104,8 +122,8 @@ macro_rules! __v1_declared_send_phases {
                 ];
             }
 
-            impl DeclaredSendPathLoan<'_, SendLoanPosition> {
-                fn read_send_state(&mut self) -> SendPathState<Instant> {
+            impl<$($g_decl_trail)*> DeclaredSendPathLoan<'_, __sakuya_send_loan_position!() $($g_args_lead)*> {
+                fn read_send_state(&mut self) -> SendPathState<Instant<$($t)+>> {
                     self.read_state(|list_pat![ids, role, clock]| SendPathState {
                         retry: ids.retry_source(), role: *role, now: clock.now(),
                     })
@@ -114,15 +132,15 @@ macro_rules! __v1_declared_send_phases {
                 /// Lend the current recovery with its peers in storage order.
                 pub fn send_recovery<R>(
                     &mut self,
-                    run: impl for<'a> FnOnce(Option<SendRecoveryFields<'a, SendChoices, SendProtocol>>) -> R,
+                    run: impl for<'a> FnOnce(Option<SendRecoveryFields<'a, $($t)+, SendProtocol>>) -> R,
                 ) -> R {
                     self.recovery_fields(|list_pat![factory, members]| {
-                        with_send_recovery::<SendChoices, SendProtocol, _>(factory, members, run)
+                        with_send_recovery::<$($t)+, SendProtocol, _>(factory, members, run)
                     })
                 }
 
                 /// Read the live link path's datagram limits and amplification credit.
-                pub fn path_facts<R>(&mut self, run: impl FnOnce(EvaluateDatagramNeeds<Transport>) -> R) -> R {
+                pub fn path_facts<R>(&mut self, run: impl FnOnce(EvaluateDatagramNeeds<Transport<$($t)+>>) -> R) -> R {
                     self.read_datagram_facts(|list_pat![over, peer, role, confirmed, entries]| {
                         // A live path retains its link entry throughout a send batch.
                         let list_pat![link, facts, credit] = entries.get(&over)
@@ -134,7 +152,7 @@ macro_rules! __v1_declared_send_phases {
                 /// Lend the packet writers and the selected recovery for one datagram.
                 pub fn plan_and_fill_fields<R>(
                     &mut self,
-                    run: impl for<'a> FnOnce(FillFields<'a>) -> R,
+                    run: impl for<'a> FnOnce(FillFields<'a, $($t)+>) -> R,
                 ) -> R {
                     self.fill_fields(|list_pat![
                         at, over, planner, core,
@@ -145,15 +163,15 @@ macro_rules! __v1_declared_send_phases {
                         extension, close, numbers, initial, handshake, zero_rtt, one_rtt, sent, usage,
                         factory, members, events, mut entries, peer, thresholds,
                     ]| {
-                        let path = child_key_step::<Root, Path, _>(at.route())
+                        let path = child_key_step::<Root<$($t)+>, Path<$($t)+>, _>(at.route())
                             .expect("the send path has a logical parent")
                             .key;
                         let hold_ecn = members.iter().any(|(list_pat![key, link], list_pat![_, _, _, _, ecn])| {
                             key == path && link != &over && ecn.marked_outstanding() > 0
                         });
                         let entry = entries.get_mut(&over).map(|list_pat![facts, credit]| (*facts, &mut **credit));
-                        with_send_recovery::<SendChoices, SendProtocol, _>(factory, members, |recovery| {
-                            let fields = PlannedDatagramFields::<SendChoices, SendProtocol, _> {
+                        with_send_recovery::<$($t)+, SendProtocol, _>(factory, members, |recovery| {
+                            let fields = PlannedDatagramFields::<$($t)+, SendProtocol, _> {
                                 planner, core,
                                 writer: V1FrameWriterLoan {
                                     streams, publisher, ack, crypto, role, response, probe_pings, pmtu_probe,
@@ -171,7 +189,7 @@ macro_rules! __v1_declared_send_phases {
                     })
                 }
 
-                fn accept_fields<R>(&mut self, run: impl FnOnce(AcceptDatagrams<'_, SendChoices, SendProtocol>) -> R) -> R {
+                fn accept_fields<R>(&mut self, run: impl FnOnce(AcceptDatagrams<'_, $($t)+, SendProtocol>) -> R) -> R {
                     self.accept_columns(|list_pat![rejection, peer, journals, recovery, first, numbers, validation, idle, clock]| {
                         run(AcceptDatagrams {
                             rejection, peer: *peer, journals,
@@ -184,42 +202,42 @@ macro_rules! __v1_declared_send_phases {
                 /// Settle the accepted prefix of the handed-over datagram batch.
                 pub fn accept_datagrams(
                     &mut self,
-                    batch: &mut Batch,
-                    receipt: SendAcceptance<Instant>,
-                    now: Instant,
+                    batch: &mut Batch<$($t)+>,
+                    receipt: SendAcceptance<Instant<$($t)+>>,
+                    now: Instant<$($t)+>,
                     ceiling: Option<usize>,
                 ) {
                     $crate::__v1_accept_datagrams!(
-                        self, batch, receipt, now, ceiling, SendChoices, SendProtocol, Sent, Lost
+                        self, batch, receipt, now, ceiling, $($t)+, SendProtocol, Sent<$($t)+>, Lost<$($t)+>
                     )
                 }
             }
 
-            impl WakePendingHandover for DeclaredSendPathLoan<'_, SendLoanPosition> {
+            impl<$($g_decl_trail)*> WakePendingHandover for DeclaredSendPathLoan<'_, __sakuya_send_loan_position!() $($g_args_lead)*> {
                 fn wake_handover_on_role_change(&mut self, waker: &Waker) {
                     self.planner(|planner| planner.keep_send_waker(waker));
                 }
             }
 
-            impl SendPathPhases<SendChoices, SendProtocol, Sent> for DeclaredSendPathLoan<'_, SendLoanPosition> {
+            impl<$($g_decl_trail)*> SendPathPhases<$($t)+, SendProtocol, Sent<$($t)+>> for DeclaredSendPathLoan<'_, __sakuya_send_loan_position!() $($g_args_lead)*> {
                 fn sending_limits(&mut self) -> Option<NonZeroUsize> {
                     Some(self.read_limits(|limits| limits.max_datagrams_per_send))
                 }
 
-                fn send_state(&mut self) -> Option<SendPathState<Instant>> {
+                fn send_state(&mut self) -> Option<SendPathState<Instant<$($t)+>>> {
                     Some(self.read_send_state())
                 }
 
                 fn give_up(
                     &mut self,
-                    datagrams: impl IntoIterator<Item = PendingDatagram<SendChoices, SendProtocol, Sent>>,
-                    now: Instant,
+                    datagrams: impl IntoIterator<Item = PendingDatagram<$($t)+, SendProtocol, Sent<$($t)+>>>,
+                    now: Instant<$($t)+>,
                     link_ceiling: Option<usize>,
                 ) {
                     use $crate::v1::sending::give_up_driver::{GiveUpDatagrams, give_up_datagrams};
                     let unsent = self.unsent_fields(
                         |list_pat![rejection, peer, thresholds, rtt, journals, feedback]| {
-                            give_up_datagrams::<SendChoices, SendProtocol, _, Sent>(
+                            give_up_datagrams::<$($t)+, SendProtocol, _, Sent<$($t)+>>(
                                 GiveUpDatagrams {
                                     rejection, peer: *peer, thresholds, rtt, journals, feedback,
                                 },
@@ -231,14 +249,14 @@ macro_rules! __v1_declared_send_phases {
                     $crate::__v1_give_up_datagrams!(@settle self, unsent, now, link_ceiling);
                 }
 
-                fn seal_close(&mut self, now: Instant) {
-                    $crate::v1::close_packet::seal_driver::seal_close::<SendChoices, SendProtocol>(self, now);
+                fn seal_close(&mut self, now: Instant<$($t)+>) {
+                    $crate::v1::close_packet::seal_driver::seal_close::<$($t)+, SendProtocol>(self, now);
                 }
 
-                fn fill_close_copies(&mut self, batch: &mut Batch, cx: &mut Context<'_>) -> Poll<()> {
+                fn fill_close_copies(&mut self, batch: &mut Batch<$($t)+>, cx: &mut Context<'_>) -> Poll<()> {
                     let filled = self.close_copies_fields(|list_pat![core, publisher, planner, packet, over, mut entries]| {
                         poll_close_copies(
-                            FillCloseCopies::<SendChoices, SendProtocol>::on_link(
+                            FillCloseCopies::<$($t)+, SendProtocol>::on_link(
                                 core, publisher, planner, packet, &over, &mut entries,
                             ),
                             batch,
@@ -248,25 +266,25 @@ macro_rules! __v1_declared_send_phases {
                     filled.notify_credit_changed(|| self.amplification_notice(|mut firing| firing.fire(())))
                 }
 
-                fn prepare_keys(&mut self, now: Instant) -> Result<(), AeadLimitReachedError> {
+                fn prepare_keys(&mut self, now: Instant<$($t)+>) -> Result<(), AeadLimitReachedError> {
                     let generation = self.prepare_key(|steps| {
-                        prepare_sending_key::<SendChoices, SendProtocol, _, _>(steps, now)
+                        prepare_sending_key::<$($t)+, SendProtocol, _, _>(steps, now)
                     })?;
                     if let Some(generation) = generation {
-                        self.reports(|events| report_send_key_update::<SendChoices, SendProtocol>(events, now, generation));
+                        self.reports(|events| report_send_key_update::<$($t)+, SendProtocol>(events, now, generation));
                     }
                     Ok(())
                 }
 
                 fn fill_batch(
                     &mut self,
-                    batch: &mut Batch,
+                    batch: &mut Batch<$($t)+>,
                     cx: &mut Context<'_>,
                 ) -> Result<Poll<()>, $crate::v1::error::V1ConnectionErrorOf<SendProtocol>> {
                     poll_planned_batch(self, batch, cx)
                 }
 
-                fn record_close(&mut self, reason: CloseReason<CloseCauseOf<SendChoices, SendProtocol>>) -> bool {
+                fn record_close(&mut self, reason: CloseReason<CloseCauseOf<$($t)+, SendProtocol>>) -> bool {
                     self.close(|mut closing| closing.write_reason(reason))
                 }
 
@@ -278,61 +296,61 @@ macro_rules! __v1_declared_send_phases {
                     self.close(|mut closing| closing.begin_closing());
                 }
 
-                fn prepare_handover(&mut self, batch: &mut Batch, retry: Option<ConnectionId>) -> Option<Transport> {
-                    $crate::__v1_prepare_handover!(self, batch, retry, SendChoices, SendProtocol, Sent)
+                fn prepare_handover(&mut self, batch: &mut Batch<$($t)+>, retry: Option<ConnectionId>) -> Option<Transport<$($t)+>> {
+                    $crate::__v1_prepare_handover!(self, batch, retry, $($t)+, SendProtocol, Sent<$($t)+>)
                 }
 
                 fn settle_handover(
                     &mut self,
-                    batch: &mut Batch,
+                    batch: &mut Batch<$($t)+>,
                     retry: Option<ConnectionId>,
-                    link: &Transport,
-                    receipt: Option<SendAcceptance<Instant>>,
+                    link: &Transport<$($t)+>,
+                    receipt: Option<SendAcceptance<Instant<$($t)+>>>,
                 ) {
                     $crate::__v1_settle_handover!(self, batch, retry, link, receipt);
                 }
             }
 
-            impl FillBatchNeeds<SendChoices, SendProtocol, Sent> for DeclaredSendPathLoan<'_, SendLoanPosition> {
-                fn now(&mut self) -> Instant {
+            impl<$($g_decl_trail)*> FillBatchNeeds<$($t)+, SendProtocol, Sent<$($t)+>> for DeclaredSendPathLoan<'_, __sakuya_send_loan_position!() $($g_args_lead)*> {
+                fn now(&mut self) -> Instant<$($t)+> {
                     self.handover_fields(|steps| steps.skip().skip().skip().next(|clock| clock.now()).0)
                 }
 
-                fn conditions(&mut self, now: Instant) -> Option<DatagramConditions<Transport>> {
+                fn conditions(&mut self, now: Instant<$($t)+>) -> Option<DatagramConditions<Transport<$($t)+>>> {
                     $crate::__v1_evaluate_datagram!(self, now)
                 }
 
-                fn role(&mut self) -> LinkPathRole<Instant> {
+                fn role(&mut self) -> LinkPathRole<Instant<$($t)+>> {
                     self.read_send_state().role
                 }
 
                 fn viable_path(&mut self) -> bool {
                     self.read_viability(|list_pat![links, recoveries, entries]| {
-                        has_viable_path::<SendChoices, SendProtocol>(&links, &recoveries, &entries)
+                        has_viable_path::<$($t)+, SendProtocol>(&links, &recoveries, &entries)
                     })
                 }
 
                 fn overheads(&mut self, max_len: usize) -> (Option<usize>, PacketOverheads) {
-                    self.read_overheads(|fields| path_packet_overheads::<SendChoices, SendProtocol, EmptyPos>(fields, max_len))
+                    self.read_overheads(|fields| path_packet_overheads::<$($t)+, SendProtocol, EmptyPos>(fields, max_len))
                 }
 
                 fn plan_and_fill(
                     &mut self,
-                    batch: &mut Batch,
-                    room: DatagramRoom<'_, Transport>,
+                    batch: &mut Batch<$($t)+>,
+                    room: DatagramRoom<'_, Transport<$($t)+>>,
                     cx: &mut Context<'_>,
-                ) -> Poll<PlannedDatagram<Option<FilledDatagram<SendChoices>>>> {
+                ) -> Poll<PlannedDatagram<Option<FilledDatagram<$($t)+>>>> {
                     self.plan_and_fill_fields(|fields| {
                         $crate::__v1_poll_plan_and_fill!(
-                            fields, batch, room, cx, SendChoices, SendProtocol, $q, Sent,
+                            fields, batch, room, cx, $($t)+, SendProtocol, $q, Sent<$($t)+>,
                             (<SendProtocol as $crate::part::PartPosition<$crate::v1::Part>>::Index, In<0>)
                         )
                     })
                 }
 
                 #[inline(always)]
-                fn report(&mut self, filled: FilledDatagram<SendChoices>) -> bool {
-                    $crate::__v1_report_filled_datagram!(self, filled, SendChoices, SendProtocol)
+                fn report(&mut self, filled: FilledDatagram<$($t)+>) -> bool {
+                    $crate::__v1_report_filled_datagram!(self, filled, $($t)+, SendProtocol)
                 }
 
                 fn take_published_change(&mut self) -> bool {
@@ -344,13 +362,13 @@ macro_rules! __v1_declared_send_phases {
                 }
 
                 fn filling_ended(&mut self, blocked: bool, waits: bool, cx: &mut Context<'_>) -> bool {
-                    self.planner(|planner| filling_ended::<SendChoices, SendProtocol>(planner, blocked, waits, cx))
+                    self.planner(|planner| filling_ended::<$($t)+, SendProtocol>(planner, blocked, waits, cx))
                 }
             }
 
             // Match the field methods used by the common fill report. The
             // surrounding phase established these nodes are live.
-            impl DeclaredSendPathLoan<'_, SendLoanPosition> {
+            impl<$($g_decl_trail)*> DeclaredSendPathLoan<'_, __sakuya_send_loan_position!() $($g_args_lead)*> {
                 fn connection_id_deadlines_changed(&mut self) {
                     self.cid_deadline_notice(|mut firing| firing.fire(()));
                 }
@@ -385,7 +403,15 @@ macro_rules! __v1_declared_send_phases {
             }
         };
     };
-    (@check_extra_writer [$q:ident]
+    (@gather_marker [[]] [$q:ty]) => {
+        #[doc(hidden)]
+        pub struct Gather<Scope = $q>(::core::marker::PhantomData<fn() -> Scope>);
+    };
+    (@gather_marker [[$($g_decl_trail:tt)+]] [$q:ty]) => {
+        #[doc(hidden)]
+        pub struct Gather<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
+    };
+    (@check_extra_writer [[$($g_decl_trail:tt)*]] [$q:ty]
         [[$($owner:tt)+] [$queues:ty]]
     ) => {
         fn check_writer_needs<W>()
@@ -398,9 +424,14 @@ macro_rules! __v1_declared_send_phases {
                 >,
             >,
         {}
-        const _: fn() = check_writer_needs::<ContributionOf<$($owner)+, FrameWriters, $q>>;
+        const _: () = {
+            #[allow(dead_code)]
+            fn __check_writer<$($g_decl_trail)*>() {
+                check_writer_needs::<ContributionOf<$($owner)+, FrameWriters, $q>>();
+            }
+        };
     };
-    (@check_extra_writer [$q:ident] $empty:tt) => {};
+    (@check_extra_writer $gen:tt [$q:ty] $empty:tt) => {};
     (@extra_type [$loan:lifetime] [[$($owner:tt)+] [$queues:ty]]) => {
         Option<&$loan mut $queues>
     };
@@ -410,10 +441,10 @@ macro_rules! __v1_declared_send_phases {
         queues
     }};
     (@extra_loan $loan:ident $empty:tt) => {{ let _ = $loan; }};
-    (@branch [$q:ident] $owner:tt [$part:ty] [empty]) => {
+    (@branch [$q:ty] $owner:tt [$part:ty] [empty]) => {
         EmptyBranch<$part>
     };
-    (@branch [$q:ident] [$($owner:tt)+] [$part:ty] [write $queues:ty]) => {
+    (@branch [$q:ty] [$($owner:tt)+] [$part:ty] [write $queues:ty]) => {
         ContributionOf<$($owner)+, FrameWriters, $q>
     };
 }

@@ -7,7 +7,19 @@ macro_rules! __v1_declared_ack {
     (
         $name:ident; own [$($own:tt)+]; tokens [$($tokens:tt)+]; retained [$($retained:tt)+]; delay [$($delay:tt)+];
     ) => {
-        $crate::__v1_receive_branches! { $name, DeclaredAck;
+        $crate::__v1_declared_ack! {
+            @gen [[] [] [] []]; for [Q];
+            $name; own [$($own)+]; tokens [$($tokens)+]; retained [$($retained)+]; delay [$($delay)+];
+        }
+    };
+    (
+        @gen [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]];
+        for [$q:ty];
+        $name:ident; own [$($own:tt)+]; tokens [$($tokens:tt)+]; retained [$($retained:tt)+]; delay [$($delay:tt)+];
+    ) => {
+        $crate::__v1_receive_branches! {
+            @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
+            $name, DeclaredAck;
             @scope [Choices];
             validation => [List![
                 Ref<PathSendJournalsOf<Choices, Protocol>>, Ref<ZeroRttRejection>, Ref<KeyPhaseNumbers>,
@@ -23,22 +35,22 @@ macro_rules! __v1_declared_ack {
                     Cap<SettleAckRecovery<Choices, Protocol>>,
                 >,
             >];
-            delivered => [Cap<FrameFeedbackCapability>];
+            delivered => [Cap<FrameFeedbackCapability $($g_args)*>];
             losses => [List![
                 Mut<PathSendJournalsOf<Choices, Protocol>>,
-                Cap<ReturnLostFramesInPlace<Choices, Protocol, Q, $($own)+, $($tokens)+, $($retained)+>>,
+                Cap<ReturnLostFramesInPlace<Choices, Protocol, $q, $($own)+, $($tokens)+, $($retained)+>>,
             ]];
             sizes => [Cap<SettleAckSizes<Choices, Protocol>>];
         }
 
-        impl $crate::v1::dispatch::frames_driver::ReceiveAck<Choices, Protocol> for $name {
+        impl<$($g_decl_trail)*> $crate::v1::dispatch::frames_driver::ReceiveAck<Choices, Protocol> for $name $($g_args)* {
             fn receive<I: Pos>(
                 mut loan: Self::Object<'_, I>,
                 frame: &::sakuya_wire_v1::frame::ack::AckFrame,
                 facts: &$crate::dispatch::DispatchFacts<InstantOf<Choices>, LinkPathIdentifierOf<Choices, Protocol>>,
             ) -> Result<(), $crate::v1::ack::AckError> {
                 $crate::v1::ack::driver::receive_ack::<
-                    Choices, Protocol, Q, SentStateOf<Choices, Protocol>, LossStateOf<Choices, Protocol>, $($delay)+,
+                    Choices, Protocol, $q, SentStateOf<Choices, Protocol>, LossStateOf<Choices, Protocol>, $($delay)+,
                 >(&mut loan, frame, facts)
             }
         }
@@ -49,8 +61,8 @@ macro_rules! __v1_declared_ack {
         type AckRecoveryPosition<I> = AckInner<AckInner<AckInner<AckHead<AckTail<AckTail<AckTail<AckInner<I>>>>>>>>;
         type AckLossPosition<I> = AckInner<AckHead<AckTail<AckHead<AckTail<AckTail<AckTail<AckTail<AckTail<AckInner<I>>>>>>>>>>;
 
-        impl<I: Pos> $crate::v1::recovery::PacketLossLoans<Choices, Protocol> for DeclaredAck<'_, I> {
-            type Report<'a> = <ReturnLostFramesInPlace<Choices, Protocol, Q, $($own)+, $($tokens)+, $($retained)+>
+        impl<I: Pos $($g_decl_lead)*> $crate::v1::recovery::PacketLossLoans<Choices, Protocol> for DeclaredAck<'_, I $($g_args_lead)*> {
+            type Report<'a> = <ReturnLostFramesInPlace<Choices, Protocol, $q, $($own)+, $($tokens)+, $($retained)+>
                 as Capability>::Object<'a, AckLossPosition<I>>;
 
             fn with_loss_records<R>(&mut self, consume: impl for<'a> FnOnce(
@@ -61,7 +73,7 @@ macro_rules! __v1_declared_ack {
             }
         }
 
-        impl<I: Pos> $crate::v1::ack::driver::AckPhases<Choices, Protocol, Q> for DeclaredAck<'_, I> {
+        impl<I: Pos $($g_decl_lead)*> $crate::v1::ack::driver::AckPhases<Choices, Protocol, $q> for DeclaredAck<'_, I $($g_args_lead)*> {
             type Recovery<'a> = <SettleAckRecovery<Choices, Protocol> as Capability>::Object<'a, AckRecoveryPosition<I>>;
 
             fn with_validation<R>(&mut self, consume: impl for<'a> FnOnce(

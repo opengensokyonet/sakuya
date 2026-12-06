@@ -103,71 +103,7 @@ pub(super) type RecoveryNode = Recovery<ServerChoices, Parts>;
     reason = "the composition generates constructors and concrete loan types"
 )]
 mod driver {
-    use nitori_driver::{
-        capability::Capability,
-        need::{EmptyPos, Members as _},
-        nitori_hetero::list_pat,
-    };
-    use sakuya_connection::{
-        kind,
-        v1::{
-            component_events::CryptoOutputChanged, driver_declarations::*, keys::OneRttKeys,
-            new_token::NewTokenSource, send_planning::SendKeysChanged,
-        },
-    };
-
-    use super::{Parts as Protocol, ServerChoices as Choices, TestClock, TestLinkId, common};
-
-    pub(crate) struct Q;
-    sakuya_connection::__v1_native_calls! {
-        for [Q, Choices, Protocol, TestClock, TestLinkId];
-        side server [NewTokenSource<common::TestNewTokenIssuer>];
-        extra_parts [];
-        scoped {
-            install_handshake_keys [InstallHandshakeKeys] on [kind::Connection<Choices, Protocol>] needs [
-                SequentialNeeds<List![
-                    Mut<HandshakeKeys<<Choices as StateMakerChoices>::Crypto>>,
-                    Fire<SendKeysChanged>,
-                ]>
-            ];
-            install_application_keys [InstallApplicationKeys] on [kind::Connection<Choices, Protocol>] needs [
-                SequentialNeeds<List![
-                    Mut<OneRttKeys<<Choices as StateMakerChoices>::Crypto, InstantOf<Choices>>>,
-                    Fire<SendKeysChanged>,
-                ]>
-            ];
-            report_confirmation [ReportConfirmation] on [kind::Connection<Choices, Protocol>] needs [
-                SequentialNeeds<List![
-                    Mut<HandshakeConfirmation>,
-                    Fire<HandshakeConfirmed>,
-                ]>
-            ];
-            write_crypto [WriteCrypto] on [kind::Connection<Choices, Protocol>] needs [
-                SequentialNeeds<List![
-                    Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
-                    Fire<CryptoOutputChanged>,
-                ]>
-            ];
-            refresh_probe [RefreshProbe] on [kind::Recovery<Choices, Protocol>] needs [
-                SequentialNeeds<List![
-                    Ref<RecoveryPeerLimits>,
-                    Fire<ProbeTimeoutInputsChanged>,
-                ]>
-            ];
-            discard_initial [DiscardInitial] on [kind::Connection<Choices, Protocol>] needs [
-                SequentialNeeds<List![
-                    List![
-                        Mut<InitialKeys<<Choices as StateMakerChoices>::Crypto>>,
-                        Mut<CryptoSender<CryptoSendBufferOf<Choices>>>,
-                        Mut<ConnectionEventSink<EventsOf<Choices, Protocol>>>,
-                    ],
-                    Fire<KeysDiscarded<Initial>>,
-                    Fire<CryptoOutputChanged>,
-                ]>
-            ];
-        }
-        @host [host]
-    }
+    pub(crate) type Q = sakuya_v1_test_server::Composition<super::ServerChoices>;
 }
 
 pub(super) struct Server {

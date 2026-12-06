@@ -1,5 +1,4 @@
 #![recursion_limit = "1024"]
-#![feature(impl_trait_in_assoc_type)]
 #![allow(
     dead_code,
     unused_imports,

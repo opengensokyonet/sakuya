@@ -1,0 +1,27 @@
+[package]
+name = "sakuya_v1_test_server"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[features]
+default = []
+active = ["sakuya_connection/test-util"]
+
+[dependencies]
+bytes.workspace = true
+nitori_driver.workspace = true
+nitori_driver_timer.workspace = true
+nitori_hetero.workspace = true
+sakuya_connection.workspace = true
+sakuya_datagram_routing_v1.workspace = true
+sakuya_recovery_v1.workspace = true
+sakuya_stream_v1.workspace = true
+sakuya_v1_test_compositions.workspace = true
+sakuya_wire.workspace = true
+sakuya_wire_v1.workspace = true

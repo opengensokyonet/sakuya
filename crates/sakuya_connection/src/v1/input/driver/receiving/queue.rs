@@ -2,7 +2,10 @@
 #[macro_export]
 macro_rules! __v1_declared_receive_queue {
     () => {
-        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $crate::v1::input::driver::ReceiveQueuePhases<Choices> for DeclaredReceive<'_, I> {
+        $crate::__v1_declared_receive_queue!(@gen [[] [] [] []]);
+    };
+    (@gen [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]]) => {
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos $($g_decl_lead)*> $crate::v1::input::driver::ReceiveQueuePhases<Choices> for DeclaredReceive<'_, I $($g_args_lead)*> {
             fn reset_received(&mut self, waker: &::core::task::Waker) -> bool {
                 self.reset(|signal| $crate::v1::input::driver::ResetSignal { signal }.received(waker))
                     && self.reset_roles(|links| {
@@ -61,7 +64,7 @@ macro_rules! __v1_declared_receive_queue {
             }
         }
 
-        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $crate::v1::input::driver::ReceiveOutcomePhases<Choices, Protocol> for DeclaredReceive<'_, I> {
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos $($g_decl_lead)*> $crate::v1::input::driver::ReceiveOutcomePhases<Choices, Protocol> for DeclaredReceive<'_, I $($g_args_lead)*> {
             fn receive_is_closing(&mut self) -> bool {
                 self.read_reason(|record| record.is_written())
             }

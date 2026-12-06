@@ -211,8 +211,8 @@ type ClientChoices =
     ClientConnectionChoices<Udp, Mine, ClientStarts, ClientTokens, ContinueOnRetry>;
 
 type Parts = List![v1::Part];
-sakuya_connection::composition!(impl Send for Mine: server ServerChoices, [v1::Part]);
-sakuya_connection::composition!(impl Send for Mine: client ClientChoices, [v1::Part]);
+sakuya_connection::composition!(impl Send for Mine: ServerChoices => sakuya_v1_test_server);
+sakuya_connection::composition!(impl Send for Mine: ClientChoices => sakuya_v1_test_client);
 
 type Server = AcceptingServer<
     Mine,
@@ -243,7 +243,7 @@ impl<T: v1::state_choices::StateMakerChoices> v1::state_choices::StateHostChoice
 /// The choices of the client's connections with [`Eager`].
 type EagerClientChoices =
     ClientConnectionChoices<Udp, Eager, ClientStarts, ClientTokens, ContinueOnRetry>;
-sakuya_connection::composition!(impl Send for Eager: client EagerClientChoices, [v1::Part]);
+sakuya_connection::composition!(impl Send for Eager: EagerClientChoices => sakuya_v1_test_client);
 type EagerClient = ConnectingClient<Eager, Parts, ClientStarts, ClientTokens, ContinueOnRetry>;
 
 /// What the client's [`EagerConnectionIds`] did, in order.

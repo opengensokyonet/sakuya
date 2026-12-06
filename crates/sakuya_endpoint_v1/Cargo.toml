@@ -47,6 +47,8 @@ nitori_clock_tokio.workspace = true
 sakuya_packet_protection_ring.workspace = true
 sakuya_sync_std.workspace = true
 sakuya_udp_tokio.workspace = true
+sakuya_v1_test_client = { workspace = true, features = ["active"] }
+sakuya_v1_test_server = { workspace = true, features = ["active"] }
 tokio = { workspace = true, features = ["io-util", "net", "rt", "sync", "time"] }
 
 [[test]]

@@ -324,15 +324,27 @@ pub type CheckV1ZeroRtt<P> = ((
 #[macro_export]
 macro_rules! __v1_client_handshake {
     (
-        $name:ident; for [$q:ident, $choices:ident, $parts:ident];
-        side [$($own:tt)+]; writers [$writers:ident]; resumers [$resumers:ident];
+        $name:ident; for [$q:ty, $choices:ident, $parts:ident];
+        side [$($own:tt)+]; writers [$writers:ty]; resumers [$resumers:ty];
         check [$check:ty]; $(op [$op:ty];)?
     ) => {
-        #[doc(hidden)]
-        pub struct $name;
+        $crate::__v1_client_handshake! {
+            @gen [[] [] [] []];
+            $name; for [$q, $choices, $parts];
+            side [$($own)+]; writers [$writers]; resumers [$resumers];
+            check [$check]; $(op [$op];)?
+        }
+    };
+    (
+        @gen [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]];
+        $name:ident; for [$q:ty, $choices:ident, $parts:ident];
+        side [$($own:tt)+]; writers [$writers:ty]; resumers [$resumers:ty];
+        check [$check:ty]; $(op [$op:ty];)?
+    ) => {
+        $crate::__v1_client_handshake! { @marker [[$($g_decl_trail)*]] $name }
 
         #[$crate::composition::__private::nitori_driver::export_needs]
-        impl $crate::composition::__private::nitori_driver::call::CallKind<$q, kind::Connection<$choices, $parts>> for $name {
+        impl<$($g_decl_trail)*> $crate::composition::__private::nitori_driver::call::CallKind<$q, kind::Connection<$choices, $parts>> for $name $($g_args)* {
             type Needs = Cap<HandshakeBatch<
                 $choices,
                 $parts,
@@ -352,6 +364,14 @@ macro_rules! __v1_client_handshake {
                 Self::Op::from_start(start)
             }
         }
+    };
+    (@marker [[]] $name:ident) => {
+        #[doc(hidden)]
+        pub struct $name;
+    };
+    (@marker [[$($g_decl_trail:tt)+]] $name:ident) => {
+        #[doc(hidden)]
+        pub struct $name<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
     };
     (@operation [$choices:ident, $parts:ident, $check:ty] [$op:ty]) => { $op };
     (@operation [$choices:ident, $parts:ident, $check:ty]) => {

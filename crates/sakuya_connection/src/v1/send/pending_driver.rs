@@ -327,14 +327,22 @@ where
 #[macro_export]
 #[allow_internal_unstable(impl_trait_in_assoc_type)]
 macro_rules! __v1_gather_driver_contents {
-    (for [$q:ident, $protocol:ident]; family [$family:ident from $family_path:path]; parts [$([$($owner:tt)+]),+ $(,)?];) => {
+    (for [$q:ty, $protocol:ident]; family [$family:ident from $family_path:path]; parts [$([$($owner:tt)+]),+ $(,)?];) => {
+        $crate::__v1_gather_driver_contents! {
+            @gen [[] [] [] []];
+            for [$q, $protocol]; family [$family from $family_path]; parts [$([$($owner)+]),+];
+        }
+    };
+    (
+        @gen [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]];
+        for [$q:ty, $protocol:ident]; family [$family:ident from $family_path:path]; parts [$([$($owner:tt)+]),+ $(,)?];
+    ) => {
         use $family_path as $family;
 
-        #[doc(hidden)]
-        pub struct GatherAllDriverContents<Scope = $q>(::core::marker::PhantomData<fn() -> Scope>);
+        $crate::__v1_gather_driver_contents! { @marker [[$($g_decl_trail)*]] [$q] }
 
         #[$crate::composition::__private::nitori_driver::export_needs]
-        impl $crate::composition::__private::nitori_driver::capability::Capability for GatherAllDriverContents {
+        impl<$($g_decl_trail)*> $crate::composition::__private::nitori_driver::capability::Capability for GatherAllDriverContents $($g_args)* {
             type Needs = $crate::composition::__private::nitori_driver::need::SequentialNeeds<$crate::composition::__private::nitori_driver::nitori_hetero::List![
                 $($crate::composition::__private::nitori_driver::need::Cap<$crate::v1::driver_declarations::Contributed<
                     $crate::composition::__private::nitori_driver::capability::PartNeeds<$family, $q, $($owner)+>,
@@ -358,9 +366,9 @@ macro_rules! __v1_gather_driver_contents {
             }
         }
 
-        impl $crate::v1::send::pending_driver::GatherDriverContents<
+        impl<$($g_decl_trail)*> $crate::v1::send::pending_driver::GatherDriverContents<
             <$protocol as $crate::send_strategy::SendIntentsOf>::SendIntents, $q,
-        > for GatherAllDriverContents {
+        > for GatherAllDriverContents $($g_args)* {
             fn gather<I: $crate::composition::__private::nitori_driver::need::Pos>(
                 loan: <Self as $crate::composition::__private::nitori_driver::capability::Capability>::Object<'_, I>,
                 content: &mut $crate::send_strategy::DriverContent<<$protocol as $crate::send_strategy::SendIntentsOf>::SendIntents>,
@@ -369,8 +377,21 @@ macro_rules! __v1_gather_driver_contents {
             }
         }
 
-        const _: fn() = $crate::v1::send::pending_driver::check_driver_content_parts::<
-            $q, $crate::composition::__private::nitori_driver::nitori_hetero::List![$($($owner)+),+],
-        >;
+        const _: () = {
+            #[allow(dead_code)]
+            fn __check_driver_content_parts<$($g_decl_trail)*>() {
+                $crate::v1::send::pending_driver::check_driver_content_parts::<
+                    $q, $crate::composition::__private::nitori_driver::nitori_hetero::List![$($($owner)+),+],
+                >();
+            }
+        };
+    };
+    (@marker [[]] [$q:ty]) => {
+        #[doc(hidden)]
+        pub struct GatherAllDriverContents<Scope = $q>(::core::marker::PhantomData<fn() -> Scope>);
+    };
+    (@marker [[$($g_decl_trail:tt)+]] [$q:ty]) => {
+        #[doc(hidden)]
+        pub struct GatherAllDriverContents<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
     };
 }

@@ -249,8 +249,8 @@ type ClientChoices =
     ClientConnectionChoices<Udp, Mine, ClientStarts, ClientTokens, ContinueOnRetry>;
 
 type Parts = List![v1::Part];
-sakuya_connection::composition!(impl for Mine: server ServerChoices, [v1::Part]);
-sakuya_connection::composition!(impl for Mine: client ClientChoices, [v1::Part]);
+sakuya_connection::composition!(impl for Mine: ServerChoices => sakuya_v1_test_server);
+sakuya_connection::composition!(impl for Mine: ClientChoices => sakuya_v1_test_client);
 
 type Server = AcceptingServer<
     Mine,

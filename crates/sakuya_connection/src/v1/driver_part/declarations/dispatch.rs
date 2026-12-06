@@ -7,22 +7,34 @@
 #[macro_export]
 macro_rules! __v1_part_loans {
     (
-        for $q:ident; $capability:ident, $loan:ident;
+        for $q:ty; $capability:ident, $loan:ident;
+        family [$family:ident from $family_path:path]; parts [$([$($owner:tt)+]),+ $(,)?];
+        use $mode:ident;
+    ) => {
+        $crate::__v1_part_loans! {
+            @gen [[] [] [] []];
+            for $q; $capability, $loan;
+            family [$family from $family_path]; parts [$([$($owner)+]),+];
+            use $mode;
+        }
+    };
+    (
+        @gen [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]];
+        for $q:ty; $capability:ident, $loan:ident;
         family [$family:ident from $family_path:path]; parts [$([$($owner:tt)+]),+ $(,)?];
         use $mode:ident;
     ) => {
         use $family_path as $family;
 
-        #[doc(hidden)]
-        pub struct $capability<Scope = $q>(::core::marker::PhantomData<fn() -> Scope>);
+        $crate::__v1_part_loans! { @marker [[$($g_decl_trail)*]] $capability; [$q] }
 
         #[$crate::composition::__private::nitori_driver::export_needs]
-        impl $crate::composition::__private::nitori_driver::capability::Capability for $capability {
+        impl<$($g_decl_trail)*> $crate::composition::__private::nitori_driver::capability::Capability for $capability $($g_args)* {
             type Needs = $crate::composition::__private::nitori_driver::need::SequentialNeeds<$crate::composition::__private::nitori_driver::nitori_hetero::List![
                 $($crate::composition::__private::nitori_driver::need::Cap<$crate::v1::driver_declarations::Contributed<
                     $crate::composition::__private::nitori_driver::capability::PartNeeds<$family, $q, $($owner)+>>>),+
             ]>;
-            type Object<'a, I: $crate::composition::__private::nitori_driver::need::Pos> = $loan<'a, I>;
+            type Object<'a, I: $crate::composition::__private::nitori_driver::need::Pos> = $loan<'a, I $($g_args_lead)*>;
 
             fn assemble<'a, I: $crate::composition::__private::nitori_driver::need::Pos>(steps: $crate::composition::__private::nitori_driver::need::View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
                 $loan { steps }
@@ -30,16 +42,24 @@ macro_rules! __v1_part_loans {
         }
 
         #[doc(hidden)]
-        pub struct $loan<'a, I: $crate::composition::__private::nitori_driver::need::Pos> {
-            steps: $crate::composition::__private::nitori_driver::need::View<'a, <$capability as $crate::composition::__private::nitori_driver::capability::Capability>::Needs, I>,
+        pub struct $loan<'a, I: $crate::composition::__private::nitori_driver::need::Pos $($g_decl_lead)*> {
+            steps: $crate::composition::__private::nitori_driver::need::View<'a, <$capability $($g_args)* as $crate::composition::__private::nitori_driver::capability::Capability>::Needs, I>,
         }
 
         $crate::__v1_part_loans! {
-            @$mode $loan, $q; [$family]; $([$($owner)+]),+
+            @$mode [[$($g_decl_lead)*] [$($g_args_lead)*]] $loan, $q; [$family]; $([$($owner)+]),+
         }
     };
-    (@dispatch $loan:ident, $q:ident; [$family:ident]; [$($first:tt)+]) => {
-        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $loan<'_, I> {
+    (@marker [[]] $capability:ident; [$q:ty]) => {
+        #[doc(hidden)]
+        pub struct $capability<Scope = $q>(::core::marker::PhantomData<fn() -> Scope>);
+    };
+    (@marker [[$($g_decl_trail:tt)+]] $capability:ident; [$q:ty]) => {
+        #[doc(hidden)]
+        pub struct $capability<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
+    };
+    (@dispatch [[$($g_decl_lead:tt)*] [$($g_args_lead:tt)*]] $loan:ident, $q:ty; [$family:ident]; [$($first:tt)+]) => {
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos $($g_decl_lead)*> $loan<'_, I $($g_args_lead)*> {
             /// Give a frame or summary to its contributing part.
             pub fn dispatch<A, Arg, R>(
                 &mut self,
@@ -60,24 +80,24 @@ macro_rules! __v1_part_loans {
             }
         }
     };
-    (@dispatch $loan:ident, $q:ident; [$family:ident]; [$($first:tt)+], [$($second:tt)+]) => {
+    (@dispatch $gen:tt $loan:ident, $q:ty; [$family:ident]; [$($first:tt)+], [$($second:tt)+]) => {
         $crate::__v1_part_loans! {
-            @sum_dispatch $loan, $q; [$family]; Sum2;
+            @sum_dispatch $gen $loan, $q; [$family]; Sum2;
             A V0 [] [$($first)+], B V1 [.skip()] [$($second)+]
         }
     };
-    (@dispatch $loan:ident, $q:ident; [$family:ident];
+    (@dispatch $gen:tt $loan:ident, $q:ty; [$family:ident];
         [$($first:tt)+], [$($second:tt)+], [$($third:tt)+]
     ) => {
         $crate::__v1_part_loans! {
-            @sum_dispatch $loan, $q; [$family]; Sum3;
+            @sum_dispatch $gen $loan, $q; [$family]; Sum3;
             A V0 [] [$($first)+], B V1 [.skip()] [$($second)+], C V2 [.skip().skip()] [$($third)+]
         }
     };
-    (@sum_dispatch $loan:ident, $q:ident; [$family:ident]; $sum:ident;
+    (@sum_dispatch [[$($g_decl_lead:tt)*] [$($g_args_lead:tt)*]] $loan:ident, $q:ty; [$family:ident]; $sum:ident;
         $($item:ident $variant:ident [$($skip:tt)*] [$($owner:tt)+]),+
     ) => {
-        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $loan<'_, I> {
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos $($g_decl_lead)*> $loan<'_, I $($g_args_lead)*> {
             /// Give a frame or summary to its contributing part.
             #[doc(hidden)]
             pub fn dispatch<$($item,)+ Arg, R>(
@@ -105,8 +125,8 @@ macro_rules! __v1_part_loans {
             }
         }
     };
-    (@each $loan:ident, $q:ident; [$family:ident]; $([$($owner:tt)+]),+) => {
-        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $loan<'_, I> {
+    (@each [[$($g_decl_lead:tt)*] [$($g_args_lead:tt)*]] $loan:ident, $q:ty; [$family:ident]; $([$($owner:tt)+]),+) => {
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos $($g_decl_lead)*> $loan<'_, I $($g_args_lead)*> {
             /// Visit the contributing parts in order.
             pub fn each<Arg>(&mut self, arg: &mut Arg)
             where

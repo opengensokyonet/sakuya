@@ -273,6 +273,33 @@ macro_rules! __native_composition {
         ::core::compile_error!("composition!: the role is `server` or `client`");
     };
 
+    // Bind a concrete host and choices to an already-checked generic family.
+    (@bind [[$($send:tt)?] [$c:ty] [$t:ty] [$($family:tt)+]]) => {
+        impl $crate::connection_driver::NativeComposition<
+            $t,
+            $($family)+::Protocol,
+        > for $c {
+            type Composition = $($family)+::Composition<$t>;
+
+            fn connection(
+                clock: <$t as $crate::clock::ConnectionChoices>::Clock,
+                connection: $crate::share::ConnectionArgsOf<$t, $($family)+::Protocol>,
+                path: $crate::share::PathKey<$($family)+::Protocol>,
+                link: <$t as $crate::clock::ConnectionChoices>::Link,
+            ) -> $crate::connection_driver::ConnectionDriver<Self::Composition> {
+                $($family)+::connection::<$t>(clock, connection, path, link)
+            }
+        }
+        $crate::__native_composition! { @send_for [$($send)?] [$($family)+::Composition<$t>] }
+    };
+    (@send_for [] [$q:ty]) => {};
+    (@send_for [Send] [$q:ty]) => {
+        const _: () = {
+            fn send<X: ::core::marker::Send>() {}
+            let _ = send::<$crate::connection_driver::ConnectionDriver<$q>>;
+        };
+    };
+
     // `impl Send for`: the connection's driver is `Send`.
     (@send []) => {};
     (@send [Send]) => {

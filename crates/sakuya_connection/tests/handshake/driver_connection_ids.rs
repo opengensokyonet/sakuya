@@ -22,7 +22,7 @@ use sakuya_wire_v1::{
 type ProtocolParts = sakuya_wire::parts::List![v1::Part];
 type ServerRoot = Connection<ServerChoices, ProtocolParts>;
 type ServerPath = LogicalPath<ServerChoices, ProtocolParts>;
-pub struct ClientDriver;
+pub type ClientDriver = sakuya_v1_test_client::Composition<ClientChoices>;
 #[allow(
     clippy::too_many_arguments,
     clippy::type_complexity,

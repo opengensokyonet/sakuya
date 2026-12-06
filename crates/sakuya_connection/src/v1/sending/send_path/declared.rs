@@ -10,7 +10,7 @@ mod phases;
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_link_sender {
-    ([$q:ident], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
+    ([$q:ty], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
         [$($own:tt)+], [$($tokens:tt)+], [$($early:tt)+] $(,)?
         ; empty_content_before [$([$($empty_before:tt)+]),* $(,)?];
         empty_content_after [$([$($empty_after:tt)+]),* $(,)?];
@@ -21,7 +21,31 @@ macro_rules! __v1_link_sender {
         $(plan [$plan:ty];)?
     ) => {
         $crate::__v1_link_sender! {
-            @find_writer [];
+            @gen [[] [] [] []];
+            [$q], [$($t)+], [$($p)+], [$($owner)+],
+            [$($own)+], [$($tokens)+], [$($early)+];
+            empty_content_before [$([$($empty_before)+]),*];
+            empty_content_after [$([$($empty_after)+]),*];
+            empty_writers [$($empty_writers),*];
+            writer_before [$([$($before)+] [$before_part] $before_writer),*];
+            writer_after [$([$($after)+] [$after_part] $after_writer),*];
+            retained [$($retained)+];
+            $(plan [$plan];)?
+        }
+    };
+    (@gen $gen:tt;
+        [$q:ty], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
+        [$($own:tt)+], [$($tokens:tt)+], [$($early:tt)+] $(,)?
+        ; empty_content_before [$([$($empty_before:tt)+]),* $(,)?];
+        empty_content_after [$([$($empty_after:tt)+]),* $(,)?];
+        empty_writers [$($empty_writers:ty),* $(,)?];
+        writer_before [$([$($before:tt)+] [$before_part:ty] $before_writer:tt),*];
+        writer_after [$([$($after:tt)+] [$after_part:ty] $after_writer:tt),*];
+        retained [$($retained:tt)+];
+        $(plan [$plan:ty];)?
+    ) => {
+        $crate::__v1_link_sender! {
+            @find_writer $gen [];
             $(([$($before)+] $before_writer))* $(([$($after)+] $after_writer))*;
             [$q], [$($t)+], [$($p)+], [$($owner)+],
             [$($own)+], [$($tokens)+], [$($early)+];
@@ -34,15 +58,15 @@ macro_rules! __v1_link_sender {
             plan [$($plan)?];
         }
     };
-    (@find_writer $writer:tt; ($owner:tt [empty]) $($rest:tt)*) => {
-        $crate::__v1_link_sender! { @find_writer $writer; $($rest)* }
+    (@find_writer $gen:tt $writer:tt; ($owner:tt [empty]) $($rest:tt)*) => {
+        $crate::__v1_link_sender! { @find_writer $gen $writer; $($rest)* }
     };
-    (@find_writer []; ($owner:tt [write $queues:ty]) $($rest:tt)*) => {
-        $crate::__v1_link_sender! { @find_writer [$owner [$queues]]; $($rest)* }
+    (@find_writer $gen:tt []; ($owner:tt [write $queues:ty]) $($rest:tt)*) => {
+        $crate::__v1_link_sender! { @find_writer $gen [$owner [$queues]]; $($rest)* }
     };
     (
-        @find_writer [$([$($extra_owner:tt)+] [$queues:ty])?]; ;
-        [$q:ident], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
+        @find_writer $gen:tt [$([$($extra_owner:tt)+] [$queues:ty])?]; ;
+        [$q:ty], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
         [$($own:tt)+], [$($tokens:tt)+], [$($early:tt)+];
         empty_content_before $empty_before:tt;
         empty_content_after $empty_after:tt;
@@ -58,7 +82,7 @@ macro_rules! __v1_link_sender {
         };
 
         $crate::__v1_link_sender! {
-            @declare [$q], [$($t)+], [$($p)+], [$($owner)+];
+            @declare $gen [$q], [$($t)+], [$($p)+], [$($owner)+];
             empty_content_before $empty_before;
             empty_content_after $empty_after;
             empty_writers $empty_writers;
@@ -230,7 +254,8 @@ macro_rules! __v1_link_sender {
             path_challenge_pending_changed: [Fire<PathChallengePendingChanged>];
         }
     };
-    (@declare [$q:ident], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+];
+    (@declare [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]]
+        [$q:ty], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+];
         empty_content_before [$([$($empty_before:tt)+]),*];
         empty_content_after [$([$($empty_after:tt)+]),*];
         empty_writers [$($empty_writers:ty),*];
@@ -239,42 +264,51 @@ macro_rules! __v1_link_sender {
         plan [$($plan:ty)?];
         $($phase:ident: [$($needs:tt)+];)+
     ) => {
-        #[doc(hidden)]
-        pub struct SendPathCapability<Scope = $q>(::core::marker::PhantomData<fn() -> Scope>);
+        $crate::__v1_link_sender! { @marker [[$($g_decl_trail)*]] [$q] }
 
         #[doc(hidden)]
         #[allow(
             clippy::type_complexity,
             reason = "the loan retains the complete send-path phase sequence"
         )]
-        pub struct DeclaredSendPathLoan<'t, I: Pos>(
-            View<'t, <SendPathCapability as SendCapability>::Needs, I>,
+        pub struct DeclaredSendPathLoan<'t, I: Pos $($g_decl_lead)*>(
+            View<'t, <SendPathCapability $($g_args)* as SendCapability>::Needs, I>,
         );
 
         #[$crate::composition::__private::nitori_driver::export_needs]
-        impl $crate::composition::__private::nitori_driver::capability::Capability for SendPathCapability {
+        impl<$($g_decl_trail)*> $crate::composition::__private::nitori_driver::capability::Capability for SendPathCapability $($g_args)* {
             type Needs = SequentialNeeds<List![$($($needs)+),+]>;
-            type Object<'t, I: Pos> = DeclaredSendPathLoan<'t, I>;
+            type Object<'t, I: Pos> = DeclaredSendPathLoan<'t, I $($g_args_lead)*>;
 
             fn assemble<'t, I: Pos>(view: View<'t, Self::Needs, I>) -> Self::Object<'t, I> {
                 DeclaredSendPathLoan(view)
             }
         }
 
-        type DeclaredSender = $crate::__v1_link_sender! {
-            @sender_type [$($t)+], [$($p)+]; [$($plan)?]
-        };
-        type SendLoanPosition = <<DeclaredSender as SendBindLoan<
-            $q, kind::LinkPath<$($t)+, $($p)+>, $crate::composition::__private::nitori_driver::need::Cap<SendPathCapability>,
-        >>::Position as Pos>::Inner;
+        macro_rules! __sakuya_declared_sender {
+            () => {
+                $crate::__v1_link_sender! {
+                    @sender_type [$($g_args)*] [$($t)+], [$($p)+]; [$($plan)?]
+                }
+            };
+        }
+        macro_rules! __sakuya_send_loan_position {
+            () => {
+                <<__sakuya_declared_sender!() as SendBindLoan<
+                    $q, kind::LinkPath<$($t)+, $($p)+>,
+                    $crate::composition::__private::nitori_driver::need::Cap<SendPathCapability $($g_args)*>,
+                >>::Position as Pos>::Inner
+            };
+        }
 
-        impl DeclaredSendPathLoan<'_, SendLoanPosition> {
-            $crate::__v1_link_sender! { @methods [<SendLoanPosition as Pos>::Inner] [];
+        impl<$($g_decl_trail)*> DeclaredSendPathLoan<'_, __sakuya_send_loan_position!() $($g_args_lead)*> {
+            $crate::__v1_link_sender! { @methods [<__sakuya_send_loan_position!() as Pos>::Inner] [];
                 $($phase: [$($needs)+];)+
             }
         }
 
         $crate::__v1_declared_send_phases! {
+            @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
             [$q], [$($t)+], [$($p)+], [$($owner)+];
             empty_content_before [$([$($empty_before)+]),*];
             empty_content_after [$([$($empty_after)+]),*];
@@ -282,14 +316,25 @@ macro_rules! __v1_link_sender {
             writer_before $writer_before; writer_after $writer_after;
             writer_extension $extension_writer;
         }
-        $crate::__v1_declared_send_closing! { [$($t)+], [$($p)+] }
+        $crate::__v1_declared_send_closing! {
+            @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
+            [$($t)+], [$($p)+]
+        }
     };
-    (@sender_type [$($t:tt)+], [$($p:tt)+]; [$plan:ty]) => { $plan };
-    (@sender_type [$($t:tt)+], [$($p:tt)+]; []) => {
+    (@marker [[]] [$q:ty]) => {
+        #[doc(hidden)]
+        pub struct SendPathCapability<Scope = $q>(::core::marker::PhantomData<fn() -> Scope>);
+    };
+    (@marker [[$($g_decl_trail:tt)+]] [$q:ty]) => {
+        #[doc(hidden)]
+        pub struct SendPathCapability<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
+    };
+    (@sender_type [$($g_args:tt)*] [$($t:tt)+], [$($p:tt)+]; [$plan:ty]) => { $plan };
+    (@sender_type [$($g_args:tt)*] [$($t:tt)+], [$($p:tt)+]; []) => {
         $crate::v1::sending::send_path::SendLinkPathWithNeeds<
             $($t)+, $($p)+, SentStateOf<$($t)+, $($p)+>,
             <$($p)+ as $crate::part::PartPosition<$crate::v1::Part>>::Index,
-            SendPathCapability,
+            SendPathCapability $($g_args)*,
         >
     };
     (@methods [$($position:tt)+] [$($skip:tt)*];) => {};

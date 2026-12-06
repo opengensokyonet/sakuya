@@ -2,7 +2,10 @@
 #[macro_export]
 macro_rules! __v1_declared_receive_packet {
     () => {
-        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $crate::v1::receive::opened_driver::ReceiveKeyPhases<Choices, Protocol> for DeclaredReceive<'_, I> {
+        $crate::__v1_declared_receive_packet!(@gen [[] [] [] []]);
+    };
+    (@gen [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]]) => {
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos $($g_decl_lead)*> $crate::v1::receive::opened_driver::ReceiveKeyPhases<Choices, Protocol> for DeclaredReceive<'_, I $($g_args_lead)*> {
             fn phase_numbers<R>(
                 &mut self,
                 run: impl FnOnce(&mut $crate::v1::key_phase::KeyPhaseNumbers) -> R,
@@ -40,7 +43,7 @@ macro_rules! __v1_declared_receive_packet {
             }
         }
 
-        impl<I: $crate::composition::__private::nitori_driver::need::Pos> $crate::v1::receive::process_driver::ReceivePacketPhases<Choices, Protocol> for DeclaredReceive<'_, I> {
+        impl<I: $crate::composition::__private::nitori_driver::need::Pos $($g_decl_lead)*> $crate::v1::receive::process_driver::ReceivePacketPhases<Choices, Protocol> for DeclaredReceive<'_, I $($g_args_lead)*> {
             fn link_role(
                 &mut self,
                 over: &$crate::clock::LinkIdOf<Choices>,

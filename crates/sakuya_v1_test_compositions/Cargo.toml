@@ -1,0 +1,26 @@
+[package]
+name = "sakuya_v1_test_compositions"
+version.workspace = true
+edition.workspace = true
+publish = false
+license.workspace = true
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+bytes.workspace = true
+kasen_handshake.workspace = true
+nitori_clock.workspace = true
+nitori_crypto.workspace = true
+nitori_driver.workspace = true
+nitori_hetero.workspace = true
+nitori_io.workspace = true
+sakuya_connection.workspace = true
+sakuya_link.workspace = true
+sakuya_recovery_v1.workspace = true
+sakuya_stream_sets.workspace = true
+sakuya_stream_v1.workspace = true
+sakuya_wire.workspace = true
+sakuya_wire_v1.workspace = true

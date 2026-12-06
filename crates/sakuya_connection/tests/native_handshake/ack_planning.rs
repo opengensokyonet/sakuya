@@ -14,30 +14,8 @@ choices!(
     strategy::EventLoggingSendStrategy<I>
 );
 
-#[allow(
-    clippy::type_complexity,
-    clippy::too_many_arguments,
-    reason = "the composition generates constructors and concrete loan types"
-)]
 mod driver {
-    use nitori_driver::{
-        capability::Capability,
-        need::{EmptyPos, Members as _},
-        nitori_hetero::list_pat,
-    };
-    use sakuya_connection::v1::{driver_declarations::*, new_token::NewTokenSource};
-
-    use super::{KeyAddress, Parts as Protocol, TestClock, TestLinkId, common};
-
-    pub struct Q;
-    type Choices = super::RecordingServer;
-
-    sakuya_connection::__v1_native_calls! {
-        for [Q, Choices, Protocol, TestClock, TestLinkId];
-        side server [NewTokenSource<common::TestNewTokenIssuer>];
-        extra_parts [];
-        scoped {}
-    }
+    pub type Q = sakuya_v1_test_server::Composition<super::RecordingServer>;
 }
 
 const INITIAL_ACK_5: &str =

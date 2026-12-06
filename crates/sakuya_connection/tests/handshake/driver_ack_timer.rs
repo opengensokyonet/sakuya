@@ -123,7 +123,7 @@ type Root = Connection<AckChoices, ProtocolParts>;
 type Path = LogicalPath<AckChoices, ProtocolParts>;
 
 struct AckHost;
-sakuya_connection::composition!(impl for AckHost: server AckChoices, [v1::Part]);
+sakuya_connection::composition!(impl for AckHost: AckChoices => sakuya_v1_test_server);
 type DriverChoices = <AckHost as sakuya_connection::connection_driver::NativeComposition<
     AckChoices,
     ProtocolParts,
