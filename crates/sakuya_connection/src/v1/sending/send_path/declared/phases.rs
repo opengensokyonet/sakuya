@@ -330,6 +330,7 @@ macro_rules! __v1_declared_send_phases {
                     })
                 }
 
+                #[inline(always)]
                 fn report(&mut self, filled: FilledDatagram<SendChoices>) -> bool {
                     $crate::__v1_report_filled_datagram!(self, filled, SendChoices, SendProtocol)
                 }

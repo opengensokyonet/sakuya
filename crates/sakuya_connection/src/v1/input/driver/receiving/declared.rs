@@ -14,7 +14,7 @@ macro_rules! __v1_declared_receive {
             @scope [Choices];
             reset => [Ref<PathResetSignal>];
             reset_roles => [Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<Choices>>>>];
-            roles => [Under<PacketNumbers, List![OwnKey<LinkIdOf<Choices>>, Ref<LinkPathRole<InstantOf<Choices>>>]>];
+            roles => [EachChild<PacketNumbers, LinkPathRole<InstantOf<Choices>>, Ref<LinkPathRole<InstantOf<Choices>>>>];
             queue => [Mut<LogicalPathInput<<Choices as ConnectionChoices>::Link, <Choices as MakerChoices>::Receiver>>];
             poll_fields => [List![
                 Mut<LogicalPathInput<<Choices as ConnectionChoices>::Link, <Choices as MakerChoices>::Receiver>>,
@@ -52,11 +52,12 @@ macro_rules! __v1_declared_receive {
             retire_early => [Cap<ReceiveEarlyRetirement<Choices, Protocol, $($early)+>>];
             learn_peer => [List![Mut<PeerHandshakeConnectionId>, Mut<ConnectionIdsOf<Choices>>]];
             destinations_changed => [Fire<DestinationConnectionIdsChanged>];
-            check_address => [List![
+            address_arrival => [EachChild<PacketNumbers, LinkPathRole<InstantOf<Choices>>, Mut<LinkPathMigrationOf<Choices>>>];
+            current_address => [Mut<ConnectionMigrationOf<Choices>>];
+            old_address => [List![
                 Mut<ConnectionMigrationOf<Choices>>,
                 Under<PacketNumbers, List![
-                    OwnKey<LinkIdOf<Choices>>, Ref<LinkPathRole<InstantOf<Choices>>>,
-                    Mut<LinkPathMigrationOf<Choices>>,
+                    Ref<LinkPathRole<InstantOf<Choices>>>, Ref<LinkPathMigrationOf<Choices>>,
                 ]>,
             ]];
             receive_generation => [List![
@@ -78,7 +79,6 @@ macro_rules! __v1_declared_receive {
             link_account => [EachChild<
                 HandshakeConfirmation, LinkClone<<Choices as ConnectionChoices>::Link>,
                 SequentialNeeds<List![
-                    OwnKey<LinkIdOf<Choices>>,
                     List![Mut<AntiAmplification>, Ref<LinkFacts>],
                     List![Mut<AntiAmplification>, Mut<LinkFacts>],
                     Fire<AmplificationCreditChanged>,
@@ -87,7 +87,6 @@ macro_rules! __v1_declared_receive {
             initial_keys => [Ref<InitialKeys<<Choices as StateMakerChoices>::Crypto>>];
             closing_datagram => [EachChild<PacketNumbers, LinkPathRole<InstantOf<Choices>>,
                 SequentialNeeds<List![
-                    OwnKey<LinkIdOf<Choices>>,
                     List![Ref<LinkPathRole<InstantOf<Choices>>>, Mut<ClosePacket>],
                     Fire<ClosePacketChanged>,
                 ]>,
@@ -120,6 +119,13 @@ macro_rules! __v1_declared_receive {
             initial_installed => [At<HandshakeConfirmation, Fire<KeysInstalled<Initial>>>];
             announce_retry => [At<HandshakeConfirmation, Fire<RetryReceived>>];
             send_keys_changed => [At<HandshakeConfirmation, Fire<SendKeysChanged>>];
+        }
+
+        // The link scopes in this capability bind to LogicalPath's LinkPath
+        // store, whose key is LinkIdOf<Choices>.
+        fn receive_link_key<K: 'static>(over: &LinkIdOf<Choices>) -> &K {
+            (over as &dyn ::core::any::Any).downcast_ref()
+                .expect("the link-path scope uses link identifiers")
         }
 
         $crate::__v1_declared_receive_queue!();
@@ -260,20 +266,14 @@ macro_rules! __v1_declared_receive_path {
 
             fn count_arrival(&mut self, over: &LinkIdOf<Choices>, size: usize) -> bool {
                 self.link_account(|mut entries| {
-                    let mut found = false;
-                    entries.for_each_mut(|_, steps| {
-                        let (key, steps) = steps.next(|key| key);
-                        if &key == over {
-                            found = true;
-                            let (changed, steps) = steps.next(|list_pat![credit, facts]| {
-                                $crate::v1::input::driver::count_received_on_link(credit, facts, size)
-                            });
-                            if changed {
-                                steps.skip().next(|mut firing| firing.fire(()));
-                            }
+                    entries.with_key(receive_link_key(over), |steps| {
+                        let (changed, steps) = steps.next(|list_pat![credit, facts]| {
+                            $crate::v1::input::driver::count_received_on_link(credit, facts, size)
+                        });
+                        if changed {
+                            steps.skip().next(|mut firing| firing.fire(()));
                         }
-                    });
-                    found
+                    }).is_some()
                 })
             }
 
@@ -322,32 +322,28 @@ macro_rules! __v1_declared_receive_path {
                     return;
                 }
                 self.link_account(|mut entries| {
-                    entries.for_each_mut(|_, steps| {
-                        let (key, steps) = steps.next(|key| key);
-                        if &key == over {
-                            let (changed, steps) = steps.skip().next(|list_pat![credit, facts]| {
-                                $crate::v1::input::driver::validate_received_link(credit, facts)
-                            });
-                            if changed {
-                                steps.next(|mut firing| firing.fire(()));
-                            }
+                    entries.with_key(receive_link_key(over), |steps| {
+                        let (changed, steps) = steps.skip().next(|list_pat![credit, facts]| {
+                            $crate::v1::input::driver::validate_received_link(credit, facts)
+                        });
+                        if changed {
+                            steps.next(|mut firing| firing.fire(()));
                         }
                     });
                 });
             }
 
             fn note_closing_datagram(&mut self, over: &LinkIdOf<Choices>) {
-                self.closing_datagram(|mut paths| paths.for_each_mut(|_, steps| {
-                    let (key, steps) = steps.next(|key| key);
-                    if &key == over {
+                self.closing_datagram(|mut paths| {
+                    paths.with_key(receive_link_key(over), |steps| {
                         let (changed, steps) = steps.next(|list_pat![role, packet]| {
                             $crate::v1::input::driver::count_closing_arrival(role, packet)
                         });
                         if changed {
                             steps.next(|mut firing| firing.fire(()));
                         }
-                    }
-                }));
+                    });
+                });
             }
         }
     };

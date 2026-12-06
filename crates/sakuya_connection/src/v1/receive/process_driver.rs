@@ -140,7 +140,7 @@ where
     if opened.one_rtt.is_some() {
         phases.start_zero_rtt_retirement();
     }
-    if phases.learn_peer_id(opened) {
+    if opened.initial_scid.is_some() && phases.learn_peer_id(opened) {
         phases.destination_ids_changed();
     }
     let over = opened.arrival().link().id();
@@ -164,7 +164,9 @@ where
     if !phases.allows_address(over, opened.number().get()) || !permits_address(opened) {
         return Ok(PacketOutcome::Dropped(DropReason::OldLocalAddress));
     }
-    phases.report_opened(opened);
+    if <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED {
+        phases.report_opened(opened);
+    }
     accept_key_generation::<T, P, Ie>(phases, opened)?;
     let facts = dispatch_frames::<T, P, Ie, Ik>(opened, path, false, |frame, facts| {
         let closing = phases.close_written();

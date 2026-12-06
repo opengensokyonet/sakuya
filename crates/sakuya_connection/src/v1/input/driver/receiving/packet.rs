@@ -45,10 +45,7 @@ macro_rules! __v1_declared_receive_packet {
                 &mut self,
                 over: &$crate::clock::LinkIdOf<Choices>,
             ) -> Option<$crate::role::LinkPathRole<$crate::clock::InstantOf<Choices>>> {
-                self.roles(|links| {
-                    use $crate::composition::__private::nitori_driver::{need::Members, nitori_hetero::list_pat};
-                    links.iter().find_map(|(_, list_pat![key, role])| (key == over).then(|| **role))
-                })
+                self.roles(|mut links| links.with_key(receive_link_key(over), |role| *role))
             }
 
             fn path_key(&mut self) -> $crate::share::PathKey<Protocol> {
@@ -100,12 +97,18 @@ macro_rules! __v1_declared_receive_packet {
 
             fn allows_address(&mut self, over: &$crate::clock::LinkIdOf<Choices>, number: u64) -> bool {
                 use $crate::composition::__private::nitori_driver::{need::Members, nitori_hetero::list_pat};
-                use $crate::v1::migration::rules::native::{ArrivalPath, check_address};
-                self.check_address(|list_pat![migration, mut links]| {
-                    let mut paths: Vec<_> = links.iter_mut().map(
-                        |(_, list_pat![link, role, migration])| ArrivalPath { link, role, migration },
-                    ).collect();
-                    check_address::<Choices>(migration, &mut paths, over, number)
+                use $crate::v1::migration::rules::native::{check_current_address, check_old_address, note_address_arrival};
+                let built = self.address_arrival(|mut links| links.with_key(receive_link_key(over), |path| {
+                    note_address_arrival::<Choices>(path, number);
+                }).is_some());
+                if let Some(allowed) = self.current_address(|migration| check_current_address::<Choices>(migration, over, number)) {
+                    return allowed;
+                }
+                self.old_address(|list_pat![migration, links]| {
+                    let largest = links.iter()
+                        .find(|(_, list_pat![role, _])| **role == $crate::role::LinkPathRole::Active)
+                        .and_then(|(_, list_pat![_, path])| path.largest_received());
+                    check_old_address::<Choices>(migration, over, number, built, largest)
                 })
             }
 

@@ -37,6 +37,38 @@ mod opened {
         pub migration: &'a mut LinkPathMigrationOf<T>,
     }
 
+    #[doc(hidden)]
+    pub fn note_address_arrival<T: Choices>(path: &mut LinkPathMigrationOf<T>, number: u64) {
+        path.received(number);
+    }
+
+    #[doc(hidden)]
+    pub fn check_current_address<T: Choices>(
+        migration: &mut ConnectionMigrationOf<T>,
+        link: &LinkIdOf<T>,
+        number: u64,
+    ) -> Option<bool> {
+        migration.packet_on_current_or_answered_local(link, number)
+    }
+
+    #[doc(hidden)]
+    pub fn check_old_address<T: Choices>(
+        migration: &mut ConnectionMigrationOf<T>,
+        link: &LinkIdOf<T>,
+        number: u64,
+        built: bool,
+        largest: Option<u64>,
+    ) -> bool
+    where
+        MigrationPolicyOf<T>: super::super::MigrationPolicy<
+                <T::Link as Link>::Local,
+                <T::Link as Link>::Peer,
+                InstantOf<T>,
+            >,
+    {
+        migration.opened_on_old_local::<InstantOf<T>>(link, number, built, largest)
+    }
+
     /// Update the arrival path's packet number and apply the old-address policy.
     pub fn check_address<T: Choices>(
         migration: &mut ConnectionMigrationOf<T>,
@@ -52,23 +84,25 @@ mod opened {
             >,
     {
         let built = if let Some(path) = paths.iter_mut().find(|path| path.link == link) {
-            path.migration.received(number);
+            note_address_arrival::<T>(path.migration, number);
             true
         } else {
             false
         };
-        if let Some(allowed) = migration.packet_on_current_or_answered_local(link, number) {
+        if let Some(allowed) = check_current_address::<T>(migration, link, number) {
             return allowed;
         }
         let largest = paths
             .iter()
             .find(|path| *path.role == LinkPathRole::Active)
             .and_then(|path| path.migration.largest_received());
-        migration.opened_on_old_local::<InstantOf<T>>(link, number, built, largest)
+        check_old_address::<T>(migration, link, number, built, largest)
     }
 }
 
-pub use opened::{ArrivalPath, check_address};
+pub use opened::{
+    ArrivalPath, check_address, check_current_address, check_old_address, note_address_arrival,
+};
 
 mod number {
     #[derive(nitori_driver::id::Numbered)]

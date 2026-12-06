@@ -1,6 +1,10 @@
 //! Reborrow keys and recovery during an opened packet or accepted Retry.
 
-use core::{marker::PhantomData, time::Duration};
+use core::{
+    any::{Any, TypeId},
+    marker::PhantomData,
+    time::Duration,
+};
 
 use nitori_driver::{
     capability::Capability,
@@ -24,7 +28,7 @@ use crate::{
         confirmation::HandshakeConfirmation,
         ecn::LinkPathEcnState,
         idle::IdleTimeout,
-        keys::{RetireEarlyKeys, begin_key_retirement},
+        keys::{RetireEarlyKeys, ZeroRttReceiving, ZeroRttSending, begin_key_retirement},
         link::LinkClone,
         loss_detection::{driver::RecoveryLossDetection, timer::LossTimeChanged},
         pto::{
@@ -39,6 +43,7 @@ use crate::{
             timeout_driver::RecoveryPeerLimits,
         },
         spaces::driver::PacketNumbers,
+        state_choices::StateMakerChoices,
     },
 };
 
@@ -57,16 +62,39 @@ where
     P: LogicalPathKeys + 'static,
     Keys: RetireEarlyKeys<InstantOf<T>> + 'static,
 {
-    type Needs = List![
-        Mut<Keys>, Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>, Ref<IdleTimeout<InstantOf<T>>>,
-        Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
-        Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>, WakerOf<Keys>,
-        Clock<<T as ConnectionChoices>::Clock>,
-    ];
+    type Needs = SequentialNeeds<
+        List![
+            Ref<Keys>,
+            List![
+                Mut<Keys>, Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>, Ref<IdleTimeout<InstantOf<T>>>,
+                Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>, WakerOf<Keys>,
+                Clock<<T as ConnectionChoices>::Clock>,
+            ],
+        ],
+    >;
     type Object<'a, I: Pos> = impl FnOnce();
 
-    fn assemble<'a, I: Pos>(fields: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
-        move || begin_key_retirement::<T, P, Keys, I>(fields)
+    fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
+        move || {
+            if TypeId::of::<Keys>()
+                == TypeId::of::<ZeroRttSending<<T as StateMakerChoices>::Crypto>>()
+            {
+                return;
+            }
+            let (pending, steps) = steps.next(|keys| {
+                (keys as &dyn Any)
+                    .downcast_ref::<ZeroRttReceiving<<T as StateMakerChoices>::Crypto, InstantOf<T>>>()
+                    .is_none_or(|keys| matches!(keys, ZeroRttReceiving::Open(_)))
+            });
+            if pending {
+                steps.next(|fields| {
+                    begin_key_retirement::<T, P, Keys, <<I::Inner as Pos>::Tail as Pos>::Head>(
+                        fields,
+                    )
+                });
+            }
+        }
     }
 }
 

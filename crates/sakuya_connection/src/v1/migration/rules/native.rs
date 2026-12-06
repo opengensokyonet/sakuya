@@ -2,7 +2,9 @@
 
 mod concluded;
 mod processed;
-pub use crate::v1::migration::driver::{ArrivalPath, check_address};
+pub use crate::v1::migration::driver::{
+    ArrivalPath, check_address, check_current_address, check_old_address, note_address_arrival,
+};
 pub use concluded::{ApplyValidation, apply_validation};
 pub use processed::{
     ApplyProcessedPacket, MigrationMember, MigrationRequests, RecoveryPath, RecoveryPaths,

@@ -51,8 +51,8 @@ use crate::{
 
 use super::super::{DatagramPacket, StoppedDatagram, destination_of};
 use super::{
-    NextOwnedInput, PathInput, ReceiveNextOwnedExt, ReceiveProgress, ReceiveQueuePhases,
-    ReceiveRetryPhases, finish_receive, outcome::close_for_receive, receive_unprotected,
+    NextOwnedInput, PathInput, ReceiveProgress, ReceiveQueuePhases, ReceiveRetryPhases,
+    finish_receive, outcome::close_for_receive, queued::ReceiveOwnedWithExt, receive_unprotected,
 };
 
 type LinkOf<T> = <T as ConnectionChoices>::Link;
@@ -122,41 +122,36 @@ where
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
     loop {
-        let (mut datagram, at, mut next) = match host.receive_next_owned().await {
-            NextOwnedInput::Validation => {
-                let (at, next) = host.with(|mut driver| {
-                    let phases = driver.needs();
-                    let at = phases.receive_now();
-                    (at, apply_current_validation::<T, P, Ie>(phases, at))
-                });
-                (None, at, next)
-            }
-            NextOwnedInput::Packet(packet) => {
-                let arrival = arrival_of_packet::<T>(&packet);
-                let next = host.with(|mut driver| {
-                    let phases = driver.needs();
-                    let outcome = receive_packet::<T, P, Ie, Ik>(phases, packet, |_| true);
-                    apply_packet::<T, P, Ie>(phases, outcome, &arrival, None)
-                });
-                (None, arrival.3, next)
-            }
-            NextOwnedInput::Datagram(datagram, dcid_len) => {
-                let at = datagram.arrival().at();
-                (
-                    Some(StoppedDatagram::new(datagram, dcid_len)),
-                    at,
-                    Next::Wire,
-                )
-            }
-            NextOwnedInput::Stopped => {
-                let saved = host
-                    .with(|mut driver| driver.needs().receive_queue(|queue| queue.stopped.take()));
-                let Some(saved) = saved else {
-                    continue;
+        let mut datagram = None;
+        let Some((at, mut next)) = host
+            .receive_owned_with(|phases, input| {
+                let incoming = match input {
+                    NextOwnedInput::Validation => {
+                        let at = phases.receive_now();
+                        return Some((at, apply_current_validation::<T, P, Ie>(phases, at, true)));
+                    }
+                    NextOwnedInput::Packet(packet) => {
+                        let arrival = arrival_of_packet::<T>(&packet);
+                        let outcome = receive_packet::<T, P, Ie, Ik>(phases, packet, |_| true);
+                        return Some((
+                            arrival.3,
+                            apply_packet::<T, P, Ie>(phases, outcome, &arrival, None),
+                        ));
+                    }
+                    NextOwnedInput::Datagram(datagram, dcid_len) => {
+                        StoppedDatagram::new(datagram, dcid_len)
+                    }
+                    NextOwnedInput::Stopped => {
+                        phases.receive_queue(|queue| queue.stopped.take())?
+                    }
                 };
-                let at = saved.arrival.at();
-                (Some(saved), at, Next::Wire)
-            }
+                let at = incoming.arrival.at();
+                let next = receive_datagram::<T, P, Ie, Ik>(phases, datagram.insert(incoming));
+                Some((at, next))
+            })
+            .await
+        else {
+            continue;
         };
         loop {
             if matches!(next, Next::SettleThenValidate | Next::Settle | Next::Stop) {
@@ -164,19 +159,39 @@ where
                     .await;
             }
             next = match next {
-                Next::SettleThenValidate => {
-                    host.with(|mut driver| apply_current_validation::<T, P, Ie>(driver.needs(), at))
-                }
+                Next::SettleThenValidate => host.with(|mut driver| {
+                    apply_current_validation::<T, P, Ie>(driver.needs(), at, true)
+                }),
                 Next::Wire | Next::Settle => {
                     let Some(datagram) = datagram.as_mut() else {
                         break;
                     };
                     host.with(|mut driver| {
-                        receive_datagram_packet::<T, P, Ie, Ik>(driver.needs(), datagram)
+                        receive_datagram::<T, P, Ie, Ik>(driver.needs(), datagram)
                     })
                 }
                 Next::Done | Next::Stop => break,
             };
+        }
+    }
+}
+
+fn receive_datagram<T, P, Ie, Ik>(
+    phases: &mut impl ReceivePathPhases<T, P>,
+    datagram: &mut StoppedDatagram<T::Link>,
+) -> Next
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+    P::Kind: Alternative<FrameType, Ik>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
+{
+    loop {
+        let next = receive_datagram_packet::<T, P, Ie, Ik>(phases, datagram);
+        if !matches!(next, Next::Wire) {
+            return next;
         }
     }
 }
@@ -265,7 +280,7 @@ where
             if phases.apply_processed(over, *destination, may_move_peer, *at) {
                 Next::SettleThenValidate
             } else {
-                apply_current_validation::<T, P, Ie>(phases, *at)
+                apply_current_validation::<T, P, Ie>(phases, *at, false)
             }
         }
         ReceiveProgress::AwaitingLinkPath(opened) => {
@@ -294,13 +309,21 @@ where
 fn apply_current_validation<T, P, Ie>(
     phases: &mut impl ReceivePathPhases<T, P>,
     at: InstantOf<T>,
+    resume: bool,
 ) -> Next
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
-    phases.receive_queue(|queue| queue.validation_changed = false);
+    let pending = phases.receive_queue(|queue| {
+        core::mem::take(&mut queue.validation_changed) || queue.validation_close.is_some()
+    });
+    // An owned validation wake has already consumed its notification. A
+    // structural request can also interrupt the drain before it is empty.
+    if !resume && !pending {
+        return Next::Wire;
+    }
     match phases.apply_validation(at) {
         Ok(true) => return Next::SettleThenValidate,
         Ok(false) => {}

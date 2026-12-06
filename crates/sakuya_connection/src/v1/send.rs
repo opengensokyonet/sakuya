@@ -186,7 +186,19 @@ impl SendIntent for AckIntent {
 /// for nothing longer, so an intent that needs this much is never planned
 /// for a packet its frame does not fit.
 pub fn shortest_ack_frame<I: Copy>(journals: &ReceiveJournals<I>) -> Option<usize> {
-    shortest_frame(journals).map(|frame| frame.encoded_len())
+    let first = journals.ranges().first()?;
+    let largest = first.end().to_var_int();
+    let smallest = first.start().to_var_int();
+    // Frame Type (ACK or ACK_ECN), a zero ACK Delay and a zero ACK Range
+    // Count occupy one byte each.
+    let ecn = ecn_counts(journals).map_or(0, |counts| {
+        counts.ect0.encoded_len() + counts.ect1.encoded_len() + counts.ce.encoded_len()
+    });
+    Some(
+        3 + VarIntWidth::shortest(largest).encoded_len()
+            + VarIntWidth::shortest(largest.saturating_sub(smallest)).encoded_len()
+            + ecn,
+    )
 }
 
 fn ecn_counts<I: Copy>(journals: &ReceiveJournals<I>) -> Option<EcnCounts> {

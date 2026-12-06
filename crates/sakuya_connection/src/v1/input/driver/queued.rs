@@ -63,11 +63,10 @@ pub enum NextOwnedInput<L: Link> {
     Datagram(DatagramOf<L>, ConnectionIdLength),
 }
 
-#[allow(clippy::large_enum_variant)] // the input is kept on this call's stack
-enum Wake<L: Link, R: LogicalPathDatagramReceiver<L>> {
+enum Wake<R, C> {
     Reset,
-    Validation,
-    Input(NextInput<L, R>),
+    Handled(R),
+    Candidate(C),
 }
 
 /// The short, independent stages for taking ownership of a routed datagram.
@@ -121,9 +120,42 @@ where
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
     <T::Link as Link>::Payload: AsRef<[u8]>,
 {
+    host.receive_owned_with(|_, input| input).await
+}
+
+/// Use an input under the loan that made it available, when it is already owned.
+#[call]
+pub(super) async fn receive_owned_with<W, T, P, R, H>(
+    host: &mut impl LentAccess<Family = W>,
+    mut handle: H,
+) -> R
+where
+    H: for<'a> FnMut(
+        &mut CallView<
+            'a,
+            <W as CallFamily>::Q,
+            <W as CallFamily>::K,
+            <W as CallFamily>::C,
+            <W as CallFamily>::KP,
+        >,
+        NextOwnedInput<T::Link>,
+    ) -> R,
+    W: CallFamily<K = LogicalPath<T, P>>,
+    <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>,
+    for<'a> CallView<
+        'a,
+        <W as CallFamily>::Q,
+        <W as CallFamily>::K,
+        <W as CallFamily>::C,
+        <W as CallFamily>::KP,
+    >: ReceiveQueuePhases<T>,
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
+    <T::Link as Link>::Payload: AsRef<[u8]>,
+{
     host.with(|mut driver| driver.set_wake_priority(ConnectionPriority::Receive));
     loop {
-        let next = poll_fn(|cx| {
+        let wake = poll_fn(|cx| {
             host.with(|mut driver| {
                 let phases = driver.needs();
                 if phases.reset_received(cx.waker()) {
@@ -131,33 +163,35 @@ where
                     return Poll::Ready(Wake::Reset);
                 }
                 if phases.validation_ready(cx.waker()) {
-                    return Poll::Ready(Wake::Validation);
+                    return Poll::Ready(Wake::Handled(handle(phases, NextOwnedInput::Validation)));
                 }
-                phases.poll_input(cx).map(Wake::Input)
+                let input = match core::task::ready!(phases.poll_input(cx)) {
+                    NextInput::Stopped => NextOwnedInput::Stopped,
+                    NextInput::Held(HeldInput::Packet(packet)) => NextOwnedInput::Packet(packet),
+                    NextInput::First(datagram, dcid_len) => {
+                        NextOwnedInput::Datagram(datagram, dcid_len)
+                    }
+                    NextInput::Delivery(DatagramDelivery::Exclusive(delivery)) => {
+                        let (datagram, route) = delivery.consume();
+                        NextOwnedInput::Datagram(datagram.into_inner(), short_dcid_len(&route))
+                    }
+                    NextInput::Held(HeldInput::Candidate(candidate))
+                    | NextInput::Delivery(DatagramDelivery::Competing(candidate)) => {
+                        return Poll::Ready(Wake::Candidate(candidate));
+                    }
+                };
+                Poll::Ready(Wake::Handled(handle(phases, input)))
             })
         })
         .await;
-        let next = match next {
+        let candidate = match wake {
             Wake::Reset => {
                 host.with(|mut driver| driver.settle(ConnectionPriority::Receive))
                     .await;
                 continue;
             }
-            Wake::Validation => return NextOwnedInput::Validation,
-            Wake::Input(next) => next,
-        };
-        let candidate = match next {
-            NextInput::Stopped => return NextOwnedInput::Stopped,
-            NextInput::Held(HeldInput::Packet(packet)) => return NextOwnedInput::Packet(packet),
-            NextInput::First(datagram, dcid_len) => {
-                return NextOwnedInput::Datagram(datagram, dcid_len);
-            }
-            NextInput::Delivery(DatagramDelivery::Exclusive(delivery)) => {
-                let (datagram, route) = delivery.consume();
-                return NextOwnedInput::Datagram(datagram.into_inner(), short_dcid_len(&route));
-            }
-            NextInput::Held(HeldInput::Candidate(candidate))
-            | NextInput::Delivery(DatagramDelivery::Competing(candidate)) => candidate,
+            Wake::Handled(result) => return result,
+            Wake::Candidate(candidate) => candidate,
         };
         let result = candidate
             .try_exclusive(|access, route| {
@@ -168,7 +202,8 @@ where
             DatagramClaimAttempt::Claimed(delivery, ())
             | DatagramClaimAttempt::Exclusive(delivery) => {
                 let (datagram, route) = delivery.consume();
-                return NextOwnedInput::Datagram(datagram.into_inner(), short_dcid_len(&route));
+                let input = NextOwnedInput::Datagram(datagram.into_inner(), short_dcid_len(&route));
+                return host.with(|mut driver| handle(driver.needs(), input));
             }
             DatagramClaimAttempt::Unclaimed(candidate) => host.with(|mut driver| {
                 driver.needs().hold_candidate(candidate);
