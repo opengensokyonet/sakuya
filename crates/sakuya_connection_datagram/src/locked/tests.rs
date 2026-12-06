@@ -690,6 +690,98 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
     );
 }
 
+#[test]
+fn a_panic_withdrawing_a_ticket_at_layer_end_wakes_the_remaining_waiters() {
+    use sakuya_connection::send_strategy::IntentState;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    struct StrategyTicket(DatagramKey);
+
+    impl IntentTicketWithdraw for StrategyTicket {
+        type Report = ();
+
+        fn withdraw(self) {
+            if self.0 == DatagramKey::FIRST {
+                panic!("the strategy panics while withdrawing");
+            }
+        }
+    }
+
+    impl IntentTicketState for StrategyTicket {
+        type End = ();
+
+        fn state(&self) -> IntentState<()> {
+            IntentState::Waiting
+        }
+    }
+
+    #[derive(Clone)]
+    struct Intake;
+
+    impl SendIntentHandle<DatagramIntent<Urgency>, AnyActiveLinkPath> for Intake {
+        type Outcome = StrategyTicket;
+
+        fn publish_to(
+            &self,
+            intent: DatagramIntent<Urgency>,
+            _: AnyActiveLinkPath,
+        ) -> StrategyTicket {
+            StrategyTicket(intent.key())
+        }
+    }
+
+    type PanicQueues = LockedDatagramQueues<(), StrategyTicket, TestSide, Intake>;
+    let queues = <PanicQueues as DatagramQueues<(), TestTypes>>::new(
+        DatagramQueuesFacts {
+            peer: MaxDatagramFrameSize::new(VarInt::from_u32(1200)),
+        },
+        LockedDatagramQueuesConfig::default(),
+        DatagramEventSink::new::<In<0>>(NoEvents),
+        Intake,
+    );
+    let send = |payload| {
+        queues
+            .shared
+            .send(
+                Bytes::from_static(payload),
+                Urgency::default(),
+                AnyActiveLinkPath,
+            )
+            .expect("taken")
+    };
+    let _first = send(b"first");
+    let mut waiting = send(b"waiting");
+    let wakes = Arc::new(CountingWake::default());
+    let waker = Waker::from(Arc::clone(&wakes));
+    let mut settled = pin!(waiting.settled());
+    let mut cx = Context::from_waker(&waker);
+    assert!(settled.as_mut().poll(&mut cx).is_pending());
+
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        queues.shared.end(LayerEnd::ZeroRttRejected);
+    }));
+    let panic = unwound.expect_err("the strategy's panic unwinds through layer end");
+    assert_eq!(
+        panic.downcast_ref::<&str>().copied(),
+        Some("the strategy panics while withdrawing")
+    );
+    assert_eq!(wakes.count(), 0, "the second ticket was not reached");
+
+    queues.shared.driver_panicked(LayerEnd::ZeroRttRejected);
+
+    assert_eq!(wakes.count(), 1, "panic cleanup wakes the remaining ticket");
+    assert_eq!(
+        settled.as_mut().poll(&mut cx),
+        Poll::Ready(DatagramSettlement::Withdrawn(
+            DatagramWithdrawCause::LayerEnded
+        ))
+    );
+    assert!(matches!(
+        queues.shared.poll_receive(&mut Context::from_waker(Waker::noop())),
+        Poll::Ready(Err(error)) if *error.end() == LayerEnd::ZeroRttRejected
+    ));
+}
+
 /// A waker's wakes, counted.
 #[derive(Default)]
 pub(crate) struct CountingWake(std::sync::atomic::AtomicUsize);

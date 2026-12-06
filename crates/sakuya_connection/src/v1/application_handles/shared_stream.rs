@@ -410,7 +410,7 @@ where
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
 {
     layer
-        .lend_layer::<T, L, Q, HeldSetNeeds<T, L>, _>(|needs| {
+        .with_layer_needs::<T, L, Q, HeldSetNeeds<T, L>, _>(|needs| {
             let ((result, changed), notify) = needs.next(|list_pat![set, publisher]| {
                 let result = op(set.streams_mut(), publisher.publisher_mut());
                 (result, publisher.take_changed().is_some())

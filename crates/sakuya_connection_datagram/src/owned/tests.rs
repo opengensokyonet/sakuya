@@ -763,6 +763,81 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
     assert_eq!(remains.ticket_state(waiting), None, "handed back");
 }
 
+#[test]
+fn a_panic_during_layer_end_wakes_the_remaining_tickets() {
+    use sakuya_connection::send_strategy::MinimumLengths;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+
+    struct PanicOnWithdraw;
+
+    impl IntentPublisher<DatagramIntent<Urgency>, AnyActiveLinkPath> for PanicOnWithdraw {
+        type Ticket = Ticket;
+
+        fn publish_to(&mut self, _: DatagramIntent<Urgency>, _: AnyActiveLinkPath) -> Ticket {
+            unreachable!("ending the layer does not publish")
+        }
+
+        fn resize(&mut self, _: &mut Ticket, _: MinimumLengths) {
+            unreachable!("ending the layer does not resize")
+        }
+
+        fn withdraw(&mut self, _: Ticket) {
+            panic!("the strategy panics while withdrawing");
+        }
+
+        fn release_written(&mut self, _: Ticket) {
+            unreachable!("ending the layer does not write")
+        }
+
+        fn waits_too_large(&self, _: &Ticket) -> bool {
+            unreachable!("ending the layer does not inspect ticket size")
+        }
+    }
+
+    let mut publisher = Publisher::default();
+    let mut queues = sending(1200, DatagramQueueBounds::default());
+    let first = send(&mut queues, &mut publisher, b"first").expect("taken");
+    let waiting = send(&mut queues, &mut publisher, b"waiting").expect("taken");
+    let acknowledged = send(&mut queues, &mut publisher, b"acked").expect("taken");
+    supply::<NotLast>(&mut queues, &mut publisher, acknowledged, 100);
+    lent(&mut queues).on_frame_delivered(DatagramSummary { key: acknowledged });
+
+    let wakes = Arc::new(CountingWake::default());
+    let waker = Waker::from(Arc::clone(&wakes));
+    assert!(
+        lent(&mut queues)
+            .poll_ticket_settled(&held(waiting), &mut Context::from_waker(&waker))
+            .is_pending()
+    );
+
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        queues.layer_ended_now(&mut PanicOnWithdraw, LayerEnd::ZeroRttRejected);
+    }));
+    let panic = unwound.expect_err("the strategy's panic unwinds through layer end");
+    assert_eq!(
+        panic.downcast_ref::<&str>().copied(),
+        Some("the strategy panics while withdrawing")
+    );
+    let withdrawn = DatagramSettlement::Withdrawn(DatagramWithdrawCause::LayerEnded);
+    assert_eq!(settled(&mut queues, &held(first)), Poll::Ready(withdrawn));
+    assert_eq!(wakes.count(), 0, "the second ticket was not reached");
+
+    lent(&mut queues).driver_panicked(idle());
+
+    assert_eq!(wakes.count(), 1, "panic cleanup wakes the remaining ticket");
+    assert!(matches!(
+        recv(&mut queues),
+        Poll::Ready(Err(error)) if *error.end() == LayerEnd::ZeroRttRejected
+    ));
+    assert_eq!(settled(&mut queues, &held(waiting)), Poll::Ready(withdrawn));
+    let remains = lent(&mut queues).remains();
+    assert_eq!(remains.ticket_settlement(waiting), Some(withdrawn));
+    assert_eq!(
+        remains.ticket_settlement(acknowledged),
+        Some(DatagramSettlement::Acknowledged)
+    );
+}
+
 /// The queues are `Send` where what they hold is.
 #[test]
 fn the_queues_are_send() {

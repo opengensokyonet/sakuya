@@ -139,14 +139,14 @@ where
     /// handle's: the connection is borrowed for it, and has the layer's
     /// node. Otherwise how the layer ended.
     #[doc(hidden)]
-    pub fn lend_layer<N: Need, R>(
+    pub fn with_layer_needs<N: Need, R>(
         &self,
         op: impl for<'a> FnOnce(Lent<'a, Q, kind::Established<T, L>, N>) -> R,
     ) -> Result<R, LayerEnd<CloseCauseOf<T, L>>>
     where
         Q: Lend<kind::Established<T, L>, N>,
     {
-        self.layer.lend_layer::<T, L, Q, N, R>(op)
+        self.layer.with_layer_needs::<T, L, Q, N, R>(op)
     }
 }
 
@@ -164,7 +164,7 @@ impl<S> SharedEstablishedLayer<S> {
     /// layer's node. Otherwise how the layer ended, read at the connection
     /// node, or outside the tree once it ended.
     #[doc(hidden)]
-    pub fn lend_layer<T, L, Q, N: Need, R>(
+    pub fn with_layer_needs<T, L, Q, N: Need, R>(
         &self,
         op: impl for<'a> FnOnce(Lent<'a, Q, kind::Established<T, L>, N>) -> R,
     ) -> Result<R, LayerEnd<CloseCauseOf<T, L>>>

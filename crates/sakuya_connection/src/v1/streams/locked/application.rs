@@ -1313,7 +1313,7 @@ where
                 Handle = LockedStreamSetHandle<CloseCauseOf<T, L>, K, H, Rs, P, E>,
             >,
     {
-        self.lend_layer::<DetachedSetNeeds<T, L>, _>(|list_pat![set]| {
+        self.with_layer_needs::<DetachedSetNeeds<T, L>, _>(|list_pat![set]| {
             let shared = set.streams_mut().handle().shared;
             op(&shared)
         })

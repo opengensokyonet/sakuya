@@ -102,6 +102,57 @@ fn a_panic_in_an_operation_wakes_the_driving_future_which_then_ends() {
 }
 
 #[test]
+fn a_panic_before_a_named_operation_wakes_the_driving_future_which_then_ends() {
+    assert_named_operation_panic_ends(false);
+}
+
+#[test]
+fn a_panic_after_a_named_operation_wakes_the_driving_future_which_then_ends() {
+    assert_named_operation_panic_ends(true);
+}
+
+fn assert_named_operation_panic_ends(run_operation: bool) {
+    with_native_handshake(|server, _, _, outer| {
+        let waiter = Outer::new();
+        wait_on_handle_state(server, &waiter);
+        let root = KeyAddress::<ServerRoot, ServerRoot>::here();
+        let woken = outer.wakes();
+
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            let _ = server.operate_named::<()>(|mut operations| {
+                if run_operation {
+                    operations
+                        .publish_peer_parameters(&root, |_| ())
+                        .expect("the named operation succeeds")
+                        .expect("the connected server has a live root");
+                }
+                panic!("the outer named-operation closure panics");
+            });
+        }));
+        let panic = unwound.expect_err("the panic must unwind through operate_named");
+        assert_eq!(
+            panic.downcast_ref::<&str>().copied(),
+            Some("the outer named-operation closure panics")
+        );
+        assert!(outer.wakes() > woken, "the driving future is woken");
+
+        assert_eq!(outer.poll(server), Poll::Ready(()));
+        assert!(waiter.wakes() > 0);
+        assert!(matches!(
+            server.remains().closed(),
+            Some(CloseReason::Aborted(AbortCause::Panicked))
+        ));
+        assert_eq!(
+            server.lend::<_, nitori_driver::need::Ref<CloseRequestCell<common::AppClose>>, _>(
+                &root,
+                |_| ()
+            ),
+            Err(OperateError::Panicked)
+        );
+    });
+}
+
+#[test]
 fn a_panic_keeps_a_reason_already_recorded() {
     with_native_handshake(|server, _, _, outer| {
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();

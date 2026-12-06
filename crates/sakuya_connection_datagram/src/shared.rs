@@ -206,7 +206,7 @@ where
 {
     let id = layer.id();
     let mut op = Some(op);
-    let reached = layer.lend_layer::<T, L, Q, QueuesNeeds<T, L>, _>(|needs| {
+    let reached = layer.with_layer_needs::<T, L, Q, QueuesNeeds<T, L>, _>(|needs| {
         // invariant: the loan runs at most once, and only then is `op` taken
         let op = op.take().expect("called once");
         let ((result, changed), notify) = needs.next(|list_pat![queues, publisher]| {
@@ -225,7 +225,7 @@ where
         Ok(done) => return done,
         Err(end) => end,
     };
-    // invariant: `lend_layer` gives how the layer ended only when it did
+    // invariant: `with_layer_needs` gives how the layer ended only when it did
     // not lend it
     let mut rest = Some((op.take().expect("not called"), end));
     let mut run = |remains: Option<&mut DatagramLayerRemainsOf<T>>| {

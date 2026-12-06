@@ -19,8 +19,14 @@ type Protocol = sakuya_wire::parts::List![reset::Part, v1::Part, datagram::Part]
 /// The host, whose line composes its connections.
 struct Mine;
 
-sakuya_connection::composition!(impl for Mine: server ServerChoices, [reset::Part, v1::Part, datagram::Part]);
-sakuya_connection::composition!(impl for Mine: client ClientChoices, [reset::Part, v1::Part, datagram::Part]);
+sakuya_connection::composition!(impl for Mine: server super::ServerChoices, [reset::Part, v1::Part, datagram::Part]);
+mod client_host {
+    use super::{ClientChoices, Mine, datagram, reset, v1};
+
+    type Choices = ClientChoices;
+
+    sakuya_connection::composition!(impl for Mine: client Choices, [reset::Part, v1::Part, datagram::Part]);
+}
 
 macro_rules! host_side {
     ($module:ident, $choices:ident) => {

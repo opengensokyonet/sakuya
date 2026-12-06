@@ -747,9 +747,12 @@ where
 
     /// The driver panicked: only mark the end and wake who waits.
     fn driver_panicked_now(&mut self, end: LayerEnd<Lc>) {
-        if !matches!(self.phase, Phase::Running) {
-            return;
-        }
+        let end = match &self.phase {
+            Phase::Running => end,
+            // The layer end may have been recorded before settlement panicked.
+            Phase::Ended(recorded) => recorded.clone(),
+            Phase::Panicked(_) => return,
+        };
         self.phase = Phase::Panicked(end);
         wake_all(&mut self.receivers);
         for datagram in self.datagrams.values_mut() {

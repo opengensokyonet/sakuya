@@ -15,6 +15,14 @@ pub mod __private {
 #[macro_export]
 #[allow_internal_unstable(impl_trait_in_assoc_type)]
 macro_rules! composition {
+    // Resolve an unqualified choice type in the host module, where the
+    // generated composition's own `Choices` alias cannot shadow it.
+    (impl for $c:ty: $role:ident $t:ident, [$($parts:tt)*]) => {
+        $crate::composition! { impl for $c: $role super::$t, [$($parts)*] }
+    };
+    (impl Send for $c:ty: $role:ident $t:ident, [$($parts:tt)*]) => {
+        $crate::composition! { impl Send for $c: $role super::$t, [$($parts)*] }
+    };
     (impl for $c:ty: server $t:ty, [$($parts:tt)*]) => {
         $crate::__native_composition! { @next [[] [$c] [server] [$t]] [[] [] []] [$($parts)*] }
     };

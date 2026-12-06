@@ -145,7 +145,7 @@ fn the_handles_read_the_handshake_and_the_layer_through_the_driver() {
         assert!(poll_now(layer.ended()).is_pending());
         assert!(
             layer
-                .lend_layer::<nitori_hetero::List![], _>(|_| ())
+                .with_layer_needs::<nitori_hetero::List![], _>(|_| ())
                 .is_ok(),
             "the layer is the connection's"
         );
@@ -186,7 +186,7 @@ fn closing_through_the_handle_keeps_the_first_reason_and_ends_after_the_closing_
             LayerEnd::ConnectionClosed(reason) if is_application(&reason, 7)
         ));
         assert!(matches!(
-            layer.lend_layer::<nitori_hetero::List![], _>(|_| ()),
+            layer.with_layer_needs::<nitori_hetero::List![], _>(|_| ()),
             Err(LayerEnd::ConnectionClosed(reason)) if is_application(&reason, 7)
         ));
         // What happened before the end stays.

@@ -261,7 +261,7 @@ impl<Q: ConnectionComposition> ConnectionDriver<Q> {
     where
         Q: OperationSet,
     {
-        self.enter(|driver| Ok(f(driver.operate_named())))
+        self.enter(|driver| Ok(driver.with_named_operations(f)))
     }
 }
 

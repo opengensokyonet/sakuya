@@ -357,15 +357,16 @@ where
         }
         state.end = Some(end);
         wake_all(&mut state.receivers);
-        state.waiting_bytes = 0;
-        for cell in core::mem::take(&mut state.waiting).into_values() {
+        // Keep the cells reachable by panic notification until settlement finishes.
+        for cell in state.waiting.values() {
             cell.withdraw(Withdrawal::Cause(DatagramWithdrawCause::LayerEnded));
         }
-        for cell in core::mem::take(&mut state.in_flight).into_values() {
-            if let Some(cell) = cell.upgrade() {
-                cell.settle(false);
-            }
+        state.waiting.clear();
+        state.waiting_bytes = 0;
+        for cell in state.in_flight.values().filter_map(Weak::upgrade) {
+            cell.settle(false);
         }
+        state.in_flight.clear();
     }
 
     /// Take `payload` into the send queue, publishing its intent through
@@ -873,12 +874,13 @@ impl<Lc, K, S: DatagramSide, H, E> QueuesShare<Lc, K, S, H, E> {
     /// withdrawn.
     fn driver_panicked(&self, end: LayerEnd<Lc>) {
         let shared = self;
-        if shared.panic_end.set(end).is_err() {
-            return;
-        }
-        shared.panicked.set();
         let waiting = {
             let mut state = lock(&shared.state);
+            let end = state.end.clone().unwrap_or(end);
+            if shared.panic_end.set(end).is_err() {
+                return;
+            }
+            shared.panicked.set();
             wake_all(&mut state.receivers);
             let in_flight = state.in_flight.values().filter_map(Weak::upgrade);
             state
@@ -953,7 +955,7 @@ where
 
     fn datagram_writer_detached(&self) -> DatagramWriter<Self::SendShare, NoSendOptions> {
         let queue = self
-            .lend_layer::<DetachedQueuesNeeds<T, L>, _>(|list_pat![queues]| {
+            .with_layer_needs::<DetachedQueuesNeeds<T, L>, _>(|list_pat![queues]| {
                 SendQueueReach::Queues(queues.0.handle().shared)
             })
             .unwrap_or_else(SendQueueReach::Ended);
