@@ -111,7 +111,7 @@ use crate::{hq, key_log::KeyLogFile, verify::LeafKeyVerifier};
 /// The endpoints of the programs: UDP on tokio.
 pub(crate) struct Udp;
 
-type UdpSynchronization = sakuya_sync_std::endpoint::LockingEndpointSynchronization;
+type UdpSynchronization = crate::TlsSynchronization;
 
 impl EndpointChoices for Udp {
     type Links = Sum![UdpLink<TokioClock>];

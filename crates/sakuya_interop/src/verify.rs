@@ -29,7 +29,7 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use rustls_pki_types::CertificateDer;
 use sakuya_test_support::verify::test_roots_verifier;
 
-use crate::composition::TlsSynchronization;
+use crate::TlsSynchronization;
 use snafu::{ResultExt as _, Snafu};
 use webpki::EndEntityCert;
 

@@ -33,18 +33,27 @@
 #![deny(unsafe_code)]
 #![warn(missing_docs)]
 
+#[cfg(not(test))]
 pub mod client;
+#[cfg(not(test))]
 mod composition;
 pub mod environment;
 pub mod hq;
 pub mod key_log;
+#[cfg(not(test))]
 pub mod server;
 mod verify;
 
+#[cfg(not(test))]
 use core::future::Future;
+#[cfg(not(test))]
 use std::process::ExitCode;
 
+/// The synchronization family shared by the endpoint and TLS stores.
+pub(crate) type TlsSynchronization = sakuya_sync_std::endpoint::LockingEndpointSynchronization;
+
 /// `error` with the chain of its sources, for standard error.
+#[cfg(not(test))]
 fn report(error: &dyn std::error::Error) -> String {
     let mut out = error.to_string();
     let mut source = error.source();
@@ -59,10 +68,12 @@ fn report(error: &dyn std::error::Error) -> String {
 /// Holds at compile time that `value` is `Send`, so that the futures of the
 /// real compositions could run on a multi-threaded runtime as well; the
 /// programs still spawn them locally.
+#[cfg(not(test))]
 fn assert_send<T: Send>(_value: &T) {}
 
 /// Runs `program` on a tokio runtime of the current thread, where the
 /// endpoints' and connections' futures are spawned locally.
+#[cfg(not(test))]
 fn run_local(program: impl Future<Output = ExitCode>) -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
