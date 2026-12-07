@@ -126,7 +126,18 @@ macro_rules! __v1_native_calls {
             owner [
                 manual_calls::DriverPart<Part, $choices, $protocol, FormalLayout<
                     $q, $($own)+, $($tokens)+, $($early)+,
-                    (), ReceiveCapability, SendPathCapability, AckCapability, GatherAllDriverContents, ManualCalls,
+                    (),
+                    $crate::v1::driver_declarations::V1ReceiveCapability<
+                        $choices, $protocol, $($own)+, $($tokens)+, $($early)+,
+                        FrameDispatchCapability, FrameFeedbackCapability,
+                    >,
+                    SendPathCapability,
+                    $crate::v1::driver_declarations::V1AckCapability<
+                        $choices, $protocol, $q, $($own)+, $($tokens)+, NoAdditionalFeedback,
+                        FrameFeedbackCapability,
+                        SentStateOf<$choices, $protocol>, LossStateOf<$choices, $protocol>,
+                    >,
+                    GatherAllDriverContents, ManualCalls,
                     NoAdditionalFeedback, (EarlyFrameFeedbackCapability, EndedIntentCapability),
                 >>
             ];
@@ -182,8 +193,18 @@ macro_rules! __v1_native_calls {
             owner [
                 $($driver)+<Part, $choices, $protocol, FormalLayout<
                     $q, $($own)+, $($tokens)+, $($early)+,
-                    $handshake $($g_args)*, ReceiveCapability $($g_args)*, SendPathCapability $($g_args)*,
-                    AckCapability $($g_args)*, GatherAllDriverContents $($g_args)*,
+                    $handshake $($g_args)*,
+                    $crate::v1::driver_declarations::V1ReceiveCapability<
+                        $choices, $protocol, $($own)+, $($tokens)+, $($early)+,
+                        FrameDispatchCapability $($g_args)*, FrameFeedbackCapability $($g_args)*,
+                    >,
+                    SendPathCapability $($g_args)*,
+                    $crate::v1::driver_declarations::V1AckCapability<
+                        $choices, $protocol, $q, $($own)+, $($tokens)+, $($retained)+,
+                        FrameFeedbackCapability $($g_args)*,
+                        SentStateOf<$choices, $protocol>, LossStateOf<$choices, $protocol>,
+                    >,
+                    GatherAllDriverContents $($g_args)*,
                     $mode, $($retained)+, (EarlyFrameFeedbackCapability $($g_args)*, EndedIntentCapability $($g_args)*),
                 >>
             ];
@@ -226,12 +247,46 @@ macro_rules! __v1_native_calls {
             parts [$([$($before)+],)* [$($owner)+] $(, [$($after)+])* $(, [$($wire)+])*];
             use dispatch;
         }
+        impl<$($g_decl_trail)*> $crate::v1::driver_declarations::DispatchFrameCapability<$choices, $protocol>
+            for FrameDispatchCapability $($g_args)*
+        {
+            fn dispatch_frame<I: $crate::composition::__private::nitori_driver::need::Pos>(
+                loan: &mut Self::Object<'_, I>,
+                frame: <$protocol as ::sakuya_wire_v1::frame::set::FrameSet>::Run<::bytes::Bytes>,
+                facts: (
+                    &$crate::dispatch::DispatchFacts<
+                        $crate::clock::InstantOf<$choices>,
+                        $crate::share::LinkPathIdentifierOf<$choices, $protocol>,
+                    >,
+                    bool,
+                ),
+            ) -> Result<(), $crate::error::ConnectionErrorOf<$protocol>> {
+                loan.dispatch(frame, facts)
+            }
+        }
         $crate::__v1_part_loans! {
             @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
             for $q; FrameFeedbackCapability, FrameFeedbackLoan;
             family [FrameFeedback from $crate::v1::driver_declarations::FrameFeedback];
             parts [$([$($before)+],)* [$($owner)+] $(, [$($after)+])* $(, [$($wire)+])*];
             use dispatch;
+        }
+        impl<$($g_decl_trail)*> $crate::v1::driver_declarations::DispatchFeedbackCapability<$choices, $protocol>
+            for FrameFeedbackCapability $($g_args)*
+        {
+            fn dispatch_feedback<I: $crate::composition::__private::nitori_driver::need::Pos>(
+                loan: &mut Self::Object<'_, I>,
+                feedback: $crate::feedback::FeedbackRunOf<
+                    '_,
+                    $crate::feedback::FeedbackSummaryOf<$choices, $protocol>,
+                >,
+                facts: (
+                    $crate::clock::InstantOf<$choices>,
+                    ::sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind,
+                ),
+            ) {
+                loan.dispatch(feedback, facts);
+            }
         }
         $crate::__v1_part_loans! {
             @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
@@ -302,25 +357,77 @@ macro_rules! __v1_native_calls {
                 self.each(resuming);
             }
         }
-        $crate::__v1_declared_ack! {
-            @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
-            for [$q];
-            AckCapability;
-            own [$($own)+]; tokens [$($tokens)+];
-            retained [$($retained)+];
-            delay [$crate::v1::ack::driver::AckDelayExponentIndex<$protocol>];
+        $crate::__v1_native_calls! { @compat_marker [[$($g_decl_trail)*]] AckCapability [$q]; }
+        #[$crate::composition::__private::nitori_driver::export_needs]
+        impl<$($g_decl_trail)*> $crate::composition::__private::nitori_driver::capability::Capability
+            for AckCapability $($g_args)*
+        {
+            type Needs = $crate::composition::__private::nitori_driver::need::Cap<
+                $crate::v1::driver_declarations::V1AckCapability<
+                    $choices, $protocol, $q, $($own)+, $($tokens)+, $($retained)+,
+                    FrameFeedbackCapability $($g_args)*,
+                    SentStateOf<$choices, $protocol>, LossStateOf<$choices, $protocol>,
+                >,
+            >;
+            type Object<'a, I: $crate::composition::__private::nitori_driver::need::Pos> =
+                $crate::v1::driver_declarations::DeclaredAck<
+                    'a,
+                    <I as $crate::composition::__private::nitori_driver::need::Pos>::Inner,
+                    $choices, $protocol, $q, $($own)+, $($tokens)+, $($retained)+,
+                    FrameFeedbackCapability $($g_args)*,
+                    SentStateOf<$choices, $protocol>, LossStateOf<$choices, $protocol>,
+                >;
+
+            fn assemble<'a, I: $crate::composition::__private::nitori_driver::need::Pos>(
+                loan: $crate::composition::__private::nitori_driver::need::View<'a, Self::Needs, I>,
+            ) -> Self::Object<'a, I> {
+                loan
+            }
         }
-        $crate::__v1_declared_migration! {
-            @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
-            ReceiveMigration; tokens [$($tokens)+];
+        impl<$($g_decl_trail)*> $crate::v1::dispatch::frames_driver::ReceiveAck<$choices, $protocol>
+            for AckCapability $($g_args)*
+        {
+            fn receive<I: $crate::composition::__private::nitori_driver::need::Pos>(
+                loan: Self::Object<'_, I>,
+                frame: &::sakuya_wire_v1::frame::ack::AckFrame,
+                facts: &$crate::dispatch::DispatchFacts<
+                    $crate::clock::InstantOf<$choices>,
+                    $crate::share::LinkPathIdentifierOf<$choices, $protocol>,
+                >,
+            ) -> Result<(), $crate::v1::ack::AckError> {
+                <$crate::v1::driver_declarations::V1AckCapability<
+                    $choices, $protocol, $q, $($own)+, $($tokens)+, $($retained)+,
+                    FrameFeedbackCapability $($g_args)*,
+                    SentStateOf<$choices, $protocol>, LossStateOf<$choices, $protocol>,
+                > as $crate::v1::dispatch::frames_driver::ReceiveAck<$choices, $protocol>>::receive::<
+                    <I as $crate::composition::__private::nitori_driver::need::Pos>::Inner,
+                >(loan, frame, facts)
+            }
         }
-        $crate::__v1_declared_receive! {
-            @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
-            ReceiveCapability;
-            side [$($own)+]; keys [$($early)+];
-            frames [FrameDispatchCapability $($g_args)*];
-            feedback [FrameFeedbackCapability $($g_args)*];
-            migration [ReceiveMigration $($g_args)*];
+        $crate::__v1_native_calls! { @compat_marker [[$($g_decl_trail)*]] ReceiveCapability [$q]; }
+        #[$crate::composition::__private::nitori_driver::export_needs]
+        impl<$($g_decl_trail)*> $crate::composition::__private::nitori_driver::capability::Capability
+            for ReceiveCapability $($g_args)*
+        {
+            type Needs = $crate::composition::__private::nitori_driver::need::Cap<
+                $crate::v1::driver_declarations::V1ReceiveCapability<
+                    $choices, $protocol, $($own)+, $($tokens)+, $($early)+,
+                    FrameDispatchCapability $($g_args)*, FrameFeedbackCapability $($g_args)*,
+                >,
+            >;
+            type Object<'a, I: $crate::composition::__private::nitori_driver::need::Pos> =
+                $crate::v1::driver_declarations::DeclaredReceive<
+                    'a,
+                    <I as $crate::composition::__private::nitori_driver::need::Pos>::Inner,
+                    $choices, $protocol, $($own)+, $($tokens)+, $($early)+,
+                    FrameDispatchCapability $($g_args)*, FrameFeedbackCapability $($g_args)*,
+                >;
+
+            fn assemble<'a, I: $crate::composition::__private::nitori_driver::need::Pos>(
+                loan: $crate::composition::__private::nitori_driver::need::View<'a, Self::Needs, I>,
+            ) -> Self::Object<'a, I> {
+                loan
+            }
         }
         $crate::__v1_link_sender! {
             @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
@@ -365,6 +472,14 @@ macro_rules! __v1_native_calls {
             }
         }
         $crate::__v1_check_in_place_loss_feedback!(@gen [[$($g_decl_trail)*]]; $q, $choices, $protocol);
+    };
+    (@compat_marker [[]] $name:ident [$q:ty];) => {
+        #[doc(hidden)]
+        pub struct $name<Scope = $q>(::core::marker::PhantomData<fn() -> Scope>);
+    };
+    (@compat_marker [[$($g_decl_trail:tt)+]] $name:ident [$q:ty];) => {
+        #[doc(hidden)]
+        pub struct $name<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
     };
     (@handshake $gen:tt []; $($rest:tt)*) => {};
     (@handshake $gen:tt [$name:ident]; $($rest:tt)*) => {

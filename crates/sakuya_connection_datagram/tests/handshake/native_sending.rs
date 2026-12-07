@@ -18,6 +18,7 @@ use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
 use nitori_driver::{
     capability::ContributionOf,
     driver::{Driver, ViewField},
+    need::EmptyPos,
     nitori_hetero::list_pat,
     request::NodeRequest,
     structure::KeyAddress,

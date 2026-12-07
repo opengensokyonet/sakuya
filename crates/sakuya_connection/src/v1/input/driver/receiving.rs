@@ -1,8 +1,13 @@
 //! Receive owned datagrams on a logical path, settling changes between packets.
 
 mod branches;
+pub(in crate::v1) use branches::__v1_branch_tree;
 mod declared;
+pub use declared::{__nitori_Capability_V1ReceiveCapability, DeclaredReceive, V1ReceiveCapability};
 mod migration;
+pub use migration::{
+    __nitori_Capability_V1ReceiveMigration, DeclaredMigration, V1ReceiveMigration,
+};
 mod packet;
 mod queue;
 mod recovery;

@@ -2,6 +2,8 @@
 
 use std::num::NonZeroUsize;
 
+use nitori_driver::need::EmptyPos;
+
 use super::*;
 
 #[test]

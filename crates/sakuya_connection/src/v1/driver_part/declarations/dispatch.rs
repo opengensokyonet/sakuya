@@ -1,5 +1,48 @@
 //! Short loans for passing an item to its protocol part's contribution.
 
+use bytes::Bytes;
+use nitori_driver::{capability::Capability, need::Pos};
+use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
+use sakuya_wire_v1::frame::set::FrameSet;
+
+use crate::{
+    clock::InstantOf,
+    dispatch::DispatchFacts,
+    error::{ConnectionErrorOf, ConnectionErrorsOf},
+    feedback::{FeedbackRunOf, FeedbackSummariesOf, FeedbackSummaryOf},
+    share::{LinkPathIdentifierOf, LogicalPathKeys},
+    v1::Choices,
+};
+
+/// Dispatches one decoded frame through a composition's frame capability.
+#[doc(hidden)]
+pub trait DispatchFrameCapability<T: Choices, P>: Capability
+where
+    P: FrameSet + crate::dispatch::FrameFieldsErrors<P> + LogicalPathKeys + ConnectionErrorsOf,
+{
+    fn dispatch_frame<I: Pos>(
+        loan: &mut Self::Object<'_, I>,
+        frame: <P as FrameSet>::Run<Bytes>,
+        facts: (
+            &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
+            bool,
+        ),
+    ) -> Result<(), ConnectionErrorOf<P>>;
+}
+
+/// Dispatches packet summary delivery or loss feedback through a composition's feedback capability.
+#[doc(hidden)]
+pub trait DispatchFeedbackCapability<T: Choices, P: FeedbackSummariesOf>: Capability
+where
+    FeedbackSummaryOf<T, P>: 'static,
+{
+    fn dispatch_feedback<I: Pos>(
+        loan: &mut Self::Object<'_, I>,
+        feedback: FeedbackRunOf<'_, FeedbackSummaryOf<T, P>>,
+        facts: (InstantOf<T>, PacketNumberSpaceKind),
+    );
+}
+
 /// Declares one non-overlapping loan per protocol part in protocol order.
 /// The family name matches the registration; the macro imports it from the
 /// path supplied after `from`. Dispatch supports sums of up to three parts.

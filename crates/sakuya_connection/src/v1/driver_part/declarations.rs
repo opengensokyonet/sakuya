@@ -8,6 +8,7 @@ mod dispatch;
 mod native_calls;
 mod native_layout;
 pub use contribution::{__nitori_Capability_Contributed, Contributed};
+pub use dispatch::{DispatchFeedbackCapability, DispatchFrameCapability};
 
 use crate::v1::SendTypes;
 pub use crate::v1::{
@@ -696,13 +697,22 @@ pub use crate::v1::{
     },
     input::driver::{
         __nitori_CallKind_ReceiveLogicalPathWithNeeds, __nitori_Capability_ReceiveEarlyRetirement,
-        __nitori_Capability_ReceiveRetryRecovery, ReceiveEarlyRetirement,
-        ReceiveLogicalPathWithNeeds, ReceiveRetryRecovery,
+        __nitori_Capability_ReceiveRetryRecovery, __nitori_Capability_V1ReceiveCapability,
+        __nitori_Capability_V1ReceiveMigration, DeclaredMigration, DeclaredReceive,
+        ReceiveEarlyRetirement, ReceiveLogicalPathWithNeeds, ReceiveRetryRecovery,
+        V1ReceiveCapability, V1ReceiveMigration,
     },
-    sending::send_path::{__nitori_CallKind_SendLinkPathWithNeeds, SendLinkPathWithNeeds},
+    sending::send_path::{
+        __nitori_CallKind_SendLinkPathWithNeeds, __nitori_Capability_V1SendPathCapability,
+        DeclaredSendPathLoan, SendExtraWriter, SendLinkPathWithNeeds, V1DriverContentLoan,
+        V1FrameWriteLoan, V1SendPathCapability,
+    },
 };
 pub use nitori_hetero::position::In;
 
+pub use crate::v1::ack::driver::{
+    __nitori_Capability_V1AckCapability, DeclaredAck, V1AckCapability,
+};
 pub use crate::v1::ack::recovery_driver::{
     __nitori_Capability_SettleAckRecovery, __nitori_Capability_SettleAckSizes, SettleAckRecovery,
     SettleAckSizes,

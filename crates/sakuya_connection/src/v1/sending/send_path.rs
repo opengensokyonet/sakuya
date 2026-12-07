@@ -41,6 +41,10 @@ use super::{
 };
 
 mod declared;
+pub use declared::{
+    __nitori_Capability_V1SendPathCapability, DeclaredSendPathLoan, SendExtraWriter,
+    V1DriverContentLoan, V1FrameWriteLoan, V1SendPathCapability,
+};
 
 /// The current values that select the sender's next action.
 #[doc(hidden)]

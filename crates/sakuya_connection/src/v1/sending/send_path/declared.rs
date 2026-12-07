@@ -1,351 +1,586 @@
-//! Declare the independently borrowed phases of the link sender.
+//! Declare and consume the independently borrowed phases of the native link sender.
+
+use core::marker::PhantomData;
+
+use nitori_driver::{
+    call::Composition,
+    capability::Capability,
+    need::{
+        At, Cap, Clock, Fire, Mut, Need, Optional, OwnAddress, OwnKey, Pos, Ref, SequentialNeeds,
+        Under, View, WakerOf,
+    },
+    nitori_hetero::{List, list::List0, list_pat, sum::Alternative},
+    structure::KeyAddress,
+};
+use nitori_driver_timer::TimerTable;
+use sakuya_recovery_v1::factory::LendCongestion;
+use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
+
+use crate::{
+    clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    error::ConnectionErrorsOf,
+    feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
+    frame_source::driver::FrameWritePlans,
+    kind::{self, ConnectionPriority},
+    part::position::PartPosition,
+    role::LinkPathRole,
+    send_strategy::SendStrategyTypes,
+    share::LogicalPathKeys,
+    start::PartStarts,
+    v1::{
+        Choices, CloseCauseOf, EventsOf, ImmediateClosePolicyOf, Part, SendParametersOf, Side,
+        StreamSetFamilyOf,
+        aead_usage::AeadUsage,
+        amplification::AntiAmplification,
+        application_handles::connection::ConnectionHandleStateOf,
+        close::CloseReasonRecord,
+        close::roles_driver::CloseConnection,
+        close_packet::{ClosePacket, ConnectionImmediateClosePolicy},
+        close_request::DatagramAcceptance,
+        component_events::{
+            AckPendingChanged, AmplificationCreditChanged, ClosePacketChanged, CongestionChanged,
+            CryptoOutputChanged, DestinationConnectionIdsChanged, HandshakeDonePendingChanged,
+            KeysDiscarded, LocalConnectionIdsChanged, NewTokenPendingChanged,
+            PathChallengePendingChanged, PathResponsePendingChanged, PmtuConcluded,
+            ProbePingsChanged, SendIntentsChanged, level::Initial,
+        },
+        confirmation::HandshakeConfirmation,
+        connection_ids::{
+            ConnectionIdsOf, InitialDestinationConnectionIds, LinkPathResetTokenRegistrar,
+            ResetTokenRegistrarOf, timer::ConnectionIdDeadlinesChanged,
+        },
+        crypto::send::CryptoSender,
+        ecn::LinkPathEcnState,
+        events::ConnectionEventSink,
+        feedback::FeedbackSummary,
+        idle::{IdleTimeout, driver::IdleDeadlineChanged},
+        key_phase::KeyPhaseNumbers,
+        keys::{
+            HandshakeKeys, InitialKeys, OneRttKeys, PacketProtectionBackend,
+            timer::OneRttGenerationChanged,
+        },
+        link::{LinkClone, LinkFacts},
+        loss_detection::driver::RecoveryLossDetection,
+        path_response::PendingPathResponse,
+        path_validation::{PathValidationOf, driver::ValidationTimingChanged},
+        pmtu_probe::PendingPmtuProbe,
+        pto::driver::{ProbeTimeoutInputsChanged, RecoveryThresholds},
+        recovery::{
+            CongestionPartOf, LinkPathCongestionState, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
+            driver::{ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt},
+            feedback_driver::{AdditionalRetainedFeedback, ReturnLostFramesInPlace},
+            pacing_driver::CongestionDeadlineChanged,
+            pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu},
+            timeout_driver::RecoveryPeerLimits,
+        },
+        send::{
+            PendingProbePings, SendTypes, V1FrameWriterLoan,
+            pending_driver::{DriverContentPlans, GatherV1Content},
+        },
+        send_planning::{
+            ComponentPublishing, DriverLinkPathPlannerOf, HostSendStrategyTypes, PublisherOf,
+            SendStrategyCore, SendStrategyOf, SendStrategyPublisher, StrategyPublisherFor,
+            core_driver::SendKeysChanged,
+        },
+        sending::LinkPathSendingLimits,
+        spaces::{
+            ack_driver::PathAckObligationsOf, driver::PacketNumbers,
+            receive_journals_driver::PathReceiveJournals, send_journals_driver::PathSendJournalsOf,
+        },
+        state_choices::{CryptoSendBufferOf, StateMakerChoices, StateSide},
+        streams::{
+            StreamSet, StreamsOf,
+            native_set::{DriverStreamSetOf, StreamSetPositions},
+            send::StreamIntent,
+        },
+        zero_rtt_rejection::ZeroRttRejection,
+    },
+};
 
 mod closing;
+mod link_sender;
 mod phases;
 
-/// Declare the link sender's capability beside a composition, where the
-/// concrete side components and contribution owners are known.
-/// A phase borrows only its own branch. Starting from a fresh traversal
-/// lets the sender choose and repeat phases as each poll requires.
+/// Optional extension writer columns lent as slot 5 of [`DeclaredSendPathLoan`]'s fill phase.
 #[doc(hidden)]
-#[macro_export]
-macro_rules! __v1_link_sender {
-    ([$q:ty], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
-        [$($own:tt)+], [$($tokens:tt)+], [$($early:tt)+] $(,)?
-        ; empty_content_before [$([$($empty_before:tt)+]),* $(,)?];
-        empty_content_after [$([$($empty_after:tt)+]),* $(,)?];
-        empty_writers [$($empty_writers:ty),* $(,)?];
-        writer_before [$([$($before:tt)+] [$before_part:ty] $before_writer:tt),*];
-        writer_after [$([$($after:tt)+] [$after_part:ty] $after_writer:tt),*];
-        retained [$($retained:tt)+];
-        $(plan [$plan:ty];)?
-    ) => {
-        $crate::__v1_link_sender! {
-            @gen [[] [] [] []];
-            [$q], [$($t)+], [$($p)+], [$($owner)+],
-            [$($own)+], [$($tokens)+], [$($early)+];
-            empty_content_before [$([$($empty_before)+]),*];
-            empty_content_after [$([$($empty_after)+]),*];
-            empty_writers [$($empty_writers),*];
-            writer_before [$([$($before)+] [$before_part] $before_writer),*];
-            writer_after [$([$($after)+] [$after_part] $after_writer),*];
-            retained [$($retained)+];
-            $(plan [$plan];)?
-        }
-    };
-    (@gen $gen:tt;
-        [$q:ty], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
-        [$($own:tt)+], [$($tokens:tt)+], [$($early:tt)+] $(,)?
-        ; empty_content_before [$([$($empty_before:tt)+]),* $(,)?];
-        empty_content_after [$([$($empty_after:tt)+]),* $(,)?];
-        empty_writers [$($empty_writers:ty),* $(,)?];
-        writer_before [$([$($before:tt)+] [$before_part:ty] $before_writer:tt),*];
-        writer_after [$([$($after:tt)+] [$after_part:ty] $after_writer:tt),*];
-        retained [$($retained:tt)+];
-        $(plan [$plan:ty];)?
-    ) => {
-        $crate::__v1_link_sender! {
-            @find_writer $gen [];
-            $(([$($before)+] $before_writer))* $(([$($after)+] $after_writer))*;
-            [$q], [$($t)+], [$($p)+], [$($owner)+],
-            [$($own)+], [$($tokens)+], [$($early)+];
-            empty_content_before [$([$($empty_before)+]),*];
-            empty_content_after [$([$($empty_after)+]),*];
-            empty_writers [$($empty_writers),*];
-            writer_before [$([$($before)+] [$before_part] $before_writer),*];
-            writer_after [$([$($after)+] [$after_part] $after_writer),*];
-            retained [$($retained)+];
-            plan [$($plan)?];
-        }
-    };
-    (@find_writer $gen:tt $writer:tt; ($owner:tt [empty]) $($rest:tt)*) => {
-        $crate::__v1_link_sender! { @find_writer $gen $writer; $($rest)* }
-    };
-    (@find_writer $gen:tt []; ($owner:tt [write $queues:ty]) $($rest:tt)*) => {
-        $crate::__v1_link_sender! { @find_writer $gen [$owner [$queues]]; $($rest)* }
-    };
+pub trait SendExtraWriter: Need {
+    type Loan<'a>;
+
+    fn reborrow_loan<'s>(loan: &'s mut Self::Loan<'_>) -> Self::Loan<'s>;
+}
+
+impl SendExtraWriter for List0 {
+    type Loan<'a> = ();
+
+    fn reborrow_loan<'s>(_: &'s mut Self::Loan<'_>) -> Self::Loan<'s> {}
+}
+
+impl<Q: 'static> SendExtraWriter for List![Under<HandshakeConfirmation, Mut<Q>>] {
+    type Loan<'a> = Option<&'a mut Q>;
+
+    fn reborrow_loan<'s>(loan: &'s mut Self::Loan<'_>) -> Self::Loan<'s> {
+        loan.as_deref_mut()
+    }
+}
+
+/// Extracts [`SendExtraWriter::Loan`] from slot 5's view once its `Under` shape is fixed.
+#[doc(hidden)]
+pub trait ExtractSendExtraWriter<P: Pos>: SendExtraWriter {
+    fn extract_extra<'a>(view: View<'a, Self, P>) -> Self::Loan<'a>;
+}
+
+impl<P: Pos> ExtractSendExtraWriter<P> for List0 {
+    fn extract_extra<'a>(_: View<'a, Self, P>) -> Self::Loan<'a> {}
+}
+
+impl<Q: 'static, P: Pos> ExtractSendExtraWriter<P> for List![Under<HandshakeConfirmation, Mut<Q>>]
+where
+    P::Head: Pos<Shape = Optional>,
+{
+    fn extract_extra<'a>(list_pat![queues]: View<'a, Self, P>) -> Self::Loan<'a> {
+        queues
+    }
+}
+
+/// Bridges a composition's `DriverContentPlans::Loan<'_>` from v1's concrete gather view.
+#[doc(hidden)]
+pub trait V1DriverContentLoan<T: Choices, P>:
+    DriverContentPlans<<SendTypes<T, P> as SendStrategyTypes>::SendIntents>
+where
+    SendTypes<T, P>: HostSendStrategyTypes,
+{
+    fn into_content_loan<'a>(contents: GatherV1Content<'a, T>) -> Self::Loan<'a>;
+}
+
+/// Bridges a composition's `FrameWritePlans::Loan<'_>` from v1's frame writer loan.
+#[doc(hidden)]
+pub trait V1FrameWriteLoan<T: Choices, P, Extra: SendExtraWriter>: FrameWritePlans<P>
+where
+    T: Choices<Clock: 'static>,
+    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: 'static,
+    StreamsOf<T, P>: 'static,
+{
+    fn into_write_loan<'a>(writer: V1FrameWriterLoan<'a, T, P, Extra::Loan<'a>>) -> Self::Loan<'a>;
+
+    fn clear_writer_repeats(loan: &mut Self::Loan<'_>);
+}
+
+/// Reborrows every phase of a v1 link path's send batch.
+#[doc(hidden)]
+#[allow(
+    clippy::type_complexity,
+    reason = "the marker names the components and choices of the declared loan"
+)]
+pub struct V1SendPathCapability<T, P, Q, Own, Tokens, Early, Retained, Extra, S, Ls>(
+    PhantomData<fn() -> (T, P, Q, Own, Tokens, Early, Retained, Extra, S, Ls)>,
+);
+
+/// The lent short-loan state for one v1 link path's sending batch.
+#[doc(hidden)]
+#[allow(
+    clippy::type_complexity,
+    reason = "the loan retains the complete send-path phase sequence"
+)]
+pub struct DeclaredSendPathLoan<'t, I: Pos, T, P, Q, Own, Tokens, Early, Retained, Extra, S, Ls>
+where
+    T: Choices<Clock: 'static>,
+    T::Side: Side<Own = Own>
+        + StateSide<
+            NewTokens = Tokens,
+            OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+        >,
+    P: LogicalPathKeys
+        + PartStarts<T, P>
+        + FeedbackSummariesOf
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions
+        + PartPosition<Part>
+        + 'static,
+    <P as FeedbackSummariesOf>::FeedbackSummaries<InstantOf<T>>:
+        Alternative<FeedbackSummary<InstantOf<T>>, <P as PartPosition<Part>>::Index>,
+    FeedbackSummaryOf<T, P>: 'static,
+    EventsOf<T, P>: 'static,
+    Q: Composition<Clock = <T as ConnectionChoices>::Clock, Priority = ConnectionPriority>,
+    Own: 'static,
+    Tokens: 'static,
+    Early: 'static,
+    Retained: AdditionalRetainedFeedback<T, P>,
+    Extra: SendExtraWriter,
+    S: 'static,
+    Ls: Clone + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    SendStrategyOf<T, P>: 'static,
+    DriverLinkPathPlannerOf<T, P>: 'static,
+    PublisherOf<T, P>:
+        StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, P>: StreamSet<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        > + 'static,
+    RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
+            InstantOf<T>,
+            OthersOf<'a, T, P>,
+            Part = CongestionPartOf<T, P>,
+            SentState = S,
+            LossState = Ls,
+        >,
+{
+    steps: View<
+        't,
+        <V1SendPathCapability<T, P, Q, Own, Tokens, Early, Retained, Extra, S, Ls> as Capability>::Needs,
+        I,
+    >,
+}
+
+crate::v1::input::driver::__v1_branch_tree! {
+    cap [V1SendPathCapability<T, P, Q, Own, Tokens, Early, Retained, Extra, S, Ls>]
+        [T, P, Q, Own, Tokens, Early, Retained, Extra, S, Ls];
+    loan [pub(self)] DeclaredSendPathLoan [T, P, Q, Own, Tokens, Early, Retained, Extra, S, Ls];
+    where [
+        T: Choices<Clock: 'static>,
+        T::Side: Side<Own = Own>
+            + StateSide<
+                NewTokens = Tokens,
+                OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
+            >,
+        P: LogicalPathKeys
+            + PartStarts<T, P>
+            + FeedbackSummariesOf
+            + ConnectionErrorsOf
+            + StreamResetsOf
+            + StreamSetPositions
+            + PartPosition<Part>
+            + 'static,
+        <P as FeedbackSummariesOf>::FeedbackSummaries<InstantOf<T>>:
+            Alternative<FeedbackSummary<InstantOf<T>>, <P as PartPosition<Part>>::Index>,
+        FeedbackSummaryOf<T, P>: 'static,
+        EventsOf<T, P>: 'static,
+        Q: Composition<Clock = <T as ConnectionChoices>::Clock, Priority = ConnectionPriority>,
+        Own: 'static,
+        Tokens: 'static,
+        Early: 'static,
+        Retained: AdditionalRetainedFeedback<T, P>,
+        Extra: SendExtraWriter,
+        S: 'static,
+        Ls: Clone + 'static,
+        SendTypes<T, P>: HostSendStrategyTypes,
+        SendStrategyOf<T, P>: 'static,
+        DriverLinkPathPlannerOf<T, P>: 'static,
+        PublisherOf<T, P>:
+            StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+        StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+        StreamsOf<T, P>: StreamSet<
+                CloseCauseOf<T, P>,
+                SendTypes<T, P>,
+                StreamResetsOfParts<P>,
+                SendParameters = SendParametersOf<T>,
+            > + 'static,
+        RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
+                InstantOf<T>,
+                OthersOf<'a, T, P>,
+                Part = CongestionPartOf<T, P>,
+                SentState = S,
+                LossState = Ls,
+            >,
+    ];
+    branches {
+        handover_fields => [SequentialNeeds<List![
+            Ref<InitialDestinationConnectionIds>,
+            List![
+                Ref<LinkPathRole<InstantOf<T>>>, OwnKey<LinkIdOf<T>>,
+                Under<HandshakeConfirmation, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
+            ],
+            List![
+                Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
+                Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+                Ref<Early>,
+                Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+            ],
+            Clock<<T as ConnectionChoices>::Clock>,
+            Mut<DatagramAcceptance>,
+        ]>];
+        read_limits => [Ref<LinkPathSendingLimits>];
+        read_state => [List![
+            Ref<InitialDestinationConnectionIds>, Ref<LinkPathRole<InstantOf<T>>>,
+            Clock<<T as ConnectionChoices>::Clock>,
+        ]];
+        close => [Cap<CloseConnection<T, P>>];
+        seal_facts => [List![
+            Under<KeyPhaseNumbers, List![Ref<ClosePacket>, Ref<LinkPathRole<InstantOf<T>>>]>,
+            Under<HandshakeConfirmation, List![
+                Ref<LinkClone<<T as ConnectionChoices>::Link>>, Ref<LinkFacts>, Ref<AntiAmplification>,
+            ]>,
+            Ref<CloseReasonRecord<CloseCauseOf<T, P>>>,
+            Ref<ConnectionIdsOf<T>>, Ref<RecoveryPeerLimits>, OwnKey<LinkIdOf<T>>,
+        ]];
+        seal_keys => [List![
+            Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
+            Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+            Ref<Early>,
+            Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+            Ref<PathSendJournalsOf<T, P>>, Ref<PacketNumbers>, Ref<HandshakeConfirmation>,
+            Ref<Own>, Ref<ConnectionHandleStateOf<T, P>>,
+            Mut<ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>>, Mut<AeadUsage>,
+        ]];
+        reports => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
+        seal_store => [List![
+            Mut<ClosePacket>, Mut<ConnectionIdsOf<T>>,
+            Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>,
+        ]];
+        close_packet_changed => [Fire<ClosePacketChanged>];
+        close_copies_fields => [List![
+            Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+            Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+            Mut<DriverLinkPathPlannerOf<T, P>>,
+            Ref<ClosePacket>, OwnKey<LinkIdOf<T>>,
+            Under<HandshakeConfirmation, List![Ref<LinkFacts>, Mut<AntiAmplification>]>,
+        ]];
+        prepare_key => [SequentialNeeds<List![
+            List![
+                Mut<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+                Mut<AeadUsage>, Mut<KeyPhaseNumbers>, Ref<PathSendJournalsOf<T, P>>,
+                Ref<HandshakeConfirmation>, Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>,
+                Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+                Clock<<T as ConnectionChoices>::Clock>,
+            ],
+            Fire<OneRttGenerationChanged>,
+        ]>];
+        read_datagram_facts => [List![
+            OwnKey<LinkIdOf<T>>, Ref<RecoveryPeerLimits>,
+            Ref<LinkPathRole<InstantOf<T>>>, Ref<HandshakeConfirmation>,
+            Under<HandshakeConfirmation, List![
+                Ref<LinkClone<<T as ConnectionChoices>::Link>>, Ref<LinkFacts>, Ref<AntiAmplification>,
+            ]>,
+        ]];
+        read_viability => [List![
+            Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<T>>>>,
+            Under<HandshakeConfirmation, Ref<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>>,
+            Under<HandshakeConfirmation, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
+        ]];
+        read_overheads => [List![
+            Ref<ConnectionIdsOf<T>>, Ref<PacketNumbers>, Ref<PathSendJournalsOf<T, P>>,
+            Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
+            Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+            Ref<Early>, Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+            Ref<Own>, OwnKey<LinkIdOf<T>>,
+        ]];
+        planner => [Mut<DriverLinkPathPlannerOf<T, P>>];
+        publisher => [Mut<SendStrategyPublisher<PublisherOf<T, P>>>];
+        pending_pmtu => [Mut<PendingPmtuProbe>];
+        fill_fields => [List![
+            OwnAddress<KeyAddress<kind::Connection<T, P>, kind::LinkPath<T, P>>>,
+            OwnKey<LinkIdOf<T>>,
+            Mut<DriverLinkPathPlannerOf<T, P>>,
+            Mut<SendStrategyCore<SendStrategyOf<T, P>>>,
+            List![
+                Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
+                Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
+                List![
+                    Mut<PathReceiveJournals<InstantOf<T>>>,
+                    Mut<PathAckObligationsOf<T>>,
+                    Mut<KeyPhaseNumbers>,
+                    List![
+                        Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+                        WakerOf<PathAckObligationsOf<T>>,
+                    ],
+                    Clock<<T as ConnectionChoices>::Clock>,
+                ],
+                Mut<CryptoSender<CryptoSendBufferOf<T>>>,
+                Ref<LinkPathRole<InstantOf<T>>>,
+                Mut<PendingPathResponse>,
+                Mut<PendingProbePings>,
+                Mut<PendingPmtuProbe>,
+                Ref<PacketProtectionBackend<<T as StateMakerChoices>::Crypto>>,
+                Mut<PathValidationOf<T>>,
+                Mut<ConnectionIdsOf<T>>,
+                Mut<Own>,
+                Mut<Tokens>,
+            ],
+            // The v1 loan already holds the publisher shared by both writers.
+            Extra,
+            Ref<ClosePacket>, Ref<PacketNumbers>,
+            Ref<InitialKeys<<T as StateMakerChoices>::Crypto>>,
+            Ref<HandshakeKeys<<T as StateMakerChoices>::Crypto>>,
+            Ref<Early>, Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
+            Mut<PathSendJournalsOf<T, P>>, Mut<AeadUsage>,
+            Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
+            Under<HandshakeConfirmation, List![
+                Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
+                Ref<RecoveryRtt<RttOf<T, P>>>,
+                Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
+                Mut<LinkPathCongestionState<InstantOf<T>>>, Mut<LinkPathEcnState<InstantOf<T>>>,
+            ]>,
+            Mut<ConnectionEventSink<EventsOf<T, P>>>,
+            Under<HandshakeConfirmation, List![Ref<LinkFacts>, Mut<AntiAmplification>]>,
+            Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
+        ]];
+        datagram_identity => [List![
+            Mut<ConnectionIdsOf<T>>, Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>,
+        ]];
+        probe_pings => [Mut<PendingProbePings>];
+        validation => [Mut<PathValidationOf<T>>];
+        initial_discard => [List![
+            Mut<InitialKeys<<T as StateMakerChoices>::Crypto>>, Mut<CryptoSender<CryptoSendBufferOf<T>>>,
+            Mut<ConnectionEventSink<EventsOf<T, P>>>,
+        ]];
+        recovery_fields => [List![
+            Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>>,
+            Under<HandshakeConfirmation, List![
+                Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
+                Ref<RecoveryRtt<RttOf<T, P>>>,
+                Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
+                Mut<LinkPathCongestionState<InstantOf<T>>>, Mut<LinkPathEcnState<InstantOf<T>>>,
+            ]>,
+        ]];
+        accept_columns => [List![
+            Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Mut<PathSendJournalsOf<T, P>>,
+            Under<LinkPathRole<InstantOf<T>>, List![
+                Mut<RecoveryLossDetection<T, P>>, Mut<LinkPathEcnState<InstantOf<T>>>,
+            ]>,
+            Mut<DatagramAcceptance>, Mut<PacketNumbers>, Mut<PathValidationOf<T>>,
+            Mut<IdleTimeout<InstantOf<T>>>, Clock<<T as ConnectionChoices>::Clock>,
+        ]];
+        unsent_fields => [List![
+            Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
+            Under<LinkPathRole<InstantOf<T>>, Ref<RecoveryRtt<RttOf<T, P>>>>,
+            Mut<PathSendJournalsOf<T, P>>,
+            Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Retained>>,
+        ]];
+        amplification_notice => [At<LinkClone<<T as ConnectionChoices>::Link>, Fire<AmplificationCreditChanged>>];
+        destination_connection_ids_changed => [At<PacketNumbers, Fire<DestinationConnectionIdsChanged>>];
+        local_connection_ids_changed => [At<PacketNumbers, Fire<LocalConnectionIdsChanged>>];
+        cid_deadline_notice => [At<PacketNumbers, Fire<ConnectionIdDeadlinesChanged>>];
+        ack_pending_changed => [At<PacketNumbers, Fire<AckPendingChanged>>];
+        handshake_done_pending_changed => [At<HandshakeConfirmation, Fire<HandshakeDonePendingChanged>>];
+        new_token_pending_changed => [At<HandshakeConfirmation, Fire<NewTokenPendingChanged>>];
+        notify_send_intents => [At<HandshakeConfirmation, Fire<SendIntentsChanged>>];
+        initial_keys_discarded => [At<HandshakeConfirmation, Fire<KeysDiscarded<Initial>>>];
+        crypto_notice => [At<HandshakeConfirmation, Fire<CryptoOutputChanged>>];
+        send_keys_changed => [At<HandshakeConfirmation, Fire<SendKeysChanged>>];
+        pmtu_deadline_notice => [At<RecoveryRtt<RttOf<T, P>>, Fire<PmtuDeadlineChanged>>];
+        pmtu_concluded => [At<RecoveryRtt<RttOf<T, P>>, Fire<PmtuConcluded>>];
+        congestion_deadline_notice => [At<RecoveryRtt<RttOf<T, P>>, Fire<CongestionDeadlineChanged>>];
+        congestion_changed => [At<RecoveryRtt<RttOf<T, P>>, Fire<CongestionChanged>>];
+        has_recovery => [Under<LinkPathRole<InstantOf<T>>, Ref<RecoveryRtt<RttOf<T, P>>>>];
+        probe_timeout_notice => [At<RecoveryRtt<RttOf<T, P>>, Fire<ProbeTimeoutInputsChanged>>];
+        idle_deadline_changed => [Fire<IdleDeadlineChanged>];
+        validation_timing_changed => [Fire<ValidationTimingChanged>];
+        probe_pings_changed => [Fire<ProbePingsChanged>];
+        path_response_pending_changed => [Fire<PathResponsePendingChanged>];
+        path_challenge_pending_changed => [Fire<PathChallengePendingChanged>];
+    }
+}
+
+type Inner<P> = <P as Pos>::Inner;
+type Head<P> = <P as Pos>::Head;
+type Tail<P> = <P as Pos>::Tail;
+type Tail2<P> = Tail<Tail<P>>;
+type Tail3<P> = Tail<Tail2<P>>;
+type Tail5<P> = Tail2<Tail3<P>>;
+type B0<P> = <P as Pos>::Branch0;
+type B1<P> = <P as Pos>::Branch1;
+type B2<P> = <P as Pos>::Branch2;
+type B3<P> = <P as Pos>::Branch3;
+
+pub(super) type FillPos<I> = B1<B0<B1<Inner<I>>>>;
+pub(super) type FillExtraPos<I> = Head<Tail5<FillPos<I>>>;
+pub(super) type HandoverEntriesPos<I> = Head<Tail2<Head<Tail<Inner<B0<B0<B0<Inner<I>>>>>>>>>;
+pub(super) type SealLinksPos<I> = Head<B0<B1<B0<Inner<I>>>>>;
+pub(super) type SealEntriesPos<I> = Head<Tail<B0<B1<B0<Inner<I>>>>>>;
+pub(super) type CloseCopiesEntriesPos<I> = Head<Tail5<B1<B2<B0<Inner<I>>>>>>;
+pub(super) type DatagramFactsEntriesPos<I> = Head<Tail<Tail3<B3<B2<B0<Inner<I>>>>>>>;
+pub(super) type ViableLinksPos<I> = Head<B0<B3<B0<Inner<I>>>>>;
+pub(super) type ViableRecoveriesPos<I> = Head<Tail<B0<B3<B0<Inner<I>>>>>>;
+pub(super) type ViableEntriesPos<I> = Head<Tail2<B0<B3<B0<Inner<I>>>>>>;
+pub(super) type FillAddressPos<I> = Head<FillPos<I>>;
+pub(super) type FillStreamsPos<I> = Head<Head<Tail<Tail3<FillPos<I>>>>>;
+pub(super) type FillMembersPos<I> = Head<Tail5<Tail5<Tail5<FillPos<I>>>>>;
+pub(super) type FillEntriesPos<I> = Head<Tail2<Tail5<Tail5<Tail5<FillPos<I>>>>>>;
+pub(super) type RecoveryMembersPos<I> = Head<Tail<B2<B1<B1<Inner<I>>>>>>;
+pub(super) type AcceptRecoveryPos<I> = Head<Tail3<B3<B1<B1<Inner<I>>>>>>;
+pub(super) type UnsentRttPos<I> = Head<Tail3<B0<B2<B1<Inner<I>>>>>>;
+pub(super) type HasRecoveryPos<I> = B0<B2<B2<Inner<I>>>>;
+
+macro_rules! with_send_path_pos {
     (
-        @find_writer $gen:tt [$([$($extra_owner:tt)+] [$queues:ty])?]; ;
-        [$q:ty], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
-        [$($own:tt)+], [$($tokens:tt)+], [$($early:tt)+];
-        empty_content_before $empty_before:tt;
-        empty_content_after $empty_after:tt;
-        empty_writers $empty_writers:tt;
-        writer_before $writer_before:tt;
-        writer_after $writer_after:tt;
-        retained [$($retained:tt)+];
-        plan $plan:tt;
+        for [$i:ident, $t:ident, $p:ident, $extra:ident];
+        impl [$($params:tt)*] [$($header:tt)*]
+        where [$($bounds:tt)*]
+        $body:tt
     ) => {
-        use $crate::composition::__private::nitori_driver::{
-            capability::Capability as SendCapability,
-            call::BindLoan as SendBindLoan,
-        };
-
-        $crate::__v1_link_sender! {
-            @declare $gen [$q], [$($t)+], [$($p)+], [$($owner)+];
-            empty_content_before $empty_before;
-            empty_content_after $empty_after;
-            empty_writers $empty_writers;
-            writer_before $writer_before; writer_after $writer_after;
-            writer_extension [$([$($extra_owner)+] [$queues])?];
-            plan $plan;
-            handover_fields: [SequentialNeeds<List![
-                Ref<InitialDestinationConnectionIds>,
-                List![
-                    Ref<LinkPathRole<InstantOf<$($t)+>>>, OwnKey<LinkIdOf<$($t)+>>,
-                    Under<HandshakeConfirmation, Ref<LinkClone<<$($t)+ as ConnectionChoices>::Link>>>,
-                ],
-                List![
-                    Ref<InitialKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
-                    Ref<HandshakeKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
-                    Ref<$($early)+>,
-                    Ref<OneRttKeys<<$($t)+ as StateMakerChoices>::Crypto, InstantOf<$($t)+>>>,
-                ],
-                Clock<<$($t)+ as ConnectionChoices>::Clock>,
-                Mut<DatagramAcceptance>,
-            ]>];
-            read_limits: [Ref<LinkPathSendingLimits>];
-            read_state: [List![
-                Ref<InitialDestinationConnectionIds>, Ref<LinkPathRole<InstantOf<$($t)+>>>,
-                Clock<<$($t)+ as ConnectionChoices>::Clock>,
-            ]];
-            close: [$crate::composition::__private::nitori_driver::need::Cap<CloseConnection<$($t)+, $($p)+>>];
-            seal_facts: [List![
-                Under<KeyPhaseNumbers, List![Ref<ClosePacket>, Ref<LinkPathRole<InstantOf<$($t)+>>>]>,
-                Under<HandshakeConfirmation, List![
-                    Ref<LinkClone<<$($t)+ as ConnectionChoices>::Link>>, Ref<LinkFacts>, Ref<AntiAmplification>,
-                ]>,
-                Ref<CloseReasonRecord<CloseCauseOf<$($t)+, $($p)+>>>,
-                Ref<ConnectionIdsOf<$($t)+>>, Ref<RecoveryPeerLimits>, OwnKey<LinkIdOf<$($t)+>>,
-            ]];
-            seal_keys: [List![
-                Ref<InitialKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
-                Ref<HandshakeKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
-                Ref<$($early)+>,
-                Ref<OneRttKeys<<$($t)+ as StateMakerChoices>::Crypto, InstantOf<$($t)+>>>,
-                Ref<PathSendJournalsOf<$($t)+, $($p)+>>, Ref<PacketNumbers>, Ref<HandshakeConfirmation>,
-                Ref<$($own)+>, Ref<ConnectionHandleStateOf<$($t)+, $($p)+>>,
-                Mut<ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<$($t)+>>>, Mut<AeadUsage>,
-            ]];
-            reports: [Mut<ConnectionEventSink<EventsOf<$($t)+, $($p)+>>>];
-            seal_store: [List![
-                Mut<ClosePacket>, Mut<ConnectionIdsOf<$($t)+>>,
-                Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<$($t)+>>>,
-            ]];
-            close_packet_changed: [Fire<ClosePacketChanged>];
-            close_copies_fields: [List![
-                Mut<SendStrategyCore<SendStrategyOf<$($t)+, $($p)+>>>,
-                Mut<SendStrategyPublisher<PublisherOf<$($t)+, $($p)+>>>,
-                Mut<DriverLinkPathPlannerOf<$($t)+, $($p)+>>,
-                Ref<ClosePacket>, OwnKey<LinkIdOf<$($t)+>>,
-                Under<HandshakeConfirmation, List![Ref<LinkFacts>, Mut<AntiAmplification>]>,
-            ]];
-            prepare_key: [SequentialNeeds<List![
-                List![
-                    Mut<OneRttKeys<<$($t)+ as StateMakerChoices>::Crypto, InstantOf<$($t)+>>>,
-                    Mut<AeadUsage>, Mut<KeyPhaseNumbers>, Ref<PathSendJournalsOf<$($t)+, $($p)+>>,
-                    Ref<HandshakeConfirmation>, Ref<RecoveryThresholds>, Ref<RecoveryPeerLimits>,
-                    Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<$($t)+, $($p)+>>>>,
-                    Clock<<$($t)+ as ConnectionChoices>::Clock>,
-                ],
-                Fire<OneRttGenerationChanged>,
-            ]>];
-            read_datagram_facts: [List![
-                OwnKey<LinkIdOf<$($t)+>>, Ref<RecoveryPeerLimits>,
-                Ref<LinkPathRole<InstantOf<$($t)+>>>, Ref<HandshakeConfirmation>,
-                Under<HandshakeConfirmation, List![
-                    Ref<LinkClone<<$($t)+ as ConnectionChoices>::Link>>, Ref<LinkFacts>, Ref<AntiAmplification>,
-                ]>,
-            ]];
-            read_viability: [List![
-                Under<HandshakeConfirmation, Ref<LinkPathRole<InstantOf<$($t)+>>>>,
-                Under<HandshakeConfirmation, Ref<RecoveryPmtu<PmtuOf<$($t)+, $($p)+>, InstantOf<$($t)+>>>>,
-                Under<HandshakeConfirmation, Ref<LinkClone<<$($t)+ as ConnectionChoices>::Link>>>,
-            ]];
-            read_overheads: [List![
-                Ref<ConnectionIdsOf<$($t)+>>, Ref<PacketNumbers>, Ref<PathSendJournalsOf<$($t)+, $($p)+>>,
-                Ref<InitialKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
-                Ref<HandshakeKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
-                Ref<$($early)+>, Ref<OneRttKeys<<$($t)+ as StateMakerChoices>::Crypto, InstantOf<$($t)+>>>,
-                Ref<$($own)+>, OwnKey<LinkIdOf<$($t)+>>,
-            ]];
-            planner: [Mut<DriverLinkPathPlannerOf<$($t)+, $($p)+>>];
-            publisher: [Mut<SendStrategyPublisher<PublisherOf<$($t)+, $($p)+>>>];
-            pending_pmtu: [Mut<PendingPmtuProbe>];
-            fill_fields: [List![
-                OwnAddress<KeyAddress<kind::Connection<$($t)+, $($p)+>, kind::LinkPath<$($t)+, $($p)+>>>,
-                OwnKey<LinkIdOf<$($t)+>>,
-                Mut<DriverLinkPathPlannerOf<$($t)+, $($p)+>>,
-                Mut<SendStrategyCore<SendStrategyOf<$($t)+, $($p)+>>>,
-                $crate::composition::__private::nitori_driver::capability::PartNeeds<FrameWriters, $q, $($owner)+>,
-                // The v1 loan already holds the publisher shared by both writers.
-                List![$(Under<HandshakeConfirmation, Mut<$queues>>)?],
-                Ref<ClosePacket>, Ref<PacketNumbers>,
-                Ref<InitialKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
-                Ref<HandshakeKeys<<$($t)+ as StateMakerChoices>::Crypto>>,
-                Ref<$($early)+>, Ref<OneRttKeys<<$($t)+ as StateMakerChoices>::Crypto, InstantOf<$($t)+>>>,
-                Mut<PathSendJournalsOf<$($t)+, $($p)+>>, Mut<AeadUsage>,
-                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<$($t)+, $($p)+>>>,
-                Under<HandshakeConfirmation, List![
-                    Mut<RecoveryCongestion<CongestionPartOf<$($t)+, $($p)+>>>,
-                    Ref<RecoveryRtt<RttOf<$($t)+, $($p)+>>>,
-                    Mut<RecoveryPmtu<PmtuOf<$($t)+, $($p)+>, InstantOf<$($t)+>>>,
-                    Mut<LinkPathCongestionState<InstantOf<$($t)+>>>, Mut<LinkPathEcnState<InstantOf<$($t)+>>>,
-                ]>,
-                Mut<ConnectionEventSink<EventsOf<$($t)+, $($p)+>>>,
-                Under<HandshakeConfirmation, List![Ref<LinkFacts>, Mut<AntiAmplification>]>,
-                Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
-            ]];
-            datagram_identity: [List![
-                Mut<ConnectionIdsOf<$($t)+>>, Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<$($t)+>>>,
-            ]];
-            probe_pings: [Mut<PendingProbePings>];
-            validation: [Mut<PathValidationOf<$($t)+>>];
-            initial_discard: [List![
-                Mut<InitialKeys<<$($t)+ as StateMakerChoices>::Crypto>>, Mut<CryptoSender<CryptoSendBufferOf<$($t)+>>>,
-                Mut<ConnectionEventSink<EventsOf<$($t)+, $($p)+>>>,
-            ]];
-            recovery_fields: [List![
-                Mut<ConnectionRecoveryFactory<RecoveryFactoryOf<$($t)+, $($p)+>>>,
-                Under<HandshakeConfirmation, List![
-                    Mut<RecoveryCongestion<CongestionPartOf<$($t)+, $($p)+>>>,
-                    Ref<RecoveryRtt<RttOf<$($t)+, $($p)+>>>,
-                    Mut<RecoveryPmtu<PmtuOf<$($t)+, $($p)+>, InstantOf<$($t)+>>>,
-                    Mut<LinkPathCongestionState<InstantOf<$($t)+>>>, Mut<LinkPathEcnState<InstantOf<$($t)+>>>,
-                ]>,
-            ]];
-            accept_columns: [List![
-                Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Mut<PathSendJournalsOf<$($t)+, $($p)+>>,
-                Under<LinkPathRole<InstantOf<$($t)+>>, List![
-                    Mut<RecoveryLossDetection<$($t)+, $($p)+>>, Mut<LinkPathEcnState<InstantOf<$($t)+>>>,
-                ]>,
-                Mut<DatagramAcceptance>, Mut<PacketNumbers>, Mut<PathValidationOf<$($t)+>>,
-                Mut<IdleTimeout<InstantOf<$($t)+>>>, Clock<<$($t)+ as ConnectionChoices>::Clock>,
-            ]];
-            unsent_fields: [List![
-                Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
-                Under<LinkPathRole<InstantOf<$($t)+>>, Ref<RecoveryRtt<RttOf<$($t)+, $($p)+>>>>,
-                Mut<PathSendJournalsOf<$($t)+, $($p)+>>,
-                $crate::composition::__private::nitori_driver::need::Cap<
-                    ReturnLostFramesInPlace<$($t)+, $($p)+, $q, $($own)+, $($tokens)+, $($retained)+>,
+        impl<$($params)*> $($header)*
+        where
+            $($bounds)*
+            $i: ::nitori_driver::need::Pos,
+            $extra: $crate::v1::sending::send_path::declared::ExtractSendExtraWriter<
+                $crate::v1::sending::send_path::declared::FillExtraPos<$i>,
+            >,
+            // 0. handover_fields: link entries
+            $crate::v1::sending::send_path::declared::HandoverEntriesPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Keyed<$crate::clock::LinkIdOf<$t>>>,
+            // 4. seal_facts: links & entries
+            $crate::v1::sending::send_path::declared::SealLinksPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Keyed<$crate::clock::LinkIdOf<$t>>>,
+            $crate::v1::sending::send_path::declared::SealEntriesPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Keyed<$crate::clock::LinkIdOf<$t>>>,
+            // 9. close_copies_fields: entries
+            $crate::v1::sending::send_path::declared::CloseCopiesEntriesPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Keyed<$crate::clock::LinkIdOf<$t>>>,
+            // 11. read_datagram_facts: entries
+            $crate::v1::sending::send_path::declared::DatagramFactsEntriesPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Keyed<$crate::clock::LinkIdOf<$t>>>,
+            // 12. read_viability: links, recoveries, entries
+            $crate::v1::sending::send_path::declared::ViableLinksPos<$i>: ::nitori_driver::need::Pos<
+                Shape = ::nitori_driver::need::Keyed<
+                    ::nitori_hetero::List![$crate::share::PathKey<$p>, $crate::clock::LinkIdOf<$t>],
                 >,
-            ]];
-            amplification_notice: [At<LinkClone<<$($t)+ as ConnectionChoices>::Link>, Fire<AmplificationCreditChanged>>];
-            destination_connection_ids_changed: [At<PacketNumbers, Fire<DestinationConnectionIdsChanged>>];
-            local_connection_ids_changed: [At<PacketNumbers, Fire<LocalConnectionIdsChanged>>];
-            cid_deadline_notice: [At<PacketNumbers, Fire<ConnectionIdDeadlinesChanged>>];
-            ack_pending_changed: [At<PacketNumbers, Fire<AckPendingChanged>>];
-            handshake_done_pending_changed: [At<HandshakeConfirmation, Fire<HandshakeDonePendingChanged>>];
-            new_token_pending_changed: [At<HandshakeConfirmation, Fire<NewTokenPendingChanged>>];
-            notify_send_intents: [At<HandshakeConfirmation, Fire<SendIntentsChanged>>];
-            initial_keys_discarded: [At<HandshakeConfirmation, Fire<KeysDiscarded<Initial>>>];
-            crypto_notice: [At<HandshakeConfirmation, Fire<CryptoOutputChanged>>];
-            send_keys_changed: [At<HandshakeConfirmation, Fire<SendKeysChanged>>];
-            pmtu_deadline_notice: [At<RecoveryRtt<RttOf<$($t)+, $($p)+>>, Fire<PmtuDeadlineChanged>>];
-            pmtu_concluded: [At<RecoveryRtt<RttOf<$($t)+, $($p)+>>, Fire<PmtuConcluded>>];
-            congestion_deadline_notice: [At<RecoveryRtt<RttOf<$($t)+, $($p)+>>, Fire<CongestionDeadlineChanged>>];
-            congestion_changed: [At<RecoveryRtt<RttOf<$($t)+, $($p)+>>, Fire<CongestionChanged>>];
-            has_recovery: [Under<LinkPathRole<InstantOf<$($t)+>>, Ref<RecoveryRtt<RttOf<$($t)+, $($p)+>>>>];
-            probe_timeout_notice: [At<RecoveryRtt<RttOf<$($t)+, $($p)+>>, Fire<ProbeTimeoutInputsChanged>>];
-            idle_deadline_changed: [Fire<IdleDeadlineChanged>];
-            validation_timing_changed: [Fire<ValidationTimingChanged>];
-            probe_pings_changed: [Fire<ProbePingsChanged>];
-            path_response_pending_changed: [Fire<PathResponsePendingChanged>];
-            path_challenge_pending_changed: [Fire<PathChallengePendingChanged>];
-        }
-    };
-    (@declare [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]]
-        [$q:ty], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+];
-        empty_content_before [$([$($empty_before:tt)+]),*];
-        empty_content_after [$([$($empty_after:tt)+]),*];
-        empty_writers [$($empty_writers:ty),*];
-        writer_before $writer_before:tt; writer_after $writer_after:tt;
-        writer_extension $extension_writer:tt;
-        plan [$($plan:ty)?];
-        $($phase:ident: [$($needs:tt)+];)+
-    ) => {
-        $crate::__v1_link_sender! { @marker [[$($g_decl_trail)*]] [$q] }
-
-        #[doc(hidden)]
-        #[allow(
-            clippy::type_complexity,
-            reason = "the loan retains the complete send-path phase sequence"
-        )]
-        pub struct DeclaredSendPathLoan<'t, I: Pos $($g_decl_lead)*>(
-            View<'t, <SendPathCapability $($g_args)* as SendCapability>::Needs, I>,
-        );
-
-        #[$crate::composition::__private::nitori_driver::export_needs]
-        impl<$($g_decl_trail)*> $crate::composition::__private::nitori_driver::capability::Capability for SendPathCapability $($g_args)* {
-            type Needs = SequentialNeeds<List![$($($needs)+),+]>;
-            type Object<'t, I: Pos> = DeclaredSendPathLoan<'t, I $($g_args_lead)*>;
-
-            fn assemble<'t, I: Pos>(view: View<'t, Self::Needs, I>) -> Self::Object<'t, I> {
-                DeclaredSendPathLoan(view)
-            }
-        }
-
-        macro_rules! __sakuya_declared_sender {
-            () => {
-                $crate::__v1_link_sender! {
-                    @sender_type [$($g_args)*] [$($t)+], [$($p)+]; [$($plan)?]
-                }
-            };
-        }
-        macro_rules! __sakuya_send_loan_position {
-            () => {
-                <<__sakuya_declared_sender!() as SendBindLoan<
-                    $q, kind::LinkPath<$($t)+, $($p)+>,
-                    $crate::composition::__private::nitori_driver::need::Cap<SendPathCapability $($g_args)*>,
-                >>::Position as Pos>::Inner
-            };
-        }
-
-        impl<$($g_decl_trail)*> DeclaredSendPathLoan<'_, __sakuya_send_loan_position!() $($g_args_lead)*> {
-            $crate::__v1_link_sender! { @methods [<__sakuya_send_loan_position!() as Pos>::Inner] [];
-                $($phase: [$($needs)+];)+
-            }
-        }
-
-        $crate::__v1_declared_send_phases! {
-            @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
-            [$q], [$($t)+], [$($p)+], [$($owner)+];
-            empty_content_before [$([$($empty_before)+]),*];
-            empty_content_after [$([$($empty_after)+]),*];
-            empty_writers [$($empty_writers),*];
-            writer_before $writer_before; writer_after $writer_after;
-            writer_extension $extension_writer;
-        }
-        $crate::__v1_declared_send_closing! {
-            @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];
-            [$($t)+], [$($p)+]
-        }
-    };
-    (@marker [[]] [$q:ty]) => {
-        #[doc(hidden)]
-        pub struct SendPathCapability<Scope = $q>(::core::marker::PhantomData<fn() -> Scope>);
-    };
-    (@marker [[$($g_decl_trail:tt)+]] [$q:ty]) => {
-        #[doc(hidden)]
-        pub struct SendPathCapability<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
-    };
-    (@sender_type [$($g_args:tt)*] [$($t:tt)+], [$($p:tt)+]; [$plan:ty]) => { $plan };
-    (@sender_type [$($g_args:tt)*] [$($t:tt)+], [$($p:tt)+]; []) => {
-        $crate::v1::sending::send_path::SendLinkPathWithNeeds<
-            $($t)+, $($p)+, SentStateOf<$($t)+, $($p)+>,
-            <$($p)+ as $crate::part::PartPosition<$crate::v1::Part>>::Index,
-            SendPathCapability $($g_args)*,
-        >
-    };
-    (@methods [$($position:tt)+] [$($skip:tt)*];) => {};
-    (@methods [$($position:tt)+] [$($skip:tt)*]; $phase:ident: [$($needs:tt)+]; $($rest:tt)*) => {
-        fn $phase<R>(
-            &mut self,
-            run: impl for<'s> FnOnce(View<'s, $($needs)+, <$($position)+ as Pos>::Head>) -> R,
-        ) -> R {
-            self.0.reborrow()$($skip)*.next(run).0
-        }
-
-        $crate::__v1_link_sender! { @methods [<$($position)+ as Pos>::Tail] [$($skip)* .skip()]; $($rest)* }
+            >,
+            $crate::v1::sending::send_path::declared::ViableRecoveriesPos<$i>: ::nitori_driver::need::Pos<
+                Shape = ::nitori_driver::need::Keyed<
+                    ::nitori_hetero::List![$crate::share::PathKey<$p>, $crate::clock::LinkIdOf<$t>],
+                >,
+            >,
+            $crate::v1::sending::send_path::declared::ViableEntriesPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Keyed<$crate::clock::LinkIdOf<$t>>>,
+            // 17. fill_fields: address, v1 streams, recovery members, link entries
+            $crate::v1::sending::send_path::declared::FillAddressPos<$i>: ::nitori_driver::need::Pos<
+                Address = ::nitori_driver::structure::KeyAddress<
+                    $crate::kind::Connection<$t, $p>,
+                    $crate::kind::LinkPath<$t, $p>,
+                >,
+            >,
+            $crate::v1::sending::send_path::declared::FillStreamsPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
+            $crate::v1::sending::send_path::declared::FillMembersPos<$i>: ::nitori_driver::need::Pos<
+                Shape = ::nitori_driver::need::Keyed<
+                    ::nitori_hetero::List![$crate::share::PathKey<$p>, $crate::clock::LinkIdOf<$t>],
+                >,
+            >,
+            $crate::v1::sending::send_path::declared::FillEntriesPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Keyed<$crate::clock::LinkIdOf<$t>>>,
+            // 22. recovery_fields: recovery members
+            $crate::v1::sending::send_path::declared::RecoveryMembersPos<$i>: ::nitori_driver::need::Pos<
+                Shape = ::nitori_driver::need::Keyed<
+                    ::nitori_hetero::List![$crate::share::PathKey<$p>, $crate::clock::LinkIdOf<$t>],
+                >,
+            >,
+            // 23. accept_columns: link recovery
+            $crate::v1::sending::send_path::declared::AcceptRecoveryPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
+            // 24. unsent_fields: link rtt
+            $crate::v1::sending::send_path::declared::UnsentRttPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
+            // 40. has_recovery
+            $crate::v1::sending::send_path::declared::HasRecoveryPos<$i>:
+                ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
+        $body
     };
 }
+pub(super) use with_send_path_pos;

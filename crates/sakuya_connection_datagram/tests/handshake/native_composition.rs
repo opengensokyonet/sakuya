@@ -22,10 +22,6 @@ macro_rules! native_datagram_bound {
         [ext { $($fields:tt)* } [$($part:tt)+] [$($writer:tt)+] [[$($retained:tt)+]]]
     ) => {
         use common::TestLinkId;
-        use nitori_driver::{
-            capability::Capability,
-            need::{EmptyPos, Members as _},
-        };
         use sakuya_connection::v1::driver_declarations::*;
 
         type Q = $driver;

@@ -238,12 +238,15 @@ pub use outcome::report_receive_drop;
 pub use outcome::{ReceiveOutcomePhases, ReceiveProgress, finish_receive};
 
 mod receiving;
+pub(in crate::v1) use receiving::__v1_branch_tree;
 pub use receiving::validate_received_link;
 #[doc(hidden)]
 pub use receiving::{
     __nitori_CallKind_ReceiveLogicalPathWithNeeds, __nitori_Capability_ReceiveEarlyRetirement,
-    __nitori_Capability_ReceiveRetryRecovery, ReceiveEarlyRetirement, ReceiveLogicalPathWithNeeds,
-    ReceivePathPhases, ReceiveRetryRecovery, count_received_on_link, receive_can_validate_link,
+    __nitori_Capability_ReceiveRetryRecovery, __nitori_Capability_V1ReceiveCapability,
+    __nitori_Capability_V1ReceiveMigration, DeclaredMigration, DeclaredReceive,
+    ReceiveEarlyRetirement, ReceiveLogicalPathWithNeeds, ReceivePathPhases, ReceiveRetryRecovery,
+    V1ReceiveCapability, V1ReceiveMigration, count_received_on_link, receive_can_validate_link,
 };
 #[cfg(feature = "test-util")]
 pub use receiving::{ReceivePathExt, receive_path};

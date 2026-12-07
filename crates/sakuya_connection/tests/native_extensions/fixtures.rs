@@ -141,11 +141,6 @@ macro_rules! formal_side {
             reason = "the composition generates constructors and concrete loan types"
         )]
         mod $module {
-            use nitori_driver::{
-                capability::Capability,
-                need::{EmptyPos, Members as _},
-                nitori_hetero::list_pat,
-            };
             use sakuya_connection::{connection_driver::ConnectionDriver, v1::driver_declarations::*};
 
             use super::{KeyAddress, Protocol, SoleLogicalPath, TestClock, TestLink, TestLinkId, v1};

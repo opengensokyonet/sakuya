@@ -27,7 +27,7 @@ pub(in crate::v1) type InitialMaxStreamsBidiOffset =
     <InitialMaxStreamDataUniOffset as List>::Prepended<()>;
 pub(in crate::v1) type InitialMaxStreamsUniOffset =
     <InitialMaxStreamsBidiOffset as List>::Prepended<()>;
-pub(in crate::v1) type AckDelayExponentOffset = <InitialMaxStreamsUniOffset as List>::Prepended<()>;
+pub(in crate::v1) type AckDelayExponentOffset = List![(), (), (), (), (), (), (), (), (), ()];
 
 type ParameterSlot<P, Offset> = <P as ParameterPosition<Part, Offset>>::Index;
 

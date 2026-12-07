@@ -47,11 +47,6 @@ pub struct ServerDriver;
     reason = "composition! generates the constructors and concrete loan types"
 )]
 mod client {
-    use nitori_driver::{
-        capability::Capability,
-        need::{EmptyPos, Members as _},
-        nitori_hetero::list_pat,
-    };
     use sakuya_connection::{
         kind,
         v1::{
@@ -127,11 +122,6 @@ mod server {
         __nitori_Build_SeenCeilings, __nitori_Component_SeenCeilings,
         __nitori_Reaction_ObserveCeilings, __nitori_part_ObserveCeilings, ObserveCeilings,
         SeenCeilings,
-    };
-    use nitori_driver::{
-        capability::Capability,
-        need::{EmptyPos, Members as _},
-        nitori_hetero::list_pat,
     };
     use sakuya_connection::{
         kind,

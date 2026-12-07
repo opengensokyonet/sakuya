@@ -19,11 +19,7 @@ macro_rules! native_reset_composition {
     };
     ($choices:ty, $parts:ty; before $before:tt; after $after:tt;) => {
         use common::TestLinkId;
-        use nitori_driver::{
-            capability::Capability,
-            need::{EmptyPos, Members as _},
-            nitori_hetero::list_pat,
-        };
+        use nitori_driver::nitori_hetero::list_pat;
         use sakuya_connection::v1::driver_declarations::*;
         use sakuya_connection_reset_stream_at::{
             ResetStreamAtResumedParametersPolicyOf, driver_declarations::*,

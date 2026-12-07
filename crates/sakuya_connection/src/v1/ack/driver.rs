@@ -294,3 +294,4 @@ where
 }
 
 mod declared;
+pub use declared::{__nitori_Capability_V1AckCapability, DeclaredAck, V1AckCapability};
