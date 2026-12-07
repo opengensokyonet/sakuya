@@ -106,7 +106,7 @@ macro_rules! __v1_native_calls {
     (@formal_extensions $gen:tt [$before:tt $after:tt $retained:tt $contributions:tt]; $($rest:tt)*) => {
         $crate::__v1_native_calls! {
             @paths @gen $gen; before $before; after $after;
-            driver [DriverPart]; mode [()]; plan [];
+            driver [DriverPart]; mode [()];
             retained $retained; contributions $contributions;
             $($rest)*
         }
@@ -143,7 +143,6 @@ macro_rules! __v1_native_calls {
             ];
             own [$($own)+]; tokens [$($tokens)+]; keys [$($early)+];
             extra_parts [WatchDriver $(, $extra)*]; empty_writers [$watch];
-            plan [RunLinkPathSend];
             retained [NoAdditionalFeedback];
             scoped { $($scoped)* }
         }
@@ -159,7 +158,7 @@ macro_rules! __v1_native_calls {
     ) => {
         $crate::__v1_native_calls! {
             @manual_order $gen $order [$owner $part $writer];
-            driver [manual_path_calls::DriverPart]; mode [ManualPathCalls]; plan [RunLinkPathSend];
+            driver [manual_path_calls::DriverPart]; mode [ManualPathCalls];
             retained $retained; contributions $contributions;
             for $layout; side server; handshake $handshake;
             own $own; tokens $tokens; keys $early;
@@ -176,7 +175,7 @@ macro_rules! __v1_native_calls {
     (
         @paths @gen [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]];
         before $before:tt; after $after:tt;
-        driver [$($driver:tt)+]; mode [$mode:ty]; plan $plan:tt;
+        driver [$($driver:tt)+]; mode [$mode:ty];
         retained [$($retained:tt)+]; contributions $contributions:tt;
         for [$q:ty, $choices:ident, $protocol:ident, $clock:ty, $link_key:ty];
         side $side:ident; handshake $handshake:ident;
@@ -210,7 +209,7 @@ macro_rules! __v1_native_calls {
             ];
             own [$($own)+]; tokens [$($tokens)+]; keys [$($early)+];
             extra_parts $extra; empty_writers [];
-            plan $plan; contributions $contributions; retained [$($retained)+];
+            contributions $contributions; retained [$($retained)+];
             scoped $scoped
             $(@host $host)?
         }
@@ -224,7 +223,6 @@ macro_rules! __v1_native_calls {
         side $side:ident; handshake [$($handshake:tt)*]; owner [$($owner:tt)+];
         own [$($own:tt)+]; tokens [$($tokens:tt)+]; keys [$($early:tt)+];
         extra_parts [$($extra:ident),*]; empty_writers [$($writer:ty),*];
-        plan [$($plan:ident)?];
         $(contributions [$($contributions:tt)*];)?
         retained [$($retained:tt)+];
         scoped { $($scoped:tt)* }
@@ -438,7 +436,6 @@ macro_rules! __v1_native_calls {
             writer_before [$([$($before)+] [$before_part] $before_writer),*];
             writer_after [$([$($after)+] [$after_part] $after_writer),*];
             retained [$($retained)+];
-            $(plan [$plan];)?
         }
         $crate::__v1_gather_driver_contents! {
             @gen [[$($g_decl_trail)*] [$($g_decl_lead)*] [$($g_args)*] [$($g_args_lead)*]];

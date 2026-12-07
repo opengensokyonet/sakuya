@@ -20,7 +20,7 @@ use crate::{
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
-        Choices, CloseCauseOf, EventsOf,
+        Choices, CloseCauseOf, EventsOf, Side,
         close::roles_driver::CloseDisposition,
         driver_declarations::{DispatchFeedbackCapability, DispatchFrameCapability},
         events::PacketEvents,
@@ -104,8 +104,6 @@ where
         self.queue(|queue| hold_receive_candidate::<T>(queue, candidate));
     }
 }
-
-use crate::v1::Side;
 
 impl<I: Pos, T, P, Own, Tokens, Early, Frames, Feedback> ReceiveOutcomePhases<T, P>
     for DeclaredReceive<'_, I, T, P, Own, Tokens, Early, Frames, Feedback>

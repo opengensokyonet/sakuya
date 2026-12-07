@@ -14,7 +14,6 @@ macro_rules! __v1_link_sender {
         writer_before [$([$($before:tt)+] [$before_part:ty] $before_writer:tt),*];
         writer_after [$([$($after:tt)+] [$after_part:ty] $after_writer:tt),*];
         retained [$($retained:tt)+];
-        $(plan [$plan:ty];)?
     ) => {
         $crate::__v1_link_sender! {
             @find_writer $gen [];
