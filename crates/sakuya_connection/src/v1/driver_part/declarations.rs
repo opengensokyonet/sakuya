@@ -72,7 +72,7 @@ pub use crate::v1::{
         LinkCeilingChanged, LocalConnectionIdsChanged, NewTokenPendingChanged,
         PathChallengePendingChanged, PathResponsePendingChanged, PathValidationConcluded,
         PeerTransportParametersKnown, PmtuConcluded, ProbePingsChanged, SendIntentsChanged,
-        ZeroRttRejected,
+        SharedSendInputsChanged, ZeroRttRejected,
         level::{Handshake, Initial, OneRtt, ZeroRtt},
     },
     confirmation::HandshakeConfirmation,
@@ -161,7 +161,7 @@ pub use crate::v1::{
         PublisherOf, SendStrategyOf,
         core_driver::{
             RefreshSendStrategy, SendKeysChanged, StartSendStrategy, WakeLinkEntryPlanners,
-            WakeLinkPlanner, WakeLinkPlanners,
+            WakeLinkPlanner, WakeLinkPlanners, WakeOtherLinkPlanners,
         },
         link_path_driver::{DriverLinkPathPlannerOf, UpdatePlannerRole},
     },
@@ -316,8 +316,8 @@ pub use crate::v1::{
         core_driver::{
             __nitori_Reaction_RefreshSendStrategyWithNeeds,
             __nitori_Reaction_StartSendStrategyWithNeeds, __nitori_Reaction_WakeLinkPlanner,
-            __nitori_Reaction_WakeLinkPlanners, RefreshSendStrategyWithNeeds,
-            StartSendStrategyWithNeeds,
+            __nitori_Reaction_WakeLinkPlanners, __nitori_Reaction_WakeOtherLinkPlanners,
+            RefreshSendStrategyWithNeeds, StartSendStrategyWithNeeds,
         },
         link_path_driver::{
             __nitori_Reaction_NotifySendIntents,
@@ -628,6 +628,7 @@ nitori_driver::part! { pub
             NodeEnding<kind::Recovery<T, P>> => WakeLinkPlanner<T, P>,
             ClosePacketChanged => WakeLinkPlanner<T, P>,
             ProbePingsChanged => WakeLinkPlanner<T, P>,
+            SharedSendInputsChanged => WakeOtherLinkPlanners<T, P>,
             PathChallengePendingChanged => WakeLinkPlanner<T, P>,
             PathResponsePendingChanged => WakeLinkPlanner<T, P>,
             NodeStarted<kind::LinkPath<T, P>> => AddLinkPathToConnectionIds<T, P>,

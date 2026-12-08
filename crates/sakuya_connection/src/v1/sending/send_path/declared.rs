@@ -38,11 +38,11 @@ use crate::{
         close_packet::{ClosePacket, ConnectionImmediateClosePolicy},
         close_request::DatagramAcceptance,
         component_events::{
-            AckPendingChanged, AmplificationCreditChanged, ClosePacketChanged, CongestionChanged,
-            CryptoOutputChanged, DestinationConnectionIdsChanged, HandshakeDonePendingChanged,
-            KeysDiscarded, LocalConnectionIdsChanged, NewTokenPendingChanged,
-            PathChallengePendingChanged, PathResponsePendingChanged, PmtuConcluded,
-            SendIntentsChanged, level::Initial,
+            AmplificationCreditChanged, ClosePacketChanged, CongestionChanged, CryptoOutputChanged,
+            DestinationConnectionIdsChanged, HandshakeDonePendingChanged, KeysDiscarded,
+            LocalConnectionIdsChanged, NewTokenPendingChanged, PathChallengePendingChanged,
+            PathResponsePendingChanged, PmtuConcluded, SendIntentsChanged, SharedSendInputsChanged,
+            level::Initial,
         },
         confirmation::HandshakeConfirmation,
         connection_ids::{
@@ -425,8 +425,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             // What reporting a datagram and measuring the next one under the loan need.
             Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>, Ref<HandshakeConfirmation>,
             At<PacketNumbers, Defer<ConnectionIdDeadlinesChanged>>,
-            At<PacketNumbers, Defer<DestinationConnectionIdsChanged>>,
-            At<PacketNumbers, Defer<AckPendingChanged>>,
+            At<LinkPathRole<InstantOf<T>>, Defer<SharedSendInputsChanged>>,
         ]];
         initial_discard => [List![
             Mut<InitialKeys<<T as StateMakerChoices>::Crypto>>, Mut<CryptoSender<CryptoSendBufferOf<T>>>,

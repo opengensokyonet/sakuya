@@ -155,6 +155,10 @@ component_events! {
     /// The PINGs to send changed: the probe timeout came and asked for
     /// PINGs, or a PING was written.
     ProbePingsChanged: LinkPath;
+    /// A datagram filled on this link path changed send inputs it shares
+    /// with the other link paths of its logical path: it wrote an ACK
+    /// frame, or used or retired destination connection IDs.
+    SharedSendInputsChanged: LinkPath;
     /// The response to a PATH_CHALLENGE to send changed: a PATH_CHALLENGE
     /// was received, or the response was written.
     PathResponsePendingChanged: LinkPath;

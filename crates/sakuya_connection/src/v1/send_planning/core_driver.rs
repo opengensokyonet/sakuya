@@ -20,9 +20,10 @@ use crate::{
         Choices, CloseCauseOf, SendTypes,
         close::CloseReasonRecord,
         common_choices::V1Choices,
-        component_events::{HandshakeConfirmed, SendIntentsChanged},
+        component_events::{HandshakeConfirmed, SendIntentsChanged, SharedSendInputsChanged},
         confirmation::HandshakeConfirmation,
         keys::{HandshakeKeys, InitialKeys, OneRttKeys},
+        spaces::driver::PacketNumbers,
         state_choices::{OwnZeroRttKeysOf, StateMakerChoices, StateSide},
     },
 };
@@ -39,6 +40,8 @@ mod number {
     pub struct HandshakeConfirmed;
     #[derive(nitori_driver::id::Numbered)]
     pub struct SendIntentsChanged;
+    #[derive(nitori_driver::id::Numbered)]
+    pub struct SharedSendInputsChanged;
 }
 
 /// Sending keys at an encryption level may now be available.
@@ -66,6 +69,15 @@ impl Numbered for SendIntentsChanged {
 
 impl ReactionPoint for SendIntentsChanged {
     type Payload<'a> = ();
+}
+
+impl Numbered for SharedSendInputsChanged {
+    type Number = <number::SharedSendInputsChanged as Numbered>::Number;
+}
+
+impl ReactionPoint for SharedSendInputsChanged {
+    type Payload<'a> = ();
+    type Timing = nitori_driver::react::Deferred;
 }
 
 type Planner<T, P> = DriverLinkPathPlannerOf<T, P>;
@@ -130,6 +142,35 @@ where
     fn run<I: Pos>(list_pat![key, mut planners]: View<'_, Self::Needs, I>, _: ()) {
         for (_, list_pat![link, planner]) in planners.iter_mut() {
             if *link == key {
+                planner.wake();
+            }
+        }
+    }
+}
+
+/// Wake the planners of the logical path's other link paths: the link path
+/// that changed the shared inputs plans again before it waits.
+pub struct WakeOtherLinkPlanners<T, P>(PhantomData<fn() -> (T, P)>);
+
+#[nitori_driver::export_needs(export)]
+impl<T, P, E> Reaction<E> for WakeOtherLinkPlanners<T, P>
+where
+    T: Choices,
+    P: 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    Planner<T, P>: 'static,
+    E: for<'a> ReactionPoint<Payload<'a> = ()>,
+{
+    type Needs = ::nitori_driver::nitori_hetero::List![
+        OwnKey<LinkIdOf<T>>,
+        Under<PacketNumbers, ::nitori_driver::nitori_hetero::List![
+            OwnKey<LinkIdOf<T>>, Mut<DriverLinkPathPlannerOf<T, P>>,
+        ]>,
+    ];
+
+    fn run<I: Pos>(list_pat![key, mut planners]: View<'_, Self::Needs, I>, _: ()) {
+        for (_, list_pat![link, planner]) in planners.iter_mut() {
+            if *link != key {
                 planner.wake();
             }
         }

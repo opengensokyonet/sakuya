@@ -134,3 +134,28 @@ fn driver_content_that_does_not_fit_an_empty_datagram_wakes_the_sending_call_onc
         ]
     );
 }
+
+#[test]
+fn an_acknowledgment_written_on_a_link_path_does_not_wake_the_planner_that_wrote_it_again() {
+    let mut server = Server::new(
+        AddressValidation::Validated,
+        MIN_DATAGRAM_SIZE,
+        Some(initial(0, PING)),
+    );
+    server.add_candidate(link());
+    assert!(server.poll(ms(1)).is_pending());
+    assert_eq!(common::take_sent().len(), 1);
+    strategy::take_plans_asked(0);
+    strategy::take_plans_asked(1);
+
+    // The received packet makes an ACK due, which wakes both planners. The
+    // first link path writes it, and the notice of that write wakes only the
+    // other planner: the writer plans again before it waits. Both planners
+    // are awake already when the notice runs here, so the other planner's
+    // count cannot tell it from the due ACK's wake, but a notice that woke
+    // the writer once more would make it ask a fourth time.
+    server.receive(ms(10), initial(1, PING));
+    assert_eq!(common::take_sent().len(), 1);
+    assert_eq!(strategy::take_plans_asked(0), 3);
+    assert_eq!(strategy::take_plans_asked(1), 1);
+}

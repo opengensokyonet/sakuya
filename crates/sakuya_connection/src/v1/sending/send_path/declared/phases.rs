@@ -231,7 +231,6 @@ with_send_path_pos! {
             _,
             _,
             _,
-            _,
         ]| {
             let path = child_key_step::<kind::Connection<T, P>, kind::LogicalPath<T, P>, _>(at.route())
                 .expect("the send path has a logical parent")
@@ -731,8 +730,7 @@ with_send_path_pos! {
             registrar,
             confirmed,
             connection_id_deadlines,
-            destination_connection_ids,
-            ack_pending,
+            shared_send_inputs,
         ]| {
             let path = child_key_step::<kind::Connection<T, P>, kind::LogicalPath<T, P>, _>(at.route())
                 .expect("the send path has a logical parent")
@@ -883,8 +881,7 @@ with_send_path_pos! {
                     },
                     ReportNotices {
                         connection_id_deadlines,
-                        destination_connection_ids,
-                        ack_pending,
+                        shared_send_inputs,
                         congestion_deadline: &mut *congestion_deadline,
                     },
                 );

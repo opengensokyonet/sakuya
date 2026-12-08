@@ -35,7 +35,7 @@ use crate::{
         Choices, EventsOf, Side,
         amplification::{AddressValidation, AntiAmplification},
         common_choices::CommonSide,
-        component_events::{AckPendingChanged, DestinationConnectionIdsChanged},
+        component_events::SharedSendInputsChanged,
         connection_ids::{
             ConnectionIdsOf, LinkPathResetTokenRegistrar, ResetTokenRegistrarOf,
             timer::ConnectionIdDeadlinesChanged,
@@ -444,10 +444,9 @@ pub struct ReportColumns<'a, T: Choices> {
 pub struct ReportNotices<'t> {
     /// Connection ID deadlines moved.
     pub connection_id_deadlines: Deferring<'t, ConnectionIdDeadlinesChanged>,
-    /// The destination connection IDs changed.
-    pub destination_connection_ids: Deferring<'t, DestinationConnectionIdsChanged>,
-    /// An ACK was written.
-    pub ack_pending: Deferring<'t, AckPendingChanged>,
+    /// The datagram changed send inputs shared with the other link paths of
+    /// its logical path.
+    pub shared_send_inputs: Deferring<'t, SharedSendInputsChanged>,
     /// Set when the datagram charged the congestion controller. Its deferred
     /// point sits at the recovery node, which a link path may not have yet,
     /// so the caller records `CongestionDeadlineChanged` once the loan ends.
@@ -529,7 +528,7 @@ pub fn report_in_place<T: Choices>(
         let changed = identity.used(ids, registrar, len);
         notices.connection_id_deadlines.defer();
         if changed || writes.retire_connection_id() {
-            notices.destination_connection_ids.defer();
+            notices.shared_send_inputs.defer();
         }
         effects.credit_changed = unvalidated;
         // The pings the datagram answered change the planner's next plan
@@ -540,10 +539,10 @@ pub fn report_in_place<T: Choices>(
         // is already armed for the current resend and abandon times.
         effects.validation_timing = note_validation::<T>(validation, len);
     } else if writes.retire_connection_id() {
-        notices.destination_connection_ids.defer();
+        notices.shared_send_inputs.defer();
     }
     if writes.ack() {
-        notices.ack_pending.defer();
+        notices.shared_send_inputs.defer();
     }
     effects.handshake_done = writes.handshake_done();
     effects.new_connection_id = writes.new_connection_id();
