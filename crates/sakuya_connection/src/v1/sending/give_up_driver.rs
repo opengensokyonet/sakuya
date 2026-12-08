@@ -175,7 +175,7 @@ macro_rules! __v1_give_up_datagrams {
                 })
                 .is_some()
         {
-            phases.notify_congestion_update(unsent.peer.max_udp_payload);
+            phases.notify_congestion_update();
         }
     }};
 }

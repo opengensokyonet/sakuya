@@ -6,8 +6,8 @@ use nitori_driver::{
     call::Composition,
     capability::Capability,
     need::{
-        At, Cap, Clock, Fire, Mut, Need, Optional, OwnAddress, OwnKey, Pos, Ref, SequentialNeeds,
-        Under, View, WakerOf,
+        At, Cap, Clock, Defer, Fire, Mut, Need, Optional, OwnAddress, OwnKey, Pos, Ref,
+        SequentialNeeds, Under, View, WakerOf,
     },
     nitori_hetero::{List, list::List0, list_pat, sum::Alternative},
     structure::KeyAddress,
@@ -42,7 +42,7 @@ use crate::{
             CryptoOutputChanged, DestinationConnectionIdsChanged, HandshakeDonePendingChanged,
             KeysDiscarded, LocalConnectionIdsChanged, NewTokenPendingChanged,
             PathChallengePendingChanged, PathResponsePendingChanged, PmtuConcluded,
-            ProbePingsChanged, SendIntentsChanged, level::Initial,
+            SendIntentsChanged, level::Initial,
         },
         confirmation::HandshakeConfirmation,
         connection_ids::{
@@ -454,10 +454,10 @@ crate::v1::input::driver::__v1_branch_tree! {
             Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Retained>>,
         ]];
         amplification_notice => [At<LinkClone<<T as ConnectionChoices>::Link>, Fire<AmplificationCreditChanged>>];
-        destination_connection_ids_changed => [At<PacketNumbers, Fire<DestinationConnectionIdsChanged>>];
+        destination_connection_ids_changed => [At<PacketNumbers, Defer<DestinationConnectionIdsChanged>>];
         local_connection_ids_changed => [At<PacketNumbers, Fire<LocalConnectionIdsChanged>>];
-        cid_deadline_notice => [At<PacketNumbers, Fire<ConnectionIdDeadlinesChanged>>];
-        ack_pending_changed => [At<PacketNumbers, Fire<AckPendingChanged>>];
+        cid_deadline_notice => [At<PacketNumbers, Defer<ConnectionIdDeadlinesChanged>>];
+        ack_pending_changed => [At<PacketNumbers, Defer<AckPendingChanged>>];
         handshake_done_pending_changed => [At<HandshakeConfirmation, Fire<HandshakeDonePendingChanged>>];
         new_token_pending_changed => [At<HandshakeConfirmation, Fire<NewTokenPendingChanged>>];
         notify_send_intents => [At<HandshakeConfirmation, Fire<SendIntentsChanged>>];
@@ -466,13 +466,12 @@ crate::v1::input::driver::__v1_branch_tree! {
         send_keys_changed => [At<HandshakeConfirmation, Fire<SendKeysChanged>>];
         pmtu_deadline_notice => [At<RecoveryRtt<RttOf<T, P>>, Fire<PmtuDeadlineChanged>>];
         pmtu_concluded => [At<RecoveryRtt<RttOf<T, P>>, Fire<PmtuConcluded>>];
-        congestion_deadline_notice => [At<RecoveryRtt<RttOf<T, P>>, Fire<CongestionDeadlineChanged>>];
-        congestion_changed => [At<RecoveryRtt<RttOf<T, P>>, Fire<CongestionChanged>>];
+        congestion_deadline_notice => [At<RecoveryRtt<RttOf<T, P>>, Defer<CongestionDeadlineChanged>>];
+        congestion_changed => [At<RecoveryRtt<RttOf<T, P>>, Defer<CongestionChanged>>];
         has_recovery => [Under<LinkPathRole<InstantOf<T>>, Ref<RecoveryRtt<RttOf<T, P>>>>];
-        probe_timeout_notice => [At<RecoveryRtt<RttOf<T, P>>, Fire<ProbeTimeoutInputsChanged>>];
-        idle_deadline_changed => [Fire<IdleDeadlineChanged>];
+        probe_timeout_notice => [At<RecoveryRtt<RttOf<T, P>>, Defer<ProbeTimeoutInputsChanged>>];
+        idle_deadline_changed => [Defer<IdleDeadlineChanged>];
         validation_timing_changed => [Fire<ValidationTimingChanged>];
-        probe_pings_changed => [Fire<ProbePingsChanged>];
         path_response_pending_changed => [Fire<PathResponsePendingChanged>];
         path_challenge_pending_changed => [Fire<PathChallengePendingChanged>];
     }

@@ -516,24 +516,25 @@ macro_rules! __v1_report_filled_datagram {
             );
             phases.connection_id_deadlines_changed();
             if changed || report.writes.retire_connection_id() {
-                phases.destination_connection_ids_changed(|mut r| r.fire(()));
+                phases.destination_connection_ids_changed(|r| r.defer());
             }
             if report.unvalidated {
                 phases.notify_datagram_credit();
             }
-            if phases.probe_pings(|pings| probe_pings_changed(report.ack_eliciting, pings)) {
-                phases.probe_pings_changed(|mut r| r.fire(()));
-            }
+            // The pings the datagram answered change the planner's next plan
+            // only; the filling asks it again before it waits, so there is no
+            // `ProbePingsChanged` to defer for its own sender.
+            phases.probe_pings(|pings| probe_pings_changed(report.ack_eliciting, pings));
             // Without a challenge waiting for its timing, the validation timer
             // is already armed for the current resend and abandon times.
             if phases.validation(|v| note_validation::<$choices>(v, len)) {
                 phases.validation_timing_changed(|mut r| r.fire(report.peer.max_ack_delay));
             }
         } else if report.writes.retire_connection_id() {
-            phases.destination_connection_ids_changed(|mut r| r.fire(()));
+            phases.destination_connection_ids_changed(|r| r.defer());
         }
         if report.writes.ack() {
-            phases.ack_pending_changed(|mut r| r.fire(()));
+            phases.ack_pending_changed(|r| r.defer());
         }
         if report.writes.handshake_done() {
             phases.handshake_done_pending_changed(|mut r| r.fire(()));
@@ -551,8 +552,10 @@ macro_rules! __v1_report_filled_datagram {
             phases.new_token_pending_changed(|mut r| r.fire(()));
         }
         if report.charged {
-            phases.notify_datagram_congestion_deadline(report.peer.max_udp_payload);
-            phases.congestion_changed(|mut r| r.fire(()));
+            // Only the congestion timer needs telling: the filling reads the
+            // congestion controller again before it waits, so there is no
+            // `CongestionChanged` to defer for its own sender.
+            phases.notify_datagram_congestion_deadline();
         }
         if report.discard_initial
             && let Some(changed) = phases.initial_discard(

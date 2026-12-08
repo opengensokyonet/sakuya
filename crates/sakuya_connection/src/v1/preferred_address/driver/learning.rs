@@ -3,9 +3,10 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    need::{EachChild, Fire, Mut, Pos, Ref, SequentialNeeds, View},
+    need::{Defer, EachChild, Mut, Pos, Ref, SequentialNeeds, View},
     react::{NodeStarted, Reaction},
 };
+use nitori_hetero::list_pat;
 use sakuya_wire::parts::{List, Lookup};
 use sakuya_wire_v1::{
     parameters::ParametersOf,
@@ -47,13 +48,11 @@ struct PeerIds {
 
 type AfterParameters<I> = <<<I as Pos>::Inner as Pos>::Tail as Pos>::Head;
 
-type Update<T> = SequentialNeeds<
-    List![
-        Mut<ConnectionIdsOf<T>>,
-        Fire<ConnectionIdDeadlinesChanged>,
-        Fire<DestinationConnectionIdsChanged>,
-    ],
->;
+type Update<T> = List![
+    Mut<ConnectionIdsOf<T>>,
+    Defer<ConnectionIdDeadlinesChanged>,
+    Defer<DestinationConnectionIdsChanged>,
+];
 
 /// Give the destination ID strategy the server's handshake token and preferred-address ID.
 #[doc(hidden)]
@@ -76,13 +75,11 @@ where
     type Needs = SequentialNeeds<
         List![
             Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-            EachChild<HandshakeConfirmation, ConnectionIdsOf<T>, SequentialNeeds<
-                List![
-                    Mut<ConnectionIdsOf<T>>,
-                    Fire<ConnectionIdDeadlinesChanged>,
-                    Fire<DestinationConnectionIdsChanged>,
-                ],
-            >>,
+            EachChild<HandshakeConfirmation, ConnectionIdsOf<T>, List![
+                Mut<ConnectionIdsOf<T>>,
+                Defer<ConnectionIdDeadlinesChanged>,
+                Defer<DestinationConnectionIdsChanged>,
+            ]>,
         ],
     >;
 
@@ -122,13 +119,11 @@ where
     type Needs = SequentialNeeds<
         List![
             Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-            SequentialNeeds<
-                List![
-                    Mut<ConnectionIdsOf<T>>,
-                    Fire<ConnectionIdDeadlinesChanged>,
-                    Fire<DestinationConnectionIdsChanged>,
-                ],
-            >,
+            List![
+                Mut<ConnectionIdsOf<T>>,
+                Defer<ConnectionIdDeadlinesChanged>,
+                Defer<DestinationConnectionIdsChanged>,
+            ],
         ],
     >;
 
@@ -142,11 +137,14 @@ where
     }
 }
 
-fn update_ids<T: Choices, I: Pos>(update: View<'_, Update<T>, I>, peer: &PeerIds) {
-    let (changed, deadlines) = update.next(|ids| learn_ids::<T>(ids, peer));
-    let (_, destination) = deadlines.next(|mut firing| firing.fire(()));
+fn update_ids<T: Choices, I: Pos>(
+    list_pat![ids, deadlines, destination]: View<'_, Update<T>, I>,
+    peer: &PeerIds,
+) {
+    let changed = learn_ids::<T>(ids, peer);
+    deadlines.defer();
     if changed {
-        destination.next(|mut firing| firing.fire(()));
+        destination.defer();
     }
 }
 

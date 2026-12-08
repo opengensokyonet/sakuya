@@ -153,7 +153,7 @@ where
 
     // The receive call just updated the IDs on its live logical path.
     fn destination_ids_changed(&mut self) {
-        self.destinations_changed(|mut firing| firing.fire(()));
+        self.destinations_changed(|firing| firing.defer());
     }
 
     fn allows_address(&mut self, over: &LinkIdOf<T>, number: u64) -> bool {
@@ -220,7 +220,7 @@ where
 
     fn ack_pending_changed(&mut self) {
         // The receiving path and its ancestors remain live for this batch.
-        self.ack_changed(|mut firing| firing.fire(()));
+        self.ack_changed(|firing| firing.defer());
     }
 
     fn packet_processed(&mut self, at: InstantOf<T>) -> bool {
@@ -230,7 +230,7 @@ where
     fn idle_deadline_changed(&mut self, _over: &LinkIdOf<T>) {
         // An admitted datagram can outlive its arrival link path. Idle
         // belongs to the connection and uses the live logical path.
-        self.idle_changed(|mut firing| firing.fire(()));
+        self.idle_changed(|firing| firing.defer());
     }
 
     fn discard_initial_after_handshake(&mut self, at: InstantOf<T>) {

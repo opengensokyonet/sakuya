@@ -326,7 +326,8 @@ impl Numbered for ProbeTimeoutInputsChanged {
 }
 
 impl ReactionPoint for ProbeTimeoutInputsChanged {
-    type Payload<'a> = RecoveryPeerLimits;
+    type Payload<'a> = ();
+    type Timing = nitori_driver::react::Deferred;
 }
 
 /// Recompute the probe timeout after its inputs change.
@@ -381,10 +382,16 @@ macro_rules! probe_refresh_needs {
                 InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>,
             >,
         {
-            type Needs = ::nitori_driver::nitori_hetero::List![$($field)+];
+            type Needs = ::nitori_driver::nitori_hetero::List![
+                ::nitori_driver::nitori_hetero::List![$($field)+],
+                Ref<RecoveryPeerLimits>,
+            ];
 
-            fn run<I: Pos>(view: View<'_, Self::Needs, I>, peer: RecoveryPeerLimits) {
-                refresh_with_entry::<T, P, Q, K, I>(view, peer);
+            fn run<I: Pos>(
+                ::nitori_driver::nitori_hetero::list_pat![view, peer]: View<'_, Self::Needs, I>,
+                _: (),
+            ) {
+                refresh_with_entry::<T, P, Q, K, I::Head>(view, *peer);
             }
         }
 

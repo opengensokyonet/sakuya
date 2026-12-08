@@ -6,7 +6,7 @@ use nitori_driver::{
     call::Composition,
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{Clock, EmptyPos, Fire, Mut, Pos, Ref, SequentialNeeds, View, WakerOf},
+    need::{Clock, Defer, EmptyPos, Fire, Mut, Pos, Ref, SequentialNeeds, View, WakerOf},
     react::{Point, Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
@@ -60,6 +60,7 @@ impl Numbered for ConnectionIdDeadlinesChanged {
 }
 impl ReactionPoint for ConnectionIdDeadlinesChanged {
     type Payload<'a> = ();
+    type Timing = nitori_driver::react::Deferred;
 }
 
 impl Numbered for DestinationConnectionIdsChanged {
@@ -67,6 +68,7 @@ impl Numbered for DestinationConnectionIdsChanged {
 }
 impl ReactionPoint for DestinationConnectionIdsChanged {
     type Payload<'a> = ();
+    type Timing = nitori_driver::react::Deferred;
 }
 
 impl Numbered for LocalConnectionIdsChanged {
@@ -139,7 +141,7 @@ macro_rules! connection_id_timer_branches {
                     },
                 );
                 if destination {
-                    wake.destination_ids_changed(|mut firing| firing.fire(()));
+                    wake.destination_ids_changed(|firing| firing.defer());
                 }
                 if local {
                     wake.local_ids_changed(|mut firing| firing.fire(()));
@@ -163,7 +165,7 @@ connection_id_timer_branches! {
         Mut<ConnectionIdsOf<T>>,
         Mut<LocalConnectionIdIssuer<<T as crate::v1::state_choices::StateMakerChoices>::ConnectionIdIssuer>>,
     ]];
-    destination_ids_changed => [Fire<DestinationConnectionIdsChanged>];
+    destination_ids_changed => [Defer<DestinationConnectionIdsChanged>];
     local_ids_changed => [Fire<LocalConnectionIdsChanged>];
 }
 

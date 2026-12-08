@@ -115,7 +115,7 @@ macro_rules! __v1_accept_datagrams {
                 >(fields, $batch, $receipt)
             });
         if accepted.idle_rearm {
-            phases.idle_deadline_changed(|mut r| r.fire(()));
+            phases.idle_deadline_changed(|r| r.defer());
         }
         phases.validation_timing_changed(|mut r| r.fire(accepted.peer.max_ack_delay));
         if !accepted.retired.is_empty()
@@ -132,9 +132,9 @@ macro_rules! __v1_accept_datagrams {
                 })
                 .is_some()
         {
-            phases.notify_congestion_update(accepted.peer.max_udp_payload);
+            phases.notify_congestion_update();
         }
         // Accepting datagrams is also valid before a recovery child exists.
-        phases.notify_probe_timeout(accepted.peer);
+        phases.notify_probe_timeout();
     }};
 }

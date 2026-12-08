@@ -5,7 +5,7 @@ use core::marker::PhantomData;
 use nitori_driver::{
     id::Numbered,
     need::{
-        At, Clock, Fire, LentClock, Members, Mut, OwnKey, Pos, Ref, Sequential, SequentialNeeds,
+        At, Clock, Defer, LentClock, Members, Mut, OwnKey, Pos, Ref, Sequential, SequentialNeeds,
         Under, View,
     },
     react::{Reaction, ReactionPoint},
@@ -139,9 +139,9 @@ macro_rules! recovery_removal {
             type Needs = SequentialNeeds<
                 nitori_driver::nitori_hetero::List![
                     nitori_driver::nitori_hetero::List![$($fields)+],
-                    Fire<LossTimeChanged>,
-                    Fire<CongestionDeadlineChanged>,
-                    Fire<CongestionChanged>,
+                    Defer<LossTimeChanged>,
+                    Defer<CongestionDeadlineChanged>,
+                    Defer<CongestionChanged>,
                 ],
             >;
 
@@ -159,10 +159,10 @@ macro_rules! recovery_removal {
                 let Some(changed) = changed else {
                     return;
                 };
-                let ((), steps) = steps.next(|mut firing| firing.fire(peer));
+                let ((), steps) = steps.next(|firing| firing.defer());
                 if changed {
-                    let ((), steps) = steps.next(|mut firing| firing.fire(peer.max_udp_payload));
-                    steps.next(|mut firing| firing.fire(()));
+                    let ((), steps) = steps.next(|firing| firing.defer());
+                    steps.next(|firing| firing.defer());
                 }
             }
         }
@@ -201,13 +201,13 @@ macro_rules! recovery_removal {
                 });
                 let mut notify = RejectEarlyNotifications::<I> { steps };
                 if let Some(changed) = changed {
-                    notify.loss_time_changed(|mut firing| firing.fire(peer));
+                    notify.loss_time_changed(|firing| firing.defer());
                     if changed {
-                        notify.congestion_deadline_changed(|mut firing| firing.fire(peer.max_udp_payload));
-                        notify.congestion_changed(|mut firing| firing.fire(()));
+                        notify.congestion_deadline_changed(|firing| firing.defer());
+                        notify.congestion_changed(|firing| firing.defer());
                     }
                 }
-                notify.probe_timeout_inputs_changed(|mut firing| firing.fire(peer));
+                notify.probe_timeout_inputs_changed(|firing| firing.defer());
             }
         }
     };
@@ -231,10 +231,10 @@ recovery_removal! { [
     At<LinkClone<Lk>, Ref<LinkClone<Lk>>>,
     Clock<<T as ConnectionChoices>::Clock>,
 ];
-    loss_time_changed => [Fire<LossTimeChanged>];
-    congestion_deadline_changed => [Fire<CongestionDeadlineChanged>];
-    congestion_changed => [Fire<CongestionChanged>];
-    probe_timeout_inputs_changed => [Fire<ProbeTimeoutInputsChanged>];
+    loss_time_changed => [Defer<LossTimeChanged>];
+    congestion_deadline_changed => [Defer<CongestionDeadlineChanged>];
+    congestion_changed => [Defer<CongestionChanged>];
+    probe_timeout_inputs_changed => [Defer<ProbeTimeoutInputsChanged>];
 }
 
 fn remove_from_recovery<T, P, S, Ls, Lk, I>(

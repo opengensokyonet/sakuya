@@ -49,7 +49,7 @@ use crate::{
         feedback::FeedbackSummary,
         recovery::{
             CongestionPartOf, OthersOf, RecoveryFactoryOf,
-            feedback_driver::AdditionalRetainedFeedback, timeout_driver::RecoveryPeerLimits,
+            feedback_driver::AdditionalRetainedFeedback,
         },
         send::{SendTypes, V1FrameWriterLoan, pending_driver::GatherV1Content},
         send_planning::{
@@ -313,12 +313,12 @@ with_send_path_pos! {
     }
 
     fn connection_id_deadlines_changed(&mut self) {
-        self.cid_deadline_notice(|mut firing| firing.fire(()));
+        self.cid_deadline_notice(|firing| firing.defer());
     }
 
-    fn notify_congestion_update(&mut self, peer: Option<usize>) {
-        self.congestion_deadline_notice(|mut firing| firing.fire(peer));
-        self.congestion_changed(|mut firing| firing.fire(()));
+    fn notify_congestion_update(&mut self) {
+        self.congestion_deadline_notice(|firing| firing.defer());
+        self.congestion_changed(|firing| firing.defer());
     }
 
     fn notify_pmtu_update(&mut self) {
@@ -326,9 +326,9 @@ with_send_path_pos! {
         self.pmtu_concluded(|mut firing| firing.fire(()));
     }
 
-    fn notify_probe_timeout(&mut self, peer: RecoveryPeerLimits) {
+    fn notify_probe_timeout(&mut self) {
         if self.has_recovery(|recovery| recovery.is_some()) {
-            self.probe_timeout_notice(|mut firing| firing.fire(peer));
+            self.probe_timeout_notice(|firing| firing.defer());
         }
     }
 
@@ -336,8 +336,8 @@ with_send_path_pos! {
         self.amplification_notice(|mut firing| firing.fire(()));
     }
 
-    fn notify_datagram_congestion_deadline(&mut self, peer: Option<usize>) {
-        self.congestion_deadline_notice(|mut firing| firing.fire(peer));
+    fn notify_datagram_congestion_deadline(&mut self) {
+        self.congestion_deadline_notice(|firing| firing.defer());
     }
 
     fn notify_datagram_crypto(&mut self) {

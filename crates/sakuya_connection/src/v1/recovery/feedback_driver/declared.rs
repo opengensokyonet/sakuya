@@ -6,8 +6,8 @@ use nitori_driver::{
     call::Composition,
     capability::Capability,
     need::{
-        At, Cap, Clock, Fire, Members, Mut, OwnKey, Pos, Ref, Sequential, SequentialNeeds, Under,
-        View, WakerOf,
+        At, Cap, Clock, Defer, Fire, Members, Mut, OwnKey, Pos, Ref, Sequential, SequentialNeeds,
+        Under, View, WakerOf,
     },
 };
 use nitori_driver_timer::TimerTable;
@@ -343,8 +343,10 @@ macro_rules! recovery_feedback {
                     Mut<PathSendJournalsOf<T, P>>,
                     Cap<ReturnLostFramesInPlace<T, P, Q, Own, Tokens, Extra>>,
                 ],
-                Mut<PendingProbePings>,
-                At<LinkPathRole<InstantOf<T>>, Fire<ProbePingsChanged>>,
+                List![
+                    Mut<PendingProbePings>,
+                    At<LinkPathRole<InstantOf<T>>, Defer<ProbePingsChanged>>,
+                ],
             ]>];
             fn run<I: Pos>(
                 mut steps: View<'_, Self::Needs, I>,
@@ -367,10 +369,10 @@ macro_rules! recovery_feedback {
                         }
                     }
                 }
-                let ((), notify) = steps.skip().next(|pings| {
+                steps.skip().next(|list_pat![pings, notify]| {
                     let _ = pings.probe(spaces.iter(), datagrams);
+                    notify.defer();
                 });
-                notify.next(|mut firing| firing.fire(()));
             }
         }
 

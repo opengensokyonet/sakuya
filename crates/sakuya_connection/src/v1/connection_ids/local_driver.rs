@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 
 use nitori_driver::{
-    need::{EachChild, Fire, Mut, Pos, Ref, SequentialNeeds, View},
+    need::{Defer, EachChild, Fire, Mut, Pos, Ref, SequentialNeeds, View},
     nitori_hetero::{List, list_pat},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
@@ -51,8 +51,8 @@ type Update<T, P> = SequentialNeeds<
             Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
             Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
             Ref<HandshakeConfirmation>,
+            Defer<ConnectionIdDeadlinesChanged>,
         ],
-        Fire<ConnectionIdDeadlinesChanged>,
         Fire<LocalConnectionIdsChanged>,
     ],
 >;
@@ -94,8 +94,8 @@ where
                     Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
                     Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
                     Ref<HandshakeConfirmation>,
+                    Defer<ConnectionIdDeadlinesChanged>,
                 ],
-                Fire<ConnectionIdDeadlinesChanged>,
                 Fire<LocalConnectionIdsChanged>,
             ],
         >,
@@ -129,8 +129,8 @@ where
                 Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
                 Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
                 Ref<HandshakeConfirmation>,
+                Defer<ConnectionIdDeadlinesChanged>,
             ],
-            Fire<ConnectionIdDeadlinesChanged>,
             Fire<LocalConnectionIdsChanged>,
         ],
     >;
@@ -150,7 +150,7 @@ where
         Lookup<Option<ActiveConnectionIdLimit>, ActiveConnectionIdLimitSlot<P>> + 'static,
     I: Pos,
 {
-    let (changed, deadlines) = update.next(|list_pat![ids, issuer, peer, confirmed]| {
+    let (changed, local) = update.next(|list_pat![ids, issuer, peer, confirmed, deadlines]| {
         let limit_of = |slots: &TransportParameterSlots<P>| {
             u64::from(
                 Lookup::<_, ActiveConnectionIdLimitSlot<P>>::get(slots)
@@ -215,9 +215,9 @@ where
                 &mut ids.local_strategy, issuer.issuer_mut()
             );
         }
+        deadlines.defer();
         changed
     });
-    let (_, local) = deadlines.next(|mut firing| firing.fire(()));
     if changed {
         local.next(|mut firing| firing.fire(()));
     }

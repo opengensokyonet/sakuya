@@ -87,10 +87,7 @@ mod active {
                 ]>
             ];
             refresh_probe [RefreshProbe] on [kind::Recovery<Choices, Protocol>] needs [
-                SequentialNeeds<List![
-                    Ref<RecoveryPeerLimits>,
-                    Fire<ProbeTimeoutInputsChanged>,
-                ]>
+                Defer<ProbeTimeoutInputsChanged>
             ];
             discard_initial [DiscardInitial] on [kind::Connection<Choices, Protocol>] needs [
                 SequentialNeeds<List![

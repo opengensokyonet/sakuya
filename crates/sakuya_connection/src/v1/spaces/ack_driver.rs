@@ -5,7 +5,7 @@ use core::marker::PhantomData;
 use nitori_driver::{
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{Clock, EmptyPos, Fire, Mut, Pos, Ref, SequentialNeeds, View, WakerOf},
+    need::{Clock, Defer, EmptyPos, Mut, Pos, Ref, View, WakerOf},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
@@ -68,6 +68,7 @@ impl Numbered for AckPendingChanged {
 
 impl ReactionPoint for AckPendingChanged {
     type Payload<'a> = ();
+    type Timing = nitori_driver::react::Deferred;
 }
 
 /// The acknowledgement obligations held by a logical path of the choices.
@@ -238,46 +239,47 @@ where
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = SequentialNeeds<
-        ::nitori_driver::nitori_hetero::List![
-            ::nitori_driver::nitori_hetero::List![
-                Mut<Self>,
-                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-                WakerOf<Self>,
-                Clock<<T as ConnectionChoices>::Clock>,
-            ],
-            Fire<AckPendingChanged>,
-        ],
-    >;
+    type Needs = ::nitori_driver::nitori_hetero::List![
+        Mut<Self>,
+        Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
+        WakerOf<Self>,
+        Clock<<T as ConnectionChoices>::Clock>,
+        Defer<AckPendingChanged>,
+    ];
 
-    fn wake<I: Pos>(steps: View<'_, Self::Needs, I>) {
-        use ::nitori_driver::nitori_hetero::{list, list_pat};
-        let (changed, steps) = steps.next(|list_pat![acks, timers, waker, clock]| {
-            if timers.get(&waker).is_some() {
-                return false;
+    fn wake<I: Pos>(
+        ::nitori_driver::nitori_hetero::list_pat![acks, timers, waker, clock, ack_pending]: View<
+            '_,
+            Self::Needs,
+            I,
+        >,
+    ) {
+        use ::nitori_driver::nitori_hetero::list;
+        if timers.get(&waker).is_some() {
+            return;
+        }
+        let Some(armed) = acks.armed else {
+            return;
+        };
+        let now = clock.now().max(armed);
+        let mut due = false;
+        for (_, ack) in acks.spaces.iter_mut() {
+            if ack.due().deadline().is_some_and(|at| at <= now) {
+                ack.on_deadline(now);
+                due = true;
             }
-            let Some(armed) = acks.armed else {
-                return false;
-            };
-            let now = clock.now().max(armed);
-            let mut due = false;
-            for (_, ack) in acks.spaces.iter_mut() {
-                if ack.due().deadline().is_some_and(|at| at <= now) {
-                    ack.on_deadline(now);
-                    due = true;
-                }
-            }
-            acks.update_timer::<T::Clock>(list![timers, waker]);
-            due
-        });
-        if changed {
-            steps.next(|mut firing| firing.fire(()));
+        }
+        acks.update_timer::<T::Clock>(list![timers, waker]);
+        if due {
+            ack_pending.defer();
         }
     }
 
-    fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
-        use ::nitori_driver::nitori_hetero::list_pat;
-        steps.next(|list_pat![_, timers, waker, _]| timers.clear(&waker));
+    fn end<I: Pos>(
+        ::nitori_driver::nitori_hetero::list_pat![_, timers, waker, _, _]: View<'_, Self::Needs, I>,
+        _: EndCause<'_, ()>,
+    ) {
+        timers.clear(&waker);
     }
 }
 

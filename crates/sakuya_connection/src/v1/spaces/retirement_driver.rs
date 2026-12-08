@@ -6,7 +6,7 @@ use nitori_driver::{
     call::Composition,
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
-    need::{ComponentWaker, EachChild, Fire, Mut, Pos, Ref, SequentialNeeds, View, WakerOf},
+    need::{ComponentWaker, Defer, EachChild, Fire, Mut, Pos, Ref, SequentialNeeds, View, WakerOf},
     react::{Reaction, ReactionPoint},
 };
 use nitori_driver_timer::TimerTable;
@@ -190,8 +190,8 @@ where
                 WakerOf<PathAckObligationsOf<T>>,
             ],
             EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
-                EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>, Fire<ProbeTimeoutInputsChanged>>>,
-            Fire<AckPendingChanged>,
+                EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>, Defer<ProbeTimeoutInputsChanged>>>,
+            Defer<AckPendingChanged>,
         ],
     >;
 
@@ -224,10 +224,10 @@ where
         );
         let ((), steps) = steps.next(|mut links| {
             links.for_each_mut(|_, mut recovery| {
-                recovery.for_each_mut(|_, mut firing| firing.fire(peer));
+                recovery.for_each_mut(|_, firing| firing.defer());
             });
         });
-        steps.next(|mut firing| firing.fire(()));
+        steps.next(|firing| firing.defer());
     }
 }
 

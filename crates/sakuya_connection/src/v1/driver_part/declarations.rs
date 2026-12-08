@@ -230,7 +230,7 @@ pub use nitori_driver::{
 
 pub use nitori_driver::{
     capability::PartNeeds,
-    need::{At, Cap, EachChild, Fire, Mut, Ref, Requests, SequentialNeeds},
+    need::{At, Cap, Defer, EachChild, Fire, Mut, Ref, Requests, SequentialNeeds},
     request::NodeRequest,
     structure::KeyAddress,
 };

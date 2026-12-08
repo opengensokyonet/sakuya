@@ -78,12 +78,7 @@ fn record_ping(server: &mut Server, space: PacketNumberSpaceKind, at: Duration) 
         .unwrap();
     server
         .driver
-        .operate_named(|mut ops| {
-            ops.refresh_probe(&address, |steps| {
-                let (peer, steps) = steps.next(|peer| *peer);
-                steps.next(|mut notify| notify.fire(peer));
-            })
-        })
+        .operate_named(|mut ops| ops.refresh_probe(&address, |notify| notify.defer()))
         .unwrap()
         .unwrap()
         .unwrap();

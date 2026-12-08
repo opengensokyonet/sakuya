@@ -6,8 +6,8 @@ use nitori_driver::{
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
     need::{
-        At, Clock, EmptyPos, Fire, Members, Mut, OwnAddress, Pos, Ref, Requests, SequentialNeeds,
-        Under, View, WakerOf,
+        At, Clock, Defer, EmptyPos, Fire, Members, Mut, OwnAddress, Pos, Ref, Requests,
+        SequentialNeeds, Under, View, WakerOf,
     },
     nitori_hetero::{List, list_pat},
     react::{NodeEnding, Point, Reaction, ReactionPoint},
@@ -78,6 +78,7 @@ impl Numbered for IdleDeadlineChanged {
 
 impl ReactionPoint for IdleDeadlineChanged {
     type Payload<'a> = ();
+    type Timing = nitori_driver::react::Deferred;
 }
 
 type MaxIdleTimeoutOffset = ParameterList![()];
@@ -99,34 +100,30 @@ where
     TransportParameterSlots<P>: Lookup<Option<MaxIdleTimeout>, MaxIdleTimeoutSlot<P>> + 'static,
     E: Point,
 {
-    type Needs = SequentialNeeds<
-        List![
-            List![
-                Mut<IdleTimeout<InstantOf<T>>>,
-                Ref<LocalTransportParameters<Part>>,
-                Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-                Ref<RecoveryThresholds>,
-                Ref<RecoveryPeerLimits>,
-                Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
-            ],
-            At<HandshakeConfirmation, Fire<IdleDeadlineChanged>>,
-        ],
-    >;
+    type Needs = List![
+        Mut<IdleTimeout<InstantOf<T>>>,
+        Ref<LocalTransportParameters<Part>>,
+        Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+        Ref<RecoveryThresholds>,
+        Ref<RecoveryPeerLimits>,
+        Under<HandshakeConfirmation, Ref<RecoveryRtt<RttOf<T, P>>>>,
+        At<HandshakeConfirmation, Defer<IdleDeadlineChanged>>,
+    ];
 
-    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: E::Payload<'_>) {
-        let (changed, fire) =
-            steps.next(|list_pat![idle, local, peer, thresholds, limits, rtts]| {
-                refresh_inputs(
-                    idle,
-                    local,
-                    peer,
-                    thresholds,
-                    limits,
-                    rtts.iter().map(|(_, rtt)| rtt.0.estimate()),
-                )
-            });
+    fn run<I: Pos>(
+        list_pat![idle, local, peer, thresholds, limits, rtts, deadline]: View<'_, Self::Needs, I>,
+        _: E::Payload<'_>,
+    ) {
+        let changed = refresh_inputs(
+            idle,
+            local,
+            peer,
+            thresholds,
+            limits,
+            rtts.iter().map(|(_, rtt)| rtt.0.estimate()),
+        );
         if changed {
-            fire.next(|mut firing| firing.fire(()));
+            deadline.defer();
         }
     }
 }
@@ -146,37 +143,33 @@ where
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<MaxIdleTimeout>, MaxIdleTimeoutSlot<P>> + 'static,
 {
-    type Needs = SequentialNeeds<
-        List![
-            List![
-                Mut<IdleTimeout<InstantOf<T>>>,
-                Ref<LocalTransportParameters<Part>>,
-                Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
-                Ref<RecoveryThresholds>,
-                Ref<RecoveryPeerLimits>,
-                OwnAddress<KeyAddress<kind::Connection<T, P>, kind::Recovery<T, P>>>,
-                Under<HandshakeConfirmation, List![
-                    OwnAddress<KeyAddress<kind::Connection<T, P>, kind::Recovery<T, P>>>,
-                    Ref<RecoveryRtt<RttOf<T, P>>>,
-                ]>,
-            ],
-            At<HandshakeConfirmation, Fire<IdleDeadlineChanged>>,
-        ],
-    >;
+    type Needs = List![
+        Mut<IdleTimeout<InstantOf<T>>>,
+        Ref<LocalTransportParameters<Part>>,
+        Ref<PeerTransportParameters<TransportParameterSlots<P>>>,
+        Ref<RecoveryThresholds>,
+        Ref<RecoveryPeerLimits>,
+        OwnAddress<KeyAddress<kind::Connection<T, P>, kind::Recovery<T, P>>>,
+        Under<HandshakeConfirmation, List![
+            OwnAddress<KeyAddress<kind::Connection<T, P>, kind::Recovery<T, P>>>,
+            Ref<RecoveryRtt<RttOf<T, P>>>,
+        ]>,
+        At<HandshakeConfirmation, Defer<IdleDeadlineChanged>>,
+    ];
 
-    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, (): ()) {
-        let (changed, fire) = steps.next(
-            |list_pat![idle, local, peer, thresholds, limits, ending, rtts]| {
-                // NodeEnding runs before the ending recovery is removed.
-                let remaining = rtts
-                    .iter()
-                    .filter(|(_, list_pat![address, _])| *address != ending)
-                    .map(|(_, list_pat![_, rtt])| rtt.0.estimate());
-                refresh_inputs(idle, local, peer, thresholds, limits, remaining)
-            },
-        );
-        if changed {
-            fire.next(|mut firing| firing.fire(()));
+    fn run<I: Pos>(
+        list_pat![
+            idle, local, peer, thresholds, limits, ending, rtts, deadline
+        ]: View<'_, Self::Needs, I>,
+        (): (),
+    ) {
+        // NodeEnding runs before the ending recovery is removed.
+        let remaining = rtts
+            .iter()
+            .filter(|(_, list_pat![address, _])| *address != ending)
+            .map(|(_, list_pat![_, rtt])| rtt.0.estimate());
+        if refresh_inputs(idle, local, peer, thresholds, limits, remaining) {
+            deadline.defer();
         }
     }
 }

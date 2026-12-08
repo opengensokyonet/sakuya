@@ -100,10 +100,9 @@ where
         &mut self,
         conclude: impl for<'a> FnOnce(View<'a, AckRecoveryConclude<T, P>, EmptyPos>) -> R,
     ) -> R;
-    fn loss_time_changed(&mut self, peer: RecoveryPeerLimits);
-    fn probe_timeout_inputs_changed(&mut self, peer: RecoveryPeerLimits);
-    fn congestion_deadline_changed(&mut self, limit: Option<usize>);
-    fn congestion_changed(&mut self);
+    /// Record that the loss time, the probe timeout inputs, the congestion
+    /// deadline and what congestion control allows may have changed.
+    fn recovery_changed(&mut self);
     fn pmtu_deadline_changed(&mut self);
     fn pmtu_concluded(&mut self);
     fn with_events<R>(
@@ -304,10 +303,7 @@ where
             (deferred, metrics)
         },
     );
-    needs.loss_time_changed(facts.peer);
-    needs.probe_timeout_inputs_changed(facts.peer);
-    needs.congestion_deadline_changed(facts.peer.max_udp_payload);
-    needs.congestion_changed();
+    needs.recovery_changed();
     if pmtu_changed {
         needs.pmtu_deadline_changed();
         needs.pmtu_concluded();

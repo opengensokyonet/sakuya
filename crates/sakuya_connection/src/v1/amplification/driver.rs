@@ -11,14 +11,14 @@ use crate::{
         component_events::AmplificationCreditChanged,
         confirmation::HandshakeConfirmation,
         pto::driver::ProbeTimeoutInputsChanged,
-        recovery::{RttOf, driver::RecoveryRtt, timeout_driver::RecoveryPeerLimits},
+        recovery::{RttOf, driver::RecoveryRtt},
         spaces::driver::PacketNumbers,
     },
 };
 use nitori_driver::{
     id::Numbered,
-    need::{EachChild, Fire, OwnKey, Pos, Ref, SequentialNeeds, View},
-    nitori_hetero::{List, list_pat},
+    need::{Defer, EachChild, OwnKey, Pos, SequentialNeeds, View},
+    nitori_hetero::List,
     react::{Reaction, ReactionPoint},
 };
 
@@ -47,25 +47,25 @@ where
 {
     type Needs = SequentialNeeds<
         List![
-            List![OwnKey<LinkIdOf<T>>, Ref<RecoveryPeerLimits>],
+            OwnKey<LinkIdOf<T>>,
             EachChild<HandshakeConfirmation, PacketNumbers, EachChild<
                 PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
                     OwnKey<LinkIdOf<T>>,
-                    EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>, Fire<ProbeTimeoutInputsChanged>>,
+                    EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>, Defer<ProbeTimeoutInputsChanged>>,
                 ]>,
             >>,
         ],
     >;
 
     fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
-        let ((key, peer), paths) = steps.next(|list_pat![key, peer]| (key, *peer));
+        let (key, paths) = steps.next(|key| key);
         paths.next(|mut paths| {
             paths.for_each_mut(|_, mut links| {
                 links.for_each_mut(|_, steps| {
                     let (matching, recovery) = steps.next(|link| link == key);
                     if matching {
                         recovery.next(|mut recovery| {
-                            recovery.for_each_mut(|_, mut firing| firing.fire(peer));
+                            recovery.for_each_mut(|_, firing| firing.defer());
                         });
                     }
                 });

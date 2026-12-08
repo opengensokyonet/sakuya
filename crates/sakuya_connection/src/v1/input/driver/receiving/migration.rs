@@ -5,7 +5,7 @@ use core::marker::PhantomData;
 use nitori_driver::{
     capability::Capability,
     need::{
-        At, Clock, EachChild, Fire, LentClock, Members, Mut, OwnKey, Pos, Ref, Requests,
+        At, Clock, Defer, EachChild, Fire, LentClock, Members, Mut, OwnKey, Pos, Ref, Requests,
         SequentialNeeds, Under, View,
     },
     nitori_hetero::{List, list_pat},
@@ -113,7 +113,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             Mut<ConnectionIdsOf<T>>,
             Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
         ]];
-        id_deadlines => [Fire<ConnectionIdDeadlinesChanged>];
+        id_deadlines => [Defer<ConnectionIdDeadlinesChanged>];
         local_ids => [Fire<LocalConnectionIdsChanged>];
         requests => [List![
             OwnKey<PathKey<P>>,
@@ -244,7 +244,7 @@ where
         let changed = self.used_id(|list_pat![ids, issuer]| {
             LocalIdFields::<T> { ids, issuer }.record_used_id(id, over)
         });
-        self.id_deadlines(|mut firing| firing.fire(()));
+        self.id_deadlines(|firing| firing.defer());
         if changed {
             self.local_ids(|mut firing| firing.fire(()));
         }

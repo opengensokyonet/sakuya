@@ -5,7 +5,9 @@ use core::{marker::PhantomData, time::Duration};
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},
     id::Numbered,
-    need::{At, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View},
+    need::{
+        At, Defer, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View,
+    },
     nitori_hetero::{List, list_pat},
     react::{Reaction, ReactionPoint},
 };
@@ -123,71 +125,45 @@ where
 /// Reapply the actual peer limits to the live recovery timers.
 pub struct RefreshTimersFromPeer<T, P>(PhantomData<fn() -> (T, P)>);
 
-type PeerTimerPathsPosition<I> = <<<I as Pos>::Inner as Pos>::Tail as Pos>::Head;
-// The path, link and recovery scopes each unwrap one position.
-type PeerTimerRecoveryPosition<I> =
-    <<<PeerTimerPathsPosition<I> as Pos>::Inner as Pos>::Inner as Pos>::Inner;
+#[nitori_driver::export_needs(export)]
+impl<T, P> Reaction<PeerTransportParametersKnown> for RefreshTimersFromPeer<T, P>
+where
+    T: Choices,
+    P: LogicalPathKeys + PartStarts<T, P> + 'static,
+    RecoveryFactoryOf<T, P>:
+        LendCongestion<InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>>,
+{
+    type Needs = EachChild<
+        HandshakeConfirmation,
+        PacketNumbers,
+        EachChild<
+            PacketNumbers,
+            LinkPathRole<InstantOf<T>>,
+            EachChild<
+                LinkPathRole<InstantOf<T>>,
+                RecoveryLossDetection<T, P>,
+                List![
+                    Defer<LossTimeChanged>,
+                    Defer<ProbeTimeoutInputsChanged>,
+                    Defer<CongestionDeadlineChanged>,
+                ],
+            >,
+        >,
+    >;
 
-macro_rules! peer_timer_branches {
-    ($($method:ident => [$($needs:tt)+];)+) => {
-        type PeerTimerNeeds = SequentialNeeds<List![$($($needs)+),+]>;
-
-        struct PeerTimerNotifications<'a, I: Pos> {
-            steps: View<'a, PeerTimerNeeds, I>,
-        }
-
-        crate::__v1_receive_branches! {
-            @access [impl<I: Pos> PeerTimerNotifications<'_, I>] [<I as Pos>::Inner] [];
-            $($method => [$($needs)+];)+
-        }
-
-        #[nitori_driver::export_needs(export)]
-        impl<T, P> Reaction<PeerTransportParametersKnown> for RefreshTimersFromPeer<T, P>
-        where
-            T: Choices,
-            P: LogicalPathKeys + PartStarts<T, P> + 'static,
-            RecoveryFactoryOf<T, P>:
-                LendCongestion<
-                    InstantOf<T>, OthersOf<'static, T, P>, Part = CongestionPartOf<T, P>,
-                >,
-        {
-            type Needs = SequentialNeeds<List![
-                Ref<RecoveryPeerLimits>,
-                EachChild<HandshakeConfirmation, PacketNumbers,
-                    EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>,
-                        EachChild<LinkPathRole<InstantOf<T>>, RecoveryLossDetection<T, P>,
-                            SequentialNeeds<List![$($($needs)+),+]>,
-                        >,
-                    >,
-                >,
-            ]>;
-
-            fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
-                let (peer, steps) = steps.next(|peer| *peer);
-                steps.next(|mut paths| {
-                    paths.for_each_mut(|_, mut links| {
-                        links.for_each_mut(|_, mut recoveries| {
-                            recoveries.for_each_mut(|_, steps| {
-                                let mut notify =
-                                    PeerTimerNotifications::<PeerTimerRecoveryPosition<I>> { steps };
-                                notify.loss_time_changed(|mut firing| firing.fire(peer));
-                                notify.probe_timeout_inputs_changed(|mut firing| firing.fire(peer));
-                                notify.congestion_deadline_changed(|mut firing| {
-                                    firing.fire(peer.max_udp_payload);
-                                });
-                            });
-                        });
-                    });
-                });
-            }
-        }
-    };
-}
-
-peer_timer_branches! {
-    loss_time_changed => [Fire<LossTimeChanged>];
-    probe_timeout_inputs_changed => [Fire<ProbeTimeoutInputsChanged>];
-    congestion_deadline_changed => [Fire<CongestionDeadlineChanged>];
+    fn run<I: Pos>(mut paths: View<'_, Self::Needs, I>, _: ()) {
+        paths.for_each_mut(|_, mut links| {
+            links.for_each_mut(|_, mut recoveries| {
+                recoveries.for_each_mut(
+                    |_, list_pat![loss_time, probe_timeout, congestion_deadline]| {
+                        loss_time.defer();
+                        probe_timeout.defer();
+                        congestion_deadline.defer();
+                    },
+                );
+            });
+        });
+    }
 }
 
 /// A time threshold still due on a recovery layer.
@@ -495,8 +471,8 @@ timeout_branches! {
     probe_requested => [Fire<ProbeRequested<InstantOf<T>>>];
     recovery_rtt => [Mut<RecoveryRtt<RttOf<T, P>>>];
     packets_lost => [Fire<TimedPacketsLost<InstantOf<T>>>];
-    congestion_deadline_changed => [Fire<CongestionDeadlineChanged>];
-    congestion_changed => [Fire<CongestionChanged>];
+    congestion_deadline_changed => [Defer<CongestionDeadlineChanged>];
+    congestion_changed => [Defer<CongestionChanged>];
     pmtu_deadline_changed => [Fire<PmtuDeadlineChanged>];
     pmtu_concluded => [Fire<PmtuConcluded>];
 }
@@ -621,8 +597,8 @@ fn apply_declared_timeout<T, P, S, Ls, I>(
             })
         });
     }
-    loan.congestion_deadline_changed(|mut firing| firing.fire(peer.max_udp_payload));
-    loan.congestion_changed(|mut firing| firing.fire(()));
+    loan.congestion_deadline_changed(|firing| firing.defer());
+    loan.congestion_changed(|firing| firing.defer());
     if pmtu_changed {
         loan.pmtu_deadline_changed(|mut firing| firing.fire(()));
         loan.pmtu_concluded(|mut firing| firing.fire(()));

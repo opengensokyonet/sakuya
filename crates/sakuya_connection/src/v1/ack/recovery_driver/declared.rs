@@ -5,7 +5,8 @@ use core::marker::PhantomData;
 use nitori_driver::{
     capability::Capability,
     need::{
-        At, EachChild, EmptyPos, Fire, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View,
+        At, Defer, EachChild, EmptyPos, Fire, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds,
+        Under, View,
     },
 };
 use nitori_hetero::{List, list_pat};
@@ -34,7 +35,6 @@ use crate::{
             driver::{ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt},
             pacing_driver::CongestionDeadlineChanged,
             pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu},
-            timeout_driver::RecoveryPeerLimits,
         },
         spaces::driver::PacketNumbers,
     },
@@ -120,10 +120,12 @@ ack_recovery_branches! {
         Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>,
         Mut<ProbeTimeout<InstantOf<T>>>,
     ]];
-    loss_time_notice => [Fire<LossTimeChanged>];
-    probe_timeout_notice => [Fire<ProbeTimeoutInputsChanged>];
-    congestion_deadline_notice => [Fire<CongestionDeadlineChanged>];
-    congestion_notice => [Fire<CongestionChanged>];
+    recovery_notices => [List![
+        Defer<LossTimeChanged>,
+        Defer<ProbeTimeoutInputsChanged>,
+        Defer<CongestionDeadlineChanged>,
+        Defer<CongestionChanged>,
+    ]];
     pmtu_deadline_notice => [Fire<PmtuDeadlineChanged>];
     pmtu_conclusion_notice => [Fire<PmtuConcluded>];
     events => [Mut<ConnectionEventSink<EventsOf<T, P>>>];
@@ -217,20 +219,15 @@ where
         self.conclude_fields(conclude)
     }
 
-    fn loss_time_changed(&mut self, peer: RecoveryPeerLimits) {
-        self.loss_time_notice(|mut notice| notice.fire(peer));
-    }
-
-    fn probe_timeout_inputs_changed(&mut self, peer: RecoveryPeerLimits) {
-        self.probe_timeout_notice(|mut notice| notice.fire(peer));
-    }
-
-    fn congestion_deadline_changed(&mut self, limit: Option<usize>) {
-        self.congestion_deadline_notice(|mut notice| notice.fire(limit));
-    }
-
-    fn congestion_changed(&mut self) {
-        self.congestion_notice(|mut notice| notice.fire(()));
+    fn recovery_changed(&mut self) {
+        self.recovery_notices(
+            |list_pat![loss_time, probe_timeout, congestion_deadline, congestion]| {
+                loss_time.defer();
+                probe_timeout.defer();
+                congestion_deadline.defer();
+                congestion.defer();
+            },
+        );
     }
 
     fn pmtu_deadline_changed(&mut self) {

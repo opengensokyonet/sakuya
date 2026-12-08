@@ -138,7 +138,7 @@ with_send_path_pos! {
     }
 
     fn close_destination_changed(&mut self) {
-        self.destination_connection_ids_changed(|mut firing| firing.fire(()));
+        self.destination_connection_ids_changed(|firing| firing.defer());
     }
 
     fn close_packet_changed(&mut self) {

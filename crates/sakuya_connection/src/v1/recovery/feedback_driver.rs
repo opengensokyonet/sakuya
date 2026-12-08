@@ -137,6 +137,7 @@ impl Numbered for ProbePingsChanged {
 
 impl ReactionPoint for ProbePingsChanged {
     type Payload<'a> = ();
+    type Timing = nitori_driver::react::Deferred;
 }
 
 #[nitori_driver::export_needs(export)]

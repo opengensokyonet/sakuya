@@ -8,7 +8,7 @@ use nitori_driver::{
     driver::child_key_step,
     id::Numbered,
     need::{
-        At, Clock, Fire, Members, Mut, OwnAddress, Pos, Ref, SequentialNeeds, Under, View, WakerOf,
+        At, Clock, Defer, Members, Mut, OwnAddress, Pos, Ref, SequentialNeeds, Under, View, WakerOf,
     },
     react::{NodeStarted, Point, Reaction, ReactionPoint},
     structure::KeyAddress,
@@ -37,6 +37,7 @@ use super::{
     max_datagram_size_in_use,
     pmtu_driver::RecoveryPmtu,
     refill,
+    timeout_driver::RecoveryPeerLimits,
 };
 
 /// Tracks the armed deadline of a recovery's congestion controller and pacer.
@@ -71,9 +72,11 @@ impl Numbered for CongestionChanged {
 
 impl ReactionPoint for CongestionChanged {
     type Payload<'a> = ();
+    type Timing = nitori_driver::react::Deferred;
 }
 
-/// The congestion deadline may have changed. The payload is the peer's UDP payload limit, if known.
+/// The congestion deadline may have changed. Its reactions read the peer's
+/// UDP payload limit, if known, from the connection's `RecoveryPeerLimits`.
 pub struct CongestionDeadlineChanged;
 
 impl Numbered for CongestionDeadlineChanged {
@@ -81,7 +84,8 @@ impl Numbered for CongestionDeadlineChanged {
 }
 
 impl ReactionPoint for CongestionDeadlineChanged {
-    type Payload<'a> = Option<usize>;
+    type Payload<'a> = ();
+    type Timing = nitori_driver::react::Deferred;
 }
 
 type Factory<T, P> = ConnectionRecoveryFactory<RecoveryFactoryOf<T, P>>;
@@ -147,79 +151,82 @@ where
                 At<LinkClone<<T as ConnectionChoices>::Link>, Ref<LinkClone<<T as ConnectionChoices>::Link>>>,
                 Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
                 Clock<<T as ConnectionChoices>::Clock>,
+                Defer<CongestionChanged>,
             ],
-            Fire<CongestionChanged>,
         ],
     >;
 
     fn wake<I: Pos>(steps: View<'_, Self::Needs, I>) {
         use nitori_hetero::list_pat;
-        let (changed, steps) =
-            steps
-                .skip()
-                .next(|list_pat![factory, at, mut members, link, table, clock]| {
-                    let mut own = None;
-                    let mut peers = Vec::new();
-                    for (_, list_pat![address, part, rtt, pmtu, timer, waker]) in members.iter_mut()
-                    {
-                        if *address == at {
-                            own = Some((&mut **part, &**rtt, &**pmtu, &mut **timer, *waker));
-                        } else {
-                            let path = child_key_step::<
-                                kind::Connection<T, P>,
-                                kind::LogicalPath<T, P>,
-                                _,
-                            >(address.route())
-                            .expect("a recovery belongs to a logical path");
-                            let link =
-                                child_key_step::<kind::LogicalPath<T, P>, kind::LinkPath<T, P>, _>(
-                                    path.below,
-                                )
-                                .expect("a recovery belongs to a link path");
-                            peers.push(CongestionPeer {
-                                path: path.key.clone(),
-                                link: link.key.clone(),
-                                part,
-                                rtt,
-                            });
-                        }
-                    }
-                    let (current, rtt, pmtu, timer, waker) =
-                        own.expect("the live recovery is a member");
-                    let Some(armed) = timer.armed else {
-                        return false;
-                    };
-                    if table.get(&waker).is_some() {
-                        return false;
-                    }
-                    let now = clock.now().max(armed.at);
-                    let mut congestion = SelectedCongestion::<T, P> {
-                        factory,
-                        current,
-                        peers,
-                    };
-                    let changed = if congestion.next_deadline().is_some_and(|at| at <= now) {
-                        let size = max_datagram_size_in_use(
-                            pmtu.policy.conclusion(),
-                            armed.peer_max_udp_payload,
-                            link.0.max_datagram_size().ok(),
-                        );
-                        congestion
-                            .lend(|mut access| refill(&mut access, now, &rtt.0.estimate(), size))
+        steps.skip().next(
+            |list_pat![
+                factory,
+                at,
+                mut members,
+                link,
+                table,
+                clock,
+                congestion_changed
+            ]| {
+                let mut own = None;
+                let mut peers = Vec::new();
+                for (_, list_pat![address, part, rtt, pmtu, timer, waker]) in members.iter_mut() {
+                    if *address == at {
+                        own = Some((&mut **part, &**rtt, &**pmtu, &mut **timer, *waker));
                     } else {
-                        false
-                    };
-                    timer.set_deadline::<T>(
-                        table,
-                        waker,
-                        congestion.next_deadline(),
+                        let path =
+                            child_key_step::<kind::Connection<T, P>, kind::LogicalPath<T, P>, _>(
+                                address.route(),
+                            )
+                            .expect("a recovery belongs to a logical path");
+                        let link =
+                            child_key_step::<kind::LogicalPath<T, P>, kind::LinkPath<T, P>, _>(
+                                path.below,
+                            )
+                            .expect("a recovery belongs to a link path");
+                        peers.push(CongestionPeer {
+                            path: path.key.clone(),
+                            link: link.key.clone(),
+                            part,
+                            rtt,
+                        });
+                    }
+                }
+                let (current, rtt, pmtu, timer, waker) =
+                    own.expect("the live recovery is a member");
+                let Some(armed) = timer.armed else {
+                    return;
+                };
+                if table.get(&waker).is_some() {
+                    return;
+                }
+                let now = clock.now().max(armed.at);
+                let mut congestion = SelectedCongestion::<T, P> {
+                    factory,
+                    current,
+                    peers,
+                };
+                let changed = if congestion.next_deadline().is_some_and(|at| at <= now) {
+                    let size = max_datagram_size_in_use(
+                        pmtu.policy.conclusion(),
                         armed.peer_max_udp_payload,
+                        link.0.max_datagram_size().ok(),
                     );
-                    changed
-                });
-        if changed {
-            steps.next(|mut firing| firing.fire(()));
-        }
+                    congestion.lend(|mut access| refill(&mut access, now, &rtt.0.estimate(), size))
+                } else {
+                    false
+                };
+                timer.set_deadline::<T>(
+                    table,
+                    waker,
+                    congestion.next_deadline(),
+                    armed.peer_max_udp_payload,
+                );
+                if changed {
+                    congestion_changed.defer();
+                }
+            },
+        );
     }
 
     fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
@@ -271,24 +278,25 @@ impl<I: Copy + 'static> CongestionTimer<I> {
     }
 }
 
-/// Provides the peer's maximum UDP payload size when the pacing timer is refreshed.
+/// Chooses the peer's maximum UDP payload size when the pacing timer is refreshed.
 #[doc(hidden)]
-pub trait CongestionTimerPoint: Point {
-    /// Extracts the peer limit from the point's payload.
-    fn peer_limit(payload: Self::Payload<'_>) -> Option<usize>;
+pub trait CongestionTimerPoint: for<'a> Point<Payload<'a> = ()> {
+    /// Picks the peer limit the timer arms with from the connection's peer limits.
+    fn peer_limit(limits: &RecoveryPeerLimits) -> Option<usize>;
 }
 
 impl<T: Choices, P: LogicalPathKeys + 'static> CongestionTimerPoint
     for NodeStarted<kind::Recovery<T, P>>
 {
-    fn peer_limit((): ()) -> Option<usize> {
+    /// A recovery that starts arms its timer before it knows the peer's limit.
+    fn peer_limit(_: &RecoveryPeerLimits) -> Option<usize> {
         None
     }
 }
 
 impl CongestionTimerPoint for CongestionDeadlineChanged {
-    fn peer_limit(limit: Option<usize>) -> Option<usize> {
-        limit
+    fn peer_limit(limits: &RecoveryPeerLimits) -> Option<usize> {
+        limits.max_udp_payload
     }
 }
 
@@ -319,12 +327,13 @@ where
             Ref<RecoveryCongestion<CongestionPartOf<T, P>>>,
             Clock<nitori_driver::call::ClockOf<Q>>,
         ],
+        Ref<RecoveryPeerLimits>,
     ];
 
     fn run<I: Pos>(
-        ::nitori_driver::nitori_hetero::list_pat![timer, needs]: View<'_, Self::Needs, I>,
-        payload: E::Payload<'_>,
+        ::nitori_driver::nitori_hetero::list_pat![timer, needs, limits]: View<'_, Self::Needs, I>,
+        (): (),
     ) {
-        update::<T, P>(timer, needs, E::peer_limit(payload));
+        update::<T, P>(timer, needs, E::peer_limit(limits));
     }
 }

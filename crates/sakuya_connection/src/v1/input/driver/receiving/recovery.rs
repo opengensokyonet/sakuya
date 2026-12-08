@@ -9,8 +9,8 @@ use core::{
 use nitori_driver::{
     capability::Capability,
     need::{
-        Clock, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under, View,
-        WakerOf,
+        Clock, Defer, EachChild, Fire, Members, Mut, OwnKey, Pos, Ref, SequentialNeeds, Under,
+        View, WakerOf,
     },
     nitori_hetero::{List, list, list_pat},
 };
@@ -112,10 +112,7 @@ where
 {
     type Needs = SequentialNeeds<
         List![
-            List![
-                Ref<RecoveryPeerLimits>,
-                Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
-            ],
+            Under<HandshakeConfirmation, List![OwnKey<LinkIdOf<T>>, Ref<LinkClone<<T as ConnectionChoices>::Link>>]>,
             EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, SequentialNeeds<List![
                 OwnKey<LinkIdOf<T>>,
                 EachChild<LinkPathRole<InstantOf<T>>, RecoveryRtt<RttOf<T, P>>, SequentialNeeds<List![
@@ -124,9 +121,10 @@ where
                         Mut<RecoveryRtt<RttOf<T, P>>>, Mut<RecoveryCongestion<CongestionPartOf<T, P>>>,
                         Mut<RecoveryPmtu<PmtuOf<T, P>, InstantOf<T>>>, Mut<LinkPathCongestionState<InstantOf<T>>>,
                         Mut<RecoveryLossDetection<T, P>>, Mut<ProbeTimeout<InstantOf<T>>>, Mut<LinkPathEcnState<InstantOf<T>>>,
+                        Defer<LossTimeChanged>, Defer<ProbeTimeoutInputsChanged>,
+                        Defer<CongestionDeadlineChanged>, Defer<CongestionChanged>,
                     ],
-                    Fire<LossTimeChanged>, Fire<ProbeTimeoutInputsChanged>, Fire<PmtuDeadlineChanged>,
-                    Fire<CongestionDeadlineChanged>, Fire<PmtuConcluded>, Fire<CongestionChanged>,
+                    Fire<PmtuDeadlineChanged>, Fire<PmtuConcluded>,
                 ]>>,
             ]>>,
         ],
@@ -136,11 +134,10 @@ where
 
     fn assemble<'a, I: Pos>(steps: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
         move |over, delay| {
-            let ((peer, link), steps) = steps.next(|list_pat![peer, entries]| {
-                let link = entries
+            let (link, steps) = steps.next(|entries| {
+                entries
                     .iter()
-                    .find_map(|(_, list_pat![key, entry])| (key == over).then(|| entry.0.clone()));
-                (*peer, link)
+                    .find_map(|(_, list_pat![key, entry])| (key == over).then(|| entry.0.clone()))
             });
             let Some(link) = link else { return };
             steps.next(|mut links| {
@@ -153,7 +150,18 @@ where
                         recoveries.for_each_mut(|_, steps| {
                             let (_, steps) = steps.next(
                                 |list_pat![
-                                    factory, rtt, congestion, pmtu, flight, detections, pto, ecn
+                                    factory,
+                                    rtt,
+                                    congestion,
+                                    pmtu,
+                                    flight,
+                                    detections,
+                                    pto,
+                                    ecn,
+                                    loss_time,
+                                    probe_timeout_inputs,
+                                    congestion_deadline,
+                                    congestion_changed
                                 ]| {
                                     crate::v1::recovery::retry_driver::reset_recovery_state::<T, P>(
                                         list![
@@ -163,12 +171,12 @@ where
                                         &link,
                                         delay,
                                     );
+                                    loss_time.defer();
+                                    probe_timeout_inputs.defer();
+                                    congestion_deadline.defer();
+                                    congestion_changed.defer();
                                 },
                             );
-                            let (_, steps) = steps.next(|mut fire| fire.fire(peer));
-                            let (_, steps) = steps.next(|mut fire| fire.fire(peer));
-                            let (_, steps) = steps.next(|mut fire| fire.fire(()));
-                            let (_, steps) = steps.next(|mut fire| fire.fire(peer.max_udp_payload));
                             let (_, steps) = steps.next(|mut fire| fire.fire(()));
                             steps.next(|mut fire| fire.fire(()));
                         })

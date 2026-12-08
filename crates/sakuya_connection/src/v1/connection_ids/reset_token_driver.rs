@@ -6,7 +6,7 @@ use std::sync::Arc;
 use nitori_driver::{
     component::{ArgsOf, Build, Component, EndCause, PartList},
     id::Numbered,
-    need::{At, Fire, Mut, OwnKey, Pos, Ref, SequentialNeeds, View},
+    need::{At, Defer, Mut, OwnKey, Pos, Ref, View},
     react::{NodeStarted, Reaction},
 };
 use nitori_hetero::{List, list::List0, list_pat};
@@ -156,25 +156,25 @@ where
     DriverPart<Part, T, P, Layout>:
         nitori_driver::component::Part<L, Args = DriverConnectionArgs<T, P>>,
 {
-    type Needs = SequentialNeeds<
-        List![
-            List![Mut<ConnectionIdsOf<T>>, OwnKey<LinkIdOf<T>>],
-            At<PacketNumbers, Fire<ConnectionIdDeadlinesChanged>>,
-            At<PacketNumbers, Fire<DestinationConnectionIdsChanged>>,
-        ],
-    >;
+    type Needs = List![
+        Mut<ConnectionIdsOf<T>>,
+        OwnKey<LinkIdOf<T>>,
+        At<PacketNumbers, Defer<ConnectionIdDeadlinesChanged>>,
+        At<PacketNumbers, Defer<DestinationConnectionIdsChanged>>,
+    ];
 
-    fn end<I: Pos>(steps: View<'_, Self::Needs, I>, _: EndCause<'_, ()>) {
-        let (changed, steps) = steps.next(|list_pat![ids, link]| {
-            DestinationConnectionIdStrategy::<
-                LinkIdOf<T>,
-                InstantOf<T>,
-                ResetTokenRegistrarOf<T>,
-            >::on_link_path_ended(&mut ids.destination, &link)
-        });
-        let (_, steps) = steps.next(|mut firing| firing.fire(()));
+    fn end<I: Pos>(
+        list_pat![ids, link, deadlines, destinations]: View<'_, Self::Needs, I>,
+        _: EndCause<'_, ()>,
+    ) {
+        let changed = DestinationConnectionIdStrategy::<
+            LinkIdOf<T>,
+            InstantOf<T>,
+            ResetTokenRegistrarOf<T>,
+        >::on_link_path_ended(&mut ids.destination, &link);
+        deadlines.defer();
         if changed {
-            steps.next(|mut firing| firing.fire(()));
+            destinations.defer();
         }
     }
 }
@@ -189,31 +189,30 @@ where
     T: Choices,
     P: LogicalPathKeys + 'static,
 {
-    type Needs = SequentialNeeds<
-        List![
-            List![
-                Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>,
-                Mut<ConnectionIdsOf<T>>,
-                OwnKey<LinkIdOf<T>>,
-            ],
-            At<PacketNumbers, Fire<ConnectionIdDeadlinesChanged>>,
-            At<PacketNumbers, Fire<DestinationConnectionIdsChanged>>,
-        ],
-    >;
+    type Needs = List![
+        Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>,
+        Mut<ConnectionIdsOf<T>>,
+        OwnKey<LinkIdOf<T>>,
+        At<PacketNumbers, Defer<ConnectionIdDeadlinesChanged>>,
+        At<PacketNumbers, Defer<DestinationConnectionIdsChanged>>,
+    ];
 
-    fn run<I: Pos>(steps: View<'_, Self::Needs, I>, _: ()) {
-        let (changed, steps) = steps.next(|list_pat![registrar, ids, link]| {
-            DestinationConnectionIdStrategy::<
-                LinkIdOf<T>,
-                InstantOf<T>,
-                ResetTokenRegistrarOf<T>,
-            >::on_link_path_added(
-                &mut ids.destination, &link, registrar.peer_switched_local_id,
-            )
-        });
-        let (_, steps) = steps.next(|mut firing| firing.fire(()));
+    fn run<I: Pos>(
+        list_pat![registrar, ids, link, deadlines, destinations]: View<'_, Self::Needs, I>,
+        _: (),
+    ) {
+        let changed = DestinationConnectionIdStrategy::<
+            LinkIdOf<T>,
+            InstantOf<T>,
+            ResetTokenRegistrarOf<T>,
+        >::on_link_path_added(
+            &mut ids.destination,
+            &link,
+            registrar.peer_switched_local_id,
+        );
+        deadlines.defer();
         if changed {
-            steps.next(|mut firing| firing.fire(()));
+            destinations.defer();
         }
     }
 }

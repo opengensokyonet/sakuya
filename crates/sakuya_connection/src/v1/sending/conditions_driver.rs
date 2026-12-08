@@ -338,7 +338,9 @@ macro_rules! __v1_evaluate_datagram {
         // A successful measurement just resolved the recovery in this batch.
         if let Some(m) = &measured {
             if m.congestion_changed {
-                phases.notify_congestion_update(path.peer);
+                // The measuring is part of the filling that plans next with
+                // what it measured, so only the congestion timer is told.
+                phases.notify_datagram_congestion_deadline();
             }
             if m.pmtu_changed {
                 phases.notify_pmtu_update();

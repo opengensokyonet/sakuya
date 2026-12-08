@@ -6,7 +6,8 @@ use nitori_driver::{
     call::Composition,
     capability::{Capability, Contribute, DispatchRun},
     need::{
-        At, Cap, ComponentWaker, Fire, Members, Mut, Pos, SequentialNeeds, Under, View, WakerOf,
+        At, Cap, ComponentWaker, Defer, Fire, Members, Mut, Pos, SequentialNeeds, Under, View,
+        WakerOf,
     },
     nitori_hetero::{List, list_pat},
 };
@@ -254,7 +255,7 @@ surviving_feedback_branches! {
         Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
         WakerOf<PathAckObligationsOf<T>>,
     ]];
-    ack_pending_changed => [Fire<AckPendingChanged>];
+    ack_pending_changed => [Defer<AckPendingChanged>];
     send_intents_changed => [At<HandshakeConfirmation, Fire<SendIntentsChanged>>];
 }
 
@@ -302,7 +303,7 @@ where
                     restore_ack_fields::<T>(obligations, timers, waker, space, before)
                 });
                 if changed {
-                    self.ack_pending_changed(|mut firing| firing.fire(()));
+                    self.ack_pending_changed(|firing| firing.defer());
                 }
             }
             FeedbackAction::SendIntentsChanged => {

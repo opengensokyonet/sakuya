@@ -4,7 +4,7 @@ use bytes::Bytes;
 use core::marker::PhantomData;
 use nitori_driver::{
     capability::{Capability, Contribute, DispatchRun},
-    need::{At, Cap, Fire, Members, Mut, Pos, Ref, SequentialNeeds, Under, View},
+    need::{At, Cap, Defer, Fire, Members, Mut, Pos, Ref, SequentialNeeds, Under, View},
     nitori_hetero::{List, list_pat},
 };
 use nitori_hetero::sum::Alternative;
@@ -149,8 +149,8 @@ receive_frame_branches! {
         Mut<ConnectionIdsOf<T>>,
         Mut<LocalConnectionIdIssuer<<T as StateMakerChoices>::ConnectionIdIssuer>>,
     ]];
-    cid_deadlines_changed => [Fire<ConnectionIdDeadlinesChanged>];
-    destination_ids_changed => [Fire<DestinationConnectionIdsChanged>];
+    cid_deadlines_changed => [Defer<ConnectionIdDeadlinesChanged>];
+    destination_ids_changed => [Defer<DestinationConnectionIdsChanged>];
     local_ids_changed => [Fire<LocalConnectionIdsChanged>];
     validation => [Cap<ReceiveValidationFrame<T, P>>];
     stream_publisher => [List![
@@ -265,9 +265,9 @@ where
 
     fn new_id(&mut self, issued: NewConnectionId) -> Result<(), NewConnectionIdViolationError> {
         let changed = self.connection_ids(|list_pat![ids, _]| receive_new_id::<T>(ids, issued))?;
-        self.cid_deadlines_changed(|mut deadlines| deadlines.fire(()));
+        self.cid_deadlines_changed(|deadlines| deadlines.defer());
         if changed {
-            self.destination_ids_changed(|mut destination| destination.fire(()));
+            self.destination_ids_changed(|destination| destination.defer());
         }
         Ok(())
     }
@@ -289,7 +289,7 @@ where
         let changed = self.connection_ids(|list_pat![ids, issuer]| {
             LocalIdFields::<T> { ids, issuer }.receive_retire_id::<P>(sequence, packet, pto)
         })?;
-        self.cid_deadlines_changed(|mut deadlines| deadlines.fire(()));
+        self.cid_deadlines_changed(|deadlines| deadlines.defer());
         if changed {
             self.local_ids_changed(|mut local| local.fire(()));
         }

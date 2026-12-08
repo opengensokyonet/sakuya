@@ -6,7 +6,7 @@ use nitori_driver::{
     capability::Capability,
     id::Numbered,
     need::{
-        At, Cap, Clock, EachChild, EmptyPos, Fire, Members, Mut, OwnKey, Pos, Ref, Requests,
+        At, Cap, Clock, Defer, EachChild, EmptyPos, Fire, Members, Mut, OwnKey, Pos, Ref, Requests,
         SequentialNeeds, Under, View, WakerOf,
     },
     nitori_hetero::{List, list_pat},
@@ -214,7 +214,7 @@ crate::v1::input::driver::__v1_branch_tree! {
         ]>];
         retire_early => [Cap<ReceiveEarlyRetirement<T, P, Early>>];
         learn_peer => [List![Mut<PeerHandshakeConnectionId>, Mut<ConnectionIdsOf<T>>]];
-        destinations_changed => [Fire<DestinationConnectionIdsChanged>];
+        destinations_changed => [Defer<DestinationConnectionIdsChanged>];
         address_arrival => [EachChild<PacketNumbers, LinkPathRole<InstantOf<T>>, Mut<LinkPathMigrationOf<T>>>];
         current_address => [Mut<ConnectionMigrationOf<T>>];
         old_address => [List![
@@ -230,8 +230,8 @@ crate::v1::input::driver::__v1_branch_tree! {
         generation_changed => [At<HandshakeConfirmation, Fire<OneRttGenerationChanged>>];
         generation_events => [List![Mut<AeadUsage>, Mut<ConnectionEventSink<EventsOf<T, P>>>]];
         frames => [Cap<Frames>];
-        ack_changed => [Fire<AckPendingChanged>];
-        idle_changed => [At<HandshakeConfirmation, Fire<IdleDeadlineChanged>>];
+        ack_changed => [Defer<AckPendingChanged>];
+        idle_changed => [At<HandshakeConfirmation, Defer<IdleDeadlineChanged>>];
         discard_initial => [List![
             Mut<InitialKeys<<T as StateMakerChoices>::Crypto>>,
             Mut<CryptoSender<CryptoSendBufferOf<T>>>,
@@ -380,7 +380,7 @@ where
 
     fn retry_destination_ids_changed(&mut self) {
         // The receive call holds its live path for the entire Retry batch.
-        self.destinations_changed(|mut firing| firing.fire(()));
+        self.destinations_changed(|firing| firing.defer());
     }
 
     fn retry_received(&mut self) {
