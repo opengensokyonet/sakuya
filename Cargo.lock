@@ -433,6 +433,7 @@ dependencies = [
 [[package]]
 name = "nitori_call"
 version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=d33b72af6adc3d0e55616aa09ef3b7d5d35aac71#d33b72af6adc3d0e55616aa09ef3b7d5d35aac71"
 dependencies = [
  "bytes",
  "futures-core",
@@ -444,6 +445,7 @@ dependencies = [
 [[package]]
 name = "nitori_call_macros"
 version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=d33b72af6adc3d0e55616aa09ef3b7d5d35aac71#d33b72af6adc3d0e55616aa09ef3b7d5d35aac71"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -453,10 +455,12 @@ dependencies = [
 [[package]]
 name = "nitori_clock"
 version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=d33b72af6adc3d0e55616aa09ef3b7d5d35aac71#d33b72af6adc3d0e55616aa09ef3b7d5d35aac71"
 
 [[package]]
 name = "nitori_clock_tokio"
 version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=d33b72af6adc3d0e55616aa09ef3b7d5d35aac71#d33b72af6adc3d0e55616aa09ef3b7d5d35aac71"
 dependencies = [
  "nitori_clock",
  "tokio",
@@ -465,6 +469,7 @@ dependencies = [
 [[package]]
 name = "nitori_codec"
 version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=d33b72af6adc3d0e55616aa09ef3b7d5d35aac71#d33b72af6adc3d0e55616aa09ef3b7d5d35aac71"
 dependencies = [
  "bytes",
  "nitori_call",
@@ -477,6 +482,7 @@ dependencies = [
 [[package]]
 name = "nitori_crypto"
 version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=d33b72af6adc3d0e55616aa09ef3b7d5d35aac71#d33b72af6adc3d0e55616aa09ef3b7d5d35aac71"
 dependencies = [
  "smallvec",
  "snafu",
@@ -486,6 +492,7 @@ dependencies = [
 [[package]]
 name = "nitori_crypto_aws_lc"
 version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=d33b72af6adc3d0e55616aa09ef3b7d5d35aac71#d33b72af6adc3d0e55616aa09ef3b7d5d35aac71"
 dependencies = [
  "aws-lc-rs",
  "nitori_crypto",
@@ -496,6 +503,7 @@ dependencies = [
 [[package]]
 name = "nitori_driver"
 version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=d33b72af6adc3d0e55616aa09ef3b7d5d35aac71#d33b72af6adc3d0e55616aa09ef3b7d5d35aac71"
 dependencies = [
  "nitori_call",
  "nitori_clock",
@@ -507,6 +515,7 @@ dependencies = [
 [[package]]
 name = "nitori_driver_macros"
 version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=d33b72af6adc3d0e55616aa09ef3b7d5d35aac71#d33b72af6adc3d0e55616aa09ef3b7d5d35aac71"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -516,6 +525,7 @@ dependencies = [
 [[package]]
 name = "nitori_driver_timer"
 version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=d33b72af6adc3d0e55616aa09ef3b7d5d35aac71#d33b72af6adc3d0e55616aa09ef3b7d5d35aac71"
 dependencies = [
  "nitori_call",
  "nitori_clock",
@@ -525,14 +535,17 @@ dependencies = [
 [[package]]
 name = "nitori_hetero"
 version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=d33b72af6adc3d0e55616aa09ef3b7d5d35aac71#d33b72af6adc3d0e55616aa09ef3b7d5d35aac71"
 
 [[package]]
 name = "nitori_id"
 version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=d33b72af6adc3d0e55616aa09ef3b7d5d35aac71#d33b72af6adc3d0e55616aa09ef3b7d5d35aac71"
 
 [[package]]
 name = "nitori_io"
 version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=d33b72af6adc3d0e55616aa09ef3b7d5d35aac71#d33b72af6adc3d0e55616aa09ef3b7d5d35aac71"
 dependencies = [
  "bytes",
  "nitori_call",
@@ -543,6 +556,7 @@ dependencies = [
 [[package]]
 name = "nitori_sync"
 version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=d33b72af6adc3d0e55616aa09ef3b7d5d35aac71#d33b72af6adc3d0e55616aa09ef3b7d5d35aac71"
 
 [[package]]
 name = "nix"
@@ -1388,6 +1402,7 @@ checksum = "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
 [[package]]
 name = "snafu"
 version = "0.9.2"
+source = "git+https://github.com/opengensokyonet/snafu?rev=03cb8d2e52a3b0b33a39cc3d4ce8a7075fa4ab58#03cb8d2e52a3b0b33a39cc3d4ce8a7075fa4ab58"
 dependencies = [
  "snafu-derive",
 ]
@@ -1395,6 +1410,7 @@ dependencies = [
 [[package]]
 name = "snafu-derive"
 version = "0.9.2"
+source = "git+https://github.com/opengensokyonet/snafu?rev=03cb8d2e52a3b0b33a39cc3d4ce8a7075fa4ab58#03cb8d2e52a3b0b33a39cc3d4ce8a7075fa4ab58"
 dependencies = [
  "heck",
  "proc-macro2",
