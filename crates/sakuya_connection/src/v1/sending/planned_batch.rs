@@ -2,8 +2,8 @@
 
 use super::{
     DatagramBatchOf, EMPTY_DATAGRAMS_PER_POLL,
-    conditions_driver::DatagramConditions,
-    fill_datagram_driver::{DatagramRoom, FilledDatagram},
+    conditions_driver::{DatagramConditions, EvaluateDatagramNeeds, MeasuredDatagram},
+    fill_datagram_driver::{DatagramRoom, ReportRemainder},
 };
 use crate::{
     clock::InstantOf,
@@ -31,6 +31,13 @@ pub use crate::v1::send_planning::link_path_driver::SendIntentsUnfulfilled;
 pub trait FillBatchNeeds<T: Choices, P: LogicalPathKeys + FeedbackSummariesOf, S> {
     fn now(&mut self) -> InstantOf<T>;
     fn conditions(&mut self, now: InstantOf<T>) -> Option<DatagramConditions<T::Link>>;
+    /// Report the PMTU change of a measurement made under a fill loan, then
+    /// finish the conditions from it.
+    fn conditions_after(
+        &mut self,
+        path: EvaluateDatagramNeeds<T::Link>,
+        measured: MeasuredDatagram,
+    ) -> DatagramConditions<T::Link>;
     fn role(&mut self) -> LinkPathRole<InstantOf<T>>;
     fn viable_path(&mut self) -> bool;
     fn overheads(&mut self, max_len: usize) -> (Option<usize>, PacketOverheads);
@@ -39,11 +46,37 @@ pub trait FillBatchNeeds<T: Choices, P: LogicalPathKeys + FeedbackSummariesOf, S
         batch: &mut DatagramBatchOf<T, P, S>,
         room: DatagramRoom<'_, T::Link>,
         cx: &mut Context<'_>,
-    ) -> Poll<PlannedDatagram<Option<FilledDatagram<T>>>>;
-    fn report(&mut self, filled: FilledDatagram<T>) -> bool;
+        fill: InPlace<'_, T>,
+    ) -> Poll<PlannedDatagram<Option<ReportRemainder<T>>>>;
+    /// Run what a datagram's report left after its fill loan; whether it
+    /// blocks the batch.
+    fn report(&mut self, remainder: ReportRemainder<T>) -> bool;
+    /// Tell the congestion timer its deadline moved.
+    fn congestion_deadline_changed(&mut self);
     fn take_published_change(&mut self) -> bool;
     fn send_intents_changed(&mut self);
     fn filling_ended(&mut self, blocked: bool, waits: bool, cx: &mut Context<'_>) -> bool;
+}
+
+/// What one fill loan carries across datagrams: it fills and reports the
+/// datagrams of the batch while each report finishes under the loan.
+#[doc(hidden)]
+pub struct InPlace<'a, T: Choices> {
+    /// The batch length before the last datagram filled under the loan.
+    pub previous: &'a mut usize,
+    /// The conditions measured for the next datagram when the loan ended.
+    pub carry: &'a mut Option<Carried<T::Link>>,
+    /// Whether a datagram under the loan moved the congestion deadline.
+    pub congestion_deadline: &'a mut bool,
+}
+
+/// The next datagram's conditions, measured under a fill loan.
+#[doc(hidden)]
+pub enum Carried<L> {
+    /// Measured with a PMTU change still to report.
+    Measured(EvaluateDatagramNeeds<L>, MeasuredDatagram),
+    /// Finished, but below the minimum datagram size.
+    Conditions(DatagramConditions<L>),
 }
 
 /// Run the declared phases in one poll, releasing the plan before reporting
@@ -61,11 +94,20 @@ where
     let mut empty = 0;
     let mut blocked = false;
     let mut waits = false;
+    let mut carry = None;
+    let mut congestion_deadline = false;
     while !batch.is_full() {
-        let previous = batch.len();
-        let Some(conditions) = needs.conditions(at) else {
-            waits = true;
-            break;
+        let mut previous = batch.len();
+        let conditions = match carry.take() {
+            None => {
+                let Some(conditions) = needs.conditions(at) else {
+                    waits = true;
+                    break;
+                };
+                conditions
+            }
+            Some(Carried::Measured(path, measured)) => needs.conditions_after(path, measured),
+            Some(Carried::Conditions(conditions)) => conditions,
         };
         if !conditions.limits.supports_minimum()
             && needs.role() == LinkPathRole::Active
@@ -85,14 +127,24 @@ where
             overheads,
             shortest,
         };
-        match needs.plan_and_fill(batch, room, cx) {
+        let fill = InPlace {
+            previous: &mut previous,
+            carry: &mut carry,
+            congestion_deadline: &mut congestion_deadline,
+        };
+        let planned = needs.plan_and_fill(batch, room, cx, fill);
+        if core::mem::take(&mut congestion_deadline) {
+            needs.congestion_deadline_changed();
+        }
+        match planned {
             Poll::Pending => {
                 waits = true;
                 break;
             }
             Poll::Ready(PlannedDatagram::ResendClose) => break,
             Poll::Ready(PlannedDatagram::Fill(filled)) => {
-                blocked = filled.is_none_or(|filled| needs.report(filled));
+                blocked =
+                    filled.is_none_or(|remainder| !remainder.is_empty() && needs.report(remainder));
                 if blocked {
                     break;
                 }

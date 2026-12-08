@@ -3,7 +3,7 @@
 use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{
     id::Numbered,
-    need::{EmptyPos, View},
+    need::{Deferring, EmptyPos, View},
 };
 use nitori_hetero::sum::Sum;
 use sakuya_link::Link;
@@ -35,7 +35,11 @@ use crate::{
         Choices, EventsOf, Side,
         amplification::{AddressValidation, AntiAmplification},
         common_choices::CommonSide,
-        connection_ids::{ConnectionIdsOf, LinkPathResetTokenRegistrar, ResetTokenRegistrarOf},
+        component_events::{AckPendingChanged, DestinationConnectionIdsChanged},
+        connection_ids::{
+            ConnectionIdsOf, LinkPathResetTokenRegistrar, ResetTokenRegistrarOf,
+            timer::ConnectionIdDeadlinesChanged,
+        },
         crypto::send::CryptoSender,
         datagram_batch::{DatagramWriter, UnchargedCongestion},
         events::{ConnectionEventSink, PacketEvents},
@@ -334,24 +338,24 @@ where
     })
 }
 
-pub struct ReportFilledDatagram<T: Choices> {
-    pub at: InstantOf<T>,
-    pub peer: RecoveryPeerLimits,
-    pub size: Option<usize>,
-    pub unvalidated: bool,
-    pub charged: bool,
-    pub discard_initial: bool,
-    pub blocked: bool,
-    pub ack_eliciting: [bool; 3],
-    pub writes: WrittenFrames,
-    pub identity: DatagramIdentity<T>,
+struct ReportFilledDatagram<T: Choices> {
+    at: InstantOf<T>,
+    peer: RecoveryPeerLimits,
+    size: Option<usize>,
+    unvalidated: bool,
+    charged: bool,
+    discard_initial: bool,
+    blocked: bool,
+    ack_eliciting: [bool; 3],
+    writes: WrittenFrames,
+    identity: DatagramIdentity<T>,
 }
-pub struct DatagramIdentity<T: Choices> {
+struct DatagramIdentity<T: Choices> {
     datagram: DatagramStart<T>,
     over: LinkIdOf<T>,
 }
 impl<T: Choices> DatagramIdentity<T> {
-    pub fn used(
+    fn used(
         self,
         ids: &mut ConnectionIdsOf<T>,
         registrar: &mut LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
@@ -365,7 +369,7 @@ impl<T: Choices> DatagramIdentity<T> {
         )
     }
 }
-pub fn probe_pings_changed(ack_eliciting: [bool; 3], pings: &mut PendingProbePings) -> bool {
+fn probe_pings_changed(ack_eliciting: [bool; 3], pings: &mut PendingProbePings) -> bool {
     pings
         .sealed(
             PacketNumberSpaceKind::ALL
@@ -375,32 +379,32 @@ pub fn probe_pings_changed(ack_eliciting: [bool; 3], pings: &mut PendingProbePin
         )
         .is_some()
 }
-pub struct WrittenFrames(FrameWriteEvents);
+struct WrittenFrames(FrameWriteEvents);
 impl WrittenFrames {
-    pub fn retire_connection_id(&self) -> bool {
+    fn retire_connection_id(&self) -> bool {
         self.0.contains(FrameWriteEvent::RetireConnectionId)
     }
-    pub fn ack(&self) -> bool {
+    fn ack(&self) -> bool {
         self.0.contains(FrameWriteEvent::Ack)
     }
-    pub fn handshake_done(&self) -> bool {
+    fn handshake_done(&self) -> bool {
         self.0.contains(FrameWriteEvent::HandshakeDone)
     }
-    pub fn new_connection_id(&self) -> bool {
+    fn new_connection_id(&self) -> bool {
         self.0.contains(FrameWriteEvent::NewConnectionId)
     }
-    pub fn path_response(&self) -> bool {
+    fn path_response(&self) -> bool {
         self.0.contains(FrameWriteEvent::PathResponse)
     }
-    pub fn path_challenge(&self) -> bool {
+    fn path_challenge(&self) -> bool {
         self.0.contains(FrameWriteEvent::PathChallenge)
     }
-    pub fn new_token(&self) -> bool {
+    fn new_token(&self) -> bool {
         self.0.contains(FrameWriteEvent::NewToken)
     }
 }
 
-pub fn report_filled_datagram<T: Choices>(filled: FilledDatagram<T>) -> ReportFilledDatagram<T> {
+fn report_filled_datagram<T: Choices>(filled: FilledDatagram<T>) -> ReportFilledDatagram<T> {
     let FilledDatagram {
         datagram,
         at,
@@ -424,11 +428,148 @@ pub fn report_filled_datagram<T: Choices>(filled: FilledDatagram<T>) -> ReportFi
     }
 }
 
+/// The columns a datagram's report changes under the fill loan.
+pub struct ReportColumns<'a, T: Choices> {
+    /// The connection IDs the datagram's destination ID was drawn from.
+    pub ids: &'a mut ConnectionIdsOf<T>,
+    /// The link path's reset-token registrar.
+    pub registrar: &'a mut LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
+    /// The probe PINGs the datagram answered.
+    pub probe_pings: &'a mut PendingProbePings,
+    /// The path validation that counts the datagram.
+    pub validation: &'a mut PathValidationOf<T>,
+}
+
+/// The notices a datagram's report gives under the fill loan.
+pub struct ReportNotices<'t> {
+    /// Connection ID deadlines moved.
+    pub connection_id_deadlines: Deferring<'t, ConnectionIdDeadlinesChanged>,
+    /// The destination connection IDs changed.
+    pub destination_connection_ids: Deferring<'t, DestinationConnectionIdsChanged>,
+    /// An ACK was written.
+    pub ack_pending: Deferring<'t, AckPendingChanged>,
+    /// Set when the datagram charged the congestion controller. Its deferred
+    /// point sits at the recovery node, which a link path may not have yet,
+    /// so the caller records `CongestionDeadlineChanged` once the loan ends.
+    pub congestion_deadline: &'t mut bool,
+}
+
+/// The effects of a datagram's report that need a loan other than the fill
+/// loan. Whether a report can finish under the fill loan is exactly whether
+/// this is the default value: [`ReportRemainder::is_empty`].
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct OutsideEffects {
+    /// The datagram was sent on an unvalidated link: its credit changed.
+    pub credit_changed: bool,
+    /// A path challenge is waiting for the validation timing.
+    pub validation_timing: bool,
+    /// A HANDSHAKE_DONE frame was written.
+    pub handshake_done: bool,
+    /// A NEW_CONNECTION_ID frame was written.
+    pub new_connection_id: bool,
+    /// A PATH_RESPONSE frame was written.
+    pub path_response: bool,
+    /// A PATH_CHALLENGE frame was written.
+    pub path_challenge: bool,
+    /// A NEW_TOKEN frame was written.
+    pub new_token: bool,
+    /// The datagram discards the Initial keys.
+    pub discard_initial: bool,
+    /// The datagram blocks the batch.
+    pub blocked: bool,
+}
+
+/// What a datagram's report leaves for after the fill loan.
+pub struct ReportRemainder<T: Choices> {
+    /// When the datagram was filled.
+    pub at: InstantOf<T>,
+    /// The peer's maximum ACK delay.
+    pub max_ack_delay: Option<core::time::Duration>,
+    /// The effects that remain.
+    pub effects: OutsideEffects,
+}
+
+impl<T: Choices> ReportRemainder<T> {
+    /// Whether the report finished under the fill loan. The report macro
+    /// consumes every field of [`OutsideEffects`], so the same value decides
+    /// both this and what the report does after the loan.
+    pub fn is_empty(&self) -> bool {
+        self.effects == OutsideEffects::default()
+    }
+}
+
+/// Report a filled datagram as far as the fill loan allows: the columns it
+/// changes and the notices it gives. The rest, which needs other
+/// loans, is left for [`__v1_report_datagram_remainder`].
+pub fn report_in_place<T: Choices>(
+    filled: FilledDatagram<T>,
+    columns: ReportColumns<'_, T>,
+    notices: ReportNotices<'_>,
+) -> ReportRemainder<T> {
+    let ReportFilledDatagram {
+        at,
+        peer,
+        size,
+        unvalidated,
+        charged,
+        discard_initial,
+        blocked,
+        ack_eliciting,
+        writes,
+        identity,
+    } = report_filled_datagram(filled);
+    let ReportColumns {
+        ids,
+        registrar,
+        probe_pings,
+        validation,
+    } = columns;
+    let mut effects = OutsideEffects::default();
+    if let Some(len) = size {
+        let changed = identity.used(ids, registrar, len);
+        notices.connection_id_deadlines.defer();
+        if changed || writes.retire_connection_id() {
+            notices.destination_connection_ids.defer();
+        }
+        effects.credit_changed = unvalidated;
+        // The pings the datagram answered change the planner's next plan
+        // only; the filling asks it again before it waits, so there is no
+        // `ProbePingsChanged` to defer for its own sender.
+        probe_pings_changed(ack_eliciting, probe_pings);
+        // Without a challenge waiting for its timing, the validation timer
+        // is already armed for the current resend and abandon times.
+        effects.validation_timing = note_validation::<T>(validation, len);
+    } else if writes.retire_connection_id() {
+        notices.destination_connection_ids.defer();
+    }
+    if writes.ack() {
+        notices.ack_pending.defer();
+    }
+    effects.handshake_done = writes.handshake_done();
+    effects.new_connection_id = writes.new_connection_id();
+    effects.path_response = writes.path_response();
+    effects.path_challenge = writes.path_challenge();
+    effects.new_token = writes.new_token();
+    if charged {
+        // Only the congestion timer needs telling: the filling reads the
+        // congestion controller again before it waits, so there is no
+        // `CongestionChanged` to defer for its own sender.
+        *notices.congestion_deadline = true;
+    }
+    effects.discard_initial = discard_initial;
+    effects.blocked = blocked;
+    ReportRemainder {
+        at,
+        max_ack_delay: peer.max_ack_delay,
+        effects,
+    }
+}
+
 /// Returns whether a challenge is waiting for its timing. Without one, the
 /// datagram leaves the validation timer as it is: sealing moves neither the
 /// resend nor the abandon time, and every other change of them rearms the
 /// timer where it happens.
-pub fn note_validation<T: Choices>(v: &mut PathValidationOf<T>, len: usize) -> bool {
+fn note_validation<T: Choices>(v: &mut PathValidationOf<T>, len: usize) -> bool {
     v.datagram_sealed(len);
     v.untimed_attempt().is_some()
 }
@@ -497,73 +638,58 @@ where
     }
 }
 
-/// Release the writing plan before running any of the reactions below.
+/// Run the effects of a datagram's report that [`report_in_place`] left, once
+/// the fill loan is released. Evaluates to whether the datagram blocks the batch.
 #[doc(hidden)]
 #[macro_export]
-macro_rules! __v1_report_filled_datagram {
-    ($phases:expr,$filled:expr,$choices:ty,$parts:ty) => {{
-        use $crate::v1::sending::fill_datagram_driver::{
-            note_validation, probe_pings_changed, report_filled_datagram,
-        };
+macro_rules! __v1_report_datagram_remainder {
+    ($phases:expr,$remainder:expr,$choices:ty,$parts:ty) => {{
+        use $crate::v1::sending::fill_datagram_driver::{OutsideEffects, ReportRemainder};
         let phases = &mut *$phases;
-        // The send path and its ancestors remain live through the datagram report.
-        let report = report_filled_datagram($filled);
-        if let Some(len) = report.size {
-            let changed = phases.datagram_identity(
-                |$crate::composition::__private::nitori_driver::nitori_hetero::list_pat![
-                    ids, registrar
-                ]| { report.identity.used(ids, registrar, len) },
-            );
-            phases.connection_id_deadlines_changed();
-            if changed || report.writes.retire_connection_id() {
-                phases.destination_connection_ids_changed(|r| r.defer());
-            }
-            if report.unvalidated {
-                phases.notify_datagram_credit();
-            }
-            // The pings the datagram answered change the planner's next plan
-            // only; the filling asks it again before it waits, so there is no
-            // `ProbePingsChanged` to defer for its own sender.
-            phases.probe_pings(|pings| probe_pings_changed(report.ack_eliciting, pings));
-            // Without a challenge waiting for its timing, the validation timer
-            // is already armed for the current resend and abandon times.
-            if phases.validation(|v| note_validation::<$choices>(v, len)) {
-                phases.validation_timing_changed(|mut r| r.fire(report.peer.max_ack_delay));
-            }
-        } else if report.writes.retire_connection_id() {
-            phases.destination_connection_ids_changed(|r| r.defer());
+        let ReportRemainder {
+            at,
+            max_ack_delay,
+            effects,
+        } = $remainder;
+        let OutsideEffects {
+            credit_changed,
+            validation_timing,
+            handshake_done,
+            new_connection_id,
+            path_response,
+            path_challenge,
+            new_token,
+            discard_initial,
+            blocked,
+        } = effects;
+        if credit_changed {
+            phases.notify_datagram_credit();
         }
-        if report.writes.ack() {
-            phases.ack_pending_changed(|r| r.defer());
+        if validation_timing {
+            phases.validation_timing_changed(|mut r| r.fire(max_ack_delay));
         }
-        if report.writes.handshake_done() {
+        if handshake_done {
             phases.handshake_done_pending_changed(|mut r| r.fire(()));
         }
-        if report.writes.new_connection_id() {
+        if new_connection_id {
             phases.local_connection_ids_changed(|mut r| r.fire(()));
         }
-        if report.writes.path_response() {
+        if path_response {
             phases.path_response_pending_changed(|mut r| r.fire(()));
         }
-        if report.writes.path_challenge() {
+        if path_challenge {
             phases.path_challenge_pending_changed(|mut r| r.fire(()));
         }
-        if report.writes.new_token() {
+        if new_token {
             phases.new_token_pending_changed(|mut r| r.fire(()));
         }
-        if report.charged {
-            // Only the congestion timer needs telling: the filling reads the
-            // congestion controller again before it waits, so there is no
-            // `CongestionChanged` to defer for its own sender.
-            phases.notify_datagram_congestion_deadline();
-        }
-        if report.discard_initial
+        if discard_initial
             && let Some(changed) = phases.initial_discard(
                 |$crate::composition::__private::nitori_driver::nitori_hetero::list_pat![
                     keys, crypto, events
                 ]| {
                     $crate::v1::keys::discard_initial_fields::<$choices, $parts>(
-                        keys, crypto, events, report.at,
+                        keys, crypto, events, at,
                     )
                 },
             )
@@ -574,6 +700,6 @@ macro_rules! __v1_report_filled_datagram {
             }
             phases.send_keys_changed(|mut r| r.fire(()));
         }
-        report.blocked
+        blocked
     }};
 }

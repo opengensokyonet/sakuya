@@ -62,20 +62,20 @@ use crate::{
             accepted_driver::AcceptDatagrams,
             close_copies_driver::{FillCloseCopies, poll_close_copies},
             conditions_driver::{
-                DatagramConditions, EvaluateDatagramNeeds, SendRecoveryFields, has_viable_path,
-                with_send_recovery,
+                DatagramConditions, EvaluateDatagramNeeds, MeasuredDatagram, SendRecoveryFields,
+                evaluate_datagram, has_viable_path, with_send_recovery,
             },
             fill_datagram_driver::{
-                DatagramMarking, DatagramRoom, FillDatagramNeeds, FilledDatagram, fill_datagram,
-                prepare_datagram, repeat_crypto,
+                DatagramMarking, DatagramRoom, FillDatagramNeeds, ReportColumns, ReportNotices,
+                ReportRemainder, fill_datagram, prepare_datagram, repeat_crypto, report_in_place,
             },
             give_up_driver::{GiveUpDatagrams, PendingDatagram, give_up_datagrams},
             handover_driver::WakePendingHandover,
             key_update_driver::{prepare_sending_key, report_send_key_update},
             packet_plans::WriteDatagram,
             planned_batch::{
-                FillBatchNeeds, PlannedDatagramFields, filling_ended, poll_planned_batch,
-                threshold_granularity,
+                Carried, FillBatchNeeds, InPlace, PlannedDatagramFields, filling_ended,
+                poll_planned_batch, threshold_granularity,
             },
             send_path::{SendPathPhases, SendPathState},
         },
@@ -227,6 +227,11 @@ with_send_path_pos! {
             mut entries,
             peer,
             thresholds,
+            _,
+            _,
+            _,
+            _,
+            _,
         ]| {
             let path = child_key_step::<kind::Connection<T, P>, kind::LogicalPath<T, P>, _>(at.route())
                 .expect("the send path has a logical parent")
@@ -238,7 +243,7 @@ with_send_path_pos! {
             with_send_recovery::<T, P, _>(factory, members, |recovery| {
                 let entry = entries
                     .get_mut(&over)
-                    .map(|list_pat![facts, credit]| (*facts, &mut **credit));
+                    .map(|list_pat![_, facts, credit]| (*facts, &mut **credit));
                 let fields = PlannedDatagramFields::<T, P, _> {
                     planner,
                     core,
@@ -310,10 +315,6 @@ with_send_path_pos! {
         ceiling: Option<usize>,
     ) {
         crate::__v1_accept_datagrams!(self, batch, receipt, now, ceiling, T, P, S, Ls)
-    }
-
-    fn connection_id_deadlines_changed(&mut self) {
-        self.cid_deadline_notice(|firing| firing.defer());
     }
 
     fn notify_congestion_update(&mut self) {
@@ -667,58 +668,165 @@ with_send_path_pos! {
         self.read_overheads(|fields| path_packet_overheads::<T, P, EmptyPos>(fields, max_len))
     }
 
+    fn conditions_after(
+        &mut self,
+        path: EvaluateDatagramNeeds<Transport<T>>,
+        measured: MeasuredDatagram,
+    ) -> DatagramConditions<Transport<T>> {
+        if measured.pmtu_changed {
+            self.notify_pmtu_update();
+        }
+        self.pending_pmtu(|pending| evaluate_datagram(path, Some(measured), pending))
+    }
+
+    /// Plan and fill datagrams under one fill loan, reporting each as far as
+    /// the loan allows, for as long as nothing needs another loan.
     fn plan_and_fill(
         &mut self,
         batch: &mut DatagramBatchOf<T, P, S>,
         room: DatagramRoom<'_, Transport<T>>,
         cx: &mut Context<'_>,
-    ) -> Poll<PlannedDatagram<Option<FilledDatagram<T>>>> {
-        self.plan_and_fill_fields(|fields| {
-            let writer = fields.writer;
-            let planned = {
-                let list_pat![journals, acks, _, _, _] = &writer.ack;
-                let contents: GatherV1Content<'_, T> = list![
-                    &**acks,
-                    &**journals,
-                    &*writer.crypto,
-                    &*writer.own,
-                    &*writer.tokens,
-                    &*writer.ids,
-                    &*writer.probe_pings,
-                    &*writer.response,
-                    &*writer.pmtu_probe,
-                    &*writer.validation,
-                    fields.close
-                ];
-                poll_datagram_plan::<T, P, Q>(
-                    fields.planner,
-                    fields.core,
-                    writer.publisher,
-                    Q::into_content_loan(contents),
-                    room.limits,
-                    room.overheads,
-                    cx,
-                )
+        fill: InPlace<'_, T>,
+    ) -> Poll<PlannedDatagram<Option<ReportRemainder<T>>>> {
+        let InPlace {
+            previous,
+            carry,
+            congestion_deadline,
+        } = fill;
+        self.fill_fields(|list_pat![
+            at,
+            over,
+            planner,
+            core,
+            list_pat![
+                mut streams,
+                publisher,
+                list_pat![journals, obligations, generation, list_pat![timers, waker], clock],
+                crypto,
+                role,
+                response,
+                probe_pings,
+                pmtu_probe,
+                protection,
+                validation,
+                ids,
+                own,
+                tokens,
+            ],
+            extension,
+            close,
+            numbers,
+            initial,
+            handshake,
+            zero_rtt,
+            one_rtt,
+            sent,
+            usage,
+            factory,
+            members,
+            events,
+            mut entries,
+            peer,
+            thresholds,
+            registrar,
+            confirmed,
+            connection_id_deadlines,
+            destination_connection_ids,
+            ack_pending,
+        ]| {
+            let path = child_key_step::<kind::Connection<T, P>, kind::LogicalPath<T, P>, _>(at.route())
+                .expect("the send path has a logical parent")
+                .key;
+            let hold_ecn = members.iter().any(|(list_pat![key, link], list_pat![_, _, _, _, ecn])| {
+                key == path && link != &over && ecn.marked_outstanding() > 0
+            });
+            let mut extension = Extra::extract_extra(extension);
+            let granularity = threshold_granularity(thresholds);
+            let peer = *peer;
+            let confirmed = *confirmed;
+            let now = room.at;
+            let mut conditions = DatagramConditions {
+                link: room.link.clone(),
+                limits: room.limits,
             };
-            match planned {
-                Poll::Pending => Poll::Pending,
-                Poll::Ready(PlannedDatagram::ResendClose) => {
-                    Poll::Ready(PlannedDatagram::ResendClose)
-                }
-                Poll::Ready(PlannedDatagram::Fill(mut plan)) => {
-                    let filled = (|| {
+            let mut overheads = room.overheads;
+            let mut shortest = room.shortest;
+            with_send_recovery::<T, P, _>(factory, members, |mut recovery| loop {
+                let room = DatagramRoom {
+                    link: &conditions.link,
+                    at: now,
+                    limits: conditions.limits,
+                    overheads,
+                    shortest,
+                };
+                let writer = V1FrameWriterLoan::<T, P, _> {
+                    streams: streams.as_deref_mut(),
+                    publisher: &mut *publisher,
+                    ack: list![
+                        &mut *journals,
+                        &mut *obligations,
+                        &mut *generation,
+                        list![&mut *timers, waker],
+                        clock,
+                    ],
+                    crypto: &mut *crypto,
+                    role,
+                    response: &mut *response,
+                    probe_pings: &mut *probe_pings,
+                    pmtu_probe: &mut *pmtu_probe,
+                    protection,
+                    validation: &mut *validation,
+                    ids: &mut *ids,
+                    own: &mut *own,
+                    tokens: &mut *tokens,
+                    extension: Extra::reborrow_loan(&mut extension),
+                };
+                let planned = {
+                    let list_pat![journals, acks, _, _, _] = &writer.ack;
+                    let contents: GatherV1Content<'_, T> = list![
+                        &**acks,
+                        &**journals,
+                        &*writer.crypto,
+                        &*writer.own,
+                        &*writer.tokens,
+                        &*writer.ids,
+                        &*writer.probe_pings,
+                        &*writer.response,
+                        &*writer.pmtu_probe,
+                        &*writer.validation,
+                        close
+                    ];
+                    poll_datagram_plan::<T, P, Q>(
+                        &mut *planner,
+                        &mut *core,
+                        &mut *writer.publisher,
+                        Q::into_content_loan(contents),
+                        room.limits,
+                        room.overheads,
+                        cx,
+                    )
+                };
+                let filled = match planned {
+                    Poll::Pending => return Poll::Pending,
+                    Poll::Ready(PlannedDatagram::ResendClose) => {
+                        return Poll::Ready(PlannedDatagram::ResendClose);
+                    }
+                    Poll::Ready(PlannedDatagram::Fill(mut plan)) => (|| {
                         let prepared = prepare_datagram::<T, _>(
                             writer.ids,
                             writer.own,
                             writer.pmtu_probe,
-                            fields.over,
+                            over.clone(),
                             *writer.role,
                             plan.leading_content()?,
                             &room,
                         )?;
                         let repeating = repeat_crypto::<T>(writer.probe_pings, writer.crypto);
                         let mut sources = Q::into_write_loan(writer);
-                        let filled = fields.entry.and_then(|(facts, amplification)| {
+                        let entry = entries
+                            .get_mut(&over)
+                            .map(|list_pat![_, facts, credit]| (*facts, &mut **credit));
+                        let filled = entry.and_then(|(facts, amplification)| {
                             fill_datagram::<
                                 T,
                                 P,
@@ -728,11 +836,21 @@ with_send_path_pos! {
                                 (<P as PartPosition<Part>>::Index, In<0>),
                             >(
                                 FillDatagramNeeds {
-                                    state: fields.packet,
-                                    events: fields.events,
+                                    state: list![
+                                        path.clone(),
+                                        over.clone(),
+                                        &*numbers,
+                                        &*initial,
+                                        &*handshake,
+                                        &*zero_rtt,
+                                        &*one_rtt,
+                                        &mut *sent,
+                                        &mut *usage
+                                    ],
+                                    events: &mut *events,
                                     amplification,
                                     facts,
-                                    recovery: fields.recovery,
+                                    recovery: recovery.as_mut().map(SendRecoveryFields::reborrow),
                                 },
                                 &mut sources,
                                 batch,
@@ -740,9 +858,9 @@ with_send_path_pos! {
                                 room,
                                 prepared,
                                 DatagramMarking {
-                                    peer: fields.peer,
-                                    granularity: fields.granularity,
-                                    hold_ecn: fields.hold_ecn,
+                                    peer,
+                                    granularity,
+                                    hold_ecn,
                                 },
                             )
                         });
@@ -750,16 +868,82 @@ with_send_path_pos! {
                             Q::clear_writer_repeats(&mut sources);
                         }
                         filled
-                    })();
-                    Poll::Ready(PlannedDatagram::Fill(filled))
+                    })(),
+                };
+                let Some(filled) = filled else {
+                    return Poll::Ready(PlannedDatagram::Fill(None));
+                };
+                let remainder = report_in_place(
+                    filled,
+                    ReportColumns {
+                        ids: &mut *ids,
+                        registrar: &mut *registrar,
+                        probe_pings: &mut *probe_pings,
+                        validation: &mut *validation,
+                    },
+                    ReportNotices {
+                        connection_id_deadlines,
+                        destination_connection_ids,
+                        ack_pending,
+                        congestion_deadline: &mut *congestion_deadline,
+                    },
+                );
+                // Past this point the loan ends with the datagram, and the
+                // outer loop goes on from the same state.
+                let stop = !remainder.is_empty() || batch.len() == *previous || batch.is_full();
+                let done = move || Poll::Ready(PlannedDatagram::Fill(Some(remainder)));
+                if stop {
+                    return done();
                 }
-            }
+                // The conditions of `__v1_evaluate_datagram!` for the next datagram.
+                let Some(list_pat![link, facts, credit]) = entries.get(&over) else {
+                    return done();
+                };
+                let needs = EvaluateDatagramNeeds::new(&link.0, facts, credit, peer, role.kind(), confirmed);
+                let Some(current) = recovery.as_mut() else {
+                    return done();
+                };
+                let measured = current.reborrow().measure(&needs, now);
+                if measured.congestion_changed {
+                    *congestion_deadline = true;
+                }
+                if measured.pmtu_changed {
+                    *carry = Some(Carried::Measured(needs, measured));
+                    return done();
+                }
+                let next = evaluate_datagram(needs, Some(measured), &mut *pmtu_probe);
+                if !next.limits.supports_minimum() {
+                    *carry = Some(Carried::Conditions(next));
+                    return done();
+                }
+                (shortest, overheads) = path_packet_overheads::<T, P, EmptyPos>(
+                    list![
+                        &*ids,
+                        &*numbers,
+                        &*sent,
+                        &*initial,
+                        &*handshake,
+                        &*zero_rtt,
+                        &*one_rtt,
+                        &*own,
+                        over.clone()
+                    ],
+                    next.limits
+                        .capacity_for(sakuya_wire_v1::frame::write::FlightClass::AckOnly),
+                );
+                conditions = next;
+                *previous = batch.len();
+            })
         })
     }
 
     #[inline(always)]
-    fn report(&mut self, filled: FilledDatagram<T>) -> bool {
-        crate::__v1_report_filled_datagram!(self, filled, T, P)
+    fn report(&mut self, remainder: ReportRemainder<T>) -> bool {
+        crate::__v1_report_datagram_remainder!(self, remainder, T, P)
+    }
+
+    fn congestion_deadline_changed(&mut self) {
+        self.notify_datagram_congestion_deadline();
     }
 
     fn take_published_change(&mut self) -> bool {

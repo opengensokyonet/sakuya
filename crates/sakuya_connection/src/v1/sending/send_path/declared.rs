@@ -418,14 +418,16 @@ crate::v1::input::driver::__v1_branch_tree! {
                 Mut<LinkPathCongestionState<InstantOf<T>>>, Mut<LinkPathEcnState<InstantOf<T>>>,
             ]>,
             Mut<ConnectionEventSink<EventsOf<T, P>>>,
-            Under<HandshakeConfirmation, List![Ref<LinkFacts>, Mut<AntiAmplification>]>,
+            Under<HandshakeConfirmation, List![
+                Ref<LinkClone<<T as ConnectionChoices>::Link>>, Ref<LinkFacts>, Mut<AntiAmplification>,
+            ]>,
             Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,
+            // What reporting a datagram and measuring the next one under the loan need.
+            Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>, Ref<HandshakeConfirmation>,
+            At<PacketNumbers, Defer<ConnectionIdDeadlinesChanged>>,
+            At<PacketNumbers, Defer<DestinationConnectionIdsChanged>>,
+            At<PacketNumbers, Defer<AckPendingChanged>>,
         ]];
-        datagram_identity => [List![
-            Mut<ConnectionIdsOf<T>>, Mut<LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>>,
-        ]];
-        probe_pings => [Mut<PendingProbePings>];
-        validation => [Mut<PathValidationOf<T>>];
         initial_discard => [List![
             Mut<InitialKeys<<T as StateMakerChoices>::Crypto>>, Mut<CryptoSender<CryptoSendBufferOf<T>>>,
             Mut<ConnectionEventSink<EventsOf<T, P>>>,
@@ -456,8 +458,6 @@ crate::v1::input::driver::__v1_branch_tree! {
         amplification_notice => [At<LinkClone<<T as ConnectionChoices>::Link>, Fire<AmplificationCreditChanged>>];
         destination_connection_ids_changed => [At<PacketNumbers, Defer<DestinationConnectionIdsChanged>>];
         local_connection_ids_changed => [At<PacketNumbers, Fire<LocalConnectionIdsChanged>>];
-        cid_deadline_notice => [At<PacketNumbers, Defer<ConnectionIdDeadlinesChanged>>];
-        ack_pending_changed => [At<PacketNumbers, Defer<AckPendingChanged>>];
         handshake_done_pending_changed => [At<HandshakeConfirmation, Fire<HandshakeDonePendingChanged>>];
         new_token_pending_changed => [At<HandshakeConfirmation, Fire<NewTokenPendingChanged>>];
         notify_send_intents => [At<HandshakeConfirmation, Fire<SendIntentsChanged>>];
@@ -502,10 +502,10 @@ pub(super) type FillAddressPos<I> = Head<FillPos<I>>;
 pub(super) type FillStreamsPos<I> = Head<Head<Tail<Tail3<FillPos<I>>>>>;
 pub(super) type FillMembersPos<I> = Head<Tail5<Tail5<Tail5<FillPos<I>>>>>;
 pub(super) type FillEntriesPos<I> = Head<Tail2<Tail5<Tail5<Tail5<FillPos<I>>>>>>;
-pub(super) type RecoveryMembersPos<I> = Head<Tail<B2<B1<B1<Inner<I>>>>>>;
-pub(super) type AcceptRecoveryPos<I> = Head<Tail3<B3<B1<B1<Inner<I>>>>>>;
-pub(super) type UnsentRttPos<I> = Head<Tail3<B0<B2<B1<Inner<I>>>>>>;
-pub(super) type HasRecoveryPos<I> = B0<B2<B2<Inner<I>>>>;
+pub(super) type RecoveryMembersPos<I> = Head<Tail<B3<B0<B1<Inner<I>>>>>>;
+pub(super) type AcceptRecoveryPos<I> = Head<Tail3<B0<B1<B1<Inner<I>>>>>>;
+pub(super) type UnsentRttPos<I> = Head<Tail3<B1<B1<B1<Inner<I>>>>>>;
+pub(super) type HasRecoveryPos<I> = B3<B0<B2<Inner<I>>>>;
 
 macro_rules! with_send_path_pos {
     (
@@ -564,19 +564,19 @@ macro_rules! with_send_path_pos {
             >,
             $crate::v1::sending::send_path::declared::FillEntriesPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Keyed<$crate::clock::LinkIdOf<$t>>>,
-            // 22. recovery_fields: recovery members
+            // 19. recovery_fields: recovery members
             $crate::v1::sending::send_path::declared::RecoveryMembersPos<$i>: ::nitori_driver::need::Pos<
                 Shape = ::nitori_driver::need::Keyed<
                     ::nitori_hetero::List![$crate::share::PathKey<$p>, $crate::clock::LinkIdOf<$t>],
                 >,
             >,
-            // 23. accept_columns: link recovery
+            // 20. accept_columns: link recovery
             $crate::v1::sending::send_path::declared::AcceptRecoveryPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
-            // 24. unsent_fields: link rtt
+            // 21. unsent_fields: link rtt
             $crate::v1::sending::send_path::declared::UnsentRttPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
-            // 40. has_recovery
+            // 35. has_recovery
             $crate::v1::sending::send_path::declared::HasRecoveryPos<$i>:
                 ::nitori_driver::need::Pos<Shape = ::nitori_driver::need::Optional>,
         $body

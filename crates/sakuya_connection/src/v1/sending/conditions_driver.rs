@@ -231,6 +231,32 @@ where
             )
         })
     }
+    /// Lend the same recovery again, for the next datagram of a fill loan.
+    pub fn reborrow(&mut self) -> SendRecoveryFields<'_, T, P> {
+        SendRecoveryFields {
+            congestion: SelectedCongestion {
+                factory: &mut *self.congestion.factory,
+                current: &mut *self.congestion.current,
+                peers: self
+                    .congestion
+                    .peers
+                    .iter()
+                    .map(|peer| CongestionPeer {
+                        path: peer.path.clone(),
+                        link: peer.link.clone(),
+                        part: peer.part,
+                        rtt: peer.rtt,
+                    })
+                    .collect(),
+            },
+            state: SendRecoveryState {
+                rtt: self.state.rtt,
+                pmtu: &mut *self.state.pmtu,
+                flight: &mut *self.state.flight,
+                ecn: &mut *self.state.ecn,
+            },
+        }
+    }
     pub fn remove_retired<S>(
         mut self,
         removed: Vec<sakuya_recovery_v1::congestion::RemovedPacket<S>>,
