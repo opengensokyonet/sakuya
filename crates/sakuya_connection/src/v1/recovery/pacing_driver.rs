@@ -288,7 +288,9 @@ pub trait CongestionTimerPoint: for<'a> Point<Payload<'a> = ()> {
 impl<T: Choices, P: LogicalPathKeys + 'static> CongestionTimerPoint
     for NodeStarted<kind::Recovery<T, P>>
 {
-    /// A recovery that starts arms its timer before it knows the peer's limit.
+    /// A recovery that starts arms its timer without a peer limit. A link path
+    /// built after the handshake may start with the peer's limit already
+    /// known; this keeps the behavior from before the limit was an input.
     fn peer_limit(_: &RecoveryPeerLimits) -> Option<usize> {
         None
     }

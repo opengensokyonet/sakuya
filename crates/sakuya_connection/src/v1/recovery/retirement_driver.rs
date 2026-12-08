@@ -4,10 +4,7 @@ use core::marker::PhantomData;
 
 use nitori_driver::{
     id::Numbered,
-    need::{
-        At, Clock, Defer, LentClock, Members, Mut, OwnKey, Pos, Ref, Sequential, SequentialNeeds,
-        Under, View,
-    },
+    need::{At, Clock, Defer, LentClock, Members, Mut, OwnKey, Pos, Ref, Under, View},
     react::{Reaction, ReactionPoint},
 };
 use sakuya_link::Link;
@@ -98,26 +95,9 @@ enum Removal {
 
 // Expand the shared fields directly into the impls and the helper's view type.
 // `export_needs` reads the literal needs list before Rust resolves type aliases.
-type RejectEarlyNotificationsPosition<I> = <<I as Pos>::Inner as Pos>::Tail;
-
 macro_rules! recovery_removal {
-    ([$($fields:tt)+]; $($method:ident => [$($needs:tt)+];)+) => {
+    ([$($fields:tt)+]) => {
         type RemoveFields<T, P, Lk> = nitori_driver::nitori_hetero::List![$($fields)+];
-
-        struct RejectEarlyNotifications<'a, I: Pos> {
-            steps: Sequential<
-                'a,
-                nitori_driver::nitori_hetero::List![$($($needs)+),+],
-                RejectEarlyNotificationsPosition<I>,
-                I::Branches,
-            >,
-        }
-
-        crate::__v1_receive_branches! {
-            @access [impl<I: Pos> RejectEarlyNotifications<'_, I>]
-                [RejectEarlyNotificationsPosition<I>] [];
-            $($method => [$($needs)+];)+
-        }
 
         #[nitori_driver::export_needs(export)]
         impl<T, P, S, Ls, Lk> Reaction<RetireRecoverySpace>
@@ -136,33 +116,34 @@ macro_rules! recovery_removal {
                     LossState = Ls,
                 >,
         {
-            type Needs = SequentialNeeds<
-                nitori_driver::nitori_hetero::List![
-                    nitori_driver::nitori_hetero::List![$($fields)+],
-                    Defer<LossTimeChanged>,
-                    Defer<CongestionDeadlineChanged>,
-                    Defer<CongestionChanged>,
-                ],
-            >;
+            type Needs = nitori_driver::nitori_hetero::List![
+                nitori_driver::nitori_hetero::List![$($fields)+],
+                Defer<LossTimeChanged>,
+                Defer<CongestionDeadlineChanged>,
+                Defer<CongestionChanged>,
+            ];
 
             fn run<I: Pos>(
-                steps: View<'_, Self::Needs, I>,
+                nitori_driver::nitori_hetero::list_pat![
+                    fields,
+                    loss_time,
+                    congestion_deadline,
+                    congestion
+                ]: View<'_, Self::Needs, I>,
                 (space, peer): (RetiringSpace, RecoveryPeerLimits),
             ) {
-                let (changed, steps) = steps.next(|fields| {
-                    remove_from_recovery::<T, P, S, Ls, Lk, <I::Inner as Pos>::Head>(
-                        fields,
-                        Removal::Retired(space),
-                        peer,
-                    )
-                });
+                let changed = remove_from_recovery::<T, P, S, Ls, Lk, I::Head>(
+                    fields,
+                    Removal::Retired(space),
+                    peer,
+                );
                 let Some(changed) = changed else {
                     return;
                 };
-                let ((), steps) = steps.next(|firing| firing.defer());
+                loss_time.defer();
                 if changed {
-                    let ((), steps) = steps.next(|firing| firing.defer());
-                    steps.next(|firing| firing.defer());
+                    congestion_deadline.defer();
+                    congestion.defer();
                 }
             }
         }
@@ -184,30 +165,37 @@ macro_rules! recovery_removal {
                     LossState = Ls,
                 >,
         {
-            type Needs = SequentialNeeds<
-                nitori_driver::nitori_hetero::List![
-                    nitori_driver::nitori_hetero::List![$($fields)+],
-                    $($($needs)+,)+
-                ],
-            >;
+            type Needs = nitori_driver::nitori_hetero::List![
+                nitori_driver::nitori_hetero::List![$($fields)+],
+                Defer<LossTimeChanged>,
+                Defer<CongestionDeadlineChanged>,
+                Defer<CongestionChanged>,
+                Defer<ProbeTimeoutInputsChanged>,
+            ];
 
-            fn run<I: Pos>(steps: View<'_, Self::Needs, I>, peer: RecoveryPeerLimits) {
-                let (changed, steps) = steps.next(|fields| {
-                    remove_from_recovery::<T, P, S, Ls, Lk, <I::Inner as Pos>::Head>(
-                        fields,
-                        Removal::RejectedEarlyData,
-                        peer,
-                    )
-                });
-                let mut notify = RejectEarlyNotifications::<I> { steps };
+            fn run<I: Pos>(
+                nitori_driver::nitori_hetero::list_pat![
+                    fields,
+                    loss_time,
+                    congestion_deadline,
+                    congestion,
+                    probe_timeout_inputs
+                ]: View<'_, Self::Needs, I>,
+                peer: RecoveryPeerLimits,
+            ) {
+                let changed = remove_from_recovery::<T, P, S, Ls, Lk, I::Head>(
+                    fields,
+                    Removal::RejectedEarlyData,
+                    peer,
+                );
                 if let Some(changed) = changed {
-                    notify.loss_time_changed(|firing| firing.defer());
+                    loss_time.defer();
                     if changed {
-                        notify.congestion_deadline_changed(|firing| firing.defer());
-                        notify.congestion_changed(|firing| firing.defer());
+                        congestion_deadline.defer();
+                        congestion.defer();
                     }
                 }
-                notify.probe_timeout_inputs_changed(|firing| firing.defer());
+                probe_timeout_inputs.defer();
             }
         }
     };
@@ -230,12 +218,7 @@ recovery_removal! { [
     ]>,
     At<LinkClone<Lk>, Ref<LinkClone<Lk>>>,
     Clock<<T as ConnectionChoices>::Clock>,
-];
-    loss_time_changed => [Defer<LossTimeChanged>];
-    congestion_deadline_changed => [Defer<CongestionDeadlineChanged>];
-    congestion_changed => [Defer<CongestionChanged>];
-    probe_timeout_inputs_changed => [Defer<ProbeTimeoutInputsChanged>];
-}
+] }
 
 fn remove_from_recovery<T, P, S, Ls, Lk, I>(
     fields: View<'_, RemoveFields<T, P, Lk>, I>,

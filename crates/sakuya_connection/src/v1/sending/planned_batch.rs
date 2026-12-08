@@ -74,13 +74,21 @@ pub struct InPlace<'a, T: Choices> {
 #[doc(hidden)]
 pub enum Carried<L> {
     /// Measured with a PMTU change still to report.
-    Measured(EvaluateDatagramNeeds<L>, MeasuredDatagram),
+    Measured {
+        /// The facts the datagram was measured with.
+        path: EvaluateDatagramNeeds<L>,
+        /// What was measured.
+        measured: MeasuredDatagram,
+    },
     /// Finished, but below the minimum datagram size.
     Conditions(DatagramConditions<L>),
 }
 
-/// Run the declared phases in one poll, releasing the plan before reporting
-/// the effects of writing frames or borrowing the planner again.
+/// Run the declared phases in one poll: plan, fill and report the datagrams
+/// of the batch under one fill loan, which ends when the conditions for the
+/// next datagram need the outside (a PMTU change to report, or room below the
+/// minimum datagram size) or when a report has effects that need the outside,
+/// which are then done after the loan before the next datagram is measured.
 pub fn poll_planned_batch<T, P, S>(
     needs: &mut impl FillBatchNeeds<T, P, S>,
     batch: &mut DatagramBatchOf<T, P, S>,
@@ -106,7 +114,7 @@ where
                 };
                 conditions
             }
-            Some(Carried::Measured(path, measured)) => needs.conditions_after(path, measured),
+            Some(Carried::Measured { path, measured }) => needs.conditions_after(path, measured),
             Some(Carried::Conditions(conditions)) => conditions,
         };
         if !conditions.limits.supports_minimum()

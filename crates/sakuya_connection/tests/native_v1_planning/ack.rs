@@ -159,3 +159,32 @@ fn an_acknowledgment_written_on_a_link_path_does_not_wake_the_planner_that_wrote
     assert_eq!(strategy::take_plans_asked(0), 3);
     assert_eq!(strategy::take_plans_asked(1), 1);
 }
+
+#[test]
+fn an_acknowledgment_written_on_a_link_path_wakes_the_planner_of_the_other_link_path_that_waits() {
+    let mut server = Server::new(
+        AddressValidation::Validated,
+        MIN_DATAGRAM_SIZE,
+        Some(initial(0, PING)),
+    );
+    server.add_candidate(link());
+    strategy::plan_nothing();
+    assert!(server.poll(ms(1)).is_pending());
+    assert!(common::take_sent().is_empty());
+
+    // Both planners wait, holding their wakers: the first has the due ACK
+    // to plan but plans nothing yet, and the second plans nothing at all.
+    strategy::plan_normally();
+    strategy::plan_nothing_for(1);
+    strategy::take_plans_asked(0);
+    strategy::take_plans_asked(1);
+
+    // Only the first link path's own link reports a change, which wakes the
+    // first planner alone. It writes the ACK, and the notice of that write
+    // wakes the second planner, which nothing else wakes.
+    common::report_link_ceiling_changed(&server.link);
+    assert!(server.poll(ms(2)).is_pending());
+    assert_eq!(common::take_sent().len(), 1);
+    assert_eq!(strategy::take_plans_asked(1), 1);
+    assert_eq!(strategy::take_plans_asked(0), 3);
+}

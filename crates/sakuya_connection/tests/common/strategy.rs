@@ -28,6 +28,14 @@ thread_local! {
     static STALE_INITIAL: Cell<Option<usize>> = const { Cell::new(None) };
     static STALE_INITIAL_KEPT: Cell<Option<usize>> = const { Cell::new(None) };
     static PLAN_NOTHING: Cell<bool> = const { Cell::new(false) };
+    static PLAN_NOTHING_FOR: Cell<Option<usize>> = const { Cell::new(None) };
+    static WHEN_ASKED: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+}
+
+/// Run `action` once, when a planner is next asked for a plan, before it
+/// answers: as the world changing while a batch of datagrams is filled.
+pub fn when_next_asked(action: impl FnOnce() + 'static) {
+    WHEN_ASKED.with(|asked| *asked.borrow_mut() = Some(Box::new(action)));
 }
 
 /// Let every planner plan nothing from now on, whatever is published: as a
@@ -36,10 +44,19 @@ pub fn plan_nothing() {
     PLAN_NOTHING.with(|nothing| nothing.set(true));
 }
 
+/// Let the planner of the Nth link path built plan nothing from now on,
+/// whatever is published, and the others plan as the ranked strategy does:
+/// as a strategy that parks one link path.
+pub fn plan_nothing_for(path: usize) {
+    PLAN_NOTHING_FOR.with(|nothing| nothing.set(Some(path)));
+}
+
 /// Let the planners plan as the ranked strategy does again, undoing
-/// [`plan_nothing`].
+/// [`plan_nothing`] and [`plan_nothing_for`].
 pub fn plan_normally() {
     PLAN_NOTHING.with(|nothing| nothing.set(false));
+    PLAN_NOTHING_FOR.with(|nothing| nothing.set(None));
+    WHEN_ASKED.with(|asked| asked.borrow_mut().take());
 }
 
 /// Let the next packet overheads a planner observes reach the ranked
@@ -305,8 +322,11 @@ where
             }
             asked[self.index] += 1;
         });
+        if let Some(action) = WHEN_ASKED.with(|asked| asked.borrow_mut().take()) {
+            action();
+        }
         self.record_content(driver);
-        if PLAN_NOTHING.with(Cell::get) {
+        if PLAN_NOTHING.with(Cell::get) || PLAN_NOTHING_FOR.with(Cell::get) == Some(self.index) {
             return Poll::Pending;
         }
         self.inner.poll_plan(&mut core.inner, published, driver, cx)

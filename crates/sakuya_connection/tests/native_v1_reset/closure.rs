@@ -126,10 +126,11 @@ fn a_closing_connection_drains_on_a_stateless_reset_keeping_its_reason_and_end()
     advance_to(ms(9));
     server.handle.close(AppClose(7));
     assert!(server.poll().is_pending());
-    // Closing discards the Initial and Handshake spaces, which defers
-    // `AckPendingChanged` before the closing sender parks in the same step;
-    // the deferred planner wake then runs after the sender parked and takes
-    // its waker. Poll once more so that the receiving call is parked again.
+    // Closing retires the Initial and Handshake spaces. The retired space's
+    // deferred `AckPendingChanged` wakes the link path planners after the
+    // sending call parked in the same step, which takes the outer waker's
+    // once-per-poll notification. Poll once more so that the flag is clear
+    // and the reset wakes the receiving call anew.
     assert!(server.poll().is_pending());
     let Some(LinkPathRole::Closing(end)) = server.role(&server.link) else {
         panic!("the application close started closing");

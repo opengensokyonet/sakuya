@@ -905,7 +905,10 @@ with_send_path_pos! {
                     *congestion_deadline = true;
                 }
                 if measured.pmtu_changed {
-                    *carry = Some(Carried::Measured(needs, measured));
+                    *carry = Some(Carried::Measured {
+                        path: needs,
+                        measured,
+                    });
                     return done();
                 }
                 let next = evaluate_datagram(needs, Some(measured), &mut *pmtu_probe);
