@@ -38,6 +38,7 @@ use crate::{
     dispatch::FrameFieldsErrors,
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     kind::{ConnectionPriority, LogicalPath},
+    role::LinkPathRole,
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
@@ -48,7 +49,9 @@ use crate::{
         migration::rules::PathValidationClose,
         receive::{
             DropReason, OpenedPacket, PacketOutcome, ReceivedPacket,
-            process_driver::{ReceivePacketPhases, process_opened, receive_packet},
+            process_driver::{
+                ReceivePacketPhases, process_opened, receive_packet, receive_packet_in_role,
+            },
             v1_error,
         },
     },
@@ -147,7 +150,10 @@ where
                         StoppedDatagram::new(datagram, dcid_len)
                     }
                     NextOwnedInput::Stopped => {
-                        phases.receive_queue(|queue| queue.stopped.take())?
+                        let mut stopped = phases.receive_queue(|queue| queue.stopped.take())?;
+                        // A role seen before the datagram stopped may have changed since.
+                        stopped.seen_open = false;
+                        stopped
                     }
                 };
                 let at = incoming.arrival.at();
@@ -162,6 +168,9 @@ where
             if matches!(next, Next::SettleThenValidate | Next::Settle | Next::Stop) {
                 host.with(|mut driver| driver.settle(ConnectionPriority::Receive))
                     .await;
+                if let Some(datagram) = datagram.as_mut() {
+                    datagram.seen_open = false;
+                }
             }
             next = match next {
                 Next::SettleThenValidate => host.with(|mut driver| {
@@ -226,7 +235,9 @@ where
     match datagram.next_packet(<T::Side as CommonSide>::ROLE) {
         Some(DatagramPacket::Protected(packet)) => {
             let arrival = arrival_of_packet::<T>(&packet);
-            let outcome = receive_packet::<T, P, Ie, Ik>(phases, packet, |_| true);
+            let role = phases.link_role(&over);
+            datagram.seen_open = role.is_some_and(|role| !matches!(role, LinkPathRole::Closing(_)));
+            let outcome = receive_packet_in_role::<T, P, Ie, Ik>(phases, packet, role, |_| true);
             apply_packet::<T, P, Ie>(phases, outcome, &arrival, Some(datagram))
         }
         Some(DatagramPacket::Unprotected(packet)) => {
@@ -240,7 +251,12 @@ where
         }
         None => {
             phases.validate_after_handshake(&over);
-            phases.note_closing_datagram(&over);
+            // A close packet is sealed only on a link path that was already
+            // closing when this lend began, so a path seen open has nothing
+            // to count.
+            if !datagram.seen_open {
+                phases.note_closing_datagram(&over);
+            }
             Next::Done
         }
     }

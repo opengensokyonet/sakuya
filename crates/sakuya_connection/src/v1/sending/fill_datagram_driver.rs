@@ -424,8 +424,13 @@ pub fn report_filled_datagram<T: Choices>(filled: FilledDatagram<T>) -> ReportFi
     }
 }
 
-pub fn note_validation<T: Choices>(v: &mut PathValidationOf<T>, len: usize) {
+/// Returns whether a challenge is waiting for its timing. Without one, the
+/// datagram leaves the validation timer as it is: sealing moves neither the
+/// resend nor the abandon time, and every other change of them rearms the
+/// timer where it happens.
+pub fn note_validation<T: Choices>(v: &mut PathValidationOf<T>, len: usize) -> bool {
     v.datagram_sealed(len);
+    v.untimed_attempt().is_some()
 }
 
 type Output<'w, T, P, C, O> = DatagramWriter<
@@ -519,8 +524,11 @@ macro_rules! __v1_report_filled_datagram {
             if phases.probe_pings(|pings| probe_pings_changed(report.ack_eliciting, pings)) {
                 phases.probe_pings_changed(|mut r| r.fire(()));
             }
-            phases.validation(|v| note_validation::<$choices>(v, len));
-            phases.validation_timing_changed(|mut r| r.fire(report.peer.max_ack_delay));
+            // Without a challenge waiting for its timing, the validation timer
+            // is already armed for the current resend and abandon times.
+            if phases.validation(|v| note_validation::<$choices>(v, len)) {
+                phases.validation_timing_changed(|mut r| r.fire(report.peer.max_ack_delay));
+            }
         } else if report.writes.retire_connection_id() {
             phases.destination_connection_ids_changed(|mut r| r.fire(()));
         }

@@ -337,32 +337,35 @@ fn idle_timer_restarts_on_the_first_ack_eliciting_send_only() {
         None,
         "the timer has not started"
     );
-    idle.ack_eliciting_sent(ms(100));
+    assert!(idle.ack_eliciting_sent(ms(100)), "no timer is armed");
     assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1100)));
-    idle.ack_eliciting_sent(ms(200));
+    assert!(
+        !idle.ack_eliciting_sent(ms(200)),
+        "the restart did not move"
+    );
     assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1100)));
-    idle.packet_processed(ms(300));
+    assert!(idle.packet_processed(ms(300)), "no timer is armed");
     assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1300)));
-    idle.ack_eliciting_sent(ms(400));
+    assert!(idle.ack_eliciting_sent(ms(400)), "no timer is armed");
     assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1400)));
 }
 
 #[test]
 fn idle_timer_does_not_move_back_for_a_packet_that_arrived_earlier() {
     let mut idle = IdleTimeout::new(Some(ms(1000)));
-    idle.packet_processed(ms(40));
-    idle.ack_eliciting_sent(ms(50));
-    idle.packet_processed(ms(5));
+    assert!(idle.packet_processed(ms(40)));
+    assert!(idle.ack_eliciting_sent(ms(50)));
+    assert!(!idle.packet_processed(ms(5)), "the restart stays at 50");
     assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1050)));
-    idle.ack_eliciting_sent(ms(60));
+    assert!(!idle.ack_eliciting_sent(ms(60)));
     assert_eq!(
         idle.deadline(Duration::checked_add),
         Some(ms(1050)),
         "a send since the restart at 50 is still recorded"
     );
     let mut idle = IdleTimeout::new(Some(ms(1000)));
-    idle.packet_processed(ms(40));
-    idle.packet_processed(ms(5));
+    assert!(idle.packet_processed(ms(40)));
+    assert!(!idle.packet_processed(ms(5)), "the restart stays at 40");
     assert_eq!(idle.deadline(Duration::checked_add), Some(ms(1040)));
 }
 

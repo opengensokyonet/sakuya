@@ -223,8 +223,8 @@ where
         self.ack_changed(|mut firing| firing.fire(()));
     }
 
-    fn packet_processed(&mut self, at: InstantOf<T>) {
-        self.idle(|idle| idle.packet_processed(at));
+    fn packet_processed(&mut self, at: InstantOf<T>) -> bool {
+        self.idle(|idle| idle.packet_processed(at))
     }
 
     fn idle_deadline_changed(&mut self, _over: &LinkIdOf<T>) {

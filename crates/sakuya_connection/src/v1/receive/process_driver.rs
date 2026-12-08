@@ -69,7 +69,8 @@ where
         facts: &PacketFacts,
     ) -> RecordedPacket;
     fn ack_pending_changed(&mut self);
-    fn packet_processed(&mut self, at: InstantOf<T>);
+    /// Restart the idle timer; returns whether it must be rearmed.
+    fn packet_processed(&mut self, at: InstantOf<T>) -> bool;
     fn idle_deadline_changed(&mut self, over: &LinkIdOf<T>);
     fn discard_initial_after_handshake(&mut self, at: InstantOf<T>);
 }
@@ -98,6 +99,23 @@ where
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
     let role = phases.link_role(packet.arrival().link().id());
+    receive_packet_in_role::<T, P, Ie, Ik>(phases, packet, role, permits_address)
+}
+
+/// [`receive_packet`] with the link role the caller has just read.
+pub fn receive_packet_in_role<T, P, Ie, Ik>(
+    phases: &mut impl ReceivePacketPhases<T, P>,
+    packet: ReceivedPacket<<T::Link as Link>::Payload, T::Link>,
+    role: Option<LinkPathRole<InstantOf<T>>>,
+    permits_address: impl FnOnce(&OpenedPacket<T::Link>) -> bool,
+) -> PacketResult<T, P>
+where
+    T: Choices<Clock: 'static>,
+    P: LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+    P::Kind: Alternative<FrameType, Ik>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
+{
     let opened = match phases
         .open(packet, role)
         .map_err(|source| v1_error::<P, Ie>(ConnectionError::AeadLimitReached { source }))?
@@ -179,8 +197,9 @@ where
         phases.ack_pending_changed();
     }
     let at = opened.arrival().at();
-    phases.packet_processed(at);
-    phases.idle_deadline_changed(over);
+    if phases.packet_processed(at) {
+        phases.idle_deadline_changed(over);
+    }
     if <T::Side as CommonSide>::ROLE == Role::Server && opened.level == EncryptionLevel::Handshake {
         phases.discard_initial_after_handshake(at);
     }

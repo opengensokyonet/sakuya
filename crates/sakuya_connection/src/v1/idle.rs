@@ -99,19 +99,32 @@ impl<I: Ord + Copy> IdleTimeout<I> {
     /// when it waited for its keys; the timer only moves forward, so a
     /// restart later than `now` stays, and so does whether an ack-eliciting
     /// packet was sent since it.
-    pub fn packet_processed(&mut self, now: I) {
+    ///
+    /// Returns whether the timer must be rearmed, as for
+    /// [`ack_eliciting_sent`](Self::ack_eliciting_sent).
+    #[must_use = "the idle timer must be rearmed when this returns true"]
+    pub fn packet_processed(&mut self, now: I) -> bool {
         if self.restarted_at.is_some_and(|restarted| restarted > now) {
-            return;
+            return false;
         }
         self.restarted_at = Some(now);
         self.sent_since_received = false;
+        self.armed.is_none()
     }
 
     /// An ack-eliciting packet was sent at `now`.
-    pub fn ack_eliciting_sent(&mut self, now: I) {
-        if !self.sent_since_received {
-            self.restarted_at = Some(now);
-            self.sent_since_received = true;
+    ///
+    /// Returns whether the timer must be rearmed: when it is not armed, or
+    /// the restart moved earlier. A restart that moves the deadline later
+    /// leaves an armed timer as it is; it fires early and is rearmed then.
+    #[must_use = "the idle timer must be rearmed when this returns true"]
+    pub fn ack_eliciting_sent(&mut self, now: I) -> bool {
+        if self.sent_since_received {
+            return false;
         }
+        let earlier = self.restarted_at.is_some_and(|restarted| now < restarted);
+        self.restarted_at = Some(now);
+        self.sent_since_received = true;
+        earlier || self.armed.is_none()
     }
 }

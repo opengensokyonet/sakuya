@@ -46,7 +46,9 @@ macro_rules! assert_negotiated_idle_timeout {
                     assert_eq!(period, advertised);
                 }
                 let deadline = idle.deadline(Duration::checked_add).expect("idle deadline after handshake traffic");
-                assert_eq!(timers.get(&idle_waker), Some(deadline));
+                // An armed timer may still stand at an earlier deadline; it
+                // fires then and is rearmed.
+                assert!(timers.get(&idle_waker).is_some_and(|at| at <= deadline));
                 let restarted_at = deadline - period;
                 let earliest_deadline = restarted_at + advertised.max(floor);
                 assert!(earliest_deadline > common::now());
@@ -58,6 +60,21 @@ macro_rules! assert_negotiated_idle_timeout {
         // No packet is delivered after this point: the peer has become silent.
         advance_to(earliest_deadline - Duration::from_nanos(1));
         assert!($outer.poll($driver).is_pending(), "must not expire before the RFC deadline");
+        // A timer left at an earlier deadline has fired by now without
+        // expiring the connection, and was rearmed at the deadline.
+        let (armed, deadline) = $driver
+            .operate(&KeyAddress::<$root, $root>::here(), |view| {
+                let idle_waker = ViewField::<IdleTimeout<Duration>>::waker(&view);
+                let list_pat![idle, timers] = view.into_fields::<List![
+                    IdleTimeout<Duration>,
+                    nitori_driver_timer::TimerTable<TestClock, ConnectionPriority>,
+                ]>();
+                (timers.get(&idle_waker), idle.deadline(Duration::checked_add))
+            })
+            .unwrap()
+            .expect("the connection is still live");
+        assert_eq!(deadline, Some(earliest_deadline));
+        assert_eq!(armed, deadline);
         assert!(retained.closed().is_none());
         assert!(!events::recorded($role).contains(&events::Recorded::Closed {
             initiator: EventInitiator::Local,
@@ -158,4 +175,220 @@ fn server_does_not_expire_before_three_ptos_when_both_idle_limits_are_smaller() 
             true
         );
     });
+}
+
+/// What the server's idle timer stands at.
+#[derive(Debug, PartialEq, Eq)]
+struct IdleTimer {
+    /// The instant its timer table entry is set for.
+    armed: Option<Duration>,
+    /// The instant the connection ends for having been idle.
+    deadline: Option<Duration>,
+    /// The timeout in effect.
+    period: Duration,
+}
+
+fn idle_timer(server: &mut ConnectionDriver<ServerDriver>) -> IdleTimer {
+    server
+        .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
+            let idle_waker = ViewField::<IdleTimeout<Duration>>::waker(&view);
+            let list_pat![idle, timers] = view.into_fields::<List![
+                IdleTimeout<Duration>,
+                nitori_driver_timer::TimerTable<TestClock, ConnectionPriority>,
+            ]>();
+            IdleTimer {
+                armed: timers.get(&idle_waker),
+                deadline: idle.deadline(Duration::checked_add),
+                period: idle
+                    .timeout()
+                    .expect("both ends advertised an idle timeout"),
+            }
+        })
+        .unwrap()
+        .expect("the connection is live")
+}
+
+macro_rules! retain_server {
+    ($server:expr) => {
+        $server
+            .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
+                ViewField::<ConnectionHandleStateOf<ServerChoices, Parts>>::into_field(view)
+                    .retain_after_end()
+            })
+            .unwrap()
+            .expect("the connection is live")
+    };
+}
+
+fn ping_payload() -> Vec<u8> {
+    use sakuya_wire_v1::frame::ping::{PingFrame, codec::write_ping_frame};
+
+    let mut payload = Vec::new();
+    write_ping_frame(&mut payload, PingFrame);
+    payload.resize(MIN_DATAGRAM_SIZE, 0);
+    payload
+}
+
+/// Route `payload` over `link` as if it had arrived at `at`.
+fn deliver_arrived_at(routing: &Routing, payload: Bytes, link: &TestLinkId, at: Duration) {
+    use bytes::BytesMut;
+    use sakuya_link::{ArrivalFacts, ReceivedDatagram};
+
+    routing.router.route(ReceivedDatagram::new(
+        BytesMut::from(&payload[..]),
+        ArrivalFacts::new(TestLink(link.clone()), at, None),
+    ));
+}
+
+#[test]
+fn a_later_deadline_leaves_the_timer_early_and_the_connection_ends_at_the_new_deadline() {
+    with_native_drivers_with_idle_timeouts(
+        ServerFirstFlight::Read,
+        1,
+        Some([1_000, 1_000]),
+        |client, co, cr, cl, server, sr, sl, so| {
+            run_native_handshake(client, co, cr, cl, server, sr, sl, so);
+            for _ in 0..8 {
+                poll_and_deliver(co, client, sr, sl);
+                poll_and_deliver(so, server, cr, cl);
+            }
+            let retained = retain_server!(server);
+            let before = idle_timer(server);
+            let old_deadline = before.armed.expect("the handshake armed the timer");
+            assert_eq!(before.period, ms(1_000));
+            let start = common::now();
+            assert!(old_deadline > start + ms(300));
+
+            // A packet well before the old deadline moves the deadline later;
+            // the timer is not rearmed.
+            advance_to(start + ms(300));
+            sr.deliver(migration::seal(server, 100, &ping_payload()), sl);
+            assert!(so.poll(server).is_pending());
+            let new_deadline = start + ms(300) + before.period;
+            assert!(old_deadline < new_deadline);
+            assert_eq!(
+                idle_timer(server),
+                IdleTimer {
+                    armed: Some(old_deadline),
+                    deadline: Some(new_deadline),
+                    period: before.period,
+                },
+                "the timer stays at the old deadline"
+            );
+
+            // At the old deadline the timer fires, finds the deadline later,
+            // and is rearmed there without ending the connection.
+            advance_to(old_deadline);
+            assert!(so.poll(server).is_pending());
+            assert!(retained.closed().is_none());
+            assert_eq!(
+                idle_timer(server),
+                IdleTimer {
+                    armed: Some(new_deadline),
+                    deadline: Some(new_deadline),
+                    period: before.period,
+                },
+                "the timer is rearmed at the new deadline"
+            );
+
+            // The connection ends silently at the new deadline, not before.
+            advance_to(new_deadline - Duration::from_nanos(1));
+            assert!(so.poll(server).is_pending());
+            assert!(retained.closed().is_none());
+            common::take_sent();
+            advance_to(new_deadline);
+            assert_eq!(so.poll(server), Poll::Ready(()));
+            assert!(matches!(retained.closed(), Some(CloseReason::IdleTimeout)));
+            assert!(
+                events::recorded(Role::Server).contains(&events::Recorded::Closed {
+                    initiator: EventInitiator::Local,
+                    trigger: CloseTrigger::IdleTimeout,
+                })
+            );
+            assert!(common::take_sent().is_empty(), "idle expiry is silent");
+        },
+    );
+}
+
+#[test]
+fn an_ack_eliciting_send_before_the_restart_rearms_the_timer_at_once() {
+    use sakuya_connection::v1::migration::SwitchTiming;
+
+    migration::with_migration_handshake_with_idle_timeouts(
+        Some([1_000, 1_000]),
+        |server, routing, original, outer, [candidate]| {
+            common::set_migration(common::TestAdmission::Accept, SwitchTiming::AfterValidation);
+            let retained = retain_server!(server);
+            let before = idle_timer(server);
+            let old_deadline = before.armed.expect("the handshake armed the timer");
+            assert_eq!(before.period, ms(1_000));
+
+            // A packet stamped later than the old deadline restarts the timer
+            // far ahead of the clock; the armed timer is not rearmed.
+            let restart = old_deadline + ms(500);
+            deliver_arrived_at(
+                routing,
+                migration::seal(server, 100, &ping_payload()),
+                original,
+                restart,
+            );
+            assert!(outer.poll(server).is_pending());
+            let far_deadline = restart + before.period;
+            assert_eq!(
+                idle_timer(server),
+                IdleTimer {
+                    armed: Some(old_deadline),
+                    deadline: Some(far_deadline),
+                    period: before.period,
+                },
+                "the timer stays at the old deadline"
+            );
+
+            // The old deadline fires and the timer is rearmed for the restart.
+            advance_to(old_deadline);
+            assert!(outer.poll(server).is_pending());
+            assert_eq!(
+                idle_timer(server),
+                IdleTimer {
+                    armed: Some(far_deadline),
+                    deadline: Some(far_deadline),
+                    period: before.period,
+                },
+            );
+
+            // A packet from a new path, processed while the restart is still
+            // ahead of the clock, leaves the restart as it is; the PATH_CHALLENGE
+            // the server answers it with is its first ack-eliciting send since,
+            // at a time before the restart. That moves the deadline earlier.
+            let sent_at = old_deadline + ms(10);
+            assert!(sent_at < restart);
+            advance_to(sent_at);
+            common::take_sent();
+            routing.deliver(migration::seal(server, 101, &ping_payload()), &candidate);
+            assert!(outer.poll(server).is_pending());
+            assert!(
+                !common::take_sent().is_empty(),
+                "the server sent a PATH_CHALLENGE on the candidate"
+            );
+            let earlier_deadline = sent_at + before.period;
+            assert!(earlier_deadline < far_deadline);
+            assert_eq!(
+                idle_timer(server),
+                IdleTimer {
+                    armed: Some(earlier_deadline),
+                    deadline: Some(earlier_deadline),
+                    period: before.period,
+                },
+                "the timer was rearmed at the earlier deadline"
+            );
+
+            // The connection ends there.
+            advance_to(earlier_deadline - Duration::from_nanos(1));
+            assert!(outer.poll(server).is_pending());
+            assert!(retained.closed().is_none());
+            advance_to(earlier_deadline);
+            assert_eq!(outer.poll(server), Poll::Ready(()));
+            assert!(matches!(retained.closed(), Some(CloseReason::IdleTimeout)));
+        },
+    );
 }

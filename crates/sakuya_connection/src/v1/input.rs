@@ -371,6 +371,7 @@ where
             arrival,
             size,
             counted: false,
+            seen_open: false,
         }
     }
 
@@ -622,4 +623,7 @@ struct StoppedDatagram<Lk: Link> {
     arrival: ArrivalFacts<Lk>,
     size: usize,
     counted: bool,
+    /// The link path's role was read, and was not closing, at the last
+    /// packet since the datagram stopped or the structure last settled.
+    seen_open: bool,
 }

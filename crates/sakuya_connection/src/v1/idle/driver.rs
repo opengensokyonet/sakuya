@@ -66,7 +66,10 @@ impl<I> Numbered for IdleTimeout<I> {
     type Number = <number::IdleTimeout as Numbered>::Number;
 }
 
-/// An input to the idle deadline changed.
+/// The idle timer must be rearmed: an input to the idle deadline changed,
+/// or a restart moved the deadline earlier, or no timer is armed. A restart
+/// that only moves the deadline later is not reported; the armed timer fires
+/// at the earlier deadline and is rearmed then.
 pub struct IdleDeadlineChanged;
 
 impl Numbered for IdleDeadlineChanged {

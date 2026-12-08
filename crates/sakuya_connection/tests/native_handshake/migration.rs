@@ -20,7 +20,11 @@ use super::*;
 type Path = LogicalPath<ServerChoices, Parts>;
 type LinkNode = LinkPath<ServerChoices, Parts>;
 
-fn seal(driver: &mut ConnectionDriver<ServerDriver>, number: u32, payload: &[u8]) -> Bytes {
+pub(super) fn seal(
+    driver: &mut ConnectionDriver<ServerDriver>,
+    number: u32,
+    payload: &[u8],
+) -> Bytes {
     driver
         .operate(&KeyAddress::here(), |view| {
             let keys =
@@ -113,8 +117,36 @@ fn with_migration_handshake<const N: usize>(
         [TestLinkId; N],
     ),
 ) {
-    with_native_handshake_drivers(
+    with_migration_handshake_with_idle_timeouts(None, body);
+}
+
+/// [`with_migration_handshake`] with `idle_timeouts` as the client's and the
+/// server's `max_idle_timeout` in milliseconds, when given.
+pub(super) fn with_migration_handshake_with_idle_timeouts<const N: usize>(
+    idle_timeouts: Option<[u32; 2]>,
+    body: impl FnOnce(
+        &mut ConnectionDriver<ServerDriver>,
+        &Routing,
+        &TestLinkId,
+        &Outer,
+        [TestLinkId; N],
+    ),
+) {
+    with_native_drivers_with_idle_timeouts(
+        ServerFirstFlight::Read,
+        1,
+        idle_timeouts,
         |client, client_outer, client_routing, client_link, server, routing, original, outer| {
+            run_native_handshake(
+                client,
+                client_outer,
+                client_routing,
+                client_link,
+                server,
+                routing,
+                original,
+                outer,
+            );
             let candidates = std::array::from_fn(|_| link());
             let path = KeyAddress::<ServerRoot, ServerRoot>::child::<Path, _>(SoleLogicalPath);
             let deadline = common::now() + ms(100);

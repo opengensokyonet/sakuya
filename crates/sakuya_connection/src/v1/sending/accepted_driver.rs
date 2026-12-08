@@ -47,7 +47,8 @@ where
 }
 
 pub struct AcceptedDatagrams<S> {
-    pub ack_eliciting: bool,
+    /// The idle timer must be rearmed after an ack-eliciting send.
+    pub idle_rearm: bool,
     pub retired: Vec<RemovedPacket<S>>,
     pub peer: RecoveryPeerLimits,
 }
@@ -90,11 +91,9 @@ where
     fields
         .validation
         .accepted(acceptance.at, |at, by| fields.clock.checked_add(at, by));
-    if accepted.ack_eliciting {
-        fields.idle.ack_eliciting_sent(acceptance.at);
-    }
+    let idle_rearm = accepted.ack_eliciting && fields.idle.ack_eliciting_sent(acceptance.at);
     AcceptedDatagrams {
-        ack_eliciting: accepted.ack_eliciting,
+        idle_rearm,
         retired: accepted.retired,
         peer: fields.peer,
     }
@@ -115,7 +114,7 @@ macro_rules! __v1_accept_datagrams {
                     $loss,
                 >(fields, $batch, $receipt)
             });
-        if accepted.ack_eliciting {
+        if accepted.idle_rearm {
             phases.idle_deadline_changed(|mut r| r.fire(()));
         }
         phases.validation_timing_changed(|mut r| r.fire(accepted.peer.max_ack_delay));
