@@ -11,6 +11,9 @@
 //! binding is a [`LinkBinding`], which takes new links as an
 //! [`AcceptingLinkBinding`], sets them up as a [`ConnectingLinkBinding`], or
 //! both. Binding is each transport's own method: link drivers have no trait.
+//! The [`record_queue`] module holds the first-in first-out storage, bounded
+//! by bytes, in which code that keeps received datagrams longer than one
+//! pass of processing owns their bytes.
 //!
 //! Code that refers to a link without holding it, such as a delayed
 //! notification, a map key or the routing of a datagram by where it arrived,
@@ -86,6 +89,7 @@ use nitori_id::{Identity, UniqueId};
 mod binding;
 mod link;
 mod peer_address;
+pub mod record_queue;
 pub use binding::{AcceptingLinkBinding, ConnectingLinkBinding, LinkBinding};
 pub use link::{
     ArrivalFacts, EcnCodepoint, EcnMarking, Link, MIN_DATAGRAM_SIZE, OutgoingDatagram,
