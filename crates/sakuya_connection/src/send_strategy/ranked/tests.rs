@@ -501,7 +501,7 @@ fn the_drivers_content_is_planned_as_each_request_gives_it() {
     drop(plan);
     let mut plan = ready(&mut planner, &mut core, &content, &waker);
     assert_eq!(
-        walk(&mut plan, 0).len(),
+        walk(&mut plan, 10).len(),
         1,
         "planned again while it is there"
     );
@@ -523,7 +523,7 @@ fn an_intent_that_stays_after_writing_is_planned_again() {
         StreamIntent::Stream {
             stream_id,
             parameters: sakuya_stream_v1::send_options::urgency::Urgency::default(),
-            fills_minimum_datagram: false,
+            ready_len: 0,
             min: shortest_stream_frame(stream_id, sakuya_var_int::VarInt::ZERO, true),
         },
         AnyActiveLinkPath,
@@ -823,14 +823,21 @@ fn gated_limits() -> DatagramLimits {
     }
 }
 
+/// A STREAM of `number` that does not tell how much it could write.
 fn stream(number: u32) -> Intents {
+    stream_ready(number, 0)
+}
+
+/// A STREAM of `number` whose data at offset 0 one supply could write is
+/// `ready_len` bytes.
+fn stream_ready(number: u32, ready_len: usize) -> Intents {
     use sakuya_var_int::VarInt;
     use sakuya_wire_v1::stream_id::StreamId;
     let stream_id = StreamId::from(VarInt::from_u32(number));
     <Intents as InjectSendIntent<_, _>>::inject(StreamIntent::Stream {
         stream_id,
         parameters: Urgency::default(),
-        fills_minimum_datagram: false,
+        ready_len,
         min: shortest_stream_frame(stream_id, VarInt::ZERO, true),
     })
 }
@@ -968,7 +975,7 @@ fn a_path_mtu_probe_leads_a_datagram_and_nothing_follows_it() {
         StreamIntent::Stream {
             stream_id,
             parameters: sakuya_stream_v1::send_options::urgency::Urgency::default(),
-            fills_minimum_datagram: false,
+            ready_len: 0,
             min: shortest_stream_frame(stream_id, sakuya_var_int::VarInt::ZERO, true),
         },
         AnyActiveLinkPath,
@@ -1080,28 +1087,27 @@ fn a_path_mtu_probe_and_a_stream_held_back_by_pacing_wait_each_for_their_own_rel
     }
 }
 
-/// A STREAM whose next data is at least 1200 bytes.
+/// A STREAM that could write far more than any window short of a full
+/// datagram carries.
 fn bulk_stream(number: u32) -> Intents {
-    use sakuya_var_int::VarInt;
-    use sakuya_wire_v1::stream_id::StreamId;
-    let stream_id = StreamId::from(VarInt::from_u32(number));
-    <Intents as InjectSendIntent<_, _>>::inject(StreamIntent::Stream {
-        stream_id,
-        parameters: Urgency::default(),
-        fills_minimum_datagram: true,
-        min: shortest_stream_frame(stream_id, VarInt::ZERO, true),
-    })
+    stream_ready(number, 5000)
 }
 
 /// A window that leaves less than a full datagram (1200 bytes here) with
-/// bytes in flight and no permit: the limits of a window wait.
+/// bytes in flight and no permit: the limits of a window wait. A STREAM of
+/// a low number at offset 0 needs 30 bytes of the 1-RTT overhead and 3 of
+/// its frame with one byte of data: the datagram carries 768 bytes of it.
 fn short_window() -> DatagramLimits {
     limits(800)
 }
 
-/// A STREAM whose next data fills a datagram does not open one while the
-/// window leaves less than a full datagram; it is woken when the window
-/// leaves a full one, when nothing is in flight, or when a permit comes.
+/// The most data of [`stream_ready`] the [`short_window`] carries.
+const SHORT_WINDOW_DATA: usize = 800 - 30 - 3 + 1;
+
+/// A STREAM whose data does not fit what the window leaves does not open a
+/// datagram while the window leaves less than a full one; it is woken when
+/// the window leaves a full one, when nothing is in flight, or when a
+/// permit comes.
 #[test]
 fn a_bulk_stream_waits_for_a_full_datagram_of_window() {
     for released in [
@@ -1121,7 +1127,7 @@ fn a_bulk_stream_waits_for_a_full_datagram_of_window() {
         let content = driver([bulk_stream(1)]);
         let _ = planner.observe(short_window());
         pending(&mut planner, &mut core, &content, &waker);
-        assert!(planner.thresholds.stream_waits_for_window);
+        assert!(planner.thresholds.stream_waits_for_window.is_some());
         assert!(!planner.thresholds.stream_waits_for_pacing);
         // a window that still leaves less than a full datagram changes nothing
         assert_eq!(planner.observe(limits(1199)), PlanChange::None);
@@ -1153,21 +1159,49 @@ fn the_window_wait_ends_at_the_full_datagram_of_the_credit() {
     );
 }
 
-/// A STREAM whose next data is less than 1200 bytes goes in what the
-/// window leaves, as before.
+/// A STREAM whose data fits what the window leaves goes in it: one that
+/// tells nothing, and one whose data the datagram carries to the byte.
 #[test]
-fn a_stream_of_less_than_a_minimum_datagram_goes_in_the_window_left() {
+fn a_stream_whose_data_fits_the_window_left_goes_in_it() {
+    for ready_len in [0, 1, SHORT_WINDOW_DATA] {
+        let (mut core, mut planner) = setup(&ALL, 12_000);
+        let (_, waker) = waker();
+        let content = driver([stream_ready(1, ready_len)]);
+        let _ = planner.observe(short_window());
+        let mut plan = ready(&mut planner, &mut core, &content, &waker);
+        assert_eq!(
+            walk(&mut plan, 10),
+            [(PlannedPacketKind::OneRtt, vec![FrameSourceId::Stream])],
+            "{ready_len} bytes"
+        );
+        drop(plan);
+        assert!(planner.thresholds.stream_waits_for_window.is_none());
+    }
+}
+
+/// One byte more than the window leaves room for makes a STREAM wait, also
+/// when it is less than 1200 bytes; the wait ends once a window still short
+/// of a full datagram carries all of it.
+#[test]
+fn a_stream_one_byte_beyond_the_window_left_waits_until_it_fits() {
     let (mut core, mut planner) = setup(&ALL, 12_000);
     let (_, waker) = waker();
-    let content = driver([stream(1)]);
+    let content = driver([stream_ready(1, SHORT_WINDOW_DATA + 1)]);
     let _ = planner.observe(short_window());
+    pending(&mut planner, &mut core, &content, &waker);
+    assert_eq!(planner.thresholds.stream_waits_for_window, Some(801));
+
+    let content = driver([stream_ready(1, 1000)]);
+    pending(&mut planner, &mut core, &content, &waker);
+    // 1000 bytes, and 32 of overhead and frame header
+    assert_eq!(planner.thresholds.stream_waits_for_window, Some(1032));
+    assert_eq!(planner.observe(limits(1031)), PlanChange::None);
+    assert_eq!(planner.observe(limits(1032)), PlanChange::Possible);
     let mut plan = ready(&mut planner, &mut core, &content, &waker);
     assert_eq!(
         walk(&mut plan, 10),
         [(PlannedPacketKind::OneRtt, vec![FrameSourceId::Stream])]
     );
-    drop(plan);
-    assert!(!planner.thresholds.stream_waits_for_window);
 }
 
 /// Nothing waits with nothing in flight, with a permit, or in a packet
@@ -1249,7 +1283,7 @@ fn the_window_wait_and_the_pacing_wait_hold_together() {
     let content = driver([bulk_stream(1)]);
     let _ = planner.observe(both);
     pending(&mut planner, &mut core, &content, &waker);
-    assert!(planner.thresholds.stream_waits_for_window);
+    assert!(planner.thresholds.stream_waits_for_window.is_some());
     assert!(planner.thresholds.stream_waits_for_pacing);
     // the window leaves a full datagram; pacing still holds the STREAM
     assert_eq!(
@@ -1260,7 +1294,7 @@ fn the_window_wait_and_the_pacing_wait_hold_together() {
         PlanChange::Possible
     );
     pending(&mut planner, &mut core, &content, &waker);
-    assert!(!planner.thresholds.stream_waits_for_window);
+    assert!(planner.thresholds.stream_waits_for_window.is_none());
     assert!(planner.thresholds.stream_waits_for_pacing);
 }
 
@@ -1293,4 +1327,108 @@ fn a_bulk_stream_still_waits_for_the_window_when_the_opener_writes_nothing() {
     drop(plan);
     assert_eq!(planner.observe(limits(1199)), PlanChange::None);
     assert_eq!(planner.observe(limits(1200)), PlanChange::Possible);
+}
+
+/// A STREAM published through the intake with more than the window leaves
+/// waits; a lower count set through its ticket wakes no planner, and the
+/// next plan reads it: the STREAM goes. A higher one makes it wait again.
+#[test]
+fn a_ready_length_set_through_a_cell_ticket_is_read_by_the_next_plan_without_a_wake() {
+    let (mut core, mut planner) = setup(&ALL, 12_000);
+    let _ = planner.observe(short_window());
+    let handle = core
+        .intake()
+        .handle::<StreamIntent<sakuya_stream_v1::send_options::urgency::Urgency>, _>();
+    let stream_id = sakuya_wire_v1::stream_id::StreamId::from(sakuya_var_int::VarInt::from_u32(1));
+    let mut ticket = handle.publish_to(
+        StreamIntent::Stream {
+            stream_id,
+            parameters: Urgency::default(),
+            ready_len: 5000,
+            min: shortest_stream_frame(stream_id, sakuya_var_int::VarInt::ZERO, true),
+        },
+        AnyActiveLinkPath,
+    );
+    let (wakes, waker) = waker();
+    let none = DriverContent::new();
+    pending(&mut planner, &mut core, &none, &waker);
+    assert_eq!(planner.thresholds.stream_waits_for_window, Some(5032));
+    IntentTicketResize::set_ready_len(&mut ticket, SHORT_WINDOW_DATA);
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 0, "no planner is woken");
+    let mut plan = ready(&mut planner, &mut core, &none, &waker);
+    assert_eq!(
+        walk(&mut plan, 10),
+        [(PlannedPacketKind::OneRtt, vec![FrameSourceId::Stream])]
+    );
+    drop(plan);
+    IntentTicketResize::set_ready_len(&mut ticket, SHORT_WINDOW_DATA + 1);
+    assert_eq!(wakes.0.load(Ordering::SeqCst), 0, "no planner is woken");
+    pending(&mut planner, &mut core, &none, &waker);
+}
+
+/// The same through the publisher: a count set there marks no link path,
+/// and the core takes in the last one before the next plan.
+#[test]
+fn a_ready_length_set_through_the_publisher_marks_no_planner_and_is_taken_in() {
+    let (mut core, mut planner) = setup(&ALL, 12_000);
+    let _ = planner.observe(short_window());
+    let mut published = Publisher::default();
+    let stream_id = sakuya_wire_v1::stream_id::StreamId::from(sakuya_var_int::VarInt::from_u32(1));
+    let mut ticket = published.publish_to(
+        StreamIntent::Stream {
+            stream_id,
+            parameters: Urgency::default(),
+            ready_len: 5000,
+            min: shortest_stream_frame(stream_id, sakuya_var_int::VarInt::ZERO, true),
+        },
+        AnyActiveLinkPath,
+    );
+    let (_, waker) = waker();
+    let none = DriverContent::new();
+    pending_with(&mut planner, &mut core, &mut published, &none, &waker);
+    let _ = published.take_plan_change();
+    published.set_ready_len(&mut ticket, 2000);
+    published.set_ready_len(&mut ticket, SHORT_WINDOW_DATA);
+    assert_eq!(published.take_plan_change(), PlanChange::None);
+    assert_eq!(planner.intents_changed(&mut published), PlanChange::None);
+    let mut plan = ready_with(&mut planner, &mut core, &mut published, &none, &waker);
+    assert_eq!(
+        walk(&mut plan, 10),
+        [(PlannedPacketKind::OneRtt, vec![FrameSourceId::Stream])]
+    );
+}
+
+/// A count set before the core took the intent in replaces the one it was
+/// published with, and later counts replace the one before: one change.
+#[test]
+fn a_ready_length_set_before_the_intent_is_taken_in_replaces_the_published_one() {
+    let mut published = Publisher::default();
+    let stream_id = sakuya_wire_v1::stream_id::StreamId::from(sakuya_var_int::VarInt::from_u32(1));
+    let mut ticket: KeyIntentTicket = published.publish_to(
+        StreamIntent::Stream {
+            stream_id,
+            parameters: Urgency::default(),
+            ready_len: 5000,
+            min: shortest_stream_frame(stream_id, sakuya_var_int::VarInt::ZERO, true),
+        },
+        AnyActiveLinkPath,
+    );
+    published.set_ready_len(&mut ticket, 7);
+    assert_eq!(
+        published.changes.len(),
+        1,
+        "the publication holds the count"
+    );
+    let mut core = Core::new();
+    core.take_in(&mut published);
+    assert_eq!(core.keyed[0].state.ready_len, 7);
+    published.set_ready_len(&mut ticket, 8);
+    published.set_ready_len(&mut ticket, 9);
+    assert_eq!(
+        published.changes.len(),
+        1,
+        "the last count replaces the one before"
+    );
+    core.take_in(&mut published);
+    assert_eq!(core.keyed[0].state.ready_len, 9);
 }

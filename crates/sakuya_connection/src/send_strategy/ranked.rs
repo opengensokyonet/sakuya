@@ -46,10 +46,21 @@
 //! datagram first, after which the STREAM can use the remaining room.
 //!
 //! It waits too while the congestion window leaves less than a full
-//! datagram, bytes are in flight and no probe permit is held, if the next
-//! data of its stream fills a datagram of 1200 bytes
-//! ([`RankedIntent::fills_minimum_datagram`]). The wait ends once the
-//! window leaves a full datagram, or nothing is in flight.
+//! datagram ([`DatagramLimits::capacity_for`] of
+//! [`FlightClass::AckOnly`]), bytes are in flight
+//! ([`DatagramLimits::nothing_in_flight`]) and no probe permit is held, if
+//! the data its stream could write in one supply
+//! ([`RankedIntent::ready_len`]) is more than the datagram the window
+//! leaves could carry: what [`FlightClass::InFlight`] content may take
+//! now, less the packet's overhead and the STREAM frame's header. The wait
+//! ends once the window leaves a full datagram, once that data fits what
+//! the window leaves, once nothing is in flight, or once a probe permit
+//! comes. The count of data is the intent's value: a stream changes it
+//! without waking a planner, and a planner reads it when it plans. While
+//! a STREAM waits for the window, more data written only makes it wait
+//! longer; what lowers the count, an acknowledgment of data waiting to be
+//! sent again or a reset, comes with a change of the window or of the
+//! intent, which wakes the planner.
 //!
 //! A path MTU probe ([`RankedIntent::exact_datagram_size`]) leads a
 //! datagram of exactly its size, and nothing is planned after it: the
@@ -94,7 +105,7 @@
 use core::{
     fmt,
     marker::PhantomData,
-    sync::atomic::{AtomicBool, AtomicU8, Ordering},
+    sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering},
     task::{Context, Poll, Waker},
 };
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
@@ -170,13 +181,21 @@ pub trait RankedIntent {
         false
     }
 
-    /// Whether the next contiguous data this intent supplies is at least
-    /// the least datagram size every QUIC path supports
-    /// ([`DatagramLimits::MINIMUM`], 1200 bytes) long. Only STREAM reads
-    /// it: while the congestion window leaves less than a full datagram,
-    /// a STREAM that marks this does not open a new datagram.
-    fn fills_minimum_datagram(&self) -> bool {
-        false
+    /// How many bytes the frame source of this intent could write in one
+    /// supply if the room allowed, as its holder counted them when it
+    /// published or last changed it; 0 by default.
+    ///
+    /// The ranked strategy reads it only for an ordinary 1-RTT STREAM:
+    /// while the congestion window leaves less than a full datagram, bytes
+    /// are in flight and no probe permit is held, a STREAM whose count is
+    /// more than the datagram the window leaves could carry does not open
+    /// a new datagram. An intent that leaves it at 0 never waits so. For
+    /// an intent with a ticket, publishing takes it from the intent, and
+    /// the holder changes it through its ticket
+    /// ([`IntentTicketChanges::set_ready_len`],
+    /// [`IntentTicketResize::set_ready_len`]) without waking a planner.
+    fn ready_len(&self) -> usize {
+        0
     }
 
     /// Whether the intent stays after a supply that wrote something: the
@@ -249,10 +268,10 @@ macro_rules! ranked_intent_sum {
                 }
             }
 
-            fn fills_minimum_datagram(&self) -> bool {
+            fn ready_len(&self) -> usize {
                 match self {
-                    $(Self::$variant(intent) => intent.fills_minimum_datagram(),)+
-                    Self::Next(rest) => rest.fills_minimum_datagram(),
+                    $(Self::$variant(intent) => intent.ready_len(),)+
+                    Self::Next(rest) => rest.ready_len(),
                 }
             }
 
@@ -304,23 +323,27 @@ pub struct KeyIntentTicket {
 /// The state of one intent published through the intake, shared by the
 /// strategy and the intent's ticket: consuming and withdrawing are ordered
 /// by it, so only one of them happens. It also holds the least room the
-/// intent needs now, which resizing the ticket changes, and whether the
-/// intent waits as too large; its lock is taken under no other lock and
-/// takes none.
+/// intent needs now, which resizing the ticket changes, how many bytes its
+/// frame source could write in one supply ([`RankedIntent::ready_len`]),
+/// and whether the intent waits as too large; its lock is taken under no
+/// other lock and takes none.
 #[derive(Debug)]
 struct IntentCell {
     state: AtomicU8,
     too_large: AtomicBool,
     min: Mutex<MinimumLengths>,
+    /// Read and written on its own: no other value is ordered by it.
+    ready_len: AtomicUsize,
     class: FlightClass,
 }
 
 impl IntentCell {
-    fn new(min: MinimumLengths, class: FlightClass) -> Arc<Self> {
+    fn new(min: MinimumLengths, ready_len: usize, class: FlightClass) -> Arc<Self> {
         Arc::new(Self {
             state: AtomicU8::new(WAITING),
             too_large: AtomicBool::new(false),
             min: Mutex::new(min),
+            ready_len: AtomicUsize::new(ready_len),
             class,
         })
     }
@@ -345,6 +368,14 @@ impl IntentCell {
 
     fn resize(&self, min: MinimumLengths) {
         *lock(&self.min) = min;
+    }
+
+    fn ready_len(&self) -> usize {
+        self.ready_len.load(Ordering::Relaxed)
+    }
+
+    fn set_ready_len(&self, ready_len: usize) {
+        self.ready_len.store(ready_len, Ordering::Relaxed);
     }
 }
 
@@ -404,7 +435,9 @@ impl<C> IntentTicketState for CellIntentTicket<C> {
 }
 
 /// Resizing a waiting intent tells the planners waiting for content: one
-/// whose room it now fits is woken.
+/// whose room it now fits is woken. Changing how many bytes its frame
+/// source could write in one supply tells none: a planner reads it when it
+/// plans.
 impl<C> IntentTicketResize for CellIntentTicket<C> {
     fn resize(&mut self, min: MinimumLengths) {
         let cell = self.cell();
@@ -415,6 +448,10 @@ impl<C> IntentTicketResize for CellIntentTicket<C> {
                 need: min.as_last,
             });
         }
+    }
+
+    fn set_ready_len(&mut self, ready_len: usize) {
+        self.cell().set_ready_len(ready_len);
     }
 }
 
@@ -602,11 +639,16 @@ enum KeyChange<J> {
         key: u64,
         intent: J,
         min: MinimumLengths,
+        ready_len: usize,
         class: FlightClass,
     },
     Resize {
         key: u64,
         min: MinimumLengths,
+    },
+    SetReadyLen {
+        key: u64,
+        ready_len: usize,
     },
     Withdraw {
         key: u64,
@@ -714,11 +756,12 @@ impl<I, J, Idx> PublishTo<J, AnyActiveLinkPath, Idx> for RankedSendPublisher<I>
 where
     I: SendStrategyTypes,
     J: SendIntent,
-    I::SendIntents: InjectSendIntent<J, Idx>,
+    I::SendIntents: InjectSendIntent<J, Idx> + RankedIntent,
 {
     fn publish_to(&mut self, intent: J, _: AnyActiveLinkPath) -> KeyIntentTicket {
         let intent = <I::SendIntents as InjectSendIntent<J, Idx>>::inject(intent);
         let min = I::min_lengths(&intent);
+        let ready_len = intent.ready_len();
         let class = I::flight_class(&intent);
         let key = self.next_key;
         self.next_key += 1;
@@ -726,6 +769,7 @@ where
             key,
             intent,
             min,
+            ready_len,
             class,
         });
         self.compare(ContentChange::Needs {
@@ -737,7 +781,10 @@ where
 }
 
 /// Resizing and withdrawing compare as publishing does; an intent
-/// withdrawn before the core took it in is forgotten.
+/// withdrawn before the core took it in is forgotten. Changing how many
+/// bytes an intent's frame source could write in one supply compares
+/// nothing and marks no link path: the core takes the last count in, and a
+/// planner reads it when it plans.
 impl<I: SendStrategyTypes> IntentTicketChanges<KeyIntentTicket> for RankedSendPublisher<I> {
     fn resize(&mut self, ticket: &mut KeyIntentTicket, min: MinimumLengths) {
         let key = ticket.key;
@@ -753,6 +800,31 @@ impl<I: SendStrategyTypes> IntentTicketChanges<KeyIntentTicket> for RankedSendPu
             class: ticket.class,
             need: min.as_last,
         });
+    }
+
+    fn set_ready_len(&mut self, ticket: &mut KeyIntentTicket, ready_len: usize) {
+        let key = ticket.key;
+        // the last count of a key not taken in yet replaces the one before
+        let pending = self
+            .changes
+            .iter_mut()
+            .rev()
+            .find_map(|change| match change {
+                KeyChange::Publish {
+                    key: k,
+                    ready_len: pending,
+                    ..
+                }
+                | KeyChange::SetReadyLen {
+                    key: k,
+                    ready_len: pending,
+                } if *k == key => Some(pending),
+                _ => None,
+            });
+        match pending {
+            Some(pending) => *pending = ready_len,
+            None => self.changes.push(KeyChange::SetReadyLen { key, ready_len }),
+        }
     }
 
     fn withdraw(&mut self, ticket: KeyIntentTicket) {
@@ -794,6 +866,15 @@ pub enum PublisherChange<J> {
         /// What it needs.
         min: MinimumLengths,
     },
+    /// The frame source of the intent of `key` could write `ready_len`
+    /// bytes in one supply from now on; the last count since the changes
+    /// were last taken.
+    ReadyLenSet {
+        /// The key of its ticket.
+        key: u64,
+        /// What it could write.
+        ready_len: usize,
+    },
     /// The intent of `key` was withdrawn.
     Withdrawn {
         /// The key of its ticket.
@@ -816,6 +897,9 @@ impl<I: SendStrategyTypes> RankedSendPublisher<I> {
                     PublisherChange::Published { key, intent }
                 }
                 KeyChange::Resize { key, min } => PublisherChange::Resized { key, min },
+                KeyChange::SetReadyLen { key, ready_len } => {
+                    PublisherChange::ReadyLenSet { key, ready_len }
+                }
                 KeyChange::Withdraw { key } => PublisherChange::Withdrawn { key },
             })
             .collect()
@@ -839,6 +923,9 @@ impl<I: SendStrategyTypes> SendIntentPublisher for RankedSendPublisher<I> {
 struct Keyed {
     key: u64,
     min: MinimumLengths,
+    /// What its frame source could write in one supply
+    /// ([`RankedIntent::ready_len`]).
+    ready_len: usize,
     class: FlightClass,
     /// Cleared once a plan consumed it.
     waiting: bool,
@@ -988,6 +1075,7 @@ impl<I: SendStrategyTypes> RankedSendStrategy<I> {
                     key,
                     intent,
                     min,
+                    ready_len,
                     class,
                 } => {
                     let order = self.next_order;
@@ -997,6 +1085,7 @@ impl<I: SendStrategyTypes> RankedSendStrategy<I> {
                         state: Keyed {
                             key,
                             min,
+                            ready_len,
                             class,
                             waiting: true,
                         },
@@ -1007,6 +1096,11 @@ impl<I: SendStrategyTypes> RankedSendStrategy<I> {
                 KeyChange::Resize { key, min } => {
                     if let Some(at) = self.keyed_at(key) {
                         self.keyed[at].state.min = min;
+                    }
+                }
+                KeyChange::SetReadyLen { key, ready_len } => {
+                    if let Some(at) = self.keyed_at(key) {
+                        self.keyed[at].state.ready_len = ready_len;
                     }
                 }
                 KeyChange::Withdraw { key } => {
@@ -1113,13 +1207,13 @@ impl<I, J, Idx> SharedPublishTo<J, AnyActiveLinkPath, Idx> for RankedSendIntake<
 where
     I: SendStrategyTypes,
     J: SendIntent,
-    I::SendIntents: InjectSendIntent<J, Idx>,
+    I::SendIntents: InjectSendIntent<J, Idx> + RankedIntent,
 {
     fn publish_to(&self, intent: J, _: AnyActiveLinkPath) -> CellIntentTicket<I::CloseCause> {
         let intent = <I::SendIntents as InjectSendIntent<J, Idx>>::inject(intent);
         let min = I::min_lengths(&intent);
         let class = I::flight_class(&intent);
-        let cell = IntentCell::new(min, class);
+        let cell = IntentCell::new(min, intent.ready_len(), class);
         // Whether the connection closed is read under the lock the close
         // takes the published intents under: none is left waiting.
         let taken = {
@@ -1267,11 +1361,13 @@ where
 // ---- the planner ----
 
 /// The least room blocked content needs, for each flight class, and the
-/// least size of a blocked path MTU probe.
+/// least size of a blocked path MTU probe; whether a STREAM waits for
+/// pacing, and the least room of [`FlightClass::InFlight`] that would carry
+/// all a STREAM waiting for the window could write in one supply.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Thresholds {
     stream_waits_for_pacing: bool,
-    stream_waits_for_window: bool,
+    stream_waits_for_window: Option<usize>,
     ack_only: Option<usize>,
     in_flight: Option<usize>,
     pmtu_probe: Option<usize>,
@@ -1296,7 +1392,7 @@ impl Thresholds {
 
     fn is_empty(&self) -> bool {
         !self.stream_waits_for_pacing
-            && !self.stream_waits_for_window
+            && self.stream_waits_for_window.is_none()
             && self.ack_only.is_none()
             && self.in_flight.is_none()
             && self.pmtu_probe.is_none()
@@ -1304,7 +1400,9 @@ impl Thresholds {
 
     fn reached_by(&self, limits: &DatagramLimits) -> bool {
         (self.stream_waits_for_pacing && !pacing_limits_stream(limits))
-            || (self.stream_waits_for_window && !window_limits_stream(limits))
+            || self.stream_waits_for_window.is_some_and(|whole| {
+                !window_limits_stream(limits) || limits.capacity_for(FlightClass::InFlight) >= whole
+            })
             || self
                 .ack_only
                 .is_some_and(|need| limits.capacity_for(FlightClass::AckOnly) >= need)
@@ -1331,10 +1429,29 @@ fn pacing_limits_stream(limits: &DatagramLimits) -> bool {
 /// imposes: it leaves less than a full datagram, no probe goes past it, and
 /// bytes in flight will change it when acknowledged or declared lost. With
 /// nothing in flight no acknowledgment is due, so nothing waits then.
+/// Whether a STREAM waits also takes how much it could write
+/// ([`window_holds_stream`]).
 fn window_limits_stream(limits: &DatagramLimits) -> bool {
     limits.probe_permits == 0
         && !limits.nothing_in_flight
         && limits.congestion_window_left < limits.capacity_for(FlightClass::AckOnly)
+}
+
+/// The least room of [`FlightClass::InFlight`] that carries all a STREAM
+/// could write in one supply (`ready_len` bytes), for a STREAM that needs
+/// `need` for its packet's overhead and a frame with one byte of its data,
+/// if it waits for the window under `limits`: the window caps it
+/// ([`window_limits_stream`]), and the room left is less than that.
+///
+/// The room is all a datagram of the link path may take now, less the
+/// packet's overhead and the frame's header. Content that goes before the
+/// STREAM in the datagram, as an ACK that rides along, is not taken off:
+/// data that fits the room but not beside that content does not wait, and
+/// data that fits the room never waits.
+fn window_holds_stream(limits: &DatagramLimits, need: usize, ready_len: usize) -> Option<usize> {
+    let whole = ready_len.saturating_add(need.saturating_sub(1));
+    (window_limits_stream(limits) && whole > limits.capacity_for(FlightClass::InFlight))
+        .then_some(whole)
 }
 
 /// When a closing link path sends its close packet again: how many
@@ -1642,6 +1759,9 @@ struct Candidate<'e, J> {
     kind: PlannedPacketKind,
     intent: &'e J,
     min: MinimumLengths,
+    /// What its frame source could write in one supply
+    /// ([`RankedIntent::ready_len`]), as its state holds it now.
+    ready_len: usize,
     class: FlightClass,
     /// The size of the datagram of a path MTU probe.
     exact: Option<usize>,
@@ -1688,6 +1808,7 @@ where
                     index as u64,
                     intent,
                     I::min_lengths(intent),
+                    intent.ready_len(),
                     I::flight_class(intent),
                 )
             })
@@ -1702,6 +1823,7 @@ where
                             entry.order,
                             &entry.intent,
                             entry.state.min,
+                            entry.state.ready_len,
                             entry.state.class,
                         )
                     }),
@@ -1717,11 +1839,12 @@ where
                             entry.order,
                             &entry.intent,
                             entry.state.min(),
+                            entry.state.ready_len(),
                             entry.state.class,
                         )
                     }),
             );
-        for (held, order, intent, min, class) in held {
+        for (held, order, intent, min, ready_len, class) in held {
             let Some(&kind) = kinds_of(self.role)
                 .iter()
                 .find(|&&kind| core.can_send(kind) && carries::<I>(kind, intent))
@@ -1750,6 +1873,7 @@ where
                 kind,
                 intent,
                 min,
+                ready_len,
                 class,
                 exact,
             });
@@ -1765,7 +1889,6 @@ where
         });
 
         let pace_stream = pacing_limits_stream(&limits);
-        let window_stream = window_limits_stream(&limits);
         let mut packets = PacketPlans::new();
         let mut items = PlannedEntries::new();
         // content that only rides along, planned once the rest is
@@ -1781,6 +1904,7 @@ where
                 kind,
                 intent,
                 min,
+                ready_len,
                 class,
                 exact,
                 ..
@@ -1873,11 +1997,12 @@ where
             highest = Some(level);
             let one_rtt_stream = kind == PlannedPacketKind::OneRtt && intent.is_stream();
             let waits_for_pacing = pace_stream && one_rtt_stream;
-            let waits_for_window =
-                window_stream && one_rtt_stream && intent.fills_minimum_datagram();
+            let waits_for_window = one_rtt_stream
+                .then(|| window_holds_stream(&limits, need, ready_len))
+                .flatten();
             let planned = PlannedEntry {
                 held,
-                needs_companion: waits_for_pacing || waits_for_window,
+                needs_companion: waits_for_pacing || waits_for_window.is_some(),
                 min,
                 class,
                 holds_place: rank.holds_place,
@@ -1885,7 +2010,9 @@ where
                 stays: intent.stays_after_writing(),
             };
             thresholds.stream_waits_for_pacing |= waits_for_pacing;
-            thresholds.stream_waits_for_window |= waits_for_window;
+            if let Some(whole) = waits_for_window {
+                add_least(&mut thresholds.stream_waits_for_window, whole);
+            }
             items.push(planned);
             match packets.last_mut() {
                 Some(packet) if packet.kind == kind => packet.end = items.len(),
@@ -1896,7 +2023,7 @@ where
                 }),
             }
         }
-        if thresholds.stream_waits_for_pacing || thresholds.stream_waits_for_window {
+        if thresholds.stream_waits_for_pacing || thresholds.stream_waits_for_window.is_some() {
             let skipped = packets
                 .iter()
                 .take_while(|p| p.next_item(&items, 0, false).is_none())

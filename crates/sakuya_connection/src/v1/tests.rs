@@ -393,7 +393,9 @@ fn peer_parameters_without_remembered_ones_are_known_once_received() {
 }
 
 mod recovery {
-    use super::super::recovery::{LinkPathCongestionState, max_datagram_size_in_use};
+    use super::super::recovery::{
+        CongestionAllowance, LinkPathCongestionState, max_datagram_size_in_use,
+    };
     use crate::send_strategy::DatagramLimits;
     use core::time::Duration;
     use sakuya_recovery_v1::{
@@ -433,6 +435,29 @@ mod recovery {
             max_datagram_size_in_use(1400, Some(1350), Some(1452)),
             limits.max_udp_payload()
         );
+    }
+
+    /// The allowance tells nothing in flight exactly while no byte counts
+    /// in flight: the window left is then the whole window.
+    #[test]
+    fn the_allowance_tells_nothing_in_flight_by_the_bytes_in_flight() {
+        let controller: PacedCongestionController<NewReno<Duration>, TokenBucketPacer<Duration>> =
+            PacedCongestionController::new(
+                NewReno::new(NewRenoConfig::RECOMMENDED, 1200),
+                TokenBucketPacer::new(TokenBucketPacerConfig::recommended(Duration::from_millis(
+                    1,
+                ))),
+            );
+        let mut state = LinkPathCongestionState::<Duration>::new();
+        let allowance = CongestionAllowance::measured(&state, &controller);
+        assert!(allowance.nothing_in_flight);
+        assert_eq!(allowance.window_left, controller.window());
+        state.add_in_flight(1);
+        let allowance = CongestionAllowance::measured(&state, &controller);
+        assert!(!allowance.nothing_in_flight);
+        assert_eq!(allowance.window_left, controller.window() - 1);
+        state.remove_in_flight(1);
+        assert!(CongestionAllowance::measured(&state, &controller).nothing_in_flight);
     }
 
     #[test]

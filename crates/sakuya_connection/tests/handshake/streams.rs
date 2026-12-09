@@ -576,3 +576,72 @@ fn a_server_sends_past_the_anti_amplification_limit_once_the_handshake_validates
     assert_eq!(request, b"get");
     assert_eq!(answer.len(), ANSWER);
 }
+
+/// Once the handshake is confirmed on both sides, the client writes a
+/// stream's whole limit in writes of 1000 bytes. Every datagram that
+/// carries its data is of the full size but the last: while the congestion
+/// window leaves less than a full datagram, the data, which one supply
+/// could write in a row although each write is shorter than a datagram,
+/// waits for the window instead of going in a datagram cut to it.
+#[test]
+fn small_writes_go_in_full_datagrams_while_the_window_is_short() {
+    const DATA: usize = 16_384;
+    let mut written = false;
+    let mut start = None;
+    let mut server_layer = None;
+    let mut server_stream = None;
+    let mut client_stream = None;
+    let mut received = Vec::new();
+    let mut done = false;
+    let run = handshake(Options::default(), |run| {
+        if !written && run.confirmed() {
+            let Poll::Ready(layer) = poll_now(run.client_handle.established()) else {
+                return false;
+            };
+            let layer = layer.expect("the client's handshake completed");
+            let (mut writer, reader) = layer.try_open_bi().expect("the server grants streams");
+            start = Some(run.client_sent.len());
+            let mut left = DATA;
+            while left > 0 {
+                let len = left.min(1000);
+                ready(writer.write_all_unpin(Bytes::from(vec![7; len]), ()))
+                    .expect("within the stream's limit");
+                left -= len;
+            }
+            writer.close().expect("the data ends");
+            client_stream = Some((writer, reader));
+            written = true;
+        }
+        if server_layer.is_none()
+            && let Poll::Ready(layer) = run.server_established()
+        {
+            server_layer = Some(layer);
+        }
+        if server_stream.is_none()
+            && let Some(layer) = &server_layer
+            && let Poll::Ready(stream) = poll_now(layer.accept_bi())
+        {
+            server_stream = Some(stream.expect("the client's stream is accepted"));
+        }
+        if let Some((_, reader)) = &mut server_stream
+            && !done
+        {
+            done = read_now!(reader, received);
+        }
+        done
+    });
+    assert!(done, "the server read the data's end within 3 s");
+    assert_eq!(received.len(), DATA);
+    let sizes: Vec<usize> = run.client_sent[start.expect("written")..]
+        .iter()
+        .map(Bytes::len)
+        .collect();
+    // the data is more than the first congestion window lets go: the
+    // client meets a window short of a full datagram on the way
+    let (last, before) = sizes.split_last().expect("the data was sent");
+    let full = *before.iter().max().expect("more than one datagram");
+    assert!(
+        before.iter().all(|&size| size == full) && *last <= full,
+        "only the last datagram is short: {sizes:?}"
+    );
+}

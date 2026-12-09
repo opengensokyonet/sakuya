@@ -611,6 +611,16 @@ where
         self.composition.next(destination)
     }
 
+    /// How many bytes waiting for `destination` one supply can take in a
+    /// row, counted up to `limit`, as the send buffer counts them
+    /// ([`StreamSendBuffer::ready_len`]); 0 once the layer has ended.
+    pub fn ready_len(&self, destination: &CurrentDestinationOf<M>, limit: usize) -> usize {
+        if self.is_connection_closed() {
+            return 0;
+        }
+        self.composition.ready_len(destination, limit)
+    }
+
     /// Takes at most `max_len` bytes of the data waiting for `destination`
     /// from the send buffer, which keeps them until they are acknowledged.
     ///

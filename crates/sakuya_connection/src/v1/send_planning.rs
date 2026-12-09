@@ -244,6 +244,10 @@ where
         ticket.resize(min);
     }
 
+    fn set_ready_len(&mut self, ticket: &mut T, ready_len: usize) {
+        ticket.set_ready_len(ready_len);
+    }
+
     fn withdraw(&mut self, ticket: T) {
         let _ = ticket.withdraw();
     }

@@ -158,6 +158,9 @@ fn seen(publisher: &mut Publisher) -> Vec<Seen> {
             }
             PublisherChange::Withdrawn { key } => Seen::Withdrawn(key),
             PublisherChange::Resized { .. } => panic!("a datagram intent is not resized"),
+            PublisherChange::ReadyLenSet { .. } => {
+                panic!("a datagram intent does not tell how much it could write")
+            }
         })
         .collect()
 }

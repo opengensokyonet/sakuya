@@ -108,6 +108,9 @@ fn stream_frame(stream: u32, len: usize, fin: bool) -> StreamFrame<Bytes> {
 enum Seen {
     Published(StreamIntent<Urgency>),
     Resized(StreamIntentKey),
+    /// How much one supply could write, the last count of the key since
+    /// the changes were last taken.
+    ReadyLenSet(StreamIntentKey, usize),
     Withdrawn(StreamIntentKey),
 }
 
@@ -140,6 +143,9 @@ impl Watched {
                     Seen::Published(intent)
                 }
                 PublisherChange::Resized { key, .. } => Seen::Resized(self.keys[&key]),
+                PublisherChange::ReadyLenSet { key, ready_len } => {
+                    Seen::ReadyLenSet(self.keys[&key], ready_len)
+                }
                 PublisherChange::Withdrawn { key } => Seen::Withdrawn(self.keys[&key]),
             });
         }
@@ -282,7 +288,7 @@ fn a_write_publishes_its_intent_and_a_partial_frame_resizes_it() {
         [Seen::Published(StreamIntent::Stream {
             stream_id: opened,
             parameters: Urgency::default(),
-            fills_minimum_datagram: false,
+            ready_len: 30,
             min: shortest_stream_frame(opened, VarInt::ZERO, true),
         })]
     );
@@ -300,9 +306,43 @@ fn a_write_publishes_its_intent_and_a_partial_frame_resizes_it() {
     assert!(len > 0 && len < 30, "a part of the data fits: {len}");
     assert_eq!(
         watched.seen(),
-        [Seen::Resized(StreamIntentKey::Stream(opened))],
-        "the rest needs room for its offset"
+        [
+            Seen::Resized(StreamIntentKey::Stream(opened)),
+            Seen::ReadyLenSet(StreamIntentKey::Stream(opened), 30 - len),
+        ],
+        "the rest needs room for its offset, and is what is left"
     );
+}
+
+/// Each write adds to how much one supply could write, through the same
+/// ticket: the intent is neither withdrawn nor published again.
+#[test]
+fn writes_add_to_the_ready_length_through_the_same_ticket() {
+    let mut set = client_set(500, 1000);
+    let mut watched = Watched::new();
+    let opened = lent(&mut set)
+        .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
+        .expect("the peer allows two");
+    let held = &StreamWriterCredential::new(opened);
+    let key = StreamIntentKey::Stream(opened);
+    assert_eq!(
+        write(&mut set, &mut watched, held, 10, Waker::noop()),
+        Poll::Ready(10)
+    );
+    assert!(matches!(
+        watched.seen().as_slice(),
+        [Seen::Published(StreamIntent::Stream { ready_len: 10, .. })]
+    ));
+    assert_eq!(
+        write(&mut set, &mut watched, held, 5, Waker::noop()),
+        Poll::Ready(5)
+    );
+    assert_eq!(watched.seen(), [Seen::ReadyLenSet(key, 15)]);
+    assert_eq!(
+        write(&mut set, &mut watched, held, 5, Waker::noop()),
+        Poll::Ready(5)
+    );
+    assert_eq!(watched.seen(), [Seen::ReadyLenSet(key, 20)]);
 }
 
 #[test]

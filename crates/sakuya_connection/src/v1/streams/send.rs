@@ -76,10 +76,22 @@ pub enum StreamIntent<P> {
         stream_id: StreamId,
         /// The parameters of the next data.
         parameters: P,
-        /// Whether the next contiguous data is at least
-        /// [`DatagramLimits::MINIMUM`](crate::send_strategy::DatagramLimits::MINIMUM)
-        /// bytes long; `false` for the FIN alone.
-        fills_minimum_datagram: bool,
+        /// How many bytes of the data one supply could write in a row if
+        /// the room allowed ([`RankedIntent::ready_len`]): the next data and
+        /// the data that follows it in the order of its destination with
+        /// the same parameters, as the send buffer counts it
+        /// (`StreamSendBuffer::ready_len` of `sakuya_stream_v1`); 0 for the
+        /// FIN alone.
+        ///
+        /// It is counted up to the largest datagram
+        /// ([`DatagramLimits::MAXIMUM`](crate::send_strategy::DatagramLimits::MAXIMUM)),
+        /// which no comparison needs more than, and the send buffer may
+        /// stop sooner: the offset map buffer counts at most 64 pieces.
+        /// Past 64 small writes it counts less than waits, and the STREAM
+        /// may then open a datagram the congestion window cuts short.
+        /// Like `min`, it changes without the intent being published
+        /// again.
+        ready_len: usize,
         /// The least room: a frame with one byte of the next data, or with
         /// the FIN alone; without a Length field as the last frame.
         min: MinimumLengths,
@@ -276,14 +288,11 @@ impl<P: SendUrgency> RankedIntent for StreamIntent<P> {
         matches!(self, Self::Stream { .. })
     }
 
-    fn fills_minimum_datagram(&self) -> bool {
-        matches!(
-            self,
-            Self::Stream {
-                fills_minimum_datagram: true,
-                ..
-            }
-        )
+    fn ready_len(&self) -> usize {
+        match self {
+            Self::Stream { ready_len, .. } => *ready_len,
+            _ => 0,
+        }
     }
 
     fn stays_after_writing(&self) -> bool {

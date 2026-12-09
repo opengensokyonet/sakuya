@@ -34,7 +34,12 @@ use std::collections::{BTreeMap, BTreeSet};
 ///
 /// The selection and feedback of [`StreamSendBuffer`] are implemented for
 /// markers that are [`SendOptions`] whose parameters give an urgency
-/// ([`SendUrgency`]) and whose destination is a [`StreamSendDestination`].
+/// ([`SendUrgency`]) and can be compared, and whose destination is a
+/// [`StreamSendDestination`].
+///
+/// [`ready_len`](StreamSendBuffer::ready_len) counts at most
+/// [`READY_LEN_PIECES`](Self::READY_LEN_PIECES) pieces, as the pieces are
+/// never joined: after many small writes it counts less than waits.
 /// The data's [`SplitTo`] cuts at the same lengths as its
 /// [`Buf::remaining`] counts.
 pub struct OffsetMapStreamSendBuffer<B, R, M: SendMarker> {
@@ -113,6 +118,13 @@ where
             .field("input", &self.input)
             .finish()
     }
+}
+
+impl<B, R, M: SendMarker> OffsetMapStreamSendBuffer<B, R, M> {
+    /// How many pieces [`ready_len`](StreamSendBuffer::ready_len) counts at
+    /// most, so that one call looks at a bounded part of the order however
+    /// small the writes were.
+    pub const READY_LEN_PIECES: usize = 64;
 }
 
 impl<B, R: ConnectionCreditReservation, M: SendMarker> OffsetMapStreamSendBuffer<B, R, M> {
@@ -320,7 +332,7 @@ impl<B, R, P, D> StreamSendBuffer<B, R, SendOptions<P, D>>
 where
     B: Buf + SplitTo + Clone,
     R: ConnectionCreditReservation,
-    P: SendUrgency + Clone,
+    P: SendUrgency + Clone + PartialEq,
     D: StreamSendDestination + Clone,
     D::Current: Clone + Eq,
 {
@@ -434,6 +446,36 @@ where
             len: piece.bytes.remaining(),
             marker: &piece.marker,
         })
+    }
+
+    /// Counts the pieces in the order of the destination while their
+    /// parameters equal those of the first, at most
+    /// [`READY_LEN_PIECES`](Self::READY_LEN_PIECES) of them.
+    fn ready_len(&self, destination: &D::Current, limit: usize) -> usize {
+        let Some(group) = self
+            .waiting
+            .iter()
+            .find(|group| group.destination == *destination)
+        else {
+            return 0;
+        };
+        let mut pieces = group
+            .pieces
+            .iter()
+            .take(Self::READY_LEN_PIECES)
+            .map_while(|(_, offset)| self.pieces.get(offset));
+        let Some(first) = pieces.next() else {
+            return 0;
+        };
+        let parameters = first.marker.parameters();
+        let mut len = first.bytes.remaining();
+        for piece in pieces {
+            if len >= limit || piece.marker.parameters() != parameters {
+                break;
+            }
+            len = len.saturating_add(piece.bytes.remaining());
+        }
+        len.min(limit)
     }
 
     fn select(&mut self, destination: &D::Current, max_len: usize) -> Option<SelectedData<B>> {

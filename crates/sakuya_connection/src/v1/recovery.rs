@@ -451,6 +451,24 @@ pub(super) struct CongestionAllowance {
 }
 
 impl CongestionAllowance {
+    /// What a link path's recovery layer allows now: the window `state`
+    /// leaves of the controller's, whether nothing of `state` is in
+    /// flight, what the pacer releases, whether it has a next release, and
+    /// the probe permits of `state`. The pacer is read as it is: refilling
+    /// it is the caller's.
+    pub(super) fn measured<I: Copy, C: CongestionController<I> + Pacer<I>>(
+        state: &LinkPathCongestionState<I>,
+        controller: &C,
+    ) -> Self {
+        Self {
+            window_left: state.window_left(controller),
+            nothing_in_flight: state.bytes_in_flight() == 0,
+            pacing_allowance: controller.allowance(),
+            pacing_release_pending: controller.next_release().is_some(),
+            probe_permits: state.probe_permits(),
+        }
+    }
+
     /// What a candidate without a recovery layer is allowed: its probes
     /// count in no congestion control (RFC 9000 §9.4), the
     /// anti-amplification limit holds what it sends, and path validation
@@ -466,7 +484,7 @@ impl CongestionAllowance {
 
 /// The peer's `max_udp_payload_size` when it left it out (RFC 9000 §18.2),
 /// taken too while its transport parameters are not known.
-const DEFAULT_PEER_MAX_UDP_PAYLOAD: usize = 65527;
+const DEFAULT_PEER_MAX_UDP_PAYLOAD: usize = DatagramLimits::MAXIMUM;
 
 /// What a link path can send in its next new datagram, from the raw
 /// quantities of its components: the link's ceiling (`None` when asking

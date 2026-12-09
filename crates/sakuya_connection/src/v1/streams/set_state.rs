@@ -177,11 +177,11 @@ pub(super) struct Ticketed<K, P> {
 }
 
 /// Bring the intent kept in `slot` to `wanted`, the intent due now if any:
-/// publish one through `publish` where there is none, resize it where only
-/// the room it needs changed, publish it again where its parameters
-/// changed, and withdraw it where nothing is due. `publish` is the set's
-/// intake, or the strategy's publisher placed for the stream intents: the
-/// logic is the same over either.
+/// publish one through `publish` where there is none, resize it and set
+/// how much one supply could write where only those changed, publish it
+/// again where its parameters changed, and withdraw it where nothing is
+/// due. `publish` is the set's intake, or the strategy's publisher placed
+/// for the stream intents: the logic is the same over either.
 pub(super) fn sync_ticket<K, P, H>(
     slot: &mut Option<Ticketed<K, P>>,
     wanted: Option<StreamIntent<P>>,
@@ -197,10 +197,14 @@ pub(super) fn sync_ticket<K, P, H>(
             None
         }
         (Some(mut kept), Some(wanted)) if same_but_for_room(&kept.intent, &wanted) => {
-            if kept.intent != wanted {
+            if kept.intent.min_lengths() != wanted.min_lengths() {
                 publish.resize(&mut kept.ticket, wanted.min_lengths());
-                kept.intent = wanted;
             }
+            let ready_len = ready_len_of(&wanted);
+            if ready_len_of(&kept.intent) != ready_len {
+                publish.set_ready_len(&mut kept.ticket, ready_len);
+            }
+            kept.intent = wanted;
             Some(kept)
         }
         (kept, Some(wanted)) => {
@@ -216,8 +220,8 @@ pub(super) fn sync_ticket<K, P, H>(
 }
 
 /// Whether `kept` and `wanted` are the same intent but for the room they
-/// need: the same key and, for STREAM, the same parameters and whether the
-/// next data fills a datagram of 1200 bytes.
+/// need and, for STREAM, how much one supply could write: the same key
+/// and, for STREAM, the same parameters.
 pub(super) fn same_but_for_room<P: PartialEq>(
     kept: &StreamIntent<P>,
     wanted: &StreamIntent<P>,
@@ -227,21 +231,24 @@ pub(super) fn same_but_for_room<P: PartialEq>(
             StreamIntent::Stream {
                 stream_id: kept_id,
                 parameters: kept_parameters,
-                fills_minimum_datagram: kept_fills,
                 ..
             },
             StreamIntent::Stream {
                 stream_id: wanted_id,
                 parameters: wanted_parameters,
-                fills_minimum_datagram: wanted_fills,
                 ..
             },
-        ) => {
-            kept_id == wanted_id
-                && kept_parameters == wanted_parameters
-                && kept_fills == wanted_fills
-        }
+        ) => kept_id == wanted_id && kept_parameters == wanted_parameters,
         _ => kept.key() == wanted.key(),
+    }
+}
+
+/// How many bytes one supply of `intent` could write: a STREAM's ready
+/// length, 0 for the other frames.
+fn ready_len_of<P>(intent: &StreamIntent<P>) -> usize {
+    match intent {
+        StreamIntent::Stream { ready_len, .. } => *ready_len,
+        _ => 0,
     }
 }
 
@@ -431,7 +438,9 @@ where
             return Some(StreamIntent::Stream {
                 stream_id,
                 parameters: next.marker.parameters().clone(),
-                fills_minimum_datagram: next.len >= DatagramLimits::MINIMUM,
+                ready_len: self
+                    .sender
+                    .ready_len(&AnyActiveLinkPath, DatagramLimits::MAXIMUM),
                 min: shortest_stream_frame(stream_id, next.offset, true),
             });
         }
@@ -439,7 +448,7 @@ where
         Some(StreamIntent::Stream {
             stream_id,
             parameters: P::default(),
-            fills_minimum_datagram: false,
+            ready_len: 0,
             min: shortest_stream_frame(stream_id, final_size, false),
         })
     }

@@ -151,6 +151,8 @@ pub(in crate::v1::streams) fn publisher() -> TestPublisher {
 enum Event {
     Published(StreamIntent<Urgency>),
     Resized(StreamIntentKey, MinimumLengths),
+    /// How much one supply could write changed.
+    ReadyLenSet(StreamIntentKey, usize),
     Withdrawn(StreamIntentKey),
     /// Let go once its frame was written, not withdrawn.
     Released(StreamIntentKey),
@@ -179,6 +181,10 @@ impl IntentTicketResize for TestTicket {
     fn resize(&mut self, min: MinimumLengths) {
         record(Event::Resized(self.key, min));
     }
+
+    fn set_ready_len(&mut self, ready_len: usize) {
+        record(Event::ReadyLenSet(self.key, ready_len));
+    }
 }
 
 impl IntentTicketWithdraw for TestTicket {
@@ -205,6 +211,10 @@ impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for TestPublish {
 
     fn resize(&mut self, ticket: &mut TestTicket, min: MinimumLengths) {
         ticket.resize(min);
+    }
+
+    fn set_ready_len(&mut self, ticket: &mut TestTicket, ready_len: usize) {
+        ticket.set_ready_len(ready_len);
     }
 
     fn withdraw(&mut self, ticket: TestTicket) {
@@ -1073,11 +1083,11 @@ fn set_with_wide_flow_control() -> TestSet {
     set
 }
 
-fn published_stream(fills_minimum_datagram: bool) -> Event {
+fn published_stream(ready_len: usize) -> Event {
     Event::Published(StreamIntent::Stream {
         stream_id: id(1),
         parameters: Urgency::default(),
-        fills_minimum_datagram,
+        ready_len,
         min: MinimumLengths {
             with_length: 4,
             as_last: 3,
@@ -1085,40 +1095,86 @@ fn published_stream(fills_minimum_datagram: bool) -> Event {
     })
 }
 
-/// The intent marks whether the next contiguous data is at least 1200
-/// bytes: 1199 do not, 1200 do.
+/// Write `len` bytes with `options` into the sending part of `stream`, and
+/// bring its intents up to date.
+fn write_with(
+    set: &TestSet,
+    stream: u32,
+    len: usize,
+    options: &SendOptions<Urgency, AnyActiveLinkPath>,
+) {
+    let part = sender(set, stream).expect("built");
+    let mut end = part.lock();
+    end.sender
+        .write(&mut Bytes::from(vec![9; len]), options)
+        .expect("within the limits");
+    end.sync_intents(&mut TestPublish);
+}
+
+/// The intent tells how much of the data one supply could write: all of
+/// one write, small or large.
 #[test]
-fn a_stream_intent_marks_whether_the_next_data_fills_a_minimum_datagram() {
-    for (len, fills) in [(1199, false), (1200, true)] {
+fn a_stream_intent_tells_how_much_one_supply_could_write() {
+    for len in [1, 1199, 1200, 5000] {
         let set = set_with_wide_flow_control();
         write(&set, 1, len);
-        assert_eq!(events(), [published_stream(fills)], "{len} bytes");
+        assert_eq!(events(), [published_stream(len)], "{len} bytes");
     }
 }
 
-/// A supply that leaves less than 1200 bytes of the data replaces the
-/// marked intent with an unmarked one; so does a FIN alone.
+/// Small writes add up in the intent's count, which follows each of them
+/// through its ticket: the intent is neither withdrawn nor published again.
 #[test]
-fn a_stream_intent_loses_its_mark_when_less_than_a_minimum_datagram_is_left() {
+fn small_writes_add_up_without_a_new_ticket() {
+    let set = set_with_wide_flow_control();
+    let key = StreamIntentKey::Stream(id(1));
+    write(&set, 1, 500);
+    assert_eq!(events(), [published_stream(500)]);
+    write(&set, 1, 500);
+    assert_eq!(events(), [Event::ReadyLenSet(key, 1000)]);
+    write(&set, 1, 500);
+    assert_eq!(events(), [Event::ReadyLenSet(key, 1500)]);
+}
+
+/// Data with other parameters is not counted with the next data, even when
+/// more data with the same parameters follows it in the stream; it sends
+/// after, and only the same parameters add up.
+#[test]
+fn only_data_with_the_same_parameters_adds_up() {
+    let set = set_with_wide_flow_control();
+    let key = StreamIntentKey::Stream(id(1));
+    let later = SendOptions::new(Urgency::new(7).unwrap(), AnyActiveLinkPath);
+    write(&set, 1, 500);
+    assert_eq!(events(), [published_stream(500)]);
+    write_with(&set, 1, 700, &later);
+    assert_eq!(events(), [], "a later urgency does not count");
+    write(&set, 1, 300);
+    assert_eq!(events(), [Event::ReadyLenSet(key, 800)]);
+}
+
+/// A supply changes the count through the ticket as it leaves less data,
+/// down to the FIN alone, which counts 0; the intent is only withdrawn once
+/// nothing is due.
+#[test]
+fn a_supply_lowers_the_count_without_a_new_ticket() {
     let mut set = set_with_wide_flow_control();
     let key = StreamIntentKey::Stream(id(1));
     write(&set, 1, 1300);
-    assert_eq!(events(), [published_stream(true)]);
-    // 100 bytes are left
+    assert_eq!(events(), [published_stream(1300)]);
+    // 100 bytes are left, at an offset that takes two bytes
     assert_eq!(written(&mut set, key, 1204, false).len(), 1);
-    let left = events();
-    assert!(
-        matches!(
-            left.as_slice(),
-            [
-                Event::Withdrawn(_),
-                Event::Published(StreamIntent::Stream {
-                    fills_minimum_datagram: false,
-                    ..
-                })
-            ]
-        ),
-        "{left:?}"
+    assert_eq!(
+        events(),
+        [
+            Event::Resized(
+                key,
+                MinimumLengths {
+                    with_length: 6,
+                    as_last: 5,
+                }
+            ),
+            Event::ReadyLenSet(key, 100),
+        ]
     );
     // all of it goes, then the FIN is due alone
     let _ = written(&mut set, key, 1000, true);
@@ -1133,13 +1189,74 @@ fn a_stream_intent_loses_its_mark_when_less_than_a_minimum_datagram_is_left() {
     assert!(
         matches!(
             fin.as_slice(),
-            [Event::Published(StreamIntent::Stream {
-                fills_minimum_datagram: false,
-                ..
-            })]
+            [Event::Published(StreamIntent::Stream { ready_len: 0, .. })]
         ),
         "{fin:?}"
     );
+}
+
+/// Data lost and waiting to be sent again counts with the data written
+/// after it with the same parameters, although the two are not contiguous.
+#[test]
+fn data_sent_again_adds_up_with_the_data_after_it() {
+    let mut set = set_with_wide_flow_control();
+    let key = StreamIntentKey::Stream(id(1));
+    write(&set, 1, 1000);
+    events();
+    // 600 bytes at offset 0 go; 400 wait at offset 600
+    assert_eq!(
+        written(&mut set, key, 602, true),
+        [Read::Stream {
+            stream: id(1),
+            offset: v(0),
+            len: 600,
+            fin: false,
+        }]
+    );
+    assert!(events().contains(&Event::ReadyLenSet(key, 400)));
+    write(&set, 1, 500);
+    assert_eq!(events(), [Event::ReadyLenSet(key, 900)]);
+    lent(&mut set).on_frame_lost(
+        &mut publisher(),
+        StreamSetFrameSummary::Stream(StreamSummary {
+            stream_id: id(1),
+            offset: v(0),
+            len: 600,
+            fin: false,
+        }),
+    );
+    let lost = events();
+    assert!(
+        lost.contains(&Event::ReadyLenSet(key, 1500)),
+        "the lost 600 bytes and the 900 after them: {lost:?}"
+    );
+    assert!(
+        !lost
+            .iter()
+            .any(|event| matches!(event, Event::Published(_) | Event::Withdrawn(_))),
+        "{lost:?}"
+    );
+}
+
+/// The count stops after 64 pieces: past them it counts less than waits.
+#[test]
+fn the_count_stops_after_64_pieces() {
+    let set = set_with_wide_flow_control();
+    let key = StreamIntentKey::Stream(id(1));
+    write(&set, 1, 10);
+    assert_eq!(events(), [published_stream(10)]);
+    for _ in 1..70 {
+        write(&set, 1, 10);
+    }
+    let counts: Vec<_> = events()
+        .into_iter()
+        .map(|event| match event {
+            Event::ReadyLenSet(k, len) if k == key => len,
+            other => panic!("only the count changes: {other:?}"),
+        })
+        .collect();
+    assert_eq!(counts.last(), Some(&640));
+    assert_eq!(counts.len(), 63, "the writes past 64 pieces change nothing");
 }
 
 /// The scenario of connection-driver «消耗»: data written is published; a
@@ -1155,7 +1272,7 @@ fn a_stream_intent_follows_the_data_waiting() {
         [Event::Published(StreamIntent::Stream {
             stream_id: id(1),
             parameters: Urgency::default(),
-            fills_minimum_datagram: false,
+            ready_len: 30,
             min: MinimumLengths {
                 with_length: 4,
                 as_last: 3,
@@ -1174,16 +1291,20 @@ fn a_stream_intent_follows_the_data_waiting() {
             fin: false,
         }]
     );
-    // the next byte is at offset 9: one byte more for the Offset field
+    // the next byte is at offset 9: one byte more for the Offset field,
+    // and 21 bytes are left
     assert_eq!(
         events(),
-        [Event::Resized(
-            key,
-            MinimumLengths {
-                with_length: 5,
-                as_last: 4,
-            }
-        )]
+        [
+            Event::Resized(
+                key,
+                MinimumLengths {
+                    with_length: 5,
+                    as_last: 4,
+                }
+            ),
+            Event::ReadyLenSet(key, 21),
+        ]
     );
 
     // the rest, as the last frame of its packet
@@ -1210,7 +1331,7 @@ fn a_stream_intent_follows_the_data_waiting() {
         [Event::Published(StreamIntent::Stream {
             stream_id: id(1),
             parameters: Urgency::default(),
-            fills_minimum_datagram: false,
+            ready_len: 9,
             min: MinimumLengths {
                 with_length: 4,
                 as_last: 3,

@@ -111,13 +111,7 @@ fn measure_allowance<T: Choices>(
         &context,
     );
     congestion_changed |= refill(access, now, &rtt, size);
-    let allowance = CongestionAllowance {
-        window_left: state.window_left(access),
-        nothing_in_flight: state.bytes_in_flight() == 0,
-        pacing_allowance: access.allowance(),
-        pacing_release_pending: access.next_release().is_some(),
-        probe_permits: state.probe_permits(),
-    };
+    let allowance = CongestionAllowance::measured(state, access);
     MeasuredDatagram {
         conclusion,
         allowance,

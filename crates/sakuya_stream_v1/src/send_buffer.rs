@@ -138,6 +138,23 @@ pub trait StreamSendBuffer<B, R, M: SendMarker> {
     /// intent for that destination.
     fn next(&self, destination: &CurrentDestinationOf<M>) -> Option<NextSegment<'_, M>>;
 
+    /// How many bytes waiting for `destination` one supply can take in a
+    /// row, counted up to `limit`: from [`next`](Self::next) on, the data
+    /// that follows it in the order of the destination for as long as it
+    /// is sent as the next data is, for markers that are [`SendOptions`]
+    /// while their parameters equal those of the next data; 0 when nothing
+    /// waits.
+    ///
+    /// It is what a sender that keeps selecting while the parameters stay
+    /// the same could write if the room allowed, also when the data lies in
+    /// several pieces, as small writes, a write's tail and data waiting to
+    /// be sent again leave it. An implementation may stop counting before
+    /// `limit` to bound the work of one call, and then counts less than
+    /// waits; the default counts only the data of [`next`](Self::next).
+    fn ready_len(&self, destination: &CurrentDestinationOf<M>, limit: usize) -> usize {
+        self.next(destination).map_or(0, |next| next.len.min(limit))
+    }
+
     /// Takes at most `max_len` bytes from the start of
     /// [`next`](Self::next)`(destination)` for sending, and keeps them until
     /// they are acknowledged.

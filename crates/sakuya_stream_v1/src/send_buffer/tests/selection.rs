@@ -270,3 +270,69 @@ fn late_loss_does_not_undo_an_acknowledgement() {
     assert_eq!(retained_ranges(&buffer), []);
     assert_eq!(buffer.written_end(), v(100));
 }
+
+/// One supply's run of data: the next piece and those after it in the
+/// order of the destination with the same parameters, within the limit;
+/// another destination's data does not count.
+#[test]
+fn the_ready_length_adds_up_the_pieces_with_the_same_parameters() {
+    let connection = AtomicConnectionSendFlowController::new(v(1000));
+    let mut buffer = Buffer::new();
+    assert_eq!(buffer.ready_len(&Path::Any, usize::MAX), 0);
+    append(&mut buffer, &connection, 100);
+    append(&mut buffer, &connection, 200);
+    append_with(
+        &mut buffer,
+        &connection,
+        50,
+        SendOptions::new(urgency(5), Route::ANY),
+    );
+    append(&mut buffer, &connection, 70);
+    append_with(
+        &mut buffer,
+        &connection,
+        30,
+        SendOptions::new(urgency(3), Route::DIRECT_ONLY),
+    );
+    // [0, 100), [100, 300) and [350, 420) at urgency 3, not [300, 350) at 5
+    assert_eq!(buffer.ready_len(&Path::Any, usize::MAX), 370);
+    assert_eq!(buffer.ready_len(&Path::Any, 150), 150);
+    assert_eq!(buffer.ready_len(&Path::Any, 0), 0);
+    assert_eq!(buffer.ready_len(&Path::Direct, usize::MAX), 30);
+    // once the urgency 3 data went, the urgency 5 data is the run
+    assert_eq!(select(&mut buffer, Path::Any, 1000), Some((0, 100)));
+    assert_eq!(buffer.ready_len(&Path::Any, usize::MAX), 270);
+    select(&mut buffer, Path::Any, 1000);
+    select(&mut buffer, Path::Any, 1000);
+    assert_eq!(buffer.ready_len(&Path::Any, usize::MAX), 50);
+}
+
+/// Data lost and waiting again counts with the data after it, although
+/// the two are not contiguous.
+#[test]
+fn the_ready_length_counts_data_waiting_again_with_the_data_after_it() {
+    let connection = AtomicConnectionSendFlowController::new(v(1000));
+    let mut buffer = Buffer::new();
+    append(&mut buffer, &connection, 100);
+    assert_eq!(select(&mut buffer, Path::Any, 60), Some((0, 60)));
+    append(&mut buffer, &connection, 50);
+    assert_eq!(buffer.ready_len(&Path::Any, usize::MAX), 90);
+    buffer.on_lost(range(0, 60));
+    assert_eq!(next_of(&buffer, Path::Any), Some((0, 60, 3, Path::Any)));
+    assert_eq!(buffer.ready_len(&Path::Any, usize::MAX), 150);
+}
+
+/// The count stops after [`Buffer::READY_LEN_PIECES`] pieces, and is less
+/// than waits after more small writes.
+#[test]
+fn the_ready_length_counts_at_most_64_pieces() {
+    assert_eq!(Buffer::READY_LEN_PIECES, 64);
+    let connection = AtomicConnectionSendFlowController::new(v(1000));
+    let mut buffer = Buffer::new();
+    for _ in 0..70 {
+        append(&mut buffer, &connection, 2);
+    }
+    assert_eq!(buffer.ready_len(&Path::Any, usize::MAX), 128);
+    // a limit within them stops sooner
+    assert_eq!(buffer.ready_len(&Path::Any, 11), 11);
+}

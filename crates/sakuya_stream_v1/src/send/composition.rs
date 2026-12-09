@@ -81,6 +81,10 @@ where
         self.buffer.next(destination)
     }
 
+    fn ready_len(&self, destination: &CurrentDestinationOf<M>, limit: usize) -> usize {
+        self.buffer.ready_len(destination, limit)
+    }
+
     fn select(
         &mut self,
         destination: &CurrentDestinationOf<M>,

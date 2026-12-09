@@ -269,6 +269,16 @@ pub trait IntentTicketChanges<K> {
     /// The intent of `ticket` needs at least `min` from now on.
     fn resize(&mut self, ticket: &mut K, min: MinimumLengths);
 
+    /// The frame source of `ticket`'s intent could write `ready_len` bytes
+    /// in one supply from now on (as
+    /// [`RankedIntent::ready_len`](ranked::RankedIntent::ready_len) counts
+    /// them). Unlike resizing, it compares nothing and wakes no planner:
+    /// a planner reads the count when it plans next. By default the
+    /// publisher keeps no such count and does nothing.
+    fn set_ready_len(&mut self, ticket: &mut K, ready_len: usize) {
+        let _ = (ticket, ready_len);
+    }
+
     /// Withdraw the intent of `ticket`: it is not written into a packet
     /// after this.
     fn withdraw(&mut self, ticket: K);
@@ -304,6 +314,14 @@ pub trait IntentPublisher<J: SendIntent, D> {
 
     /// The intent of `ticket` needs at least `min` from now on.
     fn resize(&mut self, ticket: &mut Self::Ticket, min: MinimumLengths);
+
+    /// The frame source of `ticket`'s intent could write `ready_len` bytes
+    /// in one supply from now on; no planner is woken for it
+    /// ([`IntentTicketChanges::set_ready_len`]). By default nothing keeps
+    /// it.
+    fn set_ready_len(&mut self, ticket: &mut Self::Ticket, ready_len: usize) {
+        let _ = (ticket, ready_len);
+    }
 
     /// Withdraw the intent of `ticket`.
     fn withdraw(&mut self, ticket: Self::Ticket);
@@ -355,6 +373,10 @@ where
         self.publisher.resize(ticket, min);
     }
 
+    fn set_ready_len(&mut self, ticket: &mut Self::Ticket, ready_len: usize) {
+        self.publisher.set_ready_len(ticket, ready_len);
+    }
+
     fn withdraw(&mut self, ticket: Self::Ticket) {
         self.publisher.withdraw(ticket);
     }
@@ -387,6 +409,10 @@ where
         ticket.resize(min);
     }
 
+    fn set_ready_len(&mut self, ticket: &mut Self::Ticket, ready_len: usize) {
+        ticket.set_ready_len(ready_len);
+    }
+
     fn withdraw(&mut self, ticket: Self::Ticket) {
         let _ = ticket.withdraw();
     }
@@ -409,8 +435,10 @@ pub use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
 // ---- the room of a datagram ----
 
 /// What a link path can send in its next new datagram, read afresh from
-/// its components when filling starts. The raw quantities are fields; what
-/// follows from them are methods.
+/// its components when filling starts. The quantities its components give
+/// are fields, also [`nothing_in_flight`](Self::nothing_in_flight), which
+/// the recovery layer tells as it is rather than as a count; what the
+/// strategy derives from them are methods.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DatagramLimits {
     /// What the link takes at most; `None` when asking it failed.
@@ -424,8 +452,18 @@ pub struct DatagramLimits {
     pub anti_amplification_credit: Option<u64>,
     /// What the congestion window still allows in flight.
     pub congestion_window_left: usize,
-    /// Whether the link path has no bytes in flight. The window left is
-    /// then the whole window, and no acknowledgment is due to change it.
+    /// Whether the link path has no bytes in flight: no datagram it sent
+    /// still counts in the congestion window. A packet that counts may
+    /// elicit no acknowledgment of its own and arm no probe timeout, as one
+    /// whose only frame is PADDING; it counts here all the same, as the
+    /// window counts it, until an acknowledgment covers it, it is declared
+    /// lost or its packet number space is discarded.
+    ///
+    /// While nothing is in flight the window left is the whole window, and
+    /// no acknowledgment of this link path's data is due to widen it. A
+    /// link path without a recovery layer, or whose datagrams count in no
+    /// congestion control, has nothing in flight either: this is `true`
+    /// for it, as no acknowledgment would change what it may send.
     pub nothing_in_flight: bool,
     /// What the pacer releases now.
     pub pacing_allowance: usize,
@@ -441,6 +479,11 @@ impl SendConditionChange for DatagramLimits {}
 impl DatagramLimits {
     /// The least size every QUIC path supports (RFC 9000 §14).
     pub const MINIMUM: usize = 1200;
+
+    /// The largest UDP payload a datagram can have: the maximum permitted
+    /// UDP payload, which `max_udp_payload_size` takes when the peer leaves
+    /// it out (RFC 9000 §18.2); no datagram of any link path is larger.
+    pub const MAXIMUM: usize = 65527;
 
     /// The size datagrams are sent at: the conclusion, within the peer's
     /// limit and the link's ceiling, the ceiling counted as at least 1200;
@@ -1346,10 +1389,19 @@ pub enum IntentWithdrawReport<End> {
 /// A ticket that changes the room its intent needs (`IntentTicketResize`).
 ///
 /// What the intent is for, such as its frame source or stream, stays: only
-/// the least room changes.
+/// the least room changes, and how many bytes its frame source could write
+/// in one supply.
 pub trait IntentTicketResize {
     /// The intent needs at least `min` from now on.
     fn resize(&mut self, min: MinimumLengths);
+
+    /// The intent's frame source could write `ready_len` bytes in one
+    /// supply from now on; no planner is woken for it
+    /// ([`IntentTicketChanges::set_ready_len`]). By default the ticket
+    /// keeps no such count and does nothing.
+    fn set_ready_len(&mut self, ready_len: usize) {
+        let _ = ready_len;
+    }
 }
 
 /// A ticket that withdraws its intent (`IntentTicketWithdraw`).

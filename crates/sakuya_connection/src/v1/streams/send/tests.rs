@@ -44,7 +44,7 @@ fn each_intent_names_its_frame_source_and_room() {
     let stream = StreamIntent::Stream {
         stream_id: id(1),
         parameters: urgency(1),
-        fills_minimum_datagram: false,
+        ready_len: 0,
         min,
     };
     assert_eq!(stream.source_key().frame_source(), FrameSourceId::Stream);
@@ -119,15 +119,15 @@ fn each_intent_names_its_frame_source_and_room() {
     }
 }
 
-/// STREAM ranks as application data by its urgency, holds no place and
-/// stays after writing; the others are control frames consumed as they
-/// are written.
+/// STREAM ranks as application data by its urgency, holds no place,
+/// stays after writing and tells how much one supply could write; the
+/// others are control frames consumed as they are written, which tell 0.
 #[test]
 fn stream_data_ranks_by_urgency_and_stays_after_writing() {
     let stream = StreamIntent::Stream {
         stream_id: id(1),
         parameters: urgency(1),
-        fills_minimum_datagram: false,
+        ready_len: 1500,
         min: shortest_stream_frame(id(1), VarInt::ZERO, true),
     };
     assert_eq!(
@@ -139,6 +139,7 @@ fn stream_data_ranks_by_urgency_and_stays_after_writing() {
     );
     assert_eq!(stream.urgency(), urgency(1));
     assert!(stream.stays_after_writing());
+    assert_eq!(stream.ready_len(), 1500);
 
     let max_data = StreamIntent::<Urgency>::MaxData { len: 2 };
     assert_eq!(
@@ -149,4 +150,5 @@ fn stream_data_ranks_by_urgency_and_stays_after_writing() {
         }
     );
     assert!(!max_data.stays_after_writing());
+    assert_eq!(max_data.ready_len(), 0);
 }

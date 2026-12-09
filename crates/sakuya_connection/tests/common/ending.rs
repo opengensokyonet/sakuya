@@ -99,7 +99,7 @@ impl<I, J, Idx> SharedPublishTo<J, AnyActiveLinkPath, Idx> for KeepingSendIntake
 where
     I: SendStrategyTypes,
     J: SendIntent + Clone + Debug,
-    I::SendIntents: InjectSendIntent<J, Idx>,
+    I::SendIntents: InjectSendIntent<J, Idx> + RankedIntent,
 {
     fn publish_to(&self, intent: J, destination: AnyActiveLinkPath) -> Self::Outcome {
         let label = format!("{intent:?}");
