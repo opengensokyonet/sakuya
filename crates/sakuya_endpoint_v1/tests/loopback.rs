@@ -3,7 +3,8 @@
 //! completes, the client closes, and both endpoints shut down.
 //!
 //! The server presents an Ed25519 certificate for example.com, issued by an
-//! Ed25519 root that the client's verifier trusts; both are built here.
+//! Ed25519 root that the client's verifier trusts; both come from
+//! `sakuya_test_support::pki`.
 
 #![cfg(target_os = "linux")]
 #![recursion_limit = "512"]
@@ -24,7 +25,6 @@ use std::{
         Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
-    task::{Context, Poll, Waker},
 };
 
 use bytes::Bytes;
@@ -58,7 +58,7 @@ use kasen_handshake::{
     },
 };
 use nitori_clock_tokio::TokioClock;
-use nitori_crypto::{NamedGroup, SignatureScheme, SigningKey as _};
+use nitori_crypto::NamedGroup;
 use nitori_crypto_aws_lc::{AwsLcBackend, Ed25519SigningKey};
 use nitori_hetero::{
     list::{List, list},
@@ -2630,130 +2630,16 @@ fn a_rejected_client_sends_new_connection_id_again_within_the_new_limit() {
 
 // ---- the certificates ----
 
-/// The output of a future that is ready at once.
-fn ready<F: Future>(future: F) -> F::Output {
-    match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!("future not ready"),
-    }
-}
-
 /// The certificates and keys of the tests: Ed25519, signed with
 /// nitori_crypto_aws_lc.
 mod pki {
     use super::*;
 
-    fn tlv(tag: u8, content: &[u8]) -> Vec<u8> {
-        let mut out = vec![tag];
-        match content.len() {
-            len @ 0..=127 => out.push(len as u8),
-            len @ 128..=255 => out.extend([0x81, len as u8]),
-            len => out.extend([0x82, (len >> 8) as u8, len as u8]),
-        }
-        out.extend_from_slice(content);
-        out
-    }
-
-    fn seq(parts: &[&[u8]]) -> Vec<u8> {
-        tlv(0x30, &parts.concat())
-    }
-
-    fn name(common_name: &str) -> Vec<u8> {
-        let attribute = seq(&[
-            &tlv(0x06, &[0x55, 0x04, 0x03]),
-            &tlv(0x0c, common_name.as_bytes()),
-        ]);
-        seq(&[&tlv(0x31, &attribute)])
-    }
-
-    fn ed25519() -> Vec<u8> {
-        seq(&[&tlv(0x06, &[0x2b, 0x65, 0x70])])
-    }
-
-    fn bits(bytes: &[u8]) -> Vec<u8> {
-        tlv(0x03, &[&[0], bytes].concat())
-    }
-
-    fn extension(oid: &[u8], critical: bool, value: &[u8]) -> Vec<u8> {
-        let critical = if critical {
-            tlv(0x01, &[0xff])
-        } else {
-            Vec::new()
-        };
-        seq(&[&tlv(0x06, oid), &critical, &tlv(0x04, value)])
-    }
-
-    /// The Ed25519 key with the 32-byte seed `[seed; 32]`.
-    pub fn key(seed: u8) -> Ed25519SigningKey {
-        let mut pkcs8 = vec![
-            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
-            0x04, 0x20,
-        ];
-        pkcs8.extend([seed; 32]);
-        Ed25519SigningKey::from_pkcs8(&pkcs8).unwrap()
-    }
-
-    fn certificate(
-        serial: u8,
-        issuer: &str,
-        subject: &str,
-        public_key: &[u8],
-        extensions: &[Vec<u8>],
-        signer: &Ed25519SigningKey,
-    ) -> Vec<u8> {
-        let extensions: Vec<&[u8]> = extensions.iter().map(Vec::as_slice).collect();
-        let validity = seq(&[&tlv(0x17, b"250101000000Z"), &tlv(0x17, b"491231235959Z")]);
-        let tbs = seq(&[
-            &tlv(0xa0, &tlv(0x02, &[2])),
-            &tlv(0x02, &[serial]),
-            &ed25519(),
-            &name(issuer),
-            &validity,
-            &name(subject),
-            &seq(&[&ed25519(), &bits(public_key)]),
-            &tlv(0xa3, &seq(&extensions)),
-        ]);
-        let signature = ready(signer.sign(SignatureScheme::ED25519, &tbs)).unwrap();
-        seq(&[&tbs, &ed25519(), &bits(signature.as_bytes())])
-    }
-
-    /// A root, self-signed by `key(seed)`.
-    pub fn root(seed: u8) -> Vec<u8> {
-        let root = key(seed);
-        let basic_constraints = extension(&[0x55, 0x1d, 0x13], true, &seq(&[&tlv(0x01, &[0xff])]));
-        certificate(
-            seed,
-            "Test Root",
-            "Test Root",
-            root.public_key(),
-            &[basic_constraints],
-            &root,
-        )
-    }
+    pub use sakuya_test_support::pki::{key, root};
 
     /// The certificate of `key(2)` for example.com, issued by `root(1)`.
     pub fn leaf() -> Vec<u8> {
-        let alternative_names = extension(
-            &[0x55, 0x1d, 0x11],
-            false,
-            &seq(&[&tlv(0x82, b"example.com")]),
-        );
-        let server_auth = extension(
-            &[0x55, 0x1d, 0x25],
-            false,
-            &seq(&[&tlv(
-                0x06,
-                &[0x2b, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01],
-            )]),
-        );
-        certificate(
-            2,
-            "Test Root",
-            "example.com",
-            key(2).public_key(),
-            &[alternative_names, server_auth],
-            &key(1),
-        )
+        sakuya_test_support::pki::leaf(2, 1, "example.com")
     }
 
     /// The client's verifier: it trusts `root(seed)` alone, and skips the

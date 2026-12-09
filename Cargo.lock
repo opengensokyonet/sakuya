@@ -949,6 +949,7 @@ dependencies = [
  "sakuya_stream_sets",
  "sakuya_stream_v1",
  "sakuya_sync_std",
+ "sakuya_test_support",
  "sakuya_udp_tokio",
  "sakuya_v1_test_client",
  "sakuya_v1_test_server",
