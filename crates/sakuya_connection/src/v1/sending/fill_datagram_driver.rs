@@ -499,7 +499,7 @@ impl<T: Choices> ReportRemainder<T> {
 
 /// Report a filled datagram as far as the fill loan allows: the columns it
 /// changes and the notices it gives. The rest, which needs other
-/// loans, is left for [`__v1_report_datagram_remainder`].
+/// loans, is left for `__v1_report_datagram_remainder!`.
 pub fn report_in_place<T: Choices>(
     filled: FilledDatagram<T>,
     columns: ReportColumns<'_, T>,
