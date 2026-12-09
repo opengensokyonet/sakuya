@@ -49,6 +49,9 @@ Each package has its own documentation in its `src/lib.rs`; `cargo doc --workspa
 
 - `crates/sakuya_qlog_v1`: `QlogWriter`, which writes the events of a connection as a qlog JSON-SEQ file; it depends on `sakuya_connection` and `nitori_clock`.
 - `crates/sakuya_test_support`: what the tests and test programs of the workspace share (test certificates, a verifier for test roots, measuring counters, a network in memory with impairments); not for production use.
+- `crates/sakuya_v1_test_compositions`: shared trait bounds for reusable generic QUIC version 1 test compositions; not for production use.
+- `crates/sakuya_v1_test_compositions/client`: shared generic QUIC version 1 client driver composition for tests (`sakuya_v1_test_client`), enabled behind its `active` feature; not for production use.
+- `crates/sakuya_v1_test_compositions/server`: shared generic QUIC version 1 server driver composition for tests (`sakuya_v1_test_server`), enabled behind its `active` feature; not for production use.
 - `crates/sakuya_interop`: an hq-interop server and client for the QUIC interop runner, with test cases of their own for the DATAGRAM and reliable stream reset extensions; not for production use.
 
 ### Extensions
@@ -60,7 +63,7 @@ An extension of QUIC version 1 has one package in each layer it changes, named `
 | DATAGRAM (RFC 9221) | `sakuya_wire_datagram` | — | `sakuya_connection_datagram` | `sakuya_qlog_datagram` |
 | RESET_STREAM_AT (reliable stream reset draft) | `sakuya_wire_reset_stream_at` | `sakuya_stream_reset_stream_at` | `sakuya_connection_reset_stream_at` | `sakuya_qlog_reset_stream_at` |
 
-The package of an extension in the `stream` layer defines the extension's reset targets, reset facts and frames; `sakuya_stream_sets` adds the extension to its stream sender and stream receiver behind the feature named after the extension.
+The package of an extension in the `stream` layer defines the extension's reset targets, reset facts and frames; `sakuya_stream_sets` adds the extension to its stream sender and stream receiver behind the feature named after the extension. Currently each extension's qlog support lives in its own `sakuya_qlog_<extension>` package; folding qlog support into an optional `qlog` feature of each extension's connection package is planned rather than implemented yet.
 
 ### Verification
 
@@ -84,7 +87,7 @@ From the repository root:
 
 ```sh
 cargo fmt --all --check
-for package in crates/*/; do cargo clippy --locked -p "$(basename "$package")" --all-targets -- -D warnings; done
+for package in $(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(" ".join(sorted(p["name"] for p in json.load(sys.stdin)["packages"])))'); do cargo clippy --locked -p "$package" --all-targets -- -D warnings; done
 cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
 cargo test --locked --workspace --all-targets
 cargo test --locked --workspace --all-targets --all-features
