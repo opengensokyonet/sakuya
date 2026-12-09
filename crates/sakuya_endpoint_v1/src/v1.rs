@@ -155,7 +155,7 @@ where
             key_update: KeyUpdateThreshold::default(),
             max_datagrams_per_poll: SIXTEEN,
             max_held_inputs: 16,
-            max_held_input_bytes: 64 << 10,
+            max_held_input_bytes: 256 << 10,
             destination_connection_ids: DestinationConnectionIdConfigOf::<T>::default(),
             max_datagrams_per_send: SIXTEEN,
             immediate_close_policy: ImmediateClosePolicyOf::<T>::default(),

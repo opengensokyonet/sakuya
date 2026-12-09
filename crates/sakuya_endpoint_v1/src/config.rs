@@ -467,8 +467,8 @@ where
 }
 
 /// The byte capacity of the receive area of a connection's datagram
-/// receiver unless one is given: 64 KiB.
-const DEFAULT_RECEIVE_QUEUE_BYTE_CAPACITY: usize = 64 * 1024;
+/// receiver unless one is given: 256 KiB (for now, until measured).
+const DEFAULT_RECEIVE_QUEUE_BYTE_CAPACITY: usize = 256 * 1024;
 
 fn check_server_capacities(
     handshake: &impl ServerHandshakeConfig,
