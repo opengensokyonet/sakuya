@@ -1,8 +1,15 @@
 //! The link: a channel that keeps message boundaries.
 
-use core::{fmt, future::Future, hash::Hash, num::NonZeroUsize, ops::Add, time::Duration};
+use core::{
+    fmt,
+    future::Future,
+    hash::Hash,
+    num::NonZeroUsize,
+    ops::{Add, DerefMut},
+    time::Duration,
+};
 
-use bytes::Bytes;
+use bytes::BytesMut;
 
 use crate::LinkId;
 
@@ -37,6 +44,13 @@ pub const MIN_DATAGRAM_SIZE: usize = 1200;
 /// the clone it came from. Several futures from one clone wait each on its
 /// own, without affecting one another. The future of [`recv`](Self::recv)
 /// borrows the clone it came from.
+///
+/// Payloads are borrowed both ways. A received datagram's payload is lent
+/// by the link ([`LentPayload`](Self::LentPayload)) and is used up when it is
+/// dropped; a datagram to send is a slice the caller keeps until
+/// [`send`](Self::send) is done with it. Whoever keeps bytes longer keeps
+/// them in storage of its own, such as the queues of
+/// [`record_queue`](crate::record_queue).
 pub trait Link: Clone {
     /// This side's end of a link, chosen by the transport: for UDP, for
     /// example, the identity of the socket and its local address.
@@ -55,11 +69,17 @@ pub trait Link: Clone {
     /// it, such as the client's IP address for an address validation token,
     /// states what it needs as bounds where it does so.
     type Peer: Clone + Eq + Hash;
-    /// The type of a received message's payload.
+    /// The payload of a received message, lent by the link: a guard that
+    /// borrows the link for `'a` and gives the datagram's bytes.
     ///
-    /// Code that cuts, reads or rewrites payloads states what it needs as
-    /// bounds where it does so.
-    type Payload;
+    /// The datagram leaves the link when [`recv`](Self::recv) gives the
+    /// guard, and is used up when the guard is dropped: the link may then
+    /// reuse the memory it lent. Since the guard borrows the link, it is
+    /// not kept in a queue or a connection; whoever needs the bytes for
+    /// longer copies them into storage of its own.
+    type LentPayload<'a>: DerefMut<Target = [u8]>
+    where
+        Self: 'a;
     /// The type of the instants a link reports: when a datagram arrived,
     /// and when the link accepted datagrams to send.
     ///
@@ -73,8 +93,8 @@ pub trait Link: Clone {
     /// it. It is `Clone` so that every clone can be given the same reason.
     type RecvError: Clone;
     /// The future of one [`recv`](Self::recv): it borrows the clone it came
-    /// from.
-    type Recv<'a>: Future<Output = Result<ReceivedDatagram<Self::Payload, Self>, Self::RecvError>>
+    /// from, and so does the payload it gives.
+    type Recv<'a>: Future<Output = Result<ReceivedDatagram<Self::LentPayload<'a>, Self>, Self::RecvError>>
         + 'a
     where
         Self: 'a;
@@ -138,8 +158,9 @@ pub trait Link: Clone {
     /// because a datagram arrived from a new peer, that datagram is
     /// delivered by a `recv` of this link, exactly once.
     ///
-    /// The datagram delivered is owned by the caller: receiving again does
-    /// not change it.
+    /// The datagram's payload is lent ([`LentPayload`](Self::LentPayload)):
+    /// the datagram left the link when it was given, receiving again does
+    /// not change it, and it is used up when the payload is dropped.
     ///
     /// A link has one receiver, its datagram dispatcher, which hands what it
     /// receives on to routing; this trait does not say whether several
@@ -149,7 +170,8 @@ pub trait Link: Clone {
     ///
     /// Dropping the future before it returns `Ok` loses no datagram the link
     /// had taken or set aside for it, and does not keep a later `recv` from
-    /// making progress. Not polling it is not dropping it.
+    /// making progress: a datagram leaves the link only with the payload
+    /// that lends it. Not polling it is not dropping it.
     fn recv(&self) -> Self::Recv<'_>;
 
     /// A future that is ready when the link has ended, with the reason: the
@@ -178,8 +200,11 @@ pub trait Link: Clone {
     /// unsent: some of it may have gone out. The caller handles the packets
     /// in it as lost.
     ///
+    /// The future borrows the batch and its payloads until it ends: a link
+    /// that has to queue them copies them.
+    ///
     /// `batch` is not empty.
-    fn send<'a>(&self, batch: &'a [OutgoingDatagram]) -> Self::Send<'a>;
+    fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a>;
 
     /// A future that is ready when the result of
     /// [`max_datagram_size`](Self::max_datagram_size) may have changed
@@ -228,12 +253,12 @@ pub trait Link: Clone {
     }
 }
 
-/// A datagram handed to [`Link::send`]: its UDP payload and the ECN marking
-/// to set in its IP header.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OutgoingDatagram {
+/// A datagram handed to [`Link::send`]: its UDP payload, borrowed from the
+/// caller, and the ECN marking to set in its IP header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutgoingDatagram<'a> {
     /// The UDP payload.
-    pub payload: Bytes,
+    pub payload: &'a [u8],
     /// The ECN marking. A link that cannot set it sends Not-ECT without
     /// failing (see [`Link::may_mark_ecn`]).
     pub ecn: EcnMarking,
@@ -347,7 +372,9 @@ where
 /// One complete UDP datagram as a link received it, with the facts of its
 /// arrival.
 ///
-/// It keeps the complete payload and the [`ArrivalFacts`]. The identity of
+/// As [`Link::recv`] gives it, its payload is the link's
+/// [`LentPayload`](Link::LentPayload). It keeps the complete payload and the
+/// [`ArrivalFacts`]. The identity of
 /// the arrival link, and through it this side's end, are read from the link
 /// when needed rather than stored again. It always stands for the whole
 /// datagram: a packet cut out of it is not a `ReceivedDatagram`. It is not
@@ -402,6 +429,14 @@ where
             .finish()
     }
 }
+
+/// The bytes of a received datagram as routing, claiming and connections
+/// hold them for now: copied out of the payload the link lent, once, where
+/// the endpoint receives.
+// Transitional: it goes once routing copies each datagram into its
+// destination at delivery, and the bytes stay in the destination's own
+// storage.
+pub type CopiedPayload = BytesMut;
 
 #[cfg(test)]
 mod tests;

@@ -115,7 +115,6 @@ where
     >: ReceiveQueuePhases<T>,
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
-    <T::Link as Link>::Payload: AsRef<[u8]>,
 {
     host.receive_owned_with(|_, input| input).await
 }
@@ -148,7 +147,6 @@ where
     >: ReceiveQueuePhases<T>,
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
-    <T::Link as Link>::Payload: AsRef<[u8]>,
 {
     host.with(|mut driver| driver.set_wake_priority(ConnectionPriority::Receive));
     loop {

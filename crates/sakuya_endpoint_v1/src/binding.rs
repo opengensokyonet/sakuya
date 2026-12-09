@@ -40,12 +40,12 @@ use futures_util::{
     future::{Either, select},
     stream::FuturesUnordered,
 };
-use sakuya_link::{AcceptingLinkBinding, LinkBinding, LinkId, ReceivedDatagram};
+use sakuya_link::{AcceptingLinkBinding, CopiedPayload, LinkBinding, LinkId, ReceivedDatagram};
 
 use self::driving::{AcceptMode, FirstDatagram, LoopEnd, RouteDatagram, StopSignal};
 use self::shared::{Admitted, BindingShared, NewLink};
 use crate::{
-    link::{EndpointLink, LinkCore, sum::LinkSum},
+    link::{EndpointLink, LentPayloadSum, LinkCore, sum::LinkSum},
     synchronization::EndpointSynchronization,
 };
 
@@ -57,8 +57,8 @@ pub use self::driving::{Accepting, ConnectOnly};
 type EndpointLinkId<M> = LinkId<<M as LinkSum>::Local, <M as LinkSum>::Peer>;
 
 /// A datagram received on a link of an endpoint whose links are the sum
-/// `M`.
-type EndpointDatagram<M> = ReceivedDatagram<<M as LinkSum>::Payload, EndpointLink<M>>;
+/// `M`, with its bytes copied out of the payload the link lent.
+type EndpointDatagram<M> = ReceivedDatagram<CopiedPayload, EndpointLink<M>>;
 
 /// The driver of one link binding: its accept loop and the receive loop of
 /// each of its links.
@@ -239,13 +239,13 @@ where
             // Nobody uses a link the binding gave by accepting until its
             // first datagram, which arrives unless the link ends first.
             FirstDatagram::Awaited => match link.recv().await {
-                Ok(datagram) => Woken::Received(datagram),
+                Ok(datagram) => Woken::Received(copied(datagram)),
                 Err(_) => Woken::Ended,
             },
             // A receive comes first: a datagram ready is received before
             // the link is found unused.
             FirstDatagram::Received => match select(pin!(link.recv()), pin!(link.unused())).await {
-                Either::Left((Ok(datagram), _)) => Woken::Received(datagram),
+                Either::Left((Ok(datagram), _)) => Woken::Received(copied(datagram)),
                 Either::Left((Err(_), _)) => Woken::Ended,
                 Either::Right(((), _)) => Woken::Unused,
             },
@@ -260,6 +260,20 @@ where
             Woken::Unused => return LoopEnd::Unused(link),
         }
     }
+}
+
+/// `datagram` with its bytes copied out of the payload its link lent; the
+/// payload goes back to the link as the copy is made.
+//
+// Transitional, until routing copies each datagram into its destination as
+// it delivers it (steps 6 and 7 of the transport efficiency work): routing,
+// claiming and connections still keep datagrams by value, so this is where
+// the one copy of each received datagram is made.
+fn copied<M: LinkSum>(
+    datagram: ReceivedDatagram<LentPayloadSum<M::LentPayload<'_>>, EndpointLink<M>>,
+) -> EndpointDatagram<M> {
+    let (payload, arrival) = datagram.into_parts();
+    ReceivedDatagram::new(CopiedPayload::from(&payload[..]), arrival)
 }
 
 /// How many datagrams a receive loop routes in a row before it lets the

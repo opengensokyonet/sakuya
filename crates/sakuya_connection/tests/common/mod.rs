@@ -246,7 +246,7 @@ pub fn tokens_kept() -> Vec<Bytes> {
 /// polled.
 pub struct TestSend<'a> {
     link: TestLinkId,
-    batch: &'a [OutgoingDatagram],
+    batch: &'a [OutgoingDatagram<'a>],
     outcome: Option<SendOutcome>,
 }
 
@@ -261,7 +261,10 @@ impl Future for TestSend<'_> {
         let count = match outcome {
             SendOutcome::Accept(count) => count.min(self.batch.len()),
             SendOutcome::GiveUp => {
-                GIVEN_UP.with(|g| g.borrow_mut().push(self.batch[0].payload.clone()));
+                GIVEN_UP.with(|g| {
+                    g.borrow_mut()
+                        .push(Bytes::copy_from_slice(self.batch[0].payload));
+                });
                 return Poll::Ready(Err(()));
             }
             SendOutcome::Hold(count) => {
@@ -284,7 +287,7 @@ impl Future for TestSend<'_> {
             s.borrow_mut().extend(
                 self.batch[..count]
                     .iter()
-                    .map(|datagram| (at, datagram.payload.clone())),
+                    .map(|datagram| (at, Bytes::copy_from_slice(datagram.payload))),
             )
         });
         let count = NonZeroUsize::new(count).expect("a test accepts at least one datagram");
@@ -298,13 +301,13 @@ pub type TestLinkId = LinkId<(), ()>;
 impl Link for TestLink {
     type Local = ();
     type Peer = ();
-    type Payload = bytes::BytesMut;
+    type LentPayload<'a> = Box<[u8]>;
     type Instant = Duration;
     type MaxDatagramSizeError = ();
     type SendError = ();
     type RecvError = ();
     type Recv<'a> =
-        core::future::Pending<Result<sakuya_link::ReceivedDatagram<Self::Payload, Self>, ()>>;
+        core::future::Pending<Result<sakuya_link::ReceivedDatagram<Box<[u8]>, Self>, ()>>;
     type Ended = TestLinkEnded;
     type Send<'a> = TestSend<'a>;
     type MaxDatagramSizeChanged = LinkCeilingChanged;
@@ -324,7 +327,7 @@ impl Link for TestLink {
     fn ended(&self) -> Self::Ended {
         TestLinkEnded(self.0.clone())
     }
-    fn send<'a>(&self, batch: &'a [OutgoingDatagram]) -> Self::Send<'a> {
+    fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
         assert!(!batch.is_empty(), "a batch is not empty");
         BATCHES.with(|b| b.borrow_mut().push(batch.len()));
         TestSend {

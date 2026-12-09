@@ -290,7 +290,7 @@ fn the_native_sender_waits_for_the_link_and_settles_each_batch_prefix() {
     let payloads: Vec<_> = batch
         .outgoing()
         .iter()
-        .map(|datagram| datagram.payload.clone())
+        .map(|datagram| Bytes::copy_from_slice(datagram.payload))
         .collect();
     BATCH.with_borrow_mut(|slot| assert!(slot.replace(batch).is_none()));
     REMAINING.with_borrow_mut(Vec::clear);

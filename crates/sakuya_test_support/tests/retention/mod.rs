@@ -3,8 +3,11 @@
 //! \`sakuya_udp_tokio\` that two peers send to over the loopback interface.
 //!
 //! The binding reads the socket into blocks of 256 KiB
-//! (\`sakuya_udp_tokio/src/shared.rs\`, \`BUFFER_SIZE\`, \`receive_once\`) and
-//! hands each datagram out as a slice of its block. One peer, the attacker,
+//! (\`sakuya_udp_tokio/src/receive_pool.rs\`, \`BLOCK_SIZE\`) and lends each
+//! datagram as a slice of its block; the endpoint copies the bytes out once,
+//! into an allocation of their own, before it routes them
+//! (\`sakuya_endpoint_v1/src/binding.rs\`, \`copied\`), and the datagrams here
+//! are copied the same way. One peer, the attacker,
 //! sends small datagrams whose bytes a test keeps; the other sends enough
 //! datagrams in between to use up more than a block, so that each kept
 //! datagram is in a block of its own. The other peer's datagrams are
@@ -93,8 +96,9 @@ unsafe impl GlobalAlloc for LiveBytes {
 pub const CONNECTION_WINDOW: u32 = 16 << 20;
 pub const STREAM_WINDOW: u32 = 4 << 20;
 
-/// The block the UDP binding reads into (\`sakuya_udp_tokio/src/shared.rs\`,
-/// \`BUFFER_SIZE\`: four receives of 64 KiB).
+/// The block the UDP binding reads into
+/// (\`sakuya_udp_tokio/src/receive_pool.rs\`, \`BLOCK_SIZE\`: four receives of
+/// 64 KiB).
 pub const BLOCK: usize = 256 * 1024;
 
 /// The attacker's datagram: about what a short 1-RTT packet with a few
@@ -121,12 +125,11 @@ async fn within<T>(future: impl Future<Output = T>) -> T {
         .expect("finishes in time")
 }
 
+/// The link's next datagram, copied out of the payload it lent, as the
+/// endpoint copies it.
 async fn next(link: &UdpLink<TokioClock>) -> bytes::BytesMut {
-    within(link.recv())
-        .await
-        .expect("the link has not ended")
-        .into_parts()
-        .0
+    let datagram = within(link.recv()).await.expect("the link has not ended");
+    bytes::BytesMut::from(&datagram.payload()[..])
 }
 
 fn peer() -> UdpSocket {
@@ -170,7 +173,7 @@ impl Wire {
         }
     }
 
-    /// The attacker's next datagram, as the binding hands it out.
+    /// The attacker's next datagram, as the endpoint hands it on.
     pub async fn carrier(&self) -> Bytes {
         self.attacker.send_to(&[1; CARRIER_LEN], self.to).unwrap();
         next(&self.from_attacker).await.freeze()

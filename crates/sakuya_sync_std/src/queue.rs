@@ -14,7 +14,7 @@ use sakuya_datagram_routing_v1::claim::queue::{
     DatagramDeliveryPoster, DatagramDeliveryQueue, DatagramDeliveryQueueState, QueueCapacityError,
 };
 use sakuya_datagram_routing_v1::route::acceptance::{ReflowProvider, UnclaimedWork};
-use sakuya_link::{Link, ReceivedDatagram};
+use sakuya_link::{CopiedPayload, Link, ReceivedDatagram};
 
 /// The state of a queue behind its mutex.
 type Shared<T> = Mutex<DatagramDeliveryQueueState<T>>;
@@ -81,11 +81,11 @@ impl<T> fmt::Debug for MutexDatagramDeliveryQueue<T> {
 /// of a logical path.
 impl<Lk, H, C> LogicalPathDatagramReceiver<Lk>
     for MutexDatagramDeliveryQueue<
-        DatagramDelivery<ReceivedDatagram<Lk::Payload, Lk>, Lk::Local, H, C>,
+        DatagramDelivery<ReceivedDatagram<CopiedPayload, Lk>, Lk::Local, H, C>,
     >
 where
     Lk: Link,
-    H: UnclaimedHandoff<ReceivedDatagram<Lk::Payload, Lk>>,
+    H: UnclaimedHandoff<ReceivedDatagram<CopiedPayload, Lk>>,
     C: DatagramClaimLock,
 {
     type Handoff = H;
@@ -94,7 +94,7 @@ where
     fn poll_next(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<DatagramDelivery<ReceivedDatagram<Lk::Payload, Lk>, Lk::Local, H, C>> {
+    ) -> Poll<DatagramDelivery<ReceivedDatagram<CopiedPayload, Lk>, Lk::Local, H, C>> {
         self.poll_recv(cx)
     }
 }

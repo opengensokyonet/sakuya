@@ -1353,8 +1353,9 @@ fn a_memory_link_accepts_the_prefix_before_an_oversized_datagram() {
         let binding = network.bind(client_address());
         let link = binding.connect(server_address()).await.unwrap();
         network.set_max_datagram_size(client_address(), 1280);
+        let zeros = [0; 1281];
         let batch = [1280, 1281, 1200].map(|size| OutgoingDatagram {
-            payload: Bytes::from(vec![0; size]),
+            payload: &zeros[..size],
             ecn: EcnMarking::NotEct,
         });
         assert_eq!(link.send(&batch).await.unwrap().count.get(), 1);

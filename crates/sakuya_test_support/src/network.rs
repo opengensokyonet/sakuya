@@ -575,7 +575,10 @@ struct LinkState<C: MonotonicClock + 'static> {
 impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
     type Local = SocketAddr;
     type Peer = SocketAddr;
-    type Payload = BytesMut;
+    type LentPayload<'a>
+        = BytesMut
+    where
+        Self: 'a;
     type Instant = C::Instant;
     type RecvError = Infallible;
     type Recv<'a>
@@ -614,7 +617,7 @@ impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
         core::future::pending()
     }
 
-    fn send<'a>(&self, batch: &'a [OutgoingDatagram]) -> Self::Send<'a> {
+    fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
         let peer = self.shared.id.peer;
         let limit = lock(&self.shared.state).max_datagram_size;
         let accepted = batch.iter().take_while(|d| d.payload.len() <= limit);
@@ -622,7 +625,7 @@ impl<C: MonotonicClock + 'static> Link for MemoryLink<C> {
         for datagram in accepted {
             count += 1;
             self.network
-                .transmit(self.shared.local, peer, &datagram.payload);
+                .transmit(self.shared.local, peer, datagram.payload);
         }
         let Some(count) = NonZeroUsize::new(count) else {
             return core::future::ready(Err(()));

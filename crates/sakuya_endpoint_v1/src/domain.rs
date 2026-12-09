@@ -26,7 +26,7 @@ use sakuya_datagram_routing_v1::{
         router::DatagramRouter,
     },
 };
-use sakuya_link::{BindingId, LinkId};
+use sakuya_link::{BindingId, CopiedPayload, LinkId};
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::connection_id::StatelessResetToken;
 use sakuya_wire_v1::header::VERSION;
@@ -35,9 +35,8 @@ use crate::{
     binding::driving::{RouteDatagram, StopSignal},
     choices::{
         ConnectionDatagramReceiver, DatagramOf, EndpointChoices, EndpointDeliverer, HashBuilderOf,
-        LinkOf, LocalOf, PayloadOf, PeerOf, ReceivePosterOf, ReceiveQueueOf, ReflowPosterOf,
-        RegistrationOf, ResetTokensOf, RouteIndexOf, SharedStateOf, SynchronizationOf,
-        ZeroLengthLocalsOf,
+        LinkOf, LocalOf, PeerOf, ReceivePosterOf, ReceiveQueueOf, ReflowPosterOf, RegistrationOf,
+        ResetTokensOf, RouteIndexOf, SharedStateOf, SynchronizationOf, ZeroLengthLocalsOf,
     },
     config::BindingDeclarations,
     version_negotiation::NegotiatingVersionService,
@@ -46,7 +45,7 @@ use crate::{
 
 /// The router of an endpoint of the choices `E`.
 pub(crate) type RouterOf<E> = DatagramRouter<
-    PayloadOf<E>,
+    CopiedPayload,
     LinkOf<E>,
     RouteIndexOf<E>,
     ZeroLengthLocalRecognizer<<E as EndpointChoices>::Recognizer, ZeroLengthLocalsOf<E>>,
@@ -368,7 +367,7 @@ impl<E: EndpointChoices> fmt::Debug for BirthFactory<E> {
     }
 }
 
-impl<E: EndpointChoices> InitialReceiverFactory<PayloadOf<E>, LinkOf<E>, RouteIndexOf<E>>
+impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteIndexOf<E>>
     for BirthFactory<E>
 {
     type Receiver = PreparedBirth<E>;
@@ -402,7 +401,7 @@ pub struct PreparedBirth<E: EndpointChoices> {
     births: Arc<Births<E>>,
 }
 
-impl<E: EndpointChoices> InitialDatagramReceiver<PayloadOf<E>, LinkOf<E>, RouteIndexOf<E>>
+impl<E: EndpointChoices> InitialDatagramReceiver<CopiedPayload, LinkOf<E>, RouteIndexOf<E>>
     for PreparedBirth<E>
 {
     fn receive_first(

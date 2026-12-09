@@ -23,7 +23,6 @@ use nitori_driver::{
     need::Cap,
 };
 use nitori_hetero::sum::Alternative;
-use nitori_io::SplitTo;
 use sakuya_link::Link;
 use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_stream_v1::connection::{AbortCause, CloseReason};
@@ -62,7 +61,6 @@ use super::{
 };
 
 type LinkOf<T> = <T as ConnectionChoices>::Link;
-type Payload<T> = <LinkOf<T> as Link>::Payload;
 type Arrival<T> = (LinkIdOf<T>, ConnectionId, EncryptionLevel, InstantOf<T>);
 type Outcome<T, P> = Result<PacketOutcome<LinkOf<T>>, ConnectionErrorOf<P>>;
 
@@ -121,7 +119,6 @@ where
     >: ReceivePathPhases<T, P>,
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
-    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
@@ -194,7 +191,6 @@ fn receive_datagram<T, P, Ie, Ik>(
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
-    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
@@ -214,7 +210,6 @@ fn receive_datagram_packet<T, P, Ie, Ik>(
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
-    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
@@ -406,7 +401,6 @@ where
     Q: Composition<Priority = ConnectionPriority>,
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
-    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,

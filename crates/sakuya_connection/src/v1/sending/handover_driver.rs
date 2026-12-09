@@ -56,7 +56,9 @@ pub async fn handover_batch<W, T, P, S>(
         return;
     };
     let result = {
-        let mut send = pin!(link.send(batch.outgoing()));
+        // the link borrows the batch's bytes until the send is done with them
+        let outgoing = batch.outgoing();
+        let mut send = pin!(link.send(&outgoing));
         poll_fn(|cx| {
             let may_send = host.with(|mut driver| {
                 driver

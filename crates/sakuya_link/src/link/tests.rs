@@ -32,14 +32,14 @@ struct QueueLink {
 struct QueueRecv<'a>(&'a QueueLink);
 
 impl Future for QueueRecv<'_> {
-    type Output = Result<ReceivedDatagram<Vec<u8>, QueueLink>, &'static str>;
+    type Output = Result<ReceivedDatagram<Box<[u8]>, QueueLink>, &'static str>;
 
     fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
         let mut queue = self.0.queue.borrow_mut();
         match (queue.datagrams.pop_front(), queue.end) {
             (Some(payload), _) => {
                 let arrival = ArrivalFacts::new(self.0.clone(), Duration::ZERO, None);
-                Poll::Ready(Ok(ReceivedDatagram::new(payload, arrival)))
+                Poll::Ready(Ok(ReceivedDatagram::new(payload.into(), arrival)))
             }
             (None, Some(end)) => Poll::Ready(Err(end)),
             (None, None) => Poll::Pending,
@@ -61,7 +61,7 @@ impl Future for QueueEnded {
 impl Link for QueueLink {
     type Local = ();
     type Peer = ();
-    type Payload = Vec<u8>;
+    type LentPayload<'a> = Box<[u8]>;
     type Instant = Duration;
     type RecvError = &'static str;
     type Recv<'a> = QueueRecv<'a>;
@@ -91,7 +91,7 @@ impl Link for QueueLink {
         QueueEnded(Rc::clone(&self.queue))
     }
 
-    fn send<'a>(&self, _: &'a [OutgoingDatagram]) -> Self::Send<'a> {
+    fn send<'a>(&self, _: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
         core::future::pending()
     }
 
@@ -133,14 +133,14 @@ fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
 }
 
 /// Receives until the link ends, as a link's receiver does: what it
-/// received and why the link ended.
-fn receive_all<L: Link>(link: &L) -> (Vec<L::Payload>, L::RecvError) {
+/// received, copied out of the lent payloads, and why the link ended.
+fn receive_all<L: Link>(link: &L) -> (Vec<Vec<u8>>, L::RecvError) {
     let mut received = Vec::new();
     loop {
         match poll_once(pin!(link.recv())) {
             Poll::Ready(Ok(datagram)) => {
                 assert_eq!(datagram.link().id(), link.id());
-                received.push(datagram.into_parts().0);
+                received.push(datagram.payload().to_vec());
             }
             Poll::Ready(Err(end)) => return (received, end),
             Poll::Pending => panic!("a test's link has datagrams or has ended"),

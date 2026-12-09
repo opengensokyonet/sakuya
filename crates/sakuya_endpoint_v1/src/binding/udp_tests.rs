@@ -18,7 +18,6 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use bytes::Bytes;
 use futures_util::task::AtomicWaker;
 use nitori_clock_tokio::TokioClock;
 use nitori_hetero::sum::get;
@@ -96,7 +95,7 @@ async fn within<T>(what: &str, future: impl Future<Output = T>) -> T {
 
 async fn send(link: &UdpLink<TokioClock>, payload: &'static [u8]) {
     let batch = [OutgoingDatagram {
-        payload: Bytes::from_static(payload),
+        payload,
         ecn: EcnMarking::NotEct,
     }];
     within("the datagram is sent", link.send(&batch))

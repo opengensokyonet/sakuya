@@ -95,10 +95,10 @@ pub struct TestLink {
 impl Link for TestLink {
     type Local = ();
     type Peer = ();
-    type Payload = ();
+    type LentPayload<'a> = Box<[u8]>;
     type Instant = Duration;
     type RecvError = ();
-    type Recv<'a> = Pending<Result<ReceivedDatagram<(), Self>, ()>>;
+    type Recv<'a> = Pending<Result<ReceivedDatagram<Box<[u8]>, Self>, ()>>;
     type Ended = Pending<()>;
     type MaxDatagramSizeError = ();
     type SendError = ();
@@ -119,7 +119,7 @@ impl Link for TestLink {
     fn ended(&self) -> Self::Ended {
         core::future::pending()
     }
-    fn send<'a>(&self, _: &'a [OutgoingDatagram]) -> Self::Send<'a> {
+    fn send<'a>(&self, _: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
         core::future::pending()
     }
     fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged {

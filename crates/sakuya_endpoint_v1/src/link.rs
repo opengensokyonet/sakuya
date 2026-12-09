@@ -20,6 +20,7 @@
 use core::{
     fmt,
     future::{Future, poll_fn},
+    ops::{Deref, DerefMut},
     task::Poll,
 };
 use std::sync::{
@@ -31,7 +32,7 @@ use futures_util::task::AtomicWaker;
 use sakuya_link::{ArrivalFacts, Link, LinkId, OutgoingDatagram, ReceivedDatagram};
 use sakuya_wire::parts::PartsError;
 
-use self::sum::{Arrived, LinkSum};
+use self::sum::{Arrived, LentBytes, LinkSum};
 
 /// What the endpoint itself keeps of one link: the member and the count of
 /// its uses, which this does not add to.
@@ -109,13 +110,15 @@ impl<M: LinkSum> LinkCore<M> {
     }
 
     /// Receives the next datagram on the member, which arrives on a new use
-    /// of the link.
+    /// of the link; its payload is the member's, lent as long as this core
+    /// is borrowed.
     pub(crate) async fn recv(
         &self,
-    ) -> Result<ReceivedDatagram<M::Payload, EndpointLink<M>>, M::RecvError> {
+    ) -> Result<ReceivedDatagram<LentPayloadSum<M::LentPayload<'_>>, EndpointLink<M>>, M::RecvError>
+    {
         let Arrived { payload, at, ecn } = self.member.recv().await?;
         Ok(ReceivedDatagram::new(
-            payload,
+            LentPayloadSum(payload),
             ArrivalFacts::new(self.endpoint_link(), at, ecn),
         ))
     }
@@ -147,9 +150,10 @@ impl<M: LinkSum> fmt::Debug for LinkCore<M> {
 /// for an endpoint with UDP bindings
 /// only; two bindings of the same type share one member of the sum. Its
 /// [`Local`](Link::Local) and [`Peer`](Link::Peer) are the sums of the
-/// members' ends, its errors and futures the sums of theirs, and its
-/// [`Payload`](Link::Payload) and [`Instant`](Link::Instant) those of the
-/// members, which must all have the same ones.
+/// members' ends, its errors and futures the sums of theirs, its
+/// [`LentPayload`](Link::LentPayload) the sum of theirs
+/// ([`LentPayloadSum`]), and its [`Instant`](Link::Instant) that of the
+/// members, which must all have the same one.
 ///
 /// Its [`LinkId`] is the member's, with the two ends injected into the
 /// sums: it keeps the member's binding and identity, so it equals the
@@ -200,13 +204,18 @@ impl<M: LinkSum> fmt::Debug for EndpointLink<M> {
 impl<M: LinkSum> Link for EndpointLink<M> {
     type Local = M::Local;
     type Peer = M::Peer;
-    type Payload = M::Payload;
+    /// The member's payload, in the sum of the members' payloads.
+    type LentPayload<'a>
+        = LentPayloadSum<M::LentPayload<'a>>
+    where
+        Self: 'a;
     type Instant = M::Instant;
     /// The member's reason for ending, in the sum of the members'
     /// reasons, wrapped to be one error.
     type RecvError = PartsError<M::RecvError>;
     type Recv<'a>
-        = impl Future<Output = Result<ReceivedDatagram<M::Payload, Self>, Self::RecvError>> + 'a
+        = impl Future<Output = Result<ReceivedDatagram<Self::LentPayload<'a>, Self>, Self::RecvError>>
+        + 'a
     where
         Self: 'a;
     type Ended = impl Future<Output = Self::RecvError>;
@@ -237,7 +246,7 @@ impl<M: LinkSum> Link for EndpointLink<M> {
         async move { PartsError(ended.await) }
     }
 
-    fn send<'a>(&self, batch: &'a [OutgoingDatagram]) -> M::Send<'a> {
+    fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> M::Send<'a> {
         self.core.member.send(batch)
     }
 
@@ -258,9 +267,41 @@ impl<M: LinkSum> Link for EndpointLink<M> {
     }
 }
 
+/// The payload an [`EndpointLink`] lends: the sum `S` of its members'
+/// payloads, which dereferences to the bytes of the one it holds.
+///
+/// Like each member's, it borrows the link it came from, and dropping it
+/// gives the datagram back to the member that lent it.
+pub struct LentPayloadSum<S>(S);
+
+impl<S: LentBytes> Deref for LentPayloadSum<S> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.0.bytes()
+    }
+}
+
+impl<S: LentBytes> DerefMut for LentPayloadSum<S> {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        self.0.bytes_mut()
+    }
+}
+
+impl<S: LentBytes> fmt::Debug for LentPayloadSum<S> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("LentPayloadSum").field(&&**self).finish()
+    }
+}
+
 /// The sums of link types an endpoint link can hold.
 pub(crate) mod sum {
-    use core::{future::Future, hash::Hash, ops::Add, time::Duration};
+    use core::{
+        future::Future,
+        hash::Hash,
+        ops::{Add, DerefMut},
+        time::Duration,
+    };
 
     use nitori_hetero::sum::{FullSum, Sum1, Sum7, for_sum_shapes};
     use sakuya_link::{EcnCodepoint, Link, LinkId, OutgoingDatagram, SendAcceptance};
@@ -274,34 +315,92 @@ pub(crate) mod sum {
     }
 
     impl<Payload, Instant> Arrived<Payload, Instant> {
-        fn of<L: Link<Payload = Payload, Instant = Instant>>(
-            datagram: sakuya_link::ReceivedDatagram<Payload, L>,
+        /// The datagram a member received, with its payload put into the
+        /// sum by `inject`.
+        fn of<L: Link<Instant = Instant>, Member>(
+            datagram: sakuya_link::ReceivedDatagram<Member, L>,
+            inject: impl FnOnce(Member) -> Payload,
         ) -> Self {
             let (payload, arrival) = datagram.into_parts();
             Self {
-                payload,
+                payload: inject(payload),
                 at: arrival.at(),
                 ecn: arrival.ecn(),
             }
         }
+
+        /// The same datagram with its payload put into a larger sum by
+        /// `inject`.
+        fn injected<Outer>(self, inject: impl FnOnce(Payload) -> Outer) -> Arrived<Outer, Instant> {
+            Arrived {
+                payload: inject(self.payload),
+                at: self.at,
+                ecn: self.ecn,
+            }
+        }
     }
+
+    /// A sum of lent payloads: the bytes of the one it holds.
+    pub trait LentBytes {
+        /// The bytes of the payload held.
+        fn bytes(&self) -> &[u8];
+        /// The bytes of the payload held, to change.
+        fn bytes_mut(&mut self) -> &mut [u8];
+    }
+
+    macro_rules! lent_bytes_segment {
+        (empty $empty:path) => {
+            impl LentBytes for $empty {
+                fn bytes(&self) -> &[u8] {
+                    match *self {}
+                }
+
+                fn bytes_mut(&mut self) -> &mut [u8] {
+                    match *self {}
+                }
+            }
+        };
+        (segment $krate:ident::sum::$sum:ident; $r:ident Next; $(($member:ident $value:ident $variant:ident))+) => {
+            impl<$($member: DerefMut<Target = [u8]>,)+ $r: LentBytes + FullSum> LentBytes
+                for $krate::sum::$sum<$($member,)+ $r>
+            {
+                fn bytes(&self) -> &[u8] {
+                    match self {
+                        $(Self::$variant($value) => $value,)+
+                        Self::Next(tail) => tail.bytes(),
+                    }
+                }
+
+                fn bytes_mut(&mut self) -> &mut [u8] {
+                    match self {
+                        $(Self::$variant($value) => $value,)+
+                        Self::Next(tail) => tail.bytes_mut(),
+                    }
+                }
+            }
+        };
+    }
+
+    for_sum_shapes!(lent_bytes_segment);
 
     /// A canonical sum of link types:
     /// what [`Link`] asks of a link, with each type the sum of the members'
-    /// types, or, for the payload and the instant, the members' common one.
+    /// types, or, for the instant, the members' common one.
     pub trait LinkSum: Clone {
         /// The sum of the members' local ends.
         type Local: Clone + Eq + Hash;
         /// The sum of the members' peers.
         type Peer: Clone + Eq + Hash;
-        /// The members' payload.
-        type Payload;
+        /// The sum of the members' lent payloads.
+        type LentPayload<'a>: LentBytes
+        where
+            Self: 'a;
         /// The members' instant.
         type Instant: Ord + Copy + Add<Duration, Output = Self::Instant>;
         /// The sum of the members' reasons for ending.
         type RecvError: Clone;
         /// The future of one receive.
-        type Recv<'a>: Future<Output = Result<Arrived<Self::Payload, Self::Instant>, Self::RecvError>>
+        type Recv<'a>: Future<Output = Result<Arrived<Self::LentPayload<'a>, Self::Instant>, Self::RecvError>>
             + 'a
         where
             Self: 'a;
@@ -327,7 +426,7 @@ pub(crate) mod sum {
         /// [`Link::ended`] of the member.
         fn ended(&self) -> Self::Ended;
         /// [`Link::send`] of the member.
-        fn send<'a>(&self, batch: &'a [OutgoingDatagram]) -> Self::Send<'a>;
+        fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a>;
         /// [`Link::max_datagram_size_changed`] of the member.
         fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged;
         /// [`Link::datagram_size_conclusion`] of the member.
@@ -342,11 +441,15 @@ pub(crate) mod sum {
     impl<H: Link> LinkSum for Sum1<H> {
         type Local = Sum1<H::Local>;
         type Peer = Sum1<H::Peer>;
-        type Payload = H::Payload;
+        type LentPayload<'a>
+            = Sum1<H::LentPayload<'a>>
+        where
+            Self: 'a;
         type Instant = H::Instant;
         type RecvError = Sum1<H::RecvError>;
         type Recv<'a>
-            = impl Future<Output = Result<Arrived<H::Payload, H::Instant>, Self::RecvError>> + 'a
+            = impl Future<Output = Result<Arrived<Self::LentPayload<'a>, H::Instant>, Self::RecvError>>
+            + 'a
         where
             Self: 'a;
         type Ended = impl Future<Output = Self::RecvError>;
@@ -372,7 +475,7 @@ pub(crate) mod sum {
             let member = only(self);
             async move {
                 let datagram = member.recv().await.map_err(Sum1::V0)?;
-                Ok(Arrived::of(datagram))
+                Ok(Arrived::of(datagram, Sum1::V0))
             }
         }
 
@@ -381,7 +484,7 @@ pub(crate) mod sum {
             async move { Sum1::V0(ended.await) }
         }
 
-        fn send<'a>(&self, batch: &'a [OutgoingDatagram]) -> Self::Send<'a> {
+        fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
             let send = only(self).send(batch);
             async move { send.await.map_err(Sum1::V0) }
         }
@@ -433,24 +536,27 @@ pub(crate) mod sum {
             impl<$($member,)+ $($r)?> LinkSum for $krate::sum::$sum<$($member,)+ $($r)?>
             where
                 $first: Link,
-                $($other: Link<Payload = $first::Payload, Instant = $first::Instant>,)*
+                $($other: Link<Instant = $first::Instant>,)*
                 $($r: MoreLinks<
-                    Payload = $first::Payload,
                     Instant = $first::Instant,
                     Local: FullSum,
                     Peer: FullSum,
                     RecvError: FullSum,
                     MaxDatagramSizeError: FullSum,
                     SendError: FullSum,
-                >,)?
+                >,
+                for<'a> <$r as LinkSum>::LentPayload<'a>: FullSum,)?
             {
                 type Local = $krate::sum::$sum<$($member::Local,)+ $($r::Local)?>;
                 type Peer = $krate::sum::$sum<$($member::Peer,)+ $($r::Peer)?>;
-                type Payload = $first::Payload;
+                type LentPayload<'a>
+                    = $krate::sum::$sum<$($member::LentPayload<'a>,)+ $(<$r as LinkSum>::LentPayload<'a>)?>
+                where
+                    Self: 'a;
                 type Instant = $first::Instant;
                 type RecvError = $krate::sum::$sum<$($member::RecvError,)+ $($r::RecvError)?>;
                 type Recv<'a>
-                    = impl Future<Output = Result<Arrived<Self::Payload, Self::Instant>, Self::RecvError>> + 'a
+                    = impl Future<Output = Result<Arrived<Self::LentPayload<'a>, Self::Instant>, Self::RecvError>> + 'a
                 where
                     Self: 'a;
                 type Ended = impl Future<Output = Self::RecvError>;
@@ -487,9 +593,12 @@ pub(crate) mod sum {
                         match self {
                             $(Self::$variant(link) => {
                                 let datagram = link.recv().await.map_err($krate::sum::$sum::$variant)?;
-                                Ok(Arrived::of(datagram))
+                                Ok(Arrived::of(datagram, $krate::sum::$sum::$variant))
                             })+
-                            Self::Next(tail) => link_tail!(tail $(; $rest => $rest.recv().await.map_err($krate::sum::$sum::Next))?),
+                            Self::Next(tail) => link_tail!(tail $(; $rest => {
+                                let arrived = $rest.recv().await.map_err($krate::sum::$sum::Next)?;
+                                Ok(arrived.injected($krate::sum::$sum::Next))
+                            })?),
                         }
                     }
                 }
@@ -512,7 +621,7 @@ pub(crate) mod sum {
                     }
                 }
 
-                fn send<'a>(&self, batch: &'a [OutgoingDatagram]) -> Self::Send<'a> {
+                fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
                     enum Call<$($member,)+ $($r)?> {
                         $($variant($member),)+
                         $(Tail($r),)?

@@ -66,9 +66,8 @@ use kasen_handshake::{
     server::engine::{FirstClientHello, ReadFirstClientHello, ReadFirstClientHelloError},
 };
 use nitori_call::{LentCall, Receiver};
-use nitori_io::SplitTo;
 use sakuya_datagram_routing_v1::claim::delivery::DatagramDelivery;
-use sakuya_link::{Link, MIN_DATAGRAM_SIZE, ReceivedDatagram};
+use sakuya_link::{CopiedPayload, Link, MIN_DATAGRAM_SIZE, ReceivedDatagram};
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_recovery_v1::{
     ack_obligation::AckObligation,
@@ -107,7 +106,7 @@ use crate::{
 };
 
 /// A datagram as it arrived over the link `Lk`.
-type DatagramOf<Lk> = ReceivedDatagram<<Lk as Link>::Payload, Lk>;
+type DatagramOf<Lk> = ReceivedDatagram<CopiedPayload, Lk>;
 
 /// The handoff of the routing domain of the choices `T`.
 type HandoffOf<T> = <<T as crate::v1::MakerChoices>::Receiver as LogicalPathDatagramReceiver<
@@ -601,7 +600,6 @@ pub async fn read_first_flight<T, L, Ie, Iv, Tls, Ti>(
 where
     T: Choices<Side = Server<Tls, Ti>>,
     CryptoReceiveBufferOf<T>: Unpin,
-    <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]>,
     L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
     for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
@@ -658,12 +656,11 @@ where
 /// Connection ID.
 fn receive_datagram<T, L, Ie, Iv, Tls, Ti>(
     state: &mut FirstFlightReadState<T>,
-    datagram: ReceivedDatagram<<T::Link as Link>::Payload, T::Link>,
+    datagram: ReceivedDatagram<CopiedPayload, T::Link>,
     dcid_len: ConnectionIdLength,
 ) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
 where
     T: Choices<Side = Server<Tls, Ti>>,
-    <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]>,
     L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
     for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,

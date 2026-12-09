@@ -3,14 +3,15 @@
 use core::{
     fmt,
     future::{Future, Pending},
+    marker::PhantomData,
     net::{IpAddr, SocketAddr},
     num::NonZeroUsize,
+    ops::{Deref, DerefMut},
     pin::pin,
     sync::atomic::Ordering,
 };
 use std::{io, io::IoSlice, os::fd::AsFd, sync::Arc};
 
-use bytes::BytesMut;
 use futures_util::future::{Either, select};
 use nitori_clock::MonotonicClock;
 use nix::errno::Errno;
@@ -21,7 +22,7 @@ use sakuya_link::{
 use snafu::Snafu;
 use tokio::io::Interest;
 
-use crate::shared::{LinkEntry, Shared};
+use crate::shared::{LinkEntry, QueuedPayload, Shared};
 use crate::sys;
 
 /// This side's end of a UDP link: the socket, named by its binding, and
@@ -118,14 +119,19 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
     fn arrived(
         &self,
         arrived: crate::shared::Arrived<C::Instant>,
-    ) -> ReceivedDatagram<BytesMut, Self> {
+    ) -> ReceivedDatagram<UdpLentPayload<'_>, Self> {
         ReceivedDatagram::new(
-            arrived.payload,
+            UdpLentPayload {
+                bytes: arrived.payload,
+                link: PhantomData,
+            },
             ArrivalFacts::new(self.clone(), arrived.at, arrived.ecn),
         )
     }
 
-    async fn receive(&self) -> Result<ReceivedDatagram<BytesMut, Self>, SocketFailedError> {
+    async fn receive(
+        &self,
+    ) -> Result<ReceivedDatagram<UdpLentPayload<'_>, Self>, SocketFailedError> {
         let shared = &self.shared;
         let entry = &*self.entry;
         loop {
@@ -147,7 +153,7 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
     async fn send_batch(
         shared: Arc<Shared<C>>,
         entry: Arc<LinkEntry<C::Instant>>,
-        batch: &[OutgoingDatagram],
+        batch: &[OutgoingDatagram<'_>],
     ) -> Result<SendAcceptance<C::Instant>, SendDatagramError> {
         let peer = entry.id.peer;
         let local_ip = shared.unspecified().then(|| entry.id.local.address.ip());
@@ -176,7 +182,7 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                 .then(|| ecn_bits(first.ecn));
             let slices: Vec<IoSlice<'_>> = batch[..count]
                 .iter()
-                .map(|d| IoSlice::new(&d.payload))
+                .map(|d| IoSlice::new(d.payload))
                 .collect();
             let send = sys::Send {
                 payloads: &slices,
@@ -243,7 +249,7 @@ enum Without {
 /// How many datagrams from the start of `batch` one send carries: with GSO,
 /// those of the first one's size and ECN marking, the last of them possibly
 /// shorter, within the kernel's limits.
-fn gso_prefix(batch: &[OutgoingDatagram], gso: bool) -> usize {
+fn gso_prefix(batch: &[OutgoingDatagram<'_>], gso: bool) -> usize {
     let first = &batch[0];
     let size = first.payload.len();
     if !gso || size == 0 {
@@ -268,6 +274,39 @@ fn gso_prefix(batch: &[OutgoingDatagram], gso: bool) -> usize {
         }
     }
     count
+}
+
+/// The payload a [`UdpLink`] lends: the bytes of one datagram it received.
+///
+/// The datagram left the link's queue when the receive gave it, and is used
+/// up when this is dropped. For a link that was accepted or connected to, it
+/// is a slice of the buffer the socket was read into, which the binding
+/// reads into again once no slice of it is left, so a receiver drops it as
+/// soon as it has the bytes; a datagram that arrived before its link was
+/// accepted is a copy of its own.
+pub struct UdpLentPayload<'a> {
+    bytes: QueuedPayload,
+    link: PhantomData<&'a ()>,
+}
+
+impl Deref for UdpLentPayload<'_> {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        self.bytes.bytes()
+    }
+}
+
+impl DerefMut for UdpLentPayload<'_> {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        self.bytes.bytes_mut()
+    }
+}
+
+impl fmt::Debug for UdpLentPayload<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("UdpLentPayload").field(&&**self).finish()
+    }
 }
 
 fn ecn_bits(marking: EcnMarking) -> u8 {
@@ -320,11 +359,15 @@ impl<C: MonotonicClock + 'static> fmt::Debug for UdpLink<C> {
 impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
     type Local = UdpLocal;
     type Peer = SocketAddr;
-    type Payload = BytesMut;
+    type LentPayload<'a>
+        = UdpLentPayload<'a>
+    where
+        Self: 'a;
     type Instant = C::Instant;
     type RecvError = SocketFailedError;
     type Recv<'a>
-        = impl Future<Output = Result<ReceivedDatagram<BytesMut, Self>, SocketFailedError>> + 'a
+        = impl Future<Output = Result<ReceivedDatagram<UdpLentPayload<'a>, Self>, SocketFailedError>>
+        + 'a
     where
         Self: 'a;
     type Ended = impl Future<Output = SocketFailedError>;
@@ -380,7 +423,7 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
         }
     }
 
-    fn send<'a>(&self, batch: &'a [OutgoingDatagram]) -> Self::Send<'a> {
+    fn send<'a>(&self, batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
         Self::send_batch(Arc::clone(&self.shared), Arc::clone(&self.entry), batch)
     }
 

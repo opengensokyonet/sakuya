@@ -25,13 +25,13 @@ struct TestLink(LinkId<(), ()>);
 impl Link for TestLink {
     type Local = ();
     type Peer = ();
-    type Payload = Vec<u8>;
+    type LentPayload<'a> = Box<[u8]>;
     type Instant = Duration;
     type MaxDatagramSizeError = ();
     type SendError = ();
     type RecvError = ();
     type Recv<'a> =
-        core::future::Pending<Result<sakuya_link::ReceivedDatagram<Self::Payload, Self>, ()>>;
+        core::future::Pending<Result<sakuya_link::ReceivedDatagram<Box<[u8]>, Self>, ()>>;
     type Ended = core::future::Pending<()>;
     type Send<'a> = core::future::Pending<Result<SendAcceptance<Duration>, ()>>;
     type MaxDatagramSizeChanged = core::future::Pending<()>;
@@ -50,7 +50,7 @@ impl Link for TestLink {
     fn ended(&self) -> Self::Ended {
         core::future::pending()
     }
-    fn send<'a>(&self, _batch: &'a [OutgoingDatagram]) -> Self::Send<'a> {
+    fn send<'a>(&self, _batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
         core::future::pending()
     }
     fn max_datagram_size_changed(&self) -> Self::MaxDatagramSizeChanged {

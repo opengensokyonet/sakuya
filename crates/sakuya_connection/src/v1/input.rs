@@ -91,7 +91,6 @@ use core::{
 
 use std::collections::VecDeque;
 
-use nitori_io::SplitTo;
 use sakuya_datagram_routing_v1::{
     claim::{
         candidate::DatagramClaimCandidate,
@@ -103,7 +102,7 @@ use sakuya_datagram_routing_v1::{
     },
     route::{association::MatchAssociation, interpretation::FirstPacketInterpretation},
 };
-use sakuya_link::{ArrivalFacts, Link, MIN_DATAGRAM_SIZE, ReceivedDatagram};
+use sakuya_link::{ArrivalFacts, CopiedPayload, Link, MIN_DATAGRAM_SIZE, ReceivedDatagram};
 use sakuya_packet_protection_v1::backend::CryptoBackend;
 
 use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength};
@@ -124,7 +123,7 @@ use super::{
 };
 
 /// A datagram as it arrived over the link `Lk`.
-type DatagramOf<Lk> = ReceivedDatagram<<Lk as Link>::Payload, Lk>;
+type DatagramOf<Lk> = ReceivedDatagram<CopiedPayload, Lk>;
 
 /// What routing gives a receiver of datagrams over the link `Lk`, in a
 /// routing domain whose handoff is `H` and whose candidates compete under
@@ -245,7 +244,6 @@ impl ReceivableLevels {
 impl<Lk, H, C> fmt::Debug for HeldInput<Lk, H, C>
 where
     Lk: Link + fmt::Debug,
-    Lk::Payload: fmt::Debug,
     Lk::Local: fmt::Debug,
     Lk::Instant: fmt::Debug,
     H: UnclaimedHandoff<DatagramOf<Lk>>,
@@ -377,14 +375,11 @@ pub(super) fn initial_path_input<T: Choices>(
 /// The next packet while processing an owned datagram.
 #[allow(clippy::large_enum_variant)] // packets stay with their owning receive call
 enum DatagramPacket<Lk: Link> {
-    Protected(ReceivedPacket<Lk::Payload, Lk>),
-    Unprotected(Packet<Lk::Payload>),
+    Protected(ReceivedPacket<CopiedPayload, Lk>),
+    Unprotected(Packet<CopiedPayload>),
 }
 
-impl<Lk: Link> StoppedDatagram<Lk>
-where
-    Lk::Payload: SplitTo + AsRef<[u8]>,
-{
+impl<Lk: Link> StoppedDatagram<Lk> {
     fn new(datagram: DatagramOf<Lk>, dcid_len: ConnectionIdLength) -> Self {
         let size = datagram.payload().as_ref().len();
         let (payload, arrival) = datagram.into_parts();
@@ -657,7 +652,7 @@ pub struct LogicalPathReceivingKind;
 /// anti-amplification limit of its logical link.
 struct StoppedDatagram<Lk: Link> {
     opened: Option<OpenedPacket<Box<[u8]>, Lk>>,
-    packets: IntoPackets<Lk::Payload>,
+    packets: IntoPackets<CopiedPayload>,
     arrival: ArrivalFacts<Lk>,
     size: usize,
     counted: bool,

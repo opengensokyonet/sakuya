@@ -31,7 +31,6 @@ use futures_util::Stream;
 use kasen_handshake::{clock::Clock as _, server::engine::FirstClientHello};
 use nitori_clock::MonotonicClock as _;
 use nitori_crypto::RandomError;
-use nitori_io::SplitTo;
 use nitori_sync::{SharedState as _, Synchronization as _};
 use sakuya_connection::v1::input::LogicalPathDatagramReceiver as _;
 use sakuya_connection::{
@@ -73,8 +72,8 @@ use sakuya_wire_v1::header::VERSION;
 use crate::{
     address_token::{AddressTokens as _, DatedNewTokenIssuer, NewTokenAddress},
     choices::{
-        ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, PayloadOf, PeerOf,
-        SharedStateOf, SynchronizationOf, ZeroLengthOccupancyOf,
+        ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, PeerOf, SharedStateOf,
+        SynchronizationOf, ZeroLengthOccupancyOf,
     },
     config::thresholds_against_clock,
     connection::{make_connection, register_first_local},
@@ -546,7 +545,6 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         <S::Parts as PartConfigs<S::Choices, ConnectionPartsOf<S::Parts>>>::Configs:
             Lookup<V1ConnectionConfig<S::Choices, ConnectionPartsOf<S::Parts>>, Ic>,
         CryptoReceiveBufferOf<S::Choices>: Unpin,
-        PayloadOf<E>: SplitTo + AsRef<[u8]> + AsMut<[u8]>,
         ConnectionPartsOf<S::Parts>:
             FrameFieldsErrors<ConnectionPartsOf<S::Parts>> + StreamResetsOf,
         <ConnectionPartsOf<S::Parts> as ConnectionErrorsOf>::ConnectionErrors:
@@ -753,7 +751,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             });
         }
         let batch = [OutgoingDatagram {
-            payload: packet,
+            payload: &packet,
             ecn: EcnMarking::NotEct,
         }];
         let link = self.link.clone();
@@ -795,7 +793,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             limit,
         );
         let batch = [OutgoingDatagram {
-            payload: packet,
+            payload: &packet,
             ecn: EcnMarking::NotEct,
         }];
         let link = self.link.clone();

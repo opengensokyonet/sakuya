@@ -46,8 +46,24 @@ pub struct UdpBindingConfig {
     /// together; more for those links are dropped. A link stops counting
     /// against it once it is accepted, or connected to. Default: 1024.
     pub max_unaccepted_datagrams: usize,
+    /// How many bytes the datagrams waiting in all the links not yet
+    /// accepted may take together, as [`max_unaccepted_datagrams`] bounds
+    /// their number; a datagram that would go past it is dropped. A link
+    /// stops counting against it once it is accepted, or connected to: the
+    /// datagrams it holds then are its own. Default: 2 MiB.
+    ///
+    /// Each of those datagrams is a copy in an allocation of its own size,
+    /// so a link that waits pins no buffer the socket is read into.
+    ///
+    /// [`max_unaccepted_datagrams`]: Self::max_unaccepted_datagrams
+    pub max_unaccepted_datagram_bytes: usize,
     /// How many datagrams may wait in one link to be received; more are
     /// dropped. Default: 256.
+    ///
+    /// Those of a link that was accepted or connected to are slices of the
+    /// buffers the socket is read into, which are reused once no slice of
+    /// them is left: a link whose receiver falls behind keeps those
+    /// buffers from being reused.
     pub max_queued_datagrams: usize,
     /// The MTU of the interfaces, from which each link's datagram size
     /// limit is taken. Default: 1500.
@@ -64,6 +80,7 @@ impl UdpBindingConfig {
             accept_new_peers: true,
             max_unaccepted_links: 1024,
             max_unaccepted_datagrams: 1024,
+            max_unaccepted_datagram_bytes: 2 * 1024 * 1024,
             max_queued_datagrams: 256,
             interface_mtu: 1500,
         }
@@ -138,6 +155,11 @@ impl<C: MonotonicClock + 'static> UdpBinding<C> {
     #[must_use]
     pub fn local_address(&self) -> SocketAddr {
         self.shared.bound
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> &Shared<C> {
+        &self.shared
     }
 
     async fn take_link(&self) -> Result<UdpLink<C>, SocketFailedError> {

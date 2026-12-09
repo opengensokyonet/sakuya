@@ -14,7 +14,6 @@ use kasen_handshake::{
 };
 use nitori_crypto::Random;
 use nitori_hetero::List;
-use nitori_io::SplitTo;
 use sakuya_connection::{
     clock::{ConnectionChoices, InstantOf},
     send_strategy::{DatagramLimits, Observe, PacketOverheads, SendStrategy, SendStrategyTypes},
@@ -108,12 +107,8 @@ where
 
 /// Common bounds satisfied by both client and server ordinary `[v1::Part]` choices.
 pub trait V1Family:
-    v1::Choices<
-        Clock: 'static,
-        Crypto: Random,
-        Link: Link<Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]>>,
-        Host = Self::FamilyHost,
-    > + ConnectionChoices
+    v1::Choices<Clock: 'static, Crypto: Random, Host = Self::FamilyHost>
+    + ConnectionChoices
     + Sized
     + 'static
 {
@@ -187,7 +182,6 @@ where
     T: v1::Choices<
             Clock: 'static,
             Crypto: Random,
-            Link: Link<Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]>>,
             Host = H,
         >
         + ConnectionChoices

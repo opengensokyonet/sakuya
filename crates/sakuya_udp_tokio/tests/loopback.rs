@@ -10,7 +10,6 @@ use core::{
     time::Duration,
 };
 
-use bytes::Bytes;
 use nitori_clock_tokio::TokioClock;
 use sakuya_link::{
     AcceptingLinkBinding, ConnectingLinkBinding, EcnCodepoint, EcnMarking, Link, LinkBinding,
@@ -51,15 +50,12 @@ async fn within<T>(future: impl Future<Output = T>) -> T {
         .expect("finishes in time")
 }
 
-fn datagram(payload: &'static [u8], ecn: EcnMarking) -> OutgoingDatagram {
-    OutgoingDatagram {
-        payload: Bytes::from_static(payload),
-        ecn,
-    }
+fn datagram(payload: &'static [u8], ecn: EcnMarking) -> OutgoingDatagram<'static> {
+    OutgoingDatagram { payload, ecn }
 }
 
 /// Sends every datagram of `batch`, in as many sends as the link takes.
-async fn send_all(link: &UdpLink<TokioClock>, batch: &[OutgoingDatagram]) {
+async fn send_all(link: &UdpLink<TokioClock>, batch: &[OutgoingDatagram<'_>]) {
     let mut sent = 0;
     while sent < batch.len() {
         let accepted = within(link.send(&batch[sent..]))
@@ -447,6 +443,43 @@ fn the_links_not_yet_accepted_hold_no_more_datagrams_than_their_budget() {
         let to_second = within(server.accept()).await.unwrap();
         assert_eq!(to_second.id().peer, second.local_address());
         assert_eq!(receive(&to_second).await.0, b"later");
+    });
+}
+
+#[test]
+fn the_links_not_yet_accepted_hold_no_more_bytes_than_their_budget() {
+    run(async {
+        let mut config = UdpBindingConfig::new(v4());
+        config.max_unaccepted_datagram_bytes = 8;
+        let server = bind_with(config);
+        let first = bind(v4());
+        let second = bind(v4());
+        let known = bind(v4());
+        let from_first = within(first.connect(reach(&server))).await.unwrap();
+        let from_second = within(second.connect(reach(&server))).await.unwrap();
+        let from_known = within(known.connect(reach(&server))).await.unwrap();
+        let to_known = within(server.connect(known.local_address())).await.unwrap();
+
+        // Two datagrams, far fewer than the budget's count, fill its bytes.
+        let eight = [
+            datagram(b"12345", EcnMarking::NotEct),
+            datagram(b"678", EcnMarking::NotEct),
+        ];
+        send_all(&from_first, &eight).await;
+        send_all(&from_second, &[datagram(b"x", EcnMarking::NotEct)]).await;
+        send_all(&from_known, &[datagram(b"known", EcnMarking::NotEct)]).await;
+        assert_eq!(receive(&to_known).await.0, b"known");
+
+        // Accepting the first link takes its datagrams, not yet received,
+        // off the budget.
+        let to_first = within(server.accept()).await.unwrap();
+        assert_eq!(to_first.id().peer, first.local_address());
+        send_all(&from_second, &[datagram(b"abcdefgh", EcnMarking::NotEct)]).await;
+        let to_second = within(server.accept()).await.unwrap();
+        assert_eq!(to_second.id().peer, second.local_address());
+        assert_eq!(receive(&to_second).await.0, b"abcdefgh");
+        assert_eq!(receive(&to_first).await.0, b"12345");
+        assert_eq!(receive(&to_first).await.0, b"678");
     });
 }
 

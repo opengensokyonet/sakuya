@@ -91,7 +91,7 @@ fn a_datagram_arrives_on_a_clone_of_the_endpoint_link() {
     let Poll::Ready(Ok(datagram)) = received else {
         panic!("a datagram is ready");
     };
-    assert_eq!(datagram.payload(), b"hello");
+    assert_eq!(&datagram.payload()[..], b"hello");
     assert_eq!(datagram.link().id(), link.id());
     assert_eq!(link.uses(), 2, "the link and the datagram's");
     drop(datagram);

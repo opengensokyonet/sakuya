@@ -26,13 +26,13 @@ pub struct TestLink(LinkId<Local, Peer>);
 impl Link for TestLink {
     type Local = Local;
     type Peer = Peer;
-    type Payload = Vec<u8>;
+    type LentPayload<'a> = Box<[u8]>;
     type Instant = Duration;
     type MaxDatagramSizeError = Infallible;
     type SendError = Infallible;
     type RecvError = Infallible;
     type Recv<'a>
-        = Pending<Result<ReceivedDatagram<Self::Payload, Self>, Infallible>>
+        = Pending<Result<ReceivedDatagram<Box<[u8]>, Self>, Infallible>>
     where
         Self: 'a;
     type Ended = Pending<Infallible>;
@@ -59,7 +59,7 @@ impl Link for TestLink {
         std::future::pending()
     }
 
-    fn send<'a>(&self, _batch: &'a [OutgoingDatagram]) -> Self::Send<'a> {
+    fn send<'a>(&self, _batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
         std::future::pending()
     }
 

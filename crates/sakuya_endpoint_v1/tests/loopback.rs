@@ -1167,7 +1167,7 @@ fn a_datagram_of_an_unknown_version_gets_a_version_negotiation_packet() {
         datagram.extend([0x5c; 4]);
         datagram.resize(1200, 0);
         let batch = [OutgoingDatagram {
-            payload: Bytes::from(datagram),
+            payload: &datagram,
             ecn: EcnMarking::NotEct,
         }];
         within("the datagram is sent", link.send(&batch))
@@ -1220,7 +1220,7 @@ fn long_packet(initial: bool, dcid: &[u8], scid: &[u8], len: usize) -> Bytes {
 
 async fn send_on(link: &UdpLink<TokioClock>, payload: Bytes) {
     let batch = [OutgoingDatagram {
-        payload,
+        payload: &payload,
         ecn: EcnMarking::NotEct,
     }];
     within("the datagram is sent", link.send(&batch))

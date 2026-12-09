@@ -31,7 +31,7 @@ use sakuya_datagram_routing_v1::{
         recognizer::{ConnectionIdGenerator, ConnectionIdRecognizer},
     },
 };
-use sakuya_link::{LinkBinding, ReceivedDatagram};
+use sakuya_link::{CopiedPayload, LinkBinding, ReceivedDatagram};
 use sakuya_packet_protection_v1::backend::CryptoBackend;
 
 use crate::{
@@ -50,7 +50,7 @@ use crate::{
 pub trait EndpointChoices: 'static {
     /// The links of the endpoint's bindings, as a sum such as
     /// `Sum![UdpLink<C>]`.
-    type Links: LinkSum<Payload: AsRef<[u8]>>;
+    type Links: LinkSum;
     /// The types of the endpoint's bindings, as a list such as
     /// `List![UdpBinding<C>]`. A binding is added only when
     /// its type is in the list ([`ListedBinding`]); what the endpoint keeps
@@ -247,13 +247,11 @@ pub type LinkOf<E> = EndpointLink<<E as EndpointChoices>::Links>;
 pub type LocalOf<E> = <<E as EndpointChoices>::Links as LinkSum>::Local;
 /// The peer's end of a link of an endpoint of the choices `E`.
 pub type PeerOf<E> = <<E as EndpointChoices>::Links as LinkSum>::Peer;
-/// The payload of a datagram an endpoint of the choices `E` receives.
-pub type PayloadOf<E> = <<E as EndpointChoices>::Links as LinkSum>::Payload;
 /// A datagram an endpoint of the choices `E` receives.
-pub type DatagramOf<E> = ReceivedDatagram<PayloadOf<E>, LinkOf<E>>;
+pub type DatagramOf<E> = ReceivedDatagram<CopiedPayload, LinkOf<E>>;
 /// A datagram that every candidate left unclaimed, which routing hands to
 /// the reflow driver.
-pub(crate) type WorkOf<E> = UnclaimedWork<PayloadOf<E>, LinkOf<E>>;
+pub(crate) type WorkOf<E> = UnclaimedWork<CopiedPayload, LinkOf<E>>;
 /// Where routing hands unclaimed datagrams over.
 pub(crate) type ReflowPosterOf<E> = UnclaimedWorkPoster<E>;
 /// What takes over a datagram every candidate left, in the routing domain of

@@ -120,11 +120,11 @@ impl<T: 'static> MemoryLink<T> {
 impl<T: 'static> Link for MemoryLink<T> {
     type Local = u16;
     type Peer = SocketAddr;
-    type Payload = Vec<u8>;
+    type LentPayload<'a> = Box<[u8]>;
     type Instant = Duration;
     type RecvError = ();
     type Recv<'a>
-        = impl Future<Output = Result<ReceivedDatagram<Vec<u8>, Self>, ()>> + 'a
+        = impl Future<Output = Result<ReceivedDatagram<Box<[u8]>, Self>, ()>> + 'a
     where
         Self: 'a;
     type Ended = Pending<()>;
@@ -153,7 +153,7 @@ impl<T: 'static> Link for MemoryLink<T> {
             }
             match state.queue.pop_front() {
                 Some(payload) => Poll::Ready(Ok(ReceivedDatagram::new(
-                    payload,
+                    payload.into_boxed_slice(),
                     ArrivalFacts::new(self.clone(), Duration::ZERO, None),
                 ))),
                 None => {
@@ -168,7 +168,7 @@ impl<T: 'static> Link for MemoryLink<T> {
         core::future::pending()
     }
 
-    fn send<'a>(&self, _batch: &'a [OutgoingDatagram]) -> Self::Send<'a> {
+    fn send<'a>(&self, _batch: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
         core::future::pending()
     }
 

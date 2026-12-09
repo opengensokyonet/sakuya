@@ -18,11 +18,11 @@ use sakuya_datagram_routing_v1::{
     claim::queue::{DatagramDeliveryQueueState, QueueCapacityError},
     route::{acceptance::ReflowProvider, index::RouteIndex},
 };
-use sakuya_link::{EcnMarking, Link, OutgoingDatagram};
+use sakuya_link::{CopiedPayload, EcnMarking, Link, OutgoingDatagram};
 
 use crate::{
     address_token::AddressTokens as _,
-    choices::{EndpointChoices, LinkOf, PayloadOf, SharedStateOf, SynchronizationOf, WorkOf},
+    choices::{EndpointChoices, LinkOf, SharedStateOf, SynchronizationOf, WorkOf},
     domain::Domain,
     incoming::{IncomingShared, TerminableIncoming},
     late_initial::{Answer, LateInitial},
@@ -149,7 +149,7 @@ pub struct UnclaimedWorkPoster<E: EndpointChoices> {
     shared: SharedStateOf<E, DatagramDeliveryQueueState<WorkOf<E>>>,
 }
 
-impl<E: EndpointChoices> ReflowProvider<PayloadOf<E>, LinkOf<E>> for UnclaimedWorkPoster<E> {
+impl<E: EndpointChoices> ReflowProvider<CopiedPayload, LinkOf<E>> for UnclaimedWorkPoster<E> {
     fn hand_off(&self, work: WorkOf<E>) {
         /// What posting did.
         enum Posted<W> {
@@ -247,7 +247,7 @@ impl<L: Link + 'static> Respond<L> for Responses {
     fn respond(link: L, payload: Bytes) -> Self::Send {
         async move {
             let batch = [OutgoingDatagram {
-                payload,
+                payload: &payload,
                 ecn: EcnMarking::NotEct,
             }];
             // A response that is not sent is as if it were lost: the

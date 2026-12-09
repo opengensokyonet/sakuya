@@ -670,7 +670,7 @@ async fn forward(handoff: PassthroughHandoff<Udp>, backend: SocketAddr, state: R
             }
             Event::FromBackend(len) => {
                 let batch = [OutgoingDatagram {
-                    payload: Bytes::copy_from_slice(&buffer[..len]),
+                    payload: &buffer[..len],
                     ecn: EcnMarking::NotEct,
                 }];
                 link.send(&batch).await.unwrap();

@@ -7,7 +7,9 @@
 //! lifetimes, and old and new link bindings or links may coexist for the same
 //! local address. This crate provides the [`Link`] trait, the identity of a
 //! link, and the datagrams a link sends and receives: a received one is a
-//! [`ReceivedDatagram`], with the [`ArrivalFacts`] of its arrival. A link
+//! [`ReceivedDatagram`], with the [`ArrivalFacts`] of its arrival, whose
+//! payload the link lends ([`Link::LentPayload`]); one to send is an
+//! [`OutgoingDatagram`], whose payload the caller lends. A link
 //! binding is a [`LinkBinding`], which takes new links as an
 //! [`AcceptingLinkBinding`], sets them up as a [`ConnectingLinkBinding`], or
 //! both. Binding is each transport's own method: link drivers have no trait.
@@ -92,8 +94,8 @@ mod peer_address;
 pub mod record_queue;
 pub use binding::{AcceptingLinkBinding, ConnectingLinkBinding, LinkBinding};
 pub use link::{
-    ArrivalFacts, EcnCodepoint, EcnMarking, Link, MIN_DATAGRAM_SIZE, OutgoingDatagram,
-    ReceivedDatagram, SendAcceptance,
+    ArrivalFacts, CopiedPayload, EcnCodepoint, EcnMarking, Link, MIN_DATAGRAM_SIZE,
+    OutgoingDatagram, ReceivedDatagram, SendAcceptance,
 };
 pub use peer_address::{
     PeerAddress, PeerAddressCodec, PeerAddressReadError, PeerAddressTailCodec, same_network_address,

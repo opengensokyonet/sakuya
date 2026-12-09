@@ -6,8 +6,9 @@
 //! it reads to a stream of connection B as it is, a \`Bytes\` that the
 //! stream sender keeps without copying (\`TakePrefix for Bytes\`,
 //! \`sakuya_stream_v1/src/send_buffer/covered_bytes.rs\`). A's data arrives in
-//! order, one small piece per datagram, each datagram a slice of its own
-//! receive block of the UDP binding (see [\`retention\`]); A delivers each at
+//! order, one small piece per datagram, each datagram copied out of the
+//! receive block of the UDP binding as the endpoint copies it (see
+//! [\`retention\`]); A delivers each at
 //! once, so A holds nothing and its window is released. B's stream sender
 //! has the default composition (\`sakuya_connection\`, \`streams/set_state.rs\`,
 //! \`send_composition\`); its data is selected for sending, and the peer of B

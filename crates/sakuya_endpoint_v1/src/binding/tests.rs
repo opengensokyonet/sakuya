@@ -152,7 +152,7 @@ fn an_accepted_link_is_received_on_and_its_datagram_arrives_on_the_endpoint_link
     let [datagram] = routed.as_slice() else {
         panic!("one datagram is routed, not {}", routed.len());
     };
-    assert_eq!(datagram.payload(), b"first");
+    assert_eq!(&datagram.payload()[..], b"first");
     let id = datagram.link().id();
     assert_eq!(*id, member_id.map(Sum1::V0, Sum1::V0));
     assert_eq!(id.local, Sum1::V0(4433));
@@ -359,7 +359,7 @@ fn receive_loops_go_on_after_accept_fails() {
     assert!(harness.woken());
     assert_eq!(harness.poll(), Poll::Pending);
     kept.extend(harness.routed.take());
-    let payloads: Vec<&[u8]> = kept.iter().map(|d| d.payload().as_slice()).collect();
+    let payloads: Vec<&[u8]> = kept.iter().map(|d| &d.payload()[..]).collect();
     assert_eq!(payloads, [b"first".as_slice(), b"later"]);
     assert_eq!(binding.accepts(), 2, "no accept after the failure");
 }

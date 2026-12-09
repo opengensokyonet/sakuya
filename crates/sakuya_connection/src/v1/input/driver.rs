@@ -140,7 +140,6 @@ pub fn judge_candidate<'a, T, I>(
 ) -> DatagramClaimOutcome<'a, (), (), DatagramOf<T::Link>>
 where
     T: Choices,
-    <T::Link as Link>::Payload: AsRef<[u8]>,
     I: Pos,
 {
     let FirstPacketInterpretation::Short { dcid_len } = route.interpretation() else {

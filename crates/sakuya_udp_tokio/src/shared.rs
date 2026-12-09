@@ -23,7 +23,9 @@ use nix::errno::Errno;
 use sakuya_link::{BindingId, EcnCodepoint, LinkId};
 use tokio::{io::Interest, sync::Notify, sync::Semaphore};
 
-use crate::{SocketFailedError, UdpBindingConfig, UdpLink, UdpLocal, sys};
+use crate::{
+    SocketFailedError, UdpBindingConfig, UdpLink, UdpLocal, receive_pool::ReceivePool, sys,
+};
 
 /// How many receives the reader makes before it lets its task do other
 /// work.
@@ -34,19 +36,43 @@ const RECEIVES_PER_TURN: usize = 32;
 const FIRST_BACKOFF: Duration = Duration::from_millis(1);
 const MAX_BACKOFF: Duration = Duration::from_millis(100);
 
-/// The bytes of a fresh receive buffer: several receives share one
-/// allocation.
-const BUFFER_SIZE: usize = 4 * sys::RECEIVE_SIZE;
-
 /// Where a link's datagrams go: this side's IP address and the peer.
 pub(crate) type Key = (IpAddr, SocketAddr);
 
 /// A datagram waiting in its link's queue. It holds no clone of the link:
 /// a queued datagram does not keep its link open.
 pub(crate) struct Arrived<I> {
-    pub(crate) payload: BytesMut,
+    pub(crate) payload: QueuedPayload,
     pub(crate) at: I,
     pub(crate) ecn: Option<EcnCodepoint>,
+}
+
+/// The bytes of a queued datagram.
+pub(crate) enum QueuedPayload {
+    /// A slice of the block the socket was read into, for a link that was
+    /// accepted or connected to: its receiver takes it promptly, and the
+    /// block is reused once no slice of it is left.
+    Pooled(BytesMut),
+    /// A copy in an allocation of its own, for a link not yet accepted,
+    /// which may wait long: it pins no block. It stays a copy when the link
+    /// is taken.
+    Copied(Box<[u8]>),
+}
+
+impl QueuedPayload {
+    pub(crate) fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Pooled(bytes) => bytes,
+            Self::Copied(bytes) => bytes,
+        }
+    }
+
+    pub(crate) fn bytes_mut(&mut self) -> &mut [u8] {
+        match self {
+            Self::Pooled(bytes) => bytes,
+            Self::Copied(bytes) => bytes,
+        }
+    }
 }
 
 /// One link: its identity, the datagrams that arrived for it, and how many
@@ -69,8 +95,9 @@ pub(crate) struct LinkEntry<I> {
 /// Whether a link's datagrams count against the binding's budget for links
 /// not yet accepted.
 pub(crate) enum Charge {
-    /// The link waits to be accepted, with this many datagrams counted.
-    Unaccepted(usize),
+    /// The link waits to be accepted, with this many datagrams and bytes
+    /// counted.
+    Unaccepted { datagrams: usize, bytes: usize },
     /// The link was accepted or connected to: its datagrams are not
     /// counted.
     Taken,
@@ -99,6 +126,8 @@ pub(crate) struct Demux<C: MonotonicClock + 'static> {
     pub(crate) accepting: bool,
     /// The datagrams counted against the links not yet accepted.
     unaccepted_datagrams: usize,
+    /// The bytes of those datagrams.
+    unaccepted_bytes: usize,
 }
 
 impl<C: MonotonicClock + 'static> Demux<C> {
@@ -111,12 +140,24 @@ impl<C: MonotonicClock + 'static> Demux<C> {
             .map(Arc::clone)
     }
 
-    /// `entry` is accepted or connected to: its datagrams stop counting
-    /// against the budget of links not yet accepted.
+    /// Whether the budget of the links not yet accepted takes one more
+    /// datagram, of `len` bytes.
+    fn unaccepted_room(&self, config: &UdpBindingConfig, len: usize) -> bool {
+        self.unaccepted_datagrams < config.max_unaccepted_datagrams
+            && self
+                .unaccepted_bytes
+                .checked_add(len)
+                .is_some_and(|bytes| bytes <= config.max_unaccepted_datagram_bytes)
+    }
+
+    /// `entry` is accepted or connected to: its datagrams, copied while it
+    /// waited, stay in its queue and stop counting against the budget of
+    /// links not yet accepted.
     pub(crate) fn take(&mut self, entry: &LinkEntry<C::Instant>) {
         let mut charge = lock(&entry.charge);
-        if let Charge::Unaccepted(count) = *charge {
-            self.unaccepted_datagrams -= count;
+        if let Charge::Unaccepted { datagrams, bytes } = *charge {
+            self.unaccepted_datagrams -= datagrams;
+            self.unaccepted_bytes -= bytes;
         }
         *charge = Charge::Taken;
     }
@@ -125,7 +166,7 @@ impl<C: MonotonicClock + 'static> Demux<C> {
 /// The buffers of the reader, used only by the holder of the reader
 /// permit.
 struct ReadBuffers {
-    pool: BytesMut,
+    pool: ReceivePool,
     control: Vec<u8>,
 }
 
@@ -167,7 +208,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             gso: AtomicBool::new(true),
             reader: Semaphore::new(1),
             buffers: Mutex::new(ReadBuffers {
-                pool: BytesMut::new(),
+                pool: ReceivePool::new(),
                 control: sys::control_space(),
             }),
             demux: Mutex::new(Demux {
@@ -175,6 +216,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 unaccepted: VecDeque::new(),
                 accepting,
                 unaccepted_datagrams: 0,
+                unaccepted_bytes: 0,
             }),
             new_link: Notify::new(),
             ended: Arc::new(Notify::new()),
@@ -265,12 +307,14 @@ impl<C: MonotonicClock + 'static> Shared<C> {
     fn receive_once(self: &Arc<Self>) -> Result<(), Errno> {
         let mut buffers = lock(&self.buffers);
         let ReadBuffers { pool, control } = &mut *buffers;
-        if pool.len() < sys::RECEIVE_SIZE {
-            *pool = BytesMut::zeroed(BUFFER_SIZE);
-        }
-        let received = sys::receive(self.socket.as_fd(), &mut pool[..sys::RECEIVE_SIZE], control)?;
+        let block = pool.room();
+        let received = sys::receive(
+            self.socket.as_fd(),
+            &mut block[..sys::RECEIVE_SIZE],
+            control,
+        )?;
         let at = self.clock.now();
-        let mut batch = pool.split_to(received.len);
+        let mut batch = block.split_to(received.len);
         drop(buffers);
         // On the unspecified address, a datagram that does not say where it
         // arrived is dropped: a link's local end is then always a specific
@@ -285,21 +329,29 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         }
         let key = (local_ip, received.peer);
         let config = &self.config;
+        // A datagram of zero bytes is a message too: it is one segment.
+        let first_len = received.stride.min(batch.len());
         // The datagrams go into their link's queue under the demux lock,
         // which also closes a link and makes a new one: a datagram never
         // goes to a link that has closed.
         let mut demux = self.demux();
         let entry = match demux.live(&key) {
             Some(entry) => entry,
+            // A new link is made only when its first datagram fits the
+            // budget, so that its first receive delivers it.
             None if demux.accepting
                 && demux.unaccepted.len() < config.max_unaccepted_links
-                && demux.unaccepted_datagrams < config.max_unaccepted_datagrams =>
+                && demux.unaccepted_room(config, first_len) =>
             {
                 let local = UdpLocal::new(
                     self.id.clone(),
                     SocketAddr::new(local_ip, self.bound.port()),
                 );
-                let entry = new_entry::<C>(local, received.peer, &self.id, Charge::Unaccepted(0));
+                let charge = Charge::Unaccepted {
+                    datagrams: 0,
+                    bytes: 0,
+                };
+                let entry = new_entry::<C>(local, received.peer, &self.id, charge);
                 demux.links.insert(key, Arc::clone(&entry));
                 demux
                     .unaccepted
@@ -311,22 +363,23 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         };
         let mut queue = lock(&entry.queue);
         let mut charge = lock(&entry.charge);
-        // A datagram of zero bytes is a message too: it is one segment.
         loop {
-            let payload = batch.split_to(received.stride.min(batch.len()));
-            let admitted = queue.len() < config.max_queued_datagrams
-                && match &mut *charge {
-                    Charge::Taken => true,
-                    Charge::Unaccepted(count) => {
-                        let room = demux.unaccepted_datagrams < config.max_unaccepted_datagrams;
-                        if room {
-                            *count += 1;
-                            demux.unaccepted_datagrams += 1;
-                        }
-                        room
-                    }
-                };
-            if admitted {
+            let segment = batch.split_to(received.stride.min(batch.len()));
+            let payload = match &mut *charge {
+                _ if queue.len() >= config.max_queued_datagrams => None,
+                Charge::Taken => Some(QueuedPayload::Pooled(segment)),
+                Charge::Unaccepted { datagrams, bytes } => {
+                    let len = segment.len();
+                    demux.unaccepted_room(config, len).then(|| {
+                        *datagrams += 1;
+                        *bytes += len;
+                        demux.unaccepted_datagrams += 1;
+                        demux.unaccepted_bytes += len;
+                        QueuedPayload::Copied(Box::from(&segment[..]))
+                    })
+                }
+            };
+            if let Some(payload) = payload {
                 queue.push_back(Arrived {
                     payload,
                     at,
@@ -338,6 +391,16 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 return Ok(());
             }
         }
+    }
+}
+
+#[cfg(test)]
+impl<C: MonotonicClock + 'static> Shared<C> {
+    /// How many blocks the reader's pool has allocated, and how many times
+    /// it has reused one.
+    pub(crate) fn pool_counts(&self) -> (usize, usize) {
+        let buffers = lock(&self.buffers);
+        (buffers.pool.allocated, buffers.pool.reclaimed)
     }
 }
 
@@ -383,3 +446,6 @@ impl Future for YieldOnce {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

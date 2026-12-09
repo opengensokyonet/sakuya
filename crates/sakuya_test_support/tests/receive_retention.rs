@@ -2,9 +2,9 @@
 //! against how much the receive windows let the peer use.
 //!
 //! Each piece is one byte of STREAM data, a slice of a datagram the UDP
-//! binding handed out (see [\`retention\`]), given to a stream receiver of the
-//! default composition (the fragmented receive buffer, the sliding window and
-//! the following termination, as \`sakuya_connection\` makes it in
+//! binding lent, copied out as the endpoint copies it (see [\`retention\`]),
+//! given to a stream receiver of the default composition (the fragmented
+//! receive buffer, the sliding window and the following termination, as \`sakuya_connection\` makes it in
 //! \`streams/set_state.rs\`, \`new_receiving_end\`) under the default windows.
 //! What the connection does in between is not run here: it opens the packet
 //! in place and reads the frame's data as a slice of the packet, copying

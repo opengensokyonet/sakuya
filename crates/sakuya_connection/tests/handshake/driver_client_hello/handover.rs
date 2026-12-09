@@ -24,7 +24,7 @@ use sakuya_connection::{
         },
     },
 };
-use sakuya_link::OutgoingDatagram;
+use sakuya_link::{EcnMarking, OutgoingDatagram};
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind::Initial, send_journals::SendJournals,
 };
@@ -101,7 +101,7 @@ impl Handover {
         Self { driver, over }
     }
 
-    fn queue_initial(&mut self) -> Vec<OutgoingDatagram> {
+    fn queue_initial(&mut self) -> Vec<(Bytes, EcnMarking)> {
         const MTU: usize = 1200;
         let count = NonZeroUsize::new(2).unwrap();
         let mut batch = Batch::new(count);
@@ -154,7 +154,7 @@ impl Handover {
             })
             .unwrap()
             .unwrap();
-        let outgoing = batch.outgoing().to_vec();
+        let outgoing = owned(&batch.outgoing());
         SEALED.with_borrow_mut(|slot| assert!(slot.replace(batch).is_none()));
         outgoing
     }
@@ -271,7 +271,7 @@ fn handover_leaves_the_sealed_batch_intact_on_a_draining_path() {
 
     assert!(Outer::new().poll(&mut handover.driver).is_pending());
 
-    assert_eq!(take_remaining().outgoing(), outgoing);
+    assert_eq!(owned(&take_remaining().outgoing()), outgoing);
     assert!(common::take_batch_sizes().is_empty());
     assert_eq!(handover.acceptance(), DatagramAcceptance::NoneAccepted);
 }
@@ -294,7 +294,7 @@ fn handover_after_retry_marks_acceptance_without_recording_stale_packets() {
     common::release_held_send();
     assert!(outer.poll(&mut handover.driver).is_pending());
 
-    assert_eq!(common::take_sent(), [(at, outgoing[0].payload.clone())]);
+    assert_eq!(common::take_sent(), [(at, outgoing[0].0.clone())]);
     assert!(take_remaining().is_empty());
     assert_eq!(handover.acceptance(), DatagramAcceptance::Accepted);
     assert!(
@@ -318,4 +318,12 @@ fn handover_after_retry_marks_acceptance_without_recording_stale_packets() {
             .unwrap()
             .unwrap()
     );
+}
+
+/// The bytes and markings of datagrams lent to a link, copied.
+fn owned(outgoing: &[OutgoingDatagram<'_>]) -> Vec<(Bytes, EcnMarking)> {
+    outgoing
+        .iter()
+        .map(|datagram| (Bytes::copy_from_slice(datagram.payload), datagram.ecn))
+        .collect()
 }
