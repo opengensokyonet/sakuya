@@ -26,6 +26,7 @@
 //! index does within each access, and the entries and buckets themselves, are
 //! this module's, the same for every implementation.
 
+use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::rc::{Rc, Weak};
 use alloc::sync::Arc;
 use core::cell::{Cell, RefCell};
@@ -430,20 +431,27 @@ pub(crate) enum Recheck<Target: ?Sized, Local, Receiver, Registration> {
 ///
 /// The lists of one lookup are read within one access, so that a lookup of
 /// both associations of a connection ID sees one state of its bucket.
+///
+/// An entry lies in one list of one bucket, once, so the one lookup meets
+/// it once: only what earlier lookups of the same round added under the same
+/// interpretation can come again, and those are looked up by identity
+/// instead of compared with each entry in turn.
 pub(crate) fn collect<Local: Clone, Index: RouteIndex<Local>>(
     index: &Index,
     lookup: &Lookup<Local>,
     interpretation: FirstPacketInterpretation,
     frozen: &mut FrozenEntries<Index::Target, Local>,
 ) {
+    let earlier: BTreeSet<UniqueId> = frozen
+        .iter()
+        .filter(|(_, _, existing)| *existing == interpretation)
+        .map(|(existing, _, _)| existing.id.clone())
+        .collect();
     let push = |frozen: &mut FrozenEntries<Index::Target, Local>,
                 association: MatchAssociation<Local>,
                 list: &EntryList<Index::Target, Local>| {
         for entry in list {
-            let seen = frozen.iter().any(|(existing, _, existing_interpretation)| {
-                existing.id == entry.id && *existing_interpretation == interpretation
-            });
-            if !seen && entry.matcher.applies(&interpretation) {
+            if entry.matcher.applies(&interpretation) && !earlier.contains(&entry.id) {
                 frozen.push((Arc::clone(entry), association.clone(), interpretation));
             }
         }
@@ -801,13 +809,28 @@ where
 /// identities, which are never reused and keep neither the entry nor its
 /// deliverer alive.
 pub(crate) struct OfferedRouteHistory {
-    offered: SmallVec<[(UniqueId, FirstPacketInterpretation); 4]>,
+    offered: Offered,
+}
+
+/// How many records are kept in a list: more are found by identity.
+const OFFERED_LISTED: usize = 8;
+
+/// The records of an [`OfferedRouteHistory`]: a few in a list, which is
+/// searched from end to end, and, once there are more than a few, all of
+/// them by the identity of the entry, so that a bucket with many entries
+/// is not searched once per entry.
+enum Offered {
+    Listed(SmallVec<[(UniqueId, FirstPacketInterpretation); OFFERED_LISTED]>),
+    Indexed {
+        by_entry: BTreeMap<UniqueId, SmallVec<[FirstPacketInterpretation; 2]>>,
+        records: usize,
+    },
 }
 
 impl OfferedRouteHistory {
     pub(crate) fn new() -> Self {
         Self {
-            offered: SmallVec::new(),
+            offered: Offered::Listed(SmallVec::new()),
         }
     }
 
@@ -816,8 +839,34 @@ impl OfferedRouteHistory {
         entry: &DatagramRouteEntry<Target, Local>,
         interpretation: FirstPacketInterpretation,
     ) {
-        if !self.contains(entry, interpretation) {
-            self.offered.push((entry.id.clone(), interpretation));
+        if self.contains(entry, interpretation) {
+            return;
+        }
+        match &mut self.offered {
+            Offered::Listed(list) if list.len() < OFFERED_LISTED => {
+                list.push((entry.id.clone(), interpretation));
+            }
+            Offered::Listed(list) => {
+                let mut by_entry: BTreeMap<_, SmallVec<_>> = BTreeMap::new();
+                for (id, seen) in list.drain(..) {
+                    by_entry.entry(id).or_default().push(seen);
+                }
+                by_entry
+                    .entry(entry.id.clone())
+                    .or_default()
+                    .push(interpretation);
+                self.offered = Offered::Indexed {
+                    by_entry,
+                    records: OFFERED_LISTED + 1,
+                };
+            }
+            Offered::Indexed { by_entry, records } => {
+                by_entry
+                    .entry(entry.id.clone())
+                    .or_default()
+                    .push(interpretation);
+                *records += 1;
+            }
         }
     }
 
@@ -826,21 +875,28 @@ impl OfferedRouteHistory {
         entry: &DatagramRouteEntry<Target, Local>,
         interpretation: FirstPacketInterpretation,
     ) -> bool {
-        self.offered.iter().any(|(seen, seen_interpretation)| {
-            *seen_interpretation == interpretation && *seen == entry.id
-        })
+        match &self.offered {
+            Offered::Listed(list) => list.iter().any(|(seen, seen_interpretation)| {
+                *seen_interpretation == interpretation && *seen == entry.id
+            }),
+            Offered::Indexed { by_entry, .. } => by_entry
+                .get(&entry.id)
+                .is_some_and(|seen| seen.contains(&interpretation)),
+        }
     }
 
-    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.offered.len()
+        match &self.offered {
+            Offered::Listed(list) => list.len(),
+            Offered::Indexed { records, .. } => *records,
+        }
     }
 }
 
 impl fmt::Debug for OfferedRouteHistory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OfferedRouteHistory")
-            .field("offered", &self.offered.len())
+            .field("offered", &self.len())
             .finish()
     }
 }

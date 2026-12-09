@@ -286,7 +286,7 @@ fn a_partial_send_receipt_records_only_the_accepted_initial_datagram() {
 
 #[test]
 fn the_native_sender_waits_for_the_link_and_settles_each_batch_prefix() {
-    let (mut driver, _, link, batch) = sealed_batch(NonZeroUsize::new(3).unwrap());
+    let (mut driver, _, link, mut batch) = sealed_batch(NonZeroUsize::new(3).unwrap());
     let payloads: Vec<_> = batch
         .outgoing()
         .iter()

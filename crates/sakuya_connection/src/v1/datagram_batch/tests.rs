@@ -975,36 +975,42 @@ fn a_datagram_taken_out_takes_its_bytes_with_it() {
         .collect();
     assert_eq!(discarded.len(), 1);
     // what goes to the link and what settles it stay paired
-    assert_eq!(batch.outgoing().len(), batch.entries().count());
-    for (outgoing, entry) in batch.outgoing().iter().zip(batch.entries()) {
-        assert_eq!(outgoing.payload.len(), entry.len());
+    let lens: Vec<usize> = batch.entries().map(BatchedDatagram::len).collect();
+    let outgoing = batch.outgoing();
+    assert_eq!(outgoing.len(), lens.len());
+    for (outgoing, len) in outgoing.iter().zip(lens) {
+        assert_eq!(outgoing.payload.len(), len);
     }
-    assert_eq!(batch.outgoing()[0].payload[..], later[..]);
+    assert_eq!(outgoing[0].payload[..], later[..]);
+    drop(outgoing);
     assert_eq!(batch.entries().next().unwrap().len(), 1200);
 }
 
-#[test]
-fn a_round_asks_for_room_as_it_goes_and_lets_it_go_once_handed_over() {
+/// Write one datagram of an ACK-only Initial packet into `batch`.
+fn send_ack(batch: &mut Batch, initial: &mut Journals, accounts: &mut Accounts) {
     let ik = initial_keys();
-    let mut initial = Journals::new();
-    let mut accounts = Accounts::new();
-    let mut batch = Batch::new(NonZeroUsize::new(4).unwrap());
-    let ack = || {
+    let mut datagram = accounts.start(batch, Role::Server, 1500, 1500, false);
+    let packet = datagram
+        .start_initial_packet(initial.start_attempt(()), &ik, None, scid(), Bytes::new())
+        .unwrap();
+    let mut open = packet.open::<AckOnlyClass>();
+    open.write_frame(
         AckFrame::from_packet_ranges(
             [PacketNumber::ZERO..=PacketNumber::ZERO],
             VarIntField::shortest(VarInt::ZERO),
             None,
         )
-        .unwrap()
-    };
-    let mut send_ack = |batch: &mut Batch| {
-        let mut datagram = accounts.start(batch, Role::Server, 1500, 1500, false);
-        let packet = datagram
-            .start_initial_packet(initial.start_attempt(()), &ik, None, scid(), Bytes::new())
-            .unwrap();
-        let mut open = packet.open::<AckOnlyClass>();
-        open.write_frame(ack(), Summary::Frame("ack")).unwrap();
-    };
+        .unwrap(),
+        Summary::Frame("ack"),
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_round_asks_for_room_as_it_goes_and_keeps_it_once_handed_over() {
+    let mut initial = Journals::new();
+    let mut accounts = Accounts::new();
+    let mut batch = Batch::new(NonZeroUsize::new(4).unwrap());
     // a new batch holds nothing
     assert_eq!(batch.buffer.capacity(), 0);
     assert_eq!(batch.datagrams.capacity(), 0);
@@ -1012,26 +1018,211 @@ fn a_round_asks_for_room_as_it_goes_and_lets_it_go_once_handed_over() {
 
     // the first datagram of the round asks for room for one, in the buffer
     // and in both lists
-    send_ack(&mut batch);
-    let first = batch.outgoing[0].payload.len();
-    assert_eq!(batch.buffer.capacity() + first, 1500);
+    send_ack(&mut batch, &mut initial, &mut accounts);
+    let first = batch.outgoing[0].len;
+    assert!(batch.buffer.capacity() >= 1500 && batch.buffer.capacity() < 2 * 1500);
     assert!(batch.datagrams.capacity() < 4 && batch.outgoing.capacity() < 4);
 
     // the second asks for the three the round may still take
-    send_ack(&mut batch);
-    let second = batch.outgoing[1].payload.len();
-    assert!(batch.buffer.capacity() + second >= 3 * 1500);
+    send_ack(&mut batch, &mut initial, &mut accounts);
+    assert!(batch.buffer.capacity() >= first + 3 * 1500);
     assert!(batch.datagrams.capacity() >= 4 && batch.outgoing.capacity() >= 4);
+    // the datagrams lie one after the other
+    assert_eq!(batch.outgoing[0].start, 0);
+    assert_eq!(batch.outgoing[1].start, batch.outgoing[0].len);
 
     // a part handed over keeps the round going
     assert_eq!(batch.take_accepted(1).count(), 1);
     assert_eq!(batch.len(), 1);
     assert!(batch.buffer.capacity() > 0);
 
-    // the rest handed over ends it: nothing is kept
+    // the rest handed over ends it: the memory stays, emptied
     assert_eq!(batch.take_accepted(1).count(), 1);
     assert!(batch.is_empty());
-    assert_eq!(batch.buffer.capacity(), 0);
-    assert_eq!(batch.datagrams.capacity(), 0);
-    assert_eq!(batch.outgoing.capacity(), 0);
+    assert!(batch.buffer.is_empty());
+    let capacities = (
+        batch.buffer.capacity(),
+        batch.datagrams.capacity(),
+        batch.outgoing.capacity(),
+    );
+    assert!(capacities.0 >= 3 * 1500 && capacities.1 >= 4 && capacities.2 >= 4);
+
+    // later rounds write into the same buffer, however often
+    for _ in 0..3 {
+        for _ in 0..4 {
+            send_ack(&mut batch, &mut initial, &mut accounts);
+        }
+        assert!(batch.is_full());
+        assert_eq!(batch.take_accepted(usize::MAX).count(), 4);
+        assert_eq!(
+            capacities,
+            (
+                batch.buffer.capacity(),
+                batch.datagrams.capacity(),
+                batch.outgoing.capacity(),
+            )
+        );
+    }
+}
+
+#[test]
+fn the_payloads_lent_are_what_was_written_and_the_list_lent_is_reused() {
+    let mut initial = Journals::new();
+    let mut accounts = Accounts::new();
+    let mut batch = Batch::new(NonZeroUsize::new(3).unwrap());
+    for _ in 0..3 {
+        send_ack(&mut batch, &mut initial, &mut accounts);
+    }
+    let written: Vec<Vec<u8>> = batch.datagrams().map(<[u8]>::to_vec).collect();
+    assert_eq!(written.len(), 3);
+    let (pointer, capacity) = {
+        let lent = batch.outgoing();
+        assert_eq!(lent.len(), 3);
+        for (lent, written) in lent.iter().zip(&written) {
+            assert_eq!(lent.payload, &written[..]);
+            assert_eq!(lent.ecn, EcnMarking::NotEct);
+        }
+        (lent.as_ptr() as usize, lent.list.capacity())
+    };
+    // the list is back in the batch, emptied, with its room: lending again
+    // takes the same allocation (the standard library reuses it when a vector
+    // is rebuilt from an empty iterator, which it does not promise; only
+    // the allocation depends on it, not what is lent)
+    assert!(batch.lent.is_empty());
+    assert_eq!(batch.lent.capacity(), capacity);
+    let lent = batch.outgoing();
+    assert_eq!(lent.as_ptr() as usize, pointer);
+    assert_eq!(lent.len(), 3);
+}
+
+#[test]
+fn what_the_link_leaves_waits_in_order_and_the_buffer_does_not_grow_with_the_rounds() {
+    let mut initial = Journals::new();
+    let mut accounts = Accounts::new();
+    let mut batch = Batch::new(NonZeroUsize::new(3).unwrap());
+    let mut expected: Vec<Vec<u8>> = Vec::new();
+    for _ in 0..3 {
+        send_ack(&mut batch, &mut initial, &mut accounts);
+    }
+    expected.extend(batch.datagrams().map(<[u8]>::to_vec));
+    // the link takes one datagram of every round, a new one is written after
+    // the ones that wait, and the waiting ones keep their bytes and order
+    let capacity = batch.buffer.capacity();
+    for _ in 0..50 {
+        assert_eq!(batch.take_accepted(1).count(), 1);
+        expected.remove(0);
+        send_ack(&mut batch, &mut initial, &mut accounts);
+        expected.push(batch.datagrams().last().unwrap().to_vec());
+        let waiting: Vec<Vec<u8>> = batch.datagrams().map(<[u8]>::to_vec).collect();
+        assert_eq!(waiting, expected);
+        let lens: Vec<usize> = batch.entries().map(BatchedDatagram::len).collect();
+        assert_eq!(lens, expected.iter().map(Vec::len).collect::<Vec<_>>());
+        // the buffer is not made larger by rounds in which something waits on
+        assert_eq!(batch.buffer.capacity(), capacity);
+    }
+    // partly accepted again and again: the bytes of the accepted ones were
+    // moved out of the way at times
+    assert!(batch.outgoing[0].start <= batch.buffer.len());
+    assert_eq!(batch.take_first().unwrap().len(), expected[0].len());
+    assert_eq!(batch.take_accepted(usize::MAX).count(), 2);
+    assert!(batch.buffer.is_empty());
+}
+
+#[test]
+fn a_datagram_given_up_in_the_middle_of_a_waiting_batch_keeps_the_others_in_order() {
+    let mut initial = Journals::new();
+    let mut accounts = Accounts::new();
+    let mut batch = Batch::new(NonZeroUsize::new(5).unwrap());
+    // ACK-only datagrams are short, with an ack-eliciting Initial packet a
+    // datagram is padded to 1200
+    let ik = initial_keys();
+    for index in 0..5 {
+        if index % 2 == 1 {
+            let mut datagram = accounts.start(&mut batch, Role::Server, 1500, 1500, false);
+            let packet = datagram
+                .start_initial_packet(initial.start_attempt(()), &ik, None, scid(), Bytes::new())
+                .unwrap();
+            let mut open = packet.open::<InFlightClass>();
+            open.write_frame(crypto(b"hello"), Summary::Frame("crypto"))
+                .unwrap();
+        } else {
+            send_ack(&mut batch, &mut initial, &mut accounts);
+        }
+    }
+    let before: Vec<Vec<u8>> = batch.datagrams().map(<[u8]>::to_vec).collect();
+    assert_eq!(before.len(), 5);
+    let long: Vec<bool> = before
+        .iter()
+        .map(|datagram| datagram.len() >= 1200)
+        .collect();
+    assert_eq!(long, [false, true, false, true, false]);
+    // the first one went to the link
+    assert_eq!(batch.take_accepted(1).count(), 1);
+    // the link would not take the long ones
+    let mut order = Vec::new();
+    let taken: Vec<_> = batch
+        .take_discarded(|datagram| {
+            order.push(datagram.len());
+            datagram.len() >= 1200
+        })
+        .collect();
+    assert_eq!(taken.len(), 2);
+    // asked once of each datagram, in order
+    assert_eq!(
+        order,
+        [
+            before[1].len(),
+            before[2].len(),
+            before[3].len(),
+            before[4].len()
+        ]
+    );
+    assert!(taken.iter().all(|datagram| datagram.len() >= 1200));
+    // the others kept their bytes and order, and lie from the start
+    let after: Vec<Vec<u8>> = batch.datagrams().map(<[u8]>::to_vec).collect();
+    assert_eq!(after, [before[2].clone(), before[4].clone()]);
+    assert_eq!(batch.outgoing[0].start, 0);
+    assert_eq!(
+        batch.buffer.len(),
+        after.iter().map(Vec::len).sum::<usize>()
+    );
+    // and a datagram written after them lies after them
+    send_ack(&mut batch, &mut initial, &mut accounts);
+    let after: Vec<Vec<u8>> = batch.datagrams().map(<[u8]>::to_vec).collect();
+    assert_eq!(after.len(), 3);
+    assert_eq!(after[0], before[2]);
+    assert_eq!(after[1], before[4]);
+    // none left: the buffer is emptied
+    assert_eq!(batch.take_discarded(|_| true).count(), 3);
+    assert!(batch.is_empty() && batch.buffer.is_empty());
+}
+
+#[test]
+fn a_close_packet_sent_again_is_copied_into_the_buffer_after_the_waiting_datagrams() {
+    let mut initial = Journals::new();
+    let mut accounts = Accounts::new();
+    let mut batch = Batch::new(NonZeroUsize::new(4).unwrap());
+    send_ack(&mut batch, &mut initial, &mut accounts);
+    let first = batch.datagrams().next().unwrap().to_vec();
+    let close = Bytes::from_static(b"a sealed close packet");
+    batch.push_close_packet(&close);
+    batch.push_close_packet(&close);
+    send_ack(&mut batch, &mut initial, &mut accounts);
+    // the bytes were copied: the close packet is no longer borrowed
+    drop(close);
+    let datagrams: Vec<&[u8]> = batch.datagrams().collect();
+    assert_eq!(datagrams.len(), 4);
+    assert_eq!(datagrams[0], &first[..]);
+    assert_eq!(datagrams[1], b"a sealed close packet");
+    assert_eq!(datagrams[2], b"a sealed close packet");
+    assert_eq!(datagrams[3].len(), first.len());
+    let lent = batch.outgoing();
+    assert_eq!(lent[1].payload, b"a sealed close packet");
+    assert_eq!(lent[1].ecn, EcnMarking::NotEct);
+    drop(lent);
+    let entries: Vec<&BatchedDatagram<_, _, _, _>> = batch.entries().collect();
+    assert_eq!(entries[1].len(), 21);
+    assert!(entries[1].initial.is_none() && entries[1].application_data.is_none());
+    assert_eq!(batch.take_accepted(usize::MAX).count(), 4);
+    assert!(batch.buffer.is_empty());
 }

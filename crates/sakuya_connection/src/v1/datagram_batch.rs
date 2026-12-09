@@ -2,13 +2,14 @@
 //! to the link, and the writer of the one being filled.
 //!
 //! A [`DatagramBatch`] keeps every sealed datagram twice over, in two lists
-//! of the same order: the datagram's bytes with its ECN marking, which the
-//! link is lent as [`OutgoingDatagram`]s, and one entry ([`BatchedDatagram`])
-//! with its size and the sealed packet of each packet number space it
-//! carries ([`BatchedPacket`]). Each entry is settled once: taken out when
-//! the link accepts it, when it is given up, or when it carries a level
-//! whose keys were discarded before it was handed over. A close packet
-//! sent again is an entry without packets: settling it touches nothing.
+//! of the same order: where the datagram's bytes lie in the batch's one
+//! buffer, with its ECN marking, which the link is lent as
+//! [`OutgoingDatagram`]s, and one entry ([`BatchedDatagram`]) with its size
+//! and the sealed packet of each packet number space it carries
+//! ([`BatchedPacket`]). Each entry is settled once: taken out when the link
+//! accepts it, when it is given up, or when it carries a level whose keys
+//! were discarded before it was handed over. A close packet sent again is
+//! an entry without packets: settling it touches nothing.
 //!
 //! A [`DatagramWriter`] writes one datagram into the batch's buffer, one
 //! packet after the other ([`PacketWriter`]), every packet with the one
@@ -20,7 +21,7 @@
 //! link path's congestion controller, which gives what it keeps for the
 //! packet; the bytes in flight, the probe permit and pacing to the link
 //! path's congestion state; the whole datagram to the anti-amplification
-//! limit. Then its bytes leave the buffer as the payload of an outgoing
+//! limit. Then its bytes stay in the buffer as the payload of an outgoing
 //! datagram, with the ECN marking it was started with, which each of its
 //! packets records too, and the datagram joins the batch; finishing
 //! gives the datagram's size, for the use of its connection ID. Finished or
@@ -33,7 +34,8 @@
 //! Not-ECT, and only the anti-amplification limit is charged; [`UnchargedCongestion`] stands in
 //! for the controller they are charged to none of, and for its ECN policy.
 
-use core::{fmt, marker::PhantomData, num::NonZeroUsize};
+use core::{fmt, marker::PhantomData, num::NonZeroUsize, ops::Deref};
+use std::collections::VecDeque;
 
 use bytes::{Bytes, BytesMut};
 use sakuya_link::{EcnMarking, OutgoingDatagram};
@@ -124,29 +126,87 @@ impl<Si, Sh, Sa, C> BatchedDatagram<Si, Sh, Sa, C> {
 /// The datagrams a link path has sealed, waiting to be handed to its
 /// link, at most a given number of them.
 ///
-/// The datagram being written lies in one buffer; once it is sealed, its
-/// bytes leave the buffer as the payload of its outgoing datagram, which
-/// the batch keeps until it is settled.
+/// All of them lie one after the other in one buffer, the datagram being
+/// written at the end of it; once a datagram is sealed it stays there, and
+/// the batch only notes where it lies and how it is marked, until it is
+/// settled.
 ///
 /// A batch holds no memory until its first datagram starts. The first
 /// datagram of a round asks for room for itself, in the buffer and in both
 /// lists; the second asks at once for room for every datagram the round may
-/// still take. Once the link
-/// accepts the whole batch, the round ends and the batch lets its memory
-/// go: an idle link path keeps none.
+/// still take. The memory stays with the batch for good (one buffer is used
+/// again and again, no pool beside it): once the link has accepted every
+/// datagram the buffer is emptied but keeps its room, so a later round
+/// writes into it without asking for more. While some datagrams wait on
+/// after the link took only a part, the bytes of the taken ones stay in the
+/// buffer until they outweigh the waiting ones, which are then moved to the
+/// start of it: the buffer does not grow without bound.
 #[derive(Debug)]
 pub struct DatagramBatch<Si, Sh, Sa, C> {
     buffer: BytesMut,
-    outgoing: Vec<SealedPayload>,
-    datagrams: Vec<BatchedDatagram<Si, Sh, Sa, C>>,
+    outgoing: VecDeque<SealedSlot>,
+    datagrams: VecDeque<BatchedDatagram<Si, Sh, Sa, C>>,
+    /// The list [`outgoing`](Self::outgoing) lends, between two hand-overs:
+    /// empty, only its room is kept.
+    lent: Vec<OutgoingDatagram<'static>>,
     max_datagrams: NonZeroUsize,
 }
 
-/// The bytes of a sealed datagram and the ECN marking it is sent with.
-#[derive(Debug)]
-struct SealedPayload {
-    payload: Bytes,
+/// Where a sealed datagram lies in the batch's buffer, and the ECN marking
+/// it is sent with.
+#[derive(Debug, Clone, Copy)]
+struct SealedSlot {
+    start: usize,
+    len: usize,
     ecn: EcnMarking,
+}
+
+impl SealedSlot {
+    fn end(&self) -> usize {
+        self.start + self.len
+    }
+}
+
+/// The waiting datagrams of a [`DatagramBatch`] as the link is handed
+/// them, in order, their payloads lent from the batch's buffer; it dereferences
+/// to the slice [`Link::send`](sakuya_link::Link::send) takes.
+///
+/// The list of datagrams is the batch's own, lent for as long as this value
+/// lives and given back, emptied, when it is dropped: handing a batch over
+/// again allocates nothing.
+pub struct LentDatagrams<'a> {
+    list: Vec<OutgoingDatagram<'a>>,
+    home: &'a mut Vec<OutgoingDatagram<'static>>,
+}
+
+impl<'a> Deref for LentDatagrams<'a> {
+    type Target = [OutgoingDatagram<'a>];
+
+    fn deref(&self) -> &Self::Target {
+        &self.list
+    }
+}
+
+impl fmt::Debug for LentDatagrams<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(&self.list).finish()
+    }
+}
+
+impl Drop for LentDatagrams<'_> {
+    fn drop(&mut self) {
+        *self.home = forget_lifetime(core::mem::take(&mut self.list));
+    }
+}
+
+/// The room of `list`, with nothing in it, for any lifetime.
+///
+/// Rebuilding a vector through an iterator that yields nothing lets the
+/// standard library reuse its allocation (as it does for an in-place
+/// collect, which it does not promise); without that, the next hand-over
+/// allocates again, and nothing else is different.
+fn forget_lifetime(list: Vec<OutgoingDatagram<'_>>) -> Vec<OutgoingDatagram<'static>> {
+    list.into_iter().map_while(|_| None).collect()
 }
 
 impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
@@ -154,8 +214,9 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
     pub fn new(max_datagrams: NonZeroUsize) -> Self {
         Self {
             buffer: BytesMut::new(),
-            outgoing: Vec::new(),
-            datagrams: Vec::new(),
+            outgoing: VecDeque::new(),
+            datagrams: VecDeque::new(),
+            lent: Vec::new(),
             max_datagrams,
         }
     }
@@ -182,20 +243,26 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
     }
 
     /// The waiting datagrams as the link is handed them, in order: their
-    /// payloads are lent from the batch.
-    pub fn outgoing(&self) -> Vec<OutgoingDatagram<'_>> {
-        self.outgoing
-            .iter()
-            .map(|sealed| OutgoingDatagram {
-                payload: &sealed.payload,
-                ecn: sealed.ecn,
-            })
-            .collect()
+    /// payloads are lent from the batch, which cannot change while they are
+    /// lent.
+    pub fn outgoing(&mut self) -> LentDatagrams<'_> {
+        let mut list: Vec<OutgoingDatagram<'_>> = core::mem::take(&mut self.lent);
+        let buffer = &self.buffer[..];
+        list.extend(self.outgoing.iter().map(|slot| OutgoingDatagram {
+            payload: &buffer[slot.start..slot.end()],
+            ecn: slot.ecn,
+        }));
+        LentDatagrams {
+            list,
+            home: &mut self.lent,
+        }
     }
 
     /// The bytes of each waiting datagram, in order.
     pub fn datagrams(&self) -> impl Iterator<Item = &[u8]> {
-        self.outgoing.iter().map(|datagram| &datagram.payload[..])
+        self.outgoing
+            .iter()
+            .map(|slot| &self.buffer[slot.start..slot.end()])
     }
 
     /// The entries of the waiting datagrams, in order.
@@ -203,14 +270,45 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
         self.datagrams.iter()
     }
 
+    /// Where the waiting datagrams end in the buffer: what lies beyond is
+    /// a datagram being written, or nothing.
+    fn sealed_end(&self) -> usize {
+        self.outgoing.back().map_or(0, SealedSlot::end)
+    }
+
+    /// Give back the room the settled datagrams took at the start of the
+    /// buffer: all of it once no datagram waits, and, while some do, as soon
+    /// as the settled ones' bytes outweigh the waiting ones', by moving the
+    /// waiting ones to the start (each byte is moved only once for
+    /// as many bytes settled, so the cost per datagram stays constant).
+    fn reclaim(&mut self) {
+        let Some(head) = self.outgoing.front().map(|slot| slot.start) else {
+            self.buffer.clear();
+            return;
+        };
+        let end = self.sealed_end();
+        self.buffer.truncate(end);
+        if head > end - head {
+            self.buffer[..].copy_within(head..end, 0);
+            self.buffer.truncate(end - head);
+            for slot in &mut self.outgoing {
+                slot.start -= head;
+            }
+        }
+    }
+
     /// Add `payload`, the datagram of a sealed close packet sent again, at
     /// the end: it carries no packet of the send journals and counts
-    /// nothing in flight, and what it was charged with is the caller's.
+    /// nothing in flight, and what it was charged with is the caller's. Its
+    /// bytes are copied into the batch's buffer.
     ///
     /// The batch must not be full.
-    pub fn push_close_packet(&mut self, payload: Bytes) {
+    pub fn push_close_packet(&mut self, payload: &[u8]) {
         debug_assert!(!self.is_full(), "a full batch takes no more datagrams");
-        self.datagrams.push(BatchedDatagram {
+        let start = self.sealed_end();
+        self.buffer.truncate(start);
+        self.buffer.extend_from_slice(payload);
+        self.datagrams.push_back(BatchedDatagram {
             len: payload.len(),
             initial_goes_out: false,
             zero_rtt: false,
@@ -218,37 +316,33 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
             handshake: None,
             application_data: None,
         });
-        self.outgoing.push(SealedPayload {
-            payload,
+        self.outgoing.push_back(SealedSlot {
+            start,
+            len: payload.len(),
             ecn: EcnMarking::NotEct,
         });
     }
 
     /// Take out the first `count` datagrams, or all if fewer wait: the
-    /// link accepted them. Taking them all ends the round, and the batch
-    /// lets its memory go.
+    /// link accepted them. Taking them all ends the round: the buffer is
+    /// emptied and kept for the next one.
     pub fn take_accepted(
         &mut self,
         count: usize,
     ) -> impl Iterator<Item = BatchedDatagram<Si, Sh, Sa, C>> + '_ {
-        if count >= self.datagrams.len() {
-            self.buffer = BytesMut::new();
-            self.outgoing = Vec::new();
-            return core::mem::take(&mut self.datagrams).into_iter();
-        }
+        let count = count.min(self.datagrams.len());
+        drop(self.outgoing.drain(..count));
         // the link took a part: the rest stays for the next hand-over
-        self.outgoing.drain(..count);
-        let rest = self.datagrams.split_off(count);
-        core::mem::replace(&mut self.datagrams, rest).into_iter()
+        self.reclaim();
+        self.datagrams.drain(..count)
     }
 
     /// Take out the first datagram, if any: the link gave it up.
     pub fn take_first(&mut self) -> Option<BatchedDatagram<Si, Sh, Sa, C>> {
-        if self.datagrams.is_empty() {
-            return None;
-        }
-        self.outgoing.remove(0);
-        Some(self.datagrams.remove(0))
+        let first = self.datagrams.pop_front()?;
+        self.outgoing.pop_front();
+        self.reclaim();
+        Some(first)
     }
 
     /// Take out the datagrams `discarded` picks, keeping the others in
@@ -259,15 +353,32 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
         mut discarded: impl FnMut(&BatchedDatagram<Si, Sh, Sa, C>) -> bool,
     ) -> std::vec::IntoIter<BatchedDatagram<Si, Sh, Sa, C>> {
         let mut taken = Vec::new();
-        let mut index = 0;
-        while index < self.datagrams.len() {
-            if discarded(&self.datagrams[index]) {
-                self.outgoing.remove(index);
-                taken.push(self.datagrams.remove(index));
-            } else {
-                index += 1;
+        // one pass: each datagram goes from the front to the back of the
+        // lists again, or out; the kept ones' bytes move down to where the
+        // kept ones before them end
+        let mut end = 0;
+        for _ in 0..self.datagrams.len() {
+            // invariant: both lists hold one entry per datagram
+            let datagram = self
+                .datagrams
+                .pop_front()
+                .expect("every datagram has its entry");
+            let slot = self
+                .outgoing
+                .pop_front()
+                .expect("every datagram has its place in the buffer");
+            if discarded(&datagram) {
+                taken.push(datagram);
+                continue;
             }
+            if slot.start != end {
+                self.buffer[..].copy_within(slot.start..slot.end(), end);
+            }
+            self.outgoing.push_back(SealedSlot { start: end, ..slot });
+            self.datagrams.push_back(datagram);
+            end += slot.len;
         }
+        self.buffer.truncate(end);
         taken.into_iter()
     }
 
@@ -416,11 +527,11 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
         K: CongestionController<I, SentState = C> + Pacer<I>,
         I: Copy,
     {
-        // the buffer holds the datagram being written only: a sealed one
-        // leaves it, and an empty one took its bytes back
-        self.buffer.clear();
+        // the datagram being written starts where the sealed ones end
+        let sealed_end = self.sealed_end();
+        self.buffer.truncate(sealed_end);
         // the first datagram of a round asks for itself; a second asks for
-        // the rest of the round at once
+        // the rest of the round at once; later rounds find the room there
         let datagrams = if self.datagrams.is_empty() {
             1
         } else {
@@ -429,8 +540,8 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
                 .saturating_sub(self.datagrams.len())
                 .max(1)
         };
-        if self.buffer.capacity() < max_len {
-            self.buffer = BytesMut::with_capacity(max_len.saturating_mul(datagrams));
+        if self.buffer.capacity() - self.buffer.len() < max_len {
+            self.buffer.reserve(max_len.saturating_mul(datagrams));
         }
         if self.datagrams.len() == self.datagrams.capacity() {
             self.datagrams.reserve_exact(datagrams);
@@ -529,8 +640,8 @@ where
     I: Copy,
 {
     buffer: &'b mut BytesMut,
-    outgoing: &'b mut Vec<SealedPayload>,
-    datagrams: &'b mut Vec<BatchedDatagram<Si, Sh, Sa, C::SentState>>,
+    outgoing: &'b mut VecDeque<SealedSlot>,
+    datagrams: &'b mut VecDeque<BatchedDatagram<Si, Sh, Sa, C::SentState>>,
     state: DatagramState,
     initial: Option<SealedInDatagram<Si>>,
     handshake: Option<SealedInDatagram<Sh>>,
@@ -849,11 +960,12 @@ where
         self.congestion
             .on_datagram_sealed(self.controller, self.state.in_flight, probe);
         self.anti_amplification.sent(len);
-        self.outgoing.push(SealedPayload {
-            payload: self.buffer.split_to(len).freeze(),
+        self.outgoing.push_back(SealedSlot {
+            start: self.state.start,
+            len,
             ecn: self.state.ecn,
         });
-        self.datagrams.push(BatchedDatagram {
+        self.datagrams.push_back(BatchedDatagram {
             len,
             initial_goes_out: self.initial_goes_out,
             zero_rtt: self.zero_rtt,
@@ -883,11 +995,12 @@ where
             EcnMarking::NotEct,
             "an uncharged datagram is not marked"
         );
-        self.outgoing.push(SealedPayload {
-            payload: self.buffer.split_to(len).freeze(),
+        self.outgoing.push_back(SealedSlot {
+            start: self.state.start,
+            len,
             ecn: EcnMarking::NotEct,
         });
-        self.datagrams.push(BatchedDatagram {
+        self.datagrams.push_back(BatchedDatagram {
             len,
             initial_goes_out: self.initial_goes_out,
             zero_rtt: self.zero_rtt,

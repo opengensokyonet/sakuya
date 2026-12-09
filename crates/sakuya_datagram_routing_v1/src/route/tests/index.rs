@@ -1,6 +1,7 @@
 //! The index, registrations, recognition and generation
 
 use std::cell::Cell;
+use std::collections::HashSet;
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -21,7 +22,9 @@ use crate::claim::erased::ErasedDatagramDeliverer;
 use crate::claim::finish::ReleaseUnclaimed;
 use crate::claim::queue::{RefCellItemPoster, RefCellItemQueue};
 use crate::route::association::{MatchAssociation, PacketForms, RouteMatcher};
-use crate::route::index::{HashMapRouteIndex, RouteIndex};
+use crate::route::index::{
+    FrozenEntries, HashMapRouteIndex, Lookup, OfferedRouteHistory, RouteIndex, collect,
+};
 use crate::route::interpretation::FirstPacketInterpretation;
 use crate::route::recognizer::{
     ConnectionIdGenerator, ConnectionIdOccupancy, ConnectionIdRecognizer,
@@ -495,4 +498,129 @@ fn a_receiver_published_by_reflow_is_counted_until_revoked() {
     assert_eq!(domain.index().registration_count(), 1);
     drop(accepted);
     assert_eq!(domain.index().registration_count(), 0);
+}
+
+/// The route entries `lookup` finds, as (address, interpretation) in order.
+fn collected(
+    domain: &Domain,
+    lookup: &Lookup<Local>,
+    interpretations: &[FirstPacketInterpretation],
+) -> Vec<(usize, FirstPacketInterpretation)> {
+    let mut frozen = FrozenEntries::new();
+    for interpretation in interpretations {
+        collect(domain.index(), lookup, *interpretation, &mut frozen);
+    }
+    frozen
+        .iter()
+        .map(|(entry, _, interpretation)| (Arc::as_ptr(entry) as usize, *interpretation))
+        .collect()
+}
+
+#[test]
+fn a_bucket_with_hundreds_of_entries_is_collected_once_per_entry_and_interpretation() {
+    let domain = Domain::new(&[8]);
+    let recorder = Recorder::new(1, Judging::Reject);
+    let cid = nonempty(&cid(8));
+    let _registrations: Vec<_> = (0..300)
+        .flat_map(|_| {
+            [
+                register(domain.index(), MatchAssociation::LocalCid(cid), &recorder),
+                register(
+                    domain.index(),
+                    MatchAssociation::InitialDcid(cid),
+                    &recorder,
+                ),
+            ]
+        })
+        .collect();
+    let first = FirstPacketInterpretation::Long {
+        version: VERSION,
+        packet_type: LongPacketType::Initial,
+    };
+    let second = FirstPacketInterpretation::Long {
+        version: VERSION,
+        packet_type: LongPacketType::ZeroRtt,
+    };
+    let lookup = Lookup::LocalAndInitial(cid);
+    // both lists of the bucket, every entry once
+    let once = collected(&domain, &lookup, &[first]);
+    assert_eq!(once.len(), 600);
+    assert_eq!(
+        once.iter().map(|(id, _)| id).collect::<HashSet<_>>().len(),
+        600
+    );
+    // the same lookup again under the same interpretation adds nothing, and
+    // a lookup of one of the lists adds nothing either
+    let mut frozen = FrozenEntries::new();
+    collect(domain.index(), &lookup, first, &mut frozen);
+    collect(domain.index(), &lookup, first, &mut frozen);
+    collect(domain.index(), &Lookup::Local(cid), first, &mut frozen);
+    assert_eq!(frozen.len(), 600);
+    // another interpretation finds each entry again, in the order of the
+    // lookups, and the entries stay in order within each
+    let twice = collected(&domain, &lookup, &[first, second, first, second]);
+    assert_eq!(twice.len(), 1200);
+    assert_eq!(&twice[..600], &once[..]);
+    assert!(
+        twice[600..]
+            .iter()
+            .all(|(_, interpretation)| *interpretation == second)
+    );
+    assert_eq!(
+        twice[600..].iter().map(|(id, _)| id).collect::<Vec<_>>(),
+        once.iter().map(|(id, _)| id).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn an_offered_history_remembers_each_entry_under_each_interpretation() {
+    let domain = Domain::new(&[8]);
+    let recorder = Recorder::new(1, Judging::Reject);
+    let cid = nonempty(&cid(8));
+    let registrations: Vec<_> = (0..40)
+        .map(|_| register(domain.index(), MatchAssociation::LocalCid(cid), &recorder))
+        .collect();
+    let entries: Vec<_> = {
+        let mut frozen = FrozenEntries::new();
+        let interpretation = FirstPacketInterpretation::Long {
+            version: VERSION,
+            packet_type: LongPacketType::Initial,
+        };
+        collect(
+            domain.index(),
+            &Lookup::Local(cid),
+            interpretation,
+            &mut frozen,
+        );
+        frozen.into_iter().map(|(entry, _, _)| entry).collect()
+    };
+    assert_eq!(entries.len(), registrations.len());
+    let initial = FirstPacketInterpretation::Long {
+        version: VERSION,
+        packet_type: LongPacketType::Initial,
+    };
+    let zero_rtt = FirstPacketInterpretation::Long {
+        version: VERSION,
+        packet_type: LongPacketType::ZeroRtt,
+    };
+    let mut offered = OfferedRouteHistory::new();
+    // across the point where the history stops being a list
+    for (count, entry) in entries.iter().enumerate() {
+        assert!(!offered.contains(entry, initial));
+        offered.record(entry, initial);
+        offered.record(entry, initial);
+        assert!(offered.contains(entry, initial));
+        assert!(!offered.contains(entry, zero_rtt));
+        assert_eq!(offered.len(), count + 1);
+        for earlier in &entries[..=count] {
+            assert!(offered.contains(earlier, initial));
+        }
+        for later in &entries[count + 1..] {
+            assert!(!offered.contains(later, initial));
+        }
+    }
+    offered.record(&entries[3], zero_rtt);
+    assert!(offered.contains(&entries[3], zero_rtt));
+    assert!(!offered.contains(&entries[4], zero_rtt));
+    assert_eq!(offered.len(), 41);
 }

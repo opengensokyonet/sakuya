@@ -56,7 +56,7 @@ where
             Poll::Ready(PlannedDatagram::Fill(_)) => break,
             Poll::Ready(PlannedDatagram::ResendClose) => {
                 if charge(datagram.len()) {
-                    batch.push_close_packet(datagram.clone());
+                    batch.push_close_packet(datagram);
                 }
             }
         }
