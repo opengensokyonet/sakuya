@@ -11,6 +11,7 @@ use std::sync::Arc;
 
 use kasen_handshake::schedule::TrafficSecret;
 use sakuya_packet_protection_v1::{backend::CryptoBackend, initial::InitialSecrets};
+use sakuya_receive_buffer_paged::PagedReceiveBuffer;
 use sakuya_recovery_v1::{
     ack_obligation::AckObligation, factory::RecoveryFactory, send_journals::SendJournals,
 };
@@ -85,8 +86,9 @@ pub trait StateHostChoices<T: StateMakerChoices + ?Sized>: 'static {
     /// What stores the CRYPTO data of one encryption level until the
     /// handshake engine reads it.
     // defaults: 5b
-    type CryptoReceiveBuffer: CryptoReceiveBuffer + Default + 'static =
-        crypto::FragmentedCryptoReceiveBuffer;
+    // 4 KiB pages: a level of the least capacity, 4096 bytes, holds at
+    // most two of them.
+    type CryptoReceiveBuffer: CryptoReceiveBuffer + Default + 'static = PagedReceiveBuffer<4096>;
     /// What keeps the CRYPTO data of one encryption level that this side
     /// sends, until the peer acknowledges it.
     // defaults: 5b

@@ -56,6 +56,7 @@ use kasen_handshake::{
 };
 use nitori_call::{BorrowedReceiver, family_receiver};
 use nitori_io::{Read, ReadSegment};
+use sakuya_receive_buffer_paged::{PageChunk, PagedReceiveBuffer};
 use sakuya_stream_receive_buffer_fragmented::FragmentedStreamReceiveBuffer;
 use sakuya_stream_v1::receive_buffer::{StreamDataInput, StreamReceiveBuffer};
 use sakuya_var_int::VarInt;
@@ -217,6 +218,50 @@ impl CryptoReceiveBuffer for FragmentedCryptoReceiveBuffer {
 
     fn read_into<T: BufMut + ?Sized>(&mut self, limit: VarInt, target: &mut T) -> usize {
         self.buffer.read_into(limit, target)
+    }
+}
+
+/// The CRYPTO data of one level kept in pages aligned to its offsets, as the
+/// data of a stream is; the read position and the received end are the
+/// stream's delivered end and accounted end.
+///
+/// Since a level's frames end within its capacity past the read position,
+/// a level holds at most the capacity rounded out to whole pages, plus one
+/// page where that window straddles a page boundary.
+impl<const PAGE_SIZE: usize> CryptoReceiveBuffer for PagedReceiveBuffer<PAGE_SIZE> {
+    type Chunk = PageChunk;
+
+    fn receive(&mut self, offset: VarInt, data: Bytes) {
+        let end = VarInt::try_from(data.len())
+            .ok()
+            .and_then(|len| offset.checked_add(len));
+        // A frame that ends beyond the largest offset is rejected when the
+        // frame is read, so it does not get here; ignoring it keeps the
+        // buffer from panicking if it does.
+        let Some(end) = end else {
+            return;
+        };
+        // The payload spans exactly `[offset, end)`, so the input is always
+        // made.
+        if let Ok(input) = StreamDataInput::new(offset, end, false, data) {
+            self.receive_data(input);
+        }
+    }
+
+    fn received_end(&self) -> VarInt {
+        self.accounted_end()
+    }
+
+    fn read_end(&self) -> VarInt {
+        self.delivered_end()
+    }
+
+    fn read_chunk(&mut self, limit: VarInt) -> Option<PageChunk> {
+        StreamReceiveBuffer::read_chunk(self, limit)
+    }
+
+    fn read_into<T: BufMut + ?Sized>(&mut self, limit: VarInt, target: &mut T) -> usize {
+        StreamReceiveBuffer::read_into(self, limit, target)
     }
 }
 

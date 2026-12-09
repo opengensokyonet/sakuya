@@ -1,0 +1,15 @@
+[package]
+name = "sakuya_receive_buffer_paged"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "A receive buffer that copies a stream's received data into pages aligned to stream offsets, for sakuya"
+
+[dependencies]
+bytes.workspace = true
+sakuya_stream_v1.workspace = true
+sakuya_var_int.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

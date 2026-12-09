@@ -427,7 +427,7 @@ fn accepting_waits_for_the_first_frame_of_a_stream_of_the_peer() {
         .expect("read")
         .expect("data")
         .chunk;
-    assert_eq!(chunk, Bytes::from(vec![7; 5]));
+    assert_eq!(*chunk, [7; 5]);
 }
 
 #[test]
@@ -768,7 +768,8 @@ fn a_servers_reader_tells_whether_its_stream_had_data_in_zero_rtt_packets() {
         .expect("read")
         .expect("data")
         .chunk;
-    assert_eq!(chunk, Bytes::from(vec![7; 5]), "the first frame's data");
+    // The page buffer hands out contiguous data, not frames.
+    assert_eq!(*chunk, [7; 10], "the data of both frames");
     assert!(zero_rtt.received_zero_rtt(), "the mark stays");
 }
 
@@ -955,7 +956,7 @@ fn a_reclaimed_stream_leaves_its_handles_with_their_last_results() {
         .expect("read")
         .expect("data")
         .chunk;
-    assert_eq!(chunk, Bytes::from(vec![7; 4]));
+    assert_eq!(*chunk, [7; 4]);
     assert!(!is_reclaimed(&set, 0), "the end was not read");
     assert_eq!(now(reader.read_chunk_unpin(maximum)).expect("read"), None);
     assert!(is_reclaimed(&set, 0));

@@ -1,10 +1,11 @@
-use bytes::Bytes;
+use bytes::{Buf, Bytes};
 use kasen_handshake::{engine::CryptoLevel, message::MessageLimits};
+use sakuya_receive_buffer_paged::PagedReceiveBuffer;
 use sakuya_var_int::VarInt;
 
 use super::{
-    CryptoCapacityError, CryptoFrameError, CryptoLevelMoveError, CryptoReceiveCapacities,
-    CryptoReceiver, FragmentedCryptoReceiveBuffer,
+    CryptoCapacityError, CryptoFrameError, CryptoLevelMoveError, CryptoReceiveBuffer,
+    CryptoReceiveCapacities, CryptoReceiver, FragmentedCryptoReceiveBuffer,
 };
 
 fn v(n: u64) -> VarInt {
@@ -280,4 +281,93 @@ fn bytes_read_or_left_behind_were_received_already() {
     assert!(!r.already_received(level, v(4), 5));
     // a level refused
     assert!(!r.already_received(CryptoLevel::OneRtt, v(0), 1));
+}
+
+/// The default buffer: pages of 4 KiB.
+type Paged = PagedReceiveBuffer<4096>;
+
+fn paged_server() -> CryptoReceiver<Paged> {
+    let capacities =
+        CryptoReceiveCapacities::server(MessageLimits::default(), false, 20_000, 4096).unwrap();
+    CryptoReceiver::new(&capacities)
+}
+
+/// `len` bytes whose values are their offsets modulo 251.
+fn numbered(offset: usize, len: usize) -> Bytes {
+    (offset..offset + len)
+        .map(|at| u8::try_from(at % 251).unwrap())
+        .collect()
+}
+
+#[test]
+fn paged_buffer_reassembles_across_pages() {
+    let mut buffer = Paged::default();
+    buffer.receive(v(5000), numbered(5000, 4000));
+    assert_eq!(buffer.received_end(), v(9000));
+    assert!(buffer.read_chunk(VarInt::MAX).is_none());
+    buffer.receive(v(0), numbered(0, 5000));
+    // A repeat with other bytes changes nothing.
+    buffer.receive(v(100), Bytes::from(vec![0xee; 200]));
+    assert_eq!(buffer.received_end(), v(9000));
+
+    // The first page is full: handed out whole.
+    let first = buffer.read_chunk(VarInt::MAX).unwrap();
+    assert_eq!(first.remaining(), 4096);
+    assert_eq!(&*first, &numbered(0, 4096)[..]);
+    assert_eq!(buffer.read_end(), v(4096));
+    // Then a read bounded by the limit, and the rest copied out.
+    let mut out = Vec::new();
+    assert_eq!(buffer.read_into(v(6000), &mut out), 6000 - 4096);
+    assert_eq!(buffer.read_into(VarInt::MAX, &mut out), 3000);
+    assert_eq!(out, numbered(4096, 9000 - 4096));
+    assert_eq!(buffer.read_end(), v(9000));
+}
+
+#[test]
+fn paged_receiver_reads_in_order() {
+    let mut r = paged_server();
+    let level = CryptoLevel::Initial;
+    r.receive_frame(level, v(3), Bytes::from_static(b"def"))
+        .unwrap();
+    let mut out = Vec::new();
+    assert_eq!(r.read_into(&mut out), 0);
+    r.receive_frame(level, v(0), Bytes::from_static(b"abc"))
+        .unwrap();
+    assert_eq!(r.read_into(&mut out), 6);
+    assert_eq!(out, b"abcdef");
+}
+
+/// The capacity window past the read position straddles a page boundary.
+#[test]
+fn paged_receiver_window_across_pages() {
+    let mut r = paged_server();
+    r.move_input_to(CryptoLevel::Handshake).unwrap();
+    let level = CryptoLevel::Handshake;
+    r.receive_frame(level, v(0), numbered(0, 1000)).unwrap();
+    let mut out = Vec::new();
+    assert_eq!(r.read_into(&mut out), 1000);
+    // [1000, 5096) is the window: it spans two pages.
+    r.receive_frame(level, v(4000), numbered(4000, 1096))
+        .unwrap();
+    assert_eq!(
+        r.receive_frame(level, v(5000), numbered(5000, 97)),
+        Err(CryptoFrameError::BufferExceeded { level })
+    );
+    r.receive_frame(level, v(1000), numbered(1000, 3000))
+        .unwrap();
+    assert_eq!(r.read_into(&mut out), 4096);
+    assert_eq!(out, numbered(0, 5096));
+}
+
+#[test]
+fn paged_receiver_refuses_to_leave_unread_bytes() {
+    let mut r = paged_server();
+    r.receive_frame(CryptoLevel::Initial, v(10), Bytes::from_static(b"x"))
+        .unwrap();
+    assert_eq!(
+        r.move_input_to(CryptoLevel::Handshake),
+        Err(CryptoLevelMoveError::UnreadBytes {
+            level: CryptoLevel::Initial
+        })
+    );
 }

@@ -25,8 +25,10 @@
 //! bounded by the delivery limit, and [`StreamReceiveBuffer::release_from`] and
 //! [`StreamReceiveBuffer::destroy`] release data that no delivery will need.
 //!
-//! The package `sakuya_stream_receive_buffer_fragmented` implements it with a
-//! `BTreeMap` of fragments.
+//! The package `sakuya_receive_buffer_paged` implements it with pages aligned
+//! to stream offsets, into which received data is copied; the package
+//! `sakuya_stream_receive_buffer_fragmented` implements it with a `BTreeMap`
+//! of fragments.
 //!
 //! [RFC 9000 §4.5]: https://www.rfc-editor.org/rfc/rfc9000.html#section-4.5
 use bytes::{BufMut, Bytes};

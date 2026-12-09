@@ -29,6 +29,7 @@ nitori_driver_timer.workspace = true
 sakuya_datagram_routing_v1.workspace = true
 sakuya_link.workspace = true
 sakuya_packet_protection_v1.workspace = true
+sakuya_receive_buffer_paged.workspace = true
 sakuya_recovery_v1.workspace = true
 sakuya_stream_receive_buffer_fragmented.workspace = true
 sakuya_stream_sets.workspace = true

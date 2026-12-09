@@ -838,6 +838,7 @@ dependencies = [
  "sakuya_datagram_routing_v1",
  "sakuya_link",
  "sakuya_packet_protection_v1",
+ "sakuya_receive_buffer_paged",
  "sakuya_recovery_v1",
  "sakuya_stream_receive_buffer_fragmented",
  "sakuya_stream_sets",
@@ -1067,6 +1068,16 @@ dependencies = [
  "sakuya_var_int",
  "sakuya_wire",
  "sakuya_wire_v1",
+]
+
+[[package]]
+name = "sakuya_receive_buffer_paged"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "proptest",
+ "sakuya_stream_v1",
+ "sakuya_var_int",
 ]
 
 [[package]]

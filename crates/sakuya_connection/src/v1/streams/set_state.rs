@@ -24,7 +24,7 @@ use sakuya_stream_sets::resets::StreamResets;
 use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass};
 
 use bytes::{Buf, Bytes};
-use sakuya_stream_receive_buffer_fragmented::FragmentedStreamReceiveBuffer;
+use sakuya_receive_buffer_paged::PagedReceiveBuffer;
 use sakuya_stream_sets::receive::StreamReceiver;
 use sakuya_stream_sets::send::StreamSender;
 use sakuya_stream_v1::{
@@ -124,11 +124,7 @@ pub(super) type SenderOf<Lc, Rs, P> = StreamSender<
 /// The receiving part of a stream of the default set: the default
 /// composition, with the resets of the reset kind `Rs`.
 pub(super) type ReceiverOf<Lc, Rs> = StreamReceiver<
-    ReceiveComposition<
-        FragmentedStreamReceiveBuffer,
-        SlidingWindowAdvertisement,
-        FollowingTermination,
-    >,
+    ReceiveComposition<PagedReceiveBuffer, SlidingWindowAdvertisement, FollowingTermination>,
     Lc,
     <Rs as StreamResets>::Remote,
 >;
@@ -1343,12 +1339,13 @@ pub(super) type WriteLimitReasonOf<Rs, P> = <SendCompositionOf<Rs, P> as SendTer
 
 /// The reason the termination policy of a receiving part gives for a
 /// destroyed buffer.
-pub(super) type ReceiveTerminationReasonOf<Rs> =
-    <ReceiveComposition<
-        FragmentedStreamReceiveBuffer,
-        SlidingWindowAdvertisement,
-        FollowingTermination,
-    > as ReceiveTerminationPolicy<<Rs as StreamResets>::Remote>>::Reason;
+pub(super) type ReceiveTerminationReasonOf<Rs> = <ReceiveComposition<
+    PagedReceiveBuffer,
+    SlidingWindowAdvertisement,
+    FollowingTermination,
+> as ReceiveTerminationPolicy<
+    <Rs as StreamResets>::Remote,
+>>::Reason;
 
 /// The failure of a read of a receiving part.
 pub(super) type ReadErrorOf<Lc, Rs> =
@@ -1356,7 +1353,7 @@ pub(super) type ReadErrorOf<Lc, Rs> =
 
 /// A block a read of a receiving part gives.
 pub(super) type ChunkOf = <ReceiveComposition<
-    FragmentedStreamReceiveBuffer,
+    PagedReceiveBuffer,
     SlidingWindowAdvertisement,
     FollowingTermination,
 > as StreamReceiveBuffer>::Chunk;
@@ -1656,7 +1653,7 @@ where
     let window = facts.receive_window(id);
     ReceivingEnd::new(StreamReceiver::new(
         ReceiveComposition::new(
-            FragmentedStreamReceiveBuffer::new(),
+            PagedReceiveBuffer::new(),
             SlidingWindowAdvertisement::new(window),
             FollowingTermination::new(receive_abandon_code),
         ),
