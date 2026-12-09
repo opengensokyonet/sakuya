@@ -45,6 +45,12 @@
 //! A probe permit lifts the wait. Another eligible source may open the
 //! datagram first, after which the STREAM can use the remaining room.
 //!
+//! It waits too while the congestion window leaves less than a full
+//! datagram, bytes are in flight and no probe permit is held, if the next
+//! data of its stream fills a datagram of 1200 bytes
+//! ([`RankedIntent::fills_minimum_datagram`]). The wait ends once the
+//! window leaves a full datagram, or nothing is in flight.
+//!
 //! A path MTU probe ([`RankedIntent::exact_datagram_size`]) leads a
 //! datagram of exactly its size, and nothing is planned after it: the
 //! datagram carries its PING and the PADDING that brings it to the size.
@@ -158,9 +164,18 @@ pub trait RankedIntent {
     }
 
     /// Whether this intent supplies STREAM frames. An ordinary 1-RTT
-    /// STREAM may ride with other content while pacing holds back the
-    /// rest of the datagram it could otherwise open.
+    /// STREAM may ride with other content while pacing or the congestion
+    /// window holds back the rest of the datagram it could otherwise open.
     fn is_stream(&self) -> bool {
+        false
+    }
+
+    /// Whether the next contiguous data this intent supplies is at least
+    /// the least datagram size every QUIC path supports
+    /// ([`DatagramLimits::MINIMUM`], 1200 bytes) long. Only STREAM reads
+    /// it: while the congestion window leaves less than a full datagram,
+    /// a STREAM that marks this does not open a new datagram.
+    fn fills_minimum_datagram(&self) -> bool {
         false
     }
 
@@ -231,6 +246,13 @@ macro_rules! ranked_intent_sum {
                 match self {
                     $(Self::$variant(intent) => intent.is_stream(),)+
                     Self::Next(rest) => rest.is_stream(),
+                }
+            }
+
+            fn fills_minimum_datagram(&self) -> bool {
+                match self {
+                    $(Self::$variant(intent) => intent.fills_minimum_datagram(),)+
+                    Self::Next(rest) => rest.fills_minimum_datagram(),
                 }
             }
 
@@ -1249,6 +1271,7 @@ where
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 struct Thresholds {
     stream_waits_for_pacing: bool,
+    stream_waits_for_window: bool,
     ack_only: Option<usize>,
     in_flight: Option<usize>,
     pmtu_probe: Option<usize>,
@@ -1273,6 +1296,7 @@ impl Thresholds {
 
     fn is_empty(&self) -> bool {
         !self.stream_waits_for_pacing
+            && !self.stream_waits_for_window
             && self.ack_only.is_none()
             && self.in_flight.is_none()
             && self.pmtu_probe.is_none()
@@ -1280,6 +1304,7 @@ impl Thresholds {
 
     fn reached_by(&self, limits: &DatagramLimits) -> bool {
         (self.stream_waits_for_pacing && !pacing_limits_stream(limits))
+            || (self.stream_waits_for_window && !window_limits_stream(limits))
             || self
                 .ack_only
                 .is_some_and(|need| limits.capacity_for(FlightClass::AckOnly) >= need)
@@ -1300,6 +1325,16 @@ fn pacing_limits_stream(limits: &DatagramLimits) -> bool {
             < limits
                 .capacity_for(FlightClass::AckOnly)
                 .min(limits.congestion_window_left)
+}
+
+/// Waiting for the window can remove a cap that only the congestion window
+/// imposes: it leaves less than a full datagram, no probe goes past it, and
+/// bytes in flight will change it when acknowledged or declared lost. With
+/// nothing in flight no acknowledgment is due, so nothing waits then.
+fn window_limits_stream(limits: &DatagramLimits) -> bool {
+    limits.probe_permits == 0
+        && !limits.nothing_in_flight
+        && limits.congestion_window_left < limits.capacity_for(FlightClass::AckOnly)
 }
 
 /// When a closing link path sends its close packet again: how many
@@ -1730,6 +1765,7 @@ where
         });
 
         let pace_stream = pacing_limits_stream(&limits);
+        let window_stream = window_limits_stream(&limits);
         let mut packets = PacketPlans::new();
         let mut items = PlannedEntries::new();
         // content that only rides along, planned once the rest is
@@ -1835,18 +1871,21 @@ where
                 continue;
             }
             highest = Some(level);
+            let one_rtt_stream = kind == PlannedPacketKind::OneRtt && intent.is_stream();
+            let waits_for_pacing = pace_stream && one_rtt_stream;
+            let waits_for_window =
+                window_stream && one_rtt_stream && intent.fills_minimum_datagram();
             let planned = PlannedEntry {
                 held,
-                needs_companion: pace_stream
-                    && kind == PlannedPacketKind::OneRtt
-                    && intent.is_stream(),
+                needs_companion: waits_for_pacing || waits_for_window,
                 min,
                 class,
                 holds_place: rank.holds_place,
                 turn: application_data.then_some((urgency, order)),
                 stays: intent.stays_after_writing(),
             };
-            thresholds.stream_waits_for_pacing |= planned.needs_companion;
+            thresholds.stream_waits_for_pacing |= waits_for_pacing;
+            thresholds.stream_waits_for_window |= waits_for_window;
             items.push(planned);
             match packets.last_mut() {
                 Some(packet) if packet.kind == kind => packet.end = items.len(),
@@ -1857,7 +1896,7 @@ where
                 }),
             }
         }
-        if pace_stream {
+        if thresholds.stream_waits_for_pacing || thresholds.stream_waits_for_window {
             let skipped = packets
                 .iter()
                 .take_while(|p| p.next_item(&items, 0, false).is_none())
@@ -1934,6 +1973,7 @@ where
                 // on wakes it as it wakes a waiting planner.
                 self.thresholds = Thresholds {
                     stream_waits_for_pacing: thresholds.stream_waits_for_pacing,
+                    stream_waits_for_window: thresholds.stream_waits_for_window,
                     ..Thresholds::default()
                 };
                 if let Some(zone) = &self.zone {

@@ -85,7 +85,7 @@ use super::{
 };
 use crate::{
     feedback::InjectSummary,
-    send_strategy::{IntentPublisher, SendIntent},
+    send_strategy::{DatagramLimits, IntentPublisher, SendIntent},
     v1::{
         application_handles::{connection::wake_all, stream::AllAcknowledgedError},
         events::{
@@ -216,7 +216,8 @@ pub(super) fn sync_ticket<K, P, H>(
 }
 
 /// Whether `kept` and `wanted` are the same intent but for the room they
-/// need: the same key and, for STREAM, the same parameters.
+/// need: the same key and, for STREAM, the same parameters and whether the
+/// next data fills a datagram of 1200 bytes.
 pub(super) fn same_but_for_room<P: PartialEq>(
     kept: &StreamIntent<P>,
     wanted: &StreamIntent<P>,
@@ -226,14 +227,20 @@ pub(super) fn same_but_for_room<P: PartialEq>(
             StreamIntent::Stream {
                 stream_id: kept_id,
                 parameters: kept_parameters,
+                fills_minimum_datagram: kept_fills,
                 ..
             },
             StreamIntent::Stream {
                 stream_id: wanted_id,
                 parameters: wanted_parameters,
+                fills_minimum_datagram: wanted_fills,
                 ..
             },
-        ) => kept_id == wanted_id && kept_parameters == wanted_parameters,
+        ) => {
+            kept_id == wanted_id
+                && kept_parameters == wanted_parameters
+                && kept_fills == wanted_fills
+        }
         _ => kept.key() == wanted.key(),
     }
 }
@@ -424,6 +431,7 @@ where
             return Some(StreamIntent::Stream {
                 stream_id,
                 parameters: next.marker.parameters().clone(),
+                fills_minimum_datagram: next.len >= DatagramLimits::MINIMUM,
                 min: shortest_stream_frame(stream_id, next.offset, true),
             });
         }
@@ -431,6 +439,7 @@ where
         Some(StreamIntent::Stream {
             stream_id,
             parameters: P::default(),
+            fills_minimum_datagram: false,
             min: shortest_stream_frame(stream_id, final_size, false),
         })
     }

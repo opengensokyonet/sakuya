@@ -1056,6 +1056,92 @@ fn a_supply_stops_at_a_different_urgency_even_with_room_left() {
     );
 }
 
+/// A set with the peer's stream 1 and flow control allowing far more than a
+/// datagram.
+fn set_with_wide_flow_control() -> TestSet {
+    let mut set = set_with_peer_stream();
+    lent(&mut set)
+        .on_max_data(
+            &mut publisher(),
+            sakuya_wire_v1::frame::max_data::MaxDataFrame::new(VarIntField::shortest(v(100_000))),
+        )
+        .expect("raised");
+    lent(&mut set)
+        .on_max_stream_data(&mut publisher(), max_stream_data(1, 100_000))
+        .expect("raised");
+    events();
+    set
+}
+
+fn published_stream(fills_minimum_datagram: bool) -> Event {
+    Event::Published(StreamIntent::Stream {
+        stream_id: id(1),
+        parameters: Urgency::default(),
+        fills_minimum_datagram,
+        min: MinimumLengths {
+            with_length: 4,
+            as_last: 3,
+        },
+    })
+}
+
+/// The intent marks whether the next contiguous data is at least 1200
+/// bytes: 1199 do not, 1200 do.
+#[test]
+fn a_stream_intent_marks_whether_the_next_data_fills_a_minimum_datagram() {
+    for (len, fills) in [(1199, false), (1200, true)] {
+        let set = set_with_wide_flow_control();
+        write(&set, 1, len);
+        assert_eq!(events(), [published_stream(fills)], "{len} bytes");
+    }
+}
+
+/// A supply that leaves less than 1200 bytes of the data replaces the
+/// marked intent with an unmarked one; so does a FIN alone.
+#[test]
+fn a_stream_intent_loses_its_mark_when_less_than_a_minimum_datagram_is_left() {
+    let mut set = set_with_wide_flow_control();
+    let key = StreamIntentKey::Stream(id(1));
+    write(&set, 1, 1300);
+    assert_eq!(events(), [published_stream(true)]);
+    // 100 bytes are left
+    assert_eq!(written(&mut set, key, 1204, false).len(), 1);
+    let left = events();
+    assert!(
+        matches!(
+            left.as_slice(),
+            [
+                Event::Withdrawn(_),
+                Event::Published(StreamIntent::Stream {
+                    fills_minimum_datagram: false,
+                    ..
+                })
+            ]
+        ),
+        "{left:?}"
+    );
+    // all of it goes, then the FIN is due alone
+    let _ = written(&mut set, key, 1000, true);
+    assert_eq!(events(), [Event::Withdrawn(key)]);
+    let part = sender(&set, 1).unwrap();
+    {
+        let mut end = part.lock();
+        end.sender.close().unwrap();
+        end.sync_intents(&mut TestPublish);
+    }
+    let fin = events();
+    assert!(
+        matches!(
+            fin.as_slice(),
+            [Event::Published(StreamIntent::Stream {
+                fills_minimum_datagram: false,
+                ..
+            })]
+        ),
+        "{fin:?}"
+    );
+}
+
 /// The scenario of connection-driver «消耗»: data written is published; a
 /// supply that writes part of it resizes the intent to what is left, one
 /// that writes the rest withdraws it; lost data is published again, and
@@ -1069,6 +1155,7 @@ fn a_stream_intent_follows_the_data_waiting() {
         [Event::Published(StreamIntent::Stream {
             stream_id: id(1),
             parameters: Urgency::default(),
+            fills_minimum_datagram: false,
             min: MinimumLengths {
                 with_length: 4,
                 as_last: 3,
@@ -1123,6 +1210,7 @@ fn a_stream_intent_follows_the_data_waiting() {
         [Event::Published(StreamIntent::Stream {
             stream_id: id(1),
             parameters: Urgency::default(),
+            fills_minimum_datagram: false,
             min: MinimumLengths {
                 with_length: 4,
                 as_last: 3,

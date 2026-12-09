@@ -424,6 +424,7 @@ mod recovery {
             pmtu_conclusion: 1400,
             anti_amplification_credit: None,
             congestion_window_left: 0,
+            nothing_in_flight: false,
             pacing_allowance: 0,
             pacing_release_pending: false,
             probe_permits: 0,

@@ -282,6 +282,7 @@ fn a_write_publishes_its_intent_and_a_partial_frame_resizes_it() {
         [Seen::Published(StreamIntent::Stream {
             stream_id: opened,
             parameters: Urgency::default(),
+            fills_minimum_datagram: false,
             min: shortest_stream_frame(opened, VarInt::ZERO, true),
         })]
     );

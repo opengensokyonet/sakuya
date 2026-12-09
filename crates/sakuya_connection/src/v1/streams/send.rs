@@ -76,6 +76,10 @@ pub enum StreamIntent<P> {
         stream_id: StreamId,
         /// The parameters of the next data.
         parameters: P,
+        /// Whether the next contiguous data is at least
+        /// [`DatagramLimits::MINIMUM`](crate::send_strategy::DatagramLimits::MINIMUM)
+        /// bytes long; `false` for the FIN alone.
+        fills_minimum_datagram: bool,
         /// The least room: a frame with one byte of the next data, or with
         /// the FIN alone; without a Length field as the last frame.
         min: MinimumLengths,
@@ -270,6 +274,16 @@ impl<P: SendUrgency> RankedIntent for StreamIntent<P> {
 
     fn is_stream(&self) -> bool {
         matches!(self, Self::Stream { .. })
+    }
+
+    fn fills_minimum_datagram(&self) -> bool {
+        matches!(
+            self,
+            Self::Stream {
+                fills_minimum_datagram: true,
+                ..
+            }
+        )
     }
 
     fn stays_after_writing(&self) -> bool {

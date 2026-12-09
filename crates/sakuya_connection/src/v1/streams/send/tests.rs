@@ -44,6 +44,7 @@ fn each_intent_names_its_frame_source_and_room() {
     let stream = StreamIntent::Stream {
         stream_id: id(1),
         parameters: urgency(1),
+        fills_minimum_datagram: false,
         min,
     };
     assert_eq!(stream.source_key().frame_source(), FrameSourceId::Stream);
@@ -126,6 +127,7 @@ fn stream_data_ranks_by_urgency_and_stays_after_writing() {
     let stream = StreamIntent::Stream {
         stream_id: id(1),
         parameters: urgency(1),
+        fills_minimum_datagram: false,
         min: shortest_stream_frame(id(1), VarInt::ZERO, true),
     };
     assert_eq!(

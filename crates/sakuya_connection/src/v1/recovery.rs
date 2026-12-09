@@ -406,6 +406,7 @@ pub(super) fn datagram_size_limits(
 ) -> crate::send_strategy::DatagramLimits {
     let nothing_allowed = CongestionAllowance {
         window_left: 0,
+        nothing_in_flight: true,
         pacing_allowance: 0,
         pacing_release_pending: false,
         probe_permits: 0,
@@ -443,6 +444,7 @@ where
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct CongestionAllowance {
     pub(super) window_left: usize,
+    pub(super) nothing_in_flight: bool,
     pub(super) pacing_allowance: usize,
     pub(super) pacing_release_pending: bool,
     pub(super) probe_permits: u8,
@@ -455,6 +457,7 @@ impl CongestionAllowance {
     /// times its challenges.
     pub(super) const UNCONTROLLED: Self = Self {
         window_left: usize::MAX,
+        nothing_in_flight: true,
         pacing_allowance: usize::MAX,
         pacing_release_pending: false,
         probe_permits: 0,
@@ -486,6 +489,7 @@ pub(super) fn datagram_limits(
         DatagramLimits::MINIMUM,
         CongestionAllowance {
             window_left: 0,
+            nothing_in_flight: true,
             pacing_allowance: 0,
             pacing_release_pending: false,
             probe_permits: 0,
@@ -497,6 +501,7 @@ pub(super) fn datagram_limits(
         pmtu_conclusion,
         anti_amplification_credit,
         congestion_window_left: congestion.window_left,
+        nothing_in_flight: congestion.nothing_in_flight,
         pacing_allowance: congestion.pacing_allowance,
         pacing_release_pending: congestion.pacing_release_pending,
         probe_permits: congestion.probe_permits,

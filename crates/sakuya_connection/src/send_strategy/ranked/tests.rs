@@ -190,6 +190,7 @@ fn limits(window: usize) -> DatagramLimits {
         pmtu_conclusion: 1200,
         anti_amplification_credit: None,
         congestion_window_left: window,
+        nothing_in_flight: false,
         pacing_allowance: usize::MAX,
         pacing_release_pending: false,
         probe_permits: 0,
@@ -522,6 +523,7 @@ fn an_intent_that_stays_after_writing_is_planned_again() {
         StreamIntent::Stream {
             stream_id,
             parameters: sakuya_stream_v1::send_options::urgency::Urgency::default(),
+            fills_minimum_datagram: false,
             min: shortest_stream_frame(stream_id, sakuya_var_int::VarInt::ZERO, true),
         },
         AnyActiveLinkPath,
@@ -828,6 +830,7 @@ fn stream(number: u32) -> Intents {
     <Intents as InjectSendIntent<_, _>>::inject(StreamIntent::Stream {
         stream_id,
         parameters: Urgency::default(),
+        fills_minimum_datagram: false,
         min: shortest_stream_frame(stream_id, VarInt::ZERO, true),
     })
 }
@@ -965,6 +968,7 @@ fn a_path_mtu_probe_leads_a_datagram_and_nothing_follows_it() {
         StreamIntent::Stream {
             stream_id,
             parameters: sakuya_stream_v1::send_options::urgency::Urgency::default(),
+            fills_minimum_datagram: false,
             min: shortest_stream_frame(stream_id, sakuya_var_int::VarInt::ZERO, true),
         },
         AnyActiveLinkPath,
@@ -1074,4 +1078,219 @@ fn a_path_mtu_probe_and_a_stream_held_back_by_pacing_wait_each_for_their_own_rel
             [(PlannedPacketKind::OneRtt, vec![expected])]
         );
     }
+}
+
+/// A STREAM whose next data is at least 1200 bytes.
+fn bulk_stream(number: u32) -> Intents {
+    use sakuya_var_int::VarInt;
+    use sakuya_wire_v1::stream_id::StreamId;
+    let stream_id = StreamId::from(VarInt::from_u32(number));
+    <Intents as InjectSendIntent<_, _>>::inject(StreamIntent::Stream {
+        stream_id,
+        parameters: Urgency::default(),
+        fills_minimum_datagram: true,
+        min: shortest_stream_frame(stream_id, VarInt::ZERO, true),
+    })
+}
+
+/// A window that leaves less than a full datagram (1200 bytes here) with
+/// bytes in flight and no permit: the limits of a window wait.
+fn short_window() -> DatagramLimits {
+    limits(800)
+}
+
+/// A STREAM whose next data fills a datagram does not open one while the
+/// window leaves less than a full datagram; it is woken when the window
+/// leaves a full one, when nothing is in flight, or when a permit comes.
+#[test]
+fn a_bulk_stream_waits_for_a_full_datagram_of_window() {
+    for released in [
+        limits(1200),
+        limits(12_000),
+        DatagramLimits {
+            nothing_in_flight: true,
+            ..short_window()
+        },
+        DatagramLimits {
+            probe_permits: 1,
+            ..short_window()
+        },
+    ] {
+        let (mut core, mut planner) = setup(&ALL, 12_000);
+        let (_, waker) = waker();
+        let content = driver([bulk_stream(1)]);
+        let _ = planner.observe(short_window());
+        pending(&mut planner, &mut core, &content, &waker);
+        assert!(planner.thresholds.stream_waits_for_window);
+        assert!(!planner.thresholds.stream_waits_for_pacing);
+        // a window that still leaves less than a full datagram changes nothing
+        assert_eq!(planner.observe(limits(1199)), PlanChange::None);
+        assert_eq!(planner.observe(released), PlanChange::Possible);
+        let mut plan = ready(&mut planner, &mut core, &content, &waker);
+        assert_eq!(
+            walk(&mut plan, 10),
+            [(PlannedPacketKind::OneRtt, vec![FrameSourceId::Stream])]
+        );
+    }
+}
+
+/// The wait is for a full datagram of the link path: the least of the
+/// datagram size and the anti-amplification credit.
+#[test]
+fn the_window_wait_ends_at_the_full_datagram_of_the_credit() {
+    let (mut core, mut planner) = setup(&ALL, 12_000);
+    let (_, waker) = waker();
+    let content = driver([bulk_stream(1)]);
+    let _ = planner.observe(short_window());
+    pending(&mut planner, &mut core, &content, &waker);
+    // 800 bytes of credit make 800 the full datagram, and the window leaves that
+    assert_eq!(
+        planner.observe(DatagramLimits {
+            anti_amplification_credit: Some(800),
+            ..short_window()
+        }),
+        PlanChange::Possible
+    );
+}
+
+/// A STREAM whose next data is less than 1200 bytes goes in what the
+/// window leaves, as before.
+#[test]
+fn a_stream_of_less_than_a_minimum_datagram_goes_in_the_window_left() {
+    let (mut core, mut planner) = setup(&ALL, 12_000);
+    let (_, waker) = waker();
+    let content = driver([stream(1)]);
+    let _ = planner.observe(short_window());
+    let mut plan = ready(&mut planner, &mut core, &content, &waker);
+    assert_eq!(
+        walk(&mut plan, 10),
+        [(PlannedPacketKind::OneRtt, vec![FrameSourceId::Stream])]
+    );
+    drop(plan);
+    assert!(!planner.thresholds.stream_waits_for_window);
+}
+
+/// Nothing waits with nothing in flight, with a permit, or in a packet
+/// other than a 1-RTT one; content that opens the datagram takes a bulk
+/// STREAM with it, and a STREAM that does not wait opens the datagram
+/// for one that does.
+#[test]
+fn only_a_bulk_one_rtt_stream_alone_in_a_short_window_waits() {
+    for (levels, window, content, expected) in [
+        (
+            ALL.as_slice(),
+            DatagramLimits {
+                nothing_in_flight: true,
+                ..short_window()
+            },
+            driver([bulk_stream(1)]),
+            vec![(PlannedPacketKind::OneRtt, vec![FrameSourceId::Stream])],
+        ),
+        (
+            ALL.as_slice(),
+            DatagramLimits {
+                probe_permits: 1,
+                ..short_window()
+            },
+            driver([bulk_stream(1)]),
+            vec![(PlannedPacketKind::OneRtt, vec![FrameSourceId::Stream])],
+        ),
+        (
+            [EncryptionLevel::ZeroRtt].as_slice(),
+            short_window(),
+            driver([bulk_stream(1)]),
+            vec![(PlannedPacketKind::ZeroRtt, vec![FrameSourceId::Stream])],
+        ),
+        (
+            ALL.as_slice(),
+            short_window(),
+            driver([ack(ApplicationData), bulk_stream(1)]),
+            vec![(
+                PlannedPacketKind::OneRtt,
+                vec![FrameSourceId::Ack(ApplicationData), FrameSourceId::Stream],
+            )],
+        ),
+        (
+            ALL.as_slice(),
+            short_window(),
+            driver([bulk_stream(1), stream(5)]),
+            vec![(PlannedPacketKind::OneRtt, vec![FrameSourceId::Stream; 2])],
+        ),
+    ] {
+        let (mut core, mut planner) = setup(levels, 12_000);
+        let (_, waker) = waker();
+        let _ = planner.observe(window);
+        let mut plan = ready(&mut planner, &mut core, &content, &waker);
+        assert_eq!(walk(&mut plan, 10), expected);
+    }
+}
+
+/// A piggybacked ACK does not open a datagram for a waiting STREAM.
+#[test]
+fn a_piggybacked_ack_does_not_open_a_datagram_for_a_waiting_stream() {
+    let (mut core, mut planner) = setup(&ALL, 12_000);
+    let (_, waker) = waker();
+    let content = driver([piggyback_ack(ApplicationData), bulk_stream(1)]);
+    let _ = planner.observe(short_window());
+    pending(&mut planner, &mut core, &content, &waker);
+}
+
+/// A window wait and a pacing wait hold together, each with its own
+/// threshold, and each ends on its own.
+#[test]
+fn the_window_wait_and_the_pacing_wait_hold_together() {
+    let both = DatagramLimits {
+        pacing_allowance: 400,
+        pacing_release_pending: true,
+        ..short_window()
+    };
+    let (mut core, mut planner) = setup(&ALL, 12_000);
+    let (_, waker) = waker();
+    let content = driver([bulk_stream(1)]);
+    let _ = planner.observe(both);
+    pending(&mut planner, &mut core, &content, &waker);
+    assert!(planner.thresholds.stream_waits_for_window);
+    assert!(planner.thresholds.stream_waits_for_pacing);
+    // the window leaves a full datagram; pacing still holds the STREAM
+    assert_eq!(
+        planner.observe(DatagramLimits {
+            congestion_window_left: 12_000,
+            ..both
+        }),
+        PlanChange::Possible
+    );
+    pending(&mut planner, &mut core, &content, &waker);
+    assert!(!planner.thresholds.stream_waits_for_window);
+    assert!(planner.thresholds.stream_waits_for_pacing);
+}
+
+/// When the content that opened the datagram writes nothing, a STREAM
+/// waiting for the window stays waiting: the planner keeps its threshold,
+/// and a window that leaves a full datagram wakes it.
+#[test]
+fn a_bulk_stream_still_waits_for_the_window_when_the_opener_writes_nothing() {
+    use datagram_double::TestDatagramIntent;
+
+    let (mut core, mut planner) = setup(&ALL, 12_000);
+    let (_, waker) = waker();
+    let _ = planner.observe(short_window());
+    let ticket = core.intake().handle::<TestDatagramIntent, _>().publish_to(
+        TestDatagramIntent::new(347, Urgency::default()),
+        AnyActiveLinkPath,
+    );
+    let content = driver([bulk_stream(1)]);
+    let mut plan = ready(&mut planner, &mut core, &content, &waker);
+    let Some(PlannedPacket::OneRtt(mut cursor)) = plan.next_packet() else {
+        panic!("expected a 1-RTT packet")
+    };
+    let item = cursor.next().unwrap();
+    assert_eq!(ticket.withdraw(), IntentWithdrawReport::Withdrawn);
+    item.feedback.supplied(0);
+    assert!(
+        cursor.next().is_none(),
+        "the STREAM does not open a datagram"
+    );
+    drop(plan);
+    assert_eq!(planner.observe(limits(1199)), PlanChange::None);
+    assert_eq!(planner.observe(limits(1200)), PlanChange::Possible);
 }

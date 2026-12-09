@@ -424,6 +424,9 @@ pub struct DatagramLimits {
     pub anti_amplification_credit: Option<u64>,
     /// What the congestion window still allows in flight.
     pub congestion_window_left: usize,
+    /// Whether the link path has no bytes in flight. The window left is
+    /// then the whole window, and no acknowledgment is due to change it.
+    pub nothing_in_flight: bool,
     /// What the pacer releases now.
     pub pacing_allowance: usize,
     /// Whether the pacer has a next release at which its allowance is revisited.

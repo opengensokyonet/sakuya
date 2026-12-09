@@ -163,6 +163,7 @@ fn limits(window: usize) -> DatagramLimits {
         pmtu_conclusion: 1200,
         anti_amplification_credit: None,
         congestion_window_left: window,
+        nothing_in_flight: false,
         pacing_allowance: usize::MAX,
         pacing_release_pending: false,
         probe_permits: 0,

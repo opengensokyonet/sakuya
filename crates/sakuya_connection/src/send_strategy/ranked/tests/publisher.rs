@@ -13,6 +13,7 @@ fn stream_needing(number: u32, as_last: usize) -> StreamIntent<Urgency> {
     StreamIntent::Stream {
         stream_id: StreamId::from(VarInt::from_u32(number)),
         parameters: Urgency::default(),
+        fills_minimum_datagram: false,
         min: MinimumLengths {
             with_length: as_last + 1,
             as_last,
