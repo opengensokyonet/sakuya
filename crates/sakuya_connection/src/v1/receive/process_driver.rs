@@ -1,6 +1,5 @@
 //! Apply an opened packet on a logical path, in wire order.
 
-use bytes::Bytes;
 use nitori_hetero::sum::Alternative;
 use sakuya_link::Link;
 use sakuya_recovery_v1::receive_journals::Admission;
@@ -58,7 +57,7 @@ where
     fn dispatch_frame(
         &mut self,
         over: &LinkIdOf<T>,
-        frame: <P as FrameSet>::Run<Bytes>,
+        frame: <P as FrameSet>::Run<&[u8]>,
         facts: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
         closing: bool,
     ) -> Result<(), ConnectionErrorOf<P>>;

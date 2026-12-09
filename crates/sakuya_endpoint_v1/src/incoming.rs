@@ -552,7 +552,8 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             FrameFieldsErrors<ConnectionPartsOf<S::Parts>> + StreamResetsOf,
         <ConnectionPartsOf<S::Parts> as ConnectionErrorsOf>::ConnectionErrors:
             Alternative<V1ConnectionErrorOf<ConnectionPartsOf<S::Parts>>, Ie>,
-        <ConnectionPartsOf<S::Parts> as FrameSet>::Run<Bytes>: Alternative<FrameRun<Bytes>, Iv>,
+        for<'f> <ConnectionPartsOf<S::Parts> as FrameSet>::Run<&'f [u8]>:
+            Alternative<FrameRun<&'f [u8]>, Iv>,
     {
         if !self.has_initial {
             self = match self.initial_arrived().await {

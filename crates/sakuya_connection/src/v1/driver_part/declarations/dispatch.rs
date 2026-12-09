@@ -1,6 +1,5 @@
 //! Short loans for passing an item to its protocol part's contribution.
 
-use bytes::Bytes;
 use nitori_driver::{capability::Capability, need::Pos};
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_wire_v1::frame::set::FrameSet;
@@ -22,7 +21,7 @@ where
 {
     fn dispatch_frame<I: Pos>(
         loan: &mut Self::Object<'_, I>,
-        frame: <P as FrameSet>::Run<Bytes>,
+        frame: <P as FrameSet>::Run<&[u8]>,
         facts: (
             &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
             bool,

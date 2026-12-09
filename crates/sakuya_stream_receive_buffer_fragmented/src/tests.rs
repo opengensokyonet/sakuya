@@ -14,8 +14,28 @@ fn data(offset: u32, len: u32) -> Bytes {
         .collect()
 }
 
-fn frame(offset: u32, len: u32, fin: bool) -> StreamDataInput {
-    StreamDataInput::new(v(offset), v(offset + len), fin, data(offset, len)).unwrap()
+/// The fields of a frame and its payload, which an input borrows.
+struct Frame {
+    offset: u32,
+    len: u32,
+    fin: bool,
+    payload: Bytes,
+}
+
+impl Frame {
+    fn input(&self) -> StreamDataInput<'_> {
+        let (offset, end) = (v(self.offset), v(self.offset + self.len));
+        StreamDataInput::new(offset, end, self.fin, &self.payload).unwrap()
+    }
+}
+
+fn frame(offset: u32, len: u32, fin: bool) -> Frame {
+    Frame {
+        offset,
+        len,
+        fin,
+        payload: data(offset, len),
+    }
 }
 
 fn read_all(buffer: &mut FragmentedStreamReceiveBuffer, limit: VarInt) -> Vec<u8> {
@@ -32,12 +52,12 @@ fn read_all(buffer: &mut FragmentedStreamReceiveBuffer, limit: VarInt) -> Vec<u8
 #[test]
 fn out_of_order_fin_then_fill() {
     let mut buffer = FragmentedStreamReceiveBuffer::new();
-    buffer.receive_data(frame(100, 100, true));
+    buffer.receive_data(frame(100, 100, true).input());
     assert_eq!(buffer.final_size(), Some(v(200)));
     assert_eq!(buffer.accounted_end(), v(200));
     assert!(buffer.read_chunk(VarInt::MAX).is_none());
 
-    buffer.receive_data(frame(0, 100, false));
+    buffer.receive_data(frame(0, 100, false).input());
     assert_eq!(read_all(&mut buffer, VarInt::MAX), data(0, 200));
     assert_eq!(buffer.delivered_end(), v(200));
     assert_eq!(buffer.held_len(), 0);
@@ -47,9 +67,9 @@ fn out_of_order_fin_then_fill() {
 #[test]
 fn accounted_end_follows_highest_end() {
     let mut buffer = FragmentedStreamReceiveBuffer::new();
-    buffer.receive_data(frame(100, 10, false));
+    buffer.receive_data(frame(100, 10, false).input());
     assert_eq!(buffer.accounted_end(), v(110));
-    buffer.receive_data(frame(0, 100, false));
+    buffer.receive_data(frame(0, 100, false).input());
     assert_eq!(buffer.accounted_end(), v(110));
     buffer.receive_final_size(v(300));
     assert_eq!(buffer.accounted_end(), v(300));
@@ -64,8 +84,8 @@ fn accounted_end_follows_highest_end() {
 #[test]
 fn readable_end_differs_from_accounted_end() {
     let mut buffer = FragmentedStreamReceiveBuffer::new();
-    buffer.receive_data(frame(512, 256, false));
-    buffer.receive_data(frame(0, 256, false));
+    buffer.receive_data(frame(512, 256, false).input());
+    buffer.receive_data(frame(0, 256, false).input());
     assert_eq!(read_all(&mut buffer, VarInt::MAX), data(0, 256));
     assert_eq!(buffer.delivered_end(), v(256));
     assert_eq!(buffer.accounted_end(), v(768));
@@ -76,7 +96,7 @@ fn readable_end_differs_from_accounted_end() {
 #[test]
 fn release_keeps_history_and_reset_extends_accounting() {
     let mut buffer = FragmentedStreamReceiveBuffer::new();
-    buffer.receive_data(frame(0, 768, false));
+    buffer.receive_data(frame(0, 768, false).input());
     buffer.release_from(v(256));
     assert_eq!(buffer.held_len(), 256);
     assert_eq!(buffer.accounted_end(), v(768));
@@ -88,9 +108,9 @@ fn release_keeps_history_and_reset_extends_accounting() {
 #[test]
 fn shorter_duplicate_does_not_replace_longer_data() {
     let mut buffer = FragmentedStreamReceiveBuffer::new();
-    buffer.receive_data(frame(0, 100, false));
+    buffer.receive_data(frame(0, 100, false).input());
     let other = Bytes::from(vec![0xee; 50]);
-    buffer.receive_data(StreamDataInput::new(v(0), v(50), false, other).unwrap());
+    buffer.receive_data(StreamDataInput::new(v(0), v(50), false, &other).unwrap());
     assert_eq!(buffer.held_len(), 100);
     assert_eq!(read_all(&mut buffer, VarInt::MAX), data(0, 100));
 }
@@ -98,11 +118,11 @@ fn shorter_duplicate_does_not_replace_longer_data() {
 #[test]
 fn overlapping_inputs_store_only_uncovered_pieces() {
     let mut buffer = FragmentedStreamReceiveBuffer::new();
-    buffer.receive_data(frame(10, 10, false));
-    buffer.receive_data(frame(30, 10, false));
+    buffer.receive_data(frame(10, 10, false).input());
+    buffer.receive_data(frame(30, 10, false).input());
     // Covers both fragments and the gaps around them, with different bytes.
     let other = Bytes::from(vec![0xee; 50]);
-    buffer.receive_data(StreamDataInput::new(v(0), v(50), false, other).unwrap());
+    buffer.receive_data(StreamDataInput::new(v(0), v(50), false, &other).unwrap());
     assert_eq!(buffer.held_len(), 50);
     let read = read_all(&mut buffer, VarInt::MAX);
     assert_eq!(&read[..10], &[0xee; 10]);
@@ -116,10 +136,10 @@ fn overlapping_inputs_store_only_uncovered_pieces() {
 #[test]
 fn delivered_data_is_not_stored_again() {
     let mut buffer = FragmentedStreamReceiveBuffer::new();
-    buffer.receive_data(frame(0, 100, false));
+    buffer.receive_data(frame(0, 100, false).input());
     assert_eq!(read_all(&mut buffer, VarInt::MAX).len(), 100);
-    buffer.receive_data(frame(0, 100, false));
-    buffer.receive_data(frame(50, 60, false));
+    buffer.receive_data(frame(0, 100, false).input());
+    buffer.receive_data(frame(50, 60, false).input());
     assert_eq!(buffer.held_len(), 10);
     assert_eq!(read_all(&mut buffer, VarInt::MAX), data(100, 10));
 }
@@ -127,7 +147,7 @@ fn delivered_data_is_not_stored_again() {
 #[test]
 fn reads_stop_at_the_limit() {
     let mut buffer = FragmentedStreamReceiveBuffer::new();
-    buffer.receive_data(frame(0, 100, false));
+    buffer.receive_data(frame(0, 100, false).input());
     let chunk = buffer.read_chunk(v(30)).unwrap();
     assert_eq!(chunk, data(0, 30));
     assert!(buffer.read_chunk(v(30)).is_none());
@@ -150,9 +170,9 @@ fn reads_stop_at_the_limit() {
 #[test]
 fn read_into_spans_fragments() {
     let mut buffer = FragmentedStreamReceiveBuffer::new();
-    buffer.receive_data(frame(0, 10, false));
-    buffer.receive_data(frame(10, 10, false));
-    buffer.receive_data(frame(30, 10, false));
+    buffer.receive_data(frame(0, 10, false).input());
+    buffer.receive_data(frame(10, 10, false).input());
+    buffer.receive_data(frame(30, 10, false).input());
     let mut out = Vec::new();
     assert_eq!(buffer.read_into(VarInt::MAX, &mut out), 20);
     assert_eq!(out, data(0, 20));
@@ -161,8 +181,8 @@ fn read_into_spans_fragments() {
 #[test]
 fn release_truncates_a_straddling_fragment() {
     let mut buffer = FragmentedStreamReceiveBuffer::new();
-    buffer.receive_data(frame(0, 100, false));
-    buffer.receive_data(frame(150, 100, false));
+    buffer.receive_data(frame(0, 100, false).input());
+    buffer.receive_data(frame(150, 100, false).input());
     buffer.release_from(v(50));
     assert_eq!(buffer.held_len(), 50);
     // Later data above the release point is the stream receive component's
@@ -173,11 +193,11 @@ fn release_truncates_a_straddling_fragment() {
 #[test]
 fn destroy_keeps_scalars_and_ignores_payload() {
     let mut buffer = FragmentedStreamReceiveBuffer::new();
-    buffer.receive_data(frame(0, 100, false));
+    buffer.receive_data(frame(0, 100, false).input());
     buffer.destroy();
     assert!(buffer.is_destroyed());
     assert_eq!(buffer.held_len(), 0);
-    buffer.receive_data(frame(100, 100, true));
+    buffer.receive_data(frame(100, 100, true).input());
     assert_eq!(buffer.held_len(), 0);
     assert_eq!(buffer.accounted_end(), v(200));
     assert_eq!(buffer.final_size(), Some(v(200)));
@@ -186,7 +206,7 @@ fn destroy_keeps_scalars_and_ignores_payload() {
 #[test]
 fn first_final_size_is_kept() {
     let mut buffer = FragmentedStreamReceiveBuffer::new();
-    buffer.receive_data(frame(0, 10, true));
+    buffer.receive_data(frame(0, 10, true).input());
     buffer.receive_final_size(v(20));
     assert_eq!(buffer.final_size(), Some(v(10)));
     assert_eq!(buffer.accounted_end(), v(20));
@@ -195,7 +215,8 @@ fn first_final_size_is_kept() {
 #[test]
 fn trimmed_payload_still_accounts_the_whole_frame() {
     let mut buffer = FragmentedStreamReceiveBuffer::new();
-    let input = StreamDataInput::new(v(0), v(100), true, data(0, 40)).unwrap();
+    let payload = data(0, 40);
+    let input = StreamDataInput::new(v(0), v(100), true, &payload).unwrap();
     buffer.receive_data(input);
     assert_eq!(buffer.accounted_end(), v(100));
     assert_eq!(buffer.final_size(), Some(v(100)));

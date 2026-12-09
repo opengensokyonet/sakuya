@@ -44,7 +44,7 @@ pub trait ReceiveCryptoPhases<T: Choices, P: LogicalPathKeys> {
 /// server resupply its unacknowledged bytes under the arriving link's PTO policy.
 pub fn receive_crypto<T, P>(
     needs: &mut impl ReceiveCryptoPhases<T, P>,
-    frame: CryptoFrame<Bytes>,
+    frame: CryptoFrame<&[u8]>,
     packet: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
 ) -> Result<(), V1ConnectionErrorOf<P>>
 where
@@ -64,7 +64,7 @@ where
 /// Receive a peer close and begin draining, even after a local close.
 pub fn receive_peer_close<T, P>(
     needs: &mut impl CloseDisposition<T, P>,
-    frame: ConnectionCloseFrame<Bytes>,
+    frame: ConnectionCloseFrame<&[u8]>,
 ) where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + ConnectionErrorsOf + 'static,
@@ -89,7 +89,8 @@ pub fn close_from_peer<T, P>(
 /// Store a received NEW_TOKEN with the local client's supplied token sink.
 pub fn receive_new_token<T: Choices>(
     own: &mut <<T as V1Choices>::Side as Side>::Own,
-    frame: NewTokenFrame<Bytes>,
+    frame: NewTokenFrame<&[u8]>,
 ) {
-    <T::Side as Side>::on_new_token(own, frame.into_token());
+    // the token outlives the packet: copied
+    <T::Side as Side>::on_new_token(own, Bytes::copy_from_slice(frame.into_token()));
 }

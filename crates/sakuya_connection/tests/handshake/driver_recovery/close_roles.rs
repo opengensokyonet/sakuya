@@ -170,7 +170,7 @@ fn a_local_close_ends_recovery_and_keeps_the_closing_path_for_three_ptos() {
             code: VarIntField::shortest(VarInt::from(7_u8).into()),
         },
         VarIntWidth::One,
-        Bytes::new(),
+        &b""[..],
     )
     .unwrap();
     driver

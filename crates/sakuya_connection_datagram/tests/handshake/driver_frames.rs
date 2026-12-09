@@ -141,8 +141,8 @@ fn the_driver_keeps_datagram_and_version_1_in_protocol_order() {
     );
     driver
         .run_scoped::<Path, ReceiveFrameDispatch, _>(&path, |mut receivers| {
-            let packet = Bytes::from_static(&[0x01, 0x31, 0x01, 0xaa]);
-            let mut frames = Frames::new(packet, PhantomData::<ProtocolParts>);
+            let packet = [0x01u8, 0x31, 0x01, 0xaa];
+            let mut frames = Frames::new(&packet[..], PhantomData::<ProtocolParts>);
             let ping = frames.next().unwrap().unwrap();
             assert!(matches!(ping, Sum2::V1(FrameRun::Ping(_))));
             receivers.dispatch(ping, (&facts, false)).unwrap();

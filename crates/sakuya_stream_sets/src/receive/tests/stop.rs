@@ -43,7 +43,7 @@ fn other_code_conflicts_and_keeps_the_request() {
 fn complete_reception_needs_no_request() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 100, true), &mut connection)
+        .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
         .unwrap();
     let not_needed = Err(StopError::StopNotNeeded {
         reason: StopNotNeededReason::DataComplete,
@@ -75,7 +75,7 @@ fn plain_reset_needs_no_request() {
 fn allowed_request_is_installed_without_ending_reads() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.stop(c(1)), Ok(()));
     assert_eq!(receiver.pending_stop(), Some(c(1)));
@@ -84,7 +84,7 @@ fn allowed_request_is_installed_without_ending_reads() {
         Ok(ReadOutcome::Data(data(0, 100)))
     );
     receiver
-        .on_stream_frame(stream(100, 100, true), &mut connection)
+        .on_stream_frame(stream(100, 100, true).lent(), &mut connection)
         .unwrap();
     let (read, end) = read_all(&mut receiver);
     assert_eq!(read, data(100, 100));
@@ -99,7 +99,7 @@ fn installed_request_outlives_completion_for_retries() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver.stop(c(1)).unwrap();
     receiver
-        .on_stream_frame(stream(0, 100, true), &mut connection)
+        .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.pending_stop(), None);
     assert_eq!(receiver.stop(c(1)), Ok(()));

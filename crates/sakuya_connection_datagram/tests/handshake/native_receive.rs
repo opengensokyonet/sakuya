@@ -74,7 +74,7 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
         ms(0),
         link(),
     );
-    let dispatch = |driver: &mut Driver<NativeChoices>, bytes: Bytes, closing: bool| {
+    let dispatch = |driver: &mut Driver<NativeChoices>, bytes: &[u8], closing: bool| {
         driver
             .run_scoped::<Path, ReceiveFrameDispatch, _>(&path, |mut receivers| {
                 let mut frames = Frames::new(bytes, PhantomData::<ProtocolParts>);
@@ -89,9 +89,9 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
             .expect("the logical path was added")
     };
 
-    let encoded = Bytes::from_static(b"\x31\x04data");
+    let encoded = b"\x31\x04data";
     assert!(matches!(
-        dispatch(&mut driver, encoded.clone(), false),
+        dispatch(&mut driver, encoded, false),
         Err(PartsError(Sum2::V1(
             datagram::ConnectionError::NotAnnounced { has_length: true }
         )))
@@ -113,13 +113,13 @@ fn the_native_datagram_receiver_checks_announced_size_and_delivers_from_a_logica
         })
         .unwrap()
         .unwrap();
-    dispatch(&mut driver, encoded.clone(), true).unwrap();
+    dispatch(&mut driver, encoded, true).unwrap();
     request(&mut driver, ConnectionRequest::AddEstablished);
     dispatch(&mut driver, encoded, false).unwrap();
 
     // The eight payload bytes plus the type and length exceed the limit.
     assert!(matches!(
-        dispatch(&mut driver, Bytes::from_static(b"\x31\x0812345678"), false),
+        dispatch(&mut driver, b"\x31\x0812345678", false),
         Err(PartsError(Sum2::V1(
             datagram::ConnectionError::FrameTooLarge {
                 has_length: true,

@@ -269,7 +269,7 @@ macro_rules! native_stream_set {
                     self.with_streams(|streams, publisher| {
                         let id = StreamId::from(VarInt::from_u32(0));
                         let frame = StreamFrame::new(
-                            sakuya_var_int::VarIntField::shortest(id), None, Bytes::from_static(b"x"), false,
+                            sakuya_var_int::VarIntField::shortest(id), None, &b"x"[..], false,
                         ).unwrap().into_without_length();
                         Self::lent(streams)
                             .on_stream_frame(publisher, EncryptionLevel::OneRtt, frame.into())
@@ -379,7 +379,7 @@ macro_rules! native_stream_set {
                     cid(&SERVER_CID), ms(0), link(),
                 );
                 let dispatch = |fixture: &mut Fixture,
-                                bytes: Bytes,
+                                bytes: &[u8],
                                 closing|
                  -> Result<(), ConnectionErrorOf<Parts>> {
                     Frames::new(bytes, PhantomData::<Parts>).try_for_each(|frame| {
@@ -405,7 +405,7 @@ macro_rules! native_stream_set {
                 let mut bytes = Vec::new();
                 write_reset_stream_at_frame(&mut bytes, reset);
                 let reset = Bytes::from(bytes);
-                let error = dispatch(&mut fixture, reset.clone(), false).unwrap_err();
+                let error = dispatch(&mut fixture, &reset, false).unwrap_err();
                 assert!(matches!(
                     uninject::<reset_stream_at::ResetStreamAtConnectionErrorOf<Parts>, _, _>(error.0),
                     Ok(reset_stream_at::ConnectionError::NotAnnounced)
@@ -434,24 +434,24 @@ macro_rules! native_stream_set {
                     })
                     .unwrap()
                     .unwrap();
-                let error = dispatch(&mut fixture, reset.clone(), false).unwrap_err();
+                let error = dispatch(&mut fixture, &reset, false).unwrap_err();
                 assert!(matches!(
                     uninject::<reset_stream_at::ResetStreamAtConnectionErrorOf<Parts>, _, _>(error.0),
                     Ok(reset_stream_at::ConnectionError::NoEstablishedLayer)
                 ));
-                dispatch(&mut fixture, reset.clone(), true).unwrap();
+                dispatch(&mut fixture, &reset, true).unwrap();
 
                 fixture.establish();
                 let prefix = b"ok";
                 let data = StreamFrame::new(
-                    VarIntField::shortest(stream), None, Bytes::from_static(prefix), false,
+                    VarIntField::shortest(stream), None, &prefix[..], false,
                 )
                 .unwrap()
                 .into_without_length()
                 .into();
                 let mut bytes = reset.to_vec();
                 write_stream_frame(&mut bytes, data);
-                dispatch(&mut fixture, Bytes::from(bytes), false).unwrap();
+                dispatch(&mut fixture, &bytes, false).unwrap();
 
                 fixture.with_streams(|streams, publisher| {
                     let streams = Fixture::lent(streams);

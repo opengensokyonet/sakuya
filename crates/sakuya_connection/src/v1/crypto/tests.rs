@@ -33,8 +33,7 @@ fn read_all(receiver: &mut CryptoReceiver<FragmentedCryptoReceiveBuffer>) -> Vec
 #[test]
 fn open_stores_and_reads_in_order() {
     let mut r = server();
-    r.receive_frame(CryptoLevel::Initial, v(0), Bytes::from_static(b"abc"))
-        .unwrap();
+    r.receive_frame(CryptoLevel::Initial, v(0), b"abc").unwrap();
     assert_eq!(read_all(&mut r), b"abc");
     assert_eq!(read_all(&mut r), b"");
 }
@@ -42,11 +41,9 @@ fn open_stores_and_reads_in_order() {
 #[test]
 fn out_of_order_data_waits_for_the_gap() {
     let mut r = server();
-    r.receive_frame(CryptoLevel::Initial, v(3), Bytes::from_static(b"def"))
-        .unwrap();
+    r.receive_frame(CryptoLevel::Initial, v(3), b"def").unwrap();
     assert_eq!(read_all(&mut r), b"");
-    r.receive_frame(CryptoLevel::Initial, v(0), Bytes::from_static(b"abc"))
-        .unwrap();
+    r.receive_frame(CryptoLevel::Initial, v(0), b"abc").unwrap();
     assert_eq!(read_all(&mut r), b"abcdef");
 }
 
@@ -55,14 +52,13 @@ fn open_frame_past_capacity_exceeds_buffer() {
     let mut r = server();
     let level = CryptoLevel::Handshake;
     // Capacity is 4096 past the read position, 0.
-    r.receive_frame(level, v(0), Bytes::from(vec![0; 4096]))
-        .unwrap();
+    r.receive_frame(level, v(0), &[0; 4096]).unwrap();
     assert_eq!(
-        r.receive_frame(level, v(4095), Bytes::from_static(b"ab")),
+        r.receive_frame(level, v(4095), b"ab"),
         Err(CryptoFrameError::BufferExceeded { level })
     );
     assert_eq!(
-        r.receive_frame(level, v(VarInt::MAX.get()), Bytes::from_static(b"a")),
+        r.receive_frame(level, v(VarInt::MAX.get()), b"a"),
         Err(CryptoFrameError::BufferExceeded { level })
     );
 }
@@ -72,37 +68,29 @@ fn capacity_window_moves_with_the_read_position() {
     let mut r = server();
     r.move_input_to(CryptoLevel::Handshake).unwrap();
     let level = CryptoLevel::Handshake;
-    r.receive_frame(level, v(0), Bytes::from(vec![0; 4096]))
-        .unwrap();
-    assert!(
-        r.receive_frame(level, v(4096), Bytes::from_static(b"x"))
-            .is_err()
-    );
+    r.receive_frame(level, v(0), &[0; 4096]).unwrap();
+    assert!(r.receive_frame(level, v(4096), b"x").is_err());
     assert_eq!(read_all(&mut r).len(), 4096);
-    r.receive_frame(level, v(4096), Bytes::from_static(b"x"))
-        .unwrap();
+    r.receive_frame(level, v(4096), b"x").unwrap();
 }
 
 #[test]
 fn left_level_ignores_retransmission_and_rejects_beyond() {
     let mut r = server();
     let level = CryptoLevel::Initial;
-    r.receive_frame(level, v(0), Bytes::from_static(b"abcdef"))
-        .unwrap();
+    r.receive_frame(level, v(0), b"abcdef").unwrap();
     assert_eq!(read_all(&mut r), b"abcdef");
     r.move_input_to(CryptoLevel::Handshake).unwrap();
     assert_eq!(r.reading(), CryptoLevel::Handshake);
-    r.receive_frame(level, v(0), Bytes::from_static(b"abc"))
-        .unwrap();
-    r.receive_frame(level, v(2), Bytes::from_static(b"cdef"))
-        .unwrap();
-    r.receive_frame(level, v(6), Bytes::new()).unwrap();
+    r.receive_frame(level, v(0), b"abc").unwrap();
+    r.receive_frame(level, v(2), b"cdef").unwrap();
+    r.receive_frame(level, v(6), &[]).unwrap();
     assert_eq!(
-        r.receive_frame(level, v(4), Bytes::from_static(b"efg")),
+        r.receive_frame(level, v(4), b"efg"),
         Err(CryptoFrameError::BeyondReceivedEnd { level })
     );
     assert_eq!(
-        r.receive_frame(level, v(7), Bytes::new()),
+        r.receive_frame(level, v(7), &[]),
         Err(CryptoFrameError::BeyondReceivedEnd { level })
     );
 }
@@ -110,10 +98,9 @@ fn left_level_ignores_retransmission_and_rejects_beyond() {
 #[test]
 fn refused_level_errors_on_data_and_ignores_empty() {
     let mut r = server();
-    r.receive_frame(CryptoLevel::OneRtt, v(0), Bytes::new())
-        .unwrap();
+    r.receive_frame(CryptoLevel::OneRtt, v(0), &[]).unwrap();
     assert_eq!(
-        r.receive_frame(CryptoLevel::OneRtt, v(0), Bytes::from_static(b"x")),
+        r.receive_frame(CryptoLevel::OneRtt, v(0), b"x"),
         Err(CryptoFrameError::Refused)
     );
 }
@@ -121,7 +108,7 @@ fn refused_level_errors_on_data_and_ignores_empty() {
 #[test]
 fn later_level_data_waits_until_the_engine_moves() {
     let mut r = client();
-    r.receive_frame(CryptoLevel::Handshake, v(0), Bytes::from_static(b"hs"))
+    r.receive_frame(CryptoLevel::Handshake, v(0), b"hs")
         .unwrap();
     assert_eq!(read_all(&mut r), b"");
     r.move_input_to(CryptoLevel::Handshake).unwrap();
@@ -131,8 +118,7 @@ fn later_level_data_waits_until_the_engine_moves() {
 #[test]
 fn move_with_unread_bytes_fails_and_changes_nothing() {
     let mut r = server();
-    r.receive_frame(CryptoLevel::Initial, v(0), Bytes::from_static(b"abc"))
-        .unwrap();
+    r.receive_frame(CryptoLevel::Initial, v(0), b"abc").unwrap();
     assert_eq!(
         r.move_input_to(CryptoLevel::Handshake),
         Err(CryptoLevelMoveError::UnreadBytes {
@@ -147,8 +133,7 @@ fn move_with_unread_bytes_fails_and_changes_nothing() {
 #[test]
 fn move_with_data_stored_ahead_of_a_gap_fails() {
     let mut r = server();
-    r.receive_frame(CryptoLevel::Initial, v(5), Bytes::from_static(b"zz"))
-        .unwrap();
+    r.receive_frame(CryptoLevel::Initial, v(5), b"zz").unwrap();
     assert_eq!(
         r.move_input_to(CryptoLevel::Handshake),
         Err(CryptoLevelMoveError::UnreadBytes {
@@ -183,8 +168,7 @@ fn skipping_a_level_leaves_it_unchanged() {
     let mut r = client();
     r.move_input_to(CryptoLevel::OneRtt).unwrap();
     // Handshake stayed open.
-    r.receive_frame(CryptoLevel::Handshake, v(0), Bytes::from_static(b"x"))
-        .unwrap();
+    r.receive_frame(CryptoLevel::Handshake, v(0), b"x").unwrap();
     assert_eq!(read_all(&mut r), b"");
 }
 
@@ -258,10 +242,8 @@ fn capacities_tell_each_level() {
 fn bytes_read_or_left_behind_were_received_already() {
     let mut r = server();
     let level = CryptoLevel::Initial;
-    r.receive_frame(level, v(0), Bytes::from_static(b"abc"))
-        .unwrap();
-    r.receive_frame(level, v(6), Bytes::from_static(b"gh"))
-        .unwrap();
+    r.receive_frame(level, v(0), b"abc").unwrap();
+    r.receive_frame(level, v(6), b"gh").unwrap();
     // nothing read yet
     assert!(!r.already_received(level, v(0), 3));
     assert_eq!(read_all(&mut r), b"abc");
@@ -273,8 +255,7 @@ fn bytes_read_or_left_behind_were_received_already() {
     // no bytes
     assert!(!r.already_received(level, v(0), 0));
     // a level left: below the received end
-    r.receive_frame(level, v(3), Bytes::from_static(b"def"))
-        .unwrap();
+    r.receive_frame(level, v(3), b"def").unwrap();
     assert_eq!(read_all(&mut r), b"defgh");
     r.move_input_to(CryptoLevel::Handshake).unwrap();
     assert!(r.already_received(level, v(0), 8));
@@ -302,12 +283,12 @@ fn numbered(offset: usize, len: usize) -> Bytes {
 #[test]
 fn paged_buffer_reassembles_across_pages() {
     let mut buffer = Paged::default();
-    buffer.receive(v(5000), numbered(5000, 4000));
+    buffer.receive(v(5000), &numbered(5000, 4000));
     assert_eq!(buffer.received_end(), v(9000));
     assert!(buffer.read_chunk(VarInt::MAX).is_none());
-    buffer.receive(v(0), numbered(0, 5000));
+    buffer.receive(v(0), &numbered(0, 5000));
     // A repeat with other bytes changes nothing.
-    buffer.receive(v(100), Bytes::from(vec![0xee; 200]));
+    buffer.receive(v(100), &[0xee; 200]);
     assert_eq!(buffer.received_end(), v(9000));
 
     // The first page is full: handed out whole.
@@ -327,12 +308,10 @@ fn paged_buffer_reassembles_across_pages() {
 fn paged_receiver_reads_in_order() {
     let mut r = paged_server();
     let level = CryptoLevel::Initial;
-    r.receive_frame(level, v(3), Bytes::from_static(b"def"))
-        .unwrap();
+    r.receive_frame(level, v(3), b"def").unwrap();
     let mut out = Vec::new();
     assert_eq!(r.read_into(&mut out), 0);
-    r.receive_frame(level, v(0), Bytes::from_static(b"abc"))
-        .unwrap();
+    r.receive_frame(level, v(0), b"abc").unwrap();
     assert_eq!(r.read_into(&mut out), 6);
     assert_eq!(out, b"abcdef");
 }
@@ -343,17 +322,17 @@ fn paged_receiver_window_across_pages() {
     let mut r = paged_server();
     r.move_input_to(CryptoLevel::Handshake).unwrap();
     let level = CryptoLevel::Handshake;
-    r.receive_frame(level, v(0), numbered(0, 1000)).unwrap();
+    r.receive_frame(level, v(0), &numbered(0, 1000)).unwrap();
     let mut out = Vec::new();
     assert_eq!(r.read_into(&mut out), 1000);
     // [1000, 5096) is the window: it spans two pages.
-    r.receive_frame(level, v(4000), numbered(4000, 1096))
+    r.receive_frame(level, v(4000), &numbered(4000, 1096))
         .unwrap();
     assert_eq!(
-        r.receive_frame(level, v(5000), numbered(5000, 97)),
+        r.receive_frame(level, v(5000), &numbered(5000, 97)),
         Err(CryptoFrameError::BufferExceeded { level })
     );
-    r.receive_frame(level, v(1000), numbered(1000, 3000))
+    r.receive_frame(level, v(1000), &numbered(1000, 3000))
         .unwrap();
     assert_eq!(r.read_into(&mut out), 4096);
     assert_eq!(out, numbered(0, 5096));
@@ -362,8 +341,7 @@ fn paged_receiver_window_across_pages() {
 #[test]
 fn paged_receiver_refuses_to_leave_unread_bytes() {
     let mut r = paged_server();
-    r.receive_frame(CryptoLevel::Initial, v(10), Bytes::from_static(b"x"))
-        .unwrap();
+    r.receive_frame(CryptoLevel::Initial, v(10), b"x").unwrap();
     assert_eq!(
         r.move_input_to(CryptoLevel::Handshake),
         Err(CryptoLevelMoveError::UnreadBytes {

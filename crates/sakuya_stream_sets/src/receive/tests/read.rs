@@ -21,7 +21,7 @@ fn connection_closed_keeps_the_first_reason() {
 fn connection_failure_is_not_hidden_by_held_data() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     receiver.layer_ended(LayerEnd::ConnectionClosed(close_reason()));
     let closed = Err(ReadError::LayerEnded {
@@ -43,7 +43,7 @@ fn connection_failure_is_not_hidden_by_held_data() {
 fn connection_failure_overrides_a_committed_result() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 10, true), &mut connection)
+        .on_stream_frame(stream(0, 10, true).lent(), &mut connection)
         .unwrap();
     let (_, end) = read_all(&mut receiver);
     assert_eq!(end, Ok(ReadOutcome::End));
@@ -62,7 +62,7 @@ fn connection_failure_overrides_a_committed_result() {
 fn empty_target_commits_nothing() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     receiver
         .on_reset_stream(reset(4, 200), &mut connection)
@@ -82,7 +82,7 @@ fn empty_target_commits_nothing() {
     );
     // The gap can still be filled, and the stream completes.
     receiver
-        .on_stream_frame(stream(100, 100, false), &mut connection)
+        .on_stream_frame(stream(100, 100, false).lent(), &mut connection)
         .unwrap();
     let (read, end) = read_all(&mut receiver);
     assert_eq!(read, data(100, 100));
@@ -93,7 +93,7 @@ fn empty_target_commits_nothing() {
 fn empty_target_does_not_report_the_end() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 0, true), &mut connection)
+        .on_stream_frame(stream(0, 0, true).lent(), &mut connection)
         .unwrap();
     let mut empty = [0u8; 0];
     assert_eq!(
@@ -113,7 +113,7 @@ fn empty_target_does_not_report_the_end() {
 fn data_then_end_in_separate_calls() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 10, true), &mut connection)
+        .on_stream_frame(stream(0, 10, true).lent(), &mut connection)
         .unwrap();
     let mut out = Vec::new();
     assert_eq!(receiver.read_into(&mut out), Ok(ReadOutcome::Data(nz(10))));
@@ -127,7 +127,7 @@ fn data_then_end_in_separate_calls() {
 fn both_ways_of_reading_share_one_position() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 100, true), &mut connection)
+        .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
         .unwrap();
     let mut first = [0u8; 30];
     assert_eq!(
@@ -147,7 +147,7 @@ fn both_ways_of_reading_share_one_position() {
 fn chunk_reads_are_cut_at_the_maximum() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 100, true), &mut connection)
+        .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
         .unwrap();
     assert_eq!(
         receiver.read_chunk(nz(30)),
@@ -174,7 +174,7 @@ fn chunk_reads_are_cut_at_the_nearer_of_maximum_and_delivery_limit() {
         _ => TerminationDecision::keep(),
     }));
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     receiver
         .on_reset_stream(reset(3, 100), &mut connection)
@@ -204,7 +204,7 @@ fn terminal_error_is_stable() {
     let error = reset_error(4, 100, false);
     assert_eq!(receiver.read_chunk(NonZeroUsize::MAX), error);
     receiver
-        .on_stream_frame(stream(0, 100, true), &mut connection)
+        .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.read_chunk(NonZeroUsize::MAX), error);
     let mut out = Vec::new();
@@ -222,7 +222,7 @@ fn terminal_error_is_stable() {
 fn committed_end_is_not_rewritten_by_a_reset() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 10, true), &mut connection)
+        .on_stream_frame(stream(0, 10, true).lent(), &mut connection)
         .unwrap();
     let (_, end) = read_all(&mut receiver);
     assert_eq!(end, Ok(ReadOutcome::End));
@@ -238,7 +238,7 @@ fn committed_end_is_not_rewritten_by_a_reset() {
 fn complete_but_reset_presentation() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     receiver
         .on_reset_stream(reset(4, 100), &mut connection)
@@ -254,7 +254,7 @@ fn complete_but_reset_presentation() {
         _ => TerminationDecision::keep(),
     }));
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     receiver
         .on_reset_stream(reset(4, 100), &mut connection)
@@ -273,14 +273,14 @@ fn waits_for_expected_data_only() {
         Ok(ReadOutcome::Wait)
     );
     receiver
-        .on_stream_frame(stream(10, 10, false), &mut connection)
+        .on_stream_frame(stream(10, 10, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(
         receiver.read_chunk(NonZeroUsize::MAX),
         Ok(ReadOutcome::Wait)
     );
     receiver
-        .on_stream_frame(stream(0, 10, false), &mut connection)
+        .on_stream_frame(stream(0, 10, false).lent(), &mut connection)
         .unwrap();
     let (read, outcome) = read_all(&mut receiver);
     assert_eq!(read, data(0, 20));

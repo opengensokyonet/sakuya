@@ -41,7 +41,7 @@ impl<B, F, P> ReceiveComposition<B, F, P> {
 impl<B: StreamReceiveBuffer, F, P> StreamReceiveBuffer for ReceiveComposition<B, F, P> {
     type Chunk = B::Chunk;
 
-    fn receive_data(&mut self, input: StreamDataInput) {
+    fn receive_data(&mut self, input: StreamDataInput<'_>) {
         self.buffer.receive_data(input);
     }
 

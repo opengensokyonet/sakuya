@@ -80,13 +80,14 @@ impl FragmentedStreamReceiveBuffer {
 }
 
 /// Stores the parts of `payload`, which covers `[offset, end)`, that no
-/// fragment covers and that lie at or above `delivered`.
+/// fragment covers and that lie at or above `delivered`. The parts are
+/// copied: the payload is only borrowed for the call.
 fn insert(
     fragments: &mut BTreeMap<VarInt, Fragment>,
     delivered: VarInt,
     offset: VarInt,
     end: VarInt,
-    payload: &Bytes,
+    payload: &[u8],
 ) {
     let mut start = offset.max(delivered);
     if let Some((_, fragment)) = fragments.range(..start).next_back() {
@@ -108,7 +109,7 @@ fn insert(
         pieces.push((cursor, end));
     }
     for (from, to) in pieces {
-        let bytes = payload.slice(span(offset, from)..span(offset, to));
+        let bytes = Bytes::copy_from_slice(&payload[span(offset, from)..span(offset, to)]);
         fragments.insert(from, Fragment { end: to, bytes });
     }
 }
@@ -124,7 +125,7 @@ fn offset_into(start: VarInt, end: VarInt, count: usize) -> VarInt {
 impl StreamReceiveBuffer for FragmentedStreamReceiveBuffer {
     type Chunk = Bytes;
 
-    fn receive_data(&mut self, input: StreamDataInput) {
+    fn receive_data(&mut self, input: StreamDataInput<'_>) {
         let payload_end = input.payload_end();
         let (offset, end, fin, payload) = input.into_parts();
         self.accounted_end = self.accounted_end.max(end);
@@ -137,7 +138,7 @@ impl StreamReceiveBuffer for FragmentedStreamReceiveBuffer {
         if payload.is_empty() {
             return;
         }
-        insert(fragments, self.delivered, offset, payload_end, &payload);
+        insert(fragments, self.delivered, offset, payload_end, payload);
     }
 
     fn receive_final_size(&mut self, final_size: VarInt) {

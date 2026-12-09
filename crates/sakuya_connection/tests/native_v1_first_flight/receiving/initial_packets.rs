@@ -102,11 +102,7 @@ fn the_connection_receives_crypto_data_as_its_side_does() {
                     &mut view,
                 );
             assert!(matches!(
-                receiver.receive_frame(
-                    CryptoLevel::OneRtt,
-                    VarInt::ZERO,
-                    Bytes::from_static(b"refused")
-                ),
+                receiver.receive_frame(CryptoLevel::OneRtt, VarInt::ZERO, b"refused"),
                 Err(CryptoFrameError::Refused)
             ));
         })

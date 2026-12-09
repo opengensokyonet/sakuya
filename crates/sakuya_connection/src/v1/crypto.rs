@@ -132,6 +132,9 @@ const UNKNOWN_HASH_FINISHED_LEN: u32 = 48;
 /// repeated, and hands it out in order. It stores whatever it is given; the
 /// bound on how much that may be is kept by [`CryptoReceiver`].
 ///
+/// The data is borrowed for the call only: the buffer type does not mention
+/// the lifetime, so it copies what it stores into storage of its own.
+///
 /// # Contract
 ///
 /// - Data at offsets already read, or already held, is ignored; shorter
@@ -152,7 +155,7 @@ pub trait CryptoReceiveBuffer {
     type Chunk;
 
     /// Takes the data of one CRYPTO frame at `offset`.
-    fn receive(&mut self, offset: VarInt, data: Bytes);
+    fn receive(&mut self, offset: VarInt, data: &[u8]);
 
     /// The largest end offset of any data received.
     fn received_end(&self) -> VarInt;
@@ -187,7 +190,7 @@ impl FragmentedCryptoReceiveBuffer {
 impl CryptoReceiveBuffer for FragmentedCryptoReceiveBuffer {
     type Chunk = Bytes;
 
-    fn receive(&mut self, offset: VarInt, data: Bytes) {
+    fn receive(&mut self, offset: VarInt, data: &[u8]) {
         let end = VarInt::try_from(data.len())
             .ok()
             .and_then(|len| offset.checked_add(len));
@@ -231,7 +234,7 @@ impl CryptoReceiveBuffer for FragmentedCryptoReceiveBuffer {
 impl<const PAGE_SIZE: usize> CryptoReceiveBuffer for PagedReceiveBuffer<PAGE_SIZE> {
     type Chunk = PageChunk;
 
-    fn receive(&mut self, offset: VarInt, data: Bytes) {
+    fn receive(&mut self, offset: VarInt, data: &[u8]) {
         let end = VarInt::try_from(data.len())
             .ok()
             .and_then(|len| offset.checked_add(len));
@@ -529,7 +532,7 @@ impl<B: CryptoReceiveBuffer> CryptoReceiver<B> {
         &mut self,
         level: CryptoLevel,
         offset: VarInt,
-        data: Bytes,
+        data: &[u8],
     ) -> Result<(), CryptoFrameError> {
         let input = self.input_mut(level);
         // A length that is not a `VarInt`, or an end beyond `VarInt::MAX`,

@@ -270,13 +270,16 @@ fn id(value: u32) -> StreamId {
     StreamId::from(v(value))
 }
 
+/// The data of the test frames: `len` bytes of 7.
+static SEVENS: [u8; 16384] = [7; 16384];
+
 /// A STREAM frame of `stream` with `len` bytes at `offset`.
-fn stream_frame(stream: u32, offset: u32, len: usize) -> StreamFrame<Bytes> {
+fn stream_frame(stream: u32, offset: u32, len: usize) -> StreamFrame<&'static [u8]> {
     let offset = (offset > 0).then(|| VarIntField::shortest(v(offset)));
     StreamFrame::new(
         VarIntField::shortest(id(stream)),
         offset,
-        Bytes::from(vec![7; len]),
+        &SEVENS[..len],
         false,
     )
     .expect("a short frame")
@@ -887,12 +890,12 @@ fn the_drivers_panic_ends_every_wait_and_changes_no_stream() {
 // ---- reclaiming a stream ----
 
 /// A STREAM frame of `stream` with `len` bytes at `offset` and the FIN.
-fn fin_frame(stream: u32, offset: u32, len: usize) -> StreamFrame<Bytes> {
+fn fin_frame(stream: u32, offset: u32, len: usize) -> StreamFrame<&'static [u8]> {
     let offset = (offset > 0).then(|| VarIntField::shortest(v(offset)));
     StreamFrame::new(
         VarIntField::shortest(id(stream)),
         offset,
-        Bytes::from(vec![7; len]),
+        &SEVENS[..len],
         true,
     )
     .expect("a short frame")

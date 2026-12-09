@@ -129,7 +129,7 @@ fn a_stream_frame_without_an_established_layer_is_only_ignored_when_closing() {
         link.id().clone(),
     );
     let mut dispatch = |closing| {
-        let mut frames = Frames::new(payload.clone(), PhantomData::<Parts>);
+        let mut frames = Frames::new(&payload[..], PhantomData::<Parts>);
         let frame = frames.next().expect("one STREAM frame").unwrap();
         assert!(frames.next().is_none());
         driver

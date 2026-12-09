@@ -595,7 +595,7 @@ where
     <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
     L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Run<Bytes>: Alternative<FrameRun<Bytes>, Iv>,
+    for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
 {
     for datagram in taken {
         let dcid_len = state.start.dcid_len;
@@ -657,7 +657,7 @@ where
     <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
     L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Run<Bytes>: Alternative<FrameRun<Bytes>, Iv>,
+    for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
 {
     let Some(scid) = first_packet_scid(datagram.payload().as_ref()) else {
         return Ok(());
@@ -752,7 +752,7 @@ where
     P: AsMut<[u8]> + Into<Bytes>,
     L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
-    <L as FrameSet>::Run<Bytes>: Alternative<FrameRun<Bytes>, Iv>,
+    for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
 {
     let level = EncryptionLevel::Initial;
     // invariant: the keys and the space's journals and obligation are
@@ -814,7 +814,7 @@ where
             wire_len: length,
         });
     }
-    let payload = bytes.slice(opened.payload);
+    let payload = &bytes[opened.payload];
     let crypto = state
         .crypto
         .as_mut()

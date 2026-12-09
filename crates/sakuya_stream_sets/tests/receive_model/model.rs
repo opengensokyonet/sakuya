@@ -62,7 +62,7 @@ fn stream_id() -> VarIntField<StreamId> {
 }
 
 /// A STREAM frame with `data` at `offset`.
-fn stream_frame(offset: u64, data: Bytes, fin: bool) -> StreamFrame<Bytes, UndecidedLength> {
+fn stream_frame(offset: u64, data: &[u8], fin: bool) -> StreamFrame<&[u8], UndecidedLength> {
     StreamFrame::new(
         stream_id(),
         Some(VarIntField::shortest(v(offset))),
@@ -1109,7 +1109,8 @@ fn step(
             let offset = at.index(total as usize + 1) as u64;
             let len = len.min(total - offset);
             let fin = offset + len == total;
-            let frame = stream_frame(offset, content(stream, offset, len), fin);
+            let data = content(stream, offset, len);
+            let frame = stream_frame(offset, &data, fin);
             let actual = receivers[stream].on_stream_frame(frame, connection);
             let expected = models[stream].on_frame(offset, len, fin, ledger);
             assert_eq!(actual, expected.map_err(Violation::on_stream_frame));
@@ -1120,7 +1121,8 @@ fn step(
             len,
             fin,
         } => {
-            let frame = stream_frame(offset, content(stream, offset, len), fin);
+            let data = content(stream, offset, len);
+            let frame = stream_frame(offset, &data, fin);
             let actual = receivers[stream].on_stream_frame(frame, connection);
             let expected = models[stream].on_frame(offset, len, fin, ledger);
             assert_eq!(actual, expected.map_err(Violation::on_stream_frame));
@@ -1344,7 +1346,8 @@ fn drain(
     if model.accounted > total {
         return;
     }
-    let frame = stream_frame(0, content(stream, 0, total), true);
+    let data = content(stream, 0, total);
+    let frame = stream_frame(0, &data, true);
     let actual = receiver.on_stream_frame(frame, connection);
     let expected = model.on_frame(0, total, true, ledger);
     assert_eq!(actual, expected.map_err(Violation::on_stream_frame));

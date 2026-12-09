@@ -77,7 +77,7 @@ fn stream_violation<T: ReceiveTerminationPolicy>(
     frame: StreamFrame<Bytes, UndecidedLength>,
 ) -> OnStreamFrameError {
     violation(receiver, connection, |receiver, connection| {
-        receiver.on_stream_frame(frame, connection)
+        receiver.on_stream_frame(frame.lent(), connection)
     })
 }
 
@@ -104,7 +104,7 @@ mod stream_frame {
     fn final_size_changed() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 100, true), &mut connection)
+            .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
             .unwrap();
         let error = stream_violation(&mut receiver, &mut connection, stream(0, 200, true));
         assert_eq!(
@@ -123,7 +123,7 @@ mod stream_frame {
     fn beyond_final_size() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 100, true), &mut connection)
+            .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
             .unwrap();
         let error = stream_violation(&mut receiver, &mut connection, stream(90, 20, false));
         assert_eq!(
@@ -142,7 +142,7 @@ mod stream_frame {
     fn final_size_below_received() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 100, false), &mut connection)
+            .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
             .unwrap();
         let error = stream_violation(&mut receiver, &mut connection, stream(0, 50, true));
         assert_eq!(
@@ -161,13 +161,13 @@ mod stream_frame {
     fn data_within_the_final_size_and_a_repeated_fin_are_fine() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(50, 50, true), &mut connection)
+            .on_stream_frame(stream(50, 50, true).lent(), &mut connection)
             .unwrap();
         receiver
-            .on_stream_frame(stream(0, 100, true), &mut connection)
+            .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
             .unwrap();
         receiver
-            .on_stream_frame(stream(10, 10, false), &mut connection)
+            .on_stream_frame(stream(10, 10, false).lent(), &mut connection)
             .unwrap();
     }
 
@@ -175,7 +175,7 @@ mod stream_frame {
     fn stream_limit_exceeded() {
         let (mut receiver, mut connection) = receiver_with(keep_all(), 1000, 1 << 20);
         receiver
-            .on_stream_frame(stream(0, 900, false), &mut connection)
+            .on_stream_frame(stream(0, 900, false).lent(), &mut connection)
             .unwrap();
         let error = stream_violation(&mut receiver, &mut connection, stream(900, 101, false));
         assert_eq!(
@@ -219,7 +219,7 @@ mod stream_frame {
     fn violating_payload_is_not_kept() {
         let (mut receiver, mut connection) = receiver_with(keep_all(), 1000, 1 << 20);
         receiver
-            .on_stream_frame(stream(0, 100, false), &mut connection)
+            .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
             .unwrap();
         stream_violation(&mut receiver, &mut connection, stream(500, 600, true));
         assert_eq!(receiver.parts().buffer.held_len(), 100);
@@ -234,7 +234,7 @@ mod reset_stream {
     fn final_size_changed() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 100, true), &mut connection)
+            .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
             .unwrap();
         let error = reset_violation(&mut receiver, &mut connection, reset(1, 200));
         assert_eq!(
@@ -253,7 +253,7 @@ mod reset_stream {
     fn final_size_below_received() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 100, false), &mut connection)
+            .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
             .unwrap();
         let error = reset_violation(&mut receiver, &mut connection, reset(1, 50));
         assert_eq!(
@@ -274,7 +274,7 @@ mod reset_stream {
     fn a_later_error_code_is_ignored() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 40, false), &mut connection)
+            .on_stream_frame(stream(0, 40, false).lent(), &mut connection)
             .unwrap();
         receiver
             .on_reset_stream(reset(1, 100), &mut connection)
@@ -300,7 +300,7 @@ mod reset_stream {
         assert_eq!(end, reset_error(1, 100, false));
         // The connection is not closing: frames are still taken.
         receiver
-            .on_stream_frame(stream(40, 60, false), &mut connection)
+            .on_stream_frame(stream(40, 60, false).lent(), &mut connection)
             .unwrap();
         assert_eq!(connection.used(), v(100));
     }
@@ -384,7 +384,7 @@ mod reset_stream {
     fn agreeing_resets_are_fine() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 100, true), &mut connection)
+            .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
             .unwrap();
         receiver
             .on_reset_stream(reset(1, 100), &mut connection)
@@ -407,7 +407,7 @@ mod awaiting_the_close {
     ) {
         let (mut receiver, mut connection) = receiver_with(keep_all(), 1000, 1 << 20);
         receiver
-            .on_stream_frame(stream(0, 100, false), &mut connection)
+            .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
             .unwrap();
         stream_violation(&mut receiver, &mut connection, stream(900, 101, false));
         (receiver, connection)
@@ -456,7 +456,7 @@ mod awaiting_the_close {
     fn a_committed_result_is_repeated() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 10, true), &mut connection)
+            .on_stream_frame(stream(0, 10, true).lent(), &mut connection)
             .unwrap();
         let (_, end) = read_all(&mut receiver);
         assert_eq!(end, Ok(ReadOutcome::End));
@@ -486,11 +486,11 @@ mod awaiting_the_close {
         let (mut receiver, mut connection) = violated();
         let before = snapshot(&receiver, &connection);
         assert_eq!(
-            receiver.on_stream_frame(stream(100, 100, true), &mut connection),
+            receiver.on_stream_frame(stream(100, 100, true).lent(), &mut connection),
             Ok(())
         );
         assert_eq!(
-            receiver.on_stream_frame(stream(0, 200, true), &mut connection),
+            receiver.on_stream_frame(stream(0, 200, true).lent(), &mut connection),
             Ok(())
         );
         assert_eq!(
@@ -524,7 +524,7 @@ mod awaiting_the_close {
         );
         // Frames stay ignored.
         assert_eq!(
-            receiver.on_stream_frame(stream(0, 10, false), &mut connection),
+            receiver.on_stream_frame(stream(0, 10, false).lent(), &mut connection),
             Ok(())
         );
     }
@@ -562,12 +562,12 @@ mod after_the_close {
     fn frames_are_ignored() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 100, false), &mut connection)
+            .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
             .unwrap();
         receiver.layer_ended(LayerEnd::ConnectionClosed(close_reason()));
         let before = snapshot(&receiver, &connection);
         assert_eq!(
-            receiver.on_stream_frame(stream(100, 100, true), &mut connection),
+            receiver.on_stream_frame(stream(100, 100, true).lent(), &mut connection),
             Ok(())
         );
         assert_eq!(

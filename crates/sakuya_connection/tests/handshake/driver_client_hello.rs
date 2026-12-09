@@ -383,11 +383,7 @@ fn closing_wakes_the_waiting_handshake_and_stops_it_reading_crypto() {
             >::into_field(view);
 
             receiver
-                .receive_frame(
-                    CryptoLevel::Initial,
-                    VarInt::ZERO,
-                    Bytes::from_static(&[2, 0, 0, 1]),
-                )
+                .receive_frame(CryptoLevel::Initial, VarInt::ZERO, &[2, 0, 0, 1])
                 .unwrap();
         })
         .unwrap()

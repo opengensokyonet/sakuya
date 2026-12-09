@@ -113,7 +113,7 @@ fn sender(connection: &Arc<AtomicConnectionSendFlowController>) -> Sender {
     )
 }
 
-fn chunk_frame(offset: u32, data: Bytes) -> StreamFrame<Bytes, impl Sized> {
+fn chunk_frame(offset: u32, data: &[u8]) -> StreamFrame<&[u8], impl Sized> {
     StreamFrame::new(
         VarIntField::shortest(StreamId::from_var_int(VarInt::from_u32(0))),
         Some(VarIntField::shortest(VarInt::from_u32(offset))),
@@ -139,7 +139,7 @@ fn partly_acknowledged_forwarded_chunks_pin_whole_receive_blocks() {
         let mut offset = 0;
         for _ in 0..CHUNKS {
             let carrier = wire.carrier().await;
-            a.on_stream_frame(chunk_frame(offset, carrier.slice(..CHUNK_LEN)), &mut a_flow)
+            a.on_stream_frame(chunk_frame(offset, &carrier[..CHUNK_LEN]), &mut a_flow)
                 .expect("within both windows");
             drop(carrier);
             // the application forwards what A delivers

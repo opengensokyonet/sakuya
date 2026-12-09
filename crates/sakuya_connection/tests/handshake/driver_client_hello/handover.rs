@@ -244,7 +244,7 @@ fn handover_leaves_the_sealed_batch_intact_on_a_draining_path() {
             code: VarIntField::shortest(VarInt::ZERO.into()),
         },
         VarIntWidth::One,
-        Bytes::new(),
+        &b""[..],
     )
     .unwrap();
     handover

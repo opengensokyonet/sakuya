@@ -87,10 +87,11 @@ use core::{
 use sakuya_connection::v1::common_choices::V1Choices;
 use sakuya_stream_sets::resets::{StreamResets, StreamResetsPart};
 use sakuya_wire_v1::frame::write::InFlightClass;
-use std::sync::Mutex;
+use std::{collections::VecDeque, sync::Mutex};
 
 use bytes::{Buf, Bytes};
 use nitori_io::SplitTo;
+use sakuya_link::record_queue::{BoxedRecordQueue, RecordQueue as _};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     send_options::{
@@ -402,7 +403,11 @@ pub trait DatagramQueues<Lc, I: HostSendStrategyTypes>: Sized {
     /// A DATAGRAM frame arrived in a packet of `level`, no larger than this
     /// side announced. It cannot be refused: what the queues cannot keep
     /// they drop (RFC 9221 §5).
-    fn on_datagram_frame(&mut self, level: EncryptionLevel, frame: DatagramFrame<Bytes>);
+    ///
+    /// The frame's data is borrowed for the call only: the queues' type
+    /// does not mention `'f`, so what they keep they copy into storage of
+    /// their own.
+    fn on_datagram_frame(&mut self, level: EncryptionLevel, frame: DatagramFrame<&[u8]>);
 
     /// The peer's transport parameters of this handshake are known, with
     /// `peer`, its `max_datagram_frame_size`, in place of the one the
@@ -637,6 +642,61 @@ pub struct DatagramQueueBounds {
     pub bytes: usize,
     /// What it does when one more comes.
     pub overflow: DatagramOverflow,
+}
+
+/// One step of taking a datagram received into a receive queue
+/// ([`receive_step`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReceiveStep {
+    /// The datagram was copied into the queue.
+    Kept,
+    /// The queue was full and the oldest datagram, of this many bytes, was
+    /// dropped to make room; the datagram is still to be taken.
+    DroppedOldest(usize),
+    /// The datagram is dropped.
+    DroppedNew,
+}
+
+/// Takes a datagram of `data`, which arrived in a packet of `level`, into
+/// `queue`, as `bounds` say: the queue judges the bytes, `bounds.datagrams`
+/// is kept here. Repeat until the step is not
+/// [`DroppedOldest`](ReceiveStep::DroppedOldest).
+pub(crate) fn receive_step(
+    queue: &mut BoxedRecordQueue<EncryptionLevel>,
+    bounds: &DatagramQueueBounds,
+    level: EncryptionLevel,
+    data: &[u8],
+) -> ReceiveStep {
+    if data.len() > bounds.bytes {
+        // larger than the whole queue: dropped, the others kept
+        return ReceiveStep::DroppedNew;
+    }
+    if queue.len() < bounds.datagrams.get() && queue.push(level, data).is_ok() {
+        return ReceiveStep::Kept;
+    }
+    match bounds.overflow {
+        DatagramOverflow::DropOldest => {
+            let Some(oldest) = queue.front_mut().map(|record| record.bytes.len()) else {
+                return ReceiveStep::DroppedNew;
+            };
+            queue.discard_front();
+            ReceiveStep::DroppedOldest(oldest)
+        }
+        DatagramOverflow::RejectNew => ReceiveStep::DroppedNew,
+    }
+}
+
+/// Takes every datagram out of `queue`, in the order they arrived, as the
+/// application reads them on the side `S`. The bytes are the queue's
+/// allocations, not copies.
+pub(crate) fn drain_received<S: DatagramSide>(
+    queue: &mut BoxedRecordQueue<EncryptionLevel>,
+) -> VecDeque<S::Received> {
+    let mut received = VecDeque::with_capacity(queue.len());
+    while let Some(record) = queue.pop_front() {
+        received.push_back(S::received(record.meta, record.bytes));
+    }
+    received
 }
 
 /// 64 datagrams, 64 KiB of payload, and the new one refused.
@@ -1286,7 +1346,7 @@ fn deliver_received_datagram<Lc, I, Q>(
     queues: Option<&mut Q>,
     closing: bool,
     level: EncryptionLevel,
-    frame: DatagramFrame<Bytes>,
+    frame: DatagramFrame<&[u8]>,
 ) -> Result<(), ConnectionError>
 where
     I: HostSendStrategyTypes,

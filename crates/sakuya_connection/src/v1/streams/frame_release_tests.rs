@@ -12,7 +12,6 @@
 
 use std::sync::{Arc, Mutex};
 
-use bytes::Bytes;
 use core::task::{Context, Poll, Waker};
 use nitori_hetero::sum::Sum1;
 use sakuya_stream_sets::resets::{Rfc9000StreamResets, StreamResets};
@@ -70,12 +69,15 @@ fn stream() -> StreamId {
     StreamId::from(v(3))
 }
 
-fn stream_frame(offset: u32, len: usize) -> StreamFrame<Bytes> {
+/// The data of the test frames: `len` bytes of 7.
+static SEVENS: [u8; 16384] = [7; 16384];
+
+fn stream_frame(offset: u32, len: usize) -> StreamFrame<&'static [u8]> {
     let offset = (offset > 0).then(|| VarIntField::shortest(v(offset)));
     StreamFrame::new(
         VarIntField::shortest(stream()),
         offset,
-        Bytes::from(vec![7; len]),
+        &SEVENS[..len],
         false,
     )
     .expect("a short frame")

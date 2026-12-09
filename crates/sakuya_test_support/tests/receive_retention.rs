@@ -18,7 +18,6 @@
 
 mod retention;
 
-use bytes::Bytes;
 use retention::{
     BLOCK, CARRIER_LEN, CONNECTION_WINDOW, CloseCause, LiveBytes, STREAM_WINDOW, Wire, live, run,
 };
@@ -64,7 +63,7 @@ fn receiver() -> Receiver {
 }
 
 /// STREAM data of stream 0 at \`offset\`.
-fn piece(offset: u32, data: Bytes) -> StreamFrame<Bytes, impl Sized> {
+fn piece(offset: u32, data: &[u8]) -> StreamFrame<&[u8], impl Sized> {
     StreamFrame::new(
         VarIntField::shortest(StreamId::from_var_int(VarInt::from_u32(0))),
         Some(VarIntField::shortest(VarInt::from_u32(offset))),
@@ -87,7 +86,7 @@ fn out_of_order_pieces_pin_whole_receive_blocks() {
             let carrier = wire.carrier().await;
             // above the gap at offset 0, one byte apart
             stream
-                .on_stream_frame(piece(1 + index, carrier.slice(..1)), &mut connection)
+                .on_stream_frame(piece(1 + index, &carrier[..1]), &mut connection)
                 .expect("within both windows");
             drop(carrier);
             wire.fill().await;

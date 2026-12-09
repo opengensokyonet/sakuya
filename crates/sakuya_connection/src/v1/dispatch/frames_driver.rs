@@ -1,6 +1,5 @@
 //! Version 1's contribution to frame receiving.
 
-use bytes::Bytes;
 use nitori_hetero::sum::Alternative;
 use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 use sakuya_wire_v1::frame::{
@@ -60,12 +59,12 @@ where
     fn ack(&mut self, frame: &AckFrame, packet: &Facts<T, P>) -> Result<(), AckError>;
     fn crypto(
         &mut self,
-        frame: CryptoFrame<Bytes>,
+        frame: CryptoFrame<&[u8]>,
         packet: &Facts<T, P>,
     ) -> Result<(), V1ConnectionErrorOf<P>>;
     fn handshake_done(&mut self, at: InstantOf<T>);
-    fn peer_close(&mut self, frame: ConnectionCloseFrame<Bytes>);
-    fn new_token(&mut self, frame: NewTokenFrame<Bytes>);
+    fn peer_close(&mut self, frame: ConnectionCloseFrame<&[u8]>);
+    fn new_token(&mut self, frame: NewTokenFrame<&[u8]>);
     fn new_id(&mut self, issued: NewConnectionId) -> Result<(), NewConnectionIdViolationError>;
     fn retire_id(
         &mut self,
@@ -83,7 +82,7 @@ where
 
 fn dispatch_frame<T, P>(
     needs: &mut impl V1FramePhases<T, P>,
-    frame: FrameRun<Bytes>,
+    frame: FrameRun<&[u8]>,
     packet: &Facts<T, P>,
     closing: bool,
 ) -> Result<(), ConnectionErrorOf<P>>

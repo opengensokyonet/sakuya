@@ -9,15 +9,15 @@ fn data_reaches_size_known_data_recvd_and_data_read() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     assert_eq!(receiver.receive_state(), State::Recv);
     receiver
-        .on_stream_frame(stream(0, 50, false), &mut connection)
+        .on_stream_frame(stream(0, 50, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.receive_state(), State::Recv);
     receiver
-        .on_stream_frame(stream(80, 20, true), &mut connection)
+        .on_stream_frame(stream(80, 20, true).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.receive_state(), State::SizeKnown);
     receiver
-        .on_stream_frame(stream(50, 30, false), &mut connection)
+        .on_stream_frame(stream(50, 30, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.receive_state(), State::DataRecvd);
     let (read, outcome) = read_all(&mut receiver);
@@ -33,7 +33,7 @@ fn data_reaches_size_known_data_recvd_and_data_read() {
 fn a_reset_reaches_reset_recvd_and_reset_read() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 50, false), &mut connection)
+        .on_stream_frame(stream(0, 50, false).lent(), &mut connection)
         .unwrap();
     receiver
         .on_reset_stream(reset(3, 200), &mut connection)
@@ -53,7 +53,7 @@ fn a_reset_reaches_reset_recvd_and_reset_read() {
 fn a_reset_in_size_known_reaches_reset_recvd() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(50, 50, true), &mut connection)
+        .on_stream_frame(stream(50, 50, true).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.receive_state(), State::SizeKnown);
     receiver
@@ -68,7 +68,7 @@ fn a_reset_in_size_known_reaches_reset_recvd() {
 fn a_reset_after_all_data_follows_the_reset_presentation() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 100, true), &mut connection)
+        .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.receive_state(), State::DataRecvd);
     receiver
@@ -80,7 +80,7 @@ fn a_reset_after_all_data_follows_the_reset_presentation() {
         TerminationDecision::keep().with_reset_presentation(ResetPresentation::Suppress)
     }));
     receiver
-        .on_stream_frame(stream(0, 100, true), &mut connection)
+        .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
         .unwrap();
     receiver
         .on_reset_stream(reset(3, 100), &mut connection)
@@ -98,18 +98,18 @@ fn a_reset_after_all_data_follows_the_reset_presentation() {
 fn local_decisions_are_no_state() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 50, false), &mut connection)
+        .on_stream_frame(stream(0, 50, false).lent(), &mut connection)
         .unwrap();
     receiver.reader_dropped();
     assert_eq!(receiver.receive_state(), State::Recv);
     receiver
-        .on_stream_frame(stream(50, 50, true), &mut connection)
+        .on_stream_frame(stream(50, 50, true).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.receive_state(), State::DataRecvd);
 
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 50, true), &mut connection)
+        .on_stream_frame(stream(0, 50, true).lent(), &mut connection)
         .unwrap();
     receiver.layer_ended(LayerEnd::ConnectionClosed(close_reason()));
     assert_eq!(receiver.receive_state(), State::DataRecvd);

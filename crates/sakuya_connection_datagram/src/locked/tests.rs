@@ -163,8 +163,8 @@ fn sending(peer: u32, send: DatagramQueueBounds) -> (Queues, Core, Handle, Write
     (queues, core, handle, writer)
 }
 
-pub(crate) fn frame(data: &'static [u8]) -> DatagramFrame<Bytes> {
-    DatagramFrame::<_, NoLength>::without_length(Bytes::from_static(data)).into()
+pub(crate) fn frame(data: &[u8]) -> DatagramFrame<&[u8]> {
+    DatagramFrame::<_, NoLength>::without_length(data).into()
 }
 
 fn poll_now<F: core::future::Future>(future: F) -> Poll<F::Output> {
@@ -656,7 +656,8 @@ fn the_drivers_panic_ends_the_waits_and_withdraws_nothing() {
     // a datagram received now is not read
     lock(&queues.shared.state)
         .received
-        .push_back(Bytes::from_static(b"late"));
+        .push(EncryptionLevel::OneRtt, b"late")
+        .expect("the queue has room");
     assert!(matches!(
         receive.as_mut().poll(&mut Context::from_waker(&receive_waker)),
         Poll::Ready(Err(error)) if *error.end() == idle()

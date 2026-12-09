@@ -65,15 +65,15 @@ use std::collections::{BTreeMap, btree_map::Entry};
 /// # Examples
 ///
 /// ```
-/// use bytes::{Buf, Bytes};
+/// use bytes::Buf;
 /// use sakuya_receive_buffer_paged::PagedReceiveBuffer;
 /// use sakuya_stream_v1::receive_buffer::{StreamDataInput, StreamReceiveBuffer};
 /// use sakuya_var_int::VarInt;
 ///
-/// fn frame(offset: u32, data: &'static [u8]) -> StreamDataInput {
+/// fn frame(offset: u32, data: &[u8]) -> StreamDataInput<'_> {
 ///     let end = offset + u32::try_from(data.len()).unwrap();
 ///     let (offset, end) = (VarInt::from_u32(offset), VarInt::from_u32(end));
-///     StreamDataInput::new(offset, end, false, Bytes::from_static(data)).unwrap()
+///     StreamDataInput::new(offset, end, false, data).unwrap()
 /// }
 ///
 /// let mut buffer = PagedReceiveBuffer::<4096>::new();
@@ -283,7 +283,7 @@ impl<const S: usize> Pages<S> {
 impl<const PAGE_SIZE: usize> StreamReceiveBuffer for PagedReceiveBuffer<PAGE_SIZE> {
     type Chunk = PageChunk;
 
-    fn receive_data(&mut self, input: StreamDataInput) {
+    fn receive_data(&mut self, input: StreamDataInput<'_>) {
         let payload_end = input.payload_end();
         let (offset, end, fin, payload) = input.into_parts();
         self.accounted_end = self.accounted_end.max(end);

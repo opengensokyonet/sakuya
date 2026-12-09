@@ -1,7 +1,5 @@
 //! Offer each frame of an opened packet to the part that read it.
 
-use bytes::Bytes;
-
 use nitori_hetero::sum::Alternative;
 use sakuya_link::Link;
 use sakuya_stream_sets::resets::StreamResetsOf;
@@ -26,7 +24,7 @@ pub fn dispatch_frames<T, P, Ie, Ik>(
     path: &PathKey<P>,
     closing_link: bool,
     mut dispatch: impl FnMut(
-        <P as FrameSet>::Run<Bytes>,
+        <P as FrameSet>::Run<&[u8]>,
         &Facts<T, P>,
     ) -> Result<(), ConnectionErrorOf<P>>,
 ) -> Result<Option<PacketFacts>, ConnectionErrorOf<P>>
@@ -44,7 +42,7 @@ where
         packet.arrival().at(),
         P::link_path_identifier(path, packet.arrival().link().id()),
     );
-    let payload = packet.bytes.slice(packet.opened.payload.clone());
+    let payload = &packet.bytes[packet.opened.payload.clone()];
     if closing_link {
         read_close_frame::<P, Ik, _>(payload, level, role, |run| dispatch(run, &facts))?;
         return Ok(None);

@@ -317,7 +317,7 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
             let frame = CryptoFrame::new(
                 VarIntField::shortest(captured.offset),
                 VarIntWidth::shortest(VarInt::try_from(captured.bytes.len()).unwrap()),
-                captured.bytes.clone(),
+                &captured.bytes[..],
             )
             .unwrap();
             server

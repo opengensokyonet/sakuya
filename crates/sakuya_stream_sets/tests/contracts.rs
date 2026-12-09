@@ -332,11 +332,12 @@ fn reception_completes_after_the_reader_is_gone() {
         },
         v(1000),
     );
+    let ones = [1u8; 50];
     let frame = |offset: u32, len: usize, fin| {
         StreamFrame::new(
             VarIntField::shortest(StreamId::from_var_int(v(0))),
             Some(VarIntField::shortest(v(offset))),
-            Bytes::from(vec![1; len]),
+            &ones[..len],
             fin,
         )
         .unwrap()

@@ -21,7 +21,7 @@ fn stopped_with(
         }
     }));
     receiver
-        .on_stream_frame(stream(0, 500, false), &mut connection)
+        .on_stream_frame(stream(0, 500, false).lent(), &mut connection)
         .unwrap();
     receiver.stop(c(1)).unwrap();
     receiver.on_stop_sent().unwrap();
@@ -121,7 +121,7 @@ fn reading_ends_at_the_acceptance_limit() {
         |_, _| TerminationDecision::keep(),
     );
     receiver
-        .on_stream_frame(stream(500, 100, false), &mut connection)
+        .on_stream_frame(stream(500, 100, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.parts().buffer.held_len(), 500);
     let (read, end) = read_all(&mut receiver);
@@ -171,7 +171,7 @@ fn tightening_the_delivery_limit_releases_held_data() {
     assert_eq!(receiver.parts().buffer.held_len(), 200);
     // The acceptance limit still follows, but nothing beyond 200 is kept.
     receiver
-        .on_stream_frame(stream(500, 100, false), &mut connection)
+        .on_stream_frame(stream(500, 100, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.parts().buffer.held_len(), 200);
     assert_eq!(connection.used(), v(600));
@@ -197,18 +197,18 @@ fn filling_a_gap_delivers_kept_data_up_to_the_delivery_limit() {
         _ => TerminationDecision::keep(),
     }));
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     receiver
-        .on_stream_frame(stream(200, 100, false), &mut connection)
+        .on_stream_frame(stream(200, 100, false).lent(), &mut connection)
         .unwrap();
     receiver.stop(c(1)).unwrap();
     receiver.on_stop_sent().unwrap();
     receiver
-        .on_stream_frame(stream(300, 100, false), &mut connection)
+        .on_stream_frame(stream(300, 100, false).lent(), &mut connection)
         .unwrap();
     receiver
-        .on_stream_frame(stream(100, 100, false), &mut connection)
+        .on_stream_frame(stream(100, 100, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.parts().buffer.held_len(), 300);
     let (read, end) = read_all(&mut receiver);
@@ -228,7 +228,7 @@ fn limit_below_the_read_position() {
         _ => TerminationDecision::keep(),
     }));
     receiver
-        .on_stream_frame(stream(0, 500, false), &mut connection)
+        .on_stream_frame(stream(0, 500, false).lent(), &mut connection)
         .unwrap();
     receiver.read_into(&mut (&mut out).limit(300)).unwrap();
     receiver.stop(c(1)).unwrap();
@@ -298,7 +298,7 @@ fn repeated_reads_share_one_reason_that_needs_no_clone() {
 fn reader_drop_destroys_whatever_the_policy_says() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     receiver.reader_dropped();
     receiver.reader_dropped();
@@ -320,7 +320,7 @@ fn reader_drop_destroys_whatever_the_policy_says() {
 fn read_after_reader_drop_fails() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 100, true), &mut connection)
+        .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
         .unwrap();
     receiver.reader_dropped();
     assert_eq!(
@@ -351,13 +351,13 @@ fn fixing_at_the_final_size_after_a_reset() {
         _ => TerminationDecision::keep(),
     }));
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     receiver
         .on_reset_stream(reset(4, 300), &mut connection)
         .unwrap();
     receiver
-        .on_stream_frame(stream(100, 200, false), &mut connection)
+        .on_stream_frame(stream(100, 200, false).lent(), &mut connection)
         .unwrap();
     let (read, end) = read_all(&mut receiver);
     assert_eq!(read, data(0, 300));
@@ -407,7 +407,7 @@ mod violations {
             _ => TerminationDecision::keep(),
         }));
         receiver
-            .on_stream_frame(stream(0, 100, true), &mut connection)
+            .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
             .unwrap();
     }
 
@@ -485,7 +485,7 @@ mod violations {
             _ => TerminationDecision::keep(),
         }));
         receiver
-            .on_stream_frame(stream(0, 100, true), &mut connection)
+            .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
             .unwrap();
     }
 
@@ -497,7 +497,7 @@ mod violations {
             _ => TerminationDecision::keep(),
         }));
         receiver
-            .on_stream_frame(stream(0, 100, true), &mut connection)
+            .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
             .unwrap();
     }
 

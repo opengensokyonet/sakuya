@@ -634,7 +634,7 @@ where
         &mut self,
         publish: &mut H,
         level: EncryptionLevel,
-        frame: StreamFrame<Bytes>,
+        frame: StreamFrame<&[u8]>,
     ) -> Result<(), StreamSetFrameErrorOf<Rs>>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
@@ -1338,7 +1338,7 @@ where
         &mut self,
         publish: &mut StrategyPublisherOf<I>,
         level: EncryptionLevel,
-        frame: StreamFrame<Bytes>,
+        frame: StreamFrame<&[u8]>,
     ) -> Result<(), StreamSetFrameErrorOf<Rs>>
     where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,

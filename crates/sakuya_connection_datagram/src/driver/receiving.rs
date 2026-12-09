@@ -2,7 +2,6 @@
 
 use core::marker::PhantomData;
 
-use bytes::Bytes;
 use nitori_driver::nitori_hetero::{List, list_pat};
 use nitori_driver::{
     capability::{Contribute, DispatchRun},
@@ -57,10 +56,10 @@ where
     ];
 }
 
-impl<T, P, I>
+impl<'f, T, P, I>
     DispatchRun<
         FrameReceivers,
-        DatagramFrame<Bytes>,
+        DatagramFrame<&'f [u8]>,
         (
             &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
             bool,
@@ -78,7 +77,7 @@ where
 {
     fn dispatch_run<J: Pos>(
         list_pat![announced, mut queues]: View<'_, Self::Needs, J>,
-        frame: DatagramFrame<Bytes>,
+        frame: DatagramFrame<&'f [u8]>,
         (packet, closing): (
             &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
             bool,

@@ -68,7 +68,6 @@
 //! provisional.
 //!
 //! [`StreamReceiveBuffer`]: sakuya_stream_v1::receive_buffer::StreamReceiveBuffer
-use bytes::Bytes;
 use received_ranges::ReceivedRanges;
 use sakuya_stream_v1::connection::{LayerEnd, LayerEndedError};
 use sakuya_stream_v1::connection_receive_flow::{
@@ -492,10 +491,12 @@ where
     /// fields and the Length field play no part.
     ///
     /// The part of the data below both local limits goes to the receive
-    /// buffer; the frame's offset, end and FIN are processed in full. Every
-    /// check runs before anything changes, so a frame that violates the
-    /// protocol leaves no trace in the buffer, the policies or the
-    /// connection's flow control.
+    /// buffer; the frame's offset, end and FIN are processed in full. The
+    /// data is borrowed for the call only: the receiver's type does not
+    /// mention `'f`, so the buffer copies what it keeps. Every check runs
+    /// before anything changes, so a frame that violates the protocol leaves
+    /// no trace in the buffer, the policies or the connection's flow
+    /// control.
     ///
     /// Once a frame has returned a violation, or the connection has closed,
     /// the connection is closing and the frame cannot change its outcome: this
@@ -510,7 +511,7 @@ where
     /// [`layer_ended`](Self::layer_ended).
     pub fn on_stream_frame<L>(
         &mut self,
-        frame: StreamFrame<Bytes, L>,
+        frame: StreamFrame<&[u8], L>,
         connection: &mut ConnectionReceiveFlowController,
     ) -> Result<(), OnStreamFrameError> {
         if !self.takes_frames() {
@@ -632,7 +633,7 @@ where
 
     fn accept_stream_frame<L>(
         &mut self,
-        frame: StreamFrame<Bytes, L>,
+        frame: StreamFrame<&[u8], L>,
         connection: &mut ConnectionReceiveFlowController,
     ) -> Result<(), OnStreamFrameError> {
         let offset = frame.data_offset();
@@ -737,13 +738,12 @@ where
     }
 
     /// The part of `data`, which starts at `offset`, below both local limits.
-    fn accepted_payload(&self, offset: VarInt, mut data: Bytes) -> Bytes {
+    fn accepted_payload<'f>(&self, offset: VarInt, data: &'f [u8]) -> &'f [u8] {
         if self.is_destroyed() {
-            return Bytes::new();
+            return &[];
         }
         let limit = self.acceptance.limit().min(self.delivery.limit());
-        data.truncate(span(offset, limit));
-        data
+        &data[..data.len().min(span(offset, limit))]
     }
 
     /// Records the end of the layer and destroys the buffer.

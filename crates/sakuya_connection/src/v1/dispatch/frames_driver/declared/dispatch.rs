@@ -1,6 +1,5 @@
 //! Dispatch the v1 alternatives from their own short loans.
 
-use bytes::Bytes;
 use core::marker::PhantomData;
 use nitori_driver::{
     capability::{Capability, Contribute, DispatchRun},
@@ -160,10 +159,10 @@ receive_frame_branches! {
     send_intents_notice => [At<HandshakeConfirmation, Fire<SendIntentsChanged>>];
 }
 
-impl<T, P, Ack>
+impl<'f, T, P, Ack>
     DispatchRun<
         FrameReceivers,
-        FrameRun<Bytes>,
+        FrameRun<&'f [u8]>,
         (&Facts<T, P>, bool),
         Result<(), ConnectionErrorOf<P>>,
     > for ReceiveFrames<T, P, <T::Side as Side>::Own, Ack>
@@ -194,7 +193,7 @@ where
 {
     fn dispatch_run<I: Pos>(
         steps: View<'_, Self::Needs, I>,
-        frame: FrameRun<Bytes>,
+        frame: FrameRun<&'f [u8]>,
         (facts, closing): (&Facts<T, P>, bool),
     ) -> Result<(), ConnectionErrorOf<P>> {
         dispatch_frame::<T, P>(
@@ -232,7 +231,7 @@ where
 
     fn crypto(
         &mut self,
-        frame: CryptoFrame<Bytes>,
+        frame: CryptoFrame<&[u8]>,
         facts: &Facts<T, P>,
     ) -> Result<(), V1ConnectionErrorOf<P>> {
         self.crypto_receiver(|mut crypto| receive_crypto::<T, P>(&mut crypto, frame, facts))
@@ -255,11 +254,11 @@ where
         );
     }
 
-    fn peer_close(&mut self, frame: ConnectionCloseFrame<Bytes>) {
+    fn peer_close(&mut self, frame: ConnectionCloseFrame<&[u8]>) {
         self.closing(|mut closing| receive_peer_close::<T, P>(&mut closing, frame));
     }
 
-    fn new_token(&mut self, frame: NewTokenFrame<Bytes>) {
+    fn new_token(&mut self, frame: NewTokenFrame<&[u8]>) {
         self.side_state(|own| receive_new_token::<T>(own, frame));
     }
 

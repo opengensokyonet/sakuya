@@ -163,7 +163,7 @@ fn receive_crypto_bytes<B: CryptoReceiveBuffer, R>(
     receiver: &mut CryptoReceiver<B>,
     role: Role,
     level: EncryptionLevel,
-    frame: CryptoFrame<Bytes>,
+    frame: CryptoFrame<&[u8]>,
 ) -> Result<bool, ConnectionError<R>> {
     let level = crypto_level(level)?;
     let offset = frame.offset().into_inner();
@@ -179,17 +179,17 @@ fn receive_crypto_bytes<B: CryptoReceiveBuffer, R>(
 
 /// The peer's close as the frame carries it; a Frame Type field of 0 is no
 /// frame type.
-pub(super) fn immediate_close(frame: ConnectionCloseFrame<Bytes>) -> ImmediateClose {
+pub(super) fn immediate_close(frame: ConnectionCloseFrame<&[u8]>) -> ImmediateClose {
     match frame.error_code() {
         CloseErrorCode::Transport { code, frame_type } => TransportImmediateClose {
             code: code.into_inner(),
             frame_type: Some(frame_type.into_inner()).filter(|value| value.get() != 0),
-            reason_phrase: frame.into_reason_phrase(),
+            reason_phrase: Bytes::copy_from_slice(frame.into_reason_phrase()),
         }
         .into(),
         CloseErrorCode::Application { code } => ApplicationImmediateClose {
             code: code.into_inner(),
-            reason_phrase: frame.into_reason_phrase(),
+            reason_phrase: Bytes::copy_from_slice(frame.into_reason_phrase()),
         }
         .into(),
     }

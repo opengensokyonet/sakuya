@@ -25,7 +25,7 @@ use sakuya_wire_v1::transport_error::TransportErrorCode;
 use std::rc::Rc;
 
 use sakuya_stream_v1::receive::test_support::{
-    c, close_reason, data, destroy, fix_both, reset, restrict, stream, v,
+    LendFrame as _, c, close_reason, data, destroy, fix_both, reset, restrict, stream, v,
 };
 
 mod accounting;
@@ -226,14 +226,14 @@ mod following {
     fn reader_drop_requests_stop_with_the_abandon_code() {
         let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
         receiver
-            .on_stream_frame(stream(0, 100, false), &mut connection)
+            .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
             .unwrap();
         receiver.reader_dropped();
         assert!(receiver.parts().buffer.is_destroyed());
         assert_eq!(receiver.pending_stop(), Some(c(9)));
         // The protocol duties go on: input is still checked and accounted.
         receiver
-            .on_stream_frame(stream(100, 100, false), &mut connection)
+            .on_stream_frame(stream(100, 100, false).lent(), &mut connection)
             .unwrap();
         assert_eq!(connection.used(), v(200));
         assert_eq!(receiver.parts().buffer.held_len(), 0);
@@ -243,7 +243,7 @@ mod following {
     fn reader_drop_keeps_an_installed_stop() {
         let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
         receiver
-            .on_stream_frame(stream(0, 100, false), &mut connection)
+            .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
             .unwrap();
         receiver.stop(c(3)).unwrap();
         receiver.reader_dropped();
@@ -254,7 +254,7 @@ mod following {
     fn a_lost_stop_waits_again_while_it_is_needed() {
         let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
         receiver
-            .on_stream_frame(stream(0, 100, false), &mut connection)
+            .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
             .unwrap();
         receiver.stop(c(3)).unwrap();
         receiver.on_stop_sent().unwrap();
@@ -264,7 +264,7 @@ mod following {
         receiver.on_stop_sent().unwrap();
         // once the data is complete, a lost STOP_SENDING is not sent again
         receiver
-            .on_stream_frame(stream(100, 100, true), &mut connection)
+            .on_stream_frame(stream(100, 100, true).lent(), &mut connection)
             .unwrap();
         receiver.on_stop_lost();
         assert_eq!(receiver.pending_stop(), None);
@@ -274,7 +274,7 @@ mod following {
     fn reader_drop_after_complete_reception_only_cleans_up() {
         let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
         receiver
-            .on_stream_frame(stream(0, 100, true), &mut connection)
+            .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
             .unwrap();
         receiver.reader_dropped();
         assert_eq!(receiver.pending_stop(), None);
@@ -285,13 +285,13 @@ mod following {
     fn plain_reset_uses_late_data_and_reports_completeness() {
         let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
         receiver
-            .on_stream_frame(stream(0, 100, false), &mut connection)
+            .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
             .unwrap();
         receiver
             .on_reset_stream(reset(4, 300), &mut connection)
             .unwrap();
         receiver
-            .on_stream_frame(stream(100, 200, false), &mut connection)
+            .on_stream_frame(stream(100, 200, false).lent(), &mut connection)
             .unwrap();
         let (read, end) = read_all(&mut receiver);
         assert_eq!(read, data(0, 300));
@@ -302,10 +302,10 @@ mod following {
     fn plain_reset_stops_at_a_gap() {
         let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
         receiver
-            .on_stream_frame(stream(0, 100, false), &mut connection)
+            .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
             .unwrap();
         receiver
-            .on_stream_frame(stream(200, 100, false), &mut connection)
+            .on_stream_frame(stream(200, 100, false).lent(), &mut connection)
             .unwrap();
         receiver
             .on_reset_stream(reset(4, 300), &mut connection)

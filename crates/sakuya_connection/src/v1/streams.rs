@@ -47,7 +47,7 @@ use core::{
 use sakuya_stream_v1::receive::violation::ResetStreamViolation;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
-use bytes::{Buf, BufMut, Bytes};
+use bytes::{Buf, BufMut};
 use sakuya_stream_v1::{
     connection::{AbortCause, CloseReason, LayerEnd, LayerEndedError},
     receive::{
@@ -211,6 +211,9 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
 
     /// Takes a STREAM frame, which arrived in a packet protected at `level`.
     ///
+    /// The frame's data is borrowed for the call only; the stream set copies
+    /// whatever it keeps.
+    ///
     /// # Errors
     ///
     /// [`StreamSetFrameErrorOf`] if the frame breaks a rule of streams or flow
@@ -219,7 +222,7 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
         &mut self,
         publish: &mut StrategyPublisherOf<I>,
         level: EncryptionLevel,
-        frame: StreamFrame<Bytes>,
+        frame: StreamFrame<&[u8]>,
     ) -> Result<(), StreamSetFrameErrorOf<X>>
     where
         StrategyPublisherOf<I>:

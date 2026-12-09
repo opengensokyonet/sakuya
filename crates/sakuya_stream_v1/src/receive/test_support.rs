@@ -46,6 +46,25 @@ pub fn stream_frame(offset: VarInt, data: Bytes, fin: bool) -> StreamFrame<Bytes
         .expect("test data ends within 2^62 - 1")
 }
 
+/// A frame that owns its data, lent to a receiver as a frame of borrowed
+/// data.
+pub trait LendFrame {
+    /// The same frame, whose data is borrowed from this one.
+    fn lent(&self) -> StreamFrame<&[u8], UndecidedLength>;
+}
+
+impl LendFrame for StreamFrame<Bytes, UndecidedLength> {
+    fn lent(&self) -> StreamFrame<&[u8], UndecidedLength> {
+        StreamFrame::new(
+            self.stream_id(),
+            self.offset(),
+            &self.data()[..],
+            self.fin(),
+        )
+        .expect("the data of a frame ends within 2^62 - 1")
+    }
+}
+
 /// A STREAM frame with `len` bytes of [`data`] at `offset`.
 pub fn stream(offset: u32, len: u32, fin: bool) -> StreamFrame<Bytes, UndecidedLength> {
     stream_frame(v(offset), data(offset, len), fin)

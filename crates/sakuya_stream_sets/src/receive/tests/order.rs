@@ -7,13 +7,13 @@ use super::*;
 fn reset_then_stream_before_the_error_is_read() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     receiver
         .on_reset_stream(reset(4, 200), &mut connection)
         .unwrap();
     receiver
-        .on_stream_frame(stream(100, 100, false), &mut connection)
+        .on_stream_frame(stream(100, 100, false).lent(), &mut connection)
         .unwrap();
     let (read, end) = read_all(&mut receiver);
     assert_eq!(read, data(0, 200));
@@ -26,7 +26,7 @@ fn reset_then_stream_before_the_error_is_read() {
 fn reset_then_stream_after_the_error_is_read() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     receiver
         .on_reset_stream(reset(4, 300), &mut connection)
@@ -36,7 +36,7 @@ fn reset_then_stream_after_the_error_is_read() {
     assert_eq!(end, reset_error(4, 300, false));
     assert!(receiver.parts().buffer.is_destroyed());
     receiver
-        .on_stream_frame(stream(100, 200, false), &mut connection)
+        .on_stream_frame(stream(100, 200, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.parts().buffer.held_len(), 0);
     assert_eq!(
@@ -46,7 +46,7 @@ fn reset_then_stream_after_the_error_is_read() {
     // Late data is still checked against the final size.
     assert!(
         receiver
-            .on_stream_frame(stream(300, 1, false), &mut connection)
+            .on_stream_frame(stream(300, 1, false).lent(), &mut connection)
             .is_err()
     );
 }
@@ -63,7 +63,7 @@ fn stop_sent_then_plain_reset() {
         _ => TerminationDecision::keep(),
     }));
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     receiver.stop(c(7)).unwrap();
     receiver.on_stop_sent().unwrap();
@@ -92,7 +92,7 @@ fn late_stop_feedback_after_a_reset() {
         _ => TerminationDecision::keep(),
     }));
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     receiver.stop(c(5)).unwrap();
     receiver

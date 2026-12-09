@@ -118,8 +118,8 @@ fn step<const S: usize>(buffer: &mut PagedReceiveBuffer<S>, model: &mut Model, o
             fin,
         } => {
             let end = offset + len;
-            let input =
-                StreamDataInput::new(v(offset), v(end), fin, content(offset, kept)).unwrap();
+            let payload = content(offset, kept);
+            let input = StreamDataInput::new(v(offset), v(end), fin, &payload).unwrap();
             buffer.receive_data(input);
             model.accounted = model.accounted.max(end);
             if fin && model.final_size.is_none() {
@@ -215,8 +215,8 @@ fn reassembles<const S: usize>(
     let mut buffer = PagedReceiveBuffer::<S>::new();
     let repeats = order.iter().map(|index| pieces[index.index(pieces.len())]);
     for (start, end) in repeats.chain(pieces.iter().rev().copied()) {
-        let input = StreamDataInput::new(v(start), v(end), end == len, content(start, end - start))
-            .unwrap();
+        let payload = content(start, end - start);
+        let input = StreamDataInput::new(v(start), v(end), end == len, &payload).unwrap();
         buffer.receive_data(input);
     }
     prop_assert_eq!(buffer.final_size(), Some(v(len)));

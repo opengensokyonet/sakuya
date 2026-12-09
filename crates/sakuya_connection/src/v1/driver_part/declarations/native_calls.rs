@@ -250,7 +250,7 @@ macro_rules! __v1_native_calls {
         {
             fn dispatch_frame<I: $crate::composition::__private::nitori_driver::need::Pos>(
                 loan: &mut Self::Object<'_, I>,
-                frame: <$protocol as ::sakuya_wire_v1::frame::set::FrameSet>::Run<::bytes::Bytes>,
+                frame: <$protocol as ::sakuya_wire_v1::frame::set::FrameSet>::Run<&[u8]>,
                 facts: (
                     &$crate::dispatch::DispatchFacts<
                         $crate::clock::InstantOf<$choices>,

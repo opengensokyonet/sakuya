@@ -111,7 +111,7 @@ impl CryptoCapture {
         let frames = self.0.take();
         let count = frames.len();
         for frame in frames {
-            peer.receive_frame(frame.level, frame.offset, frame.bytes)
+            peer.receive_frame(frame.level, frame.offset, &frame.bytes)
                 .expect("the peer can receive this CRYPTO frame");
         }
         count

@@ -38,7 +38,7 @@ use sakuya_wire_v1::frame::reset_stream::ResetStreamFrame;
 use sakuya_wire_v1::transport_error::TransportErrorCode;
 
 use sakuya_stream_v1::receive::test_support::{
-    c, close_reason, data, destroy, fix_both, reset, restrict, stream, stream_id, v,
+    LendFrame as _, c, close_reason, data, destroy, fix_both, reset, restrict, stream, stream_id, v,
 };
 
 /// The events a policy of these receivers observes.
@@ -116,7 +116,7 @@ impl<T> Parts<T> {
 impl<T> StreamReceiveBuffer for Parts<T> {
     type Chunk = Bytes;
 
-    fn receive_data(&mut self, input: StreamDataInput) {
+    fn receive_data(&mut self, input: StreamDataInput<'_>) {
         self.buffer.receive_data(input);
     }
 
@@ -276,7 +276,7 @@ fn stopped_with(
         }
     }));
     receiver
-        .on_stream_frame(stream(0, 500, false), &mut connection)
+        .on_stream_frame(stream(0, 500, false).lent(), &mut connection)
         .unwrap();
     receiver.stop(c(1)).unwrap();
     receiver.on_stop_sent().unwrap();
@@ -388,13 +388,13 @@ mod following {
             .on_reset_stream_at(reset_at(4, 1000, 500), &mut connection)
             .unwrap();
         receiver
-            .on_stream_frame(stream(0, 200, false), &mut connection)
+            .on_stream_frame(stream(0, 200, false).lent(), &mut connection)
             .unwrap();
         let (read, outcome) = read_all(&mut receiver);
         assert_eq!(read, data(0, 200));
         assert_eq!(outcome, Ok(ReadOutcome::Wait));
         receiver
-            .on_stream_frame(stream(200, 400, false), &mut connection)
+            .on_stream_frame(stream(200, 400, false).lent(), &mut connection)
             .unwrap();
         let (read, end) = read_all(&mut receiver);
         assert_eq!(read, data(200, 400));
@@ -415,7 +415,7 @@ mod order {
             .on_reset_stream_at(reset_at(4, 1000, 800), &mut connection)
             .unwrap();
         receiver
-            .on_stream_frame(stream(0, 500, false), &mut connection)
+            .on_stream_frame(stream(0, 500, false).lent(), &mut connection)
             .unwrap();
         let (read, outcome) = read_all(&mut receiver);
         assert_eq!(read.len(), 500);
@@ -452,7 +452,7 @@ mod order {
     fn plain_reset_after_reset_at_keeps_readable_data() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 300, false), &mut connection)
+            .on_stream_frame(stream(0, 300, false).lent(), &mut connection)
             .unwrap();
         receiver
             .on_reset_stream_at(reset_at(4, 1000, 800), &mut connection)
@@ -496,7 +496,7 @@ mod order {
     fn fin_and_reset_at_in_either_order() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(900, 100, true), &mut connection)
+            .on_stream_frame(stream(900, 100, true).lent(), &mut connection)
             .unwrap();
         receiver
             .on_reset_stream_at(reset_at(4, 1000, 400), &mut connection)
@@ -511,7 +511,7 @@ mod order {
             .on_reset_stream_at(reset_at(4, 1000, 400), &mut connection)
             .unwrap();
         receiver
-            .on_stream_frame(stream(900, 100, true), &mut connection)
+            .on_stream_frame(stream(900, 100, true).lent(), &mut connection)
             .unwrap();
         assert_eq!(receiver.parts().final_size(), Some(v(1000)));
         assert_eq!(receiver.remote_reset().unwrap().reliable_size(), v(400));
@@ -531,7 +531,7 @@ mod order {
         );
         assert_eq!(receiver.acceptance_limit(), BoundaryMode::Following);
         receiver
-            .on_stream_frame(stream(0, 800, false), &mut connection)
+            .on_stream_frame(stream(0, 800, false).lent(), &mut connection)
             .unwrap();
         let (read, end) = read_all(&mut receiver);
         assert_eq!(read, data(0, 800));
@@ -543,7 +543,7 @@ mod order {
     fn data_beyond_the_prefix_is_delivered() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 600, false), &mut connection)
+            .on_stream_frame(stream(0, 600, false).lent(), &mut connection)
             .unwrap();
         receiver
             .on_reset_stream_at(reset_at(4, 1000, 400), &mut connection)
@@ -563,13 +563,13 @@ mod order {
             _ => TerminationDecision::keep(),
         }));
         receiver
-            .on_stream_frame(stream(0, 200, false), &mut connection)
+            .on_stream_frame(stream(0, 200, false).lent(), &mut connection)
             .unwrap();
         receiver.stop(c(7)).unwrap();
         receiver.on_stop_sent().unwrap();
         assert_eq!(receiver.delivery_limit(), BoundaryMode::Fixed(v(300)));
         receiver
-            .on_stream_frame(stream(200, 600, false), &mut connection)
+            .on_stream_frame(stream(200, 600, false).lent(), &mut connection)
             .unwrap();
         // Only [200, 300) of the frame is kept; all of it is accounted.
         assert_eq!(receiver.parts().buffer.held_len(), 300);
@@ -596,7 +596,7 @@ mod order {
     fn stop_is_allowed_while_the_prefix_is_missing() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 500, false), &mut connection)
+            .on_stream_frame(stream(0, 500, false).lent(), &mut connection)
             .unwrap();
         receiver
             .on_reset_stream_at(reset_at(4, 1000, 800), &mut connection)
@@ -605,7 +605,7 @@ mod order {
         assert_eq!(receiver.pending_stop(), Some(c(5)));
         // Once the prefix arrives, the pending request lapses.
         receiver
-            .on_stream_frame(stream(500, 300, false), &mut connection)
+            .on_stream_frame(stream(500, 300, false).lent(), &mut connection)
             .unwrap();
         assert_eq!(receiver.pending_stop(), None);
     }
@@ -619,7 +619,7 @@ mod stop {
     fn received_reliable_prefix_needs_no_request() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 400, false), &mut connection)
+            .on_stream_frame(stream(0, 400, false).lent(), &mut connection)
             .unwrap();
         receiver
             .on_reset_stream_at(reset_at(4, 1000, 400), &mut connection)
@@ -644,12 +644,12 @@ mod completion {
             .on_reset_stream_at(reset_at(4, 1000, 100), &mut connection)
             .unwrap();
         receiver
-            .on_stream_frame(stream(0, 50, false), &mut connection)
+            .on_stream_frame(stream(0, 50, false).lent(), &mut connection)
             .unwrap();
         receiver.reader_dropped();
         assert_eq!(receiver.pending_stop(), Some(c(9)));
         receiver
-            .on_stream_frame(stream(50, 50, false), &mut connection)
+            .on_stream_frame(stream(50, 50, false).lent(), &mut connection)
             .unwrap();
         assert_eq!(receiver.pending_stop(), None);
     }
@@ -717,7 +717,7 @@ mod boundary {
             _ => TerminationDecision::keep(),
         }));
         receiver
-            .on_stream_frame(stream(0, 200, false), &mut connection)
+            .on_stream_frame(stream(0, 200, false).lent(), &mut connection)
             .unwrap();
         receiver
             .on_reset_stream_at(reset_at(4, 1000, 800), &mut connection)
@@ -747,7 +747,7 @@ mod boundary {
             _ => TerminationDecision::keep(),
         }));
         receiver
-            .on_stream_frame(stream(0, 800, false), &mut connection)
+            .on_stream_frame(stream(0, 800, false).lent(), &mut connection)
             .unwrap();
         receiver
             .on_reset_stream_at(reset_at(4, 1000, 800), &mut connection)
@@ -773,13 +773,13 @@ mod boundary {
             _ => TerminationDecision::keep(),
         }));
         receiver
-            .on_stream_frame(stream(0, 100, false), &mut connection)
+            .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
             .unwrap();
         receiver
             .on_reset_stream_at(reset_at(4, 300, 200), &mut connection)
             .unwrap();
         receiver
-            .on_stream_frame(stream(100, 200, false), &mut connection)
+            .on_stream_frame(stream(100, 200, false).lent(), &mut connection)
             .unwrap();
         let (read, end) = read_all(&mut receiver);
         assert_eq!(read, data(0, 300));
@@ -814,7 +814,7 @@ mod boundary {
                 _ => TerminationDecision::keep(),
             }));
             receiver
-                .on_stream_frame(stream(0, 500, false), &mut connection)
+                .on_stream_frame(stream(0, 500, false).lent(), &mut connection)
                 .unwrap();
             receiver
                 .on_reset_stream_at(reset_at(4, 1000, 800), &mut connection)
@@ -844,7 +844,7 @@ mod violation {
     fn final_size_changed() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 100, true), &mut connection)
+            .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
             .unwrap();
         let (expected, expected_at) = shared(rfc9000(
             FinalSizeChangeError::check(v(100), v(200)).unwrap_err(),
@@ -858,7 +858,7 @@ mod violation {
 
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 100, true), &mut connection)
+            .on_stream_frame(stream(0, 100, true).lent(), &mut connection)
             .unwrap();
         let error = reset_violation(&mut receiver, &mut connection, reset(1, 200));
         assert_eq!(error, expected);
@@ -872,7 +872,7 @@ mod violation {
     fn final_size_below_received() {
         let (mut receiver, mut connection) = new_receiver(keep_all());
         receiver
-            .on_stream_frame(stream(0, 100, false), &mut connection)
+            .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
             .unwrap();
         let (_, expected) = shared(rfc9000(
             FinalSizeBelowReceivedError::check(v(50), v(100)).unwrap_err(),
@@ -1025,7 +1025,7 @@ mod violation {
     fn frames_are_ignored_after_a_violation_and_after_the_close() {
         let (mut receiver, mut connection) = receiver_with(keep_all(), 1000, 1 << 20);
         receiver
-            .on_stream_frame(stream(0, 100, false), &mut connection)
+            .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
             .unwrap();
         reset_at_violation(&mut receiver, &mut connection, reset_at(1, 2000, 10));
         let before = snapshot(&receiver, &connection);
@@ -1079,13 +1079,13 @@ mod terminal {
             .on_reset_stream_at(reset_at(4, 1000, 500), &mut connection)
             .unwrap();
         receiver
-            .on_stream_frame(stream(0, 200, false), &mut connection)
+            .on_stream_frame(stream(0, 200, false).lent(), &mut connection)
             .unwrap();
         let (_, outcome) = read_all(&mut receiver);
         assert_eq!(outcome, Ok(ReadOutcome::Wait));
         assert!(!receiver.is_terminal(), "[200, 500) is still owed");
         receiver
-            .on_stream_frame(stream(200, 300, false), &mut connection)
+            .on_stream_frame(stream(200, 300, false).lent(), &mut connection)
             .unwrap();
         assert!(
             !receiver.is_terminal(),
@@ -1101,7 +1101,7 @@ mod terminal {
     fn a_dropped_reader_is_terminal_once_the_reliable_prefix_is_received() {
         let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
         receiver
-            .on_stream_frame(stream(0, 200, false), &mut connection)
+            .on_stream_frame(stream(0, 200, false).lent(), &mut connection)
             .unwrap();
         receiver.reader_dropped();
         receiver
@@ -1112,7 +1112,7 @@ mod terminal {
             "the final size is known, but [200, 500) is still owed"
         );
         receiver
-            .on_stream_frame(stream(200, 300, false), &mut connection)
+            .on_stream_frame(stream(200, 300, false).lent(), &mut connection)
             .unwrap();
         assert!(receiver.is_terminal());
     }
@@ -1129,14 +1129,14 @@ fn reset_stream_at_reaches_size_known_data_recvd_and_data_read() {
     use sakuya_stream_v1::receive::ReceiveStreamState as State;
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 20, false), &mut connection)
+        .on_stream_frame(stream(0, 20, false).lent(), &mut connection)
         .unwrap();
     receiver
         .on_reset_stream_at(reset_at(4, 100, 40), &mut connection)
         .unwrap();
     assert_eq!(receiver.receive_state(), State::SizeKnown);
     receiver
-        .on_stream_frame(stream(20, 20, false), &mut connection)
+        .on_stream_frame(stream(20, 20, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.receive_state(), State::DataRecvd);
     let (read, outcome) = read_all(&mut receiver);

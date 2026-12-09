@@ -948,7 +948,7 @@ where
         &mut self,
         _: &mut StrategyPublisherOf<I>,
         level: EncryptionLevel,
-        frame: StreamFrame<Bytes>,
+        frame: StreamFrame<&[u8]>,
     ) -> Result<(), StreamSetFrameErrorOf<Rs>> {
         let publish = &mut self.intake;
         let id = frame.stream_id().get();

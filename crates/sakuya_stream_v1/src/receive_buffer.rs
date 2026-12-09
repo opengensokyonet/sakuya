@@ -31,7 +31,7 @@
 //! of fragments.
 //!
 //! [RFC 9000 §4.5]: https://www.rfc-editor.org/rfc/rfc9000.html#section-4.5
-use bytes::{BufMut, Bytes};
+use bytes::BufMut;
 use sakuya_var_int::VarInt;
 use snafu::{Snafu, ensure};
 
@@ -45,16 +45,21 @@ use snafu::{Snafu, ensure};
 ///
 /// The constructor checks `offset + payload.len() <= end`, so every offset
 /// inside the payload is a [`VarInt`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct StreamDataInput {
+///
+/// The payload is borrowed for `'f`, the time the caller holds the frame:
+/// [`StreamReceiveBuffer::receive_data`] accepts an input of any lifetime and
+/// the buffer type does not mention it, so a buffer cannot keep the
+/// borrowed bytes and copies whatever it stores into storage of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct StreamDataInput<'f> {
     offset: VarInt,
     end: VarInt,
     fin: bool,
-    payload: Bytes,
+    payload: &'f [u8],
     payload_end: VarInt,
 }
 
-impl StreamDataInput {
+impl<'f> StreamDataInput<'f> {
     /// Describes a frame covering `[offset, end)` whose accepted prefix is
     /// `payload`.
     ///
@@ -66,7 +71,7 @@ impl StreamDataInput {
         offset: VarInt,
         end: VarInt,
         fin: bool,
-        payload: Bytes,
+        payload: &'f [u8],
     ) -> Result<Self, StreamDataInputError> {
         ensure!(
             offset <= end,
@@ -107,8 +112,8 @@ impl StreamDataInput {
     }
 
     /// The accepted prefix of the frame's data.
-    pub fn payload(&self) -> &Bytes {
-        &self.payload
+    pub fn payload(&self) -> &'f [u8] {
+        self.payload
     }
 
     /// The end of the accepted prefix, `offset + payload.len()`; at most
@@ -118,7 +123,7 @@ impl StreamDataInput {
     }
 
     /// Splits the input into offset, end, FIN and accepted payload.
-    pub fn into_parts(self) -> (VarInt, VarInt, bool, Bytes) {
+    pub fn into_parts(self) -> (VarInt, VarInt, bool, &'f [u8]) {
         (self.offset, self.end, self.fin, self.payload)
     }
 }
@@ -184,7 +189,7 @@ pub trait StreamReceiveBuffer {
     type Chunk;
 
     /// Takes the data of one STREAM frame.
-    fn receive_data(&mut self, input: StreamDataInput);
+    fn receive_data(&mut self, input: StreamDataInput<'_>);
 
     /// Takes a final size stated without payload, by a reset.
     fn receive_final_size(&mut self, final_size: VarInt);

@@ -285,9 +285,12 @@ fn field(stream: u32) -> VarIntField<StreamId> {
     VarIntField::shortest(id(stream))
 }
 
+/// The data of the test frames: `len` bytes of 7.
+static SEVENS: [u8; 16384] = [7; 16384];
+
 /// A STREAM frame of `stream` with `len` bytes at offset 0.
-fn stream_frame(stream: u32, len: usize, fin: bool) -> StreamFrame<Bytes> {
-    StreamFrame::new(field(stream), None, Bytes::from(vec![7; len]), fin)
+fn stream_frame(stream: u32, len: usize, fin: bool) -> StreamFrame<&'static [u8]> {
+    StreamFrame::new(field(stream), None, &SEVENS[..len], fin)
         .expect("a short frame")
         .into_without_length()
         .into()

@@ -90,17 +90,15 @@ fn code(value: u32) -> ApplicationErrorCode {
     ApplicationErrorCode::new(v(value))
 }
 
+/// The data of the test frames: `len` bytes of 7.
+static SEVENS: [u8; 16384] = [7; 16384];
+
 /// A STREAM frame of `stream` with `len` bytes at offset 0.
-fn stream_frame(stream: u32, len: usize, fin: bool) -> StreamFrame<Bytes> {
-    StreamFrame::new(
-        VarIntField::shortest(id(stream)),
-        None,
-        Bytes::from(vec![7; len]),
-        fin,
-    )
-    .expect("a short frame")
-    .into_without_length()
-    .into()
+fn stream_frame(stream: u32, len: usize, fin: bool) -> StreamFrame<&'static [u8]> {
+    StreamFrame::new(VarIntField::shortest(id(stream)), None, &SEVENS[..len], fin)
+        .expect("a short frame")
+        .into_without_length()
+        .into()
 }
 
 /// What the publisher took, with the key of each intent.

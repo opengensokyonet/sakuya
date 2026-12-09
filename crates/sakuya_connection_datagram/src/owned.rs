@@ -46,11 +46,13 @@ use alloc::{
 };
 use core::{
     fmt,
+    marker::PhantomData,
     task::{Context, Poll, Waker},
 };
 use sakuya_wire_v1::frame::write::InFlightClass;
 
 use bytes::{Buf, Bytes};
+use sakuya_link::record_queue::{BoxedRecordQueue, RecordQueue as _};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     send_options::{
@@ -63,9 +65,9 @@ use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
 use super::{
     DatagramDropped, DatagramEvent, DatagramEventSink, DatagramLayerRemains, DatagramOverflow,
-    DatagramQueueBounds, DatagramQueues, DatagramQueuesFacts, DatagramSide,
+    DatagramQueueBounds, DatagramQueues, DatagramQueuesFacts, DatagramSide, ReceiveStep,
     application::{DatagramFrameLimits, SendDatagramError},
-    frame_len_with_length, peer_limits,
+    drain_received, frame_len_with_length, peer_limits, receive_step,
     send::{
         DatagramIntent, DatagramKey, DatagramSettlement, DatagramState, DatagramSummary,
         DatagramTicketCredential, DatagramWithdrawCause, ProgressState, WithdrawReport, Withdrawal,
@@ -116,10 +118,15 @@ pub struct OwnedDatagramQueues<Lc, K, S: DatagramSide, E = NoEvents> {
     /// The peer's `max_datagram_frame_size`, counted as a frame length.
     peer_frame_limit: usize,
     config: OwnedDatagramQueuesConfig,
+    /// The side, which makes what the application reads of a datagram
+    /// received.
+    side: PhantomData<fn() -> S>,
     /// The handle the events of the datagrams are given through.
     events: DatagramEventSink<E>,
-    received: VecDeque<S::Received>,
-    received_bytes: usize,
+    /// The datagrams received that the application has not read, with the
+    /// level of their packets; the queue judges their bytes, this holds
+    /// their count and what to do when full.
+    received: BoxedRecordQueue<EncryptionLevel>,
     dropped: u64,
     /// Who waits for a datagram received.
     receivers: Vec<Waker>,
@@ -336,10 +343,10 @@ where
         Self {
             peer_limit,
             peer_frame_limit,
+            received: BoxedRecordQueue::new(config.receive.bytes),
             config,
+            side: PhantomData,
             events,
-            received: VecDeque::new(),
-            received_bytes: 0,
             dropped: 0,
             receivers: Vec::new(),
             datagrams: BTreeMap::new(),
@@ -404,38 +411,26 @@ where
 
     /// A datagram of `level` and `frame` arrived: kept, or dropped as the
     /// receive queue's bounds say. Once the layer ended, it is not taken.
-    fn receive(&mut self, level: EncryptionLevel, frame: DatagramFrame<Bytes>) {
+    fn receive(&mut self, level: EncryptionLevel, frame: DatagramFrame<&[u8]>) {
         if !matches!(self.phase, Phase::Running) {
             return;
         }
         let bounds = self.config.receive;
-        let datagram = S::received(level, frame.into_data());
-        let len = datagram.remaining();
-        if len > bounds.bytes {
-            // larger than the whole queue: dropped, the others kept
-            self.dropped += 1;
-            self.dropped(len, DatagramDropped::ReceiveQueueFull);
-            return;
+        let data = frame.into_data();
+        loop {
+            match receive_step(&mut self.received, &bounds, level, data) {
+                ReceiveStep::Kept => break,
+                ReceiveStep::DroppedOldest(oldest) => {
+                    self.dropped += 1;
+                    self.dropped(oldest, DatagramDropped::ReceiveQueueFull);
+                }
+                ReceiveStep::DroppedNew => {
+                    self.dropped += 1;
+                    self.dropped(data.len(), DatagramDropped::ReceiveQueueFull);
+                    return;
+                }
+            }
         }
-        while self.received.len() >= bounds.datagrams.get()
-            || self.received_bytes.saturating_add(len) > bounds.bytes
-        {
-            let oldest = match bounds.overflow {
-                DatagramOverflow::DropOldest => self.received.pop_front(),
-                DatagramOverflow::RejectNew => None,
-            };
-            let Some(oldest) = oldest else {
-                // the new one is dropped
-                self.dropped += 1;
-                self.dropped(len, DatagramDropped::ReceiveQueueFull);
-                return;
-            };
-            self.received_bytes -= oldest.remaining();
-            self.dropped += 1;
-            self.dropped(oldest.remaining(), DatagramDropped::ReceiveQueueFull);
-        }
-        self.received_bytes += len;
-        self.received.push_back(datagram);
         wake_all(&mut self.receivers);
     }
 
@@ -448,8 +443,8 @@ where
         if let Phase::Panicked(end) = &self.phase {
             return Poll::Ready(Err(LayerEndedError::new(end.clone())));
         }
-        if let Some(datagram) = self.received.pop_front() {
-            self.received_bytes -= datagram.remaining();
+        if let Some(record) = self.received.pop_front() {
+            let datagram = S::received(record.meta, record.bytes);
             if let Some(events) = self.events() {
                 let len = datagram.remaining();
                 events.give(DatagramEvent::DataMoved {
@@ -764,7 +759,6 @@ where
     /// not read, the count of what was dropped, and what the held tickets
     /// read.
     fn remains_now(&mut self) -> OwnedDatagramQueuesRemains<S::Received> {
-        self.received_bytes = 0;
         let panicked = self.panicked();
         let tickets = core::mem::take(&mut self.datagrams)
             .into_iter()
@@ -772,7 +766,7 @@ where
             .filter_map(|(key, datagram)| Some((key, datagram.progress.state(panicked)?)))
             .collect();
         OwnedDatagramQueuesRemains {
-            received: core::mem::take(&mut self.received),
+            received: drain_received::<S>(&mut self.received),
             dropped: self.dropped,
             tickets,
         }
@@ -822,7 +816,7 @@ where
 
     fn handle(&self) {}
 
-    fn on_datagram_frame(&mut self, level: EncryptionLevel, frame: DatagramFrame<Bytes>) {
+    fn on_datagram_frame(&mut self, level: EncryptionLevel, frame: DatagramFrame<&[u8]>) {
         self.receive(level, frame);
     }
 

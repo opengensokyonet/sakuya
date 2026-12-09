@@ -61,12 +61,14 @@ use alloc::{
 };
 use core::{
     fmt,
+    marker::PhantomData,
     task::{Context, Poll, Waker},
 };
 use sakuya_wire_v1::frame::write::InFlightClass;
 use std::sync::{Mutex, OnceLock};
 
 use bytes::{Buf, Bytes};
+use sakuya_link::record_queue::{BoxedRecordQueue, RecordQueue as _};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     send_options::{
@@ -82,12 +84,13 @@ use sakuya_wire_v1::encryption_level::EncryptionLevel;
 use super::{
     DatagramChoices, DatagramDropped, DatagramEvent, DatagramEventSink, DatagramLayerRemains,
     DatagramOverflow, DatagramQueueBounds, DatagramQueues, DatagramQueuesFacts,
-    DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramSide, Part,
+    DatagramQueuesFamilyOf, DatagramQueuesOf, DatagramSide, Part, ReceiveStep,
     application::{
         DatagramFrameLimits, DatagramSend, DatagramWriter, DetachedDatagrams, SendDatagramError,
     },
+    drain_received,
     driver::DriverDatagramQueuesOf,
-    frame_len_with_length, lock, peer_limits,
+    frame_len_with_length, lock, peer_limits, receive_step,
     send::{
         DatagramCell, DatagramIntent, DatagramKey, DatagramProgress, DatagramSettlement,
         DatagramState, DatagramSummary, DatagramTicket, DatagramTicketCredential,
@@ -164,6 +167,9 @@ type SendCell<K> = DatagramCell<K, AnyActiveLinkPath, Urgency>;
 /// What the queues and their handles share.
 struct QueuesShare<Lc, K, S: DatagramSide, H, E> {
     config: LockedDatagramQueuesConfig,
+    /// The side, which makes what the application reads of a datagram
+    /// received.
+    side: PhantomData<fn() -> S>,
     /// How the layer ended, once the driver panicked: only marked, with
     /// the queues left as the panic left them. Every receive and send looks
     /// at it first, under the queues' lock.
@@ -171,7 +177,7 @@ struct QueuesShare<Lc, K, S: DatagramSide, H, E> {
     /// Whether the driver panicked, as the cells of the datagrams sent
     /// read it.
     panicked: Arc<DriverPanicFlag>,
-    state: Mutex<QueuesState<Lc, K, S::Received>>,
+    state: Mutex<QueuesState<Lc, K>>,
     /// The handle the events of the datagrams are given through.
     events: DatagramEventSink<E>,
     /// The handle of the send strategy's intake the datagrams' intents are
@@ -179,14 +185,16 @@ struct QueuesShare<Lc, K, S: DatagramSide, H, E> {
     intake: H,
 }
 
-struct QueuesState<Lc, K, R> {
+struct QueuesState<Lc, K> {
     /// The largest payload the peer takes; `None` when it takes no
     /// DATAGRAM frames.
     peer_limit: Option<usize>,
     /// The peer's `max_datagram_frame_size`, counted as a frame length.
     peer_frame_limit: usize,
-    received: VecDeque<R>,
-    received_bytes: usize,
+    /// The datagrams received that the application has not read, with the
+    /// level of their packets; the queue judges their bytes, the share
+    /// holds their count and what to do when full.
+    received: BoxedRecordQueue<EncryptionLevel>,
     dropped: u64,
     /// Who waits for a datagram received.
     receivers: Vec<Waker>,
@@ -282,41 +290,27 @@ where
 {
     /// A datagram of `level` and `frame` arrived: kept, or dropped as the
     /// receive queue's bounds say.
-    fn receive(&self, level: EncryptionLevel, frame: DatagramFrame<Bytes>) {
+    fn receive(&self, level: EncryptionLevel, frame: DatagramFrame<&[u8]>) {
         let bounds = self.config.receive;
-        let datagram = S::received(level, frame.into_data());
-        let len = datagram.remaining();
+        let data = frame.into_data();
         let mut state = lock(&self.state);
         if state.end.is_some() {
             return;
         }
-        if len > bounds.bytes {
-            // larger than the whole queue: dropped, the others kept
-            state.dropped += 1;
-            self.dropped(len, DatagramDropped::ReceiveQueueFull);
-            return;
+        loop {
+            match receive_step(&mut state.received, &bounds, level, data) {
+                ReceiveStep::Kept => break,
+                ReceiveStep::DroppedOldest(oldest) => {
+                    state.dropped += 1;
+                    self.dropped(oldest, DatagramDropped::ReceiveQueueFull);
+                }
+                ReceiveStep::DroppedNew => {
+                    state.dropped += 1;
+                    self.dropped(data.len(), DatagramDropped::ReceiveQueueFull);
+                    return;
+                }
+            }
         }
-        let fits = |state: &QueuesState<Lc, K, S::Received>| {
-            state.received.len() < bounds.datagrams.get()
-                && state.received_bytes.saturating_add(len) <= bounds.bytes
-        };
-        while !fits(&state) {
-            let oldest = match bounds.overflow {
-                DatagramOverflow::DropOldest => state.received.pop_front(),
-                DatagramOverflow::RejectNew => None,
-            };
-            let Some(oldest) = oldest else {
-                // the new one is dropped
-                state.dropped += 1;
-                self.dropped(len, DatagramDropped::ReceiveQueueFull);
-                return;
-            };
-            state.received_bytes -= oldest.remaining();
-            state.dropped += 1;
-            self.dropped(oldest.remaining(), DatagramDropped::ReceiveQueueFull);
-        }
-        state.received_bytes += len;
-        state.received.push_back(datagram);
         wake_all(&mut state.receivers);
     }
 
@@ -326,8 +320,8 @@ where
         if let Some(end) = self.panic_end.get() {
             return Poll::Ready(Err(LayerEndedError::new(end.clone())));
         }
-        if let Some(datagram) = state.received.pop_front() {
-            state.received_bytes -= datagram.remaining();
+        if let Some(record) = state.received.pop_front() {
+            let datagram = S::received(record.meta, record.bytes);
             if let Some(events) = self.events() {
                 let len = datagram.remaining();
                 events.give(DatagramEvent::DataMoved {
@@ -403,7 +397,7 @@ where
     /// datagram's key, the next of `state`, and its cell.
     fn send_cell(
         &self,
-        state: &mut QueuesState<Lc, K, S::Received>,
+        state: &mut QueuesState<Lc, K>,
         payload: Bytes,
         parameters: Urgency,
         destination: AnyActiveLinkPath,
@@ -424,7 +418,7 @@ where
             return Err(SendDatagramError::QueueFull);
         }
         Self::resolve_waiting(state);
-        let fits = |state: &QueuesState<Lc, K, S::Received>| {
+        let fits = |state: &QueuesState<Lc, K>| {
             state.waiting.len() < bounds.datagrams.get()
                 && state.waiting_bytes.saturating_add(len) <= bounds.bytes
         };
@@ -471,7 +465,7 @@ where
     /// What was withdrawn apart from the queues leaves the send queue of
     /// `state`, and what was settled or let go leaves the datagrams in
     /// flight.
-    fn resolve_waiting(state: &mut QueuesState<Lc, K, S::Received>) {
+    fn resolve_waiting(state: &mut QueuesState<Lc, K>) {
         state.in_flight.retain(|_, cell| {
             cell.upgrade()
                 .is_some_and(|cell| cell.awaits_acknowledgment())
@@ -563,9 +557,8 @@ where
     /// datagrams of the held tickets.
     fn remains(&self) -> LockedDatagramQueuesRemains<S::Received> {
         let mut state = lock(&self.state);
-        state.received_bytes = 0;
         LockedDatagramQueuesRemains {
-            received: core::mem::take(&mut state.received),
+            received: drain_received::<S>(&mut state.received),
             dropped: state.dropped,
             tickets: core::mem::take(&mut state.tickets)
                 .into_iter()
@@ -672,13 +665,13 @@ where
         Self {
             shared: Arc::new(QueuesShare {
                 config,
+                side: PhantomData,
                 panic_end: OnceLock::new(),
                 panicked: Arc::default(),
                 state: Mutex::new(QueuesState {
                     peer_limit,
                     peer_frame_limit,
-                    received: VecDeque::new(),
-                    received_bytes: 0,
+                    received: BoxedRecordQueue::new(config.receive.bytes),
                     dropped: 0,
                     receivers: Vec::new(),
                     waiting: BTreeMap::new(),
@@ -700,7 +693,7 @@ where
         }
     }
 
-    fn on_datagram_frame(&mut self, level: EncryptionLevel, frame: DatagramFrame<Bytes>) {
+    fn on_datagram_frame(&mut self, level: EncryptionLevel, frame: DatagramFrame<&[u8]>) {
         self.shared.receive(level, frame);
     }
 

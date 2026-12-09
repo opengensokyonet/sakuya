@@ -92,7 +92,7 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
                     .receive_frame(
                         CryptoLevel::Initial,
                         VarInt::try_from(hello_len).unwrap(),
-                        Bytes::from_static(following),
+                        following,
                     )
                     .unwrap();
                 let mut received = Vec::new();

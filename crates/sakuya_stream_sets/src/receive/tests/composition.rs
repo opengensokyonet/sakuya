@@ -6,7 +6,7 @@ use sakuya_stream_v1::receive::composition::ReceiveComposition;
 use sakuya_stream_v1::receive::flow_control::SlidingWindowAdvertisement;
 use sakuya_stream_v1::receive::read::ReadOutcome;
 use sakuya_stream_v1::receive::termination::FollowingTermination;
-use sakuya_stream_v1::receive::test_support::{c, data, stream, v};
+use sakuya_stream_v1::receive::test_support::{LendFrame as _, c, data, stream, v};
 use sakuya_stream_v1::send::test_support::TestCloseCause;
 
 const KIB: u32 = 1024;
@@ -37,7 +37,7 @@ fn default_composition_advertises_after_half_a_window_and_stops_on_drop() {
     );
     let mut connection = ConnectionReceiveFlowController::new(v(1 << 20));
     receiver
-        .on_stream_frame(stream(0, 64 * KIB, false), &mut connection)
+        .on_stream_frame(stream(0, 64 * KIB, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.advertisement(), None);
 

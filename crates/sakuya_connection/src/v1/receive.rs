@@ -407,11 +407,11 @@ fn report_received<E, P, I>(
 /// A frame that does not read or is not permitted, no frames at all, or an
 /// error of `handle`; the frames after it are not read.
 pub(super) fn read_frames<L, Ie, E>(
-    payload: Bytes,
+    payload: &[u8],
     level: EncryptionLevel,
     role: Role,
     into: impl Fn(ConnectionErrorOf<L>) -> E,
-    mut handle: impl FnMut(<L as FrameSet>::Kind, <L as FrameSet>::Run<Bytes>) -> Result<(), E>,
+    mut handle: impl FnMut(<L as FrameSet>::Kind, <L as FrameSet>::Run<&[u8]>) -> Result<(), E>,
 ) -> Result<PacketFacts, E>
 where
     L: FrameFieldsErrors<L> + StreamResetsOf,
@@ -767,10 +767,10 @@ pub(super) fn reserved_bits_set(level: EncryptionLevel, first_byte: u8) -> bool 
 }
 
 fn read_close_frame<L, Ik, E>(
-    payload: Bytes,
+    payload: &[u8],
     level: EncryptionLevel,
     role: Role,
-    handle: impl FnOnce(L::Run<Bytes>) -> Result<(), E>,
+    handle: impl FnOnce(L::Run<&[u8]>) -> Result<(), E>,
 ) -> Result<(), E>
 where
     L: FrameSet + StreamResetsOf,

@@ -17,8 +17,28 @@ fn data(offset: u32, len: u32) -> Bytes {
         .collect()
 }
 
-fn frame(offset: u32, len: u32, fin: bool) -> StreamDataInput {
-    StreamDataInput::new(v(offset), v(offset + len), fin, data(offset, len)).unwrap()
+/// The fields of a frame and its payload, which an input borrows.
+struct Frame {
+    offset: u32,
+    len: u32,
+    fin: bool,
+    payload: Bytes,
+}
+
+impl Frame {
+    fn input(&self) -> StreamDataInput<'_> {
+        let (offset, end) = (v(self.offset), v(self.offset + self.len));
+        StreamDataInput::new(offset, end, self.fin, &self.payload).unwrap()
+    }
+}
+
+fn frame(offset: u32, len: u32, fin: bool) -> Frame {
+    Frame {
+        offset,
+        len,
+        fin,
+        payload: data(offset, len),
+    }
 }
 
 fn read_all<const S: usize>(buffer: &mut PagedReceiveBuffer<S>, limit: VarInt) -> Vec<u8> {
@@ -75,7 +95,7 @@ contract_tests!(
 #[test]
 fn input_across_pages() {
     let mut buffer = PagedReceiveBuffer::<64>::new();
-    buffer.receive_data(frame(0, 130, false));
+    buffer.receive_data(frame(0, 130, false).input());
     assert_eq!(buffer.held_page_count(), 3);
     let lengths: Vec<_> = core::iter::from_fn(|| buffer.read_chunk(VarInt::MAX))
         .map(|chunk| chunk.remaining())
@@ -84,7 +104,7 @@ fn input_across_pages() {
     assert_eq!(buffer.delivered_end(), v(130));
     // The last page is not full and stays for the rest of its bytes.
     assert_eq!(buffer.held_page_count(), 1);
-    buffer.receive_data(frame(130, 62, false));
+    buffer.receive_data(frame(130, 62, false).input());
     assert_eq!(buffer.read_chunk(VarInt::MAX).unwrap().remaining(), 62);
     assert_eq!(buffer.held_page_count(), 0);
 }
@@ -95,7 +115,7 @@ fn input_across_pages() {
 fn out_of_order_overlapping_inputs() {
     let mut buffer = PagedReceiveBuffer::<64>::new();
     for (offset, len) in [(150, 50), (40, 100), (0, 50), (120, 40), (130, 70)] {
-        buffer.receive_data(frame(offset, len, offset + len == 200));
+        buffer.receive_data(frame(offset, len, offset + len == 200).input());
     }
     assert_eq!(buffer.held_len(), 200);
     assert_eq!(buffer.held_page_count(), 4);
@@ -107,18 +127,18 @@ fn out_of_order_overlapping_inputs() {
 #[test]
 fn contiguous_end_stops_at_a_hole() {
     let mut buffer = PagedReceiveBuffer::<16>::new();
-    buffer.receive_data(frame(0, 10, false));
-    buffer.receive_data(frame(11, 40, false));
+    buffer.receive_data(frame(0, 10, false).input());
+    buffer.receive_data(frame(11, 40, false).input());
     let mut out = Vec::new();
     assert_eq!(buffer.read_into(VarInt::MAX, &mut out), 10);
     assert!(buffer.read_chunk(VarInt::MAX).is_none());
     assert_eq!(buffer.delivered_end(), v(10));
     // A hole at a page boundary.
-    buffer.receive_data(frame(52, 20, false));
-    buffer.receive_data(frame(10, 1, false));
+    buffer.receive_data(frame(52, 20, false).input());
+    buffer.receive_data(frame(10, 1, false).input());
     assert_eq!(buffer.read_into(VarInt::MAX, &mut out), 41);
     assert_eq!(out, data(0, 51));
-    buffer.receive_data(frame(51, 1, false));
+    buffer.receive_data(frame(51, 1, false).input());
     assert_eq!(read_all(&mut buffer, VarInt::MAX), data(51, 21));
 }
 
@@ -128,12 +148,12 @@ fn contiguous_end_stops_at_a_hole() {
 fn every_other_byte() {
     let mut buffer = PagedReceiveBuffer::<64>::new();
     for at in (1..256).step_by(2) {
-        buffer.receive_data(frame(at, 1, false));
+        buffer.receive_data(frame(at, 1, false).input());
     }
     assert_eq!(buffer.held_page_count(), 4);
     assert!(buffer.read_chunk(VarInt::MAX).is_none());
     for at in (0..256).step_by(2) {
-        buffer.receive_data(frame(at, 1, false));
+        buffer.receive_data(frame(at, 1, false).input());
     }
     let mut out = Vec::new();
     assert_eq!(buffer.read_into(VarInt::MAX, &mut out), 256);
@@ -146,7 +166,7 @@ fn every_other_byte() {
 #[test]
 fn full_page_is_handed_out_without_copying() {
     let mut buffer = PagedReceiveBuffer::<64>::new();
-    buffer.receive_data(frame(0, 128, false));
+    buffer.receive_data(frame(0, 128, false).input());
     let first = page_address(&buffer, 0);
     let second = page_address(&buffer, 1);
 
@@ -169,7 +189,7 @@ fn full_page_is_handed_out_without_copying() {
 #[test]
 fn page_that_is_not_full_is_copied() {
     let mut buffer = PagedReceiveBuffer::<64>::new();
-    buffer.receive_data(frame(0, 10, false));
+    buffer.receive_data(frame(0, 10, false).input());
     let page = page_address(&buffer, 0);
     let chunk = buffer.read_chunk(VarInt::MAX).unwrap();
     assert_ne!(chunk.chunk().as_ptr(), page);
@@ -177,7 +197,7 @@ fn page_that_is_not_full_is_copied() {
     assert_eq!(buffer.held_page_count(), 1);
 
     // Now full, but the limit cuts it: copied again.
-    buffer.receive_data(frame(10, 54, false));
+    buffer.receive_data(frame(10, 54, false).input());
     let chunk = buffer.read_chunk(v(20)).unwrap();
     assert_ne!(chunk.chunk().as_ptr(), page.wrapping_add(10));
     assert_eq!(&*chunk, &data(10, 10)[..]);
@@ -192,7 +212,7 @@ fn page_that_is_not_full_is_copied() {
 #[test]
 fn read_into_across_pages() {
     let mut buffer = PagedReceiveBuffer::<8>::new();
-    buffer.receive_data(frame(0, 30, false));
+    buffer.receive_data(frame(0, 30, false).input());
     assert_eq!(buffer.held_page_count(), 4);
     let mut small = [0u8; 13];
     assert_eq!(buffer.read_into(VarInt::MAX, &mut &mut small[..]), 13);
@@ -203,7 +223,7 @@ fn read_into_across_pages() {
     assert_eq!(out, data(13, 17));
     // [24, 30) of the last page: not full, still held.
     assert_eq!(buffer.held_page_count(), 1);
-    buffer.receive_data(frame(30, 2, false));
+    buffer.receive_data(frame(30, 2, false).input());
     let mut out = Vec::new();
     assert_eq!(buffer.read_into(VarInt::MAX, &mut out), 2);
     assert_eq!(buffer.held_page_count(), 0);
@@ -214,15 +234,15 @@ fn read_into_across_pages() {
 #[test]
 fn release_drops_pages() {
     let mut buffer = PagedReceiveBuffer::<16>::new();
-    buffer.receive_data(frame(0, 100, false));
+    buffer.receive_data(frame(0, 100, false).input());
     assert_eq!(buffer.held_page_count(), 7);
     buffer.release_from(v(40));
     assert_eq!(buffer.held_page_count(), 3);
     assert_eq!(read_all(&mut buffer, VarInt::MAX), data(0, 40));
 
     let mut buffer = PagedReceiveBuffer::<16>::new();
-    buffer.receive_data(frame(0, 10, false));
-    buffer.receive_data(frame(50, 10, false));
+    buffer.receive_data(frame(0, 10, false).input());
+    buffer.receive_data(frame(50, 10, false).input());
     buffer.release_from(v(52));
     assert_eq!(buffer.held_page_count(), 2);
     // Page 3 keeps nothing below 50.
@@ -235,7 +255,7 @@ fn release_drops_pages() {
     assert_eq!(buffer.held_page_count(), 0);
     // A page made again at the read position counts what was read as
     // written, so it is full once the rest arrives.
-    buffer.receive_data(frame(10, 6, false));
+    buffer.receive_data(frame(10, 6, false).input());
     let chunk = buffer.read_chunk(VarInt::MAX).unwrap();
     assert_eq!(&*chunk, &data(10, 6)[..]);
     assert_eq!(buffer.held_page_count(), 0);
@@ -245,16 +265,16 @@ fn release_drops_pages() {
 #[test]
 fn released_bytes_can_arrive_again() {
     let mut buffer = PagedReceiveBuffer::<64>::new();
-    buffer.receive_data(frame(0, 64, false));
+    buffer.receive_data(frame(0, 64, false).input());
     buffer.release_from(v(20));
-    buffer.receive_data(frame(10, 30, false));
+    buffer.receive_data(frame(10, 30, false).input());
     assert_eq!(read_all(&mut buffer, VarInt::MAX), data(0, 40));
 }
 
 #[test]
 fn destroy_releases_pages() {
     let mut buffer = PagedReceiveBuffer::<64>::new();
-    buffer.receive_data(frame(0, 200, false));
+    buffer.receive_data(frame(0, 200, false).input());
     assert_eq!(buffer.held_page_count(), 4);
     buffer.destroy();
     assert_eq!(buffer.held_page_count(), 0);
@@ -265,7 +285,7 @@ fn destroy_releases_pages() {
 #[test]
 fn chunk_into_bytes_without_copying() {
     let mut buffer = PagedReceiveBuffer::<64>::new();
-    buffer.receive_data(frame(0, 64, false));
+    buffer.receive_data(frame(0, 64, false).input());
     let mut out = [0u8; 4];
     buffer.read_into(VarInt::MAX, &mut &mut out[..]);
     let mut chunk = buffer.read_chunk(VarInt::MAX).unwrap();
@@ -284,13 +304,8 @@ fn chunk_into_bytes_without_copying() {
 fn data_at_the_largest_offsets() {
     let mut buffer = PagedReceiveBuffer::<64>::new();
     let start = VarInt::MAX.get() - 9;
-    let input = StreamDataInput::new(
-        VarInt::new(start).unwrap(),
-        VarInt::MAX,
-        true,
-        Bytes::from(vec![7; 9]),
-    )
-    .unwrap();
+    let input =
+        StreamDataInput::new(VarInt::new(start).unwrap(), VarInt::MAX, true, &[7; 9]).unwrap();
     buffer.receive_data(input);
     assert_eq!(buffer.held_len(), 9);
     assert!(buffer.read_chunk(VarInt::MAX).is_none());

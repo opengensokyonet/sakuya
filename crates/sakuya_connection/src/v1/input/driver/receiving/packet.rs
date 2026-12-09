@@ -189,7 +189,7 @@ where
     fn dispatch_frame(
         &mut self,
         _: &LinkIdOf<T>,
-        frame: <P as FrameSet>::Run<Bytes>,
+        frame: <P as FrameSet>::Run<&[u8]>,
         facts: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
         closing: bool,
     ) -> Result<(), ConnectionErrorOf<P>> {

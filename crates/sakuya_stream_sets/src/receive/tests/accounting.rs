@@ -7,14 +7,14 @@ use super::*;
 fn out_of_order_fin_then_fill() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(100, 100, true), &mut connection)
+        .on_stream_frame(stream(100, 100, true).lent(), &mut connection)
         .unwrap();
     assert_eq!(
         receiver.read_chunk(NonZeroUsize::MAX),
         Ok(ReadOutcome::Wait)
     );
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     let (read, end) = read_all(&mut receiver);
     assert_eq!(read, data(0, 200));
@@ -29,11 +29,11 @@ fn out_of_order_fin_then_fill() {
 fn accounting_follows_the_highest_end() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(100, 100, false), &mut connection)
+        .on_stream_frame(stream(100, 100, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(connection.used(), v(200));
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(connection.used(), v(200));
     receiver
@@ -49,16 +49,16 @@ fn accounting_follows_the_highest_end() {
 fn small_frame_accounts_up_to_its_end() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(100, 10, false), &mut connection)
+        .on_stream_frame(stream(100, 10, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(connection.used(), v(110));
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(connection.used(), v(110));
     // Duplicates add nothing either.
     receiver
-        .on_stream_frame(stream(0, 110, false), &mut connection)
+        .on_stream_frame(stream(0, 110, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(connection.used(), v(110));
     assert!(
@@ -78,7 +78,7 @@ fn small_frame_accounts_up_to_its_end() {
 fn reset_extends_accounting_beyond_the_data() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 768, false), &mut connection)
+        .on_stream_frame(stream(0, 768, false).lent(), &mut connection)
         .unwrap();
     receiver
         .on_reset_stream(reset(1, 1024), &mut connection)
@@ -96,7 +96,7 @@ fn opened_limit_admits_more_and_only_grows() {
     receiver.open_limit(v(1500));
     assert_eq!(receiver.opened_limit(), v(2000));
     receiver
-        .on_stream_frame(stream(0, 2000, false), &mut connection)
+        .on_stream_frame(stream(0, 2000, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(
         receiver
@@ -136,7 +136,7 @@ fn advertisement_intent_is_replaceable() {
     });
     assert_eq!(receiver.advertisement(), None);
     receiver
-        .on_stream_frame(stream(0, 8192, false), &mut connection)
+        .on_stream_frame(stream(0, 8192, false).lent(), &mut connection)
         .unwrap();
 
     // A known final size needs no further increase.
@@ -145,7 +145,7 @@ fn advertisement_intent_is_replaceable() {
     });
     assert_eq!(receiver.advertisement(), Some(v(20000)));
     receiver
-        .on_stream_frame(stream(8192, 0, true), &mut connection)
+        .on_stream_frame(stream(8192, 0, true).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.advertisement(), None);
 }
@@ -173,12 +173,12 @@ fn frame_across_the_acceptance_limit() {
     receiver.stop(c(1)).unwrap();
     receiver.on_stop_sent().unwrap();
     receiver
-        .on_stream_frame(stream(100, 200, false), &mut connection)
+        .on_stream_frame(stream(100, 200, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.parts().buffer.held_len(), 50);
     assert_eq!(connection.used(), v(300));
     receiver
-        .on_stream_frame(stream(300, 0, true), &mut connection)
+        .on_stream_frame(stream(300, 0, true).lent(), &mut connection)
         .unwrap();
     assert_eq!(receiver.parts().final_size(), Some(v(300)));
 }
@@ -190,7 +190,7 @@ fn released_progress_reaches_the_connection() {
         _ => TerminationDecision::keep(),
     }));
     receiver
-        .on_stream_frame(stream(0, 200, false), &mut connection)
+        .on_stream_frame(stream(0, 200, false).lent(), &mut connection)
         .unwrap();
     assert_eq!(connection.released(), VarInt::ZERO);
     let mut target = vec![0; 0];
@@ -215,7 +215,7 @@ fn released_progress_reaches_the_connection() {
 fn release_to_another_controller_fails_and_stays_due() {
     let (mut receiver, mut connection) = new_receiver(keep_all());
     receiver
-        .on_stream_frame(stream(0, 100, false), &mut connection)
+        .on_stream_frame(stream(0, 100, false).lent(), &mut connection)
         .unwrap();
     let (read, _) = read_all(&mut receiver);
     assert_eq!(read.len(), 100);
