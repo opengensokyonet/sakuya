@@ -10,33 +10,32 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use sakuya_datagram_routing_v1::claim::candidate::DatagramClaimCandidate;
 use sakuya_datagram_routing_v1::claim::deliverer::DatagramDeliverer;
-use sakuya_datagram_routing_v1::claim::delivery::DatagramDelivery;
 use sakuya_datagram_routing_v1::claim::erased::SendDatagramDeliverer;
 use sakuya_datagram_routing_v1::claim::finish::ReleaseUnclaimed;
 use sakuya_datagram_routing_v1::route::association::{MatchAssociation, PacketForms, RouteMatcher};
 use sakuya_datagram_routing_v1::route::index::RouteIndex;
 use sakuya_datagram_routing_v1::route::recognizer::{ConnectionIdLengths, ConnectionIdOccupancy};
 use sakuya_datagram_routing_v1::route::router::DatagramRouter;
-use sakuya_sync_std::claim::TokioMutexDatagramClaimLock;
 use sakuya_sync_std::route::DashMapRouteIndex;
 use sakuya_wire_v1::connection_id::{ConnectionIdLength, NonEmptyCid};
 use sakuya_wire_v1::header::VERSION;
 
-use support::{Datagram, Local, datagram, link, zero_rtt};
+use sakuya_link::ReceivedDatagram;
 
-type Target =
-    dyn SendDatagramDeliverer<Datagram, Local, ReleaseUnclaimed, TokioMutexDatagramClaimLock>;
+use support::{Datagram, Local, TestLink, datagram, link, zero_rtt};
+
+type Target = dyn SendDatagramDeliverer<Datagram, TestLink, ReleaseUnclaimed>;
 
 /// A deliverer that only counts its deliveries.
 struct Counter(Arc<AtomicUsize>);
 
-impl DatagramDeliverer<Datagram, Local> for Counter {
-    type ClaimLock = TokioMutexDatagramClaimLock;
-
+impl DatagramDeliverer<Datagram, TestLink> for Counter {
     fn deliver(
         &self,
-        _delivery: DatagramDelivery<Datagram, Local, ReleaseUnclaimed, TokioMutexDatagramClaimLock>,
+        _datagram: &ReceivedDatagram<&[u8], TestLink>,
+        _candidate: DatagramClaimCandidate<Datagram, Local, ReleaseUnclaimed>,
     ) {
         self.0.fetch_add(1, Ordering::SeqCst);
     }
@@ -85,7 +84,7 @@ fn a_lookup_does_not_combine_two_states_of_a_bucket() {
     while started.elapsed() < DEADLINE && missed == 0 {
         for _ in 0..4096 {
             let before = delivered.load(Ordering::SeqCst);
-            router.route(datagram(bytes.clone(), &arrival));
+            router.route(datagram(&bytes, &arrival));
             routed += 1;
             if delivered.load(Ordering::SeqCst) == before {
                 missed += 1;

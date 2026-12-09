@@ -22,16 +22,27 @@
 //!    inputs; at the limit the call wakes itself and yields once, so that
 //!    the connection's other calls, and other tasks of the executor, are
 //!    not held up while the peer keeps sending.
-//! 2. A delivery the logical path already owns is taken as it is. A
-//!    competing candidate is judged by the first packet of its datagram. A
-//!    short header is a 1-RTT packet: before the 1-RTT receive keys this
-//!    side waits, holding the candidate; with them, the logical path takes
-//!    the datagram when a copy of the packet opens with them, and leaves it
-//!    to the other candidates otherwise (RFC 9001 §5.7). A long header is
-//!    taken when its Source Connection ID is the one the peer chose for the
+//! 2. A datagram delivered is the oldest record of the receiver's receive
+//!    area, which the logical path judges by its first packet, reading the
+//!    record in place. A short header is a 1-RTT packet: before the 1-RTT
+//!    receive keys this side does not judge, and holds the datagram, moved
+//!    out with its candidate into an allocation of its own size (RFC 9001
+//!    §5.7); with them, the logical path claims the datagram, and a packet
+//!    that does not open is dropped as any other; once no 1-RTT receive
+//!    keys can come, the datagram is not wanted. A datagram is held only
+//!    for 1-RTT receive keys that will come: once the connection wrote a
+//!    reason to close, or when the link path it arrived over is closing or
+//!    draining, a short header is claimed with or without them, and its
+//!    packets are received as below, which counts the datagram toward the
+//!    anti-amplification limit (RFC 9000 §8.1), answers it with a close
+//!    where the connection is closing (RFC 9000 §10.2.1), and drops what
+//!    does not open. A long header found by
+//!    the first Destination Connection ID a client chose is claimed when
+//!    its Source Connection ID is the one the peer chose for the
 //!    handshake, and by a client before a packet from the peer opened
-//!    ([`long_header_belongs`](super::long_header_claim::long_header_belongs)); it is left to the other candidates
-//!    otherwise.
+//!    ([`long_header_belongs`](super::long_header_claim::long_header_belongs)); it is not wanted otherwise. Any other
+//!    long header is claimed. A datagram not wanted is removed from the
+//!    receive area, its candidate dropped.
 //! 3. The anti-amplification limit of the logical link the datagram arrived
 //!    over counts the whole datagram before any packet in it is read (RFC
 //!    9000 §8.1).
@@ -76,16 +87,18 @@
 //! [`max_held_inputs`](LogicalPathReceivingLimits::max_held_inputs) in
 //! number and [`max_held_input_bytes`](LogicalPathReceivingLimits::max_held_input_bytes)
 //! in bytes for the logical path; past either the input that arrives is
-//! dropped. A packet held owns its bytes in an allocation of exactly their
-//! size, which the logical path counts; the buffer it was cut from is
-//! released when the datagram is done with. A server
+//! dropped. A packet or datagram held owns its bytes in an allocation of
+//! exactly their size, which the logical path counts; the record it was cut
+//! or moved from is released when the datagram is done with. A server
 //! drops Retry and Version Negotiation packets. A client applies the
 //! [Retry](super::retry) and [Version Negotiation](super::version_negotiation)
 //! rules.
 
 use core::{
+    cell::RefMut,
     fmt,
     num::NonZeroUsize,
+    ops::DerefMut,
     task::{Context, Poll},
 };
 
@@ -93,22 +106,20 @@ use std::collections::VecDeque;
 
 use sakuya_datagram_routing_v1::{
     claim::{
-        candidate::DatagramClaimCandidate,
-        delivery::DatagramDelivery,
         finish::UnclaimedHandoff,
-        lock::DatagramClaimLock,
-        queue::{DatagramDeliveryQueue as _, RefCellDatagramDeliveryQueue},
+        queue::{
+            BoxedDatagramDelivery, DatagramDelivery, DatagramDeliveryQueue,
+            DatagramDeliveryQueueState, RefCellDatagramDeliveryQueue,
+        },
         route_match::DatagramRouteMatchInfo,
     },
     route::{association::MatchAssociation, interpretation::FirstPacketInterpretation},
 };
 use sakuya_link::{ArrivalFacts, CopiedPayload, Link, MIN_DATAGRAM_SIZE, ReceivedDatagram};
-use sakuya_packet_protection_v1::backend::CryptoBackend;
 
 use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
-    packet_number::PacketNumber,
     protected_packet::{IntoPackets, IntoPacketsError, Packet, ProtectedPacket, into_packets},
     role::Role,
 };
@@ -117,85 +128,87 @@ use super::{
     Choices,
     events::{ConnectionEventSink, ConnectionEvents, PacketEvents, PlainPacket},
     first_flight::{FirstFlightPacket, FirstFlightStart},
-    keys::OneRttReceiveKeys,
     migration::rules::PathValidationClose,
-    receive::{OpenedPacket, ReceivedPacket, destination_of, open_one_rtt, packet_number_offset},
+    receive::{OpenedPacket, ReceivedPacket, destination_of},
 };
 
 /// A datagram as it arrived over the link `Lk`.
 type DatagramOf<Lk> = ReceivedDatagram<CopiedPayload, Lk>;
 
-/// What routing gives a receiver of datagrams over the link `Lk`, in a
-/// routing domain whose handoff is `H` and whose candidates compete under
-/// `C`.
-type DeliveryOf<Lk, H, C> = DatagramDelivery<DatagramOf<Lk>, <Lk as Link>::Local, H, C>;
+/// The receive area of a datagram receiver over the link `Lk`, in a routing
+/// domain whose handoff is `H`.
+pub(super) type ReceiveAreaOf<Lk, H> = DatagramDeliveryQueueState<DatagramOf<Lk>, Lk, H>;
 
-/// A candidate for a datagram over the link `Lk`, in a routing domain whose
-/// handoff is `H` and whose candidates compete under `C`.
-type CandidateOf<Lk, H, C> = DatagramClaimCandidate<DatagramOf<Lk>, <Lk as Link>::Local, H, C>;
+/// A datagram a logical path holds, moved out of its receive area with its
+/// candidate, over the link `Lk`, in a routing domain whose handoff is `H`.
+type BoxedDeliveryOf<Lk, H> = BoxedDatagramDelivery<DatagramOf<Lk>, Lk, H>;
 
 /// The datagram receiver of one logical path: where the deliverers of its
 /// route entries put what routing gives them, and where its receiving call
 /// takes each delivery from.
+///
+/// Its receive area holds every datagram delivered, each with its
+/// candidate, as one record; the receiving call reads the oldest record in
+/// place, claims or removes it, while it holds the area
+/// ([`lock`](Self::lock)).
 ///
 /// `Lk` is the link datagrams arrive over.
 pub trait LogicalPathDatagramReceiver<Lk: Link> {
     /// What takes over a datagram that every candidate left, in the routing
     /// domain the receiver's deliverers serve.
     type Handoff: UnclaimedHandoff<DatagramOf<Lk>>;
-    /// The lock the candidates of that routing domain compete under.
-    type ClaimLock: DatagramClaimLock;
 
-    /// The next delivery, or `Pending` until there is one; the waker of `cx`
-    /// is woken when one comes.
-    fn poll_next(
-        &mut self,
-        cx: &mut Context<'_>,
-    ) -> Poll<DeliveryOf<Lk, Self::Handoff, Self::ClaimLock>>;
+    /// The receive area, held so that no deliverer posts to it meanwhile.
+    type Locked<'a>: DerefMut<Target = ReceiveAreaOf<Lk, Self::Handoff>>
+    where
+        Self: 'a;
+
+    /// Holds the receive area until the value returned is dropped.
+    fn lock(&mut self) -> Self::Locked<'_>;
 }
 
 /// A delivery queue on one thread is a receiver: its deliverers post to it.
-impl<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, C: DatagramClaimLock>
-    LogicalPathDatagramReceiver<Lk>
-    for RefCellDatagramDeliveryQueue<DatagramDelivery<DatagramOf<Lk>, Lk::Local, H, C>>
+impl<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>> LogicalPathDatagramReceiver<Lk>
+    for RefCellDatagramDeliveryQueue<DatagramOf<Lk>, Lk, H>
 {
     type Handoff = H;
-    type ClaimLock = C;
+    type Locked<'a>
+        = RefMut<'a, ReceiveAreaOf<Lk, H>>
+    where
+        Self: 'a;
 
-    fn poll_next(
-        &mut self,
-        cx: &mut Context<'_>,
-    ) -> Poll<DatagramDelivery<DatagramOf<Lk>, Lk::Local, H, C>> {
-        self.poll_recv(cx)
+    fn lock(&mut self) -> Self::Locked<'_> {
+        DatagramDeliveryQueue::lock(self)
     }
 }
 
 /// An input a logical path holds until the keys to process it come.
 ///
-/// `Lk` is the link datagrams arrive over, `H` the handoff of the routing
-/// domain and `C` the lock its candidates compete under.
+/// `Lk` is the link datagrams arrive over and `H` the handoff of the
+/// routing domain.
 // most held inputs are packets: boxing them would allocate for each
 #[allow(clippy::large_enum_variant)]
-pub enum HeldInput<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, C: DatagramClaimLock> {
+pub enum HeldInput<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>> {
     /// A packet cut from a datagram this logical path took, whose level has
     /// no receive keys yet: a 0-RTT packet before a server decided on
     /// 0-RTT, a Handshake packet before the Handshake keys, a 1-RTT packet
     /// before the 1-RTT receive keys. Its bytes were copied into an
     /// allocation of exactly their size; the datagram's buffer is not kept.
     Packet(ReceivedPacket<Box<[u8]>, Lk>),
-    /// A competing candidate whose first packet is a 1-RTT packet, which
-    /// waits for the 1-RTT receive keys to be judged.
-    Candidate(DatagramClaimCandidate<DatagramOf<Lk>, Lk::Local, H, C>),
+    /// A datagram whose first packet is a 1-RTT packet, which waits for
+    /// the 1-RTT receive keys to be judged (a waiting candidate): moved out
+    /// of the receive area with its candidate, its bytes copied into an
+    /// allocation of exactly their size.
+    Candidate(BoxedDeliveryOf<Lk, H>),
 }
 
-impl<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, C: DatagramClaimLock> HeldInput<Lk, H, C> {
+impl<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>> HeldInput<Lk, H> {
     /// How many bytes the input counts for against the limit of bytes held:
-    /// the size of a packet's allocation. A candidate counts none for now:
-    /// it holds its datagram as the datagram's routing keeps it.
+    /// the size of its allocation, a packet's or a datagram's.
     fn held_bytes(&self) -> usize {
         match self {
             Self::Packet(packet) => packet.packet().bytes().len(),
-            Self::Candidate(_) => 0,
+            Self::Candidate(delivery) => delivery.bytes().len(),
         }
     }
 
@@ -241,13 +254,12 @@ impl ReceivableLevels {
     }
 }
 
-impl<Lk, H, C> fmt::Debug for HeldInput<Lk, H, C>
+impl<Lk, H> fmt::Debug for HeldInput<Lk, H>
 where
     Lk: Link + fmt::Debug,
     Lk::Local: fmt::Debug,
     Lk::Instant: fmt::Debug,
     H: UnclaimedHandoff<DatagramOf<Lk>>,
-    C: DatagramClaimLock,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -316,7 +328,7 @@ pub struct LogicalPathInput<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> {
     /// connection was made, which the connection's events hear of when the
     /// receiving call first looks for an input.
     first_read: Vec<FirstFlightPacket<Lk::Instant>>,
-    held: VecDeque<HeldInput<Lk, R::Handoff, R::ClaimLock>>,
+    held: VecDeque<HeldInput<Lk, R::Handoff>>,
     /// The bytes the inputs in `held` count for, by
     /// [`HeldInput::held_bytes`].
     held_bytes: usize,
@@ -346,11 +358,12 @@ mod next_input {
         /// Apply queued structure changes and resume the stopped datagram.
         Stopped,
         /// An input whose keys are no longer awaited.
-        Held(HeldInput<Lk, R::Handoff, R::ClaimLock>),
+        Held(HeldInput<Lk, R::Handoff>),
         /// A datagram from the first flight, with its short header CID length.
         First(DatagramOf<Lk>, ConnectionIdLength),
-        /// A delivery from the path's routed input queue.
-        Delivery(DeliveryOf<Lk, R::Handoff, R::ClaimLock>),
+        /// The receive area of the path's datagram receiver holds a record,
+        /// for the receiving call to judge in place.
+        Delivery,
     }
 }
 
@@ -449,7 +462,7 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> LogicalPathInput<Lk, R> {
         &mut self,
         datagrams: Vec<DatagramOf<Lk>>,
         dcid_len: ConnectionIdLength,
-        held: Vec<HeldInput<Lk, R::Handoff, R::ClaimLock>>,
+        held: Vec<HeldInput<Lk, R::Handoff>>,
         read: Vec<FirstFlightPacket<Lk::Instant>>,
     ) {
         self.first.extend(datagrams);
@@ -471,7 +484,7 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> LogicalPathInput<Lk, R> {
     }
 
     /// The inputs held, in the order of arrival.
-    pub fn held(&self) -> impl Iterator<Item = &HeldInput<Lk, R::Handoff, R::ClaimLock>> {
+    pub fn held(&self) -> impl Iterator<Item = &HeldInput<Lk, R::Handoff>> {
         self.held.iter()
     }
 
@@ -483,25 +496,27 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> LogicalPathInput<Lk, R> {
     /// Hold `input`, unless as many inputs as the limit allows are held
     /// already, or holding it would pass the limit of bytes: then it is
     /// dropped.
-    fn hold(&mut self, input: HeldInput<Lk, R::Handoff, R::ClaimLock>) {
+    fn hold(&mut self, input: HeldInput<Lk, R::Handoff>) {
         let size = input.held_bytes();
-        // invariant: what is held never passes the limit of bytes, so the
-        // subtraction does not underflow
-        if self.held.len() < self.limits.max_held_inputs
-            && size <= self.limits.max_held_input_bytes - self.held_bytes
-        {
+        if self.room().is_some_and(|room| size <= room) {
             self.held_bytes += size;
             self.held.push_back(input);
         }
     }
 
+    /// How many bytes one more input held may take: `None` when as many
+    /// inputs as the limit allows are held already.
+    fn room(&self) -> Option<usize> {
+        // invariant: what is held never passes the limit of bytes, so the
+        // subtraction does not underflow
+        (self.held.len() < self.limits.max_held_inputs)
+            .then(|| self.limits.max_held_input_bytes - self.held_bytes)
+    }
+
     /// The first held input, in the order of arrival, that `levels`
     /// release. Once the last one is released, the hold lets its room go:
     /// inputs are held only while the handshake's keys come.
-    fn release(
-        &mut self,
-        levels: ReceivableLevels,
-    ) -> Option<HeldInput<Lk, R::Handoff, R::ClaimLock>> {
+    fn release(&mut self, levels: ReceivableLevels) -> Option<HeldInput<Lk, R::Handoff>> {
         let at = self.held.iter().position(|input| input.released(levels))?;
         let input = self.held.remove(at);
         self.held_bytes -= input.as_ref().map_or(0, HeldInput::held_bytes);
@@ -549,12 +564,12 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> LogicalPathInput<Lk, R> {
         } else if let Some(datagram) = self.first.pop_front() {
             NextInput::First(datagram, self.first_dcid_len)
         } else {
-            let delivery = self
+            let ready = self
                 .receiver
                 .as_mut()
-                .map(|receiver| receiver.poll_next(cx));
-            match delivery {
-                Some(Poll::Ready(delivery)) => NextInput::Delivery(delivery),
+                .map(|receiver| receiver.lock().poll_ready(cx));
+            match ready {
+                Some(Poll::Ready(())) => NextInput::Delivery,
                 Some(Poll::Pending) | None => {
                     self.handled = 0;
                     return Poll::Pending;
@@ -616,28 +631,23 @@ pub(super) fn short_dcid_len<Local>(route: &DatagramRouteMatchInfo<Local>) -> Co
     }
 }
 
-/// Whether the first packet of `datagram`, a 1-RTT packet whose
-/// Destination Connection ID is `dcid_len` long, opens with `keys`, its
-/// packet number decoded against `largest` and its generation selected
-/// against `lowest` as [`open_one_rtt`] does. A copy is opened: the datagram
-/// stays as it arrived, and nothing is recorded or counted.
-fn first_packet_opens<B: CryptoBackend, I: Copy>(
-    keys: &OneRttReceiveKeys<B, I>,
-    lowest: Option<PacketNumber>,
-    datagram: &[u8],
-    dcid_len: ConnectionIdLength,
-    largest: Option<PacketNumber>,
-) -> bool {
-    let Some(Ok(Packet::Protected(packet @ ProtectedPacket::OneRtt(..)))) =
-        into_packets(datagram, dcid_len).next()
-    else {
-        return false;
-    };
-    let Some(pn_offset) = packet_number_offset(&packet) else {
-        return false;
-    };
-    let mut copy = packet.into_bytes().to_vec();
-    open_one_rtt(keys, lowest, &mut copy, pn_offset, largest).is_ok()
+/// Claims `delivery` and copies it out as a datagram of its own, with the
+/// length of a short header's Destination Connection ID in it, as
+/// [`short_dcid_len`] reads it from the delivery's route.
+///
+/// Transitional: the claimed bytes are copied once more into a payload of
+/// their own, so that the packets go on as before; processing them in place
+/// in the receive area replaces this copy later in the batch (step 7).
+pub(super) fn claim_copied<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>>(
+    delivery: DatagramDelivery<'_, DatagramOf<Lk>, Lk, H>,
+) -> (DatagramOf<Lk>, ConnectionIdLength) {
+    let dcid_len = short_dcid_len(delivery.route_match());
+    let arrival = delivery.arrival().clone();
+    let bytes = delivery.claim();
+    (
+        ReceivedDatagram::new(CopiedPayload::from(&*bytes), arrival),
+        dcid_len,
+    )
 }
 
 /// The kind of the receiving call of a logical path. It subscribes to the

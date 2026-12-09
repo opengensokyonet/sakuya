@@ -1,116 +1,86 @@
-//! Panics in author code, per the impact table of the mechanism
+//! Unwinding is not wanting
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::pin::pin;
-use std::task::Waker;
+use std::sync::{Arc, Mutex};
 
-use super::support::ThreadLock;
+use sakuya_link::ReceivedDatagram;
+
 use super::support::{
-    Delivery, Judging, Local, Probe, TestDatagram, UnclaimedSink, drops, poll_with, ready, route,
+    Candidate, Probe, Reflowed, Target, TestLink, UnclaimedSink, arrived, route_info,
 };
-use crate::claim::candidate::DatagramClaimAttempt;
 use crate::claim::deliverer::DatagramDeliverer;
+use crate::claim::group::prepare_claim;
 
-#[test]
-fn judgment_panic_before_the_take_keeps_the_datagram_for_others() {
-    let panicking = Probe::new(Judging::PanicBeforeTake);
-    let other = Probe::new(Judging::Accept);
-    let sink = UnclaimedSink::default();
-    let (datagram, datagram_drops) = TestDatagram::new(b"kept");
-    route(datagram, sink.policy(), &[&panicking, &other]);
-    let surviving = other.take_candidate();
+/// A deliverer that panics as it is given a datagram.
+struct Panicking;
 
-    let mut attempt = pin!(
-        panicking
-            .take_candidate()
-            .try_exclusive(panicking.judgment())
-    );
-    let unwound = catch_unwind(AssertUnwindSafe(|| {
-        poll_with(attempt.as_mut(), Waker::noop())
-    }));
-    assert!(unwound.is_err());
-    // The candidate went with the unwinding; the access is free again.
-    assert_eq!(surviving.core().participants(), 1);
-    assert!(surviving.core().input.try_lock().is_ok());
-    assert_eq!(drops(&datagram_drops), 0);
-    assert_eq!(sink.len(), 0, "the panic is not an unclaimed outcome");
-
-    // The failed attempt cannot be advanced again, and does not rerun the
-    // judgment.
-    let again = catch_unwind(AssertUnwindSafe(|| {
-        poll_with(attempt.as_mut(), Waker::noop())
-    }));
-    assert!(again.is_err());
-    assert_eq!(panicking.claim_calls(), 1);
-
-    let DatagramClaimAttempt::Claimed(delivery, _) =
-        ready(surviving.try_exclusive(other.judgment()))
-    else {
-        panic!("the datagram is still available");
-    };
-    assert_eq!(delivery.consume().0.bytes(), b"kept");
-}
-
-#[test]
-fn panic_after_the_take_leaves_the_slot_empty() {
-    let panicking = Probe::new(Judging::PanicAfterTake);
-    let other = Probe::new(Judging::Accept);
-    let sink = UnclaimedSink::default();
-    let (datagram, datagram_drops) = TestDatagram::new(b"gone");
-    route(datagram, sink.policy(), &[&panicking, &other]);
-    let surviving = other.take_candidate();
-
-    let unwound = catch_unwind(AssertUnwindSafe(|| {
-        ready(
-            panicking
-                .take_candidate()
-                .try_exclusive(panicking.judgment()),
-        )
-    }));
-    assert!(unwound.is_err());
-    assert_eq!(drops(&datagram_drops), 1, "the exclusive owner dropped it");
-    assert!(matches!(
-        ready(surviving.try_exclusive(other.judgment())),
-        DatagramClaimAttempt::ClaimedElsewhere
-    ));
-    assert_eq!(other.claim_calls(), 0);
-    assert_eq!(sink.len(), 0);
-    assert_eq!(drops(&datagram_drops), 1);
-}
-
-/// Panics in `deliver`, as when a deliverer consumes on the spot and fails.
-struct PanickingDeliverer;
-
-impl DatagramDeliverer<TestDatagram, Local> for PanickingDeliverer {
+impl DatagramDeliverer<Reflowed, TestLink> for Panicking {
     type Handoff = UnclaimedSink;
-    type ClaimLock = ThreadLock;
 
-    fn deliver(&self, _delivery: Delivery) {
-        panic!("simulated deliver panic");
+    fn deliver(&self, _: &ReceivedDatagram<&[u8], TestLink>, _: Candidate) {
+        panic!("simulated delivery panic");
     }
 }
 
 #[test]
-fn deliver_panic_releases_the_candidates_not_yet_delivered() {
-    use std::sync::Arc;
-
-    use crate::claim::erased::SendDatagramDeliverer;
-    use crate::claim::group::prepare_claim;
-
-    let later = Probe::new(Judging::Accept);
+fn a_panicking_deliverer_drops_the_candidates_not_yet_delivered() {
+    let before = Probe::new();
+    let after = Probe::new();
     let sink = UnclaimedSink::default();
-    let (datagram, datagram_drops) = TestDatagram::new(b"dispatch");
-    type Target = dyn SendDatagramDeliverer<TestDatagram, Local, UnclaimedSink, ThreadLock>;
+    let datagram = arrived(b"panic");
     let entries: Vec<(Arc<Target>, _)> = vec![
-        (Arc::new(PanickingDeliverer), super::support::route_info()),
-        (later.clone(), super::support::route_info()),
+        (Arc::clone(&before) as _, route_info()),
+        (Arc::new(Panicking) as _, route_info()),
+        (Arc::clone(&after) as _, route_info()),
     ];
-    let prepared = prepare_claim(datagram, sink.policy(), entries);
-    let unwound = catch_unwind(AssertUnwindSafe(|| prepared.dispatch()));
+    let prepared = prepare_claim(sink.policy(), || sink.reflow(&datagram), entries);
+    let unwound = catch_unwind(AssertUnwindSafe(|| prepared.dispatch(&datagram)));
     assert!(unwound.is_err());
-    assert_eq!(later.delivery_count(), 0);
-    // Every participant exited after the set was committed.
-    assert_eq!(sink.len(), 1);
-    drop(sink.take());
-    assert_eq!(drops(&datagram_drops), 1);
+    assert_eq!((before.delivered(), after.delivered()), (1, 0));
+    // The candidate delivered before the panic is still undecided.
+    assert_eq!(sink.handed(), 0);
+    drop(before.candidate());
+    assert_eq!(sink.handed(), 1);
+}
+
+#[test]
+fn a_candidate_dropped_while_its_receiver_unwinds_is_not_wanted() {
+    let probes = [Probe::new(), Probe::new()];
+    let sink = UnclaimedSink::default();
+    super::support::route(
+        b"unwind",
+        sink.policy(),
+        &sink,
+        &probes.iter().collect::<Vec<_>>(),
+    );
+    let [first, second] = probes.map(|probe| probe.candidate());
+    let held = Mutex::new(Some(first));
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        let _candidate = held.lock().unwrap().take();
+        panic!("simulated receiver panic");
+    }));
+    assert!(unwound.is_err());
+    assert_eq!(sink.handed(), 0);
+    drop(second);
+    assert_eq!(sink.handed(), 1);
+}
+
+#[test]
+fn a_claimed_candidate_dropped_while_unwinding_stays_claimed() {
+    let probes = [Probe::new(), Probe::new()];
+    let sink = UnclaimedSink::default();
+    super::support::route(
+        b"claimed",
+        sink.policy(),
+        &sink,
+        &probes.iter().collect::<Vec<_>>(),
+    );
+    let [first, second] = probes.map(|probe| probe.candidate());
+    let unwound = catch_unwind(AssertUnwindSafe(move || {
+        first.claim();
+        panic!("simulated panic after claiming");
+    }));
+    assert!(unwound.is_err());
+    drop(second);
+    assert_eq!(sink.handed(), 0);
 }

@@ -1,5 +1,5 @@
 //! The whole chain: classification, stateless reset detection, freezing,
-//! competition, the last exit, reflow, the recheck and the handover to a
+//! delivery, the last exit, reflow, the recheck and the handover to a
 //! queue-style connection receiver, driven by plain calls without a runtime
 
 use std::num::NonZeroUsize;
@@ -13,17 +13,13 @@ use sakuya_wire_v1::header::LongPacketType;
 use sakuya_wire_v1::header::VERSION;
 
 use super::support::{
-    Datagram, Handoff, Index, Registration, Target, Work, cid, datagram, initial, lengths, link,
-    local_end, long, nonempty, short,
+    Candidate, Datagram, Handoff, Index, Registration, Target, Work, cid, datagram, initial,
+    lengths, lent, link, local_end, long, nonempty, short,
 };
-use crate::claim::candidate::DatagramClaimAttempt;
-use crate::claim::candidate::DatagramClaimOutcome;
 use crate::claim::deliverer::DatagramDeliverer;
-use crate::claim::delivery::DatagramDelivery;
-use crate::claim::delivery::ExclusiveDatagram;
 use crate::claim::queue::{
     DatagramDeliveryPoster, DatagramDeliveryQueue, RefCellDatagramDeliveryPoster,
-    RefCellDatagramDeliveryQueue,
+    RefCellDatagramDeliveryQueue, RefCellItemQueue,
 };
 use crate::route::acceptance::{
     InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory, PreparedReceiver,
@@ -36,20 +32,21 @@ use crate::route::reset::{
     StatelessResetTokens,
 };
 use crate::route::router::DatagramRouter;
+use sakuya_link::ReceivedDatagram;
 
-type Delivery = DatagramDelivery<Datagram, Local, Handoff>;
+type Queue = RefCellDatagramDeliveryQueue<Datagram, TestLink, Handoff>;
 
 /// The deliverer of one connection: it queues what it is given for the
 /// connection, which claims every datagram it attempts.
 struct ConnectionDeliverer {
-    poster: RefCellDatagramDeliveryPoster<Delivery>,
+    poster: RefCellDatagramDeliveryPoster<Datagram, TestLink, Handoff>,
 }
 
-impl DatagramDeliverer<Datagram, Local> for ConnectionDeliverer {
+impl DatagramDeliverer<Datagram, TestLink> for ConnectionDeliverer {
     type Handoff = Handoff;
 
-    fn deliver(&self, delivery: Delivery) {
-        self.poster.post(delivery);
+    fn deliver(&self, datagram: &ReceivedDatagram<&[u8], TestLink>, candidate: Candidate) {
+        self.poster.post(datagram, candidate);
     }
 }
 
@@ -66,51 +63,42 @@ impl StatelessResetTarget for ResetFlag {
 /// One accepted connection: its receive queue, its registrations and the
 /// datagrams it processed.
 struct Connection {
-    queue: RefCellDatagramDeliveryQueue<Delivery>,
+    queue: Queue,
     deliverer: Arc<ConnectionDeliverer>,
     registrations: Vec<Registration>,
     reset_registration:
         Option<HashMapStatelessResetRegistration<Peer, ResetFlag, std::hash::RandomState>>,
     reset: ResetFlag,
-    processed: Vec<ExclusiveDatagram<Datagram>>,
+    processed: Vec<Vec<u8>>,
 }
 
 impl Connection {
-    /// Processes every queued delivery: attempts competing ones with a
-    /// judgment that claims, consumes exclusive ones.
+    /// Processes every queued delivery: the connection claims every
+    /// datagram and takes its bytes.
     fn poll(&mut self) {
-        while let Some(delivery) = self.queue.try_recv() {
-            let exclusive = match delivery {
-                DatagramDelivery::Exclusive(exclusive) => exclusive,
-                DatagramDelivery::Competing(candidate) => {
-                    let attempt = candidate.try_exclusive(|access, _route| {
-                        DatagramClaimOutcome::<(), (), _>::Claimed(access.into_exclusive(), ())
-                    });
-                    match super::support::ready(attempt) {
-                        DatagramClaimAttempt::Claimed(exclusive, ())
-                        | DatagramClaimAttempt::Exclusive(exclusive) => exclusive,
-                        DatagramClaimAttempt::Unclaimed(_)
-                        | DatagramClaimAttempt::Abandoned(())
-                        | DatagramClaimAttempt::ClaimedElsewhere => {
-                            continue;
-                        }
-                    }
-                }
+        loop {
+            let mut area = self.queue.lock();
+            let Some(delivery) = area.front() else {
+                break;
             };
-            self.processed.push(exclusive.consume().0);
+            let bytes = delivery.claim().to_vec();
+            let candidate = area.discard_front();
+            drop(area);
+            drop(candidate);
+            self.processed.push(bytes);
         }
     }
 
     fn kinds(&self) -> Vec<u8> {
         self.processed
             .iter()
-            .map(|datagram| datagram.bytes()[0] & 0xf0)
+            .map(|datagram| datagram[0] & 0xf0)
             .collect()
     }
 }
 
 struct ConnectionReceiver {
-    queue: RefCellDatagramDeliveryQueue<Delivery>,
+    queue: Queue,
     deliverer: Arc<ConnectionDeliverer>,
     connections: Arc<Mutex<Vec<Connection>>>,
 }
@@ -119,7 +107,7 @@ impl InitialDatagramReceiver<Vec<u8>, TestLink, Index> for ConnectionReceiver {
     fn receive_first(
         self,
         registration: Registration,
-        datagram: ExclusiveDatagram<Datagram>,
+        datagram: Datagram,
         _initial: RecognizedInitial<Local>,
     ) {
         self.connections.lock().unwrap().push(Connection {
@@ -128,7 +116,7 @@ impl InitialDatagramReceiver<Vec<u8>, TestLink, Index> for ConnectionReceiver {
             registrations: vec![registration],
             reset_registration: None,
             reset: ResetFlag::default(),
-            processed: vec![datagram],
+            processed: vec![datagram.payload().clone()],
         });
     }
 }
@@ -140,7 +128,11 @@ struct Server {
 impl InitialReceiverFactory<Vec<u8>, TestLink, Index> for Server {
     type Receiver = ConnectionReceiver;
 
-    fn admits(&self, _: &RecognizedInitial<Local>, datagram: &Datagram) -> bool {
+    fn admits(
+        &self,
+        _: &RecognizedInitial<Local>,
+        datagram: &ReceivedDatagram<&[u8], TestLink>,
+    ) -> bool {
         datagram.payload().len() >= 1200
     }
 
@@ -148,7 +140,7 @@ impl InitialReceiverFactory<Vec<u8>, TestLink, Index> for Server {
         &self,
         _: &RecognizedInitial<Local>,
     ) -> Option<PreparedReceiver<Target, ConnectionReceiver>> {
-        let queue = RefCellDatagramDeliveryQueue::new(NonZeroUsize::new(8).unwrap()).unwrap();
+        let queue = Queue::new(1 << 16).unwrap();
         let deliverer = Arc::new(ConnectionDeliverer {
             poster: queue.poster(),
         });
@@ -164,8 +156,7 @@ impl InitialReceiverFactory<Vec<u8>, TestLink, Index> for Server {
 #[test]
 fn datagrams_flow_from_the_link_to_connections_through_one_router() {
     let connections = Arc::new(Mutex::new(Vec::new()));
-    let mut reflow =
-        RefCellDatagramDeliveryQueue::<Work>::new(NonZeroUsize::new(8).unwrap()).unwrap();
+    let mut reflow = RefCellItemQueue::<Work>::new(NonZeroUsize::new(8).unwrap()).unwrap();
     let resets = HashMapStatelessResetTokens::<Peer, ResetFlag, std::hash::RandomState>::new();
     let index = Index::new();
     let router = DatagramRouter::new(index.clone(), lengths(&[8]))
@@ -182,7 +173,7 @@ fn datagrams_flow_from_the_link_to_connections_through_one_router() {
     // The link's datagram dispatcher: one route call per datagram, then the
     // outer layer resumes queued reflow work on its own stack.
     let mut dispatch = |bytes: Vec<u8>| {
-        router.route(datagram(bytes, &link));
+        router.route(lent(&datagram(bytes, &link)));
         let mut rounds = 0;
         while let Some(work) = reflow.try_recv() {
             router.resume(work);

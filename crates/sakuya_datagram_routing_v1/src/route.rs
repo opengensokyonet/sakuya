@@ -34,18 +34,20 @@
 //!
 //! # One round
 //!
-//! All recognition and lookup happen while the router still owns the
-//! datagram. The complete set of entries is frozen, the index is left, the
-//! light candidate objects are built, and only then is each deliverer called.
+//! All recognition, lookup and delivery happen while the link still lends
+//! the datagram, on the receive loop's stack. The complete set of entries is
+//! frozen, the index is left, the light candidate objects are built, and only
+//! then is each deliverer called, to copy the datagram into its receiver.
 //! Entries registered after the freeze do not join the round. A supported
 //! Initial the domain may accept uses the on-unclaimed finish policy; every
 //! other datagram uses last takes.
 //!
 //! # Accepting new Initials
 //!
-//! When every candidate of an acceptable Initial exits, the last exit hands an
-//! [`UnclaimedWork`] to the configured [`ReflowProvider`] through the domain's
-//! [`ReflowHandoff`], without continuing on that call stack. The outer layer
+//! When no candidate of an acceptable Initial claims, the last one to decide
+//! hands an [`UnclaimedWork`], holding the reflow copy of the datagram, to
+//! the configured [`ReflowProvider`] through the domain's [`ReflowHandoff`],
+//! without continuing on that call stack. The outer layer
 //! later passes it to [`DatagramRouter::resume`], which prepares a receiver,
 //! rechecks the Initial's key within one entry access, and either offers the
 //! datagram to entries that had no chance yet, publishes the prepared

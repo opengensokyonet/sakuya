@@ -864,11 +864,9 @@ pub type TestResetTokenRegistry =
 /// The datagram receiver of the tests' logical paths: a delivery queue that
 /// a routing domain of the test posts to.
 pub type TestReceiver = sakuya_datagram_routing_v1::claim::queue::RefCellDatagramDeliveryQueue<
-    sakuya_datagram_routing_v1::claim::delivery::DatagramDelivery<
-        sakuya_link::ReceivedDatagram<bytes::BytesMut, TestLink>,
-        (),
-        sakuya_datagram_routing_v1::claim::finish::ReleaseUnclaimed,
-    >,
+    sakuya_link::ReceivedDatagram<bytes::BytesMut, TestLink>,
+    TestLink,
+    sakuya_datagram_routing_v1::claim::finish::ReleaseUnclaimed,
 >;
 
 /// The application's error type for closing, in the tests: an application

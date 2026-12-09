@@ -9,10 +9,11 @@ use std::sync::{Arc, Mutex};
 
 use dashmap::DashSet;
 use nitori_sync::{MutexSynchronization, Synchronization};
+use sakuya_datagram_routing_v1::claim::finish::UnclaimedHandoff;
 use sakuya_endpoint_v1::synchronization::EndpointSynchronization;
 use sakuya_endpoint_v1::zero_length::{ZeroLengthLocalCidInUseError, ZeroLengthLocals};
+use sakuya_link::Link;
 
-use crate::claim::TokioMutexDatagramClaimLock;
 use crate::queue::MutexDatagramDeliveryQueue;
 use crate::route::{DashMapRouteIndex, DashMapStatelessResetTokens};
 
@@ -110,8 +111,8 @@ impl<Local: Eq + Hash + fmt::Debug> fmt::Debug for DashSetZeroLengthLocalOccupan
 
 /// The family of an endpoint whose drivers, connections and handles are on
 /// several threads (`LockingEndpointSynchronization`): the maps of
-/// `dashmap`, the mutex of `tokio` for the claim lock, and mutexes of std
-/// for the receive queues and the wrapper of the rest. Its maps hash with
+/// `dashmap`, and mutexes of std for the receive queues and the wrapper of
+/// the rest. Its maps hash with
 /// the hasher of std, seeded at random and meant to resist collisions an
 /// attacker crafts.
 ///
@@ -121,11 +122,11 @@ impl<Local: Eq + Hash + fmt::Debug> fmt::Debug for DashSetZeroLengthLocalOccupan
 pub enum LockingEndpointSynchronization {}
 
 impl EndpointSynchronization for LockingEndpointSynchronization {
-    type ClaimLock = TokioMutexDatagramClaimLock;
     type RouteIndex<Target: ?Sized, Local: Clone + Eq + Hash> = DashMapRouteIndex<Target, Local>;
     type StatelessResetTokens<Peer: Clone + Eq + Hash, Target> =
         DashMapStatelessResetTokens<Peer, Target>;
-    type DatagramDeliveryQueue<T> = MutexDatagramDeliveryQueue<T>;
+    type DatagramDeliveryQueue<Inner, L: Link, H: UnclaimedHandoff<Inner>> =
+        MutexDatagramDeliveryQueue<Inner, L, H>;
     type ZeroLengthLocals<Local: Clone + Eq + Hash> = DashSetZeroLengthLocals<Local>;
     type HashBuilder = std::hash::RandomState;
 }

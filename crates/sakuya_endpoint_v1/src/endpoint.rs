@@ -5,7 +5,7 @@ use core::{fmt, num::NonZeroUsize};
 
 use nitori_hetero::sum::Alternative;
 use sakuya_datagram_routing_v1::{
-    claim::queue::DatagramDeliveryQueueState,
+    claim::queue::{ItemQueueState, MAX_QUEUE_BYTE_CAPACITY},
     route::{
         acceptance::InitialAcceptance, index::RouteIndex, reset::StatelessResetTokens,
         router::DatagramRouter,
@@ -82,7 +82,9 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         let unclaimed = UnclaimedWorkQueue::new(queue_capacity(settings.unclaimed_queue_capacity));
         // invariant: the capacity is at most the largest a queue can have.
         let unclaimed = unclaimed.expect("the capacity is within the bound");
-        let births = Arc::new(Births::new(queue_capacity(settings.receive_queue_capacity)));
+        let births = Arc::new(Births::new(receive_area_capacity(
+            settings.receive_queue_byte_capacity,
+        )));
         let zero_length = ZeroLengthLocalsOf::<E>::new();
         let reset_tokens = ResetTokensOf::<E>::new();
         let router = DatagramRouter::new(
@@ -281,11 +283,15 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> fmt::Debug for Endp
 
 /// The capacity of a queue the endpoint makes, within what a queue can have.
 fn queue_capacity(capacity: NonZeroUsize) -> NonZeroUsize {
-    let bounded = capacity
-        .get()
-        .min(DatagramDeliveryQueueState::<()>::MAX_CAPACITY);
+    let bounded = capacity.get().min(ItemQueueState::<()>::MAX_CAPACITY);
     // invariant: both bounds are above zero.
     NonZeroUsize::new(bounded).expect("a capacity above zero")
+}
+
+/// The byte capacity of a receive area the endpoint makes, within what a
+/// receive area can have.
+pub(crate) fn receive_area_capacity(bytes: usize) -> usize {
+    bytes.min(MAX_QUEUE_BYTE_CAPACITY)
 }
 
 /// What puts the shared state of a binding `B` of an endpoint of the

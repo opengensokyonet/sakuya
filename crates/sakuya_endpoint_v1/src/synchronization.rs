@@ -8,8 +8,7 @@
 //! made of. The three tables every received datagram is looked up in, the
 //! route index, the stateless reset tokens and the local ends occupied by
 //! zero-length connection IDs, are traits whose handles each reach their own
-//! structure, as are the receive queue of each connection and the lock its
-//! candidates compete under. The rest of the endpoint's state, reached less
+//! structure, as is the receive queue of each connection. The rest of the endpoint's state, reached less
 //! often than once per datagram, is kept in wrappers that are borrowed for
 //! one operation at a time. The endpoint names no lock: the locks are in the
 //! family the host chooses.
@@ -28,7 +27,7 @@ use core::{
 
 use sakuya_datagram_routing_v1::{
     claim::{
-        lock::{DatagramClaimLock, RefCellDatagramClaimLock},
+        finish::UnclaimedHandoff,
         queue::{DatagramDeliveryQueue, RefCellDatagramDeliveryQueue},
     },
     route::{
@@ -38,6 +37,7 @@ use sakuya_datagram_routing_v1::{
 };
 
 use nitori_sync::{RefCellSynchronization, Synchronization};
+use sakuya_link::Link;
 
 use crate::zero_length::{HashSetZeroLengthLocals, ZeroLengthLocals};
 
@@ -59,15 +59,14 @@ use crate::zero_length::{HashSetZeroLengthLocals, ZeroLengthLocals};
 /// panic unwinds, so a wrapper whose borrow is a lock takes a lock a panic
 /// poisoned as it is, as those of [`nitori_sync`] do.
 pub trait EndpointSynchronization: Synchronization {
-    /// The lock the candidates of one datagram compete under.
-    type ClaimLock: DatagramClaimLock;
     /// The index of the route entries of the endpoint's routing domain.
-    type RouteIndex<Target: ?Sized, Local: Clone + Eq + Hash>: RouteIndex<Local, Target = Target, ClaimLock = Self::ClaimLock>;
+    type RouteIndex<Target: ?Sized, Local: Clone + Eq + Hash>: RouteIndex<Local, Target = Target>;
     /// The table of the peers' stateless reset tokens.
     type StatelessResetTokens<Peer: Clone + Eq + Hash, Target>: StatelessResetTokens<Peer, Target>;
     /// The receive queue of each connection, which its route entries post
-    /// to.
-    type DatagramDeliveryQueue<T>: DatagramDeliveryQueue<T>;
+    /// to: its receive area, of datagrams `Inner` over the link `L`, in a
+    /// routing domain whose handoff is `H`.
+    type DatagramDeliveryQueue<Inner, L: Link, H: UnclaimedHandoff<Inner>>: DatagramDeliveryQueue<Inner, L, H>;
     /// The local ends on which a connection uses zero-length connection IDs.
     type ZeroLengthLocals<Local: Clone + Eq + Hash>: ZeroLengthLocals<Local>;
     /// What builds the hashers of the endpoint's own maps, among them some
@@ -100,11 +99,11 @@ impl<S> fmt::Debug for RefCellEndpointSynchronization<S> {
 impl<S: BuildHasher + Default + 'static> EndpointSynchronization
     for RefCellEndpointSynchronization<S>
 {
-    type ClaimLock = RefCellDatagramClaimLock;
     type RouteIndex<Target: ?Sized, Local: Clone + Eq + Hash> = HashMapRouteIndex<Target, Local, S>;
     type StatelessResetTokens<Peer: Clone + Eq + Hash, Target> =
         HashMapStatelessResetTokens<Peer, Target, S>;
-    type DatagramDeliveryQueue<T> = RefCellDatagramDeliveryQueue<T>;
+    type DatagramDeliveryQueue<Inner, L: Link, H: UnclaimedHandoff<Inner>> =
+        RefCellDatagramDeliveryQueue<Inner, L, H>;
     type ZeroLengthLocals<Local: Clone + Eq + Hash> = HashSetZeroLengthLocals<Local, S>;
     type HashBuilder = S;
 }

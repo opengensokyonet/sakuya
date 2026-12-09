@@ -5,7 +5,6 @@ use alloc::{sync::Arc, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::{
     fmt,
-    num::NonZeroUsize,
     task::{Context, Poll, Waker},
 };
 
@@ -13,7 +12,7 @@ use hashbrown::HashMap;
 use nitori_sync::{SharedState as _, Synchronization as _};
 use sakuya_connection::v1::stateless_reset::StatelessResetSignal;
 use sakuya_datagram_routing_v1::{
-    claim::{delivery::ExclusiveDatagram, queue::DatagramDeliveryQueue},
+    claim::queue::DatagramDeliveryQueue,
     route::{
         acceptance::{
             InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory, PreparedReceiver,
@@ -26,7 +25,7 @@ use sakuya_datagram_routing_v1::{
         router::DatagramRouter,
     },
 };
-use sakuya_link::{BindingId, CopiedPayload, LinkId};
+use sakuya_link::{BindingId, CopiedPayload, LinkId, ReceivedDatagram};
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::connection_id::StatelessResetToken;
 use sakuya_wire_v1::header::VERSION;
@@ -275,8 +274,8 @@ impl<E: EndpointChoices> fmt::Debug for Domain<E> {
 }
 
 /// A binding driver hands each datagram to the domain's router.
-impl<E: EndpointChoices> RouteDatagram<DatagramOf<E>> for Arc<Domain<E>> {
-    fn route(&self, datagram: DatagramOf<E>) {
+impl<E: EndpointChoices> RouteDatagram<LinkOf<E>> for Arc<Domain<E>> {
+    fn route(&self, datagram: ReceivedDatagram<&[u8], LinkOf<E>>) {
         self.router.route(datagram);
     }
 }
@@ -298,8 +297,8 @@ impl<E: EndpointChoices> StopSignal for Arc<Domain<E>> {
 pub struct Births<E: EndpointChoices> {
     /// Whether the domain offers to create connections.
     offering: AtomicBool,
-    /// The capacity of a new receiver's queue.
-    receive_queue_capacity: NonZeroUsize,
+    /// The byte capacity of a new receiver's receive area.
+    receive_queue_byte_capacity: usize,
     /// The receiver routing published in the round being resumed, with its
     /// first datagram, in the wrapper the host chose.
     born: SharedStateOf<E, Option<Born<E>>>,
@@ -314,10 +313,10 @@ pub(crate) struct Born<E: EndpointChoices> {
 }
 
 impl<E: EndpointChoices> Births<E> {
-    pub(crate) fn new(receive_queue_capacity: NonZeroUsize) -> Self {
+    pub(crate) fn new(receive_queue_byte_capacity: usize) -> Self {
         Self {
             offering: AtomicBool::new(false),
-            receive_queue_capacity,
+            receive_queue_byte_capacity,
             born: SynchronizationOf::<E>::share(None),
         }
     }
@@ -374,7 +373,11 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
 
     /// The checks of the datagram itself are the reflow driver's, which
     /// answers with a Retry or a close where the protocol asks it to.
-    fn admits(&self, _: &RecognizedInitial<LocalOf<E>>, _: &DatagramOf<E>) -> bool {
+    fn admits(
+        &self,
+        _: &RecognizedInitial<LocalOf<E>>,
+        _: &ReceivedDatagram<&[u8], LinkOf<E>>,
+    ) -> bool {
         self.births.is_offering()
     }
 
@@ -382,7 +385,7 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
         &self,
         _: &RecognizedInitial<LocalOf<E>>,
     ) -> Option<PreparedReceiver<EndpointDeliverer<E>, PreparedBirth<E>>> {
-        let queue = ReceiveQueueOf::<E>::new(self.births.receive_queue_capacity).ok()?;
+        let queue = ReceiveQueueOf::<E>::new(self.births.receive_queue_byte_capacity).ok()?;
         let deliverer = Arc::new(EndpointDeliverer::new(queue.poster()));
         Some(PreparedReceiver::new(
             deliverer,
@@ -407,12 +410,12 @@ impl<E: EndpointChoices> InitialDatagramReceiver<CopiedPayload, LinkOf<E>, Route
     fn receive_first(
         self,
         registration: RegistrationOf<E>,
-        datagram: ExclusiveDatagram<DatagramOf<E>>,
+        datagram: DatagramOf<E>,
         initial: RecognizedInitial<LocalOf<E>>,
     ) {
         let born = Born {
             receiver: ConnectionDatagramReceiver::new(self.queue, Some(registration)),
-            datagram: datagram.into_inner(),
+            datagram,
             initial,
         };
         // A receiver not taken from an earlier round, which cannot be, is

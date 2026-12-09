@@ -21,14 +21,18 @@ use std::sync::{
 use futures_util::task::AtomicWaker;
 use nitori_clock_tokio::TokioClock;
 use nitori_hetero::sum::get;
-use sakuya_link::{ConnectingLinkBinding, EcnMarking, Link, LinkBinding, OutgoingDatagram};
+use sakuya_link::{
+    ConnectingLinkBinding, CopiedPayload, EcnMarking, Link, LinkBinding, OutgoingDatagram,
+    ReceivedDatagram,
+};
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
 use tokio::sync::mpsc;
 
 use super::{
-    BindingDriver, BindingShared, EndpointDatagram,
+    BindingDriver, BindingShared,
     driving::{Accepting, RouteDatagram, StopSignal},
 };
+use crate::link::EndpointLink;
 
 type Sum = nitori_hetero::Sum![UdpLink<TokioClock>];
 /// The synchronization of the binding under test, on one thread.
@@ -38,14 +42,20 @@ type Synchronization =
 /// How long any step may take.
 const DEADLINE: Duration = Duration::from_secs(5);
 
-/// Routing that hands every datagram to the test.
+/// A datagram handed to the test, copied out of the payload its link lent.
+type EndpointDatagram<M> = ReceivedDatagram<CopiedPayload, EndpointLink<M>>;
+
+/// Routing that hands a copy of every datagram to the test.
 #[derive(Clone)]
 struct ToTest(mpsc::UnboundedSender<EndpointDatagram<Sum>>);
 
-impl RouteDatagram<EndpointDatagram<Sum>> for ToTest {
-    fn route(&self, datagram: EndpointDatagram<Sum>) {
+impl RouteDatagram<EndpointLink<Sum>> for ToTest {
+    fn route(&self, datagram: ReceivedDatagram<&[u8], EndpointLink<Sum>>) {
+        let (payload, arrival) = datagram.into_parts();
         // The test may have stopped listening; then the datagram is dropped.
-        let _ = self.0.send(datagram);
+        let _ = self
+            .0
+            .send(ReceivedDatagram::new(CopiedPayload::from(payload), arrival));
     }
 }
 

@@ -7,10 +7,9 @@ use crate::route::interpretation::FirstPacketInterpretation;
 ///
 /// Routing produces one value per candidate: the match association it looked
 /// up and the first-packet interpretation under which the entry applied. The
-/// mechanism keeps it with the candidate, lends it to every judgment, and
-/// hands it over with the datagram from
-/// [`ExclusiveDatagramDelivery::consume`](super::delivery::ExclusiveDatagramDelivery::consume).
-/// It keeps values, never borrows of the datagram. It is not evidence of
+/// mechanism keeps it with the candidate, and the receiver reads it from the
+/// candidate or the [delivery](super::queue::DatagramDelivery) while it
+/// judges. It keeps values, never borrows of the datagram. It is not evidence of
 /// authentication or acceptance: a match only says under which reading the
 /// entry was offered the datagram.
 ///

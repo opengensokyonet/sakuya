@@ -1,12 +1,12 @@
 //! Datagram routing and claim delivery for sakuya
 //!
 //! A received UDP datagram is routed to a frozen set of route entries. Each
-//! entry's [`DatagramDeliverer`](claim::deliverer::DatagramDeliverer) receives a claim
-//! candidate for the datagram, and the candidates compete for the single
-//! original datagram. The [`claim`] module implements that competition: how
-//! whoever holds a candidate attempts to take the datagram with its own
-//! judgment, and how the winner gains exclusive ownership. The [`route`]
-//! module builds on it: the route index,
+//! entry's [`DatagramDeliverer`](claim::deliverer::DatagramDeliverer) is lent
+//! the datagram with a claim candidate, and copies the datagram into its
+//! receiver's own storage. The [`claim`] module implements that delivery: how
+//! each receiver judges its own copy and claims the candidate or drops it,
+//! and how a datagram nobody claimed is handed off. The [`route`] module
+//! builds on it: the route index,
 //! registrations, first-packet recognition, stateless reset detection, and the
 //! reflow through which a routing domain accepts new Initial receivers.
 //!
@@ -21,7 +21,6 @@
 //! to entries that had no chance yet, or releases it
 //! ([`route::acceptance`]).
 #![feature(associated_type_defaults)]
-#![feature(type_alias_impl_trait)]
 #![deny(missing_docs)]
 
 extern crate alloc;

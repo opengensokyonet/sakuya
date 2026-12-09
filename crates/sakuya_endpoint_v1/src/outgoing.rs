@@ -22,9 +22,7 @@ use sakuya_connection::{
         link::LinkFacts,
     },
 };
-use sakuya_datagram_routing_v1::claim::queue::{
-    DatagramDeliveryQueue as _, DatagramDeliveryQueueState,
-};
+use sakuya_datagram_routing_v1::claim::queue::DatagramDeliveryQueue as _;
 use sakuya_link::Link as _;
 use sakuya_recovery_v1::loss::GranularityBelowClockError;
 use sakuya_wire_v1::connection_id::ConnectionId;
@@ -40,7 +38,7 @@ use crate::{
     config::thresholds_against_clock,
     connection::{make_connection, register_first_local},
     domain::Domain,
-    endpoint::EndpointClosedError,
+    endpoint::{EndpointClosedError, receive_area_capacity},
     handshake::ClientHandshakeConfig,
     link_connector::EndpointLinkConnector,
     part::{ConnectionPartsOf, CoreFacts},
@@ -196,12 +194,9 @@ impl<E: EndpointChoices, C: ConnectingClientRole<E>> Outgoing<E, C> {
                 Err(source) => return Err(StartOutgoingError::Random { half: self, source }),
             },
         };
-        let queue = ReceiveQueueOf::<E>::new(
-            self.config.receive_queue_capacity.min(
-                core::num::NonZeroUsize::new(DatagramDeliveryQueueState::<()>::MAX_CAPACITY)
-                    .unwrap_or(core::num::NonZeroUsize::MIN),
-            ),
-        );
+        let queue = ReceiveQueueOf::<E>::new(receive_area_capacity(
+            self.config.receive_queue_byte_capacity,
+        ));
         // invariant: the capacity is within the bound a queue can have.
         let queue = queue.expect("the capacity is within the bound");
         let mut receiver = ConnectionDatagramReceiver::new(queue, None);

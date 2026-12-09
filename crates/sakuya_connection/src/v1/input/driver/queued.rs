@@ -7,11 +7,6 @@ use core::{
 
 use nitori_call::{LentAccess, call};
 use nitori_driver::call::{CallFamily, CallView, Composition, LoanHost, LoanNeeds};
-use sakuya_datagram_routing_v1::claim::{
-    candidate::{DatagramClaimAccess, DatagramClaimAttempt, DatagramClaimOutcome},
-    delivery::DatagramDelivery,
-    route_match::DatagramRouteMatchInfo,
-};
 use sakuya_link::Link;
 use sakuya_wire_v1::connection_id::ConnectionIdLength;
 
@@ -21,22 +16,20 @@ use crate::{
     kind::{ConnectionPriority, LogicalPath},
     share::LogicalPathKeys,
     start::PartStarts,
-    v1::{Choices, MakerChoices, input::short_dcid_len, receive::ReceivedPacket},
+    v1::{Choices, MakerChoices, receive::ReceivedPacket},
 };
 
-use super::super::CandidateOf;
-use super::{DatagramOf, HeldInput, LogicalPathDatagramReceiver, NextInput, PathInput};
+use super::super::{BoxedDeliveryOf, DatagramOf};
+use super::{HeldInput, LogicalPathDatagramReceiver, NextInput, PathInput};
 
-/// A candidate held by the selected receiver.
+/// A datagram the selected receiver holds, moved out of its receive area
+/// with its candidate, until the 1-RTT receive keys come.
 #[doc(hidden)]
-pub type ReceiveCandidate<T> = CandidateOf<
+pub type ReceiveBoxedDelivery<T> = BoxedDeliveryOf<
     <T as ConnectionChoices>::Link,
     <<T as MakerChoices>::Receiver as LogicalPathDatagramReceiver<
         <T as ConnectionChoices>::Link,
     >>::Handoff,
-    <<T as MakerChoices>::Receiver as LogicalPathDatagramReceiver<
-        <T as ConnectionChoices>::Link,
-    >>::ClaimLock,
 >;
 
 /// The datagram crossing the receive call's claim boundary.
@@ -60,10 +53,9 @@ pub enum NextOwnedInput<L: Link> {
     Datagram(DatagramOf<L>, ConnectionIdLength),
 }
 
-enum Wake<R, C> {
+enum Wake<R> {
     Reset,
     Handled(R),
-    Candidate(C),
 }
 
 /// The short, independent stages for taking ownership of a routed datagram.
@@ -76,12 +68,15 @@ pub trait ReceiveQueuePhases<T: Choices> {
         &mut self,
         cx: &mut core::task::Context<'_>,
     ) -> Poll<NextInput<T::Link, T::Receiver>>;
-    fn judge<'a>(
+    /// Judges the oldest record of the receive area: the datagram, when it
+    /// is claimed.
+    fn take_delivery(&mut self) -> Option<NextOwnedInput<T::Link>>;
+    /// Judges a datagram held for the 1-RTT receive keys and released: the
+    /// datagram, when it is claimed.
+    fn take_held_candidate(
         &mut self,
-        access: DatagramClaimAccess<'a, DatagramOf<T::Link>>,
-        route: &DatagramRouteMatchInfo<<T::Link as Link>::Local>,
-    ) -> DatagramClaimOutcome<'a, (), (), DatagramOf<T::Link>>;
-    fn hold_candidate(&mut self, input: ReceiveCandidate<T>);
+        held: ReceiveBoxedDelivery<T>,
+    ) -> Option<NextOwnedInput<T::Link>>;
 }
 
 /// Consume a validation notification or record the call's current waker.
@@ -97,8 +92,9 @@ pub fn check_queued_validation<T: Choices>(queue: &mut PathInput<T>, waker: &Wak
     false
 }
 
-/// Take the next owned input at receive priority, claiming a competing
-/// datagram only when its route and current packet protection allow it.
+/// Take the next owned input at receive priority: a datagram delivered or
+/// released is taken when the logical path claims it, and the next input is
+/// looked for otherwise.
 #[call]
 pub async fn receive_next_owned<W, T, P>(
     host: &mut impl LentAccess<Family = W>,
@@ -153,66 +149,47 @@ where
         let wake = poll_fn(|cx| {
             host.with(|mut driver| {
                 let phases = driver.needs();
-                if phases.reset_received(cx.waker()) {
-                    phases.drain_for_reset();
-                    return Poll::Ready(Wake::Reset);
+                loop {
+                    if phases.reset_received(cx.waker()) {
+                        phases.drain_for_reset();
+                        return Poll::Ready(Wake::Reset);
+                    }
+                    if phases.validation_ready(cx.waker()) {
+                        return Poll::Ready(Wake::Handled(handle(
+                            phases,
+                            NextOwnedInput::Validation,
+                        )));
+                    }
+                    let input = match core::task::ready!(phases.poll_input(cx)) {
+                        NextInput::Stopped => NextOwnedInput::Stopped,
+                        NextInput::Held(HeldInput::Packet(packet)) => {
+                            NextOwnedInput::Packet(packet)
+                        }
+                        NextInput::First(datagram, dcid_len) => {
+                            NextOwnedInput::Datagram(datagram, dcid_len)
+                        }
+                        NextInput::Delivery => match phases.take_delivery() {
+                            Some(input) => input,
+                            None => continue,
+                        },
+                        NextInput::Held(HeldInput::Candidate(held)) => {
+                            match phases.take_held_candidate(held) {
+                                Some(input) => input,
+                                None => continue,
+                            }
+                        }
+                    };
+                    return Poll::Ready(Wake::Handled(handle(phases, input)));
                 }
-                if phases.validation_ready(cx.waker()) {
-                    return Poll::Ready(Wake::Handled(handle(phases, NextOwnedInput::Validation)));
-                }
-                let input = match core::task::ready!(phases.poll_input(cx)) {
-                    NextInput::Stopped => NextOwnedInput::Stopped,
-                    NextInput::Held(HeldInput::Packet(packet)) => NextOwnedInput::Packet(packet),
-                    NextInput::First(datagram, dcid_len) => {
-                        NextOwnedInput::Datagram(datagram, dcid_len)
-                    }
-                    NextInput::Delivery(DatagramDelivery::Exclusive(delivery)) => {
-                        let (datagram, route) = delivery.consume();
-                        NextOwnedInput::Datagram(datagram.into_inner(), short_dcid_len(&route))
-                    }
-                    NextInput::Held(HeldInput::Candidate(candidate))
-                    | NextInput::Delivery(DatagramDelivery::Competing(candidate)) => {
-                        return Poll::Ready(Wake::Candidate(candidate));
-                    }
-                };
-                Poll::Ready(Wake::Handled(handle(phases, input)))
             })
         })
         .await;
-        let candidate = match wake {
+        match wake {
             Wake::Reset => {
                 host.with(|mut driver| driver.settle(ConnectionPriority::Receive))
                     .await;
-                continue;
             }
             Wake::Handled(result) => return result,
-            Wake::Candidate(candidate) => candidate,
-        };
-        let result = candidate
-            .try_exclusive(|access, route| {
-                host.with(|mut driver| driver.needs().judge(access, route))
-            })
-            .await;
-        match result {
-            DatagramClaimAttempt::Claimed(delivery, ())
-            | DatagramClaimAttempt::Exclusive(delivery) => {
-                let (datagram, route) = delivery.consume();
-                let input = NextOwnedInput::Datagram(datagram.into_inner(), short_dcid_len(&route));
-                return host.with(|mut driver| handle(driver.needs(), input));
-            }
-            DatagramClaimAttempt::Unclaimed(candidate) => host.with(|mut driver| {
-                driver.needs().hold_candidate(candidate);
-            }),
-            DatagramClaimAttempt::Abandoned(()) | DatagramClaimAttempt::ClaimedElsewhere => {}
         }
     }
-}
-
-/// Keep a rejected contender until its first packet's keys are available.
-#[doc(hidden)]
-pub fn hold_receive_candidate<T: Choices>(
-    queue: &mut PathInput<T>,
-    candidate: ReceiveCandidate<T>,
-) {
-    queue.hold(HeldInput::Candidate(candidate));
 }

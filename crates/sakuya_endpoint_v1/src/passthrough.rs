@@ -11,20 +11,14 @@
 //! they arrive. Building them, and forwarding, are the host's.
 
 use alloc::{sync::Arc, vec::Vec};
-use core::{fmt, future::poll_fn};
+use core::{fmt, future::poll_fn, task::Poll};
 
 use kasen_handshake::server::engine::FirstClientHello;
 use nitori_sync::{SharedState as _, Synchronization as _};
 use sakuya_connection::v1::{
     first_flight::FirstFlightLayout, input::LogicalPathDatagramReceiver as _,
 };
-use sakuya_datagram_routing_v1::{
-    claim::{
-        candidate::{DatagramClaimAttempt, DatagramClaimOutcome},
-        delivery::DatagramDelivery,
-    },
-    route::association::MatchAssociation,
-};
+use sakuya_datagram_routing_v1::route::association::MatchAssociation;
 use sakuya_link::{Link as _, LinkId};
 use sakuya_wire::{header::codec::read_long_header, version::Version};
 use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid};
@@ -33,7 +27,7 @@ use sakuya_wire_v1::header::VERSION;
 use crate::{
     choices::{
         ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, LocalOf, PeerOf,
-        ReceivePosterOf, RegistrationOf, SharedStateOf, SynchronizationOf,
+        ReceivePosterOf, RegistrationOf, SharedStateOf, SynchronizationOf, claim_copied,
     },
     domain::Domain,
 };
@@ -126,45 +120,47 @@ impl<E: EndpointChoices> PassthroughReceiver<E> {
 
     /// The next datagram of the connection.
     ///
-    /// A datagram routing gives this receiver alone is taken as it is. One
-    /// that others may take too, as routing gives each datagram that may
-    /// start a connection, is taken only when it came over the client's
-    /// link and its first packet is a long header with the client's source
-    /// connection ID, as the client's later Initial and 0-RTT packets are;
-    /// others are left to the other candidates, and to a new connection.
+    /// A datagram found by the client's first destination connection ID,
+    /// as routing finds each datagram that may start a connection, is taken
+    /// only when it came over the client's link and its first packet is a
+    /// long header with the client's source connection ID, as the client's
+    /// later Initial and 0-RTT packets are; others are not wanted, and are
+    /// left to a new connection. Every other datagram is taken as it is.
     ///
-    /// Dropping the future while it judges such a datagram leaves the
-    /// datagram to the other candidates too, so a receive is best kept
-    /// going across the host's other work. Registering more connection IDs
-    /// goes through the [`registrar`](Self::registrar), apart from the
-    /// receiver, so it need not stop a receive.
+    /// The receiver judges each datagram without waiting, so dropping the
+    /// future loses none. Registering more connection IDs goes through the
+    /// [`registrar`](Self::registrar), apart from the receiver, so it need
+    /// not stop a receive.
     pub async fn recv(&mut self) -> DatagramOf<E> {
-        loop {
-            let candidate = match poll_fn(|cx| self.receiver.poll_next(cx)).await {
-                DatagramDelivery::Exclusive(delivery) => return delivery.consume().0.into_inner(),
-                DatagramDelivery::Competing(candidate) => candidate,
-            };
-            let (client, scid) = (&self.client, self.client_scid);
-            let attempt = candidate
-                .try_exclusive(|access, _| {
-                    let datagram = access.datagram();
-                    if datagram.link().id() == client
-                        && long_header_scid(datagram.payload().as_ref()) == Some(scid)
-                    {
-                        DatagramClaimOutcome::Claimed(access.into_exclusive(), ())
-                    } else {
-                        DatagramClaimOutcome::Abandoned(())
+        let (client, scid) = (&self.client, self.client_scid);
+        poll_fn(|cx| {
+            loop {
+                let mut area = self.receiver.lock();
+                let Some(delivery) = area.front() else {
+                    match area.poll_ready(cx) {
+                        Poll::Ready(()) => continue,
+                        Poll::Pending => return Poll::Pending,
                     }
-                })
-                .await;
-            match attempt {
-                DatagramClaimAttempt::Claimed(delivery, ())
-                | DatagramClaimAttempt::Exclusive(delivery) => {
-                    return delivery.consume().0.into_inner();
+                };
+                let wanted = match delivery.route_match().association() {
+                    MatchAssociation::InitialDcid(_) => {
+                        delivery.arrival().link().id() == client
+                            && long_header_scid(delivery.bytes()) == Some(scid)
+                    }
+                    MatchAssociation::LocalCid(_) | MatchAssociation::ZeroCid(_) => true,
+                };
+                let datagram = wanted.then(|| claim_copied::<E>(delivery));
+                let candidate = area.discard_front();
+                // the candidate goes outside the receive area: dropping one
+                // not claimed may hand the datagram off
+                drop(area);
+                drop(candidate);
+                if let Some(datagram) = datagram {
+                    return Poll::Ready(datagram);
                 }
-                _ => {}
             }
-        }
+        })
+        .await
     }
 }
 

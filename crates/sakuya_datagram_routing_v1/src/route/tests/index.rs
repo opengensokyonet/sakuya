@@ -12,18 +12,14 @@ use sakuya_wire_v1::header::LongPacketType;
 use sakuya_wire_v1::header::VERSION;
 
 use super::support::{
-    Datagram, Domain, Handoff, Judging, Recorder, cid, dcid_len, lengths, link, local_end, long,
-    nonempty, register, short,
+    Candidate, Datagram, Domain, Handoff, Judging, Recorder, cid, dcid_len, lengths, link,
+    local_end, long, nonempty, register, short,
 };
-use crate::claim::candidate::DatagramClaimAttempt;
+use crate::claim::candidate::DatagramClaimCandidate;
 use crate::claim::deliverer::DatagramDeliverer;
-use crate::claim::delivery::DatagramDelivery;
 use crate::claim::erased::ErasedDatagramDeliverer;
 use crate::claim::finish::ReleaseUnclaimed;
-use crate::claim::queue::{
-    DatagramDeliveryPoster, DatagramDeliveryQueue, RefCellDatagramDeliveryPoster,
-    RefCellDatagramDeliveryQueue,
-};
+use crate::claim::queue::{RefCellItemPoster, RefCellItemQueue};
 use crate::route::association::{MatchAssociation, PacketForms, RouteMatcher};
 use crate::route::index::{HashMapRouteIndex, RouteIndex};
 use crate::route::interpretation::FirstPacketInterpretation;
@@ -140,16 +136,13 @@ fn revoking_removes_only_its_instance_and_keeps_delivered_candidates() {
     assert_eq!(kept.delivery_count(), 2);
     assert_eq!(successor.delivery_count(), 1);
 
-    // The candidate delivered before the revocation still reaches the old
-    // deliverer and can still claim.
-    let [DatagramDelivery::Competing(candidate)] = <[_; 1]>::try_from(delivered).ok().unwrap()
-    else {
-        panic!("two entries compete");
-    };
-    assert!(matches!(
-        super::support::ready(candidate.try_exclusive(|access, _route| old.judge(access))),
-        DatagramClaimAttempt::Claimed(..)
-    ));
+    // The delivery made before the revocation keeps its own copy and its
+    // candidate, which can still claim. A handshake packet's group is
+    // last-takes, so the candidate has no say in a reflow.
+    let [delivery] = <[_; 1]>::try_from(delivered).ok().unwrap();
+    assert!(!delivery.candidate.undecided());
+    assert!(old.judge(&delivery.datagram));
+    delivery.candidate.claim();
 }
 
 #[test]
@@ -193,24 +186,21 @@ fn revoking_after_the_index_is_gone_does_nothing() {
 fn collision_keeps_every_deliverer_even_when_they_share_a_receiver() {
     // Two deliverers feed one receiver queue; they stay separate candidates.
     struct Feeding {
-        queue: RefCellDatagramDeliveryPoster<(u32, bool)>,
+        queue: RefCellItemPoster<(u32, bool)>,
         label: u32,
     }
 
-    impl DatagramDeliverer<Datagram, Local> for Feeding {
+    impl DatagramDeliverer<Datagram, TestLink> for Feeding {
         type Handoff = Handoff;
 
-        fn deliver(&self, delivery: DatagramDelivery<Datagram, Local, Handoff>) {
-            self.queue.post((
-                self.label,
-                matches!(delivery, DatagramDelivery::Competing(_)),
-            ));
+        fn deliver(&self, _datagram: &ReceivedDatagram<&[u8], TestLink>, candidate: Candidate) {
+            self.queue.post((self.label, candidate.undecided()));
         }
     }
 
     let domain = Domain::new(&[8]);
     let end = local_end();
-    let mut queue = RefCellDatagramDeliveryQueue::new(NonZeroUsize::new(4).unwrap()).unwrap();
+    let mut queue = RefCellItemQueue::new(NonZeroUsize::new(4).unwrap()).unwrap();
     let _registrations: Vec<_> = (0..2)
         .map(|label| {
             domain.index().register(
@@ -227,8 +217,9 @@ fn collision_keeps_every_deliverer_even_when_they_share_a_receiver() {
         })
         .collect();
     domain.route(short(&cid(6), 30), &link(&end));
-    assert_eq!(queue.try_recv(), Some((0, true)));
-    assert_eq!(queue.try_recv(), Some((1, true)));
+    // Short header datagrams finish by last-takes: no candidate has a core.
+    assert_eq!(queue.try_recv(), Some((0, false)));
+    assert_eq!(queue.try_recv(), Some((1, false)));
     assert_eq!(queue.try_recv(), None);
 }
 
@@ -243,8 +234,12 @@ fn local_routing_domain_does_not_require_send() {
         seen: &'a Cell<u32>,
     }
 
-    impl DatagramDeliverer<ReceivedLocal, Local> for Counting<'_> {
-        fn deliver(&self, _delivery: DatagramDelivery<ReceivedLocal, Local, ReleaseUnclaimed>) {
+    impl DatagramDeliverer<ReceivedLocal, LocalLink> for Counting<'_> {
+        fn deliver(
+            &self,
+            _datagram: &ReceivedDatagram<&[u8], LocalLink>,
+            _candidate: DatagramClaimCandidate<ReceivedLocal, Local, ReleaseUnclaimed>,
+        ) {
             self.seen.set(self.seen.get() + 1);
         }
     }
@@ -254,17 +249,22 @@ fn local_routing_domain_does_not_require_send() {
         seen: &'a Cell<u32>,
     }
 
-    impl DatagramDeliverer<ReceivedLocal, Local> for Other<'_> {
-        fn deliver(&self, _delivery: DatagramDelivery<ReceivedLocal, Local, ReleaseUnclaimed>) {
+    impl DatagramDeliverer<ReceivedLocal, LocalLink> for Other<'_> {
+        fn deliver(
+            &self,
+            _datagram: &ReceivedDatagram<&[u8], LocalLink>,
+            _candidate: DatagramClaimCandidate<ReceivedLocal, Local, ReleaseUnclaimed>,
+        ) {
             self.seen.set(self.seen.get() + 10);
         }
     }
 
-    type ReceivedLocal = ReceivedDatagram<Rc<[u8]>, TestLink<Rc<TestLinkId>>>;
+    type LocalLink = TestLink<Rc<TestLinkId>>;
+    type ReceivedLocal = ReceivedDatagram<Rc<[u8]>, LocalLink>;
 
     let seen = Cell::new(0);
     let index = HashMapRouteIndex::<
-        dyn ErasedDatagramDeliverer<ReceivedLocal, Local> + '_,
+        dyn ErasedDatagramDeliverer<ReceivedLocal, LocalLink> + '_,
         Local,
         std::hash::RandomState,
     >::new();
@@ -280,7 +280,7 @@ fn local_routing_domain_does_not_require_send() {
     let _other = index.register(matcher(), Arc::new(Other { seen: &seen }));
     let link = link(&local_end()).into_rc();
     router.route(ReceivedDatagram::new(
-        Rc::from(short(&cid(7), 30)),
+        &short(&cid(7), 30)[..],
         arrival(&link),
     ));
     assert_eq!(seen.get(), 11);

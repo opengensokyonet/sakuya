@@ -5,12 +5,7 @@ use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::HashAlgorithm;
 use sakuya_connection::v1::{aead_usage::AeadUsage, key_phase::KeyPhaseNumbers, keys::OneRttKeys};
 use sakuya_datagram_routing_v1::{
-    claim::{
-        candidate::{DatagramClaimAttempt, DatagramClaimOutcome},
-        deliverer::DatagramDeliverer,
-        finish::ReleaseUnclaimed,
-        queue::{DatagramDeliveryPoster, DatagramDeliveryQueue, RefCellDatagramDeliveryPoster},
-    },
+    claim::queue::DatagramDeliveryQueue,
     route::{
         association::{MatchAssociation, PacketForms, RouteMatcher},
         index::{HashMapRouteEntryRegistration, RouteIndex},
@@ -27,7 +22,7 @@ use super::{
     initial_packets::{assert_drop, poll_after, server},
     *,
 };
-use crate::fixtures::{Datagram, Delivery, Target, poll_now};
+use crate::fixtures::{Posting, RECEIVE_AREA_BYTES, Target};
 
 const PING: &[u8] = &[0x01];
 const CLIENT_TRAFFIC_SECRET: u8 = 0xc1;
@@ -221,20 +216,13 @@ fn a_one_rtt_packet_of_the_current_generation_is_processed() {
     assert_eq!(idle_deadline(&mut server), Some(ms(30_008)));
 }
 
-struct Posting(RefCellDatagramDeliveryPoster<Delivery>);
-impl DatagramDeliverer<Datagram, ()> for Posting {
-    fn deliver(&self, delivery: Delivery) {
-        self.0.post(delivery);
-    }
-}
-
 fn competing_route(
     routing: &Routing,
 ) -> (
     HashMapRouteEntryRegistration<Target, (), std::hash::RandomState>,
     TestReceiver,
 ) {
-    let queue = TestReceiver::new(NonZeroUsize::new(4).unwrap()).unwrap();
+    let queue = TestReceiver::new(RECEIVE_AREA_BYTES).unwrap();
     let matcher = RouteMatcher::new(
         MatchAssociation::LocalCid(NonEmptyCid::new(cid(&SERVER_CID)).unwrap()),
         PacketForms::SHORT,
@@ -247,55 +235,78 @@ fn competing_route(
     (registered, queue)
 }
 
-type RivalClaim = DatagramClaimAttempt<(), (), Datagram, (), ReleaseUnclaimed>;
-
-fn rival_attempt(queue: &mut TestReceiver) -> Poll<RivalClaim> {
-    let Some(DatagramDelivery::Competing(candidate)) = queue.try_recv() else {
-        panic!("expected a competing datagram");
-    };
-    poll_now(
-        candidate
-            .try_exclusive(|access, _| DatagramClaimOutcome::Claimed(access.into_exclusive(), ())),
-    )
+/// Takes the oldest record of the rival's receive area, which must hold
+/// `expected`.
+fn assert_rival_copy(queue: &mut TestReceiver, expected: &[u8]) {
+    let mut area = DatagramDeliveryQueue::lock(queue);
+    let delivery = area.front().expect("the rival has its own copy");
+    assert_eq!(delivery.bytes(), expected);
+    let removed = area.discard_front();
+    drop(area);
+    drop(removed);
 }
 
 #[test]
-fn a_competing_one_rtt_datagram_is_taken_when_it_opens_and_left_otherwise() {
+fn each_receiver_of_a_one_rtt_datagram_processes_its_own_copy() {
     let (mut server, routing, link) = server();
     let (_rival_route, mut rival) = competing_route(&routing);
     let outer = Outer::new();
     install_one_rtt(&mut server);
     let packet = client_one_rtt(3, PING);
-    let size = packet.len();
-    poll_after(&mut server, &outer, &routing, &link, packet, ms(6));
+    poll_after(&mut server, &outer, &routing, &link, packet.clone(), ms(6));
     assert_eq!(received(), [(EncryptionLevel::OneRtt, 3)]);
-    assert!(matches!(
-        rival_attempt(&mut rival),
-        Poll::Ready(DatagramClaimAttempt::ClaimedElsewhere)
-    ));
-    assert_eq!(credit(&mut server, &link), Some(3 * size as u64));
-    let state = key_state(&mut server);
-    assert_eq!(state.lowest, Some(3));
+    assert_rival_copy(&mut rival, &packet);
+    assert_eq!(key_state(&mut server).lowest, Some(3));
 
+    // A packet that does not open with the server's keys is claimed all the
+    // same, and dropped when it does not open; the rival has its copy.
     let invalid = one_rtt(4, PING, 0xb0, cid(&SERVER_CID));
     poll_after(&mut server, &outer, &routing, &link, invalid.clone(), ms(8));
-    let delivery = match rival_attempt(&mut rival) {
-        Poll::Ready(
-            DatagramClaimAttempt::Claimed(delivery, ()) | DatagramClaimAttempt::Exclusive(delivery),
-        ) => delivery,
-        _ => panic!("the failed authentication should leave the datagram to the rival"),
-    };
-    let (datagram, _) = delivery.consume();
-    assert_eq!(datagram.into_inner().payload().as_ref(), invalid.as_ref());
-    assert_eq!(credit(&mut server, &link), Some(3 * size as u64));
+    assert_rival_copy(&mut rival, &invalid);
     assert_eq!(received(), [(EncryptionLevel::OneRtt, 3)]);
-    assert_eq!(key_state(&mut server), state);
+    assert_eq!(key_state(&mut server).lowest, Some(3));
 }
 
 #[test]
-fn a_competing_one_rtt_datagram_waits_for_the_one_rtt_keys() {
+fn a_one_rtt_datagram_waits_for_the_one_rtt_keys_and_the_rival_keeps_its_copy() {
     let (mut server, routing, link) = server();
     let (_rival_route, mut rival) = competing_route(&routing);
+    let outer = Outer::new();
+    let packet = client_one_rtt(3, PING);
+    poll_after(&mut server, &outer, &routing, &link, packet.clone(), ms(5));
+    assert_eq!(held(&mut server), 1);
+    assert_eq!(credit(&mut server, &link), Some(0));
+    assert!(received().is_empty());
+    install_one_rtt(&mut server);
+    assert!(Outer::new().poll(&mut server).is_pending());
+    assert_eq!(held(&mut server), 0);
+    assert_eq!(received(), [(EncryptionLevel::OneRtt, 3)]);
+    assert_eq!(key_state(&mut server).lowest, Some(3));
+    assert_rival_copy(&mut rival, &packet);
+}
+
+#[test]
+fn a_datagram_held_for_the_one_rtt_keys_counts_its_bytes() {
+    let (mut server, routing, link) = server();
+    let outer = Outer::new();
+    let packet = client_one_rtt(3, PING);
+    poll_after(&mut server, &outer, &routing, &link, packet.clone(), ms(5));
+    assert_eq!(held(&mut server), 1);
+    // the datagram moved out of the receive area is counted at its own size
+    assert_eq!(held_bytes(&mut server), packet.len());
+    install_one_rtt(&mut server);
+    assert!(Outer::new().poll(&mut server).is_pending());
+    assert_eq!(held(&mut server), 0);
+    assert_eq!(held_bytes(&mut server), 0);
+    assert_eq!(received(), [(EncryptionLevel::OneRtt, 3)]);
+}
+
+#[test]
+fn no_datagram_is_held_when_no_bytes_may_be() {
+    advance_to(ms(0));
+    let link = link();
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let mut server = start_server_holding(receiver, &routing, &link, 16, 0);
     let outer = Outer::new();
     poll_after(
         &mut server,
@@ -305,16 +316,9 @@ fn a_competing_one_rtt_datagram_waits_for_the_one_rtt_keys() {
         client_one_rtt(3, PING),
         ms(5),
     );
-    assert_eq!(held(&mut server), 1);
-    assert_eq!(credit(&mut server, &link), Some(0));
-    assert!(received().is_empty());
+    assert_eq!(held(&mut server), 0);
+    assert_eq!(held_bytes(&mut server), 0);
     install_one_rtt(&mut server);
     assert!(Outer::new().poll(&mut server).is_pending());
-    assert_eq!(held(&mut server), 0);
-    assert_eq!(received(), [(EncryptionLevel::OneRtt, 3)]);
-    assert_eq!(key_state(&mut server).lowest, Some(3));
-    assert!(matches!(
-        rival_attempt(&mut rival),
-        Poll::Ready(DatagramClaimAttempt::ClaimedElsewhere)
-    ));
+    assert!(received().is_empty());
 }

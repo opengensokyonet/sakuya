@@ -52,10 +52,6 @@ use sakuya_connection::{
         new_token::ServerOnlyStart,
     },
 };
-use sakuya_datagram_routing_v1::claim::{
-    candidate::{DatagramClaimAttempt, DatagramClaimOutcome},
-    delivery::DatagramDelivery,
-};
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_link::{EcnMarking, Link, OutgoingDatagram};
 use sakuya_recovery_v1::loss::GranularityBelowClockError;
@@ -73,7 +69,7 @@ use crate::{
     address_token::{AddressTokens as _, DatedNewTokenIssuer, NewTokenAddress},
     choices::{
         ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, PeerOf, SharedStateOf,
-        SynchronizationOf, ZeroLengthOccupancyOf,
+        SynchronizationOf, ZeroLengthOccupancyOf, claim_copied,
     },
     config::thresholds_against_clock,
     connection::{make_connection, register_first_local},
@@ -429,55 +425,43 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         let mut watch = None;
         while !self.has_initial {
             let watch = watch.get_or_insert_with(GoneWatch::default);
-            let delivery = poll_fn(|cx| {
+            let link = self.link.id().clone();
+            let scid = self.client_scid;
+            let datagram = poll_fn(|cx| {
                 if self.late.poll_gone(watch, cx).is_ready() {
                     return Poll::Ready(None);
                 }
-                self.receiver.poll_next(cx).map(Some)
+                loop {
+                    let mut area = self.receiver.lock();
+                    let Some(delivery) = area.front() else {
+                        match area.poll_ready(cx) {
+                            Poll::Ready(()) => continue,
+                            Poll::Pending => return Poll::Pending,
+                        }
+                    };
+                    // the same attempt: the link and the client's source
+                    // connection ID of the first 0-RTT packet, on an
+                    // Initial or more 0-RTT; any other datagram is another
+                    // attempt's, and is not wanted
+                    let ours = delivery.arrival().link().id() == &link
+                        && first_packet(delivery.bytes()).map(|(scid, _)| scid) == Some(scid);
+                    let datagram = ours.then(|| claim_copied::<E>(delivery));
+                    let candidate = area.discard_front();
+                    // the candidate goes outside the receive area: dropping
+                    // one not claimed may hand the datagram off
+                    drop(area);
+                    drop(candidate);
+                    if let Some(datagram) = datagram {
+                        return Poll::Ready(Some(datagram));
+                    }
+                }
             })
             .await;
-            let Some(delivery) = delivery else {
+            let Some(datagram) = datagram else {
                 return Err(InitialArrivedError {
                     half: self,
                     source: ReflowDriverGoneError,
                 });
-            };
-            let link = self.link.id().clone();
-            let scid = self.client_scid;
-            // the same attempt: the link and the client's source connection
-            // ID of the first 0-RTT packet, on an Initial or more 0-RTT
-            let ours = move |datagram: &DatagramOf<E>| {
-                datagram.link().id() == &link
-                    && first_packet(datagram.payload().as_ref()).map(|(scid, _)| scid) == Some(scid)
-            };
-            let datagram = match delivery {
-                DatagramDelivery::Exclusive(delivery) => {
-                    let datagram = delivery.consume().0.into_inner();
-                    // Nothing else offers a new connection for it, and it is
-                    // not this attempt's.
-                    if !ours(&datagram) {
-                        continue;
-                    }
-                    datagram
-                }
-                DatagramDelivery::Competing(candidate) => {
-                    let attempt = candidate
-                        .try_exclusive(|access, _| {
-                            if ours(access.datagram()) {
-                                DatagramClaimOutcome::Claimed(access.into_exclusive(), ())
-                            } else {
-                                DatagramClaimOutcome::Abandoned(())
-                            }
-                        })
-                        .await;
-                    match attempt {
-                        DatagramClaimAttempt::Claimed(delivery, ())
-                        | DatagramClaimAttempt::Exclusive(delivery) => {
-                            delivery.consume().0.into_inner()
-                        }
-                        _ => continue,
-                    }
-                }
             };
             if first_packet(datagram.payload().as_ref()).is_some_and(|(_, initial)| !initial) {
                 // More of the client's 0-RTT, before its Initial.

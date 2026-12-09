@@ -7,14 +7,13 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use sakuya_link::Link as _;
+use sakuya_link::{Link as _, ReceivedDatagram};
 use sakuya_wire_v1::connection_id::StatelessResetToken;
 use sakuya_wire_v1::header::LongPacketType;
 use sakuya_wire_v1::header::VERSION;
 
 use super::support::*;
 use crate::claim::deliverer::DatagramDeliverer;
-use crate::claim::delivery::DatagramDelivery;
 use crate::route::association::{MatchAssociation, PacketForms, RouteMatcher};
 use crate::route::index::RouteIndex;
 use crate::route::recognizer::ConnectionIdOccupancy;
@@ -35,12 +34,12 @@ impl Drop for ReadsIndex {
     }
 }
 
-impl DatagramDeliverer<Datagram, Local> for ReadsIndex {
+impl DatagramDeliverer<Datagram, TestLink> for ReadsIndex {
     type Handoff = Handoff;
 
-    fn deliver(&self, delivery: DatagramDelivery<Datagram, Local, Handoff>) {
+    fn deliver(&self, _datagram: &ReceivedDatagram<&[u8], TestLink>, candidate: Candidate) {
         assert!(self.index.occupancy(&self.cid) >= 1);
-        drop(delivery);
+        drop(candidate);
     }
 }
 
@@ -73,17 +72,17 @@ struct RegistersDuringDelivery {
     registrations: Mutex<Vec<Registration>>,
 }
 
-impl DatagramDeliverer<Datagram, Local> for RegistersDuringDelivery {
+impl DatagramDeliverer<Datagram, TestLink> for RegistersDuringDelivery {
     type Handoff = Handoff;
 
-    fn deliver(&self, delivery: DatagramDelivery<Datagram, Local, Handoff>) {
+    fn deliver(&self, _datagram: &ReceivedDatagram<&[u8], TestLink>, candidate: Candidate) {
         let registration = register(
             &self.index,
             MatchAssociation::InitialDcid(nonempty(&cid(0x32))),
             &self.late,
         );
         self.registrations.lock().unwrap().push(registration);
-        drop(delivery);
+        drop(candidate);
     }
 }
 

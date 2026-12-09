@@ -4,17 +4,14 @@
 #[expect(dead_code, reason = "these tests use only the types of the support")]
 mod support;
 
-use std::future::Future;
-
 use nitori_sync::Synchronization;
-use sakuya_datagram_routing_v1::claim::candidate::{DatagramClaimCandidate, DatagramClaimOutcome};
-use sakuya_datagram_routing_v1::claim::delivery::DatagramDelivery;
+use sakuya_datagram_routing_v1::claim::candidate::DatagramClaimCandidate;
 use sakuya_datagram_routing_v1::claim::erased::SendDatagramDeliverer;
 use sakuya_datagram_routing_v1::claim::finish::ReleaseUnclaimed;
+use sakuya_datagram_routing_v1::claim::queue::BoxedDatagramDelivery;
 use sakuya_datagram_routing_v1::route::recognizer::ConnectionIdLengths;
 use sakuya_datagram_routing_v1::route::router::DatagramRouter;
 use sakuya_endpoint_v1::zero_length::ZeroLengthLocals;
-use sakuya_sync_std::claim::TokioMutexDatagramClaimLock;
 use sakuya_sync_std::endpoint::{DashSetZeroLengthLocals, LockingEndpointSynchronization};
 use sakuya_sync_std::queue::{MutexDatagramDeliveryPoster, MutexDatagramDeliveryQueue};
 use sakuya_sync_std::route::{
@@ -24,24 +21,10 @@ use sakuya_sync_std::route::{
 
 use support::{Datagram, Local, Peer, TestLink};
 
-type Lock = TokioMutexDatagramClaimLock;
-type Target = dyn SendDatagramDeliverer<Datagram, Local, ReleaseUnclaimed, Lock>;
-type Delivery = DatagramDelivery<Datagram, Local, ReleaseUnclaimed, Lock>;
+type Target = dyn SendDatagramDeliverer<Datagram, TestLink, ReleaseUnclaimed>;
 
 fn send<T: Send>() {}
 fn send_sync<T: ?Sized + Send + Sync>() {}
-fn send_value<T: Send>(_: &T) {}
-
-/// The future of an attempt under the lock of `tokio` is `Send` when the
-/// candidate and the judgment are.
-#[allow(dead_code)]
-fn attempt_is_send(candidate: DatagramClaimCandidate<Datagram, Local, ReleaseUnclaimed, Lock>) {
-    let attempt =
-        candidate.try_exclusive(|access, _| DatagramClaimOutcome::<(), (), _>::Unclaimed(access));
-    fn future<F: Future>(_: &F) {}
-    future(&attempt);
-    send_value(&attempt);
-}
 
 #[test]
 fn a_routing_domain_shared_between_threads_is_send() {
@@ -57,10 +40,10 @@ fn a_routing_domain_shared_between_threads_is_send() {
     send::<DashMapRouteEntryRegistration<Target, Local>>();
     send_sync::<DashMapStatelessResetTokens<Peer, ()>>();
     send::<DashMapStatelessResetRegistration<Peer, ()>>();
-    send_sync::<MutexDatagramDeliveryQueue<Delivery>>();
-    send_sync::<MutexDatagramDeliveryPoster<Delivery>>();
-    send::<DatagramClaimCandidate<Datagram, Local, ReleaseUnclaimed, Lock>>();
-    send::<Delivery>();
+    send_sync::<MutexDatagramDeliveryQueue<Datagram, TestLink, ReleaseUnclaimed>>();
+    send_sync::<MutexDatagramDeliveryPoster<Datagram, TestLink, ReleaseUnclaimed>>();
+    send::<DatagramClaimCandidate<Datagram, Local, ReleaseUnclaimed>>();
+    send::<BoxedDatagramDelivery<Datagram, TestLink, ReleaseUnclaimed>>();
 }
 
 #[test]

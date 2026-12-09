@@ -23,15 +23,10 @@ use sakuya_wire_v1::header::{
     self as v1, FIXED_BIT, LongPacketType, RETRY_INTEGRITY_TAG_LEN, codec::read_long_packet,
 };
 
-use crate::claim::candidate::DatagramClaimAttempt;
-use crate::claim::candidate::{DatagramClaimAccess, DatagramClaimOutcome};
+use crate::claim::candidate::DatagramClaimCandidate;
 use crate::claim::deliverer::DatagramDeliverer;
-use crate::claim::delivery::DatagramDelivery;
-use crate::claim::delivery::ExclusiveDatagram;
 use crate::claim::erased::ErasedDatagramDeliverer;
-use crate::claim::queue::{
-    DatagramDeliveryQueue, RefCellDatagramDeliveryPoster, RefCellDatagramDeliveryQueue,
-};
+use crate::claim::queue::{RefCellItemPoster, RefCellItemQueue};
 use crate::claim::route_match::DatagramRouteMatchInfo;
 use crate::route::acceptance::{
     InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory, PreparedReceiver,
@@ -53,9 +48,9 @@ pub(super) type Peer = u32;
 pub(super) type TestLinkId = LinkId<Local, Peer>;
 pub(super) type Datagram = ReceivedDatagram<Vec<u8>, TestLink>;
 pub(super) type Work = UnclaimedWork<Vec<u8>, TestLink>;
-pub(super) type Reflow = RefCellDatagramDeliveryPoster<Work>;
+pub(super) type Reflow = RefCellItemPoster<Work>;
 pub(super) type Handoff = ReflowHandoff<Reflow, Local>;
-pub(super) type Target = dyn ErasedDatagramDeliverer<Datagram, Local, Handoff>;
+pub(super) type Target = dyn ErasedDatagramDeliverer<Datagram, TestLink, Handoff>;
 pub(super) type Index = HashMapRouteIndex<Target, Local, std::hash::RandomState>;
 /// The registration of an entry of [`Index`].
 pub(super) type Registration = HashMapRouteEntryRegistration<Target, Local, std::hash::RandomState>;
@@ -164,6 +159,11 @@ pub(super) fn arrival<Id: Borrow<TestLinkId> + Clone>(
 
 pub(super) fn datagram(bytes: Vec<u8>, link: &TestLink) -> Datagram {
     ReceivedDatagram::new(bytes, arrival(link))
+}
+
+/// `datagram` lent, as a link lends it to routing.
+pub(super) fn lent<L: Link>(datagram: &ReceivedDatagram<Vec<u8>, L>) -> ReceivedDatagram<&[u8], L> {
+    ReceivedDatagram::new(datagram.payload().as_slice(), datagram.arrival().clone())
 }
 
 /// A recognizer for the given short header connection ID lengths.
@@ -279,13 +279,29 @@ pub(super) enum Judging {
     Accept,
 }
 
+/// The candidate of a routing domain of the tests.
+pub(super) type Candidate = DatagramClaimCandidate<Datagram, Local, Handoff>;
+
+/// What a [`Recorder`] keeps of one delivery: its own copy of the datagram,
+/// as a receiver's storage would, and the candidate.
+pub(super) struct Delivery {
+    pub(super) datagram: Datagram,
+    pub(super) candidate: Candidate,
+}
+
+impl Delivery {
+    pub(super) fn route_match(&self) -> &DatagramRouteMatchInfo<Local> {
+        self.candidate.route_match()
+    }
+}
+
 /// A deliverer that keeps every delivery, together with the judgment its
-/// receiver passes to attempts.
+/// receiver makes.
 pub(super) struct Recorder {
     pub(super) label: u32,
     judging: Mutex<Judging>,
     claims: AtomicUsize,
-    deliveries: Mutex<Vec<DatagramDelivery<Datagram, Local, Handoff>>>,
+    deliveries: Mutex<Vec<Delivery>>,
 }
 
 impl Recorder {
@@ -310,7 +326,17 @@ impl Recorder {
         self.deliveries.lock().unwrap().len()
     }
 
-    pub(super) fn take(&self) -> Vec<DatagramDelivery<Datagram, Local, Handoff>> {
+    /// Whether the candidate of the latest delivery still has a say in the
+    /// reflow; `None` when nothing was delivered.
+    pub(super) fn last_undecided(&self) -> Option<bool> {
+        self.deliveries
+            .lock()
+            .unwrap()
+            .last()
+            .map(|delivery| delivery.candidate.undecided())
+    }
+
+    pub(super) fn take(&self) -> Vec<Delivery> {
         std::mem::take(&mut self.deliveries.lock().unwrap())
     }
 
@@ -320,77 +346,51 @@ impl Recorder {
             .lock()
             .unwrap()
             .iter()
-            .map(|delivery| route_match(delivery).interpretation())
+            .map(|delivery| delivery.route_match().interpretation())
             .collect()
     }
 
     /// The judgment of this recorder's receiver: counts the call and decides
-    /// by the current mode.
-    pub(super) fn judge<'access>(
-        &self,
-        access: DatagramClaimAccess<'access, Datagram>,
-    ) -> DatagramClaimOutcome<'access, (), (), Datagram> {
+    /// by the current mode whether it wants the datagram.
+    pub(super) fn judge(&self, _datagram: &Datagram) -> bool {
         self.claims.fetch_add(1, Ordering::SeqCst);
-        match *self.judging.lock().unwrap() {
-            Judging::Reject => DatagramClaimOutcome::Unclaimed(access),
-            Judging::Accept => DatagramClaimOutcome::Claimed(access.into_exclusive(), ()),
-        }
+        *self.judging.lock().unwrap() == Judging::Accept
     }
 
-    /// Attempts every competing delivery with [`judge`](Self::judge) and
-    /// consumes every exclusive one, returning the datagrams this deliverer
-    /// ended up owning.
+    /// Judges every delivery with [`judge`](Self::judge): claims the ones it
+    /// wants, returning their copies, and drops the others.
     pub(super) fn settle(&self) -> Vec<Datagram> {
         let mut owned = Vec::new();
-        for delivery in self.take() {
-            let exclusive = match delivery {
-                DatagramDelivery::Exclusive(exclusive) => exclusive,
-                DatagramDelivery::Competing(candidate) => {
-                    match ready(candidate.try_exclusive(|access, _route| self.judge(access))) {
-                        DatagramClaimAttempt::Claimed(exclusive, ())
-                        | DatagramClaimAttempt::Exclusive(exclusive) => exclusive,
-                        DatagramClaimAttempt::Unclaimed(candidate) => {
-                            drop(candidate);
-                            continue;
-                        }
-                        DatagramClaimAttempt::Abandoned(())
-                        | DatagramClaimAttempt::ClaimedElsewhere => continue,
-                    }
-                }
-            };
-            owned.push(exclusive.consume().0.into_inner());
+        for Delivery {
+            datagram,
+            candidate,
+        } in self.take()
+        {
+            if self.judge(&datagram) {
+                candidate.claim();
+                owned.push(datagram);
+            }
         }
         owned
     }
 }
 
-/// Polls once and expects completion.
-pub(super) fn ready<F: std::future::Future>(future: F) -> F::Output {
-    let mut future = std::pin::pin!(future);
-    match future
-        .as_mut()
-        .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
-    {
-        std::task::Poll::Ready(output) => output,
-        std::task::Poll::Pending => panic!("expected the attempt to complete without waiting"),
-    }
-}
-
-pub(super) fn route_match(
-    delivery: &DatagramDelivery<Datagram, Local, Handoff>,
-) -> &DatagramRouteMatchInfo<Local> {
-    match delivery {
-        DatagramDelivery::Competing(candidate) => candidate.route_match(),
-        DatagramDelivery::Exclusive(exclusive) => exclusive.route_match(),
-    }
-}
-
-impl DatagramDeliverer<Datagram, Local> for Recorder {
+impl DatagramDeliverer<Datagram, TestLink> for Recorder {
     type Handoff = Handoff;
 
-    fn deliver(&self, delivery: DatagramDelivery<Datagram, Local, Handoff>) {
-        self.deliveries.lock().unwrap().push(delivery);
+    fn deliver(&self, datagram: &ReceivedDatagram<&[u8], TestLink>, candidate: Candidate) {
+        self.deliveries.lock().unwrap().push(Delivery {
+            datagram: owned(datagram),
+            candidate,
+        });
     }
+}
+
+/// A copy of a lent datagram that owns its bytes.
+pub(super) fn owned<L: Link>(
+    datagram: &ReceivedDatagram<&[u8], L>,
+) -> ReceivedDatagram<Vec<u8>, L> {
+    ReceivedDatagram::new(datagram.payload().to_vec(), datagram.arrival().clone())
 }
 
 /// Registers `recorder` under `association` for every form of version 1.
@@ -417,7 +417,7 @@ pub(super) fn register_forms(
 /// The receiver of a newly published Initial entry.
 pub(super) struct Accepted {
     pub(super) registration: Registration,
-    pub(super) datagram: ExclusiveDatagram<Datagram>,
+    pub(super) datagram: Datagram,
     pub(super) initial: RecognizedInitial<Local>,
     pub(super) deliverer: Arc<Recorder>,
 }
@@ -434,7 +434,7 @@ impl InitialDatagramReceiver<Vec<u8>, TestLink, Index> for TestReceiver {
     fn receive_first(
         self,
         registration: Registration,
-        datagram: ExclusiveDatagram<Datagram>,
+        datagram: Datagram,
         initial: RecognizedInitial<Local>,
     ) {
         if let Some(before) = self.before {
@@ -496,7 +496,11 @@ impl Factory {
 impl InitialReceiverFactory<Vec<u8>, TestLink, Index> for Factory {
     type Receiver = TestReceiver;
 
-    fn admits(&self, _initial: &RecognizedInitial<Local>, datagram: &Datagram) -> bool {
+    fn admits(
+        &self,
+        _initial: &RecognizedInitial<Local>,
+        datagram: &ReceivedDatagram<&[u8], TestLink>,
+    ) -> bool {
         datagram.payload().len() >= 1200
     }
 
@@ -557,7 +561,7 @@ impl StatelessResetTarget for ResetProbe {
 /// A complete routing domain for tests.
 pub(super) struct Domain {
     pub(super) router: Arc<Router>,
-    pub(super) reflow: RefCellDatagramDeliveryQueue<Work>,
+    pub(super) reflow: RefCellItemQueue<Work>,
     pub(super) factory: Factory,
     pub(super) resets: Resets,
     pub(super) versions: VersionProbe,
@@ -566,7 +570,7 @@ pub(super) struct Domain {
 
 impl Domain {
     pub(super) fn new(short_lengths: &[usize]) -> Self {
-        let reflow = RefCellDatagramDeliveryQueue::new(NonZeroUsize::new(16).unwrap()).unwrap();
+        let reflow = RefCellItemQueue::new(NonZeroUsize::new(16).unwrap()).unwrap();
         let factory = Factory::new();
         let resets = Resets::new();
         let versions = VersionProbe::default();
@@ -596,7 +600,7 @@ impl Domain {
     }
 
     pub(super) fn route(&self, bytes: Vec<u8>, link: &TestLink) {
-        self.router.route(datagram(bytes, link));
+        self.router.route(lent(&datagram(bytes, link)));
     }
 
     /// Takes the next reflow work, if any.

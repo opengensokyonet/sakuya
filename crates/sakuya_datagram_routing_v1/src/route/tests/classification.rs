@@ -13,7 +13,6 @@ use super::support::{
     Domain, Factory, Judging, Local, Recorder, ResetProbe, cid, dcid_len, initial, lengths, link,
     local_end, long, nonempty, other_version, register, register_forms, short, version_negotiation,
 };
-use crate::claim::delivery::DatagramDelivery;
 use crate::route::association::{MatchAssociation, PacketForms};
 use crate::route::index::RouteIndex;
 use crate::route::interpretation::FirstPacketInterpretation;
@@ -189,11 +188,15 @@ fn an_initial_found_by_a_local_connection_id_competes_and_is_not_handed_off() {
         [long_interpretation(LongPacketType::Initial)]
     );
     // Only the endpoint that issued the local connection ID can have given
-    // it, so the datagram makes no new connection: the last candidate takes
-    // what the first left, and nothing is handed off.
+    // it, so the datagram makes no new connection: the group is last-takes,
+    // its candidates have no say in a reflow, and when neither receiver
+    // wants it nothing is handed off.
+    assert_eq!(entries.local.last_undecided(), Some(false));
+    assert_eq!(entries.initial.last_undecided(), Some(false));
     assert!(entries.local.settle().is_empty());
-    assert_eq!(entries.initial.settle().len(), 1);
+    assert!(entries.initial.settle().is_empty());
     assert!(domain.next_work().is_none());
+    assert!(domain.unclaimed.0.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -245,7 +248,12 @@ fn initial_the_domain_does_not_accept_goes_to_existing_entries_only() {
     // Too small for a server to accept.
     let small = long(LongPacketType::Initial, &cid(1), &cid(9), 40);
     domain.route(small.clone(), &link(&end));
-    assert!(matches!(only.take()[..], [DatagramDelivery::Exclusive(_)]));
+    // The domain does not admit it, so nothing can be handed off: the
+    // candidate has no core to wait on.
+    let taken = only.take();
+    assert_eq!(taken.len(), 1);
+    assert!(!taken[0].candidate.undecided());
+    drop(taken);
     drop(registration);
     domain.route(small, &link(&end));
     assert!(domain.next_work().is_none());
@@ -370,13 +378,13 @@ fn unsupported_version_goes_to_the_version_service_only() {
 fn unsupported_version_without_a_service_is_released() {
     use std::num::NonZeroUsize;
 
-    use crate::claim::queue::{DatagramDeliveryQueue, RefCellDatagramDeliveryQueue};
+    use crate::claim::queue::RefCellItemQueue;
     use crate::route::acceptance::InitialAcceptance;
     use crate::route::index::RouteIndex;
     use crate::route::router::DatagramRouter;
 
     let index = super::support::Index::new();
-    let reflow = RefCellDatagramDeliveryQueue::new(NonZeroUsize::MIN).unwrap();
+    let reflow = RefCellItemQueue::new(NonZeroUsize::MIN).unwrap();
     let router = DatagramRouter::new(index.clone(), lengths(&[8])).with_initial_acceptance(
         InitialAcceptance::new(Factory::new(), Arc::new(reflow.poster())),
     );
@@ -387,10 +395,10 @@ fn unsupported_version_without_a_service_is_released() {
         MatchAssociation::LocalCid(nonempty(&cid(1))),
         &local,
     );
-    router.route(super::support::datagram(
+    router.route(super::support::lent(&super::support::datagram(
         other_version(Version::new(7), &cid(1)),
         &link(&end),
-    ));
+    )));
     assert_eq!(local.delivery_count(), 0);
 }
 

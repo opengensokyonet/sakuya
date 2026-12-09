@@ -5,7 +5,7 @@
 //! bytes of the whole datagram, not of its first packet; a datagram shorter
 //! than that is never a hit. A hit ends ordinary routing: no candidates are
 //! built, and the datagram is released. Detection is not a deliverer that
-//! competes for every datagram.
+//! is given every datagram.
 //!
 //! This concerns resets this side **receives**, matched against tokens the
 //! peer provided; it is unrelated to sending a reset for unknown input, and to

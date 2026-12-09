@@ -2,16 +2,17 @@
 //!
 //! Each datagram uses one of two finish policies, chosen by the routing
 //! context (see the [module documentation](super#finish-policies)). Under the
-//! on-unclaimed policy, the last exit passes the datagram to an
-//! [`UnclaimedHandoff`]. The handoff type is fixed per routing domain as
+//! on-unclaimed policy, the last candidate to decide, when none claimed,
+//! passes the reflow copy of the datagram to an [`UnclaimedHandoff`]. The handoff type is fixed per routing domain as
 //! [`DatagramDeliverer::Handoff`](super::deliverer::DatagramDeliverer::Handoff),
 //! because every candidate of a datagram carries it; a domain that never hands
 //! datagrams off uses [`ReleaseUnclaimed`], which cannot be constructed.
 
-/// Takes over a datagram that every candidate left unclaimed.
+/// Takes over a datagram that no candidate claimed.
 ///
-/// The last exit calls it synchronously, and it may be anywhere downstream:
-/// in a connection loop, a cancelled future or a dropped delivery. It must
+/// The last candidate to decide calls it synchronously, and it may be
+/// anywhere downstream: in a connection loop, a cancelled future or a
+/// dropped record. It must
 /// only move the datagram, with whatever routing context it carries, to an
 /// outside capability; the next lookup, preparation or delivery must not run
 /// on the current call stack. The signature cannot prove this; it is the
@@ -35,7 +36,7 @@ impl<Inner, Handoff: FnOnce(Inner)> UnclaimedHandoff<Inner> for Handoff {
 /// The handoff of a routing domain that releases every unclaimed datagram.
 ///
 /// It has no values: datagrams of such a domain always use the last-takes
-/// policy, under which a datagram that every candidate left is released.
+/// policy, under which nothing is copied for a handoff.
 #[derive(Debug)]
 pub enum ReleaseUnclaimed {}
 

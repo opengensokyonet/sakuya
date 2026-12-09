@@ -71,8 +71,9 @@ pub struct ConnectionConfig<T: connection::Choices, L: LogicalPathKeys> {
     pub max_held_inputs: usize,
     /// How many bytes the inputs a logical path holds take at most until
     /// the keys to process them come, each counted as the size of its own
-    /// allocation: a held packet is copied into an allocation of exactly its
-    /// size, and the holder adds those sizes up. Either this or
+    /// allocation: a held packet, or a held datagram whose first packet
+    /// waits for the 1-RTT receive keys, is copied into an allocation of
+    /// exactly its size, and the holder adds those sizes up. Either this or
     /// [`max_held_inputs`](Self::max_held_inputs) is reached first: the input
     /// that arrives then is dropped, and what is held stays. Zero holds none.
     pub max_held_input_bytes: usize,

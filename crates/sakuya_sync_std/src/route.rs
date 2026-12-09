@@ -25,8 +25,6 @@ use sakuya_datagram_routing_v1::route::reset::{
 use sakuya_link::LinkId;
 use sakuya_wire_v1::connection_id::{NonEmptyCid, StatelessResetToken};
 
-use crate::claim::TokioMutexDatagramClaimLock;
-
 /// Runs `update` on the bucket of `key` in `map`, within the lock of its
 /// shard; the bucket starts empty when there is none and is removed when
 /// left empty.
@@ -59,8 +57,7 @@ fn update_bucket<K: Eq + Hash, B: Default, R>(
 /// (`DashMapRouteIndex`): the buckets in two maps of `dashmap`, which the
 /// index's clones share through an `Arc`.
 ///
-/// It is `Send` and `Sync` when its entries are, and its candidates compete
-/// under [`TokioMutexDatagramClaimLock`]. The maps hash with the hasher of
+/// It is `Send` and `Sync` when its entries are. The maps hash with the hasher of
 /// std, seeded at random and meant to resist collisions an attacker crafts.
 pub struct DashMapRouteIndex<Target: ?Sized, Local> {
     shared: Arc<RouteIndexShared<Target, Local>>,
@@ -99,7 +96,6 @@ impl<Target: ?Sized, Local: Clone + Eq + Hash> RouteIndex<Local>
 {
     type Target = Target;
     type Registration = DashMapRouteEntryRegistration<Target, Local>;
-    type ClaimLock = TokioMutexDatagramClaimLock;
 
     fn new() -> Self {
         Self {

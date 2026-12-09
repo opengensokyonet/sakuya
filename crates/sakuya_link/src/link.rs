@@ -430,12 +430,12 @@ where
     }
 }
 
-/// The bytes of a received datagram as routing, claiming and connections
-/// hold them for now: copied out of the payload the link lent, once, where
-/// the endpoint receives.
-// Transitional: it goes once routing copies each datagram into its
-// destination at delivery, and the bytes stay in the destination's own
-// storage.
+/// The bytes of a received datagram as connections and the reflow hold
+/// them for now: copied out of a receive area once claimed, or out of the
+/// payload the link lent as the reflow copy.
+// Transitional: it goes once connections process the datagrams they claim
+// in place in their receive areas (step 7 of the transport efficiency
+// work), and the reflow keeps its copies in storage of its own (step 8).
 pub type CopiedPayload = BytesMut;
 
 #[cfg(test)]

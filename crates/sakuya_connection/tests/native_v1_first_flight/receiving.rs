@@ -30,13 +30,12 @@ use sakuya_connection::{
         error::{ConnectionError, V1ConnectionErrorOf},
         first_flight::{FirstFlight, read_first_flight},
         idle::IdleTimeout,
-        input::driver::{NextInput, PathInput, ReceiveQueuePhases},
+        input::driver::{NextInput, NextOwnedInput, PathInput, ReceiveQueuePhases},
         keys::{DirectionKeys, HandshakeKeys, InitialKeys, LevelKeys},
         link::LinkFacts,
         new_token::ServerOnlyStart,
     },
 };
-use sakuya_datagram_routing_v1::claim::delivery::DatagramDelivery;
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_test_support::connection_driver::{
@@ -757,20 +756,25 @@ fn the_receive_queue_yields_at_its_poll_limit_and_wakes_for_the_next_datagram() 
     // poll. Observe the limit at the receive queue, where the call yields.
     let outer = Outer::new();
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    // A record in the receive area is judged and taken as the receiving
+    // call does.
     let poll_input = |driver: &mut Driver<ServerDriver>| {
         driver
             .run_scoped::<Path, ServerReceiveBatch, _>(&path, |mut phases| {
-                phases.poll_input(&mut Context::from_waker(outer.waker()))
+                match phases.poll_input(&mut Context::from_waker(outer.waker())) {
+                    Poll::Ready(NextInput::Delivery) => Poll::Ready(phases.take_delivery()),
+                    Poll::Ready(_) => panic!("expected the next routed datagram"),
+                    Poll::Pending => Poll::Pending,
+                }
             })
             .unwrap()
             .unwrap()
     };
-    let assert_datagram = |input: Poll<NextInput<TestLink, TestReceiver>>, expected: Bytes| {
-        let Poll::Ready(NextInput::Delivery(DatagramDelivery::Exclusive(delivery))) = input else {
-            panic!("expected the next routed datagram");
+    let assert_datagram = |input: Poll<Option<NextOwnedInput<TestLink>>>, expected: Bytes| {
+        let Poll::Ready(Some(NextOwnedInput::Datagram(datagram, _))) = input else {
+            panic!("expected the next routed datagram, claimed");
         };
-        let (datagram, _) = delivery.consume();
-        assert_eq!(datagram.into_inner().payload().as_ref(), expected.as_ref());
+        assert_eq!(datagram.payload().as_ref(), expected.as_ref());
     };
     assert_datagram(poll_input(&mut driver), first);
     let wakes = outer.wakes();

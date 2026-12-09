@@ -1,7 +1,8 @@
 //! A model of routing rounds under generated registrations, revocations,
 //! datagrams, judgments and reflow: which entries each round offers a
 //! datagram to, that an entry gets one chance per datagram, and that every
-//! datagram ends with exactly one owner, or is released.
+//! datagram ends owned by every receiver that claimed it, or is handed off
+//! or released when none did.
 
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
@@ -11,8 +12,6 @@ use sakuya_wire_v1::header::LongPacketType;
 use sakuya_wire_v1::header::VERSION;
 
 use super::support::*;
-use crate::claim::deliverer::DatagramDeliverer as _;
-use crate::claim::delivery::DatagramDelivery;
 use crate::route::association::{MatchAssociation, PacketForms};
 use crate::route::interpretation::FirstPacketInterpretation;
 
@@ -118,10 +117,9 @@ struct ModelDatagram {
     on_unclaimed: bool,
     offered: HashSet<Chance>,
     live: usize,
+    /// Whether some receiver claimed its copy.
     taken: bool,
     reflowing: bool,
-    /// Whether this round's single last-takes candidate was exclusive.
-    exclusive: bool,
     finished: bool,
 }
 
@@ -188,7 +186,6 @@ impl Model {
     fn offer(&mut self, tag: u32, fresh: &[Chance]) {
         let datagram = self.datagrams.get_mut(&tag).unwrap();
         datagram.live = fresh.len();
-        datagram.exclusive = fresh.len() == 1 && !datagram.on_unclaimed;
         for chance in fresh {
             assert!(
                 datagram.offered.insert(*chance),
@@ -219,8 +216,8 @@ impl Model {
 
     fn finish_if_exited(&mut self, tag: u32) {
         let datagram = self.datagrams.get_mut(&tag).unwrap();
-        if datagram.live == 0 && !datagram.taken {
-            if datagram.on_unclaimed {
+        if datagram.live == 0 {
+            if datagram.on_unclaimed && !datagram.taken {
                 datagram.reflowing = true;
             } else {
                 datagram.finished = true;
@@ -332,7 +329,6 @@ impl Model {
                 live: 0,
                 taken: false,
                 reflowing: false,
-                exclusive: false,
                 finished: false,
             },
         );
@@ -343,17 +339,13 @@ impl Model {
         self.check_kind_of_last_delivery(tag, &fresh);
     }
 
-    /// Only a single last-takes candidate is delivered exclusively.
+    /// Candidates of an on-unclaimed datagram share its core, whatever the
+    /// number of entries; those of a last-takes datagram never do.
     fn check_kind_of_last_delivery(&self, tag: u32, fresh: &[Chance]) {
-        let exclusive = self.datagrams[&tag].exclusive;
+        let cored = self.datagrams[&tag].on_unclaimed;
         for (label, _) in fresh {
             let entry = self.entries.iter().find(|e| e.label == *label).unwrap();
-            let held = entry.recorder.take();
-            let last_exclusive = matches!(held.last(), Some(DatagramDelivery::Exclusive(_)));
-            assert_eq!(last_exclusive, exclusive);
-            for delivery in held {
-                entry.recorder.deliver(delivery);
-            }
+            assert_eq!(entry.recorder.last_undecided(), Some(cored));
         }
     }
 
@@ -370,18 +362,14 @@ impl Model {
         let mut expected = Vec::new();
         for tag in pending {
             let datagram = self.datagrams.get_mut(&tag).unwrap();
-            if !datagram.taken {
-                let sole = datagram.live == 1 && !datagram.on_unclaimed;
-                if accept || sole {
-                    datagram.taken = true;
-                    datagram.finished = true;
-                    expected.push(tag);
-                }
+            if accept {
+                datagram.taken = true;
+                expected.push(tag);
             }
             datagram.live -= 1;
             self.finish_if_exited(tag);
         }
-        assert_eq!(owned, expected, "datagrams entry {label} ended up owning");
+        assert_eq!(owned, expected, "datagrams entry {label} claimed");
     }
 
     fn resume(&mut self) {
@@ -423,7 +411,7 @@ impl Model {
         let [accepted] = <[_; 1]>::try_from(self.domain.factory.take_accepted())
             .ok()
             .expect("a receiver was published");
-        assert_eq!(tag_of(accepted.datagram.get().payload()), tag);
+        assert_eq!(tag_of(accepted.datagram.payload()), tag);
         let (assoc, interpretation) = *lookups.last().unwrap();
         assert_eq!(
             accepted.registration.entry().matcher().association(),
@@ -530,7 +518,7 @@ impl Model {
         }
         assert!(
             self.datagrams.values().all(|d| d.finished),
-            "every datagram ends with one owner or is released"
+            "every datagram ends claimed, handed off or released"
         );
         assert_eq!(
             self.domain.next_work().map(|_| ()),

@@ -2,10 +2,7 @@
 //! that follow from it.
 
 use alloc::sync::Arc;
-use core::{
-    fmt,
-    task::{Context, Poll},
-};
+use core::fmt;
 
 use nitori_hetero::{
     list::{FullList, List0, List1, List2, List3, List4, List5, List6, List7},
@@ -21,9 +18,9 @@ use sakuya_connection::v1::{
 };
 use sakuya_datagram_routing_v1::{
     claim::{
+        candidate::DatagramClaimCandidate,
         deliverer::DatagramDeliverer,
-        delivery::DatagramDelivery,
-        queue::{DatagramDeliveryPoster, DatagramDeliveryQueue},
+        queue::{DatagramDelivery, DatagramDeliveryPoster, DatagramDeliveryQueue},
     },
     route::{
         acceptance::{ReflowHandoff, UnclaimedWork},
@@ -233,9 +230,6 @@ pub(crate) type SharedBindingOf<E> = <<E as EndpointChoices>::Bindings as Bindin
 
 /// How the state of an endpoint of the choices `E` is synchronized.
 pub type SynchronizationOf<E> = <E as EndpointChoices>::Synchronization;
-/// The lock the candidates of one datagram compete under, in the routing
-/// domain of an endpoint of the choices `E`.
-pub type ClaimLockOf<E> = <SynchronizationOf<E> as EndpointSynchronization>::ClaimLock;
 /// What builds the hashers of the maps of an endpoint of the choices `E`.
 pub(crate) type HashBuilderOf<E> = <SynchronizationOf<E> as EndpointSynchronization>::HashBuilder;
 /// A wrapper of state of type `T` of an endpoint of the choices `E`.
@@ -257,8 +251,26 @@ pub(crate) type ReflowPosterOf<E> = UnclaimedWorkPoster<E>;
 /// What takes over a datagram every candidate left, in the routing domain of
 /// an endpoint of the choices `E`.
 pub type HandoffOf<E> = ReflowHandoff<ReflowPosterOf<E>, LocalOf<E>>;
-/// What routing gives a deliverer of an endpoint of the choices `E`.
-pub type DeliveryOf<E> = DatagramDelivery<DatagramOf<E>, LocalOf<E>, HandoffOf<E>, ClaimLockOf<E>>;
+/// The candidate routing gives a deliverer of an endpoint of the choices
+/// `E`, with each datagram.
+pub(crate) type CandidateOf<E> = DatagramClaimCandidate<DatagramOf<E>, LocalOf<E>, HandoffOf<E>>;
+/// The view of a datagram in the receive area of a connection of an
+/// endpoint of the choices `E`.
+pub(crate) type DeliveryViewOf<'a, E> =
+    DatagramDelivery<'a, DatagramOf<E>, LinkOf<E>, HandoffOf<E>>;
+
+/// Claims `delivery` and copies it out as a datagram of its own.
+///
+/// Transitional: the claimed bytes are copied once more into a payload of
+/// their own, so that the datagram goes on by value as before; processing
+/// it in place in the receive area replaces this copy later in the batch
+/// (step 7).
+pub(crate) fn claim_copied<E: EndpointChoices>(delivery: DeliveryViewOf<'_, E>) -> DatagramOf<E> {
+    let arrival = delivery.arrival().clone();
+    let bytes = delivery.claim();
+    ReceivedDatagram::new(CopiedPayload::from(&*bytes), arrival)
+}
+
 /// The index of the route entries of an endpoint of the choices `E`.
 pub(crate) type RouteIndexOf<E> =
     <SynchronizationOf<E> as EndpointSynchronization>::RouteIndex<EndpointDeliverer<E>, LocalOf<E>>;
@@ -273,11 +285,15 @@ pub type ResetTokensOf<E> = <SynchronizationOf<E> as EndpointSynchronization>::S
 >;
 /// The receive queue of a connection of an endpoint of the choices `E`.
 pub(crate) type ReceiveQueueOf<E> =
-    <SynchronizationOf<E> as EndpointSynchronization>::DatagramDeliveryQueue<DeliveryOf<E>>;
+    <SynchronizationOf<E> as EndpointSynchronization>::DatagramDeliveryQueue<
+        DatagramOf<E>,
+        LinkOf<E>,
+        HandoffOf<E>,
+    >;
 /// What posts to the receive queue of a connection of an endpoint of the
 /// choices `E`.
 pub(crate) type ReceivePosterOf<E> =
-    <ReceiveQueueOf<E> as DatagramDeliveryQueue<DeliveryOf<E>>>::Poster;
+    <ReceiveQueueOf<E> as DatagramDeliveryQueue<DatagramOf<E>, LinkOf<E>, HandoffOf<E>>>::Poster;
 /// The local ends on which a connection of an endpoint of the choices `E`
 /// uses zero-length connection IDs.
 pub(crate) type ZeroLengthLocalsOf<E> =
@@ -287,11 +303,13 @@ pub(crate) type ZeroLengthLocalsOf<E> =
 pub(crate) type ZeroLengthOccupancyOf<E> =
     <ZeroLengthLocalsOf<E> as ZeroLengthLocals<LocalOf<E>>>::Occupancy;
 
-/// The deliverer of every route entry of an endpoint: it posts each delivery
-/// to the datagram receiver of one connection.
+/// The deliverer of every route entry of an endpoint: it copies each
+/// datagram, with its candidate, into the receive area of one connection's
+/// datagram receiver.
 ///
-/// It holds only a weak poster: once the connection's receiver is gone,
-/// deliveries are dropped where they are posted.
+/// It holds only a weak poster: once the connection's receiver is gone, or
+/// while its receive area is full, nothing is copied and the candidate is
+/// dropped where it is posted.
 #[doc(hidden)]
 pub struct EndpointDeliverer<E: EndpointChoices> {
     poster: ReceivePosterOf<E>,
@@ -303,12 +321,11 @@ impl<E: EndpointChoices> EndpointDeliverer<E> {
     }
 }
 
-impl<E: EndpointChoices> DatagramDeliverer<DatagramOf<E>, LocalOf<E>> for EndpointDeliverer<E> {
+impl<E: EndpointChoices> DatagramDeliverer<DatagramOf<E>, LinkOf<E>> for EndpointDeliverer<E> {
     type Handoff = HandoffOf<E>;
-    type ClaimLock = ClaimLockOf<E>;
 
-    fn deliver(&self, delivery: DeliveryOf<E>) {
-        self.poster.post(delivery);
+    fn deliver(&self, datagram: &ReceivedDatagram<&[u8], LinkOf<E>>, candidate: CandidateOf<E>) {
+        self.poster.post(datagram, candidate);
     }
 }
 
@@ -369,10 +386,16 @@ impl<E: EndpointChoices> ConnectionDatagramReceiver<E> {
 
 impl<E: EndpointChoices> LogicalPathDatagramReceiver<LinkOf<E>> for ConnectionDatagramReceiver<E> {
     type Handoff = HandoffOf<E>;
-    type ClaimLock = ClaimLockOf<E>;
+    type Locked<'a>
+        =
+        <ReceiveQueueOf<E> as DatagramDeliveryQueue<DatagramOf<E>, LinkOf<E>, HandoffOf<E>>>::Locked<
+            'a,
+        >
+    where
+        Self: 'a;
 
-    fn poll_next(&mut self, cx: &mut Context<'_>) -> Poll<DeliveryOf<E>> {
-        self.queue.poll_recv(cx)
+    fn lock(&mut self) -> Self::Locked<'_> {
+        self.queue.lock()
     }
 }
 

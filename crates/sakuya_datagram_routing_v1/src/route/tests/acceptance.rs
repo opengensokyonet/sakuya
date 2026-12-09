@@ -7,15 +7,14 @@ use std::sync::{Arc, Mutex};
 use super::support::{Local, TestLink};
 use sakuya_wire_v1::header::LongPacketType;
 
+use sakuya_link::ReceivedDatagram;
+
 use super::support::{
-    Datagram, Domain, Handoff, Index, Judging, Recorder, Registration, Target, cid, datagram,
-    initial, lengths, link, local_end, long, nonempty, register,
+    Candidate, Datagram, Delivery, Domain, Handoff, Index, Judging, Recorder, Registration, Target,
+    cid, datagram, initial, lengths, lent, link, local_end, long, nonempty, register,
 };
-use crate::claim::candidate::DatagramClaimOutcome;
 use crate::claim::deliverer::DatagramDeliverer;
-use crate::claim::delivery::DatagramDelivery;
-use crate::claim::delivery::ExclusiveDatagram;
-use crate::claim::queue::{DatagramDeliveryQueue, RefCellDatagramDeliveryQueue};
+use crate::claim::queue::RefCellItemQueue;
 use crate::route::acceptance::{
     InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory, PreparedReceiver,
 };
@@ -47,10 +46,7 @@ fn unclaimed_initial_is_published_only_after_a_separate_resume() {
         matcher.forms(),
         PacketForms::INITIAL | PacketForms::ZERO_RTT
     );
-    assert_eq!(
-        accepted.datagram.get().payload(),
-        &initial(&cid(1), &cid(9))
-    );
+    assert_eq!(accepted.datagram.payload(), &initial(&cid(1), &cid(9)));
     assert_eq!(accepted.initial.scid().as_bytes(), cid(9));
     assert_eq!(
         accepted.deliverer.label, 1000,
@@ -236,10 +232,10 @@ fn published_receiver_can_receive_before_it_handles_the_first_datagram() {
         *domain.factory.shared().before_receive.lock().unwrap() =
             Some(Box::new(move |deliverer| {
                 // Another datagram reaches the new entry first.
-                router.route(datagram(
+                router.route(lent(&datagram(
                     long(LongPacketType::ZeroRtt, &cid(7), &cid(9), 40),
                     &later,
-                ));
+                )));
                 assert_eq!(deliverer.delivery_count(), 1);
             }));
     }
@@ -248,6 +244,8 @@ fn published_receiver_can_receive_before_it_handles_the_first_datagram() {
     let [accepted] = <[_; 1]>::try_from(domain.factory.take_accepted())
         .ok()
         .unwrap();
+    // The datagram that arrived first is still the receiver's to judge.
+    accepted.deliverer.judge_with(Judging::Accept);
     assert_eq!(accepted.deliverer.settle().len(), 1);
 }
 
@@ -260,7 +258,7 @@ fn closing_receiver_revokes_and_a_later_initial_creates_again() {
     let [accepted] = <[_; 1]>::try_from(domain.factory.take_accepted())
         .ok()
         .unwrap();
-    // A delivery taken before the close keeps its deliverer.
+    // A delivery taken before the close keeps its own copy and candidate.
     domain.route(initial(&cid(8), &cid(9)), &link(&end));
     let held = accepted.deliverer.take();
     assert_eq!(held.len(), 1);
@@ -269,10 +267,18 @@ fn closing_receiver_revokes_and_a_later_initial_creates_again() {
     drop(accepted);
     assert_eq!(domain.index().key_counts(), (0, 0));
     old.judge_with(Judging::Accept);
-    for delivery in held {
-        old.deliver(delivery);
+    let mut owned = 0;
+    for Delivery {
+        datagram,
+        candidate,
+    } in held
+    {
+        if old.judge(&datagram) {
+            candidate.claim();
+            owned += 1;
+        }
     }
-    assert_eq!(old.settle().len(), 1);
+    assert_eq!(owned, 1);
 
     domain.route(initial(&cid(8), &cid(9)), &link(&end));
     assert_eq!(domain.drain(), 1);
@@ -285,7 +291,7 @@ fn closed_or_full_reflow_queue_releases_the_work() {
     let end = local_end();
     drop(std::mem::replace(
         &mut domain.reflow,
-        RefCellDatagramDeliveryQueue::new(NonZeroUsize::MIN).unwrap(),
+        RefCellItemQueue::new(NonZeroUsize::MIN).unwrap(),
     ));
     domain.route(initial(&cid(9), &cid(9)), &link(&end));
     assert_eq!(domain.drain(), 0);
@@ -332,22 +338,16 @@ fn prepared_material_is_dropped_outside_the_index() {
         }
     }
 
-    impl DatagramDeliverer<Datagram, Local> for ReadsOnDrop {
+    impl DatagramDeliverer<Datagram, TestLink> for ReadsOnDrop {
         type Handoff = Handoff;
 
-        fn deliver(&self, _delivery: DatagramDelivery<Datagram, Local, Handoff>) {}
+        fn deliver(&self, _datagram: &ReceivedDatagram<&[u8], TestLink>, _candidate: Candidate) {}
     }
 
     struct Ignored;
 
     impl InitialDatagramReceiver<Vec<u8>, TestLink, Index> for Ignored {
-        fn receive_first(
-            self,
-            _: Registration,
-            _: ExclusiveDatagram<Datagram>,
-            _: RecognizedInitial<Local>,
-        ) {
-        }
+        fn receive_first(self, _: Registration, _: Datagram, _: RecognizedInitial<Local>) {}
     }
 
     struct Preparing {
@@ -358,7 +358,11 @@ fn prepared_material_is_dropped_outside_the_index() {
     impl InitialReceiverFactory<Vec<u8>, TestLink, Index> for Preparing {
         type Receiver = Ignored;
 
-        fn admits(&self, _: &RecognizedInitial<Local>, _: &Datagram) -> bool {
+        fn admits(
+            &self,
+            _: &RecognizedInitial<Local>,
+            _: &ReceivedDatagram<&[u8], TestLink>,
+        ) -> bool {
             true
         }
 
@@ -376,7 +380,7 @@ fn prepared_material_is_dropped_outside_the_index() {
 
     let dropped = Arc::new(AtomicUsize::new(0));
     let index = Index::new();
-    let mut reflow = RefCellDatagramDeliveryQueue::new(NonZeroUsize::new(4).unwrap()).unwrap();
+    let mut reflow = RefCellItemQueue::new(NonZeroUsize::new(4).unwrap()).unwrap();
     let router = DatagramRouter::new(index.clone(), lengths(&[8])).with_initial_acceptance(
         InitialAcceptance::new(
             Preparing {
@@ -388,7 +392,7 @@ fn prepared_material_is_dropped_outside_the_index() {
     );
     let existing = Recorder::new(1, Judging::Reject);
     let end = local_end();
-    router.route(datagram(initial(&cid(11), &cid(9)), &link(&end)));
+    router.route(lent(&datagram(initial(&cid(11), &cid(9)), &link(&end))));
     let work = reflow.try_recv().unwrap();
     let _existing = register(
         &index,
@@ -404,7 +408,7 @@ fn prepared_material_is_dropped_outside_the_index() {
 }
 
 #[test]
-fn cancelled_attempts_reflow_and_a_winner_that_drops_its_datagram_does_not() {
+fn dropped_candidates_reflow_and_a_claim_does_not() {
     let mut domain = Domain::new(&[8]);
     let end = local_end();
     let first = Recorder::new(1, Judging::Reject);
@@ -420,21 +424,15 @@ fn cancelled_attempts_reflow_and_a_winner_that_drops_its_datagram_does_not() {
         &second,
     );
 
-    // Every attempt is cancelled before it runs: the last exit hands off.
+    // Every candidate is dropped undecided: the last one hands off.
     domain.route(initial(&cid(12), &cid(9)), &link(&end));
     for delivery in first.take().into_iter().chain(second.take()) {
-        let DatagramDelivery::Competing(candidate) = delivery else {
-            panic!("two entries compete");
-        };
-        drop(
-            candidate.try_exclusive(|access, _route| {
-                DatagramClaimOutcome::<(), (), _>::Unclaimed(access)
-            }),
-        );
+        assert!(delivery.candidate.undecided());
+        drop(delivery);
     }
     assert!(domain.next_work().is_some());
 
-    // The winner takes the datagram and then drops it: no handoff, no refill.
+    // One receiver claims its copy and then drops it: no handoff.
     domain.route(initial(&cid(12), &cid(9)), &link(&end));
     let owned = second.settle();
     assert_eq!(owned.len(), 1);

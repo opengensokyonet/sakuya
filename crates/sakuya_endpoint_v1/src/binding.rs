@@ -31,6 +31,7 @@ use alloc::sync::Arc;
 use core::{
     fmt,
     future::{Future, poll_fn},
+    ops::Deref,
     pin::{Pin, pin},
     task::{Context, Poll},
 };
@@ -40,12 +41,12 @@ use futures_util::{
     future::{Either, select},
     stream::FuturesUnordered,
 };
-use sakuya_link::{AcceptingLinkBinding, CopiedPayload, LinkBinding, LinkId, ReceivedDatagram};
+use sakuya_link::{AcceptingLinkBinding, Link, LinkBinding, LinkId, ReceivedDatagram};
 
 use self::driving::{AcceptMode, FirstDatagram, LoopEnd, RouteDatagram, StopSignal};
 use self::shared::{Admitted, BindingShared, NewLink};
 use crate::{
-    link::{EndpointLink, LentPayloadSum, LinkCore, sum::LinkSum},
+    link::{EndpointLink, LinkCore, sum::LinkSum},
     synchronization::EndpointSynchronization,
 };
 
@@ -55,10 +56,6 @@ pub use self::driving::{Accepting, ConnectOnly};
 
 /// The identity of a link of an endpoint whose links are the sum `M`.
 type EndpointLinkId<M> = LinkId<<M as LinkSum>::Local, <M as LinkSum>::Peer>;
-
-/// A datagram received on a link of an endpoint whose links are the sum
-/// `M`, with its bytes copied out of the payload the link lent.
-type EndpointDatagram<M> = ReceivedDatagram<CopiedPayload, EndpointLink<M>>;
 
 /// The driver of one link binding: its accept loop and the receive loop of
 /// each of its links.
@@ -99,7 +96,7 @@ impl<B, M, R, S, A, Y> BindingDriver<B, M, R, S, A, Y>
 where
     B: LinkBinding,
     M: LinkSum,
-    R: RouteDatagram<EndpointDatagram<M>> + Clone,
+    R: RouteDatagram<EndpointLink<M>> + Clone,
     A: AcceptMode<B, M, R, Y>,
     Y: EndpointSynchronization,
 {
@@ -142,7 +139,7 @@ impl<B, M, R, S, A, Y> Future for BindingDriver<B, M, R, S, A, Y>
 where
     B: LinkBinding,
     M: LinkSum,
-    R: RouteDatagram<EndpointDatagram<M>> + Clone + Unpin,
+    R: RouteDatagram<EndpointLink<M>> + Clone + Unpin,
     S: StopSignal + Unpin,
     A: AcceptMode<B, M, R, Y>,
     Y: EndpointSynchronization,
@@ -227,7 +224,7 @@ where
 async fn receive_loop<M, R>(link: LinkCore<M>, route: R, mut first: FirstDatagram) -> LoopEnd<M>
 where
     M: LinkSum,
-    R: RouteDatagram<EndpointDatagram<M>>,
+    R: RouteDatagram<EndpointLink<M>>,
 {
     let mut routed = 0;
     loop {
@@ -239,41 +236,32 @@ where
             // Nobody uses a link the binding gave by accepting until its
             // first datagram, which arrives unless the link ends first.
             FirstDatagram::Awaited => match link.recv().await {
-                Ok(datagram) => Woken::Received(copied(datagram)),
+                Ok(datagram) => {
+                    lend(&route, datagram);
+                    Woken::Received
+                }
                 Err(_) => Woken::Ended,
             },
             // A receive comes first: a datagram ready is received before
             // the link is found unused.
             FirstDatagram::Received => match select(pin!(link.recv()), pin!(link.unused())).await {
-                Either::Left((Ok(datagram), _)) => Woken::Received(copied(datagram)),
+                Either::Left((Ok(datagram), _)) => {
+                    lend(&route, datagram);
+                    Woken::Received
+                }
                 Either::Left((Err(_), _)) => Woken::Ended,
                 Either::Right(((), _)) => Woken::Unused,
             },
         };
         match woken {
-            Woken::Received(datagram) => {
+            Woken::Received => {
                 first = FirstDatagram::Received;
-                route.route(datagram);
                 routed += 1;
             }
             Woken::Ended => return LoopEnd::LinkEnded(link),
             Woken::Unused => return LoopEnd::Unused(link),
         }
     }
-}
-
-/// `datagram` with its bytes copied out of the payload its link lent; the
-/// payload goes back to the link as the copy is made.
-//
-// Transitional, until routing copies each datagram into its destination as
-// it delivers it (steps 6 and 7 of the transport efficiency work): routing,
-// claiming and connections still keep datagrams by value, so this is where
-// the one copy of each received datagram is made.
-fn copied<M: LinkSum>(
-    datagram: ReceivedDatagram<LentPayloadSum<M::LentPayload<'_>>, EndpointLink<M>>,
-) -> EndpointDatagram<M> {
-    let (payload, arrival) = datagram.into_parts();
-    ReceivedDatagram::new(CopiedPayload::from(&payload[..]), arrival)
 }
 
 /// How many datagrams a receive loop routes in a row before it lets the
@@ -296,10 +284,20 @@ async fn yield_once() {
     .await;
 }
 
+/// Hands `datagram` to `route` with its payload lent; the payload goes
+/// back to the link once routing returns.
+fn lend<L: Link, P: Deref<Target = [u8]>>(
+    route: &impl RouteDatagram<L>,
+    datagram: ReceivedDatagram<P, L>,
+) {
+    let (payload, arrival) = datagram.into_parts();
+    route.route(ReceivedDatagram::new(&payload[..], arrival));
+}
+
 /// What woke a receive loop.
-enum Woken<D> {
-    /// A datagram arrived.
-    Received(D),
+enum Woken {
+    /// A datagram arrived, and was routed.
+    Received,
     /// The link has ended.
     Ended,
     /// No use of the link is left.
@@ -314,11 +312,11 @@ pub(crate) mod driving {
         task::{Context, Poll},
     };
 
-    use sakuya_link::{AcceptingLinkBinding, LinkBinding};
+    use sakuya_link::{AcceptingLinkBinding, Link, LinkBinding, ReceivedDatagram};
 
-    use super::{BindingShared, EndpointDatagram, accept_loop, receive_loop};
+    use super::{BindingShared, accept_loop, receive_loop};
     use crate::{
-        link::{LinkCore, sum::LinkSum},
+        link::{EndpointLink, LinkCore, sum::LinkSum},
         synchronization::EndpointSynchronization,
     };
 
@@ -342,10 +340,12 @@ pub(crate) mod driving {
         Unused(LinkCore<M>),
     }
 
-    /// Where a binding driver hands the datagrams it receives.
-    pub trait RouteDatagram<D> {
-        /// Takes `datagram` over, for its first round of routing.
-        fn route(&self, datagram: D);
+    /// Where a binding driver hands the datagrams it receives over links of
+    /// the type `L`.
+    pub trait RouteDatagram<L: Link> {
+        /// Routes `datagram`, whose bytes the link lends until this returns:
+        /// whoever keeps them copies them.
+        fn route(&self, datagram: ReceivedDatagram<&[u8], L>);
     }
 
     /// When a binding driver ends.
@@ -388,7 +388,7 @@ pub(crate) mod driving {
     where
         B: AcceptingLinkBinding,
         M: LinkSum,
-        R: RouteDatagram<EndpointDatagram<M>>,
+        R: RouteDatagram<EndpointLink<M>>,
         Y: EndpointSynchronization,
     {
         type Loop = impl Future<Output = LoopEnd<M>>;
@@ -407,7 +407,7 @@ pub(crate) mod driving {
     where
         B: AcceptingLinkBinding,
         M: LinkSum,
-        R: RouteDatagram<EndpointDatagram<M>>,
+        R: RouteDatagram<EndpointLink<M>>,
         Y: EndpointSynchronization,
     {
         match task {
@@ -420,7 +420,7 @@ pub(crate) mod driving {
     where
         B: LinkBinding,
         M: LinkSum,
-        R: RouteDatagram<EndpointDatagram<M>>,
+        R: RouteDatagram<EndpointLink<M>>,
         Y: EndpointSynchronization,
     {
         type Loop = impl Future<Output = LoopEnd<M>>;

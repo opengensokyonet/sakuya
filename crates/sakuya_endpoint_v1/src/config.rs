@@ -10,7 +10,7 @@
 //! them is replaced; the versions a server offers and the loss detection
 //! thresholds against the clock, when the endpoint is made.
 
-use core::{fmt, num::NonZeroUsize};
+use core::fmt;
 
 use nitori_hetero::list::Lookup;
 use sakuya_connection::v1::{
@@ -116,9 +116,11 @@ where
     /// The versions a Version Negotiation packet lists, unless the binding
     /// it is sent on declares its own.
     pub offered_versions: Vec<Version>,
-    /// How many deliveries the datagram receiver of a connection holds until
-    /// the connection takes them.
-    pub receive_queue_capacity: NonZeroUsize,
+    /// How many bytes the receive area of a connection's datagram receiver
+    /// allocates at most, for the datagrams delivered to it until the
+    /// connection takes them; one that does not fit is dropped. Zero takes
+    /// none.
+    pub receive_queue_byte_capacity: usize,
     /// Whether reading an incoming connection's first ClientHello
     /// ([`read_client_hello`](crate::incoming::TerminableIncoming::read_client_hello))
     /// keeps a layout of the first flight, which an endpoint that hands
@@ -163,7 +165,7 @@ where
             tokens,
             retry_policy,
             offered_versions: vec![VERSION],
-            receive_queue_capacity: DEFAULT_RECEIVE_QUEUE_CAPACITY,
+            receive_queue_byte_capacity: DEFAULT_RECEIVE_QUEUE_BYTE_CAPACITY,
             keep_first_flight_layout: false,
         })
     }
@@ -259,7 +261,7 @@ where
             tokens: self.tokens.clone(),
             retry_policy: self.retry_policy.clone(),
             offered_versions: self.offered_versions.clone(),
-            receive_queue_capacity: self.receive_queue_capacity,
+            receive_queue_byte_capacity: self.receive_queue_byte_capacity,
             keep_first_flight_layout: self.keep_first_flight_layout,
         }
     }
@@ -276,7 +278,10 @@ where
             .field("loss_thresholds", &self.loss_thresholds)
             .field("quotas", &self.quotas)
             .field("offered_versions", &self.offered_versions)
-            .field("receive_queue_capacity", &self.receive_queue_capacity)
+            .field(
+                "receive_queue_byte_capacity",
+                &self.receive_queue_byte_capacity,
+            )
             .field("keep_first_flight_layout", &self.keep_first_flight_layout)
             .finish_non_exhaustive()
     }
@@ -307,9 +312,11 @@ where
     pub address_tokens: St,
     /// What decides whether a connection goes on after a valid Retry.
     pub retry_policy: Rp,
-    /// How many deliveries the datagram receiver of a connection holds until
-    /// the connection takes them.
-    pub receive_queue_capacity: NonZeroUsize,
+    /// How many bytes the receive area of a connection's datagram receiver
+    /// allocates at most, for the datagrams delivered to it until the
+    /// connection takes them; one that does not fit is dropped. Zero takes
+    /// none.
+    pub receive_queue_byte_capacity: usize,
 }
 
 impl<T, L, H, St, Rp> ClientConfig<T, L, H, St, Rp>
@@ -344,7 +351,7 @@ where
             parts,
             address_tokens,
             retry_policy,
-            receive_queue_capacity: DEFAULT_RECEIVE_QUEUE_CAPACITY,
+            receive_queue_byte_capacity: DEFAULT_RECEIVE_QUEUE_BYTE_CAPACITY,
         })
     }
 
@@ -437,7 +444,7 @@ where
             parts: self.parts.clone(),
             address_tokens: self.address_tokens.clone(),
             retry_policy: self.retry_policy.clone(),
-            receive_queue_capacity: self.receive_queue_capacity,
+            receive_queue_byte_capacity: self.receive_queue_byte_capacity,
         }
     }
 }
@@ -451,13 +458,17 @@ where
         f.debug_struct("ClientConfig")
             .field("crypto_receive", &self.crypto_receive)
             .field("loss_thresholds", &self.loss_thresholds)
-            .field("receive_queue_capacity", &self.receive_queue_capacity)
+            .field(
+                "receive_queue_byte_capacity",
+                &self.receive_queue_byte_capacity,
+            )
             .finish_non_exhaustive()
     }
 }
 
-/// The capacity of a connection's datagram receiver unless one is given.
-const DEFAULT_RECEIVE_QUEUE_CAPACITY: NonZeroUsize = NonZeroUsize::new(64).unwrap();
+/// The byte capacity of the receive area of a connection's datagram
+/// receiver unless one is given: 64 KiB.
+const DEFAULT_RECEIVE_QUEUE_BYTE_CAPACITY: usize = 64 * 1024;
 
 fn check_server_capacities(
     handshake: &impl ServerHandshakeConfig,

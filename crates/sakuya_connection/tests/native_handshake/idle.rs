@@ -231,11 +231,10 @@ fn ping_payload() -> Vec<u8> {
 
 /// Route `payload` over `link` as if it had arrived at `at`.
 fn deliver_arrived_at(routing: &Routing, payload: Bytes, link: &TestLinkId, at: Duration) {
-    use bytes::BytesMut;
     use sakuya_link::{ArrivalFacts, ReceivedDatagram};
 
     routing.router.route(ReceivedDatagram::new(
-        BytesMut::from(&payload[..]),
+        &payload[..],
         ArrivalFacts::new(TestLink(link.clone()), at, None),
     ));
 }

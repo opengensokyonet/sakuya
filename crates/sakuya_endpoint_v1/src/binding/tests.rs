@@ -14,12 +14,13 @@ use std::{
 
 use futures_util::task::AtomicWaker;
 use nitori_hetero::sum::Sum1;
-use sakuya_link::{Link, LinkBinding};
+use sakuya_link::{CopiedPayload, Link, LinkBinding, ReceivedDatagram};
 
 use super::{
-    BindingDriver, BindingShared, EndpointDatagram,
+    BindingDriver, BindingShared,
     driving::{AcceptMode, Accepting, ConnectOnly, LoopEnd, RouteDatagram, StopSignal},
 };
+use crate::link::EndpointLink;
 use crate::memory_link::{DialingBinding, MemoryBinding, MemoryLink, MemoryPeer};
 use crate::synchronization::RefCellEndpointSynchronization;
 
@@ -27,7 +28,10 @@ type Sum = nitori_hetero::Sum![MemoryLink];
 /// The synchronization of the bindings under test, on one thread.
 type Synchronization = RefCellEndpointSynchronization<std::hash::RandomState>;
 
-/// Routing that keeps every datagram until the test takes them.
+/// A datagram the test keeps, copied out of the payload its link lent.
+type EndpointDatagram<M> = ReceivedDatagram<CopiedPayload, EndpointLink<M>>;
+
+/// Routing that keeps a copy of every datagram until the test takes them.
 #[derive(Clone, Default)]
 struct Kept(Arc<Mutex<Vec<EndpointDatagram<Sum>>>>);
 
@@ -41,12 +45,13 @@ impl Kept {
     }
 }
 
-impl RouteDatagram<EndpointDatagram<Sum>> for Kept {
-    fn route(&self, datagram: EndpointDatagram<Sum>) {
+impl RouteDatagram<EndpointLink<Sum>> for Kept {
+    fn route(&self, datagram: ReceivedDatagram<&[u8], EndpointLink<Sum>>) {
+        let (payload, arrival) = datagram.into_parts();
         self.0
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(datagram);
+            .push(ReceivedDatagram::new(CopiedPayload::from(payload), arrival));
     }
 }
 

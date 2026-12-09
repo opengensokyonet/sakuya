@@ -66,7 +66,6 @@ use kasen_handshake::{
     server::engine::{FirstClientHello, ReadFirstClientHello, ReadFirstClientHelloError},
 };
 use nitori_call::{LentCall, Receiver};
-use sakuya_datagram_routing_v1::claim::delivery::DatagramDelivery;
 use sakuya_link::{CopiedPayload, Link, MIN_DATAGRAM_SIZE, ReceivedDatagram};
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_recovery_v1::{
@@ -91,7 +90,7 @@ use super::{
     dispatch::immediate_close,
     error::{ConnectionError, V1ConnectionErrorOf},
     events::ConnectionEvents,
-    input::{HeldInput, LogicalPathDatagramReceiver, short_dcid_len},
+    input::{HeldInput, LogicalPathDatagramReceiver, claim_copied},
     keys::{DirectionKeys, InitialKeys, LevelKeys},
     receive::{
         ReceivedPacket, open, owe_ack, packet_number_offset, read_frames, record_received,
@@ -113,14 +112,8 @@ type HandoffOf<T> = <<T as crate::v1::MakerChoices>::Receiver as LogicalPathData
     <T as ConnectionChoices>::Link,
 >>::Handoff;
 
-/// The lock the candidates of the routing domain of the choices `T` compete
-/// under.
-type ClaimLockOf<T> = <<T as crate::v1::MakerChoices>::Receiver as LogicalPathDatagramReceiver<
-    <T as ConnectionChoices>::Link,
->>::ClaimLock;
-
 /// An input held for a logical path of the choices `T`.
-type HeldInputOf<T> = HeldInput<<T as ConnectionChoices>::Link, HandoffOf<T>, ClaimLockOf<T>>;
+type HeldInputOf<T> = HeldInput<<T as ConnectionChoices>::Link, HandoffOf<T>>;
 
 /// The first flight a connection of the choices `T` is given when it is
 /// made.
@@ -571,9 +564,10 @@ impl<T: Choices> fmt::Debug for FirstFlightStart<T> {
 /// and it is recorded in the receive journals and the ACK obligation of the
 /// Initial space. A 0-RTT packet is held. A Handshake or 1-RTT packet is
 /// dropped: no keys for it can come before the connection is made. A
-/// competing delivery is left to the other candidates: its first packet is
-/// a long header, which takes the client's Source Connection ID to judge,
-/// or a 1-RTT packet. Failures to open do not count toward the integrity
+/// datagram delivered is judged in the receiver's receive area before it is
+/// read: it is claimed when its first packet is an Initial or 0-RTT packet
+/// of the attempt, as below, or of the first datagram read, and removed
+/// unclaimed otherwise. Failures to open do not count toward the integrity
 /// limit here. When `state` [keeps a layout](FirstFlightReadState::keep_layout),
 /// each datagram read and the packets kept of it go into the layout.
 ///
@@ -631,16 +625,23 @@ where
                     Err(source) => Err(ReadFirstFlightError::ClientHello { source }),
                 });
             }
-            let Poll::Ready(delivery) = receiver.poll_next(cx) else {
+            let mut area = receiver.lock();
+            if area.poll_ready(cx).is_pending() {
                 return Poll::Pending;
-            };
-            let (datagram, dcid_len) = match delivery {
-                DatagramDelivery::Exclusive(delivery) => {
-                    let (datagram, route) = delivery.consume();
-                    (datagram.into_inner(), short_dcid_len(&route))
-                }
-                // dropping the candidate leaves the datagram to the others
-                DatagramDelivery::Competing(_) => continue,
+            }
+            // invariant: the receive area is ready only when it holds a
+            // record, and nothing took it since
+            let delivery = area.front().expect("a ready receive area holds a record");
+            let claimed =
+                of_attempt::<T>(&state.attempt, delivery.bytes(), delivery.arrival().link())
+                    .then(|| claim_copied(delivery));
+            // dropped once the receive area is let go of: dropping a
+            // candidate not claimed may hand the datagram off
+            let removed = area.discard_front();
+            drop(area);
+            drop(removed);
+            let Some((datagram, dcid_len)) = claimed else {
+                continue;
             };
             if let Err(error) = receive_datagram::<T, L, Ie, Iv, Tls, Ti>(state, datagram, dcid_len)
             {
@@ -665,16 +666,15 @@ where
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
     for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
 {
-    let Some(scid) = first_packet_scid(datagram.payload().as_ref()) else {
+    if !of_attempt::<T>(&state.attempt, datagram.payload().as_ref(), datagram.link()) {
         return Ok(());
-    };
-    let link = datagram.link().id();
-    match &state.attempt {
-        Some((first_link, first_scid)) if first_link != link || *first_scid != scid => {
-            return Ok(());
-        }
-        Some(_) => {}
-        None => state.attempt = Some((link.clone(), scid)),
+    }
+    if state.attempt.is_none() {
+        // invariant: `of_attempt` holds only for a first packet with a
+        // Source Connection ID to read
+        let scid = first_packet_scid(datagram.payload().as_ref())
+            .expect("a datagram of the attempt has a Source Connection ID");
+        state.attempt = Some((datagram.link().id().clone(), scid));
     }
     let size = datagram.payload().as_ref().len();
     state.start.received_bytes = state.start.received_bytes.saturating_add(size);
@@ -733,6 +733,24 @@ where
         }
     }
     Ok(())
+}
+
+/// Whether the datagram `bytes`, arrived over `link`, belongs to `attempt`:
+/// its first packet is a version 1 Initial or 0-RTT packet, over the
+/// attempt's link and from its Source Connection ID, or of any link and
+/// Source Connection ID before the first datagram was read.
+fn of_attempt<T: Choices>(
+    attempt: &Option<(LinkIdOf<T>, ConnectionId)>,
+    bytes: &[u8],
+    link: &T::Link,
+) -> bool {
+    let Some(scid) = first_packet_scid(bytes) else {
+        return false;
+    };
+    match attempt {
+        Some((first_link, first_scid)) => first_link == link.id() && *first_scid == scid,
+        None => true,
+    }
 }
 
 /// The Source Connection ID of the first packet of a datagram, `bytes`,

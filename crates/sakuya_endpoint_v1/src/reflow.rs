@@ -15,7 +15,7 @@ use futures_util::StreamExt as _;
 use kasen_handshake::clock::Clock as _;
 use nitori_sync::{SharedState as _, Synchronization as _};
 use sakuya_datagram_routing_v1::{
-    claim::queue::{DatagramDeliveryQueueState, QueueCapacityError},
+    claim::queue::{ItemQueueState, QueueCapacityError},
     route::{acceptance::ReflowProvider, index::RouteIndex},
 };
 use sakuya_link::{CopiedPayload, EcnMarking, Link, OutgoingDatagram};
@@ -104,14 +104,14 @@ pub struct ReflowQueues<E: EndpointChoices> {
 /// Dropping it closes the queue and drops the work still queued; work
 /// posted after that is dropped at once.
 pub(crate) struct UnclaimedWorkQueue<E: EndpointChoices> {
-    shared: SharedStateOf<E, DatagramDeliveryQueueState<WorkOf<E>>>,
+    shared: SharedStateOf<E, ItemQueueState<WorkOf<E>>>,
 }
 
 impl<E: EndpointChoices> UnclaimedWorkQueue<E> {
     /// A queue that holds at most `capacity` works.
     pub(crate) fn new(capacity: NonZeroUsize) -> Result<Self, QueueCapacityError> {
         Ok(Self {
-            shared: SynchronizationOf::<E>::share(DatagramDeliveryQueueState::new(capacity)?),
+            shared: SynchronizationOf::<E>::share(ItemQueueState::new(capacity)?),
         })
     }
 
@@ -130,7 +130,7 @@ impl<E: EndpointChoices> UnclaimedWorkQueue<E> {
 
 impl<E: EndpointChoices> Drop for UnclaimedWorkQueue<E> {
     fn drop(&mut self) {
-        let closed = self.shared.with(DatagramDeliveryQueueState::close);
+        let closed = self.shared.with(ItemQueueState::close);
         // The work and the waker go outside the wrapper: dropping them may
         // run code that posts again.
         drop(closed);
@@ -146,7 +146,7 @@ impl<E: EndpointChoices> Drop for UnclaimedWorkQueue<E> {
 /// datagram.
 #[doc(hidden)]
 pub struct UnclaimedWorkPoster<E: EndpointChoices> {
-    shared: SharedStateOf<E, DatagramDeliveryQueueState<WorkOf<E>>>,
+    shared: SharedStateOf<E, ItemQueueState<WorkOf<E>>>,
 }
 
 impl<E: EndpointChoices> ReflowProvider<CopiedPayload, LinkOf<E>> for UnclaimedWorkPoster<E> {

@@ -1,11 +1,9 @@
 use core::task::{Context, Poll, Waker};
 
-use nitori_driver::need::{EmptyPos, Members as _, Pos};
-use sakuya_datagram_routing_v1::claim::{
-    candidate::{DatagramClaimAccess, DatagramClaimOutcome},
-    route_match::DatagramRouteMatchInfo,
+use nitori_driver::{
+    need::{EmptyPos, Members as _, Pos},
+    nitori_hetero::list_pat,
 };
-use sakuya_link::Link;
 use sakuya_recovery_v1::factory::LendCongestion;
 use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_stream_v1::connection::CloseReason;
@@ -25,10 +23,9 @@ use crate::{
         driver_declarations::{DispatchFeedbackCapability, DispatchFrameCapability},
         events::PacketEvents,
         input::driver::{
-            NextInput, ReceiveCandidate, ReceiveDatagram, ReceiveOutcomePhases, ReceivePacket,
-            ReceiveQueuePhases, ResetSignal, check_queued_validation, hold_packet,
-            hold_receive_candidate, judge_candidate, poll_path_input, report_receive_drop,
-            stop_receive_input,
+            NextInput, NextOwnedInput, ReceiveBoxedDelivery, ReceiveOutcomePhases, ReceivePacket,
+            ReceiveQueuePhases, ResetSignal, check_queued_validation, hold_packet, poll_path_input,
+            report_receive_drop, stop_receive_input, take_delivery, take_held_candidate,
         },
         keys::RetireEarlyKeys,
         receive::DropReason,
@@ -91,16 +88,37 @@ where
         self.poll_fields(|queue| poll_path_input::<T, P, EmptyPos>(queue, cx))
     }
 
-    fn judge<'a>(
-        &mut self,
-        access: DatagramClaimAccess<'a, ReceiveDatagram<T>>,
-        route: &DatagramRouteMatchInfo<<T::Link as Link>::Local>,
-    ) -> DatagramClaimOutcome<'a, (), (), ReceiveDatagram<T>> {
-        self.judge_fields(|inputs| judge_candidate::<T, EmptyPos>(inputs, access, route))
+    fn take_delivery(&mut self) -> Option<NextOwnedInput<T::Link>> {
+        let closing = self.read_reason(|record| record.is_written());
+        self.judge_fields(|list_pat![input, peer, keys, links]| {
+            take_delivery::<T>(input, peer, keys, |over| {
+                closing
+                    || links
+                        .iter()
+                        .any(|(_, list_pat![key, role])| key == over && closing_role(role))
+            })
+        })
     }
 
-    fn hold_candidate(&mut self, candidate: ReceiveCandidate<T>) {
-        self.queue(|queue| hold_receive_candidate::<T>(queue, candidate));
+    fn take_held_candidate(
+        &mut self,
+        held: ReceiveBoxedDelivery<T>,
+    ) -> Option<NextOwnedInput<T::Link>> {
+        let closing = self.read_reason(|record| record.is_written());
+        self.judge_fields(|list_pat![input, peer, keys, links]| {
+            take_held_candidate::<T>(
+                input,
+                peer,
+                keys,
+                |over| {
+                    closing
+                        || links
+                            .iter()
+                            .any(|(_, list_pat![key, role])| key == over && closing_role(role))
+                },
+                held,
+            )
+        })
     }
 }
 
@@ -157,4 +175,10 @@ where
     fn stop_input(&mut self) {
         self.queue(stop_receive_input::<T>);
     }
+}
+
+/// Whether a link path of the role `role` is closing or draining: a
+/// datagram that arrived over it is not held.
+fn closing_role<I>(role: &LinkPathRole<I>) -> bool {
+    matches!(role, LinkPathRole::Closing(_) | LinkPathRole::Draining(_))
 }

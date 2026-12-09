@@ -187,8 +187,9 @@ crate::v1::input::driver::__v1_branch_tree! {
             Ref<Early>, Mut<ConnectionEventSink<EventsOf<T, P>>>,
         ]];
         judge_fields => [List![
+            Mut<LogicalPathInput<<T as ConnectionChoices>::Link, <T as MakerChoices>::Receiver>>,
             Ref<PeerHandshakeConnectionId>, Ref<OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>>,
-            Ref<KeyPhaseNumbers>, Ref<PathReceiveJournals<InstantOf<T>>>,
+            Under<PacketNumbers, List![OwnKey<LinkIdOf<T>>, Ref<LinkPathRole<InstantOf<T>>>]>,
         ]];
         closing => [Cap<CloseConnection<T, P>>];
         read_reason => [Ref<CloseReasonRecord<CloseCauseOf<T, P>>>];

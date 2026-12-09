@@ -436,7 +436,7 @@ fn a_delayed_one_rtt_ack_reports_its_delay_and_the_ecn_counts() {
     install_one_rtt(&mut server);
     advance_to(ms(10));
     server.routing.router.route(ReceivedDatagram::new(
-        BytesMut::from(short(0, PING).as_ref()),
+        short(0, PING).as_ref(),
         ArrivalFacts::new(
             TestLink(server.link.clone()),
             ms(10),

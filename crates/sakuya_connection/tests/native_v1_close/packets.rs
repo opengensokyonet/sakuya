@@ -8,6 +8,7 @@ use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list_pat};
 use sakuya_connection::{
     role::LinkPathRole,
+    share::SoleLogicalPath,
     v1::{
         amplification::AddressValidation::{NotValidated, Validated},
         close::LocalCloseCause,
@@ -15,12 +16,14 @@ use sakuya_connection::{
         dispatch::FrameNotPermittedError,
         error::ConnectionError,
         idle::IdleTimeout,
+        input::driver::PathInput,
         keys::{DirectionKeys, HandshakeKeys, InitialKeys, LevelKeys, OneRttKeys},
     },
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_stream_v1::connection::CloseReason;
+use sakuya_test_support::connection_driver::ServerChoices;
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
     encryption_level::EncryptionLevel,
@@ -32,7 +35,7 @@ use sakuya_wire_v1::{
 
 use crate::{
     common::{self, AppClose, Outer, advance_to, events, ms},
-    fixtures::{Client, Server, ServerEntry, ServerRoot, link_path},
+    fixtures::{Client, Server, ServerEntry, ServerPath, ServerRoot, link_path},
     handshake::{CLIENT_CID, CLIENT_DCID, SERVER_CID, cid, link, poll_now},
 };
 
@@ -533,6 +536,41 @@ fn the_anti_amplification_limit_holds_back_a_resend_of_the_close_packet() {
         }
     }
     assert_eq!(answered, [1, 8]);
+}
+
+/// A short header that arrives once the server closed before the handshake
+/// completed is not held for the 1-RTT keys, which will not come: the
+/// receiving of its packet answers it with the close packet.
+#[test]
+fn a_short_header_after_a_close_before_the_handshake_is_not_held() {
+    let mut server = Server::new(NotValidated, &[]);
+    advance_to(ms(5));
+    server
+        .routing
+        .deliver(client_initial(0, &[0x1e]), &server.link); // HANDSHAKE_DONE
+    assert!(server.poll().is_pending());
+    let sent = common::take_sent();
+    let [(_, close)] = sent.as_slice() else {
+        panic!("expected one close datagram, got {sent:?}");
+    };
+    let close = close.clone();
+
+    let at = ms(6);
+    advance_to(at);
+    let mut packet = vec![0x40];
+    packet.extend_from_slice(&SERVER_CID);
+    packet.resize(MIN_DATAGRAM_SIZE, 0);
+    server.routing.deliver(Bytes::from(packet), &server.link);
+    assert!(server.poll().is_pending());
+
+    let path = KeyAddress::<ServerRoot, ServerRoot>::child::<ServerPath, _>(SoleLogicalPath);
+    assert_eq!(
+        server.connection.borrow_mut().operate(&path, |view| {
+            ViewField::<PathInput<ServerChoices>>::field(&view).held_len()
+        }),
+        Ok(Some(0))
+    );
+    assert_eq!(common::take_sent(), [(at, close)]);
 }
 
 fn recorded_initial(role: Role, number: u64) -> bool {

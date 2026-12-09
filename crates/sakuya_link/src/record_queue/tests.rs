@@ -107,19 +107,21 @@ fn zero_length_records_are_kept() {
 fn a_record_does_not_cross_a_block() {
     let mut queue = BlockRecordQueue::<u32>::new(1 << 20);
     queue.push(1, &[1; 10_000]).unwrap();
+    // The block counts in full from when it is allocated.
     assert_eq!(queue.blocks.len(), 1);
-    assert_eq!(queue.held_bytes(), 10_000);
+    assert_eq!(queue.held_bytes(), 16_384);
     queue.push(2, &[2; 10_000]).unwrap();
-    // The second record starts a new block, and the 6384 bytes left in the
-    // first one are held as well.
+    // The second record starts a new block; the 6384 bytes left in the
+    // first one stay held.
     assert_eq!(queue.blocks.len(), 2);
-    assert_eq!(queue.held_bytes(), 16_384 + 10_000);
-    assert_eq!(queue.blocks[0].data.len(), 16_384);
-    assert_eq!(queue.blocks[1].data.len(), 16_384);
+    assert_eq!(queue.held_bytes(), 2 * 16_384);
+    assert_eq!(queue.blocks[0].size, 16_384);
+    assert_eq!(queue.blocks[1].size, 16_384);
     // A small record fills the newest block, not the first.
     queue.push(3, &[3; 6384]).unwrap();
     assert_eq!(queue.blocks.len(), 2);
-    assert_eq!(queue.held_bytes(), 16_384 + 16_384);
+    assert_eq!(queue.blocks[1].data.len(), 16_384);
+    assert_eq!(queue.held_bytes(), 2 * 16_384);
     assert_eq!(pop(&mut queue), Some((1, vec![1; 10_000])));
     assert_eq!(queue.blocks.len(), 1);
     assert_eq!(queue.held_bytes(), 16_384);
@@ -136,7 +138,7 @@ fn a_record_that_fills_the_block_exactly_fits() {
     assert_eq!(queue.held_bytes(), 64);
     queue.push(3, &[3; 1]).unwrap();
     assert_eq!(queue.blocks.len(), 2);
-    assert_eq!(queue.held_bytes(), 65);
+    assert_eq!(queue.held_bytes(), 128);
 }
 
 #[test]
@@ -146,47 +148,74 @@ fn a_record_longer_than_a_block_has_a_block_of_its_own() {
     queue.push(2, &[2; 100]).unwrap();
     queue.push(3, &[3; 64]).unwrap();
     assert_eq!(queue.blocks.len(), 3);
-    assert_eq!(queue.blocks[1].data.len(), 100);
-    assert_eq!(queue.blocks[2].data.len(), 64);
-    // 10 + 54 left over in the first block, 100 exactly, 64.
+    assert_eq!(queue.blocks[1].size, 100);
+    assert_eq!(queue.blocks[2].size, 64);
+    // A block, 100 exactly, a block.
     assert_eq!(queue.held_bytes(), 64 + 100 + 64);
     // The oversize block is full: the next record starts a new block.
     queue.push(4, &[4; 1]).unwrap();
     assert_eq!(queue.blocks.len(), 4);
     assert_eq!(pop(&mut queue), Some((1, vec![1; 10])));
     assert_eq!(pop(&mut queue), Some((2, vec![2; 100])));
-    assert_eq!(queue.held_bytes(), 64 + 1);
+    assert_eq!(queue.held_bytes(), 64 + 64);
     assert_eq!(queue.blocks.len(), 2);
 }
 
 #[test]
-fn the_block_queue_judges_the_capacity_by_what_it_holds() {
-    let mut queue = BlockRecordQueue::<u32, 64>::new(100);
+fn the_block_queue_judges_the_capacity_by_what_it_allocates() {
+    let mut queue = BlockRecordQueue::<u32, 64>::new(128);
     queue.push(1, &[1; 40]).unwrap();
-    // 40 + 24 lost + 40 = 104 > 100, although the records total 80.
-    let error = queue.push(2, &[2; 40]).unwrap_err();
+    assert_eq!(queue.held_bytes(), 64);
+    queue.push(2, &[2; 40]).unwrap();
+    assert_eq!(queue.held_bytes(), 128);
+    // 30 bytes do not fit in the 24 left of the second block, and a third
+    // block would pass the capacity, although the records total 110.
+    let error = queue.push(3, &[3; 30]).unwrap_err();
     assert_eq!(error.to_string(), "the record queue is full");
-    assert_eq!(error.into_meta(), 2);
+    assert_eq!(error.into_meta(), 3);
     assert_eq!(
         (queue.len(), queue.held_bytes(), queue.blocks.len()),
-        (1, 40, 1)
+        (2, 128, 2)
     );
-    // The queue is unchanged: what fits in the same block still fits.
-    queue.push(3, &[3; 24]).unwrap();
-    assert_eq!(queue.held_bytes(), 64);
-    // A new block now: 64 + 36 = 100 fits, 64 + 37 does not.
-    assert_eq!(queue.push(4, &[4; 37]).unwrap_err().into_meta(), 4);
-    queue.push(5, &[5; 36]).unwrap();
-    assert_eq!(queue.held_bytes(), 100);
-    queue.push(6, &[]).unwrap();
-    assert_eq!(queue.push(7, &[7]).unwrap_err().into_meta(), 7);
-    // Taking the first block's records out frees its whole 64 bytes.
+    // The queue is unchanged: what fits in the newest block still fits,
+    // with no more memory held.
+    queue.push(4, &[4; 24]).unwrap();
+    assert_eq!(queue.held_bytes(), 128);
+    queue.push(5, &[]).unwrap();
+    assert_eq!(queue.push(6, &[6]).unwrap_err().into_meta(), 6);
+    // Taking the first block's record out frees its whole 64 bytes.
     assert_eq!(pop(&mut queue), Some((1, vec![1; 40])));
-    assert_eq!(queue.held_bytes(), 100);
-    assert_eq!(pop(&mut queue), Some((3, vec![3; 24])));
-    assert_eq!(queue.held_bytes(), 36);
-    queue.push(8, &[8; 28]).unwrap();
     assert_eq!(queue.held_bytes(), 64);
+    // An oversize block counts its own length.
+    assert_eq!(queue.push(7, &[7; 65]).unwrap_err().into_meta(), 7);
+    queue.push(8, &[8; 64]).unwrap();
+    assert_eq!(queue.held_bytes(), 128);
+}
+
+#[test]
+fn the_block_queue_never_allocates_past_its_capacity() {
+    // Records of every length up to a little over a block, pushed until
+    // full and then taken out in turns: the blocks allocated, which the
+    // queue counts, never pass the capacity.
+    let mut queue = BlockRecordQueue::<u32, 64>::new(300);
+    for (meta, round) in (0..200usize).enumerate() {
+        let len = (round * 37) % 80;
+        let _ = queue.push(u32::try_from(meta).unwrap(), &vec![1; len]);
+        if round % 3 == 0 {
+            queue.discard_front();
+        }
+        let allocated: usize = queue.blocks.iter().map(|block| block.size).sum();
+        assert_eq!(queue.held_bytes(), allocated);
+        assert!(allocated <= queue.byte_capacity());
+    }
+}
+
+#[test]
+fn a_block_queue_below_a_block_holds_nothing() {
+    let mut queue = BlockRecordQueue::<u32, 64>::new(63);
+    assert_eq!(queue.push(1, &[1]).unwrap_err().into_meta(), 1);
+    assert_eq!(queue.push(2, &[]).unwrap_err().into_meta(), 2);
+    assert_eq!((queue.len(), queue.held_bytes()), (0, 0));
 }
 
 #[test]
@@ -253,7 +282,7 @@ fn a_read_block_is_freed() {
         queue.push(i, &[0; 50]).unwrap();
     }
     assert_eq!(queue.blocks.len(), 10);
-    assert_eq!(queue.held_bytes(), 9 * 64 + 50);
+    assert_eq!(queue.held_bytes(), 10 * 64);
     for i in 0..10u32 {
         if i % 2 == 0 {
             assert_eq!(queue.discard_front(), Some(i));
@@ -267,7 +296,7 @@ fn a_read_block_is_freed() {
     assert!(queue.is_empty());
     // The queue starts over with a new block.
     queue.push(0, &[0; 5]).unwrap();
-    assert_eq!((queue.blocks.len(), queue.held_bytes()), (1, 5));
+    assert_eq!((queue.blocks.len(), queue.held_bytes()), (1, 64));
 }
 
 #[test]
@@ -276,7 +305,7 @@ fn a_partly_read_block_stays_held() {
     queue.push(1, &[1; 20]).unwrap();
     queue.push(2, &[2; 20]).unwrap();
     assert_eq!(queue.discard_front(), Some(1));
-    assert_eq!((queue.blocks.len(), queue.held_bytes()), (1, 40));
+    assert_eq!((queue.blocks.len(), queue.held_bytes()), (1, 64));
     assert_eq!(pop(&mut queue), Some((2, vec![2; 20])));
     assert_eq!((queue.blocks.len(), queue.held_bytes()), (0, 0));
 }
@@ -287,7 +316,7 @@ fn debug_shows_counts_and_not_bytes() {
     block.push(1, b"secret").unwrap();
     let text = format!("{block:?}");
     assert!(
-        text.contains("len: 1") && text.contains("held_bytes: 6"),
+        text.contains("len: 1") && text.contains("held_bytes: 64"),
         "{text}"
     );
     assert!(!text.contains("secret"));

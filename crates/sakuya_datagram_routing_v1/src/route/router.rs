@@ -28,11 +28,9 @@ use super::index::{
 use super::interpretation::{FirstPacketInterpretation, RecognizedInitial};
 use super::recognizer::ConnectionIdRecognizer;
 use super::reset::{StatelessResetDetector, StatelessResetTarget};
-use crate::claim::delivery::ExclusiveDatagram;
 use crate::claim::erased::ErasedDatagramDeliverer;
 use crate::claim::finish::{ReleaseUnclaimed, UnclaimedHandoff};
 use crate::claim::group::prepare_claim;
-use crate::claim::lock::DatagramClaimLock;
 use crate::claim::route_match::DatagramRouteMatchInfo;
 use crate::claim::shared::DatagramFinishPolicy;
 
@@ -92,7 +90,7 @@ pub(super) mod sealed {
         fn first_round(
             &self,
             initial: &RecognizedInitial<Link::Local>,
-            datagram: &ReceivedDatagram<Payload, Link>,
+            datagram: &ReceivedDatagram<&[u8], Link>,
             frozen: &FrozenEntries<Index::Target, Link::Local>,
         ) -> DatagramFinishPolicy<Self::Handoff>;
 
@@ -145,7 +143,7 @@ impl<Payload, Link: sakuya_link::Link, Index: RouteIndex<Link::Local>>
     fn first_round(
         &self,
         _initial: &RecognizedInitial<Link::Local>,
-        _datagram: &ReceivedDatagram<Payload, Link>,
+        _datagram: &ReceivedDatagram<&[u8], Link>,
         _frozen: &FrozenEntries<Index::Target, Link::Local>,
     ) -> DatagramFinishPolicy<ReleaseUnclaimed> {
         DatagramFinishPolicy::LastTakes
@@ -173,14 +171,13 @@ impl<Payload, Link: sakuya_link::Link, Index: RouteIndex<Link::Local>>
 impl<Payload, Link, Index, Factory, Provider> sealed::AcceptanceMode<Payload, Link, Index>
     for InitialAcceptance<Factory, Provider>
 where
-    Payload: AsRef<[u8]>,
+    Payload: AsRef<[u8]> + for<'b> From<&'b [u8]>,
     Link: sakuya_link::Link,
     Index: RouteIndex<Link::Local>,
     Index::Target: ErasedDatagramDeliverer<
             ReceivedDatagram<Payload, Link>,
-            Link::Local,
+            Link,
             ReflowHandoff<Provider, Link::Local>,
-            Index::ClaimLock,
         >,
     Factory: InitialReceiverFactory<Payload, Link, Index>,
     Provider: ReflowProvider<Payload, Link>,
@@ -190,7 +187,7 @@ where
     fn first_round(
         &self,
         initial: &RecognizedInitial<Link::Local>,
-        datagram: &ReceivedDatagram<Payload, Link>,
+        datagram: &ReceivedDatagram<&[u8], Link>,
         frozen: &FrozenEntries<Index::Target, Link::Local>,
     ) -> DatagramFinishPolicy<ReflowHandoff<Provider, Link::Local>> {
         let local = frozen
@@ -218,8 +215,8 @@ where
             Recheck::Offer { fresh, unused } => {
                 drop(unused);
                 let handoff = ReflowHandoff::new(self.provider(), offered, initial);
-                dispatch::<_, _, _, Index::ClaimLock, _>(
-                    datagram,
+                dispatch(
+                    &lent(&datagram),
                     DatagramFinishPolicy::OnUnclaimed(handoff),
                     fresh,
                 );
@@ -228,7 +225,7 @@ where
                 registration,
                 receiver,
             } => {
-                receiver.receive_first(registration, ExclusiveDatagram::new(datagram), initial);
+                receiver.receive_first(registration, datagram, initial);
             }
             Recheck::Release => drop(datagram),
         }
@@ -245,8 +242,8 @@ where
             return Some(UnclaimedWork::from_parts(datagram, offered, initial));
         }
         let handoff = ReflowHandoff::new(self.provider(), offered, initial);
-        dispatch::<_, _, _, Index::ClaimLock, _>(
-            datagram,
+        dispatch(
+            &lent(&datagram),
             DatagramFinishPolicy::OnUnclaimed(handoff),
             fresh,
         );
@@ -263,8 +260,9 @@ where
 /// receivers and a [`StatelessResetService`]. The last four default to `()`,
 /// which means "not provided". The index names the erased deliverer type of
 /// the domain ([`RouteIndex::Target`]), whose handoff the acceptance mode
-/// decides, and the lock its candidates compete under
-/// ([`RouteIndex::ClaimLock`]).
+/// decides. `Payload` is the owned payload of the copies routing makes of a
+/// datagram: the reflow copy of a datagram that may be handed off, and the
+/// copy handed to the version service or the stateless reset service.
 /// The router has no runtime, task spawner or polling loop of its own:
 /// [`route`](Self::route) and [`resume`](Self::resume) do their work on the
 /// caller's stack and return.
@@ -402,28 +400,26 @@ impl<Payload, Link: sakuya_link::Link, Index, Recognizer, Reset, Versions, Accep
 impl<Payload, Link, Index, Recognizer, Reset, Versions, Acceptance, ResetService>
     DatagramRouter<Payload, Link, Index, Recognizer, Reset, Versions, Acceptance, ResetService>
 where
-    Payload: AsRef<[u8]>,
+    Payload: AsRef<[u8]> + for<'b> From<&'b [u8]>,
     Link: sakuya_link::Link,
     Index: RouteIndex<Link::Local>,
-    Index::Target: ErasedDatagramDeliverer<
-            ReceivedDatagram<Payload, Link>,
-            Link::Local,
-            Acceptance::Handoff,
-            Index::ClaimLock,
-        >,
+    Index::Target:
+        ErasedDatagramDeliverer<ReceivedDatagram<Payload, Link>, Link, Acceptance::Handoff>,
     Recognizer: ConnectionIdRecognizer<Link::Local, Link::Peer>,
     Reset: StatelessResetDetector<Link::Local, Link::Peer>,
     Versions: VersionService<Payload, Link>,
     Acceptance: InitialAcceptanceMode<Payload, Link, Index>,
     ResetService: StatelessResetService<Payload, Link>,
 {
-    /// Routes one datagram as it arrived from its link.
+    /// Routes one datagram as it arrived from its link, its bytes still lent
+    /// by the link.
     ///
     /// The datagram is first checked for a received stateless reset; a hit
     /// releases it and runs the target. Otherwise its first packet is
-    /// classified, every lookup completes while this call still owns the
-    /// datagram, the complete set of candidates is frozen, and only then is
-    /// each candidate delivered:
+    /// classified, every lookup completes, the complete set of candidates is
+    /// frozen, and only then is each deliverer given the datagram, to copy,
+    /// with its candidate. Everything is done before this returns, so the
+    /// link's buffer is not kept:
     ///
     /// | First packet | Looked up | When no candidate is left |
     /// | --- | --- | --- |
@@ -436,12 +432,12 @@ where
     /// | Version Negotiation | the local association of its destination connection ID, or the zero-length one; last takes | released |
     /// | Unsupported non-zero version | nothing | handed to the version service |
     ///
-    /// Entries registered after the set was frozen do not join this round.
-    /// The call returns once every candidate was delivered; it does not wait
-    /// for the competition. Deliverers that attempt or consume on the spot run
-    /// that work on this call stack.
-    pub fn route(&self, datagram: ReceivedDatagram<Payload, Link>) {
-        let bytes = datagram.payload().as_ref();
+    /// The services and the handoff take copies, made of the datagram as
+    /// they are needed. Entries registered after the set was frozen do not
+    /// join this round. The call returns once every candidate was
+    /// delivered; it does not wait for any receiver to decide.
+    pub fn route(&self, datagram: ReceivedDatagram<&[u8], Link>) {
+        let bytes = *datagram.payload();
         let link = datagram.link().id();
         let reset = bytes
             .last_chunk::<{ StatelessResetToken::LEN }>()
@@ -452,17 +448,13 @@ where
             return;
         }
         match classify(bytes, link, &self.recognizer) {
-            Classification::Release => drop(datagram),
+            Classification::Release => {}
             Classification::Unsupported(version) => {
-                self.versions.unsupported_version(version, datagram);
+                self.versions.unsupported_version(version, owned(&datagram));
             }
             Classification::Route(queries) => {
                 let frozen = self.freeze(&queries);
-                dispatch::<_, _, _, Index::ClaimLock, _>(
-                    datagram,
-                    DatagramFinishPolicy::LastTakes,
-                    frozen,
-                );
+                dispatch(&datagram, DatagramFinishPolicy::LastTakes, frozen);
             }
             Classification::RouteShort {
                 queries,
@@ -470,19 +462,15 @@ where
             } => {
                 let frozen = self.freeze(&queries);
                 if frozen.is_empty() && nonempty_dcid {
-                    self.reset_service.unclaimed_short_header(datagram);
+                    self.reset_service.unclaimed_short_header(owned(&datagram));
                 } else {
-                    dispatch::<_, _, _, Index::ClaimLock, _>(
-                        datagram,
-                        DatagramFinishPolicy::LastTakes,
-                        frozen,
-                    );
+                    dispatch(&datagram, DatagramFinishPolicy::LastTakes, frozen);
                 }
             }
             Classification::RouteInitial { queries, initial } => {
                 let frozen = self.freeze(&queries);
                 let finish = self.acceptance.first_round(&initial, &datagram, &frozen);
-                dispatch::<_, _, _, Index::ClaimLock, _>(datagram, finish, frozen);
+                dispatch(&datagram, finish, frozen);
             }
         }
     }
@@ -550,17 +538,17 @@ impl<
     }
 }
 
-/// Builds the candidate set of one round and delivers it.
-fn dispatch<Payload, Link, Handoff, Lock, Target>(
-    datagram: ReceivedDatagram<Payload, Link>,
+/// Builds the candidate set of one round and delivers `datagram` with it;
+/// the reflow copy is made only when `finish` may hand it off.
+fn dispatch<Payload, Link, Handoff, Target>(
+    datagram: &ReceivedDatagram<&[u8], Link>,
     finish: DatagramFinishPolicy<Handoff>,
     frozen: FrozenEntries<Target, Link::Local>,
 ) where
+    Payload: for<'b> From<&'b [u8]>,
     Link: sakuya_link::Link,
     Handoff: UnclaimedHandoff<ReceivedDatagram<Payload, Link>>,
-    Lock: DatagramClaimLock,
-    Target: ?Sized
-        + ErasedDatagramDeliverer<ReceivedDatagram<Payload, Link>, Link::Local, Handoff, Lock>,
+    Target: ?Sized + ErasedDatagramDeliverer<ReceivedDatagram<Payload, Link>, Link, Handoff>,
 {
     let entries = frozen
         .into_iter()
@@ -570,7 +558,29 @@ fn dispatch<Payload, Link, Handoff, Lock, Target>(
                 DatagramRouteMatchInfo::new(association, interpretation),
             )
         });
-    prepare_claim::<_, _, _, Lock, _, _>(datagram, finish, entries).dispatch();
+    prepare_claim(finish, || owned(datagram), entries).dispatch(datagram);
+}
+
+/// A copy of `datagram` that owns its bytes, in an allocation of their
+/// size as `Payload` makes it.
+fn owned<Payload, Link>(datagram: &ReceivedDatagram<&[u8], Link>) -> ReceivedDatagram<Payload, Link>
+where
+    Payload: for<'b> From<&'b [u8]>,
+    Link: sakuya_link::Link,
+{
+    ReceivedDatagram::new(
+        Payload::from(datagram.payload()),
+        datagram.arrival().clone(),
+    )
+}
+
+/// `datagram` lent, as routing delivers it.
+fn lent<Payload, Link>(datagram: &ReceivedDatagram<Payload, Link>) -> ReceivedDatagram<&[u8], Link>
+where
+    Payload: AsRef<[u8]>,
+    Link: sakuya_link::Link,
+{
+    ReceivedDatagram::new(datagram.payload().as_ref(), datagram.arrival().clone())
 }
 
 /// The lookups a first packet calls for.

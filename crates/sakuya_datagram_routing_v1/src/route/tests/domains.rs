@@ -11,12 +11,9 @@ use super::support::{Local, TestLink, TestLinkId, arrival};
 use sakuya_link::ReceivedDatagram;
 use sakuya_wire_v1::header::VERSION;
 
-use super::support::{cid, initial, lengths, link, local_end, nonempty, ready};
-use crate::claim::candidate::DatagramClaimAttempt;
-use crate::claim::candidate::DatagramClaimOutcome;
+use super::support::{cid, initial, lengths, link, local_end, nonempty};
+use crate::claim::candidate::DatagramClaimCandidate;
 use crate::claim::deliverer::DatagramDeliverer;
-use crate::claim::delivery::DatagramDelivery;
-use crate::claim::delivery::ExclusiveDatagram;
 use crate::claim::erased::ErasedDatagramDeliverer;
 use crate::route::acceptance::{
     InitialAcceptance, InitialDatagramReceiver, InitialReceiverFactory, PreparedReceiver,
@@ -32,7 +29,7 @@ type LocalLink = TestLink<Rc<TestLinkId>>;
 type LocalDatagram = ReceivedDatagram<LocalPayload, LocalLink>;
 type LocalWork = UnclaimedWork<LocalPayload, LocalLink>;
 type LocalHandoff = ReflowHandoff<LocalReflow, Local>;
-type LocalTarget = dyn ErasedDatagramDeliverer<LocalDatagram, Local, LocalHandoff>;
+type LocalTarget = dyn ErasedDatagramDeliverer<LocalDatagram, LocalLink, LocalHandoff>;
 type LocalIndex = HashMapRouteIndex<LocalTarget, Local, std::hash::RandomState>;
 
 /// A reflow provider that keeps the work in a queue shared through `Rc`.
@@ -46,9 +43,16 @@ impl ReflowProvider<LocalPayload, LocalLink> for LocalReflow {
     }
 }
 
+/// One delivery as a local receiver keeps it: its own copy of the datagram
+/// and the candidate.
+type LocalDelivery = (
+    LocalDatagram,
+    DatagramClaimCandidate<LocalDatagram, Local, LocalHandoff>,
+);
+
 /// A deliverer whose deliveries stay on this thread.
 struct LocalDeliverer {
-    deliveries: RefCell<Vec<DatagramDelivery<LocalDatagram, Local, LocalHandoff>>>,
+    deliveries: RefCell<Vec<LocalDelivery>>,
 }
 
 impl LocalDeliverer {
@@ -63,18 +67,26 @@ impl LocalDeliverer {
     }
 }
 
-impl DatagramDeliverer<LocalDatagram, Local> for LocalDeliverer {
+impl DatagramDeliverer<LocalDatagram, LocalLink> for LocalDeliverer {
     type Handoff = LocalHandoff;
 
-    fn deliver(&self, delivery: DatagramDelivery<LocalDatagram, Local, LocalHandoff>) {
-        self.deliveries.borrow_mut().push(delivery);
+    fn deliver(
+        &self,
+        datagram: &ReceivedDatagram<&[u8], LocalLink>,
+        candidate: DatagramClaimCandidate<LocalDatagram, Local, LocalHandoff>,
+    ) {
+        let copy = ReceivedDatagram::new(
+            LocalPayload::from(*datagram.payload()),
+            datagram.arrival().clone(),
+        );
+        self.deliveries.borrow_mut().push((copy, candidate));
     }
 }
 
 /// What a local receiver received for a newly published Initial entry.
 struct LocalAccepted {
     registration: HashMapRouteEntryRegistration<LocalTarget, Local, std::hash::RandomState>,
-    datagram: ExclusiveDatagram<LocalDatagram>,
+    datagram: LocalDatagram,
     deliverer: Arc<LocalDeliverer>,
 }
 
@@ -87,7 +99,7 @@ impl InitialDatagramReceiver<LocalPayload, LocalLink, LocalIndex> for LocalRecei
     fn receive_first(
         self,
         registration: HashMapRouteEntryRegistration<LocalTarget, Local, std::hash::RandomState>,
-        datagram: ExclusiveDatagram<LocalDatagram>,
+        datagram: LocalDatagram,
         _initial: RecognizedInitial<Local>,
     ) {
         self.accepted.borrow_mut().push(LocalAccepted {
@@ -105,7 +117,7 @@ struct LocalFactory {
 impl InitialReceiverFactory<LocalPayload, LocalLink, LocalIndex> for LocalFactory {
     type Receiver = LocalReceiver;
 
-    fn admits(&self, _: &RecognizedInitial<Local>, _: &LocalDatagram) -> bool {
+    fn admits(&self, _: &RecognizedInitial<Local>, _: &ReceivedDatagram<&[u8], LocalLink>) -> bool {
         true
     }
 
@@ -154,23 +166,20 @@ fn local_routing_domain_accepts_new_initials_without_send() {
         Arc::clone(&existing) as Arc<LocalTarget>,
     );
     let link = link(&local_end()).into_rc();
-    let datagram = |bytes: Vec<u8>| ReceivedDatagram::new(Rc::from(bytes), arrival(&link));
+    let route = |bytes: Vec<u8>| {
+        router.route(ReceivedDatagram::new(&bytes[..], arrival(&link)));
+    };
 
     // The existing entry judges and exits; its last exit hands the work off.
-    router.route(datagram(initial(&cid(20), &cid(9))));
-    let Some(DatagramDelivery::Competing(candidate)) = existing.deliveries.borrow_mut().pop()
-    else {
-        panic!("an acceptable Initial competes");
+    route(initial(&cid(20), &cid(9)));
+    let Some((copy, candidate)) = existing.deliveries.borrow_mut().pop() else {
+        panic!("the Initial is delivered to the existing entry");
     };
+    assert!(candidate.undecided(), "the group waits for the entry");
     // The judgment keeps its own local state.
     let judged = Rc::new(Cell::new(0));
-    let attempt = candidate.try_exclusive(|access, _route| {
-        judged.set(judged.get() + 1);
-        DatagramClaimOutcome::<(), (), _>::Unclaimed(access)
-    });
-    let DatagramClaimAttempt::Unclaimed(candidate) = ready(attempt) else {
-        panic!("the existing entry leaves the datagram");
-    };
+    judged.set(judged.get() + 1);
+    assert_eq!(&copy.payload()[..], &initial(&cid(20), &cid(9))[..]);
     assert_eq!(judged.get(), 1);
     assert!(queue.borrow().is_empty());
     drop(candidate);
@@ -185,12 +194,12 @@ fn local_routing_domain_accepts_new_initials_without_send() {
         &MatchAssociation::InitialDcid(nonempty(&cid(20)))
     );
     assert_eq!(
-        &first.datagram.get().payload()[..],
+        &first.datagram.payload()[..],
         &initial(&cid(20), &cid(9))[..]
     );
 
     // The next Initial reaches both entries in one round.
-    router.route(datagram(initial(&cid(20), &cid(10))));
+    route(initial(&cid(20), &cid(10)));
     assert_eq!(existing.deliveries.borrow().len(), 1);
     assert_eq!(first.deliverer.deliveries.borrow().len(), 1);
 }

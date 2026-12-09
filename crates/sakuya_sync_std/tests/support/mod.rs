@@ -80,8 +80,8 @@ pub fn link(local: Local) -> TestLink {
     ))
 }
 
-/// `bytes` as they arrived on `link`.
-pub fn datagram(bytes: Vec<u8>, link: &TestLink) -> Datagram {
+/// `bytes` as they arrived on `link`, lent as a link lends them to routing.
+pub fn datagram<'a>(bytes: &'a [u8], link: &TestLink) -> ReceivedDatagram<&'a [u8], TestLink> {
     ReceivedDatagram::new(bytes, ArrivalFacts::new(link.clone(), Duration::ZERO, None))
 }
 

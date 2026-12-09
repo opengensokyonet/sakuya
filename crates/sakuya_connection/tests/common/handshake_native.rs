@@ -59,9 +59,10 @@ use sakuya_connection::{
 };
 use sakuya_datagram_routing_v1::{
     claim::{
+        candidate::DatagramClaimCandidate,
         deliverer::DatagramDeliverer,
-        delivery::DatagramDelivery,
         erased::ErasedDatagramDeliverer,
+        finish::ReleaseUnclaimed,
         queue::{
             DatagramDeliveryPoster, DatagramDeliveryQueue, RefCellDatagramDeliveryPoster,
             RefCellDatagramDeliveryQueue,
@@ -189,19 +190,25 @@ pub(crate) use handshake_engines::*;
 
 /// A datagram of the tests, as it arrived.
 pub(crate) type Datagram = ReceivedDatagram<BytesMut, TestLink>;
-/// What routing gives a deliverer of the tests.
-pub(crate) type Delivery =
-    DatagramDelivery<Datagram, (), sakuya_datagram_routing_v1::claim::finish::ReleaseUnclaimed>;
+/// The candidate routing gives a deliverer of the tests with each datagram.
+pub(crate) type Candidate = DatagramClaimCandidate<Datagram, (), ReleaseUnclaimed>;
 /// The deliverers of the tests' routing domains.
-pub(crate) type Target = dyn ErasedDatagramDeliverer<Datagram, ()>;
+pub(crate) type Target = dyn ErasedDatagramDeliverer<Datagram, TestLink>;
 
-/// A deliverer that posts to a connection's receiver.
-pub(crate) struct Posting(RefCellDatagramDeliveryPoster<Delivery>);
-impl DatagramDeliverer<Datagram, ()> for Posting {
-    fn deliver(&self, delivery: Delivery) {
-        self.0.post(delivery);
+/// A deliverer that copies each datagram into a connection's receiver.
+pub(crate) struct Posting(
+    pub(crate) RefCellDatagramDeliveryPoster<Datagram, TestLink, ReleaseUnclaimed>,
+);
+impl DatagramDeliverer<Datagram, TestLink> for Posting {
+    type Handoff = ReleaseUnclaimed;
+
+    fn deliver(&self, datagram: &ReceivedDatagram<&[u8], TestLink>, candidate: Candidate) {
+        self.0.post(datagram, candidate);
     }
 }
+
+/// The bytes the receive area of a receiver of the tests allocates at most.
+pub(crate) const RECEIVE_AREA_BYTES: usize = 64 * 1024;
 
 /// The routing domain of one side: an entry for each of its connection
 /// IDs, posting to the receiver of its connection's first logical path.
@@ -225,7 +232,7 @@ impl Routing {
         reason = "the in-memory routing domain runs on the test thread"
     )]
     pub(crate) fn new(ids: &[ConnectionId]) -> (Self, TestReceiver) {
-        let queue = RefCellDatagramDeliveryQueue::new(NonZeroUsize::new(64).expect("not zero"))
+        let queue = RefCellDatagramDeliveryQueue::new(RECEIVE_AREA_BYTES)
             .expect("a capacity a queue can have");
         let index = HashMapRouteIndex::<Target, (), std::hash::RandomState>::new();
         let registrations = ids
@@ -257,9 +264,12 @@ impl Routing {
         )
     }
 
-    /// Route `payload`, arrived over `link` now.
+    /// Route `payload`, arrived over `link` now, lent as a link lends it.
     pub(crate) fn deliver(&self, payload: Bytes, link: &LinkId<(), ()>) {
-        self.router.route(arrived(payload, link));
+        self.router.route(ReceivedDatagram::new(
+            &payload[..],
+            ArrivalFacts::new(TestLink(link.clone()), now(), None),
+        ));
     }
 }
 

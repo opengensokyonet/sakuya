@@ -42,7 +42,6 @@ use super::acceptance::PreparedReceiver;
 use super::association::{MatchAssociation, PacketForms, RouteMatcher};
 use super::interpretation::{FirstPacketInterpretation, InitialKey, RecognizedInitial};
 use super::recognizer::ConnectionIdOccupancy;
-use crate::claim::lock::{DatagramClaimLock, RefCellDatagramClaimLock};
 
 mod fresh;
 
@@ -214,7 +213,7 @@ impl<Target: ?Sized, Local> fmt::Debug for ZeroCidRouteBucket<Target, Local> {
 ///
 /// `Local` is this side's end of the domain's links. [`Target`](Self::Target)
 /// is the erased deliverer type of the domain, for example
-/// `dyn ErasedDatagramDeliverer<Inner, Local, Handoff, Lock>` (see
+/// `dyn ErasedDatagramDeliverer<Inner, Link, Handoff>` (see
 /// [`erased`](crate::claim::erased)).
 ///
 /// An implementation stores the buckets, one per key, and gives the entry
@@ -256,12 +255,6 @@ pub trait RouteIndex<Local>: Clone {
     /// deliverer, which stays callable. How it finds the index again is the
     /// implementation's.
     type Registration;
-    /// The lock of the datagram the candidates of one round compete for, in
-    /// this routing domain; its deliverers name the same
-    /// ([`DatagramDeliverer::ClaimLock`]).
-    ///
-    /// [`DatagramDeliverer::ClaimLock`]: crate::claim::deliverer::DatagramDeliverer::ClaimLock
-    type ClaimLock: DatagramClaimLock;
 
     /// Creates an empty index.
     fn new() -> Self;
@@ -564,8 +557,7 @@ pub(crate) fn recheck_initial<Local: Clone, Index: RouteIndex<Local>, Receiver>(
 /// buckets in hash maps, each in a cell, which the index's clones share
 /// through an `Rc`.
 ///
-/// It is neither `Send` nor `Sync`, and its candidates compete under
-/// [`RefCellDatagramClaimLock`]. The keys of its maps are values the peer can
+/// It is neither `Send` nor `Sync`. The keys of its maps are values the peer can
 /// choose, connection IDs; `S` builds their hashers, and the host chooses it.
 /// A host whose endpoint an attacker can reach chooses one that is seeded at
 /// random and resists the collisions an attacker crafts.
@@ -623,7 +615,6 @@ where
 {
     type Target = Target;
     type Registration = HashMapRouteEntryRegistration<Target, Local, S>;
-    type ClaimLock = RefCellDatagramClaimLock;
 
     fn new() -> Self {
         Self {
