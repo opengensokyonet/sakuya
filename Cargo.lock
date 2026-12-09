@@ -334,7 +334,7 @@ dependencies = [
 [[package]]
 name = "kasen_handshake"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/kasen?rev=c2496b7f49fb9def0004e23ed1df72cd6348878c#c2496b7f49fb9def0004e23ed1df72cd6348878c"
+source = "git+https://github.com/opengensokyonet/kasen?rev=8632373f27be81b4050c598a73bd1dbb3dfe2a38#8632373f27be81b4050c598a73bd1dbb3dfe2a38"
 dependencies = [
  "bytes",
  "hashbrown 0.17.1",
@@ -431,9 +431,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "nitori_bytes"
+version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
+dependencies = [
+ "bytes",
+]
+
+[[package]]
 name = "nitori_call"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
 dependencies = [
  "bytes",
  "futures-core",
@@ -445,7 +453,7 @@ dependencies = [
 [[package]]
 name = "nitori_call_macros"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -455,12 +463,12 @@ dependencies = [
 [[package]]
 name = "nitori_clock"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
 
 [[package]]
 name = "nitori_clock_tokio"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
 dependencies = [
  "nitori_clock",
  "tokio",
@@ -469,7 +477,7 @@ dependencies = [
 [[package]]
 name = "nitori_codec"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
 dependencies = [
  "bytes",
  "nitori_call",
@@ -482,7 +490,7 @@ dependencies = [
 [[package]]
 name = "nitori_crypto"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
 dependencies = [
  "smallvec",
  "snafu",
@@ -492,7 +500,7 @@ dependencies = [
 [[package]]
 name = "nitori_crypto_aws_lc"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
 dependencies = [
  "aws-lc-rs",
  "nitori_crypto",
@@ -503,7 +511,7 @@ dependencies = [
 [[package]]
 name = "nitori_crypto_ring"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
 dependencies = [
  "nitori_crypto",
  "ring",
@@ -515,7 +523,7 @@ dependencies = [
 [[package]]
 name = "nitori_driver"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
 dependencies = [
  "nitori_call",
  "nitori_clock",
@@ -527,7 +535,7 @@ dependencies = [
 [[package]]
 name = "nitori_driver_macros"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -537,7 +545,7 @@ dependencies = [
 [[package]]
 name = "nitori_driver_timer"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
 dependencies = [
  "nitori_call",
  "nitori_clock",
@@ -547,17 +555,17 @@ dependencies = [
 [[package]]
 name = "nitori_hetero"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
 
 [[package]]
 name = "nitori_id"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
 
 [[package]]
 name = "nitori_io"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
 dependencies = [
  "bytes",
  "nitori_call",
@@ -568,7 +576,7 @@ dependencies = [
 [[package]]
 name = "nitori_sync"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+source = "git+https://github.com/opengensokyonet/nitori?rev=b3d00053010c2e2b9dee22720393d89e7cdf2a7d#b3d00053010c2e2b9dee22720393d89e7cdf2a7d"
 
 [[package]]
 name = "nix"
@@ -1204,6 +1212,7 @@ version = "0.0.0"
 dependencies = [
  "bytes",
  "futures-util",
+ "nitori_bytes",
  "nitori_clock",
  "nitori_clock_tokio",
  "nix",

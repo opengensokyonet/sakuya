@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 
-use bytes::BytesMut;
+use nitori_bytes::ReclaimableBlock;
 
 use crate::sys;
 
@@ -20,16 +20,16 @@ const MAX_RETIRED_BLOCKS: usize = 4;
 /// datagrams read are split off it: a datagram queued for a link is a slice
 /// of the block. When the block has less than a receive's room left, the
 /// pool moves on to a block none of whose slices is left, reclaimed whole
-/// ([`BytesMut::try_reclaim`]), or else allocates one. Only a new block is
-/// allocated zeroed; a reclaimed one is filled with zeros again, since safe
-/// code reads only into bytes it has written. A block whose slices are not
-/// all gone when it is used up waits among the retired ones, of which the
-/// pool keeps at most [`MAX_RETIRED_BLOCKS`].
+/// ([`ReclaimableBlock::try_reclaim`]), or else allocates one. A block is
+/// zeroed only when it is allocated: a reclaimed one is read into as it is,
+/// since all of it was initialized then. A block whose slices are not all
+/// gone when it is used up waits among the retired ones, of which the pool
+/// keeps at most [`MAX_RETIRED_BLOCKS`].
 pub(crate) struct ReceivePool {
-    block: Option<BytesMut>,
+    block: Option<ReclaimableBlock>,
     /// Used-up blocks, oldest first: each is reclaimed once none of its
     /// slices is left.
-    retired: VecDeque<BytesMut>,
+    retired: VecDeque<ReclaimableBlock>,
     /// How many blocks the pool has allocated.
     #[cfg(test)]
     pub(crate) allocated: usize,
@@ -53,7 +53,7 @@ impl ReceivePool {
 
     /// The current block, with at least [`sys::RECEIVE_SIZE`] bytes to
     /// read into at its front; the caller splits what it read off it.
-    pub(crate) fn room(&mut self) -> &mut BytesMut {
+    pub(crate) fn room(&mut self) -> &mut ReclaimableBlock {
         let block = match self.block.take() {
             Some(block) if block.len() >= sys::RECEIVE_SIZE => block,
             used => {
@@ -71,13 +71,12 @@ impl ReceivePool {
     }
 
     /// A retired block none of whose slices is left, whole again.
-    fn reclaim(&mut self) -> Option<BytesMut> {
-        let index = self.retired.iter_mut().position(|block| {
-            block.clear();
-            block.try_reclaim(BLOCK_SIZE)
-        })?;
-        let mut block = self.retired.remove(index)?;
-        block.resize(BLOCK_SIZE, 0);
+    fn reclaim(&mut self) -> Option<ReclaimableBlock> {
+        let index = self
+            .retired
+            .iter_mut()
+            .position(ReclaimableBlock::try_reclaim)?;
+        let block = self.retired.remove(index)?;
         #[cfg(test)]
         {
             self.reclaimed += 1;
@@ -85,15 +84,15 @@ impl ReceivePool {
         Some(block)
     }
 
-    fn allocate(&mut self) -> BytesMut {
+    fn allocate(&mut self) -> ReclaimableBlock {
         #[cfg(test)]
         {
             self.allocated += 1;
         }
-        BytesMut::zeroed(BLOCK_SIZE)
+        ReclaimableBlock::zeroed(BLOCK_SIZE)
     }
 
-    fn retire(&mut self, used: BytesMut) {
+    fn retire(&mut self, used: ReclaimableBlock) {
         if self.retired.len() == MAX_RETIRED_BLOCKS {
             self.retired.pop_front();
         }
