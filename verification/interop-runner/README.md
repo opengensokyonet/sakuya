@@ -85,8 +85,10 @@ found (2026-11-19):
   alike: its client keeps a file open for each request, and ends when the
   container's limit of open files is reached.
 
-`zerortt` with sakuya as the client ends as unsupported, and so does `ecn`
-with quic-go and quiche.
+In that 2026-11-19 run, `zerortt` with sakuya as the client ended as
+unsupported, and so did `ecn` with quic-go and quiche. The current
+`sakuya_interop` client now recognizes `zerortt` (not yet re-run against
+the third-party peer matrix).
 
 ## Files
 
