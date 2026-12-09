@@ -19,10 +19,8 @@ use sakuya_packet_protection_v1::{
     packet_key::PacketKey,
     packet_number::TruncatedPacketNumber,
 };
-use sakuya_wire_v1::{
-    connection_id::{ConnectionId, ConnectionIdLength},
-    };
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
+use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength};
 use sakuya_wire_v1::{
     header::{LongPacketHeader, TypeFields, codec::write_long_packet_header},
     packet_number::PacketNumber,
