@@ -23,7 +23,9 @@ use crate::{
 use super::{OpenedPacket, ReceiveGeneration, report_received, reserved_bits_set, v1_error};
 
 /// Reject nonzero reserved bits after both layers of protection are gone.
-pub fn check_header<T, P, Ie>(packet: &OpenedPacket<T::Link>) -> Result<(), ConnectionErrorOf<P>>
+pub fn check_header<T, P, Ie>(
+    packet: &OpenedPacket<impl Sized, T::Link>,
+) -> Result<(), ConnectionErrorOf<P>>
 where
     T: Choices,
     P: ConnectionErrorsOf<ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>>,
@@ -40,7 +42,7 @@ where
 /// Report a packet that was opened, before dispatching its frames.
 pub fn report_packet<T, P>(
     sink: &mut ConnectionEventSink<EventsOf<T, P>>,
-    packet: &OpenedPacket<T::Link>,
+    packet: &OpenedPacket<impl AsRef<[u8]>, T::Link>,
 ) where
     T: Choices,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P>,
@@ -50,7 +52,7 @@ pub fn report_packet<T, P>(
         packet.arrival.at(),
         packet.level,
         &packet.opened,
-        &packet.bytes,
+        packet.bytes.as_ref(),
     );
 }
 
@@ -77,7 +79,7 @@ pub trait ReceiveKeyPhases<T: Choices, P> {
 /// The packet has been admitted to the path but its frames are still unread.
 pub fn accept_key_generation<T, P, Ie>(
     phases: &mut impl ReceiveKeyPhases<T, P>,
-    packet: &OpenedPacket<T::Link>,
+    packet: &OpenedPacket<impl Sized, T::Link>,
 ) -> Result<(), ConnectionErrorOf<P>>
 where
     T: Choices,

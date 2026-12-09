@@ -224,6 +224,7 @@ where
         Self {
             max_datagrams_per_poll: own.max_datagrams_per_poll,
             max_held_inputs: own.max_held_inputs,
+            max_held_input_bytes: own.max_held_input_bytes,
         }
     }
 }

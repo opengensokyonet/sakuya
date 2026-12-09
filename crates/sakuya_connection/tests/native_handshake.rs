@@ -381,6 +381,7 @@ fn with_native_drivers_with_idle_timeouts(
                 &server_capacities(),
                 MaxAckRanges::DEFAULT,
                 16,
+                64 << 10,
             );
             assert!(matches!(
                 poll_now(read_first_flight::<ServerChoices, Parts, _, _, _, _>(

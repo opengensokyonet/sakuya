@@ -403,7 +403,7 @@ where
             NewTokens = Tokens,
             OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
         >,
-    <T::Link as sakuya_link::Link>::Payload: AsRef<[u8]> + AsMut<[u8]> + Into<bytes::Bytes>,
+    <T::Link as sakuya_link::Link>::Payload: AsRef<[u8]> + AsMut<[u8]>,
     P: LogicalPathKeys
         + PartStarts<T, P>
         + FrameFieldsErrors<P>

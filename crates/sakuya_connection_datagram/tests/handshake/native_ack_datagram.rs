@@ -259,7 +259,7 @@ fn one_initial_delivers_crypto_and_returns_the_acknowledged_datagram_summary() {
     advance_to(ms(15));
     let outcome = driver
         .run_scoped::<Path, ReceiveBatch, _>(&path, |mut phases| {
-            receive_packet::<ServerChoices, ProtocolParts, _, _>(&mut phases, packet, |_| true)
+            receive_packet::<ServerChoices, ProtocolParts, _, _, _>(&mut phases, packet, |_| true)
         })
         .unwrap()
         .unwrap()

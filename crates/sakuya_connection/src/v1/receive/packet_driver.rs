@@ -1,7 +1,5 @@
 //! Open a received packet with the state lent from its logical path.
 
-use bytes::Bytes;
-
 use nitori_driver::need::{Mut, Pos, Ref, View};
 
 use crate::{
@@ -48,7 +46,7 @@ pub fn open_packet<T, P, I>(
 ) -> Result<Opening<P, T::Link>, AeadLimitReachedError>
 where
     T: Choices,
-    P: AsMut<[u8]> + Into<Bytes>,
+    P: AsMut<[u8]> + AsRef<[u8]>,
     I: Pos,
 {
     let closing =
@@ -61,7 +59,10 @@ where
         match select_receive_keys::<T>(level, || initial, || handshake, || one_rtt, || zero_rtt) {
             LevelReceiveKeys::Ready(keys) => keys,
             LevelReceiveKeys::NotYet if !closing => {
-                return Ok(Opening::Done(PacketOutcome::Held(received)));
+                // the keys may be long in coming: the packet waits in an
+                // allocation of its own size, not in the buffer of the
+                // datagram it was cut from
+                return Ok(Opening::Done(PacketOutcome::Held(received.copied())));
             }
             LevelReceiveKeys::NotYet | LevelReceiveKeys::Gone => {
                 return Ok(Opening::Done(PacketOutcome::Dropped(
@@ -100,7 +101,7 @@ pub type NotePeerConnectionId<T> =
 /// as the peer's handshake connection ID. Returns whether the destination ID changed.
 pub fn note_peer_connection_id<T: Choices, I: Pos>(
     ::nitori_driver::nitori_hetero::list_pat![peer, ids]: View<'_, NotePeerConnectionId<T>, I>,
-    packet: &OpenedPacket<T::Link>,
+    packet: &OpenedPacket<impl Sized, T::Link>,
 ) -> bool {
     let Some(source) = packet.initial_scid else {
         return false;

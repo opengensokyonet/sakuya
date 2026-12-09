@@ -69,7 +69,6 @@ use crate::v1::state_choices::StateSide;
 use core::{fmt, marker::PhantomData, ops::Range};
 use sakuya_stream_sets::resets::StreamResetsOf;
 
-use bytes::Bytes;
 use nitori_crypto::AeadAlgorithm;
 use nitori_hetero::sum::{Alternative, inject};
 use sakuya_link::{ArrivalFacts, EcnCodepoint, Link};
@@ -157,6 +156,32 @@ impl<P, Lk: Link> ReceivedPacket<P, Lk> {
     pub fn into_parts(self) -> (ProtectedPacket<P>, ArrivalFacts<Lk>) {
         (self.packet, self.arrival)
     }
+
+    /// The same packet with its bytes copied into an allocation of exactly
+    /// their size, which the buffer they were cut from does not outlive.
+    pub fn copied(self) -> ReceivedPacket<Box<[u8]>, Lk>
+    where
+        P: AsRef<[u8]>,
+    {
+        let packet = match self.packet {
+            ProtectedPacket::Initial(header, bytes) => {
+                ProtectedPacket::Initial(header, Box::from(bytes.as_ref()))
+            }
+            ProtectedPacket::ZeroRtt(header, bytes) => {
+                ProtectedPacket::ZeroRtt(header, Box::from(bytes.as_ref()))
+            }
+            ProtectedPacket::Handshake(header, bytes) => {
+                ProtectedPacket::Handshake(header, Box::from(bytes.as_ref()))
+            }
+            ProtectedPacket::OneRtt(header, bytes) => {
+                ProtectedPacket::OneRtt(header, Box::from(bytes.as_ref()))
+            }
+        };
+        ReceivedPacket {
+            packet,
+            arrival: self.arrival,
+        }
+    }
 }
 
 impl<P: fmt::Debug, Lk: Link + fmt::Debug> fmt::Debug for ReceivedPacket<P, Lk>
@@ -172,10 +197,11 @@ where
 }
 
 /// What came of a packet that did not end the connection.
-// The held packet is handed back as it came in, by value, as large as the
-// packet passed in; boxing it would allocate for every packet that waits.
+// The held packet is handed back by value, as large as the packet cut from
+// the datagram; boxing it would allocate once more for every packet that
+// waits.
 #[allow(clippy::large_enum_variant)]
-pub enum PacketOutcome<P, Lk: Link> {
+pub enum PacketOutcome<Lk: Link> {
     /// Every frame was handled and the packet is recorded.
     ///
     /// The peer migrates with the non-probing packet of the highest packet
@@ -194,22 +220,28 @@ pub enum PacketOutcome<P, Lk: Link> {
     /// is recorded.
     Closing,
     /// The keys of the packet's level have not come yet: the packet is
-    /// handed back, unchanged, to wait for them.
-    Held(ReceivedPacket<P, Lk>),
+    /// handed back, its bytes copied into an allocation of exactly their
+    /// size, to wait for them. The buffer it was cut from is released when
+    /// the datagram is done with.
+    Held(ReceivedPacket<Box<[u8]>, Lk>),
     /// The packet opened and is no duplicate, but arrived over a logical
     /// link with no link path in this logical path: it waits, opened, for
     /// one to be built before processing resumes. Only a server's 1-RTT
     /// packets wait this way.
-    AwaitingLinkPath(OpenedPacket<Lk>),
+    AwaitingLinkPath(OpenedPacket<Box<[u8]>, Lk>),
     /// The packet is dropped without a trace.
     Dropped(DropReason),
 }
 
 /// A packet with both layers of protection removed, with its own copy of
-/// the facts of the datagram's arrival, that waits for a link path over
-/// the logical link it arrived over ([`PacketOutcome::AwaitingLinkPath`]).
-pub struct OpenedPacket<Lk: Link> {
-    bytes: Bytes,
+/// the facts of the datagram's arrival.
+///
+/// `P` holds the packet's bytes: the buffer the packet was cut from while
+/// the packet is processed in place, an allocation of exactly their size
+/// when it waits for a link path over the logical link it arrived over
+/// ([`PacketOutcome::AwaitingLinkPath`]).
+pub struct OpenedPacket<P, Lk: Link> {
+    bytes: P,
     opened: Opened,
     level: EncryptionLevel,
     /// The generation that opened a 1-RTT packet, the current one then and
@@ -220,7 +252,24 @@ pub struct OpenedPacket<Lk: Link> {
     arrival: ArrivalFacts<Lk>,
 }
 
-impl<Lk: Link> OpenedPacket<Lk> {
+impl<P, Lk: Link> OpenedPacket<P, Lk> {
+    /// The same packet with its bytes copied into an allocation of exactly
+    /// their size.
+    pub(crate) fn copied(self) -> OpenedPacket<Box<[u8]>, Lk>
+    where
+        P: AsRef<[u8]>,
+    {
+        OpenedPacket {
+            bytes: Box::from(self.bytes.as_ref()),
+            opened: self.opened,
+            level: self.level,
+            one_rtt: self.one_rtt,
+            initial_scid: self.initial_scid,
+            destination: self.destination,
+            arrival: self.arrival,
+        }
+    }
+
     /// The facts of the datagram's arrival.
     pub fn arrival(&self) -> &ArrivalFacts<Lk> {
         &self.arrival
@@ -243,7 +292,7 @@ impl<Lk: Link> OpenedPacket<Lk> {
     }
 }
 
-impl<Lk: Link + fmt::Debug> fmt::Debug for OpenedPacket<Lk>
+impl<P, Lk: Link + fmt::Debug> fmt::Debug for OpenedPacket<P, Lk>
 where
     Lk::Instant: fmt::Debug,
 {
@@ -268,13 +317,13 @@ mod opening {
     #[allow(clippy::large_enum_variant)]
     pub enum Opening<P, Lk: Link> {
         /// Both layers are removed.
-        Opened(OpenedPacket<Lk>),
+        Opened(OpenedPacket<P, Lk>),
         /// The packet does not open, or waits for its keys.
-        Done(PacketOutcome<P, Lk>),
+        Done(PacketOutcome<Lk>),
     }
 }
 
-impl<P: fmt::Debug, Lk: Link + fmt::Debug> fmt::Debug for PacketOutcome<P, Lk>
+impl<Lk: Link + fmt::Debug> fmt::Debug for PacketOutcome<Lk>
 where
     Lk::Instant: fmt::Debug,
 {
@@ -307,11 +356,11 @@ fn open_with_keys<'k, B, Lk, P>(
     pn_offset: usize,
     largest: Option<PacketNumber>,
     phases: impl FnOnce() -> &'k KeyPhaseNumbers,
-) -> Result<OpenedPacket<Lk>, (DropReason, AeadAlgorithm)>
+) -> Result<OpenedPacket<P, Lk>, (DropReason, AeadAlgorithm)>
 where
     B: CryptoBackend,
     Lk: Link,
-    P: AsMut<[u8]> + Into<Bytes>,
+    P: AsMut<[u8]>,
 {
     let level = packet.level();
     let initial_scid = match &packet {
@@ -338,7 +387,7 @@ where
         }
     };
     Ok(OpenedPacket {
-        bytes: bytes.into(),
+        bytes,
         opened,
         level,
         one_rtt,

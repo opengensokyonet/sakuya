@@ -73,8 +73,12 @@
 //!    it goes again.
 //!
 //! The inputs held, packets and candidates alike, are at most
-//! [`max_held_inputs`](LogicalPathReceivingLimits::max_held_inputs) for the
-//! logical path; past it the input that arrives is dropped. A server
+//! [`max_held_inputs`](LogicalPathReceivingLimits::max_held_inputs) in
+//! number and [`max_held_input_bytes`](LogicalPathReceivingLimits::max_held_input_bytes)
+//! in bytes for the logical path; past either the input that arrives is
+//! dropped. A packet held owns its bytes in an allocation of exactly their
+//! size, which the logical path counts; the buffer it was cut from is
+//! released when the datagram is done with. A server
 //! drops Retry and Version Negotiation packets. A client applies the
 //! [Retry](super::retry) and [Version Negotiation](super::version_negotiation)
 //! rules.
@@ -177,14 +181,25 @@ pub enum HeldInput<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, C: DatagramCla
     /// A packet cut from a datagram this logical path took, whose level has
     /// no receive keys yet: a 0-RTT packet before a server decided on
     /// 0-RTT, a Handshake packet before the Handshake keys, a 1-RTT packet
-    /// before the 1-RTT receive keys.
-    Packet(ReceivedPacket<Lk::Payload, Lk>),
+    /// before the 1-RTT receive keys. Its bytes were copied into an
+    /// allocation of exactly their size; the datagram's buffer is not kept.
+    Packet(ReceivedPacket<Box<[u8]>, Lk>),
     /// A competing candidate whose first packet is a 1-RTT packet, which
     /// waits for the 1-RTT receive keys to be judged.
     Candidate(DatagramClaimCandidate<DatagramOf<Lk>, Lk::Local, H, C>),
 }
 
 impl<Lk: Link, H: UnclaimedHandoff<DatagramOf<Lk>>, C: DatagramClaimLock> HeldInput<Lk, H, C> {
+    /// How many bytes the input counts for against the limit of bytes held:
+    /// the size of a packet's allocation. A candidate counts none for now:
+    /// it holds its datagram as the datagram's routing keeps it.
+    fn held_bytes(&self) -> usize {
+        match self {
+            Self::Packet(packet) => packet.packet().bytes().len(),
+            Self::Candidate(_) => 0,
+        }
+    }
+
     /// Whether the input can go on: the level it waits for is no longer
     /// waited for.
     fn released(&self, levels: ReceivableLevels) -> bool {
@@ -281,6 +296,11 @@ pub struct LogicalPathReceivingLimits {
     pub max_datagrams_per_poll: NonZeroUsize,
     /// How many inputs a logical path holds at most until their keys come.
     pub max_held_inputs: usize,
+    /// How many bytes the inputs a logical path holds take at most until
+    /// their keys come, each counted as the size of its own allocation.
+    /// With [`max_held_inputs`](Self::max_held_inputs) it limits what is
+    /// held: the input that arrives when either would be passed is dropped.
+    pub max_held_input_bytes: usize,
 }
 
 /// What a logical path receives: its datagram receiver, if it has one, the
@@ -299,6 +319,9 @@ pub struct LogicalPathInput<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> {
     /// receiving call first looks for an input.
     first_read: Vec<FirstFlightPacket<Lk::Instant>>,
     held: VecDeque<HeldInput<Lk, R::Handoff, R::ClaimLock>>,
+    /// The bytes the inputs in `held` count for, by
+    /// [`HeldInput::held_bytes`].
+    held_bytes: usize,
     waiting_for_keys: Option<core::task::Waker>,
     validation_changed: bool,
     waiting_for_validation: Option<core::task::Waker>,
@@ -411,6 +434,7 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> LogicalPathInput<Lk, R> {
             first_dcid_len: ConnectionIdLength::ZERO,
             first_read: Vec::new(),
             held: VecDeque::new(),
+            held_bytes: 0,
             waiting_for_keys: None,
             validation_changed: false,
             waiting_for_validation: None,
@@ -456,10 +480,22 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> LogicalPathInput<Lk, R> {
         self.held.iter()
     }
 
+    /// How many bytes the inputs held count for.
+    pub fn held_bytes(&self) -> usize {
+        self.held_bytes
+    }
+
     /// Hold `input`, unless as many inputs as the limit allows are held
-    /// already: then it is dropped.
+    /// already, or holding it would pass the limit of bytes: then it is
+    /// dropped.
     fn hold(&mut self, input: HeldInput<Lk, R::Handoff, R::ClaimLock>) {
-        if self.held.len() < self.limits.max_held_inputs {
+        let size = input.held_bytes();
+        // invariant: what is held never passes the limit of bytes, so the
+        // subtraction does not underflow
+        if self.held.len() < self.limits.max_held_inputs
+            && size <= self.limits.max_held_input_bytes - self.held_bytes
+        {
+            self.held_bytes += size;
             self.held.push_back(input);
         }
     }
@@ -473,6 +509,7 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> LogicalPathInput<Lk, R> {
     ) -> Option<HeldInput<Lk, R::Handoff, R::ClaimLock>> {
         let at = self.held.iter().position(|input| input.released(levels))?;
         let input = self.held.remove(at);
+        self.held_bytes -= input.as_ref().map_or(0, HeldInput::held_bytes);
         if self.held.is_empty() {
             self.held = VecDeque::new();
         }
@@ -540,6 +577,7 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> fmt::Debug for LogicalPathInp
             .field("receiver", &self.receiver.is_some())
             .field("first", &self.first.len())
             .field("held", &self.held.len())
+            .field("held_bytes", &self.held_bytes)
             .finish_non_exhaustive()
     }
 }
@@ -618,7 +656,7 @@ pub struct LogicalPathReceivingKind;
 /// facts of its arrival, its size and whether it was counted toward the
 /// anti-amplification limit of its logical link.
 struct StoppedDatagram<Lk: Link> {
-    opened: Option<OpenedPacket<Lk>>,
+    opened: Option<OpenedPacket<Box<[u8]>, Lk>>,
     packets: IntoPackets<Lk::Payload>,
     arrival: ArrivalFacts<Lk>,
     size: usize,

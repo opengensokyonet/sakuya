@@ -43,12 +43,9 @@ pub type ReceiveCandidate<T> = CandidateOf<
 #[doc(hidden)]
 pub type ReceiveDatagram<T> = DatagramOf<<T as ConnectionChoices>::Link>;
 
-/// The protected packet held by the receive call.
+/// The protected packet held by the receive call, which owns its bytes.
 #[doc(hidden)]
-pub type ReceivePacket<T> = ReceivedPacket<
-    <<T as ConnectionChoices>::Link as Link>::Payload,
-    <T as ConnectionChoices>::Link,
->;
+pub type ReceivePacket<T> = ReceivedPacket<Box<[u8]>, <T as ConnectionChoices>::Link>;
 
 /// The next input no other path can take, or a datagram paused on a request.
 #[allow(clippy::large_enum_variant)] // the owned payload stays on the receiving call's stack
@@ -58,7 +55,7 @@ pub enum NextOwnedInput<L: Link> {
     /// A path validation concluded while the receiving call was waiting.
     Validation,
     /// A packet in the held queue whose receive keys may now be available.
-    Packet(ReceivedPacket<L::Payload, L>),
+    Packet(ReceivedPacket<Box<[u8]>, L>),
     /// One datagram and the short-header destination CID length for its route.
     Datagram(DatagramOf<L>, ConnectionIdLength),
 }

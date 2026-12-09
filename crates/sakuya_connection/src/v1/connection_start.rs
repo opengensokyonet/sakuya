@@ -59,6 +59,8 @@ pub struct DriverConnectionArgs<T: Choices, P: LogicalPathKeys> {
     pub max_datagrams_per_poll: NonZeroUsize,
     /// The maximum number of inputs held until their keys arrive.
     pub max_held_inputs: usize,
+    /// The maximum number of bytes of inputs held until their keys arrive.
+    pub max_held_input_bytes: usize,
     /// The maximum number of datagrams in one send to a link.
     pub max_datagrams_per_send: NonZeroUsize,
     /// What adjusts the close the connection sends at each encryption level.
@@ -78,6 +80,7 @@ impl<T: Choices, P: LogicalPathKeys> ConnectionArgs<T, P> {
             initial_receiver,
             max_datagrams_per_poll,
             max_held_inputs,
+            max_held_input_bytes,
             max_datagrams_per_send,
             immediate_close_policy,
         } = self;
@@ -122,6 +125,7 @@ impl<T: Choices, P: LogicalPathKeys> ConnectionArgs<T, P> {
             },
             max_datagrams_per_poll,
             max_held_inputs,
+            max_held_input_bytes,
             max_datagrams_per_send,
             immediate_close_policy,
         };

@@ -216,6 +216,10 @@ pub struct FirstFlightReadState<T: Choices> {
     start: FirstFlightStart<T>,
     max_ack_ranges: MaxAckRanges,
     max_held_inputs: usize,
+    max_held_input_bytes: usize,
+    /// The bytes the 0-RTT packets held count for, each as the size of its
+    /// own allocation.
+    held_bytes: usize,
     layout: Option<FirstFlightLayout>,
     /// The link and the client's Source Connection ID of the attempt, from
     /// the first datagram read.
@@ -232,14 +236,17 @@ where
     /// Initial keys derived from it with `crypto` (RFC 9001 §5.2), each
     /// level of `capacities` with an empty CRYPTO buffer, nothing received
     /// and nothing held. The receive journals keep at most
-    /// `max_ack_ranges`; at most `max_held_inputs` 0-RTT packets are held,
-    /// and later ones are dropped.
+    /// `max_ack_ranges`; at most `max_held_inputs` 0-RTT packets and
+    /// `max_held_input_bytes` bytes of them are held, each counted as the
+    /// size of its own allocation, and a later one that would pass either
+    /// is dropped.
     pub fn new(
         crypto: &T::Crypto,
         client_dcid: &ConnectionId,
         capacities: &CryptoReceiveCapacities,
         max_ack_ranges: MaxAckRanges,
         max_held_inputs: usize,
+        max_held_input_bytes: usize,
     ) -> Self {
         // invariant: the Initial cipher suite (SHA-256 and AES-128-GCM) is required by QUIC v1.
         let secrets = InitialSecrets::derive(crypto, client_dcid)
@@ -259,6 +266,8 @@ where
             },
             max_ack_ranges,
             max_held_inputs,
+            max_held_input_bytes,
+            held_bytes: 0,
             layout: None,
             attempt: None,
         }
@@ -592,7 +601,7 @@ pub async fn read_first_flight<T, L, Ie, Iv, Tls, Ti>(
 where
     T: Choices<Side = Server<Tls, Ti>>,
     CryptoReceiveBufferOf<T>: Unpin,
-    <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
+    <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]>,
     L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
     for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
@@ -654,7 +663,7 @@ fn receive_datagram<T, L, Ie, Iv, Tls, Ti>(
 ) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
 where
     T: Choices<Side = Server<Tls, Ti>>,
-    <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
+    <T::Link as Link>::Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]>,
     L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
     for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
@@ -701,7 +710,12 @@ where
                 )?;
             }
             EncryptionLevel::ZeroRtt => {
-                if state.start.held.len() < state.max_held_inputs {
+                let size = packet.bytes().as_ref().len();
+                // invariant: what is held never passes the limit of bytes
+                if state.start.held.len() < state.max_held_inputs
+                    && size <= state.max_held_input_bytes - state.held_bytes
+                {
+                    state.held_bytes += size;
                     if let Some(datagram) = state
                         .layout
                         .as_mut()
@@ -711,10 +725,11 @@ where
                             .packets
                             .push(PacketLayout::ZeroRtt(state.start.held.len()));
                     }
-                    state.start.held.push(HeldInput::Packet(ReceivedPacket::new(
-                        packet,
-                        arrival.clone(),
-                    )));
+                    // the packet leaves the datagram's buffer for an
+                    // allocation of its own size
+                    state.start.held.push(HeldInput::Packet(
+                        ReceivedPacket::new(packet, arrival.clone()).copied(),
+                    ));
                 }
             }
             EncryptionLevel::Initial | EncryptionLevel::Handshake | EncryptionLevel::OneRtt => {}
@@ -749,7 +764,7 @@ fn receive_initial<T, L, Ie, Iv, P, Tls, Ti>(
 ) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
 where
     T: Choices<Side = Server<Tls, Ti>>,
-    P: AsMut<[u8]> + Into<Bytes>,
+    P: AsMut<[u8]>,
     L: FrameFieldsErrors<L> + StreamResetsOf,
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
     for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
@@ -802,14 +817,14 @@ where
     let Some(admission) = journals.admit(opened.number) else {
         return Ok(());
     };
-    let bytes = bytes.into();
+    let bytes = bytes.as_mut();
     // kept as the receiving call of a logical path gives it, before its
     // frames are read
     if <EventsOf<T, L> as ConnectionEvents<InstantOf<T>>>::ENABLED {
         state.start.received.push(FirstFlightPacket {
             at,
             number: admission.number().get(),
-            bytes: bytes.slice(..opened.payload.end),
+            bytes: Bytes::copy_from_slice(&bytes[..opened.payload.end]),
             header_len: opened.payload.start,
             wire_len: length,
         });

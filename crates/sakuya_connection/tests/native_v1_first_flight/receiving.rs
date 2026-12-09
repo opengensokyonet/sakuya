@@ -109,6 +109,21 @@ fn start_server(
     build_server(args, link)
 }
 
+/// A server that holds at most `max_held_inputs` inputs and
+/// `max_held_input_bytes` bytes of them.
+fn start_server_holding(
+    receiver: TestReceiver,
+    routing: &Routing,
+    link: &TestLinkId,
+    max_held_inputs: usize,
+    max_held_input_bytes: usize,
+) -> Server {
+    let mut args = server_args(FirstFlight::Datagrams(Vec::new()), receiver, routing);
+    args.max_held_inputs = max_held_inputs;
+    args.max_held_input_bytes = max_held_input_bytes;
+    build_server(args, link)
+}
+
 fn build_server(args: v1::ConnectionArgs<ServerChoices, Parts>, link: &TestLinkId) -> Server {
     common::reset_links();
     events::reset();
@@ -207,6 +222,16 @@ fn held(driver: &mut Server) -> usize {
     driver
         .operate(&path, |view| {
             ViewField::<PathInput<ServerChoices>>::field(&view).held_len()
+        })
+        .unwrap()
+        .unwrap()
+}
+
+fn held_bytes(driver: &mut Server) -> usize {
+    let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
+    driver
+        .operate(&path, |view| {
+            ViewField::<PathInput<ServerChoices>>::field(&view).held_bytes()
         })
         .unwrap()
         .unwrap()
@@ -549,13 +574,7 @@ fn a_packet_without_its_keys_is_held_until_they_come() {
 fn past_the_limit_of_held_inputs_the_new_one_is_dropped() {
     advance_to(ms(0));
     let keys = PacketKeys::new();
-    let datagram = Bytes::from(
-        [
-            handshake(0, &[0x01], &keys.client_handshake).as_ref(),
-            handshake(1, &[0x01], &keys.client_handshake).as_ref(),
-        ]
-        .concat(),
-    );
+    let (datagram, size) = two_waiting_handshake_packets(&keys);
     let link = link();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let mut driver = start_server(
@@ -569,17 +588,98 @@ fn past_the_limit_of_held_inputs_the_new_one_is_dropped() {
     routing.deliver(datagram, &link);
     assert!(Outer::new().poll(&mut driver).is_pending());
     assert_eq!(held(&mut driver), 1);
+    assert_eq!(held_bytes(&mut driver), size);
     assert!(received().is_empty());
 
     install_handshake_keys(&mut driver, keys);
     assert!(Outer::new().poll(&mut driver).is_pending());
     assert_eq!(held(&mut driver), 0);
+    assert_eq!(held_bytes(&mut driver), 0);
     assert_eq!(received(), [(EncryptionLevel::Handshake, 0)]);
     assert!(
         !has_initial_keys(&mut driver),
         "{:?}",
         events::recorded(Role::Server)
     );
+}
+
+/// A datagram of two Handshake packets that wait for keys, and the size of
+/// each.
+fn two_waiting_handshake_packets(keys: &PacketKeys) -> (Bytes, usize) {
+    let first = handshake(0, &[0x01], &keys.client_handshake);
+    let second = handshake(1, &[0x01], &keys.client_handshake);
+    // a held packet is counted at its own size: both are alike
+    assert_eq!(first.len(), second.len());
+    let size = first.len();
+    (
+        Bytes::from([first.as_ref(), second.as_ref()].concat()),
+        size,
+    )
+}
+
+#[test]
+fn past_the_limit_of_held_bytes_the_new_one_is_dropped() {
+    advance_to(ms(0));
+    let keys = PacketKeys::new();
+    let (datagram, size) = two_waiting_handshake_packets(&keys);
+    let link = link();
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    // the count of inputs allows both; the bytes allow one and a half
+    let mut driver = start_server_holding(receiver, &routing, &link, 16, size + size / 2);
+    advance_to(ms(5));
+    routing.deliver(datagram, &link);
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    assert_eq!(held(&mut driver), 1);
+    assert_eq!(held_bytes(&mut driver), size);
+    assert!(received().is_empty());
+
+    install_handshake_keys(&mut driver, keys);
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    assert_eq!(held(&mut driver), 0);
+    assert_eq!(held_bytes(&mut driver), 0);
+    assert_eq!(received(), [(EncryptionLevel::Handshake, 0)]);
+}
+
+#[test]
+fn held_inputs_may_fill_the_limit_of_bytes_exactly() {
+    advance_to(ms(0));
+    let keys = PacketKeys::new();
+    let (datagram, size) = two_waiting_handshake_packets(&keys);
+    let link = link();
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let mut driver = start_server_holding(receiver, &routing, &link, 16, 2 * size);
+    advance_to(ms(5));
+    routing.deliver(datagram, &link);
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    assert_eq!(held(&mut driver), 2);
+    assert_eq!(held_bytes(&mut driver), 2 * size);
+
+    install_handshake_keys(&mut driver, keys);
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    assert_eq!(held(&mut driver), 0);
+    assert_eq!(held_bytes(&mut driver), 0);
+    assert_eq!(
+        received(),
+        [
+            (EncryptionLevel::Handshake, 0),
+            (EncryptionLevel::Handshake, 1)
+        ]
+    );
+}
+
+#[test]
+fn a_packet_larger_than_the_limit_of_held_bytes_is_not_held() {
+    advance_to(ms(0));
+    let keys = PacketKeys::new();
+    let (datagram, size) = two_waiting_handshake_packets(&keys);
+    let link = link();
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let mut driver = start_server_holding(receiver, &routing, &link, 16, size - 1);
+    advance_to(ms(5));
+    routing.deliver(datagram, &link);
+    assert!(Outer::new().poll(&mut driver).is_pending());
+    assert_eq!(held(&mut driver), 0);
+    assert_eq!(held_bytes(&mut driver), 0);
 }
 
 #[test]

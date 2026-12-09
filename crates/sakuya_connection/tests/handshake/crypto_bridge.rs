@@ -399,7 +399,7 @@ mod authenticated_initial {
                     ViewField::<decl::LogicalPathInput<TestLink, TestReceiver>>::into_field(view);
 
                 let arrival = ArrivalFacts::new(TestLink(link()), ms(0), None);
-                hold_packet(input, ReceivedPacket::new(packet, arrival));
+                hold_packet(input, ReceivedPacket::new(packet, arrival).copied());
             })
             .unwrap()
             .unwrap();
@@ -518,7 +518,7 @@ mod authenticated_initial {
         let receive = |driver: &mut Driver<ClientBridge>, packet, permits| {
             driver
                 .run_scoped::<Path, views::ReceiveBatch, _>(&path, |mut needs| {
-                    receive_packet::<CapturedClient, ProtocolParts, _, _>(
+                    receive_packet::<CapturedClient, ProtocolParts, _, _, _>(
                         &mut needs,
                         packet,
                         |opened| {

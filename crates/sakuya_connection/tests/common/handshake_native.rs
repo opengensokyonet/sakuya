@@ -380,6 +380,7 @@ where
         initial_receiver: InitialPathReceiver::new(receiver),
         max_datagrams_per_poll: NonZeroUsize::new(16).expect("not zero"),
         max_held_inputs: 16,
+        max_held_input_bytes: 64 << 10,
         max_datagrams_per_send: NonZeroUsize::new(16).expect("not zero"),
         immediate_close_policy: common::TestImmediateClosePolicy,
     }

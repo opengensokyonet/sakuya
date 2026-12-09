@@ -80,6 +80,7 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         &server_capacities(),
         MaxAckRanges::DEFAULT,
         16,
+        64 << 10,
     );
     let datagrams = sent
         .into_iter()

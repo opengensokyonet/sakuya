@@ -485,6 +485,11 @@ pub struct ConnectionArgs<T: Choices, L: LogicalPathKeys> {
     /// How many inputs a logical path holds at most until the keys to
     /// process them come.
     pub max_held_inputs: usize,
+    /// How many bytes the inputs a logical path holds take at most until the
+    /// keys to process them come, each counted as the size of its own
+    /// allocation. Either this or `max_held_inputs` is reached first: the
+    /// input that arrives then is dropped.
+    pub max_held_input_bytes: usize,
     /// How many datagrams the sending call of a link path hands to its link
     /// at once at most.
     pub max_datagrams_per_send: NonZeroUsize,

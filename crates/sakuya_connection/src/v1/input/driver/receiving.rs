@@ -16,8 +16,6 @@ pub use recovery::{
     ReceiveEarlyRetirement, ReceiveRetryRecovery,
 };
 
-use bytes::Bytes;
-
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
     call::{CallFamily, CallKind, CallView, Composition, Declared, LoanHost, LoanNeeds},
@@ -65,9 +63,8 @@ use super::{
 
 type LinkOf<T> = <T as ConnectionChoices>::Link;
 type Payload<T> = <LinkOf<T> as Link>::Payload;
-type Packet<T> = ReceivedPacket<Payload<T>, LinkOf<T>>;
 type Arrival<T> = (LinkIdOf<T>, ConnectionId, EncryptionLevel, InstantOf<T>);
-type Outcome<T, P> = Result<PacketOutcome<Payload<T>, LinkOf<T>>, ConnectionErrorOf<P>>;
+type Outcome<T, P> = Result<PacketOutcome<LinkOf<T>>, ConnectionErrorOf<P>>;
 
 /// The phases used by the routed receive call in a single driver batch.
 #[doc(hidden)]
@@ -124,7 +121,7 @@ where
     >: ReceivePathPhases<T, P>,
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
-    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
+    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
@@ -140,7 +137,7 @@ where
                     }
                     NextOwnedInput::Packet(packet) => {
                         let arrival = arrival_of_packet::<T>(&packet);
-                        let outcome = receive_packet::<T, P, Ie, Ik>(phases, packet, |_| true);
+                        let outcome = receive_packet::<T, P, Ie, Ik, _>(phases, packet, |_| true);
                         return Some((
                             arrival.3,
                             apply_packet::<T, P, Ie>(phases, outcome, &arrival, None),
@@ -197,7 +194,7 @@ fn receive_datagram<T, P, Ie, Ik>(
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
-    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
+    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
@@ -217,7 +214,7 @@ fn receive_datagram_packet<T, P, Ie, Ik>(
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
-    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
+    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
@@ -229,7 +226,7 @@ where
     if let Some(opened) = datagram.opened.take() {
         let arrival = arrival_of_opened::<T>(&opened);
         let path = phases.path_key();
-        let outcome = process_opened::<T, P, Ie, Ik>(phases, &opened, &path, false, |_| true);
+        let outcome = process_opened::<T, P, Ie, Ik, _>(phases, &opened, &path, false, |_| true);
         return apply_packet::<T, P, Ie>(phases, outcome, &arrival, Some(datagram));
     }
     match datagram.next_packet(<T::Side as CommonSide>::ROLE) {
@@ -237,7 +234,7 @@ where
             let arrival = arrival_of_packet::<T>(&packet);
             let role = phases.link_role(&over);
             datagram.seen_open = role.is_some_and(|role| !matches!(role, LinkPathRole::Closing(_)));
-            let outcome = receive_packet_in_role::<T, P, Ie, Ik>(phases, packet, role, |_| true);
+            let outcome = receive_packet_in_role::<T, P, Ie, Ik, _>(phases, packet, role, |_| true);
             apply_packet::<T, P, Ie>(phases, outcome, &arrival, Some(datagram))
         }
         Some(DatagramPacket::Unprotected(packet)) => {
@@ -262,7 +259,7 @@ where
     }
 }
 
-fn arrival_of_packet<T: Choices>(packet: &Packet<T>) -> Arrival<T> {
+fn arrival_of_packet<T: Choices>(packet: &ReceivedPacket<impl Sized, LinkOf<T>>) -> Arrival<T> {
     let arrival = packet.arrival();
     (
         arrival.link().id().clone(),
@@ -272,7 +269,7 @@ fn arrival_of_packet<T: Choices>(packet: &Packet<T>) -> Arrival<T> {
     )
 }
 
-fn arrival_of_opened<T: Choices>(packet: &OpenedPacket<T::Link>) -> Arrival<T> {
+fn arrival_of_opened<T: Choices>(packet: &OpenedPacket<impl Sized, T::Link>) -> Arrival<T> {
     let arrival = packet.arrival();
     (
         arrival.link().id().clone(),
@@ -379,7 +376,7 @@ where
 
 fn request_candidate<T, P>(
     phases: &mut impl ReceivePathPhases<T, P>,
-    packet: &OpenedPacket<T::Link>,
+    packet: &OpenedPacket<impl Sized, T::Link>,
 ) -> Result<(), DropReason>
 where
     T: Choices,
@@ -409,7 +406,7 @@ where
     Q: Composition<Priority = ConnectionPriority>,
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + FrameFieldsErrors<P> + StreamResetsOf + 'static,
-    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
+    Payload<T>: SplitTo + AsRef<[u8]> + AsMut<[u8]>,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,

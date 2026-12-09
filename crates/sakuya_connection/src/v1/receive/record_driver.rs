@@ -29,7 +29,7 @@ pub type AdmitPacketNeeds<T> = Ref<PathReceiveJournals<InstantOf<T>>>;
 /// Check the logical path's journals before dispatching a packet's frames.
 pub fn admit_packet<I: Copy>(
     journals: &PathReceiveJournals<I>,
-    packet: &OpenedPacket<impl sakuya_link::Link>,
+    packet: &OpenedPacket<impl Sized, impl sakuya_link::Link>,
 ) -> Result<Admission, DropReason> {
     let number = packet.number();
     journals
@@ -65,7 +65,7 @@ pub fn record_packet<T, I>(
         JournalNeeds<T>,
         I,
     >,
-    packet: &OpenedPacket<T::Link>,
+    packet: &OpenedPacket<impl Sized, T::Link>,
     admission: Admission,
     facts: &PacketFacts,
 ) -> RecordedPacket

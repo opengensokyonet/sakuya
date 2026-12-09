@@ -81,7 +81,7 @@ pub type PollPathInput<T, P> = ::nitori_driver::nitori_hetero::List![
 #[doc(hidden)]
 pub fn hold_packet<Lk: Link, R: LogicalPathDatagramReceiver<Lk>>(
     input: &mut LogicalPathInput<Lk, R>,
-    packet: ReceivedPacket<Lk::Payload, Lk>,
+    packet: ReceivedPacket<Box<[u8]>, Lk>,
 ) {
     input.hold(HeldInput::Packet(packet));
 }

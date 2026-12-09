@@ -111,7 +111,7 @@ pub trait V1Family:
     v1::Choices<
         Clock: 'static,
         Crypto: Random,
-        Link: Link<Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>>,
+        Link: Link<Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]>>,
         Host = Self::FamilyHost,
     > + ConnectionChoices
     + Sized
@@ -187,7 +187,7 @@ where
     T: v1::Choices<
             Clock: 'static,
             Crypto: Random,
-            Link: Link<Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>>,
+            Link: Link<Payload: SplitTo + AsRef<[u8]> + AsMut<[u8]>>,
             Host = H,
         >
         + ConnectionChoices

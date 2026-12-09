@@ -387,7 +387,7 @@ fn the_native_send_call_writes_the_planned_ack_and_crypto_in_one_initial() {
     let packet = protected_initial::initial_packet(&TestLink(link), Role::Server, false);
     let received = driver
         .run_scoped::<Path, ReceiveBatch, _>(&path, |mut phases| {
-            receive_packet::<SendClient, Parts, In<0>, In<0>>(&mut phases, packet, |_| true)
+            receive_packet::<SendClient, Parts, In<0>, In<0>, _>(&mut phases, packet, |_| true)
         })
         .unwrap()
         .unwrap()

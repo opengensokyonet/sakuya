@@ -69,6 +69,13 @@ pub struct ConnectionConfig<T: connection::Choices, L: LogicalPathKeys> {
     /// How many inputs a logical path holds at most until the keys to
     /// process them come; zero holds none.
     pub max_held_inputs: usize,
+    /// How many bytes the inputs a logical path holds take at most until
+    /// the keys to process them come, each counted as the size of its own
+    /// allocation: a held packet is copied into an allocation of exactly its
+    /// size, and the holder adds those sizes up. Either this or
+    /// [`max_held_inputs`](Self::max_held_inputs) is reached first: the input
+    /// that arrives then is dropped, and what is held stays. Zero holds none.
+    pub max_held_input_bytes: usize,
     /// The configuration each logical path's destination connection ID
     /// strategy is made from.
     pub destination_connection_ids: DestinationConnectionIdConfigOf<T>,
@@ -102,6 +109,7 @@ where
             key_update: self.key_update,
             max_datagrams_per_poll: self.max_datagrams_per_poll,
             max_held_inputs: self.max_held_inputs,
+            max_held_input_bytes: self.max_held_input_bytes,
             destination_connection_ids: self.destination_connection_ids.clone(),
             max_datagrams_per_send: self.max_datagrams_per_send,
             immediate_close_policy: self.immediate_close_policy.clone(),
@@ -146,6 +154,7 @@ where
             key_update: KeyUpdateThreshold::default(),
             max_datagrams_per_poll: SIXTEEN,
             max_held_inputs: 16,
+            max_held_input_bytes: 64 << 10,
             destination_connection_ids: DestinationConnectionIdConfigOf::<T>::default(),
             max_datagrams_per_send: SIXTEEN,
             immediate_close_policy: ImmediateClosePolicyOf::<T>::default(),
@@ -190,6 +199,7 @@ impl<T: connection::Choices, L: LogicalPathKeys> fmt::Debug for ConnectionConfig
             .field("max_ack_ranges", &self.max_ack_ranges)
             .field("max_datagrams_per_poll", &self.max_datagrams_per_poll)
             .field("max_held_inputs", &self.max_held_inputs)
+            .field("max_held_input_bytes", &self.max_held_input_bytes)
             .field("max_datagrams_per_send", &self.max_datagrams_per_send)
             .finish_non_exhaustive()
     }
@@ -250,6 +260,7 @@ where
             initial_receiver: core.initial_receiver,
             max_datagrams_per_poll: config.max_datagrams_per_poll,
             max_held_inputs: config.max_held_inputs,
+            max_held_input_bytes: config.max_held_input_bytes,
             max_datagrams_per_send: config.max_datagrams_per_send,
             immediate_close_policy: config.immediate_close_policy,
         }

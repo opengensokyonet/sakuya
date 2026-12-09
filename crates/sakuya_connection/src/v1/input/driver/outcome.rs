@@ -20,8 +20,7 @@ use crate::{
 
 type ArrivalLink<T> = <T as ConnectionChoices>::Link;
 
-pub(super) type ReceiveResult<T, P> =
-    Result<PacketOutcome<<ArrivalLink<T> as Link>::Payload, ArrivalLink<T>>, ConnectionErrorOf<P>>;
+pub(super) type ReceiveResult<T, P> = Result<PacketOutcome<ArrivalLink<T>>, ConnectionErrorOf<P>>;
 
 /// The queue, event sink and separate close phases used to finish a receive.
 #[doc(hidden)]
@@ -32,7 +31,7 @@ where
 {
     fn receive_is_closing(&mut self) -> bool;
     fn report_drop(&mut self, at: InstantOf<T>, level: EncryptionLevel, reason: &DropReason);
-    fn hold_packet(&mut self, packet: ReceivedPacket<<T::Link as Link>::Payload, T::Link>);
+    fn hold_packet(&mut self, packet: ReceivedPacket<Box<[u8]>, T::Link>);
     fn write_receive_close(&mut self, reason: CloseReason<CloseCauseOf<T, P>>) -> bool;
     fn notify_receive_close(&mut self);
     fn begin_receive_close(&mut self);
@@ -50,7 +49,7 @@ pub enum ReceiveProgress<L: Link> {
         may_move_peer: bool,
     },
     /// Ask whether to build the path and resume with the opened packet.
-    AwaitingLinkPath(OpenedPacket<L>),
+    AwaitingLinkPath(OpenedPacket<Box<[u8]>, L>),
     /// Stop the current datagram after recording a connection error.
     Stop,
 }

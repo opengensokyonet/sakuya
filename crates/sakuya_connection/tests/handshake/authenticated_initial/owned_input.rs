@@ -66,7 +66,7 @@ nitori_driver::part! {
 }
 
 thread_local! {
-    static PACKETS: RefCell<Vec<BytesMut>> = const { RefCell::new(Vec::new()) };
+    static PACKETS: RefCell<Vec<Box<[u8]>>> = const { RefCell::new(Vec::new()) };
 }
 
 #[call]
@@ -135,13 +135,13 @@ fn the_native_receiver_takes_its_held_initial_once() {
         .unwrap();
 
     let packet = initial_packet(&TestLink(link()), Role::Server, false);
-    let expected = packet.packet().bytes().clone();
+    let expected: Box<[u8]> = Box::from(&packet.packet().bytes()[..]);
     driver
         .operate(&path, |view: views::LogicalPathView<'_>| {
             let path_input =
                 ViewField::<decl::LogicalPathInput<TestLink, TestReceiver>>::into_field(view);
 
-            hold_packet(path_input, packet)
+            hold_packet(path_input, packet.copied())
         })
         .unwrap()
         .unwrap();

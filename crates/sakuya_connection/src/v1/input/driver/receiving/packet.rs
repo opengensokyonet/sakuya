@@ -1,4 +1,3 @@
-use bytes::Bytes;
 use nitori_driver::{
     need::{EmptyPos, Members as _, Pos},
     nitori_hetero::{list, list_pat},
@@ -21,7 +20,6 @@ use crate::{
         aead_usage::{AeadLimitReachedError, AeadUsage},
         driver_declarations::{DispatchFeedbackCapability, DispatchFrameCapability},
         events::{ConnectionEventSink, PacketEvents},
-        input::driver::ReceivePacket,
         key_phase::KeyPhaseNumbers,
         keys::{RetireEarlyKeys, discard_initial_fields},
         migration::{
@@ -29,7 +27,7 @@ use crate::{
             rules::native::{check_current_address, check_old_address, note_address_arrival},
         },
         receive::{
-            DropReason, OpenedPacket, Opening,
+            DropReason, OpenedPacket, Opening, ReceivedPacket,
             opened_driver::{ReceiveKeyPhases, ReceiveKeys, report_packet},
             packet_driver::{note_peer_connection_id, open_packet},
             process_driver::ReceivePacketPhases,
@@ -103,7 +101,6 @@ where
             NewTokens = Tokens,
             OwnZeroRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>> = Early,
         >,
-    <T::Link as Link>::Payload: AsMut<[u8]> + Into<Bytes>,
     P: LogicalPathKeys
         + PartStarts<T, P>
         + FrameFieldsErrors<P>
@@ -131,15 +128,15 @@ where
         self.path_key_read(|key| key)
     }
 
-    fn open(
+    fn open<B: AsMut<[u8]> + AsRef<[u8]>>(
         &mut self,
-        packet: ReceivePacket<T>,
+        packet: ReceivedPacket<B, T::Link>,
         role: Option<LinkPathRole<InstantOf<T>>>,
-    ) -> Result<Opening<<T::Link as Link>::Payload, T::Link>, AeadLimitReachedError> {
+    ) -> Result<Opening<B, T::Link>, AeadLimitReachedError> {
         self.open_packet(|inputs| open_packet::<T, _, EmptyPos>(inputs, packet, role))
     }
 
-    fn admit(&mut self, packet: &OpenedPacket<T::Link>) -> Result<Admission, DropReason> {
+    fn admit<B>(&mut self, packet: &OpenedPacket<B, T::Link>) -> Result<Admission, DropReason> {
         self.journals(|steps| steps.next(|journal| admit_packet(journal, packet)).0)
     }
 
@@ -147,7 +144,7 @@ where
         self.retire_early(|retirement| retirement());
     }
 
-    fn learn_peer_id(&mut self, packet: &OpenedPacket<T::Link>) -> bool {
+    fn learn_peer_id<B>(&mut self, packet: &OpenedPacket<B, T::Link>) -> bool {
         self.learn_peer(|fields| note_peer_connection_id::<T, EmptyPos>(fields, packet))
     }
 
@@ -178,7 +175,7 @@ where
         })
     }
 
-    fn report_opened(&mut self, packet: &OpenedPacket<T::Link>) {
+    fn report_opened<B: AsRef<[u8]>>(&mut self, packet: &OpenedPacket<B, T::Link>) {
         self.events(|events| report_packet::<T, P>(events, packet));
     }
 
@@ -196,9 +193,9 @@ where
         self.frames(|mut loan| Frames::dispatch_frame(&mut loan, frame, (facts, closing)))
     }
 
-    fn record_opened(
+    fn record_opened<B>(
         &mut self,
-        packet: &OpenedPacket<T::Link>,
+        packet: &OpenedPacket<B, T::Link>,
         admission: Admission,
         facts: &PacketFacts,
     ) -> RecordedPacket {

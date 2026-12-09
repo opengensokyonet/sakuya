@@ -46,6 +46,7 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
         &server_capacities(),
         MaxAckRanges::DEFAULT,
         16,
+        64 << 10,
     );
     let datagrams = sent
         .into_iter()

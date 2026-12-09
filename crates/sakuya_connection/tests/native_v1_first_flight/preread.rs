@@ -7,6 +7,7 @@ use sakuya_connection::v1::{
     dispatch::FrameNotPermittedError,
     error::{ConnectionError, V1ConnectionErrorOf},
     first_flight::{FirstFlightReadState, PacketLayout, ReadFirstFlightError, read_first_flight},
+    input::HeldInput,
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
@@ -34,12 +35,22 @@ use super::{
 };
 
 pub(super) fn state() -> FirstFlightReadState<ServerChoices> {
+    state_holding(16, 64 << 10)
+}
+
+/// A read state that holds at most `max_held_inputs` 0-RTT packets and
+/// `max_held_input_bytes` bytes of them.
+fn state_holding(
+    max_held_inputs: usize,
+    max_held_input_bytes: usize,
+) -> FirstFlightReadState<ServerChoices> {
     FirstFlightReadState::new(
         &AwsLcBackend,
         &cid(&CLIENT_DCID),
         &server_capacities(),
         MaxAckRanges::DEFAULT,
-        16,
+        max_held_inputs,
+        max_held_input_bytes,
     )
 }
 
@@ -108,6 +119,71 @@ fn reading_the_first_flight_starts_with_taken_datagrams_and_keeps_the_layout() {
     assert_eq!(first.unwrap().encoded().encoded(), hello.as_slice());
     assert_eq!(held.len(), 1);
     assert_eq!(kept, Some(layout));
+}
+
+/// The sizes of the 0-RTT packets a read state holds after the first flight
+/// of an Initial and two 0-RTT packets, each of `early_size` bytes, was
+/// read into it.
+fn held_zero_rtt_sizes(mut state: FirstFlightReadState<ServerChoices>) -> (usize, Vec<usize>) {
+    let keys = PacketKeys::new();
+    let hello = client_hello();
+    let first = padded_initial(0, &crypto(0, &hello), &keys.client_initial);
+    let early = zero_rtt(&[0x01], &keys.client_initial);
+    let early_size = early.len();
+    let datagram = Bytes::from([first.as_ref(), early.as_ref(), early.as_ref()].concat());
+    let (_routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+    advance_to(ms(1));
+    let result = Outer::new().poll(&mut pin!(read_first_flight::<
+        ServerChoices,
+        Parts,
+        _,
+        _,
+        _,
+        _,
+    >(
+        &mut state,
+        [arrived(datagram, &link())],
+        &mut receiver,
+        MessageLimits::default(),
+    )));
+    assert!(matches!(result, Poll::Ready(Ok(()))));
+    let (_, held, _) = state.into_parts();
+    let sizes = held
+        .iter()
+        .map(|input| match input {
+            HeldInput::Packet(packet) => packet.packet().bytes().len(),
+            HeldInput::Candidate(_) => panic!("reading the first flight holds no candidate"),
+        })
+        .collect();
+    (early_size, sizes)
+}
+
+#[test]
+fn the_first_flight_holds_each_zero_rtt_packet_at_its_own_size() {
+    let (size, held) = held_zero_rtt_sizes(state());
+    assert_eq!(held, [size, size]);
+}
+
+#[test]
+fn the_first_flight_drops_a_zero_rtt_packet_that_passes_the_limit_of_bytes() {
+    // the size of the packet is not known before the packets are built:
+    // the limit is read off a first reading, then one packet and a half
+    // fits, and two fit exactly
+    let (size, _) = held_zero_rtt_sizes(state());
+    let (_, held) = held_zero_rtt_sizes(state_holding(16, size + size / 2));
+    assert_eq!(held, [size]);
+    let (_, held) = held_zero_rtt_sizes(state_holding(16, 2 * size));
+    assert_eq!(held, [size, size]);
+    let (_, held) = held_zero_rtt_sizes(state_holding(16, size - 1));
+    assert!(held.is_empty());
+}
+
+#[test]
+fn the_first_flight_drops_a_zero_rtt_packet_that_passes_the_limit_of_inputs() {
+    let (size, held) = held_zero_rtt_sizes(state_holding(1, 64 << 10));
+    assert_eq!(held, [size]);
+    let (_, held) = held_zero_rtt_sizes(state_holding(0, 64 << 10));
+    assert!(held.is_empty());
 }
 
 #[test]

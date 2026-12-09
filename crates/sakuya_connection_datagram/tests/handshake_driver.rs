@@ -126,6 +126,7 @@ macro_rules! preread_server_args {
             &server_capacities(),
             MaxAckRanges::DEFAULT,
             16,
+            64 << 10,
         );
         let datagrams = sent
             .into_iter()

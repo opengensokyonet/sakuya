@@ -26,7 +26,6 @@ use std::{
     },
 };
 
-use bytes::Bytes;
 use core::future::poll_fn;
 use futures_util::Stream;
 use kasen_handshake::{clock::Clock as _, server::engine::FirstClientHello};
@@ -547,7 +546,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         <S::Parts as PartConfigs<S::Choices, ConnectionPartsOf<S::Parts>>>::Configs:
             Lookup<V1ConnectionConfig<S::Choices, ConnectionPartsOf<S::Parts>>, Ic>,
         CryptoReceiveBufferOf<S::Choices>: Unpin,
-        PayloadOf<E>: SplitTo + AsRef<[u8]> + AsMut<[u8]> + Into<Bytes>,
+        PayloadOf<E>: SplitTo + AsRef<[u8]> + AsMut<[u8]>,
         ConnectionPartsOf<S::Parts>:
             FrameFieldsErrors<ConnectionPartsOf<S::Parts>> + StreamResetsOf,
         <ConnectionPartsOf<S::Parts> as ConnectionErrorsOf>::ConnectionErrors:
@@ -576,6 +575,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
                     &self.config.checked_crypto_receive(),
                     v1.max_ack_ranges,
                     v1.max_held_inputs,
+                    v1.max_held_input_bytes,
                 ));
                 if self.config.keep_first_flight_layout {
                     state.keep_layout();

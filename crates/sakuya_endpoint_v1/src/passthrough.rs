@@ -32,8 +32,8 @@ use sakuya_wire_v1::header::VERSION;
 
 use crate::{
     choices::{
-        ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, LocalOf, PayloadOf,
-        PeerOf, ReceivePosterOf, RegistrationOf, SharedStateOf, SynchronizationOf,
+        ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, LocalOf, PeerOf,
+        ReceivePosterOf, RegistrationOf, SharedStateOf, SynchronizationOf,
     },
     domain::Domain,
 };
@@ -63,9 +63,10 @@ pub struct PassthroughHandoff<E: EndpointChoices> {
     pub client_hello: FirstClientHello,
     /// The layout of the first flight.
     pub layout: FirstFlightLayout,
-    /// The 0-RTT packets of the first flight, as they arrived, in the order
-    /// the layout gives their indices in.
-    pub zero_rtt: Vec<PayloadOf<E>>,
+    /// The 0-RTT packets of the first flight, as they arrived, each in an
+    /// allocation of exactly its size, in the order the layout gives their
+    /// indices in.
+    pub zero_rtt: Vec<Box<[u8]>>,
     /// The receiver of the client's later datagrams.
     pub receiver: PassthroughReceiver<E>,
 }

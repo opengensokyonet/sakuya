@@ -1,7 +1,7 @@
 //! Apply an opened packet on a logical path, in wire order.
 
 use nitori_hetero::sum::Alternative;
-use sakuya_link::Link;
+use sakuya_link::Link as _;
 use sakuya_recovery_v1::receive_journals::Admission;
 use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_wire_v1::{
@@ -42,17 +42,17 @@ where
 {
     fn link_role(&mut self, over: &LinkIdOf<T>) -> Option<LinkPathRole<InstantOf<T>>>;
     fn path_key(&mut self) -> PathKey<P>;
-    fn open(
+    fn open<B: AsMut<[u8]> + AsRef<[u8]>>(
         &mut self,
-        packet: ReceivedPacket<<T::Link as Link>::Payload, T::Link>,
+        packet: ReceivedPacket<B, T::Link>,
         role: Option<LinkPathRole<InstantOf<T>>>,
-    ) -> Result<Opening<<T::Link as Link>::Payload, T::Link>, AeadLimitReachedError>;
-    fn admit(&mut self, packet: &OpenedPacket<T::Link>) -> Result<Admission, DropReason>;
+    ) -> Result<Opening<B, T::Link>, AeadLimitReachedError>;
+    fn admit<B>(&mut self, packet: &OpenedPacket<B, T::Link>) -> Result<Admission, DropReason>;
     fn start_zero_rtt_retirement(&mut self);
-    fn learn_peer_id(&mut self, packet: &OpenedPacket<T::Link>) -> bool;
+    fn learn_peer_id<B>(&mut self, packet: &OpenedPacket<B, T::Link>) -> bool;
     fn destination_ids_changed(&mut self);
     fn allows_address(&mut self, over: &LinkIdOf<T>, number: u64) -> bool;
-    fn report_opened(&mut self, packet: &OpenedPacket<T::Link>);
+    fn report_opened<B: AsRef<[u8]>>(&mut self, packet: &OpenedPacket<B, T::Link>);
     fn close_written(&mut self) -> bool;
     fn dispatch_frame(
         &mut self,
@@ -61,9 +61,9 @@ where
         facts: &DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>,
         closing: bool,
     ) -> Result<(), ConnectionErrorOf<P>>;
-    fn record_opened(
+    fn record_opened<B>(
         &mut self,
-        packet: &OpenedPacket<T::Link>,
+        packet: &OpenedPacket<B, T::Link>,
         admission: Admission,
         facts: &PacketFacts,
     ) -> RecordedPacket;
@@ -74,42 +74,39 @@ where
     fn discard_initial_after_handshake(&mut self, at: InstantOf<T>);
 }
 
-type PacketResult<T, P> = Result<
-    PacketOutcome<
-        <<T as crate::clock::ConnectionChoices>::Link as Link>::Payload,
-        <T as crate::clock::ConnectionChoices>::Link,
-    >,
-    ConnectionErrorOf<P>,
->;
+type PacketResult<T, P> =
+    Result<PacketOutcome<<T as crate::clock::ConnectionChoices>::Link>, ConnectionErrorOf<P>>;
 
 /// Check the current link role, open the packet, and process it. A server
 /// with an authenticated 1-RTT packet on a new logical link returns the
 /// opened packet for the receiving call to build that link path.
-pub fn receive_packet<T, P, Ie, Ik>(
+pub fn receive_packet<T, P, Ie, Ik, B>(
     phases: &mut impl ReceivePacketPhases<T, P>,
-    packet: ReceivedPacket<<T::Link as Link>::Payload, T::Link>,
-    permits_address: impl FnOnce(&OpenedPacket<T::Link>) -> bool,
+    packet: ReceivedPacket<B, T::Link>,
+    permits_address: impl FnOnce(&OpenedPacket<B, T::Link>) -> bool,
 ) -> PacketResult<T, P>
 where
     T: Choices<Clock: 'static>,
+    B: AsMut<[u8]> + AsRef<[u8]>,
     P: LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
     let role = phases.link_role(packet.arrival().link().id());
-    receive_packet_in_role::<T, P, Ie, Ik>(phases, packet, role, permits_address)
+    receive_packet_in_role::<T, P, Ie, Ik, B>(phases, packet, role, permits_address)
 }
 
 /// [`receive_packet`] with the link role the caller has just read.
-pub fn receive_packet_in_role<T, P, Ie, Ik>(
+pub fn receive_packet_in_role<T, P, Ie, Ik, B>(
     phases: &mut impl ReceivePacketPhases<T, P>,
-    packet: ReceivedPacket<<T::Link as Link>::Payload, T::Link>,
+    packet: ReceivedPacket<B, T::Link>,
     role: Option<LinkPathRole<InstantOf<T>>>,
-    permits_address: impl FnOnce(&OpenedPacket<T::Link>) -> bool,
+    permits_address: impl FnOnce(&OpenedPacket<B, T::Link>) -> bool,
 ) -> PacketResult<T, P>
 where
     T: Choices<Clock: 'static>,
+    B: AsMut<[u8]> + AsRef<[u8]>,
     P: LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     P::Kind: Alternative<FrameType, Ik>,
@@ -124,12 +121,14 @@ where
     };
     let Some(role) = role else {
         return Ok(match phases.admit(&opened) {
-            Ok(_) => PacketOutcome::AwaitingLinkPath(opened),
+            // the packet waits for a link path: it is the rare path, and
+            // its bytes go into an allocation of their own size
+            Ok(_) => PacketOutcome::AwaitingLinkPath(opened.copied()),
             Err(reason) => PacketOutcome::Dropped(reason),
         });
     };
     let path = phases.path_key();
-    process_opened::<T, P, Ie, Ik>(
+    process_opened::<T, P, Ie, Ik, B>(
         phases,
         &opened,
         &path,
@@ -140,15 +139,16 @@ where
 
 /// Handle the packet on an existing link path. The caller checks that
 /// migration still permits its source after packet-number admission.
-pub fn process_opened<T, P, Ie, Ik>(
+pub fn process_opened<T, P, Ie, Ik, B>(
     phases: &mut impl ReceivePacketPhases<T, P>,
-    opened: &OpenedPacket<T::Link>,
+    opened: &OpenedPacket<B, T::Link>,
     path: &PathKey<P>,
     closing_link: bool,
-    permits_address: impl FnOnce(&OpenedPacket<T::Link>) -> bool,
+    permits_address: impl FnOnce(&OpenedPacket<B, T::Link>) -> bool,
 ) -> PacketResult<T, P>
 where
     T: Choices<Clock: 'static>,
+    B: AsRef<[u8]>,
     P: LogicalPathKeys + FrameFieldsErrors<P> + StreamResetsOf + 'static,
     EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
     P::Kind: Alternative<FrameType, Ik>,

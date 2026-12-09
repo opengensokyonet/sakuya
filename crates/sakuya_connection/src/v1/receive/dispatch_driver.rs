@@ -20,7 +20,7 @@ type Facts<T, P> = DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>;
 /// Dispatch the frames of an opened packet in wire order. The callback
 /// borrows the current state separately for each frame.
 pub fn dispatch_frames<T, P, Ie, Ik>(
-    packet: &OpenedPacket<T::Link>,
+    packet: &OpenedPacket<impl AsRef<[u8]>, T::Link>,
     path: &PathKey<P>,
     closing_link: bool,
     mut dispatch: impl FnMut(
@@ -42,7 +42,7 @@ where
         packet.arrival().at(),
         P::link_path_identifier(path, packet.arrival().link().id()),
     );
-    let payload = &packet.bytes[packet.opened.payload.clone()];
+    let payload = &packet.bytes.as_ref()[packet.opened.payload.clone()];
     if closing_link {
         read_close_frame::<P, Ik, _>(payload, level, role, |run| dispatch(run, &facts))?;
         return Ok(None);
