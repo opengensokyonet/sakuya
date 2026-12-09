@@ -40,11 +40,11 @@ The fuzz targets are `frames`, `parameters`, `headers`, `protection` and
 `handshake_messages`, built with [cargo-fuzz](https://github.com/rust-fuzz/cargo-fuzz).
 The seeds of `handshake_messages` are the RFC 8448 messages that the tests of
 `kasen_handshake` hold, so `seed_corpus` also takes a checkout of
-[nitori](https://github.com/opengensokyonet/nitori) at the commit that
+[kasen](https://github.com/opengensokyonet/kasen) at the commit that
 `Cargo.toml` pins:
 
 ```sh
-cargo run --release --example seed_corpus -- fuzz/corpus <nitori checkout>
+cargo run --release --example seed_corpus -- fuzz/corpus <kasen checkout>
 cargo fuzz run --fuzz-dir fuzz -O frames fuzz/corpus/frames -- -max_total_time=600 -max_len=4096
 ```
 

@@ -1,6 +1,6 @@
 //! Writes seed corpora for the fuzz targets into the directory given as the
 //! first argument, one subdirectory per target. The second argument is a
-//! checkout of nitori at the commit that `Cargo.toml` pins.
+//! checkout of kasen at the commit that `Cargo.toml` pins.
 //!
 //! The frames, parameters, headers and protection seeds come from the
 //! proptest strategies. The handshake_messages seeds are the handshake
@@ -81,7 +81,16 @@ fn handshake_messages(source: &str) -> Vec<(String, Vec<u8>)> {
 
 fn main() {
     let root = PathBuf::from(env::args().nth(1).expect("the corpus directory"));
-    let nitori = PathBuf::from(env::args().nth(2).expect("a checkout of nitori"));
+    let kasen = PathBuf::from(env::args().nth(2).expect("a checkout of kasen"));
+    let source = kasen.join("crates/kasen_handshake/tests/common/rfc8448.rs");
+    let source_text = fs::read_to_string(&source)
+        .unwrap_or_else(|error| panic!("failed to read {}: {error}", source.display()));
+    let messages = handshake_messages(&source_text);
+    assert!(
+        !messages.is_empty(),
+        "no RFC 8448 handshake messages found in {}",
+        source.display()
+    );
     let mut runner = TestRunner::deterministic();
     let payload = frames::generate::payload();
     let list = parameters::generate::parameters();
@@ -117,8 +126,6 @@ fn main() {
         write(&root.join("protection"), &name, &input);
     }
 
-    let source = nitori.join("crates/kasen_handshake/tests/common/rfc8448.rs");
-    let messages = handshake_messages(&fs::read_to_string(source).unwrap());
     let directory = root.join("handshake_messages");
     let mut sections: Vec<&str> = Vec::new();
     for (name, bytes) in &messages {
