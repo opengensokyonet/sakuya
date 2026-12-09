@@ -57,13 +57,22 @@ pub(super) struct ClaimCore<Inner, Handoff: UnclaimedHandoff<Inner>> {
     committed: AtomicBool,
     /// The reflow copy and the handoff, taken only through `&mut self` in
     /// `Drop`; the view makes the core `Sync` without requiring them to be.
-    reflow: SyncView<Option<(Inner, Handoff)>>,
+    reflow: SyncView<Option<(ReflowCopy<Inner>, Handoff)>>,
+}
+
+/// What the reflow of one datagram holds: the copy, or the fact that the
+/// handoff declined to have one made.
+pub(super) enum ReflowCopy<Inner> {
+    /// The copy a handoff takes.
+    Made(Inner),
+    /// The handoff declined the copy ([`UnclaimedHandoff::admit_copy`]).
+    Refused,
 }
 
 impl<Inner, Handoff: UnclaimedHandoff<Inner>> ClaimCore<Inner, Handoff> {
-    /// Creates an uncommitted core that hands `reflow` to `handoff` unless
-    /// some candidate claims.
-    pub(super) fn new(reflow: Inner, handoff: Handoff) -> Arc<Self> {
+    /// Creates an uncommitted core that hands `reflow` to `handoff`, or tells
+    /// it the copy was refused, unless some candidate claims.
+    pub(super) fn new(reflow: ReflowCopy<Inner>, handoff: Handoff) -> Arc<Self> {
         Arc::new(Self {
             claimed: AtomicBool::new(false),
             committed: AtomicBool::new(false),
@@ -103,9 +112,12 @@ impl<Inner, Handoff: UnclaimedHandoff<Inner>> Drop for ClaimCore<Inner, Handoff>
         let reflow = mem::take(self.reflow.as_mut());
         if committed
             && !claimed
-            && let Some((datagram, handoff)) = reflow
+            && let Some((copy, handoff)) = reflow
         {
-            handoff.hand_off(datagram);
+            match copy {
+                ReflowCopy::Made(datagram) => handoff.hand_off(datagram),
+                ReflowCopy::Refused => handoff.copy_refused(),
+            }
         }
     }
 }

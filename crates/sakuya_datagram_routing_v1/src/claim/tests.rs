@@ -3,6 +3,7 @@
 mod cancellation;
 mod finish;
 mod panics;
+mod quota;
 mod receiver;
 mod support;
 mod threads;

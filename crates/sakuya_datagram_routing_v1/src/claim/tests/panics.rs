@@ -33,7 +33,12 @@ fn a_panicking_deliverer_drops_the_candidates_not_yet_delivered() {
         (Arc::new(Panicking) as _, route_info()),
         (Arc::clone(&after) as _, route_info()),
     ];
-    let prepared = prepare_claim(sink.policy(), || sink.reflow(&datagram), entries);
+    let prepared = prepare_claim(
+        sink.policy(),
+        datagram.payload().len(),
+        || sink.reflow(&datagram),
+        entries,
+    );
     let unwound = catch_unwind(AssertUnwindSafe(|| prepared.dispatch(&datagram)));
     assert!(unwound.is_err());
     assert_eq!((before.delivered(), after.delivered()), (1, 0));

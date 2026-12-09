@@ -160,3 +160,78 @@ fn the_candidate_keeps_its_route_match() {
     let candidate = probe.candidate();
     assert_eq!(candidate.route_match(), &super::support::route_info());
 }
+
+#[test]
+fn a_declined_copy_is_not_made_and_an_unclaimed_datagram_is_reported_refused() {
+    let probes = [Probe::new(), Probe::new()];
+    let sink = UnclaimedSink::default();
+    sink.decline_copies(true);
+    route(
+        b"declined",
+        sink.policy(),
+        &sink,
+        &probes.iter().collect::<Vec<_>>(),
+    );
+    // asked once, with the datagram's length, and nothing was copied
+    assert_eq!(sink.asked(), [8]);
+    assert_eq!(sink.made(), 0);
+    // every candidate still decides, and each has its own copy
+    let [first, second] = probes.map(|probe| probe.take());
+    assert_eq!(first.0, b"declined");
+    drop(first.1);
+    assert_eq!(sink.refused(), 0);
+    drop(second.1);
+    assert_eq!((sink.handed(), sink.refused()), (0, 1));
+}
+
+#[test]
+fn a_claim_keeps_a_declined_datagram_from_being_reported_refused() {
+    let probes = [Probe::new(), Probe::new()];
+    let sink = UnclaimedSink::default();
+    sink.decline_copies(true);
+    route(
+        b"claimed",
+        sink.policy(),
+        &sink,
+        &probes.iter().collect::<Vec<_>>(),
+    );
+    let [first, second] = probes.map(|probe| probe.candidate());
+    first.claim();
+    drop(second);
+    assert_eq!((sink.made(), sink.handed(), sink.refused()), (0, 0, 0));
+}
+
+#[test]
+fn a_declined_copy_without_entries_is_reported_refused_at_dispatch() {
+    let sink = UnclaimedSink::default();
+    sink.decline_copies(true);
+    route(b"nobody", sink.policy(), &sink, &[]);
+    assert_eq!(sink.asked(), [6]);
+    assert_eq!((sink.made(), sink.handed(), sink.refused()), (0, 0, 1));
+}
+
+#[test]
+fn a_copy_is_asked_for_only_under_the_on_unclaimed_policy() {
+    let probe = Probe::new();
+    let sink = UnclaimedSink::default();
+    sink.decline_copies(true);
+    route(
+        b"last takes",
+        DatagramFinishPolicy::LastTakes,
+        &sink,
+        &[&probe],
+    );
+    assert_eq!(sink.asked(), Vec::<usize>::new());
+    drop(probe.candidate());
+    assert_eq!(sink.refused(), 0);
+}
+
+#[test]
+fn a_dropped_prepared_set_reports_nothing_refused() {
+    let probe = Probe::new();
+    let sink = UnclaimedSink::default();
+    sink.decline_copies(true);
+    let datagram = arrived(b"never dispatched");
+    drop(prepare(&datagram, sink.policy(), &sink, &[&probe]));
+    assert_eq!((sink.handed(), sink.refused()), (0, 0));
+}

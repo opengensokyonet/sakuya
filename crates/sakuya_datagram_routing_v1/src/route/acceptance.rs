@@ -42,6 +42,7 @@ use core::fmt;
 use super::index::{OfferedRouteHistory, RouteIndex};
 use super::interpretation::RecognizedInitial;
 use crate::claim::finish::UnclaimedHandoff;
+#[cfg(test)]
 use crate::claim::queue::RefCellItemPoster;
 use sakuya_link::ReceivedDatagram;
 
@@ -53,13 +54,18 @@ use sakuya_link::ReceivedDatagram;
 /// The capabilities to look up, prepare and publish come from the router the
 /// work is resumed with. Taking it over only moves ownership; dropping it
 /// releases the datagram and its history. It is `Send` when the datagram is.
-pub struct UnclaimedWork<Payload, Link: sakuya_link::Link> {
+///
+/// It also holds the ticket the provider gave for the copy
+/// ([`ReflowProvider::admit_copy`]), which stays with the copy until the work
+/// is dropped or resumed.
+pub struct UnclaimedWork<Payload, Link: sakuya_link::Link, Ticket = ()> {
     datagram: ReceivedDatagram<Payload, Link>,
     offered: OfferedRouteHistory,
     initial: RecognizedInitial<Link::Local>,
+    ticket: Option<Ticket>,
 }
 
-impl<Payload, Link: sakuya_link::Link> UnclaimedWork<Payload, Link> {
+impl<Payload, Link: sakuya_link::Link, Ticket> UnclaimedWork<Payload, Link, Ticket> {
     /// The unclaimed datagram.
     pub fn datagram(&self) -> &ReceivedDatagram<Payload, Link> {
         &self.datagram
@@ -70,7 +76,7 @@ impl<Payload, Link: sakuya_link::Link> UnclaimedWork<Payload, Link> {
         &self.initial
     }
 
-    /// Returns the datagram, dropping the routing history.
+    /// Returns the datagram, dropping the routing history and the ticket.
     pub fn into_datagram(self) -> ReceivedDatagram<Payload, Link> {
         self.datagram
     }
@@ -79,11 +85,13 @@ impl<Payload, Link: sakuya_link::Link> UnclaimedWork<Payload, Link> {
         datagram: ReceivedDatagram<Payload, Link>,
         offered: OfferedRouteHistory,
         initial: RecognizedInitial<Link::Local>,
+        ticket: Option<Ticket>,
     ) -> Self {
         Self {
             datagram,
             offered,
             initial,
+            ticket,
         }
     }
 
@@ -93,8 +101,9 @@ impl<Payload, Link: sakuya_link::Link> UnclaimedWork<Payload, Link> {
         ReceivedDatagram<Payload, Link>,
         OfferedRouteHistory,
         RecognizedInitial<Link::Local>,
+        Option<Ticket>,
     ) {
-        (self.datagram, self.offered, self.initial)
+        (self.datagram, self.offered, self.initial, self.ticket)
     }
 
     #[cfg(test)]
@@ -103,7 +112,7 @@ impl<Payload, Link: sakuya_link::Link> UnclaimedWork<Payload, Link> {
     }
 }
 
-impl<Payload, Link: sakuya_link::Link> fmt::Debug for UnclaimedWork<Payload, Link>
+impl<Payload, Link: sakuya_link::Link, Ticket> fmt::Debug for UnclaimedWork<Payload, Link, Ticket>
 where
     Link::Local: fmt::Debug,
 {
@@ -131,54 +140,97 @@ where
 /// candidates of a routing domain used across threads must be both, so that
 /// the domain's [`ReflowHandoff`] is `Send`.
 pub trait ReflowProvider<Payload, Link: sakuya_link::Link> {
+    /// What the provider gives for a reflow copy it admitted, kept with the
+    /// copy until it is released. A provider that bounds what it holds gives
+    /// a guard that gives the room back when dropped; one that does not
+    /// gives `()`.
+    type Ticket;
+
+    /// Whether the provider takes a reflow copy of a datagram of `len`
+    /// bytes, and with which ticket. Routing asks it before it makes the
+    /// copy, once per datagram and round, under the on-unclaimed policy; a
+    /// provider that holds no more than it can declines, and no copy is made.
+    ///
+    /// It runs while routing may be within an access of its index: it must
+    /// not call back into routing, wait or run other author code.
+    fn admit_copy(&self, len: usize) -> Option<Self::Ticket>;
+
     /// Takes over one round of unclaimed work.
-    fn hand_off(&self, work: UnclaimedWork<Payload, Link>);
+    fn hand_off(&self, work: UnclaimedWork<Payload, Link, Self::Ticket>);
+
+    /// Called, from where [`hand_off`](Self::hand_off) is, when no candidate
+    /// claimed a datagram whose copy [`admit_copy`](Self::admit_copy)
+    /// declined: there is no work to take over, and the datagram is lost.
+    /// The same contract as for `hand_off` applies. The default does
+    /// nothing.
+    fn copy_refused(&self) {}
 }
 
 /// The unclaimed handoff of a routing domain that accepts new Initials.
 ///
 /// Routing gives every acceptable Initial one of these: it carries the
 /// domain's [`ReflowProvider`], the entries that already had a chance at the
-/// datagram, and the Initial routing recognized. When the last candidate
+/// datagram, the Initial routing recognized, and the provider's ticket for
+/// the reflow copy once there is one. When the last candidate
 /// decides and none claimed, it hands the reflow copy to the provider as
 /// [`UnclaimedWork`]. Only routing
 /// creates it; the type appears in the deliverer type of such a domain, as
 /// [`DatagramDeliverer::Handoff`](crate::claim::deliverer::DatagramDeliverer::Handoff).
 ///
-/// It is `Send` when the provider is `Send + Sync`.
-pub struct ReflowHandoff<Provider, Local> {
+/// It is `Send` when the provider is `Send + Sync` and its ticket is `Send`.
+pub struct ReflowHandoff<Provider, Local, Ticket = ()> {
     provider: Arc<Provider>,
     offered: OfferedRouteHistory,
     initial: RecognizedInitial<Local>,
+    ticket: Option<Ticket>,
 }
 
-impl<Provider, Local> ReflowHandoff<Provider, Local> {
+impl<Provider, Local, Ticket> ReflowHandoff<Provider, Local, Ticket> {
+    /// A handoff for a datagram whose reflow copy has `ticket` already, when
+    /// it has one: the copy of an earlier round, which the next round's copy
+    /// replaces, keeps its ticket.
     pub(crate) fn new(
         provider: &Arc<Provider>,
         offered: OfferedRouteHistory,
         initial: RecognizedInitial<Local>,
+        ticket: Option<Ticket>,
     ) -> Self {
         Self {
             provider: Arc::clone(provider),
             offered,
             initial,
+            ticket,
         }
     }
 }
 
 impl<Payload, Link: sakuya_link::Link, Provider: ReflowProvider<Payload, Link>>
-    UnclaimedHandoff<ReceivedDatagram<Payload, Link>> for ReflowHandoff<Provider, Link::Local>
+    UnclaimedHandoff<ReceivedDatagram<Payload, Link>>
+    for ReflowHandoff<Provider, Link::Local, Provider::Ticket>
 {
+    fn admit_copy(&mut self, len: usize) -> bool {
+        if self.ticket.is_some() {
+            return true;
+        }
+        self.ticket = self.provider.admit_copy(len);
+        self.ticket.is_some()
+    }
+
     fn hand_off(self, datagram: ReceivedDatagram<Payload, Link>) {
         self.provider.hand_off(UnclaimedWork {
             datagram,
             offered: self.offered,
             initial: self.initial,
+            ticket: self.ticket,
         });
+    }
+
+    fn copy_refused(self) {
+        self.provider.copy_refused();
     }
 }
 
-impl<Provider, Local: fmt::Debug> fmt::Debug for ReflowHandoff<Provider, Local> {
+impl<Provider, Local: fmt::Debug, Ticket> fmt::Debug for ReflowHandoff<Provider, Local, Ticket> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ReflowHandoff")
             .field("initial", &self.initial)
@@ -301,17 +353,19 @@ impl<Factory, Provider> fmt::Debug for InitialAcceptance<Factory, Provider> {
     }
 }
 
-/// Queues reflow work for the outer layer to resume later.
-///
-/// Posting never runs the next round: the owner of the matching
-/// [`RefCellItemQueue`](crate::claim::queue::RefCellItemQueue),
-/// the queue of one thread, takes the work out and passes it to
-/// [`DatagramRouter::resume`](super::router::DatagramRouter::resume), on its
-/// own stack. A closed or full queue drops the work, which releases the
-/// datagram.
+// Queues reflow work for the outer layer to resume later, in the tests:
+// posting never runs the next round, the owner of the matching queue takes
+// the work out and resumes it on its own stack.
+#[cfg(test)]
 impl<Payload, Link: sakuya_link::Link> ReflowProvider<Payload, Link>
     for RefCellItemPoster<UnclaimedWork<Payload, Link>>
 {
+    type Ticket = ();
+
+    fn admit_copy(&self, _len: usize) -> Option<()> {
+        Some(())
+    }
+
     fn hand_off(&self, work: UnclaimedWork<Payload, Link>) {
         self.post(work);
     }

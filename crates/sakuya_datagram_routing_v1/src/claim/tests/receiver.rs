@@ -24,7 +24,7 @@ impl DatagramDeliverer<Reflowed, TestLink> for Queued {
     type Handoff = UnclaimedSink;
 
     fn deliver(&self, datagram: &ReceivedDatagram<&[u8], TestLink>, candidate: Candidate) {
-        self.0.post(datagram, candidate);
+        let _ = self.0.post(datagram, candidate);
     }
 }
 
@@ -55,7 +55,13 @@ fn route(
         .iter()
         .map(|deliverer| (Arc::clone(deliverer), route_info()))
         .collect::<Vec<_>>();
-    prepare_claim(finish, || sink.reflow(&datagram), entries).dispatch(&datagram);
+    prepare_claim(
+        finish,
+        datagram.payload().len(),
+        || sink.reflow(&datagram),
+        entries,
+    )
+    .dispatch(&datagram);
 }
 
 #[test]

@@ -89,6 +89,7 @@ use core::{
 use nitori_id::{Identity, UniqueId};
 
 mod binding;
+pub mod byte_quota;
 mod link;
 mod peer_address;
 pub mod record_queue;

@@ -4,7 +4,6 @@
 //! steps and the record of used NEW_TOKEN tokens stay in one place.
 
 use alloc::{
-    collections::VecDeque,
     sync::{Arc, Weak},
     vec::Vec,
 };
@@ -16,15 +15,24 @@ use core::{
     task::{Context, Poll},
 };
 
+use bytes::{Bytes, BytesMut};
 use futures_util::task::AtomicWaker;
+use nitori_sync::{SharedState as _, Synchronization as _};
+use sakuya_link::{
+    ArrivalFacts, ReceivedDatagram,
+    record_queue::{BoxedRecordQueue, Record, RecordQueue as _},
+};
 
 use crate::{
-    choices::{DatagramOf, EndpointChoices, SharedStateOf, SynchronizationOf},
+    choices::{DatagramOf, EndpointChoices, LinkOf, SharedStateOf, SynchronizationOf},
     stateless_check::ReturnedToken,
 };
-use nitori_sync::{SharedState as _, Synchronization as _};
 
 /// The queue of late Initials the reflow driver checks.
+///
+/// Its datagrams are copied into allocations of exactly their size, and the
+/// queue holds no more bytes of them than the byte capacity given to
+/// [`new`](Self::new), apart from the number it holds.
 pub(crate) struct LateInitials<E: EndpointChoices> {
     /// The queued late Initials, in the wrapper the host chose.
     queue: SharedStateOf<E, LateQueue<E>>,
@@ -33,17 +41,27 @@ pub(crate) struct LateInitials<E: EndpointChoices> {
     waker: AtomicWaker,
     /// How many were dropped because the queue was full.
     dropped: AtomicU64,
+    /// How many were dropped because the queue held as many bytes as
+    /// allowed.
+    dropped_bytes: AtomicU64,
 }
 
 /// The queued late Initials, whether the reflow driver is gone, after
 /// which none is queued, and the wakers of the incoming connections waiting
 /// for an Initial, woken when it goes.
 struct LateQueue<E: EndpointChoices> {
-    waiting: VecDeque<LateInitial<E>>,
+    /// The datagrams, each with where it arrived and where its answer goes.
+    waiting: BoxedRecordQueue<LateMeta<E>>,
     closed: bool,
     /// Listed by [`GoneWatch`]es; one whose watch was dropped is pruned
     /// before the list grows.
     watches: Vec<Weak<AtomicWaker>>,
+}
+
+/// What a queued late Initial keeps besides its bytes.
+struct LateMeta<E: EndpointChoices> {
+    arrival: ArrivalFacts<LinkOf<E>>,
+    reply: Arc<LateReply<E>>,
 }
 
 /// What an incoming connection waiting for its Initial watches the reflow
@@ -54,13 +72,16 @@ pub(crate) struct GoneWatch {
     listed: bool,
 }
 
-/// What [`LateInitials::check`] did with a datagram.
+/// What [`LateInitials::check`] did with a datagram: the parts of the
+/// datagram not queued are given back, to be dropped outside the wrapper.
 enum Push<E: EndpointChoices> {
     Queued,
     /// The queue was full.
-    Full(DatagramOf<E>),
+    Full(ArrivalFacts<LinkOf<E>>),
+    /// The queue held as many bytes as allowed.
+    BytesFull(LateMeta<E>),
     /// The reflow driver is gone.
-    Closed(DatagramOf<E>),
+    Closed(ArrivalFacts<LinkOf<E>>),
 }
 
 /// A late Initial waiting to be checked, with where the answer goes.
@@ -109,16 +130,19 @@ impl<E: EndpointChoices> LateReply<E> {
 }
 
 impl<E: EndpointChoices> LateInitials<E> {
-    pub(crate) fn new(capacity: NonZeroUsize) -> Self {
+    /// A queue of at most `capacity` late Initials, holding at most
+    /// `byte_capacity` bytes of their datagrams.
+    pub(crate) fn new(capacity: NonZeroUsize, byte_capacity: usize) -> Self {
         Self {
             queue: SynchronizationOf::<E>::share(LateQueue {
-                waiting: VecDeque::new(),
+                waiting: BoxedRecordQueue::new(byte_capacity),
                 closed: false,
                 watches: Vec::new(),
             }),
             capacity,
             waker: AtomicWaker::new(),
             dropped: AtomicU64::new(0),
+            dropped_bytes: AtomicU64::new(0),
         }
     }
 
@@ -128,28 +152,38 @@ impl<E: EndpointChoices> LateInitials<E> {
             slot: SynchronizationOf::<E>::share(None),
             waker: AtomicWaker::new(),
         });
+        let (payload, arrival) = datagram.into_parts();
         let queued = self.queue.with(|queue| {
             if queue.closed {
-                return Push::<E>::Closed(datagram);
+                return Push::<E>::Closed(arrival);
             }
             if queue.waiting.len() >= self.capacity.get() {
-                return Push::Full(datagram);
+                return Push::Full(arrival);
             }
-            queue.waiting.push_back(LateInitial {
-                datagram,
+            let meta = LateMeta {
+                arrival,
                 reply: Arc::clone(&reply),
-            });
-            Push::Queued
+            };
+            match queue.waiting.push(meta, &payload) {
+                Ok(()) => Push::Queued,
+                Err(full) => Push::BytesFull(full.into_meta()),
+            }
         });
+        drop(payload);
         match queued {
             Push::Queued => {}
-            Push::Full(datagram) => {
-                drop(datagram);
+            Push::Full(arrival) => {
+                drop(arrival);
                 self.dropped.fetch_add(1, Ordering::Relaxed);
                 return Answer::Dropped;
             }
-            Push::Closed(datagram) => {
-                drop(datagram);
+            Push::BytesFull(meta) => {
+                drop(meta);
+                self.dropped_bytes.fetch_add(1, Ordering::Relaxed);
+                return Answer::Dropped;
+            }
+            Push::Closed(arrival) => {
+                drop(arrival);
                 return Answer::Gone;
             }
         }
@@ -159,12 +193,12 @@ impl<E: EndpointChoices> LateInitials<E> {
 
     /// The oldest late Initial, or `Pending` until one is queued.
     pub(crate) fn poll_pop(&self, cx: &mut Context<'_>) -> Poll<LateInitial<E>> {
-        if let Some(late) = self.queue.with(|queue| queue.waiting.pop_front()) {
-            return Poll::Ready(late);
+        if let Some(record) = self.queue.with(|queue| queue.waiting.pop_front()) {
+            return Poll::Ready(late_initial(record));
         }
         self.waker.register(cx.waker());
         match self.queue.with(|queue| queue.waiting.pop_front()) {
-            Some(late) => Poll::Ready(late),
+            Some(record) => Poll::Ready(late_initial(record)),
             None => Poll::Pending,
         }
     }
@@ -197,16 +231,16 @@ impl<E: EndpointChoices> LateInitials<E> {
     /// answered [`Answer::Gone`], later ones are dropped at once, and the
     /// incoming connections watching for it are woken.
     pub(crate) fn close(&self) {
-        let (waiting, watches) = self.queue.with(|queue| {
+        let (mut waiting, watches) = self.queue.with(|queue| {
             queue.closed = true;
             (
-                core::mem::take(&mut queue.waiting),
+                core::mem::replace(&mut queue.waiting, BoxedRecordQueue::new(0)),
                 core::mem::take(&mut queue.watches),
             )
         });
-        for late in waiting {
-            drop(late.datagram);
-            late.reply.answer(Answer::Gone);
+        while let Some(Record { meta, bytes }) = waiting.pop_front() {
+            drop(bytes);
+            meta.reply.answer(Answer::Gone);
         }
         for watch in watches.iter().filter_map(Weak::upgrade) {
             watch.wake();
@@ -217,6 +251,25 @@ impl<E: EndpointChoices> LateInitials<E> {
     pub(crate) fn dropped(&self) -> u64 {
         self.dropped.load(Ordering::Relaxed)
     }
+
+    /// How many late Initials were dropped because the queue held as many
+    /// bytes as allowed.
+    pub(crate) fn dropped_bytes(&self) -> u64 {
+        self.dropped_bytes.load(Ordering::Relaxed)
+    }
+}
+
+/// The late Initial of a record taken out of the queue.
+fn late_initial<E: EndpointChoices>(record: Record<LateMeta<E>, Bytes>) -> LateInitial<E> {
+    let Record { meta, bytes } = record;
+    // The record's allocation is its own, so this does not copy.
+    let payload = bytes
+        .try_into_mut()
+        .unwrap_or_else(|shared| BytesMut::from(&shared[..]));
+    LateInitial {
+        datagram: ReceivedDatagram::new(payload, meta.arrival),
+        reply: meta.reply,
+    }
 }
 
 impl<E: EndpointChoices> fmt::Debug for LateInitials<E> {
@@ -224,6 +277,7 @@ impl<E: EndpointChoices> fmt::Debug for LateInitials<E> {
         f.debug_struct("LateInitials")
             .field("waiting", &self.queue.with(|queue| queue.waiting.len()))
             .field("dropped", &self.dropped())
+            .field("dropped_bytes", &self.dropped_bytes())
             .finish_non_exhaustive()
     }
 }

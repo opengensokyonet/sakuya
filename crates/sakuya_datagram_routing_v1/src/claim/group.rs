@@ -11,7 +11,7 @@
 //!
 //! | Frozen entries | Last takes | On unclaimed |
 //! | --- | --- | --- |
-//! | none | nothing is copied | a reflow copy is handed off at dispatch |
+//! | none | nothing is copied | a reflow copy, if the handoff admits it, is handed off at dispatch |
 //! | one or more | one candidate each, no core | one candidate each, sharing a core with the reflow copy |
 //!
 //! A group of one is delivered as a group of several: there is no direct
@@ -30,7 +30,7 @@ use super::candidate::DatagramClaimCandidate;
 use super::erased::ErasedDatagramDeliverer;
 use super::finish::UnclaimedHandoff;
 use super::route_match::DatagramRouteMatchInfo;
-use super::shared::{ClaimCore, CoreArc, DatagramFinishPolicy};
+use super::shared::{ClaimCore, CoreArc, DatagramFinishPolicy, ReflowCopy};
 
 /// The complete candidate set of one datagram, ready to be dispatched.
 #[must_use = "a prepared claim delivers nothing until dispatched"]
@@ -49,8 +49,12 @@ type Candidates<Inner, L, Handoff, Target> = SmallVec<
 enum Prepared<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>, Target: ?Sized> {
     /// No entry, and nothing to hand off.
     Release,
-    /// No entry: the reflow copy goes to the handoff at once.
-    Unclaimed { reflow: Inner, handoff: Handoff },
+    /// No entry: the reflow copy goes to the handoff at once, or the handoff
+    /// is told that it declined one.
+    Unclaimed {
+        reflow: ReflowCopy<Inner>,
+        handoff: Handoff,
+    },
     /// One candidate per entry, and the core they share under the
     /// on-unclaimed policy.
     Candidates {
@@ -64,12 +68,15 @@ enum Prepared<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>, Target: ?Sized> 
 /// Each entry pairs the deliverer bound to a route entry with the match
 /// information routing recorded for it. The same deliverer may appear more than
 /// once, for example under two interpretations; each appearance is its own
-/// candidate. `reflow` makes the copy a handoff would take; it is called only
-/// under the on-unclaimed policy. No author code runs here, so routing may
-/// call this while it is still within an access of its index; it must leave
-/// it before [`dispatch`](PreparedClaim::dispatch).
+/// candidate. `reflow` makes the copy a handoff would take, of a datagram of
+/// `len` bytes; it is called only under the on-unclaimed policy, and only if
+/// the handoff admits a copy of that length
+/// ([`UnclaimedHandoff::admit_copy`]). No author code runs here, so routing
+/// may call this while it is still within an access of its index; it must
+/// leave it before [`dispatch`](PreparedClaim::dispatch).
 pub(crate) fn prepare_claim<Inner, L, Handoff, Target, Entries>(
     finish: DatagramFinishPolicy<Handoff>,
+    len: usize,
     reflow: impl FnOnce() -> Inner,
     entries: Entries,
 ) -> PreparedClaim<Inner, L, Handoff, Target>
@@ -82,15 +89,16 @@ where
     let mut entries = entries.into_iter().peekable();
     let prepared = match (finish, entries.peek().is_some()) {
         (DatagramFinishPolicy::LastTakes, false) => Prepared::Release,
-        (DatagramFinishPolicy::OnUnclaimed(handoff), false) => Prepared::Unclaimed {
-            reflow: reflow(),
+        (DatagramFinishPolicy::OnUnclaimed(mut handoff), false) => Prepared::Unclaimed {
+            reflow: copy_if_admitted(&mut handoff, len, reflow),
             handoff,
         },
         (finish, true) => {
             let core = match finish {
                 DatagramFinishPolicy::LastTakes => None,
-                DatagramFinishPolicy::OnUnclaimed(handoff) => {
-                    Some(ClaimCore::new(reflow(), handoff))
+                DatagramFinishPolicy::OnUnclaimed(mut handoff) => {
+                    let copy = copy_if_admitted(&mut handoff, len, reflow);
+                    Some(ClaimCore::new(copy, handoff))
                 }
             };
             let candidates = entries
@@ -105,6 +113,19 @@ where
         }
     };
     PreparedClaim { prepared }
+}
+
+/// The reflow copy, made only when `handoff` admits one of `len` bytes.
+fn copy_if_admitted<Inner, Handoff: UnclaimedHandoff<Inner>>(
+    handoff: &mut Handoff,
+    len: usize,
+    reflow: impl FnOnce() -> Inner,
+) -> ReflowCopy<Inner> {
+    if handoff.admit_copy(len) {
+        ReflowCopy::Made(reflow())
+    } else {
+        ReflowCopy::Refused
+    }
 }
 
 impl<Inner, L, Handoff, Target> PreparedClaim<Inner, L, Handoff, Target>
@@ -123,7 +144,10 @@ where
     pub(crate) fn dispatch(self, datagram: &ReceivedDatagram<&[u8], L>) {
         match self.prepared {
             Prepared::Release => {}
-            Prepared::Unclaimed { reflow, handoff } => handoff.hand_off(reflow),
+            Prepared::Unclaimed { reflow, handoff } => match reflow {
+                ReflowCopy::Made(datagram) => handoff.hand_off(datagram),
+                ReflowCopy::Refused => handoff.copy_refused(),
+            },
             Prepared::Candidates { core, candidates } => {
                 if let Some(core) = core {
                     core.commit();

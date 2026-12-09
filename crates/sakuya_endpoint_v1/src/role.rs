@@ -108,6 +108,11 @@ pub struct ServerDomainSettings {
     pub(crate) receive_queue_byte_capacity: usize,
     /// How many unclaimed datagrams can wait for the reflow driver.
     pub(crate) unclaimed_queue_capacity: NonZeroUsize,
+    /// How many bytes the copies of unclaimed datagrams can hold.
+    pub(crate) unclaimed_byte_capacity: usize,
+    /// How many bytes of datagrams the incoming connections not accepted
+    /// yet can hold.
+    pub(crate) incoming_byte_capacity: usize,
     /// How many Version Negotiation responses can wait.
     pub(crate) version_negotiation_queue_capacity: NonZeroUsize,
     /// The versions to offer on bindings that declare none.
@@ -409,6 +414,8 @@ impl<E: EndpointChoices> ServerRole<E> for NoServer {
         ServerDomainSettings {
             receive_queue_byte_capacity: 0,
             unclaimed_queue_capacity: NonZeroUsize::MIN,
+            unclaimed_byte_capacity: 0,
+            incoming_byte_capacity: 0,
             version_negotiation_queue_capacity: NonZeroUsize::MIN,
             offered_versions: Vec::new(),
         }
@@ -483,6 +490,8 @@ where
         ServerDomainSettings {
             receive_queue_byte_capacity: config.receive_queue_byte_capacity,
             unclaimed_queue_capacity: config.quotas.incoming_queue_capacity,
+            unclaimed_byte_capacity: config.quotas.unclaimed_byte_capacity,
+            incoming_byte_capacity: config.quotas.incoming_queue_byte_capacity,
             version_negotiation_queue_capacity: config.quotas.version_negotiation_queue_capacity,
             offered_versions: config.offered_versions.clone(),
         }

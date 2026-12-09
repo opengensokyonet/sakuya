@@ -931,7 +931,6 @@ dependencies = [
  "sakuya_wire_v1",
  "smallvec",
  "snafu",
- "tokio",
 ]
 
 [[package]]
@@ -1157,7 +1156,6 @@ dependencies = [
  "sakuya_link",
  "sakuya_wire",
  "sakuya_wire_v1",
- "tokio",
 ]
 
 [[package]]

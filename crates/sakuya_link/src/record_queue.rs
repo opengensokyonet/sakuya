@@ -221,6 +221,18 @@ impl<M, const BLOCK_SIZE: usize> BlockRecordQueue<M, BLOCK_SIZE> {
         self.byte_capacity
     }
 
+    /// By how many bytes [`held_bytes`](RecordQueue::held_bytes) grows when
+    /// a record of `len` bytes is pushed: nothing when the newest block has
+    /// room for it, the size of the new block otherwise. It does not look at
+    /// the byte capacity.
+    #[must_use]
+    pub fn growth_for(&self, len: usize) -> usize {
+        match self.blocks.back() {
+            Some(block) if block.room() >= len => 0,
+            _ => len.max(BLOCK_SIZE),
+        }
+    }
+
     /// Moves past the oldest record, freeing its block if it was the last
     /// one in the block, and returns the record's entry.
     fn advance(&mut self) -> Option<BlockEntry<M>> {

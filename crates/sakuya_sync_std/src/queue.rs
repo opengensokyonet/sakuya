@@ -8,7 +8,7 @@ use sakuya_connection::v1::input::LogicalPathDatagramReceiver;
 use sakuya_datagram_routing_v1::claim::candidate::DatagramClaimCandidate;
 use sakuya_datagram_routing_v1::claim::finish::UnclaimedHandoff;
 use sakuya_datagram_routing_v1::claim::queue::{
-    DatagramDeliveryPoster, DatagramDeliveryQueue, DatagramDeliveryQueueState,
+    DatagramDeliveryPoster, DatagramDeliveryQueue, DatagramDeliveryQueueState, PostRefusedError,
     QueueByteCapacityError,
 };
 use sakuya_link::{CopiedPayload, Link, ReceivedDatagram};
@@ -115,15 +115,21 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> DatagramDeliveryPoster<In
         &self,
         datagram: &ReceivedDatagram<&[u8], L>,
         candidate: DatagramClaimCandidate<Inner, L::Local, Handoff>,
-    ) {
+    ) -> Result<(), PostRefusedError> {
         let Some(shared) = self.shared.upgrade() else {
-            return;
+            return Err(PostRefusedError::Closed);
         };
         let posted = lock(&shared).try_post(datagram, candidate);
         // A closed or full queue hands the candidate back, dropped here,
         // outside the lock.
-        if let Ok(Some(waker)) = posted {
-            waker.wake();
+        match posted {
+            Ok(waker) => {
+                if let Some(waker) = waker {
+                    waker.wake();
+                }
+                Ok(())
+            }
+            Err(refused) => Err(refused.error),
         }
     }
 

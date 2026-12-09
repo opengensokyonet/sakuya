@@ -3,7 +3,7 @@
 
 use std::convert::Infallible;
 use std::future::Pending;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -110,11 +110,26 @@ pub(super) struct UnclaimedSink {
     handed: Arc<Mutex<Vec<Reflowed>>>,
     made: Arc<AtomicUsize>,
     drops: Arc<AtomicUsize>,
+    /// Whether the handoff declines the copies it is asked about.
+    declining: Arc<AtomicBool>,
+    /// The lengths of the copies it was asked about.
+    asked: Arc<Mutex<Vec<usize>>>,
+    /// How often it was told that a copy it declined was not claimed.
+    refused: Arc<AtomicUsize>,
 }
 
 impl UnclaimedHandoff<Reflowed> for UnclaimedSink {
+    fn admit_copy(&mut self, len: usize) -> bool {
+        self.asked.lock().unwrap().push(len);
+        !self.declining.load(Ordering::SeqCst)
+    }
+
     fn hand_off(self, datagram: Reflowed) {
         self.handed.lock().unwrap().push(datagram);
+    }
+
+    fn copy_refused(self) {
+        self.refused.fetch_add(1, Ordering::SeqCst);
     }
 }
 
@@ -131,6 +146,23 @@ impl UnclaimedSink {
     /// The reflow copies handed off so far.
     pub(super) fn take(&self) -> Vec<Reflowed> {
         std::mem::take(&mut self.handed.lock().unwrap())
+    }
+
+    /// Makes the handoff decline, or admit again, the copies it is asked
+    /// about from now on.
+    pub(super) fn decline_copies(&self, declining: bool) {
+        self.declining.store(declining, Ordering::SeqCst);
+    }
+
+    /// The lengths of the copies the handoff was asked to admit.
+    pub(super) fn asked(&self) -> Vec<usize> {
+        self.asked.lock().unwrap().clone()
+    }
+
+    /// How often the handoff was told that a datagram whose copy it declined
+    /// was not claimed.
+    pub(super) fn refused(&self) -> usize {
+        self.refused.load(Ordering::SeqCst)
     }
 
     /// How many reflow copies were made.
@@ -223,7 +255,12 @@ pub(super) fn prepare(
             (erased, route_info())
         })
         .collect::<Vec<_>>();
-    prepare_claim(finish, || sink.reflow(datagram), entries)
+    prepare_claim(
+        finish,
+        datagram.payload().len(),
+        || sink.reflow(datagram),
+        entries,
+    )
 }
 
 /// Prepares and dispatches `bytes` to `probes`, in order.

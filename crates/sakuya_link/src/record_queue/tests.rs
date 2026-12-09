@@ -193,6 +193,25 @@ fn the_block_queue_judges_the_capacity_by_what_it_allocates() {
 }
 
 #[test]
+fn the_block_queue_tells_how_much_a_push_grows_what_it_holds() {
+    let mut queue = BlockRecordQueue::<u32, 64>::new(1024);
+    // no block yet: a new one, or one of the record's own length
+    assert_eq!(queue.growth_for(10), 64);
+    assert_eq!(queue.growth_for(100), 100);
+    queue.push(1, &[1; 40]).unwrap();
+    // what fits in the 24 bytes left costs nothing, the rest a new block
+    assert_eq!(queue.growth_for(24), 0);
+    assert_eq!(queue.growth_for(0), 0);
+    assert_eq!(queue.growth_for(25), 64);
+    for len in [0, 24, 25, 64, 65] {
+        let before = queue.held_bytes();
+        let growth = queue.growth_for(len);
+        queue.push(2, &vec![0; len]).unwrap();
+        assert_eq!(queue.held_bytes() - before, growth, "len {len}");
+    }
+}
+
+#[test]
 fn the_block_queue_never_allocates_past_its_capacity() {
     // Records of every length up to a little over a block, pushed until
     // full and then taken out in turns: the blocks allocated, which the

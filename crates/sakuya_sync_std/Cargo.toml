@@ -15,4 +15,3 @@ sakuya_endpoint_v1 = { path = "../sakuya_endpoint_v1" }
 sakuya_link.workspace = true
 sakuya_wire.workspace = true
 sakuya_wire_v1.workspace = true
-tokio = { workspace = true, features = ["sync"] }

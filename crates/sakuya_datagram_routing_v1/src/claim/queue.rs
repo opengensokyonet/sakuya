@@ -106,15 +106,14 @@
 //! ```
 
 use alloc::boxed::Box;
-use alloc::collections::VecDeque;
 use alloc::rc::{Rc, Weak};
+use alloc::sync::Arc;
 use core::cell::{RefCell, RefMut};
 use core::fmt;
-use core::future::{Future, poll_fn};
-use core::num::NonZeroUsize;
 use core::ops::DerefMut;
 use core::task::{Context, Poll, Waker};
 
+use sakuya_link::byte_quota::ByteQuota;
 use sakuya_link::record_queue::{BlockRecordQueue, RecordQueue};
 use sakuya_link::{ArrivalFacts, Link, ReceivedDatagram};
 use snafu::{Snafu, ensure};
@@ -174,22 +173,61 @@ pub trait DatagramDeliveryPoster<Inner, L: Link, Handoff: UnclaimedHandoff<Inner
     /// Copies `datagram` into the queue as one record with `candidate`, or
     /// drops the candidate if the queue cannot take the datagram.
     ///
-    /// The candidate is dropped when the queue is closed or its receive area
-    /// is full; a full area is the receiver's admission limit, and the post
-    /// neither waits nor retries. There is no failure to report: like
-    /// [`DatagramDeliverer::deliver`](super::deliverer::DatagramDeliverer::deliver),
-    /// a post always takes the candidate over.
+    /// The candidate is dropped when the queue is closed, when its receive
+    /// area is full (the receiver's admission limit) or when the byte quota
+    /// it is charged to is; the post neither waits nor retries, and says
+    /// which it was. A post always takes the candidate over, whether it
+    /// queues the datagram or not, as
+    /// [`DatagramDeliverer::deliver`](super::deliverer::DatagramDeliverer::deliver)
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// [`PostRefusedError`] when the datagram was not queued.
     fn post(
         &self,
         datagram: &ReceivedDatagram<&[u8], L>,
         candidate: DatagramClaimCandidate<Inner, L::Local, Handoff>,
-    );
+    ) -> Result<(), PostRefusedError>;
 
     /// Whether the queue is known to be closed.
     ///
     /// `true` is final. `false` does not promise that the next post will be
     /// queued, because the queue may close at any time.
     fn is_closed(&self) -> bool;
+}
+
+/// Why a post did not queue its datagram.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PostRefusedError {
+    /// The queue was closed: its receiver is gone.
+    Closed,
+    /// The receive area of the queue could not hold the datagram.
+    AreaFull,
+    /// The byte quota the queue is charged to could not take the datagram
+    /// ([`DatagramDeliveryQueueState::charge_to`]).
+    QuotaFull,
+}
+
+impl fmt::Display for PostRefusedError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Closed => "the delivery queue is closed",
+            Self::AreaFull => "the receive area of the delivery queue is full",
+            Self::QuotaFull => "the byte quota of the delivery queue is full",
+        })
+    }
+}
+
+impl core::error::Error for PostRefusedError {}
+
+/// A datagram [`DatagramDeliveryQueueState::try_post`] did not queue: why
+/// not, and the candidate, for the caller to drop outside the state.
+pub struct RefusedPost<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> {
+    /// Why the datagram was not queued.
+    pub error: PostRefusedError,
+    /// The candidate that came with the datagram.
+    pub candidate: DatagramClaimCandidate<Inner, L::Local, Handoff>,
 }
 
 /// What a record keeps besides its bytes: the arrival facts of the datagram
@@ -329,6 +367,15 @@ pub struct DatagramDeliveryQueueState<Inner, L: Link, Handoff: UnclaimedHandoff<
     waker: Option<Waker>,
     /// The datagrams dropped because the receive area was full.
     dropped: u64,
+    /// The quota the memory of the receive area is charged to, while it is.
+    sponsor: Option<Sponsor>,
+}
+
+/// A byte quota the receive area is charged to, and what it is charged now.
+struct Sponsor {
+    quota: Arc<ByteQuota>,
+    /// The bytes reserved: what the receive area held when it last changed.
+    charged: usize,
 }
 
 impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
@@ -355,35 +402,100 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
             closed: false,
             waker: None,
             dropped: 0,
+            sponsor: None,
         })
     }
 
+    /// Charges the memory the receive area holds, its blocks counted in
+    /// full, to `quota` from now on: a datagram that would grow it past
+    /// what `quota` has left is refused ([`PostRefusedError::QuotaFull`]) and
+    /// counted with [`ByteQuota::count_refused`], and what the area frees is
+    /// given back.
+    ///
+    /// Call it on an empty queue, since what the area holds already is not
+    /// charged; the queue of an endpoint's incoming connection is charged
+    /// until the connection is accepted, so that all of them together hold
+    /// no more than the quota allows.
+    pub fn charge_to(&mut self, quota: Arc<ByteQuota>) {
+        debug_assert!(
+            self.records.is_empty(),
+            "the receive area is charged from the start"
+        );
+        self.stop_charging();
+        self.sponsor = Some(Sponsor { quota, charged: 0 });
+    }
+
+    /// Stops charging the receive area to a quota, and gives back what it
+    /// holds there now. It does nothing for an area that is not charged.
+    pub fn stop_charging(&mut self) {
+        if let Some(sponsor) = self.sponsor.take() {
+            sponsor.quota.release(sponsor.charged);
+        }
+    }
+
+    /// Gives back to the quota what the receive area freed.
+    fn give_back_freed(&mut self) {
+        if let Some(sponsor) = &mut self.sponsor {
+            let held = self.records.held_bytes();
+            if held < sponsor.charged {
+                sponsor.quota.release(sponsor.charged - held);
+                sponsor.charged = held;
+            }
+        }
+    }
+
     /// Copies `datagram` in as the newest record, with `candidate`, unless
-    /// the queue is closed or the datagram does not fit: then the candidate
-    /// comes back, and a datagram that did not fit is counted as dropped. On
-    /// success, the waker of the receiver that waited, which the caller
-    /// wakes.
+    /// the queue is closed, the datagram does not fit or its quota does not
+    /// allow it: then the candidate comes back with the reason, and a
+    /// datagram that did not fit is counted as dropped. On success, the waker
+    /// of the receiver that waited, which the caller wakes.
     ///
     /// # Errors
     ///
-    /// The candidate, when the queue is closed or full.
+    /// [`RefusedPost`], which has the candidate, when the queue is closed or
+    /// full, or its quota is.
     pub fn try_post(
         &mut self,
         datagram: &ReceivedDatagram<&[u8], L>,
         candidate: DatagramClaimCandidate<Inner, L::Local, Handoff>,
-    ) -> Result<Option<Waker>, DatagramClaimCandidate<Inner, L::Local, Handoff>> {
+    ) -> Result<Option<Waker>, RefusedPost<Inner, L, Handoff>> {
         if self.closed {
-            return Err(candidate);
+            return Err(RefusedPost {
+                error: PostRefusedError::Closed,
+                candidate,
+            });
+        }
+        let growth = self.records.growth_for(datagram.payload().len());
+        if let Some(sponsor) = &self.sponsor
+            && growth > 0
+            && !sponsor.quota.try_reserve(growth)
+        {
+            sponsor.quota.count_refused();
+            return Err(RefusedPost {
+                error: PostRefusedError::QuotaFull,
+                candidate,
+            });
         }
         let meta = DeliveryMeta {
             arrival: datagram.arrival().clone(),
             candidate,
         };
         match self.records.push(meta, datagram.payload()) {
-            Ok(()) => Ok(self.waker.take()),
+            Ok(()) => {
+                if let Some(sponsor) = &mut self.sponsor {
+                    sponsor.charged += growth;
+                }
+                Ok(self.waker.take())
+            }
             Err(full) => {
+                if let Some(sponsor) = &self.sponsor {
+                    sponsor.quota.release(growth);
+                }
                 self.dropped += 1;
-                Err(full.into_meta().candidate)
+                Err(RefusedPost {
+                    error: PostRefusedError::AreaFull,
+                    candidate: full.into_meta().candidate,
+                })
             }
         }
     }
@@ -415,7 +527,9 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
     /// not wanted; one that was claimed through the view has decided
     /// already.
     pub fn discard_front(&mut self) -> Option<DatagramClaimCandidate<Inner, L::Local, Handoff>> {
-        self.records.discard_front().map(|meta| meta.candidate)
+        let meta = self.records.discard_front();
+        self.give_back_freed();
+        meta.map(|meta| meta.candidate)
     }
 
     /// Moves the oldest record out, its bytes copied into an allocation of
@@ -423,6 +537,7 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
     pub fn box_front(&mut self) -> Option<BoxedDatagramDelivery<Inner, L, Handoff>> {
         let bytes = Box::<[u8]>::from(&*self.records.front_mut()?.bytes);
         let meta = self.records.discard_front()?;
+        self.give_back_freed();
         Some(BoxedDatagramDelivery { bytes, meta })
     }
 
@@ -432,12 +547,15 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
     #[must_use = "what the queue held is dropped outside its synchronization"]
     pub fn close(&mut self) -> Self {
         self.closed = true;
+        // what the records held is no longer the quota's to count
+        self.stop_charging();
         let emptied = BlockRecordQueue::new(self.records.byte_capacity());
         Self {
             records: core::mem::replace(&mut self.records, emptied),
             closed: true,
             waker: self.waker.take(),
             dropped: self.dropped,
+            sponsor: None,
         }
     }
 
@@ -465,6 +583,14 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
     /// full.
     pub fn dropped(&self) -> u64 {
         self.dropped
+    }
+}
+
+impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> Drop
+    for DatagramDeliveryQueueState<Inner, L, Handoff>
+{
+    fn drop(&mut self) {
+        self.stop_charging();
     }
 }
 
@@ -571,15 +697,21 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> DatagramDeliveryPoster<In
         &self,
         datagram: &ReceivedDatagram<&[u8], L>,
         candidate: DatagramClaimCandidate<Inner, L::Local, Handoff>,
-    ) {
+    ) -> Result<(), PostRefusedError> {
         let Some(shared) = self.shared.upgrade() else {
-            return;
+            return Err(PostRefusedError::Closed);
         };
         let posted = shared.borrow_mut().try_post(datagram, candidate);
         // A closed or full queue hands the candidate back, dropped here,
         // outside the cell.
-        if let Ok(Some(waker)) = posted {
-            waker.wake();
+        match posted {
+            Ok(waker) => {
+                if let Some(waker) = waker {
+                    waker.wake();
+                }
+                Ok(())
+            }
+            Err(refused) => Err(refused.error),
         }
     }
 
@@ -610,271 +742,9 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>> fmt::Debug
     }
 }
 
-// Transitional: the queue of whole items below carries the unclaimed work of
-// a routing domain until reflow keeps its datagrams in a record queue of its
-// own (step 8 of the transport efficiency work).
-
-/// The fewest slots an item queue keeps once the receiver has taken every
-/// item.
-const MIN_SLOTS_KEPT_WHEN_EMPTY: usize = 4;
-
-/// The state of a queue of whole items, bounded by their number, which a
-/// receiver takes from and posters reach through a weak reference
-/// (`ItemQueueState`); it carries the unclaimed work of a routing domain.
-///
-/// None of its methods drops an item or wakes a task, so that a queue can do
-/// both after it lets go of the state.
-///
-/// The items lie in a deque that grows as they come, up to the capacity;
-/// nothing is set aside in advance. Each time the receiver has taken every
-/// item, the deque shrinks to the room the stretch just taken needed: its
-/// deepest length rounded up to a power of two, and at least four slots.
-pub struct ItemQueueState<T> {
-    items: VecDeque<T>,
-    /// The most items queued at once since the deque was last emptied.
-    deepest: usize,
-    /// The queue was dropped: nothing is queued any more.
-    closed: bool,
-    /// The receiver waiting for an item.
-    waker: Option<Waker>,
-    capacity: usize,
-}
-
-impl<T> ItemQueueState<T> {
-    /// The largest capacity a queue can have.
-    pub const MAX_CAPACITY: usize = usize::MAX >> 3;
-
-    /// The state of an open, empty queue that holds at most `capacity`
-    /// items.
-    ///
-    /// # Errors
-    ///
-    /// [`QueueCapacityError`] if `capacity` exceeds
-    /// [`MAX_CAPACITY`](Self::MAX_CAPACITY).
-    pub fn new(capacity: NonZeroUsize) -> Result<Self, QueueCapacityError> {
-        ensure!(
-            capacity.get() <= Self::MAX_CAPACITY,
-            QueueCapacitySnafu { capacity }
-        );
-        Ok(Self {
-            items: VecDeque::new(),
-            deepest: 0,
-            closed: false,
-            waker: None,
-            capacity: capacity.get(),
-        })
-    }
-
-    /// Queues `item`, unless the queue is closed or full: then the item
-    /// comes back. On success, the waker of the receiver that waited, which
-    /// the caller wakes.
-    ///
-    /// # Errors
-    ///
-    /// The item, when the queue is closed or full.
-    pub fn try_post(&mut self, item: T) -> Result<Option<Waker>, T> {
-        if self.closed || self.items.len() >= self.capacity {
-            return Err(item);
-        }
-        self.items.push_back(item);
-        self.deepest = self.deepest.max(self.items.len());
-        Ok(self.waker.take())
-    }
-
-    /// Takes the next item; once the last is taken, the deque shrinks to the
-    /// room the stretch just taken needed.
-    pub fn try_recv(&mut self) -> Option<T> {
-        let item = self.items.pop_front();
-        if item.is_some() && self.items.is_empty() {
-            let needed = self
-                .deepest
-                .checked_next_power_of_two()
-                .unwrap_or(usize::MAX)
-                .max(MIN_SLOTS_KEPT_WHEN_EMPTY);
-            if self.items.capacity() > needed {
-                self.items.shrink_to(needed);
-            }
-            self.deepest = 0;
-        }
-        item
-    }
-
-    /// Takes the next item, or arranges for the task of `cx` to be woken
-    /// when one is posted.
-    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<T> {
-        if let Some(item) = self.try_recv() {
-            return Poll::Ready(item);
-        }
-        match &mut self.waker {
-            Some(waker) if waker.will_wake(cx.waker()) => {}
-            waker => *waker = Some(cx.waker().clone()),
-        }
-        Poll::Pending
-    }
-
-    /// Closes the queue: nothing is queued any more. The items still queued
-    /// and the waker of the receiver come back, for the caller to drop.
-    pub fn close(&mut self) -> (VecDeque<T>, Option<Waker>) {
-        self.closed = true;
-        (core::mem::take(&mut self.items), self.waker.take())
-    }
-
-    /// Whether the queue was closed.
-    pub fn is_closed(&self) -> bool {
-        self.closed
-    }
-
-    /// How many items are queued.
-    pub fn len(&self) -> usize {
-        self.items.len()
-    }
-
-    /// Whether no item is queued.
-    pub fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-
-    /// The room the deque has now.
-    #[cfg(test)]
-    pub(crate) fn room(&self) -> usize {
-        self.items.capacity()
-    }
-}
-
-impl<T> fmt::Debug for ItemQueueState<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ItemQueueState")
-            .field("queued", &self.items.len())
-            .field("capacity", &self.capacity)
-            .field("closed", &self.closed)
-            .finish_non_exhaustive()
-    }
-}
-
-/// An item queue capacity exceeds [`ItemQueueState::MAX_CAPACITY`].
-///
-/// Only [`ItemQueueState::new`] constructs it, for a capacity it refuses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
-#[snafu(display(
-    "queue capacity of {capacity} items exceeds the maximum of {} items",
-    ItemQueueState::<()>::MAX_CAPACITY
-))]
-pub struct QueueCapacityError {
-    capacity: NonZeroUsize,
-}
-
-impl QueueCapacityError {
-    /// The rejected capacity, above [`ItemQueueState::MAX_CAPACITY`].
-    pub const fn capacity(self) -> NonZeroUsize {
-        self.capacity
-    }
-}
-
-/// An item queue of a receiver on one thread (`RefCellItemQueue`): its
-/// state in a cell, which the queue holds through an `Rc` and its posters
-/// through a weak one. Dropping it closes the queue.
-///
-/// It is neither `Send` nor `Sync`, and nor are its posters.
-pub struct RefCellItemQueue<T> {
-    shared: Rc<RefCell<ItemQueueState<T>>>,
-}
-
-impl<T> RefCellItemQueue<T> {
-    /// Creates a queue that holds at most `capacity` items.
-    ///
-    /// # Errors
-    ///
-    /// [`QueueCapacityError`] if `capacity` exceeds
-    /// [`ItemQueueState::MAX_CAPACITY`].
-    pub fn new(capacity: NonZeroUsize) -> Result<Self, QueueCapacityError> {
-        Ok(Self {
-            shared: Rc::new(RefCell::new(ItemQueueState::new(capacity)?)),
-        })
-    }
-
-    /// Returns a poster that feeds this queue.
-    pub fn poster(&self) -> RefCellItemPoster<T> {
-        RefCellItemPoster {
-            shared: Rc::downgrade(&self.shared),
-        }
-    }
-
-    /// Takes the next queued item, if any, without waiting.
-    pub fn try_recv(&mut self) -> Option<T> {
-        self.shared.borrow_mut().try_recv()
-    }
-
-    /// Polls for the next queued item; the queue never reports an end while
-    /// it is alive.
-    pub fn poll_recv(&mut self, cx: &mut Context<'_>) -> Poll<T> {
-        self.shared.borrow_mut().poll_recv(cx)
-    }
-
-    /// Waits for the next queued item. Cancelling the wait loses no item.
-    pub fn recv(&mut self) -> impl Future<Output = T> {
-        poll_fn(move |cx| self.poll_recv(cx))
-    }
-}
-
-impl<T> Drop for RefCellItemQueue<T> {
-    fn drop(&mut self) {
-        let closed = self.shared.borrow_mut().close();
-        // the items and the waker go outside the cell: dropping them may
-        // run code that posts again
-        drop(closed);
-    }
-}
-
-impl<T> fmt::Debug for RefCellItemQueue<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RefCellItemQueue")
-            .field("queued", &self.shared.borrow().len())
-            .finish_non_exhaustive()
-    }
-}
-
-/// The poster of a [`RefCellItemQueue`]; it does not keep the queue open.
-pub struct RefCellItemPoster<T> {
-    shared: Weak<RefCell<ItemQueueState<T>>>,
-}
-
-impl<T> RefCellItemPoster<T> {
-    /// Posts one item, or drops it if the queue is closed or full.
-    pub fn post(&self, item: T) {
-        let Some(shared) = self.shared.upgrade() else {
-            return;
-        };
-        let posted = shared.borrow_mut().try_post(item);
-        // A closed or full queue hands the item back, dropped here, outside
-        // the cell.
-        if let Ok(Some(waker)) = posted {
-            waker.wake();
-        }
-    }
-
-    /// Whether the queue is known to be closed; `true` is final.
-    pub fn is_closed(&self) -> bool {
-        self.shared
-            .upgrade()
-            .is_none_or(|shared| shared.borrow().is_closed())
-    }
-}
-
-impl<T> Clone for RefCellItemPoster<T> {
-    fn clone(&self) -> Self {
-        Self {
-            shared: Weak::clone(&self.shared),
-        }
-    }
-}
-
-impl<T> fmt::Debug for RefCellItemPoster<T> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RefCellItemPoster")
-            .field("closed", &self.is_closed())
-            .finish()
-    }
-}
-
+// The queue of whole items, which the tests of routing use for the work of a
+// reflow provider, is test-only.
 #[cfg(test)]
-mod tests;
+mod item;
+#[cfg(test)]
+pub(crate) use item::{RefCellItemPoster, RefCellItemQueue};

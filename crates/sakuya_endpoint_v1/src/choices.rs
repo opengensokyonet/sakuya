@@ -20,7 +20,9 @@ use sakuya_datagram_routing_v1::{
     claim::{
         candidate::DatagramClaimCandidate,
         deliverer::DatagramDeliverer,
-        queue::{DatagramDelivery, DatagramDeliveryPoster, DatagramDeliveryQueue},
+        queue::{
+            DatagramDelivery, DatagramDeliveryPoster, DatagramDeliveryQueue, PostRefusedError,
+        },
     },
     route::{
         acceptance::{ReflowHandoff, UnclaimedWork},
@@ -28,11 +30,12 @@ use sakuya_datagram_routing_v1::{
         recognizer::{ConnectionIdGenerator, ConnectionIdRecognizer},
     },
 };
-use sakuya_link::{CopiedPayload, LinkBinding, ReceivedDatagram};
+use sakuya_link::{CopiedPayload, LinkBinding, ReceivedDatagram, byte_quota::ByteCharge};
 use sakuya_packet_protection_v1::backend::CryptoBackend;
 
 use crate::{
     binding::shared::BindingShared,
+    domain::ReceiveAccounts,
     link::{EndpointLink, sum::LinkSum},
     reflow::UnclaimedWorkPoster,
     synchronization::EndpointSynchronization,
@@ -245,12 +248,12 @@ pub type PeerOf<E> = <<E as EndpointChoices>::Links as LinkSum>::Peer;
 pub type DatagramOf<E> = ReceivedDatagram<CopiedPayload, LinkOf<E>>;
 /// A datagram that every candidate left unclaimed, which routing hands to
 /// the reflow driver.
-pub(crate) type WorkOf<E> = UnclaimedWork<CopiedPayload, LinkOf<E>>;
+pub(crate) type WorkOf<E> = UnclaimedWork<CopiedPayload, LinkOf<E>, ByteCharge>;
 /// Where routing hands unclaimed datagrams over.
 pub(crate) type ReflowPosterOf<E> = UnclaimedWorkPoster<E>;
 /// What takes over a datagram every candidate left, in the routing domain of
 /// an endpoint of the choices `E`.
-pub type HandoffOf<E> = ReflowHandoff<ReflowPosterOf<E>, LocalOf<E>>;
+pub type HandoffOf<E> = ReflowHandoff<ReflowPosterOf<E>, LocalOf<E>, ByteCharge>;
 /// The candidate routing gives a deliverer of an endpoint of the choices
 /// `E`, with each datagram.
 pub(crate) type CandidateOf<E> = DatagramClaimCandidate<DatagramOf<E>, LocalOf<E>, HandoffOf<E>>;
@@ -309,15 +312,17 @@ pub(crate) type ZeroLengthOccupancyOf<E> =
 ///
 /// It holds only a weak poster: once the connection's receiver is gone, or
 /// while its receive area is full, nothing is copied and the candidate is
-/// dropped where it is posted.
+/// dropped where it is posted; a datagram its receive area could not hold is
+/// counted in the endpoint's accounts.
 #[doc(hidden)]
 pub struct EndpointDeliverer<E: EndpointChoices> {
     poster: ReceivePosterOf<E>,
+    accounts: Arc<ReceiveAccounts>,
 }
 
 impl<E: EndpointChoices> EndpointDeliverer<E> {
-    pub(crate) fn new(poster: ReceivePosterOf<E>) -> Self {
-        Self { poster }
+    pub(crate) fn new(poster: ReceivePosterOf<E>, accounts: Arc<ReceiveAccounts>) -> Self {
+        Self { poster, accounts }
     }
 }
 
@@ -325,7 +330,11 @@ impl<E: EndpointChoices> DatagramDeliverer<DatagramOf<E>, LinkOf<E>> for Endpoin
     type Handoff = HandoffOf<E>;
 
     fn deliver(&self, datagram: &ReceivedDatagram<&[u8], LinkOf<E>>, candidate: CandidateOf<E>) {
-        self.poster.post(datagram, candidate);
+        // A closed queue has no receiver left to count for, and a refusal
+        // of the incoming quota is counted where the quota is.
+        if self.poster.post(datagram, candidate) == Err(PostRefusedError::AreaFull) {
+            self.accounts.count_receive_area_full();
+        }
     }
 }
 

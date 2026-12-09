@@ -2,7 +2,7 @@
 //! its reflow driver and its incoming and outgoing connections share.
 
 use alloc::{sync::Arc, vec::Vec};
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use core::{
     fmt,
     task::{Context, Poll, Waker},
@@ -25,7 +25,7 @@ use sakuya_datagram_routing_v1::{
         router::DatagramRouter,
     },
 };
-use sakuya_link::{BindingId, CopiedPayload, LinkId, ReceivedDatagram};
+use sakuya_link::{BindingId, CopiedPayload, LinkId, ReceivedDatagram, byte_quota::ByteQuota};
 use sakuya_wire::version::Version;
 use sakuya_wire_v1::connection_id::StatelessResetToken;
 use sakuya_wire_v1::header::VERSION;
@@ -259,7 +259,10 @@ impl<E: EndpointChoices> Domain<E> {
     ) -> RegistrationOf<E> {
         self.router.index().register(
             RouteMatcher::new(association, PacketForms::ALL, VERSION),
-            Arc::new(EndpointDeliverer::new(poster)),
+            Arc::new(EndpointDeliverer::new(
+                poster,
+                Arc::clone(self.births.accounts()),
+            )),
         )
     }
 }
@@ -291,6 +294,47 @@ impl<E: EndpointChoices> StopSignal for Arc<Domain<E>> {
     }
 }
 
+/// What the receivers of an endpoint's route entries account for what
+/// arrives for them.
+pub(crate) struct ReceiveAccounts {
+    /// The quota of the datagrams that incoming connections not accepted yet
+    /// hold, in all: the first ones the endpoint took, and those queued in
+    /// their receivers.
+    incoming: Arc<ByteQuota>,
+    /// The quota of the copies routing makes of the datagrams that may start
+    /// a connection, from when it delivers them until a connection claims
+    /// them or the reflow driver has dealt with them.
+    unclaimed: Arc<ByteQuota>,
+    /// How many datagrams a receive area could not hold.
+    receive_area_full: AtomicU64,
+}
+
+impl ReceiveAccounts {
+    pub(crate) fn new(incoming_byte_capacity: usize, unclaimed_byte_capacity: usize) -> Self {
+        Self {
+            incoming: ByteQuota::new(incoming_byte_capacity),
+            unclaimed: ByteQuota::new(unclaimed_byte_capacity),
+            receive_area_full: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn incoming(&self) -> &Arc<ByteQuota> {
+        &self.incoming
+    }
+
+    pub(crate) fn unclaimed(&self) -> &Arc<ByteQuota> {
+        &self.unclaimed
+    }
+
+    pub(crate) fn count_receive_area_full(&self) {
+        self.receive_area_full.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn receive_area_full(&self) -> u64 {
+        self.receive_area_full.load(Ordering::Relaxed)
+    }
+}
+
 /// The receivers routing publishes for new connections, as the reflow
 /// driver resumes unclaimed work.
 #[doc(hidden)]
@@ -299,6 +343,8 @@ pub struct Births<E: EndpointChoices> {
     offering: AtomicBool,
     /// The byte capacity of a new receiver's receive area.
     receive_queue_byte_capacity: usize,
+    /// What every receiver of the domain accounts what arrives for it in.
+    accounts: Arc<ReceiveAccounts>,
     /// The receiver routing published in the round being resumed, with its
     /// first datagram, in the wrapper the host chose.
     born: SharedStateOf<E, Option<Born<E>>>,
@@ -313,12 +359,24 @@ pub(crate) struct Born<E: EndpointChoices> {
 }
 
 impl<E: EndpointChoices> Births<E> {
-    pub(crate) fn new(receive_queue_byte_capacity: usize) -> Self {
+    pub(crate) fn new(
+        receive_queue_byte_capacity: usize,
+        incoming_byte_capacity: usize,
+        unclaimed_byte_capacity: usize,
+    ) -> Self {
         Self {
             offering: AtomicBool::new(false),
             receive_queue_byte_capacity,
+            accounts: Arc::new(ReceiveAccounts::new(
+                incoming_byte_capacity,
+                unclaimed_byte_capacity,
+            )),
             born: SynchronizationOf::<E>::share(None),
         }
+    }
+
+    pub(crate) fn accounts(&self) -> &Arc<ReceiveAccounts> {
+        &self.accounts
     }
 
     /// Whether the domain offers to create connections now.
@@ -385,8 +443,16 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
         &self,
         _: &RecognizedInitial<LocalOf<E>>,
     ) -> Option<PreparedReceiver<EndpointDeliverer<E>, PreparedBirth<E>>> {
-        let queue = ReceiveQueueOf::<E>::new(self.births.receive_queue_byte_capacity).ok()?;
-        let deliverer = Arc::new(EndpointDeliverer::new(queue.poster()));
+        let mut queue = ReceiveQueueOf::<E>::new(self.births.receive_queue_byte_capacity).ok()?;
+        // What queues in the receiver of an incoming connection counts in
+        // the quota of those, until the connection is accepted.
+        queue
+            .lock()
+            .charge_to(Arc::clone(self.births.accounts.incoming()));
+        let deliverer = Arc::new(EndpointDeliverer::new(
+            queue.poster(),
+            Arc::clone(&self.births.accounts),
+        ));
         Some(PreparedReceiver::new(
             deliverer,
             PreparedBirth {

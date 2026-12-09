@@ -1,11 +1,11 @@
 //! The endpoint: one routing domain, its bindings, and its two roles.
 
 use alloc::sync::Arc;
-use core::{fmt, num::NonZeroUsize};
+use core::fmt;
 
 use nitori_hetero::sum::Alternative;
 use sakuya_datagram_routing_v1::{
-    claim::queue::{ItemQueueState, MAX_QUEUE_BYTE_CAPACITY},
+    claim::queue::MAX_QUEUE_BYTE_CAPACITY,
     route::{
         acceptance::InitialAcceptance, index::RouteIndex, reset::StatelessResetTokens,
         router::DatagramRouter,
@@ -79,12 +79,15 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         check_offered_versions(&settings.offered_versions).context(OfferedVersionsSnafu)?;
         let (versions, version_negotiation) =
             NegotiatingVersionService::new(settings.version_negotiation_queue_capacity);
-        let unclaimed = UnclaimedWorkQueue::new(queue_capacity(settings.unclaimed_queue_capacity));
-        // invariant: the capacity is at most the largest a queue can have.
-        let unclaimed = unclaimed.expect("the capacity is within the bound");
-        let births = Arc::new(Births::new(receive_area_capacity(
-            settings.receive_queue_byte_capacity,
-        )));
+        let births = Arc::new(Births::new(
+            receive_area_capacity(settings.receive_queue_byte_capacity),
+            settings.incoming_byte_capacity,
+            settings.unclaimed_byte_capacity,
+        ));
+        let unclaimed = UnclaimedWorkQueue::new(
+            settings.unclaimed_queue_capacity,
+            Arc::clone(births.accounts().unclaimed()),
+        );
         let zero_length = ZeroLengthLocalsOf::<E>::new();
         let reset_tokens = ResetTokensOf::<E>::new();
         let router = DatagramRouter::new(
@@ -145,7 +148,10 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
 
     /// How many inputs the endpoint dropped, by the bound that was reached.
     pub fn dropped_input_counts(&self) -> DroppedInputCounts {
-        S::dropped_input_counts(&self.server)
+        DroppedInputCounts {
+            connection_receive_area_full: self.domain.births.accounts().receive_area_full(),
+            ..S::dropped_input_counts(&self.server)
+        }
     }
 
     /// How many registrations the endpoint's routing holds now: the
@@ -279,13 +285,6 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> fmt::Debug for Endp
             .field("domain", &self.domain)
             .finish_non_exhaustive()
     }
-}
-
-/// The capacity of a queue the endpoint makes, within what a queue can have.
-fn queue_capacity(capacity: NonZeroUsize) -> NonZeroUsize {
-    let bounded = capacity.get().min(ItemQueueState::<()>::MAX_CAPACITY);
-    // invariant: both bounds are above zero.
-    NonZeroUsize::new(bounded).expect("a capacity above zero")
 }
 
 /// The byte capacity of a receive area the endpoint makes, within what a

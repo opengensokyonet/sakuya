@@ -46,7 +46,7 @@ impl DatagramDeliverer<Datagram, TestLink> for ConnectionDeliverer {
     type Handoff = Handoff;
 
     fn deliver(&self, datagram: &ReceivedDatagram<&[u8], TestLink>, candidate: Candidate) {
-        self.poster.post(datagram, candidate);
+        let _ = self.poster.post(datagram, candidate);
     }
 }
 

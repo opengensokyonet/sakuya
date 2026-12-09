@@ -203,7 +203,7 @@ impl DatagramDeliverer<Datagram, TestLink> for Posting {
     type Handoff = ReleaseUnclaimed;
 
     fn deliver(&self, datagram: &ReceivedDatagram<&[u8], TestLink>, candidate: Candidate) {
-        self.0.post(datagram, candidate);
+        let _ = self.0.post(datagram, candidate);
     }
 }
 

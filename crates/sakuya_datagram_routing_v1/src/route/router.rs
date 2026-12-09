@@ -86,6 +86,9 @@ pub(super) mod sealed {
         /// What takes over an acceptable Initial that every candidate left.
         type Handoff: UnclaimedHandoff<ReceivedDatagram<Payload, Link>>;
 
+        /// What the reflow copy of a datagram carries until it is released.
+        type Ticket;
+
         /// The finish policy of a first-round supported Initial.
         fn first_round(
             &self,
@@ -95,15 +98,15 @@ pub(super) mod sealed {
         ) -> DatagramFinishPolicy<Self::Handoff>;
 
         /// Runs one reflow round.
-        fn resume(&self, index: &Index, work: UnclaimedWork<Payload, Link>);
+        fn resume(&self, index: &Index, work: UnclaimedWork<Payload, Link, Self::Ticket>);
 
         /// Offers the work to the existing entries that had no chance at it
         /// yet, or gives it back.
         fn offer_to_existing_entries(
             &self,
             index: &Index,
-            work: UnclaimedWork<Payload, Link>,
-        ) -> Option<UnclaimedWork<Payload, Link>>;
+            work: UnclaimedWork<Payload, Link, Self::Ticket>,
+        ) -> Option<UnclaimedWork<Payload, Link, Self::Ticket>>;
     }
 }
 
@@ -139,6 +142,7 @@ impl<Payload, Link: sakuya_link::Link, Index: RouteIndex<Link::Local>>
     sealed::AcceptanceMode<Payload, Link, Index> for ()
 {
     type Handoff = ReleaseUnclaimed;
+    type Ticket = ();
 
     fn first_round(
         &self,
@@ -149,15 +153,15 @@ impl<Payload, Link: sakuya_link::Link, Index: RouteIndex<Link::Local>>
         DatagramFinishPolicy::LastTakes
     }
 
-    fn resume(&self, _index: &Index, work: UnclaimedWork<Payload, Link>) {
+    fn resume(&self, _index: &Index, work: UnclaimedWork<Payload, Link, ()>) {
         drop(work);
     }
 
     fn offer_to_existing_entries(
         &self,
         _index: &Index,
-        work: UnclaimedWork<Payload, Link>,
-    ) -> Option<UnclaimedWork<Payload, Link>> {
+        work: UnclaimedWork<Payload, Link, ()>,
+    ) -> Option<UnclaimedWork<Payload, Link, ()>> {
         Some(work)
     }
 }
@@ -177,19 +181,20 @@ where
     Index::Target: ErasedDatagramDeliverer<
             ReceivedDatagram<Payload, Link>,
             Link,
-            ReflowHandoff<Provider, Link::Local>,
+            ReflowHandoff<Provider, Link::Local, Provider::Ticket>,
         >,
     Factory: InitialReceiverFactory<Payload, Link, Index>,
     Provider: ReflowProvider<Payload, Link>,
 {
-    type Handoff = ReflowHandoff<Provider, Link::Local>;
+    type Handoff = ReflowHandoff<Provider, Link::Local, Provider::Ticket>;
+    type Ticket = Provider::Ticket;
 
     fn first_round(
         &self,
         initial: &RecognizedInitial<Link::Local>,
         datagram: &ReceivedDatagram<&[u8], Link>,
         frozen: &FrozenEntries<Index::Target, Link::Local>,
-    ) -> DatagramFinishPolicy<ReflowHandoff<Provider, Link::Local>> {
+    ) -> DatagramFinishPolicy<ReflowHandoff<Provider, Link::Local, Provider::Ticket>> {
         let local = frozen
             .iter()
             .any(|(_, association, _)| matches!(association, MatchAssociation::LocalCid(_)));
@@ -204,17 +209,21 @@ where
             self.provider(),
             offered,
             initial.clone(),
+            None,
         ))
     }
 
-    fn resume(&self, index: &Index, work: UnclaimedWork<Payload, Link>) {
-        let (datagram, mut offered, initial) = work.into_parts();
+    fn resume(&self, index: &Index, work: UnclaimedWork<Payload, Link, Provider::Ticket>) {
+        let (datagram, mut offered, initial, ticket) = work.into_parts();
         // Prepared outside the index; the recheck only moves it in.
         let prepared = self.factory().prepare(&initial);
         match recheck_initial(index, &initial, &mut offered, prepared) {
             Recheck::Offer { fresh, unused } => {
                 drop(unused);
-                let handoff = ReflowHandoff::new(self.provider(), offered, initial);
+                // The copy this round makes takes the place of the one in
+                // hand, which is dropped when this returns, and keeps its
+                // ticket.
+                let handoff = ReflowHandoff::new(self.provider(), offered, initial, ticket);
                 dispatch(
                     &lent(&datagram),
                     DatagramFinishPolicy::OnUnclaimed(handoff),
@@ -225,6 +234,9 @@ where
                 registration,
                 receiver,
             } => {
+                // The ticket goes with the work: what receives the
+                // datagram accounts for it itself.
+                drop(ticket);
                 receiver.receive_first(registration, datagram, initial);
             }
             Recheck::Release => drop(datagram),
@@ -234,14 +246,16 @@ where
     fn offer_to_existing_entries(
         &self,
         index: &Index,
-        work: UnclaimedWork<Payload, Link>,
-    ) -> Option<UnclaimedWork<Payload, Link>> {
-        let (datagram, mut offered, initial) = work.into_parts();
+        work: UnclaimedWork<Payload, Link, Provider::Ticket>,
+    ) -> Option<UnclaimedWork<Payload, Link, Provider::Ticket>> {
+        let (datagram, mut offered, initial, ticket) = work.into_parts();
         let fresh = fresh_initial_entries(index, &initial, &mut offered);
         if fresh.is_empty() {
-            return Some(UnclaimedWork::from_parts(datagram, offered, initial));
+            return Some(UnclaimedWork::from_parts(
+                datagram, offered, initial, ticket,
+            ));
         }
-        let handoff = ReflowHandoff::new(self.provider(), offered, initial);
+        let handoff = ReflowHandoff::new(self.provider(), offered, initial, ticket);
         dispatch(
             &lent(&datagram),
             DatagramFinishPolicy::OnUnclaimed(handoff),
@@ -483,7 +497,7 @@ where
     /// described in the [`acceptance`](super#accepting-new-initials) section,
     /// and delivers outside the index. A router without acceptance releases
     /// the work.
-    pub fn resume(&self, work: UnclaimedWork<Payload, Link>) {
+    pub fn resume(&self, work: UnclaimedWork<Payload, Link, Acceptance::Ticket>) {
         self.acceptance.resume(&self.index, work);
     }
 
@@ -504,8 +518,8 @@ where
     #[must_use = "dropping the work given back releases the datagram"]
     pub fn offer_to_existing_entries(
         &self,
-        work: UnclaimedWork<Payload, Link>,
-    ) -> Option<UnclaimedWork<Payload, Link>> {
+        work: UnclaimedWork<Payload, Link, Acceptance::Ticket>,
+    ) -> Option<UnclaimedWork<Payload, Link, Acceptance::Ticket>> {
         self.acceptance.offer_to_existing_entries(&self.index, work)
     }
 
@@ -558,7 +572,13 @@ fn dispatch<Payload, Link, Handoff, Target>(
                 DatagramRouteMatchInfo::new(association, interpretation),
             )
         });
-    prepare_claim(finish, || owned(datagram), entries).dispatch(datagram);
+    prepare_claim(
+        finish,
+        datagram.payload().len(),
+        || owned(datagram),
+        entries,
+    )
+    .dispatch(datagram);
 }
 
 /// A copy of `datagram` that owns its bytes, in an allocation of their

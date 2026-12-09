@@ -52,8 +52,11 @@ use sakuya_connection::{
         new_token::ServerOnlyStart,
     },
 };
-use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_link::{EcnMarking, Link, OutgoingDatagram};
+use sakuya_link::{
+    MIN_DATAGRAM_SIZE,
+    byte_quota::{ByteCharge, ByteQuota},
+};
 use sakuya_recovery_v1::loss::GranularityBelowClockError;
 use sakuya_stream_v1::connection::TransportImmediateClose;
 use sakuya_wire::header::codec::read_long_header;
@@ -160,11 +163,21 @@ pub struct TerminableIncoming<E: EndpointChoices, S: AcceptingServerRole<E>> {
 /// receiver, or what reading them left.
 enum IncomingFlight<E: EndpointChoices, S: AcceptingServerRole<E>> {
     /// The datagrams taken, the first first: they come first in the first
-    /// flight, before what the receiver delivers.
-    Taken(Vec<DatagramOf<E>>),
+    /// flight, before what the receiver delivers. Each counts in the
+    /// endpoint's quota of the datagrams that incoming connections hold,
+    /// until the connection takes them up or the first flight is read.
+    Taken(Vec<TakenDatagram<E>>),
     /// What reading the first flight left, the first ClientHello in it;
     /// boxed, as it is much larger than the datagrams.
     Read(Box<FirstFlightReadState<S::Choices>>),
+}
+
+/// A datagram of the first flight, and what it counts for in the quota of
+/// the datagrams that incoming connections hold.
+struct TakenDatagram<E: EndpointChoices> {
+    datagram: DatagramOf<E>,
+    /// Released when the datagram goes on to the connection.
+    _charge: ByteCharge,
 }
 
 /// How many datagrams an incoming connection born from 0-RTT takes at most
@@ -176,10 +189,14 @@ enum IncomingFlight<E: EndpointChoices, S: AcceptingServerRole<E>> {
 const MAX_DATAGRAMS_BEFORE_INITIAL: usize = 16;
 
 impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingFlight<E, S> {
-    /// Takes `datagram` into the first flight, after those taken before.
-    fn take(&mut self, datagram: DatagramOf<E>) {
+    /// Takes `datagram`, counted by `charge`, into the first flight, after
+    /// those taken before.
+    fn take(&mut self, datagram: DatagramOf<E>, charge: ByteCharge) {
         match self {
-            Self::Taken(datagrams) => datagrams.push(datagram),
+            Self::Taken(datagrams) => datagrams.push(TakenDatagram {
+                datagram,
+                _charge: charge,
+            }),
             // invariant: the first flight is read only once a datagram with
             // an Initial was taken, and only those before it are taken here
             Self::Read(_) => unreachable!("nothing is taken once the first flight was read"),
@@ -189,13 +206,13 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingFlight<E, S> {
     /// Takes `datagram`, a datagram of 0-RTT before the Initial, into the
     /// first flight unless [`MAX_DATAGRAMS_BEFORE_INITIAL`] were taken;
     /// drops it otherwise.
-    fn take_before_initial(&mut self, datagram: DatagramOf<E>) {
+    fn take_before_initial(&mut self, datagram: DatagramOf<E>, charge: ByteCharge) {
         if let Self::Taken(datagrams) = self
             && datagrams.len() >= MAX_DATAGRAMS_BEFORE_INITIAL
         {
             return;
         }
-        self.take(datagram);
+        self.take(datagram, charge);
     }
 }
 
@@ -208,6 +225,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         late: &Arc<LateInitials<E>>,
         born: Born<E>,
         admitted: AdmittedDatagram,
+        charge: ByteCharge,
     ) -> Self {
         let link = born.datagram.link().id();
         let facts = IncomingFacts {
@@ -224,7 +242,10 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             client_dcid: *born.initial.dcid(),
             client_scid: *born.initial.scid(),
             link: born.datagram.link().clone(),
-            flight: IncomingFlight::Taken(vec![born.datagram]),
+            flight: IncomingFlight::Taken(vec![TakenDatagram {
+                datagram: born.datagram,
+                _charge: charge,
+            }]),
             connection_ids: None,
             has_initial: !admitted.born_from_zero_rtt,
             facts,
@@ -338,6 +359,10 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             Ok(first_local) => first_local,
             Err(source) => return Err(AcceptIncomingError::EndpointClosed { half: self, source }),
         };
+        // From here the receiver is the connection's: what it takes in no
+        // longer counts in the quota of the incoming connections, and what
+        // it holds already stops counting in it.
+        self.receiver.lock().stop_charging();
         let Self {
             domain,
             config,
@@ -378,7 +403,11 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             crypto_receive: config.checked_crypto_receive(),
             loss_thresholds,
             first_flight: match flight {
-                IncomingFlight::Taken(datagrams) => FirstFlight::Datagrams(datagrams),
+                // the datagrams go to the connection, and stop counting in
+                // the quota of the incoming connections
+                IncomingFlight::Taken(taken) => {
+                    FirstFlight::Datagrams(taken.into_iter().map(|taken| taken.datagram).collect())
+                }
                 IncomingFlight::Read(state) => FirstFlight::Read(*state),
             },
             initial_receiver: InitialPathReceiver::new(receiver),
@@ -463,9 +492,14 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
                     source: ReflowDriverGoneError,
                 });
             };
+            let quota = self.domain.births.accounts().incoming();
             if first_packet(datagram.payload().as_ref()).is_some_and(|(_, initial)| !initial) {
                 // More of the client's 0-RTT, before its Initial.
-                self.flight.take_before_initial(datagram);
+                if let Some(charge) = quota.charge(datagram.payload().len()) {
+                    self.flight.take_before_initial(datagram, charge);
+                } else {
+                    quota.count_refused();
+                }
                 continue;
             }
             if datagram.payload().as_ref().len() < MIN_DATAGRAM_SIZE {
@@ -473,9 +507,16 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             }
             match self.late.check(datagram).await {
                 Answer::Admitted(token, datagram) => {
-                    self.facts.token = token;
-                    self.flight.take(datagram);
-                    self.has_initial = true;
+                    // The Initial counts in the quota of the incoming
+                    // connections from here on; if it has no room, it is
+                    // dropped and the client sends it again.
+                    if let Some(charge) = quota.charge(datagram.payload().len()) {
+                        self.facts.token = token;
+                        self.flight.take(datagram, charge);
+                        self.has_initial = true;
+                    } else {
+                        quota.count_refused();
+                    }
                 }
                 Answer::Dropped => {}
                 Answer::Gone => {
@@ -546,7 +587,10 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         }
         let flight = core::mem::replace(&mut self.flight, IncomingFlight::Taken(Vec::new()));
         let (mut state, taken) = match flight {
-            IncomingFlight::Taken(datagrams) => {
+            IncomingFlight::Taken(taken) => {
+                // the datagrams go to the reading, and stop counting in the
+                // quota of the incoming connections
+                let datagrams: Vec<_> = taken.into_iter().map(|taken| taken.datagram).collect();
                 let v1 =
                     Lookup::<V1ConnectionConfig<S::Choices, ConnectionPartsOf<S::Parts>>, Ic>::get(
                         &self.config.parts,
@@ -625,7 +669,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         }
         let Self {
             domain,
-            receiver,
+            mut receiver,
             link,
             facts,
             client_dcid,
@@ -641,6 +685,8 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             unreachable!("the first ClientHello was read with a layout kept")
         };
         let client = link.id().clone();
+        // The receiver goes to the application, whose memory it is.
+        receiver.lock().stop_charging();
         let zero_rtt = held
             .into_iter()
             .map(|held| match held {
@@ -800,8 +846,8 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
                 let link = self.link.id();
                 datagrams
                     .iter()
-                    .filter(|datagram| datagram.link().id() == link)
-                    .map(|datagram| datagram.payload().as_ref().len())
+                    .filter(|taken| taken.datagram.link().id() == link)
+                    .map(|taken| taken.datagram.payload().as_ref().len())
                     .sum()
             }
             IncomingFlight::Read(state) => state.received_bytes(),
@@ -1116,7 +1162,8 @@ struct DropCounts {
 
 impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingShared<E, S> {
     pub(crate) fn new(config: S::Config, domain: &Arc<Domain<E>>) -> Self {
-        let config_late_capacity = config.quotas.late_initial_queue_capacity;
+        let late_capacity = config.quotas.late_initial_queue_capacity;
+        let late_byte_capacity = config.quotas.late_initial_queue_byte_capacity;
         Self {
             capacity: config.quotas.incoming_queue_capacity,
             config,
@@ -1130,12 +1177,18 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingShared<E, S> {
                 ended: false,
             }),
             counts: DropCounts::default(),
-            late: Arc::new(LateInitials::new(config_late_capacity)),
+            late: Arc::new(LateInitials::new(late_capacity, late_byte_capacity)),
         }
     }
 
     pub(crate) fn late(&self) -> &Arc<LateInitials<E>> {
         &self.late
+    }
+
+    /// The quota of the datagrams that incoming connections not accepted
+    /// yet hold.
+    pub(crate) fn incoming_quota(&self) -> &Arc<ByteQuota> {
+        self.domain.births.accounts().incoming()
     }
 
     pub(crate) fn config(&self) -> &S::Config {
@@ -1283,11 +1336,17 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingShared<E, S> {
         let read = |count: &AtomicU64| count.load(Ordering::Relaxed);
         DroppedInputCounts {
             incoming_queue_full: read(&self.counts.incoming_queue_full),
+            incoming_queue_bytes_full: self.incoming_quota().refused(),
             zero_rtt_incoming_limit_reached: read(&self.counts.zero_rtt_incoming_limit_reached),
             late_initial_queue_full: self.late.dropped(),
+            late_initial_queue_bytes_full: self.late.dropped_bytes(),
+            unclaimed_bytes_full: self.domain.births.accounts().unclaimed().refused(),
             version_negotiation_queue_full: read(&self.counts.version_negotiation_queue_full),
             version_negotiation_send_set_full: read(&self.counts.version_negotiation_send_set_full),
             retry_send_set_full: read(&self.counts.retry_send_set_full),
+            // the connections' receive areas are the endpoint's to count,
+            // for its client connections as well
+            ..DroppedInputCounts::default()
         }
     }
 
