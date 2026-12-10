@@ -40,6 +40,38 @@ impl ReceivedRanges {
         self.ranges.insert(start, end);
     }
 
+    /// Records `[start, end)` like [`insert`](Self::insert), except that a
+    /// new disjoint range is dropped once `max_ranges` disjoint ranges are
+    /// already tracked. Ranges that overlap or touch an existing range always
+    /// merge and never increase the entry count.
+    pub(super) fn insert_bounded(&mut self, start: VarInt, end: VarInt, max_ranges: usize) {
+        if start >= end {
+            return;
+        }
+        let touches_existing = self
+            .ranges
+            .range(..=start)
+            .next_back()
+            .is_some_and(|(_, &key_end)| key_end >= start)
+            || self.ranges.range(start..=end).next().is_some();
+        if touches_existing || self.ranges.len() < max_ranges {
+            self.insert(start, end);
+        }
+    }
+
+    /// Keeps at most the lowest `max_ranges` disjoint ranges, dropping any
+    /// excess tail ranges.
+    pub(super) fn trim_to(&mut self, max_ranges: usize) {
+        while self.ranges.len() > max_ranges {
+            self.ranges.pop_last();
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn len(&self) -> usize {
+        self.ranges.len()
+    }
+
     /// Whether every offset of `range` has been recorded. An empty range is
     /// covered.
     pub(super) fn covers(&self, range: Range<VarInt>) -> bool {
@@ -114,5 +146,32 @@ mod tests {
         ranges.insert(v(7), v(7));
         assert!(entries(&ranges).is_empty());
         assert!(!ranges.covers(v(0)..v(1)));
+    }
+
+    #[test]
+    fn bounded_insert_drops_new_disjoint_ranges_but_still_merges_touching() {
+        let mut ranges = ReceivedRanges::default();
+        ranges.insert_bounded(v(10), v(20), 2);
+        ranges.insert_bounded(v(30), v(40), 2);
+        assert_eq!(ranges.len(), 2);
+
+        // Disjoint range beyond the cap is ignored.
+        ranges.insert_bounded(v(50), v(60), 2);
+        assert_eq!(entries(&ranges), [(10, 20), (30, 40)]);
+
+        // Touching/bridging range merges and shrinks the count.
+        ranges.insert_bounded(v(20), v(30), 2);
+        assert_eq!(entries(&ranges), [(10, 40)]);
+        assert_eq!(ranges.len(), 1);
+    }
+
+    #[test]
+    fn trim_to_keeps_lowest_ranges() {
+        let mut ranges = ReceivedRanges::default();
+        for i in 0..5u64 {
+            ranges.insert(v(i * 10), v(i * 10 + 5));
+        }
+        ranges.trim_to(2);
+        assert_eq!(entries(&ranges), [(0, 5), (10, 15)]);
     }
 }

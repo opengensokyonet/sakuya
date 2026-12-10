@@ -25,13 +25,18 @@ mod dialect {
         ResetCodeChanged(ResetCodeChangeError),
     }
 
-    pub fn facts(code: u32, final_size: u64, owed: u64) -> Facts {
-        RemoteResetAt::new(
-            super::model::code(code),
-            super::model::v(final_size),
-            super::model::v(owed),
-        )
-        .unwrap()
+    pub fn facts(code: u32, final_size: u64, owed: u64, plain: bool) -> Facts {
+        if plain {
+            assert_eq!(owed, 0, "a plain reset owes nothing");
+            RemoteResetAt::plain(super::model::code(code), super::model::v(final_size))
+        } else {
+            RemoteResetAt::new(
+                super::model::code(code),
+                super::model::v(final_size),
+                super::model::v(owed),
+            )
+            .unwrap()
+        }
     }
 
     pub fn check_code(known: u32, stated: u32) -> Result<(), Extra> {

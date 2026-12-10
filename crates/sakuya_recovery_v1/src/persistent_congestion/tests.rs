@@ -64,9 +64,66 @@ fn a_gap_splits_the_segment() {
 }
 
 #[test]
-fn a_packet_that_is_not_ack_eliciting_splits_the_segment() {
+fn a_packet_that_is_not_ack_eliciting_does_not_split_the_segment() {
     let mut lost = batch();
     lost[3].ack_eliciting = false;
+    assert!(establishes_persistent_congestion(
+        lost,
+        ms(345),
+        Some(ms(100))
+    ));
+}
+
+#[test]
+fn interleaved_non_ack_eliciting_packets_establish_persistent_congestion() {
+    let lost = (0..17).map(|index| LostPacket {
+        seq: 20 + index,
+        sent_at: ms(1000 + 50 * index),
+        ack_eliciting: index % 2 == 0,
+    });
+    assert!(establishes_persistent_congestion(
+        lost,
+        ms(345),
+        Some(ms(100))
+    ));
+}
+
+#[test]
+fn non_ack_eliciting_packets_cannot_be_segment_endpoints() {
+    let mut lost = batch();
+    lost[0].ack_eliciting = false;
+    lost[1].ack_eliciting = false;
+    // Earliest ack-eliciting packet is at 1100 ms; latest is at 1350 ms (250 ms <= 345 ms).
+    assert!(!establishes_persistent_congestion(
+        lost,
+        ms(345),
+        Some(ms(100))
+    ));
+
+    let trailing_only = [
+        LostPacket {
+            seq: 20,
+            sent_at: ms(1000),
+            ack_eliciting: true,
+        },
+        LostPacket {
+            seq: 21,
+            sent_at: ms(1500),
+            ack_eliciting: false,
+        },
+    ];
+    assert!(!establishes_persistent_congestion(
+        trailing_only,
+        ms(345),
+        Some(ms(100))
+    ));
+}
+
+#[test]
+fn a_gap_around_a_non_ack_eliciting_packet_splits_the_segment() {
+    let mut lost = batch();
+    lost[2].ack_eliciting = false;
+    let lost = lost.into_iter().filter(|packet| packet.seq != 23);
     assert!(!establishes_persistent_congestion(
         lost,
         ms(345),

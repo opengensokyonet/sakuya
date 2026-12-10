@@ -298,6 +298,12 @@ where
         self.layer_end.is_some()
     }
 
+    /// The end of the layer, once [`on_layer_ended`](Self::on_layer_ended)
+    /// recorded it.
+    pub fn layer_end(&self) -> Option<&LayerEnd<Lc>> {
+        self.layer_end.as_ref()
+    }
+
     /// The composition of buffer and policies, for inspection.
     pub fn composition(&self) -> &C {
         &self.composition

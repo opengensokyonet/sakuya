@@ -33,9 +33,16 @@ use sakuya_connection::{
     },
     write::{NotLast, OpenPacket, PacketWriting},
 };
-use sakuya_connection_reset_stream_at::{ReliableStreamResets, ResetStreamAtRequest};
-use sakuya_stream_reset_stream_at::{receive::OnResetStreamError, send::PeerResetStreamAtSupport};
-use sakuya_stream_v1::{send_options::urgency::Urgency, stream_end::ResetCodeChangeError};
+use sakuya_connection_reset_stream_at::{ReliableStreamResets, ResetAtError, ResetStreamAtRequest};
+use sakuya_stream_reset_stream_at::{
+    receive::OnResetStreamError,
+    send::{PeerResetStreamAtSupport, ResetAtError as SendResetAtError},
+};
+use sakuya_stream_v1::{
+    connection::{LayerEnd, LayerEndedError},
+    send_options::urgency::Urgency,
+    stream_end::ResetCodeChangeError,
+};
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire::parts::{List, Sum1, Sum2, uninject};
 use sakuya_wire_reset_stream_at::{ResetStreamAt, ResetStreamAtFrame};
@@ -564,5 +571,33 @@ fn a_reset_at_a_reliable_size_ends_once_its_frame_and_prefix_are_acknowledged() 
     assert_eq!(
         lent(&mut set).poll_all_acknowledged(&writer, &mut context()),
         Poll::Ready(Ok(()))
+    );
+}
+
+/// `StreamSet::reset_with` reports `LayerEnded` rather than
+/// `NotSupportedByPeer` once the layer ended normally.
+#[test]
+fn stream_set_reset_with_reports_layer_ended_before_not_supported() {
+    let mut set = reliable_client_set(false);
+    let writer = written_peer_stream(&mut set, 4);
+    lent(&mut set).layer_ended(&mut publisher(), LayerEnd::ZeroRttRejected);
+
+    let err = lent(&mut set)
+        .reset_with(
+            &mut publisher(),
+            &writer,
+            ResetStreamAtRequest {
+                code: ApplicationErrorCode::new(v(7)),
+                reliable_size: v(0),
+            },
+        )
+        .expect_err("layer ended before peer support check");
+    assert_eq!(
+        err,
+        ResetAtError::Stream {
+            source: SendResetAtError::LayerEnded {
+                source: LayerEndedError::new(LayerEnd::ZeroRttRejected),
+            },
+        }
     );
 }

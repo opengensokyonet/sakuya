@@ -126,6 +126,14 @@ pub trait ReceiveFlowControlPolicy {
 /// 84 KiB, which is withheld, and delivering 32 KiB makes one of 96 KiB,
 /// which is advertised.
 ///
+/// The fixed window `W` is taken from [`Self::new`] at construction and does
+/// not change later. Consequently, if `W` is zero (for instance, when the
+/// initial receive window for a stream type is configured as `0` or omitted),
+/// `target` equals `delivered_end` and never exceeds `opened_limit`, so this
+/// default fixed-window policy cannot expand the credit from read progress on
+/// its own; raising the limit in that setup requires raising the limit
+/// separately or using a custom [`ReceiveFlowControlPolicy`].
+///
 /// The intent is worked out afresh from the view at every event, so it never
 /// grows from repeated events and an opened limit that reached the target
 /// withdraws it.
@@ -136,8 +144,13 @@ pub struct SlidingWindowAdvertisement {
 }
 
 impl SlidingWindowAdvertisement {
-    /// Creates the policy with the window `window`, for example the initial
-    /// stream limit this endpoint advertised for streams of this type.
+    /// Creates the policy with the fixed window `window`, for example the
+    /// initial stream limit this endpoint advertised for streams of this type.
+    ///
+    /// Passing `VarInt::ZERO` disables automatic window expansion: because the
+    /// target stays `delivered_end + 0`, read progress alone will never
+    /// advertise a higher `MAX_STREAM_DATA` limit unless the limit is raised
+    /// separately or a custom policy is used.
     pub fn new(window: VarInt) -> Self {
         Self {
             window,

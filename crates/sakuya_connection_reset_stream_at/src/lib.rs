@@ -263,9 +263,10 @@ impl StreamResets for ReliableStreamResets {
         receiver.on_reset_stream_at(frame, connection)
     }
 
-    /// The reset fails with [`ResetAtError::NotSupportedByPeer`] before the
-    /// sending part sees it when the peer did not announce
-    /// `reset_stream_at`.
+    /// Checks whether the layer ended before
+    /// [`ResetAtError::NotSupportedByPeer`]: once the layer ended,
+    /// [`send::ResetAtError::LayerEnded`] is returned even when the peer
+    /// did not announce `reset_stream_at`.
     fn reset_with<C, K, Lc, B, M>(
         sender: &mut StreamSender<C, K, Lc, LocalResetAt, B, M>,
         support: Option<PeerResetStreamAtSupport>,
@@ -278,6 +279,9 @@ impl StreamResets for ReliableStreamResets {
             + SendFlowControlPolicy<LocalResetAt>
             + SendTerminationPolicy<LocalResetAt>,
     {
+        if let Some(end) = sender.layer_end() {
+            return Err(LayerEndedError::new(end.clone()).into());
+        }
         let Some(support) = support else {
             return NotSupportedByPeerSnafu.fail();
         };

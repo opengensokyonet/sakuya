@@ -198,3 +198,49 @@ fn a_violating_frame_records_no_range() {
         assert_eq!(completed(&receiver), 0);
     }
 }
+
+/// Regression test for sakuya-stream-sets/2: once the receive buffer is
+/// destroyed and connection credit is released immediately, disjoint
+/// out-of-order frames cannot grow `ReceivedRanges` unboundedly.
+#[test]
+fn disjoint_ranges_stay_bounded_after_buffer_destruction() {
+    let (mut receiver, mut connection) = receiver_with(keep_all(), 64 * 1024, 4096);
+    receiver.reader_dropped();
+
+    for offset in (1u32..4096).step_by(2) {
+        receiver
+            .on_stream_frame(stream(offset, 1, false).lent(), &mut connection)
+            .unwrap();
+        if let Some(next) = connection.advertisement() {
+            connection.raise_limit(next);
+        } else if connection.used() == connection.limit() {
+            connection.raise_limit(v(connection.released().get() as u32 + 4096));
+        }
+    }
+
+    assert!(
+        receiver.received.len() <= crate::receive::MAX_DESTROYED_DISJOINT_RANGES,
+        "received ranges grew to {}",
+        receiver.received.len()
+    );
+}
+
+/// Disjoint ranges accumulated before buffer destruction are trimmed to the
+/// bound when the buffer is destroyed.
+#[test]
+fn buffer_destruction_trims_preexisting_disjoint_ranges() {
+    let (mut receiver, mut connection) = receiver_with(keep_all(), 64 * 1024, 64 * 1024);
+    for offset in (1u32..400).step_by(2) {
+        receiver
+            .on_stream_frame(stream(offset, 1, false).lent(), &mut connection)
+            .unwrap();
+    }
+    assert!(receiver.received.len() > crate::receive::MAX_DESTROYED_DISJOINT_RANGES);
+
+    receiver.reader_dropped();
+    assert!(
+        receiver.received.len() <= crate::receive::MAX_DESTROYED_DISJOINT_RANGES,
+        "received ranges remained at {}",
+        receiver.received.len()
+    );
+}

@@ -46,10 +46,11 @@ pub struct RemoteResetAt {
     code: ApplicationErrorCode,
     final_size: VarInt,
     reliable_size: VarInt,
+    plain_reset: bool,
 }
 
 impl RemoteResetAt {
-    /// The facts a reset with these fields states.
+    /// The facts of a `RESET_STREAM_AT` reset with these fields.
     ///
     /// # Errors
     ///
@@ -64,7 +65,18 @@ impl RemoteResetAt {
             code,
             final_size,
             reliable_size,
+            plain_reset: false,
         })
+    }
+
+    /// The facts of a plain `RESET_STREAM` reset with these fields.
+    pub const fn plain(code: ApplicationErrorCode, final_size: VarInt) -> Self {
+        Self {
+            code,
+            final_size,
+            reliable_size: VarInt::ZERO,
+            plain_reset: true,
+        }
     }
 
     /// The application protocol error code.
@@ -121,21 +133,32 @@ impl RemoteResetFacts for RemoteResetAt {
         Ok((later.reliable_size < self.reliable_size).then_some((
             Self {
                 reliable_size: later.reliable_size,
+                plain_reset: self.plain_reset || later.plain_reset,
                 ..self
             },
             RemoteResetAtChange::ReliablePrefixLowered,
         )))
+    }
+
+    fn acts_as_fin(&self) -> bool {
+        !self.plain_reset
+    }
+
+    fn without_change(self, later: Self) -> Self {
+        Self {
+            plain_reset: self.plain_reset || later.plain_reset,
+            ..self
+        }
     }
 }
 
 /// A `RESET_STREAM` states a reliable size of zero.
 impl From<ResetStreamFrame> for RemoteResetAt {
     fn from(frame: ResetStreamFrame) -> Self {
-        Self {
-            code: frame.application_error_code().get(),
-            final_size: frame.final_size().get(),
-            reliable_size: VarInt::ZERO,
-        }
+        Self::plain(
+            frame.application_error_code().get(),
+            frame.final_size().get(),
+        )
     }
 }
 
@@ -147,6 +170,7 @@ impl From<ResetStreamAtFrame> for RemoteResetAt {
             code: frame.application_error_code().get(),
             final_size: frame.final_size().get(),
             reliable_size: frame.reliable_size().get(),
+            plain_reset: false,
         }
     }
 }

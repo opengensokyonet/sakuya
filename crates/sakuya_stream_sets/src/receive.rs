@@ -99,6 +99,11 @@ mod received_ranges;
 pub mod stop;
 pub mod termination;
 
+/// Maximum number of disjoint received ranges kept once a stream's receive
+/// buffer has been destroyed, preventing unbounded metadata growth after
+/// connection-level credit is released (RFC 9000 §21.7).
+const MAX_DESTROYED_DISJOINT_RANGES: usize = 32;
+
 /// A local reason, and the event during which it took effect.
 ///
 /// `X` is the change a later reset can make to the reset facts
@@ -174,8 +179,9 @@ impl StopRequest {
 /// ```
 ///
 /// A destroyed buffer keeps its first cause. Destroying releases the data
-/// only: the ranges the frames stated stay recorded in the receiver, so
-/// reception can still complete.
+/// only: received ranges up to a bounded cap stay recorded in the receiver,
+/// so normal reception can still complete without letting out-of-order frames
+/// grow metadata unboundedly after flow-control release.
 #[derive(Clone, Debug)]
 enum BufferPhase<R, X> {
     /// The buffer holds payload for delivery.
@@ -408,7 +414,7 @@ where
         match &self.reading {
             Reading::Committed(Committed::End) => return ReceiveStreamState::DataRead,
             Reading::Committed(Committed::Error(ReadError::Reset { reset, .. })) => {
-                return if reset.owed_end() > VarInt::ZERO {
+                return if reset.owed_end() > VarInt::ZERO || reset.acts_as_fin() {
                     ReceiveStreamState::DataRead
                 } else {
                     ReceiveStreamState::ResetRead
@@ -422,6 +428,7 @@ where
             } => match self.reset {
                 Some(reset)
                     if reset.owed_end() > VarInt::ZERO
+                        || reset.acts_as_fin()
                         || (self.fully_received()
                             && self.reset_presentation == ResetPresentation::Suppress) =>
                 {
@@ -439,7 +446,7 @@ where
             } => {}
         }
         match self.reset {
-            Some(reset) if reset.owed_end() > VarInt::ZERO => {
+            Some(reset) if reset.owed_end() > VarInt::ZERO || reset.acts_as_fin() => {
                 if self.received.covers(VarInt::ZERO..reset.owed_end()) {
                     ReceiveStreamState::DataRecvd
                 } else {
@@ -657,7 +664,12 @@ where
             // which ends at `end`.
             Err(error) => unreachable!("accepted payload passes the frame: {error}"),
         };
-        self.received.insert(offset, end);
+        if self.is_destroyed() {
+            self.received
+                .insert_bounded(offset, end, MAX_DESTROYED_DISJOINT_RANGES);
+        } else {
+            self.received.insert(offset, end);
+        }
         self.parts.receive_data(input);
         debug_assert_eq!(self.parts.accounted_end(), accounted_end);
         self.after_input(None, connection);
@@ -674,16 +686,16 @@ where
         let final_size = stated.final_size();
         let old_accounted = self.parts.accounted_end();
         check_reset_final_size(self.parts.final_size(), old_accounted, final_size)?;
-        let update = match self.reset {
-            None => Some((stated, TerminationEvent::RemoteReset)),
-            Some(known) => known
-                .merge(stated)
-                .context(ConflictSnafu)?
-                .map(|(facts, change)| {
+        let (facts, event) = match self.reset {
+            None => (stated, Some(TerminationEvent::RemoteReset)),
+            Some(known) => match known.merge(stated).context(ConflictSnafu)? {
+                Some((facts, change)) => {
                     debug_assert!(facts.final_size() == known.final_size());
                     debug_assert!(facts.owed_end() <= facts.final_size());
-                    (facts, TerminationEvent::ResetChanged(change))
-                }),
+                    (facts, Some(TerminationEvent::ResetChanged(change)))
+                }
+                None => (known.without_change(stated), None),
+            },
         };
         // The receive buffer contract: the accounted end is the maximum of
         // every final size it has been given.
@@ -692,10 +704,7 @@ where
         // The frame passed every check: nothing below fails.
         self.parts.receive_final_size(final_size);
         debug_assert_eq!(self.parts.accounted_end(), accounted_end);
-        let event = update.map(|(facts, event)| {
-            self.reset = Some(facts);
-            event
-        });
+        self.reset = Some(facts);
         self.after_input(event, connection);
         Ok(())
     }
@@ -760,6 +769,7 @@ where
             return;
         }
         self.parts.destroy();
+        self.received.trim_to(MAX_DESTROYED_DISJOINT_RANGES);
         self.buffer = BufferPhase::Destroyed(cause);
         self.notify_flow(ReceiveFlowEvent::BufferDestroyed);
     }

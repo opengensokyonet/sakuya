@@ -122,13 +122,11 @@ where
     );
     let retain_until = facts.now + pto.saturating_mul(3);
     let persistent = establishes_persistent_congestion(
-        lost.packets()
-            .filter(|p| p.in_flight.is_some() && !ignored(p))
-            .map(|p| LostPacket {
-                seq: p.seq,
-                sent_at: p.sent_at,
-                ack_eliciting: p.ack_eliciting,
-            }),
+        lost.packets().map(|p| LostPacket {
+            seq: p.seq,
+            sent_at: p.sent_at,
+            ack_eliciting: p.ack_eliciting && p.in_flight.is_some() && !ignored(p),
+        }),
         persistent_congestion_duration(&facts.rtt, granularity, facts.peer_max_ack_delay),
         state.first_rtt_sample_at(),
     );
@@ -190,5 +188,219 @@ where
         numbers,
         retain_until,
         persistent,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sakuya_recovery_v1::{
+        congestion::{CongestionContext, CongestionController, SealedPacket, SpuriouslyLostPacket},
+        loss_detection::InFlightCharge,
+    };
+
+    #[derive(Default)]
+    struct SpyController {
+        persistent_congestion_calls: usize,
+    }
+
+    impl CongestionController<Duration> for SpyController {
+        type SentState = ();
+        type LossState = ();
+
+        fn window(&self) -> usize {
+            usize::MAX
+        }
+
+        fn on_packet_sealed(&mut self, _: &SealedPacket<Duration>) {}
+
+        fn on_ce(&mut self, _: u64, _: Duration, _: &CongestionContext<Duration>) {}
+
+        fn on_spurious_loss(
+            &mut self,
+            (): (),
+            _: impl Iterator<Item = SpuriouslyLostPacket<Duration>>,
+            _: &CongestionContext<Duration>,
+        ) {
+        }
+
+        fn on_lost(
+            &mut self,
+            _: impl Iterator<Item = InFlightPacket<Duration, ()>>,
+            _: &CongestionContext<Duration>,
+        ) {
+        }
+
+        fn on_persistent_congestion(&mut self, _: &CongestionContext<Duration>) {
+            self.persistent_congestion_calls += 1;
+        }
+
+        fn wants_recovery_send(&mut self) -> bool {
+            false
+        }
+
+        fn on_acked(
+            &mut self,
+            _: impl Iterator<Item = InFlightPacket<Duration, ()>>,
+            _: &CongestionContext<Duration>,
+        ) {
+        }
+
+        fn on_removed(
+            &mut self,
+            _: impl Iterator<Item = RemovedPacket<()>>,
+            _: &CongestionContext<Duration>,
+        ) {
+        }
+
+        fn on_max_datagram_size_changed(
+            &mut self,
+            _: usize,
+            _: bool,
+            _: &CongestionContext<Duration>,
+        ) {
+        }
+    }
+
+    fn ms(v: u64) -> Duration {
+        Duration::from_millis(v)
+    }
+
+    fn pn(v: u64) -> PacketNumber {
+        PacketNumber::new(v).unwrap()
+    }
+
+    fn test_facts(now: Duration) -> LossFacts<Duration> {
+        LossFacts {
+            now,
+            rtt: RttEstimate {
+                latest: ms(50),
+                min: ms(50),
+                smoothed: ms(50),
+                variation: ms(10),
+            },
+            thresholds: LossThresholds::recommended(ms(1)).unwrap(),
+            peer_max_ack_delay: Some(ms(25)),
+            limits: DatagramLimits {
+                link_ceiling: None,
+                peer_max_udp_payload: 1200,
+                pmtu_conclusion: 1200,
+                anti_amplification_credit: None,
+                congestion_window_left: 12000,
+                nothing_in_flight: true,
+                pacing_allowance: 12000,
+                pacing_release_pending: false,
+                probe_permits: 0,
+            },
+            rtt_sampled: false,
+        }
+    }
+
+    #[test]
+    fn declare_lost_bridges_pure_acks_and_pmtu_probes_for_persistent_congestion() {
+        let mut detection = LossDetectionState::new();
+        let mut state = LinkPathCongestionState::new();
+        state.rtt_sampled(ms(100));
+
+        // Even packets are ack-eliciting in-flight; odd packets alternate
+        // between pure ACK (in_flight: None) and PMTU probe (pmtu_probe: true).
+        // Total span across ack-eliciting packets is 400 ms > 345 ms.
+        for i in 0..9u64 {
+            let sent_at = ms(1000 + i * 50);
+            if i % 2 == 0 {
+                state.add_in_flight(1200);
+                detection.accept(
+                    pn(i),
+                    sent_at,
+                    true,
+                    false,
+                    Some(InFlightCharge {
+                        bytes: 1200,
+                        app_limited: false,
+                        sent_state: (),
+                    }),
+                );
+            } else if i % 4 == 1 {
+                detection.accept(pn(i), sent_at, false, false, None);
+            } else {
+                state.add_in_flight(1400);
+                detection.accept(
+                    pn(i),
+                    sent_at,
+                    true,
+                    true,
+                    Some(InFlightCharge {
+                        bytes: 1400,
+                        app_limited: false,
+                        sent_state: (),
+                    }),
+                );
+            }
+        }
+
+        let mut controller = SpyController::default();
+        let mut probed = Vec::new();
+        let batch = declare_lost(
+            PacketNumberSpaceKind::Initial,
+            detection.take_all(),
+            None,
+            &mut state,
+            &mut controller,
+            &test_facts(ms(2000)),
+            |size| probed.push(size),
+        );
+
+        assert!(batch.persistent);
+        assert_eq!(controller.persistent_congestion_calls, 1);
+        assert_eq!(probed, vec![1400, 1400]);
+    }
+
+    #[test]
+    fn declare_lost_does_not_use_pmtu_probe_as_persistent_congestion_endpoint() {
+        let mut detection = LossDetectionState::new();
+        let mut state = LinkPathCongestionState::new();
+        state.rtt_sampled(ms(100));
+
+        // First packet is an ack-eliciting data packet at 1000 ms; second is a
+        // PMTU probe at 1500 ms (span 500 ms > 345 ms), which must not serve as
+        // an endpoint.
+        state.add_in_flight(1200);
+        detection.accept(
+            pn(0),
+            ms(1000),
+            true,
+            false,
+            Some(InFlightCharge {
+                bytes: 1200,
+                app_limited: false,
+                sent_state: (),
+            }),
+        );
+        state.add_in_flight(1400);
+        detection.accept(
+            pn(1),
+            ms(1500),
+            true,
+            true,
+            Some(InFlightCharge {
+                bytes: 1400,
+                app_limited: false,
+                sent_state: (),
+            }),
+        );
+
+        let mut controller = SpyController::default();
+        let batch = declare_lost(
+            PacketNumberSpaceKind::Initial,
+            detection.take_all(),
+            None,
+            &mut state,
+            &mut controller,
+            &test_facts(ms(2000)),
+            |_| {},
+        );
+
+        assert!(!batch.persistent);
+        assert_eq!(controller.persistent_congestion_calls, 0);
     }
 }

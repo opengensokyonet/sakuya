@@ -267,7 +267,10 @@ where
         &mut self,
         request: Rs::ResetRequest,
     ) -> Result<(), Rs::ResetRequestError<Lc>> {
-        let support = self.shared.peer_reset_support();
+        if let Some(marked) = self.shared.panic_end() {
+            return Err(LayerEndedError::new(marked.clone()).into());
+        }
+        let support = self.shared.peer_reset_support_or_ended()?;
         self.with_part(|end| Rs::reset_with(&mut end.sender, support, request))?
     }
 

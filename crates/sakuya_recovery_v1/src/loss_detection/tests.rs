@@ -367,3 +367,61 @@ fn a_batch_without_kept_packets_stores_no_value() {
     lose(&mut state, &[5], 7, 100);
     assert_eq!(kept(&state), [(5, 100, 7)]);
 }
+
+#[test]
+fn take_spuriously_lost_batches_matches_reference_across_range_shapes() {
+    let kept_numbers: &[u64] = &[1, 3, 4, 7, 8, 12, 15, 20];
+    let cases: &[&[(u64, u64)]] = &[
+        &[],
+        &[(5, 4)],
+        &[(25, 30), (15, 15), (7, 9), (2, 4)],
+        &[(2, 4), (7, 9), (15, 15), (25, 30)],
+        &[(10, 8), (3, 10), (1, 2), (14, 16), (12, 12)],
+        &[(0, 0), (5, 6), (9, 11), (13, 14), (16, 19), (21, 30)],
+    ];
+
+    for case in cases {
+        let ranges: Vec<_> = case.iter().map(|&(s, e)| pn(s)..=pn(e)).collect();
+
+        let mut actual_state = State::new();
+        lose(&mut actual_state, &[1, 3, 4], 7, 100);
+        lose(&mut actual_state, &[7, 8, 12], 8, 200);
+        lose(&mut actual_state, &[15, 20], 9, 300);
+
+        let actual: Vec<(u32, Vec<Duration>)> = actual_state
+            .take_spuriously_lost_batches(&ranges)
+            .into_iter()
+            .map(|(loss, packets)| (loss, packets.into_iter().map(|p| p.sent_at).collect()))
+            .collect();
+
+        // Reference expectation using linear containment.
+        let batches = [
+            (7u32, &[1u64, 3, 4][..]),
+            (8u32, &[7u64, 8, 12][..]),
+            (9u32, &[15u64, 20][..]),
+        ];
+        let mut expected = Vec::new();
+        let mut expected_remaining = Vec::new();
+        for &(loss, nums) in &batches {
+            let mut hit = Vec::new();
+            for &n in nums {
+                if ranges.iter().any(|r| r.contains(&pn(n))) {
+                    hit.push(ms(n));
+                } else {
+                    expected_remaining.push(n);
+                }
+            }
+            if !hit.is_empty() {
+                expected.push((loss, hit));
+            }
+        }
+
+        assert_eq!(actual, expected, "case {case:?}");
+        let remaining: Vec<_> = actual_state
+            .declared_lost()
+            .map(|p| p.number.get())
+            .collect();
+        assert_eq!(remaining, expected_remaining, "remaining for {case:?}");
+        assert!(kept_numbers.len() >= remaining.len());
+    }
+}

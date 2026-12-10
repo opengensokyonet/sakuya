@@ -233,6 +233,13 @@ fn reset_error<R>(code: u32, final_size: u32, reliable_size: u32, complete: bool
     })
 }
 
+fn plain_reset_error<R>(code: u32, final_size: u32, complete: bool) -> ChunkRead<R> {
+    Err(ReadError::Reset {
+        reset: RemoteResetAt::plain(c(code), v(final_size)),
+        complete,
+    })
+}
+
 fn delivery_limit(
     reason: &'static str,
     trigger: Event,
@@ -466,7 +473,7 @@ mod order {
         );
         let (read, end) = read_all(&mut receiver);
         assert_eq!(read, data(0, 300));
-        assert_eq!(end, reset_error(4, 1000, 0, false));
+        assert_eq!(end, plain_reset_error(4, 1000, false));
     }
 
     /// Plain RESET, then RESET_STREAM_AT: an extension frame sent earlier and
@@ -486,7 +493,7 @@ mod order {
         );
         assert_eq!(
             receiver.read_chunk(NonZeroUsize::MAX),
-            reset_error(4, 1000, 0, false)
+            plain_reset_error(4, 1000, false)
         );
     }
 
@@ -1159,6 +1166,46 @@ fn reset_stream_after_reset_stream_at_reaches_reset_recvd() {
         .unwrap();
     assert_eq!(receiver.receive_state(), State::ResetRecvd);
     let (_, outcome) = read_all(&mut receiver);
+    assert_eq!(outcome, plain_reset_error(4, 100, false));
+    assert_eq!(receiver.receive_state(), State::ResetRead);
+}
+
+/// Regression test for sakuya-stream-sets/3: a `RESET_STREAM_AT` with
+/// `reliable_size == 0` acts as a FIN (draft-ietf-quic-reliable-stream-reset-11
+/// §5.3), reaching `DataRecvd` and then `DataRead`.
+#[test]
+fn reset_stream_at_zero_reliable_size_reaches_data_recvd_and_data_read() {
+    use sakuya_stream_v1::receive::ReceiveStreamState as State;
+    let (mut receiver, mut connection) = new_receiver(keep_all());
+    receiver
+        .on_stream_frame(stream(0, 20, false).lent(), &mut connection)
+        .unwrap();
+    receiver
+        .on_reset_stream_at(reset_at(4, 100, 0), &mut connection)
+        .unwrap();
+    assert_eq!(receiver.receive_state(), State::DataRecvd);
+    let (read, outcome) = read_all(&mut receiver);
+    assert_eq!(read, data(0, 20));
     assert_eq!(outcome, reset_error(4, 100, 0, false));
+    assert_eq!(receiver.receive_state(), State::DataRead);
+}
+
+/// A `RESET_STREAM` arriving after a `RESET_STREAM_AT` with `reliable_size == 0`
+/// transitions the receive state from `DataRecvd` to `ResetRecvd` and then
+/// `ResetRead`.
+#[test]
+fn reset_stream_after_zero_reliable_size_reset_stream_at_reaches_reset_recvd() {
+    use sakuya_stream_v1::receive::ReceiveStreamState as State;
+    let (mut receiver, mut connection) = new_receiver(keep_all());
+    receiver
+        .on_reset_stream_at(reset_at(4, 100, 0), &mut connection)
+        .unwrap();
+    assert_eq!(receiver.receive_state(), State::DataRecvd);
+    receiver
+        .on_reset_stream(reset(4, 100), &mut connection)
+        .unwrap();
+    assert_eq!(receiver.receive_state(), State::ResetRecvd);
+    let (_, outcome) = read_all(&mut receiver);
+    assert_eq!(outcome, plain_reset_error(4, 100, false));
     assert_eq!(receiver.receive_state(), State::ResetRead);
 }

@@ -360,12 +360,58 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
     where
         Ls: Clone,
     {
+        if self.kept.is_empty() || ranges.is_empty() {
+            return Vec::new();
+        }
+        if is_strictly_descending(ranges) {
+            let mut iter = ranges.iter().rev();
+            let mut current = iter.next();
+            return self.collect_spuriously_lost_batches(|number| {
+                while let Some(range) = current {
+                    if *range.end() < number {
+                        current = iter.next();
+                    } else {
+                        break;
+                    }
+                }
+                current.is_some_and(|range| *range.start() <= number)
+            });
+        }
+        let mut sorted: Vec<(PacketNumber, PacketNumber)> = ranges
+            .iter()
+            .filter(|range| !range.is_empty())
+            .map(|range| (*range.start(), *range.end()))
+            .collect();
+        if sorted.is_empty() {
+            return Vec::new();
+        }
+        sorted.sort_unstable_by_key(|&(start, _)| start);
+        let mut index = 0;
+        self.collect_spuriously_lost_batches(|number| {
+            while let Some(&(_, end)) = sorted.get(index) {
+                if end < number {
+                    index += 1;
+                } else {
+                    break;
+                }
+            }
+            sorted.get(index).is_some_and(|&(start, _)| start <= number)
+        })
+    }
+
+    fn collect_spuriously_lost_batches(
+        &mut self,
+        mut acknowledges: impl FnMut(PacketNumber) -> bool,
+    ) -> Vec<(Ls, Vec<SpuriouslyLostPacket<I>>)>
+    where
+        Ls: Clone,
+    {
         let mut taken: Vec<(u64, Ls, Vec<SpuriouslyLostPacket<I>>)> = Vec::new();
         let batches = &self.batches;
         // kept packets are in the order of their numbers, and a batch's
         // packets come after an earlier batch's: the oldest go first
         self.kept.retain(|packet| {
-            if !ranges.iter().any(|range| range.contains(&packet.number)) {
+            if !acknowledges(packet.number) {
                 return true;
             }
             let lost = SpuriouslyLostPacket {
@@ -399,6 +445,13 @@ impl<I: Ord + Copy + Add<Duration, Output = I>, S, Ls> LossDetectionState<I, S, 
         self.batches
             .retain(|b| kept.binary_search_by_key(&b.id, |p| p.batch).is_ok());
     }
+}
+
+fn is_strictly_descending(ranges: &[RangeInclusive<PacketNumber>]) -> bool {
+    ranges.first().is_some_and(|first| !first.is_empty())
+        && ranges
+            .windows(2)
+            .all(|pair| !pair[1].is_empty() && pair[0].start() > pair[1].end())
 }
 
 /// The packets declared lost at once on a link path in one space: they

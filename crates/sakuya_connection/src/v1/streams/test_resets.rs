@@ -142,6 +142,9 @@ impl StreamResets for ExtensionTestResets {
             + SendFlowControlPolicy<LocalReset>
             + SendTerminationPolicy<LocalReset>,
     {
+        if let Some(end) = sender.layer_end() {
+            return Err(LayerEndedError::new(end.clone()).into());
+        }
         if !support {
             return Err(TestResetError::NotSupportedByPeer);
         }

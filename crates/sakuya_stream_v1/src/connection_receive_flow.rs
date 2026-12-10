@@ -29,6 +29,13 @@ use snafu::{Snafu, ensure};
 /// `MAX_DATA`, and [`raise_limit`](Self::raise_limit) records it once it may
 /// be visible. Sending the frame is not part of this type.
 ///
+/// Because `W` is fixed to the `initial_limit` given at construction, if
+/// `initial_limit` is zero (for example, when `initial_max_data` is configured
+/// as `0` or omitted), [`advertisement`](Self::advertisement) always returns
+/// `None` and cannot expand the connection limit from release progress on its
+/// own; the application/composition must raise the limit separately or use a
+/// different policy.
+///
 /// - `limit` is the highest connection limit that may have become visible to
 ///   the peer. It only grows.
 /// - `used` is the sum of the accounted ends of all streams of the
@@ -47,8 +54,12 @@ pub struct ConnectionReceiveFlowController {
 
 impl ConnectionReceiveFlowController {
     /// Creates the controller with the connection limit this endpoint sent as
-    /// `initial_max_data`, which is also the window `W` of
+    /// `initial_max_data`, which is also the fixed window `W` of
     /// [`advertisement`](Self::advertisement).
+    ///
+    /// If `initial_limit` is `VarInt::ZERO`, `W` is also `0` and
+    /// [`advertisement`](Self::advertisement) will never advertise a higher
+    /// `MAX_DATA` limit from release progress alone.
     pub fn new(initial_limit: VarInt) -> Self {
         Self {
             limit: initial_limit,

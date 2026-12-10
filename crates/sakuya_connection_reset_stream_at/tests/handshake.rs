@@ -32,10 +32,13 @@ use sakuya_connection::{
         amplification::AddressValidation,
         application_handles::{
             connection::{ConnectionHandle, LayerSelectionOf},
-            established_layer::{AcceptStreams as _, EstablishedLayerHandle, OpenStreams as _},
+            established_layer::{
+                AcceptStreams as _, EstablishedLayerHandle, OpenDetachedStreams as _,
+                OpenStreams as _,
+            },
             stream::StreamWrite as _,
         },
-        close::CloseReasonRecord,
+        close::{CloseReasonRecord, LocalCloseCause},
         first_flight::FirstFlight,
         new_token::ServerOnlyStart,
         parameters::LocalTransportParameters,
@@ -44,7 +47,11 @@ use sakuya_connection::{
 use sakuya_connection_reset_stream_at::{
     self as reset_stream_at, ResetAtError, ResetStreamAtChoices, StreamResetAt,
 };
-use sakuya_stream_v1::receive::read::ReadError;
+use sakuya_stream_reset_stream_at::send::ResetAtError as SendResetAtError;
+use sakuya_stream_v1::{
+    connection::{CloseReason, LayerEnd},
+    receive::read::ReadError,
+};
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::list;
 use sakuya_wire_reset_stream_at::ResetStreamAt;
@@ -347,4 +354,181 @@ fn a_reset_at_a_reliable_size_needs_the_peers_parameter() {
         matches!(refused, Some(Err(ResetAtError::NotSupportedByPeer))),
         "{refused:?}"
     );
+}
+
+mod locked_client {
+    use super::*;
+    use sakuya_connection::v1::{
+        advancing::HandshakeStart as HsStart, amplification::AddressValidation,
+        first_flight::FirstFlight as Ff, handshake_done::ClientOnlyStart, retry::ContinueOnRetry,
+        streams::locked::LockedStreamSetFamily,
+    };
+
+    choices!(
+        pub LockedClientChoices,
+        v1::Client<fixtures::ClientEngine, common::TestTokenSink, ContinueOnRetry, ()>,
+        common::events::RecordingEvents,
+        common::ending::IntentEndingSendStrategy<I>,
+        LockedStreamSetFamily
+    );
+    impl ResetStreamAtChoices for LockedClientChoices {}
+
+    pub(super) struct LockedMine;
+    sakuya_connection::composition!(impl for LockedMine: client LockedClientChoices, [v1::Part, reset_stream_at::Part]);
+    pub(super) type LockedClientDriver =
+        <LockedMine as NativeComposition<LockedClientChoices, Parts>>::Composition;
+
+    pub(super) fn start(
+        announces: bool,
+        clock: &Arc<ManualClock<TlsSynchronization>>,
+        link: TestLink,
+        receiver: TestReceiver,
+        routing: &Routing,
+    ) -> ConnectionDriver<LockedClientDriver> {
+        <LockedMine as NativeComposition<LockedClientChoices, Parts>>::connection(
+            TestClock,
+            list![
+                args(
+                    HsStart::new(fixtures::client_engine(clock, 1), MessageLimits::default()),
+                    ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
+                    AddressValidation::Validated,
+                    fixtures::client_capacities(),
+                    Ff::Datagrams(Vec::new()),
+                    receiver,
+                    routing,
+                    first_local(&CLIENT_CID, 0xc1),
+                ),
+                extension_args(announces),
+            ],
+            SoleLogicalPath,
+            link,
+        )
+    }
+}
+
+/// Regression test for 庚-01: when the peer did not negotiate
+/// `reset_stream_at` and the layer ends normally, both a detached writer
+/// (`LockedStreamSendShare`) and a shared writer (`SharedStreamSend`)
+/// report `LayerEnded` with the same close cause rather than
+/// `NotSupportedByPeer`.
+#[test]
+fn detached_and_shared_writers_agree_on_layer_ended_after_normal_close() {
+    common::events::reset();
+    common::reset_links();
+    advance_to(ms(0));
+    let clock = tls_clock();
+    let (client_link, server_link) = (link(), link());
+    let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let client = Rc::new(RefCell::new(locked_client::start(
+        false,
+        &clock,
+        TestLink(client_link.clone()),
+        client_receiver,
+        &client_routing,
+    )));
+    let client_outer = Outer::new();
+    assert!(client_outer.poll(&mut *client.borrow_mut()).is_pending());
+    let first_flight: Vec<_> = common::take_sent()
+        .into_iter()
+        .map(|(_, datagram)| arrived(datagram, &server_link))
+        .collect();
+
+    let (server_routing, server_receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
+    let server = Rc::new(RefCell::new(<Mine as NativeComposition<
+        ServerChoices,
+        Parts,
+    >>::connection(
+        TestClock,
+        list![
+            server_args(
+                &clock,
+                FirstFlight::Datagrams(first_flight),
+                server_receiver,
+                &server_routing
+            ),
+            extension_args(false),
+        ],
+        SoleLogicalPath,
+        TestLink(server_link.clone()),
+    )));
+    let client_handle = ConnectionHandle::<
+        locked_client::LockedClientChoices,
+        Parts,
+        Rc<RefCell<ConnectionDriver<locked_client::LockedClientDriver>>>,
+    >::new(Rc::clone(&client));
+    let server_outer = Outer::new();
+
+    let mut writers = None;
+    let mut closed = false;
+    let mut verified = false;
+    for tick in 0..3000 {
+        advance_to(ms(tick));
+        loop {
+            assert!(server_outer.poll(&mut *server.borrow_mut()).is_pending());
+            let server_sent = common::take_sent();
+            let server_moved = !server_sent.is_empty();
+            for (_, datagram) in server_sent {
+                client_routing.deliver(datagram, &client_link);
+            }
+
+            assert!(client_outer.poll(&mut *client.borrow_mut()).is_pending());
+            let client_sent = common::take_sent();
+            if !server_moved && client_sent.is_empty() {
+                break;
+            }
+            for (_, datagram) in client_sent {
+                server_routing.deliver(datagram, &server_link);
+            }
+        }
+        if writers.is_none()
+            && let Poll::Ready(layer) = poll_now(client_handle.established())
+        {
+            let layer = layer.expect("the client's handshake completed");
+            let (detached_writer, _detached_reader) = layer
+                .try_open_bi_detached()
+                .expect("the server grants streams");
+            let (shared_writer, _shared_reader) = layer
+                .try_open_bi()
+                .expect("the server grants a second stream");
+            writers = Some((detached_writer, shared_writer));
+        }
+        if writers.is_some() && !closed {
+            closed = true;
+            client_handle.close(common::AppClose(7));
+            continue;
+        }
+        if closed
+            && let Some((detached_writer, shared_writer)) = writers.as_mut()
+            && matches!(
+                detached_writer.close(),
+                Err(sakuya_stream_v1::send::finish::CloseError::LayerEnded { .. })
+            )
+        {
+            let detached_err = detached_writer
+                .reset_at(code(7), VarInt::ZERO)
+                .expect_err("detached writer must report layer end");
+            let shared_err = shared_writer
+                .reset_at(code(7), VarInt::ZERO)
+                .expect_err("shared writer must report layer end");
+            let extract_local_close = |err: ResetAtError<_>| match err {
+                ResetAtError::Stream {
+                    source: SendResetAtError::LayerEnded { source },
+                } => match source.end() {
+                    LayerEnd::ConnectionClosed(CloseReason::Local(cause)) => Arc::clone(cause),
+                    other => panic!("unexpected layer end: {other:?}"),
+                },
+                other => panic!("unexpected reset error: {other:?}"),
+            };
+            let detached_cause = extract_local_close(detached_err);
+            let shared_cause = extract_local_close(shared_err);
+            assert!(matches!(
+                detached_cause.as_ref(),
+                LocalCloseCause::Application(common::AppClose(7))
+            ));
+            assert!(Arc::ptr_eq(&detached_cause, &shared_cause));
+            verified = true;
+            break;
+        }
+    }
+    assert!(verified, "client did not close within 3s");
 }

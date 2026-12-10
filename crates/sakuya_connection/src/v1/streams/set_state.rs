@@ -123,6 +123,11 @@ pub(super) type SenderOf<Lc, Rs, P> = StreamSender<
 
 /// The receiving part of a stream of the default set: the default
 /// composition, with the resets of the reset kind `Rs`.
+///
+/// Uses [`SlidingWindowAdvertisement`] with a fixed window equal to the
+/// stream's initial receive window from the local transport parameters; if
+/// that initial window is `0`, read progress alone will not expand the stream
+/// limit.
 pub(super) type ReceiverOf<Lc, Rs> = StreamReceiver<
     ReceiveComposition<PagedReceiveBuffer, SlidingWindowAdvertisement, FollowingTermination>,
     Lc,
@@ -1279,6 +1284,11 @@ impl<S> StreamSetFacts<S> {
     /// `initial_max_stream_data_bidi_local` is for the bidirectional
     /// streams this side opens, `_bidi_remote` for those the peer opens,
     /// `_uni` for the unidirectional streams the peer opens.
+    ///
+    /// Also serves as the fixed sliding window `W` of
+    /// [`SlidingWindowAdvertisement`]; when this parameter is `0` (or omitted),
+    /// the default fixed-window policy will not advertise larger stream limits
+    /// from read progress alone.
     pub(super) fn receive_window(&self, id: StreamId) -> VarInt {
         let granted = &self.granted_to_peer;
         match (id.directionality(), self.opens(id)) {
@@ -1640,8 +1650,15 @@ where
 }
 
 /// The receiving part of `id`, a stream of the set of `facts`, as it is
-/// made: the window this side grants a stream of its type, and the code of
-/// the STOP_SENDING its policy sends by itself.
+/// made: the window this side grants a stream of its type (used both as the
+/// initial stream limit and as the fixed sliding window of
+/// [`SlidingWindowAdvertisement`]), and the code of the STOP_SENDING its
+/// policy sends by itself.
+///
+/// If the configured initial receive window for `id`'s stream type is `0`, the
+/// default [`SlidingWindowAdvertisement`] policy cannot raise the stream limit
+/// from read progress alone; raising it in that setup requires raising the
+/// limit separately or using a custom receive flow-control policy.
 pub(super) fn new_receiving_end<Lc, K, Rs: StreamResets, P>(
     facts: &StreamSetFacts<Rs::PeerSupport>,
     id: StreamId,

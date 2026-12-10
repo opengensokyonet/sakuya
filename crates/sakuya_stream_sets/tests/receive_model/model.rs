@@ -596,11 +596,12 @@ struct Reset {
     final_size: u64,
     /// The end of the prefix the peer still owes.
     owed: u64,
+    plain: bool,
 }
 
 impl Reset {
     fn remote(self) -> Facts {
-        dialect::facts(self.code, self.final_size, self.owed)
+        dialect::facts(self.code, self.final_size, self.owed, self.plain)
     }
 }
 
@@ -875,6 +876,7 @@ impl Model {
         code_value: u32,
         final_size: u64,
         owed: u64,
+        plain: bool,
         connection: &mut ModelConnection,
     ) -> Result<(), Violation> {
         if !self.takes_frames() {
@@ -909,14 +911,19 @@ impl Model {
                     code: code_value,
                     final_size,
                     owed,
+                    plain,
                 });
                 Some(TerminationEvent::RemoteReset)
             }
             Some(facts) if owed < facts.owed => {
                 facts.owed = owed;
+                facts.plain |= plain;
                 Some(dialect::lowered())
             }
-            Some(_) => None,
+            Some(facts) => {
+                facts.plain |= plain;
+                None
+            }
         };
         self.after_input(event, connection);
         Ok(())
@@ -1134,7 +1141,7 @@ fn step(
         } => {
             let size = final_size.unwrap_or(models[stream].total);
             let frame = reset_frame(value, size);
-            let expected = models[stream].on_reset(value, size, 0, ledger);
+            let expected = models[stream].on_reset(value, size, 0, true, ledger);
             dialect::on_reset_stream(&mut receivers[stream], frame, connection, expected);
         }
         Op::PartialReset {
@@ -1147,7 +1154,7 @@ fn step(
             // A frame cannot state a reliable size above its final size.
             let owed = owed.min(size);
             let frame = reset_frame(value, size);
-            let expected = models[stream].on_reset(value, size, owed, ledger);
+            let expected = models[stream].on_reset(value, size, owed, false, ledger);
             dialect::on_partial_reset(&mut receivers[stream], frame, owed, connection, expected);
         }
         Op::ReadChunk { stream, maximum } => {

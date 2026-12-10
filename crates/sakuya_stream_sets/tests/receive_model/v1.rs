@@ -15,7 +15,7 @@ mod dialect {
     #[derive(Clone, Copy, Debug)]
     pub enum Extra {}
 
-    pub fn facts(code: u32, final_size: u64, owed: u64) -> Facts {
+    pub fn facts(code: u32, final_size: u64, owed: u64, _plain: bool) -> Facts {
         assert_eq!(owed, 0, "a reset abandons all data");
         RemoteReset {
             code: super::model::code(code),

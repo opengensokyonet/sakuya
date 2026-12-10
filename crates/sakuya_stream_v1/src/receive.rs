@@ -54,13 +54,12 @@ impl BoundaryMode {
 ///
 /// It follows from the final size, the ranges received, the reset facts and
 /// the read result the application has; it is read, never kept, and no
-/// operation acts on it. A reset that still owes a prefix, a
-/// `RESET_STREAM_AT` of the reliable stream reset extension, acts as a FIN
-/// does: it leads to Size Known, and Data Recvd once the prefix it owes was
-/// received ([draft-ietf-quic-reliable-stream-reset-11 §5.3]). A reset that
-/// owes nothing leads to Reset Recvd: the reset facts keep no kind of frame,
-/// so a `RESET_STREAM_AT` with a reliable size of zero reads as the
-/// `RESET_STREAM` it is equivalent to for data delivery (§5 of the draft).
+/// operation acts on it. A `RESET_STREAM_AT` of the reliable stream reset
+/// extension acts as a FIN does, even when its reliable size is zero: it leads
+/// to Size Known, and Data Recvd once the prefix it owes was received
+/// ([draft-ietf-quic-reliable-stream-reset-11 §5.3]). A `RESET_STREAM`
+/// (including one that arrives alongside a `RESET_STREAM_AT`) owes nothing and
+/// leads to Reset Recvd, unless a suppressed reset keeps Data Recvd.
 ///
 /// What only this side decides, a STOP request, a reader dropped, a buffer
 /// the receive termination policy destroyed or the end of the layer, is no

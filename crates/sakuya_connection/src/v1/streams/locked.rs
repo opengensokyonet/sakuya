@@ -333,9 +333,13 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
     /// What the peer allows the resets of the set, under the set's lock,
     /// which is let go before it is used: what its parameters of this
     /// handshake allow once they are known, before that what the set was
-    /// made on allows.
-    fn peer_reset_support(&self) -> Rs::PeerSupport {
-        lock(&self.set).peer_reset_support
+    /// made on allows, or the layer's end once the layer ended.
+    fn peer_reset_support_or_ended(&self) -> Result<Rs::PeerSupport, LayerEndedError<Lc>> {
+        let set = lock(&self.set);
+        if let Some(end) = &set.end {
+            return Err(LayerEndedError::new(end.clone()));
+        }
+        Ok(set.peer_reset_support)
     }
 }
 

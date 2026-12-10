@@ -58,14 +58,31 @@ pub trait RemoteResetFacts: Copy + fmt::Debug + Eq {
     /// Merges a later reset of the same stream into these facts.
     ///
     /// The stream receiver has already checked that `later` states the same
-    /// final size. `Ok(None)` leaves the facts as they are; `Ok(Some(..))`
-    /// gives the new facts and the change the receive termination policy
-    /// observes.
+    /// final size. `Ok(None)` leaves the facts as they are (except for any
+    /// non-policy state updated via [`without_change`](Self::without_change));
+    /// `Ok(Some(..))` gives the new facts and the change the receive
+    /// termination policy observes.
     ///
     /// # Errors
     ///
     /// [`Conflict`](Self::Conflict) if `later` contradicts these facts.
     fn merge(self, later: Self) -> Result<Option<(Self, Self::Change)>, Self::Conflict>;
+
+    /// Whether this reset transitions the receive state like a FIN
+    /// (`SizeKnown` / `DataRecvd` / `DataRead`), even when
+    /// [`owed_end`](Self::owed_end) is zero (such as `RESET_STREAM_AT` with a
+    /// reliable size of zero).
+    fn acts_as_fin(&self) -> bool {
+        false
+    }
+
+    /// Updates these facts with a later reset that caused no
+    /// [`Change`](Self::Change) for the termination policy (for example, a
+    /// `RESET_STREAM` arriving after a `RESET_STREAM_AT` whose reliable size
+    /// was already zero).
+    fn without_change(self, _later: Self) -> Self {
+        self
+    }
 }
 
 /// The reset facts of a stream under [RFC 9000 §3.2]: what the peer's first

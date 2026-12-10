@@ -3,18 +3,22 @@
 //! It runs on one batch of packets just declared lost, of one link path in
 //! one packet number space, by an ACK or by the time threshold. It looks
 //! for a segment of the batch whose consecutive sequence numbers follow one
-//! another and whose packets are all ack-eliciting and all sent after the
-//! link path's first RTT sample; persistent congestion is established when
-//! the send times of the first and the last of such a segment are further
-//! apart than [`persistent_congestion_duration`].
+//! another and whose packets are all sent after the link path's first RTT
+//! sample; persistent congestion is established when the send times of the
+//! first and the last eligible ack-eliciting packet of such a segment are
+//! further apart than [`persistent_congestion_duration`].
+//!
+//! Only the endpoints of the span must be eligible ack-eliciting packets
+//! (RFC 9002 §7.6.2); non-ack-eliciting packets (or losses that do not count
+//! for congestion, §7.4 and datagram size probes) in the same lost batch
+//! bridge sequence continuity without ending the segment.
 //!
 //! A gap in the sequence numbers may be an acknowledged packet or one
 //! declared lost earlier; either way it ends the segment, which can miss
 //! persistent congestion but never declares it wrongly. Each packet number
 //! space is looked at on its own, which §7.6.2 allows: it can declare
 //! persistent congestion that looking across spaces would not, and never
-//! misses it. Losses that do not count for congestion (§7.4, and datagram
-//! size probes) are left out of the batch by the caller.
+//! misses it.
 //!
 //! [RFC 9002 §7.6]: https://www.rfc-editor.org/rfc/rfc9002.html#section-7.6
 use crate::{checked_duration_since, pto::probe_timeout_base, rtt::RttEstimate};
@@ -54,7 +58,9 @@ pub struct LostPacket<I> {
     pub seq: u64,
     /// When the link accepted it.
     pub sent_at: I,
-    /// Whether it was ack-eliciting.
+    /// Whether it is an eligible endpoint for persistent congestion:
+    /// ack-eliciting and counted for congestion. Packets with `false` still
+    /// maintain sequence continuity within a segment.
     pub ack_eliciting: bool,
 }
 
@@ -76,15 +82,27 @@ where
     let Some(first_rtt_sample_at) = first_rtt_sample_at else {
         return false;
     };
-    // The first packet of the current segment, and the last sequence number.
+    // The send time of the first eligible endpoint in the current contiguous
+    // segment, and the last sequence number in that segment.
     let mut segment: Option<(I, u64)> = None;
     for packet in lost {
-        if !packet.ack_eliciting || packet.sent_at <= first_rtt_sample_at {
+        if packet.sent_at <= first_rtt_sample_at {
             segment = None;
             continue;
         }
+        let consecutive = segment
+            .as_ref()
+            .is_some_and(|(_, last)| last.checked_add(1) == Some(packet.seq));
+        if !packet.ack_eliciting {
+            segment = if consecutive {
+                segment.map(|(start, _)| (start, packet.seq))
+            } else {
+                None
+            };
+            continue;
+        }
         let start = match segment {
-            Some((start, last)) if last.checked_add(1) == Some(packet.seq) => start,
+            Some((start, _)) if consecutive => start,
             _ => packet.sent_at,
         };
         segment = Some((start, packet.seq));
