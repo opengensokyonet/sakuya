@@ -209,6 +209,11 @@ pub fn check_retry<B: CryptoBackend>(
 /// The client's Initial keys after a Retry whose Source Connection ID is
 /// `source` (RFC 9001 §5.2): the client sends with the client secret and
 /// receives with the server secret.
+///
+/// # Panics
+///
+/// Panics if `backend` does not support the QUIC v1 Initial cipher suite
+/// (SHA-256 and AES-128-GCM).
 pub fn retry_initial_keys<B: CryptoBackend>(backend: &B, source: &ConnectionId) -> LevelKeys<B> {
     // invariant: the Initial cipher suite (SHA-256 and AES-128-GCM) is required by QUIC v1.
     let secrets = InitialSecrets::derive(backend, source)

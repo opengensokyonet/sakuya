@@ -94,6 +94,10 @@ pub struct DirectionKeys<B: CryptoBackend> {
 impl<B: CryptoBackend> DirectionKeys<B> {
     /// Derives both keys from `secret` (RFC 9001 §5.1), for the AEAD of the
     /// cipher suite that produced it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `backend` does not support `aead` or `secret.hash()`.
     pub fn derive(backend: &B, aead: AeadAlgorithm, secret: &TrafficSecret) -> Self {
         // invariant: `aead` and `secret.hash()` come from the negotiated cipher suite
         // or QUIC Initial parameters, which the crypto backend supports.
@@ -311,6 +315,10 @@ pub struct KeyGeneration<B: CryptoBackend> {
 impl<B: CryptoBackend> KeyGeneration<B> {
     /// Generation 0, from `secret`, which the handshake produced with the
     /// cipher suite of `aead`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `backend` does not support `aead` or `secret.hash()`.
     pub fn first(backend: &B, aead: AeadAlgorithm, secret: TrafficSecret) -> Self {
         // invariant: `aead` and `secret.hash()` come from the negotiated cipher suite,
         // which the crypto backend supports.
@@ -325,6 +333,11 @@ impl<B: CryptoBackend> KeyGeneration<B> {
 
     /// The generation after this one: its secret is derived from this one's
     /// with the "quic ku" label, and its packet key from that secret.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `backend` does not support this generation's AEAD or hash
+    /// algorithm.
     pub fn next(&self, backend: &B) -> Self {
         // invariant: `self.aead` and `self.secret.hash()` were already accepted when
         // generation 0 was derived by `backend`.
@@ -393,6 +406,10 @@ pub struct OneRttSendKeys<B: CryptoBackend> {
 impl<B: CryptoBackend> OneRttSendKeys<B> {
     /// Generation 0 and the header protection key, from the sending
     /// `secret` the handshake produced with the cipher suite of `aead`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `backend` does not support `aead` or `secret.hash()`.
     fn derive(backend: &B, aead: AeadAlgorithm, secret: TrafficSecret) -> Self {
         // invariant: `aead` and `secret.hash()` come from the negotiated cipher suite,
         // which the crypto backend supports.
@@ -464,6 +481,10 @@ impl<B: CryptoBackend, I: Copy> OneRttReceiveKeys<B, I> {
     /// Generation 0, generation 1 and the header protection key, from the
     /// receiving `secret` the handshake produced with the cipher suite of
     /// `aead`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `backend` does not support `aead` or `secret.hash()`.
     fn derive(backend: &B, aead: AeadAlgorithm, secret: TrafficSecret) -> Self {
         // invariant: `aead` and `secret.hash()` come from the negotiated cipher suite,
         // which the crypto backend supports.

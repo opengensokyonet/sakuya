@@ -58,6 +58,11 @@ use sakuya_wire_v1::{
 /// [RFC 9000 §19.19]: https://www.rfc-editor.org/rfc/rfc9000.html#section-19.19
 /// [RFC 9001 §5.2]: https://www.rfc-editor.org/rfc/rfc9001.html#section-5.2
 /// [RFC 9001 §5.4.2]: https://www.rfc-editor.org/rfc/rfc9001.html#section-5.4.2
+///
+/// # Panics
+///
+/// Panics if `backend` does not support the QUIC v1 Initial cipher suite
+/// (SHA-256 and AES-128-GCM).
 pub fn encode_invalid_token_close<B: CryptoBackend>(
     backend: &B,
     client_dcid: &ConnectionId,
@@ -79,6 +84,11 @@ pub fn encode_invalid_token_close<B: CryptoBackend>(
 ///
 /// The packet is at most `max_len` bytes when it can be: the reason phrase
 /// is cut to fit, down to none. A Frame Type of `None` is written as 0.
+///
+/// # Panics
+///
+/// Panics if `backend` does not support the QUIC v1 Initial cipher suite
+/// (SHA-256 and AES-128-GCM).
 pub fn encode_initial_close<B: CryptoBackend>(
     backend: &B,
     client_dcid: &ConnectionId,

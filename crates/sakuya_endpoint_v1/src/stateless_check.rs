@@ -310,8 +310,9 @@ where
     }
 
     /// The stateless Retry for `initial`, or `None` when none can be made:
-    /// the random source failed, or the generated source connection ID
-    /// equals the Initial's destination connection ID.
+    /// the random source failed, the generated source connection ID equals the
+    /// Initial's destination connection ID, or `backend` does not support
+    /// AES-128-GCM for the Retry integrity tag.
     fn retry<Peer>(&self, initial: &FirstInitial, peer: &Peer, now: UtcDateTime) -> Option<Bytes>
     where
         T: AddressTokens<Peer>,
