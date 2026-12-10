@@ -340,8 +340,8 @@ fn sealed_initial_datagram(
 ) -> Bytes {
     let dcid_id = ConnectionId::new(dcid).unwrap();
     let scid_id = ConnectionId::new(scid).unwrap();
-    let secrets = InitialSecrets::derive(&RingBackend, &dcid_id);
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client);
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &dcid_id).unwrap();
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client);
 
     let mut payload = Vec::new();
     let offset = VarIntField::shortest(VarInt::try_from(crypto_offset).unwrap());

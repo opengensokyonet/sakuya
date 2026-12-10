@@ -55,7 +55,6 @@ use sakuya_endpoint_v1::{
     synchronization::RefCellEndpointSynchronization,
 };
 use sakuya_link::{ConnectingLinkBinding as _, EcnMarking, Link as _, OutgoingDatagram};
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_test_support::pki;
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
@@ -79,7 +78,7 @@ impl EndpointChoices for Udp {
     type Links = Sum![UdpLink<TokioClock>];
     type Bindings = List![UdpBinding<TokioClock>];
     type Clock = TokioClock;
-    type Crypto = RingBackend;
+    type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;
     type WallClock = SystemClock;
     type ConnectionIds = CountingConnectionIds;
@@ -274,7 +273,7 @@ fn make_server() -> (
         server: server_config,
         client: (),
         clock: TokioClock,
-        crypto: RingBackend,
+        crypto: AwsLcBackend,
         random: AwsLcBackend,
         wall_clock: SystemClock,
         connection_ids: CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),

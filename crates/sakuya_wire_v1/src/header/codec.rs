@@ -404,7 +404,7 @@ const RETRY_UNUSED_MASK: u8 = 0x0f;
 ///
 /// The sender appends the 16-byte Retry Integrity Tag ([RFC 9001 §5.8]),
 /// computed over the written bytes; the packet read back with
-/// [`read_long_header`](sakuya_wire::header::codec::read_long_header) and
+/// [`read_long_header`] and
 /// [`read_long_packet`] then reads as the same fields.
 ///
 /// # Panics

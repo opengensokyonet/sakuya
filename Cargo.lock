@@ -1210,7 +1210,6 @@ dependencies = [
 name = "sakuya_udp_tokio"
 version = "0.0.0"
 dependencies = [
- "bytes",
  "futures-util",
  "nitori_bytes",
  "nitori_clock",
