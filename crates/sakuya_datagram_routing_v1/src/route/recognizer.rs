@@ -23,7 +23,7 @@ use std::sync::Arc;
 
 use sakuya_link::LinkId;
 use sakuya_wire_v1::connection_id::{
-    ConnectionId, ConnectionIdLength, NonEmptyCid, StatelessResetToken,
+    ConnectionId, ConnectionIdLength, EmptyCidError, NonEmptyCid, StatelessResetToken,
 };
 use smallvec::SmallVec;
 
@@ -122,37 +122,39 @@ pub trait ConnectionIdGenerator {
     /// Makes the generator of one connection.
     fn new(config: &Self::Config) -> Self;
 
-    /// Generates a connection ID according to the generator's own policy,
-    /// with the stateless reset token issued with it.
+    /// Generates a non-empty connection ID according to the generator's own
+    /// policy, with the stateless reset token issued with it.
     ///
-    /// The connection ID is not promised to be unique; the connection ID
-    /// manager registers it and discloses it only after the registration took
-    /// effect. The token must be hard to guess ([RFC 9000 §10.3]).
+    /// A generator only issues non-empty connection IDs; whether a connection
+    /// uses zero-length local connection IDs is decided per connection by the
+    /// endpoint. The connection ID is not promised to be unique; the
+    /// connection ID manager registers it and discloses it only after the
+    /// registration took effect. The token must be hard to guess
+    /// ([RFC 9000 §10.3]).
     ///
     /// [RFC 9000 §10.3]: https://www.rfc-editor.org/rfc/rfc9000.html#section-10.3
-    fn generate(&mut self) -> (ConnectionId, StatelessResetToken);
+    fn generate(&mut self) -> (NonEmptyCid, StatelessResetToken);
 
     /// Computes again the stateless reset token that a generator made from
     /// `config` issued with `cid`, without any state of the connection.
     ///
-    /// A generator that derives tokens from the connection ID and a static
-    /// key ([RFC 9000 §10.3.2]) returns it; one that draws tokens at random
-    /// returns `None`, and then no stateless reset is sent for `cid`.
+    /// A generator that derives tokens from a non-empty connection ID and a
+    /// static key ([RFC 9000 §10.3.2]) returns it; one that draws tokens at
+    /// random returns `None`, and then no stateless reset is sent for `cid`.
     ///
     /// [RFC 9000 §10.3.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-10.3.2
     fn stateless_reset_token(
         config: &Self::Config,
-        cid: &ConnectionId,
+        cid: &NonEmptyCid,
     ) -> Option<StatelessResetToken>;
 }
 
-/// Generates connection IDs of one length, preferring the least used of a few
-/// random samples, with random stateless reset tokens.
+/// Generates non-empty connection IDs of one length, preferring the least
+/// used of a few random samples, with random stateless reset tokens.
 ///
 /// The random bytes of connection IDs and tokens come from `fill`, which the
 /// owner supplies and which must be unpredictable. The route entries in use
-/// are read from `occupancy`. A length of zero always generates the
-/// zero-length connection ID. Tokens are not derived, so
+/// are read from `occupancy`. Tokens are not derived, so
 /// [`stateless_reset_token`](ConnectionIdGenerator::stateless_reset_token)
 /// is always `None`. The value is its own configuration: every connection
 /// gets a clone.
@@ -169,43 +171,45 @@ where
     Occupancy: ConnectionIdOccupancy,
     Fill: Fn(&mut [u8]),
 {
-    /// Generates connection IDs of `length` bytes from `samples` candidates
-    /// each, filled by `fill` and compared by `occupancy`.
+    /// Generates non-empty connection IDs of `length` bytes from `samples`
+    /// candidates each, filled by `fill` and compared by `occupancy`.
+    ///
+    /// # Errors
+    ///
+    /// [`EmptyCidError`] when `length` is zero.
     pub fn new(
         length: ConnectionIdLength,
         samples: NonZeroUsize,
         occupancy: Occupancy,
         fill: Fill,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, EmptyCidError> {
+        if length.is_zero() {
+            return Err(EmptyCidError);
+        }
+        Ok(Self {
             length,
             samples,
             occupancy,
             fill,
-        }
+        })
     }
 
-    fn sample(&self) -> ConnectionId {
+    fn sample(&self) -> NonEmptyCid {
         let mut bytes = [0; ConnectionId::MAX_LEN];
         let active = &mut bytes[..self.length.get()];
         (self.fill)(active);
-        // invariant: a `ConnectionIdLength` never exceeds
-        // `ConnectionId::MAX_LEN`, so `active` is a valid connection ID.
-        ConnectionId::new(active).expect("a connection ID length is at most the maximum")
+        // invariant: `new` rejects `length.is_zero()`, and a
+        // `ConnectionIdLength` never exceeds `ConnectionId::MAX_LEN`, so
+        // `active` is a non-empty valid connection ID.
+        NonEmptyCid::try_from(&*active).expect("a non-zero connection ID length is in 1..=MAX_LEN")
     }
 
-    fn least_occupied(&self) -> ConnectionId {
-        if self.length.is_zero() {
-            return ConnectionId::EMPTY;
-        }
-        let occupied = |cid: &ConnectionId| {
-            NonEmptyCid::new(*cid).map_or(0, |cid| self.occupancy.occupancy(&cid))
-        };
+    fn least_occupied(&self) -> NonEmptyCid {
         let first = self.sample();
-        let first_occupied = occupied(&first);
+        let first_occupied = self.occupancy.occupancy(&first);
         let (least, _) = (1..self.samples.get()).fold((first, first_occupied), |least, _| {
             let sample = self.sample();
-            let sample_occupied = occupied(&sample);
+            let sample_occupied = self.occupancy.occupancy(&sample);
             if sample_occupied < least.1 {
                 (sample, sample_occupied)
             } else {
@@ -227,14 +231,14 @@ where
         config.clone()
     }
 
-    fn generate(&mut self) -> (ConnectionId, StatelessResetToken) {
+    fn generate(&mut self) -> (NonEmptyCid, StatelessResetToken) {
         let cid = self.least_occupied();
         let mut token = [0; StatelessResetToken::LEN];
         (self.fill)(&mut token);
         (cid, StatelessResetToken::new(token))
     }
 
-    fn stateless_reset_token(_config: &Self, _cid: &ConnectionId) -> Option<StatelessResetToken> {
+    fn stateless_reset_token(_config: &Self, _cid: &NonEmptyCid) -> Option<StatelessResetToken> {
         None
     }
 }

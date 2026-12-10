@@ -113,7 +113,7 @@ pub enum EncodeStatelessRetryError {
 /// [RFC 9000 §8.1.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-8.1.2
 pub fn generate_stateless_scid<G: ConnectionIdGenerator>(config: &G::Config) -> ConnectionId {
     let (scid, _) = G::new(config).generate();
-    scid
+    scid.get()
 }
 
 #[cfg(test)]
@@ -125,7 +125,7 @@ mod tests {
         compute_retry_integrity_tag, verify_retry_integrity_tag,
     };
     use sakuya_wire::header::codec::read_long_header;
-    use sakuya_wire_v1::connection_id::{ConnectionId, StatelessResetToken};
+    use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken};
     use sakuya_wire_v1::header::{
         LongPacketType, RETRY_INTEGRITY_TAG_LEN, TypeFields,
         codec::{read_long_packet, write_retry_packet_without_tag},
@@ -248,13 +248,16 @@ mod tests {
             Self(*config)
         }
 
-        fn generate(&mut self) -> (ConnectionId, StatelessResetToken) {
+        fn generate(&mut self) -> (NonEmptyCid, StatelessResetToken) {
             let byte = self.0;
             self.0 = self.0.wrapping_add(1);
-            (cid(&[byte; 8]), StatelessResetToken::new([byte; 16]))
+            (
+                NonEmptyCid::new(cid(&[byte; 8])).unwrap(),
+                StatelessResetToken::new([byte; 16]),
+            )
         }
 
-        fn stateless_reset_token(_: &u8, _: &ConnectionId) -> Option<StatelessResetToken> {
+        fn stateless_reset_token(_: &u8, _: &NonEmptyCid) -> Option<StatelessResetToken> {
             None
         }
     }

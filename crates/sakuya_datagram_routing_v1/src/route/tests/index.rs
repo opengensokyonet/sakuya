@@ -8,7 +8,9 @@ use std::sync::Arc;
 
 use super::support::{Local, TestLink, TestLinkId, arrival};
 use sakuya_link::{Link as _, ReceivedDatagram};
-use sakuya_wire_v1::connection_id::{ConnectionId, StatelessResetToken};
+use sakuya_wire_v1::connection_id::{
+    ConnectionId, ConnectionIdLength, EmptyCidError, StatelessResetToken,
+};
 use sakuya_wire_v1::header::LongPacketType;
 use sakuya_wire_v1::header::VERSION;
 
@@ -322,7 +324,8 @@ fn occupancy_observes_both_kinds_and_generation_prefers_free_values() {
             next.set(next.get() + 1);
             bytes.fill(next.get());
         },
-    );
+    )
+    .unwrap();
     let (generated, token) = sampling.generate();
     assert_eq!(generated.as_bytes(), cid(3));
     // The token is filled after the samples.
@@ -338,12 +341,13 @@ fn occupancy_observes_both_kinds_and_generation_prefers_free_values() {
         NonZeroUsize::new(1).unwrap(),
         domain.index(),
         |bytes: &mut [u8]| bytes.fill(1),
-    );
+    )
+    .unwrap();
     let (collision, _) = single.generate();
     assert_eq!(collision.as_bytes(), cid(1));
     let _collision = register(
         domain.index(),
-        MatchAssociation::LocalCid(collision.try_into().unwrap()),
+        MatchAssociation::LocalCid(collision),
         &recorder,
     );
     assert_eq!(domain.index().occupancy(&nonempty(&cid(1))), 3);
@@ -364,8 +368,16 @@ fn length_sets_drop_repetitions_and_keep_ambiguity() {
 }
 
 #[test]
+fn least_occupied_rejects_zero_length() {
+    let index = super::support::Index::new();
+    let result =
+        LeastOccupiedConnectionIds::new(ConnectionIdLength::ZERO, NonZeroUsize::MIN, index, |_| {});
+    assert!(matches!(result, Err(EmptyCidError)));
+}
+
+#[test]
 fn every_generated_length_is_recognized_by_routing() {
-    for length in 0..=ConnectionId::MAX_LEN {
+    for length in 1..=ConnectionId::MAX_LEN {
         let mut domain = Domain::new(&[length]);
         let end = local_end();
         let mut generator = LeastOccupiedConnectionIds::new(
@@ -373,15 +385,16 @@ fn every_generated_length_is_recognized_by_routing() {
             NonZeroUsize::MIN,
             domain.index(),
             |bytes: &mut [u8]| bytes.fill(0x5a),
-        );
+        )
+        .unwrap();
         let (generated, _) = generator.generate();
-        assert_eq!(generated.len(), length);
-        let association = match generated.try_into() {
-            Ok(cid) => MatchAssociation::LocalCid(cid),
-            Err(_) => MatchAssociation::ZeroCid(end),
-        };
+        assert_eq!(generated.as_bytes().len(), length);
         let recorder = Recorder::new(1, Judging::Reject);
-        let _registration = register(domain.index(), association, &recorder);
+        let _registration = register(
+            domain.index(),
+            MatchAssociation::LocalCid(generated),
+            &recorder,
+        );
         domain.route(short(generated.as_bytes(), 20), &link(&end));
         assert_eq!(
             recorder.interpretations(),
@@ -419,7 +432,8 @@ fn least_occupied_generators_come_from_their_config_and_recompute_no_token() {
         NonZeroUsize::MIN,
         index.clone(),
         |bytes: &mut [u8]| bytes.fill(9),
-    );
+    )
+    .unwrap();
     let mut generator = <LeastOccupiedConnectionIds<_, _> as ConnectionIdGenerator>::new(&config);
     let (generated, _) = generator.generate();
     assert_eq!(generated.as_bytes(), [9; 8]);

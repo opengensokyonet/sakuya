@@ -182,7 +182,7 @@ enum Ids {
     /// From the counter.
     Counting(Arc<AtomicU64>),
     /// From the list; how many it gave is counted in the cell.
-    Prepared(VecDeque<ConnectionId>, Arc<AtomicUsize>),
+    Prepared(VecDeque<NonEmptyCid>, Arc<AtomicUsize>),
 }
 
 impl ConnectionIdGenerator for Ids {
@@ -192,7 +192,7 @@ impl ConnectionIdGenerator for Ids {
         config.clone()
     }
 
-    fn generate(&mut self) -> (ConnectionId, StatelessResetToken) {
+    fn generate(&mut self) -> (NonEmptyCid, StatelessResetToken) {
         let cid = match self {
             Self::Counting(next) => counted(next.fetch_add(1, Ordering::Relaxed)),
             Self::Prepared(list, given) => {
@@ -206,14 +206,14 @@ impl ConnectionIdGenerator for Ids {
         (cid, StatelessResetToken::new(token))
     }
 
-    fn stateless_reset_token(_: &Self, _: &ConnectionId) -> Option<StatelessResetToken> {
+    fn stateless_reset_token(_: &Self, _: &NonEmptyCid) -> Option<StatelessResetToken> {
         None
     }
 }
 
 /// The connection ID of the count `n`.
-fn counted(n: u64) -> ConnectionId {
-    ConnectionId::new(&n.to_be_bytes()).expect("eight bytes")
+fn counted(n: u64) -> NonEmptyCid {
+    NonEmptyCid::try_from(&n.to_be_bytes()[..]).expect("eight bytes")
 }
 
 // ---- the connections' choices ----
@@ -821,7 +821,7 @@ fn rebuild_initial(
 
 /// A connection the backend accepted, with the connection IDs it was given
 /// and how many of them it generated.
-type BackendConnection = (ServerHandle, Vec<ConnectionId>, Arc<AtomicUsize>);
+type BackendConnection = (ServerHandle, Vec<NonEmptyCid>, Arc<AtomicUsize>);
 
 /// What the backend's task shares with the test.
 #[derive(Default)]
@@ -845,7 +845,7 @@ async fn backend(
         let Sum1::V0(SocketAddr::V4(relay_side)) = half.facts().peer else {
             panic!("the Relay forwards from an IPv4 socket");
         };
-        let ids: Vec<ConnectionId> = (0..BATCH as u64).map(|n| counted(next + n)).collect();
+        let ids: Vec<NonEmptyCid> = (0..BATCH as u64).map(|n| counted(next + n)).collect();
         next += BATCH as u64;
         let mut offer = Vec::new();
         offer.extend(relay_side.ip().octets());
@@ -1065,7 +1065,7 @@ fn a_relay_serves_one_connection_and_forwards_another_on_the_same_socket() {
         let probe = UdpSocket::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
             .await
             .unwrap();
-        let to_issued = short_header(&ids[1]);
+        let to_issued = short_header(&ids[1].get());
         probe.send_to(&to_issued, relay_address).await.unwrap();
         until("the Relay forwards a datagram to an issued ID", || {
             relay_state

@@ -22,8 +22,7 @@ use std::sync::Arc;
 
 use crate::{
     choices::{
-        ConnectionDatagramReceiver, EndpointChoices, FirstLocalRegistration, LinkOf,
-        RegistrationOf, ZeroLengthOccupancyOf,
+        ConnectionDatagramReceiver, EndpointChoices, LinkOf, RegistrationOf, ZeroLengthOccupancyOf,
     },
     domain::Domain,
     endpoint::EndpointClosedError,
@@ -54,8 +53,6 @@ enum Registered<E: EndpointChoices> {
         reset_token: StatelessResetToken,
         registration: RegistrationOf<E>,
     },
-    /// The zero-length one of a generator of zero-length connection IDs.
-    IssuedZeroLength(RegistrationOf<E>),
 }
 
 /// Generates and registers the first local connection ID of a connection
@@ -85,20 +82,17 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
         return Err(EndpointClosedError);
     }
     let mut generator = generator.unwrap_or_else(|| E::ConnectionIds::new(&domain.connection_ids));
-    let local = || MatchAssociation::ZeroCid(link.id().local.clone());
     let registered: Registered<E> = match zero_length.take() {
-        Some(occupancy) => Registered::ZeroLength(domain.register(local(), receiver), occupancy),
+        Some(occupancy) => Registered::ZeroLength(
+            domain.register(MatchAssociation::ZeroCid(link.id().local.clone()), receiver),
+            occupancy,
+        ),
         None => {
-            let (cid, reset_token) = generator.generate();
-            match NonEmptyCid::new(cid) {
-                Ok(id) => Registered::Issued {
-                    id,
-                    reset_token,
-                    registration: domain.register(MatchAssociation::LocalCid(id), receiver),
-                },
-                // A generator of zero-length connection IDs: the connection
-                // is told apart by its local end.
-                Err(_) => Registered::IssuedZeroLength(domain.register(local(), receiver)),
+            let (id, reset_token) = generator.generate();
+            Registered::Issued {
+                id,
+                reset_token,
+                registration: domain.register(MatchAssociation::LocalCid(id), receiver),
             }
         }
     };
@@ -114,9 +108,7 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
     }
     let (id, registration): (_, Option<RegistrationOf<E>>) = match registered {
         Registered::ZeroLength(registration, occupancy) => {
-            receiver.keep_first_local(FirstLocalRegistration::ZeroLength(
-                ZeroLengthRegistration::new(registration, occupancy),
-            ));
+            receiver.keep_first_local(ZeroLengthRegistration::new(registration, occupancy));
             (FirstLocalConnectionId::ZeroLength, None)
         }
         Registered::Issued {
@@ -127,10 +119,6 @@ pub(crate) fn register_first_local<E: EndpointChoices>(
             FirstLocalConnectionId::Issued { id, reset_token },
             Some(registration),
         ),
-        Registered::IssuedZeroLength(registration) => {
-            receiver.keep_first_local(FirstLocalRegistration::Issued(registration));
-            (FirstLocalConnectionId::ZeroLength, None)
-        }
     };
     let issuer = EndpointConnectionIdIssuer::new(Arc::clone(domain), generator, receiver.poster());
     Ok(RegisteredFirstLocal {

@@ -358,17 +358,7 @@ impl<E: EndpointChoices> fmt::Debug for EndpointDeliverer<E> {
 pub struct ConnectionDatagramReceiver<E: EndpointChoices> {
     queue: ReceiveQueueOf<E>,
     initial: Option<RegistrationOf<E>>,
-    first_local: Option<FirstLocalRegistration<E>>,
-}
-
-/// The route entry of a connection's zero-length first local connection
-/// ID, which its local end is registered for.
-pub(crate) enum FirstLocalRegistration<E: EndpointChoices> {
-    /// The zero-length one of a generator of zero-length connection IDs,
-    /// held for the entry to stay registered.
-    Issued(RegistrationOf<E>),
-    /// The zero-length connection ID, with the occupancy of its local end.
-    ZeroLength(ZeroLengthRegistration<RegistrationOf<E>, ZeroLengthOccupancyOf<E>>),
+    first_local: Option<ZeroLengthRegistration<RegistrationOf<E>, ZeroLengthOccupancyOf<E>>>,
 }
 
 impl<E: EndpointChoices> ConnectionDatagramReceiver<E> {
@@ -385,8 +375,11 @@ impl<E: EndpointChoices> ConnectionDatagramReceiver<E> {
         self.queue.poster()
     }
 
-    /// Keeps the entry of the first local connection ID.
-    pub(crate) fn keep_first_local(&mut self, registration: FirstLocalRegistration<E>) {
+    /// Keeps the entry of a zero-length first local connection ID.
+    pub(crate) fn keep_first_local(
+        &mut self,
+        registration: ZeroLengthRegistration<RegistrationOf<E>, ZeroLengthOccupancyOf<E>>,
+    ) {
         self.first_local = Some(registration);
     }
 }

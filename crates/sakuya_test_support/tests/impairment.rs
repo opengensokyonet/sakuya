@@ -184,15 +184,15 @@ impl ConnectionIdGenerator for CountingConnectionIds {
         config.clone()
     }
 
-    fn generate(&mut self) -> (ConnectionId, StatelessResetToken) {
+    fn generate(&mut self) -> (NonEmptyCid, StatelessResetToken) {
         let n = self.0.fetch_add(1, Ordering::Relaxed);
-        let cid = ConnectionId::new(&n.to_be_bytes()).expect("eight bytes");
+        let cid = NonEmptyCid::try_from(&n.to_be_bytes()[..]).expect("eight bytes");
         let mut token = [0; 16];
         token[..8].copy_from_slice(&n.to_be_bytes());
         (cid, StatelessResetToken::new(token))
     }
 
-    fn stateless_reset_token(_: &Self, _: &ConnectionId) -> Option<StatelessResetToken> {
+    fn stateless_reset_token(_: &Self, _: &NonEmptyCid) -> Option<StatelessResetToken> {
         None
     }
 }

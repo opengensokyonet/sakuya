@@ -6,7 +6,7 @@ use sakuya_datagram_routing_v1::route::recognizer::ConnectionIdGenerator;
 use sakuya_packet_protection_v1::retry::verify_retry_integrity_tag;
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use sakuya_wire::header::codec::read_long_header;
-use sakuya_wire_v1::connection_id::{ConnectionId, StatelessResetToken};
+use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken};
 use sakuya_wire_v1::{
     header::{
         LongPacketHeader, TypeFields,
@@ -30,20 +30,20 @@ use crate::{
 };
 
 /// Generates the connection ID in its configuration.
-struct FixedGenerator(ConnectionId);
+struct FixedGenerator(NonEmptyCid);
 
 impl ConnectionIdGenerator for FixedGenerator {
-    type Config = ConnectionId;
+    type Config = NonEmptyCid;
 
-    fn new(config: &ConnectionId) -> Self {
+    fn new(config: &NonEmptyCid) -> Self {
         Self(*config)
     }
 
-    fn generate(&mut self) -> (ConnectionId, StatelessResetToken) {
+    fn generate(&mut self) -> (NonEmptyCid, StatelessResetToken) {
         (self.0, StatelessResetToken::from([0; 16]))
     }
 
-    fn stateless_reset_token(_: &ConnectionId, _: &ConnectionId) -> Option<StatelessResetToken> {
+    fn stateless_reset_token(_: &NonEmptyCid, _: &NonEmptyCid) -> Option<StatelessResetToken> {
         None
     }
 }
@@ -59,17 +59,21 @@ fn cid(bytes: &[u8]) -> ConnectionId {
     ConnectionId::new(bytes).unwrap()
 }
 
+fn non_empty_cid(bytes: &[u8]) -> NonEmptyCid {
+    NonEmptyCid::try_from(bytes).unwrap()
+}
+
 fn server_cid() -> ConnectionId {
     cid(&[0x5e; 8])
 }
 
 fn check() -> Check {
-    check_generating(server_cid())
+    check_generating(non_empty_cid(&[0x5e; 8]))
 }
 
 /// A check whose Retry packets give `retry_scid` as their source connection
 /// ID.
-fn check_generating(retry_scid: ConnectionId) -> Check {
+fn check_generating(retry_scid: NonEmptyCid) -> Check {
     let tokens = AeadAddressTokens::new(
         AwsLcBackend,
         AddressTokenKey::from_bytes(&[3; AddressTokenKey::LEN]),
@@ -339,7 +343,7 @@ fn a_first_initial_with_a_short_dcid_is_released() {
 
 #[test]
 fn an_initial_with_a_retry_token_is_admitted_whatever_its_dcid_length() {
-    for scid in [ConnectionId::EMPTY, cid(&[0x5e; 4])] {
+    for scid in [non_empty_cid(&[0x5e]), non_empty_cid(&[0x5e; 4])] {
         let mut check = check_generating(scid);
         let outcome = check.first_datagram(
             &initial(client_dcid(), &[], 1200),
@@ -350,11 +354,15 @@ fn an_initial_with_a_retry_token_is_admitted_whatever_its_dcid_length() {
         let FirstDatagramOutcome::SendRetry(retry) = outcome else {
             panic!("no Retry: {outcome:?}");
         };
-        assert_eq!(retry_scid(&retry), scid);
+        assert_eq!(retry_scid(&retry), scid.get());
         let token = retry_token(&retry);
 
-        let outcome =
-            check.first_datagram(&initial(scid, &token, 1200), Some(&peer()), LOADED, now());
+        let outcome = check.first_datagram(
+            &initial(scid.get(), &token, 1200),
+            Some(&peer()),
+            LOADED,
+            now(),
+        );
         let FirstDatagramOutcome::Admit(admitted) = outcome else {
             panic!("not admitted: {outcome:?}");
         };
@@ -362,10 +370,32 @@ fn an_initial_with_a_retry_token_is_admitted_whatever_its_dcid_length() {
             admitted.token,
             ReturnedToken::Retry {
                 original_dcid: client_dcid(),
-                retry_scid: scid,
+                retry_scid: scid.get(),
             }
         );
     }
+
+    let mut check = check();
+    let token = check
+        .tokens()
+        .issue_retry(&peer(), &client_dcid(), now())
+        .unwrap();
+    let outcome = check.first_datagram(
+        &initial(ConnectionId::EMPTY, &token, 1200),
+        Some(&peer()),
+        LOADED,
+        now(),
+    );
+    let FirstDatagramOutcome::Admit(admitted) = outcome else {
+        panic!("not admitted: {outcome:?}");
+    };
+    assert_eq!(
+        admitted.token,
+        ReturnedToken::Retry {
+            original_dcid: client_dcid(),
+            retry_scid: ConnectionId::EMPTY,
+        }
+    );
 }
 
 #[test]

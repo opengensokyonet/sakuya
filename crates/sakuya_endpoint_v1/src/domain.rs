@@ -547,7 +547,7 @@ mod tests {
     use sakuya_datagram_routing_v1::route::recognizer::{
         ConnectionIdGenerator, ConnectionIdLengths,
     };
-    use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength, StatelessResetToken};
+    use sakuya_wire_v1::connection_id::{ConnectionIdLength, NonEmptyCid, StatelessResetToken};
 
     use crate::{
         choices::EndpointChoices,
@@ -592,14 +592,14 @@ mod tests {
             Self
         }
 
-        fn generate(&mut self) -> (ConnectionId, StatelessResetToken) {
+        fn generate(&mut self) -> (NonEmptyCid, StatelessResetToken) {
             (
-                ConnectionId::new(&[1; 8]).unwrap(),
+                NonEmptyCid::try_from(&[1; 8][..]).unwrap(),
                 StatelessResetToken::new([2; 16]),
             )
         }
 
-        fn stateless_reset_token(_: &Self, _: &ConnectionId) -> Option<StatelessResetToken> {
+        fn stateless_reset_token(_: &Self, _: &NonEmptyCid) -> Option<StatelessResetToken> {
             None
         }
     }

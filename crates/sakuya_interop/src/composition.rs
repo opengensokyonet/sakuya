@@ -140,18 +140,18 @@ impl ConnectionIdGenerator for RandomConnectionIds {
         Self
     }
 
-    fn generate(&mut self) -> (ConnectionId, StatelessResetToken) {
+    fn generate(&mut self) -> (NonEmptyCid, StatelessResetToken) {
         // invariant: the operating system's generator does not fail on
         // Linux once the system is up
         let bytes: [u8; CID_LENGTH as usize] = AwsLcBackend.random().expect("random bytes");
         let token: [u8; 16] = AwsLcBackend.random().expect("random bytes");
         (
-            ConnectionId::new(&bytes).expect("eight bytes"),
+            NonEmptyCid::try_from(&bytes[..]).expect("eight bytes"),
             StatelessResetToken::new(token),
         )
     }
 
-    fn stateless_reset_token(_: &Self, _: &ConnectionId) -> Option<StatelessResetToken> {
+    fn stateless_reset_token(_: &Self, _: &NonEmptyCid) -> Option<StatelessResetToken> {
         None
     }
 }

@@ -8,7 +8,6 @@ use sakuya_connection::connection_id::local::{ConnectionIdIssuer, IssuedConnecti
 use sakuya_datagram_routing_v1::route::{
     association::MatchAssociation, recognizer::ConnectionIdGenerator,
 };
-use sakuya_wire_v1::connection_id::NonEmptyCid;
 
 use crate::{
     choices::{EndpointChoices, ReceivePosterOf, RegistrationOf},
@@ -48,17 +47,13 @@ impl<E: EndpointChoices> fmt::Debug for EndpointConnectionIdIssuer<E> {
     }
 }
 
-/// A connection with a zero-length local connection ID issues none, so the
-/// generator of one that issues gives connection IDs that are not empty.
+/// A connection with a zero-length local connection ID issues none; the
+/// generator only produces non-empty connection IDs.
 impl<E: EndpointChoices> ConnectionIdIssuer for EndpointConnectionIdIssuer<E> {
     type Registration = RegistrationOf<E>;
 
     fn issue(&mut self) -> IssuedConnectionId<RegistrationOf<E>> {
-        let (cid, token) = self.generator.generate();
-        // invariant: only a connection whose first connection ID was not
-        // empty issues, and its generator gives none empty
-        let id =
-            NonEmptyCid::new(cid).expect("an issuing connection's generator gives non-empty IDs");
+        let (id, token) = self.generator.generate();
         let registration = self
             .domain
             .register_posting(MatchAssociation::LocalCid(id), self.poster.clone());
