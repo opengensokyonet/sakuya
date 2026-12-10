@@ -1327,3 +1327,73 @@ fn event_packet_snapshots_stay_unallocated_when_unused_and_stay_aligned_across_s
     assert_eq!(packets, [snapshot(3)]);
     assert!(batch.event_packets.is_empty());
 }
+
+#[test]
+fn take_discarded_preserves_partial_event_snapshot_prefix_without_rotation() {
+    use crate::v1::events::PlainPacketSnapshot;
+    use sakuya_wire_v1::encryption_level::EncryptionLevel;
+
+    let snapshot = |number| PlainPacketSnapshot {
+        level: EncryptionLevel::Initial,
+        number,
+        bytes: vec![number as u8],
+        header_len: 1,
+        wire_len: 17,
+        pmtu_probe: false,
+    };
+
+    // Case 1: prefix has snapshots (0, 1), tail has none (2); discard the tail.
+    let mut initial = Journals::new();
+    let mut accounts = Accounts::new();
+    let mut batch = Batch::new(NonZeroUsize::new(4).unwrap());
+    for number in 0..3 {
+        send_ack(&mut batch, &mut initial, &mut accounts);
+        if number < 2 {
+            batch.record_last_packets(vec![snapshot(number)]);
+        }
+    }
+    assert_eq!(batch.event_packets.len(), 2);
+    assert_eq!(batch.len(), 3);
+
+    let mut index = 0usize;
+    let discarded = batch.take_discarded(|_| {
+        let drop_this = index == 2;
+        index += 1;
+        drop_this
+    });
+    assert_eq!(discarded.count(), 1);
+    assert_eq!(batch.len(), 2);
+    assert_eq!(batch.event_packets.len(), 2);
+
+    let (accepted, packets) = batch.take_accepted_with_events(2);
+    assert_eq!(accepted.count(), 2);
+    assert_eq!(packets, [snapshot(0), snapshot(1)]);
+    assert!(batch.event_packets.is_empty());
+
+    // Case 2: prefix has snapshots (0, 1), tail has none (2); keep all.
+    for number in 0..3 {
+        send_ack(&mut batch, &mut initial, &mut accounts);
+        if number < 2 {
+            batch.record_last_packets(vec![snapshot(number + 10)]);
+        }
+    }
+    assert_eq!(batch.event_packets.len(), 2);
+    assert_eq!(batch.len(), 3);
+
+    assert_eq!(batch.take_discarded(|_| false).count(), 0);
+    assert_eq!(batch.len(), 3);
+    assert_eq!(batch.event_packets.len(), 2);
+
+    let (accepted, packets) = batch.take_accepted_with_events(1);
+    assert_eq!(accepted.count(), 1);
+    assert_eq!(packets, [snapshot(10)]);
+
+    let (accepted, packets) = batch.take_accepted_with_events(1);
+    assert_eq!(accepted.count(), 1);
+    assert_eq!(packets, [snapshot(11)]);
+
+    let (accepted, packets) = batch.take_accepted_with_events(1);
+    assert_eq!(accepted.count(), 1);
+    assert!(packets.is_empty());
+    assert!(batch.event_packets.is_empty());
+}

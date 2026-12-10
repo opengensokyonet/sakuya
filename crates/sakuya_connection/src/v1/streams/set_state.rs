@@ -409,14 +409,12 @@ where
     /// buffer's retained bytes, recording whether any budget was released.
     pub(super) fn sync_budget(&mut self) -> bool {
         let retained = self.sender.composition().buffer.retained_bytes();
-        let released = self
-            .sender
-            .composition_mut()
-            .flow_control
-            .sync_retained_bytes_without_wake(retained)
-            > 0;
-        self.budget_wake_pending |= released;
-        released
+        let flow_control = &mut self.sender.composition_mut().flow_control;
+        let released = flow_control.sync_retained_bytes_without_wake(retained) > 0;
+        let pending_wake = flow_control.take_pending_wake();
+        let wake = released || pending_wake;
+        self.budget_wake_pending |= wake;
+        wake
     }
 
     /// Reconciles the budget and returns whether released bytes require waking

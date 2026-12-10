@@ -117,29 +117,39 @@ pub struct Domain<E: EndpointChoices> {
 /// hashers of the declarations.
 struct DomainState<S> {
     close_wakers: Vec<Waker>,
-    declarations: HashMap<BindingId, BindingDeclarations, S>,
+    next_declaration_generation: u64,
+    declarations: HashMap<BindingId, (u64, BindingDeclarations), S>,
 }
 
 /// Removes a binding's declarations from the domain when its binding is
 /// released.
 pub(crate) struct DeclarationGuard<Y: EndpointSynchronization> {
     id: BindingId,
+    generation: u64,
     shared: Y::SharedState<DomainState<Y::HashBuilder>>,
 }
 
 impl<Y: EndpointSynchronization> Drop for DeclarationGuard<Y> {
     fn drop(&mut self) {
         let removed = self.shared.with(|state| {
-            let removed = state.declarations.remove(&self.id);
-            shrink_declarations(&mut state.declarations);
-            removed
+            let should_remove = state
+                .declarations
+                .get(&self.id)
+                .is_some_and(|&(generation, _)| generation == self.generation);
+            if should_remove {
+                let removed = state.declarations.remove(&self.id);
+                shrink_declarations(&mut state.declarations);
+                removed
+            } else {
+                None
+            }
         });
         drop(removed);
     }
 }
 
 fn shrink_declarations<S: core::hash::BuildHasher>(
-    declarations: &mut HashMap<BindingId, BindingDeclarations, S>,
+    declarations: &mut HashMap<BindingId, (u64, BindingDeclarations), S>,
 ) {
     let capacity = declarations.capacity();
     if capacity >= 64 && declarations.len().saturating_mul(4) <= capacity {
@@ -175,6 +185,7 @@ impl<E: EndpointChoices> Domain<E> {
             closed: Arc::new(AtomicBool::new(false)),
             shared: SynchronizationOf::<E>::share(DomainState {
                 close_wakers: Vec::new(),
+                next_declaration_generation: 0,
                 declarations: HashMap::with_hasher(HashBuilderOf::<E>::default()),
             }),
         }
@@ -243,12 +254,18 @@ impl<E: EndpointChoices> Domain<E> {
         id: BindingId,
         declarations: BindingDeclarations,
     ) -> DeclarationGuard<E::Synchronization> {
-        let replaced = self
-            .shared
-            .with(|state| state.declarations.insert(id.clone(), declarations));
+        let (generation, replaced) = self.shared.with(|state| {
+            let generation = state.next_declaration_generation;
+            state.next_declaration_generation = generation.wrapping_add(1);
+            let replaced = state
+                .declarations
+                .insert(id.clone(), (generation, declarations));
+            (generation, replaced)
+        });
         drop(replaced);
         DeclarationGuard {
             id,
+            generation,
             shared: self.shared.clone(),
         }
     }
@@ -267,7 +284,7 @@ impl<E: EndpointChoices> Domain<E> {
             state
                 .declarations
                 .get(id)
-                .is_some_and(|declarations| declarations.transport_validated)
+                .is_some_and(|(_, declarations)| declarations.transport_validated)
         })
     }
 
@@ -279,7 +296,7 @@ impl<E: EndpointChoices> Domain<E> {
                 state
                     .declarations
                     .get(id)
-                    .and_then(|declarations| declarations.offered_versions.clone())
+                    .and_then(|(_, declarations)| declarations.offered_versions.clone())
             })
             .unwrap_or_else(|| self.offered_versions.clone())
     }
@@ -658,5 +675,48 @@ mod tests {
                 "declarations capacity remained at {capacity_after} after releasing all bindings (peak {peak_capacity})"
             );
         }
+    }
+
+    #[test]
+    fn dropping_stale_declaration_guard_does_not_remove_overwritten_declaration() {
+        let (endpoint, _reflow) =
+            Endpoint::<TestChoices, NoServer, NoClient>::new(EndpointConfig {
+                server: (),
+                client: (),
+                clock: ZeroClock,
+                crypto: AwsLcBackend,
+                random: AwsLcBackend,
+                wall_clock: SystemClock,
+                connection_ids: FixedGenerator,
+                recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
+            })
+            .unwrap();
+
+        let id = sakuya_link::BindingId::new();
+        let first_guard = endpoint.domain().declare(
+            id.clone(),
+            BindingDeclarations {
+                transport_validated: false,
+                ..Default::default()
+            },
+        );
+        let second_guard = endpoint.domain().declare(
+            id.clone(),
+            BindingDeclarations {
+                transport_validated: true,
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(endpoint.domain().declarations_len_and_capacity().0, 1);
+        assert!(endpoint.domain().transport_validated(&id));
+
+        drop(first_guard);
+        assert_eq!(endpoint.domain().declarations_len_and_capacity().0, 1);
+        assert!(endpoint.domain().transport_validated(&id));
+
+        drop(second_guard);
+        assert_eq!(endpoint.domain().declarations_len_and_capacity().0, 0);
+        assert!(!endpoint.domain().transport_validated(&id));
     }
 }

@@ -1209,3 +1209,27 @@ fn reset_stream_after_zero_reliable_size_reset_stream_at_reaches_reset_recvd() {
     assert_eq!(outcome, plain_reset_error(4, 100, false));
     assert_eq!(receiver.receive_state(), State::ResetRead);
 }
+
+#[test]
+fn dropping_reader_after_committed_zero_reliable_size_reset_at_and_later_plain_reset_keeps_data_read()
+ {
+    use sakuya_stream_v1::receive::ReceiveStreamState as State;
+    let (mut receiver, mut connection) = new_receiver(keep_all());
+    receiver
+        .on_reset_stream_at(reset_at(4, 100, 0), &mut connection)
+        .unwrap();
+    assert_eq!(receiver.receive_state(), State::DataRecvd);
+
+    let (read, outcome) = read_all(&mut receiver);
+    assert!(read.is_empty());
+    assert_eq!(outcome, reset_error(4, 100, 0, false));
+    assert_eq!(receiver.receive_state(), State::DataRead);
+
+    receiver
+        .on_reset_stream(reset(4, 100), &mut connection)
+        .unwrap();
+    assert_eq!(receiver.receive_state(), State::DataRead);
+
+    receiver.reader_dropped();
+    assert_eq!(receiver.receive_state(), State::DataRead);
+}

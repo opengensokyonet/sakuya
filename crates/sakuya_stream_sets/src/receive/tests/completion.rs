@@ -244,3 +244,36 @@ fn buffer_destruction_trims_preexisting_disjoint_ranges() {
         receiver.received.len()
     );
 }
+
+#[test]
+fn contiguous_prefix_completes_stream_after_32_high_offset_disjoint_segments() {
+    let (mut receiver, mut connection) = new_receiver(FollowingTermination::new(c(9)));
+    receiver.reader_dropped();
+
+    for index in 0..crate::receive::MAX_DESTROYED_DISJOINT_RANGES {
+        let offset = 1000 + (index as u32) * 2;
+        receiver
+            .on_stream_frame(stream(offset, 1, false).lent(), &mut connection)
+            .unwrap();
+    }
+    assert_eq!(
+        receiver.received.len(),
+        crate::receive::MAX_DESTROYED_DISJOINT_RANGES
+    );
+    assert_eq!(completed(&receiver), 0);
+    assert!(!receiver.is_terminal());
+
+    let final_size = 1100u32;
+    for start in (0..final_size).step_by(50) {
+        let len = 50.min(final_size - start);
+        let fin = start + len == final_size;
+        receiver
+            .on_stream_frame(stream(start, len, fin).lent(), &mut connection)
+            .unwrap();
+    }
+
+    assert!(receiver.fully_received());
+    assert_eq!(completed(&receiver), 1);
+    assert!(receiver.is_terminal());
+    assert_eq!(receiver.pending_stop(), None);
+}

@@ -40,12 +40,14 @@ impl ReceivedRanges {
         self.ranges.insert(start, end);
     }
 
-    /// Records `[start, end)` like [`insert`](Self::insert), except that a
-    /// new disjoint range is dropped once `max_ranges` disjoint ranges are
-    /// already tracked. Ranges that overlap or touch an existing range always
-    /// merge and never increase the entry count.
+    /// Records `[start, end)` like [`insert`](Self::insert), except that once
+    /// `max_ranges` disjoint ranges are already tracked, a new disjoint range
+    /// is kept only when it starts below the highest tracked range (evicting
+    /// the highest tail ranges via [`trim_to`](Self::trim_to)); higher
+    /// disjoint ranges are dropped. Ranges that overlap or touch an existing
+    /// range always merge and never increase the entry count.
     pub(super) fn insert_bounded(&mut self, start: VarInt, end: VarInt, max_ranges: usize) {
-        if start >= end {
+        if start >= end || max_ranges == 0 {
             return;
         }
         let touches_existing = self
@@ -56,6 +58,13 @@ impl ReceivedRanges {
             || self.ranges.range(start..=end).next().is_some();
         if touches_existing || self.ranges.len() < max_ranges {
             self.insert(start, end);
+        } else if self
+            .ranges
+            .last_key_value()
+            .is_some_and(|(&last_start, _)| start < last_start)
+        {
+            self.insert(start, end);
+            self.trim_to(max_ranges);
         }
     }
 
@@ -159,9 +168,13 @@ mod tests {
         ranges.insert_bounded(v(50), v(60), 2);
         assert_eq!(entries(&ranges), [(10, 20), (30, 40)]);
 
+        // Lower disjoint range evicts the highest range to stay bounded.
+        ranges.insert_bounded(v(0), v(5), 2);
+        assert_eq!(entries(&ranges), [(0, 5), (10, 20)]);
+
         // Touching/bridging range merges and shrinks the count.
-        ranges.insert_bounded(v(20), v(30), 2);
-        assert_eq!(entries(&ranges), [(10, 40)]);
+        ranges.insert_bounded(v(5), v(10), 2);
+        assert_eq!(entries(&ranges), [(0, 20)]);
         assert_eq!(ranges.len(), 1);
     }
 

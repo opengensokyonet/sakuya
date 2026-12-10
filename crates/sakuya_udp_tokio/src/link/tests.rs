@@ -477,3 +477,61 @@ fn non_gso_refusal_during_probe_restores_paused_without_escalating_backoff() {
         assert_eq!(gso_state(nowhere.entry()), expected_paused);
     });
 }
+
+#[test]
+fn non_probing_gso_success_does_not_overwrite_concurrent_pause() {
+    use core::sync::atomic::{AtomicBool, Ordering};
+
+    let clock = ManualClock::new(Duration::from_secs(10));
+    let entry = test_entry(5007);
+    let may_mark_ecn = AtomicBool::new(true);
+
+    // An in-flight non-probing GSO send begins while GSO is Enabled.
+    let (use_gso, mut probe_guard) = entry.begin_gso_attempt(&clock, true);
+    assert!(use_gso);
+    assert!(probe_guard.is_none());
+    assert!(!entry.gso_paused.load(Ordering::Acquire));
+
+    // Concurrently, another send falls back and pauses GSO.
+    let paused_at = clock.now();
+    entry.record_gso_fallback(&clock, paused_at);
+    assert!(entry.gso_paused.load(Ordering::Acquire));
+    let expected_paused = LinkGsoState::Paused {
+        retry_after: Some(paused_at + GSO_INITIAL_RETRY_DELAY),
+        single_sends_since_failure: 0,
+        backoff_level: 0,
+    };
+    assert_eq!(gso_state(&entry), expected_paused);
+
+    // When the non-probing GSO send finishes successfully, it must not restore
+    // `Enabled` over `Paused`.
+    super::settle_send_gso_outcome(
+        &entry,
+        &clock,
+        clock.now(),
+        super::Without::Nothing,
+        true,
+        &mut probe_guard,
+        &may_mark_ecn,
+    );
+    assert_eq!(gso_state(&entry), expected_paused);
+    assert!(entry.gso_paused.load(Ordering::Acquire));
+
+    // Only a probe completion transitions back to `Enabled` and clears the fast-path flag.
+    record_single_sends(&entry, GSO_MIN_SINGLE_SENDS_BEFORE_RETRY);
+    clock.advance(GSO_INITIAL_RETRY_DELAY);
+    let (use_gso, guard) = entry.begin_gso_attempt(&clock, true);
+    assert!(use_gso);
+    let mut probe_guard = Some(guard.expect("probe guard acquired"));
+    super::settle_send_gso_outcome(
+        &entry,
+        &clock,
+        clock.now(),
+        super::Without::Nothing,
+        true,
+        &mut probe_guard,
+        &may_mark_ecn,
+    );
+    assert_eq!(gso_state(&entry), LinkGsoState::Enabled);
+    assert!(!entry.gso_paused.load(Ordering::Acquire));
+}

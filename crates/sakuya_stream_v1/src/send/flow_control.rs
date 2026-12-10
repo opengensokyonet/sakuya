@@ -545,6 +545,7 @@ pub struct BudgetedSendAdmission {
     budget: SharedSendBufferBudget,
     charged: usize,
     pending_grant: usize,
+    pending_wake: bool,
 }
 
 impl BudgetedSendAdmission {
@@ -555,6 +556,7 @@ impl BudgetedSendAdmission {
             budget,
             charged: 0,
             pending_grant: 0,
+            pending_wake: false,
         }
     }
 
@@ -607,6 +609,22 @@ impl BudgetedSendAdmission {
             0
         }
     }
+
+    /// Returns whether budget bytes were released without waking waiters since
+    /// the last check, clearing the flag.
+    ///
+    /// Callers holding external locks should invoke
+    /// [`SharedSendBufferBudget::wake_all`] after dropping them when this
+    /// returns `true`.
+    pub fn take_pending_wake(&mut self) -> bool {
+        core::mem::take(&mut self.pending_wake)
+    }
+
+    fn release_without_wake(&mut self, bytes: usize) {
+        if self.budget.release_without_wake(bytes) {
+            self.pending_wake = true;
+        }
+    }
 }
 
 impl Drop for BudgetedSendAdmission {
@@ -628,17 +646,34 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for BudgetedSendAdmission {
     ) -> Option<AdmissionGuard> {
         if self.pending_grant > 0 {
             let stale = core::mem::take(&mut self.pending_grant);
-            self.budget.release(stale);
+            self.release_without_wake(stale);
         }
-        let guard = self.inner.admit_write(attempt, context)?;
-        let granted = self.budget.reserve_up_to(guard.granted());
+        if attempt.ceiling == VarInt::ZERO {
+            return self.inner.admit_write(attempt, context);
+        }
+        let granted = self.budget.reserve_up_to(attempt.ceiling);
         if granted == VarInt::ZERO {
             return None;
         }
+        let guard = if granted == attempt.ceiling {
+            let Some(guard) = self.inner.admit_write(attempt, context) else {
+                let granted_usize = usize::try_from(granted.get()).unwrap_or(usize::MAX);
+                self.release_without_wake(granted_usize);
+                return None;
+            };
+            guard
+        } else {
+            let Ok(guard) = AdmissionGuard::new(attempt, granted) else {
+                let granted_usize = usize::try_from(granted.get()).unwrap_or(usize::MAX);
+                self.release_without_wake(granted_usize);
+                return None;
+            };
+            guard
+        };
         if self.budget.limit().is_some() {
-            self.pending_grant = usize::try_from(granted.get()).unwrap_or(usize::MAX);
+            self.pending_grant = usize::try_from(guard.granted().get()).unwrap_or(usize::MAX);
         }
-        AdmissionGuard::new(attempt, granted).ok()
+        Some(guard)
     }
 
     fn on_admission_used(
@@ -653,7 +688,7 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for BudgetedSendAdmission {
             self.charged = self.charged.saturating_add(used_usize);
             let unused = pending.saturating_sub(used_usize);
             if unused > 0 {
-                self.budget.release(unused);
+                self.release_without_wake(unused);
             }
         } else {
             self.pending_grant = 0;
@@ -664,7 +699,7 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for BudgetedSendAdmission {
     fn on_admission_abandoned(&mut self, guard: AdmissionGuard, context: &SendFlowContext<T>) {
         let pending = core::mem::take(&mut self.pending_grant);
         if pending > 0 {
-            self.budget.release(pending);
+            self.release_without_wake(pending);
         }
         self.inner.on_admission_abandoned(guard, context);
     }

@@ -41,6 +41,11 @@ use snafu::Snafu;
 /// The error code and the final size are those of the first reset. The
 /// reliable size is the effective one: the smallest any reset stated, where
 /// a `RESET_STREAM` counts as zero. It is at most the final size.
+///
+/// `PartialEq`, `Eq`, and `Hash` distinguish a plain `RESET_STREAM` from a
+/// `RESET_STREAM_AT` with `reliable_size == 0`, because `RESET_STREAM` enters
+/// `ResetRecvd`/`ResetRead` whereas `RESET_STREAM_AT` with `reliable_size == 0`
+/// acts as a FIN.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct RemoteResetAt {
     code: ApplicationErrorCode,

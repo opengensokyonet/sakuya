@@ -336,6 +336,7 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
         while self.event_packets.len() + 1 < self.datagrams.len() {
             self.event_packets.push_back(Vec::new());
         }
+        debug_assert!(self.event_packets.len() < self.datagrams.len());
         self.event_packets.push_back(packets);
     }
 
@@ -399,6 +400,7 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
         // lists again, or out; the kept ones' bytes move down to where the
         // kept ones before them end
         let mut end = 0;
+        let mut remaining_events = self.event_packets.len();
         for _ in 0..self.datagrams.len() {
             // invariant: both lists hold one entry per datagram
             let datagram = self
@@ -409,7 +411,12 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
                 .outgoing
                 .pop_front()
                 .expect("every datagram has its place in the buffer");
-            let packets = self.event_packets.pop_front();
+            let packets = if remaining_events > 0 {
+                remaining_events -= 1;
+                self.event_packets.pop_front()
+            } else {
+                None
+            };
             if discarded(&datagram) {
                 taken.push(datagram);
                 continue;

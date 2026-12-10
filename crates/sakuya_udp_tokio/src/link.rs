@@ -8,7 +8,7 @@ use core::{
     num::NonZeroUsize,
     ops::{Deref, DerefMut},
     pin::pin,
-    sync::atomic::Ordering,
+    sync::atomic::{AtomicBool, Ordering},
 };
 use std::{io, io::IoSlice, os::fd::AsFd, sync::Arc};
 
@@ -22,7 +22,7 @@ use sakuya_link::{
 use snafu::Snafu;
 use tokio::io::Interest;
 
-use crate::shared::{LinkEntry, QueuedPayload, Shared};
+use crate::shared::{GsoProbeGuard, LinkEntry, QueuedPayload, Shared};
 use crate::sys;
 
 /// This side's end of a UDP link: the socket, named by its binding, and
@@ -216,36 +216,15 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
             let errno = match outcome {
                 Ok(()) => {
                     let at = shared.clock.now();
-                    match without {
-                        Without::Nothing if segment.is_some() => {
-                            if let Some(guard) = probe_guard.take() {
-                                guard.confirm_enabled();
-                            } else {
-                                entry.record_gso_enabled();
-                            }
-                        }
-                        Without::Nothing => {
-                            if probe_guard.is_none() {
-                                entry.record_single_send();
-                            }
-                        }
-                        Without::Gso => {
-                            if let Some(guard) = probe_guard.take() {
-                                guard.record_failure(&shared.clock, at);
-                            } else {
-                                entry.record_gso_fallback(&shared.clock, at);
-                            }
-                        }
-                        Without::Ecn => {
-                            shared.may_mark_ecn.store(false, Ordering::Relaxed);
-                            if probe_guard.is_none() {
-                                entry.record_single_send();
-                            }
-                            // Leaving an armed `probe_guard` in place lets its
-                            // `Drop` restore `Paused`, since ECN caused the
-                            // refusal rather than GSO.
-                        }
-                    }
+                    settle_send_gso_outcome(
+                        &entry,
+                        &shared.clock,
+                        at,
+                        without,
+                        segment.is_some(),
+                        &mut probe_guard,
+                        &shared.may_mark_ecn,
+                    );
                     let count = NonZeroUsize::new(count).expect("a batch is not empty");
                     return Ok(SendAcceptance { count, at });
                 }
@@ -273,6 +252,45 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
                     });
                 }
             }
+        }
+    }
+}
+
+/// Updates GSO state after a kernel `send` succeeds.
+fn settle_send_gso_outcome<C: MonotonicClock>(
+    entry: &LinkEntry<C::Instant>,
+    clock: &C,
+    at: C::Instant,
+    without: Without,
+    used_gso: bool,
+    probe_guard: &mut Option<GsoProbeGuard<C::Instant>>,
+    may_mark_ecn: &AtomicBool,
+) {
+    match without {
+        Without::Nothing if used_gso => {
+            if let Some(guard) = probe_guard.take() {
+                guard.confirm_enabled();
+            }
+        }
+        Without::Nothing => {
+            if probe_guard.is_none() {
+                entry.record_single_send();
+            }
+        }
+        Without::Gso => {
+            if let Some(guard) = probe_guard.take() {
+                guard.record_failure(clock, at);
+            } else {
+                entry.record_gso_fallback(clock, at);
+            }
+        }
+        Without::Ecn => {
+            may_mark_ecn.store(false, Ordering::Relaxed);
+            if probe_guard.is_none() {
+                entry.record_single_send();
+            }
+            // Leaving an armed `probe_guard` in place lets its `Drop` restore
+            // `Paused`, since ECN caused the refusal rather than GSO.
         }
     }
 }

@@ -221,14 +221,18 @@ fn dropping_the_last_incoming_stream_clears_queued_halves_and_zero_rtt_count() {
         send_on(&link, long_packet(false, &[0x22; 8], &scid, 100)).await;
 
         // Wait until both halves are queued without polling `incoming`.
+        #[cfg(feature = "test-util")]
         within("both halves are queued", async {
             while server.endpoint.quota_used_bytes().incoming < 1300 {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await;
+        #[cfg(not(feature = "test-util"))]
+        tokio::time::sleep(QUIET).await;
 
         drop(incoming);
+        #[cfg(feature = "test-util")]
         assert_eq!(server.endpoint.quota_used_bytes().incoming, 0);
 
         // Re-subscribing must not yield the stale queued halves, and the

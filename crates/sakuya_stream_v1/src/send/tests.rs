@@ -165,3 +165,69 @@ fn budgeted_send_admission_tracks_used_abandoned_sync_and_drop() {
     drop(policy_b);
     assert_eq!(budget.used(), 0);
 }
+
+#[test]
+fn budgeted_send_admission_suppresses_blocked_signal_when_local_budget_truncates_or_blocks() {
+    let ctx = context(v(1000));
+    let stream_limited = WriteAttempt::new(v(0), v(2000), v(1000), None, v(2000), v(1000));
+    assert!(stream_limited.is_stream_limited());
+
+    // Local budget 0: blocked locally, must not want STREAM_DATA_BLOCKED.
+    let empty_budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(100).unwrap()));
+    let filler = empty_budget.reserve_up_to(v(100));
+    assert_eq!(filler, v(100));
+    let mut policy = BudgetedSendAdmission::new(empty_budget);
+    assert!(policy.admit_write(&stream_limited, &ctx).is_none());
+    assert!(!policy.wants_stream_data_blocked(&ctx));
+
+    // Local budget 100 (< stream_available 1000): truncated locally, must not
+    // want STREAM_DATA_BLOCKED.
+    let partial_budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(100).unwrap()));
+    let mut policy = BudgetedSendAdmission::new(partial_budget);
+    let guard = policy.admit_write(&stream_limited, &ctx).unwrap();
+    assert_eq!(guard.granted(), v(100));
+    assert!(!policy.wants_stream_data_blocked(&ctx));
+    policy.on_admission_abandoned(guard, &ctx);
+
+    // Local budget >= 1000: peer stream limit binds, so STREAM_DATA_BLOCKED is wanted.
+    let sufficient_budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(1000).unwrap()));
+    let mut policy = BudgetedSendAdmission::new(sufficient_budget);
+    let guard = policy.admit_write(&stream_limited, &ctx).unwrap();
+    assert_eq!(guard.granted(), v(1000));
+    assert!(policy.wants_stream_data_blocked(&ctx));
+}
+
+#[test]
+fn budgeted_send_admission_defers_wake_on_unused_and_abandoned_releases() {
+    let budget = SharedSendBufferBudget::new(Some(NonZeroUsize::new(100).unwrap()));
+    let waker_counter = Arc::new(CountWaker(AtomicUsize::new(0)));
+    let waker = Waker::from(Arc::clone(&waker_counter));
+    let ctx = context(v(1000));
+    let mut policy = BudgetedSendAdmission::new(budget.clone());
+
+    budget.register_waker(&waker);
+
+    // Partial on_admission_used returns unused bytes without waking inside the policy.
+    let attempt = WriteAttempt::new(v(0), v(60), v(1000), None, v(1000), v(60));
+    let guard = policy.admit_write(&attempt, &ctx).unwrap();
+    policy.on_admission_used(guard, v(40), &ctx);
+    assert_eq!(budget.used(), 40);
+    assert_eq!(waker_counter.0.load(Ordering::SeqCst), 0);
+    assert!(policy.take_pending_wake());
+    assert!(!policy.take_pending_wake());
+    budget.wake_all();
+    assert_eq!(waker_counter.0.load(Ordering::SeqCst), 1);
+
+    // on_admission_abandoned returns pending bytes without waking inside the policy.
+    budget.register_waker(&waker);
+    let attempt = WriteAttempt::new(v(40), v(60), v(960), None, v(0), v(60));
+    let guard = policy.admit_write(&attempt, &ctx).unwrap();
+    assert_eq!(budget.used(), 100);
+    policy.on_admission_abandoned(guard, &ctx);
+    assert_eq!(budget.used(), 40);
+    assert_eq!(waker_counter.0.load(Ordering::SeqCst), 1);
+    assert!(policy.take_pending_wake());
+    assert!(!policy.take_pending_wake());
+    budget.wake_all();
+    assert_eq!(waker_counter.0.load(Ordering::SeqCst), 2);
+}

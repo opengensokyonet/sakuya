@@ -23,7 +23,7 @@
 //! [`CryptoSender`](super::crypto::send::CryptoSender), and exchanges
 //! transport parameters through the connection node. Version 1 checks the
 //! peer's stated connection IDs (RFC 9000 §7.3) before keeping its
-//! parameters as [`PeerTransportParameters::Known`](super::parameters::PeerTransportParameters::Known).
+//! parameters as [`PeerTransportParameters::Known`].
 //! It sends its own parameters as configured
 //! with the connection IDs of this connection filled in. The exporter of a
 //! completed handshake is kept in [`ConnectionExporter`] until the

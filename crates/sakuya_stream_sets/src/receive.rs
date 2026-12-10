@@ -241,9 +241,17 @@ enum Reading<R, Lc, F: RemoteResetFacts> {
     Committed(Committed<R, Lc, F>),
     /// The reader was dropped; no more reads happen.
     ReaderDropped {
-        /// Whether a read had committed a result before.
-        result_committed: bool,
+        /// What read result, if any, was committed before the reader dropped.
+        committed: CommittedBeforeDrop,
     },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CommittedBeforeDrop {
+    None,
+    DataRead,
+    ResetRead,
+    LocalReason,
 }
 
 #[derive(Clone, Debug)]
@@ -412,7 +420,10 @@ where
     /// The state of the receive direction ([`ReceiveStreamState`]).
     pub fn receive_state(&self) -> ReceiveStreamState {
         match &self.reading {
-            Reading::Committed(Committed::End) => return ReceiveStreamState::DataRead,
+            Reading::Committed(Committed::End)
+            | Reading::ReaderDropped {
+                committed: CommittedBeforeDrop::DataRead,
+            } => return ReceiveStreamState::DataRead,
             Reading::Committed(Committed::Error(ReadError::Reset { reset, .. })) => {
                 return if reset.owed_end() > VarInt::ZERO || reset.acts_as_fin() {
                     ReceiveStreamState::DataRead
@@ -420,29 +431,13 @@ where
                     ReceiveStreamState::ResetRead
                 };
             }
-            // the reader was dropped after a read committed a result, which
-            // is not kept: the end or the reset follows from the facts, as
-            // the read judged them
             Reading::ReaderDropped {
-                result_committed: true,
-            } => match self.reset {
-                Some(reset)
-                    if reset.owed_end() > VarInt::ZERO
-                        || reset.acts_as_fin()
-                        || (self.fully_received()
-                            && self.reset_presentation == ResetPresentation::Suppress) =>
-                {
-                    return ReceiveStreamState::DataRead;
-                }
-                Some(_) => return ReceiveStreamState::ResetRead,
-                None if self.fully_received() => return ReceiveStreamState::DataRead,
-                // a local reason was committed
-                None => {}
-            },
+                committed: CommittedBeforeDrop::ResetRead,
+            } => return ReceiveStreamState::ResetRead,
             Reading::Committed(Committed::Error(_))
             | Reading::Open
             | Reading::ReaderDropped {
-                result_committed: false,
+                committed: CommittedBeforeDrop::None | CommittedBeforeDrop::LocalReason,
             } => {}
         }
         match self.reset {
@@ -488,7 +483,7 @@ where
         match self.reading {
             Reading::Open => false,
             Reading::Committed(_) => true,
-            Reading::ReaderDropped { result_committed } => result_committed,
+            Reading::ReaderDropped { committed } => committed != CommittedBeforeDrop::None,
         }
     }
 
@@ -594,12 +589,20 @@ where
     /// pending STOP — until the protocol lets it go. Reads after this call
     /// fail with [`ReadError::ReaderDropped`].
     pub fn reader_dropped(&mut self) {
-        if self.is_reader_dropped() {
-            return;
-        }
-        self.reading = Reading::ReaderDropped {
-            result_committed: self.is_result_committed(),
+        let committed = match &self.reading {
+            Reading::Open => CommittedBeforeDrop::None,
+            Reading::Committed(Committed::End) => CommittedBeforeDrop::DataRead,
+            Reading::Committed(Committed::Error(ReadError::Reset { reset, .. })) => {
+                if reset.owed_end() > VarInt::ZERO || reset.acts_as_fin() {
+                    CommittedBeforeDrop::DataRead
+                } else {
+                    CommittedBeforeDrop::ResetRead
+                }
+            }
+            Reading::Committed(Committed::Error(_)) => CommittedBeforeDrop::LocalReason,
+            Reading::ReaderDropped { .. } => return,
         };
+        self.reading = Reading::ReaderDropped { committed };
         self.destroy_buffer(Destruction::Forced);
         self.notify_flow(ReceiveFlowEvent::ReaderDropped);
         self.notify_termination(TerminationEvent::ReaderDropped);
