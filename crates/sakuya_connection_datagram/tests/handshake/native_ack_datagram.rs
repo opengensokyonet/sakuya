@@ -84,7 +84,7 @@ impl PacketWriting for DatagramWrite<'_> {
 }
 
 fn initial_with_crypto_and_ack(
-    keys: &DirectionKeys<RingBackend>,
+    keys: &DirectionKeys<AwsLcBackend>,
     link: &TestLink,
     acknowledged: PacketNumber,
     crypto: &[u8],

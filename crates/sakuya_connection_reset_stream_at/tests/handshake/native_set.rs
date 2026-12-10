@@ -5,6 +5,7 @@ use std::task::Poll;
 
 use bytes::Bytes;
 use kasen_handshake::message::MessageLimits;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
     driver::{Driver, ViewField},
     request::NodeRequest,
@@ -40,7 +41,6 @@ use sakuya_connection_reset_stream_at::{
     self as reset_stream_at, ReliableStreamResets, ResetAtError, ResetStreamAtChoices,
     ResetStreamAtRequest,
 };
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_stream_v1::receive::read::ReadError;
 use sakuya_var_int::{VarInt, VarIntField};
@@ -130,7 +130,7 @@ macro_rules! native_stream_set {
                     assert!(!sent.is_empty(), "the client sends its first flight");
                     let server_link = link();
                     let mut read = FirstFlightReadState::<ServerChoices>::new(
-                        &RingBackend,
+                        &AwsLcBackend,
                         &client_dcid,
                         &server_capacities(),
                         MaxAckRanges::DEFAULT,

@@ -14,6 +14,7 @@ description = "Differential and robustness checks of sakuya_wire and sakuya_pack
 bytes = "1.12.1"
 either = { version = "1.17.0", default-features = false }
 nitori_crypto = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46" }
+nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46" }
 nitori_io = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46" }
 kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "5ce7fa697dd5fec3339cd02dae5b342b5cf5edf4" }
 proptest = "1.12.0"
@@ -21,7 +22,6 @@ quinn-proto = { version = "=0.11.19", default-features = false, features = ["rus
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 s2n-codec = "=0.91.0"
 s2n-quic-core = { version = "=0.91.0", default-features = false, features = ["alloc", "std"] }
-sakuya_packet_protection_ring = { path = "../../crates/sakuya_packet_protection_ring" }
 sakuya_packet_protection_v1 = { path = "../../crates/sakuya_packet_protection_v1" }
 sakuya_var_int = { path = "../../crates/sakuya_var_int" }
 sakuya_wire = { path = "../../crates/sakuya_wire" }

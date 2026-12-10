@@ -41,7 +41,7 @@ macro_rules! backend_tests {
             $(
                 #[test]
                 fn $case() {
-                    super::$case(&sakuya_packet_protection_ring::RingBackend);
+                    super::$case(&nitori_crypto_ring::RingBackend);
                 }
             )*
         }
@@ -50,7 +50,7 @@ macro_rules! backend_tests {
             $(
                 #[test]
                 fn $case() {
-                    super::$case(&sakuya_packet_protection_aws_lc::AwsLcBackend);
+                    super::$case(&nitori_crypto_aws_lc::AwsLcBackend);
                 }
             )*
         }
@@ -102,8 +102,8 @@ fn open_initial<B: CryptoBackend>(
     assert_eq!(bounds.packet_number_offset(), 18);
     assert_eq!(bounds.sample_offset(), 22);
 
-    let key = PacketKey::derive(backend, INITIAL_AEAD, secret);
-    let hp = HeaderProtectionKey::derive(backend, INITIAL_AEAD, secret);
+    let key = PacketKey::derive(backend, INITIAL_AEAD, secret).unwrap();
+    let hp = HeaderProtectionKey::derive(backend, INITIAL_AEAD, secret).unwrap();
     let mut private = protected.to_vec();
     let truncated = hp
         .remove(&mut private, bounds.packet_number_offset())
@@ -118,7 +118,7 @@ fn a2_client_initial_end_to_end<B: CryptoBackend>(backend: &B) {
     let protected = hex(CLIENT_PACKET);
     assert_eq!(protected.len(), 1200);
     let dcid = ConnectionId::new(&CLIENT_DCID).unwrap();
-    let secrets = InitialSecrets::derive(backend, &dcid);
+    let secrets = InitialSecrets::derive(backend, &dcid).unwrap();
     let payload = open_initial(backend, &protected, &secrets.client, 2);
     assert_eq!(payload.len(), 1162);
 
@@ -178,7 +178,7 @@ fn a3_server_initial_end_to_end<B: CryptoBackend>(backend: &B) {
         022f8ef4cdd93795d77d06edbb7aaf2f 58891850abbdca3d20398c276456cbc4
         2158407dd074ee");
     let dcid = ConnectionId::new(&CLIENT_DCID).unwrap();
-    let secrets = InitialSecrets::derive(backend, &dcid);
+    let secrets = InitialSecrets::derive(backend, &dcid).unwrap();
     let payload = open_initial(backend, &protected, &secrets.server, 1);
 
     let mut frames = Frames::new(payload.as_slice(), PhantomData::<List![v1::Part]>);
@@ -229,8 +229,8 @@ fn a5_short_header_end_to_end<B: CryptoBackend>(backend: &B) {
     )
     .unwrap();
     let aead = AeadAlgorithm::ChaCha20Poly1305;
-    let key = PacketKey::derive(backend, aead, &secret);
-    let hp = HeaderProtectionKey::derive(backend, aead, &secret);
+    let key = PacketKey::derive(backend, aead, &secret).unwrap();
+    let hp = HeaderProtectionKey::derive(backend, aead, &secret).unwrap();
 
     let mut input = protected.as_slice();
     let header = read_short_header(&mut input, 0).unwrap();

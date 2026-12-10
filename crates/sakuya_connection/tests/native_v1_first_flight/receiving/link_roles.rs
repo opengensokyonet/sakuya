@@ -254,7 +254,7 @@ fn the_keys_go_once_every_link_path_drains() {
     let initial_live = |server: &mut Tree| {
         server
             .operate(&KeyAddress::here(), |view| {
-                let keys = ViewField::<InitialKeys<RingBackend>>::field(&view);
+                let keys = ViewField::<InitialKeys<AwsLcBackend>>::field(&view);
                 (keys.send().is_some(), keys.receive().is_some())
             })
             .unwrap()
@@ -330,8 +330,8 @@ fn a_closing_link_path_reads_only_for_a_close() {
     server
         .operate(&KeyAddress::here(), |mut view| {
             let secret = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
-            let _ = ViewField::<OneRttKeys<RingBackend, Duration>>::field_mut(&mut view)
-                .install_send(RingBackend, INITIAL_AEAD, secret);
+            let _ = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field_mut(&mut view)
+                .install_send(AwsLcBackend, INITIAL_AEAD, secret);
         })
         .unwrap()
         .unwrap();

@@ -146,7 +146,7 @@ fn receive_retry(
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     let mut wire = Vec::new();
     write_retry_packet_without_tag(&mut wire, 0, cid(&CLIENT_CID), source, b"retry-token");
-    let mut tag = compute_retry_integrity_tag(&RingBackend, &cid(&CLIENT_DCID), &wire);
+    let mut tag = compute_retry_integrity_tag(&AwsLcBackend, &cid(&CLIENT_DCID), &wire).unwrap();
     if !valid {
         tag[0] ^= 1;
     }
@@ -265,7 +265,7 @@ fn the_native_client_writes_its_first_hello_and_sends_its_first_local_id() {
                     .into_fields::<nitori_hetero::List![
                         decl::CryptoSender<decl::CryptoSendBufferOf<ClientChoices>>,
                         decl::LocalTransportParameters<v1::Part>,
-                        decl::HandshakeKeys<RingBackend>,
+                        decl::HandshakeKeys<AwsLcBackend>,
                         decl::CloseReasonRecord<decl::CloseCauseOf<ClientChoices, ProtocolParts>>,
                     ]>();
 

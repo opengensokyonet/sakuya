@@ -18,8 +18,8 @@ fn traffic_secret(byte: u8) -> TrafficSecret {
     TrafficSecret::new(HashAlgorithm::Sha256, &[byte; 32]).unwrap()
 }
 
-fn level_keys(byte: u8) -> DirectionKeys<RingBackend> {
-    DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &traffic_secret(byte))
+fn level_keys(byte: u8) -> DirectionKeys<AwsLcBackend> {
+    DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &traffic_secret(byte))
 }
 
 fn inbound_one_rtt(number: u32) -> Bytes {
@@ -42,7 +42,7 @@ fn inbound_one_rtt(number: u32) -> Bytes {
     Bytes::from(datagram)
 }
 
-fn open_client_initial(datagram: &Bytes, keys: &DirectionKeys<RingBackend>) -> (u8, usize) {
+fn open_client_initial(datagram: &Bytes, keys: &DirectionKeys<AwsLcBackend>) -> (u8, usize) {
     let mut packets = into_packets(BytesMut::from(datagram.as_ref()), cid(&SERVER_CID).length());
     let Some(Ok(Packet::Protected(ProtectedPacket::Initial(header, mut packet)))) = packets.next()
     else {
@@ -102,9 +102,9 @@ fn a_client_sends_the_initial_packets_it_sealed_before_its_first_handshake_packe
         .unwrap()
         .unwrap();
 
-    let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
-    let server_keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.server);
-    let client_keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client);
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
+    let server_keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.server);
+    let client_keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client);
     let inbound_initial = |number, payload: &[u8]| {
         protected_long(
             0xc3,
@@ -126,8 +126,8 @@ fn a_client_sends_the_initial_packets_it_sealed_before_its_first_handshake_packe
         .operate(&root, |mut view| {
             ViewField::<CryptoSender<v1::CryptoSendBufferOf<ClientChoices>>>::field_mut(&mut view)
                 .acknowledged(CryptoLevel::Initial, VarInt::ZERO, CLIENT_CRYPTO.len());
-            let _ = ViewField::<OneRttKeys<RingBackend, Duration>>::field_mut(&mut view).install(
-                RingBackend,
+            let _ = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field_mut(&mut view).install(
+                AwsLcBackend,
                 INITIAL_AEAD,
                 traffic_secret(0xc1),
                 traffic_secret(0x5e),
@@ -160,7 +160,7 @@ fn a_client_sends_the_initial_packets_it_sealed_before_its_first_handshake_packe
     client
         .operate(&root, |mut view| {
             let _ =
-                ViewField::<HandshakeKeys<RingBackend>>::field_mut(&mut view).install(LevelKeys {
+                ViewField::<HandshakeKeys<AwsLcBackend>>::field_mut(&mut view).install(LevelKeys {
                     receive: level_keys(0x5e),
                     send: level_keys(0xc1),
                 });

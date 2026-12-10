@@ -5,6 +5,7 @@ use sakuya_connection::v1::driver_declarations as decl;
 use std::{cell::RefCell, fmt::Debug, rc::Rc, time::Duration};
 
 use kasen_handshake::message::MessageLimits;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use nitori_hetero::list;
 use sakuya_connection::{
@@ -28,7 +29,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::Link;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{
     congestion::CongestionController,
     factory::{
@@ -222,7 +222,7 @@ impl V1Choices for RecordingChoices {
     type Host = Self;
 }
 impl StateMakerChoices for RecordingChoices {
-    type Crypto = RingBackend;
+    type Crypto = AwsLcBackend;
     type ResetTokenRegistry = common::TestResetTokenRegistry;
     type ConnectionIdIssuer = common::TestConnectionIdIssuer;
 }

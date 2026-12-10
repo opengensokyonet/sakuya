@@ -52,6 +52,7 @@ use common::{Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, e
 use fixtures::*;
 use kasen_handshake::message::MessageLimits;
 use native_link::poll_and_deliver;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
@@ -80,7 +81,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::connection_driver::{
     ClientChoices, ClientDriver, ServerChoices, ServerDriver,
@@ -376,7 +376,7 @@ fn with_native_drivers_with_idle_timeouts(
     let first_flight = match server_first_flight {
         ServerFirstFlight::Read => {
             let mut read = FirstFlightReadState::<ServerChoices>::new(
-                &RingBackend,
+                &AwsLcBackend,
                 &client_dcid,
                 &server_capacities(),
                 MaxAckRanges::DEFAULT,

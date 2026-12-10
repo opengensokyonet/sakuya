@@ -3,6 +3,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::HashAlgorithm;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list_pat};
 use sakuya_connection::{
@@ -18,7 +19,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire_v1::{
@@ -41,13 +41,13 @@ const TRANSPORT_NO_ERROR: &[u8] = &[0x1c, 0x00, 0x00, 0x00];
 const APPLICATION_ERROR_IN_INITIAL: &[u8] = &[0x1c, 0x0c, 0x00, 0x00];
 const OTHER_CID: [u8; 8] = [0x11; 8];
 
-fn initial_keys(sender: Role) -> DirectionKeys<RingBackend> {
-    let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
+fn initial_keys(sender: Role) -> DirectionKeys<AwsLcBackend> {
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
     let secret = match sender {
         Role::Client => &secrets.client,
         Role::Server => &secrets.server,
     };
-    DirectionKeys::derive(&RingBackend, INITIAL_AEAD, secret)
+    DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, secret)
 }
 
 fn client_initial(number: u32, content: &[u8]) -> Bytes {
@@ -90,7 +90,7 @@ fn protect(
     number: u32,
     content: &[u8],
     size: usize,
-    keys: &DirectionKeys<RingBackend>,
+    keys: &DirectionKeys<AwsLcBackend>,
 ) -> Bytes {
     let number_at = packet.len();
     packet.extend_from_slice(&number.to_be_bytes());
@@ -119,7 +119,7 @@ fn open(
     dcid: ConnectionId,
     packet: Bytes,
     number_at: usize,
-    keys: &DirectionKeys<RingBackend>,
+    keys: &DirectionKeys<AwsLcBackend>,
 ) -> Opened {
     let mut wire = packet.to_vec();
     let truncated = keys.header.remove(&mut wire, number_at).unwrap();
@@ -222,7 +222,7 @@ fn a_server_closing_in_the_handshake_sends_its_close_in_initial_and_handshake_pa
         .connection
         .borrow_mut()
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |mut view| {
-            let keys = ViewField::<HandshakeKeys<RingBackend>>::field_mut(&mut view);
+            let keys = ViewField::<HandshakeKeys<AwsLcBackend>>::field_mut(&mut view);
             let _ = keys.install(LevelKeys {
                 send: initial_keys(Role::Server),
                 receive: initial_keys(Role::Client),
@@ -271,7 +271,7 @@ fn a_server_closing_in_the_handshake_sends_its_close_in_initial_and_handshake_pa
         .connection
         .borrow_mut()
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-            let keys = ViewField::<HandshakeKeys<RingBackend>>::into_field(view);
+            let keys = ViewField::<HandshakeKeys<AwsLcBackend>>::into_field(view);
             (keys.send().is_some(), keys.receive().is_some())
         })
         .unwrap()
@@ -674,7 +674,7 @@ fn initial_directions(server: &Server) -> (bool, bool) {
         .connection
         .borrow_mut()
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-            let keys = ViewField::<InitialKeys<RingBackend>>::into_field(view);
+            let keys = ViewField::<InitialKeys<AwsLcBackend>>::into_field(view);
             (keys.send().is_some(), keys.receive().is_some())
         })
         .unwrap()
@@ -696,24 +696,24 @@ fn traffic_secret(byte: u8) -> TrafficSecret {
     TrafficSecret::new(HashAlgorithm::Sha256, &[byte; 32]).unwrap()
 }
 
-fn one_rtt_keys(server: &Server) -> (DirectionKeys<RingBackend>, DirectionKeys<RingBackend>) {
+fn one_rtt_keys(server: &Server) -> (DirectionKeys<AwsLcBackend>, DirectionKeys<AwsLcBackend>) {
     let send = traffic_secret(0x5e);
     let receive = traffic_secret(0xc1);
-    let send_wire = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &send);
-    let receive_wire = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &receive);
+    let send_wire = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &send);
+    let receive_wire = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &receive);
     server
         .connection
         .borrow_mut()
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |mut view| {
-            let keys = ViewField::<OneRttKeys<RingBackend, Duration>>::field_mut(&mut view);
-            let _ = keys.install(RingBackend, INITIAL_AEAD, send, receive);
+            let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field_mut(&mut view);
+            let _ = keys.install(AwsLcBackend, INITIAL_AEAD, send, receive);
         })
         .unwrap()
         .expect("the server is still live");
     (send_wire, receive_wire)
 }
 
-fn client_one_rtt(number: u32, payload: &[u8], keys: &DirectionKeys<RingBackend>) -> Bytes {
+fn client_one_rtt(number: u32, payload: &[u8], keys: &DirectionKeys<AwsLcBackend>) -> Bytes {
     let mut header = vec![0x43]; // short header and four packet-number bytes
     header.extend_from_slice(&SERVER_CID);
     protect(header, number, payload, MIN_DATAGRAM_SIZE, keys)
@@ -800,7 +800,7 @@ fn every_closing_link_path_seals_its_own_close_packet_before_the_keys_lose_their
         .connection
         .borrow_mut()
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-            let list_pat![keys] = view.into_fields::<List![OneRttKeys<RingBackend, Duration>]>();
+            let list_pat![keys] = view.into_fields::<List![OneRttKeys<AwsLcBackend, Duration>]>();
             (keys.send().is_some(), keys.receive().is_some())
         })
         .unwrap()

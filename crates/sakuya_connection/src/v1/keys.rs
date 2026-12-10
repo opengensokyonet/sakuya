@@ -64,7 +64,10 @@ pub(super) fn initial_keys<T: StateChoices>(
     crypto: &T::Crypto,
     dcid: &ConnectionId,
 ) -> InitialKeys<T::Crypto> {
-    let (send, receive) = T::Side::split_initial_secrets(InitialSecrets::derive(crypto, dcid));
+    // invariant: the Initial cipher suite (SHA-256 and AES-128-GCM) is required by QUIC v1.
+    let secrets = InitialSecrets::derive(crypto, dcid)
+        .expect("QUIC Initial cipher suite is supported by the crypto backend");
+    let (send, receive) = T::Side::split_initial_secrets(secrets);
     InitialKeys::Live(Box::new(LevelKeys {
         send: DirectionKeys::derive(crypto, INITIAL_AEAD, &send),
         receive: DirectionKeys::derive(crypto, INITIAL_AEAD, &receive),
@@ -92,9 +95,13 @@ impl<B: CryptoBackend> DirectionKeys<B> {
     /// Derives both keys from `secret` (RFC 9001 §5.1), for the AEAD of the
     /// cipher suite that produced it.
     pub fn derive(backend: &B, aead: AeadAlgorithm, secret: &TrafficSecret) -> Self {
+        // invariant: `aead` and `secret.hash()` come from the negotiated cipher suite
+        // or QUIC Initial parameters, which the crypto backend supports.
         Self {
-            packet: PacketKey::derive(backend, aead, secret),
-            header: HeaderProtectionKey::derive(backend, aead, secret),
+            packet: PacketKey::derive(backend, aead, secret)
+                .expect("cipher suite algorithms are supported by the crypto backend"),
+            header: HeaderProtectionKey::derive(backend, aead, secret)
+                .expect("cipher suite algorithms are supported by the crypto backend"),
             aead,
         }
     }
@@ -305,10 +312,13 @@ impl<B: CryptoBackend> KeyGeneration<B> {
     /// Generation 0, from `secret`, which the handshake produced with the
     /// cipher suite of `aead`.
     pub fn first(backend: &B, aead: AeadAlgorithm, secret: TrafficSecret) -> Self {
+        // invariant: `aead` and `secret.hash()` come from the negotiated cipher suite,
+        // which the crypto backend supports.
         Self {
             generation: 0,
             aead,
-            packet: PacketKey::derive(backend, aead, &secret),
+            packet: PacketKey::derive(backend, aead, &secret)
+                .expect("cipher suite algorithms are supported by the crypto backend"),
             secret,
         }
     }
@@ -316,14 +326,18 @@ impl<B: CryptoBackend> KeyGeneration<B> {
     /// The generation after this one: its secret is derived from this one's
     /// with the "quic ku" label, and its packet key from that secret.
     pub fn next(&self, backend: &B) -> Self {
-        let secret = next_traffic_secret(backend, &self.secret);
+        // invariant: `self.aead` and `self.secret.hash()` were already accepted when
+        // generation 0 was derived by `backend`.
+        let secret = next_traffic_secret(backend, &self.secret)
+            .expect("cipher suite hash algorithm is supported by the crypto backend");
         Self {
             // invariant: each generation is derived from one a packet was
             // protected with, give or take one, and packet numbers end at
             // 2^62
             generation: self.generation + 1,
             aead: self.aead,
-            packet: PacketKey::derive(backend, self.aead, &secret),
+            packet: PacketKey::derive(backend, self.aead, &secret)
+                .expect("cipher suite algorithms are supported by the crypto backend"),
             secret,
         }
     }
@@ -380,8 +394,11 @@ impl<B: CryptoBackend> OneRttSendKeys<B> {
     /// Generation 0 and the header protection key, from the sending
     /// `secret` the handshake produced with the cipher suite of `aead`.
     fn derive(backend: &B, aead: AeadAlgorithm, secret: TrafficSecret) -> Self {
+        // invariant: `aead` and `secret.hash()` come from the negotiated cipher suite,
+        // which the crypto backend supports.
         Self {
-            header: HeaderProtectionKey::derive(backend, aead, &secret),
+            header: HeaderProtectionKey::derive(backend, aead, &secret)
+                .expect("cipher suite algorithms are supported by the crypto backend"),
             generation: KeyGeneration::first(backend, aead, secret),
         }
     }
@@ -448,7 +465,10 @@ impl<B: CryptoBackend, I: Copy> OneRttReceiveKeys<B, I> {
     /// receiving `secret` the handshake produced with the cipher suite of
     /// `aead`.
     fn derive(backend: &B, aead: AeadAlgorithm, secret: TrafficSecret) -> Self {
-        let header = HeaderProtectionKey::derive(backend, aead, &secret);
+        // invariant: `aead` and `secret.hash()` come from the negotiated cipher suite,
+        // which the crypto backend supports.
+        let header = HeaderProtectionKey::derive(backend, aead, &secret)
+            .expect("cipher suite algorithms are supported by the crypto backend");
         let current = KeyGeneration::first(backend, aead, secret);
         Self {
             previous: None,

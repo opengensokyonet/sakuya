@@ -4,8 +4,8 @@ use sakuya_wire_v1::{header::VERSION, packet_number::PacketNumber};
 use super::*;
 
 pub(super) fn client_initial(number: u32, frames: &[u8]) -> Bytes {
-    let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
-    let keys = v1::keys::DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client);
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
+    let keys = v1::keys::DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client);
     let mut packet = vec![0xc3]; // Initial with a four-byte packet number
     packet.extend_from_slice(&VERSION.to_be_bytes());
     packet.push(u8::try_from(CLIENT_DCID.len()).unwrap());

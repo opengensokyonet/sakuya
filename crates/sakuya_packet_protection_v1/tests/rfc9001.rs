@@ -5,12 +5,14 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use kasen_handshake::schedule::TrafficSecret;
-use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
+use nitori_crypto::{
+    Aead, AeadAlgorithm, AeadInputTooLongError, AeadKey, AeadKeyLengthMismatchError, AeadOpenError,
+    ExpandLength, Hash, HashAlgorithm, HeaderProtection, HeaderProtectionCipher, Hkdf, Issuer,
+    Secret, Supported,
+};
 
 use sakuya_packet_protection_v1::backend::{
-    AEAD_NONCE_LEN, AEAD_TAG_LEN, AeadInputTooLongError, AeadKey, AeadOpenError, CryptoBackend,
-    ExpandLabelError, ExpandOutputTooLongError, HeaderProtectionCipher, KeyLengthMismatchError,
-    MAX_HASH_LEN,
+    AEAD_NONCE_LEN, AEAD_TAG_LEN, CryptoBackend, UnsupportedAlgorithmError,
 };
 use sakuya_packet_protection_v1::header_protection::{HeaderProtectionError, HeaderProtectionKey};
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, INITIAL_SALT, InitialSecrets};
@@ -60,7 +62,7 @@ macro_rules! backend_tests {
             $(
                 #[test]
                 fn $case() {
-                    super::$case(&sakuya_packet_protection_ring::RingBackend);
+                    super::$case(&nitori_crypto_ring::RingBackend);
                 }
             )*
         }
@@ -69,7 +71,7 @@ macro_rules! backend_tests {
             $(
                 #[test]
                 fn $case() {
-                    super::$case(&sakuya_packet_protection_aws_lc::AwsLcBackend);
+                    super::$case(&nitori_crypto_aws_lc::AwsLcBackend);
                 }
             )*
         }
@@ -96,53 +98,103 @@ struct RecordingAeadKey<K> {
     log: Rc<RefCell<Log>>,
 }
 
-impl<B: CryptoBackend> CryptoBackend for Recording<B> {
-    type AeadKey = RecordingAeadKey<B::AeadKey>;
-    type HeaderProtectionCipher = B::HeaderProtectionCipher;
+struct RecordingToken;
 
-    fn hkdf_extract(
-        &self,
-        hash: HashAlgorithm,
-        salt: &[u8],
-        ikm: &[u8],
-        prk: &mut [u8; MAX_HASH_LEN],
-    ) {
-        self.inner.hkdf_extract(hash, salt, ikm, prk);
+impl<B> Issuer for Recording<B> {
+    type Token = RecordingToken;
+}
+
+impl<B: CryptoBackend> Hash for Recording<B> {
+    type Running = B::Running;
+
+    fn hash_algorithm(&self, algorithm: HashAlgorithm) -> Option<Supported<Self, HashAlgorithm>> {
+        self.inner
+            .hash_algorithm(algorithm)
+            .map(|_| Supported::new(RecordingToken, algorithm))
     }
 
-    fn hkdf_expand(
+    fn start(&self, algorithm: Supported<Self, HashAlgorithm>) -> Self::Running {
+        let inner = self
+            .inner
+            .hash_algorithm(algorithm.algorithm())
+            .expect("inner supports hash algorithm");
+        self.inner.start(inner)
+    }
+}
+
+impl<B: CryptoBackend> Hkdf for Recording<B> {
+    fn extract(
         &self,
-        hash: HashAlgorithm,
-        prk: &[u8],
+        algorithm: Supported<Self, HashAlgorithm>,
+        salt: &[u8],
+        ikm: &[u8],
+    ) -> Secret {
+        let inner = self
+            .inner
+            .hash_algorithm(algorithm.algorithm())
+            .expect("inner supports hash algorithm");
+        self.inner.extract(inner, salt, ikm)
+    }
+
+    fn expand(
+        &self,
+        algorithm: Supported<Self, HashAlgorithm>,
+        prk: &Secret,
         info: &[&[u8]],
-        output: &mut [u8],
-    ) -> Result<(), ExpandOutputTooLongError> {
+        len: ExpandLength,
+    ) -> Secret {
         self.log.borrow_mut().expand_infos.push(info.concat());
-        self.inner.hkdf_expand(hash, prk, info, output)
+        let inner = self
+            .inner
+            .hash_algorithm(algorithm.algorithm())
+            .expect("inner supports hash algorithm");
+        self.inner.expand(inner, prk, info, len)
+    }
+}
+
+impl<B: CryptoBackend> Aead for Recording<B> {
+    type Key = RecordingAeadKey<B::Key>;
+
+    fn aead_algorithm(&self, algorithm: AeadAlgorithm) -> Option<Supported<Self, AeadAlgorithm>> {
+        self.inner
+            .aead_algorithm(algorithm)
+            .map(|_| Supported::new(RecordingToken, algorithm))
     }
 
     fn aead_key(
         &self,
-        aead: AeadAlgorithm,
+        algorithm: Supported<Self, AeadAlgorithm>,
         key: &[u8],
-    ) -> Result<Self::AeadKey, KeyLengthMismatchError> {
+    ) -> Result<Self::Key, AeadKeyLengthMismatchError> {
         self.log.borrow_mut().aead_keys.push(key.to_vec());
+        let inner = self
+            .inner
+            .aead_algorithm(algorithm.algorithm())
+            .expect("inner supports AEAD algorithm");
         Ok(RecordingAeadKey {
-            inner: self.inner.aead_key(aead, key)?,
+            inner: self.inner.aead_key(inner, key)?,
             log: Rc::clone(&self.log),
         })
     }
+}
+
+impl<B: CryptoBackend> HeaderProtection for Recording<B> {
+    type Cipher = B::Cipher;
 
     fn header_protection_cipher(
         &self,
-        aead: AeadAlgorithm,
+        algorithm: Supported<Self, AeadAlgorithm>,
         key: &[u8],
-    ) -> Result<Self::HeaderProtectionCipher, KeyLengthMismatchError> {
+    ) -> Result<Self::Cipher, AeadKeyLengthMismatchError> {
         self.log
             .borrow_mut()
             .header_protection_keys
             .push(key.to_vec());
-        self.inner.header_protection_cipher(aead, key)
+        let inner = self
+            .inner
+            .aead_algorithm(algorithm.algorithm())
+            .expect("inner supports AEAD algorithm");
+        self.inner.header_protection_cipher(inner, key)
     }
 }
 
@@ -152,10 +204,9 @@ impl<K: AeadKey> AeadKey for RecordingAeadKey<K> {
         nonce: &[u8; AEAD_NONCE_LEN],
         aad: &[u8],
         in_out: &mut [u8],
-        tag: &mut [u8; AEAD_TAG_LEN],
-    ) -> Result<(), AeadInputTooLongError> {
+    ) -> Result<[u8; AEAD_TAG_LEN], AeadInputTooLongError> {
         self.log.borrow_mut().nonces.push(*nonce);
-        self.inner.seal_in_place(nonce, aad, in_out, tag)
+        self.inner.seal_in_place(nonce, aad, in_out)
     }
 
     fn open_in_place(
@@ -178,8 +229,8 @@ fn derived_material<B: CryptoBackend + Clone>(
     secret: &TrafficSecret,
 ) -> (Vec<u8>, [u8; 12], Vec<u8>) {
     let recording = Recording::new(backend.clone());
-    let key = PacketKey::derive(&recording, aead, secret);
-    HeaderProtectionKey::derive(&recording, aead, secret);
+    let key = PacketKey::derive(&recording, aead, secret).unwrap();
+    HeaderProtectionKey::derive(&recording, aead, secret).unwrap();
     // Packet number zero leaves the IV as the nonce.
     let mut packet = [0u8; 1 + AEAD_TAG_LEN];
     key.seal(PacketNumber::ZERO, &mut packet, 1).unwrap();
@@ -196,23 +247,17 @@ const CLIENT_DCID: &str = "8394c8f03e515708";
 // RFC 9001 Appendix A.1.
 
 fn a1_initial_secret<B: CryptoBackend + Clone>(backend: &B) {
-    let mut initial_secret = [0; MAX_HASH_LEN];
-    backend.hkdf_extract(
-        HashAlgorithm::Sha256,
-        &INITIAL_SALT,
-        &hex(CLIENT_DCID),
-        &mut initial_secret,
-    );
-    assert_eq!(initial_secret[32..], [0; 16]);
+    let sha256 = backend.hash_algorithm(HashAlgorithm::Sha256).unwrap();
+    let initial_secret = backend.extract(sha256, &INITIAL_SALT, &hex(CLIENT_DCID));
     assert_eq!(
-        initial_secret[..32],
+        initial_secret.as_bytes(),
         hex("7db5df06e7a69e432496adedb0085192 3595221596ae2ae9fb8115c1e9ed0a44")
     );
 }
 
 fn a1_client_and_server_initial_secrets<B: CryptoBackend + Clone>(backend: &B) {
     let recording = Recording::new(backend.clone());
-    let secrets = InitialSecrets::derive(&recording, &cid(CLIENT_DCID));
+    let secrets = InitialSecrets::derive(&recording, &cid(CLIENT_DCID)).unwrap();
     assert_eq!(secrets.client.hash(), HashAlgorithm::Sha256);
     assert_eq!(
         secrets.client.as_bytes(),
@@ -234,9 +279,9 @@ fn a1_client_and_server_initial_secrets<B: CryptoBackend + Clone>(backend: &B) {
 
 fn a1_packet_protection_labels<B: CryptoBackend + Clone>(backend: &B) {
     let recording = Recording::new(backend.clone());
-    let secrets = InitialSecrets::derive(backend, &cid(CLIENT_DCID));
-    PacketKey::derive(&recording, INITIAL_AEAD, &secrets.client);
-    HeaderProtectionKey::derive(&recording, INITIAL_AEAD, &secrets.client);
+    let secrets = InitialSecrets::derive(backend, &cid(CLIENT_DCID)).unwrap();
+    PacketKey::derive(&recording, INITIAL_AEAD, &secrets.client).unwrap();
+    HeaderProtectionKey::derive(&recording, INITIAL_AEAD, &secrets.client).unwrap();
     let log = recording.log.borrow();
     assert_eq!(
         log.expand_infos,
@@ -249,7 +294,7 @@ fn a1_packet_protection_labels<B: CryptoBackend + Clone>(backend: &B) {
 }
 
 fn a1_client_keys<B: CryptoBackend + Clone>(backend: &B) {
-    let secrets = InitialSecrets::derive(backend, &cid(CLIENT_DCID));
+    let secrets = InitialSecrets::derive(backend, &cid(CLIENT_DCID)).unwrap();
     let (key, iv, hp) = derived_material(backend, INITIAL_AEAD, &secrets.client);
     assert_eq!(key, hex("1f369613dd76d5467730efcbe3b1a22d"));
     assert_eq!(iv.to_vec(), hex("fa044b2f42a3fd3b46fb255c"));
@@ -257,7 +302,7 @@ fn a1_client_keys<B: CryptoBackend + Clone>(backend: &B) {
 }
 
 fn a1_server_keys<B: CryptoBackend + Clone>(backend: &B) {
-    let secrets = InitialSecrets::derive(backend, &cid(CLIENT_DCID));
+    let secrets = InitialSecrets::derive(backend, &cid(CLIENT_DCID)).unwrap();
     let (key, iv, hp) = derived_material(backend, INITIAL_AEAD, &secrets.server);
     assert_eq!(key, hex("cf3a5331653c364c88f0f379b6067e37"));
     assert_eq!(iv.to_vec(), hex("0ac1493ca1905853b0bba03e"));
@@ -328,16 +373,17 @@ fn client_payload() -> Vec<u8> {
 }
 
 fn client_keys<B: CryptoBackend>(backend: &B) -> (PacketKey<B>, HeaderProtectionKey<B>) {
-    let secrets = InitialSecrets::derive(backend, &cid(CLIENT_DCID));
+    let secrets = InitialSecrets::derive(backend, &cid(CLIENT_DCID)).unwrap();
     (
-        PacketKey::derive(backend, INITIAL_AEAD, &secrets.client),
-        HeaderProtectionKey::derive(backend, INITIAL_AEAD, &secrets.client),
+        PacketKey::derive(backend, INITIAL_AEAD, &secrets.client).unwrap(),
+        HeaderProtectionKey::derive(backend, INITIAL_AEAD, &secrets.client).unwrap(),
     )
 }
 
 fn a2_client_initial_mask<B: CryptoBackend + Clone>(backend: &B) {
+    let aead = backend.aead_algorithm(INITIAL_AEAD).unwrap();
     let cipher = backend
-        .header_protection_cipher(INITIAL_AEAD, &hex("9f50449e04a0e810283a1e9933adedd2"))
+        .header_protection_cipher(aead, &hex("9f50449e04a0e810283a1e9933adedd2"))
         .unwrap();
     let sample: [u8; 16] = hex("d1b1c98dd7689fb8ec11d242b123dc9b").try_into().unwrap();
     assert_eq!(cipher.mask(&sample).to_vec(), hex("437b9aec36"));
@@ -390,16 +436,17 @@ const SERVER_PACKET: &str = "
     2158407dd074ee";
 
 fn server_keys<B: CryptoBackend>(backend: &B) -> (PacketKey<B>, HeaderProtectionKey<B>) {
-    let secrets = InitialSecrets::derive(backend, &cid(CLIENT_DCID));
+    let secrets = InitialSecrets::derive(backend, &cid(CLIENT_DCID)).unwrap();
     (
-        PacketKey::derive(backend, INITIAL_AEAD, &secrets.server),
-        HeaderProtectionKey::derive(backend, INITIAL_AEAD, &secrets.server),
+        PacketKey::derive(backend, INITIAL_AEAD, &secrets.server).unwrap(),
+        HeaderProtectionKey::derive(backend, INITIAL_AEAD, &secrets.server).unwrap(),
     )
 }
 
 fn a3_server_initial_mask<B: CryptoBackend + Clone>(backend: &B) {
+    let aead = backend.aead_algorithm(INITIAL_AEAD).unwrap();
     let cipher = backend
-        .header_protection_cipher(INITIAL_AEAD, &hex("c206b8d9b9f0f37644430b490eeaa314"))
+        .header_protection_cipher(aead, &hex("c206b8d9b9f0f37644430b490eeaa314"))
         .unwrap();
     let sample: [u8; 16] = hex("2cd0991cd25b0aac406a5816b6394100").try_into().unwrap();
     assert_eq!(cipher.mask(&sample).to_vec(), hex("2ec0d8356a"));
@@ -442,7 +489,8 @@ const RETRY_PACKET: &str = "
 fn a4_retry_tag_compute<B: CryptoBackend + Clone>(backend: &B) {
     let packet = hex(RETRY_PACKET);
     let (retry_without_tag, tag) = packet.split_at(packet.len() - AEAD_TAG_LEN);
-    let computed = compute_retry_integrity_tag(backend, &cid(CLIENT_DCID), retry_without_tag);
+    let computed =
+        compute_retry_integrity_tag(backend, &cid(CLIENT_DCID), retry_without_tag).unwrap();
     assert_eq!(computed, tag);
 }
 
@@ -508,7 +556,7 @@ fn a5_chacha20_keys<B: CryptoBackend + Clone>(backend: &B) {
 
 fn a5_key_update_secret<B: CryptoBackend + Clone>(backend: &B) {
     let recording = Recording::new(backend.clone());
-    let next = next_traffic_secret(&recording, &chacha_secret());
+    let next = next_traffic_secret(&recording, &chacha_secret()).unwrap();
     assert_eq!(next.hash(), HashAlgorithm::Sha256);
     assert_eq!(
         next.as_bytes(),
@@ -523,9 +571,10 @@ fn a5_key_update_secret<B: CryptoBackend + Clone>(backend: &B) {
 
 fn a5_chacha20_mask<B: CryptoBackend + Clone>(backend: &B) {
     let (_, _, hp) = derived_material(backend, AeadAlgorithm::ChaCha20Poly1305, &chacha_secret());
-    let cipher = backend
-        .header_protection_cipher(AeadAlgorithm::ChaCha20Poly1305, &hp)
+    let aead = backend
+        .aead_algorithm(AeadAlgorithm::ChaCha20Poly1305)
         .unwrap();
+    let cipher = backend.header_protection_cipher(aead, &hp).unwrap();
     let sample: [u8; 16] = hex("5e5cd55c41f69080575d7999c25a5bfb").try_into().unwrap();
     assert_eq!(cipher.mask(&sample).to_vec(), hex("aefefe7d03"));
 }
@@ -533,8 +582,9 @@ fn a5_chacha20_mask<B: CryptoBackend + Clone>(backend: &B) {
 fn a5_chacha20_short_header_protect<B: CryptoBackend + Clone>(backend: &B) {
     let secret = chacha_secret();
     let recording = Recording::new(backend.clone());
-    let key = PacketKey::derive(&recording, AeadAlgorithm::ChaCha20Poly1305, &secret);
-    let hp = HeaderProtectionKey::derive(&recording, AeadAlgorithm::ChaCha20Poly1305, &secret);
+    let key = PacketKey::derive(&recording, AeadAlgorithm::ChaCha20Poly1305, &secret).unwrap();
+    let hp =
+        HeaderProtectionKey::derive(&recording, AeadAlgorithm::ChaCha20Poly1305, &secret).unwrap();
     let truncated = TruncatedPacketNumber::new(0x00bff4, PacketNumberLength::Three).unwrap();
     assert_eq!(truncated.as_bytes(), [0x00, 0xbf, 0xf4]);
 
@@ -558,8 +608,9 @@ fn a5_chacha20_short_header_protect<B: CryptoBackend + Clone>(backend: &B) {
 
 fn a5_chacha20_short_header_unprotect<B: CryptoBackend + Clone>(backend: &B) {
     let secret = chacha_secret();
-    let key = PacketKey::derive(backend, AeadAlgorithm::ChaCha20Poly1305, &secret);
-    let hp = HeaderProtectionKey::derive(backend, AeadAlgorithm::ChaCha20Poly1305, &secret);
+    let key = PacketKey::derive(backend, AeadAlgorithm::ChaCha20Poly1305, &secret).unwrap();
+    let hp =
+        HeaderProtectionKey::derive(backend, AeadAlgorithm::ChaCha20Poly1305, &secret).unwrap();
     let mut packet = hex(CHACHA_PACKET);
 
     let truncated = hp.remove(&mut packet, 1).unwrap();
@@ -576,35 +627,29 @@ fn a5_chacha20_short_header_unprotect<B: CryptoBackend + Clone>(backend: &B) {
 fn key_update_keeps_header_protection_key<B: CryptoBackend + Clone>(backend: &B) {
     let secret = chacha_secret();
     let aead = AeadAlgorithm::ChaCha20Poly1305;
-    let next = next_traffic_secret(backend, &secret);
-    let old_key = PacketKey::derive(backend, aead, &secret);
-    let new_key = PacketKey::derive(backend, aead, &next);
-    let hp = HeaderProtectionKey::derive(backend, aead, &secret);
+    let next = next_traffic_secret(backend, &secret).unwrap();
+    let old_key = PacketKey::derive(backend, aead, &secret).unwrap();
+    let new_key = PacketKey::derive(backend, aead, &next).unwrap();
+    let hp = HeaderProtectionKey::derive(backend, aead, &secret).unwrap();
 
     // The next generation's key and IV come from the next secret.
     let (key_bytes, iv, _) = derived_material(backend, aead, &next);
-    let mut expected_key = [0; 32];
-    backend
-        .hkdf_expand_label(
-            HashAlgorithm::Sha256,
-            next.as_bytes(),
-            b"quic key",
-            &[],
-            &mut expected_key,
-        )
-        .unwrap();
-    let mut expected_iv = [0; 12];
-    backend
-        .hkdf_expand_label(
-            HashAlgorithm::Sha256,
-            next.as_bytes(),
-            b"quic iv",
-            &[],
-            &mut expected_iv,
-        )
-        .unwrap();
-    assert_eq!(key_bytes, expected_key);
-    assert_eq!(iv, expected_iv);
+    let sha256 = backend.hash_algorithm(HashAlgorithm::Sha256).unwrap();
+    let prk = Secret::new(next.as_bytes()).unwrap();
+    let expected_key = backend.expand(
+        sha256,
+        &prk,
+        &[&[0, 32, 14], b"tls13 quic key", &[0]],
+        ExpandLength::new(32).unwrap(),
+    );
+    let expected_iv = backend.expand(
+        sha256,
+        &prk,
+        &[&[0, 12, 13], b"tls13 quic iv", &[0]],
+        ExpandLength::new(12).unwrap(),
+    );
+    assert_eq!(key_bytes, expected_key.as_bytes());
+    assert_eq!(iv, expected_iv.as_bytes());
 
     // A packet sealed with the new key is unmasked with the unchanged header
     // protection key and opens only with the new key.
@@ -663,8 +708,8 @@ fn header_protection_covers_four_bits_of_long_and_five_of_short_headers<
 fn failed_open_overwrites_payload<B: CryptoBackend + Clone>(backend: &B) {
     let (key, hp) = client_keys(backend);
     let received = hex(CLIENT_PACKET);
-    let other_secrets = InitialSecrets::derive(backend, &cid("0001020304050607"));
-    let wrong_key = PacketKey::derive(backend, INITIAL_AEAD, &other_secrets.client);
+    let other_secrets = InitialSecrets::derive(backend, &cid("0001020304050607")).unwrap();
+    let wrong_key = PacketKey::derive(backend, INITIAL_AEAD, &other_secrets.client).unwrap();
 
     let mut packet = received.clone();
     let truncated = hp.remove(&mut packet, INITIAL_PN_OFFSET).unwrap();
@@ -766,7 +811,10 @@ fn derivation_lengths_follow_the_cipher_suite<B: CryptoBackend + Clone>(backend:
         let secret = TrafficSecret::new(hash, &vec![0x5a; secret_len]).unwrap();
         assert_eq!(secret.as_bytes().len(), secret_len);
         assert_eq!(
-            next_traffic_secret(backend, &secret).as_bytes().len(),
+            next_traffic_secret(backend, &secret)
+                .unwrap()
+                .as_bytes()
+                .len(),
             secret_len
         );
 
@@ -776,8 +824,8 @@ fn derivation_lengths_follow_the_cipher_suite<B: CryptoBackend + Clone>(backend:
         assert_eq!(hp.len(), key_len, "{aead:?} header protection key");
 
         // The derived keys protect a packet end to end.
-        let packet_key = PacketKey::derive(backend, aead, &secret);
-        let hp_key = HeaderProtectionKey::derive(backend, aead, &secret);
+        let packet_key = PacketKey::derive(backend, aead, &secret).unwrap();
+        let hp_key = HeaderProtectionKey::derive(backend, aead, &secret).unwrap();
         let mut packet = vec![0x40, 0xaa, 0x07, 0x01, 0x00, 0x00, 0x00];
         packet.extend([0; AEAD_TAG_LEN]);
         let original = packet.clone();
@@ -792,98 +840,65 @@ fn derivation_lengths_follow_the_cipher_suite<B: CryptoBackend + Clone>(backend:
     }
 }
 
-fn expand_label_rejects_oversized_inputs<B: CryptoBackend + Clone>(backend: &B) {
-    let secret = [0; 32];
-    let hash = HashAlgorithm::Sha256;
-    let mut output = [0; 16];
-    assert!(matches!(
-        backend.hkdf_expand_label(hash, &secret, &[b'x'; 250], &[], &mut output),
-        Err(ExpandLabelError::LabelTooLong { source }) if source.label_len() == 256
-    ));
-    assert!(matches!(
-        backend.hkdf_expand_label(hash, &secret, b"quic key", &[0; 256], &mut output),
-        Err(ExpandLabelError::ContextTooLong { source }) if source.context_len() == 256
-    ));
-    let mut long_output = vec![0; 255 * 32 + 1];
-    assert!(matches!(
-        backend.hkdf_expand_label(hash, &secret, b"quic key", &[], &mut long_output),
-        Err(ExpandLabelError::OutputTooLong {
-            source: ExpandOutputTooLongError {
-                output_len: 8161,
-                max_output_len: 8160
-            }
-        })
-    ));
-    assert!(long_output.iter().all(|&byte| byte == 0));
-    backend
-        .hkdf_expand_label(
-            hash,
-            &secret,
-            &[b'x'; 249],
-            &[0; 255],
-            &mut long_output[..8160],
-        )
-        .unwrap();
-}
-
 fn backend_rejects_wrong_lengths<B>(backend: &B)
 where
-    B: CryptoBackend<AeadKey: core::fmt::Debug, HeaderProtectionCipher: core::fmt::Debug>,
+    B: CryptoBackend<Key: core::fmt::Debug, Cipher: core::fmt::Debug>,
 {
-    let error = backend
-        .aead_key(AeadAlgorithm::Aes128Gcm, &[0; 32])
-        .unwrap_err();
-    assert_eq!((error.expected, error.actual), (16, 32));
-    let error = backend
-        .aead_key(AeadAlgorithm::ChaCha20Poly1305, &[0; 16])
-        .unwrap_err();
-    assert_eq!((error.expected, error.actual), (32, 16));
-    let error = backend
-        .header_protection_cipher(AeadAlgorithm::Aes256Gcm, &[0; 16])
-        .unwrap_err();
-    assert_eq!((error.expected, error.actual), (32, 16));
-
-    let mut output = vec![0; 255 * 48 + 1];
-    let error = backend
-        .hkdf_expand(HashAlgorithm::Sha384, &[0; 48], &[b"info"], &mut output)
-        .unwrap_err();
-    assert_eq!((error.output_len, error.max_output_len), (12241, 12240));
-    assert!(output.iter().all(|&byte| byte == 0));
-    backend
-        .hkdf_expand(
-            HashAlgorithm::Sha384,
-            &[0; 48],
-            &[b"info"],
-            &mut output[..12240],
-        )
+    let aes128 = backend.aead_algorithm(AeadAlgorithm::Aes128Gcm).unwrap();
+    let error = backend.aead_key(aes128, &[0; 32]).unwrap_err();
+    assert_eq!(
+        (error.algorithm(), error.requested_len()),
+        (AeadAlgorithm::Aes128Gcm, 32)
+    );
+    let chacha = backend
+        .aead_algorithm(AeadAlgorithm::ChaCha20Poly1305)
         .unwrap();
+    let error = backend.aead_key(chacha, &[0; 16]).unwrap_err();
+    assert_eq!(
+        (error.algorithm(), error.requested_len()),
+        (AeadAlgorithm::ChaCha20Poly1305, 16)
+    );
+    let aes256 = backend.aead_algorithm(AeadAlgorithm::Aes256Gcm).unwrap();
+    let error = backend
+        .header_protection_cipher(aes256, &[0; 16])
+        .unwrap_err();
+    assert_eq!(
+        (error.algorithm(), error.requested_len()),
+        (AeadAlgorithm::Aes256Gcm, 16)
+    );
 }
 
 /// RFC 9001 §5.8: the key and nonce of the Retry integrity tag are "quic key"
 /// and "quic iv" of this secret.
 fn retry_key_and_nonce_derive_from_published_secret<B: CryptoBackend + Clone>(backend: &B) {
-    let secret = [
+    let secret = Secret::new(&[
         0xd9, 0xc9, 0x94, 0x3e, 0x61, 0x01, 0xfd, 0x20, 0x00, 0x21, 0x50, 0x6b, 0xcc, 0x02, 0x81,
         0x4c, 0x73, 0x03, 0x0f, 0x25, 0xc7, 0x9d, 0x71, 0xce, 0x87, 0x6e, 0xca, 0x87, 0x6e, 0x6f,
         0xca, 0x8e,
-    ];
-    let mut key = [0; 16];
-    backend
-        .hkdf_expand_label(HashAlgorithm::Sha256, &secret, b"quic key", &[], &mut key)
-        .unwrap();
-    let mut nonce = [0; 12];
-    backend
-        .hkdf_expand_label(HashAlgorithm::Sha256, &secret, b"quic iv", &[], &mut nonce)
-        .unwrap();
+    ])
+    .unwrap();
+    let sha256 = backend.hash_algorithm(HashAlgorithm::Sha256).unwrap();
+    let key = backend.expand(
+        sha256,
+        &secret,
+        &[&[0, 16, 14], b"tls13 quic key", &[0]],
+        ExpandLength::new(16).unwrap(),
+    );
+    let nonce = backend.expand(
+        sha256,
+        &secret,
+        &[&[0, 12, 13], b"tls13 quic iv", &[0]],
+        ExpandLength::new(12).unwrap(),
+    );
     assert_eq!(
-        key,
+        key.as_bytes(),
         [
             0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a, 0x1d, 0x76, 0x6b, 0x54, 0xe3, 0x68,
             0xc8, 0x4e,
         ]
     );
     assert_eq!(
-        nonce,
+        nonce.as_bytes(),
         [
             0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2, 0x23, 0x98, 0x25, 0xbb
         ]
@@ -915,7 +930,6 @@ backend_tests!(
     failed_open_overwrites_payload,
     failed_length_checks_leave_buffer_unchanged,
     derivation_lengths_follow_the_cipher_suite,
-    expand_label_rejects_oversized_inputs,
     backend_rejects_wrong_lengths,
     retry_key_and_nonce_derive_from_published_secret,
 );
@@ -924,8 +938,8 @@ backend_tests!(
 /// not cover.
 #[test]
 fn backends_agree() {
-    use sakuya_packet_protection_aws_lc::AwsLcBackend;
-    use sakuya_packet_protection_ring::RingBackend;
+    use nitori_crypto_aws_lc::AwsLcBackend;
+    use nitori_crypto_ring::RingBackend;
 
     let ring = RingBackend;
     let aws_lc = AwsLcBackend;
@@ -940,18 +954,16 @@ fn backends_agree() {
         AeadAlgorithm::ChaCha20Poly1305,
     ] {
         let key_bytes: Vec<u8> = (0..aead.key_len() as u8).map(|i| i ^ 0x37).collect();
-        let ring_key = ring.aead_key(aead, &key_bytes).unwrap();
-        let aws_lc_key = aws_lc.aead_key(aead, &key_bytes).unwrap();
+        let ring_aead = ring.aead_algorithm(aead).unwrap();
+        let aws_lc_aead = aws_lc.aead_algorithm(aead).unwrap();
+        let ring_key = ring.aead_key(ring_aead, &key_bytes).unwrap();
+        let aws_lc_key = aws_lc.aead_key(aws_lc_aead, &key_bytes).unwrap();
 
         let mut by_ring = plaintext.clone();
-        let mut ring_tag = [0; AEAD_TAG_LEN];
-        ring_key
-            .seal_in_place(&nonce, aad, &mut by_ring, &mut ring_tag)
-            .unwrap();
+        let ring_tag = ring_key.seal_in_place(&nonce, aad, &mut by_ring).unwrap();
         let mut by_aws_lc = plaintext.clone();
-        let mut aws_lc_tag = [0; AEAD_TAG_LEN];
-        aws_lc_key
-            .seal_in_place(&nonce, aad, &mut by_aws_lc, &mut aws_lc_tag)
+        let aws_lc_tag = aws_lc_key
+            .seal_in_place(&nonce, aad, &mut by_aws_lc)
             .unwrap();
         assert_eq!(by_ring, by_aws_lc, "{aead:?} ciphertext");
         assert_eq!(ring_tag, aws_lc_tag, "{aead:?} tag");
@@ -968,11 +980,11 @@ fn backends_agree() {
         assert_eq!(opened, plaintext, "{aead:?} ring opens aws-lc");
 
         assert_eq!(
-            ring.header_protection_cipher(aead, &key_bytes)
+            ring.header_protection_cipher(ring_aead, &key_bytes)
                 .unwrap()
                 .mask(&sample),
             aws_lc
-                .header_protection_cipher(aead, &key_bytes)
+                .header_protection_cipher(aws_lc_aead, &key_bytes)
                 .unwrap()
                 .mask(&sample),
             "{aead:?} header protection mask"
@@ -980,25 +992,237 @@ fn backends_agree() {
     }
 
     for hash in [HashAlgorithm::Sha256, HashAlgorithm::Sha384] {
-        let mut ring_prk = [0; MAX_HASH_LEN];
-        ring.hkdf_extract(hash, b"salt bytes", b"input keying material", &mut ring_prk);
-        let mut aws_lc_prk = [0; MAX_HASH_LEN];
-        aws_lc.hkdf_extract(
-            hash,
-            b"salt bytes",
-            b"input keying material",
-            &mut aws_lc_prk,
+        let ring_hash = ring.hash_algorithm(hash).unwrap();
+        let aws_lc_hash = aws_lc.hash_algorithm(hash).unwrap();
+        let ring_prk = ring.extract(ring_hash, b"salt bytes", b"input keying material");
+        let aws_lc_prk = aws_lc.extract(aws_lc_hash, b"salt bytes", b"input keying material");
+        assert_eq!(
+            ring_prk.as_bytes(),
+            aws_lc_prk.as_bytes(),
+            "{hash:?} extract"
         );
-        assert_eq!(ring_prk, aws_lc_prk, "{hash:?} extract");
 
-        let secret = &ring_prk[..hash.output_len()];
-        let mut by_ring = [0; 100];
-        ring.hkdf_expand_label(hash, secret, b"label", b"context", &mut by_ring)
-            .unwrap();
-        let mut by_aws_lc = [0; 100];
-        aws_lc
-            .hkdf_expand_label(hash, secret, b"label", b"context", &mut by_aws_lc)
-            .unwrap();
-        assert_eq!(by_ring, by_aws_lc, "{hash:?} expand label");
+        let len = ExpandLength::new(64).unwrap();
+        let by_ring = ring.expand(ring_hash, &ring_prk, &[b"label", b"context"], len);
+        let by_aws_lc = aws_lc.expand(aws_lc_hash, &aws_lc_prk, &[b"label", b"context"], len);
+        assert_eq!(by_ring.as_bytes(), by_aws_lc.as_bytes(), "{hash:?} expand");
     }
+}
+
+/// A backend supporting only SHA-256 and AES-GCM (omitting ChaCha20-Poly1305 and SHA-384).
+struct AesSha256OnlyBackend<B>(B);
+
+struct SubsetToken;
+
+impl<B> Issuer for AesSha256OnlyBackend<B> {
+    type Token = SubsetToken;
+}
+
+impl<B: CryptoBackend> Hash for AesSha256OnlyBackend<B> {
+    type Running = B::Running;
+
+    fn hash_algorithm(&self, algorithm: HashAlgorithm) -> Option<Supported<Self, HashAlgorithm>> {
+        (algorithm == HashAlgorithm::Sha256).then(|| Supported::new(SubsetToken, algorithm))
+    }
+
+    fn start(&self, algorithm: Supported<Self, HashAlgorithm>) -> Self::Running {
+        let inner = self.0.hash_algorithm(algorithm.algorithm()).unwrap();
+        self.0.start(inner)
+    }
+}
+
+impl<B: CryptoBackend> Hkdf for AesSha256OnlyBackend<B> {
+    fn extract(
+        &self,
+        algorithm: Supported<Self, HashAlgorithm>,
+        salt: &[u8],
+        ikm: &[u8],
+    ) -> Secret {
+        let inner = self.0.hash_algorithm(algorithm.algorithm()).unwrap();
+        self.0.extract(inner, salt, ikm)
+    }
+
+    fn expand(
+        &self,
+        algorithm: Supported<Self, HashAlgorithm>,
+        prk: &Secret,
+        info: &[&[u8]],
+        len: ExpandLength,
+    ) -> Secret {
+        let inner = self.0.hash_algorithm(algorithm.algorithm()).unwrap();
+        self.0.expand(inner, prk, info, len)
+    }
+}
+
+impl<B: CryptoBackend> Aead for AesSha256OnlyBackend<B> {
+    type Key = B::Key;
+
+    fn aead_algorithm(&self, algorithm: AeadAlgorithm) -> Option<Supported<Self, AeadAlgorithm>> {
+        matches!(
+            algorithm,
+            AeadAlgorithm::Aes128Gcm | AeadAlgorithm::Aes256Gcm
+        )
+        .then(|| Supported::new(SubsetToken, algorithm))
+    }
+
+    fn aead_key(
+        &self,
+        algorithm: Supported<Self, AeadAlgorithm>,
+        key: &[u8],
+    ) -> Result<Self::Key, AeadKeyLengthMismatchError> {
+        let inner = self.0.aead_algorithm(algorithm.algorithm()).unwrap();
+        self.0.aead_key(inner, key)
+    }
+}
+
+impl<B: CryptoBackend> HeaderProtection for AesSha256OnlyBackend<B> {
+    type Cipher = B::Cipher;
+
+    fn header_protection_cipher(
+        &self,
+        algorithm: Supported<Self, AeadAlgorithm>,
+        key: &[u8],
+    ) -> Result<Self::Cipher, AeadKeyLengthMismatchError> {
+        let inner = self.0.aead_algorithm(algorithm.algorithm()).unwrap();
+        self.0.header_protection_cipher(inner, key)
+    }
+}
+
+/// A backend supporting neither SHA-256 nor AES-128-GCM.
+struct NoInitialSupportBackend<B>(B);
+
+impl<B> Issuer for NoInitialSupportBackend<B> {
+    type Token = SubsetToken;
+}
+
+impl<B: CryptoBackend> Hash for NoInitialSupportBackend<B> {
+    type Running = B::Running;
+
+    fn hash_algorithm(&self, algorithm: HashAlgorithm) -> Option<Supported<Self, HashAlgorithm>> {
+        (algorithm == HashAlgorithm::Sha384).then(|| Supported::new(SubsetToken, algorithm))
+    }
+
+    fn start(&self, algorithm: Supported<Self, HashAlgorithm>) -> Self::Running {
+        let inner = self.0.hash_algorithm(algorithm.algorithm()).unwrap();
+        self.0.start(inner)
+    }
+}
+
+impl<B: CryptoBackend> Hkdf for NoInitialSupportBackend<B> {
+    fn extract(
+        &self,
+        algorithm: Supported<Self, HashAlgorithm>,
+        salt: &[u8],
+        ikm: &[u8],
+    ) -> Secret {
+        let inner = self.0.hash_algorithm(algorithm.algorithm()).unwrap();
+        self.0.extract(inner, salt, ikm)
+    }
+
+    fn expand(
+        &self,
+        algorithm: Supported<Self, HashAlgorithm>,
+        prk: &Secret,
+        info: &[&[u8]],
+        len: ExpandLength,
+    ) -> Secret {
+        let inner = self.0.hash_algorithm(algorithm.algorithm()).unwrap();
+        self.0.expand(inner, prk, info, len)
+    }
+}
+
+impl<B: CryptoBackend> Aead for NoInitialSupportBackend<B> {
+    type Key = B::Key;
+
+    fn aead_algorithm(&self, algorithm: AeadAlgorithm) -> Option<Supported<Self, AeadAlgorithm>> {
+        (algorithm == AeadAlgorithm::Aes256Gcm).then(|| Supported::new(SubsetToken, algorithm))
+    }
+
+    fn aead_key(
+        &self,
+        algorithm: Supported<Self, AeadAlgorithm>,
+        key: &[u8],
+    ) -> Result<Self::Key, AeadKeyLengthMismatchError> {
+        let inner = self.0.aead_algorithm(algorithm.algorithm()).unwrap();
+        self.0.aead_key(inner, key)
+    }
+}
+
+impl<B: CryptoBackend> HeaderProtection for NoInitialSupportBackend<B> {
+    type Cipher = B::Cipher;
+
+    fn header_protection_cipher(
+        &self,
+        algorithm: Supported<Self, AeadAlgorithm>,
+        key: &[u8],
+    ) -> Result<Self::Cipher, AeadKeyLengthMismatchError> {
+        let inner = self.0.aead_algorithm(algorithm.algorithm()).unwrap();
+        self.0.header_protection_cipher(inner, key)
+    }
+}
+
+#[test]
+fn unsupported_algorithms_return_error_instead_of_panicking() {
+    let aes_sha256 = AesSha256OnlyBackend(nitori_crypto_aws_lc::AwsLcBackend);
+    let sha256_secret = chacha_secret();
+    let sha384_secret = TrafficSecret::new(HashAlgorithm::Sha384, &[0x5a; 48]).unwrap();
+
+    assert_eq!(
+        PacketKey::derive(&aes_sha256, AeadAlgorithm::ChaCha20Poly1305, &sha256_secret)
+            .unwrap_err(),
+        UnsupportedAlgorithmError::Aead {
+            algorithm: AeadAlgorithm::ChaCha20Poly1305,
+        }
+    );
+    assert_eq!(
+        HeaderProtectionKey::derive(&aes_sha256, AeadAlgorithm::ChaCha20Poly1305, &sha256_secret)
+            .unwrap_err(),
+        UnsupportedAlgorithmError::Aead {
+            algorithm: AeadAlgorithm::ChaCha20Poly1305,
+        }
+    );
+    assert_eq!(
+        PacketKey::derive(&aes_sha256, AeadAlgorithm::Aes256Gcm, &sha384_secret).unwrap_err(),
+        UnsupportedAlgorithmError::Hash {
+            algorithm: HashAlgorithm::Sha384,
+        }
+    );
+    assert_eq!(
+        HeaderProtectionKey::derive(&aes_sha256, AeadAlgorithm::Aes256Gcm, &sha384_secret)
+            .unwrap_err(),
+        UnsupportedAlgorithmError::Hash {
+            algorithm: HashAlgorithm::Sha384,
+        }
+    );
+    assert_eq!(
+        next_traffic_secret(&aes_sha256, &sha384_secret).unwrap_err(),
+        UnsupportedAlgorithmError::Hash {
+            algorithm: HashAlgorithm::Sha384,
+        }
+    );
+
+    let no_initial = NoInitialSupportBackend(nitori_crypto_aws_lc::AwsLcBackend);
+    let dcid = cid(CLIENT_DCID);
+    assert_eq!(
+        InitialSecrets::derive(&no_initial, &dcid).unwrap_err(),
+        UnsupportedAlgorithmError::Hash {
+            algorithm: HashAlgorithm::Sha256,
+        }
+    );
+    let retry_packet = hex(RETRY_PACKET);
+    let (retry_without_tag, _) = retry_packet.split_at(retry_packet.len() - AEAD_TAG_LEN);
+    assert_eq!(
+        compute_retry_integrity_tag(&no_initial, &dcid, retry_without_tag).unwrap_err(),
+        UnsupportedAlgorithmError::Aead {
+            algorithm: AeadAlgorithm::Aes128Gcm,
+        }
+    );
+    assert!(matches!(
+        verify_retry_integrity_tag(&no_initial, &dcid, &retry_packet),
+        Err(VerifyRetryIntegrityError::UnsupportedAlgorithm {
+            source: UnsupportedAlgorithmError::Aead {
+                algorithm: AeadAlgorithm::Aes128Gcm,
+            },
+        })
+    ));
 }

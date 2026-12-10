@@ -32,7 +32,6 @@ nitori_clock.workspace = true
 sakuya_connection = { workspace = true, features = ["test-util"] }
 sakuya_datagram_routing_v1.workspace = true
 sakuya_link.workspace = true
-sakuya_packet_protection_ring.workspace = true
 sakuya_recovery_v1.workspace = true
 sakuya_test_support = { path = "../sakuya_test_support", features = ["handshake-state"] }
 smallvec.workspace = true

@@ -24,6 +24,7 @@ use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, events, ms};
 use fixtures::*;
 use kasen_handshake::message::MessageLimits;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
     driver::{Driver, ViewField},
     request::NodeRequest,
@@ -52,7 +53,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::{Link, MIN_DATAGRAM_SIZE};
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::connection_driver::{
     ClientChoices as ReceiveClient, ClientDriver as ReceiveChoices,

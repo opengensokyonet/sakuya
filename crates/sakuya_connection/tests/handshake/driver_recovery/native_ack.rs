@@ -287,7 +287,7 @@ fn an_ack_from_another_link_settles_only_the_acknowledged_send_record() {
             let nitori_hetero::list_pat![send_journals, initial_keys, crypto_sender] = view
                 .into_fields::<nitori_hetero::List![
                     decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
-                    decl::InitialKeys<RingBackend>,
+                    decl::InitialKeys<AwsLcBackend>,
                     decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
                 ]>();
 

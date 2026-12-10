@@ -10,6 +10,7 @@ use std::{
 
 use bytes::Bytes;
 use kasen_handshake::message::MessageLimits;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::{
     connection_driver::ConnectionDriver,
@@ -29,7 +30,6 @@ use sakuya_connection::{
         retry::ContinueOnRetry,
     },
 };
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_wire_v1::role::Role;
 
@@ -250,7 +250,7 @@ pub(super) fn handshake(options: Options, mut done: impl FnMut(&Run) -> bool) ->
                     .map(|payload| arrived(payload, &run.server_link));
                 let flight = if options.preread {
                     let mut read = FirstFlightReadState::<ServerChoices>::new(
-                        &RingBackend,
+                        &AwsLcBackend,
                         &cid(&CLIENT_DCID),
                         &server_capacities(),
                         MaxAckRanges::DEFAULT,

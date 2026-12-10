@@ -3,7 +3,7 @@
 //! Integrity Tag against RFC 9001 Appendix A.4.
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
-use sakuya_packet_protection_ring::RingBackend;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_packet_protection_v1::{
     header_protection::HeaderProtectionKey,
     packet_key::PacketKey,
@@ -44,7 +44,9 @@ fn every_suite_matches_the_independent_vectors() {
         };
         let secret = TrafficSecret::new(hash, &unhex(f[2])).unwrap();
         assert_eq!(
-            next_traffic_secret(&RingBackend, &secret).as_bytes(),
+            next_traffic_secret(&AwsLcBackend, &secret)
+                .unwrap()
+                .as_bytes(),
             unhex(f[3]),
             "{line}"
         );
@@ -52,8 +54,8 @@ fn every_suite_matches_the_independent_vectors() {
         let pn_offset: usize = f[5].parse().unwrap();
         let (header, payload, protected) = (unhex(f[6]), unhex(f[7]), unhex(f[8]));
 
-        let key = PacketKey::derive(&RingBackend, aead, &secret);
-        let hp = HeaderProtectionKey::derive(&RingBackend, aead, &secret);
+        let key = PacketKey::derive(&AwsLcBackend, aead, &secret).unwrap();
+        let hp = HeaderProtectionKey::derive(&AwsLcBackend, aead, &secret).unwrap();
         let mut packet = [header.as_slice(), &payload, &[0; 16]].concat();
         key.seal(number, &mut packet, header.len()).unwrap();
         hp.apply(&mut packet, pn_offset).unwrap();
@@ -86,11 +88,11 @@ fn retry_tag_matches_rfc_9001_a_4() {
     let (without_tag, tag) = packet.split_at(packet.len() - 16);
     let odcid_cid = ConnectionId::new(&odcid).unwrap();
     assert_eq!(
-        compute_retry_integrity_tag(&RingBackend, &odcid_cid, without_tag),
+        compute_retry_integrity_tag(&AwsLcBackend, &odcid_cid, without_tag).unwrap(),
         tag
     );
-    verify_retry_integrity_tag(&RingBackend, &odcid_cid, &packet).unwrap();
-    assert!(verify_retry_integrity_tag(&RingBackend, &ConnectionId::EMPTY, &packet).is_err());
+    verify_retry_integrity_tag(&AwsLcBackend, &odcid_cid, &packet).unwrap();
+    assert!(verify_retry_integrity_tag(&AwsLcBackend, &ConnectionId::EMPTY, &packet).is_err());
 
     // s2n-quic-core carries the same vector.
     use s2n_quic_core::crypto::retry::example;

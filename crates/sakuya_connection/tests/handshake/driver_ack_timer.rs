@@ -6,6 +6,7 @@ use std::{
 };
 
 use kasen_handshake::message::MessageLimits;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use nitori_hetero::list;
 use sakuya_connection::{
@@ -22,7 +23,6 @@ use sakuya_connection::{
         state_choices::{StateHostChoices, StateMakerChoices},
     },
 };
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::ack_obligation::{AckDue, AckObligation, Rfc9000AckObligation};
 use sakuya_wire_v1::packet_number::PacketNumber;
 
@@ -97,7 +97,7 @@ impl V1Choices for AckChoices {
 }
 
 impl StateMakerChoices for AckChoices {
-    type Crypto = RingBackend;
+    type Crypto = AwsLcBackend;
     type ResetTokenRegistry = common::TestResetTokenRegistry;
     type ConnectionIdIssuer = common::TestConnectionIdIssuer;
 }

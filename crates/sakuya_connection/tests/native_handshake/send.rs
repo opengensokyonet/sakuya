@@ -16,6 +16,7 @@ use super::fixtures::*;
 use bytes::{Bytes, BytesMut};
 use kasen_handshake::{engine::CryptoLevel, message::MessageLimits, schedule::TrafficSecret};
 use nitori_crypto::HashAlgorithm;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
     driver::{Driver, ViewField},
     need::EmptyPos,
@@ -51,7 +52,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_recovery_v1::{
     loss::LossThresholds,
@@ -153,8 +153,8 @@ fn open_client_initial(datagram: &Bytes, destination: &ConnectionId) -> Bytes {
     };
     assert_eq!(protected.end, MIN_DATAGRAM_SIZE);
     let pn_offset = protected.start;
-    let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client);
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client);
     let truncated = keys.header.remove(&mut bytes, pn_offset).unwrap();
     let payload = keys
         .packet
@@ -244,10 +244,10 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
     driver
         .operate(&root, |view| {
             let list_pat![keys, usage] =
-                view.into_fields::<List![OneRttKeys<RingBackend, Duration>, AeadUsage]>();
+                view.into_fields::<List![OneRttKeys<AwsLcBackend, Duration>, AeadUsage]>();
             let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
             let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
-            let _ = keys.install(RingBackend, INITIAL_AEAD, send, receive);
+            let _ = keys.install(AwsLcBackend, INITIAL_AEAD, send, receive);
             *usage = AeadUsage::with_threshold(KeyUpdateThreshold {
                 after_packets: Some(NonZeroU64::MIN),
             });
@@ -257,7 +257,7 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
         .unwrap();
     assert_eq!(
         driver.operate(&root, |view| {
-            let keys = ViewField::<OneRttKeys<RingBackend, Duration>>::field(&view);
+            let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field(&view);
             keys.send().unwrap().generation().generation()
         }),
         Ok(Some(0)),
@@ -282,7 +282,7 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
     assert_eq!(
         driver.operate(&root, |view| {
             let list_pat![keys, aead_usage] =
-                view.into_fields::<List![OneRttKeys<RingBackend, Duration>, AeadUsage]>();
+                view.into_fields::<List![OneRttKeys<AwsLcBackend, Duration>, AeadUsage]>();
             (
                 keys.send().unwrap().generation().generation(),
                 aead_usage.sealed_with_current(),
@@ -307,7 +307,7 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
             use sakuya_var_int::codec::read_var_int;
             use sakuya_wire_v1::frame::{Frame, FrameTypeValue, codec::read_fields};
 
-            let keys = ViewField::<OneRttKeys<RingBackend, Duration>>::field(&view);
+            let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field(&view);
             let keys = keys.send().unwrap();
             let mut wire = datagram.to_vec();
             let pn_offset = 1 + CLIENT_DCID.len();
@@ -460,8 +460,8 @@ fn sending_the_first_handshake_packet_retires_initial_state() {
     let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
     let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
     let keys = LevelKeys {
-        send: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &send),
-        receive: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &receive),
+        send: DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &send),
+        receive: DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &receive),
     };
     driver
         .run_scoped::<Root, UpdateHandshakeOutput, _>(&root, |mut phases| {
@@ -485,8 +485,8 @@ fn sending_the_first_handshake_packet_retires_initial_state() {
             .operate(&root, |view| {
                 let nitori_hetero::list_pat![initial, handshake, sender] = view
                     .into_fields::<nitori_hetero::List![
-                        InitialKeys<RingBackend>,
-                        HandshakeKeys<RingBackend>,
+                        InitialKeys<AwsLcBackend>,
+                        HandshakeKeys<AwsLcBackend>,
                         CryptoSender<v1::CryptoSendBufferOf<SendClient>>
                     ]>();
                 (
@@ -584,11 +584,11 @@ fn the_sender_records_aead_limit_reached_when_it_cannot_update_its_key() {
     driver
         .operate(&root, |view| {
             let list_pat![keys, usage, confirmed] = view.into_fields::<List![
-                OneRttKeys<RingBackend, Duration>, AeadUsage, v1::confirmation::HandshakeConfirmation,
+                OneRttKeys<AwsLcBackend, Duration>, AeadUsage, v1::confirmation::HandshakeConfirmation,
             ]>();
             let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
             let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
-            let _ = keys.install(RingBackend, INITIAL_AEAD, send, receive);
+            let _ = keys.install(AwsLcBackend, INITIAL_AEAD, send, receive);
             assert_ne!(*confirmed, v1::confirmation::HandshakeConfirmation::Confirmed);
             // The AES-GCM limit leaves a single packet for closing.
             for _ in 0..((1 << 23) - 1) {

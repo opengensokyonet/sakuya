@@ -2,9 +2,9 @@ use bytes::{BufMut, Bytes};
 use kasen_handshake::schedule::TrafficSecret;
 #[cfg(feature = "test-util")]
 use nitori_crypto::HashAlgorithm;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::v1::keys::DirectionKeys;
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use sakuya_wire_v1::{
@@ -20,24 +20,24 @@ const NUMBER_LEN: PacketNumberLength = PacketNumberLength::Four;
 const TAG_LEN: usize = 16;
 
 pub(super) struct PacketKeys {
-    pub(super) client_initial: DirectionKeys<RingBackend>,
+    pub(super) client_initial: DirectionKeys<AwsLcBackend>,
     #[cfg(feature = "test-util")]
-    pub(super) server_initial: DirectionKeys<RingBackend>,
+    pub(super) server_initial: DirectionKeys<AwsLcBackend>,
     #[cfg(feature = "test-util")]
-    pub(super) client_handshake: DirectionKeys<RingBackend>,
+    pub(super) client_handshake: DirectionKeys<AwsLcBackend>,
     #[cfg(feature = "test-util")]
-    pub(super) server_handshake: DirectionKeys<RingBackend>,
+    pub(super) server_handshake: DirectionKeys<AwsLcBackend>,
 }
 
 impl PacketKeys {
     pub(super) fn new() -> Self {
-        let initial = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
+        let initial = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
         #[cfg(feature = "test-util")]
         let client_handshake = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
         #[cfg(feature = "test-util")]
         let server_handshake = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
         let derive =
-            |secret: &TrafficSecret| DirectionKeys::derive(&RingBackend, INITIAL_AEAD, secret);
+            |secret: &TrafficSecret| DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, secret);
         Self {
             client_initial: derive(&initial.client),
             #[cfg(feature = "test-util")]
@@ -60,7 +60,7 @@ pub(super) fn initial(
     number: u32,
     payload: &[u8],
     padding: usize,
-    keys: &DirectionKeys<RingBackend>,
+    keys: &DirectionKeys<AwsLcBackend>,
 ) -> Bytes {
     protect(
         initial_header(source, payload.len() + padding),
@@ -86,7 +86,7 @@ fn initial_header(source: ConnectionId, payload_len: usize) -> LongPacketHeader 
 pub(super) fn padded_initial(
     number: u32,
     payload: &[u8],
-    keys: &DirectionKeys<RingBackend>,
+    keys: &DirectionKeys<AwsLcBackend>,
 ) -> Bytes {
     let source = cid(&CLIENT_CID);
     let number_at = initial_header(source, payload.len()).packet_number_offset();
@@ -94,7 +94,7 @@ pub(super) fn padded_initial(
     initial(source, number, payload, MIN_DATAGRAM_SIZE - size, keys)
 }
 
-pub(super) fn zero_rtt(payload: &[u8], keys: &DirectionKeys<RingBackend>) -> Bytes {
+pub(super) fn zero_rtt(payload: &[u8], keys: &DirectionKeys<AwsLcBackend>) -> Bytes {
     let header = LongPacketHeader::zero_rtt(
         cid(&CLIENT_DCID),
         cid(&CLIENT_CID),
@@ -105,7 +105,7 @@ pub(super) fn zero_rtt(payload: &[u8], keys: &DirectionKeys<RingBackend>) -> Byt
 }
 
 #[cfg(feature = "test-util")]
-pub(super) fn handshake(number: u32, payload: &[u8], keys: &DirectionKeys<RingBackend>) -> Bytes {
+pub(super) fn handshake(number: u32, payload: &[u8], keys: &DirectionKeys<AwsLcBackend>) -> Bytes {
     let header = LongPacketHeader::handshake(
         cid(&CLIENT_DCID),
         cid(&CLIENT_CID),
@@ -120,7 +120,7 @@ fn protect(
     number: u32,
     payload: &[u8],
     padding: usize,
-    keys: &DirectionKeys<RingBackend>,
+    keys: &DirectionKeys<AwsLcBackend>,
 ) -> Bytes {
     let number_at = header.packet_number_offset();
     let mut wire = Vec::new();

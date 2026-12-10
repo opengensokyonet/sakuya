@@ -270,7 +270,7 @@ struct SentInitial {
 
 fn opened_initials(
     datagrams: Vec<(Duration, Bytes)>,
-    keys: &DirectionKeys<RingBackend>,
+    keys: &DirectionKeys<AwsLcBackend>,
 ) -> Vec<SentInitial> {
     let mut opened = Vec::new();
     for (at, datagram) in datagrams {

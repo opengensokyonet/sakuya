@@ -1,11 +1,11 @@
 //! Compositions shared by the connection integration tests.
 
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     clock::ConnectionChoices,
     kind::ConnectionPriority,
     v1::{self, retry::ContinueOnRetry},
 };
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_wire::parts::List;
 
 use crate::common::{self, TestClock, TestLink, TestReceiver};

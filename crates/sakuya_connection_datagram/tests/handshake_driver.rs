@@ -10,6 +10,7 @@ use bytes::Bytes;
 use common::{Outer, TestClock, TestLink, TestReceiver, advance_to, ms};
 use fixtures::*;
 use kasen_handshake::message::MessageLimits;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     clock::ConnectionChoices,
     v1::{
@@ -26,7 +27,6 @@ use sakuya_connection_datagram::{
     self as datagram, DatagramChoices, DatagramConnectionArgs,
     locked::{LockedDatagramQueuesConfig, LockedDatagramQueuesFamily},
 };
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{List, Sum, list};
@@ -121,7 +121,7 @@ macro_rules! preread_server_args {
         let server_link = link();
         let (routing, mut receiver) = Routing::new(&[dcid, cid(&SERVER_CID)]);
         let mut read = FirstFlightReadState::<ServerChoices>::new(
-            &RingBackend,
+            &AwsLcBackend,
             &dcid,
             &server_capacities(),
             MaxAckRanges::DEFAULT,

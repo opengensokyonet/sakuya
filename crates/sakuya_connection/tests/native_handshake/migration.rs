@@ -28,7 +28,7 @@ pub(super) fn seal(
     driver
         .operate(&KeyAddress::here(), |view| {
             let keys =
-                ViewField::<v1::keys::OneRttKeys<RingBackend, std::time::Duration>>::field(&view);
+                ViewField::<v1::keys::OneRttKeys<AwsLcBackend, std::time::Duration>>::field(&view);
             let keys = keys.receive().expect("the server has 1-RTT receive keys");
             let mut wire = vec![0x43]; // short header and four packet-number bytes
             wire.extend_from_slice(&SERVER_CID);
@@ -62,7 +62,7 @@ fn read_challenge(
     driver
         .operate(&KeyAddress::here(), |view| {
             let keys =
-                ViewField::<v1::keys::OneRttKeys<RingBackend, std::time::Duration>>::field(&view);
+                ViewField::<v1::keys::OneRttKeys<AwsLcBackend, std::time::Duration>>::field(&view);
             let keys = keys.send().expect("the server has 1-RTT send keys");
             let mut wire = datagram.to_vec();
             let pn_offset = 1 + CLIENT_CID.len();
@@ -379,15 +379,15 @@ fn a_validation_given_up_with_a_late_timer_still_finds_its_fallback() {
     with_migration_handshake(|server, routing, original, outer, [candidate]| {
         // Model a server that has 1-RTT receive keys and can still receive
         // Initial packets. The candidate has not been address validated.
-        let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
+        let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
         let keys = LevelKeys {
-            send: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.server),
-            receive: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client),
+            send: DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.server),
+            receive: DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client),
         };
         let root = KeyAddress::<ServerRoot, ServerRoot>::here();
         let retained = server
             .operate(&root, |mut view| {
-                let initial = ViewField::<InitialKeys<RingBackend>>::field_mut(&mut view);
+                let initial = ViewField::<InitialKeys<AwsLcBackend>>::field_mut(&mut view);
                 assert!(matches!(initial, InitialKeys::Discarded));
                 *initial = InitialKeys::Live(Box::new(keys));
                 ViewField::<ConnectionHandleStateOf<ServerChoices, Parts>>::field_mut(&mut view)

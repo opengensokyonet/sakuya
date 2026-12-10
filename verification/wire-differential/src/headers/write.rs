@@ -16,7 +16,7 @@ use s2n_codec::EncoderValue as _;
 use s2n_quic_core::packet::{
     retry::Retry as SRetry, version_negotiation::VersionNegotiation as SVn,
 };
-use sakuya_packet_protection_ring::RingBackend;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_packet_protection_v1::retry::compute_retry_integrity_tag;
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use sakuya_wire::{
@@ -284,7 +284,7 @@ pub fn check_retry(input: &RetryInput) -> Result<(), String> {
         tally::agree("write/retry/quinn-bytes");
     }
     let odcid = ConnectionId::new(&input.odcid).unwrap();
-    let tag = compute_retry_integrity_tag(&RingBackend, &odcid, &bytes);
+    let tag = compute_retry_integrity_tag(&AwsLcBackend, &odcid, &bytes).unwrap();
     bytes.extend(tag);
     let theirs = SRetry {
         tag: first,

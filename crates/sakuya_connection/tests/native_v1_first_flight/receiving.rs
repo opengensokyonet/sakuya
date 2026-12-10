@@ -9,6 +9,7 @@ use core::{
 
 use bytes::Bytes;
 use kasen_handshake::message::MessageLimits;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
     driver::{Driver, ViewField},
     structure::KeyAddress,
@@ -37,7 +38,6 @@ use sakuya_connection::{
 };
 use sakuya_datagram_routing_v1::claim::delivery::DatagramDelivery;
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_test_support::connection_driver::{
     ServerChoices, ServerDriver, ServerEnqueueInitialPath, ServerReceiveBatch,
@@ -215,7 +215,7 @@ fn held(driver: &mut Server) -> usize {
 fn has_initial_keys(driver: &mut Server) -> bool {
     driver
         .operate(&KeyAddress::here(), |view| {
-            ViewField::<InitialKeys<RingBackend>>::field(&view)
+            ViewField::<InitialKeys<AwsLcBackend>>::field(&view)
                 .receive()
                 .is_some()
         })
@@ -227,7 +227,7 @@ fn assert_initial_ack_and_credit(
     driver: &mut Server,
     over: &TestLinkId,
     received_bytes: usize,
-    keys: &DirectionKeys<RingBackend>,
+    keys: &DirectionKeys<AwsLcBackend>,
     range: RangeInclusive<u64>,
 ) {
     let sent = common::take_sent();
@@ -489,7 +489,7 @@ fn a_datagram_whose_packets_wait_for_keys_still_adds_credit() {
 fn install_handshake_keys(driver: &mut Server, keys: PacketKeys) {
     driver
         .operate(&KeyAddress::here(), |mut view| {
-            let handshake = ViewField::<HandshakeKeys<RingBackend>>::field_mut(&mut view);
+            let handshake = ViewField::<HandshakeKeys<AwsLcBackend>>::field_mut(&mut view);
             let _ = handshake.install(LevelKeys {
                 send: keys.server_handshake,
                 receive: keys.client_handshake,

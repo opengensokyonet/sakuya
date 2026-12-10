@@ -7,7 +7,7 @@ use sakuya_wire_v1::frame::write::{AckOnlyClass, InFlightClass, ToPacketEndFrame
 use bytes::{Bytes, BytesMut};
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
-use sakuya_packet_protection_ring::RingBackend;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_recovery_v1::{
     congestion::{
@@ -196,26 +196,26 @@ impl Accounts {
     }
 }
 
-fn initial_keys() -> DirectionKeys<RingBackend> {
-    let secrets = InitialSecrets::derive(&RingBackend, &dcid());
-    DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client)
+fn initial_keys() -> DirectionKeys<AwsLcBackend> {
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &dcid()).unwrap();
+    DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client)
 }
 
 fn secret(byte: u8) -> TrafficSecret {
     TrafficSecret::new(HashAlgorithm::Sha256, &[byte; 32]).unwrap()
 }
 
-fn handshake_keys() -> DirectionKeys<RingBackend> {
-    DirectionKeys::derive(&RingBackend, AeadAlgorithm::Aes128Gcm, &secret(3))
+fn handshake_keys() -> DirectionKeys<AwsLcBackend> {
+    DirectionKeys::derive(&AwsLcBackend, AeadAlgorithm::Aes128Gcm, &secret(3))
 }
 
 /// The 1-RTT keys of the sender, and those of the receiver.
-pub(in crate::v1) fn one_rtt_keys() -> (OneRttKeys<RingBackend, u64>, OneRttKeys<RingBackend, u64>)
+pub(in crate::v1) fn one_rtt_keys() -> (OneRttKeys<AwsLcBackend, u64>, OneRttKeys<AwsLcBackend, u64>)
 {
     let mut sender = OneRttKeys::NotYet;
-    drop(sender.install(RingBackend, AeadAlgorithm::Aes128Gcm, secret(1), secret(2)));
+    drop(sender.install(AwsLcBackend, AeadAlgorithm::Aes128Gcm, secret(1), secret(2)));
     let mut receiver = OneRttKeys::NotYet;
-    drop(receiver.install(RingBackend, AeadAlgorithm::Aes128Gcm, secret(2), secret(1)));
+    drop(receiver.install(AwsLcBackend, AeadAlgorithm::Aes128Gcm, secret(2), secret(1)));
     (sender, receiver)
 }
 
@@ -254,7 +254,7 @@ fn packets(datagram: &[u8]) -> Vec<ProtectedPacket<BytesMut>> {
 
 /// `packet` opened with `keys`: what was opened and the plaintext payload.
 fn opened(
-    keys: &DirectionKeys<RingBackend>,
+    keys: &DirectionKeys<AwsLcBackend>,
     packet: ProtectedPacket<BytesMut>,
 ) -> (Opened, Vec<u8>) {
     let pn_offset = packet_number_offset(&packet).unwrap();

@@ -12,7 +12,7 @@ use sakuya_connection::{
     v1::{self, retry::ContinueOnRetry},
 };
 use sakuya_connection_datagram::{self as datagram, DatagramChoices, DatagramConnectionArgs};
-use sakuya_packet_protection_ring::RingBackend;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_wire::parts::{Sum, list};
 
 include!("../../../sakuya_connection/tests/common/choices.rs");

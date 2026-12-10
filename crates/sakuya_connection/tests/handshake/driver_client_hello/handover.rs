@@ -111,7 +111,7 @@ impl Handover {
                 let nitori_hetero::list_pat![journals, keys, sender, ids] = view
                     .into_fields::<nitori_hetero::List![
                         decl::PathSendJournalsOf<ClientChoices, ProtocolParts>,
-                        decl::InitialKeys<RingBackend>,
+                        decl::InitialKeys<AwsLcBackend>,
                         decl::CryptoSender<decl::CryptoSendBufferOf<ClientChoices>>,
                         decl::InitialDestinationConnectionIds,
                     ]>();

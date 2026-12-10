@@ -19,10 +19,13 @@ pub use policy::{
 
 use bytes::Bytes;
 use sakuya_datagram_routing_v1::route::recognizer::ConnectionIdGenerator;
-use sakuya_packet_protection_v1::{backend::CryptoBackend, retry::compute_retry_integrity_tag};
+use sakuya_packet_protection_v1::{
+    backend::{CryptoBackend, UnsupportedAlgorithmError},
+    retry::compute_retry_integrity_tag,
+};
 use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::header::codec::write_retry_packet_without_tag;
-use snafu::{Snafu, ensure};
+use snafu::{ResultExt, Snafu, ensure};
 
 /// The Unused field of the Retry packets this module encodes: all four bits
 /// set. [RFC 9000 §17.2.5] lets the server choose any value; this is the one
@@ -47,7 +50,9 @@ const RETRY_UNUSED: u8 = 0x0f;
 ///   `original_dcid`, which [RFC 9000 §17.2.5.1] forbids and for which the
 ///   client discards the packet;
 /// - [`EncodeStatelessRetryError::EmptyToken`] if `token` is empty, for which
-///   the client discards the packet ([RFC 9000 §17.2.5.2]).
+///   the client discards the packet ([RFC 9000 §17.2.5.2]);
+/// - [`EncodeStatelessRetryError::UnsupportedAlgorithm`] if `backend` does not
+///   support AES-128-GCM for the Retry integrity tag.
 ///
 /// [RFC 9000 §17.2.5]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.5
 /// [RFC 9000 §17.2.5.1]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2.5.1
@@ -70,7 +75,8 @@ pub fn encode_stateless_retry<B: CryptoBackend>(
     );
     let mut packet = Vec::new();
     write_retry_packet_without_tag(&mut packet, RETRY_UNUSED, *client_scid, *scid, token);
-    let tag = compute_retry_integrity_tag(backend, original_dcid, &packet);
+    let tag = compute_retry_integrity_tag(backend, original_dcid, &packet)
+        .context(encode_stateless_retry_error::UnsupportedAlgorithmSnafu)?;
     packet.extend_from_slice(&tag);
     Ok(Bytes::from(packet))
 }
@@ -86,6 +92,12 @@ pub enum EncodeStatelessRetryError {
     /// The Retry Token is empty.
     #[snafu(display("Retry token is empty"))]
     EmptyToken,
+    /// The cryptographic backend does not support the Retry integrity AEAD.
+    #[snafu(display("cannot compute Retry integrity tag"))]
+    UnsupportedAlgorithm {
+        /// The unsupported algorithm.
+        source: UnsupportedAlgorithmError,
+    },
 }
 
 /// Generates the source connection ID of a packet the endpoint sends without
@@ -107,8 +119,8 @@ pub fn generate_stateless_scid<G: ConnectionIdGenerator>(config: &G::Config) -> 
 #[cfg(test)]
 mod tests {
     use super::{EncodeStatelessRetryError, encode_stateless_retry, generate_stateless_scid};
+    use nitori_crypto_aws_lc::AwsLcBackend;
     use sakuya_datagram_routing_v1::route::recognizer::ConnectionIdGenerator;
-    use sakuya_packet_protection_ring::RingBackend;
     use sakuya_packet_protection_v1::retry::{
         compute_retry_integrity_tag, verify_retry_integrity_tag,
     };
@@ -147,7 +159,7 @@ mod tests {
             cid(&RFC_SCID),
             b"token",
         );
-        let tag = compute_retry_integrity_tag(&RingBackend, &cid(&RFC_ODCID), &packet);
+        let tag = compute_retry_integrity_tag(&AwsLcBackend, &cid(&RFC_ODCID), &packet).unwrap();
         packet.extend_from_slice(&tag);
         assert_eq!(packet, RFC_RETRY);
     }
@@ -155,7 +167,7 @@ mod tests {
     #[test]
     fn encodes_the_appendix_packet() {
         let packet = encode_stateless_retry(
-            &RingBackend,
+            &AwsLcBackend,
             &cid(&RFC_ODCID),
             &ConnectionId::EMPTY,
             &cid(&RFC_SCID),
@@ -172,11 +184,11 @@ mod tests {
         let scid = cid(&[6; 12]);
         let token = [0xab; 90];
         let packet =
-            encode_stateless_retry(&RingBackend, &original_dcid, &client_scid, &scid, &token)
+            encode_stateless_retry(&AwsLcBackend, &original_dcid, &client_scid, &scid, &token)
                 .unwrap();
-        verify_retry_integrity_tag(&RingBackend, &original_dcid, &packet).unwrap();
+        verify_retry_integrity_tag(&AwsLcBackend, &original_dcid, &packet).unwrap();
         // The tag binds the original destination connection ID.
-        assert!(verify_retry_integrity_tag(&RingBackend, &client_scid, &packet).is_err());
+        assert!(verify_retry_integrity_tag(&AwsLcBackend, &client_scid, &packet).is_err());
 
         let mut input = &packet[..];
         let header = read_long_header(&mut input).unwrap();
@@ -205,7 +217,7 @@ mod tests {
         let original_dcid = cid(&[1; 8]);
         assert_eq!(
             encode_stateless_retry(
-                &RingBackend,
+                &AwsLcBackend,
                 &original_dcid,
                 &ConnectionId::EMPTY,
                 &original_dcid,
@@ -215,7 +227,7 @@ mod tests {
         );
         assert_eq!(
             encode_stateless_retry(
-                &RingBackend,
+                &AwsLcBackend,
                 &original_dcid,
                 &ConnectionId::EMPTY,
                 &cid(&[2; 8]),

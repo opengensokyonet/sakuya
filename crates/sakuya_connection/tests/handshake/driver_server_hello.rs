@@ -75,7 +75,7 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
     let (server_routing, mut receiver) = Routing::new(&[client_dcid, server_id]);
     let limits = MessageLimits::default();
     let mut read = FirstFlightReadState::<ServerChoices>::new(
-        &RingBackend,
+        &AwsLcBackend,
         &client_dcid,
         &server_capacities(),
         MaxAckRanges::DEFAULT,
@@ -138,8 +138,8 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
                         decl::LocalTransportParameters<v1::Part>,
                         decl::PeerTransportParameters<decl::TransportParameterSlots<ProtocolParts>>,
                         decl::CloseReasonRecord<decl::CloseCauseOf<ServerChoices, ProtocolParts>>,
-                        decl::HandshakeKeys<RingBackend>,
-                        v1::keys::ZeroRttReceiving<RingBackend, Duration>,
+                        decl::HandshakeKeys<AwsLcBackend>,
+                        v1::keys::ZeroRttReceiving<AwsLcBackend, Duration>,
                     ]>();
 
                 assert!(!closed.is_written(), "server closed: {:?}", closed.reason());
@@ -189,7 +189,7 @@ fn the_native_server_writes_its_first_hello_from_the_read_client_flight() {
         .operate(&KeyAddress::here(), |view: views::RootView<'_>| {
             let nitori_hetero::list_pat![sender, keys] = view.into_fields::<nitori_hetero::List![
                 decl::CryptoSender<decl::CryptoSendBufferOf<ServerChoices>>,
-                decl::OneRttKeys<RingBackend, Duration>,
+                decl::OneRttKeys<AwsLcBackend, Duration>,
             ]>();
 
             assert!(sender.has_unsent(CryptoLevel::Handshake));

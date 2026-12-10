@@ -17,9 +17,7 @@
 //!   covers.
 //! - [`retry`]: the Retry integrity tag.
 //! - [`backend`]: the cryptographic operations all of the above use
-//!   ([`backend::CryptoBackend`]). The `ring` implementation is in the
-//!   `sakuya_packet_protection_ring` package, the `aws-lc-rs` one in
-//!   `sakuya_packet_protection_aws_lc`.
+//!   ([`backend::CryptoBackend`]), built directly on `nitori_crypto`.
 //!
 //! The crate holds no key state. Which keys exist, when they are discarded,
 //! and which key phase is current belong to the caller, as does parsing the
@@ -39,7 +37,7 @@
 //! # Example
 //!
 //! ```
-//! use sakuya_packet_protection_ring::RingBackend;
+//! use nitori_crypto_aws_lc::AwsLcBackend;
 //! use sakuya_packet_protection_v1::header_protection::HeaderProtectionKey;
 //! use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 //! use sakuya_packet_protection_v1::packet_key::PacketKey;
@@ -47,11 +45,11 @@
 //! use sakuya_wire_v1::connection_id::ConnectionId;
 //! use sakuya_wire_v1::packet_number::PacketNumber;
 //!
-//! let backend = RingBackend;
+//! let backend = AwsLcBackend;
 //! let client_dcid = ConnectionId::new(&[0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08])?;
-//! let secrets = InitialSecrets::derive(&backend, &client_dcid);
-//! let key = PacketKey::derive(&backend, INITIAL_AEAD, &secrets.client);
-//! let hp = HeaderProtectionKey::derive(&backend, INITIAL_AEAD, &secrets.client);
+//! let secrets = InitialSecrets::derive(&backend, &client_dcid)?;
+//! let key = PacketKey::derive(&backend, INITIAL_AEAD, &secrets.client)?;
+//! let hp = HeaderProtectionKey::derive(&backend, INITIAL_AEAD, &secrets.client)?;
 //!
 //! // The client protects an Initial packet: empty Source Connection ID and
 //! // token, a 2-byte Length of 37, packet number 2, and a PING frame padded

@@ -574,7 +574,7 @@ impl V1Choices for Mine {
     type Host = Self;
 }
 impl StateMakerChoices for Mine {
-    type Crypto = sakuya_packet_protection_ring::RingBackend;
+    type Crypto = AwsLcBackend;
     type ResetTokenRegistry = TestResetTokenRegistry;
     type ConnectionIdIssuer = TestConnectionIdIssuer;
 }

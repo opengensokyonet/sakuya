@@ -1,5 +1,6 @@
 use std::{num::NonZeroU64, time::Duration};
 
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::v1::{
     ack::AckError,
@@ -13,7 +14,6 @@ use sakuya_connection::v1::{
     zero_rtt_rejection::ZeroRttRejection,
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire::parts::{In, get};
@@ -36,7 +36,7 @@ use crate::{
     fixtures::{Server, ServerRoot},
 };
 
-type Keys = OneRttKeys<RingBackend, Duration>;
+type Keys = OneRttKeys<AwsLcBackend, Duration>;
 
 fn usage(server: &Server, threshold: Option<NonZeroU64>, sealed: u64, confirmed: bool) {
     server

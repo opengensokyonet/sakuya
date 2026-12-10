@@ -1,5 +1,5 @@
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_stream_v1::connection::ApplicationImmediateClose;
 use sakuya_wire_v1::application_error::ApplicationErrorCode;
@@ -12,9 +12,9 @@ fn cid(byte: u8) -> ConnectionId {
 
 /// The server's keys of the Initial secret, which the tests seal Initial
 /// and Handshake packets with alike.
-fn keys() -> DirectionKeys<RingBackend> {
-    let secrets = InitialSecrets::derive(&RingBackend, &cid(0x83));
-    DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.server)
+fn keys() -> DirectionKeys<AwsLcBackend> {
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(0x83)).unwrap();
+    DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.server)
 }
 
 fn transport(phrase: &[u8]) -> ImmediateClose {
@@ -37,10 +37,10 @@ fn number(n: u64) -> PacketNumber {
 }
 
 fn level<'k>(
-    keys: ClosePacketKeys<'k, RingBackend>,
+    keys: ClosePacketKeys<'k, AwsLcBackend>,
     n: u64,
     close: ImmediateClose,
-) -> ClosePacketLevel<'k, RingBackend> {
+) -> ClosePacketLevel<'k, AwsLcBackend> {
     ClosePacketLevel {
         keys,
         number: number(n),
@@ -62,7 +62,7 @@ fn shape(role: Role, max_len: usize, budget: usize) -> ClosePacketShape {
 
 /// A long header packet at the start of `datagram`, sealed with `keys`,
 /// opened: its packet number, its payload and its length.
-fn open_long(datagram: &[u8], keys: &DirectionKeys<RingBackend>) -> (u64, Vec<u8>, usize) {
+fn open_long(datagram: &[u8], keys: &DirectionKeys<AwsLcBackend>) -> (u64, Vec<u8>, usize) {
     let initial = (datagram[0] >> 4) & 0b11 == 0;
     let mut at = 5;
     at += 1 + usize::from(datagram[at]);
@@ -254,7 +254,7 @@ fn a_client_pads_its_close_packet_with_an_initial_packet_to_1200_bytes() {
 fn nothing_is_sealed_without_a_level() {
     let mut usage = AeadUsage::new();
     assert!(
-        write_close_datagram::<RingBackend, ()>(
+        write_close_datagram::<AwsLcBackend, ()>(
             Vec::new(),
             shape(Role::Server, 1200, 1200),
             &mut usage,

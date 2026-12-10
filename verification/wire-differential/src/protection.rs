@@ -12,7 +12,7 @@ use rustls::{
     crypto::ring::default_provider,
     quic::{Keys, Version},
 };
-use sakuya_packet_protection_ring::RingBackend;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_packet_protection_v1::{
     header_protection::HeaderProtectionKey,
     initial::{INITIAL_AEAD, InitialSecrets},
@@ -114,13 +114,13 @@ impl Initial {
             header_len,
         } = self.plain()?;
         let dcid = ConnectionId::new(&self.dcid).ok()?;
-        let secrets = InitialSecrets::derive(&RingBackend, &dcid);
+        let secrets = InitialSecrets::derive(&AwsLcBackend, &dcid).unwrap();
         let secret = match side {
             Side::Client => &secrets.client,
             Side::Server => &secrets.server,
         };
-        let key = PacketKey::derive(&RingBackend, INITIAL_AEAD, secret);
-        let hp = HeaderProtectionKey::derive(&RingBackend, INITIAL_AEAD, secret);
+        let key = PacketKey::derive(&AwsLcBackend, INITIAL_AEAD, secret).unwrap();
+        let hp = HeaderProtectionKey::derive(&AwsLcBackend, INITIAL_AEAD, secret).unwrap();
         key.seal(
             PacketNumber::new(self.packet_number).ok()?,
             &mut bytes,
@@ -171,13 +171,13 @@ pub fn open_sakuya(
     largest: Option<u64>,
 ) -> Result<Opened, &'static str> {
     let dcid = ConnectionId::new(client_dcid).map_err(|_| "dcid")?;
-    let secrets = InitialSecrets::derive(&RingBackend, &dcid);
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &dcid).unwrap();
     let secret = match sender {
         Side::Client => &secrets.client,
         Side::Server => &secrets.server,
     };
-    let key = PacketKey::derive(&RingBackend, INITIAL_AEAD, secret);
-    let hp = HeaderProtectionKey::derive(&RingBackend, INITIAL_AEAD, secret);
+    let key = PacketKey::derive(&AwsLcBackend, INITIAL_AEAD, secret).unwrap();
+    let hp = HeaderProtectionKey::derive(&AwsLcBackend, INITIAL_AEAD, secret).unwrap();
 
     let packet = into_packets(datagram, ConnectionIdLength::ZERO)
         .next()

@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use bytes::Bytes;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::v1::{
     aead_usage::AeadUsage,
@@ -10,7 +11,6 @@ use sakuya_connection::v1::{
     key_phase::KeyPhaseNumbers,
     keys::OneRttKeys,
 };
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind,
     pto::probe_timeout,
@@ -26,7 +26,7 @@ use crate::{
     fixtures::{Server, ServerRoot},
 };
 
-type Keys = OneRttKeys<RingBackend, Duration>;
+type Keys = OneRttKeys<AwsLcBackend, Duration>;
 
 fn state(
     server: &Server,

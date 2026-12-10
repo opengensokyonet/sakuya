@@ -23,7 +23,7 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::{LinkId, MIN_DATAGRAM_SIZE};
-use sakuya_packet_protection_ring::RingBackend;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_stream_v1::connection::{AbortCause, CloseReason};

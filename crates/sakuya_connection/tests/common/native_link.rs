@@ -24,7 +24,7 @@ macro_rules! handshake_complete {
                 &root,
                 |view| {
                     let list_pat![keys, exporter, confirmation, close] = view.into_fields::<List![
-                        OneRttKeys<RingBackend, std::time::Duration>,
+                        OneRttKeys<AwsLcBackend, std::time::Duration>,
                         ConnectionExporter<ExporterOf<$choices>>,
                         HandshakeConfirmation,
                         CloseReasonRecord<v1::CloseCauseOf<$choices, $parts>>,

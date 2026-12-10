@@ -1,6 +1,7 @@
 use std::{task::Poll, time::Duration};
 
 use bytes::Bytes;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::{
     role::LinkPathRole,
@@ -12,7 +13,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind,
     pto::probe_timeout,
@@ -198,7 +198,7 @@ fn a_server_closing_once_confirmed_sends_its_close_in_a_one_rtt_packet_alone() {
         .borrow_mut()
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |mut view| {
             let _ = ViewField::<HandshakeConfirmation>::field_mut(&mut view).confirm();
-            let _ = ViewField::<HandshakeKeys<RingBackend>>::field_mut(&mut view).discard();
+            let _ = ViewField::<HandshakeKeys<AwsLcBackend>>::field_mut(&mut view).discard();
         })
         .unwrap()
         .unwrap();
@@ -237,9 +237,9 @@ fn a_server_closing_once_confirmed_sends_its_close_in_a_one_rtt_packet_alone() {
         .connection
         .borrow_mut()
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-            let initial = ViewField::<InitialKeys<RingBackend>>::field(&view);
-            let handshake = ViewField::<HandshakeKeys<RingBackend>>::field(&view);
-            let one_rtt = ViewField::<OneRttKeys<RingBackend, Duration>>::field(&view);
+            let initial = ViewField::<InitialKeys<AwsLcBackend>>::field(&view);
+            let handshake = ViewField::<HandshakeKeys<AwsLcBackend>>::field(&view);
+            let one_rtt = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field(&view);
             assert!(initial.send().is_none() && initial.receive().is_some());
             assert!(handshake.send().is_none() && handshake.receive().is_none());
             assert!(one_rtt.send().is_none() && one_rtt.receive().is_some());

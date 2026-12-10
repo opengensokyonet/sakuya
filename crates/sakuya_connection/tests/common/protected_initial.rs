@@ -1,9 +1,9 @@
 //! A protected Initial with fixed connection IDs, PING and padding.
 
 use bytes::BytesMut;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::v1::{keys::DirectionKeys, receive::ReceivedPacket};
 use sakuya_link::{ArrivalFacts, MIN_DATAGRAM_SIZE};
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_wire_v1::{
     connection_id::ConnectionIdLength,
@@ -27,12 +27,12 @@ pub(crate) fn initial_packet(
 ) -> ReceivedPacket<BytesMut, TestLink> {
     const PACKET_NUMBER_LEN: usize = 4;
     const TAG_LEN: usize = 16;
-    let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
     let (dcid, scid, secret) = match sender {
         Role::Client => (&CLIENT_DCID, &CLIENT_CID, &secrets.client),
         Role::Server => (&CLIENT_CID, &SERVER_CID, &secrets.server),
     };
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, secret);
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, secret);
     let mut packet = vec![0xc3];
     packet.extend_from_slice(&VERSION.to_be_bytes());
     packet.push(dcid.len().try_into().unwrap());

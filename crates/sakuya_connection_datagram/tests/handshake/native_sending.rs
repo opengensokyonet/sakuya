@@ -436,10 +436,10 @@ pub(super) fn set_peer_connection_id(ids: &mut common::TestDestinationConnection
     >::on_handshake_connection_id(ids, cid(&CLIENT_CID)));
 }
 
-pub(super) fn install_one_rtt_keys(keys: &mut OneRttKeys<RingBackend, Duration>) {
+pub(super) fn install_one_rtt_keys(keys: &mut OneRttKeys<AwsLcBackend, Duration>) {
     let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
     let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
-    let _ = keys.install(RingBackend, AeadAlgorithm::Aes128Gcm, send, receive);
+    let _ = keys.install(AwsLcBackend, AeadAlgorithm::Aes128Gcm, send, receive);
 }
 
 #[test]

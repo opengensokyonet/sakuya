@@ -1,4 +1,5 @@
 use bytes::Bytes;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list_pat};
 use sakuya_connection::{
@@ -14,7 +15,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, header::VERSION, role::Role};
@@ -36,7 +36,7 @@ macro_rules! assert_live_side {
         driver
             .operate(&root, |view| {
                 let list_pat![initial, handshake] = view
-                    .into_fields::<List![InitialKeys<RingBackend>, HandshakeKeys<RingBackend>]>();
+                    .into_fields::<List![InitialKeys<AwsLcBackend>, HandshakeKeys<AwsLcBackend>]>();
                 assert!(matches!(initial, InitialKeys::Discarded));
                 assert!(matches!(handshake, HandshakeKeys::Discarded));
             })

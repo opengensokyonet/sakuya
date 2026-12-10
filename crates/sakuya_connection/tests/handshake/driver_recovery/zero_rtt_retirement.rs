@@ -9,7 +9,7 @@ use super::*;
 
 #[test]
 fn the_server_keeps_zero_rtt_receive_keys_for_three_ptos_once() {
-    type Keys = ZeroRttReceiving<RingBackend, Duration>;
+    type Keys = ZeroRttReceiving<AwsLcBackend, Duration>;
 
     common::reset_links();
     advance_to(ms(0));
@@ -37,7 +37,7 @@ fn the_server_keeps_zero_rtt_receive_keys_for_three_ptos_once() {
         .operate_named()
         .seed_early_data(&here, |mut phases| {
             let secret = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
-            let derived = DirectionKeys::derive(&RingBackend, AeadAlgorithm::Aes128Gcm, &secret);
+            let derived = DirectionKeys::derive(&AwsLcBackend, AeadAlgorithm::Aes128Gcm, &secret);
             let (_, installed) = phases.reborrow().next(|nitori_hetero::list_pat![keys, _]| {
                 assert!(keys.open(derived).is_some());
             });
@@ -59,10 +59,10 @@ fn the_server_keeps_zero_rtt_receive_keys_for_three_ptos_once() {
         driver
             .operate(&here, |view: RootView<'_>| {
                 let own_zero_rtt_keys_waker =
-                    ViewField::<v1::keys::ZeroRttReceiving<RingBackend, Duration>>::waker(&view);
+                    ViewField::<v1::keys::ZeroRttReceiving<AwsLcBackend, Duration>>::waker(&view);
                 let nitori_hetero::list_pat![keys, table] = view
                     .into_fields::<nitori_hetero::List![
-                        v1::keys::ZeroRttReceiving<RingBackend, Duration>,
+                        v1::keys::ZeroRttReceiving<AwsLcBackend, Duration>,
                         decl::TimerTable<TestClock, ConnectionPriority>,
                     ]>();
 
@@ -97,7 +97,7 @@ fn the_server_keeps_zero_rtt_receive_keys_for_three_ptos_once() {
     driver
         .operate(&here, |view: RootView<'_>| {
             let keys =
-                ViewField::<v1::keys::ZeroRttReceiving<RingBackend, Duration>>::into_field(view);
+                ViewField::<v1::keys::ZeroRttReceiving<AwsLcBackend, Duration>>::into_field(view);
 
             assert!(matches!(keys, Keys::None));
         })

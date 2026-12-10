@@ -2,6 +2,7 @@ use std::{task::Poll, time::Duration};
 
 use bytes::Bytes;
 use kasen_handshake::message::MessageLimits;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
@@ -28,7 +29,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::EcnMarking;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_recovery_v1::rtt::RttEstimate;
 use sakuya_test_support::connection_driver::{
@@ -183,14 +183,14 @@ impl Peer {
         // Model a server with 1-RTT receive keys that has not yet validated
         // an address by processing a Handshake packet. The retired Initial
         // packet number space never processes a packet in these tests.
-        let initial = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
+        let initial = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
         let keys = LevelKeys {
-            send: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &initial.server),
-            receive: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &initial.client),
+            send: DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &initial.server),
+            receive: DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &initial.client),
         };
         peer.server
             .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-                let initial = ViewField::<InitialKeys<RingBackend>>::into_field(view);
+                let initial = ViewField::<InitialKeys<AwsLcBackend>>::into_field(view);
                 assert!(matches!(initial, InitialKeys::Discarded));
                 *initial = InitialKeys::Live(Box::new(keys));
             })
@@ -207,7 +207,7 @@ impl Peer {
         self.server
             .operate(&KeyAddress::here(), |view| {
                 seal(
-                    ViewField::<OneRttKeys<RingBackend, Duration>>::field(&view),
+                    ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field(&view),
                     number,
                     destination,
                     payload,
@@ -258,7 +258,7 @@ impl Peer {
                 let (number, frames) = self
                     .client
                     .operate(&KeyAddress::<ClientRoot, ClientRoot>::here(), |view| {
-                        let keys = ViewField::<OneRttKeys<RingBackend, Duration>>::field(&view);
+                        let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field(&view);
                         let keys = keys.receive().expect("the client has 1-RTT receive keys");
                         let offset = 1 + CLIENT_CID.len();
                         let mut wire = datagram.to_vec();
@@ -364,7 +364,7 @@ pub(super) fn recovery_at(
 }
 
 fn seal(
-    keys: &OneRttKeys<RingBackend, Duration>,
+    keys: &OneRttKeys<AwsLcBackend, Duration>,
     number: u32,
     destination: &[u8; 8],
     payload: &[u8],
@@ -407,7 +407,7 @@ fn a_client_drops_a_packet_from_an_unknown_server_address() {
         .client
         .operate(&KeyAddress::<ClientRoot, ClientRoot>::here(), |view| {
             seal(
-                ViewField::<OneRttKeys<RingBackend, Duration>>::field(&view),
+                ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field(&view),
                 1000,
                 &CLIENT_CID,
                 &path_challenge(),

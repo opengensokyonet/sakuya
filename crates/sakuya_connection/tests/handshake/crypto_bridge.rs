@@ -321,8 +321,8 @@ mod authenticated_initial {
             panic!("the fixture made an Initial header");
         };
         let number_at = bounds.packet_number_offset();
-        let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
-        let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.server);
+        let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
+        let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.server);
         let truncated = keys.header.remove(&mut bytes, number_at).unwrap();
         let number = truncated.decode(None);
         let payload_at = number_at + truncated.encoded_len().get();
@@ -361,10 +361,10 @@ mod authenticated_initial {
             .unwrap()
             .unwrap();
 
-        let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
+        let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
         let keys = LevelKeys {
-            send: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client),
-            receive: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.server),
+            send: DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client),
+            receive: DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.server),
         };
         const TAG_LEN: usize = 16;
         let number = 7_u32;
@@ -412,10 +412,10 @@ mod authenticated_initial {
                         let nitori_hetero::list_pat![input, initial, handshake, one_rtt, early, events] =
                             view.into_fields::<nitori_hetero::List![
                                 decl::LogicalPathInput<TestLink, TestReceiver>,
-                                decl::InitialKeys<RingBackend>,
-                                decl::HandshakeKeys<RingBackend>,
-                                decl::OneRttKeys<RingBackend, Duration>,
-                                v1::keys::ZeroRttSending<RingBackend>,
+                                decl::InitialKeys<AwsLcBackend>,
+                                decl::HandshakeKeys<AwsLcBackend>,
+                                decl::OneRttKeys<AwsLcBackend, Duration>,
+                                v1::keys::ZeroRttSending<AwsLcBackend>,
                                 decl::ConnectionEventSink<decl::EventsOf<CapturedClient, ProtocolParts>>,
                             ]>();
                         poll_path_input::<CapturedClient, ProtocolParts, EmptyPos>(
@@ -451,10 +451,10 @@ mod authenticated_initial {
                 let nitori_hetero::list_pat![
                     initial, handshake, one_rtt, early, received, phases, peer, usage,
                 ] = view.into_fields::<nitori_hetero::List![
-                    decl::InitialKeys<RingBackend>,
-                    decl::HandshakeKeys<RingBackend>,
-                    decl::OneRttKeys<RingBackend, Duration>,
-                    v1::keys::ZeroRttSending<RingBackend>,
+                    decl::InitialKeys<AwsLcBackend>,
+                    decl::HandshakeKeys<AwsLcBackend>,
+                    decl::OneRttKeys<AwsLcBackend, Duration>,
+                    v1::keys::ZeroRttSending<AwsLcBackend>,
                     decl::PathReceiveJournals<Duration>,
                     decl::KeyPhaseNumbers,
                     decl::PeerHandshakeConnectionId,

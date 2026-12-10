@@ -48,9 +48,9 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
                 HandshakeConfirmation,
                 AntiAmplificationFactor,
                 LocalTransportParameters<v1::Part>,
-                HandshakeKeys<RingBackend>,
-                OneRttKeys<RingBackend, std::time::Duration>,
-                PacketProtectionBackend<RingBackend>,
+                HandshakeKeys<AwsLcBackend>,
+                OneRttKeys<AwsLcBackend, std::time::Duration>,
+                PacketProtectionBackend<AwsLcBackend>,
                 AeadUsage,
             ]>();
             assert_eq!(*confirmation, HandshakeConfirmation::NotConfirmed);
@@ -58,7 +58,7 @@ fn the_driver_builds_version_1_from_its_part_arguments() {
             assert_eq!(local.configured(), Some(&parameters));
             assert!(matches!(handshake, HandshakeKeys::NotYet));
             assert!(matches!(application, OneRttKeys::NotYet));
-            let RingBackend = backend.0;
+            let AwsLcBackend = backend.0;
             assert_eq!(*usage, AeadUsage::with_threshold(threshold));
         })
         .unwrap()

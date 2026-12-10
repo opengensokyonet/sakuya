@@ -168,7 +168,7 @@ fn sealed_batch(
             let nitori_hetero::list_pat![journals, keys, sender] = view
                 .into_fields::<nitori_hetero::List![
                     decl::PathSendJournalsOf<RecordingChoices, ProtocolParts>,
-                    decl::InitialKeys<RingBackend>,
+                    decl::InitialKeys<AwsLcBackend>,
                     decl::CryptoSender<decl::CryptoSendBufferOf<RecordingChoices>>,
                 ]>();
 

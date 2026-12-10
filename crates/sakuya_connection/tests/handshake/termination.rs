@@ -2,6 +2,7 @@ use std::{num::NonZeroUsize, task::Poll, time::Duration};
 
 use bytes::Bytes;
 use kasen_handshake::engine::HandshakeError;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::structure::KeyAddress;
 use nitori_hetero::{List, list_pat};
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
@@ -20,7 +21,6 @@ use sakuya_connection::{
         keys::{HandshakeKeys, InitialKeys},
     },
 };
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_stream_v1::{
     connection::{AbortCause, CloseReason, ImmediateClose, LayerEnd},
     receive::read::ReadError,
@@ -91,8 +91,8 @@ fn closing_with_handshake_receive_keys(run: &Run) -> Duration {
     client
         .operate(&KeyAddress::<ClientRoot, ClientRoot>::here(), |view| {
             let list_pat![initial, handshake, exporter] = view.into_fields::<List![
-                InitialKeys<RingBackend>,
-                HandshakeKeys<RingBackend>,
+                InitialKeys<AwsLcBackend>,
+                HandshakeKeys<AwsLcBackend>,
                 ConnectionExporter<ExporterOf<ClientChoices>>,
             ]>();
             assert!(matches!(initial, InitialKeys::Discarded));

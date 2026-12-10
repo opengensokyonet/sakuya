@@ -1,15 +1,15 @@
 //! AEAD packet protection (RFC 9001 §5.1, §5.3).
 
 use kasen_handshake::schedule::TrafficSecret;
-use nitori_crypto::AeadAlgorithm;
+use nitori_crypto::{AeadAlgorithm, ExpandLength};
 use sakuya_wire_v1::packet_number::PacketNumber;
 use snafu::{IntoError, OptionExt, ResultExt, Snafu};
 
 use crate::backend::{
-    AEAD_NONCE_LEN, AEAD_TAG_LEN, AeadInputTooLongError, AeadKey, AeadOpenError,
-    AuthenticationError, CryptoBackend, MAX_KEY_LEN,
+    AEAD_NONCE_LEN, AEAD_TAG_LEN, AeadAuthenticationError, AeadInputTooLongError, AeadKey,
+    AeadOpenError, CryptoBackend, UnsupportedAlgorithmError, supported_aead, supported_hash,
 };
-use crate::secret::expand_label;
+use crate::secret::expand_traffic_label;
 use crate::wipe::wipe;
 
 /// The packet protection key and IV of one traffic secret, for opening or
@@ -19,7 +19,7 @@ use crate::wipe::wipe;
 /// [`next_traffic_secret`](crate::secret::next_traffic_secret); the [`HeaderProtectionKey`](crate::header_protection::HeaderProtectionKey)
 /// stays.
 pub struct PacketKey<B: CryptoBackend> {
-    key: B::AeadKey,
+    key: B::Key,
     iv: [u8; AEAD_NONCE_LEN],
 }
 
@@ -29,21 +29,35 @@ impl<B: CryptoBackend> PacketKey<B> {
     ///
     /// `aead` is the AEAD of the cipher suite that produced `secret`, or
     /// [`INITIAL_AEAD`](crate::initial::INITIAL_AEAD) for Initial secrets.
-    pub fn derive(backend: &B, aead: AeadAlgorithm, secret: &TrafficSecret) -> Self {
-        let mut key = [0; MAX_KEY_LEN];
-        let key = &mut key[..aead.key_len()];
-        expand_label(backend, secret, b"quic key", key);
-        let mut iv = [0; AEAD_NONCE_LEN];
-        expand_label(backend, secret, b"quic iv", &mut iv);
+    ///
+    /// # Errors
+    ///
+    /// - [`UnsupportedAlgorithmError::Hash`] when `backend` does not support
+    ///   `secret.hash()`.
+    /// - [`UnsupportedAlgorithmError::Aead`] when `backend` does not support
+    ///   `aead`.
+    pub fn derive(
+        backend: &B,
+        aead: AeadAlgorithm,
+        secret: &TrafficSecret,
+    ) -> Result<Self, UnsupportedAlgorithmError> {
+        let hash = supported_hash(backend, secret.hash())?;
+        let supported_aead = supported_aead(backend, aead)?;
+        // invariant: AEAD key length (16 or 32) and nonce length (12) fit in `ExpandLength`.
+        let key_len = ExpandLength::new(aead.key_len() as u8)
+            .expect("AEAD key length is within ExpandLength bounds");
+        let iv_len = ExpandLength::new(AEAD_NONCE_LEN as u8)
+            .expect("AEAD nonce length is within ExpandLength bounds");
+        let key = expand_traffic_label(backend, hash, secret, b"quic key", key_len);
+        let iv_secret = expand_traffic_label(backend, hash, secret, b"quic iv", iv_len);
         // invariant: `key` is `aead.key_len()` bytes, the only length a
         // backend accepts and the only one it may refuse.
         let aead_key = backend
-            .aead_key(aead, key)
+            .aead_key(supported_aead, key.as_bytes())
             .expect("a key of the AEAD's own length is accepted");
-        let packet_key = Self { key: aead_key, iv };
-        wipe(key);
-        wipe(&mut iv);
-        packet_key
+        let mut iv = [0; AEAD_NONCE_LEN];
+        iv.copy_from_slice(iv_secret.as_bytes());
+        Ok(Self { key: aead_key, iv })
     }
 
     /// Decrypts the payload of `packet` in place and returns the plaintext,
@@ -63,12 +77,10 @@ impl<B: CryptoBackend> PacketKey<B> {
     ///   the AEAD can protect under one nonce, far beyond any QUIC packet;
     ///   `packet` is unchanged.
     /// - [`OpenPacketError::Authentication`] when the tag does not match. The
-    ///   payload region `packet[header_len..]` may have been overwritten: the
-    ///   `sakuya_packet_protection_ring` and
-    ///   `sakuya_packet_protection_aws_lc` backends zero it. To try another key, the caller rebuilds the
-    ///   payload — and the header bytes that header protection removal
-    ///   rewrote — from the read-only received datagram; this crate keeps no
-    ///   copy.
+    ///   payload region `packet[header_len..]` may have been overwritten by the
+    ///   backend. To try another key, the caller rebuilds the payload — and the
+    ///   header bytes that header protection removal rewrote — from the
+    ///   read-only received datagram; this crate keeps no copy.
     pub fn open<'p>(
         &self,
         packet_number: PacketNumber,
@@ -123,9 +135,12 @@ impl<B: CryptoBackend> PacketKey<B> {
             payload,
             tag,
         } = split_packet(packet, header_len)?;
-        self.key
-            .seal_in_place(&self.nonce(packet_number), header, payload, tag)
-            .context(seal_packet_error::PayloadTooLongSnafu)
+        let computed_tag = self
+            .key
+            .seal_in_place(&self.nonce(packet_number), header, payload)
+            .context(seal_packet_error::PayloadTooLongSnafu)?;
+        *tag = computed_tag;
+        Ok(())
     }
 
     /// The IV exclusive-ored with the packet number, left-padded to the IV
@@ -215,7 +230,7 @@ pub enum OpenPacketError {
     #[snafu(display("cannot open packet payload"))]
     Authentication {
         /// The backend's failure.
-        source: AuthenticationError,
+        source: AeadAuthenticationError,
     },
 }
 

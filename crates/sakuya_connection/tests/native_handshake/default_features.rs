@@ -18,6 +18,7 @@ use bytes::Bytes;
 use common::{TestClock, TestLink, TestLinkId, TestReceiver, ms};
 use fixtures::*;
 use kasen_handshake::message::MessageLimits;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::OperateError, nitori_hetero::list, structure::KeyAddress};
 use sakuya_connection::{
     clock::ConnectionChoices,
@@ -40,7 +41,6 @@ use sakuya_connection::{
         retry::ContinueOnRetry,
     },
 };
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_var_int::VarInt;

@@ -5,7 +5,7 @@ use core::time::Duration;
 
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
-use sakuya_packet_protection_ring::RingBackend;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_wire_v1::header::KeyPhase;
 
 use super::*;
@@ -39,7 +39,7 @@ fn ms(millis: u64) -> Duration {
 
 /// The key state held by the connection and its logical path.
 struct Sending {
-    keys: OneRttKeys<RingBackend, Duration>,
+    keys: OneRttKeys<AwsLcBackend, Duration>,
     usage: AeadUsage,
     confirmation: HandshakeConfirmation,
     numbers: KeyPhaseNumbers,
@@ -50,7 +50,7 @@ impl Sending {
     /// sealed with generation 0, the handshake as `confirmation` says.
     fn new(aead: AeadAlgorithm, sealed: u64, confirmation: HandshakeConfirmation) -> Self {
         let mut keys = OneRttKeys::NotYet;
-        drop(keys.install(RingBackend, aead, secret(1), secret(2)));
+        drop(keys.install(AwsLcBackend, aead, secret(1), secret(2)));
         Self {
             keys,
             usage: AeadUsage::having_sealed(sealed),
@@ -99,7 +99,7 @@ impl Sending {
         Ok(())
     }
 
-    fn send(&self) -> &OneRttSendKeys<RingBackend> {
+    fn send(&self) -> &OneRttSendKeys<AwsLcBackend> {
         self.keys.send().unwrap()
     }
 
@@ -116,16 +116,16 @@ impl Sending {
 }
 
 /// The peer's keys to the keys of [`Sending`].
-fn peer() -> OneRttKeys<RingBackend, Duration> {
+fn peer() -> OneRttKeys<AwsLcBackend, Duration> {
     let mut keys = OneRttKeys::NotYet;
-    drop(keys.install(RingBackend, AEAD, secret(2), secret(1)));
+    drop(keys.install(AwsLcBackend, AEAD, secret(2), secret(1)));
     keys
 }
 
 /// A short header packet of `number`, with a 1-byte Destination Connection
 /// ID and a 2-byte Packet Number field, carrying a PING and PADDING, sealed
 /// with the current sending generation of `keys` and its Key Phase.
-fn sealed(keys: &OneRttSendKeys<RingBackend>, number: u64) -> Vec<u8> {
+fn sealed(keys: &OneRttSendKeys<AwsLcBackend>, number: u64) -> Vec<u8> {
     let key_phase = match keys.key_phase() {
         KeyPhase::Zero => 0,
         KeyPhase::One => 0x04,
@@ -225,7 +225,7 @@ fn no_update_before_the_handshake_is_confirmed() {
     assert_eq!(sending.send_generation(), 0);
     // a server whose keys only send has no confirmed handshake either
     let mut keys = OneRttKeys::<_, Duration>::NotYet;
-    drop(keys.install_send(RingBackend, AEAD, secret(1)));
+    drop(keys.install_send(AwsLcBackend, AEAD, secret(1)));
     sending.keys = keys;
     sending.confirmation = HandshakeConfirmation::Confirmed;
     assert!(matches!(

@@ -4,7 +4,7 @@
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
 use proptest::{collection::vec, option, prelude::*};
-use sakuya_packet_protection_ring::RingBackend;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_packet_protection_v1::{
     header_protection::HeaderProtectionKey,
     packet_key::{OpenPacketError, PacketKey},
@@ -37,8 +37,8 @@ proptest! {
     ) {
         let (aead, hash, size) = suite(suite_index);
         let secret = TrafficSecret::new(hash, &vec![secret_byte; size]).unwrap();
-        let hp = HeaderProtectionKey::derive(&RingBackend, aead, &secret);
-        let key = PacketKey::derive(&RingBackend, aead, &secret);
+        let hp = HeaderProtectionKey::derive(&AwsLcBackend, aead, &secret).unwrap();
+        let key = PacketKey::derive(&AwsLcBackend, aead, &secret).unwrap();
         let number = PacketNumber::new(number).unwrap();
 
         // RFC 9001 §5.4.2: the sample is 16 bytes at the Packet Number field
@@ -103,7 +103,7 @@ proptest! {
         odcid in vec(any::<u8>(), 0..=20),
     ) {
         let odcid = ConnectionId::new(&odcid).unwrap();
-        prop_assert!(verify_retry_integrity_tag(&RingBackend, &odcid, &packet).is_err());
+        prop_assert!(verify_retry_integrity_tag(&AwsLcBackend, &odcid, &packet).is_err());
     }
 }
 

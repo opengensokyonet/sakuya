@@ -41,7 +41,7 @@ fn the_driver_keeps_the_read_first_flight_and_moves_the_initial_receiver_to_the_
     let (server_routing, mut server_receiver) = Routing::new(&[client_dcid, cid(&SERVER_CID)]);
     let receiver_poster = server_receiver.poster();
     let mut read = FirstFlightReadState::<ServerChoices>::new(
-        &RingBackend,
+        &AwsLcBackend,
         &client_dcid,
         &server_capacities(),
         MaxAckRanges::DEFAULT,

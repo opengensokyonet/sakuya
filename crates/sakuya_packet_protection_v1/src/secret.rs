@@ -8,35 +8,48 @@
 //! [`HeaderProtectionKey::derive`](crate::header_protection::HeaderProtectionKey::derive).
 
 use kasen_handshake::schedule::TrafficSecret;
+use nitori_crypto::{ExpandLength, HashAlgorithm, Secret, Supported};
 
-use crate::backend::CryptoBackend;
+use crate::backend::{CryptoBackend, UnsupportedAlgorithmError, hkdf_expand_label, supported_hash};
 
 /// Derives the traffic secret of the next key phase from `secret` with the
 /// `"quic ku"` label (RFC 9001 §6.1).
 ///
 /// The header protection key does not change in a key update; only the
 /// packet protection key is derived again, from the returned secret.
-pub fn next_traffic_secret<B: CryptoBackend>(backend: &B, secret: &TrafficSecret) -> TrafficSecret {
-    let mut next = TrafficSecret::zeroed(secret.hash());
-    expand_label(backend, secret, b"quic ku", next.as_mut_bytes());
-    next
-}
-
-/// Fills `output` with HKDF-Expand-Label(`secret`, `label`, "",
-/// `output.len()`).
 ///
-/// Callers pass a label fixed by RFC 9001 and an output of at most
-/// `MAX_HASH_LEN` bytes.
-pub(crate) fn expand_label<B: CryptoBackend>(
+/// # Errors
+///
+/// - [`UnsupportedAlgorithmError::Hash`] when `backend` does not support
+///   `secret.hash()`.
+pub fn next_traffic_secret<B: CryptoBackend>(
     backend: &B,
     secret: &TrafficSecret,
+) -> Result<TrafficSecret, UnsupportedAlgorithmError> {
+    let hash = supported_hash(backend, secret.hash())?;
+    let next = expand_traffic_label(
+        backend,
+        hash,
+        secret,
+        b"quic ku",
+        ExpandLength::hash_len(secret.hash()),
+    );
+    // invariant: `ExpandLength::hash_len(secret.hash())` matches
+    // `secret.hash().output_len()`.
+    Ok(TrafficSecret::new(secret.hash(), next.as_bytes())
+        .expect("expanded secret length matches traffic secret hash output"))
+}
+
+/// Expands `secret` with `label` to `len` bytes using HKDF-Expand-Label
+/// (empty context), returning an automatically zeroized [`Secret`].
+pub(crate) fn expand_traffic_label<B: CryptoBackend>(
+    backend: &B,
+    hash: Supported<B, HashAlgorithm>,
+    secret: &TrafficSecret,
     label: &[u8],
-    output: &mut [u8],
-) {
-    // invariant: the RFC 9001 labels are at most 7 bytes and the outputs
-    // at most `MAX_HASH_LEN` bytes, within the 255-byte label limit and
-    // the 255 × 32-byte output limit that Expand-Label checks.
-    backend
-        .hkdf_expand_label(secret.hash(), secret.as_bytes(), label, &[], output)
-        .expect("RFC 9001 labels and lengths are within the Expand-Label limits");
+    len: ExpandLength,
+) -> Secret {
+    // invariant: `TrafficSecret` is 32 or 48 bytes, within `Secret::CAPACITY`.
+    let prk = Secret::new(secret.as_bytes()).expect("traffic secret fits in Secret::CAPACITY");
+    hkdf_expand_label(backend, hash, &prk, label, len)
 }

@@ -20,7 +20,7 @@ use rustls::{
     sign::CertifiedKey,
     version::TLS13,
 };
-use sakuya_packet_protection_ring::RingBackend;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_packet_protection_v1::retry::{compute_retry_integrity_tag, verify_retry_integrity_tag};
 use sakuya_wire_v1::connection_id::ConnectionId;
 use std::sync::Arc;
@@ -132,12 +132,13 @@ impl Default for QuinnRetry {
 
 pub fn tag_sakuya(odcid: &[u8], retry_without_tag: &[u8]) -> [u8; 16] {
     compute_retry_integrity_tag(
-        &RingBackend,
+        &AwsLcBackend,
         &ConnectionId::new(odcid).unwrap(),
         retry_without_tag,
     )
+    .unwrap()
 }
 
 pub fn is_valid_sakuya(odcid: &[u8], retry: &[u8]) -> bool {
-    verify_retry_integrity_tag(&RingBackend, &ConnectionId::new(odcid).unwrap(), retry).is_ok()
+    verify_retry_integrity_tag(&AwsLcBackend, &ConnectionId::new(odcid).unwrap(), retry).is_ok()
 }

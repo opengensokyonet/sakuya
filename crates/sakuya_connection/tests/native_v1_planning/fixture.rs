@@ -21,6 +21,7 @@ pub(super) use handshake::{
 };
 use kasen_handshake::{message::MessageLimits, schedule::TrafficSecret};
 use nitori_crypto::HashAlgorithm;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::request::NodeRequest;
 pub(super) use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::list;
@@ -45,7 +46,6 @@ pub(super) use sakuya_connection::{
     role::LinkPathRole, share::SoleLogicalPath, v1::amplification::AddressValidation,
 };
 pub(super) use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 
 pub(super) use sakuya_wire_v1::packet_number::PacketNumber;
@@ -67,7 +67,7 @@ impl V1Choices for ServerChoices {
 }
 
 impl StateMakerChoices for ServerChoices {
-    type Crypto = RingBackend;
+    type Crypto = AwsLcBackend;
     type ResetTokenRegistry = common::TestResetTokenRegistry;
     type ConnectionIdIssuer = common::TestConnectionIdIssuer;
 }
@@ -202,9 +202,9 @@ impl Server {
                 ops.install_handshake_keys(&KeyAddress::here(), |steps| {
                     let (_, steps) = steps.next(|keys| {
                         let _ = keys.install(v1::keys::LevelKeys {
-                            send: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret(0x5e)),
+                            send: DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secret(0x5e)),
                             receive: DirectionKeys::derive(
-                                &RingBackend,
+                                &AwsLcBackend,
                                 INITIAL_AEAD,
                                 &secret(0xc1),
                             ),
@@ -223,7 +223,8 @@ impl Server {
             .operate_named(|mut ops| {
                 ops.install_application_keys(&KeyAddress::here(), |steps| {
                     let (_, steps) = steps.next(|keys| {
-                        let _ = keys.install(RingBackend, INITIAL_AEAD, secret(0x5e), secret(0xc1));
+                        let _ =
+                            keys.install(AwsLcBackend, INITIAL_AEAD, secret(0x5e), secret(0xc1));
                     });
                     steps.next(|mut notify| notify.fire(()));
                 })
@@ -326,8 +327,8 @@ pub(super) const PING: &[u8] = &[0x01];
 pub(super) const ACK_ZERO: &[u8] = &[0x02, 0, 0, 0, 0];
 
 pub(super) fn initial(number: u32, payload: &[u8]) -> Bytes {
-    let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client);
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client);
     wire::protected_long(
         0xc3,
         &CLIENT_DCID,
@@ -340,7 +341,7 @@ pub(super) fn initial(number: u32, payload: &[u8]) -> Bytes {
 }
 
 pub(super) fn one_rtt_from_client(number: u32, payload: &[u8]) -> Bytes {
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret(0xc1));
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secret(0xc1));
     let mut packet = vec![0x43];
     packet.extend_from_slice(&SERVER_CID);
     let offset = packet.len();
@@ -370,8 +371,8 @@ pub(super) fn open_initial(datagram: &Bytes, number: PacketNumber) -> Bytes {
     let TypeFields::Initial { protected, .. } = header.fields() else {
         panic!("the header is Initial");
     };
-    let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.server);
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.server);
     let offset = protected.start;
     let truncated = keys.header.remove(&mut packet, offset).unwrap();
     let payload = keys
@@ -382,7 +383,7 @@ pub(super) fn open_initial(datagram: &Bytes, number: PacketNumber) -> Bytes {
 }
 
 pub(super) fn open_one_rtt(datagram: &Bytes, number: PacketNumber) -> Bytes {
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret(0x5e));
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secret(0x5e));
     let mut packet = datagram.to_vec();
     let offset = 1 + CLIENT_CID.len();
     let truncated = keys.header.remove(&mut packet, offset).unwrap();

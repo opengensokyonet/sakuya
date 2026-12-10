@@ -34,7 +34,7 @@ use sakuya_connection::{
 };
 use sakuya_connection_datagram as datagram;
 use sakuya_connection_reset_stream_at as reset;
-use sakuya_packet_protection_ring::RingBackend;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{

@@ -1,7 +1,7 @@
 use bytes::Bytes;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::v1::keys::DirectionKeys;
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
@@ -40,8 +40,8 @@ fn client_initial_payload(datagram: &[u8]) -> Vec<u8> {
     assert_eq!(datagram[at] >> 6, 1, "a two-byte Length field");
     let pn_offset = at + 2;
     let mut packet = datagram[..pn_offset + length].to_vec();
-    let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client);
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client);
     let truncated = keys.header.remove(&mut packet, pn_offset).expect("sampled");
     let header_len = pn_offset + truncated.encoded_len().get();
     let number = truncated.decode(None);

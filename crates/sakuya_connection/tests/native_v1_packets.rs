@@ -23,6 +23,7 @@ use common::{Outer, TestClock, TestLink, TestLinkId, advance_to, events, ms};
 use fixtures::*;
 use kasen_handshake::{message::MessageLimits, schedule::TrafficSecret};
 use nitori_crypto::HashAlgorithm;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::{List, list, list_pat, position::In, sum::get};
@@ -51,7 +52,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind::Initial;
 use sakuya_stream_v1::connection::CloseReason;
@@ -155,12 +155,12 @@ impl Server {
     fn install_handshake_keys(&mut self) {
         let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
         let keys = LevelKeys {
-            send: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &send),
+            send: DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &send),
             receive: handshake_receive_keys(),
         };
         self.driver
             .operate(&KeyAddress::<Root, Root>::here(), |mut view| {
-                let handshake = ViewField::<HandshakeKeys<RingBackend>>::field_mut(&mut view);
+                let handshake = ViewField::<HandshakeKeys<AwsLcBackend>>::field_mut(&mut view);
                 let _ = handshake.install(keys);
                 // This fixture gives the driver TLS output directly. Publish the
                 // new sending level to the strategy as the TLS call would.
@@ -222,14 +222,14 @@ impl Server {
     }
 }
 
-fn handshake_receive_keys() -> DirectionKeys<RingBackend> {
+fn handshake_receive_keys() -> DirectionKeys<AwsLcBackend> {
     let secret = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
-    DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret)
+    DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secret)
 }
 
 fn initial(number: u32, payload: &[u8]) -> Bytes {
-    let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client);
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client);
     protected_long(
         0xc3,
         &CLIENT_DCID,
@@ -265,8 +265,8 @@ fn server_initial_payload(datagram: &Bytes, number: PacketNumber) -> Bytes {
     let TypeFields::Initial { protected, .. } = header.fields() else {
         panic!("the header is Initial");
     };
-    let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.server);
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.server);
     let pn_at = protected.start;
     let truncated = keys.header.remove(&mut packet, pn_at).unwrap();
     let payload = keys

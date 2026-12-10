@@ -2,7 +2,7 @@ use core::time::Duration;
 
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
-use sakuya_packet_protection_ring::RingBackend;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_packet_protection_v1::{
     initial::{INITIAL_AEAD, InitialSecrets},
     packet_key::PacketKey,
@@ -22,16 +22,16 @@ use super::{
 };
 use crate::role::LinkPathRole;
 
-fn level_keys() -> LevelKeys<RingBackend> {
+fn level_keys() -> LevelKeys<AwsLcBackend> {
     let cid = ConnectionId::new(&[0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08]).unwrap();
-    let secrets = InitialSecrets::derive(&RingBackend, &cid);
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &cid).unwrap();
     LevelKeys {
-        send: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.server),
-        receive: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client),
+        send: DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.server),
+        receive: DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client),
     }
 }
 
-fn direction_keys() -> DirectionKeys<RingBackend> {
+fn direction_keys() -> DirectionKeys<AwsLcBackend> {
     level_keys().send
 }
 
@@ -43,7 +43,7 @@ fn secret(byte: u8) -> TrafficSecret {
 const AEAD: AeadAlgorithm = AeadAlgorithm::Aes128Gcm;
 
 /// The ciphertext of a fixed packet sealed with `key`: equal for equal keys.
-fn sealed_with(key: &PacketKey<RingBackend>) -> Vec<u8> {
+fn sealed_with(key: &PacketKey<AwsLcBackend>) -> Vec<u8> {
     let mut packet = [&[0x40, 0x00][..], &[0x01; 20], &[0; 16]].concat();
     key.seal(PacketNumber::new(0).unwrap(), &mut packet, 2)
         .unwrap();
@@ -51,9 +51,9 @@ fn sealed_with(key: &PacketKey<RingBackend>) -> Vec<u8> {
 }
 
 /// Both directions of 1-RTT keys, as a client installs them.
-fn one_rtt_keys() -> OneRttKeys<RingBackend, Duration> {
+fn one_rtt_keys() -> OneRttKeys<AwsLcBackend, Duration> {
     let mut one_rtt = OneRttKeys::NotYet;
-    drop(one_rtt.install(RingBackend, AEAD, secret(1), secret(2)));
+    drop(one_rtt.install(AwsLcBackend, AEAD, secret(1), secret(2)));
     one_rtt
 }
 
@@ -73,7 +73,7 @@ fn initial_keys_lose_the_sending_half_then_go() {
 
 #[test]
 fn handshake_keys_that_never_came_are_discarded_on_close() {
-    let mut handshake = HandshakeKeys::<RingBackend>::NotYet;
+    let mut handshake = HandshakeKeys::<AwsLcBackend>::NotYet;
     drop(handshake.keep_receive_only());
     assert!(matches!(handshake, HandshakeKeys::Discarded));
     let mut handshake = HandshakeKeys::NotYet;
@@ -86,7 +86,7 @@ fn handshake_keys_that_never_came_are_discarded_on_close() {
 #[test]
 fn a_server_gets_one_rtt_keys_in_two_halves() {
     let mut one_rtt = OneRttKeys::<_, Duration>::NotYet;
-    drop(one_rtt.install_send(RingBackend, AEAD, secret(1)));
+    drop(one_rtt.install_send(AwsLcBackend, AEAD, secret(1)));
     assert!(one_rtt.send().is_some() && one_rtt.receive().is_none());
     drop(one_rtt.install_receive(secret(2)));
     assert!(matches!(one_rtt, OneRttKeys::Live(_)));
@@ -102,7 +102,7 @@ fn a_server_gets_one_rtt_keys_in_two_halves() {
 #[test]
 fn one_rtt_keys_without_a_receiving_half_are_discarded_on_close() {
     let mut one_rtt = OneRttKeys::<_, Duration>::NotYet;
-    drop(one_rtt.install_send(RingBackend, AEAD, secret(1)));
+    drop(one_rtt.install_send(AwsLcBackend, AEAD, secret(1)));
     drop(one_rtt.keep_receive_only());
     assert!(matches!(one_rtt, OneRttKeys::Discarded));
     let mut one_rtt = one_rtt_keys();
@@ -114,12 +114,16 @@ fn one_rtt_keys_without_a_receiving_half_are_discarded_on_close() {
 
 #[test]
 fn a_generation_derives_the_next_as_its_secret_does() {
-    let zero = KeyGeneration::first(&RingBackend, AEAD, secret(1));
-    let two = zero.next(&RingBackend).next(&RingBackend);
+    let zero = KeyGeneration::first(&AwsLcBackend, AEAD, secret(1));
+    let two = zero.next(&AwsLcBackend).next(&AwsLcBackend);
     let from_secret = KeyGeneration::first(
-        &RingBackend,
+        &AwsLcBackend,
         AEAD,
-        next_traffic_secret(&RingBackend, &next_traffic_secret(&RingBackend, &secret(1))),
+        next_traffic_secret(
+            &AwsLcBackend,
+            &next_traffic_secret(&AwsLcBackend, &secret(1)).unwrap(),
+        )
+        .unwrap(),
     );
     assert_eq!(sealed_with(two.packet()), sealed_with(from_secret.packet()));
     assert_ne!(sealed_with(zero.packet()), sealed_with(two.packet()));
@@ -127,7 +131,7 @@ fn a_generation_derives_the_next_as_its_secret_does() {
     assert_eq!(
         [
             zero.key_phase(),
-            zero.next(&RingBackend).key_phase(),
+            zero.next(&AwsLcBackend).key_phase(),
             two.key_phase()
         ],
         [KeyPhase::Zero, KeyPhase::One, KeyPhase::Zero]
@@ -149,9 +153,9 @@ fn a_promotion_after_the_peer_updated_moves_the_send_generation_too() {
         sealed_with(send.packet()),
         sealed_with(
             KeyGeneration::first(
-                &RingBackend,
+                &AwsLcBackend,
                 AEAD,
-                next_traffic_secret(&RingBackend, &secret(1))
+                next_traffic_secret(&AwsLcBackend, &secret(1)).unwrap()
             )
             .packet()
         )
@@ -184,7 +188,7 @@ fn a_promotion_after_this_side_initiated_keeps_the_send_generation() {
 
 #[test]
 fn zero_rtt_receive_keys_retire_once() {
-    let mut zero_rtt = ZeroRttReceiving::<RingBackend, u64>::NotYet;
+    let mut zero_rtt = ZeroRttReceiving::<AwsLcBackend, u64>::NotYet;
     assert!(matches!(
         zero_rtt.receive_keys(),
         ZeroRttReceiveKeys::NotYet
@@ -220,7 +224,7 @@ fn zero_rtt_receive_keys_retire_once() {
 
 #[test]
 fn zero_rtt_receive_keys_refused_stay_refused() {
-    let mut zero_rtt = ZeroRttReceiving::<RingBackend, u64>::NotYet;
+    let mut zero_rtt = ZeroRttReceiving::<AwsLcBackend, u64>::NotYet;
     drop(zero_rtt.refuse());
     assert!(matches!(zero_rtt, ZeroRttReceiving::None));
     assert!(matches!(zero_rtt.receive_keys(), ZeroRttReceiveKeys::Gone));
@@ -230,7 +234,7 @@ fn zero_rtt_receive_keys_refused_stay_refused() {
     drop(zero_rtt.retire());
     assert!(matches!(zero_rtt, ZeroRttReceiving::None));
     // refusing keys that are open leaves them open
-    let mut zero_rtt = ZeroRttReceiving::<RingBackend, u64>::NotYet;
+    let mut zero_rtt = ZeroRttReceiving::<AwsLcBackend, u64>::NotYet;
     drop(zero_rtt.open(direction_keys()));
     drop(zero_rtt.refuse());
     assert!(matches!(zero_rtt, ZeroRttReceiving::Open(_)));
@@ -238,7 +242,7 @@ fn zero_rtt_receive_keys_refused_stay_refused() {
 
 #[test]
 fn zero_rtt_send_keys_close_only_when_offered() {
-    let mut zero_rtt = ZeroRttSending::<RingBackend>::None;
+    let mut zero_rtt = ZeroRttSending::<AwsLcBackend>::None;
     drop(zero_rtt.close());
     assert!(matches!(zero_rtt, ZeroRttSending::None));
     drop(zero_rtt.open(direction_keys()));

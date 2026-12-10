@@ -120,7 +120,7 @@ fn a_sealed_close_keeps_receiving_keys_and_draining_releases_both_halves() {
 
         let (sends, receives) = client
             .operate(&KeyAddress::<ClientRoot, ClientRoot>::here(), |view| {
-                let keys = ViewField::<OneRttKeys<RingBackend, Duration>>::into_field(view);
+                let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::into_field(view);
                 (keys.send().is_some(), keys.receive().is_some())
             })
             .unwrap()
@@ -131,7 +131,7 @@ fn a_sealed_close_keeps_receiving_keys_and_draining_releases_both_halves() {
         let (sends, receives, has_strategy) = server
             .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
                 let list_pat![keys, core] = view.into_fields::<List![
-                    OneRttKeys<RingBackend, Duration>,
+                    OneRttKeys<AwsLcBackend, Duration>,
                     SendStrategyCore<SendStrategyOf<ServerChoices, Parts>>,
                 ]>();
                 (

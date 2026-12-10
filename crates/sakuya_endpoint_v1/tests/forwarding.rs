@@ -114,7 +114,6 @@ use sakuya_endpoint_v1::{
     role::{AcceptingServer, ClientConnectionChoices, ConnectingClient, NoClient, NoServer},
 };
 use sakuya_link::{EcnMarking, Link as _, OutgoingDatagram};
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::{
     backend::AEAD_TAG_LEN,
     header_protection::HeaderProtectionKey,
@@ -167,7 +166,7 @@ impl EndpointChoices for Udp {
     type Links = Links;
     type Bindings = List![UdpBinding<TokioClock>];
     type Clock = TokioClock;
-    type Crypto = RingBackend;
+    type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;
     type WallClock = SystemClock;
     type ConnectionIds = Ids;
@@ -442,7 +441,7 @@ where
         server,
         client,
         clock: TokioClock,
-        crypto: RingBackend,
+        crypto: AwsLcBackend,
         random: AwsLcBackend,
         wall_clock: SystemClock,
         connection_ids: Ids::Counting(Arc::new(AtomicU64::new(first))),
@@ -725,10 +724,10 @@ async fn control(listener: TcpListener, state: Rc<RelayState>) {
 /// layout: each Initial packet with its packet number, length and CRYPTO
 /// data, each 0-RTT packet as it arrived.
 fn rebuild_first_flight(handoff: &PassthroughHandoff<Udp>) -> Vec<Vec<u8>> {
-    let secrets = InitialSecrets::derive(&RingBackend, &handoff.client_dcid);
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &handoff.client_dcid).unwrap();
     let keys = (
-        PacketKey::derive(&RingBackend, INITIAL_AEAD, &secrets.client),
-        HeaderProtectionKey::derive(&RingBackend, INITIAL_AEAD, &secrets.client),
+        PacketKey::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client).unwrap(),
+        HeaderProtectionKey::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client).unwrap(),
     );
     let crypto = handoff.client_hello.encoded().encoded();
     let token = handoff.layout.token().cloned().unwrap_or_default();
@@ -762,7 +761,7 @@ fn rebuild_initial(
     token: &Bytes,
     crypto: &Bytes,
     initial: &InitialPacketLayout,
-    (packet_key, header_key): &(PacketKey<RingBackend>, HeaderProtectionKey<RingBackend>),
+    (packet_key, header_key): &(PacketKey<AwsLcBackend>, HeaderProtectionKey<AwsLcBackend>),
 ) -> Vec<u8> {
     let pn_length = initial.packet_number_length();
     let bits = 8 * pn_length.get();

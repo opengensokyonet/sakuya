@@ -45,7 +45,7 @@ macro_rules! choices {
             type Host = Self;
         }
         impl v1::state_choices::StateMakerChoices for $name {
-            type Crypto = RingBackend;
+            type Crypto = AwsLcBackend;
             type ResetTokenRegistry = common::TestResetTokenRegistry;
             type ConnectionIdIssuer = common::TestConnectionIdIssuer;
         }

@@ -2,6 +2,7 @@
 
 use bytes::Bytes;
 use kasen_handshake::{clock::ManualClock, message::MessageLimits};
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::{ConnectionDriver, NativeComposition},
@@ -12,7 +13,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_connection_reset_stream_at::{self as reset_stream_at, ResetStreamAtChoices};
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_wire::parts::{List, list};
 
 use crate::{

@@ -3,6 +3,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::HashAlgorithm;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use sakuya_connection::{
     send_strategy::SendStrategy,
@@ -15,7 +16,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_test_support::connection_driver::ServerChoices;
 use sakuya_wire_v1::{
@@ -51,8 +51,8 @@ pub(super) fn install_one_rtt(server: &Server) {
         .connection
         .borrow_mut()
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |mut view| {
-            let keys = ViewField::<OneRttKeys<RingBackend, Duration>>::field_mut(&mut view);
-            let _ = keys.install(RingBackend, INITIAL_AEAD, secret(0x5e), secret(0xc1));
+            let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field_mut(&mut view);
+            let _ = keys.install(AwsLcBackend, INITIAL_AEAD, secret(0x5e), secret(0xc1));
             // Synthetic traffic keys bypass TLS output, which normally
             // tells the ranked strategy that it can seal 1-RTT packets.
             let strategy =
@@ -74,10 +74,10 @@ pub(super) fn install_handshake(server: &Server) {
         .connection
         .borrow_mut()
         .operate(&KeyAddress::<ServerRoot, ServerRoot>::here(), |view| {
-            let keys = ViewField::<HandshakeKeys<RingBackend>>::into_field(view);
+            let keys = ViewField::<HandshakeKeys<AwsLcBackend>>::into_field(view);
             let _ = keys.install(LevelKeys {
-                send: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret(0x5e)),
-                receive: DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret(0xc1)),
+                send: DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secret(0x5e)),
+                receive: DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secret(0xc1)),
             });
         })
         .unwrap()
@@ -89,10 +89,10 @@ pub(super) fn path() -> KeyAddress<ServerRoot, ServerPath> {
 }
 
 pub(super) fn client_one_rtt(generation: u64, number: u32, content: &[u8]) -> Bytes {
-    let protection = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret(0xc1));
-    let mut keys = KeyGeneration::first(&RingBackend, INITIAL_AEAD, secret(0xc1));
+    let protection = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secret(0xc1));
+    let mut keys = KeyGeneration::first(&AwsLcBackend, INITIAL_AEAD, secret(0xc1));
     for _ in 0..generation {
-        keys = keys.next(&RingBackend);
+        keys = keys.next(&AwsLcBackend);
     }
     let mut wire = vec![0x43 | (((generation % 2) as u8) << 2)];
     wire.extend_from_slice(&SERVER_CID);
@@ -109,13 +109,13 @@ pub(super) fn client_one_rtt(generation: u64, number: u32, content: &[u8]) -> By
 }
 
 pub(super) fn client_initial(number: u32, content: &[u8]) -> Bytes {
-    let initial = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &initial.client);
+    let initial = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &initial.client);
     client_long(0xc3, &CLIENT_DCID, number, content, &keys)
 }
 
 pub(super) fn client_handshake(number: u32, content: &[u8]) -> Bytes {
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret(0xc1));
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secret(0xc1));
     client_long(0xe3, &SERVER_CID, number, content, &keys)
 }
 
@@ -124,7 +124,7 @@ fn client_long(
     dcid: &[u8; 8],
     number: u32,
     content: &[u8],
-    keys: &DirectionKeys<RingBackend>,
+    keys: &DirectionKeys<AwsLcBackend>,
 ) -> Bytes {
     let mut wire = vec![first];
     wire.extend_from_slice(&VERSION.to_be_bytes());
@@ -201,10 +201,10 @@ pub(super) fn take_one_rtt(generation: u64) -> Vec<SentOneRtt> {
         frame::{FrameTypeValue, codec::read_fields},
         protected_packet::{Packet, ProtectedPacket, into_packets},
     };
-    let protection = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret(0x5e));
-    let mut keys = KeyGeneration::first(&RingBackend, INITIAL_AEAD, secret(0x5e));
+    let protection = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secret(0x5e));
+    let mut keys = KeyGeneration::first(&AwsLcBackend, INITIAL_AEAD, secret(0x5e));
     for _ in 0..generation {
-        keys = keys.next(&RingBackend);
+        keys = keys.next(&AwsLcBackend);
     }
     let mut sent = Vec::new();
     for (at, datagram) in common::take_sent() {

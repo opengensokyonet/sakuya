@@ -5,7 +5,8 @@ use sakuya_wire_v1::connection_id::ConnectionId;
 use snafu::{IntoError, OptionExt, ResultExt, Snafu};
 
 use crate::backend::{
-    AEAD_NONCE_LEN, AEAD_TAG_LEN, AeadKey, AeadOpenError, AuthenticationError, CryptoBackend,
+    AEAD_NONCE_LEN, AEAD_TAG_LEN, AeadAuthenticationError, AeadKey, AeadOpenError, CryptoBackend,
+    UnsupportedAlgorithmError, supported_aead,
 };
 
 /// The QUIC version 1 key of the Retry integrity tag.
@@ -25,22 +26,26 @@ const RETRY_NONCE: [u8; AEAD_NONCE_LEN] = [
 /// first byte up to, not including, the tag. The tag is the AES-128-GCM tag
 /// over the Retry pseudo-packet: the ODCID length byte, the ODCID and
 /// `retry_without_tag`, with an empty plaintext.
+///
+/// # Errors
+///
+/// - [`UnsupportedAlgorithmError::Aead`] when `backend` does not support
+///   AES-128-GCM.
 pub fn compute_retry_integrity_tag<B: CryptoBackend>(
     backend: &B,
     odcid: &ConnectionId,
     retry_without_tag: &[u8],
-) -> [u8; AEAD_TAG_LEN] {
-    let mut tag = [0; AEAD_TAG_LEN];
+) -> Result<[u8; AEAD_TAG_LEN], UnsupportedAlgorithmError> {
+    let key = retry_key(backend)?;
     // invariant: the plaintext is empty, within the limit of every AEAD.
-    retry_key(backend)
+    let tag = key
         .seal_in_place(
             &RETRY_NONCE,
             &pseudo_packet(odcid, retry_without_tag),
             &mut [],
-            &mut tag,
         )
         .expect("an empty plaintext is within the AEAD limit");
-    tag
+    Ok(tag)
 }
 
 /// Checks the Retry Integrity Tag at the end of a QUIC version 1 Retry
@@ -52,6 +57,8 @@ pub fn compute_retry_integrity_tag<B: CryptoBackend>(
 ///
 /// # Errors
 ///
+/// - [`VerifyRetryIntegrityError::UnsupportedAlgorithm`] when `backend` does
+///   not support AES-128-GCM.
 /// - [`VerifyRetryIntegrityError::PacketTooShort`] when `retry_packet` is
 ///   shorter than the tag.
 /// - [`VerifyRetryIntegrityError::Authentication`] when the tag does not
@@ -61,13 +68,15 @@ pub fn verify_retry_integrity_tag<B: CryptoBackend>(
     odcid: &ConnectionId,
     retry_packet: &[u8],
 ) -> Result<(), VerifyRetryIntegrityError> {
+    let key =
+        retry_key(backend).context(verify_retry_integrity_error::UnsupportedAlgorithmSnafu)?;
     let (retry_without_tag, tag) = retry_packet
         .split_last_chunk::<AEAD_TAG_LEN>()
         .context(RetryPacketTooShortSnafu {
             packet_len: retry_packet.len(),
         })
         .context(verify_retry_integrity_error::PacketTooShortSnafu)?;
-    match retry_key(backend).open_in_place(
+    match key.open_in_place(
         &RETRY_NONCE,
         &pseudo_packet(odcid, retry_without_tag),
         &mut [],
@@ -86,12 +95,13 @@ pub fn verify_retry_integrity_tag<B: CryptoBackend>(
     }
 }
 
-fn retry_key<B: CryptoBackend>(backend: &B) -> B::AeadKey {
+fn retry_key<B: CryptoBackend>(backend: &B) -> Result<B::Key, UnsupportedAlgorithmError> {
+    let aead = supported_aead(backend, AeadAlgorithm::Aes128Gcm)?;
     // invariant: `RETRY_KEY` is the 16 bytes AES-128-GCM takes, the only
     // length a backend accepts and the only one it may refuse.
-    backend
-        .aead_key(AeadAlgorithm::Aes128Gcm, &RETRY_KEY)
-        .expect("the 16-byte Retry key is accepted")
+    Ok(backend
+        .aead_key(aead, &RETRY_KEY)
+        .expect("the 16-byte Retry key is accepted"))
 }
 
 fn pseudo_packet(odcid: &ConnectionId, retry_without_tag: &[u8]) -> Vec<u8> {
@@ -106,6 +116,12 @@ fn pseudo_packet(odcid: &ConnectionId, retry_without_tag: &[u8]) -> Vec<u8> {
 #[derive(Debug, Snafu)]
 #[snafu(module(verify_retry_integrity_error))]
 pub enum VerifyRetryIntegrityError {
+    /// The backend does not support AES-128-GCM.
+    #[snafu(display("cannot verify the retry integrity tag"))]
+    UnsupportedAlgorithm {
+        /// The unsupported algorithm.
+        source: UnsupportedAlgorithmError,
+    },
     /// The packet is shorter than the tag.
     #[snafu(display("cannot verify the retry integrity tag"))]
     PacketTooShort {
@@ -116,7 +132,7 @@ pub enum VerifyRetryIntegrityError {
     #[snafu(display("retry integrity tag does not match"))]
     Authentication {
         /// The backend's failure.
-        source: AuthenticationError,
+        source: AeadAuthenticationError,
     },
 }
 

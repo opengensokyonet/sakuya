@@ -76,7 +76,6 @@ use sakuya_datagram_routing_v1::{
     },
 };
 use sakuya_link::{ArrivalFacts, BindingId, LinkId, ReceivedDatagram};
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 use sakuya_var_int::VarInt;
@@ -316,7 +315,7 @@ $($vis)* fn args<T, P: sakuya_connection::share::LogicalPathKeys>(
 ) -> v1::ConnectionArgs<T, P>
 where
     T: v1::Choices<
-            Crypto = RingBackend,
+            Crypto = AwsLcBackend,
             Link = TestLink,
             Receiver = TestReceiver,
             ResetTokenRegistry = common::TestResetTokenRegistry,
@@ -361,7 +360,7 @@ where
             events: Default::default(),
         },
         state: v1::state_args::StateConnectionArgs {
-            crypto: RingBackend,
+            crypto: AwsLcBackend,
             // the recommended values for timers that fire to the millisecond
             recovery: Default::default(),
             loss_thresholds: LossThresholds::recommended(ms(1))

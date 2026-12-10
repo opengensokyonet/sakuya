@@ -126,9 +126,13 @@ fn encode_with_phrase<B: CryptoBackend>(
     close: &TransportImmediateClose,
     reason_phrase: &[u8],
 ) -> Bytes {
-    let secrets = InitialSecrets::derive(backend, client_dcid);
-    let packet_key = PacketKey::derive(backend, INITIAL_AEAD, &secrets.server);
-    let header_key = HeaderProtectionKey::derive(backend, INITIAL_AEAD, &secrets.server);
+    // invariant: the Initial cipher suite (SHA-256 and AES-128-GCM) is required by QUIC v1.
+    let secrets = InitialSecrets::derive(backend, client_dcid)
+        .expect("QUIC Initial cipher suite is supported by the crypto backend");
+    let packet_key = PacketKey::derive(backend, INITIAL_AEAD, &secrets.server)
+        .expect("QUIC Initial cipher suite is supported by the crypto backend");
+    let header_key = HeaderProtectionKey::derive(backend, INITIAL_AEAD, &secrets.server)
+        .expect("QUIC Initial cipher suite is supported by the crypto backend");
 
     let phrase_len = VarInt::try_from(reason_phrase.len());
     // invariant: a reason phrase in a packet is far below the
@@ -200,7 +204,7 @@ fn encode_with_phrase<B: CryptoBackend>(
 mod tests {
     use super::encode_invalid_token_close;
     use core::marker::PhantomData;
-    use sakuya_packet_protection_ring::RingBackend;
+    use nitori_crypto_aws_lc::AwsLcBackend;
     use sakuya_packet_protection_v1::{
         header_protection::HeaderProtectionKey,
         initial::{INITIAL_AEAD, InitialSecrets},
@@ -238,9 +242,9 @@ mod tests {
         };
         assert_eq!(bounds.end(), datagram.len());
 
-        let secrets = InitialSecrets::derive(&RingBackend, client_dcid);
-        let key = PacketKey::derive(&RingBackend, INITIAL_AEAD, &secrets.server);
-        let hp = HeaderProtectionKey::derive(&RingBackend, INITIAL_AEAD, &secrets.server);
+        let secrets = InitialSecrets::derive(&AwsLcBackend, client_dcid).unwrap();
+        let key = PacketKey::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.server).unwrap();
+        let hp = HeaderProtectionKey::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.server).unwrap();
         let mut private = datagram.to_vec();
         let truncated = hp
             .remove(&mut private, bounds.packet_number_offset())
@@ -258,7 +262,7 @@ mod tests {
         let client_dcid = cid(&[0x11; 8]);
         let client_scid = cid(&[0x22; 5]);
         let scid = cid(&[0x33; 12]);
-        let datagram = encode_invalid_token_close(&RingBackend, &client_dcid, &client_scid, &scid);
+        let datagram = encode_invalid_token_close(&AwsLcBackend, &client_dcid, &client_scid, &scid);
 
         let (packet, number, payload) = open(&datagram, &client_dcid);
         assert_eq!(packet.packet_type(), LongPacketType::Initial);
@@ -296,7 +300,7 @@ mod tests {
         // short as it gets; the sample is still within the packet.
         let client_dcid = cid(&[0x44; 8]);
         let datagram = encode_invalid_token_close(
-            &RingBackend,
+            &AwsLcBackend,
             &client_dcid,
             &ConnectionId::EMPTY,
             &ConnectionId::EMPTY,
@@ -313,9 +317,9 @@ mod tests {
         let TypeFields::Initial { bounds, .. } = read.fields() else {
             unreachable!()
         };
-        let other = InitialSecrets::derive(&RingBackend, &cid(&[0x55; 8]));
-        let key = PacketKey::derive(&RingBackend, INITIAL_AEAD, &other.server);
-        let hp = HeaderProtectionKey::derive(&RingBackend, INITIAL_AEAD, &other.server);
+        let other = InitialSecrets::derive(&AwsLcBackend, &cid(&[0x55; 8])).unwrap();
+        let key = PacketKey::derive(&AwsLcBackend, INITIAL_AEAD, &other.server).unwrap();
+        let hp = HeaderProtectionKey::derive(&AwsLcBackend, INITIAL_AEAD, &other.server).unwrap();
         let mut private = datagram.to_vec();
         let truncated = hp
             .remove(&mut private, bounds.packet_number_offset())

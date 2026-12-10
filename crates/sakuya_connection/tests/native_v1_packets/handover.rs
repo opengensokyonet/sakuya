@@ -24,13 +24,13 @@ const CRYPTO: &[u8] = b"the initial flight";
 const ACK: &[u8] = &[0x02, 0x00, 0x00, 0x00, 0x00];
 type Entry = LinkEntry<ServerChoices, Parts>;
 
-fn one_rtt_keys(sender: Role) -> (TrafficSecret, DirectionKeys<RingBackend>) {
+fn one_rtt_keys(sender: Role) -> (TrafficSecret, DirectionKeys<AwsLcBackend>) {
     let byte = match sender {
         Role::Client => 0xc1,
         Role::Server => 0x5e,
     };
     let secret = TrafficSecret::new(HashAlgorithm::Sha256, &[byte; 32]).unwrap();
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret);
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secret);
     (secret, keys)
 }
 
@@ -38,9 +38,9 @@ fn install_one_rtt(server: &mut Server) {
     server
         .driver
         .operate(&KeyAddress::<Root, Root>::here(), |mut view| {
-            let keys = ViewField::<OneRttKeys<RingBackend, Duration>>::field_mut(&mut view);
+            let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field_mut(&mut view);
             let _ = keys.install(
-                RingBackend,
+                AwsLcBackend,
                 INITIAL_AEAD,
                 one_rtt_keys(Role::Server).0,
                 one_rtt_keys(Role::Client).0,
@@ -412,7 +412,7 @@ fn the_ack_delay_of_a_handshake_packet_counts_the_wait_for_its_keys() {
         unreachable!()
     };
     let secret = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret);
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secret);
     let truncated = keys.header.remove(&mut wire, protected.start).unwrap();
     let number = truncated.decode(None);
     let payload = keys
@@ -727,8 +727,8 @@ fn assert_returned_acks(server: &mut Server, destination: &[u8; 8]) {
     }
 
     let destination = cid(destination);
-    let initial = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
-    let initial = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &initial.server);
+    let initial = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
+    let initial = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &initial.server);
     let application = one_rtt_keys(Role::Server).1;
     let mut acknowledged = Vec::new();
     let mut retired = Vec::new();

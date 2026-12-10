@@ -40,8 +40,8 @@ fn secret(byte: u8) -> TrafficSecret {
 fn install_one_rtt_send(driver: &mut Server) {
     driver
         .operate(&KeyAddress::here(), |mut view| {
-            let keys = ViewField::<OneRttKeys<RingBackend, Duration>>::field_mut(&mut view);
-            let _ = keys.install_send(RingBackend, INITIAL_AEAD, secret(SERVER_TRAFFIC_SECRET));
+            let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field_mut(&mut view);
+            let _ = keys.install_send(AwsLcBackend, INITIAL_AEAD, secret(SERVER_TRAFFIC_SECRET));
         })
         .unwrap()
         .unwrap();
@@ -50,9 +50,9 @@ fn install_one_rtt_send(driver: &mut Server) {
 pub(super) fn install_one_rtt(driver: &mut Server) {
     driver
         .operate(&KeyAddress::here(), |mut view| {
-            let keys = ViewField::<OneRttKeys<RingBackend, Duration>>::field_mut(&mut view);
+            let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field_mut(&mut view);
             let _ = keys.install(
-                RingBackend,
+                AwsLcBackend,
                 INITIAL_AEAD,
                 secret(SERVER_TRAFFIC_SECRET),
                 secret(CLIENT_TRAFFIC_SECRET),
@@ -67,7 +67,7 @@ pub(super) fn client_one_rtt(number: u32, payload: &[u8]) -> Bytes {
 }
 
 fn one_rtt(number: u32, payload: &[u8], traffic_secret: u8, destination: ConnectionId) -> Bytes {
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret(traffic_secret));
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secret(traffic_secret));
     let header =
         ShortPacketHeader::new(false, KeyPhase::Zero, PacketNumberLength::Four, destination);
     let number_at = header.packet_number_offset();
@@ -103,7 +103,7 @@ fn key_state(driver: &mut Server) -> KeyState {
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
     driver
         .operate(&path, |view| {
-            let keys = ViewField::<OneRttKeys<RingBackend, Duration>>::field(&view);
+            let keys = ViewField::<OneRttKeys<AwsLcBackend, Duration>>::field(&view);
             let usage = ViewField::<AeadUsage>::field(&view);
             let phases = ViewField::<KeyPhaseNumbers>::field(&view);
             let receive = keys.receive();

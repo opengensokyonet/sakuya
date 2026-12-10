@@ -1,16 +1,15 @@
 //! Header protection (RFC 9001 §5.4).
 
 use kasen_handshake::schedule::TrafficSecret;
-use nitori_crypto::AeadAlgorithm;
+use nitori_crypto::{AeadAlgorithm, ExpandLength};
 use snafu::{OptionExt, Snafu, ensure};
 
 use crate::backend::{
     CryptoBackend, HEADER_PROTECTION_MASK_LEN, HEADER_PROTECTION_SAMPLE_LEN,
-    HeaderProtectionCipher, MAX_KEY_LEN,
+    HeaderProtectionCipher, UnsupportedAlgorithmError, supported_aead, supported_hash,
 };
 use crate::packet_number::{PacketNumberLength, TruncatedPacketNumber};
-use crate::secret::expand_label;
-use crate::wipe::wipe;
+use crate::secret::expand_traffic_label;
 
 /// Offset of the ciphertext sample from the start of the Packet Number
 /// field, which is sampled as if it were 4 bytes long.
@@ -22,24 +21,37 @@ const SAMPLE_OFFSET_FROM_PN: usize = 4;
 /// It is derived once per encryption level and direction; a key update does
 /// not change it.
 pub struct HeaderProtectionKey<B: CryptoBackend> {
-    cipher: B::HeaderProtectionCipher,
+    cipher: B::Cipher,
 }
 
 impl<B: CryptoBackend> HeaderProtectionKey<B> {
     /// Derives the header protection key (`"quic hp"`, `aead.key_len()`
     /// bytes) from `secret` (RFC 9001 §5.1), for the cipher that `aead`
     /// selects.
-    pub fn derive(backend: &B, aead: AeadAlgorithm, secret: &TrafficSecret) -> Self {
-        let mut key = [0; MAX_KEY_LEN];
-        let key = &mut key[..aead.key_len()];
-        expand_label(backend, secret, b"quic hp", key);
+    ///
+    /// # Errors
+    ///
+    /// - [`UnsupportedAlgorithmError::Hash`] when `backend` does not support
+    ///   `secret.hash()`.
+    /// - [`UnsupportedAlgorithmError::Aead`] when `backend` does not support
+    ///   `aead`.
+    pub fn derive(
+        backend: &B,
+        aead: AeadAlgorithm,
+        secret: &TrafficSecret,
+    ) -> Result<Self, UnsupportedAlgorithmError> {
+        let hash = supported_hash(backend, secret.hash())?;
+        let supported_aead = supported_aead(backend, aead)?;
+        // invariant: AEAD key length (16 or 32) fits in `ExpandLength`.
+        let key_len = ExpandLength::new(aead.key_len() as u8)
+            .expect("AEAD key length is within ExpandLength bounds");
+        let key = expand_traffic_label(backend, hash, secret, b"quic hp", key_len);
         // invariant: `key` is `aead.key_len()` bytes, the only length a
         // backend accepts and the only one it may refuse.
         let cipher = backend
-            .header_protection_cipher(aead, key)
+            .header_protection_cipher(supported_aead, key.as_bytes())
             .expect("a key of the AEAD's own length is accepted");
-        wipe(key);
-        Self { cipher }
+        Ok(Self { cipher })
     }
 
     /// Removes header protection from `packet` in place and returns the

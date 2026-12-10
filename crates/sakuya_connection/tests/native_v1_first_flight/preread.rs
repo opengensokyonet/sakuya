@@ -2,13 +2,13 @@ use core::{pin::pin, task::Poll};
 
 use bytes::Bytes;
 use kasen_handshake::message::MessageLimits;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::v1::{
     dispatch::FrameNotPermittedError,
     error::{ConnectionError, V1ConnectionErrorOf},
     first_flight::{FirstFlightReadState, PacketLayout, ReadFirstFlightError, read_first_flight},
 };
 use sakuya_link::MIN_DATAGRAM_SIZE;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_stream_v1::connection::{ImmediateClose, TransportImmediateClose};
 use sakuya_test_support::connection_driver::ServerChoices;
@@ -35,7 +35,7 @@ use super::{
 
 pub(super) fn state() -> FirstFlightReadState<ServerChoices> {
     FirstFlightReadState::new(
-        &RingBackend,
+        &AwsLcBackend,
         &cid(&CLIENT_DCID),
         &server_capacities(),
         MaxAckRanges::DEFAULT,

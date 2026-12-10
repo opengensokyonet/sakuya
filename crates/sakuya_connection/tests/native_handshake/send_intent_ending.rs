@@ -14,6 +14,7 @@ use common::{Outer, TestClock, TestLink, TestLinkId, TestReceiver, advance_to, m
 use fixtures::*;
 use kasen_handshake::message::MessageLimits;
 use native_link::poll_and_deliver;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::structure::KeyAddress;
 use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
@@ -47,7 +48,6 @@ use sakuya_connection::{
         streams::locked::LockedStreamSetFamily,
     },
 };
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::{loss::LossThresholds, receive_journals::MaxAckRanges};
 use sakuya_test_support::connection_driver::{ServerChoices, ServerDriver};
 use sakuya_var_int::VarInt;

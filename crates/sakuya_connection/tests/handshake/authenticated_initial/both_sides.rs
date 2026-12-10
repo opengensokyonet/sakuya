@@ -135,11 +135,11 @@ macro_rules! learn_initial {
                 let nitori_hetero::list_pat![
                     initial, handshake, one_rtt, early, received, phases, peer, usage,
                 ] = view.into_fields::<nitori_hetero::List![
-                    decl::InitialKeys<RingBackend>,
-                    decl::HandshakeKeys<RingBackend>,
-                    decl::OneRttKeys<RingBackend, Duration>,
+                    decl::InitialKeys<AwsLcBackend>,
+                    decl::HandshakeKeys<AwsLcBackend>,
+                    decl::OneRttKeys<AwsLcBackend, Duration>,
                     <<$choices as v1::common_choices::V1Choices>::Side as decl::StateSide>::OwnZeroRttKeys<
-                        RingBackend, Duration,
+                        AwsLcBackend, Duration,
                     >,
                     decl::PathReceiveJournals<Duration>,
                     decl::KeyPhaseNumbers,
@@ -195,7 +195,7 @@ macro_rules! completed {
                 &KeyAddress::here(),
                 |view: $views::RootView<'_>| {
                     let nitori_hetero::list_pat![keys, exporter, handle, closed] = view.into_fields::<nitori_hetero::List![
-                        decl::OneRttKeys<RingBackend, Duration>,
+                        decl::OneRttKeys<AwsLcBackend, Duration>,
                         decl::ConnectionExporter<decl::ExporterOf<$choices>>,
                         decl::ConnectionHandleStateOf<$choices, P>,
                         decl::CloseReasonRecord<decl::CloseCauseOf<$choices, P>>,
@@ -361,7 +361,7 @@ fn native_client_and_server_complete_their_handshake_through_the_crypto_bridge()
                 .into_fields::<nitori_hetero::List![
                     decl::HandshakeConfirmation,
                     v1::handshake_done::HandshakeDoneSource,
-                    decl::HandshakeKeys<RingBackend>,
+                    decl::HandshakeKeys<AwsLcBackend>,
                     decl::CryptoSender<decl::CryptoSendBufferOf<CapturedServer>>,
                 ]>();
 

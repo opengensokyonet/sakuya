@@ -101,7 +101,6 @@ use sakuya_endpoint_v1::{
 use sakuya_link::{
     ConnectingLinkBinding as _, EcnMarking, Link as _, OutgoingDatagram, PeerAddressCodec,
 };
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::retry::verify_retry_integrity_tag;
 use sakuya_recovery_v1::loss::{LossThresholds, PacketThreshold, RECOMMENDED_TIME_THRESHOLD};
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
@@ -142,7 +141,7 @@ impl EndpointChoices for Udp {
     type Links = Links;
     type Bindings = List![UdpBinding<TokioClock>];
     type Clock = TokioClock;
-    type Crypto = RingBackend;
+    type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;
     type WallClock = SystemClock;
     type ConnectionIds = CountingConnectionIds;
@@ -649,7 +648,7 @@ where
         server,
         client,
         clock: TokioClock,
-        crypto: RingBackend,
+        crypto: AwsLcBackend,
         random: AwsLcBackend,
         wall_clock: SystemClock,
         connection_ids: CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),
@@ -1304,7 +1303,7 @@ fn initial_with_token(dcid: &[u8], scid: &[u8], token: &[u8], len: usize) -> Byt
 fn read_retry(packet: &[u8], original_dcid: &ConnectionId) -> (ConnectionId, ConnectionId, Bytes) {
     use sakuya_wire::header::codec::read_long_header;
     use sakuya_wire_v1::header::{LongPacketType, TypeFields, codec::read_long_packet};
-    verify_retry_integrity_tag(&RingBackend, original_dcid, packet)
+    verify_retry_integrity_tag(&AwsLcBackend, original_dcid, packet)
         .expect("the integrity tag binds the original destination connection ID");
     let mut input = packet;
     let header = read_long_header(&mut input).unwrap();

@@ -2,6 +2,7 @@
 #![recursion_limit = "512"]
 
 use common::{TestClock, TestLink, TestReceiver};
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_hetero::list;
 use sakuya_connection::{
     clock::ConnectionChoices,
@@ -10,7 +11,6 @@ use sakuya_connection::{
     share::SoleLogicalPath,
     v1::{self, retry::ContinueOnRetry, streams::locked::LockedStreamSetFamily},
 };
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_test_support::common;
 
 #[path = "common/handshake_native.rs"]

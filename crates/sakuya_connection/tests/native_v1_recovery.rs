@@ -22,6 +22,7 @@ use fixtures::{
 };
 use kasen_handshake::{message::MessageLimits, schedule::TrafficSecret};
 use nitori_crypto::HashAlgorithm;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
     driver::{Driver, ViewField},
     need::EmptyPos,
@@ -52,7 +53,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::{EcnMarking, MIN_DATAGRAM_SIZE};
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_recovery_v1::{
     congestion::cubic::CubicConfig,
@@ -131,9 +131,9 @@ impl Client {
                 // The scripted records are already on the logical path. Leave no
                 // sending keys for their levels so the sender cannot consume the
                 // permits while the test reads recovery.
-                let _ =
-                    ViewField::<InitialKeys<RingBackend>>::field_mut(&mut view).keep_receive_only();
-                *ViewField::<HandshakeKeys<RingBackend>>::field_mut(&mut view) =
+                let _ = ViewField::<InitialKeys<AwsLcBackend>>::field_mut(&mut view)
+                    .keep_receive_only();
+                *ViewField::<HandshakeKeys<AwsLcBackend>>::field_mut(&mut view) =
                     HandshakeKeys::ReceiveOnly(Box::new(handshake_receive_keys()));
             })
             .unwrap()
@@ -401,9 +401,9 @@ fn discarding_the_handshake_keys_retires_the_space_once_and_the_probe_timeout_re
     );
 }
 
-fn handshake_receive_keys() -> DirectionKeys<RingBackend> {
+fn handshake_receive_keys() -> DirectionKeys<AwsLcBackend> {
     let secret = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
-    DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secret)
+    DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secret)
 }
 
 #[test]
@@ -505,8 +505,8 @@ fn the_client_probes_until_the_server_acknowledges_a_handshake_packet() {
     client.poll_at(ms(42));
     assert_eq!(client.flight().backoff, 1);
 
-    let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
-    let initial_keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.server);
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
+    let initial_keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.server);
     advance_to(ms(50));
     client.routing.deliver(
         protected_long(

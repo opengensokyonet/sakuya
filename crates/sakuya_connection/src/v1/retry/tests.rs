@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use sakuya_packet_protection_ring::RingBackend;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength};
 use sakuya_wire_v1::protected_packet::{Packet, into_packets};
 
@@ -32,7 +32,7 @@ fn cut(datagram: &[u8]) -> (LongPacket<Range<usize>>, Bytes) {
 
 fn check(datagram: &[u8], first: &[u8], answered: bool) -> Result<ValidRetry, RetryDropReason> {
     let (packet, bytes) = cut(datagram);
-    check_retry(&RingBackend, &packet, &bytes, &id(first), answered)
+    check_retry(&AwsLcBackend, &packet, &bytes, &id(first), answered)
 }
 
 #[test]
@@ -105,8 +105,8 @@ fn the_default_policy_goes_on() {
 #[test]
 fn the_keys_after_a_retry_are_derived_from_its_source() {
     let source = id(&[0xf0, 0x67, 0xa5, 0x50, 0x2a, 0x42, 0x62, 0xb5]);
-    let after = retry_initial_keys(&RingBackend, &source);
-    let secrets = InitialSecrets::derive(&RingBackend, &source);
-    let expected = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client);
+    let after = retry_initial_keys(&AwsLcBackend, &source);
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &source).unwrap();
+    let expected = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client);
     assert_eq!(format!("{:?}", after.send), format!("{expected:?}"));
 }

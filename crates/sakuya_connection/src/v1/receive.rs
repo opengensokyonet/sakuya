@@ -829,7 +829,7 @@ mod tests {
 
     use kasen_handshake::schedule::TrafficSecret;
     use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
-    use sakuya_packet_protection_ring::RingBackend;
+    use nitori_crypto_aws_lc::AwsLcBackend;
     use sakuya_packet_protection_v1::{
         initial::{INITIAL_AEAD, InitialSecrets},
         packet_number::{PacketNumberLength, TruncatedPacketNumber},
@@ -838,10 +838,10 @@ mod tests {
 
     use super::*;
 
-    fn keys() -> DirectionKeys<RingBackend> {
+    fn keys() -> DirectionKeys<AwsLcBackend> {
         let cid = ConnectionId::new(&[0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08]).unwrap();
-        let secrets = InitialSecrets::derive(&RingBackend, &cid);
-        DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client)
+        let secrets = InitialSecrets::derive(&AwsLcBackend, &cid).unwrap();
+        DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client)
     }
 
     /// A short header packet of `number` in a 2-byte field, with a 1-byte
@@ -849,7 +849,7 @@ mod tests {
     /// `keys`; the first byte before protection is `first_byte` with the
     /// field length bits added.
     fn sealed(
-        keys: &DirectionKeys<RingBackend>,
+        keys: &DirectionKeys<AwsLcBackend>,
         first_byte: u8,
         number: u64,
         payload: &[u8],
@@ -859,8 +859,8 @@ mod tests {
 
     /// The packet [`sealed`] makes, protected with `packet` and `header`.
     fn sealed_with(
-        packet_key: &PacketKey<RingBackend>,
-        header: &HeaderProtectionKey<RingBackend>,
+        packet_key: &PacketKey<AwsLcBackend>,
+        header: &HeaderProtectionKey<AwsLcBackend>,
         first_byte: u8,
         number: u64,
         payload: &[u8],
@@ -879,10 +879,10 @@ mod tests {
 
     /// 1-RTT keys whose receiving generation 1 is current, generation 0
     /// previous.
-    fn promoted() -> OneRttKeys<RingBackend, Duration> {
+    fn promoted() -> OneRttKeys<AwsLcBackend, Duration> {
         let secret = |byte| TrafficSecret::new(HashAlgorithm::Sha256, &[byte; 32]).unwrap();
         let mut keys = OneRttKeys::NotYet;
-        drop(keys.install(RingBackend, AeadAlgorithm::Aes128Gcm, secret(1), secret(2)));
+        drop(keys.install(AwsLcBackend, AeadAlgorithm::Aes128Gcm, secret(1), secret(2)));
         drop(keys.promote_next().unwrap());
         keys
     }

@@ -241,9 +241,10 @@ where
         max_ack_ranges: MaxAckRanges,
         max_held_inputs: usize,
     ) -> Self {
-        let (send, receive) = <T::Side as StateSide>::split_initial_secrets(
-            InitialSecrets::derive(crypto, client_dcid),
-        );
+        // invariant: the Initial cipher suite (SHA-256 and AES-128-GCM) is required by QUIC v1.
+        let secrets = InitialSecrets::derive(crypto, client_dcid)
+            .expect("QUIC Initial cipher suite is supported by the crypto backend");
+        let (send, receive) = <T::Side as StateSide>::split_initial_secrets(secrets);
         Self {
             crypto: Some(CryptoReceiver::new(capacities)),
             keys: Some(InitialKeys::Live(Box::new(LevelKeys {

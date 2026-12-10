@@ -13,7 +13,6 @@ native-driver = [
     "dep:nitori_driver",
     "sakuya_connection/test-util",
     "dep:sakuya_datagram_routing_v1",
-    "dep:sakuya_packet_protection_ring",
     "dep:sakuya_var_int",
     "dep:sakuya_wire",
     "nitori_sync/std",
@@ -30,7 +29,6 @@ nitori_call = { workspace = true, optional = true, features = ["std"] }
 nitori_driver = { workspace = true, optional = true }
 sakuya_connection = { workspace = true, optional = true }
 sakuya_datagram_routing_v1 = { workspace = true, optional = true }
-sakuya_packet_protection_ring = { workspace = true, optional = true }
 sakuya_recovery_v1 = { workspace = true, optional = true }
 sakuya_stream_v1 = { workspace = true, optional = true }
 sakuya_var_int = { workspace = true, optional = true }
@@ -61,7 +59,6 @@ sakuya_connection_datagram.workspace = true
 sakuya_connection_reset_stream_at.workspace = true
 sakuya_datagram_routing_v1.workspace = true
 sakuya_endpoint_v1 = { path = "../sakuya_endpoint_v1" }
-sakuya_packet_protection_ring.workspace = true
 sakuya_qlog_v1.workspace = true
 sakuya_recovery_v1.workspace = true
 sakuya_stream_receive_buffer_fragmented.workspace = true

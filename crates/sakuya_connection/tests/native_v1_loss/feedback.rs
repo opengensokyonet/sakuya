@@ -2,6 +2,7 @@ use std::{fmt::Debug, task::Poll, time::Duration};
 
 use bytes::Bytes;
 use kasen_handshake::{engine::CryptoLevel, message::MessageLimits};
+use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{driver::ViewField, structure::KeyAddress};
 use nitori_hetero::{List, list, list_pat};
 use sakuya_connection::{
@@ -28,7 +29,6 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::{EcnMarking, MIN_DATAGRAM_SIZE};
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_recovery_v1::{
     loss_detection::InFlightCharge,
@@ -60,7 +60,7 @@ impl V1Choices for RecordingChoices {
     type Host = Self;
 }
 impl StateMakerChoices for RecordingChoices {
-    type Crypto = RingBackend;
+    type Crypto = AwsLcBackend;
     type ResetTokenRegistry = common::TestResetTokenRegistry;
     type ConnectionIdIssuer = common::TestConnectionIdIssuer;
 }
@@ -98,8 +98,8 @@ struct Server {
 }
 
 fn initial(number: u32, payload: &[u8]) -> Bytes {
-    let secrets = InitialSecrets::derive(&RingBackend, &cid(&CLIENT_DCID));
-    let keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &secrets.client);
+    let secrets = InitialSecrets::derive(&AwsLcBackend, &cid(&CLIENT_DCID)).unwrap();
+    let keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &secrets.client);
     protected_long(
         0xc3,
         &CLIENT_DCID,

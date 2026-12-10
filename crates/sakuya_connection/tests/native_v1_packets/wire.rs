@@ -1,6 +1,6 @@
 use bytes::Bytes;
+use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_connection::v1::keys::DirectionKeys;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::{header::VERSION, packet_number::PacketNumber};
 
@@ -9,7 +9,7 @@ pub(super) fn protected_long(
     first: u8,
     dcid: &[u8],
     scid: &[u8],
-    keys: &DirectionKeys<RingBackend>,
+    keys: &DirectionKeys<AwsLcBackend>,
     number: u32,
     payload: &[u8],
     datagram_size: usize,

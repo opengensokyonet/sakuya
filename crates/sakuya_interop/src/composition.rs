@@ -81,7 +81,6 @@ use sakuya_endpoint_v1::{
         ServerConnectionChoices, ServerRole,
     },
 };
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_qlog_v1::{QlogConfig, QlogWriter};
 use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_udp_tokio::{UdpBinding, UdpBindingConfig, UdpLink};
@@ -117,7 +116,7 @@ impl EndpointChoices for Udp {
     type Links = Sum![UdpLink<TokioClock>];
     type Bindings = List![UdpBinding<TokioClock>];
     type Clock = TokioClock;
-    type Crypto = RingBackend;
+    type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;
     type WallClock = SystemClock;
     type ConnectionIds = RandomConnectionIds;
@@ -674,7 +673,7 @@ where
         server,
         client,
         clock: TokioClock,
-        crypto: RingBackend,
+        crypto: AwsLcBackend,
         random: AwsLcBackend,
         wall_clock: SystemClock,
         connection_ids: RandomConnectionIds,

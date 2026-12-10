@@ -96,7 +96,6 @@ use sakuya_endpoint_v1::{
     role::{AcceptingServer, ConnectingClient, NoClient, NoServer},
 };
 use sakuya_link::{ConnectingLinkBinding as _, Link as _};
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_qlog_v1::{QUIC_EVENT_SCHEMA, QlogConfig, QlogWriter};
 use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_stream_v1::connection::{CloseReason, ImmediateClose};
@@ -165,7 +164,7 @@ impl EndpointChoices for InMemory {
     type Links = Sum![Link];
     type Bindings = List![sakuya_test_support::network::MemoryBinding<TokioClock>];
     type Clock = TokioClock;
-    type Crypto = RingBackend;
+    type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;
     type WallClock = SystemClock;
     type ConnectionIds = CountingConnectionIds;
@@ -413,7 +412,7 @@ where
         server,
         client,
         clock: TokioClock,
-        crypto: RingBackend,
+        crypto: AwsLcBackend,
         random: AwsLcBackend,
         wall_clock: SystemClock,
         connection_ids: CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),

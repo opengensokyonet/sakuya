@@ -87,7 +87,6 @@ use sakuya_endpoint_v1::{
     retry::{CapacityFraction, LoadStatelessRetryPolicy},
     role::{AcceptingServer, ConnectingClient, NoClient, NoServer},
 };
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_test_support::{
     measure::{
@@ -132,7 +131,7 @@ impl EndpointChoices for Udp {
     type Links = Sum![UdpLink<TokioClock>];
     type Bindings = List![UdpBinding<TokioClock>];
     type Clock = TokioClock;
-    type Crypto = RingBackend;
+    type Crypto = AwsLcBackend;
     type Random = AwsLcBackend;
     type WallClock = SystemClock;
     type ConnectionIds = CountingConnectionIds;
@@ -392,7 +391,7 @@ where
         server,
         client,
         clock: TokioClock,
-        crypto: RingBackend,
+        crypto: AwsLcBackend,
         random: AwsLcBackend,
         wall_clock: SystemClock,
         connection_ids: CountingConnectionIds(Arc::new(AtomicU64::new(0x5e5e_0000_0000_0000))),

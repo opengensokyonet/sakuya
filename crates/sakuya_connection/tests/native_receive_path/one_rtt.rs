@@ -28,20 +28,20 @@ fn established_connection() -> (
     Driver<ReceiveChoices>,
     Routing,
     TestLink,
-    DirectionKeys<RingBackend>,
+    DirectionKeys<AwsLcBackend>,
 ) {
     let (mut driver, routing, link) = receiving_connection();
     let root = KeyAddress::<Root, Root>::here();
     let send = TrafficSecret::new(HashAlgorithm::Sha256, &[0xc1; 32]).unwrap();
     let receive = TrafficSecret::new(HashAlgorithm::Sha256, &[0x5e; 32]).unwrap();
-    let wire_keys = DirectionKeys::derive(&RingBackend, INITIAL_AEAD, &receive);
+    let wire_keys = DirectionKeys::derive(&AwsLcBackend, INITIAL_AEAD, &receive);
     driver
         .operate(&root, |mut view| {
             let keys =
-                ViewField::<v1::keys::OneRttKeys<RingBackend, std::time::Duration>>::field_mut(
+                ViewField::<v1::keys::OneRttKeys<AwsLcBackend, std::time::Duration>>::field_mut(
                     &mut view,
                 );
-            let _ = keys.install(RingBackend, INITIAL_AEAD, send, receive);
+            let _ = keys.install(AwsLcBackend, INITIAL_AEAD, send, receive);
             view.requests.push(NodeRequest::new(
                 root.clone(),
                 ConnectionRequest::AddEstablished,
@@ -52,7 +52,7 @@ fn established_connection() -> (
     (driver, routing, link, wire_keys)
 }
 
-fn protect(payload: &[u8], keys: &DirectionKeys<RingBackend>) -> Bytes {
+fn protect(payload: &[u8], keys: &DirectionKeys<AwsLcBackend>) -> Bytes {
     let mut wire = vec![0b0100_0011]; // short header and four packet-number bytes
     wire.extend_from_slice(&CLIENT_CID);
     let number_at = wire.len();

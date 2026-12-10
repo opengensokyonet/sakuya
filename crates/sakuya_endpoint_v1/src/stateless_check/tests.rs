@@ -3,7 +3,6 @@ use std::{net::SocketAddr, num::NonZeroUsize};
 use bytes::Bytes;
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_datagram_routing_v1::route::recognizer::ConnectionIdGenerator;
-use sakuya_packet_protection_ring::RingBackend;
 use sakuya_packet_protection_v1::retry::verify_retry_integrity_tag;
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use sakuya_wire::header::codec::read_long_header;
@@ -52,7 +51,7 @@ impl ConnectionIdGenerator for FixedGenerator {
 type Check = StatelessCheck<
     AeadAddressTokens<AwsLcBackend>,
     LoadStatelessRetryPolicy,
-    RingBackend,
+    AwsLcBackend,
     FixedGenerator,
 >;
 
@@ -81,7 +80,7 @@ fn check_generating(retry_scid: ConnectionId) -> Check {
     StatelessCheck::new(
         tokens,
         LoadStatelessRetryPolicy::default(),
-        RingBackend,
+        AwsLcBackend,
         retry_scid,
         &ServerQuotas {
             incoming_queue_capacity: NonZeroUsize::new(8).unwrap(),
@@ -213,7 +212,7 @@ fn a_loaded_endpoint_retries_and_admits_the_returned_token() {
     let FirstDatagramOutcome::SendRetry(retry) = outcome else {
         panic!("no Retry: {outcome:?}");
     };
-    verify_retry_integrity_tag(&RingBackend, &client_dcid(), &retry).unwrap();
+    verify_retry_integrity_tag(&AwsLcBackend, &client_dcid(), &retry).unwrap();
     let token = retry_token(&retry);
     assert_eq!(retry_scid(&retry), server_cid());
 
