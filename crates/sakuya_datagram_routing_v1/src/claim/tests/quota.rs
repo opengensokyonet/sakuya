@@ -7,7 +7,8 @@ use sakuya_link::byte_quota::ByteQuota;
 
 use super::support::{Candidate, Probe, Reflowed, TestLink, UnclaimedSink, arrived, route};
 use crate::claim::queue::{
-    DatagramDeliveryPoster, DatagramDeliveryQueue, PostRefusedError, RefCellDatagramDeliveryQueue,
+    DatagramDeliveryPoster, DatagramDeliveryQueue, PostRefusedError, QueueNotEmptyError,
+    RefCellDatagramDeliveryQueue,
 };
 use crate::claim::shared::DatagramFinishPolicy;
 
@@ -35,7 +36,7 @@ fn post(queue: &Queue, len: usize) -> Result<(), PostRefusedError> {
 fn charged(byte_capacity: usize, quota_capacity: usize) -> (Queue, Arc<ByteQuota>) {
     let mut queue = Queue::new(byte_capacity).unwrap();
     let quota = ByteQuota::new(quota_capacity);
-    queue.lock().charge_to(Arc::clone(&quota));
+    queue.lock().charge_to(Arc::clone(&quota)).unwrap();
     (queue, quota)
 }
 
@@ -148,4 +149,38 @@ fn a_quota_of_nothing_takes_nothing() {
     let (queue, quota) = charged(64 * BLOCK, 0);
     assert_eq!(post(&queue, 1), Err(PostRefusedError::QuotaFull));
     assert_eq!(quota.refused(), 1);
+}
+
+#[test]
+fn a_both_full_area_and_quota_report_area_full_without_counting_quota_refusal() {
+    let (mut queue, quota) = charged(BLOCK, BLOCK);
+    assert_eq!(post(&queue, 100), Ok(()));
+    assert_eq!(quota.used(), quota.capacity());
+    assert_eq!(post(&queue, BLOCK), Err(PostRefusedError::AreaFull));
+    assert_eq!(quota.refused(), 0);
+    assert_eq!(queue.lock().dropped(), 1);
+}
+
+#[test]
+fn charge_to_rejects_a_queue_with_queued_or_taken_records() {
+    let mut queue = Queue::new(8 * BLOCK).unwrap();
+    let quota = ByteQuota::new(4 * BLOCK);
+    assert_eq!(post(&queue, 100), Ok(()));
+    assert_eq!(
+        queue.lock().charge_to(Arc::clone(&quota)),
+        Err(QueueNotEmptyError)
+    );
+
+    let mut taken = queue.lock().take_all();
+    assert!(queue.lock().is_empty());
+    assert_eq!(
+        queue.lock().charge_to(Arc::clone(&quota)),
+        Err(QueueNotEmptyError)
+    );
+
+    drop(taken.discard_front());
+    drop(taken);
+    assert_eq!(queue.lock().charge_to(Arc::clone(&quota)), Ok(()));
+    assert_eq!(post(&queue, 100), Ok(()));
+    assert_eq!(quota.used(), BLOCK);
 }

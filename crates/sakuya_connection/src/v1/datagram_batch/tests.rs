@@ -1226,3 +1226,50 @@ fn a_close_packet_sent_again_is_copied_into_the_buffer_after_the_waiting_datagra
     assert_eq!(batch.take_accepted(usize::MAX).count(), 4);
     assert!(batch.buffer.is_empty());
 }
+
+#[test]
+fn dropping_take_accepted_early_leaves_the_rest_in_order() {
+    let mut initial = Journals::new();
+    let mut accounts = Accounts::new();
+    let mut batch = Batch::new(NonZeroUsize::new(5).unwrap());
+    let ik = initial_keys();
+    for index in 0..5 {
+        if index % 2 == 1 {
+            let mut datagram = accounts.start(&mut batch, Role::Server, 1500, 1500, false);
+            let packet = datagram
+                .start_initial_packet(initial.start_attempt(()), &ik, None, scid(), Bytes::new())
+                .unwrap();
+            let mut open = packet.open::<InFlightClass>();
+            open.write_frame(crypto(b"hello"), Summary::Frame("crypto"))
+                .unwrap();
+        } else {
+            send_ack(&mut batch, &mut initial, &mut accounts);
+        }
+    }
+    let all: Vec<Vec<u8>> = batch.datagrams().map(<[u8]>::to_vec).collect();
+    assert_eq!(all.len(), 5);
+
+    // Take 3 accepted datagrams, consume only 1 item, then drop the iterator.
+    {
+        let mut accepted = batch.take_accepted(3);
+        let first = accepted.next().unwrap();
+        assert_eq!(first.len(), all[0].len());
+    }
+
+    assert_eq!(batch.len(), 2);
+    let rest: Vec<Vec<u8>> = batch.datagrams().map(<[u8]>::to_vec).collect();
+    assert_eq!(rest, [all[3].clone(), all[4].clone()]);
+    let lens: Vec<usize> = batch.entries().map(BatchedDatagram::len).collect();
+    assert_eq!(lens, [all[3].len(), all[4].len()]);
+    {
+        let lent = batch.outgoing();
+        assert_eq!(lent.len(), 2);
+        assert_eq!(lent[0].payload, &all[3][..]);
+        assert_eq!(lent[1].payload, &all[4][..]);
+    }
+
+    send_ack(&mut batch, &mut initial, &mut accounts);
+    assert_eq!(batch.len(), 3);
+    assert_eq!(batch.take_accepted(usize::MAX).count(), 3);
+    assert!(batch.is_empty() && batch.buffer.is_empty());
+}

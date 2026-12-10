@@ -71,9 +71,10 @@ enum Prepared<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>, Target: ?Sized> 
 /// candidate. `reflow` makes the copy a handoff would take, of a datagram of
 /// `len` bytes; it is called only under the on-unclaimed policy, and only if
 /// the handoff admits a copy of that length
-/// ([`UnclaimedHandoff::admit_copy`]). No author code runs here, so routing
-/// may call this while it is still within an access of its index; it must
-/// leave it before [`dispatch`](PreparedClaim::dispatch).
+/// ([`UnclaimedHandoff::admit_copy`]). Because this may call external
+/// `handoff.admit_copy` and `reflow` callbacks, routing must call it after
+/// leaving any access of its index, just as for
+/// [`dispatch`](PreparedClaim::dispatch).
 pub(crate) fn prepare_claim<Inner, L, Handoff, Target, Entries>(
     finish: DatagramFinishPolicy<Handoff>,
     len: usize,

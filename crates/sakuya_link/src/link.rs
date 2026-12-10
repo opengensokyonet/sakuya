@@ -434,10 +434,9 @@ where
 /// incoming connections hold them for now: copied out of the payload the
 /// link lent as the reflow copy, or out of a receive area as the first
 /// datagrams of an incoming connection.
-// Transitional: connections process the datagrams they claim in place in
-// their receive areas (step 7 of the transport efficiency work); what is
-// left goes once the reflow keeps its copies in storage of its own (step
-// 8).
+// Transitional: connections already process claimed datagrams in place in
+// their receive areas; what remains here goes once the reflow keeps its
+// copies in storage of its own.
 pub type CopiedPayload = BytesMut;
 
 #[cfg(test)]

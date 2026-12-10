@@ -106,3 +106,35 @@ fn a_datagram_kept_keeps_its_block_from_being_reused() {
         assert_eq!(kept.payload().len(), LARGE);
     });
 }
+
+#[test]
+fn a_binding_with_zero_max_queued_datagrams_makes_no_unaccepted_link() {
+    run(async {
+        let mut config = UdpBindingConfig::new(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)));
+        config.max_queued_datagrams = 0;
+        let server = UdpBinding::bind(config, TokioClock).expect("a loopback socket binds");
+
+        let stranger = bind();
+        let known = bind();
+        let from_stranger = within(stranger.connect(server.local_address()))
+            .await
+            .unwrap();
+        let from_known = within(known.connect(server.local_address())).await.unwrap();
+        let to_known = within(server.connect(known.local_address())).await.unwrap();
+
+        // Drive the reader via `accept` for a short window; `accept` must
+        // remain pending and `demux` must remain free of unaccepted entries.
+        send(&from_stranger, b"stranger").await;
+        send(&from_known, b"known").await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), server.accept())
+                .await
+                .is_err()
+        );
+        let _ = to_known;
+
+        let demux = server.shared().demux();
+        assert!(demux.unaccepted.is_empty());
+        assert_eq!(demux.links.len(), 1);
+    });
+}

@@ -270,3 +270,113 @@ fn a_receive_area_that_cannot_hold_a_datagram_counts_it() {
         drop(half);
     });
 }
+
+#[test]
+fn unclaimed_datagrams_are_bounded_by_their_byte_quota_not_incoming_queue_capacity() {
+    run(async {
+        let mut config = server_config();
+        // Smaller than the 5-datagram burst queued before ReflowDriver runs.
+        config.quotas.incoming_queue_capacity = NonZeroUsize::new(2).unwrap();
+        config.quotas.unclaimed_byte_capacity = 5 * INITIAL;
+        let (server, server_reflow) =
+            Endpoint::<Udp, Server, NoClient>::new(endpoint_config(config, ())).unwrap();
+        let socket = bind();
+        let address = socket.local_address();
+        let (_handle, server_driver) = server
+            .add_accepting_binding(socket, BindingDeclarations::default())
+            .unwrap();
+        let server_driver = tokio::task::spawn_local(server_driver);
+        let mut incoming = server.incoming();
+
+        let peer = bind();
+        let link = within("a link to the server", peer.connect(address))
+            .await
+            .unwrap();
+        let scid = [0x5c; 4];
+        for id in 1_u8..=5 {
+            send_on(&link, long_packet(true, &[id; 8], &scid, INITIAL)).await;
+        }
+        // A 6th datagram exceeds `unclaimed_byte_capacity` and is counted there.
+        send_on(&link, long_packet(true, &[0x06; 8], &scid, INITIAL)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let server_reflow = tokio::task::spawn_local(server_reflow);
+        // The first two Initials enter `incoming`; once `incoming` exceeds half
+        // of `incoming_queue_capacity = 2`, the load-based Retry policy answers
+        // the remaining three queued Initials with stateless Retry packets
+        // instead of dropping them in `UnclaimedWorkQueue`.
+        let first = next_half(&mut incoming).await;
+        let second = next_half(&mut incoming).await;
+        for _ in 0..3 {
+            let reply = within("a stateless Retry reply", link.recv())
+                .await
+                .unwrap();
+            assert_eq!(reply.payload()[0] & 0xf0, 0xf0);
+        }
+        quiet("a fourth stateless Retry", link.recv()).await;
+        assert_eq!(server.dropped_input_counts().unclaimed_bytes_full, 1);
+        assert_eq!(server.dropped_input_counts().incoming_queue_full, 0);
+
+        drop((first, second));
+        drop(incoming);
+        server.close();
+        within("server reflow ends", server_reflow).await.unwrap();
+        within("server driver ends", server_driver).await.unwrap();
+    });
+}
+
+#[test]
+fn zero_rtt_past_the_limit_before_initial_does_not_count_incoming_quota_refusals() {
+    run(async {
+        const ZERO_RTT: usize = 100;
+        let mut config = server_config();
+        // Holds 16 0-RTT datagrams in `flight` plus one 16 KiB receive block.
+        config.quotas.incoming_queue_byte_capacity = 16 * ZERO_RTT + BLOCK;
+        let server = server_on(config);
+        let mut incoming = server.endpoint.incoming();
+        let peer = bind();
+        let link = within("a link to the server", peer.connect(server.address))
+            .await
+            .unwrap();
+        let dcid = [0x0d; 8];
+        let scid = [0x5c; 4];
+
+        // The first 0-RTT creates the incoming connection (1 of 16).
+        send_on(&link, long_packet(false, &dcid, &scid, ZERO_RTT)).await;
+        let half = next_half(&mut incoming).await;
+
+        // Queue 17 more 0-RTTs (2..=18) into the receiver's single block before
+        // polling `initial_arrived`. When the 17th is read, the 18th still pins
+        // the block so the incoming quota is completely full (16 * 100 + BLOCK).
+        for _ in 0..17 {
+            send_on(&link, long_packet(false, &dcid, &scid, ZERO_RTT)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+
+        let mut arrived = pin!(half.initial_arrived());
+        quiet(
+            "waiting for Initial after 18 0-RTT datagrams",
+            arrived.as_mut(),
+        )
+        .await;
+        assert_eq!(
+            server
+                .endpoint
+                .dropped_input_counts()
+                .incoming_queue_bytes_full,
+            0
+        );
+
+        // Once the block freed, the real Initial still fits and completes.
+        send_on(&link, long_packet(true, &dcid, &scid, INITIAL)).await;
+        let half = within("the Initial arrives", arrived).await.unwrap();
+        assert_eq!(
+            server
+                .endpoint
+                .dropped_input_counts()
+                .incoming_queue_bytes_full,
+            0
+        );
+        drop(half);
+    });
+}

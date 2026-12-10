@@ -20,9 +20,9 @@ use sakuya_connection::v1::{
 };
 use sakuya_datagram_routing_v1::route::association::MatchAssociation;
 use sakuya_link::{Link as _, LinkId};
-use sakuya_wire::{header::codec::read_long_header, version::Version};
+use sakuya_wire::version::Version;
 use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid};
-use sakuya_wire_v1::header::VERSION;
+use sakuya_wire_v1::header::codec::read_long_header_identity;
 
 use crate::{
     choices::{
@@ -226,13 +226,6 @@ impl<E: EndpointChoices> fmt::Debug for PassthroughRegistrar<E> {
 
 /// The source connection ID of the first packet of the datagram `bytes`
 /// when it is a long header of QUIC version 1.
-fn long_header_scid(mut bytes: &[u8]) -> Option<ConnectionId> {
-    if bytes.first()? & 0x80 == 0 {
-        return None;
-    }
-    let header = read_long_header(&mut bytes).ok()?;
-    if header.version() != VERSION {
-        return None;
-    }
-    ConnectionId::try_from(*header.scid()).ok()
+fn long_header_scid(bytes: &[u8]) -> Option<ConnectionId> {
+    read_long_header_identity(bytes).map(|identity| identity.scid())
 }

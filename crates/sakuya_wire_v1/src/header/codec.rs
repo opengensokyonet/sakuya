@@ -73,8 +73,8 @@
 //! [`read_long_header`]: sakuya_wire::header::codec::read_long_header
 //! [RFC 9001 §5.8]: https://www.rfc-editor.org/rfc/rfc9001.html#section-5.8
 use super::{
-    FIXED_BIT, LongPacket, LongPacketHeader, LongPacketType, PacketBounds, RETRY_INTEGRITY_TAG_LEN,
-    ShortPacketHeader, TypeFields, VERSION, WrittenKind,
+    FIXED_BIT, LongHeaderIdentity, LongPacket, LongPacketHeader, LongPacketType, PacketBounds,
+    RETRY_INTEGRITY_TAG_LEN, ShortPacketHeader, TypeFields, VERSION, WrittenKind,
 };
 use crate::connection_id::{ConnectionId, ConnectionIdLengthError};
 use bytes::{Buf, BufMut};
@@ -84,11 +84,36 @@ use sakuya_var_int::{
     codec::{read_var_int_field, write_var_int_field},
 };
 use sakuya_wire::{
-    header::{FORM_BIT, LongHeader},
+    header::{FORM_BIT, HeaderForm, LongHeader, codec::read_long_header},
     source::read_payload,
     version::Version,
 };
 use snafu::{ResultExt, Snafu};
+
+/// Reads the packet type and source connection ID of the first packet of
+/// `src` when it is a QUIC version 1 long header with the Fixed Bit set
+/// ([RFC 9000 §17.2]).
+///
+/// Returns `None` if `src` is empty, does not begin with a long header, has
+/// its Fixed Bit clear, has a malformed or non-version-1 long header, or has
+/// a source connection ID longer than [`ConnectionId::MAX_LEN`].
+///
+/// [RFC 9000 §17.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2
+pub fn read_long_header_identity(mut src: &[u8]) -> Option<LongHeaderIdentity> {
+    let &first = src.first()?;
+    if HeaderForm::of(first) != HeaderForm::Long || first & FIXED_BIT == 0 {
+        return None;
+    }
+    let header = read_long_header(&mut src).ok()?;
+    if header.version() != VERSION {
+        return None;
+    }
+    let scid = ConnectionId::try_from(*header.scid()).ok()?;
+    Some(LongHeaderIdentity {
+        packet_type: LongPacketType::of(header.first_byte()),
+        scid,
+    })
+}
 
 /// Reads the version 1 fields that follow the version-independent fields of
 /// `header`: for Initial, 0-RTT and Handshake packets up to the end of the

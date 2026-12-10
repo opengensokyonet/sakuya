@@ -132,8 +132,8 @@ where
 /// - A 1-RTT key update initiated near the AEAD's confidentiality limit
 ///   alone.
 /// - 16 datagrams handled in one poll of a logical path's receiving call,
-///   16 inputs held until their keys come, and 16 datagrams handed to a
-///   link at once.
+///   16 inputs and 256 KiB held until their keys come, and 16 datagrams
+///   handed to a link at once.
 /// - The recovery factory's, the destination connection ID strategy's, the
 ///   close policy's, the policy on resumption's and the event receiver's
 ///   own defaults.

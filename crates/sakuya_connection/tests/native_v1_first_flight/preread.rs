@@ -315,3 +315,125 @@ fn reading_the_first_flight_ends_when_the_client_closes() {
     );
     assert!(state.first_client_hello().is_none());
 }
+
+#[test]
+fn cancelling_read_first_flight_preserves_remaining_and_later_datagrams() {
+    use sakuya_connection::v1::input::LogicalPathDatagramReceiver as _;
+
+    let keys = PacketKeys::new();
+    let hello = client_hello();
+    let first = padded_initial(0, &crypto(0, &hello[..20]), &keys.client_initial);
+    let second = padded_initial(1, &crypto(20, &hello[20..]), &keys.client_initial);
+    let first_link = link();
+    let (routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+    let mut state = state();
+    advance_to(ms(1));
+    routing.deliver(first, &first_link);
+
+    {
+        let mut reading = pin!(read_first_flight::<ServerChoices, Parts, _, _, _, _>(
+            &mut state,
+            [],
+            &mut receiver,
+            MessageLimits::default(),
+        ));
+        assert!(Outer::new().poll(&mut reading).is_pending());
+        // Drop the future before the second fragment completes the ClientHello.
+    }
+
+    advance_to(ms(2));
+    routing.deliver(second.clone(), &first_link);
+    assert_eq!(receiver.lock().len(), 1);
+    assert_eq!(receiver.lock().taken_bytes(), 0);
+    assert_eq!(receiver.lock().front().unwrap().bytes(), second.as_ref());
+}
+
+#[test]
+fn completing_read_first_flight_puts_unread_batched_datagrams_back() {
+    use sakuya_connection::v1::input::LogicalPathDatagramReceiver as _;
+
+    let keys = PacketKeys::new();
+    let hello = client_hello();
+    let first = padded_initial(0, &crypto(0, &hello), &keys.client_initial);
+    let extra = padded_initial(1, &[0x01], &keys.client_initial);
+    let first_link = link();
+    let (routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+    advance_to(ms(1));
+    routing.deliver(first, &first_link);
+    routing.deliver(extra.clone(), &first_link);
+
+    let mut state = state();
+    let result = Outer::new().poll(&mut pin!(read_first_flight::<
+        ServerChoices,
+        Parts,
+        _,
+        _,
+        _,
+        _,
+    >(
+        &mut state,
+        [],
+        &mut receiver,
+        MessageLimits::default(),
+    )));
+    assert!(matches!(result, Poll::Ready(Ok(()))));
+    assert_eq!(receiver.lock().len(), 1);
+    assert_eq!(receiver.lock().taken_bytes(), 0);
+    assert_eq!(receiver.lock().front().unwrap().bytes(), extra.as_ref());
+}
+
+#[test]
+fn forged_long_headers_with_clear_fixed_bit_are_ignored_and_not_counted() {
+    let keys = PacketKeys::new();
+    let hello = client_hello();
+    let mut forged_first = initial(
+        cid(&[0xaa; CLIENT_CID.len()]),
+        0,
+        &[0x01],
+        MIN_DATAGRAM_SIZE,
+        &keys.client_initial,
+    )
+    .to_vec();
+    forged_first[0] &= !sakuya_wire_v1::header::FIXED_BIT;
+
+    let first_frag = padded_initial(0, &crypto(0, &hello[..20]), &keys.client_initial);
+    let mut forged_same_scid =
+        padded_initial(1, &crypto(20, &hello[20..]), &keys.client_initial).to_vec();
+    forged_same_scid[0] &= !sakuya_wire_v1::header::FIXED_BIT;
+    let second_frag = padded_initial(2, &crypto(20, &hello[20..]), &keys.client_initial);
+    let expected_bytes = first_frag.len() + second_frag.len();
+
+    let first_link = link();
+    let (routing, mut receiver) = Routing::new(&[cid(&CLIENT_DCID)]);
+    for (bytes, at) in [
+        (Bytes::from(forged_first), ms(1)),
+        (first_frag, ms(2)),
+        (Bytes::from(forged_same_scid), ms(3)),
+        (second_frag, ms(4)),
+    ] {
+        advance_to(at);
+        routing.deliver(bytes, &first_link);
+    }
+
+    let mut state = state();
+    let result = Outer::new().poll(&mut pin!(read_first_flight::<
+        ServerChoices,
+        Parts,
+        _,
+        _,
+        _,
+        _,
+    >(
+        &mut state,
+        [],
+        &mut receiver,
+        MessageLimits::default(),
+    )));
+    assert!(matches!(result, Poll::Ready(Ok(()))));
+    assert_eq!(
+        state.first_client_hello().unwrap().encoded().encoded(),
+        hello.as_slice()
+    );
+    // Neither forged packet locked the attempt or counted toward received_bytes.
+    assert_eq!(state.received_bytes(), expected_bytes);
+}

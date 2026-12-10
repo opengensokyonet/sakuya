@@ -84,10 +84,7 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
             settings.incoming_byte_capacity,
             settings.unclaimed_byte_capacity,
         ));
-        let unclaimed = UnclaimedWorkQueue::new(
-            settings.unclaimed_queue_capacity,
-            Arc::clone(births.accounts().unclaimed()),
-        );
+        let unclaimed = UnclaimedWorkQueue::new(Arc::clone(births.accounts().unclaimed()));
         let zero_length = ZeroLengthLocalsOf::<E>::new();
         let reset_tokens = ResetTokensOf::<E>::new();
         let router = DatagramRouter::new(

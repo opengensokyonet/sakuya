@@ -148,6 +148,26 @@ impl LongPacketType {
     }
 }
 
+/// The packet type and source connection ID read from the unencrypted start
+/// of a QUIC version 1 long header whose Fixed Bit is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LongHeaderIdentity {
+    packet_type: LongPacketType,
+    scid: ConnectionId,
+}
+
+impl LongHeaderIdentity {
+    /// The Long Packet Type.
+    pub const fn packet_type(&self) -> LongPacketType {
+        self.packet_type
+    }
+
+    /// The source connection ID.
+    pub const fn scid(&self) -> ConnectionId {
+        self.scid
+    }
+}
+
 /// The header of an Initial, 0-RTT or Handshake packet as a sender writes
 /// it: every field before the Packet Number field ([RFC 9000 §17.2]).
 ///

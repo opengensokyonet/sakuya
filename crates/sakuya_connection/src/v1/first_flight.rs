@@ -74,12 +74,12 @@ use sakuya_recovery_v1::{
     receive_journals::{MaxAckRanges, ReceiveJournals},
 };
 use sakuya_stream_v1::connection::ImmediateClose;
-use sakuya_wire::{header::codec::read_long_header, parts::Alternative};
+use sakuya_wire::parts::Alternative;
 use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     frame::{FrameRun, set::FrameSet},
-    header::{TypeFields, VERSION},
+    header::{LongPacketType, TypeFields, codec::read_long_header_identity},
     packet_number::{PacketNumber, PacketNumberLength},
     protected_packet::{IntoPacketsError, Packet, PacketCursor, ProtectedPacket},
 };
@@ -610,8 +610,11 @@ where
         ))
     );
     // the records taken out of the receive area, read oldest first without
-    // holding it
-    let mut records = None;
+    // holding it; any unread records go back on drop (including cancellation)
+    let mut records = PutBackOnDrop::<T::Link, T::Receiver> {
+        receiver,
+        taken: None,
+    };
     let read = poll_fn(|cx| {
         loop {
             // invariant: the CRYPTO receiver is taken only when the
@@ -630,17 +633,17 @@ where
                     Err(source) => Err(ReadFirstFlightError::ClientHello { source }),
                 });
             }
-            let taken = match &mut records {
+            let taken = match &mut records.taken {
                 Some(taken) if !TakenDatagramDeliveries::is_empty(taken) => taken,
                 _ => {
-                    let mut area = receiver.lock();
+                    let mut area = records.receiver.lock();
                     if area.poll_ready(cx).is_pending() {
                         return Poll::Pending;
                     }
                     // the area is held only while its records are taken out
                     let taken = area.take_all();
                     drop(area);
-                    records.insert(taken)
+                    records.taken.insert(taken)
                 }
             };
             // invariant: the records taken out are not all read, or were
@@ -670,14 +673,25 @@ where
         }
     })
     .await;
-    // What is not read yet goes back in front of what was posted since, for
-    // the connection to receive.
-    if let Some(taken) = records.take()
-        && !taken.is_empty()
-    {
-        receiver.lock().put_back(taken);
-    }
+    drop(records);
     read
+}
+
+/// Puts unread [`TakenDatagramDeliveries`] back into `receiver` when dropped,
+/// whether [`read_first_flight`] finishes or is cancelled mid-flight.
+struct PutBackOnDrop<'a, Lk: Link, R: LogicalPathDatagramReceiver<Lk>> {
+    receiver: &'a mut R,
+    taken: Option<TakenDatagramDeliveries<DatagramOf<Lk>, Lk, R::Handoff>>,
+}
+
+impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> Drop for PutBackOnDrop<'_, Lk, R> {
+    fn drop(&mut self) {
+        if let Some(taken) = self.taken.take()
+            && !taken.is_empty()
+        {
+            self.receiver.lock().put_back(taken);
+        }
+    }
 }
 
 /// Receive the datagram `bytes`, which arrived as `arrival` says, into
@@ -784,18 +798,13 @@ fn of_attempt<T: Choices>(
 
 /// The Source Connection ID of the first packet of a datagram, `bytes`,
 /// when that is a version 1 Initial or 0-RTT packet.
-fn first_packet_scid(mut bytes: &[u8]) -> Option<ConnectionId> {
-    let first = *bytes.first()?;
-    // a long header with the packet type of an Initial or 0-RTT packet
-    // (RFC 9000 §17.2, Table 5)
-    if first & 0x80 == 0 || (first >> 4) & 0b11 > 0b01 {
-        return None;
-    }
-    let header = read_long_header(&mut bytes).ok()?;
-    if header.version() != VERSION {
-        return None;
-    }
-    ConnectionId::try_from(*header.scid()).ok()
+fn first_packet_scid(bytes: &[u8]) -> Option<ConnectionId> {
+    let identity = read_long_header_identity(bytes)?;
+    matches!(
+        identity.packet_type(),
+        LongPacketType::Initial | LongPacketType::ZeroRtt
+    )
+    .then_some(identity.scid())
 }
 
 /// Receive the Initial packet `packet`, arrived at `at` with `ecn`, into
@@ -1000,3 +1009,6 @@ pub enum ReadFirstFlightError<E> {
         source: HandshakeError<ReadFirstClientHelloError, Infallible>,
     },
 }
+
+#[cfg(test)]
+mod tests;

@@ -146,12 +146,6 @@ where
                         ));
                     }
                     NextOwnedInput::Datagram(datagram) => datagram,
-                    NextOwnedInput::Stopped => {
-                        let mut stopped = phases.receive_queue(|queue| queue.stopped.take())?;
-                        // A role seen before the datagram stopped may have changed since.
-                        stopped.seen_open = false;
-                        stopped
-                    }
                 };
                 let at = incoming.arrival.at();
                 let next = receive_datagram::<T, P, Ie, Ik>(phases, datagram.insert(incoming));

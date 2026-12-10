@@ -789,3 +789,69 @@ fn written_retry_packets_read_back_as_the_same_fields() {
         assert_eq!(*end, packet.len());
     }
 }
+
+#[test]
+fn read_long_header_identity_requires_fixed_bit_and_v1() {
+    use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
+    use sakuya_wire_v1::{header::LongPacketHeader, packet_number::PacketNumberLength};
+    use v1::codec::{read_long_header_identity, write_long_packet_header};
+
+    let dcid = ConnectionId::new(&[1, 2, 3, 4]).unwrap();
+    let scid = ConnectionId::new(&[5, 6, 7, 8]).unwrap();
+    let length = VarIntField::new(VarInt::from(4u8), VarIntWidth::One).unwrap();
+
+    for (header, expected_type) in [
+        (
+            LongPacketHeader::initial(
+                dcid,
+                scid,
+                VarIntWidth::One,
+                bytes::Bytes::new(),
+                PacketNumberLength::One,
+                length,
+            )
+            .unwrap(),
+            LongPacketType::Initial,
+        ),
+        (
+            LongPacketHeader::zero_rtt(dcid, scid, PacketNumberLength::One, length),
+            LongPacketType::ZeroRtt,
+        ),
+        (
+            LongPacketHeader::handshake(dcid, scid, PacketNumberLength::One, length),
+            LongPacketType::Handshake,
+        ),
+    ] {
+        let mut bytes = Vec::new();
+        write_long_packet_header(&mut bytes, header);
+        let identity = read_long_header_identity(&bytes).expect("valid v1 long header");
+        assert_eq!(identity.packet_type(), expected_type);
+        assert_eq!(identity.scid(), scid);
+
+        let mut no_fixed_bit = bytes.clone();
+        no_fixed_bit[0] &= !v1::FIXED_BIT;
+        assert_eq!(read_long_header_identity(&no_fixed_bit), None);
+
+        let mut short_header = bytes.clone();
+        short_header[0] &= !0x80;
+        assert_eq!(read_long_header_identity(&short_header), None);
+
+        let mut other_version = bytes.clone();
+        other_version[4] = 2;
+        assert_eq!(read_long_header_identity(&other_version), None);
+
+        assert_eq!(read_long_header_identity(&bytes[..5]), None);
+    }
+
+    let retry = hex(RETRY);
+    let retry_id = read_long_header_identity(&retry).expect("valid Retry header");
+    assert_eq!(retry_id.packet_type(), LongPacketType::Retry);
+    assert_eq!(
+        retry_id.scid(),
+        ConnectionId::new(&hex("f067a5502a4262b5")).unwrap()
+    );
+    let mut retry_no_fixed = retry;
+    retry_no_fixed[0] &= !v1::FIXED_BIT;
+    assert_eq!(read_long_header_identity(&retry_no_fixed), None);
+    assert_eq!(read_long_header_identity(&[]), None);
+}

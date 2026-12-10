@@ -185,7 +185,7 @@ fn closing_leaves_what_was_taken_out_to_the_receiver() {
 fn taken_records_give_their_charge_back_as_they_are_freed() {
     let mut queue = Queue::new(8 * BLOCK).unwrap();
     let quota = ByteQuota::new(4 * BLOCK);
-    queue.lock().charge_to(Arc::clone(&quota));
+    queue.lock().charge_to(Arc::clone(&quota)).unwrap();
     post(&queue, BLOCK, 1).unwrap();
     post(&queue, BLOCK, 2).unwrap();
     let mut taken = queue.lock().take_all();
@@ -206,7 +206,7 @@ fn taken_records_give_their_charge_back_as_they_are_freed() {
 fn records_put_back_stay_charged() {
     let mut queue = Queue::new(8 * BLOCK).unwrap();
     let quota = ByteQuota::new(4 * BLOCK);
-    queue.lock().charge_to(Arc::clone(&quota));
+    queue.lock().charge_to(Arc::clone(&quota)).unwrap();
     post(&queue, BLOCK, 1).unwrap();
     let taken = queue.lock().take_all();
     queue.lock().put_back(taken);
@@ -219,7 +219,7 @@ fn records_put_back_stay_charged() {
 fn reading_everything_leaves_nothing_held_or_charged() {
     let mut queue = Queue::new(8 * BLOCK).unwrap();
     let quota = ByteQuota::new(8 * BLOCK);
-    queue.lock().charge_to(Arc::clone(&quota));
+    queue.lock().charge_to(Arc::clone(&quota)).unwrap();
     for round in 0..3_u8 {
         for byte in 0..5 {
             post(&queue, 3000, round * 10 + byte).unwrap();

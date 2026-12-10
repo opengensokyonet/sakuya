@@ -265,9 +265,7 @@ pub(crate) type DeliveryViewOf<'a, E> =
 /// Claims `delivery` and copies it out as a datagram of its own.
 ///
 /// Transitional: the claimed bytes are copied once more into a payload of
-/// their own, so that the datagram goes on by value as before; processing
-/// it in place in the receive area replaces this copy later in the batch
-/// (step 7).
+/// their own for callers that still take the datagram by value.
 pub(crate) fn claim_copied<E: EndpointChoices>(delivery: DeliveryViewOf<'_, E>) -> DatagramOf<E> {
     let arrival = delivery.arrival().clone();
     let bytes = delivery.claim();

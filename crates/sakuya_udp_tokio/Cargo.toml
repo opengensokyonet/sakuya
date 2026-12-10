@@ -7,7 +7,6 @@ license.workspace = true
 description = "UDP link bindings and links for sakuya over a tokio runtime"
 
 [dependencies]
-bytes.workspace = true
 futures-util.workspace = true
 nix.workspace = true
 nitori_bytes.workspace = true

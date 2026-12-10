@@ -1,8 +1,8 @@
 use super::*;
-use bytes::BytesMut;
+use nitori_bytes::ReclaimableSlice;
 
 /// Reads `len` bytes, as a receive does: splits them off the room.
-fn read(pool: &mut ReceivePool, len: usize) -> BytesMut {
+fn read(pool: &mut ReceivePool, len: usize) -> ReclaimableSlice {
     pool.room().split_to(len)
 }
 

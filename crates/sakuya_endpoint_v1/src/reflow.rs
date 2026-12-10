@@ -5,7 +5,6 @@ use alloc::{collections::VecDeque, sync::Arc};
 use core::{
     fmt,
     future::Future,
-    num::NonZeroUsize,
     pin::Pin,
     task::{Context, Poll, Waker},
 };
@@ -101,11 +100,11 @@ pub struct ReflowQueues<E: EndpointChoices> {
 /// the wrapper the host chose, which routing's handoffs post to through
 /// [`UnclaimedWorkPoster`].
 ///
-/// The queue holds the work whole, bounded by its number; the datagram in
-/// each is the copy routing made for it, which the work's ticket counts in
-/// the byte quota of the unclaimed datagrams from when it was made to when
-/// the work is dropped or resumed. The quota is not the queue's: it counts
-/// the copies that candidates still hold as well.
+/// The queue holds the work whole, bounded by the byte quota of the
+/// unclaimed datagrams; the datagram in each is the copy routing made for it,
+/// which the work's ticket counts in that quota from when it was made to
+/// when the work is dropped or resumed. The quota is not the queue's: it
+/// counts the copies that candidates still hold as well.
 ///
 /// Dropping it closes the queue and drops the work still queued; work
 /// posted after that is dropped at once.
@@ -118,19 +117,16 @@ pub(crate) struct UnclaimedWorkQueue<E: EndpointChoices> {
 /// the driver's waker.
 struct WorkQueueState<E: EndpointChoices> {
     works: VecDeque<WorkOf<E>>,
-    capacity: usize,
     closed: bool,
     waker: Option<Waker>,
 }
 
 impl<E: EndpointChoices> UnclaimedWorkQueue<E> {
-    /// A queue that holds at most `capacity` works, whose copies count in
-    /// `quota`.
-    pub(crate) fn new(capacity: NonZeroUsize, quota: Arc<ByteQuota>) -> Self {
+    /// A queue whose copies count in `quota`.
+    pub(crate) fn new(quota: Arc<ByteQuota>) -> Self {
         Self {
             shared: SynchronizationOf::<E>::share(WorkQueueState {
                 works: VecDeque::new(),
-                capacity: capacity.get(),
                 closed: false,
                 waker: None,
             }),
@@ -180,8 +176,7 @@ impl<E: EndpointChoices> Drop for UnclaimedWorkQueue<E> {
 /// byte quota of the unclaimed datagrams allows.
 ///
 /// Posting never runs the next round, which the reflow driver does on its
-/// own task; a closed or full queue drops the work, which releases the
-/// datagram.
+/// own task; a closed queue drops the work, which releases the datagram.
 #[doc(hidden)]
 pub struct UnclaimedWorkPoster<E: EndpointChoices> {
     shared: SharedStateOf<E, WorkQueueState<E>>,
@@ -203,13 +198,12 @@ impl<E: EndpointChoices> ReflowProvider<CopiedPayload, LinkOf<E>> for UnclaimedW
         enum Posted<W> {
             /// Queued; the reflow driver's waker, if it waited.
             Queued(Option<Waker>),
-            /// The queue is closed or full: the work is dropped outside the
-            /// wrapper.
+            /// The queue is closed: the work is dropped outside the wrapper.
             Refused(W),
         }
 
         let posted = self.shared.with(|state| {
-            if state.closed || state.works.len() >= state.capacity {
+            if state.closed {
                 return Posted::Refused(work);
             }
             state.works.push_back(work);

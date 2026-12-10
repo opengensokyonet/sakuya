@@ -49,8 +49,6 @@ pub type ReceiveOwnedInput<T> = NextOwnedInput<<T as ConnectionChoices>::Link, H
 /// `H` is the handoff of the routing domain.
 #[allow(clippy::large_enum_variant)] // the datagram stays on the receiving call's stack
 pub enum NextOwnedInput<L: Link, H: UnclaimedHandoff<DatagramOf<L>>> {
-    /// The receiving call can resume after its structural requests.
-    Stopped,
     /// A path validation concluded while the receiving call was waiting.
     Validation,
     /// A packet in the held queue whose receive keys may now be available.
@@ -168,7 +166,6 @@ where
                         )));
                     }
                     let input = match core::task::ready!(phases.poll_input(cx)) {
-                        NextInput::Stopped => NextOwnedInput::Stopped,
                         NextInput::Held(HeldInput::Packet(packet)) => {
                             NextOwnedInput::Packet(packet)
                         }

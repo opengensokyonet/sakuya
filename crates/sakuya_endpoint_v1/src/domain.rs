@@ -448,7 +448,8 @@ impl<E: EndpointChoices> InitialReceiverFactory<CopiedPayload, LinkOf<E>, RouteI
         // the quota of those, until the connection is accepted.
         queue
             .lock()
-            .charge_to(Arc::clone(self.births.accounts.incoming()));
+            .charge_to(Arc::clone(self.births.accounts.incoming()))
+            .expect("a newly created delivery queue is empty");
         let deliverer = Arc::new(EndpointDeliverer::new(
             queue.poster(),
             Arc::clone(&self.births.accounts),

@@ -479,13 +479,18 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
     /// that all of them together hold no more than the quota allows. The
     /// records [taken out](Self::take_all) while the area is charged stay
     /// charged until they are freed or it stops being charged.
-    pub fn charge_to(&mut self, quota: Arc<ByteQuota>) {
-        debug_assert!(
+    /// # Errors
+    ///
+    /// [`QueueNotEmptyError`] if the queue already holds queued records or
+    /// records [taken out](Self::take_all).
+    pub fn charge_to(&mut self, quota: Arc<ByteQuota>) -> Result<(), QueueNotEmptyError> {
+        ensure!(
             self.records.is_empty() && self.taken.held.load(Ordering::Relaxed) == 0,
-            "the receive area is charged from the start"
+            QueueNotEmptySnafu
         );
         self.stop_charging();
         self.sponsor = Some(Sponsor { quota, charged: 0 });
+        Ok(())
     }
 
     /// Stops charging the receive area to a quota, and gives back what it
@@ -535,6 +540,13 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
             });
         }
         let growth = self.records.growth_for(datagram.payload().len());
+        if growth > 0 && !self.has_room_for(growth) {
+            self.dropped += 1;
+            return Err(RefusedPost {
+                error: PostRefusedError::AreaFull,
+                candidate,
+            });
+        }
         if let Some(sponsor) = &self.sponsor
             && growth > 0
             && !sponsor.quota.try_reserve(growth)
@@ -542,16 +554,6 @@ impl<Inner, L: Link, Handoff: UnclaimedHandoff<Inner>>
             sponsor.quota.count_refused();
             return Err(RefusedPost {
                 error: PostRefusedError::QuotaFull,
-                candidate,
-            });
-        }
-        if growth > 0 && !self.has_room_for(growth) {
-            if let Some(sponsor) = &self.sponsor {
-                sponsor.quota.release(growth);
-            }
-            self.dropped += 1;
-            return Err(RefusedPost {
-                error: PostRefusedError::AreaFull,
                 candidate,
             });
         }
@@ -879,6 +881,14 @@ impl QueueByteCapacityError {
         self.byte_capacity
     }
 }
+
+/// A delivery queue already holds queued or taken records when asked to
+/// [`charge_to`](DatagramDeliveryQueueState::charge_to) a quota.
+///
+/// Only [`DatagramDeliveryQueueState::charge_to`] constructs it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
+#[snafu(display("the delivery queue is not empty"))]
+pub struct QueueNotEmptyError;
 
 /// The delivery queue of a receiver on one thread
 /// (`RefCellDatagramDeliveryQueue`): its state in a cell, which the queue

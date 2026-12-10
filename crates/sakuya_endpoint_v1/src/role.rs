@@ -106,8 +106,6 @@ pub trait ClientRole<E: EndpointChoices>: Sized + sealed::Sealed {
 pub struct ServerDomainSettings {
     /// The byte capacity of a new connection's receive area.
     pub(crate) receive_queue_byte_capacity: usize,
-    /// How many unclaimed datagrams can wait for the reflow driver.
-    pub(crate) unclaimed_queue_capacity: NonZeroUsize,
     /// How many bytes the copies of unclaimed datagrams can hold.
     pub(crate) unclaimed_byte_capacity: usize,
     /// How many bytes of datagrams the incoming connections not accepted
@@ -413,7 +411,6 @@ impl<E: EndpointChoices> ServerRole<E> for NoServer {
     fn domain_settings((): &()) -> ServerDomainSettings {
         ServerDomainSettings {
             receive_queue_byte_capacity: 0,
-            unclaimed_queue_capacity: NonZeroUsize::MIN,
             unclaimed_byte_capacity: 0,
             incoming_byte_capacity: 0,
             version_negotiation_queue_capacity: NonZeroUsize::MIN,
@@ -489,7 +486,6 @@ where
     fn domain_settings(config: &Self::Config) -> ServerDomainSettings {
         ServerDomainSettings {
             receive_queue_byte_capacity: config.receive_queue_byte_capacity,
-            unclaimed_queue_capacity: config.quotas.incoming_queue_capacity,
             unclaimed_byte_capacity: config.quotas.unclaimed_byte_capacity,
             incoming_byte_capacity: config.quotas.incoming_queue_byte_capacity,
             version_negotiation_queue_capacity: config.quotas.version_negotiation_queue_capacity,

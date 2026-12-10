@@ -59,14 +59,13 @@ use sakuya_link::{
 };
 use sakuya_recovery_v1::loss::GranularityBelowClockError;
 use sakuya_stream_v1::connection::TransportImmediateClose;
-use sakuya_wire::header::codec::read_long_header;
 use sakuya_wire::{
     parts::{Alternative, Lookup},
     version::Version,
 };
 use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::frame::{FrameRun, set::FrameSet};
-use sakuya_wire_v1::header::VERSION;
+use sakuya_wire_v1::header::{LongPacketType, codec::read_long_header_identity};
 
 use crate::{
     address_token::{AddressTokens as _, DatedNewTokenIssuer, NewTokenAddress},
@@ -203,13 +202,20 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingFlight<E, S> {
         }
     }
 
+    /// Whether another 0-RTT datagram before the Initial still fits within
+    /// [`MAX_DATAGRAMS_BEFORE_INITIAL`].
+    fn can_take_before_initial(&self) -> bool {
+        matches!(
+            self,
+            Self::Taken(datagrams) if datagrams.len() < MAX_DATAGRAMS_BEFORE_INITIAL
+        )
+    }
+
     /// Takes `datagram`, a datagram of 0-RTT before the Initial, into the
     /// first flight unless [`MAX_DATAGRAMS_BEFORE_INITIAL`] were taken;
     /// drops it otherwise.
     fn take_before_initial(&mut self, datagram: DatagramOf<E>, charge: ByteCharge) {
-        if let Self::Taken(datagrams) = self
-            && datagrams.len() >= MAX_DATAGRAMS_BEFORE_INITIAL
-        {
+        if !self.can_take_before_initial() {
             return;
         }
         self.take(datagram, charge);
@@ -495,10 +501,12 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
             let quota = self.domain.births.accounts().incoming();
             if first_packet(datagram.payload().as_ref()).is_some_and(|(_, initial)| !initial) {
                 // More of the client's 0-RTT, before its Initial.
-                if let Some(charge) = quota.charge(datagram.payload().len()) {
-                    self.flight.take_before_initial(datagram, charge);
-                } else {
-                    quota.count_refused();
+                if self.flight.can_take_before_initial() {
+                    if let Some(charge) = quota.charge(datagram.payload().len()) {
+                        self.flight.take_before_initial(datagram, charge);
+                    } else {
+                        quota.count_refused();
+                    }
                 }
                 continue;
             }
@@ -839,7 +847,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     /// times as much (RFC 9000 §8.1).
     ///
     /// Once the first flight was read, it is the bytes the reading counted,
-    /// on whichever link they arrived.
+    /// on that same link.
     fn received_bytes(&self) -> usize {
         match &self.flight {
             IncomingFlight::Taken(datagrams) => {
@@ -1416,18 +1424,11 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> fmt::Debug for IncomingStrea
 /// The source connection ID of the first packet of the datagram `bytes`
 /// when it is a QUIC version 1 Initial or 0-RTT packet, and whether it is an
 /// Initial.
-fn first_packet(mut bytes: &[u8]) -> Option<(ConnectionId, bool)> {
-    let first = *bytes.first()?;
-    // A long header with the packet type of a version 1 Initial or 0-RTT
-    // packet (RFC 9000 §17.2, Table 5).
-    let packet_type = (first >> 4) & 0b11;
-    if first & 0x80 == 0 || packet_type > 0b01 {
-        return None;
+fn first_packet(bytes: &[u8]) -> Option<(ConnectionId, bool)> {
+    let identity = read_long_header_identity(bytes)?;
+    match identity.packet_type() {
+        LongPacketType::Initial => Some((identity.scid(), true)),
+        LongPacketType::ZeroRtt => Some((identity.scid(), false)),
+        LongPacketType::Handshake | LongPacketType::Retry => None,
     }
-    let header = read_long_header(&mut bytes).ok()?;
-    if header.version() != VERSION {
-        return None;
-    }
-    let scid = ConnectionId::try_from(*header.scid()).ok()?;
-    Some((scid, packet_type == 0b00))
 }

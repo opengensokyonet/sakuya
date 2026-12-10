@@ -395,3 +395,11 @@ fn debug_shows_counts_and_not_bytes() {
     );
     assert!(!text.contains("secret"));
 }
+
+#[test]
+fn the_boxed_queue_does_not_overflow_near_usize_max() {
+    let mut queue = BoxedRecordQueue::<u32>::new(usize::MAX);
+    queue.held_bytes = usize::MAX - 2;
+    assert_eq!(queue.push(1, &[1, 2, 3]).unwrap_err().into_meta(), 1);
+    assert_eq!(queue.held_bytes(), usize::MAX - 2);
+}

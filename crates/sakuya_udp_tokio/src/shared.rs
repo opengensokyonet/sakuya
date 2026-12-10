@@ -17,7 +17,7 @@ use std::{
     sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
 
-use bytes::BytesMut;
+use nitori_bytes::ReclaimableSlice;
 use nitori_clock::MonotonicClock;
 use nix::errno::Errno;
 use sakuya_link::{BindingId, EcnCodepoint, LinkId};
@@ -52,7 +52,7 @@ pub(crate) enum QueuedPayload {
     /// A slice of the block the socket was read into, for a link that was
     /// accepted or connected to: its receiver takes it promptly, and the
     /// block is reused once no slice of it is left.
-    Pooled(BytesMut),
+    Pooled(ReclaimableSlice),
     /// A copy in an allocation of its own, for a link not yet accepted,
     /// which may wait long: it pins no block. It stays a copy when the link
     /// is taken.
@@ -314,8 +314,6 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             control,
         )?;
         let at = self.clock.now();
-        let mut batch = block.split_to(received.len);
-        drop(buffers);
         // On the unspecified address, a datagram that does not say where it
         // arrived is dropped: a link's local end is then always a specific
         // address, never the binding's own.
@@ -330,7 +328,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         let key = (local_ip, received.peer);
         let config = &self.config;
         // A datagram of zero bytes is a message too: it is one segment.
-        let first_len = received.stride.min(batch.len());
+        let first_len = received.stride.min(received.len);
         // The datagrams go into their link's queue under the demux lock,
         // which also closes a link and makes a new one: a datagram never
         // goes to a link that has closed.
@@ -338,8 +336,10 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         let entry = match demux.live(&key) {
             Some(entry) => entry,
             // A new link is made only when its first datagram fits the
-            // budget, so that its first receive delivers it.
-            None if demux.accepting
+            // budget and its queue can hold it, so that its first receive
+            // delivers it.
+            None if config.max_queued_datagrams > 0
+                && demux.accepting
                 && demux.unaccepted.len() < config.max_unaccepted_links
                 && demux.unaccepted_room(config, first_len) =>
             {
@@ -363,19 +363,28 @@ impl<C: MonotonicClock + 'static> Shared<C> {
         };
         let mut queue = lock(&entry.queue);
         let mut charge = lock(&entry.charge);
+        let mut offset = 0;
         loop {
-            let segment = batch.split_to(received.stride.min(batch.len()));
+            if queue.len() >= config.max_queued_datagrams {
+                return Ok(());
+            }
+            let seg_len = received.stride.min(received.len - offset);
             let payload = match &mut *charge {
-                _ if queue.len() >= config.max_queued_datagrams => None,
-                Charge::Taken => Some(QueuedPayload::Pooled(segment)),
+                Charge::Taken => {
+                    // `charge` stays `Taken` for the whole loop, so `offset`
+                    // advances only by what `split_to` removes from `block`.
+                    offset += seg_len;
+                    Some(QueuedPayload::Pooled(block.split_to(seg_len)))
+                }
                 Charge::Unaccepted { datagrams, bytes } => {
-                    let len = segment.len();
-                    demux.unaccepted_room(config, len).then(|| {
+                    let segment = &block[offset..offset + seg_len];
+                    offset += seg_len;
+                    demux.unaccepted_room(config, seg_len).then(|| {
                         *datagrams += 1;
-                        *bytes += len;
+                        *bytes += seg_len;
                         demux.unaccepted_datagrams += 1;
-                        demux.unaccepted_bytes += len;
-                        QueuedPayload::Copied(Box::from(&segment[..]))
+                        demux.unaccepted_bytes += seg_len;
+                        QueuedPayload::Copied(Box::from(segment))
                     })
                 }
             };
@@ -387,7 +396,7 @@ impl<C: MonotonicClock + 'static> Shared<C> {
                 });
                 entry.arrived.notify_one();
             }
-            if batch.is_empty() {
+            if offset >= received.len {
                 return Ok(());
             }
         }

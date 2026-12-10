@@ -359,9 +359,6 @@ pub struct LogicalPathInput<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> {
     limits: LogicalPathReceivingLimits,
     /// The inputs handled in this poll of the receiving call.
     handled: usize,
-    /// The datagram whose receiving stopped for them, to go on with once
-    /// they are made.
-    stopped: Option<StoppedDatagram<Lk, R::Handoff>>,
 }
 
 use next_input::NextInput;
@@ -374,8 +371,6 @@ mod next_input {
     // to move one to the receiving call.
     #[allow(clippy::large_enum_variant)]
     pub enum NextInput<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> {
-        /// Apply queued structure changes and resume the stopped datagram.
-        Stopped,
         /// An input whose keys are no longer awaited.
         Held(HeldInput<Lk, R::Handoff>),
         /// A datagram from the first flight, with its short header CID length.
@@ -604,7 +599,6 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> LogicalPathInput<Lk, R> {
             validation_close: None,
             limits,
             handled: 0,
-            stopped: None,
         }
     }
 
@@ -696,20 +690,11 @@ impl<Lk: Link, R: LogicalPathDatagramReceiver<Lk>> LogicalPathInput<Lk, R> {
         self.handled = self.limits.max_datagrams_per_poll.get();
     }
 
-    /// Whether a change of structure waits to be handed to the driver, or
-    /// a datagram stopped for one.
-    fn stopped(&self) -> bool {
-        self.stopped.is_some()
-    }
-
     fn poll_next(
         &mut self,
         levels: ReceivableLevels,
         cx: &mut Context<'_>,
     ) -> Poll<NextInput<Lk, R>> {
-        if self.stopped() {
-            return Poll::Ready(NextInput::Stopped);
-        }
         if self.yield_due() {
             cx.waker().wake_by_ref();
             return Poll::Pending;

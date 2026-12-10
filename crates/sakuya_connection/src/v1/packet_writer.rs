@@ -348,13 +348,15 @@ where
     /// Write `len` bytes of PADDING: before the frames when the packet is
     /// closed, after them otherwise.
     fn write_padding(&mut self, len: NonZeroUsize) {
-        let run = PaddingRun::new(len);
         if self.closed {
-            let frames = self.buffer.split_off(self.start + self.header_len);
-            write_padding_run(&mut self.buffer, run);
-            self.buffer.unsplit(frames);
+            let offset = self.start + self.header_len;
+            let pad = len.get();
+            let old_len = self.buffer.len();
+            self.buffer.resize(old_len + pad, 0);
+            self.buffer.copy_within(offset..old_len, offset + pad);
+            self.buffer[offset..offset + pad].fill(0);
         } else {
-            write_padding_run(&mut self.buffer, run);
+            write_padding_run(&mut self.buffer, PaddingRun::new(len));
         }
     }
 

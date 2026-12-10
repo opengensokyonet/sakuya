@@ -383,7 +383,7 @@ impl<M> RecordQueue for BoxedRecordQueue<M> {
     type Owned = Bytes;
 
     fn push(&mut self, meta: M, bytes: &[u8]) -> Result<(), RecordQueueFullError<M>> {
-        if self.held_bytes + bytes.len() > self.byte_capacity {
+        if bytes.len() > self.byte_capacity.saturating_sub(self.held_bytes) {
             return Err(RecordQueueFullError::new(meta));
         }
         self.held_bytes += bytes.len();

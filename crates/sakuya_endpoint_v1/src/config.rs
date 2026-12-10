@@ -139,7 +139,7 @@ where
     /// The configuration with the given handshake, CRYPTO capacities, loss
     /// detection thresholds, configurations of the parts, tokens and Retry
     /// policy; the default quotas, the versions the endpoint supports to
-    /// offer, a receive queue of 64 deliveries, and no layout of the first
+    /// offer, a receive queue of 256 KiB, and no layout of the first
     /// flight kept.
     ///
     /// # Errors
@@ -327,8 +327,7 @@ where
 {
     /// The configuration with the given handshake, CRYPTO capacities, loss
     /// detection thresholds, configurations of the parts, store of address
-    /// validation tokens and Retry policy, and a receive queue of 64
-    /// deliveries.
+    /// validation tokens and Retry policy, and a receive queue of 256 KiB.
     ///
     /// # Errors
     ///
