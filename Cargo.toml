@@ -42,20 +42,20 @@ dashmap = "6.1.0"
 either = { version = "1.17.0", default-features = false }
 futures-util = { version = "0.3.32", default-features = false, features = ["alloc"] }
 hashbrown = { version = "0.17.1", default-features = false }
-kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "5ce7fa697dd5fec3339cd02dae5b342b5cf5edf4", default-features = false }
-nitori_call = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46", default-features = false }
-nitori_codec = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46", default-features = false }
-nitori_crypto = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46" }
-nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46" }
-nitori_crypto_ring = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46" }
-nitori_id = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46" }
-nitori_io = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46", default-features = false }
-nitori_sync = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46", default-features = false }
-nitori_clock = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46" }
-nitori_clock_tokio = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46" }
-nitori_driver = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46" }
-nitori_driver_timer = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46" }
-nitori_hetero = { git = "https://github.com/opengensokyonet/nitori", rev = "abc5534d00d54129410eeb5c0e3a35173bc86a46", default-features = false }
+kasen_handshake = { git = "https://github.com/opengensokyonet/kasen", rev = "c2496b7f49fb9def0004e23ed1df72cd6348878c", default-features = false }
+nitori_call = { git = "https://github.com/opengensokyonet/nitori", rev = "3c0d40fa1540a768f63264ae669f7caa519811d8", default-features = false }
+nitori_codec = { git = "https://github.com/opengensokyonet/nitori", rev = "3c0d40fa1540a768f63264ae669f7caa519811d8", default-features = false }
+nitori_crypto = { git = "https://github.com/opengensokyonet/nitori", rev = "3c0d40fa1540a768f63264ae669f7caa519811d8" }
+nitori_crypto_aws_lc = { git = "https://github.com/opengensokyonet/nitori", rev = "3c0d40fa1540a768f63264ae669f7caa519811d8" }
+nitori_crypto_ring = { git = "https://github.com/opengensokyonet/nitori", rev = "3c0d40fa1540a768f63264ae669f7caa519811d8" }
+nitori_id = { git = "https://github.com/opengensokyonet/nitori", rev = "3c0d40fa1540a768f63264ae669f7caa519811d8" }
+nitori_io = { git = "https://github.com/opengensokyonet/nitori", rev = "3c0d40fa1540a768f63264ae669f7caa519811d8", default-features = false }
+nitori_sync = { git = "https://github.com/opengensokyonet/nitori", rev = "3c0d40fa1540a768f63264ae669f7caa519811d8", default-features = false }
+nitori_clock = { git = "https://github.com/opengensokyonet/nitori", rev = "3c0d40fa1540a768f63264ae669f7caa519811d8" }
+nitori_clock_tokio = { git = "https://github.com/opengensokyonet/nitori", rev = "3c0d40fa1540a768f63264ae669f7caa519811d8" }
+nitori_driver = { git = "https://github.com/opengensokyonet/nitori", rev = "3c0d40fa1540a768f63264ae669f7caa519811d8" }
+nitori_driver_timer = { git = "https://github.com/opengensokyonet/nitori", rev = "3c0d40fa1540a768f63264ae669f7caa519811d8" }
+nitori_hetero = { git = "https://github.com/opengensokyonet/nitori", rev = "3c0d40fa1540a768f63264ae669f7caa519811d8", default-features = false }
 nix = { version = "0.31.3", default-features = false, features = ["net", "socket", "uio"] }
 proptest = "1.12.0"
 rustix = { version = "1.1.6", default-features = false, features = ["net", "std"] }

@@ -334,7 +334,7 @@ dependencies = [
 [[package]]
 name = "kasen_handshake"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/kasen?rev=5ce7fa697dd5fec3339cd02dae5b342b5cf5edf4#5ce7fa697dd5fec3339cd02dae5b342b5cf5edf4"
+source = "git+https://github.com/opengensokyonet/kasen?rev=c2496b7f49fb9def0004e23ed1df72cd6348878c#c2496b7f49fb9def0004e23ed1df72cd6348878c"
 dependencies = [
  "bytes",
  "hashbrown 0.17.1",
@@ -433,7 +433,7 @@ dependencies = [
 [[package]]
 name = "nitori_call"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=abc5534d00d54129410eeb5c0e3a35173bc86a46#abc5534d00d54129410eeb5c0e3a35173bc86a46"
+source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
 dependencies = [
  "bytes",
  "futures-core",
@@ -445,7 +445,7 @@ dependencies = [
 [[package]]
 name = "nitori_call_macros"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=abc5534d00d54129410eeb5c0e3a35173bc86a46#abc5534d00d54129410eeb5c0e3a35173bc86a46"
+source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -455,12 +455,12 @@ dependencies = [
 [[package]]
 name = "nitori_clock"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=abc5534d00d54129410eeb5c0e3a35173bc86a46#abc5534d00d54129410eeb5c0e3a35173bc86a46"
+source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
 
 [[package]]
 name = "nitori_clock_tokio"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=abc5534d00d54129410eeb5c0e3a35173bc86a46#abc5534d00d54129410eeb5c0e3a35173bc86a46"
+source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
 dependencies = [
  "nitori_clock",
  "tokio",
@@ -469,7 +469,7 @@ dependencies = [
 [[package]]
 name = "nitori_codec"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=abc5534d00d54129410eeb5c0e3a35173bc86a46#abc5534d00d54129410eeb5c0e3a35173bc86a46"
+source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
 dependencies = [
  "bytes",
  "nitori_call",
@@ -482,7 +482,7 @@ dependencies = [
 [[package]]
 name = "nitori_crypto"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=abc5534d00d54129410eeb5c0e3a35173bc86a46#abc5534d00d54129410eeb5c0e3a35173bc86a46"
+source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
 dependencies = [
  "smallvec",
  "snafu",
@@ -492,7 +492,7 @@ dependencies = [
 [[package]]
 name = "nitori_crypto_aws_lc"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=abc5534d00d54129410eeb5c0e3a35173bc86a46#abc5534d00d54129410eeb5c0e3a35173bc86a46"
+source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
 dependencies = [
  "aws-lc-rs",
  "nitori_crypto",
@@ -501,9 +501,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "nitori_crypto_ring"
+version = "0.0.0"
+source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
+dependencies = [
+ "nitori_crypto",
+ "ring",
+ "rustls-pki-types",
+ "snafu",
+ "zeroize",
+]
+
+[[package]]
 name = "nitori_driver"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=abc5534d00d54129410eeb5c0e3a35173bc86a46#abc5534d00d54129410eeb5c0e3a35173bc86a46"
+source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
 dependencies = [
  "nitori_call",
  "nitori_clock",
@@ -515,7 +527,7 @@ dependencies = [
 [[package]]
 name = "nitori_driver_macros"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=abc5534d00d54129410eeb5c0e3a35173bc86a46#abc5534d00d54129410eeb5c0e3a35173bc86a46"
+source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -525,7 +537,7 @@ dependencies = [
 [[package]]
 name = "nitori_driver_timer"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=abc5534d00d54129410eeb5c0e3a35173bc86a46#abc5534d00d54129410eeb5c0e3a35173bc86a46"
+source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
 dependencies = [
  "nitori_call",
  "nitori_clock",
@@ -535,17 +547,17 @@ dependencies = [
 [[package]]
 name = "nitori_hetero"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=abc5534d00d54129410eeb5c0e3a35173bc86a46#abc5534d00d54129410eeb5c0e3a35173bc86a46"
+source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
 
 [[package]]
 name = "nitori_id"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=abc5534d00d54129410eeb5c0e3a35173bc86a46#abc5534d00d54129410eeb5c0e3a35173bc86a46"
+source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
 
 [[package]]
 name = "nitori_io"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=abc5534d00d54129410eeb5c0e3a35173bc86a46#abc5534d00d54129410eeb5c0e3a35173bc86a46"
+source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
 dependencies = [
  "bytes",
  "nitori_call",
@@ -556,7 +568,7 @@ dependencies = [
 [[package]]
 name = "nitori_sync"
 version = "0.0.0"
-source = "git+https://github.com/opengensokyonet/nitori?rev=abc5534d00d54129410eeb5c0e3a35173bc86a46#abc5534d00d54129410eeb5c0e3a35173bc86a46"
+source = "git+https://github.com/opengensokyonet/nitori?rev=3c0d40fa1540a768f63264ae669f7caa519811d8#3c0d40fa1540a768f63264ae669f7caa519811d8"
 
 [[package]]
 name = "nix"
@@ -825,7 +837,6 @@ dependencies = [
  "nitori_sync",
  "sakuya_datagram_routing_v1",
  "sakuya_link",
- "sakuya_packet_protection_ring",
  "sakuya_packet_protection_v1",
  "sakuya_recovery_v1",
  "sakuya_stream_receive_buffer_fragmented",
@@ -860,7 +871,6 @@ dependencies = [
  "sakuya_connection",
  "sakuya_datagram_routing_v1",
  "sakuya_link",
- "sakuya_packet_protection_ring",
  "sakuya_recovery_v1",
  "sakuya_stream_sets",
  "sakuya_stream_v1",
@@ -892,7 +902,6 @@ dependencies = [
  "sakuya_connection",
  "sakuya_datagram_routing_v1",
  "sakuya_link",
- "sakuya_packet_protection_ring",
  "sakuya_recovery_v1",
  "sakuya_stream_reset_stream_at",
  "sakuya_stream_sets",
@@ -943,7 +952,6 @@ dependencies = [
  "sakuya_connection",
  "sakuya_datagram_routing_v1",
  "sakuya_link",
- "sakuya_packet_protection_ring",
  "sakuya_packet_protection_v1",
  "sakuya_recovery_v1",
  "sakuya_stream_sets",
@@ -981,7 +989,6 @@ dependencies = [
  "sakuya_connection_reset_stream_at",
  "sakuya_datagram_routing_v1",
  "sakuya_endpoint_v1",
- "sakuya_packet_protection_ring",
  "sakuya_qlog_datagram",
  "sakuya_qlog_reset_stream_at",
  "sakuya_qlog_v1",
@@ -1010,31 +1017,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "sakuya_packet_protection_aws_lc"
-version = "0.0.0"
-dependencies = [
- "aws-lc-rs",
- "nitori_crypto",
- "sakuya_packet_protection_v1",
-]
-
-[[package]]
-name = "sakuya_packet_protection_ring"
-version = "0.0.0"
-dependencies = [
- "nitori_crypto",
- "ring",
- "sakuya_packet_protection_v1",
-]
-
-[[package]]
 name = "sakuya_packet_protection_v1"
 version = "0.0.0"
 dependencies = [
  "kasen_handshake",
  "nitori_crypto",
- "sakuya_packet_protection_aws_lc",
- "sakuya_packet_protection_ring",
+ "nitori_crypto_aws_lc",
+ "nitori_crypto_ring",
  "sakuya_var_int",
  "sakuya_wire",
  "sakuya_wire_v1",
@@ -1182,7 +1171,6 @@ dependencies = [
  "sakuya_datagram_routing_v1",
  "sakuya_endpoint_v1",
  "sakuya_link",
- "sakuya_packet_protection_ring",
  "sakuya_qlog_v1",
  "sakuya_recovery_v1",
  "sakuya_stream_receive_buffer_fragmented",
