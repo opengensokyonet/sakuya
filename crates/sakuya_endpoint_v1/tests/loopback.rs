@@ -2669,3 +2669,9 @@ mod new_tokens;
 
 #[path = "loopback/byte_quotas.rs"]
 mod byte_quotas;
+
+#[path = "loopback/client_hello_preread.rs"]
+mod client_hello_preread;
+
+#[path = "loopback/zero_rtt_initial_claims.rs"]
+mod zero_rtt_initial_claims;
