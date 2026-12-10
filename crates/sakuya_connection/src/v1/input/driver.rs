@@ -18,7 +18,7 @@ use sakuya_link::Link;
 pub use super::next_input::NextInput;
 use super::{
     BoxedDeliveryOf, HeldInput, LogicalPathDatagramReceiver, LogicalPathInput, ReceivableLevels,
-    claim_copied, report_first_flight,
+    StoppedDatagram, report_first_flight,
 };
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
@@ -114,7 +114,7 @@ where
 /// What a logical path decides about a datagram delivered, by its first
 /// packet.
 enum Judgment {
-    /// Wanted: the logical path claims it and processes its own copy.
+    /// Wanted: the logical path claims it and processes it in place.
     Claim,
     /// A 1-RTT packet before the 1-RTT receive keys: not judged yet.
     Hold,
@@ -170,11 +170,12 @@ fn judge<T: Choices>(
     }
 }
 
-/// Judges the oldest record of `input`'s receive area in place: a datagram
-/// claimed is taken out as the next input; one to hold is moved out with
-/// its candidate, as far as the limits of what is held allow; the record
-/// is removed either way. `None` when nothing is taken, the receive area
-/// is empty or the logical path has no receiver.
+/// Judges the oldest record `input` took out of its receive area, in
+/// place: a datagram claimed is the next input, received in its record,
+/// which stays until it is received; one to hold is moved out with its
+/// candidate, as far as the limits of what is held allow, and its record
+/// removed; one not wanted is removed. `None` when nothing is taken or no
+/// record taken out is left.
 ///
 /// `peer`, `keys` and `closing` are the state the datagram is judged by:
 /// the connection ID the peer chose for the handshake, the 1-RTT keys, and
@@ -182,45 +183,43 @@ fn judge<T: Choices>(
 /// arrival link given is closing or draining, in which case the datagram is
 /// not held.
 ///
-/// The candidate removed with the record is dropped once the receive area
-/// is let go of, since dropping it may hand the datagram off.
+/// The records were taken out of the receive area before, so none of this
+/// holds the area, and the candidate removed with a record is dropped at
+/// once, though dropping it may hand the datagram off.
 #[doc(hidden)]
 pub fn take_delivery<T: Choices>(
     input: &mut PathInput<T>,
     peer: &PeerHandshakeConnectionId,
     keys: &OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>,
     closing: impl FnOnce(&LinkIdOf<T>) -> bool,
-) -> Option<NextOwnedInput<T::Link>> {
+) -> Option<ReceiveOwnedInput<T>> {
     let room = input.room();
-    let mut area = input.receiver.as_mut()?.lock();
-    let delivery = area.front()?;
+    let taken = input.taken.as_mut()?;
+    let delivery = taken.front()?;
     let over = delivery.arrival().link().id();
     let closing = || closing(over);
-    let (taken, removed) = match judge::<T>(
+    match judge::<T>(
         delivery.bytes(),
         delivery.route_match(),
         peer,
         keys,
         closing,
     ) {
-        Judgment::Claim => {
-            let (datagram, dcid_len) = claim_copied(delivery);
-            let input = NextOwnedInput::Datagram(datagram, dcid_len);
-            (Some(input), area.discard_front())
-        }
+        Judgment::Claim => Some(NextOwnedInput::Datagram(StoppedDatagram::in_record(
+            delivery,
+        ))),
         // the allocation is made only for what will be held
         Judgment::Hold if room.is_some_and(|room| delivery.bytes().len() <= room) => {
             // invariant: the record judged is still the oldest one
-            let held = area.box_front().expect("the record judged is there");
-            drop(area);
+            let held = taken.box_front().expect("the record judged is there");
             input.hold(HeldInput::Candidate(held));
-            return None;
+            None
         }
-        Judgment::Hold | Judgment::Discard => (None, area.discard_front()),
-    };
-    drop(area);
-    drop(removed);
-    taken
+        Judgment::Hold | Judgment::Discard => {
+            drop(taken.discard_front());
+            None
+        }
+    }
 }
 
 /// Judges `held`, a datagram held for the 1-RTT receive keys and now
@@ -233,15 +232,12 @@ pub fn take_held_candidate<T: Choices>(
     peer: &PeerHandshakeConnectionId,
     keys: &OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>,
     closing: impl FnOnce(&LinkIdOf<T>) -> bool,
-    mut held: BoxedDeliveryOf<T::Link, HandoffOf<T>>,
-) -> Option<NextOwnedInput<T::Link>> {
+    held: BoxedDeliveryOf<T::Link, HandoffOf<T>>,
+) -> Option<ReceiveOwnedInput<T>> {
     let over = held.arrival().link().id().clone();
     let closing = || closing(&over);
     match judge::<T>(held.bytes(), held.route_match(), peer, keys, closing) {
-        Judgment::Claim => {
-            let (datagram, dcid_len) = claim_copied(held.delivery());
-            Some(NextOwnedInput::Datagram(datagram, dcid_len))
-        }
+        Judgment::Claim => Some(NextOwnedInput::Datagram(StoppedDatagram::held(held))),
         Judgment::Hold => {
             input.hold(HeldInput::Candidate(held));
             None
@@ -294,7 +290,7 @@ pub fn stop_receive_input<T: Choices>(queue: &mut PathInput<T>) {
     queue.use_up();
 }
 
-pub use queued::{NextOwnedInput, ReceiveNextOwnedExt, ReceiveQueuePhases};
+pub use queued::{NextOwnedInput, ReceiveNextOwnedExt, ReceiveOwnedInput, ReceiveQueuePhases};
 
 #[cfg(feature = "test-util")]
 pub use queued::receive_next_owned;

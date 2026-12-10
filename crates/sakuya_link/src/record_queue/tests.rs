@@ -330,6 +330,53 @@ fn a_partly_read_block_stays_held() {
 }
 
 #[test]
+fn prepended_records_come_first_in_their_blocks() {
+    let mut taken = BlockRecordQueue::<u32, 64>::new(1000);
+    taken.push(1, &[1; 20]).unwrap();
+    taken.push(2, &[2; 20]).unwrap();
+    let mut queue = BlockRecordQueue::<u32, 64>::new(1000);
+    queue.push(3, &[3; 20]).unwrap();
+    queue.prepend(taken);
+    assert_eq!(
+        (queue.len(), queue.blocks.len(), queue.held_bytes()),
+        (3, 2, 128)
+    );
+    // the newest block is still the one posted to last
+    queue.push(4, &[4; 20]).unwrap();
+    assert_eq!(queue.held_bytes(), 128);
+    assert_eq!(pop(&mut queue), Some((1, vec![1; 20])));
+    assert_eq!(pop(&mut queue), Some((2, vec![2; 20])));
+    // the first block went with its last record
+    assert_eq!(queue.held_bytes(), 64);
+    assert_eq!(pop(&mut queue), Some((3, vec![3; 20])));
+    assert_eq!(pop(&mut queue), Some((4, vec![4; 20])));
+    assert_eq!(queue.held_bytes(), 0);
+}
+
+#[test]
+fn prepending_to_an_empty_queue_keeps_writing_the_last_block() {
+    let mut taken = BlockRecordQueue::<u32, 64>::new(1000);
+    taken.push(1, &[1; 20]).unwrap();
+    let mut queue = BlockRecordQueue::<u32, 64>::new(1000);
+    queue.prepend(taken);
+    queue.push(2, &[2; 20]).unwrap();
+    assert_eq!((queue.blocks.len(), queue.held_bytes()), (1, 64));
+    assert_eq!(pop(&mut queue), Some((1, vec![1; 20])));
+    assert_eq!(pop(&mut queue), Some((2, vec![2; 20])));
+}
+
+#[test]
+fn a_queue_past_its_capacity_takes_no_new_block() {
+    let mut taken = BlockRecordQueue::<u32, 64>::new(64);
+    taken.push(1, &[1; 64]).unwrap();
+    let mut queue = BlockRecordQueue::<u32, 64>::new(64);
+    queue.push(2, &[2; 64]).unwrap();
+    queue.prepend(taken);
+    assert_eq!(queue.held_bytes(), 128);
+    assert!(queue.push(3, &[3; 1]).is_err());
+}
+
+#[test]
 fn debug_shows_counts_and_not_bytes() {
     let mut block = BlockRecordQueue::<u32, 64>::new(1000);
     block.push(1, b"secret").unwrap();

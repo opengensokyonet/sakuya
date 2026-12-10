@@ -66,7 +66,8 @@ use kasen_handshake::{
     server::engine::{FirstClientHello, ReadFirstClientHello, ReadFirstClientHelloError},
 };
 use nitori_call::{LentCall, Receiver};
-use sakuya_link::{CopiedPayload, Link, MIN_DATAGRAM_SIZE, ReceivedDatagram};
+use sakuya_datagram_routing_v1::claim::queue::TakenDatagramDeliveries;
+use sakuya_link::{ArrivalFacts, CopiedPayload, Link, MIN_DATAGRAM_SIZE, ReceivedDatagram};
 use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_recovery_v1::{
     ack_obligation::AckObligation,
@@ -80,7 +81,7 @@ use sakuya_wire_v1::{
     frame::{FrameRun, set::FrameSet},
     header::{TypeFields, VERSION},
     packet_number::{PacketNumber, PacketNumberLength},
-    protected_packet::{IntoPacketsError, Packet, ProtectedPacket, into_packets},
+    protected_packet::{IntoPacketsError, Packet, PacketCursor, ProtectedPacket},
 };
 use snafu::Snafu;
 
@@ -90,7 +91,7 @@ use super::{
     dispatch::immediate_close,
     error::{ConnectionError, V1ConnectionErrorOf},
     events::ConnectionEvents,
-    input::{HeldInput, LogicalPathDatagramReceiver, claim_copied},
+    input::{HeldInput, LogicalPathDatagramReceiver, short_dcid_len},
     keys::{DirectionKeys, InitialKeys, LevelKeys},
     receive::{
         ReceivedPacket, open, owe_ack, packet_number_offset, read_frames, record_received,
@@ -600,14 +601,18 @@ where
 {
     for datagram in taken {
         let dcid_len = state.start.dcid_len;
-        receive_datagram::<T, L, Ie, Iv, Tls, Ti>(state, datagram, dcid_len)?;
+        let (mut payload, arrival) = datagram.into_parts();
+        receive_datagram::<T, L, Ie, Iv, Tls, Ti>(state, &mut payload, &arrival, dcid_len)?;
     }
     let mut reading = pin!(
         LentCall::<CryptoReceiver<CryptoReceiveBufferOf<T>>, _>::new(ReadFirstClientHello::new(
             limits
         ))
     );
-    poll_fn(|cx| {
+    // the records taken out of the receive area, read oldest first without
+    // holding it
+    let mut records = None;
+    let read = poll_fn(|cx| {
         loop {
             // invariant: the CRYPTO receiver is taken only when the
             // connection is made from the state, which ends the reading
@@ -625,39 +630,63 @@ where
                     Err(source) => Err(ReadFirstFlightError::ClientHello { source }),
                 });
             }
-            let mut area = receiver.lock();
-            if area.poll_ready(cx).is_pending() {
-                return Poll::Pending;
-            }
-            // invariant: the receive area is ready only when it holds a
-            // record, and nothing took it since
-            let delivery = area.front().expect("a ready receive area holds a record");
-            let claimed =
-                of_attempt::<T>(&state.attempt, delivery.bytes(), delivery.arrival().link())
-                    .then(|| claim_copied(delivery));
-            // dropped once the receive area is let go of: dropping a
-            // candidate not claimed may hand the datagram off
-            let removed = area.discard_front();
-            drop(area);
-            drop(removed);
-            let Some((datagram, dcid_len)) = claimed else {
-                continue;
+            let taken = match &mut records {
+                Some(taken) if !TakenDatagramDeliveries::is_empty(taken) => taken,
+                _ => {
+                    let mut area = receiver.lock();
+                    if area.poll_ready(cx).is_pending() {
+                        return Poll::Pending;
+                    }
+                    // the area is held only while its records are taken out
+                    let taken = area.take_all();
+                    drop(area);
+                    records.insert(taken)
+                }
             };
-            if let Err(error) = receive_datagram::<T, L, Ie, Iv, Tls, Ti>(state, datagram, dcid_len)
-            {
+            // invariant: the records taken out are not all read, or were
+            // just taken out of a ready receive area, which holds one
+            let delivery = taken.front().expect("a record taken out is there");
+            let ours = of_attempt::<T>(&state.attempt, delivery.bytes(), delivery.arrival().link());
+            // a datagram of the attempt is claimed and read in its record,
+            // in place
+            let received = if ours {
+                let dcid_len = short_dcid_len(delivery.route_match());
+                let arrival = delivery.arrival().clone();
+                receive_datagram::<T, L, Ie, Iv, Tls, Ti>(
+                    state,
+                    delivery.claim(),
+                    &arrival,
+                    dcid_len,
+                )
+            } else {
+                Ok(())
+            };
+            // a candidate not claimed says, as it drops, that the datagram is
+            // not wanted
+            drop(taken.discard_front());
+            if let Err(error) = received {
                 return Poll::Ready(Err(error));
             }
         }
     })
-    .await
+    .await;
+    // What is not read yet goes back in front of what was posted since, for
+    // the connection to receive.
+    if let Some(taken) = records.take()
+        && !taken.is_empty()
+    {
+        receiver.lock().put_back(taken);
+    }
+    read
 }
 
-/// Receive `datagram` into `state`, as [`read_first_flight`] says, cutting
-/// it with `dcid_len` as the length of a short header's Destination
-/// Connection ID.
+/// Receive the datagram `bytes`, which arrived as `arrival` says, into
+/// `state`, as [`read_first_flight`] says, in place, cutting it with
+/// `dcid_len` as the length of a short header's Destination Connection ID.
 fn receive_datagram<T, L, Ie, Iv, Tls, Ti>(
     state: &mut FirstFlightReadState<T>,
-    datagram: ReceivedDatagram<CopiedPayload, T::Link>,
+    bytes: &mut [u8],
+    arrival: &ArrivalFacts<T::Link>,
     dcid_len: ConnectionIdLength,
 ) -> Result<(), ReadFirstFlightError<ConnectionErrorOf<L>>>
 where
@@ -666,17 +695,17 @@ where
     <L as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<L>, Ie>,
     for<'f> <L as FrameSet>::Run<&'f [u8]>: Alternative<FrameRun<&'f [u8]>, Iv>,
 {
-    if !of_attempt::<T>(&state.attempt, datagram.payload().as_ref(), datagram.link()) {
+    if !of_attempt::<T>(&state.attempt, bytes, arrival.link()) {
         return Ok(());
     }
     if state.attempt.is_none() {
         // invariant: `of_attempt` holds only for a first packet with a
         // Source Connection ID to read
-        let scid = first_packet_scid(datagram.payload().as_ref())
-            .expect("a datagram of the attempt has a Source Connection ID");
-        state.attempt = Some((datagram.link().id().clone(), scid));
+        let scid =
+            first_packet_scid(bytes).expect("a datagram of the attempt has a Source Connection ID");
+        state.attempt = Some((arrival.link().id().clone(), scid));
     }
-    let size = datagram.payload().as_ref().len();
+    let size = bytes.len();
     state.start.received_bytes = state.start.received_bytes.saturating_add(size);
     if let Some(layout) = state.layout.as_mut() {
         layout.datagrams.push(DatagramLayout {
@@ -687,8 +716,8 @@ where
     // a server takes no Initial packet from a datagram too short to have
     // carried a client's first flight (RFC 9000 §14.1)
     let initial_allowed = size >= MIN_DATAGRAM_SIZE;
-    let (payload, arrival) = datagram.into_parts();
-    for packet in into_packets(payload, dcid_len) {
+    let mut cursor = PacketCursor::new(dcid_len);
+    while let Some(packet) = cursor.next_packet(bytes) {
         let packet = match packet {
             Ok(Packet::Protected(packet)) => packet,
             Ok(Packet::Retry(..) | Packet::VersionNegotiation(..)) => continue,

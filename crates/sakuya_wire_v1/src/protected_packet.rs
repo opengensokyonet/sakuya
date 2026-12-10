@@ -13,7 +13,10 @@
 //! as bytes, such as a
 //! `BytesMut`, whose packets each keep their share of the storage and can be
 //! rewritten in place, `Bytes`, whose packets share its storage read-only, or
-//! a byte slice, whose packets are subslices.
+//! a byte slice, whose packets are subslices. A [`PacketCursor`] cuts the
+//! same packets from a datagram it does not hold, borrowed anew for each
+//! packet as writable bytes, so that whoever holds the datagram can process
+//! the packets in place one by one.
 //!
 //! ```
 //! use sakuya_wire_v1::connection_id::ConnectionIdLength;
@@ -186,9 +189,7 @@ pub fn into_packets<P: SplitTo + AsRef<[u8]>>(
 ) -> IntoPackets<P> {
     IntoPackets {
         rest: datagram,
-        short_dcid_len,
-        first_dcid: None,
-        finished: false,
+        cut: PacketCuts::new(short_dcid_len),
     }
 }
 
@@ -198,27 +199,197 @@ pub fn into_packets<P: SplitTo + AsRef<[u8]>>(
 #[derive(Clone, Debug)]
 pub struct IntoPackets<P> {
     rest: P,
+    cut: PacketCuts,
+}
+
+impl<P: SplitTo + AsRef<[u8]>> Iterator for IntoPackets<P> {
+    type Item = Result<Packet<P>, IntoPacketsError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let end = match self.cut.next_end(self.rest.as_ref())? {
+            Ok(end) => end,
+            Err(error) => return Some(Err(error)),
+        };
+        let bytes = match self.rest.split_to(end.end) {
+            Ok(bytes) => bytes,
+            // invariant: `end` is where the header read from the rest says the
+            // packet ends, which is the rest's length or a range of the Length
+            // field that reading checked to lie within it.
+            Err(_) => unreachable!("a packet ends within the datagram"),
+        };
+        Some(end.attach(bytes))
+    }
+}
+
+impl<P: SplitTo + AsRef<[u8]>> FusedIterator for IntoPackets<P> {}
+
+/// Where cutting a datagram into packets stands, kept apart from the
+/// datagram (`PacketCursor`): the packets are cut from bytes borrowed anew
+/// for each, which can be written in place.
+///
+/// It cuts as [`into_packets`] does and gives the same items, each a
+/// subslice of the datagram. Between two packets the datagram need not stay
+/// borrowed, so whoever holds the datagram can lend it out for each packet
+/// and keep the cursor across the time between; it must give the cursor
+/// the same datagram, unchanged before the cursor's position, each time.
+///
+/// ```
+/// use sakuya_wire_v1::connection_id::ConnectionIdLength;
+/// use sakuya_wire_v1::protected_packet::{Packet, PacketCursor, ProtectedPacket};
+///
+/// // A Handshake packet, then a short header packet with a 2-byte
+/// // destination connection ID.
+/// let mut datagram = [
+///     0xe0, 0, 0, 0, 1, 2, 7, 7, 0, 3, 0xaa, 0xbb, 0xcc, // Handshake
+///     0x40, 7, 7, 0x11, 0x22, 0x33, 0x44, 0x55,          // 1-RTT
+/// ];
+/// let mut cursor = PacketCursor::new(ConnectionIdLength::new(2).unwrap());
+/// let Some(Ok(Packet::Protected(ProtectedPacket::Handshake(_, bytes)))) =
+///     cursor.next_packet(&mut datagram)
+/// else {
+///     panic!("a Handshake packet comes first");
+/// };
+/// // its bytes are the datagram's, for removing the protection in place
+/// bytes[10] = 0;
+/// assert_eq!(datagram[10], 0);
+/// let next = cursor.next_packet(&mut datagram).unwrap().unwrap();
+/// assert_eq!(next.bytes().len(), 8);
+/// assert!(cursor.next_packet(&mut datagram).is_none());
+/// ```
+#[derive(Clone, Debug)]
+pub struct PacketCursor {
+    /// Where the packets not cut yet start.
+    offset: usize,
+    cut: PacketCuts,
+}
+
+impl PacketCursor {
+    /// A cursor at the start of a datagram, which cuts a short header with
+    /// `short_dcid_len` as the length of its destination connection ID, as
+    /// [`into_packets`] does.
+    pub fn new(short_dcid_len: ConnectionIdLength) -> Self {
+        Self {
+            offset: 0,
+            cut: PacketCuts::new(short_dcid_len),
+        }
+    }
+
+    /// Cuts the next packet from `datagram`, the whole datagram the cursor
+    /// is cutting, and moves past it; what [`IntoPackets`] gives next, or
+    /// `None` once the datagram has no more.
+    pub fn next_packet<'a>(
+        &mut self,
+        datagram: &'a mut [u8],
+    ) -> Option<Result<Packet<&'a mut [u8]>, IntoPacketsError>> {
+        // a datagram shorter than what was cut has no more
+        let rest = datagram.get_mut(self.offset..)?;
+        let end = match self.cut.next_end(rest)? {
+            Ok(end) => end,
+            Err(error) => return Some(Err(error)),
+        };
+        self.offset += end.end;
+        let (bytes, _) = rest.split_at_mut(end.end);
+        Some(end.attach(bytes))
+    }
+
+    /// Whether the cursor cut the whole of a datagram of `len` bytes, or
+    /// stopped at a boundary it could not read: no more packets come.
+    pub fn is_done(&self, len: usize) -> bool {
+        self.cut.finished || self.offset >= len
+    }
+}
+
+/// What cutting packets remembers between two of them, whatever holds the
+/// datagram: the length of a short header's destination connection ID, the
+/// first packet's destination connection ID, and whether a boundary could
+/// not be read.
+#[derive(Clone, Debug)]
+struct PacketCuts {
     short_dcid_len: ConnectionIdLength,
     first_dcid: Option<RawConnectionId>,
     finished: bool,
 }
 
-impl<P: SplitTo + AsRef<[u8]>> IntoPackets<P> {
-    /// Cuts the first `end` bytes of the rest off as one packet.
-    fn split_packet(&mut self, end: usize) -> P {
-        match self.rest.split_to(end) {
-            Ok(packet) => packet,
-            // invariant: `end` is where the header read from the rest says the
-            // packet ends, which is the rest's length or a range of the Length
-            // field that reading checked to lie within it.
-            Err(_) => unreachable!("a packet ends within the datagram"),
+/// Where the packet at the start of the rest ends, and what it is, before
+/// its bytes are cut off.
+struct PacketEnd {
+    /// The packet, its bytes not cut yet.
+    packet: Packet<()>,
+    /// The length of the packet.
+    end: usize,
+    /// What the checks after the boundary found: the packet goes, or is to
+    /// be ignored or discarded.
+    admitted: Result<(), IntoPacketsError>,
+}
+
+impl PacketEnd {
+    /// The item for the packet whose bytes are `bytes`.
+    fn attach<P>(self, bytes: P) -> Result<Packet<P>, IntoPacketsError> {
+        self.admitted?;
+        Ok(match self.packet {
+            Packet::Protected(ProtectedPacket::Initial(header, ())) => {
+                Packet::Protected(ProtectedPacket::Initial(header, bytes))
+            }
+            Packet::Protected(ProtectedPacket::ZeroRtt(header, ())) => {
+                Packet::Protected(ProtectedPacket::ZeroRtt(header, bytes))
+            }
+            Packet::Protected(ProtectedPacket::Handshake(header, ())) => {
+                Packet::Protected(ProtectedPacket::Handshake(header, bytes))
+            }
+            Packet::Protected(ProtectedPacket::OneRtt(header, ())) => {
+                Packet::Protected(ProtectedPacket::OneRtt(header, bytes))
+            }
+            Packet::Retry(header, ()) => Packet::Retry(header, bytes),
+            Packet::VersionNegotiation(header, ()) => Packet::VersionNegotiation(header, bytes),
+        })
+    }
+}
+
+impl PacketCuts {
+    fn new(short_dcid_len: ConnectionIdLength) -> Self {
+        Self {
+            short_dcid_len,
+            first_dcid: None,
+            finished: false,
         }
     }
 
-    /// Reads the header of the packet at the start of the rest and cuts the
-    /// packet off, with its destination connection ID.
-    fn cut(&mut self) -> Result<(Packet<P>, RawConnectionId), IntoPacketsError> {
-        let bytes = self.rest.as_ref();
+    /// Reads where the packet at the start of `rest` ends; `None` when no
+    /// more packets come, and the failure when its boundary is unreadable,
+    /// after which none come.
+    fn next_end(&mut self, rest: &[u8]) -> Option<Result<PacketEnd, IntoPacketsError>> {
+        if self.finished || rest.is_empty() {
+            return None;
+        }
+        let (packet, end, dcid) = match self.read(rest) {
+            Ok(read) => read,
+            Err(error) => {
+                self.finished = true;
+                return Some(Err(error));
+            }
+        };
+        // A Retry or Version Negotiation packet took the rest of the datagram,
+        // so the iteration ends after it without further state.
+        let admitted = if dcid != *self.first_dcid.get_or_insert(dcid) {
+            Err(IntoPacketsError::DcidDiffersFromFirst)
+        } else if rest[0] & FIXED_BIT == 0 && !matches!(packet, Packet::VersionNegotiation(..)) {
+            // RFC 9000 §17.2, §17.3.1: a version 1 packet whose Fixed Bit is
+            // 0 is not valid in this version and is discarded. A Version
+            // Negotiation packet sets that bit arbitrarily (RFC 8999 §6).
+            Err(IntoPacketsError::FixedBitClear)
+        } else {
+            Ok(())
+        };
+        Some(Ok(PacketEnd {
+            packet,
+            end,
+            admitted,
+        }))
+    }
+
+    /// Reads the header of the packet at the start of `bytes`: the packet,
+    /// where it ends, and its destination connection ID.
+    fn read(&self, bytes: &[u8]) -> Result<(Packet<()>, usize, RawConnectionId), IntoPacketsError> {
         match HeaderForm::of(bytes[0]) {
             HeaderForm::Short => {
                 let mut input = bytes;
@@ -228,8 +399,8 @@ impl<P: SplitTo + AsRef<[u8]>> IntoPackets<P> {
                 let packet_number_offset = header.version_specific_offset();
                 let end = bytes.len();
                 let header = header.map_protected(|_| packet_number_offset..end);
-                let packet = ProtectedPacket::OneRtt(header, self.split_packet(end));
-                Ok((Packet::Protected(packet), dcid))
+                let packet = ProtectedPacket::OneRtt(header, ());
+                Ok((Packet::Protected(packet), end, dcid))
             }
             HeaderForm::Long => {
                 let mut input = bytes;
@@ -243,67 +414,31 @@ impl<P: SplitTo + AsRef<[u8]>> IntoPackets<P> {
                     // The list fills the rest of the datagram.
                     let end = bytes.len();
                     let packet = packet.map_versions(|_| versions_start..end);
-                    return Ok((
-                        Packet::VersionNegotiation(packet, self.split_packet(end)),
-                        dcid,
-                    ));
+                    return Ok((Packet::VersionNegotiation(packet, ()), end, dcid));
                 }
                 let packet = read_long_packet(&mut input, long)
                     .map_err(|source| PacketBoundaryError::LongPacket { source })?;
                 let kind = packet.packet_type();
                 let end = packet.end();
                 let packet = packet.into_ranges(bytes);
-                let bytes = self.split_packet(end);
                 let packet = match kind {
                     LongPacketType::Initial => {
-                        Packet::Protected(ProtectedPacket::Initial(packet, bytes))
+                        Packet::Protected(ProtectedPacket::Initial(packet, ()))
                     }
                     LongPacketType::ZeroRtt => {
-                        Packet::Protected(ProtectedPacket::ZeroRtt(packet, bytes))
+                        Packet::Protected(ProtectedPacket::ZeroRtt(packet, ()))
                     }
                     LongPacketType::Handshake => {
-                        Packet::Protected(ProtectedPacket::Handshake(packet, bytes))
+                        Packet::Protected(ProtectedPacket::Handshake(packet, ()))
                     }
                     // The Retry packet extends to the end of the datagram.
-                    LongPacketType::Retry => Packet::Retry(packet, bytes),
+                    LongPacketType::Retry => Packet::Retry(packet, ()),
                 };
-                Ok((packet, dcid))
+                Ok((packet, end, dcid))
             }
         }
     }
 }
-
-impl<P: SplitTo + AsRef<[u8]>> Iterator for IntoPackets<P> {
-    type Item = Result<Packet<P>, IntoPacketsError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.finished || self.rest.as_ref().is_empty() {
-            return None;
-        }
-        let (packet, dcid) = match self.cut() {
-            Ok(cut) => cut,
-            Err(error) => {
-                self.finished = true;
-                return Some(Err(error));
-            }
-        };
-        // A Retry or Version Negotiation packet took the rest of the datagram,
-        // so the iteration ends after it without further state.
-        if dcid != *self.first_dcid.get_or_insert(dcid) {
-            return Some(Err(IntoPacketsError::DcidDiffersFromFirst));
-        }
-        // RFC 9000 §17.2, §17.3.1: a version 1 packet whose Fixed Bit is 0
-        // is not valid in this version and is discarded. A Version
-        // Negotiation packet sets that bit arbitrarily (RFC 8999 §6).
-        let fixed_bit_clear = packet.bytes().as_ref()[0] & FIXED_BIT == 0;
-        if fixed_bit_clear && !matches!(packet, Packet::VersionNegotiation(..)) {
-            return Some(Err(IntoPacketsError::FixedBitClear));
-        }
-        Some(Ok(packet))
-    }
-}
-
-impl<P: SplitTo + AsRef<[u8]>> FusedIterator for IntoPackets<P> {}
 
 /// Failures of [`into_packets`] for one packet.
 #[derive(Debug, Snafu)]

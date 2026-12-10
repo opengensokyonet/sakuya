@@ -30,7 +30,9 @@ use sakuya_connection::{
         error::{ConnectionError, V1ConnectionErrorOf},
         first_flight::{FirstFlight, read_first_flight},
         idle::IdleTimeout,
-        input::driver::{NextInput, NextOwnedInput, PathInput, ReceiveQueuePhases},
+        input::driver::{
+            NextInput, NextOwnedInput, PathInput, ReceivePathPhases, ReceiveQueuePhases,
+        },
         keys::{DirectionKeys, HandshakeKeys, InitialKeys, LevelKeys},
         link::LinkFacts,
         new_token::ServerOnlyStart,
@@ -737,6 +739,7 @@ fn the_receive_queue_yields_at_its_poll_limit_and_wakes_for_the_next_datagram() 
     let keys = PacketKeys::new();
     let first = padded_initial(0, &crypto(0, b"hel"), &keys.client_initial);
     let second = padded_initial(1, &crypto(3, b"lo"), &keys.client_initial);
+    let third = padded_initial(2, &crypto(5, b"!"), &keys.client_initial);
     let link = link();
     let (routing, receiver) = Routing::new(&[cid(&CLIENT_DCID), cid(&SERVER_CID)]);
     let mut args = server_args(FirstFlight::Datagrams(Vec::new()), receiver, &routing);
@@ -756,13 +759,18 @@ fn the_receive_queue_yields_at_its_poll_limit_and_wakes_for_the_next_datagram() 
     // poll. Observe the limit at the receive queue, where the call yields.
     let outer = Outer::new();
     let path = KeyAddress::<Root, Root>::child::<Path, _>(SoleLogicalPath);
-    // A record in the receive area is judged and taken as the receiving
-    // call does.
+    // A record taken out of the receive area is judged and taken as the
+    // receiving call does, and let go of as once it was received.
     let poll_input = |driver: &mut Driver<ServerDriver>| {
         driver
             .run_scoped::<Path, ServerReceiveBatch, _>(&path, |mut phases| {
                 match phases.poll_input(&mut Context::from_waker(outer.waker())) {
-                    Poll::Ready(NextInput::Delivery) => Poll::Ready(phases.take_delivery()),
+                    Poll::Ready(NextInput::Delivery) => Poll::Ready(match phases.take_delivery() {
+                        Some(NextOwnedInput::Datagram(datagram)) => {
+                            Some(phases.receive_queue(|queue| queue.finish_datagram(datagram)))
+                        }
+                        _ => None,
+                    }),
                     Poll::Ready(_) => panic!("expected the next routed datagram"),
                     Poll::Pending => Poll::Pending,
                 }
@@ -770,15 +778,34 @@ fn the_receive_queue_yields_at_its_poll_limit_and_wakes_for_the_next_datagram() 
             .unwrap()
             .unwrap()
     };
-    let assert_datagram = |input: Poll<Option<NextOwnedInput<TestLink>>>, expected: Bytes| {
-        let Poll::Ready(Some(NextOwnedInput::Datagram(datagram, _))) = input else {
+    let assert_datagram = |input: Poll<Option<Vec<u8>>>, expected: Bytes| {
+        let Poll::Ready(Some(bytes)) = input else {
             panic!("expected the next routed datagram, claimed");
         };
-        assert_eq!(datagram.payload().as_ref(), expected.as_ref());
+        assert_eq!(bytes, expected.as_ref());
     };
+    let held_bytes = |driver: &mut Driver<ServerDriver>| {
+        driver
+            .run_scoped::<Path, ServerReceiveBatch, _>(&path, |mut phases| {
+                phases.receive_queue(|queue| queue.receive_area_held_bytes())
+            })
+            .unwrap()
+            .unwrap()
+    };
+    // both were taken out of the receive area at once, into one block
     assert_datagram(poll_input(&mut driver), first);
+    assert_eq!(held_bytes(&mut driver), 16 * 1024);
+    // one posted after the take waits behind the one taken out and not
+    // handled yet
+    routing.deliver(third.clone(), &link);
     let wakes = outer.wakes();
     assert!(poll_input(&mut driver).is_pending());
     assert_eq!(outer.wakes(), wakes + 1);
     assert_datagram(poll_input(&mut driver), second);
+    // the block of the two taken out is freed with the second
+    assert_eq!(held_bytes(&mut driver), 16 * 1024);
+    assert!(poll_input(&mut driver).is_pending());
+    assert_datagram(poll_input(&mut driver), third);
+    // read empty, nothing is held
+    assert_eq!(held_bytes(&mut driver), 0);
 }

@@ -1,4 +1,6 @@
-use super::{IntoPacketsError, Packet, PacketBoundaryError, ProtectedPacket, into_packets};
+use super::{
+    IntoPacketsError, Packet, PacketBoundaryError, PacketCursor, ProtectedPacket, into_packets,
+};
 use crate::connection_id::{ConnectionId, ConnectionIdLength};
 use crate::header::SAMPLE_DISTANCE;
 use crate::{
@@ -537,4 +539,95 @@ fn a_version_negotiation_packet_has_no_fixed_bit_to_check() {
     assert_eq!(datagram[0] & crate::header::FIXED_BIT, 0);
     let items: Vec<_> = into_packets(datagram.as_slice(), dcid_len(0)).collect();
     assert!(matches!(&items[..], [Ok(Packet::VersionNegotiation(..))]));
+}
+
+/// An item of cutting kept for comparing: the level of a protected packet
+/// and the bytes of the packet, or the error.
+type KeptItem = Result<(Option<EncryptionLevel>, Vec<u8>), String>;
+
+/// The items of the cursor over `datagram`, each kept as its bytes or its
+/// error, borrowing the datagram anew for each.
+fn cursor_items(datagram: &mut [u8], len: usize) -> Vec<KeptItem> {
+    let mut cursor = PacketCursor::new(dcid_len(len));
+    let mut items = Vec::new();
+    while let Some(item) = cursor.next_packet(datagram) {
+        items.push(match item {
+            Ok(packet) => {
+                let level = match &packet {
+                    Packet::Protected(packet) => Some(packet.level()),
+                    Packet::Retry(..) | Packet::VersionNegotiation(..) => None,
+                };
+                Ok((level, packet.bytes().to_vec()))
+            }
+            Err(error) => Err(error.to_string()),
+        });
+    }
+    assert!(cursor.is_done(datagram.len()));
+    items
+}
+
+/// The items of `into_packets` over `datagram`, kept as [`cursor_items`] keeps them.
+fn iterator_items(datagram: &[u8], len: usize) -> Vec<KeptItem> {
+    into_packets(datagram, dcid_len(len))
+        .map(|item| match item {
+            Ok(packet) => {
+                let level = match &packet {
+                    Packet::Protected(packet) => Some(packet.level()),
+                    Packet::Retry(..) | Packet::VersionNegotiation(..) => None,
+                };
+                Ok((level, packet.bytes().to_vec()))
+            }
+            Err(error) => Err(error.to_string()),
+        })
+        .collect()
+}
+
+#[test]
+fn the_cursor_cuts_as_the_iterator_does() {
+    let other = [5, 5, 5, 5];
+    let datagrams = [
+        [
+            initial(&DCID, b"tok", &[0x11; 30]),
+            zero_rtt(&DCID, &[0x22; 17]),
+            handshake(&DCID, &[0x33; 20]),
+            one_rtt(&DCID, &[0x44; 25]),
+        ]
+        .concat(),
+        [
+            initial(&DCID, b"", &[1; 20]),
+            handshake(&other, &[2; 20]),
+            handshake(&DCID, &[3; 20]),
+            one_rtt(&other, &[4; 20]),
+        ]
+        .concat(),
+        // an unreadable boundary ends the cutting
+        [handshake(&DCID, &[3; 20]), vec![0xc0, 0, 0]].concat(),
+        Vec::new(),
+    ];
+    for datagram in datagrams {
+        let expected = iterator_items(&datagram, 4);
+        let mut bytes = datagram.clone();
+        assert_eq!(cursor_items(&mut bytes, 4), expected);
+    }
+}
+
+#[test]
+fn the_cursor_gives_the_datagram_bytes_to_write_in_place() {
+    let mut datagram = [handshake(&DCID, &[0x33; 20]), one_rtt(&DCID, &[0x44; 25])].concat();
+    let first_len = handshake(&DCID, &[0x33; 20]).len();
+    let mut cursor = PacketCursor::new(dcid_len(4));
+    let packet = cursor.next_packet(&mut datagram).unwrap().unwrap();
+    let bytes = packet.into_bytes();
+    bytes[0] ^= 0xff;
+    // the datagram is borrowed only for one packet at a time
+    assert_eq!(datagram[0], handshake(&DCID, &[0x33; 20])[0] ^ 0xff);
+    assert!(!cursor.is_done(datagram.len()));
+    let packet = protected(cursor.next_packet(&mut datagram).unwrap());
+    let bytes = packet.into_bytes();
+    let start = bytes.as_ptr();
+    bytes[1] = 0;
+    assert_eq!(start, datagram[first_len..].as_ptr());
+    assert_eq!(datagram[first_len + 1], 0);
+    assert!(cursor.next_packet(&mut datagram).is_none());
+    assert!(cursor.is_done(datagram.len()));
 }

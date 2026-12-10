@@ -233,6 +233,23 @@ impl<M, const BLOCK_SIZE: usize> BlockRecordQueue<M, BLOCK_SIZE> {
         }
     }
 
+    /// Puts the records of `front` before the records of this queue, in
+    /// their order, with the blocks that hold them; the byte capacity stays
+    /// this queue's. Nothing is copied: the blocks move, and what the two
+    /// queues held is held by this one.
+    ///
+    /// The caller keeps what the two hold together within the byte capacity,
+    /// as the queue it put records back into would: it does not check, and
+    /// a queue holding more than its capacity takes no record until it holds
+    /// less again.
+    pub fn prepend(&mut self, mut front: Self) {
+        front.blocks.append(&mut self.blocks);
+        front.records.append(&mut self.records);
+        self.blocks = front.blocks;
+        self.records = front.records;
+        self.held_bytes += front.held_bytes;
+    }
+
     /// Moves past the oldest record, freeing its block if it was the last
     /// one in the block, and returns the record's entry.
     fn advance(&mut self) -> Option<BlockEntry<M>> {
@@ -264,9 +281,9 @@ impl<M, const BLOCK_SIZE: usize> RecordQueue for BlockRecordQueue<M, BLOCK_SIZE>
             block.records += 1;
         } else {
             let size = len.max(BLOCK_SIZE);
-            // invariant: what is held never passes the capacity, so the
-            // subtraction does not underflow
-            if size > self.byte_capacity - self.held_bytes {
+            // what is held passes the capacity only after a `prepend` the
+            // caller did not keep within it; nothing more fits then
+            if size > self.byte_capacity.saturating_sub(self.held_bytes) {
                 return Err(RecordQueueFullError::new(meta));
             }
             // Not zeroed: the records are written in order, and nothing

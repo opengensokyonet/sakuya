@@ -54,13 +54,18 @@ use crate::{
     },
 };
 
-use super::super::{DatagramPacket, StoppedDatagram, destination_of};
+use super::super::{DatagramCut, StoppedDatagram, destination_of};
 use super::{
-    NextOwnedInput, PathInput, ReceiveProgress, ReceiveQueuePhases, ReceiveRetryPhases,
+    HandoffOf, NextOwnedInput, PathInput, ReceiveProgress, ReceiveQueuePhases, ReceiveRetryPhases,
     finish_receive, outcome::close_for_receive, queued::ReceiveOwnedWithExt, receive_unprotected,
 };
 
 type LinkOf<T> = <T as ConnectionChoices>::Link;
+/// The datagram a logical path of the choices `T` is receiving.
+type DatagramOf<T> = StoppedDatagram<LinkOf<T>, HandoffOf<T>>;
+/// The records a logical path of the choices `T` took out of its receive
+/// area.
+type TakenOf<T> = super::super::TakenOf<LinkOf<T>, HandoffOf<T>>;
 type Arrival<T> = (LinkIdOf<T>, ConnectionId, EncryptionLevel, InstantOf<T>);
 type Outcome<T, P> = Result<PacketOutcome<LinkOf<T>>, ConnectionErrorOf<P>>;
 
@@ -140,9 +145,7 @@ where
                             apply_packet::<T, P, Ie>(phases, outcome, &arrival, None),
                         ));
                     }
-                    NextOwnedInput::Datagram(datagram, dcid_len) => {
-                        StoppedDatagram::new(datagram, dcid_len)
-                    }
+                    NextOwnedInput::Datagram(datagram) => datagram,
                     NextOwnedInput::Stopped => {
                         let mut stopped = phases.receive_queue(|queue| queue.stopped.take())?;
                         // A role seen before the datagram stopped may have changed since.
@@ -181,12 +184,31 @@ where
                 Next::Done | Next::Stop => break,
             };
         }
+        // A datagram left before its end, for a close the validation
+        // conclusions wrote, lets its record go here.
+        if datagram.as_ref().is_some_and(StoppedDatagram::holds_record) {
+            let removed = host.with(|mut driver| {
+                driver.needs().receive_queue(|queue| {
+                    datagram
+                        .as_mut()
+                        .and_then(|datagram| datagram.release(queue.taken.as_mut()))
+                })
+            });
+            drop(removed);
+        }
     }
 }
 
+/// Receives the packets of `datagram` until it is done with or its
+/// receiving stops for a change of structure.
+///
+/// A datagram in a record is cut from the records the logical path took
+/// out of its receive area, which this call holds meanwhile; once it is
+/// done with, or its last packet waits for a link path, copied, its record
+/// is removed and its block freed once the block's last record is gone.
 fn receive_datagram<T, P, Ie, Ik>(
     phases: &mut impl ReceivePathPhases<T, P>,
-    datagram: &mut StoppedDatagram<T::Link>,
+    datagram: &mut DatagramOf<T>,
 ) -> Next
 where
     T: Choices<Clock: 'static>,
@@ -195,17 +217,33 @@ where
     P::Kind: Alternative<FrameType, Ik>,
     <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
 {
-    loop {
-        let next = receive_datagram_packet::<T, P, Ie, Ik>(phases, datagram);
+    // nothing else reads the records taken out while a datagram is received
+    let mut taken = phases.receive_queue(|queue| queue.taken.take());
+    let next = loop {
+        let next = receive_datagram_packet::<T, P, Ie, Ik>(phases, datagram, taken.as_mut());
         if !matches!(next, Next::Wire) {
-            return next;
+            break next;
         }
-    }
+    };
+    debug_assert!(
+        datagram.opened.is_none() || datagram.cursor.is_done(datagram.size),
+        "a packet that waits for its link path is the last of its datagram"
+    );
+    let removed = if matches!(next, Next::Done | Next::Stop) || datagram.opened.is_some() {
+        datagram.release(taken.as_mut())
+    } else {
+        None
+    };
+    phases.receive_queue(|queue| queue.taken = taken);
+    // the candidate was claimed: dropping it hands nothing off
+    drop(removed);
+    next
 }
 
 fn receive_datagram_packet<T, P, Ie, Ik>(
     phases: &mut impl ReceivePathPhases<T, P>,
-    datagram: &mut StoppedDatagram<T::Link>,
+    datagram: &mut DatagramOf<T>,
+    taken: Option<&mut TakenOf<T>>,
 ) -> Next
 where
     T: Choices<Clock: 'static>,
@@ -224,24 +262,25 @@ where
         let outcome = process_opened::<T, P, Ie, Ik, _>(phases, &opened, &path, false, |_| true);
         return apply_packet::<T, P, Ie>(phases, outcome, &arrival, Some(datagram));
     }
-    match datagram.next_packet(<T::Side as CommonSide>::ROLE) {
-        Some(DatagramPacket::Protected(packet)) => {
+    let at = datagram.arrival.at();
+    match datagram.next_packet(taken, <T::Side as CommonSide>::ROLE) {
+        DatagramCut::Protected(packet) => {
             let arrival = arrival_of_packet::<T>(&packet);
             let role = phases.link_role(&over);
-            datagram.seen_open = role.is_some_and(|role| !matches!(role, LinkPathRole::Closing(_)));
+            let seen_open = role.is_some_and(|role| !matches!(role, LinkPathRole::Closing(_)));
             let outcome = receive_packet_in_role::<T, P, Ie, Ik, _>(phases, packet, role, |_| true);
+            datagram.seen_open = seen_open;
             apply_packet::<T, P, Ie>(phases, outcome, &arrival, Some(datagram))
         }
-        Some(DatagramPacket::Unprotected(packet)) => {
-            if receive_unprotected::<T, P, _>(phases, packet, &over, datagram.arrival.at())
-                .is_break()
-            {
+        DatagramCut::Unprotected(packet) => {
+            if receive_unprotected::<T, P, _>(phases, packet, &over, at).is_break() {
                 Next::Stop
             } else {
                 Next::Wire
             }
         }
-        None => {
+        DatagramCut::Skipped => Next::Wire,
+        DatagramCut::End => {
             phases.validate_after_handshake(&over);
             // A close packet is sealed only on a link path that was already
             // closing when this lend began, so a path seen open has nothing
@@ -278,7 +317,7 @@ fn apply_packet<T, P, Ie>(
     phases: &mut impl ReceivePathPhases<T, P>,
     outcome: Outcome<T, P>,
     arrival: &Arrival<T>,
-    datagram: Option<&mut StoppedDatagram<T::Link>>,
+    datagram: Option<&mut DatagramOf<T>>,
 ) -> Next
 where
     T: Choices<Clock: 'static>,

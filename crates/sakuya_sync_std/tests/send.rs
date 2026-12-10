@@ -8,7 +8,7 @@ use nitori_sync::Synchronization;
 use sakuya_datagram_routing_v1::claim::candidate::DatagramClaimCandidate;
 use sakuya_datagram_routing_v1::claim::erased::SendDatagramDeliverer;
 use sakuya_datagram_routing_v1::claim::finish::ReleaseUnclaimed;
-use sakuya_datagram_routing_v1::claim::queue::BoxedDatagramDelivery;
+use sakuya_datagram_routing_v1::claim::queue::{BoxedDatagramDelivery, TakenDatagramDeliveries};
 use sakuya_datagram_routing_v1::route::recognizer::ConnectionIdLengths;
 use sakuya_datagram_routing_v1::route::router::DatagramRouter;
 use sakuya_endpoint_v1::zero_length::ZeroLengthLocals;
@@ -44,6 +44,8 @@ fn a_routing_domain_shared_between_threads_is_send() {
     send_sync::<MutexDatagramDeliveryPoster<Datagram, TestLink, ReleaseUnclaimed>>();
     send::<DatagramClaimCandidate<Datagram, Local, ReleaseUnclaimed>>();
     send::<BoxedDatagramDelivery<Datagram, TestLink, ReleaseUnclaimed>>();
+    // the records a connection took out, which it holds across awaits
+    send::<TakenDatagramDeliveries<Datagram, TestLink, ReleaseUnclaimed>>();
 }
 
 #[test]

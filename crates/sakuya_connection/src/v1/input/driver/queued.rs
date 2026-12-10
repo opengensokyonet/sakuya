@@ -7,8 +7,8 @@ use core::{
 
 use nitori_call::{LentAccess, call};
 use nitori_driver::call::{CallFamily, CallView, Composition, LoanHost, LoanNeeds};
+use sakuya_datagram_routing_v1::claim::finish::UnclaimedHandoff;
 use sakuya_link::Link;
-use sakuya_wire_v1::connection_id::ConnectionIdLength;
 
 use crate::{
     clock::ConnectionChoices,
@@ -19,8 +19,8 @@ use crate::{
     v1::{Choices, MakerChoices, receive::ReceivedPacket},
 };
 
-use super::super::{BoxedDeliveryOf, DatagramOf};
-use super::{HeldInput, LogicalPathDatagramReceiver, NextInput, PathInput};
+use super::super::{BoxedDeliveryOf, DatagramOf, StoppedDatagram};
+use super::{HandoffOf, HeldInput, LogicalPathDatagramReceiver, NextInput, PathInput};
 
 /// A datagram the selected receiver holds, moved out of its receive area
 /// with its candidate, until the 1-RTT receive keys come.
@@ -40,17 +40,24 @@ pub type ReceiveDatagram<T> = DatagramOf<<T as ConnectionChoices>::Link>;
 #[doc(hidden)]
 pub type ReceivePacket<T> = ReceivedPacket<Box<[u8]>, <T as ConnectionChoices>::Link>;
 
+/// The next input of a logical path of the choices `T`.
+#[doc(hidden)]
+pub type ReceiveOwnedInput<T> = NextOwnedInput<<T as ConnectionChoices>::Link, HandoffOf<T>>;
+
 /// The next input no other path can take, or a datagram paused on a request.
-#[allow(clippy::large_enum_variant)] // the owned payload stays on the receiving call's stack
-pub enum NextOwnedInput<L: Link> {
+///
+/// `H` is the handoff of the routing domain.
+#[allow(clippy::large_enum_variant)] // the datagram stays on the receiving call's stack
+pub enum NextOwnedInput<L: Link, H: UnclaimedHandoff<DatagramOf<L>>> {
     /// The receiving call can resume after its structural requests.
     Stopped,
     /// A path validation concluded while the receiving call was waiting.
     Validation,
     /// A packet in the held queue whose receive keys may now be available.
     Packet(ReceivedPacket<Box<[u8]>, L>),
-    /// One datagram and the short-header destination CID length for its route.
-    Datagram(DatagramOf<L>, ConnectionIdLength),
+    /// One datagram to receive, claimed or of the first flight, with the
+    /// short-header destination CID length for its route.
+    Datagram(StoppedDatagram<L, H>),
 }
 
 enum Wake<R> {
@@ -68,15 +75,15 @@ pub trait ReceiveQueuePhases<T: Choices> {
         &mut self,
         cx: &mut core::task::Context<'_>,
     ) -> Poll<NextInput<T::Link, T::Receiver>>;
-    /// Judges the oldest record of the receive area: the datagram, when it
-    /// is claimed.
-    fn take_delivery(&mut self) -> Option<NextOwnedInput<T::Link>>;
+    /// Judges the oldest record taken out of the receive area: the
+    /// datagram, when it is claimed.
+    fn take_delivery(&mut self) -> Option<ReceiveOwnedInput<T>>;
     /// Judges a datagram held for the 1-RTT receive keys and released: the
     /// datagram, when it is claimed.
     fn take_held_candidate(
         &mut self,
         held: ReceiveBoxedDelivery<T>,
-    ) -> Option<NextOwnedInput<T::Link>>;
+    ) -> Option<ReceiveOwnedInput<T>>;
 }
 
 /// Consume a validation notification or record the call's current waker.
@@ -98,7 +105,7 @@ pub fn check_queued_validation<T: Choices>(queue: &mut PathInput<T>, waker: &Wak
 #[call]
 pub async fn receive_next_owned<W, T, P>(
     host: &mut impl LentAccess<Family = W>,
-) -> NextOwnedInput<T::Link>
+) -> ReceiveOwnedInput<T>
 where
     W: CallFamily<K = LogicalPath<T, P>>,
     <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>,
@@ -130,7 +137,7 @@ where
             <W as CallFamily>::C,
             <W as CallFamily>::KP,
         >,
-        NextOwnedInput<T::Link>,
+        ReceiveOwnedInput<T>,
     ) -> R,
     W: CallFamily<K = LogicalPath<T, P>>,
     <W as CallFamily>::Q: Composition<Priority = ConnectionPriority>,
@@ -166,7 +173,7 @@ where
                             NextOwnedInput::Packet(packet)
                         }
                         NextInput::First(datagram, dcid_len) => {
-                            NextOwnedInput::Datagram(datagram, dcid_len)
+                            NextOwnedInput::Datagram(StoppedDatagram::first(datagram, dcid_len))
                         }
                         NextInput::Delivery => match phases.take_delivery() {
                             Some(input) => input,

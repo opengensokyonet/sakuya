@@ -23,9 +23,10 @@ use crate::{
         driver_declarations::{DispatchFeedbackCapability, DispatchFrameCapability},
         events::PacketEvents,
         input::driver::{
-            NextInput, NextOwnedInput, ReceiveBoxedDelivery, ReceiveOutcomePhases, ReceivePacket,
-            ReceiveQueuePhases, ResetSignal, check_queued_validation, hold_packet, poll_path_input,
-            report_receive_drop, stop_receive_input, take_delivery, take_held_candidate,
+            NextInput, ReceiveBoxedDelivery, ReceiveOutcomePhases, ReceiveOwnedInput,
+            ReceivePacket, ReceiveQueuePhases, ResetSignal, check_queued_validation, hold_packet,
+            poll_path_input, report_receive_drop, stop_receive_input, take_delivery,
+            take_held_candidate,
         },
         keys::RetireEarlyKeys,
         receive::DropReason,
@@ -88,7 +89,7 @@ where
         self.poll_fields(|queue| poll_path_input::<T, P, EmptyPos>(queue, cx))
     }
 
-    fn take_delivery(&mut self) -> Option<NextOwnedInput<T::Link>> {
+    fn take_delivery(&mut self) -> Option<ReceiveOwnedInput<T>> {
         let closing = self.read_reason(|record| record.is_written());
         self.judge_fields(|list_pat![input, peer, keys, links]| {
             take_delivery::<T>(input, peer, keys, |over| {
@@ -103,7 +104,7 @@ where
     fn take_held_candidate(
         &mut self,
         held: ReceiveBoxedDelivery<T>,
-    ) -> Option<NextOwnedInput<T::Link>> {
+    ) -> Option<ReceiveOwnedInput<T>> {
         let closing = self.read_reason(|record| record.is_written());
         self.judge_fields(|list_pat![input, peer, keys, links]| {
             take_held_candidate::<T>(
