@@ -161,9 +161,13 @@ impl<D: Buf, L: LengthKind> StreamFrame<D, L> {
                 head = head.field(offset)?;
             }
             if let Some(width) = length_width(self.length) {
-                // Construction checked that the width holds the data length.
-                let length = VarInt::try_from(self.data.remaining()).unwrap_or(VarInt::ZERO);
-                head = head.var_int_of(length, width)?;
+                // invariant: `StreamFrame::with_length` / `into_with_length`
+                // checked that `self.data.remaining()` fits `VarInt` and `width`.
+                let length = VarInt::try_from(self.data.remaining())
+                    .ok()
+                    .and_then(|value| VarIntField::new(value, width).ok())
+                    .expect("the frame holds a valid length field");
+                head = head.field(length)?;
             }
             Ok(head)
         };

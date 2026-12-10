@@ -205,6 +205,35 @@ use nitori_io::{SplitTo, error::IncompleteError};
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth, codec::read_var_int_field};
 use snafu::Snafu;
 
+/// Invokes `$callback` with the shared list of all non-PADDING version 1 frames:
+/// `(Variant, module, write_fn, Type, doc)`.
+macro_rules! for_non_padding_frames {
+    ($callback:ident $(, $($arg:tt)*)?) => {
+        $callback! {
+            $($($arg)* ;)?
+            (Ping, ping, write_ping_frame, ping::PingFrame, "A PING frame."),
+            (Ack, ack, write_ack_frame, ack::AckFrame, "An ACK frame."),
+            (ResetStream, reset_stream, write_reset_stream_frame, reset_stream::ResetStreamFrame, "A RESET_STREAM frame."),
+            (StopSending, stop_sending, write_stop_sending_frame, stop_sending::StopSendingFrame, "A STOP_SENDING frame."),
+            (Crypto, crypto, write_crypto_frame, crypto::CryptoFrame<D>, "A CRYPTO frame."),
+            (NewToken, new_token, write_new_token_frame, new_token::NewTokenFrame<D>, "A NEW_TOKEN frame."),
+            (Stream, stream, write_stream_frame, stream::StreamFrame<D>, "A STREAM frame."),
+            (MaxData, max_data, write_max_data_frame, max_data::MaxDataFrame, "A MAX_DATA frame."),
+            (MaxStreamData, max_stream_data, write_max_stream_data_frame, max_stream_data::MaxStreamDataFrame, "A MAX_STREAM_DATA frame."),
+            (MaxStreams, max_streams, write_max_streams_frame, max_streams::MaxStreamsFrame, "A MAX_STREAMS frame."),
+            (DataBlocked, data_blocked, write_data_blocked_frame, data_blocked::DataBlockedFrame, "A DATA_BLOCKED frame."),
+            (StreamDataBlocked, stream_data_blocked, write_stream_data_blocked_frame, stream_data_blocked::StreamDataBlockedFrame, "A STREAM_DATA_BLOCKED frame."),
+            (StreamsBlocked, streams_blocked, write_streams_blocked_frame, streams_blocked::StreamsBlockedFrame, "A STREAMS_BLOCKED frame."),
+            (NewConnectionId, new_connection_id, write_new_connection_id_frame, new_connection_id::NewConnectionIdFrame, "A NEW_CONNECTION_ID frame."),
+            (RetireConnectionId, retire_connection_id, write_retire_connection_id_frame, retire_connection_id::RetireConnectionIdFrame, "A RETIRE_CONNECTION_ID frame."),
+            (PathChallenge, path_challenge, write_path_challenge_frame, path_challenge::PathChallengeFrame, "A PATH_CHALLENGE frame."),
+            (PathResponse, path_response, write_path_response_frame, path_response::PathResponseFrame, "A PATH_RESPONSE frame."),
+            (ConnectionClose, connection_close, write_connection_close_frame, connection_close::ConnectionCloseFrame<D>, "A CONNECTION_CLOSE frame."),
+            (HandshakeDone, handshake_done, write_handshake_done_frame, handshake_done::HandshakeDoneFrame, "A HANDSHAKE_DONE frame."),
+        }
+    };
+}
+
 pub mod ack;
 pub mod codec;
 pub mod connection_close;
@@ -433,13 +462,7 @@ impl FrameKind for FrameType {
     ///
     /// [RFC 9002 §2]: https://www.rfc-editor.org/rfc/rfc9002.html#section-2
     fn is_ack_eliciting(self) -> bool {
-        !matches!(
-            self,
-            Self::Ack
-                | Self::Padding
-                | Self::ConnectionCloseTransport
-                | Self::ConnectionCloseApplication
-        )
+        derive_frame_type_property!(self, ack_eliciting, padding = false)
     }
 
     /// A packet is in flight when it is ack-eliciting or contains PADDING
@@ -448,10 +471,7 @@ impl FrameKind for FrameType {
     ///
     /// [RFC 9002 §2]: https://www.rfc-editor.org/rfc/rfc9002.html#section-2
     fn counts_in_flight(self) -> bool {
-        !matches!(
-            self,
-            Self::Ack | Self::ConnectionCloseTransport | Self::ConnectionCloseApplication
-        )
+        derive_frame_type_property!(self, counts_in_flight, padding = true)
     }
 
     /// PATH_CHALLENGE, PATH_RESPONSE, NEW_CONNECTION_ID and PADDING are the
@@ -478,6 +498,47 @@ impl FrameKind for FrameType {
         }
     }
 }
+
+/// Derives a [`FrameKind`] property for `FrameType` from each frame's
+/// [`FrameProperties`](write::FrameProperties), except for
+/// [`FrameType::Padding`], which has no [`FrameProperties`](write::FrameProperties)
+/// implementation.
+macro_rules! derive_frame_type_property {
+    ($kind:expr, $prop:ident, padding = $padding:expr) => {
+        match $kind {
+            // RFC 9002 §2: a packet containing PADDING counts as in flight
+            // even though PADDING is not ack-eliciting; only a packet writer
+            // writes PADDING, so it has no `FrameProperties` impl.
+            FrameType::Padding => $padding,
+            FrameType::Ping => write::$prop::<ping::PingFrame>(),
+            FrameType::Ack => write::$prop::<ack::AckFrame>(),
+            FrameType::ResetStream => write::$prop::<reset_stream::ResetStreamFrame>(),
+            FrameType::StopSending => write::$prop::<stop_sending::StopSendingFrame>(),
+            FrameType::Crypto => write::$prop::<crypto::CryptoFrame<()>>(),
+            FrameType::NewToken => write::$prop::<new_token::NewTokenFrame<()>>(),
+            FrameType::Stream => write::$prop::<stream::StreamFrame<()>>(),
+            FrameType::MaxData => write::$prop::<max_data::MaxDataFrame>(),
+            FrameType::MaxStreamData => write::$prop::<max_stream_data::MaxStreamDataFrame>(),
+            FrameType::MaxStreams => write::$prop::<max_streams::MaxStreamsFrame>(),
+            FrameType::DataBlocked => write::$prop::<data_blocked::DataBlockedFrame>(),
+            FrameType::StreamDataBlocked => {
+                write::$prop::<stream_data_blocked::StreamDataBlockedFrame>()
+            }
+            FrameType::StreamsBlocked => write::$prop::<streams_blocked::StreamsBlockedFrame>(),
+            FrameType::NewConnectionId => write::$prop::<new_connection_id::NewConnectionIdFrame>(),
+            FrameType::RetireConnectionId => {
+                write::$prop::<retire_connection_id::RetireConnectionIdFrame>()
+            }
+            FrameType::PathChallenge => write::$prop::<path_challenge::PathChallengeFrame>(),
+            FrameType::PathResponse => write::$prop::<path_response::PathResponseFrame>(),
+            FrameType::ConnectionCloseTransport | FrameType::ConnectionCloseApplication => {
+                write::$prop::<connection_close::ConnectionCloseFrame<()>>()
+            }
+            FrameType::HandshakeDone => write::$prop::<handshake_done::HandshakeDoneFrame>(),
+        }
+    };
+}
+use derive_frame_type_property;
 
 /// The frames of version 1, `0x00` to `0x1e`, form a part of a frame set:
 /// [`FrameRun`], of the kinds [`FrameType`], claimed as [`FrameTypeValue`], read with the failures
@@ -522,133 +583,78 @@ impl FrameSetPart for super::Part {
     }
 }
 
-/// A frame of version 1, of any type: one frame as it is encoded.
-///
-/// `D` is the type of the payload fields: the type of the source a frame
-/// was read from, or any [`Buf`] for a frame to write.
-/// [`FrameRun`] holds the same frames, with PADDING as a run of them.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Frame<D> {
-    /// A PADDING frame.
-    Padding(PaddingFrame),
-    /// A PING frame.
-    Ping(ping::PingFrame),
-    /// An ACK frame.
-    Ack(ack::AckFrame),
-    /// A RESET_STREAM frame.
-    ResetStream(reset_stream::ResetStreamFrame),
-    /// A STOP_SENDING frame.
-    StopSending(stop_sending::StopSendingFrame),
-    /// A CRYPTO frame.
-    Crypto(crypto::CryptoFrame<D>),
-    /// A NEW_TOKEN frame.
-    NewToken(new_token::NewTokenFrame<D>),
-    /// A STREAM frame.
-    Stream(stream::StreamFrame<D>),
-    /// A MAX_DATA frame.
-    MaxData(max_data::MaxDataFrame),
-    /// A MAX_STREAM_DATA frame.
-    MaxStreamData(max_stream_data::MaxStreamDataFrame),
-    /// A MAX_STREAMS frame.
-    MaxStreams(max_streams::MaxStreamsFrame),
-    /// A DATA_BLOCKED frame.
-    DataBlocked(data_blocked::DataBlockedFrame),
-    /// A STREAM_DATA_BLOCKED frame.
-    StreamDataBlocked(stream_data_blocked::StreamDataBlockedFrame),
-    /// A STREAMS_BLOCKED frame.
-    StreamsBlocked(streams_blocked::StreamsBlockedFrame),
-    /// A NEW_CONNECTION_ID frame.
-    NewConnectionId(new_connection_id::NewConnectionIdFrame),
-    /// A RETIRE_CONNECTION_ID frame.
-    RetireConnectionId(retire_connection_id::RetireConnectionIdFrame),
-    /// A PATH_CHALLENGE frame.
-    PathChallenge(path_challenge::PathChallengeFrame),
-    /// A PATH_RESPONSE frame.
-    PathResponse(path_response::PathResponseFrame),
-    /// A CONNECTION_CLOSE frame.
-    ConnectionClose(connection_close::ConnectionCloseFrame<D>),
-    /// A HANDSHAKE_DONE frame.
-    HandshakeDone(handshake_done::HandshakeDoneFrame),
+/// Defines [`Frame`] or [`FrameRun`] from its PADDING variant and the shared
+/// list of non-PADDING variants.
+macro_rules! define_frame_enum {
+    (
+        $(#[$meta:meta])*
+        pub enum $name:ident<D> {
+            #[doc = $padding_doc:literal]
+            Padding($padding_ty:ty),
+        };
+        $(($variant:ident, $mod:ident, $write:ident, $ty:ty, $doc:literal),)*
+    ) => {
+        $(#[$meta])*
+        pub enum $name<D> {
+            #[doc = $padding_doc]
+            Padding($padding_ty),
+            $(
+                #[doc = $doc]
+                $variant($ty),
+            )*
+        }
+    };
 }
 
-/// A run of frames of version 1: consecutive PADDING frames, or one frame of
-/// any other type.
-///
-/// `D` is the type of the payload fields, as for [`Frame`]. The variants are
-/// those of [`Frame`], and hold the same frame structs, except that PADDING
-/// holds a [`PaddingRun`]. This is what [`Frames`](set::Frames) gives for a
-/// set of version 1, and what [`codec::write_frame_run`] writes. A [`Frame`]
-/// converts into a run of one frame with `From`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FrameRun<D> {
-    /// A run of PADDING frames.
-    Padding(PaddingRun),
-    /// A PING frame.
-    Ping(ping::PingFrame),
-    /// An ACK frame.
-    Ack(ack::AckFrame),
-    /// A RESET_STREAM frame.
-    ResetStream(reset_stream::ResetStreamFrame),
-    /// A STOP_SENDING frame.
-    StopSending(stop_sending::StopSendingFrame),
-    /// A CRYPTO frame.
-    Crypto(crypto::CryptoFrame<D>),
-    /// A NEW_TOKEN frame.
-    NewToken(new_token::NewTokenFrame<D>),
-    /// A STREAM frame.
-    Stream(stream::StreamFrame<D>),
-    /// A MAX_DATA frame.
-    MaxData(max_data::MaxDataFrame),
-    /// A MAX_STREAM_DATA frame.
-    MaxStreamData(max_stream_data::MaxStreamDataFrame),
-    /// A MAX_STREAMS frame.
-    MaxStreams(max_streams::MaxStreamsFrame),
-    /// A DATA_BLOCKED frame.
-    DataBlocked(data_blocked::DataBlockedFrame),
-    /// A STREAM_DATA_BLOCKED frame.
-    StreamDataBlocked(stream_data_blocked::StreamDataBlockedFrame),
-    /// A STREAMS_BLOCKED frame.
-    StreamsBlocked(streams_blocked::StreamsBlockedFrame),
-    /// A NEW_CONNECTION_ID frame.
-    NewConnectionId(new_connection_id::NewConnectionIdFrame),
-    /// A RETIRE_CONNECTION_ID frame.
-    RetireConnectionId(retire_connection_id::RetireConnectionIdFrame),
-    /// A PATH_CHALLENGE frame.
-    PathChallenge(path_challenge::PathChallengeFrame),
-    /// A PATH_RESPONSE frame.
-    PathResponse(path_response::PathResponseFrame),
-    /// A CONNECTION_CLOSE frame.
-    ConnectionClose(connection_close::ConnectionCloseFrame<D>),
-    /// A HANDSHAKE_DONE frame.
-    HandshakeDone(handshake_done::HandshakeDoneFrame),
+for_non_padding_frames!(
+    define_frame_enum,
+    /// A frame of version 1, of any type: one frame as it is encoded.
+    ///
+    /// `D` is the type of the payload fields: the type of the source a frame
+    /// was read from, or any [`Buf`] for a frame to write.
+    /// [`FrameRun`] holds the same frames, with PADDING as a run of them.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum Frame<D> {
+        #[doc = "A PADDING frame."]
+        Padding(PaddingFrame),
+    }
+);
+
+for_non_padding_frames!(
+    define_frame_enum,
+    /// A run of frames of version 1: consecutive PADDING frames, or one frame of
+    /// any other type.
+    ///
+    /// `D` is the type of the payload fields, as for [`Frame`]. The variants are
+    /// those of [`Frame`], and hold the same frame structs, except that PADDING
+    /// holds a [`PaddingRun`]. This is what [`Frames`](set::Frames) gives for a
+    /// set of version 1, and what [`codec::write_frame_run`] writes. A [`Frame`]
+    /// converts into a run of one frame with `From`.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub enum FrameRun<D> {
+        #[doc = "A run of PADDING frames."]
+        Padding(PaddingRun),
+    }
+);
+
+/// Expands a `match` over all variants of `$enum` ([`Frame`] or [`FrameRun`]).
+macro_rules! match_each_frame {
+    (
+        $enum:ident, $frame:expr, $inner:ident => $body:expr;
+        $(($variant:ident, $mod:ident, $write:ident, $ty:ty, $doc:literal),)*
+    ) => {
+        match $frame {
+            $enum::Padding($inner) => $body,
+            $($enum::$variant($inner) => $body,)*
+        }
+    };
 }
 
 /// Applies `$body` to the frame struct inside each variant of the enum
 /// `$enum`, [`Frame`] or [`FrameRun`], PADDING included.
 macro_rules! each_frame {
     ($enum:ident, $frame:expr, $inner:ident => $body:expr) => {
-        match $frame {
-            $enum::Padding($inner) => $body,
-            $enum::Ping($inner) => $body,
-            $enum::Ack($inner) => $body,
-            $enum::ResetStream($inner) => $body,
-            $enum::StopSending($inner) => $body,
-            $enum::Crypto($inner) => $body,
-            $enum::NewToken($inner) => $body,
-            $enum::Stream($inner) => $body,
-            $enum::MaxData($inner) => $body,
-            $enum::MaxStreamData($inner) => $body,
-            $enum::MaxStreams($inner) => $body,
-            $enum::DataBlocked($inner) => $body,
-            $enum::StreamDataBlocked($inner) => $body,
-            $enum::StreamsBlocked($inner) => $body,
-            $enum::NewConnectionId($inner) => $body,
-            $enum::RetireConnectionId($inner) => $body,
-            $enum::PathChallenge($inner) => $body,
-            $enum::PathResponse($inner) => $body,
-            $enum::ConnectionClose($inner) => $body,
-            $enum::HandshakeDone($inner) => $body,
-        }
+        for_non_padding_frames!(match_each_frame, $enum, $frame, $inner => $body)
     };
 }
 
@@ -692,33 +698,23 @@ macro_rules! frame_methods {
 frame_methods!(Frame);
 frame_methods!(FrameRun);
 
-/// A frame is a run of one frame.
-impl<D> From<Frame<D>> for FrameRun<D> {
-    fn from(frame: Frame<D>) -> Self {
-        match frame {
-            Frame::Padding(frame) => Self::Padding(frame.into()),
-            Frame::Ping(frame) => Self::Ping(frame),
-            Frame::Ack(frame) => Self::Ack(frame),
-            Frame::ResetStream(frame) => Self::ResetStream(frame),
-            Frame::StopSending(frame) => Self::StopSending(frame),
-            Frame::Crypto(frame) => Self::Crypto(frame),
-            Frame::NewToken(frame) => Self::NewToken(frame),
-            Frame::Stream(frame) => Self::Stream(frame),
-            Frame::MaxData(frame) => Self::MaxData(frame),
-            Frame::MaxStreamData(frame) => Self::MaxStreamData(frame),
-            Frame::MaxStreams(frame) => Self::MaxStreams(frame),
-            Frame::DataBlocked(frame) => Self::DataBlocked(frame),
-            Frame::StreamDataBlocked(frame) => Self::StreamDataBlocked(frame),
-            Frame::StreamsBlocked(frame) => Self::StreamsBlocked(frame),
-            Frame::NewConnectionId(frame) => Self::NewConnectionId(frame),
-            Frame::RetireConnectionId(frame) => Self::RetireConnectionId(frame),
-            Frame::PathChallenge(frame) => Self::PathChallenge(frame),
-            Frame::PathResponse(frame) => Self::PathResponse(frame),
-            Frame::ConnectionClose(frame) => Self::ConnectionClose(frame),
-            Frame::HandshakeDone(frame) => Self::HandshakeDone(frame),
+/// Implements `From<Frame<D>> for FrameRun<D>` from the shared list of
+/// non-PADDING variants.
+macro_rules! impl_from_frame {
+    ($(($variant:ident, $mod:ident, $write:ident, $ty:ty, $doc:literal),)*) => {
+        /// A frame is a run of one frame.
+        impl<D> From<Frame<D>> for FrameRun<D> {
+            fn from(frame: Frame<D>) -> Self {
+                match frame {
+                    Frame::Padding(frame) => Self::Padding(frame.into()),
+                    $(Frame::$variant(frame) => Self::$variant(frame),)*
+                }
+            }
         }
-    }
+    };
 }
+
+for_non_padding_frames!(impl_from_frame);
 
 /// Consumes the zero bytes at the start of `source`, each a PADDING frame,
 /// and returns how many there were.
@@ -932,8 +928,9 @@ pub enum InvalidDataError {
 }
 
 /// The encoded length of the shortest Length field for `length` bytes; a
-/// length above 2<sup>62</sup> − 1 counts as the longest encoding.
-pub(crate) fn length_field_len(length: usize) -> usize {
+/// length above 2<sup>62</sup> − 1 counts as the longest encoding
+/// ([`VarInt::MAX_ENCODED_LEN`]).
+pub fn length_field_len(length: usize) -> usize {
     VarInt::try_from(length).map_or(VarInt::MAX_ENCODED_LEN, VarInt::encoded_len)
 }
 
@@ -946,9 +943,11 @@ where
     read_var_int_field(src).map_err(IncompleteError::from)
 }
 
-/// The largest `n` with `fixed + len(n) + n <= room` and `n <= limit`, where
-/// `len(n)` is the length of the Length field.
-pub(crate) fn max_len_with_length_field(fixed: usize, limit: usize, room: usize) -> Option<usize> {
+/// The largest payload length `n` up to `limit` for which a frame with
+/// `fixed` header bytes before its shortest Length field takes at most
+/// `room` bytes (`fixed + length_field_len(n) + n <= room`), or `None` if
+/// not even an empty payload fits.
+pub fn max_len_with_length_field(fixed: usize, limit: usize, room: usize) -> Option<usize> {
     const CLASSES: [(usize, u64); 4] = [
         (1, (1 << 6) - 1),
         (2, (1 << 14) - 1),
@@ -958,7 +957,7 @@ pub(crate) fn max_len_with_length_field(fixed: usize, limit: usize, room: usize)
     CLASSES
         .iter()
         .filter_map(|&(field_len, class_max)| {
-            let left = room.checked_sub(fixed + field_len)?;
+            let left = room.checked_sub(fixed.checked_add(field_len)?)?;
             let class_max = usize::try_from(class_max).unwrap_or(usize::MAX);
             Some(left.min(class_max).min(limit))
         })
@@ -995,21 +994,6 @@ impl<const N: usize> Head<N> {
     /// [`HeadCapacityError`] if the bytes left do not hold the encoding.
     pub fn var_int(self, value: VarInt) -> Result<Self, HeadCapacityError> {
         self.field(VarIntField::shortest(value))
-    }
-
-    /// Appends the encoding of `value` of `width`, which holds the value.
-    ///
-    /// # Errors
-    ///
-    /// [`HeadCapacityError`] if the bytes left do not hold the encoding.
-    ///
-    /// # Panics
-    ///
-    /// If `width` does not hold `value`. The frames that call it checked the
-    /// width when they were constructed.
-    pub fn var_int_of(self, value: VarInt, width: VarIntWidth) -> Result<Self, HeadCapacityError> {
-        let field = VarIntField::new(value, width).expect("the width holds the value");
-        self.field(field)
     }
 
     /// Appends the encoding of `field` at its width.

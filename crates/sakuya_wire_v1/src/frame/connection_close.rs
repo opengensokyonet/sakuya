@@ -126,12 +126,17 @@ impl<D: Buf> ConnectionCloseFrame<D> {
 
     /// The fields before the reason phrase.
     pub(crate) fn head(&self) -> Head<25> {
-        // Construction checked that the width holds the reason phrase length.
-        let length = VarInt::try_from(self.reason_phrase.remaining()).unwrap_or(VarInt::ZERO);
+        // invariant: `ConnectionCloseFrame::new` checked that
+        // `self.reason_phrase.remaining()` fits `VarInt` and
+        // `self.reason_phrase_length_width`.
+        let length = VarInt::try_from(self.reason_phrase.remaining())
+            .ok()
+            .and_then(|value| VarIntField::new(value, self.reason_phrase_length_width).ok())
+            .expect("the frame holds a valid length field");
         // invariant: `25` is the longest encoding of the frame's fields
         // here, so they fit.
         self.fields()
-            .and_then(|head| head.var_int_of(length, self.reason_phrase_length_width))
+            .and_then(|head| head.field(length))
             .expect("the head holds the fields")
     }
 }

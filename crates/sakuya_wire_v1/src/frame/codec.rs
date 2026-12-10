@@ -441,57 +441,27 @@ impl FrameFieldsError for ReadFieldsError {
     }
 }
 
+/// Expands a `match` writing `$frame` of `$enum` ([`Frame`] or [`FrameRun`]),
+/// with `$write_padding` for PADDING and each module's codec write function for
+/// the non-PADDING variants.
+macro_rules! match_write_variants {
+    (
+        $enum:ident, $dst:ident, $frame:ident, $write_padding:path;
+        $(($variant:ident, $mod:ident, $write:ident, $ty:ty, $doc:literal),)*
+    ) => {
+        match $frame {
+            $enum::Padding(frame) => $write_padding($dst, frame),
+            $($enum::$variant(frame) => $crate::frame::$mod::codec::$write($dst, frame),)*
+        }
+    };
+}
+
 /// Writes the variants of `$frame`, a `$enum` (`Frame` or `FrameRun`), with
 /// `$write_padding` for PADDING.
 macro_rules! write_variants {
-    ($enum:ident, $dst:ident, $frame:ident, $write_padding:path) => {{
-        use $crate::frame::{
-            ack, connection_close, crypto, data_blocked, handshake_done, max_data, max_stream_data,
-            max_streams, new_connection_id, new_token, path_challenge, path_response, ping,
-            reset_stream, retire_connection_id, stop_sending, stream, stream_data_blocked,
-            streams_blocked,
-        };
-        match $frame {
-            $enum::Padding(frame) => $write_padding($dst, frame),
-            $enum::Ping(frame) => ping::codec::write_ping_frame($dst, frame),
-            $enum::Ack(frame) => ack::codec::write_ack_frame($dst, frame),
-            $enum::ResetStream(frame) => reset_stream::codec::write_reset_stream_frame($dst, frame),
-            $enum::StopSending(frame) => stop_sending::codec::write_stop_sending_frame($dst, frame),
-            $enum::Crypto(frame) => crypto::codec::write_crypto_frame($dst, frame),
-            $enum::NewToken(frame) => new_token::codec::write_new_token_frame($dst, frame),
-            $enum::Stream(frame) => stream::codec::write_stream_frame($dst, frame),
-            $enum::MaxData(frame) => max_data::codec::write_max_data_frame($dst, frame),
-            $enum::MaxStreamData(frame) => {
-                max_stream_data::codec::write_max_stream_data_frame($dst, frame)
-            }
-            $enum::MaxStreams(frame) => max_streams::codec::write_max_streams_frame($dst, frame),
-            $enum::DataBlocked(frame) => data_blocked::codec::write_data_blocked_frame($dst, frame),
-            $enum::StreamDataBlocked(frame) => {
-                stream_data_blocked::codec::write_stream_data_blocked_frame($dst, frame)
-            }
-            $enum::StreamsBlocked(frame) => {
-                streams_blocked::codec::write_streams_blocked_frame($dst, frame)
-            }
-            $enum::NewConnectionId(frame) => {
-                new_connection_id::codec::write_new_connection_id_frame($dst, frame)
-            }
-            $enum::RetireConnectionId(frame) => {
-                retire_connection_id::codec::write_retire_connection_id_frame($dst, frame)
-            }
-            $enum::PathChallenge(frame) => {
-                path_challenge::codec::write_path_challenge_frame($dst, frame)
-            }
-            $enum::PathResponse(frame) => {
-                path_response::codec::write_path_response_frame($dst, frame)
-            }
-            $enum::ConnectionClose(frame) => {
-                connection_close::codec::write_connection_close_frame($dst, frame)
-            }
-            $enum::HandshakeDone(frame) => {
-                handshake_done::codec::write_handshake_done_frame($dst, frame)
-            }
-        }
-    }};
+    ($enum:ident, $dst:ident, $frame:ident, $write_padding:path) => {
+        for_non_padding_frames!(match_write_variants, $enum, $dst, $frame, $write_padding)
+    };
 }
 
 /// Writes `frame`.

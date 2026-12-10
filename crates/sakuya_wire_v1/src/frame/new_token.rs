@@ -4,7 +4,7 @@
 use super::{FrameType, type_value};
 use crate::frame::{Head, LengthError, type_var_int};
 use bytes::Buf;
-use sakuya_var_int::{VarInt, VarIntWidth};
+use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use snafu::Snafu;
 
 /// A NEW_TOKEN frame ([RFC 9000 §19.7]).
@@ -77,12 +77,16 @@ impl<D: Buf> NewTokenFrame<D> {
 
     /// The fields before the token.
     pub(crate) fn head(&self) -> Head<9> {
-        // Construction checked that the width holds the token length.
-        let length = VarInt::try_from(self.token.remaining()).unwrap_or(VarInt::ZERO);
+        // invariant: `NewTokenFrame::new` checked that `self.token.remaining()`
+        // fits `VarInt` and `self.token_length_width`.
+        let length = VarInt::try_from(self.token.remaining())
+            .ok()
+            .and_then(|value| VarIntField::new(value, self.token_length_width).ok())
+            .expect("the frame holds a valid length field");
         // invariant: `9` is the longest encoding of the frame's fields
         // here, so they fit.
         Head::new(self.type_value())
-            .and_then(|head| head.var_int_of(length, self.token_length_width))
+            .and_then(|head| head.field(length))
             .expect("the head holds the fields")
     }
 }

@@ -79,9 +79,12 @@ use bytes::{Buf, BytesMut};
 use core::ops::RangeInclusive;
 use either::Either;
 use nitori_io::SplitTo;
-use sakuya_var_int::{VarInt, VarIntWidth};
+use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 use sakuya_wire::parts::List;
-use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass, ToPacketEndFrame};
+use sakuya_wire_v1::frame::write::{
+    DelimitedFrame, FrameProperties, InFlightClass, ToPacketEndFrame, ack_eliciting,
+    counts_in_flight,
+};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     frame::set::{FrameKind, FrameSetPart, FrameTypeValues},
@@ -91,7 +94,10 @@ use sakuya_wire_v1::{
     },
 };
 use sakuya_wire_v1::{
-    frame::{Head, LengthError, LengthKind, NoLength, length_width, type_var_int},
+    frame::{
+        Head, LengthError, LengthKind, NoLength, length_field_len, length_width,
+        max_len_with_length_field, type_var_int,
+    },
     parameters::ParametersPart,
 };
 
@@ -214,14 +220,18 @@ impl FrameKind for FrameType {
     ///
     /// [RFC 9221 §5.2]: https://www.rfc-editor.org/rfc/rfc9221.html#section-5.2
     fn is_ack_eliciting(self) -> bool {
-        true
+        match self {
+            Self::Datagram => ack_eliciting::<DatagramFrame<()>>(),
+        }
     }
 
     /// As every ack-eliciting frame ([RFC 9002 §2]).
     ///
     /// [RFC 9002 §2]: https://www.rfc-editor.org/rfc/rfc9002.html#section-2
     fn counts_in_flight(self) -> bool {
-        true
+        match self {
+            Self::Datagram => counts_in_flight::<DatagramFrame<()>>(),
+        }
     }
 
     fn is_probing(self) -> bool {
@@ -318,15 +328,40 @@ impl<D: Buf, L: LengthKind> DatagramFrame<D, L> {
         let head = Head::new(self.type_value());
         let head = match length_width(self.length) {
             Some(width) => {
-                // Construction checked that the width holds the data length.
-                let length = VarInt::try_from(self.data.remaining()).unwrap_or(VarInt::ZERO);
-                head.and_then(|head| head.var_int_of(length, width))
+                // invariant: `DatagramFrame::with_length` / `new` checked that
+                // `self.data.remaining()` fits `VarInt` and `width`.
+                let length = VarInt::try_from(self.data.remaining())
+                    .ok()
+                    .and_then(|value| VarIntField::new(value, width).ok())
+                    .expect("the frame holds a valid length field");
+                head.and_then(|head| head.field(length))
             }
             None => head,
         };
         // invariant: `9` is the longest encoding of the frame's fields here,
         // so they fit.
         head.expect("the head holds the fields")
+    }
+}
+
+impl<D> DatagramFrame<D, VarIntWidth> {
+    /// The largest data length for which a DATAGRAM frame with a Length field
+    /// takes at most `room` bytes, or `None` if not even an empty frame fits.
+    ///
+    /// The length accounts for the Length field growing with the data: a frame
+    /// with that much data and the shortest Length field,
+    /// [`VarIntWidth::shortest`] of the length, fits `room`.
+    pub fn max_data_len(room: usize) -> Option<usize> {
+        max_len_with_length_field(1, usize::MAX, room)
+    }
+
+    /// The encoded length of a DATAGRAM frame with `data_len` bytes of data
+    /// and the shortest Length field for that length.
+    ///
+    /// A length above 2<sup>62</sup> − 1 counts as the longest Length field
+    /// encoding ([`VarInt::MAX_ENCODED_LEN`]).
+    pub fn encoded_len_for(data_len: usize) -> usize {
+        (1 + length_field_len(data_len)).saturating_add(data_len)
     }
 }
 
@@ -506,11 +541,18 @@ impl From<DatagramTypeValue> for VarInt {
 
 // ---- writing into a packet ----
 
-/// A DATAGRAM frame with a Length field may be followed by more frames.
-impl<D: Buf> DelimitedFrame for DatagramFrame<D, VarIntWidth> {
+/// DATAGRAM frames count in flight and elicit an acknowledgment
+/// ([RFC 9221 §5.2], [RFC 9002 §2]).
+///
+/// [RFC 9221 §5.2]: https://www.rfc-editor.org/rfc/rfc9221.html#section-5.2
+/// [RFC 9002 §2]: https://www.rfc-editor.org/rfc/rfc9002.html#section-2
+impl<D, L> FrameProperties for DatagramFrame<D, L> {
     type Class = InFlightClass;
     const ACK_ELICITING: bool = true;
+}
 
+/// A DATAGRAM frame with a Length field may be followed by more frames.
+impl<D: Buf> DelimitedFrame for DatagramFrame<D, VarIntWidth> {
     fn encoded_len(&self) -> usize {
         DatagramFrame::encoded_len(self)
     }
@@ -523,9 +565,6 @@ impl<D: Buf> DelimitedFrame for DatagramFrame<D, VarIntWidth> {
 /// A DATAGRAM frame without a Length field extends to the end of the
 /// packet.
 impl<D: Buf> ToPacketEndFrame for DatagramFrame<D, NoLength> {
-    type Class = InFlightClass;
-    const ACK_ELICITING: bool = true;
-
     fn encoded_len(&self) -> usize {
         DatagramFrame::encoded_len(self)
     }
@@ -898,6 +937,10 @@ mod tests {
 
     #[test]
     fn the_kind_is_that_of_rfc_9221() {
+        use sakuya_wire_v1::frame::write::{
+            DelimitedFrame, FlightClass, FlightClassType, FrameProperties,
+        };
+
         let kind = DatagramFrame::without_length(&b""[..]).frame_type();
         assert!(kind.is_ack_eliciting());
         assert!(kind.counts_in_flight());
@@ -911,6 +954,75 @@ mod tests {
         ] {
             assert_eq!(kind.can_appear_in(level), allowed, "{level:?}");
         }
+
+        fn check_props<F: FrameProperties>(kind: super::FrameType) {
+            assert_eq!(F::ACK_ELICITING, kind.is_ack_eliciting());
+            assert_eq!(
+                F::Class::FLIGHT_CLASS == FlightClass::InFlight,
+                kind.counts_in_flight()
+            );
+        }
+        check_props::<DatagramFrame<&[u8], VarIntWidth>>(kind);
+        check_props::<DatagramFrame<&[u8], NoLength>>(kind);
+        const {
+            assert!(!DatagramFrame::<&[u8], VarIntWidth>::EXPANDS_DATAGRAM);
+        }
+    }
+
+    #[test]
+    fn max_data_len_and_encoded_len_for_respect_width_boundaries() {
+        assert_eq!(DatagramFrame::<&[u8], VarIntWidth>::max_data_len(0), None);
+        assert_eq!(DatagramFrame::<&[u8], VarIntWidth>::max_data_len(1), None);
+        assert_eq!(
+            DatagramFrame::<&[u8], VarIntWidth>::max_data_len(2),
+            Some(0)
+        );
+        assert_eq!(
+            DatagramFrame::<&[u8], VarIntWidth>::max_data_len(65),
+            Some(63)
+        );
+        assert_eq!(
+            DatagramFrame::<&[u8], VarIntWidth>::max_data_len(66),
+            Some(63)
+        );
+        assert_eq!(
+            DatagramFrame::<&[u8], VarIntWidth>::max_data_len(67),
+            Some(64)
+        );
+        for (room, expected) in [
+            (16_386usize, 16_383usize),
+            (16_387, 16_383),
+            (16_388, 16_383),
+            (16_389, 16_384),
+            (1_073_741_828, 1_073_741_823),
+            (1_073_741_829, 1_073_741_823),
+            (1_073_741_830, 1_073_741_823),
+            (1_073_741_831, 1_073_741_823),
+            (1_073_741_832, 1_073_741_823),
+            (1_073_741_833, 1_073_741_824),
+        ] {
+            let max = DatagramFrame::<&[u8], VarIntWidth>::max_data_len(room);
+            assert_eq!(max, Some(expected), "room={room}");
+            assert!(
+                DatagramFrame::<&[u8], VarIntWidth>::encoded_len_for(expected) <= room,
+                "room={room}"
+            );
+            assert!(
+                DatagramFrame::<&[u8], VarIntWidth>::encoded_len_for(expected + 1) > room,
+                "room={room}"
+            );
+        }
+        assert_eq!(DatagramFrame::<&[u8], VarIntWidth>::encoded_len_for(0), 2);
+        assert_eq!(DatagramFrame::<&[u8], VarIntWidth>::encoded_len_for(63), 65);
+        assert_eq!(DatagramFrame::<&[u8], VarIntWidth>::encoded_len_for(64), 67);
+        assert_eq!(
+            DatagramFrame::<&[u8], VarIntWidth>::encoded_len_for(16_383),
+            16_386
+        );
+        assert_eq!(
+            DatagramFrame::<&[u8], VarIntWidth>::encoded_len_for(16_384),
+            16_389
+        );
     }
 
     #[test]

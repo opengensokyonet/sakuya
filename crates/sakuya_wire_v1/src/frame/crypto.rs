@@ -110,13 +110,17 @@ impl<D: Buf> CryptoFrame<D> {
 
     /// The fields before the data.
     pub(crate) fn head(&self) -> Head<HEAD_MAX> {
-        // Construction checked that the width holds the data length.
-        let length = VarInt::try_from(self.data.remaining()).unwrap_or(VarInt::ZERO);
+        // invariant: `CryptoFrame::new` checked that `self.data.remaining()`
+        // fits `VarInt` and `self.length_width`.
+        let length = VarInt::try_from(self.data.remaining())
+            .ok()
+            .and_then(|value| VarIntField::new(value, self.length_width).ok())
+            .expect("the frame holds a valid length field");
         // invariant: `HEAD_MAX` is the longest encoding of the frame's fields
         // here, so they fit.
         Head::new(self.type_value())
             .and_then(|head| head.field(self.offset))
-            .and_then(|head| head.var_int_of(length, self.length_width))
+            .and_then(|head| head.field(length))
             .expect("the head holds the fields")
     }
 }

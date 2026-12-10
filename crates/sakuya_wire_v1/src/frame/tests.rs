@@ -1705,7 +1705,7 @@ fn stream_offset_fields_may_hold_zero() {
 
 mod head {
     use crate::frame::{Head, HeadCapacityError};
-    use sakuya_var_int::{VarInt, VarIntWidth};
+    use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
 
     /// A head takes what fits in its bytes and refuses the rest: the error
     /// tells how many bytes it held and how many were to be added, and the
@@ -1716,7 +1716,7 @@ mod head {
         let head = head.var_int(VarInt::from_u32(0x3f)).unwrap();
         assert_eq!(head.as_slice(), [0x10, 0x3f]);
         let error = head
-            .var_int_of(VarInt::from_u32(1), VarIntWidth::Two)
+            .field(VarIntField::new(VarInt::from_u32(1), VarIntWidth::Two).unwrap())
             .err()
             .unwrap();
         assert_eq!((error.capacity(), error.held(), error.added()), (3, 2, 2));

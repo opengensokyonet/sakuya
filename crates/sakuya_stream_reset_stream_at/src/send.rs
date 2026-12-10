@@ -38,7 +38,7 @@ use sakuya_wire_reset_stream_at::{ReliableSizeError, ResetStreamAt, ResetStreamA
 use sakuya_wire_v1::application_error::ApplicationErrorCode;
 use sakuya_wire_v1::frame::reset_stream::ResetStreamFrame;
 use sakuya_wire_v1::frame::reset_stream::codec::write_reset_stream_frame;
-use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass};
+use sakuya_wire_v1::frame::write::{DelimitedFrame, FrameProperties, InFlightClass};
 use sakuya_wire_v1::stream_id::StreamId;
 use snafu::{ResultExt, Snafu, ensure};
 
@@ -216,10 +216,12 @@ pub enum LocalResetAtFrame {
 }
 
 /// The reset frame of a [`LocalResetAt`] is written as the frame it is.
-impl DelimitedFrame for LocalResetAtFrame {
+impl FrameProperties for LocalResetAtFrame {
     type Class = InFlightClass;
     const ACK_ELICITING: bool = true;
+}
 
+impl DelimitedFrame for LocalResetAtFrame {
     fn encoded_len(&self) -> usize {
         match self {
             Self::ResetStream(frame) => DelimitedFrame::encoded_len(frame),

@@ -734,20 +734,7 @@ pub(crate) const GUARANTEED_PAYLOAD: usize = 1200 - 69 - 3;
 /// either way.
 pub(crate) fn payload_limit(limit: MaxDatagramFrameSize) -> Option<usize> {
     let limit = usize::try_from(limit.get().get()).unwrap_or(usize::MAX);
-    [
-        VarIntWidth::One,
-        VarIntWidth::Two,
-        VarIntWidth::Four,
-        VarIntWidth::Eight,
-    ]
-    .into_iter()
-    .filter_map(|width| {
-        // what is left beside the Length field, up to what it can hold
-        let left = limit.checked_sub(1 + width.encoded_len())?;
-        let largest = usize::try_from(width.max_value().get()).unwrap_or(usize::MAX);
-        Some(left.min(largest))
-    })
-    .max()
+    DatagramFrame::<Bytes, VarIntWidth>::max_data_len(limit)
 }
 
 /// What the peer's `max_datagram_frame_size`, `peer`, lets the queues
@@ -761,8 +748,7 @@ pub(crate) fn peer_limits(peer: MaxDatagramFrameSize) -> (Option<usize>, usize) 
 /// The length of a DATAGRAM frame with a Length field of the shortest
 /// width and `len` bytes of data.
 pub(crate) fn frame_len_with_length(len: usize) -> usize {
-    let width = VarIntWidth::shortest(VarInt::try_from(len).unwrap_or(VarInt::MAX));
-    1 + width.encoded_len() + len
+    DatagramFrame::<Bytes, VarIntWidth>::encoded_len_for(len)
 }
 
 // ---- the error ----

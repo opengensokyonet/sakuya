@@ -76,7 +76,9 @@ use core::ops::RangeInclusive;
 use nitori_io::SplitTo;
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire::parts::List;
-use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass};
+use sakuya_wire_v1::frame::write::{
+    DelimitedFrame, FrameProperties, InFlightClass, ack_eliciting, counts_in_flight,
+};
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
     encryption_level::EncryptionLevel,
@@ -197,11 +199,15 @@ impl FrameKind for FrameType {
     }
 
     fn is_ack_eliciting(self) -> bool {
-        true
+        match self {
+            Self::ResetStreamAt => ack_eliciting::<ResetStreamAtFrame>(),
+        }
     }
 
     fn counts_in_flight(self) -> bool {
-        true
+        match self {
+            Self::ResetStreamAt => counts_in_flight::<ResetStreamAtFrame>(),
+        }
     }
 
     fn is_probing(self) -> bool {
@@ -349,10 +355,12 @@ impl ReliableSizeError {
 
 /// RESET_STREAM_AT counts in flight and elicits an acknowledgment, as
 /// RESET_STREAM does.
-impl DelimitedFrame for ResetStreamAtFrame {
+impl FrameProperties for ResetStreamAtFrame {
     type Class = InFlightClass;
     const ACK_ELICITING: bool = true;
+}
 
+impl DelimitedFrame for ResetStreamAtFrame {
     fn encoded_len(&self) -> usize {
         ResetStreamAtFrame::encoded_len(self)
     }
@@ -605,6 +613,10 @@ mod tests {
 
     #[test]
     fn the_kind_follows_reset_stream() {
+        use sakuya_wire_v1::frame::write::{
+            DelimitedFrame, FlightClass, FlightClassType, FrameProperties,
+        };
+
         let kind = FrameType::ResetStreamAt;
         assert!(kind.is_ack_eliciting());
         assert!(kind.counts_in_flight());
@@ -617,6 +629,18 @@ mod tests {
             (EncryptionLevel::OneRtt, true),
         ] {
             assert_eq!(kind.can_appear_in(level), allowed, "{level:?}");
+        }
+
+        assert_eq!(
+            <ResetStreamAtFrame as FrameProperties>::ACK_ELICITING,
+            kind.is_ack_eliciting()
+        );
+        assert_eq!(
+            <ResetStreamAtFrame as FrameProperties>::Class::FLIGHT_CLASS == FlightClass::InFlight,
+            kind.counts_in_flight()
+        );
+        const {
+            assert!(!ResetStreamAtFrame::EXPANDS_DATAGRAM);
         }
     }
 }

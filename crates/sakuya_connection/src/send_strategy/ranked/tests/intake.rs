@@ -4,7 +4,7 @@ use core::{
     cell::RefCell,
     task::{Context, Poll, Waker},
 };
-use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass};
+use sakuya_wire_v1::frame::write::{DelimitedFrame, FrameProperties, InFlightClass};
 use std::{rc::Rc, sync::atomic::Ordering};
 
 use bytes::BytesMut;
@@ -545,10 +545,12 @@ impl PacketSendAttempt for NoAttempt {
 #[derive(Debug)]
 struct IdFrame(u8);
 
-impl DelimitedFrame for IdFrame {
+impl FrameProperties for IdFrame {
     type Class = InFlightClass;
     const ACK_ELICITING: bool = true;
+}
 
+impl DelimitedFrame for IdFrame {
     fn encoded_len(&self) -> usize {
         1
     }

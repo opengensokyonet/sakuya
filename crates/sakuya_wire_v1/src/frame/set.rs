@@ -429,6 +429,12 @@ pub trait FrameFieldsError {
     fn frame_type(&self) -> VarInt;
 
     /// Whether the source ended within the frame.
+    ///
+    /// Intended for diagnostics and differential testing (distinguishing
+    /// truncated input from encoding-rule failures); it does not affect
+    /// connection-level error handling, because QUIC frames are read from a
+    /// complete decrypted packet payload where all field errors map to
+    /// [`TransportErrorCode::FRAME_ENCODING_ERROR`].
     fn is_incomplete(&self) -> bool;
 
     /// The transport error the failure corresponds to.

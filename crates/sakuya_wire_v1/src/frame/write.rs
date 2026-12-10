@@ -80,17 +80,32 @@ impl FlightClassType for InFlightClass {
 
 // ---- the two kinds of frames ----
 
+/// Properties fixed by a frame's type: whether it counts in the bytes in
+/// flight and whether it elicits an acknowledgment (RFC 9002 §2).
+pub trait FrameProperties {
+    /// Whether the frame counts in the bytes in flight.
+    type Class: FlightClassType;
+    /// Whether the frame elicits an acknowledgment (RFC 9002 §2).
+    const ACK_ELICITING: bool;
+}
+
+/// Whether frames of type `F` elicit an acknowledgment (RFC 9002 §2).
+pub const fn ack_eliciting<F: FrameProperties>() -> bool {
+    F::ACK_ELICITING
+}
+
+/// Whether frames of type `F` count in the bytes in flight (RFC 9002 §2).
+pub const fn counts_in_flight<F: FrameProperties>() -> bool {
+    matches!(F::Class::FLIGHT_CLASS, FlightClass::InFlight)
+}
+
 /// A frame with its own boundary: it may be followed by more frames in the
 /// same packet.
 ///
 /// Its properties are those of its type. Writing it calls the frame's
 /// synchronous write operation; the frame's value fixes every detail of its
 /// encoding.
-pub trait DelimitedFrame {
-    /// Whether the frame counts in the bytes in flight.
-    type Class: FlightClassType;
-    /// Whether the frame elicits an acknowledgment (RFC 9002 §2).
-    const ACK_ELICITING: bool;
+pub trait DelimitedFrame: FrameProperties {
     /// Whether a datagram carrying the frame is expanded to 1200 bytes, as
     /// far as the anti-amplification limit allows (RFC 9000 §8.2.1,
     /// §8.2.2).
@@ -104,12 +119,7 @@ pub trait DelimitedFrame {
 }
 
 /// A frame that extends to the end of the packet: nothing can follow it.
-pub trait ToPacketEndFrame {
-    /// Whether the frame counts in the bytes in flight.
-    type Class: FlightClassType;
-    /// Whether the frame elicits an acknowledgment (RFC 9002 §2).
-    const ACK_ELICITING: bool;
-
+pub trait ToPacketEndFrame: FrameProperties {
     /// The bytes [`write_to`](Self::write_to) writes.
     fn encoded_len(&self) -> usize;
 
@@ -119,12 +129,16 @@ pub trait ToPacketEndFrame {
 
 // ---- the frames of version 1 ----
 
-/// Implement [`DelimitedFrame`] for frames without a payload type.
+/// Implement [`FrameProperties`] and [`DelimitedFrame`] for frames without a
+/// payload type.
 macro_rules! delimited {
     ($($frame:ty => $write:ident, $class:ty, ack_eliciting = $ack:expr $(, expands = $expands:expr)?;)*) => {$(
-        impl DelimitedFrame for $frame {
+        impl FrameProperties for $frame {
             type Class = $class;
             const ACK_ELICITING: bool = $ack;
+        }
+
+        impl DelimitedFrame for $frame {
             $(const EXPANDS_DATAGRAM: bool = $expands;)?
 
             fn encoded_len(&self) -> usize {
@@ -156,10 +170,12 @@ delimited! {
     PathResponseFrame => write_path_response_frame, InFlightClass, ack_eliciting = true, expands = true;
 }
 
-impl<D: Buf> DelimitedFrame for CryptoFrame<D> {
+impl<D> FrameProperties for CryptoFrame<D> {
     type Class = InFlightClass;
     const ACK_ELICITING: bool = true;
+}
 
+impl<D: Buf> DelimitedFrame for CryptoFrame<D> {
     fn encoded_len(&self) -> usize {
         CryptoFrame::encoded_len(self)
     }
@@ -169,10 +185,12 @@ impl<D: Buf> DelimitedFrame for CryptoFrame<D> {
     }
 }
 
-impl<D: Buf> DelimitedFrame for ConnectionCloseFrame<D> {
+impl<D> FrameProperties for ConnectionCloseFrame<D> {
     type Class = AckOnlyClass;
     const ACK_ELICITING: bool = false;
+}
 
+impl<D: Buf> DelimitedFrame for ConnectionCloseFrame<D> {
     fn encoded_len(&self) -> usize {
         ConnectionCloseFrame::encoded_len(self)
     }
@@ -182,10 +200,12 @@ impl<D: Buf> DelimitedFrame for ConnectionCloseFrame<D> {
     }
 }
 
-impl<D: Buf> DelimitedFrame for NewTokenFrame<D> {
+impl<D> FrameProperties for NewTokenFrame<D> {
     type Class = InFlightClass;
     const ACK_ELICITING: bool = true;
+}
 
+impl<D: Buf> DelimitedFrame for NewTokenFrame<D> {
     fn encoded_len(&self) -> usize {
         NewTokenFrame::encoded_len(self)
     }
@@ -195,10 +215,12 @@ impl<D: Buf> DelimitedFrame for NewTokenFrame<D> {
     }
 }
 
-impl<D: Buf> DelimitedFrame for StreamFrame<D, VarIntWidth> {
+impl<D, L> FrameProperties for StreamFrame<D, L> {
     type Class = InFlightClass;
     const ACK_ELICITING: bool = true;
+}
 
+impl<D: Buf> DelimitedFrame for StreamFrame<D, VarIntWidth> {
     fn encoded_len(&self) -> usize {
         StreamFrame::encoded_len(self)
     }
@@ -209,9 +231,6 @@ impl<D: Buf> DelimitedFrame for StreamFrame<D, VarIntWidth> {
 }
 
 impl<D: Buf> ToPacketEndFrame for StreamFrame<D, NoLength> {
-    type Class = InFlightClass;
-    const ACK_ELICITING: bool = true;
-
     fn encoded_len(&self) -> usize {
         StreamFrame::encoded_len(self)
     }
@@ -229,15 +248,15 @@ mod tests {
 
     use super::*;
 
-    fn class<F: DelimitedFrame>() -> FlightClass {
+    fn class<F: FrameProperties>() -> FlightClass {
         F::Class::FLIGHT_CLASS
     }
 
-    /// The static properties agree with the ones `sakuya_wire` gives each
+    /// The static properties agree with the ones `FrameKind` gives each
     /// kind of frame.
     #[test]
     fn the_properties_agree_with_the_frame_kinds() {
-        fn agree<F: DelimitedFrame>(kind: FrameType) {
+        fn agree<F: FrameProperties>(kind: FrameType) {
             assert_eq!(F::ACK_ELICITING, kind.is_ack_eliciting(), "{kind:?}");
             assert_eq!(
                 class::<F>() == FlightClass::InFlight,
@@ -247,15 +266,27 @@ mod tests {
         }
         agree::<AckFrame>(FrameType::Ack);
         agree::<PingFrame>(FrameType::Ping);
+        agree::<ResetStreamFrame>(FrameType::ResetStream);
+        agree::<StopSendingFrame>(FrameType::StopSending);
         agree::<CryptoFrame<Bytes>>(FrameType::Crypto);
-        agree::<HandshakeDoneFrame>(FrameType::HandshakeDone);
         agree::<NewTokenFrame<Bytes>>(FrameType::NewToken);
+        agree::<StreamFrame<Bytes, VarIntWidth>>(FrameType::Stream);
+        agree::<StreamFrame<Bytes, NoLength>>(FrameType::Stream);
         agree::<MaxDataFrame>(FrameType::MaxData);
+        agree::<MaxStreamDataFrame>(FrameType::MaxStreamData);
+        agree::<MaxStreamsFrame>(FrameType::MaxStreams);
+        agree::<DataBlockedFrame>(FrameType::DataBlocked);
+        agree::<StreamDataBlockedFrame>(FrameType::StreamDataBlocked);
+        agree::<StreamsBlockedFrame>(FrameType::StreamsBlocked);
+        agree::<NewConnectionIdFrame>(FrameType::NewConnectionId);
+        agree::<RetireConnectionIdFrame>(FrameType::RetireConnectionId);
         agree::<PathChallengeFrame>(FrameType::PathChallenge);
         agree::<PathResponseFrame>(FrameType::PathResponse);
-        agree::<NewConnectionIdFrame>(FrameType::NewConnectionId);
         agree::<ConnectionCloseFrame<Bytes>>(FrameType::ConnectionCloseTransport);
         agree::<ConnectionCloseFrame<Bytes>>(FrameType::ConnectionCloseApplication);
+        agree::<HandshakeDoneFrame>(FrameType::HandshakeDone);
+        assert!(!FrameType::Padding.is_ack_eliciting());
+        assert!(FrameType::Padding.counts_in_flight());
         const {
             assert!(PathChallengeFrame::EXPANDS_DATAGRAM && PathResponseFrame::EXPANDS_DATAGRAM);
             assert!(!PingFrame::EXPANDS_DATAGRAM && !AckFrame::EXPANDS_DATAGRAM);
