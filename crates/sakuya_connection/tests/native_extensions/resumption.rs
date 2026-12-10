@@ -1,7 +1,19 @@
 //! Resume with a real ticket, including when an accepting server's parameters
 //! fall below the client's remembered DATAGRAM limit.
 
-use std::marker::PhantomData;
+use std::{cell::RefCell, marker::PhantomData, rc::Rc, sync::Arc, task::Poll};
+
+use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
+use sakuya_connection::connection_driver::ConnectionDriver;
+use sakuya_connection::shared::SharedConnection;
+use sakuya_connection::v1::{
+    application_handles::{
+        connection::ConnectionHandle,
+        established_layer::{AcceptStreams, OpenStreams},
+        stream::StreamWrite,
+    },
+    streams::StreamReaderCredential,
+};
 
 use kasen_handshake::{
     client::{
@@ -153,5 +165,118 @@ fn the_client_closes_when_the_peer_accepts_early_data_with_a_lower_datagram_limi
     }
     panic!(
         "client did not close within {DEADLINE_MILLIS} ms after receiving a lower DATAGRAM limit"
+    );
+}
+
+#[derive(Clone)]
+struct SharedPairClient(Rc<RefCell<Pair>>);
+
+impl SharedConnection for SharedPairClient {
+    type Driver = ConnectionDriver<client::Q>;
+
+    fn with<R>(&self, op: impl FnOnce(&mut Self::Driver) -> R) -> R {
+        op(&mut self.0.borrow_mut().client)
+    }
+}
+
+#[derive(Clone)]
+struct SharedPairServer(Rc<RefCell<Pair>>);
+
+impl SharedConnection for SharedPairServer {
+    type Driver = ConnectionDriver<server::Q>;
+
+    fn with<R>(&self, op: impl FnOnce(&mut Self::Driver) -> R) -> R {
+        op(&mut self.0.borrow_mut().server)
+    }
+}
+
+#[test]
+fn shared_zero_rtt_reader_clones_agree_after_the_layer_ends() {
+    let pair = Rc::new(RefCell::new(resume(|_| ())));
+    let client_handle =
+        ConnectionHandle::<ClientChoices, Protocol, _>::new(SharedPairClient(Rc::clone(&pair)));
+    let server_handle =
+        ConnectionHandle::<ServerChoices, Protocol, _>::new(SharedPairServer(Rc::clone(&pair)));
+
+    let Poll::Ready(Ok(Some(client_early))) = fixtures::poll_now(client_handle.early()) else {
+        panic!("the client resumed with an early layer");
+    };
+    let (mut client_writer, _client_reader) = client_early
+        .try_open_bi()
+        .expect("the remembered parameters grant bidirectional streams");
+    assert!(matches!(
+        fixtures::poll_now(client_writer.write_all_unpin(Bytes::from_static(b"early stream"), ())),
+        Poll::Ready(Ok(()))
+    ));
+    client_writer.close().expect("the request closes");
+
+    for tick in 1..=DEADLINE_MILLIS {
+        common::advance_to(ms(tick));
+        pair.borrow_mut().poll_client();
+        if common::events::recorded(Role::Client).iter().any(|event| {
+            matches!(
+                event,
+                common::events::Recorded::Sent {
+                    level: EncryptionLevel::ZeroRtt,
+                    ..
+                },
+            )
+        }) {
+            break;
+        }
+    }
+
+    pair.borrow_mut().complete();
+
+    let Poll::Ready(Ok(server_layer)) = fixtures::poll_now(server_handle.established()) else {
+        panic!("the server handshake completed");
+    };
+    let Poll::Ready(Ok((_server_writer, reader))) = fixtures::poll_now(server_layer.accept_bi())
+    else {
+        panic!("the server accepted the client's 0-RTT stream");
+    };
+
+    let mut observed_reader = reader.into_shared::<Arc<StreamReaderCredential>>();
+    let untouched_clone = observed_reader.clone();
+
+    let mut received = Vec::new();
+    loop {
+        match fixtures::poll_now(
+            observed_reader.read_chunk_unpin(std::num::NonZeroUsize::new(64).unwrap()),
+        ) {
+            Poll::Ready(Ok(Some(segment))) => {
+                received.extend_from_slice(segment.chunk.as_ref());
+            }
+            Poll::Ready(Ok(None)) => break,
+            Poll::Ready(Err(error)) => panic!("reading the 0-RTT stream failed: {error:?}"),
+            Poll::Pending => pair.borrow_mut().step(),
+        }
+    }
+    assert_eq!(received, b"early stream");
+    assert!(observed_reader.received_zero_rtt());
+
+    server_handle.close(common::AppClose(3));
+    let mut ended = false;
+    for _ in 0..100 {
+        common::advance_to(common::now() + ms(10));
+        let ready = {
+            let mut pair = pair.borrow_mut();
+            common::Outer::new().poll(&mut pair.server).is_ready()
+        };
+        if ready {
+            ended = true;
+            break;
+        }
+    }
+    assert!(ended, "the server closing period ended");
+    assert!(matches!(
+        fixtures::poll_now(server_layer.ended()),
+        Poll::Ready(_)
+    ));
+
+    assert!(observed_reader.received_zero_rtt());
+    assert!(
+        untouched_clone.received_zero_rtt(),
+        "an untouched shared clone must report the same 0-RTT status after layer end"
     );
 }

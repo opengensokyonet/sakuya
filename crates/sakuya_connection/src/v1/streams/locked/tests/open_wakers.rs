@@ -2,10 +2,14 @@
 //! the set's lock is let go: each takes the lock again to open, so a wake
 //! under it would have them wait on the driver.
 
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::atomic::AtomicUsize;
-use std::task::Wake;
+use std::task::{Context, Poll, Wake};
 
 use super::*;
+use crate::v1::streams::locked::application::ShareOpenFuture;
+use crate::v1::streams::open_waiters::OpenWaiter;
 
 /// The share of the tests' set.
 type Share = StreamSetShare<(), TestTicket, TestPublish, Rfc9000StreamResets, Urgency, NoEvents>;
@@ -74,4 +78,257 @@ fn a_larger_max_streams_wakes_those_who_wait_to_open_with_the_sets_lock_let_go()
         0,
         "not woken under the lock"
     );
+}
+
+#[derive(Default)]
+struct CountingWake(AtomicUsize);
+
+impl Wake for CountingWake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl CountingWake {
+    fn count(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+fn open_bi_future(
+    set: &LockedStreamSet<(), TestTicket, TestPublish, Rfc9000StreamResets, Urgency, NoEvents>,
+) -> ShareOpenFuture<(), TestTicket, TestPublish, Rfc9000StreamResets, Urgency, NoEvents, StreamId>
+{
+    ShareOpenFuture::new(
+        Arc::clone(&set.shared),
+        Directionality::Bidirectional,
+        |shared, waiter: OpenWaiter<'_>| {
+            shared
+                .open_local(
+                    Directionality::Bidirectional,
+                    &mut shared.intake.clone(),
+                    waiter,
+                    true,
+                )
+                .map(|(id, _)| id)
+        },
+    )
+}
+
+#[test]
+fn on_max_streams_wakes_only_up_to_granted_credit_in_fifo_order() {
+    let mut set = client_set();
+    for _ in 0..2 {
+        lent(&mut set)
+            .open_held(&mut publisher(), Directionality::Bidirectional, None)
+            .expect("the peer allows two");
+    }
+
+    let wakes: Vec<Arc<CountingWake>> = (0..5).map(|_| Arc::default()).collect();
+    let mut tokens = [None; 5];
+    for (idx, wake) in wakes.iter().enumerate() {
+        let waker = Waker::from(Arc::clone(wake));
+        assert!(matches!(
+            lent(&mut set).poll_open_held(
+                &mut publisher(),
+                Directionality::Bidirectional,
+                &mut tokens[idx],
+                &waker,
+            ),
+            Err(TryOpenStreamError::AtLimit)
+        ));
+    }
+    assert_eq!(
+        lock(&set.shared.set).open_wakers.bidirectional.len(),
+        5,
+        "all five waiters queued"
+    );
+
+    // +1 credit wakes only the oldest waiter (#0).
+    lent(&mut set)
+        .on_max_streams(
+            &mut publisher(),
+            MaxStreamsFrame::new(
+                Directionality::Bidirectional,
+                VarIntField::shortest(count(3)),
+            ),
+        )
+        .expect("no rule to break");
+    assert_eq!(wakes[0].count(), 1);
+    for wake in &wakes[1..] {
+        assert_eq!(wake.count(), 0);
+    }
+    assert_eq!(lock(&set.shared.set).open_wakers.bidirectional.len(), 4);
+
+    // +2 credit wakes the next two (#1, #2).
+    lent(&mut set)
+        .on_max_streams(
+            &mut publisher(),
+            MaxStreamsFrame::new(
+                Directionality::Bidirectional,
+                VarIntField::shortest(count(5)),
+            ),
+        )
+        .expect("no rule to break");
+    assert_eq!(wakes[1].count(), 1);
+    assert_eq!(wakes[2].count(), 1);
+    assert_eq!(wakes[3].count(), 0);
+    assert_eq!(wakes[4].count(), 0);
+    assert_eq!(lock(&set.shared.set).open_wakers.bidirectional.len(), 2);
+
+    // +10 credit drains the remaining two (#3, #4).
+    lent(&mut set)
+        .on_max_streams(
+            &mut publisher(),
+            MaxStreamsFrame::new(
+                Directionality::Bidirectional,
+                VarIntField::shortest(count(15)),
+            ),
+        )
+        .expect("no rule to break");
+    assert_eq!(wakes[3].count(), 1);
+    assert_eq!(wakes[4].count(), 1);
+    assert_eq!(lock(&set.shared.set).open_wakers.bidirectional.len(), 0);
+}
+
+#[test]
+fn dropping_cancelled_open_waiter_removes_waker_immediately() {
+    let mut set = client_set();
+    for _ in 0..2 {
+        lent(&mut set)
+            .open_held(&mut publisher(), Directionality::Bidirectional, None)
+            .expect("the peer allows two");
+    }
+
+    let mut wakes = Vec::new();
+    let mut futures = Vec::new();
+    for _ in 0..10 {
+        let wake = Arc::new(CountingWake::default());
+        let waker = Waker::from(Arc::clone(&wake));
+        let mut fut = open_bi_future(&set);
+        let mut cx = Context::from_waker(&waker);
+        assert!(Pin::new(&mut fut).poll(&mut cx).is_pending());
+        drop(waker);
+        assert_eq!(Arc::strong_count(&wake), 2, "queue holds one waker clone");
+        wakes.push(wake);
+        futures.push(fut);
+    }
+    assert_eq!(lock(&set.shared.set).open_wakers.bidirectional.len(), 10);
+
+    // Drop every future without raising MAX_STREAMS or ending the layer.
+    drop(futures);
+    assert_eq!(lock(&set.shared.set).open_wakers.bidirectional.len(), 0);
+    for (idx, wake) in wakes.iter().enumerate() {
+        assert_eq!(
+            Arc::strong_count(wake),
+            1,
+            "waker {idx} was released immediately on drop"
+        );
+    }
+}
+
+#[test]
+fn dropping_woken_waiter_before_repolling_passes_wake_to_next_waiter() {
+    let mut set = client_set();
+    for _ in 0..2 {
+        lent(&mut set)
+            .open_held(&mut publisher(), Directionality::Bidirectional, None)
+            .expect("the peer allows two");
+    }
+
+    let w1 = Arc::new(CountingWake::default());
+    let w2 = Arc::new(CountingWake::default());
+    let waker1 = Waker::from(Arc::clone(&w1));
+    let waker2 = Waker::from(Arc::clone(&w2));
+
+    let mut fut1 = open_bi_future(&set);
+    let mut fut2 = open_bi_future(&set);
+    assert!(
+        Pin::new(&mut fut1)
+            .poll(&mut Context::from_waker(&waker1))
+            .is_pending()
+    );
+    assert!(
+        Pin::new(&mut fut2)
+            .poll(&mut Context::from_waker(&waker2))
+            .is_pending()
+    );
+
+    lent(&mut set)
+        .on_max_streams(
+            &mut publisher(),
+            MaxStreamsFrame::new(
+                Directionality::Bidirectional,
+                VarIntField::shortest(count(3)),
+            ),
+        )
+        .expect("no rule to break");
+    assert_eq!(w1.count(), 1);
+    assert_eq!(w2.count(), 0);
+
+    // Cancel fut1 before it polls and consumes the 1 new stream credit.
+    drop(fut1);
+    assert_eq!(
+        w2.count(),
+        1,
+        "dropping woken fut1 wakes the next queued waiter"
+    );
+    assert!(matches!(
+        Pin::new(&mut fut2).poll(&mut Context::from_waker(&waker2)),
+        Poll::Ready(Ok(_))
+    ));
+    assert_eq!(lock(&set.shared.set).open_wakers.bidirectional.len(), 0);
+}
+
+#[test]
+fn repolling_same_waiter_replaces_waker_without_duplicating() {
+    let mut set = client_set();
+    for _ in 0..2 {
+        lent(&mut set)
+            .open_held(&mut publisher(), Directionality::Bidirectional, None)
+            .expect("the peer allows two");
+    }
+
+    let first = Arc::new(CountingWake::default());
+    let second = Arc::new(CountingWake::default());
+    let first_waker = Waker::from(Arc::clone(&first));
+    let second_waker = Waker::from(Arc::clone(&second));
+
+    let mut fut = open_bi_future(&set);
+    assert!(
+        Pin::new(&mut fut)
+            .poll(&mut Context::from_waker(&first_waker))
+            .is_pending()
+    );
+    drop(first_waker);
+    assert_eq!(Arc::strong_count(&first), 2);
+    assert!(
+        Pin::new(&mut fut)
+            .poll(&mut Context::from_waker(&second_waker))
+            .is_pending()
+    );
+    drop(second_waker);
+    assert_eq!(lock(&set.shared.set).open_wakers.bidirectional.len(), 1);
+    assert_eq!(
+        Arc::strong_count(&first),
+        1,
+        "replaced waker is dropped immediately"
+    );
+    assert_eq!(Arc::strong_count(&second), 2);
+
+    lent(&mut set)
+        .on_max_streams(
+            &mut publisher(),
+            MaxStreamsFrame::new(
+                Directionality::Bidirectional,
+                VarIntField::shortest(count(3)),
+            ),
+        )
+        .expect("no rule to break");
+    assert_eq!(first.count(), 0);
+    assert_eq!(second.count(), 1);
 }

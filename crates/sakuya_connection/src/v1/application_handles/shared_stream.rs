@@ -27,7 +27,6 @@ use core::{
     marker::PhantomData,
     num::NonZeroUsize,
     pin::Pin,
-    sync::atomic::{AtomicBool, Ordering},
     task::{Context, Poll},
 };
 use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsOfParts};
@@ -80,7 +79,8 @@ use crate::{
             StrategyPublisherFor,
         },
         streams::{
-            StreamReaderCredential, StreamSet, StreamWriterCredential, StreamsOf, held_part_gone,
+            OpenWaiterToken, StreamReaderCredential, StreamSet, StreamWriterCredential, StreamsOf,
+            held_part_gone,
             native_set::{DriverStreamSetOf, StreamSetPositions},
             send::StreamIntent,
         },
@@ -125,9 +125,6 @@ pub struct SharedStreamReceive<T, L, S, I, C: CredentialPointer<StreamReaderCred
     layer: SharedEstablishedLayer<S>,
     credential: Option<C>,
     reclaim: Reclaim<S, StreamReaderCredential>,
-    /// Whether the stream had data in 0-RTT packets, as this capability
-    /// last read it from the part.
-    pub(crate) zero_rtt: AtomicBool,
     #[allow(clippy::type_complexity)] // a marker of four type parameters
     places: PhantomData<fn() -> (T, L, I, Ro)>,
 }
@@ -168,7 +165,6 @@ impl<T, L, S, I, C: CredentialPointer<StreamReaderCredential>, Ro>
             layer,
             credential: Some(credential),
             reclaim,
-            zero_rtt: AtomicBool::new(false),
             places: PhantomData,
         }
     }
@@ -208,7 +204,6 @@ impl<T, L, S: Clone, I, Ro> SharedStreamReceive<T, L, S, I, StreamReaderCredenti
             layer: self.layer.clone(),
             credential: self.credential.take().map(Q::from),
             reclaim: self.reclaim,
-            zero_rtt: AtomicBool::new(self.zero_rtt.load(Ordering::Relaxed)),
             places: PhantomData,
         }
     }
@@ -235,7 +230,6 @@ impl<T, L, S: Clone, I, C: CredentialPointer<StreamReaderCredential> + Clone, Ro
             layer: self.layer.clone(),
             credential: self.credential.clone(),
             reclaim: self.reclaim,
-            zero_rtt: AtomicBool::new(self.zero_rtt.load(Ordering::Relaxed)),
             places: PhantomData,
         }
     }
@@ -518,9 +512,12 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
         ))
     }
 
-    /// The reader of `id`.
+    /// The reader of `credential`.
     #[allow(clippy::type_complexity)] // a reader of six type parameters
-    fn held_reader<Q, I>(&self, id: StreamId) -> StreamReader<ReceiveOf<T, L, S, I, A>>
+    fn held_reader<Q, I>(
+        &self,
+        credential: StreamReaderCredential,
+    ) -> StreamReader<ReceiveOf<T, L, S, I, A>>
     where
         T: Choices,
         L: LogicalPathKeys
@@ -546,9 +543,48 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
     {
         StreamReader::new(SharedStreamReceive::new(
             self.reach().clone(),
-            StreamReaderCredential::new(id),
+            credential,
             Self::reclaim_reader::<Q, I>,
         ))
+    }
+
+    /// Open a stream of `directionality` now, keeping any pending waiter
+    /// registration in `waiter` for updates or cancellation.
+    fn poll_open_held_now<Q, I>(
+        &self,
+        directionality: Directionality,
+        waiter: &mut Option<OpenWaiterToken>,
+        waker: &core::task::Waker,
+    ) -> Result<StreamId, TryOpenStreamError<CloseCauseOf<T, L>>>
+    where
+        T: Choices,
+        L: LogicalPathKeys
+            + PartStarts<T, L>
+            + ConnectionErrorsOf
+            + StreamResetsOf
+            + StreamSetPositions<Intent = I>
+            + 'static,
+        S: SharedConnection<Driver = ConnectionDriver<Q>>,
+        Q: StreamAccess<T, L>,
+        I: 'static,
+        SendTypes<T, L>: HostSendStrategyTypes,
+        StreamSetFamilyOf<T>:
+            ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+        StreamsOf<T, L>: StreamSet<
+                CloseCauseOf<T, L>,
+                SendTypes<T, L>,
+                StreamResetsOfParts<L>,
+                SendParameters = SendParametersOf<T>,
+            >,
+        PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+    {
+        with_held_set::<T, L, Q, S, _, I>(self.reach(), |set, publish| {
+            set.poll_open_held::<I, _>(publish, directionality, waiter, waker)
+        })
+        .unwrap_or_else(|ended| {
+            *waiter = None;
+            Err(ended.into())
+        })
     }
 
     /// Open a stream of `directionality` now; at the limit, keep `waker` if
@@ -592,7 +628,7 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
         &self,
         cx: &mut core::task::Context<'_>,
         directionality: Directionality,
-    ) -> Poll<Result<StreamId, LayerEndedError<CloseCauseOf<T, L>>>>
+    ) -> Poll<Result<StreamReaderCredential, LayerEndedError<CloseCauseOf<T, L>>>>
     where
         T: Choices,
         L: LogicalPathKeys
@@ -616,7 +652,13 @@ impl<T, L, S, A> EstablishedLayerHandle<T, L, S, A> {
         PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
     {
         with_held_set::<T, L, Q, S, _, I>(self.reach(), |set, _| {
-            set.poll_accept_held(cx, directionality)
+            set.poll_accept_held(cx, directionality).map_ok(|id| {
+                let credential = StreamReaderCredential::new(id);
+                if set.received_zero_rtt(&credential) {
+                    credential.note_zero_rtt();
+                }
+                credential
+            })
         })
         .unwrap_or_else(|ended| Poll::Ready(Err(ended)))
     }
@@ -676,10 +718,19 @@ where
             LayerEndedError<CloseCauseOf<T, L>>,
         >,
     > {
-        poll_fn(move |cx| {
-            waited(self.open_held_now::<Q, I>(Directionality::Bidirectional, Some(cx.waker())))
-                .map_ok(|id| (self.held_writer(id), self.held_reader(id)))
-        })
+        OpenHeldFuture {
+            handle: self,
+            directionality: Directionality::Bidirectional,
+            waiter: None,
+            completed: false,
+            map: |handle, id| {
+                (
+                    handle.held_writer::<Q, I>(id),
+                    handle.held_reader::<Q, I>(StreamReaderCredential::new(id)),
+                )
+            },
+            _marker: PhantomData,
+        }
     }
 
     fn open_uni(
@@ -690,10 +741,14 @@ where
             LayerEndedError<CloseCauseOf<T, L>>,
         >,
     > {
-        poll_fn(move |cx| {
-            waited(self.open_held_now::<Q, I>(Directionality::Unidirectional, Some(cx.waker())))
-                .map_ok(|id| self.held_writer(id))
-        })
+        OpenHeldFuture {
+            handle: self,
+            directionality: Directionality::Unidirectional,
+            waiter: None,
+            completed: false,
+            map: |handle, id| handle.held_writer::<Q, I>(id),
+            _marker: PhantomData,
+        }
     }
 
     fn try_open_bi(
@@ -706,7 +761,12 @@ where
         TryOpenStreamError<CloseCauseOf<T, L>>,
     > {
         self.open_held_now::<Q, I>(Directionality::Bidirectional, None)
-            .map(|id| (self.held_writer(id), self.held_reader(id)))
+            .map(|id| {
+                (
+                    self.held_writer(id),
+                    self.held_reader(StreamReaderCredential::new(id)),
+                )
+            })
     }
 
     fn try_open_uni(
@@ -717,6 +777,150 @@ where
     > {
         self.open_held_now::<Q, I>(Directionality::Unidirectional, None)
             .map(|id| self.held_writer(id))
+    }
+}
+
+/// Future returned by [`OpenStreams::open_bi`] and [`OpenStreams::open_uni`]
+/// that unregisters its pending waiter entry when dropped.
+struct OpenHeldFuture<'a, T, L, S, A, Q, I, R>
+where
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L>,
+    I: 'static,
+    SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: StreamSet<
+            CloseCauseOf<T, L>,
+            SendTypes<T, L>,
+            StreamResetsOfParts<L>,
+            SendParameters = SendParametersOf<T>,
+        >,
+    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+{
+    handle: &'a EstablishedLayerHandle<T, L, S, A>,
+    directionality: Directionality,
+    waiter: Option<OpenWaiterToken>,
+    completed: bool,
+    map: fn(&EstablishedLayerHandle<T, L, S, A>, StreamId) -> R,
+    _marker: PhantomData<fn() -> (Q, I)>,
+}
+
+impl<T, L, S, A, Q, I, R> Unpin for OpenHeldFuture<'_, T, L, S, A, Q, I, R>
+where
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L>,
+    I: 'static,
+    SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: StreamSet<
+            CloseCauseOf<T, L>,
+            SendTypes<T, L>,
+            StreamResetsOfParts<L>,
+            SendParameters = SendParametersOf<T>,
+        >,
+    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+{
+}
+
+impl<T, L, S, A, Q, I, R> Future for OpenHeldFuture<'_, T, L, S, A, Q, I, R>
+where
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L>,
+    I: 'static,
+    SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: StreamSet<
+            CloseCauseOf<T, L>,
+            SendTypes<T, L>,
+            StreamResetsOfParts<L>,
+            SendParameters = SendParametersOf<T>,
+        >,
+    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+{
+    type Output = Result<R, LayerEndedError<CloseCauseOf<T, L>>>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        if self.completed {
+            return Poll::Pending;
+        }
+        let this = &mut *self;
+        let result = this.handle.poll_open_held_now::<Q, I>(
+            this.directionality,
+            &mut this.waiter,
+            cx.waker(),
+        );
+        match waited(result) {
+            Poll::Ready(Ok(id)) => {
+                this.completed = true;
+                this.waiter = None;
+                Poll::Ready(Ok((this.map)(this.handle, id)))
+            }
+            Poll::Ready(Err(ended)) => {
+                this.completed = true;
+                this.waiter = None;
+                Poll::Ready(Err(ended))
+            }
+            Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+impl<T, L, S, A, Q, I, R> Drop for OpenHeldFuture<'_, T, L, S, A, Q, I, R>
+where
+    T: Choices,
+    L: LogicalPathKeys
+        + PartStarts<T, L>
+        + ConnectionErrorsOf
+        + StreamResetsOf
+        + StreamSetPositions<Intent = I>
+        + 'static,
+    S: SharedConnection<Driver = ConnectionDriver<Q>>,
+    Q: StreamAccess<T, L>,
+    I: 'static,
+    SendTypes<T, L>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, StreamIntent<SendParametersOf<T>>>,
+    StreamsOf<T, L>: StreamSet<
+            CloseCauseOf<T, L>,
+            SendTypes<T, L>,
+            StreamResetsOfParts<L>,
+            SendParameters = SendParametersOf<T>,
+        >,
+    PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
+{
+    fn drop(&mut self) {
+        if !self.completed
+            && let Some(waiter) = self.waiter.take()
+        {
+            let next = with_held_set::<T, L, Q, S, _, I>(self.handle.reach(), |set, _| {
+                set.cancel_open_wait(self.directionality, waiter)
+            })
+            .ok()
+            .flatten();
+            if let Some(waker) = next {
+                waker.wake();
+            }
+        }
     }
 }
 
@@ -764,7 +968,12 @@ where
     > {
         poll_fn(move |cx| {
             self.poll_accept_held_now::<Q, I>(cx, Directionality::Bidirectional)
-                .map_ok(|id| (self.held_writer(id), self.held_reader(id)))
+                .map_ok(|credential| {
+                    (
+                        self.held_writer(credential.stream_id()),
+                        self.held_reader(credential),
+                    )
+                })
         })
     }
 
@@ -775,7 +984,7 @@ where
     > {
         poll_fn(move |cx| {
             self.poll_accept_held_now::<Q, I>(cx, Directionality::Unidirectional)
-                .map_ok(|id| self.held_reader(id))
+                .map_ok(|credential| self.held_reader(credential))
         })
     }
 }
@@ -890,8 +1099,16 @@ where
         >,
     PublisherOf<T, L>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, I>,
 {
+    /// Whether the shared credential has already recorded 0-RTT data.
+    fn cached_zero_rtt(&self) -> bool {
+        self.credential
+            .as_ref()
+            .is_some_and(|pointer| pointer.credential().received_zero_rtt())
+    }
+
     /// Lend the layer once to `op`, as [`SharedStreamSend::with_held`]
-    /// does, after keeping whether the stream had data in 0-RTT packets.
+    /// does, after keeping whether the stream had data in 0-RTT packets on
+    /// the shared credential.
     fn with_held<R>(
         &self,
         op: impl FnOnce(&mut HeldSetOf<T, L>, &mut PublisherOf<T, L>, &StreamReaderCredential) -> R,
@@ -903,7 +1120,7 @@ where
         let held = pointer.credential();
         with_held_set::<T, L, Q, S, _, I>(&self.layer, |set, publish| {
             if set.received_zero_rtt(held) {
-                self.zero_rtt.store(true, Ordering::Relaxed);
+                held.note_zero_rtt();
             }
             op(set, publish, held)
         })
@@ -1163,11 +1380,12 @@ where
     /// Whether a STREAM frame of the stream arrived in a 0-RTT packet and
     /// was taken: data the client sent in 0-RTT, which an attacker may
     /// replay (RFC 9001 §9.2), as the stream set tells it
-    /// ([`StreamSet::received_zero_rtt`]). Once the layer ended, as this
-    /// reader last read it from the set; every read and stop reads it too.
+    /// ([`StreamSet::received_zero_rtt`]). Once the layer ended, as any
+    /// shared reader holding this stream's credential last read it from the
+    /// set; every read and stop reads it too.
     pub fn received_zero_rtt(&self) -> bool {
         self.share
             .with_held(|set, _, held| set.received_zero_rtt(held))
-            .unwrap_or_else(|_| self.share.zero_rtt.load(Ordering::Relaxed))
+            .unwrap_or_else(|_| self.share.cached_zero_rtt())
     }
 }

@@ -15,6 +15,7 @@
 use alloc::{
     collections::{BTreeMap, VecDeque},
     sync::Arc,
+    vec::Vec,
 };
 use core::{
     num::NonZeroUsize,
@@ -77,6 +78,7 @@ use smallvec::SmallVec;
 
 use super::{
     FlowControlParameters, StreamSetFacts,
+    open_waiters::{OpenWaiter, OpenWaiterToken, OpenWaiters},
     send::{
         DataBlockedSummary, MaxDataSummary, MaxStreamDataSummary, MaxStreamsSummary,
         ResetStreamSummary, StopSendingSummary, StreamDataBlockedSummary, StreamIntent,
@@ -1173,8 +1175,9 @@ pub(super) struct SetState<Lc, K, P, S, R, Ps> {
     /// handshake once they replace the remembered ones.
     pub(super) peer_reset_support: Ps,
     /// The wakers of those who wait to open a stream of each
-    /// directionality: woken when the peer's limit may have grown.
-    pub(super) open_wakers: ByDirectionality<Vec<Waker>>,
+    /// directionality: woken in FIFO order up to the granted credit when
+    /// the peer's limit grows.
+    pub(super) open_wakers: ByDirectionality<OpenWaiters>,
     /// The wakers of those who wait to accept a stream of each
     /// directionality: woken when one may have come.
     pub(super) accept_wakers: ByDirectionality<Vec<Waker>>,
@@ -1800,21 +1803,61 @@ where
         }
     }
 
-    /// The peer's MAX_STREAMS `frame`: a limit that grows gives the wakers
-    /// of those who wait to open a stream of its directionality, for the
-    /// caller to wake once it let the set's lock go, as each takes the lock
-    /// again to open; one that does not is ignored (RFC 9000 §19.11), as is
-    /// any once the layer ended.
+    /// The peer's MAX_STREAMS `frame`: a limit that grows gives up to the
+    /// newly granted count of wakers waiting to open a stream of its
+    /// directionality in FIFO order, for the caller to wake once it let the
+    /// set's lock go, as each takes the lock again to open; one that does
+    /// not grow is ignored (RFC 9000 §19.11), as is any once the layer
+    /// ended.
     #[must_use]
     pub(super) fn on_max_streams(&mut self, frame: &MaxStreamsFrame) -> Vec<Waker> {
+        let directionality = frame.directionality();
+        let old_limit = self.ledger.local_limit(directionality).get();
         if self.end.is_none()
             && self
                 .ledger
-                .on_max_streams(frame.directionality(), frame.maximum_streams().get())
+                .on_max_streams(directionality, frame.maximum_streams().get())
         {
-            core::mem::take(self.open_wakers.get_mut(frame.directionality()))
+            let new_limit = self.ledger.local_limit(directionality).get();
+            let delta = usize::try_from(new_limit.saturating_sub(old_limit)).unwrap_or(usize::MAX);
+            self.open_wakers.get_mut(directionality).take_up_to(delta)
         } else {
             Vec::new()
+        }
+    }
+
+    /// Record `waiter` when opening a stream of `directionality` hit the
+    /// peer's limit.
+    pub(super) fn record_open_waiter(
+        &mut self,
+        directionality: Directionality,
+        waiter: OpenWaiter<'_>,
+    ) {
+        match waiter {
+            OpenWaiter::None => {}
+            OpenWaiter::Unkeyed(waker) => {
+                self.open_wakers
+                    .get_mut(directionality)
+                    .register_unkeyed(waker);
+            }
+            OpenWaiter::Keyed { token, waker } => {
+                self.open_wakers
+                    .get_mut(directionality)
+                    .register(token, waker);
+            }
+        }
+    }
+
+    /// Remove any still-pending open registration carried by `waiter`.
+    pub(super) fn clear_open_waiter(
+        &mut self,
+        directionality: Directionality,
+        waiter: OpenWaiter<'_>,
+    ) {
+        if let OpenWaiter::Keyed { token, .. } = waiter
+            && let Some(old) = token.take()
+        {
+            self.open_wakers.get_mut(directionality).remove(old);
         }
     }
 
@@ -1939,56 +1982,93 @@ where
     }
 
     /// The layer ended as `end`: it is kept, the connection's intents are
-    /// withdrawn through `publish`, and those who wait to open or accept
-    /// are woken. Only the first end is kept: `false` for any after it.
-    pub(super) fn layer_ended<H>(&mut self, end: LayerEnd<Lc>, publish: &mut H) -> bool
+    /// withdrawn through `publish`, and the wakers waiting to open or
+    /// accept are returned for the caller to wake outside any locks. Only
+    /// the first end is kept: `None` for any after it.
+    #[must_use]
+    pub(super) fn layer_ended<H>(
+        &mut self,
+        end: LayerEnd<Lc>,
+        publish: &mut H,
+    ) -> Option<Vec<Waker>>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         if self.end.is_some() {
-            return false;
+            return None;
         }
         self.end = Some(end);
         withdraw_connection_intents(&mut self.connection, publish);
-        self.wake_waiting();
-        true
+        Some(self.take_waiting())
     }
 
     /// The peer's transport parameters of this handshake grant `granted`
     /// and allow the resets `reset_support` in place of those the layer was
     /// made on, as a client's early layer is made on the remembered ones: a
     /// stream made from now on gets its limit from `granted`, and the
-    /// limits on the streams this side opens grow to `granted`'s, waking
-    /// those who wait to open; a limit does not shrink (RFC 9000 §7.4.1,
-    /// §19.11). Every reset from now on goes by `reset_support`. Nothing
-    /// once the layer ended.
+    /// limits on the streams this side opens grow to `granted`'s, returning
+    /// the wakers to wake outside any locks; a limit does not shrink
+    /// (RFC 9000 §7.4.1, §19.11). Every reset from now on goes by
+    /// `reset_support`. Nothing once the layer ended.
+    #[must_use]
     pub(super) fn peer_parameters_known(
         &mut self,
         granted: &FlowControlParameters,
         reset_support: Ps,
-    ) {
+    ) -> Vec<Waker> {
         if self.end.is_some() {
-            return;
+            return Vec::new();
         }
         self.granted_by_peer = *granted;
         self.peer_reset_support = reset_support;
         let limits = initial_max_streams(granted);
-        // once a handshake: the waiting are woken here
-        wake_all(&mut self.on_max_streams(&max_streams_frame(
+        let mut waiting = self.on_max_streams(&max_streams_frame(
             Directionality::Bidirectional,
             limits.bidirectional,
-        )));
-        wake_all(&mut self.on_max_streams(&max_streams_frame(
+        ));
+        waiting.extend(self.on_max_streams(&max_streams_frame(
             Directionality::Unidirectional,
             limits.unidirectional,
         )));
+        waiting
+    }
+}
+
+impl<Lc, K, P, S, R, Ps> SetState<Lc, K, P, S, R, Ps> {
+    /// Take all wakers waiting to open or accept a stream.
+    #[must_use]
+    pub(super) fn take_waiting(&mut self) -> Vec<Waker> {
+        let mut waiting = Vec::new();
+        for directionality in DIRECTIONALITIES {
+            waiting.extend(self.open_wakers.get_mut(directionality).take_all());
+            waiting.extend(core::mem::take(self.accept_wakers.get_mut(directionality)));
+        }
+        waiting
     }
 
     /// Wake those who wait to open or accept a stream.
     pub(super) fn wake_waiting(&mut self) {
-        for directionality in DIRECTIONALITIES {
-            wake_all(self.open_wakers.get_mut(directionality));
-            wake_all(self.accept_wakers.get_mut(directionality));
+        wake_all(&mut self.take_waiting());
+    }
+    /// Cancel a pending open registration identified by `token`. If the
+    /// waiter was already popped for a wakeup and stream credit is still
+    /// available on a live layer, returns the next queued waiter so the
+    /// caller can wake it outside any locks.
+    #[must_use]
+    pub(super) fn cancel_open_wait(
+        &mut self,
+        directionality: Directionality,
+        token: OpenWaiterToken,
+    ) -> Option<Waker> {
+        let removed = self.open_wakers.get_mut(directionality).remove(token);
+        if !removed
+            && self.end.is_none()
+            && self.ledger.local_limit(directionality).get()
+                > self.ledger.local_opened(directionality)
+        {
+            self.open_wakers.get_mut(directionality).pop_front()
+        } else {
+            None
         }
     }
 }

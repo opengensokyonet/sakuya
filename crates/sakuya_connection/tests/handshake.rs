@@ -33,6 +33,8 @@ mod driver_link_ceiling;
 mod loopback;
 #[path = "handshake/negotiation.rs"]
 mod negotiation;
+#[path = "handshake/open_waiters.rs"]
+mod open_waiters;
 #[path = "handshake/retransmitted_flights.rs"]
 mod retransmitted_flights;
 #[path = "handshake/stream_io.rs"]

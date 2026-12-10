@@ -1,4 +1,14 @@
-use std::{num::NonZeroUsize, sync::Arc, task::Poll, time::Duration};
+use std::{
+    future::Future,
+    num::NonZeroUsize,
+    pin::Pin,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
+    task::{Context, Poll, Wake, Waker},
+    time::Duration,
+};
 
 use bytes::Bytes;
 use nitori_driver::structure::KeyAddress;
@@ -8,7 +18,9 @@ use sakuya_connection::{
     prelude::*,
     role::LinkPathRole,
     share::SoleLogicalPath,
-    v1::streams::StreamReaderCredential,
+    v1::{
+        application_handles::established_layer::TryOpenStreamError, streams::StreamReaderCredential,
+    },
 };
 
 use super::{
@@ -218,4 +230,59 @@ fn a_client_and_a_server_exchange_a_request_and_its_answer_on_a_detached_stream(
     assert!(done, "the client read the answer's end within 3 s");
     assert_eq!(request, b"ping");
     assert_eq!(answer, b"pong");
+}
+
+#[derive(Default)]
+struct CountingWake(AtomicUsize);
+
+impl Wake for CountingWake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn dropping_open_bi_detached_future_releases_its_waker_before_limit_grows() {
+    let mut tested = false;
+    handshake(Options::default(), |run| {
+        if !tested && let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established()) {
+            let mut opened = Vec::new();
+            loop {
+                match layer.try_open_bi_detached() {
+                    Ok(stream) => opened.push(stream),
+                    Err(TryOpenStreamError::AtLimit) => break,
+                    Err(err) => panic!("unexpected open error: {err:?}"),
+                }
+            }
+
+            let wakes: Vec<Arc<CountingWake>> = (0..4).map(|_| Arc::default()).collect();
+            let mut pending = Vec::new();
+            for wake in &wakes {
+                let waker = Waker::from(Arc::clone(wake));
+                let mut fut = Box::pin(layer.open_bi_detached());
+                let mut cx = Context::from_waker(&waker);
+                assert!(Pin::as_mut(&mut fut).poll(&mut cx).is_pending());
+                drop(waker);
+                assert_eq!(Arc::strong_count(wake), 2);
+                pending.push(fut);
+            }
+
+            drop(pending);
+            for (idx, wake) in wakes.iter().enumerate() {
+                assert_eq!(
+                    Arc::strong_count(wake),
+                    1,
+                    "open_bi_detached waker {idx} was retained after future drop"
+                );
+            }
+            drop(opened);
+            tested = true;
+        }
+        tested
+    });
+    assert!(tested, "established layer was reached");
 }

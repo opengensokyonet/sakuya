@@ -863,3 +863,69 @@ mod extension_resets {
         );
     }
 }
+
+#[test]
+fn open_waiters_are_woken_fifo_up_to_credit_and_cancelled_waiters_are_removed() {
+    let mut set = client_set(500, 1000);
+    let mut watched = Watched::new();
+    for _ in 0..2 {
+        lent(&mut set)
+            .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
+            .expect("the peer allows two");
+    }
+
+    let (wakes_1, waker_1) = counting();
+    let (wakes_2, waker_2) = counting();
+    let (wakes_3, waker_3) = counting();
+    let mut token_1 = None;
+    let mut token_2 = None;
+    let mut token_3 = None;
+
+    for (token, waker) in [
+        (&mut token_1, &waker_1),
+        (&mut token_2, &waker_2),
+        (&mut token_3, &waker_3),
+    ] {
+        assert!(matches!(
+            lent(&mut set).poll_open_held(
+                &mut watched.publisher,
+                Directionality::Bidirectional,
+                token,
+                waker,
+            ),
+            Err(TryOpenStreamError::AtLimit)
+        ));
+    }
+    assert_eq!(set.set.open_wakers.bidirectional.len(), 3);
+
+    // Cancel waiter 2 before any MAX_STREAMS arrives.
+    assert!(
+        lent(&mut set)
+            .cancel_open_wait(Directionality::Bidirectional, token_2.unwrap())
+            .is_none()
+    );
+    assert_eq!(set.set.open_wakers.bidirectional.len(), 2);
+
+    // Grow limit by 1: only waiter 1 wakes.
+    lent(&mut set)
+        .on_max_streams(
+            &mut watched.publisher,
+            MaxStreamsFrame::new(
+                Directionality::Bidirectional,
+                VarIntField::shortest(count(3)),
+            ),
+        )
+        .expect("valid MAX_STREAMS");
+    assert_eq!(wakes_1.0.load(Ordering::Relaxed), 1);
+    assert_eq!(wakes_2.0.load(Ordering::Relaxed), 0);
+    assert_eq!(wakes_3.0.load(Ordering::Relaxed), 0);
+    assert_eq!(set.set.open_wakers.bidirectional.len(), 1);
+
+    // Waiter 1 cancels before opening: baton passes to waiter 3.
+    let next = lent(&mut set)
+        .cancel_open_wait(Directionality::Bidirectional, token_1.unwrap())
+        .expect("credit is still available for waiter 3");
+    next.wake();
+    assert_eq!(wakes_3.0.load(Ordering::Relaxed), 1);
+    assert_eq!(set.set.open_wakers.bidirectional.len(), 0);
+}

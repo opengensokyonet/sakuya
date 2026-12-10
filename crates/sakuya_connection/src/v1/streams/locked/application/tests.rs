@@ -135,17 +135,21 @@ impl<A: LayerSelection, E: SharedEvents> LayerWith<A, E> {
         &self,
     ) -> impl Future<Output = Result<(TestWriter<E>, TestReader<A, E>), LayerEndedError<()>>> + '_
     {
-        poll_fn(move |cx| waited(open_bi_now(&self.set.shared, Some(cx.waker()))))
+        ShareOpenFuture::new(
+            Arc::clone(&self.set.shared),
+            Directionality::Bidirectional,
+            open_bi_now,
+        )
     }
 
     fn try_open_bi(&self) -> Result<(TestWriter<E>, TestReader<A, E>), TryOpenStreamError<()>> {
-        tried(open_bi_now(&self.set.shared, None))
+        tried(open_bi_now(&self.set.shared, OpenWaiter::None))
     }
 
     fn try_open_uni(&self) -> Result<TestWriter<E>, TryOpenStreamError<()>> {
         tried(open_uni_now::<_, _, _, _, _, A::Role, _>(
             &self.set.shared,
-            None,
+            OpenWaiter::None,
         ))
     }
 

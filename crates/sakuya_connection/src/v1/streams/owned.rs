@@ -81,19 +81,22 @@ use sakuya_wire_v1::{
 use snafu::ResultExt;
 
 use super::{
-    FlowControlParameters, ReceivingPartFrameSnafu, ResetStreamSnafu, SendingPartFrameSnafu,
-    StreamReaderCredential, StreamSet, StreamSetFacts, StreamSetFrameErrorOf, StreamSnafu,
-    StreamWriterCredential, held_part_gone,
+    FlowControlParameters, OpenWaiterToken, ReceivingPartFrameSnafu, ResetStreamSnafu,
+    SendingPartFrameSnafu, StreamReaderCredential, StreamSet, StreamSetFacts,
+    StreamSetFrameErrorOf, StreamSnafu, StreamWriterCredential,
+    feedback::{self, StreamFeedbackHost},
+    held_part_gone,
+    open_waiters::OpenWaiter,
     send::{
         DataBlockedSummary, MaxDataSummary, MaxStreamDataSummary, MaxStreamsSummary,
         ResetStreamSummary, StopSendingSummary, StreamDataBlockedSummary, StreamIntent,
         StreamIntentKey, StreamSetFrameSummary, StreamSummary, StreamsBlockedSummary,
     },
     set_state::{
-        ChunkOf, ConnectionReceive, MarkerOf, PartDone, ReadErrorOf, ReceiveTerminationReasonOf,
-        ReceivingEnd, SendingEnd, SetState, WriteLimitReasonOf, forget_ticket, max_data_frame,
-        new_receiving_end, new_sending_end, part_made, part_reclaimed, read_block, read_count,
-        state_after, state_before, wake_part_waiters,
+        ChunkOf, ConnectionIntents, ConnectionReceive, MarkerOf, PartDone, ReadErrorOf,
+        ReceiveTerminationReasonOf, ReceivingEnd, SendingEnd, SetState, WriteLimitReasonOf,
+        max_data_frame, new_receiving_end, new_sending_end, part_made, part_reclaimed, read_block,
+        read_count, state_after, state_before, wake_part_waiters,
     },
 };
 use crate::{
@@ -780,7 +783,7 @@ where
         if self.set.end.is_some() {
             return;
         }
-        self.set.peer_parameters_known(&granted, reset_support);
+        let mut waiting = self.set.peer_parameters_known(&granted, reset_support);
         self.on_max_data_through(publish, max_data_frame(granted.initial_max_data.get()));
         let senders: Vec<StreamId> = self.set.senders.keys().copied().collect();
         for id in senders {
@@ -796,15 +799,16 @@ where
                 },
             );
         }
+        wake_all(&mut waiting);
     }
 
     fn layer_ended_now<H>(&mut self, publish: &mut H, end: LayerEnd<Lc>)
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        if !self.set.layer_ended(end.clone(), publish) {
+        let Some(mut waiting) = self.set.layer_ended(end.clone(), publish) else {
             return;
-        }
+        };
         self.connection_receive.layer_ended(publish);
         for part in self.set.senders.values_mut() {
             part.end.layer_ended(end.clone(), publish);
@@ -812,6 +816,7 @@ where
         for part in self.set.receivers.values_mut() {
             part.end.layer_ended(end.clone(), publish);
         }
+        wake_all(&mut waiting);
     }
 
     fn driver_panicked_now(&mut self, end: LayerEnd<Lc>) {
@@ -834,24 +839,26 @@ where
         &mut self,
         publish: &mut H,
         directionality: Directionality,
-        waker: Option<&Waker>,
+        waiter: OpenWaiter<'_>,
     ) -> Result<StreamId, TryOpenStreamError<Lc>>
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         // once the driver panicked, the set is not changed any more
         if let Some(end) = self.panic_end.as_ref().or(self.set.end.as_ref()) {
+            if let OpenWaiter::Keyed { token, .. } = waiter {
+                *token = None;
+            }
             return Err(LayerEndedError::new(end.clone()).into());
         }
         let opened = match self.set.ledger.open_local(directionality) {
             Ok(id) => {
+                self.set.clear_open_waiter(directionality, waiter);
                 self.create_local_stream(id);
                 Ok(id)
             }
             Err(_) => {
-                if let Some(waker) = waker {
-                    keep_waker(self.set.open_wakers.get_mut(directionality), waker);
-                }
+                self.set.record_open_waiter(directionality, waiter);
                 Err(TryOpenStreamError::AtLimit)
             }
         };
@@ -1086,124 +1093,16 @@ where
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let trigger = EventInitiator::Remote;
-        match summary {
-            StreamSetFrameSummary::Stream(summary) => {
-                self.change_sending(
-                    summary.stream_id,
-                    Find::Table,
-                    publish,
-                    trigger,
-                    |end, _, _| {
-                        end.stream_delivered(summary);
-                        end.wake_writer();
-                    },
-                );
-            }
-            StreamSetFrameSummary::ResetStream(summary) => {
-                self.change_sending(
-                    summary.stream_id,
-                    Find::Table,
-                    publish,
-                    trigger,
-                    |end, _, _| {
-                        end.reset_delivered(summary);
-                        end.wake_writer();
-                    },
-                );
-            }
-            StreamSetFrameSummary::StreamDataBlocked(summary) => {
-                self.change_sending(
-                    summary.stream_id,
-                    Find::Table,
-                    publish,
-                    trigger,
-                    |end, _, _| {
-                        end.sender
-                            .on_stream_data_blocked_acknowledged(summary.maximum_stream_data);
-                    },
-                );
-            }
-            StreamSetFrameSummary::StopSending(_)
-            | StreamSetFrameSummary::MaxData(_)
-            | StreamSetFrameSummary::MaxStreamData(_)
-            | StreamSetFrameSummary::MaxStreams(_)
-            | StreamSetFrameSummary::DataBlocked(_)
-            | StreamSetFrameSummary::StreamsBlocked(_) => {}
-        }
+        let mut host = OwnedFeedback { set: self, publish };
+        feedback::on_frame_delivered(&mut host, summary);
     }
 
     fn on_frame_lost_through<H>(&mut self, publish: &mut H, summary: StreamSetFrameSummary)
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let trigger = EventInitiator::Local;
-        match summary {
-            StreamSetFrameSummary::Stream(summary) => {
-                self.change_sending(
-                    summary.stream_id,
-                    Find::Table,
-                    publish,
-                    trigger,
-                    |end, _, _| {
-                        end.stream_lost(summary);
-                    },
-                );
-            }
-            StreamSetFrameSummary::ResetStream(summary) => {
-                self.change_sending(
-                    summary.stream_id,
-                    Find::Table,
-                    publish,
-                    trigger,
-                    |end, _, _| {
-                        end.reset_frame.lost();
-                    },
-                );
-            }
-            StreamSetFrameSummary::StreamDataBlocked(summary) => {
-                self.change_sending(
-                    summary.stream_id,
-                    Find::Table,
-                    publish,
-                    trigger,
-                    |end, _, _| {
-                        end.sender
-                            .on_stream_data_blocked_lost(summary.maximum_stream_data);
-                    },
-                );
-            }
-            StreamSetFrameSummary::StopSending(summary) => {
-                self.change_receiving(
-                    summary.stream_id,
-                    Find::Table,
-                    false,
-                    publish,
-                    trigger,
-                    |end, _, _| end.receiver.on_stop_lost(),
-                );
-            }
-            StreamSetFrameSummary::MaxStreamData(summary) => {
-                self.change_receiving(
-                    summary.stream_id,
-                    Find::Table,
-                    false,
-                    publish,
-                    trigger,
-                    |end, _, _| end.max_stream_data_lost(summary.maximum_stream_data),
-                );
-            }
-            StreamSetFrameSummary::MaxData(summary) => {
-                self.connection_receive.max_data_lost(summary.maximum_data);
-                self.connection_receive.sync_intents(publish);
-            }
-            StreamSetFrameSummary::MaxStreams(_)
-            | StreamSetFrameSummary::DataBlocked(_)
-            | StreamSetFrameSummary::StreamsBlocked(_) => {
-                self.set.connection_frame_lost(&summary);
-                self.set.sync_intents(publish);
-            }
-        }
+        let mut host = OwnedFeedback { set: self, publish };
+        feedback::on_frame_lost(&mut host, summary);
     }
 
     /// The ticket of the intent is withdrawn and forgotten; a
@@ -1217,73 +1116,66 @@ where
     ) where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let trigger = EventInitiator::Local;
-        match key {
-            StreamIntentKey::Stream(id) => {
-                self.change_sending(id, Find::Table, publish, trigger, |end, _, publish| {
-                    forget_ticket(&mut end.data, publish);
-                    let _ = end.sender.on_unfulfilled(&AnyActiveLinkPath, cause);
-                    // a destination left without fallback may end the stream
-                    end.wake_writer();
-                });
-            }
-            StreamIntentKey::ResetStream(id) => {
-                self.change_sending(id, Find::Table, publish, trigger, |end, _, publish| {
-                    forget_ticket(&mut end.reset, publish);
-                });
-            }
-            StreamIntentKey::StreamDataBlocked(id) => {
-                self.change_sending(id, Find::Table, publish, trigger, |end, _, publish| {
-                    forget_ticket(&mut end.blocked, publish);
-                });
-            }
-            StreamIntentKey::StopSending(id) => {
-                self.change_receiving(
-                    id,
-                    Find::Table,
-                    false,
-                    publish,
-                    trigger,
-                    |end, _, publish| {
-                        forget_ticket(&mut end.stop, publish);
-                    },
-                );
-            }
-            StreamIntentKey::MaxStreamData(id) => {
-                self.change_receiving(
-                    id,
-                    Find::Table,
-                    false,
-                    publish,
-                    trigger,
-                    |end, _, publish| {
-                        forget_ticket(&mut end.max_stream_data, publish);
-                    },
-                );
-            }
-            StreamIntentKey::MaxData => {
-                forget_ticket(&mut self.connection_receive.max_data, publish);
-                self.connection_receive.sync_intents(publish);
-            }
-            StreamIntentKey::MaxStreams(directionality) => {
-                forget_ticket(
-                    self.set.connection.max_streams.get_mut(directionality),
-                    publish,
-                );
-                self.set.sync_intents(publish);
-            }
-            StreamIntentKey::StreamsBlocked(directionality) => {
-                forget_ticket(
-                    self.set.connection.streams_blocked.get_mut(directionality),
-                    publish,
-                );
-                self.set.sync_intents(publish);
-            }
-            StreamIntentKey::DataBlocked => {
-                forget_ticket(&mut self.set.connection.data_blocked, publish);
-                self.set.sync_intents(publish);
-            }
-        }
+        let mut host = OwnedFeedback { set: self, publish };
+        feedback::on_intent_unfulfilled(&mut host, key, cause);
+    }
+}
+
+struct OwnedFeedback<'a, Lc, K, Rs: StreamResets, P, E, H> {
+    set: &'a mut OwnedStreamSet<Lc, K, Rs, P, E>,
+    publish: &'a mut H,
+}
+
+impl<Lc, K, Rs: StreamResets, P, E, H> StreamFeedbackHost<Lc, K, Rs, P, H>
+    for OwnedFeedback<'_, Lc, K, Rs, P, E, H>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+{
+    fn on_sending_end(
+        &mut self,
+        id: StreamId,
+        trigger: EventInitiator,
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H),
+    ) {
+        self.set
+            .change_sending(id, Find::Table, self.publish, trigger, |end, _, publish| {
+                change(end, publish);
+            });
+    }
+
+    fn on_receiving_end(
+        &mut self,
+        id: StreamId,
+        trigger: EventInitiator,
+        change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>, &mut H),
+    ) {
+        self.set.change_receiving(
+            id,
+            Find::Table,
+            false,
+            self.publish,
+            trigger,
+            |end, _, publish| {
+                change(end, publish);
+            },
+        );
+    }
+
+    fn on_connection_receive(&mut self, change: impl FnOnce(&mut ConnectionReceive<K, P>, &mut H)) {
+        change(&mut self.set.connection_receive, self.publish);
+        self.set.connection_receive.sync_intents(self.publish);
+    }
+
+    fn on_connection_frame_lost(&mut self, summary: &StreamSetFrameSummary) {
+        self.set.set.connection_frame_lost(summary);
+        self.set.set.sync_intents(self.publish);
+    }
+
+    fn on_connection_intents(&mut self, change: impl FnOnce(&mut ConnectionIntents<K, P>, &mut H)) {
+        change(&mut self.set.set.connection, self.publish);
+        self.set.set.sync_intents(self.publish);
     }
 }
 
@@ -1492,7 +1384,42 @@ where
     where
         StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
     {
-        self.open_held_through(&mut placed::<_, P, Ij>(publish), directionality, waker)
+        self.open_held_through(
+            &mut placed::<_, P, Ij>(publish),
+            directionality,
+            OpenWaiter::from(waker),
+        )
+    }
+
+    fn poll_open_held<Ij, Kp>(
+        &mut self,
+        publish: &mut StrategyPublisherOf<I>,
+        directionality: Directionality,
+        waiter: &mut Option<OpenWaiterToken>,
+        waker: &Waker,
+    ) -> Result<StreamId, TryOpenStreamError<Lc>>
+    where
+        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
+    {
+        self.open_held_through(
+            &mut placed::<_, P, Ij>(publish),
+            directionality,
+            OpenWaiter::Keyed {
+                token: waiter,
+                waker,
+            },
+        )
+    }
+
+    fn cancel_open_wait(
+        &mut self,
+        directionality: Directionality,
+        waiter: OpenWaiterToken,
+    ) -> Option<Waker> {
+        if self.panic_end.is_some() {
+            return None;
+        }
+        self.set.cancel_open_wait(directionality, waiter)
     }
 
     fn poll_accept_held(

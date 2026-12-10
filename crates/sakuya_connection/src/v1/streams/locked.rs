@@ -144,15 +144,17 @@ use sakuya_wire_v1::{
 };
 use snafu::ResultExt;
 
+use super::feedback::{self, StreamFeedbackHost};
 use super::set_state::{
-    self, ChunkOf, ConnectionReceive, DIRECTIONALITIES, MarkerOf, PartDone, PartState, ReadErrorOf,
-    ReceiveTerminationReasonOf, ReceivingEnd, SendingEnd, SetState, WriteLimitReasonOf,
-    forget_ticket, new_receiving_end, new_sending_end, recorded, wake_part_waiters,
+    self, ChunkOf, ConnectionIntents, ConnectionReceive, MarkerOf, PartDone, PartState,
+    ReadErrorOf, ReceiveTerminationReasonOf, ReceivingEnd, SendingEnd, SetState,
+    WriteLimitReasonOf, new_receiving_end, new_sending_end, recorded, wake_part_waiters,
 };
 use super::{
-    FlowControlParameters, ReceivingPartFrameSnafu, ResetStreamSnafu, SendingPartFrameSnafu,
-    StreamReaderCredential, StreamSet, StreamSetFacts, StreamSetFrameErrorOf, StreamSnafu,
-    StreamWriterCredential, held_part_gone,
+    FlowControlParameters, OpenWaiterToken, ReceivingPartFrameSnafu, ResetStreamSnafu,
+    SendingPartFrameSnafu, StreamReaderCredential, StreamSet, StreamSetFacts,
+    StreamSetFrameErrorOf, StreamSnafu, StreamWriterCredential, held_part_gone,
+    open_waiters::OpenWaiter,
     send::{
         DataBlockedSummary, MaxDataSummary, MaxStreamDataSummary, MaxStreamsSummary,
         ResetStreamSummary, StopSendingSummary, StreamDataBlockedSummary, StreamIntent,
@@ -302,17 +304,15 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
         if shared.panic_end.set(end).is_err() {
             return;
         }
-        let (senders, receivers) = {
+        let (mut waiting, senders, receivers) = {
             let mut set = lock(&shared.set);
-            for directionality in DIRECTIONALITIES {
-                wake_all(set.open_wakers.get_mut(directionality));
-                wake_all(set.accept_wakers.get_mut(directionality));
-            }
             (
+                set.take_waiting(),
                 set.senders.values().cloned().collect::<Vec<_>>(),
                 set.receivers.values().cloned().collect::<Vec<_>>(),
             )
         };
+        wake_all(&mut waiting);
         for sender in senders {
             let writers = core::mem::take(&mut sender.lock().writer);
             wake_part_waiters(writers);
@@ -1190,11 +1190,45 @@ where
         waker: Option<&Waker>,
     ) -> Result<StreamId, TryOpenStreamError<Lc>> {
         let publish = &mut self.intake;
-        match self.shared.open_local(directionality, publish, waker, true) {
+        match self
+            .shared
+            .open_local(directionality, publish, OpenWaiter::from(waker), true)
+        {
             Ok((id, _)) => Ok(id),
             Err(OpenRefused::AtLimit) => Err(TryOpenStreamError::AtLimit),
             Err(OpenRefused::Ended(end)) => Err(LayerEndedError::new(end).into()),
         }
+    }
+
+    fn poll_open_held<Ij, Kp>(
+        &mut self,
+        _: &mut StrategyPublisherOf<I>,
+        directionality: Directionality,
+        waiter: &mut Option<OpenWaiterToken>,
+        waker: &Waker,
+    ) -> Result<StreamId, TryOpenStreamError<Lc>> {
+        let publish = &mut self.intake;
+        match self.shared.open_local(
+            directionality,
+            publish,
+            OpenWaiter::Keyed {
+                token: waiter,
+                waker,
+            },
+            true,
+        ) {
+            Ok((id, _)) => Ok(id),
+            Err(OpenRefused::AtLimit) => Err(TryOpenStreamError::AtLimit),
+            Err(OpenRefused::Ended(end)) => Err(LayerEndedError::new(end).into()),
+        }
+    }
+
+    fn cancel_open_wait(
+        &mut self,
+        directionality: Directionality,
+        waiter: OpenWaiterToken,
+    ) -> Option<Waker> {
+        self.shared.cancel_open_wait_locked(directionality, waiter)
     }
 
     fn poll_accept_held(
@@ -1379,21 +1413,24 @@ where
     ) {
         let publish = &mut self.intake;
         let shared = &self.shared;
-        let senders = shared.with_set(publish, |set, _| {
+        let (mut waiting, senders) = shared.with_set(publish, |set, _| {
             if set.end.is_some() {
-                return Vec::new();
+                return (Vec::new(), Vec::new());
             }
-            set.peer_parameters_known(&granted_by_peer, peer_reset_support);
+            let waiting = set.peer_parameters_known(&granted_by_peer, peer_reset_support);
             shared
                 .connection_send
                 .on_max_data(granted_by_peer.initial_max_data.get());
             let limit = shared.connection_send.limit();
             set.connection.data_blocked_signal.on_limit_raised(limit);
-            set.senders
+            let senders = set
+                .senders
                 .iter()
                 .map(|(id, part)| (*id, Arc::clone(part)))
-                .collect()
+                .collect();
+            (waiting, senders)
         });
+        wake_all(&mut waiting);
         for (id, part) in senders {
             let mut end = part.lock();
             let before = shared.state_before(&*end);
@@ -1412,16 +1449,18 @@ where
     /// through the set's intake.
     fn layer_ended<Ij, Kp>(&mut self, _: &mut StrategyPublisherOf<I>, end: LayerEnd<Lc>) {
         let publish = &mut self.intake;
-        let (senders, receivers) = {
+        let (mut waiting, senders, receivers) = {
             let mut set = lock(&self.shared.set);
-            if !set.layer_ended(end.clone(), publish) {
+            let Some(waiting) = set.layer_ended(end.clone(), publish) else {
                 return;
-            }
+            };
             (
+                waiting,
                 set.senders.values().cloned().collect::<Vec<_>>(),
                 set.receivers.values().cloned().collect::<Vec<_>>(),
             )
         };
+        wake_all(&mut waiting);
         lock(&self.shared.connection_receive).layer_ended(publish);
         for sender in senders {
             sender.lock().layer_ended(end.clone(), publish);
@@ -1627,46 +1666,11 @@ where
         _: &mut StrategyPublisherOf<I>,
         summary: StreamSetFrameSummary,
     ) {
-        let publish = &mut self.intake;
-        match summary {
-            StreamSetFrameSummary::Stream(summary) => self.shared.with_sender(
-                summary.stream_id,
-                publish,
-                EventInitiator::Remote,
-                |end, _| {
-                    end.stream_delivered(summary);
-                    end.wake_writer();
-                },
-            ),
-            StreamSetFrameSummary::ResetStream(summary) => {
-                self.shared.with_sender(
-                    summary.stream_id,
-                    publish,
-                    EventInitiator::Remote,
-                    |end, _| {
-                        end.reset_delivered(summary);
-                        end.wake_writer();
-                    },
-                );
-            }
-            StreamSetFrameSummary::StreamDataBlocked(summary) => {
-                self.shared.with_sender(
-                    summary.stream_id,
-                    publish,
-                    EventInitiator::Remote,
-                    |end, _| {
-                        end.sender
-                            .on_stream_data_blocked_acknowledged(summary.maximum_stream_data);
-                    },
-                );
-            }
-            StreamSetFrameSummary::StopSending(_)
-            | StreamSetFrameSummary::MaxData(_)
-            | StreamSetFrameSummary::MaxStreamData(_)
-            | StreamSetFrameSummary::MaxStreams(_)
-            | StreamSetFrameSummary::DataBlocked(_)
-            | StreamSetFrameSummary::StreamsBlocked(_) => {}
-        }
+        let mut host = LockedFeedback {
+            shared: &self.shared,
+            publish: &mut self.intake,
+        };
+        feedback::on_frame_delivered(&mut host, summary);
     }
 
     /// What a lost frame carried is sent again as its owner has it now
@@ -1681,62 +1685,11 @@ where
         _: &mut StrategyPublisherOf<I>,
         summary: StreamSetFrameSummary,
     ) {
-        let publish = &mut self.intake;
-        match summary {
-            StreamSetFrameSummary::Stream(summary) => self.shared.with_sender(
-                summary.stream_id,
-                publish,
-                EventInitiator::Local,
-                |end, _| end.stream_lost(summary),
-            ),
-            StreamSetFrameSummary::ResetStream(summary) => {
-                self.shared.with_sender(
-                    summary.stream_id,
-                    publish,
-                    EventInitiator::Local,
-                    |end, _| end.reset_frame.lost(),
-                );
-            }
-            StreamSetFrameSummary::StreamDataBlocked(summary) => {
-                self.shared.with_sender(
-                    summary.stream_id,
-                    publish,
-                    EventInitiator::Local,
-                    |end, _| {
-                        end.sender
-                            .on_stream_data_blocked_lost(summary.maximum_stream_data);
-                    },
-                );
-            }
-            StreamSetFrameSummary::StopSending(summary) => {
-                self.shared.with_receiver(
-                    summary.stream_id,
-                    publish,
-                    EventInitiator::Local,
-                    |end, _| end.receiver.on_stop_lost(),
-                );
-            }
-            StreamSetFrameSummary::MaxStreamData(summary) => {
-                self.shared.with_receiver(
-                    summary.stream_id,
-                    publish,
-                    EventInitiator::Local,
-                    |end, _| end.max_stream_data_lost(summary.maximum_stream_data),
-                );
-            }
-            StreamSetFrameSummary::MaxData(summary) => {
-                self.shared
-                    .with_connection_receive(publish, |connection, _| {
-                        connection.max_data_lost(summary.maximum_data);
-                    });
-            }
-            StreamSetFrameSummary::MaxStreams(_)
-            | StreamSetFrameSummary::DataBlocked(_)
-            | StreamSetFrameSummary::StreamsBlocked(_) => {
-                self.shared
-                    .with_set(publish, |set, _| set.connection_frame_lost(&summary));
-            }
-        }
+        let mut host = LockedFeedback {
+            shared: &self.shared,
+            publish: &mut self.intake,
+        };
+        feedback::on_frame_lost(&mut host, summary);
     }
 
     /// The ticket of the intent is ended and forgotten; a stream's data
@@ -1748,63 +1701,56 @@ where
         key: StreamIntentKey,
         cause: Unfulfilled,
     ) {
-        let publish = &mut self.intake;
-        match key {
-            StreamIntentKey::Stream(id) => {
-                self.shared
-                    .with_sender(id, publish, EventInitiator::Local, |end, publish| {
-                        forget_ticket(&mut end.data, publish);
-                        let _ = end.sender.on_unfulfilled(&AnyActiveLinkPath, cause);
-                        // a destination left without fallback may end the stream
-                        end.wake_writer();
-                    })
-            }
-            StreamIntentKey::ResetStream(id) => {
-                self.shared
-                    .with_sender(id, publish, EventInitiator::Local, |end, publish| {
-                        forget_ticket(&mut end.reset, publish)
-                    })
-            }
-            StreamIntentKey::StreamDataBlocked(id) => {
-                self.shared
-                    .with_sender(id, publish, EventInitiator::Local, |end, publish| {
-                        forget_ticket(&mut end.blocked, publish)
-                    })
-            }
-            StreamIntentKey::StopSending(id) => {
-                self.shared
-                    .with_receiver(id, publish, EventInitiator::Local, |end, publish| {
-                        forget_ticket(&mut end.stop, publish)
-                    })
-            }
-            StreamIntentKey::MaxStreamData(id) => {
-                self.shared
-                    .with_receiver(id, publish, EventInitiator::Local, |end, publish| {
-                        forget_ticket(&mut end.max_stream_data, publish)
-                    })
-            }
-            StreamIntentKey::MaxData => {
-                self.shared
-                    .with_connection_receive(publish, |connection, publish| {
-                        forget_ticket(&mut connection.max_data, publish);
-                    })
-            }
-            StreamIntentKey::MaxStreams(directionality) => {
-                self.shared.with_set(publish, |set, publish| {
-                    forget_ticket(set.connection.max_streams.get_mut(directionality), publish);
-                })
-            }
-            StreamIntentKey::StreamsBlocked(directionality) => {
-                self.shared.with_set(publish, |set, publish| {
-                    forget_ticket(
-                        set.connection.streams_blocked.get_mut(directionality),
-                        publish,
-                    );
-                });
-            }
-            StreamIntentKey::DataBlocked => self.shared.with_set(publish, |set, publish| {
-                forget_ticket(&mut set.connection.data_blocked, publish);
-            }),
-        }
+        let mut host = LockedFeedback {
+            shared: &self.shared,
+            publish: &mut self.intake,
+        };
+        feedback::on_intent_unfulfilled(&mut host, key, cause);
+    }
+}
+
+struct LockedFeedback<'a, Lc, K, H, Rs: StreamResets, P, E> {
+    shared: &'a StreamSetShare<Lc, K, H, Rs, P, E>,
+    publish: &'a mut H,
+}
+
+impl<Lc, K, H, Rs: StreamResets, P, E> StreamFeedbackHost<Lc, K, Rs, P, H>
+    for LockedFeedback<'_, Lc, K, H, Rs, P, E>
+where
+    P: Clone + PartialEq + Default + SendUrgency,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+    E: SharedEvents,
+{
+    fn on_sending_end(
+        &mut self,
+        id: StreamId,
+        trigger: EventInitiator,
+        change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H),
+    ) {
+        self.shared.with_sender(id, self.publish, trigger, change);
+    }
+
+    fn on_receiving_end(
+        &mut self,
+        id: StreamId,
+        trigger: EventInitiator,
+        change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>, &mut H),
+    ) {
+        self.shared.with_receiver(id, self.publish, trigger, change);
+    }
+
+    fn on_connection_receive(&mut self, change: impl FnOnce(&mut ConnectionReceive<K, P>, &mut H)) {
+        self.shared.with_connection_receive(self.publish, change);
+    }
+
+    fn on_connection_frame_lost(&mut self, summary: &StreamSetFrameSummary) {
+        self.shared
+            .with_set(self.publish, |set, _| set.connection_frame_lost(summary));
+    }
+
+    fn on_connection_intents(&mut self, change: impl FnOnce(&mut ConnectionIntents<K, P>, &mut H)) {
+        self.shared.with_set(self.publish, |set, publish| {
+            change(&mut set.connection, publish)
+        });
     }
 }
