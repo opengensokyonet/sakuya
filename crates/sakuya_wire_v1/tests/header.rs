@@ -585,7 +585,8 @@ fn written_long_headers_read_back_as_the_same_fields() {
             let packet = written_long_packet(&initial, &body);
             let read = v1_of(&packet).unwrap();
             assert_eq!(read.packet_type(), LongPacketType::Initial);
-            assert_eq!(read.header().first_byte(), initial.first_byte());
+            assert_eq!(read.version(), v1::VERSION);
+            assert_eq!(read.first_byte(), initial.first_byte());
             assert_eq!((read.dcid(), read.scid()), (&dcid, &scid));
             let TypeFields::Initial {
                 token: read_token,
@@ -616,12 +617,10 @@ fn written_long_headers_read_back_as_the_same_fields() {
                 let read = v1_of(&packet).unwrap();
                 assert_eq!(read.packet_type(), packet_type);
                 assert_eq!(header.packet_type(), packet_type);
-                assert_eq!(read.header().first_byte(), header.first_byte());
+                assert_eq!(read.version(), v1::VERSION);
+                assert_eq!(read.first_byte(), header.first_byte());
                 assert_eq!(header.pn_length(), pn_length);
-                assert_eq!(
-                    read.header().first_byte() & 0x0f,
-                    pn_length.first_byte_bits()
-                );
+                assert_eq!(read.first_byte() & 0x0f, pn_length.first_byte_bits());
                 let (TypeFields::ZeroRtt { bounds, protected }
                 | TypeFields::Handshake { bounds, protected }) = read.fields()
                 else {
@@ -773,7 +772,7 @@ fn written_retry_packets_read_back_as_the_same_fields() {
         let read = v1_of(&packet).unwrap();
         assert_eq!(read.packet_type(), LongPacketType::Retry);
         assert!(read.fixed_bit());
-        assert_eq!(read.header().version(), v1::VERSION);
+        assert_eq!(read.version(), v1::VERSION);
         assert_eq!(read.dcid(), &dcid);
         assert_eq!(read.scid(), &scid);
         let TypeFields::Retry {

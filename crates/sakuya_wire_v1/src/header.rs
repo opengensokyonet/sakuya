@@ -1,13 +1,18 @@
-//! QUIC version 1 long headers ([RFC 9000 §17.2]).
+//! QUIC version 1 headers ([RFC 9000 §17]).
 //!
-//! A [`LongPacket`] adds to the version-independent [`LongHeader`] what
-//! version 1 states without protection: the packet type, the token of Initial
-//! and Retry packets, and the extent of each packet. Initial, 0-RTT and
-//! Handshake packets carry a Length field covering the packet number and the
-//! payload, which bounds the packet within the datagram ([`PacketBounds`]); a
-//! Retry packet extends to the end of the datagram and ends with its 16-byte
-//! integrity tag. [`codec::read_long_packet`] reads these fields after the
-//! long header.
+//! A [`LongPacket`] holds what version 1 states without protection in a long
+//! header packet: the first byte, the version 1 connection IDs, the packet
+//! type, the token of Initial and Retry packets, and the extent of each
+//! packet. Initial, 0-RTT and Handshake packets carry a Length field covering
+//! the packet number and the payload, which bounds the packet within the
+//! datagram ([`PacketBounds`]); a Retry packet extends to the end of the
+//! datagram and ends with its 16-byte integrity tag.
+//! [`codec::read_long_packet`] reads these fields after the
+//! version-independent [`LongHeader`](sakuya_wire::header::LongHeader).
+//!
+//! A [`ShortPacket`] holds what version 1 states without protection in a
+//! short header packet ([RFC 9000 §17.3]): the first byte, the version 1
+//! destination connection ID, and the protected packet number and payload.
 //!
 //! When a Length field cannot be read or its range extends past the end of
 //! the source, the boundary of the packet is unknown; the error reports this,
@@ -75,13 +80,14 @@
 //! );
 //! ```
 //!
-//! [RFC 9000 §17.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2
+//! [RFC 9000 §17]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17
+//! [RFC 9000 §17.3]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.3
 use crate::packet_number::PacketNumberLength;
 use crate::{connection_id::ConnectionId, frame::LengthError};
 use bytes::{Buf, Bytes};
 use core::ops::Range;
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
-use sakuya_wire::header::{FORM_BIT, LongHeader, VERSION_LEN};
+use sakuya_wire::header::{FORM_BIT, VERSION_LEN};
 use sakuya_wire::version::Version;
 
 pub mod codec;
@@ -342,7 +348,7 @@ impl LongPacketHeader {
 
     /// The offset of the Length field: the number of bytes before it.
     pub fn length_offset(&self) -> usize {
-        let before_token = 1 + VERSION_LEN + 1 + self.dcid.len() + 1 + self.scid.len();
+        let before_token = long_header_len(&self.dcid, &self.scid);
         match &self.kind {
             WrittenKind::Initial(initial) => {
                 before_token + initial.length_width.encoded_len() + initial.token.len()
@@ -358,6 +364,12 @@ impl LongPacketHeader {
     }
 }
 
+/// The number of bytes before the version-specific fields in a version 1 long
+/// header.
+const fn long_header_len(dcid: &ConnectionId, scid: &ConnectionId) -> usize {
+    1 + VERSION_LEN + 1 + dcid.len() + 1 + scid.len()
+}
+
 /// A QUIC version 1 long header packet, as far as its header states without
 /// protection ([RFC 9000 §17.2]).
 ///
@@ -368,16 +380,21 @@ impl LongPacketHeader {
 /// [RFC 9000 §17.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LongPacket<D> {
-    header: LongHeader,
+    first_byte: u8,
     dcid: ConnectionId,
     scid: ConnectionId,
     fields: TypeFields<D>,
 }
 
 impl<D> LongPacket<D> {
-    /// The version-independent fields.
-    pub fn header(&self) -> &LongHeader {
-        &self.header
+    /// The first byte of the packet.
+    pub fn first_byte(&self) -> u8 {
+        self.first_byte
+    }
+
+    /// The version field, always [`VERSION`].
+    pub fn version(&self) -> Version {
+        VERSION
     }
 
     /// The destination connection ID.
@@ -417,7 +434,7 @@ impl<D> LongPacket<D> {
     ///
     /// [RFC 9287]: https://www.rfc-editor.org/rfc/rfc9287.html
     pub fn fixed_bit(&self) -> bool {
-        self.header.first_byte() & FIXED_BIT != 0
+        self.first_byte & FIXED_BIT != 0
     }
 
     /// The offset just past this packet: the end of the Length field's range,
@@ -439,6 +456,7 @@ impl<D: Buf> LongPacket<D> {
     /// The ranges let the packet outlive the borrow of `bytes` that reading
     /// it needed. A Retry packet keeps its integrity tag.
     pub(crate) fn into_ranges(self, bytes: &[u8]) -> LongPacket<Range<usize>> {
+        let offset = long_header_len(&self.dcid, &self.scid);
         let fields = match self.fields {
             TypeFields::Initial {
                 token,
@@ -447,7 +465,6 @@ impl<D: Buf> LongPacket<D> {
             } => {
                 // The Token Length field follows the connection IDs and was
                 // read from `bytes`, so its first byte exists.
-                let offset = self.header.version_specific_offset();
                 let width = bytes
                     .get(offset)
                     .map_or(VarIntWidth::One, |&byte| VarIntWidth::of_first_byte(byte));
@@ -475,16 +492,15 @@ impl<D: Buf> LongPacket<D> {
                 end,
             } => {
                 // The token follows the connection IDs.
-                let token_start = self.header.version_specific_offset();
                 TypeFields::Retry {
-                    token: token_start..token_start + token.remaining(),
+                    token: offset..offset + token.remaining(),
                     integrity_tag,
                     end,
                 }
             }
         };
         LongPacket {
-            header: self.header,
+            first_byte: self.first_byte,
             dcid: self.dcid,
             scid: self.scid,
             fields,
@@ -683,9 +699,84 @@ impl ShortPacketHeader {
     }
 }
 
+/// A QUIC version 1 short header packet, as far as its header states without
+/// protection ([RFC 9000 §17.3]).
+///
+/// Offsets count from the first byte of the packet. `D` is the type of
+/// the source the packet was read from, or the range of the protected bytes
+/// within the packet; it holds the protected packet number and payload.
+///
+/// [RFC 9000 §17.3]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.3
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ShortPacket<D> {
+    first_byte: u8,
+    dcid: ConnectionId,
+    protected: D,
+}
+
+impl<D> ShortPacket<D> {
+    /// The first byte of the packet. Its low bits are protected until header
+    /// protection is removed.
+    pub fn first_byte(&self) -> u8 {
+        self.first_byte
+    }
+
+    /// The destination connection ID.
+    pub fn dcid(&self) -> &ConnectionId {
+        &self.dcid
+    }
+
+    /// Whether the Fixed Bit is set.
+    ///
+    /// Version 1 requires it, unless the peers negotiated otherwise
+    /// ([RFC 9287]); this interpretation does not check it.
+    ///
+    /// [RFC 9287]: https://www.rfc-editor.org/rfc/rfc9287.html
+    pub fn fixed_bit(&self) -> bool {
+        self.first_byte & FIXED_BIT != 0
+    }
+
+    /// The offset of the Packet Number field, right after the destination
+    /// connection ID.
+    ///
+    /// The field is protected; its length is known only after header
+    /// protection is removed.
+    pub fn packet_number_offset(&self) -> usize {
+        1 + self.dcid.len()
+    }
+
+    /// The protected packet number and payload.
+    pub fn protected(&self) -> &D {
+        &self.protected
+    }
+
+    /// Takes the protected packet number and payload.
+    pub fn into_protected(self) -> D {
+        self.protected
+    }
+
+    /// The packet with `protected` mapped by `map`.
+    pub fn map_protected<E>(self, map: impl FnOnce(D) -> E) -> ShortPacket<E> {
+        ShortPacket {
+            first_byte: self.first_byte,
+            dcid: self.dcid,
+            protected: map(self.protected),
+        }
+    }
+}
+
+impl<D: Buf> ShortPacket<D> {
+    /// The offset just past this packet, the end of the source.
+    pub fn end(&self) -> usize {
+        self.packet_number_offset() + self.protected.remaining()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{VERSION, Version, is_reserved_version};
+    use super::{LongPacket, ShortPacket, VERSION, Version, is_reserved_version};
+    use crate::connection_id::ConnectionId;
+    use core::{mem::size_of, ops::Range};
 
     #[test]
     fn reserved_versions_follow_the_pattern() {
@@ -697,5 +788,43 @@ mod tests {
         }
         assert!(!is_reserved_version(VERSION));
         assert!(!is_reserved_version(Version::NEGOTIATION));
+    }
+
+    #[test]
+    fn packet_headers_do_not_carry_raw_connection_ids() {
+        let long_size = size_of::<LongPacket<Range<usize>>>();
+        let short_size = size_of::<ShortPacket<Range<usize>>>();
+        println!("size_of::<LongPacket<Range<usize>>>() = {long_size}");
+        println!("size_of::<ShortPacket<Range<usize>>>() = {short_size}");
+        assert!(long_size < 200);
+        assert!(short_size < 128);
+    }
+
+    #[test]
+    fn short_packet_accessors_reflect_header_fields() {
+        let dcid = ConnectionId::new(&[1, 2, 3, 4]).unwrap();
+        let packet = ShortPacket {
+            first_byte: 0x43,
+            dcid,
+            protected: &[0xaa, 0xbb, 0xcc][..],
+        };
+        assert_eq!(packet.first_byte(), 0x43);
+        assert_eq!(packet.dcid(), &dcid);
+        assert!(packet.fixed_bit());
+        assert_eq!(packet.packet_number_offset(), 5);
+        assert_eq!(packet.end(), 8);
+        assert_eq!(*packet.protected(), &[0xaa, 0xbb, 0xcc][..]);
+
+        let mapped = packet.clone().map_protected(|slice| 5..5 + slice.len());
+        assert_eq!(*mapped.protected(), 5..8);
+        assert_eq!(packet.into_protected(), &[0xaa, 0xbb, 0xcc][..]);
+
+        let without_fixed = ShortPacket {
+            first_byte: 0x03,
+            dcid: ConnectionId::EMPTY,
+            protected: (),
+        };
+        assert!(!without_fixed.fixed_bit());
+        assert_eq!(without_fixed.packet_number_offset(), 1);
     }
 }

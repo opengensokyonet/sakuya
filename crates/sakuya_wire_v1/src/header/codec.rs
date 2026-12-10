@@ -74,9 +74,9 @@
 //! [RFC 9001 §5.8]: https://www.rfc-editor.org/rfc/rfc9001.html#section-5.8
 use super::{
     FIXED_BIT, LongHeaderIdentity, LongPacket, LongPacketHeader, LongPacketType, PacketBounds,
-    RETRY_INTEGRITY_TAG_LEN, ShortPacketHeader, TypeFields, VERSION, WrittenKind,
+    RETRY_INTEGRITY_TAG_LEN, ShortPacket, ShortPacketHeader, TypeFields, VERSION, WrittenKind,
 };
-use crate::connection_id::{ConnectionId, ConnectionIdLengthError};
+use crate::connection_id::{ConnectionId, ConnectionIdLength, ConnectionIdLengthError};
 use bytes::{Buf, BufMut};
 use nitori_io::{SplitTo, error::IncompleteError};
 use sakuya_var_int::{
@@ -84,7 +84,10 @@ use sakuya_var_int::{
     codec::{read_var_int_field, write_var_int_field},
 };
 use sakuya_wire::{
-    header::{FORM_BIT, HeaderForm, LongHeader, codec::read_long_header},
+    header::{
+        FORM_BIT, HeaderForm, LongHeader,
+        codec::{ReadShortHeaderError, read_long_header, read_short_header},
+    },
     source::read_payload,
     version::Version,
 };
@@ -139,10 +142,10 @@ pub fn read_long_packet<S: Buf + SplitTo>(
     header: LongHeader,
 ) -> Result<LongPacket<S>, ReadLongPacketError> {
     NotV1VersionError::check(header.version())?;
-    let dcid =
-        ConnectionId::try_from(*header.dcid()).context(read_long_packet_error::DcidLengthSnafu)?;
-    let scid =
-        ConnectionId::try_from(*header.scid()).context(read_long_packet_error::ScidLengthSnafu)?;
+    let dcid = ConnectionId::new(header.dcid().as_bytes())
+        .context(read_long_packet_error::DcidLengthSnafu)?;
+    let scid = ConnectionId::new(header.scid().as_bytes())
+        .context(read_long_packet_error::ScidLengthSnafu)?;
     let offset = header.version_specific_offset();
     let fields = match LongPacketType::of(header.first_byte()) {
         LongPacketType::Initial => {
@@ -182,10 +185,29 @@ pub fn read_long_packet<S: Buf + SplitTo>(
         }
     };
     Ok(LongPacket {
-        header,
+        first_byte: header.first_byte(),
         dcid,
         scid,
         fields,
+    })
+}
+
+/// Reads a version 1 short header packet whose destination connection ID is
+/// `dcid_len` bytes long, and the protected packet number and payload after it,
+/// to the end of the source.
+pub(crate) fn read_short_packet<S: Buf + SplitTo>(
+    src: &mut S,
+    dcid_len: ConnectionIdLength,
+) -> Result<ShortPacket<S>, ReadShortHeaderError> {
+    let header = read_short_header(src, u8::from(dcid_len))?;
+    let first_byte = header.first_byte();
+    // invariant: `dcid_len` is a `ConnectionIdLength`, at most `ConnectionId::MAX_LEN`.
+    let dcid =
+        ConnectionId::new(header.dcid().as_bytes()).expect("ConnectionIdLength fits ConnectionId");
+    Ok(ShortPacket {
+        first_byte,
+        dcid,
+        protected: header.into_protected(),
     })
 }
 

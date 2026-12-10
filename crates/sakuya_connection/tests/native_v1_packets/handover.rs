@@ -743,10 +743,7 @@ fn assert_returned_acks(server: &mut Server, destination: &[u8; 8]) {
                     (Initial, &initial, protected.start, packet)
                 }
                 Packet::Protected(ProtectedPacket::OneRtt(header, packet)) => {
-                    assert_eq!(
-                        *header.dcid(),
-                        sakuya_wire::connection_id::RawConnectionId::from(destination)
-                    );
+                    assert_eq!(*header.dcid(), destination);
                     (ApplicationData, &application, 1 + destination.len(), packet)
                 }
                 _ => panic!("the replacement carries Initial and 1-RTT packets"),

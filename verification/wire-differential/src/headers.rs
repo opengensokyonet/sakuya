@@ -90,7 +90,7 @@ impl Packet {
 /// bytes of a token that `D` holds.
 pub fn long_packet_model<D>(packet: &LongPacket<D>, bytes: impl Fn(&D) -> Vec<u8>) -> Packet {
     let mut model = Packet::new(Kind::Initial, packet.dcid().as_bytes());
-    model.version = Some(packet.header().version().get());
+    model.version = Some(packet.version().get());
     model.scid = Some(packet.scid().as_bytes().to_vec());
     model.end = Some(packet.end());
     match packet.fields() {

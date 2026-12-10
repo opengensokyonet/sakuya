@@ -528,17 +528,13 @@ pub(super) fn owe_ack<I: Copy, X: AckObligation<I>>(
     );
 }
 
-/// The Destination Connection ID of `packet`; one longer than version 1
-/// allows is none of this side's connection IDs, and stands for none of
-/// them, as the empty one.
+/// The Destination Connection ID of `packet`.
 pub(super) fn destination_of<P>(packet: &ProtectedPacket<P>) -> ConnectionId {
     match packet {
         ProtectedPacket::Initial(long, _)
         | ProtectedPacket::ZeroRtt(long, _)
         | ProtectedPacket::Handshake(long, _) => *long.dcid(),
-        ProtectedPacket::OneRtt(short, _) => {
-            ConnectionId::try_from(*short.dcid()).unwrap_or(ConnectionId::EMPTY)
-        }
+        ProtectedPacket::OneRtt(short, _) => *short.dcid(),
     }
 }
 
@@ -665,7 +661,7 @@ pub(super) fn packet_number_offset<P>(packet: &ProtectedPacket<P>) -> Option<usi
             | TypeFields::Handshake { protected, .. } => Some(protected.start),
             TypeFields::Retry { .. } => None,
         },
-        ProtectedPacket::OneRtt(short, _) => Some(short.version_specific_offset()),
+        ProtectedPacket::OneRtt(short, _) => Some(short.packet_number_offset()),
     }
 }
 

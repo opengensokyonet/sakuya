@@ -39,27 +39,25 @@
 //! ```
 //!
 //! [RFC 9000 §12.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-12.2
-use crate::connection_id::ConnectionIdLength;
+use crate::connection_id::{ConnectionId, ConnectionIdLength};
 use crate::{
     encryption_level::EncryptionLevel,
     header::{
-        FIXED_BIT, LongPacket, LongPacketType,
-        codec::{ReadLongPacketError, read_long_packet},
+        FIXED_BIT, LongPacket, LongPacketType, ShortPacket,
+        codec::{ReadLongPacketError, read_long_packet, read_short_packet},
     },
 };
+use alloc::boxed::Box;
 use core::{iter::FusedIterator, ops::Range};
 use nitori_io::SplitTo;
-use sakuya_wire::version::Version;
-use sakuya_wire::{
-    connection_id::RawConnectionId,
-    header::{
-        HeaderForm, ShortHeader, VersionNegotiation,
-        codec::{
-            ReadLongHeaderError, ReadShortHeaderError, ReadVersionNegotiationError,
-            read_long_header, read_short_header, read_version_negotiation,
-        },
+use sakuya_wire::header::{
+    HeaderForm, VersionNegotiation,
+    codec::{
+        ReadLongHeaderError, ReadShortHeaderError, ReadVersionNegotiationError, read_long_header,
+        read_version_negotiation,
     },
 };
+use sakuya_wire::version::Version;
 use snafu::Snafu;
 
 /// A packet cut from a datagram, with the protection still on.
@@ -73,7 +71,7 @@ use snafu::Snafu;
 /// The header values hold ranges within the packet where they would hold the
 /// token and the protected bytes, so that the packet can own its bytes:
 /// [`LongPacket`]'s token and protected fields are `Range<usize>`, and so is
-/// the protected field of [`ShortHeader`]. Offsets count from the first byte
+/// the protected field of [`ShortPacket`]. Offsets count from the first byte
 /// of the packet.
 ///
 /// [RFC 9001 §5.3]: https://www.rfc-editor.org/rfc/rfc9001.html#section-5.3
@@ -87,7 +85,7 @@ pub enum ProtectedPacket<P> {
     /// A Handshake packet.
     Handshake(LongPacket<Range<usize>>, P),
     /// A 1-RTT packet, which extends to the end of the datagram.
-    OneRtt(ShortHeader<Range<usize>>, P),
+    OneRtt(ShortPacket<Range<usize>>, P),
 }
 
 impl<P> ProtectedPacket<P> {
@@ -134,6 +132,7 @@ impl<P> ProtectedPacket<P> {
 ///
 /// [RFC 9000 §12.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-12.2
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[allow(clippy::large_enum_variant)] // VersionNegotiation retains LongHeader (up to 255-byte CIDs)
 pub enum Packet<P> {
     /// A protected packet.
     Protected(ProtectedPacket<P>),
@@ -306,8 +305,44 @@ impl PacketCursor {
 #[derive(Clone, Debug)]
 struct PacketCuts {
     short_dcid_len: ConnectionIdLength,
-    first_dcid: Option<RawConnectionId>,
+    first_dcid: Option<FirstDcid>,
     finished: bool,
+}
+
+/// The destination connection ID of the first packet in a datagram: inline for
+/// version 1 lengths (0 to 20 bytes) and boxed only for longer IDs in a
+/// Version Negotiation packet.
+#[derive(Clone, Debug)]
+enum FirstDcid {
+    V1(ConnectionId),
+    Raw(Box<[u8]>),
+}
+
+impl FirstDcid {
+    fn new(bytes: &[u8]) -> Self {
+        match ConnectionId::new(bytes) {
+            Ok(v1) => Self::V1(v1),
+            Err(_) => Self::Raw(Box::from(bytes)),
+        }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        match self {
+            Self::V1(id) => id.as_bytes(),
+            Self::Raw(bytes) => bytes,
+        }
+    }
+}
+
+fn dcid_bytes<P>(packet: &Packet<P>) -> &[u8] {
+    match packet {
+        Packet::Protected(ProtectedPacket::Initial(long, _))
+        | Packet::Protected(ProtectedPacket::ZeroRtt(long, _))
+        | Packet::Protected(ProtectedPacket::Handshake(long, _))
+        | Packet::Retry(long, _) => long.dcid().as_bytes(),
+        Packet::Protected(ProtectedPacket::OneRtt(short, _)) => short.dcid().as_bytes(),
+        Packet::VersionNegotiation(negotiation, _) => negotiation.dcid().as_bytes(),
+    }
 }
 
 /// Where the packet at the start of the rest ends, and what it is, before
@@ -361,16 +396,23 @@ impl PacketCuts {
         if self.finished || rest.is_empty() {
             return None;
         }
-        let (packet, end, dcid) = match self.read(rest) {
+        let (packet, end) = match self.read(rest) {
             Ok(read) => read,
             Err(error) => {
                 self.finished = true;
                 return Some(Err(error));
             }
         };
+        let dcid_matches = match &self.first_dcid {
+            Some(first) => dcid_bytes(&packet) == first.as_bytes(),
+            None => {
+                self.first_dcid = Some(FirstDcid::new(dcid_bytes(&packet)));
+                true
+            }
+        };
         // A Retry or Version Negotiation packet took the rest of the datagram,
         // so the iteration ends after it without further state.
-        let admitted = if dcid != *self.first_dcid.get_or_insert(dcid) {
+        let admitted = if !dcid_matches {
             Err(IntoPacketsError::DcidDiffersFromFirst)
         } else if rest[0] & FIXED_BIT == 0 && !matches!(packet, Packet::VersionNegotiation(..)) {
             // RFC 9000 §17.2, §17.3.1: a version 1 packet whose Fixed Bit is
@@ -387,26 +429,23 @@ impl PacketCuts {
         }))
     }
 
-    /// Reads the header of the packet at the start of `bytes`: the packet,
-    /// where it ends, and its destination connection ID.
-    fn read(&self, bytes: &[u8]) -> Result<(Packet<()>, usize, RawConnectionId), IntoPacketsError> {
+    /// Reads the header of the packet at the start of `bytes`: the packet and
+    /// where it ends.
+    fn read(&self, bytes: &[u8]) -> Result<(Packet<()>, usize), IntoPacketsError> {
         match HeaderForm::of(bytes[0]) {
             HeaderForm::Short => {
                 let mut input = bytes;
-                let header = read_short_header(&mut input, u8::from(self.short_dcid_len))
+                let packet = read_short_packet(&mut input, self.short_dcid_len)
                     .map_err(|source| PacketBoundaryError::ShortHeader { source })?;
-                let dcid = *header.dcid();
-                let packet_number_offset = header.version_specific_offset();
+                let packet_number_offset = packet.packet_number_offset();
                 let end = bytes.len();
-                let header = header.map_protected(|_| packet_number_offset..end);
-                let packet = ProtectedPacket::OneRtt(header, ());
-                Ok((Packet::Protected(packet), end, dcid))
+                let packet = packet.map_protected(|_| packet_number_offset..end);
+                Ok((Packet::Protected(ProtectedPacket::OneRtt(packet, ())), end))
             }
             HeaderForm::Long => {
                 let mut input = bytes;
                 let long = read_long_header(&mut input)
                     .map_err(|source| PacketBoundaryError::LongHeader { source })?;
-                let dcid = *long.dcid();
                 if long.version() == Version::NEGOTIATION {
                     let versions_start = long.version_specific_offset();
                     let packet = read_version_negotiation(&mut input, long)
@@ -414,7 +453,7 @@ impl PacketCuts {
                     // The list fills the rest of the datagram.
                     let end = bytes.len();
                     let packet = packet.map_versions(|_| versions_start..end);
-                    return Ok((Packet::VersionNegotiation(packet, ()), end, dcid));
+                    return Ok((Packet::VersionNegotiation(packet, ()), end));
                 }
                 let packet = read_long_packet(&mut input, long)
                     .map_err(|source| PacketBoundaryError::LongPacket { source })?;
@@ -434,7 +473,7 @@ impl PacketCuts {
                     // The Retry packet extends to the end of the datagram.
                     LongPacketType::Retry => Packet::Retry(packet, ()),
                 };
-                Ok((packet, end, dcid))
+                Ok((packet, end))
             }
         }
     }

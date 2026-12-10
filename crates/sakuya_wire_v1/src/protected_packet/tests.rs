@@ -158,9 +158,11 @@ fn a_datagram_of_every_packet_kind_is_cut_in_order() {
     };
     assert_eq!(short.dcid().as_bytes(), DCID);
     assert_eq!(short.first_byte(), 0x61);
-    assert_eq!(short.version_specific_offset(), 5);
-    assert_eq!(short.version_specific_offset() + SAMPLE_DISTANCE, 9);
+    assert!(short.fixed_bit());
+    assert_eq!(short.packet_number_offset(), 5);
+    assert_eq!(short.packet_number_offset() + SAMPLE_DISTANCE, 9);
     assert_eq!(short.protected().clone(), 5..bytes.len());
+    assert_eq!(short.clone().into_protected(), 5..bytes.len());
 }
 
 #[test]
@@ -630,4 +632,53 @@ fn the_cursor_gives_the_datagram_bytes_to_write_in_place() {
     assert_eq!(datagram[first_len + 1], 0);
     assert!(cursor.next_packet(&mut datagram).is_none());
     assert!(cursor.is_done(datagram.len()));
+}
+
+#[test]
+fn protected_packet_and_iterators_do_not_carry_raw_connection_ids() {
+    use core::mem::size_of;
+
+    let protected_size = size_of::<ProtectedPacket<Bytes>>();
+    let into_packets_size = size_of::<super::IntoPackets<Bytes>>();
+    let cursor_size = size_of::<PacketCursor>();
+    println!("size_of::<ProtectedPacket<Bytes>>() = {protected_size}");
+    println!("size_of::<IntoPackets<Bytes>>() = {into_packets_size}");
+    println!("size_of::<PacketCursor>() = {cursor_size}");
+    assert!(protected_size < 200);
+    assert!(into_packets_size < 200);
+    assert!(cursor_size < 64);
+}
+
+#[test]
+fn long_and_short_and_oversized_version_negotiation_dcids_are_checked() {
+    let oversized_dcid = [0xab; 25];
+    let vn = version_negotiation(&oversized_dcid, &SCID);
+
+    // An oversized Version Negotiation DCID alone is kept intact.
+    let items: Vec<_> = into_packets(vn.as_slice(), dcid_len(4)).collect();
+    assert_eq!(items.len(), 1);
+    let Ok(Packet::VersionNegotiation(packet, _)) = &items[0] else {
+        panic!("expected VersionNegotiation packet")
+    };
+    assert_eq!(packet.dcid().as_bytes(), oversized_dcid);
+
+    // Coalesced after a v1 Initial packet, the oversized DCID differs from the
+    // first packet's DCID and is reported as DcidDiffersFromFirst.
+    let datagram = [initial(&DCID, b"", &[1; 20]), vn.clone()].concat();
+    let items: Vec<_> = into_packets(datagram.as_slice(), dcid_len(4)).collect();
+    assert_eq!(levels(&items), [Some(EncryptionLevel::Initial), None]);
+    assert!(matches!(
+        &items[1],
+        Err(IntoPacketsError::DcidDiffersFromFirst)
+    ));
+
+    // When the first packet has an oversized DCID (Raw), a subsequent packet
+    // with a shorter DCID is also rejected as DcidDiffersFromFirst.
+    let mut cuts = super::PacketCuts::new(dcid_len(4));
+    assert!(cuts.next_end(&vn).unwrap().is_ok());
+    let next = cuts.next_end(&handshake(&DCID, &[2; 20])).unwrap().unwrap();
+    assert!(matches!(
+        next.admitted,
+        Err(IntoPacketsError::DcidDiffersFromFirst)
+    ));
 }

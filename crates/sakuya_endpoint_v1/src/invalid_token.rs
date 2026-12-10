@@ -277,7 +277,7 @@ mod tests {
         let (packet, number, payload) = open(&datagram, &client_dcid);
         assert_eq!(packet.packet_type(), LongPacketType::Initial);
         assert!(packet.fixed_bit());
-        assert_eq!(packet.header().version(), v1::header::VERSION);
+        assert_eq!(packet.version(), v1::header::VERSION);
         assert_eq!(packet.dcid(), &client_scid);
         assert_eq!(packet.scid(), &scid);
         let TypeFields::Initial { token, .. } = packet.fields() else {

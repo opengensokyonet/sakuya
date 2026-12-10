@@ -197,7 +197,6 @@ pub(super) struct SentOneRtt {
 pub(super) fn take_one_rtt(generation: u64) -> Vec<SentOneRtt> {
     use sakuya_var_int::codec::read_var_int;
     use sakuya_wire_v1::{
-        connection_id::ConnectionId,
         frame::{FrameTypeValue, codec::read_fields},
         protected_packet::{Packet, ProtectedPacket, into_packets},
     };
@@ -213,7 +212,7 @@ pub(super) fn take_one_rtt(generation: u64) -> Vec<SentOneRtt> {
             let Packet::Protected(ProtectedPacket::OneRtt(header, bytes)) = packet.unwrap() else {
                 continue;
             };
-            let dcid = ConnectionId::try_from(*header.dcid()).unwrap();
+            let dcid = *header.dcid();
             let offset = 1 + dcid.len();
             let mut wire = bytes.to_vec();
             let truncated = protection.header.remove(&mut wire, offset).unwrap();

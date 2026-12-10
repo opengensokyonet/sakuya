@@ -819,7 +819,7 @@ fn every_closing_link_path_seals_its_own_close_packet_before_the_keys_lose_their
             panic!("each Initial is followed by a 1-RTT close");
         };
         assert!(packets.next().is_none());
-        let dcid = ConnectionId::try_from(*header.dcid()).unwrap();
+        let dcid = *header.dcid();
         let one_rtt = open(dcid, bytes, 1 + dcid.len(), &send_keys);
         assert_eq!(one_rtt.payload, [0x1d, 0x07, 0x00]);
         assert_eq!(initial.dcid, one_rtt.dcid);
