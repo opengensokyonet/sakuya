@@ -57,7 +57,7 @@ use sakuya_wire_v1::{packet_number::PacketNumber, role::Role};
 use super::{
     aead_usage::AeadUsage,
     amplification::AntiAmplification,
-    events::SealObserver,
+    events::{PlainPacketSnapshot, SealObserver},
     keys::{DirectionKeys, OneRttSendKeys},
     packet_writer::{PacketStart, PacketWriter},
     recovery::LinkPathCongestionState,
@@ -146,6 +146,9 @@ pub struct DatagramBatch<Si, Sh, Sa, C> {
     buffer: BytesMut,
     outgoing: VecDeque<SealedSlot>,
     datagrams: VecDeque<BatchedDatagram<Si, Sh, Sa, C>>,
+    /// Plaintext snapshots for each queued datagram, kept aligned from the
+    /// front only when connection events are active; empty otherwise.
+    event_packets: VecDeque<Vec<PlainPacketSnapshot>>,
     /// The list [`outgoing`](Self::outgoing) lends, between two hand-overs:
     /// empty, only its room is kept.
     lent: Vec<OutgoingDatagram<'static>>,
@@ -216,6 +219,7 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
             buffer: BytesMut::new(),
             outgoing: VecDeque::new(),
             datagrams: VecDeque::new(),
+            event_packets: VecDeque::new(),
             lent: Vec::new(),
             max_datagrams,
         }
@@ -323,6 +327,18 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
         });
     }
 
+    /// Attach plaintext packet snapshots to the datagram most recently pushed
+    /// into this batch.
+    pub(crate) fn record_last_packets(&mut self, packets: Vec<PlainPacketSnapshot>) {
+        if packets.is_empty() || self.datagrams.is_empty() {
+            return;
+        }
+        while self.event_packets.len() + 1 < self.datagrams.len() {
+            self.event_packets.push_back(Vec::new());
+        }
+        self.event_packets.push_back(packets);
+    }
+
     /// Take out the first `count` datagrams, or all if fewer wait: the
     /// link accepted them. Taking them all ends the round: the buffer is
     /// emptied and kept for the next one.
@@ -331,16 +347,42 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
         count: usize,
     ) -> impl Iterator<Item = BatchedDatagram<Si, Sh, Sa, C>> + '_ {
         let count = count.min(self.datagrams.len());
+        let event_count = count.min(self.event_packets.len());
+        drop(self.event_packets.drain(..event_count));
         drop(self.outgoing.drain(..count));
         // the link took a part: the rest stays for the next hand-over
         self.reclaim();
         self.datagrams.drain(..count)
     }
 
+    /// Take out the first `count` accepted datagrams together with any recorded
+    /// plaintext packet snapshots for those datagrams, in send order.
+    pub(crate) fn take_accepted_with_events(
+        &mut self,
+        count: usize,
+    ) -> (
+        impl Iterator<Item = BatchedDatagram<Si, Sh, Sa, C>> + '_,
+        Vec<PlainPacketSnapshot>,
+    ) {
+        let count = count.min(self.datagrams.len());
+        let event_count = count.min(self.event_packets.len());
+        let packets = if event_count == 0 {
+            Vec::new()
+        } else {
+            self.event_packets.drain(..event_count).flatten().collect()
+        };
+        drop(self.outgoing.drain(..count));
+        self.reclaim();
+        (self.datagrams.drain(..count), packets)
+    }
+
     /// Take out the first datagram, if any: the link gave it up.
     pub fn take_first(&mut self) -> Option<BatchedDatagram<Si, Sh, Sa, C>> {
         let first = self.datagrams.pop_front()?;
         self.outgoing.pop_front();
+        if !self.event_packets.is_empty() {
+            self.event_packets.pop_front();
+        }
         self.reclaim();
         Some(first)
     }
@@ -367,6 +409,7 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
                 .outgoing
                 .pop_front()
                 .expect("every datagram has its place in the buffer");
+            let packets = self.event_packets.pop_front();
             if discarded(&datagram) {
                 taken.push(datagram);
                 continue;
@@ -376,6 +419,9 @@ impl<Si, Sh, Sa, C> DatagramBatch<Si, Sh, Sa, C> {
             }
             self.outgoing.push_back(SealedSlot { start: end, ..slot });
             self.datagrams.push_back(datagram);
+            if let Some(packets) = packets {
+                self.event_packets.push_back(packets);
+            }
             end += slot.len;
         }
         self.buffer.truncate(end);

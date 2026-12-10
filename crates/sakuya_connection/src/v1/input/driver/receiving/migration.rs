@@ -275,4 +275,31 @@ where
     fn new_token_pending_changed(&mut self) {
         self.token_notice(|mut firing| firing.fire(()));
     }
+
+    fn next_concluding_member<R>(
+        &mut self,
+        cursor: &mut usize,
+        visit: impl FnOnce(&LinkIdOf<T>, MigrationMember<'_, T>) -> R,
+    ) -> Option<R> {
+        self.member(|list_pat![mut links, clock]| {
+            for (index, (_, list_pat![key, role, migration, used, validation])) in
+                links.iter_mut().enumerate().skip(*cursor)
+            {
+                if validation.has_conclusion() {
+                    *cursor = index;
+                    return Some(visit(
+                        key,
+                        MigrationMember {
+                            role,
+                            migration,
+                            used,
+                            validation,
+                            clock,
+                        },
+                    ));
+                }
+            }
+            None
+        })
+    }
 }

@@ -442,6 +442,11 @@ impl<I: Copy + Ord + core::ops::Sub<Output = Duration>> PathValidation<I> {
         self.finish();
     }
 
+    /// Whether any validation conclusion is waiting to be applied.
+    pub(crate) fn has_conclusion(&self) -> bool {
+        !self.conclusions.is_empty()
+    }
+
     /// The oldest conclusion the rules of connection migration have not
     /// acted on, taken.
     pub(crate) fn take_conclusion(&mut self) -> Option<PathValidationConclusion> {

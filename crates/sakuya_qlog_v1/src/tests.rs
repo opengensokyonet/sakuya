@@ -5,9 +5,9 @@ use nitori_clock::MonotonicClock;
 use nitori_hetero::List;
 use sakuya_connection::v1::{
     Part,
-    events::{ConnectionEvents, EventsStart},
+    events::{ConnectionEvents, EventsStart, PacketEvents, PlainPacket},
 };
-use sakuya_wire_v1::{connection_id::ConnectionId, role::Role};
+use sakuya_wire_v1::{connection_id::ConnectionId, encryption_level::EncryptionLevel, role::Role};
 
 use crate::{QlogConfig, QlogWriter};
 
@@ -92,6 +92,49 @@ fn session_ticket_issue_failed_writes_warning_with_source_chain() {
         log.contains(
             r#""message":"session ticket issue failed: ticket sealing failed: ticket table is full""#
         ),
+        "{log}"
+    );
+}
+
+#[test]
+fn packet_sent_writes_packet_sent_and_transport_to_network_data_moved() {
+    let dir = env::temp_dir().join(format!("sakuya_qlog_packet_sent_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+
+    let odcid = ConnectionId::try_from([0xab, 0xcd].as_slice()).unwrap();
+    let config = QlogConfig {
+        dir: Some(dir.clone()),
+        clock: Some(ZeroClock),
+    };
+    let start = EventsStart {
+        role: Role::Client,
+        original_destination_connection_id: odcid,
+    };
+    let mut writer =
+        <QlogWriter<List![Part], ZeroClock> as ConnectionEvents<Duration>>::new(&config, &start);
+    // 1-RTT header (1-byte PN=1) + STREAM frame (0x08, stream_id=0, data=b"hi").
+    let bytes = [0x40, 0x01, 0x08, 0x00, b'h', b'i'];
+    writer.packet_sent(
+        Duration::from_millis(42),
+        &PlainPacket {
+            level: EncryptionLevel::OneRtt,
+            number: 1,
+            bytes: &bytes,
+            header_len: 2,
+            wire_len: bytes.len() + 16,
+            pmtu_probe: false,
+        },
+    );
+    drop(writer);
+
+    let log = fs::read_to_string(dir.join("abcd_client.sqlog")).unwrap();
+    let _ = fs::remove_dir_all(&dir);
+
+    assert!(log.contains(r#""name":"quic:packet_sent""#), "{log}");
+    assert!(log.contains(r#""name":"quic:stream_data_moved""#), "{log}");
+    assert!(
+        log.contains(r#""from":"transport","to":"network""#),
         "{log}"
     );
 }

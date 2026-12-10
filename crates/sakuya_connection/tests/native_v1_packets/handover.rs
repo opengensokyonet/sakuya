@@ -776,3 +776,129 @@ fn assert_returned_acks(server: &mut Server, destination: &[u8; 8]) {
     assert!(acknowledged.contains(&(ApplicationData, 1)));
     assert_eq!(retired, [0]);
 }
+
+#[test]
+fn packet_sent_events_wait_for_accepted_prefix_and_use_acceptance_time() {
+    let mut server = probe_server(16, true);
+    let initial_sent = events::sent_details(Role::Server).len();
+    assert_eq!(initial_sent, 1);
+
+    receive_ack_eliciting_pair(&mut server);
+    common::plan_sends([
+        common::SendOutcome::Accept(1),
+        common::SendOutcome::Hold(usize::MAX),
+    ]);
+    // Set link acceptance time distinct from sealing time (ms(1005)).
+    common::set_accepted_after(ms(7));
+    server.poll();
+
+    let after_prefix = events::sent_details(Role::Server);
+    // Only the accepted 1-RTT ACK prefix was emitted; the two held Initial probes were not.
+    assert_eq!(after_prefix.len(), 2, "{after_prefix:?}");
+    assert_eq!(after_prefix[1].0, EncryptionLevel::OneRtt);
+    assert_eq!(after_prefix[1].1, 0);
+    assert_eq!(after_prefix[1].2, format!("{:?}", ms(1012)));
+
+    // Release the held tail at a later instant and verify its packet_sent uses that acceptance.at.
+    advance_to(ms(1100));
+    common::set_accepted_after(ms(3));
+    common::release_held_send();
+    server.poll();
+
+    let after_tail = events::sent_details(Role::Server);
+    assert_eq!(after_tail.len(), 4, "{after_tail:?}");
+    assert_eq!(
+        (after_tail[2].0, after_tail[2].1, after_tail[2].2.as_str()),
+        (
+            EncryptionLevel::Initial,
+            1,
+            format!("{:?}", ms(1103)).as_str()
+        )
+    );
+    assert_eq!(
+        (after_tail[3].0, after_tail[3].1, after_tail[3].2.as_str()),
+        (
+            EncryptionLevel::Initial,
+            2,
+            format!("{:?}", ms(1103)).as_str()
+        )
+    );
+}
+
+#[test]
+fn given_up_cancelled_and_pruned_datagrams_emit_no_packet_sent_events() {
+    // 1. GiveUp: the rejected first datagram emits no packet_sent, only the retried/accepted ones do.
+    {
+        let mut server = probe_server(16, true);
+        receive_ack_eliciting_pair(&mut server);
+        let before = events::sent_details(Role::Server).len();
+        common::plan_sends([common::SendOutcome::GiveUp]);
+        server.poll();
+        let sent_events: Vec<_> = events::sent_details(Role::Server)
+            .into_iter()
+            .skip(before)
+            .map(|(level, number, _, _)| (level, number))
+            .collect();
+        // Original 1-RTT packet 0 was given up and must not emit packet_sent;
+        // Initial 1, 2 and replacement 1-RTT packet 1 were accepted and do emit.
+        assert!(
+            !sent_events.contains(&(EncryptionLevel::OneRtt, 0)),
+            "{sent_events:?}"
+        );
+        assert_eq!(
+            sent_events,
+            [
+                (EncryptionLevel::Initial, 1),
+                (EncryptionLevel::Initial, 2),
+                (EncryptionLevel::OneRtt, 1),
+            ]
+        );
+    }
+
+    // 2. Cancelled while held: ending the link while the batch is held emits no packet_sent.
+    {
+        let mut server = probe_server(16, true);
+        receive_ack_eliciting_pair(&mut server);
+        let before = events::sent_details(Role::Server).len();
+        common::plan_sends([common::SendOutcome::Hold(usize::MAX)]);
+        server.poll();
+        assert_eq!(events::sent_details(Role::Server).len(), before);
+
+        common::end_link(&server.link);
+        assert!(server.outer.poll(&mut server.driver).is_ready());
+        assert_eq!(
+            events::sent_details(Role::Server).len(),
+            before,
+            "cancelled held datagrams must not emit packet_sent"
+        );
+    }
+
+    // 3. Pruned before handover (discard_before_handover): discard Initial keys while the
+    // batch (1-RTT ACK + 2 Initial probes) is held for a 1-datagram acceptance; once released,
+    // only the accepted 1-RTT ACK emits packet_sent and the pruned Initial datagrams emit nothing.
+    {
+        let mut server = probe_server(16, true);
+        receive_ack_eliciting_pair(&mut server);
+        let before = events::sent_details(Role::Server).len();
+        common::plan_sends([common::SendOutcome::Hold(1)]);
+        server.poll();
+        assert_eq!(events::sent_details(Role::Server).len(), before);
+
+        // Discard Initial keys while Initial probes 1 and 2 are waiting behind the 1-datagram prefix.
+        server
+            .driver
+            .operate(&KeyAddress::<Root, Root>::here(), |mut view| {
+                let _ = ViewField::<v1::keys::InitialKeys<AwsLcBackend>>::field_mut(&mut view)
+                    .discard();
+            })
+            .unwrap()
+            .unwrap();
+        common::release_held_send();
+        server.poll();
+        assert_eq!(
+            events::sent_details(Role::Server).len(),
+            before + 1,
+            "pruned Initial datagrams must not emit packet_sent"
+        );
+    }
+}

@@ -387,6 +387,42 @@ impl<'a> PlainPacket<'a> {
     }
 }
 
+/// An owned snapshot of a sealed [`PlainPacket`] kept only when connection
+/// events are active, so `packet_sent` can be emitted once the link accepts it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PlainPacketSnapshot {
+    pub level: EncryptionLevel,
+    pub number: u64,
+    pub bytes: alloc::vec::Vec<u8>,
+    pub header_len: usize,
+    pub wire_len: usize,
+    pub pmtu_probe: bool,
+}
+
+impl PlainPacketSnapshot {
+    pub(crate) fn from_plain(packet: &PlainPacket<'_>) -> Self {
+        Self {
+            level: packet.level,
+            number: packet.number,
+            bytes: packet.bytes.to_vec(),
+            header_len: packet.header_len,
+            wire_len: packet.wire_len,
+            pmtu_probe: packet.pmtu_probe,
+        }
+    }
+
+    pub(crate) fn as_plain(&self) -> PlainPacket<'_> {
+        PlainPacket {
+            level: self.level,
+            number: self.number,
+            bytes: &self.bytes,
+            header_len: self.header_len,
+            wire_len: self.wire_len,
+            pmtu_probe: self.pmtu_probe,
+        }
+    }
+}
+
 /// A packet declared lost.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LostPacket {
@@ -735,7 +771,7 @@ impl<X> ConnectionEventSink<X> {
     /// A packet of `level` was sent or received at `at`: the first of the
     /// Handshake level starts the handshake, unless the connection closed
     /// already.
-    pub(super) fn packet_of_level<I: Copy>(&mut self, at: I, level: EncryptionLevel)
+    pub(crate) fn packet_of_level<I: Copy>(&mut self, at: I, level: EncryptionLevel)
     where
         X: ConnectionEvents<I>,
     {

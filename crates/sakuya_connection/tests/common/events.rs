@@ -86,12 +86,15 @@ pub enum SharedRecorded {
 }
 
 type EventObserver = Box<dyn FnOnce()>;
+type SentDetail = (EncryptionLevel, u64, String, Vec<u8>);
 
 thread_local! {
     static ON_PACKET_SENT: RefCell<[Option<EventObserver>; 2]> = const { RefCell::new([None, None]) };
     static ON_CLOSE: RefCell<[Option<EventObserver>; 2]> = const { RefCell::new([None, None]) };
     /// What each side recorded: the server's first.
     static RECORDED: RefCell<[Vec<Recorded>; 2]> = const { RefCell::new([Vec::new(), Vec::new()]) };
+    static SENT_DETAILS: RefCell<[Vec<SentDetail>; 2]> =
+        const { RefCell::new([Vec::new(), Vec::new()]) };
     static LAST_RECOVERY_METRICS: RefCell<[Option<RecoveryMetrics>; 2]> = const {
         RefCell::new([None, None])
     };
@@ -112,6 +115,7 @@ pub fn reset() {
     ON_PACKET_SENT.with(|observers| observers.replace([None, None]));
     ON_CLOSE.with_borrow_mut(|observers| *observers = [None, None]);
     RECORDED.with(|r| *r.borrow_mut() = [Vec::new(), Vec::new()]);
+    SENT_DETAILS.with(|s| *s.borrow_mut() = [Vec::new(), Vec::new()]);
     LAST_RECOVERY_METRICS.with_borrow_mut(|metrics| *metrics = [None, None]);
     SHARED.with(|r| *r.borrow_mut() = [Vec::new(), Vec::new()]);
 }
@@ -131,6 +135,11 @@ pub fn on_close(role: Role, observe: impl FnOnce() + 'static) {
 /// What the side `role` recorded so far.
 pub fn recorded(role: Role) -> Vec<Recorded> {
     RECORDED.with(|r| r.borrow()[index(role)].clone())
+}
+
+/// Detailed `packet_sent` records `(level, number, debug_at, payload)` for `role`.
+pub fn sent_details(role: Role) -> Vec<(EncryptionLevel, u64, String, Vec<u8>)> {
+    SENT_DETAILS.with(|s| s.borrow()[index(role)].clone())
 }
 
 /// The most recent recovery metrics from this side.
@@ -317,8 +326,16 @@ impl<I, P: fmt::Debug + 'static> ConnectionEvents<I> for RecordingEvents<P> {
     }
 }
 
-impl<I, L, P: fmt::Debug + 'static> PacketEvents<I, L> for RecordingEvents<P> {
-    fn packet_sent(&mut self, _: I, packet: &PlainPacket<'_>) {
+impl<I: fmt::Debug, L, P: fmt::Debug + 'static> PacketEvents<I, L> for RecordingEvents<P> {
+    fn packet_sent(&mut self, at: I, packet: &PlainPacket<'_>) {
+        SENT_DETAILS.with(|s| {
+            s.borrow_mut()[index(self.role)].push((
+                packet.level,
+                packet.number,
+                format!("{at:?}"),
+                packet.payload().to_vec(),
+            ));
+        });
         self.push(Recorded::Sent {
             level: packet.level,
             number: packet.number,

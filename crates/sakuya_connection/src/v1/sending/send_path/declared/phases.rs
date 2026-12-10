@@ -288,21 +288,22 @@ with_send_path_pos! {
     }
 
     fn accept_fields<R>(&mut self, run: impl FnOnce(AcceptDatagrams<'_, T, P>) -> R) -> R {
-        self.accept_columns(
-            |list_pat![rejection, peer, journals, recovery, first, numbers, validation, idle, clock]| {
-                run(AcceptDatagrams {
-                    rejection,
-                    peer: *peer,
-                    journals,
-                    recovery: recovery.map(|list_pat![loss, ecn]| (loss, ecn)),
-                    first,
-                    numbers,
-                    validation,
-                    idle,
-                    clock,
-                })
-            },
-        )
+        self.accept_columns(|list_pat![
+            rejection, peer, journals, recovery, first, numbers, validation, idle, clock, events
+        ]| {
+            run(AcceptDatagrams {
+                rejection,
+                peer: *peer,
+                journals,
+                recovery: recovery.map(|list_pat![loss, ecn]| (loss, ecn)),
+                first,
+                numbers,
+                validation,
+                idle,
+                clock,
+                events,
+            })
+        })
     }
 
     /// Settle the accepted prefix of the handed-over datagram batch.
@@ -312,7 +313,9 @@ with_send_path_pos! {
         receipt: SendAcceptance<Instant<T>>,
         now: Instant<T>,
         ceiling: Option<usize>,
-    ) {
+    ) where
+        EventsOf<T, P>: PacketEvents<Instant<T>, P>,
+    {
         crate::__v1_accept_datagrams!(self, batch, receipt, now, ceiling, T, P, S, Ls)
     }
 

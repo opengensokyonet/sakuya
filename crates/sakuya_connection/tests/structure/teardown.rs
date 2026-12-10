@@ -1,6 +1,6 @@
 use std::{
     panic::{AssertUnwindSafe, catch_unwind, panic_any},
-    pin::pin,
+    pin::{Pin, pin},
     sync::{Arc, Mutex},
     task::{Context, Poll, Wake, Waker},
     time::Duration,
@@ -319,4 +319,117 @@ fn dropping_after_an_operation_panic_reports_panicked_without_a_close_reason() {
         retained.closed(),
         Some(CloseReason::Aborted(AbortCause::Panicked))
     ));
+}
+
+#[test]
+fn ending_established_without_close_reason_notifies_layer_and_streams() {
+    let (server, _outer, _link) = connected_server();
+    let (_handle, live_layer) = handles(&server);
+    let layer_waiter = Outer::new();
+    let mut layer_ended = pin!(live_layer.ended());
+    assert!(layer_waiter.poll(&mut layer_ended).is_pending());
+
+    let stream_waiter = Outer::new();
+    server.with(|server| {
+        let accept = server
+            .lend::<_, Mut<DriverStreamSetOf<ServerChoices, Parts>>, _>(&layer(), |set| {
+                <StreamsOf<ServerChoices, Parts> as StreamSet<
+                    Cause,
+                    SendTypes<ServerChoices, Parts>,
+                    StreamResetsOfParts<Parts>,
+                >>::poll_accept_held(
+                    set.streams_mut(),
+                    &mut Context::from_waker(stream_waiter.waker()),
+                    Directionality::Bidirectional,
+                )
+            })
+            .unwrap()
+            .expect("the established layer exists");
+        assert!(accept.is_pending());
+        assert!(server.remains().closed().is_none());
+        request(server, ConnectionRequest::EndEstablished);
+    });
+
+    assert!(layer_waiter.wakes() > 0, "the layer waiter was woken");
+    assert!(stream_waiter.wakes() > 0, "the stream set waiter was woken");
+    assert!(matches!(
+        layer_waiter.poll(&mut layer_ended),
+        Poll::Ready(LayerEnd::ConnectionClosed(CloseReason::Aborted(
+            AbortCause::DriverDropped
+        )))
+    ));
+}
+
+#[test]
+fn completed_and_cancelled_shared_drivers_release_outer_waker_while_handles_live() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Default)]
+    struct CountedWake(AtomicUsize);
+    impl Wake for CountedWake {
+        fn wake(self: Arc<Self>) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    // Normal completion releases both ConnectionDriver::outer and CloseRequestCell's taker.
+    {
+        let (server, _outer, link) = connected_server();
+        let (handle, live_layer) = handles(&server);
+        let mut driving = SharedConnectionDriver::new(Rc::clone(&server));
+        let counted = Arc::new(CountedWake::default());
+        let waker = Waker::from(Arc::clone(&counted));
+        assert!(
+            Pin::new(&mut driving)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        assert!(
+            Arc::strong_count(&counted) > 2,
+            "the active driver retains outer and close wakers"
+        );
+
+        common::end_link(&link);
+        assert!(
+            Pin::new(&mut driving)
+                .poll(&mut Context::from_waker(&waker))
+                .is_ready()
+        );
+        // Drain thread-local test link/clock tables whose pending futures do not clear on drop.
+        common::reset_links();
+        advance_to(Duration::MAX);
+        drop(waker);
+        assert_eq!(
+            Arc::strong_count(&counted),
+            1,
+            "normal completion releases outer and close wakers even while handles stay alive"
+        );
+        drop((driving, handle, live_layer));
+    }
+
+    // Cancelling the driving future before completion also releases both waker slots.
+    {
+        let (server, _outer, _link) = connected_server();
+        let (handle, live_layer) = handles(&server);
+        let mut driving = SharedConnectionDriver::new(Rc::clone(&server));
+        let counted = Arc::new(CountedWake::default());
+        let waker = Waker::from(Arc::clone(&counted));
+        assert!(
+            Pin::new(&mut driving)
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
+        assert!(Arc::strong_count(&counted) > 2);
+
+        drop(driving);
+        common::reset_links();
+        advance_to(Duration::MAX);
+        drop(waker);
+        assert_eq!(
+            Arc::strong_count(&counted),
+            1,
+            "dropping the driving future releases outer and close wakers while handles stay alive"
+        );
+        drop((handle, live_layer));
+    }
 }

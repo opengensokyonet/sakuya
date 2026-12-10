@@ -107,7 +107,7 @@ where
     let validation = facts.validation;
     filled.ready = fill_close_copies::<T, P, S>(
         nitori_hetero::list![fields.core, fields.publisher, planner],
-        sealed.datagram(),
+        sealed,
         CloseResendFacts {
             datagrams_received: sealed.datagrams_received(),
         },

@@ -2,7 +2,6 @@
 
 use core::task::{Context, Poll};
 
-use bytes::Bytes;
 use nitori_hetero::list::{List, list_pat};
 
 use crate::{
@@ -11,6 +10,7 @@ use crate::{
     share::LogicalPathKeys,
     v1::{
         Choices,
+        close_packet::SealedClosePacket,
         send::SendTypes,
         send_planning::{
             HostSendStrategyTypes, LinkPathPlannerOf, PublisherOf, SendStrategyCore,
@@ -29,7 +29,7 @@ type PlannerParts<'a, T, P> = List![
 
 pub(super) fn fill_close_copies<T, P, S>(
     list_pat![core, publisher, planner]: PlannerParts<'_, T, P>,
-    datagram: &Bytes,
+    sealed: &SealedClosePacket,
     facts: CloseResendFacts,
     batch: &mut DatagramBatchOf<T, P, S>,
     cx: &mut Context<'_>,
@@ -40,6 +40,8 @@ where
     P: LogicalPathKeys + FeedbackSummariesOf,
     SendTypes<T, P>: HostSendStrategyTypes,
 {
+    let datagram = sealed.datagram();
+    let plain_packets = sealed.plain_packets();
     let mut waits = false;
     let (send_planner, content) = planner.planner_and_driver_content();
     content.close = Some(facts);
@@ -57,6 +59,9 @@ where
             Poll::Ready(PlannedDatagram::ResendClose) => {
                 if charge(datagram.len()) {
                     batch.push_close_packet(datagram);
+                    if !plain_packets.is_empty() {
+                        batch.record_last_packets(plain_packets.to_vec());
+                    }
                 }
             }
         }

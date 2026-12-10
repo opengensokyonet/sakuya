@@ -10,9 +10,10 @@ use crate::{
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
     share::LogicalPathKeys,
     v1::{
-        Choices,
+        Choices, EventsOf,
         close_request::DatagramAcceptance,
         ecn::LinkPathEcnState,
+        events::{ConnectionEventSink, ConnectionEvents, PacketEvents},
         idle::IdleTimeout,
         loss_detection::driver::RecoveryLossDetection,
         path_validation::PathValidationOf,
@@ -44,6 +45,7 @@ where
     pub validation: &'a mut PathValidationOf<T>,
     pub idle: &'a mut IdleTimeout<InstantOf<T>>,
     pub clock: &'a LentClock<T::Clock>,
+    pub events: &'a mut ConnectionEventSink<EventsOf<T, P>>,
 }
 
 pub struct AcceptedDatagrams<S> {
@@ -64,6 +66,7 @@ where
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + 'static,
     FeedbackSummaryOf<T, P>: 'static,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P>,
     S: 'static,
     Ls: Clone + 'static,
     RecoveryFactoryOf<T, P>: for<'a> LendCongestion<
@@ -78,11 +81,13 @@ where
         .recovery
         .map(|(loss, ecn)| (&mut loss.0, ecn))
         .unzip();
+    let (accepted_datagrams, sent_packets) =
+        batch.take_accepted_with_events(acceptance.count.get());
     let accepted = accept_records(
         &mut fields.journals.0,
         detections,
         ecn,
-        batch.take_accepted(acceptance.count.get()),
+        accepted_datagrams,
         acceptance.at,
         fields.rejection.is_rejected(),
     );
@@ -92,6 +97,14 @@ where
         .validation
         .accepted(acceptance.at, |at, by| fields.clock.checked_add(at, by));
     let idle_rearm = accepted.ack_eliciting && fields.idle.ack_eliciting_sent(acceptance.at);
+    if <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED {
+        for packet in &sent_packets {
+            if let Some(events) = fields.events.active() {
+                events.packet_sent(acceptance.at, &packet.as_plain());
+            }
+            fields.events.packet_of_level(acceptance.at, packet.level);
+        }
+    }
     AcceptedDatagrams {
         idle_rearm,
         retired: accepted.retired,

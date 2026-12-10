@@ -848,3 +848,64 @@ fn every_closing_link_path_seals_its_own_close_packet_before_the_keys_lose_their
         event, events::Recorded::KeyDiscarded(key) if key.level == EncryptionLevel::Initial && key.sender == Role::Server
     )).count(), 1);
 }
+
+#[test]
+fn close_packet_sent_events_wait_for_acceptance_and_skip_rejected_copies() {
+    // 1. Held close packet: sealed in the node, but no packet_sent until link acceptance.
+    {
+        let mut server = Server::new(Validated, &[]);
+        advance_to(ms(4));
+        server
+            .routing
+            .deliver(client_initial(0, PING), &server.link);
+        assert!(server.poll().is_pending());
+        common::take_sent();
+        let before = events::sent_details(Role::Server).len();
+
+        advance_to(ms(10));
+        common::plan_sends([common::SendOutcome::Hold(usize::MAX)]);
+        server.handle.close(AppClose(7));
+        assert!(server.poll().is_pending());
+        assert!(sealed(&server, &server.link).is_some());
+        assert_eq!(
+            events::sent_details(Role::Server).len(),
+            before,
+            "sealing the close packet alone must not emit packet_sent"
+        );
+
+        advance_to(ms(25));
+        common::set_accepted_after(ms(4));
+        common::release_held_send();
+        assert!(server.poll().is_pending());
+        let after = events::sent_details(Role::Server);
+        assert_eq!(after.len(), before + 1);
+        assert_eq!(after[before].0, EncryptionLevel::Initial);
+        assert_eq!(after[before].2, format!("{:?}", ms(29)));
+    }
+
+    // 2. GiveUp on close packet: rejected copy emits no packet_sent.
+    {
+        let mut server = Server::new(Validated, &[]);
+        advance_to(ms(4));
+        server
+            .routing
+            .deliver(client_initial(0, PING), &server.link);
+        assert!(server.poll().is_pending());
+        common::take_sent();
+        let before = events::sent_details(Role::Server).len();
+
+        advance_to(ms(10));
+        common::plan_sends([
+            common::SendOutcome::GiveUp,
+            common::SendOutcome::Hold(usize::MAX),
+        ]);
+        server.handle.close(AppClose(7));
+        assert!(server.poll().is_pending());
+        assert_eq!(common::take_given_up().len(), 1);
+        assert_eq!(
+            events::sent_details(Role::Server).len(),
+            before,
+            "given-up close copy must not emit packet_sent"
+        );
+    }
+}

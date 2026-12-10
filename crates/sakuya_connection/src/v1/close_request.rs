@@ -136,6 +136,11 @@ impl<A> CloseRequestCell<A> {
         drop(self.shared.taker.take());
         request.map_or(Poll::Pending, Poll::Ready)
     }
+
+    /// Release the registered taker waker once the connection stops polling.
+    pub(crate) fn clear_waker(&self) {
+        drop(self.shared.taker.take());
+    }
 }
 
 /// A clone is the same cell.

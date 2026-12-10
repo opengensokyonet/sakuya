@@ -55,7 +55,7 @@ use crate::{
 
 use super::{
     CongestionPartOf, LinkPathCongestionState, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
-    congestion_driver::{CongestionPeer, SelectedCongestion},
+    congestion_driver::{SelectedCongestion, select_congestion},
     datagram_size_limits,
     driver::{ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt},
     pacing_driver::CongestionDeadlineChanged,
@@ -513,36 +513,24 @@ fn apply_declared_timeout<T, P, S, Ls, I>(
             thresholds,
             numbers
         ]| {
-            let mut own = None;
-            let mut peers = Vec::new();
-            for (_, list_pat![path, over, part, rtt, state, pmtu, detection]) in members.iter_mut()
-            {
-                if *path == own_path && *over == own_link {
-                    own = Some((
+            let (congestion, (rtt, state, pmtu, detection)) = select_congestion::<T, P, _, _, _>(
+                factory,
+                &own_path,
+                &own_link,
+                members.iter_mut(),
+                |list_pat![path, over, _, _, _, _, _]| (path, over),
+                |list_pat![_, _, part, rtt, state, pmtu, detection]| {
+                    (
                         &mut **part,
-                        &**rtt,
-                        &mut **state,
-                        &mut **pmtu,
-                        &mut **detection,
-                    ));
-                } else {
-                    peers.push(CongestionPeer {
-                        path: path.clone(),
-                        link: over.clone(),
-                        part,
-                        rtt,
-                    });
-                }
-            }
-            let (current, rtt, state, pmtu, detection) =
-                own.expect("the live recovery is a member");
+                        (&**rtt, &mut **state, &mut **pmtu, &mut **detection),
+                    )
+                },
+                |list_pat![_, _, part, rtt, _, _, _]| (&**part, &**rtt),
+            )
+            .expect("the live recovery is a member");
             apply_timeout_fields::<T, P, S, Ls>(
                 Apply {
-                    congestion: SelectedCongestion {
-                        factory,
-                        current,
-                        peers,
-                    },
+                    congestion,
                     detection,
                     state,
                     pmtu,

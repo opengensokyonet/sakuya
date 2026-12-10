@@ -412,3 +412,45 @@ fn a_validation_of_the_active_link_path_that_gives_up_with_no_fallback_closes_si
     let abandon = peer.abandon_at(&new);
     assert_silent_validation_failure(&mut peer, abandon);
 }
+
+#[test]
+fn multiple_candidates_apply_conclusions_in_one_batch_when_earlier_links_have_none() {
+    use sakuya_wire_v1::frame::path_response::{
+        PathResponseFrame, codec::write_path_response_frame,
+    };
+
+    let mut peer = Peer::with_live_initial_keys();
+    let original = peer.original.clone();
+    let first = link();
+    let second = link();
+    let third = link();
+
+    let _ = short_candidate(&mut peer, &first);
+    let data_second = short_candidate(&mut peer, &second);
+    let data_third = short_candidate(&mut peer, &third);
+
+    // Send both PATH_RESPONSEs in one packet on `original` while `original` and
+    // `first` have no conclusions: both `second` and `third` conclude and get
+    // 1200-byte minimum challenges while `first` remains a candidate.
+    let mut responses = Vec::new();
+    write_path_response_frame(&mut responses, PathResponseFrame::new(data_second));
+    write_path_response_frame(&mut responses, PathResponseFrame::new(data_third));
+    peer.receive(&original, &responses);
+
+    assert_eq!(peer.role(&first), Some(LinkPathRole::Candidate));
+    assert_eq!(
+        credit(&mut peer, &first),
+        Some((AddressValidation::NotValidated, Some(0)))
+    );
+    assert_eq!(
+        credit(&mut peer, &second),
+        Some((AddressValidation::Validated, None))
+    );
+    assert_eq!(
+        credit(&mut peer, &third),
+        Some((AddressValidation::Validated, None))
+    );
+    let sent = peer.sent();
+    assert_eq!(challenge(&sent, &second).0, MIN_DATAGRAM_SIZE);
+    assert_eq!(challenge(&sent, &third).0, MIN_DATAGRAM_SIZE);
+}

@@ -645,3 +645,73 @@ fn small_writes_go_in_full_datagrams_while_the_window_is_short() {
         "only the last datagram is short: {sizes:?}"
     );
 }
+
+#[test]
+fn stream_data_packet_sent_events_only_cover_accepted_prefix_and_skip_cancelled_tail() {
+    use core::marker::PhantomData;
+    use sakuya_wire::parts::Sum1;
+    use sakuya_wire_v1::frame::{FrameRun, set::Frames};
+
+    let has_stream_frame = |payload: &[u8]| {
+        Frames::new(payload, PhantomData::<super::Parts>)
+            .any(|run| matches!(run, Ok(Sum1::V0(FrameRun::Stream(_)))))
+    };
+
+    let mut client_stream = None;
+    let mut before_stream_events = None;
+    let mut after_prefix_events = None;
+    let mut cancelled_link = false;
+    let run = handshake(Options::default(), |run| {
+        if client_stream.is_none() && run.client_confirmed() {
+            let Poll::Ready(Ok(layer)) = poll_now(run.client_handle.established()) else {
+                panic!("the client's handshake completed");
+            };
+            let (mut writer, reader) = layer.try_open_bi().expect("the server grants streams");
+            before_stream_events = Some(common::events::sent_details(Role::Client).len());
+            common::plan_sends([
+                common::SendOutcome::Accept(1),
+                common::SendOutcome::Hold(usize::MAX),
+            ]);
+            ready(writer.write_all_unpin(Bytes::from(vec![0x5a; 3000]), ()))
+                .expect("within the initial window");
+            writer.close().expect("the stream ends");
+            client_stream = Some((writer, reader));
+            return false;
+        }
+        if let Some(before) = before_stream_events
+            && after_prefix_events.is_none()
+        {
+            let details = common::events::sent_details(Role::Client);
+            let stream_packets: Vec<_> = details[before..]
+                .iter()
+                .filter(|(_, _, _, payload)| has_stream_frame(payload))
+                .collect();
+            if !stream_packets.is_empty() {
+                assert_eq!(
+                    stream_packets.len(),
+                    1,
+                    "only the accepted prefix datagram emits packet_sent with STREAM: {stream_packets:?}"
+                );
+                after_prefix_events = Some(details.len());
+                common::end_link(&run.client_link);
+                cancelled_link = true;
+                return false;
+            }
+        }
+        cancelled_link && run.client_ended()
+    });
+    assert!(run.client_ended());
+    let before = before_stream_events.expect("stream data was written");
+    let after_prefix = after_prefix_events.expect("accepted prefix was observed");
+    let final_details = common::events::sent_details(Role::Client);
+    let final_stream_packets: Vec<_> = final_details[before..]
+        .iter()
+        .filter(|(_, _, _, payload)| has_stream_frame(payload))
+        .collect();
+    assert_eq!(
+        final_stream_packets.len(),
+        1,
+        "cancelled held tail carrying STREAM frames must not emit packet_sent: {final_stream_packets:?}"
+    );
+    assert_eq!(final_details.len(), after_prefix);
+}

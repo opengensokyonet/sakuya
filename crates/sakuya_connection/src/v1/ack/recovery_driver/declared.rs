@@ -31,7 +31,7 @@ use crate::{
         },
         recovery::{
             CongestionPartOf, LinkPathCongestionState, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
-            congestion_driver::{CongestionPeer, SelectedCongestion},
+            congestion_driver::select_congestion,
             driver::{ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt},
             pacing_driver::CongestionDeadlineChanged,
             pmtu_driver::{PmtuDeadlineChanged, RecoveryPmtu},
@@ -174,36 +174,23 @@ where
         settle: impl for<'a> FnOnce(AckRecoverySettle<'a, T, P>) -> R,
     ) -> R {
         self.settle_fields(|list_pat![factory, own_path, own_link, mut recoveries]| {
-            let mut own = None;
-            let mut peers = Vec::new();
-            for (_, list_pat![path, link, part, rtt, state, pmtu, ecn, detection]) in
-                recoveries.iter_mut()
-            {
-                if *path == own_path && *link == own_link {
-                    own = Some((
+            let (congestion, (state, pmtu, ecn, detection)) = select_congestion::<T, P, _, _, _>(
+                factory,
+                &own_path,
+                &own_link,
+                recoveries.iter_mut(),
+                |list_pat![path, link, _, _, _, _, _, _]| (path, link),
+                |list_pat![_, _, part, _, state, pmtu, ecn, detection]| {
+                    (
                         &mut **part,
-                        &mut **state,
-                        &mut **pmtu,
-                        &mut **ecn,
-                        &mut **detection,
-                    ));
-                } else {
-                    peers.push(CongestionPeer {
-                        path: path.clone(),
-                        link: link.clone(),
-                        part,
-                        rtt,
-                    });
-                }
-            }
-            let (current, state, pmtu, ecn, detection) =
-                own.expect("the ACK recovery has its congestion parts");
-            settle(AckRecoverySettle {
-                congestion: SelectedCongestion {
-                    factory,
-                    current,
-                    peers,
+                        (&mut **state, &mut **pmtu, &mut **ecn, &mut **detection),
+                    )
                 },
+                |list_pat![_, _, part, rtt, _, _, _, _]| (&**part, &**rtt),
+            )
+            .expect("the ACK recovery has its congestion parts");
+            settle(AckRecoverySettle {
+                congestion,
                 state,
                 pmtu,
                 ecn,

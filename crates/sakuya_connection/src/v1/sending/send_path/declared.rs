@@ -409,6 +409,7 @@ crate::v1::input::driver::__v1_branch_tree! {
             ]>,
             Mut<DatagramAcceptance>, Mut<PacketNumbers>, Mut<PathValidationOf<T>>,
             Mut<IdleTimeout<InstantOf<T>>>, Clock<<T as ConnectionChoices>::Clock>,
+            Mut<ConnectionEventSink<EventsOf<T, P>>>,
         ]];
         unsent_fields => [List![
             Ref<ZeroRttRejection>, Ref<RecoveryPeerLimits>, Ref<RecoveryThresholds>,

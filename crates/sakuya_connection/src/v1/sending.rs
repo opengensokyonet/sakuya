@@ -153,7 +153,7 @@ use sakuya_recovery_v1::{
 
 use super::{
     datagram_batch::{BatchedDatagram, BatchedPacket, DatagramBatch},
-    events::{ConnectionEventSink, ConnectionEvents, PacketEvents, PlainPacket, SealObserver},
+    events::{ConnectionEvents, PacketEvents, PlainPacket, SealObserver},
     send_planning::SendKeyLevels,
 };
 use crate::v1::HostOf;
@@ -201,13 +201,17 @@ use observation::PacketSent;
 pub use observation::PacketSent;
 
 mod observation {
-    use super::{ConnectionEventSink, ConnectionEvents, PacketEvents, PlainPacket, SealObserver};
+    use super::{ConnectionEvents, PacketEvents, PlainPacket, SealObserver};
+    use crate::v1::events::PlainPacketSnapshot;
 
-    /// Give the connection's event sink each packet the datagram seals.
+    type ObservationMarker<X, I, L> = core::marker::PhantomData<fn() -> (X, I, L)>;
+
+    /// Record each plaintext packet the datagram seals when events are
+    /// active, so the connection emits `packet_sent` once the link accepts it.
     pub struct PacketSent<'e, X, I, L> {
-        pub(super) sink: &'e mut ConnectionEventSink<X>,
-        pub(super) at: I,
-        pub(super) list: core::marker::PhantomData<fn() -> L>,
+        pub(super) packets: &'e mut Vec<PlainPacketSnapshot>,
+        pub(super) record: bool,
+        pub(super) marker: ObservationMarker<X, I, L>,
     }
 
     impl<X, I, L> SealObserver for PacketSent<'_, X, I, L>
@@ -218,10 +222,9 @@ mod observation {
         const ENABLED: bool = X::ENABLED;
 
         fn sealing(&mut self, packet: &PlainPacket<'_>) {
-            if let Some(events) = self.sink.active::<I>() {
-                events.packet_sent(self.at, packet);
+            if self.record {
+                self.packets.push(PlainPacketSnapshot::from_plain(packet));
             }
-            self.sink.packet_of_level(self.at, packet.level);
         }
     }
 }

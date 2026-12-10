@@ -15,7 +15,9 @@ use crate::{
 };
 
 use super::super::{FailedValidation, Gathered, MigrationStep, PathValidationClose, SwitchEffects};
-use super::processed::{ApplyProcessedPacket, MigrationRequests, gather, switch_path};
+use super::processed::{
+    ApplyProcessedPacket, MigrationMember, MigrationRequests, gather, switch_path,
+};
 use super::{
     Choices, InstantOf, LinkIdOf, LinkPathRole, LocalOf, MigrationPolicy, MigrationPolicyOf,
     PeerOf, Root,
@@ -30,6 +32,30 @@ pub trait ApplyValidation<T: Choices, P: LogicalPathKeys + PartStarts<T, P> + 's
         run: impl FnOnce(&mut <T::Side as StateSide>::NewTokens) -> R,
     ) -> R;
     fn new_token_pending_changed(&mut self);
+
+    /// Visit the next member in storage order from `*cursor` onward that has
+    /// a pending validation conclusion, updating `*cursor` to its storage index.
+    fn next_concluding_member<R>(
+        &mut self,
+        cursor: &mut usize,
+        visit: impl FnOnce(&LinkIdOf<T>, MigrationMember<'_, T>) -> R,
+    ) -> Option<R> {
+        let mut visit = Some(visit);
+        for (index, over) in self.link_keys().into_iter().enumerate().skip(*cursor) {
+            let result = self.with_member(&over, |path| {
+                if path.validation.has_conclusion() {
+                    visit.take().map(|visit| visit(&over, path))
+                } else {
+                    None
+                }
+            });
+            if let Some(Some(result)) = result {
+                *cursor = index;
+                return Some(result);
+            }
+        }
+        None
+    }
 }
 
 /// Apply outstanding validation conclusions in child storage order until
@@ -46,20 +72,23 @@ where
     MigrationPolicyOf<T>: MigrationPolicy<LocalOf<T>, PeerOf<T>, InstantOf<T>>,
     <T::Side as StateSide>::NewTokens: Numbered + NewTokenIssuance<PeerOf<T>>,
 {
-    for over in phases.link_keys() {
-        while let Some(conclusion) = phases
-            .with_member(&over, |path| path.validation.take_conclusion())
-            .flatten()
+    let mut cursor = 0;
+    while let Some((over, conclusion)) = phases
+        .next_concluding_member(&mut cursor, |over, path| {
+            path.validation
+                .take_conclusion()
+                .map(|conclusion| (over.clone(), conclusion))
+        })
+        .flatten()
+    {
+        let result = apply_conclusion::<T, P>(phases, &over, now, conclusion);
+        if matches!(conclusion, PathValidationConclusion::Validated { .. })
+            && phases.with_tokens(|tokens| tokens.issue_for(&over.peer).is_some())
         {
-            let result = apply_conclusion::<T, P>(phases, &over, now, conclusion);
-            if matches!(conclusion, PathValidationConclusion::Validated { .. })
-                && phases.with_tokens(|tokens| tokens.issue_for(&over.peer).is_some())
-            {
-                phases.new_token_pending_changed();
-            }
-            if result? {
-                return Ok(true);
-            }
+            phases.new_token_pending_changed();
+        }
+        if result? {
+            return Ok(true);
         }
     }
     Ok(false)

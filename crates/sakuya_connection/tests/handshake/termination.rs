@@ -116,7 +116,8 @@ fn assert_client_close_key_events(closing: &[Recorded], ended: &[Recorded]) {
     use EncryptionLevel::Handshake;
     use Role::{Client, Server};
 
-    // The client retires both Initial keys with its first Handshake packet (RFC 9001 §4.9.1).
+    // The client retires both Initial keys when it seals its first Handshake
+    // packet (RFC 9001 §4.9.1), before the link accepts that packet.
     let handshake = closing
         .iter()
         .position(|event| {
@@ -135,14 +136,8 @@ fn assert_client_close_key_events(closing: &[Recorded], ended: &[Recorded]) {
         .position(|event| matches!(event, Recorded::Closed { .. }))
         .expect("the client wrote the TLS close");
     assert!(handshake < closed, "{closing:#?}");
-    assert!(discarded_keys(&closing[..handshake]).is_empty());
-    let after_first_send = &closing[handshake + 1..closed];
-    let next_packet = after_first_send
-        .iter()
-        .position(|event| matches!(event, Recorded::Sent { .. } | Recorded::Received { .. }))
-        .unwrap_or(after_first_send.len());
-    assert_initial_keys_retired(&after_first_send[..next_packet]);
-    assert!(discarded_keys(&after_first_send[next_packet..]).is_empty());
+    assert_initial_keys_retired(&closing[..handshake]);
+    assert!(discarded_keys(&closing[handshake..closed]).is_empty());
     assert_eq!(discarded_keys(&closing[closed..]), [(Handshake, Client)]);
     assert!(ended.starts_with(closing), "{ended:#?}");
     assert_eq!(

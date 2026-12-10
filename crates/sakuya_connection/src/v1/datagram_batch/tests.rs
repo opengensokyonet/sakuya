@@ -1273,3 +1273,57 @@ fn dropping_take_accepted_early_leaves_the_rest_in_order() {
     assert_eq!(batch.take_accepted(usize::MAX).count(), 3);
     assert!(batch.is_empty() && batch.buffer.is_empty());
 }
+
+#[test]
+fn event_packet_snapshots_stay_unallocated_when_unused_and_stay_aligned_across_settlement() {
+    use crate::v1::events::PlainPacketSnapshot;
+    use sakuya_wire_v1::encryption_level::EncryptionLevel;
+
+    let mut initial = Journals::new();
+    let mut accounts = Accounts::new();
+    let mut batch = Batch::new(NonZeroUsize::new(4).unwrap());
+
+    // Without recorded event snapshots, no event buffer is allocated.
+    send_ack(&mut batch, &mut initial, &mut accounts);
+    assert_eq!(batch.event_packets.capacity(), 0);
+    let (taken, packets) = batch.take_accepted_with_events(1);
+    assert_eq!(taken.count(), 1);
+    assert!(packets.is_empty());
+    assert_eq!(batch.event_packets.capacity(), 0);
+
+    let snapshot = |number| PlainPacketSnapshot {
+        level: EncryptionLevel::Initial,
+        number,
+        bytes: vec![number as u8],
+        header_len: 1,
+        wire_len: 17,
+        pmtu_probe: false,
+    };
+
+    for number in 0..4 {
+        send_ack(&mut batch, &mut initial, &mut accounts);
+        batch.record_last_packets(vec![snapshot(number)]);
+    }
+
+    // Drop index 1 via take_discarded, leaving 0, 2, 3.
+    let mut index = 0usize;
+    let discarded = batch.take_discarded(|_| {
+        let drop_this = index == 1;
+        index += 1;
+        drop_this
+    });
+    assert_eq!(discarded.count(), 1);
+
+    // Give up front (index 0), leaving 2, 3.
+    assert!(batch.take_first().is_some());
+
+    // Accept prefix 1 (index 2), leaving 3.
+    let (accepted, packets) = batch.take_accepted_with_events(1);
+    assert_eq!(accepted.count(), 1);
+    assert_eq!(packets, [snapshot(2)]);
+
+    let (accepted, packets) = batch.take_accepted_with_events(1);
+    assert_eq!(accepted.count(), 1);
+    assert_eq!(packets, [snapshot(3)]);
+    assert!(batch.event_packets.is_empty());
+}

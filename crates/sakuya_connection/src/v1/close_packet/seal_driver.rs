@@ -29,7 +29,7 @@ use crate::{
         common_choices::{CommonSide, V1Choices},
         confirmation::HandshakeConfirmation,
         connection_ids::{ConnectionIdsOf, LinkPathResetTokenRegistrar, ResetTokenRegistrarOf},
-        events::{ConnectionEventSink, ConnectionEvents, PacketEvents, PlainPacket},
+        events::{ConnectionEventSink, ConnectionEvents, PacketEvents},
         keys::{HandshakeKeys, InitialKeys, OneRttKeys},
         link::{LinkClone, LinkFacts},
         recovery::{datagram_limits, timeout_driver::RecoveryPeerLimits},
@@ -105,7 +105,7 @@ where
 
 /// Give a closing link path its one protected close datagram. At this point
 /// the other link paths' close packet numbers also count as taken.
-pub fn seal_close<T, P>(needs: &mut impl SealClosePhases<T, P>, now: InstantOf<T>) -> Option<()>
+pub fn seal_close<T, P>(needs: &mut impl SealClosePhases<T, P>, _now: InstantOf<T>) -> Option<()>
 where
     T: Choices,
     P: LogicalPathKeys + FeedbackSummariesOf + ConnectionErrorsOf + 'static,
@@ -178,7 +178,7 @@ where
         packets: Vec::new(),
         events: PhantomData,
     };
-    let sealed = needs
+    let mut sealed = needs
         .close_keys(|state| {
             let ::nitori_driver::nitori_hetero::list_pat![
                 initial, handshake, early, one_rtt, journals, numbers, confirmed, own, handle,
@@ -215,25 +215,7 @@ where
         })
         .expect("the closing link must lend its packet keys")?;
     if copies.record {
-        needs
-            .close_events(|sink| {
-                if let Some(events) = sink.active() {
-                    for packet in &copies.packets {
-                        events.packet_sent(
-                            now,
-                            &PlainPacket {
-                                level: packet.level,
-                                number: packet.number,
-                                bytes: &packet.bytes,
-                                header_len: packet.header_len,
-                                wire_len: packet.wire_len,
-                                pmtu_probe: false,
-                            },
-                        );
-                    }
-                }
-            })
-            .expect("the closing link must lend its event sink");
+        sealed.plain_packets = copies.packets;
     }
     let ids_changed = needs
         .close_store(|state| {

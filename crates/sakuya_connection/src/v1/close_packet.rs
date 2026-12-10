@@ -69,7 +69,7 @@ use super::{
     aead_usage::AeadUsage,
     component_events::ClosePacketChanged,
     datagram_batch::{DatagramState, SealedInDatagram},
-    events::{ConnectionEvents, PlainPacket, SealObserver},
+    events::{ConnectionEvents, PlainPacket, PlainPacketSnapshot, SealObserver},
     keys::{DirectionKeys, OneRttSendKeys},
     packet_writer::{FILL_TOKEN, PacketStart, PacketWriter},
     send_planning::{NextPacketNumber, packet_overheads},
@@ -115,11 +115,20 @@ impl ClosePacket {
 /// A sealed close packet: the bytes of its datagram, the packet number it
 /// took in each space it has a packet of, and how many datagrams the link
 /// path received since it was sealed.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Eq)]
 pub struct SealedClosePacket {
     datagram: Bytes,
     packet_numbers: [Option<PacketNumber>; 3],
     datagrams_received: u64,
+    plain_packets: Vec<PlainPacketSnapshot>,
+}
+
+impl PartialEq for SealedClosePacket {
+    fn eq(&self, other: &Self) -> bool {
+        self.datagram == other.datagram
+            && self.packet_numbers == other.packet_numbers
+            && self.datagrams_received == other.datagrams_received
+    }
 }
 
 impl SealedClosePacket {
@@ -137,6 +146,11 @@ impl SealedClosePacket {
     /// was sealed, while it closes.
     pub fn datagrams_received(&self) -> u64 {
         self.datagrams_received
+    }
+
+    /// Plaintext packet snapshots captured when events were active at seal time.
+    pub(crate) fn plain_packets(&self) -> &[PlainPacketSnapshot] {
+        &self.plain_packets
     }
 }
 
@@ -382,22 +396,13 @@ struct ClosePacketShape {
 
 /// The close packets as they were sealed, in plaintext, for the
 /// connection's events `X` at instants `I`: kept only when they record
-/// anything, to be given once the sealing let the lineage go.
+/// anything, to be emitted when the link accepts a copy of the close datagram.
 struct SealedCopies<X, I> {
     /// Whether this connection's events are recorded: nothing is copied
     /// otherwise.
     record: bool,
-    packets: Vec<CopiedPacket>,
+    packets: Vec<PlainPacketSnapshot>,
     events: PhantomData<fn() -> (X, I)>,
-}
-
-/// A copy of what a [`PlainPacket`] holds.
-struct CopiedPacket {
-    level: EncryptionLevel,
-    number: u64,
-    bytes: Vec<u8>,
-    header_len: usize,
-    wire_len: usize,
 }
 
 impl<X: ConnectionEvents<I>, I> SealObserver for SealedCopies<X, I> {
@@ -407,13 +412,7 @@ impl<X: ConnectionEvents<I>, I> SealObserver for SealedCopies<X, I> {
         if !self.record {
             return;
         }
-        self.packets.push(CopiedPacket {
-            level: packet.level,
-            number: packet.number,
-            bytes: packet.bytes.to_vec(),
-            header_len: packet.header_len,
-            wire_len: packet.wire_len,
-        });
+        self.packets.push(PlainPacketSnapshot::from_plain(packet));
     }
 }
 
@@ -531,6 +530,7 @@ fn write_close_datagram<B: CryptoBackend, O: SealObserver>(
         datagram: buffer.freeze(),
         packet_numbers,
         datagrams_received: 0,
+        plain_packets: Vec::new(),
     })
 }
 

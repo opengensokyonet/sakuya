@@ -42,7 +42,7 @@ use crate::{
         },
         crypto::send::CryptoSender,
         datagram_batch::{DatagramWriter, UnchargedCongestion},
-        events::{ConnectionEventSink, PacketEvents},
+        events::{ConnectionEventSink, ConnectionEvents, PacketEvents},
         link::LinkFacts,
         path_validation::PathValidationOf,
         pmtu_probe::PendingPmtuProbe,
@@ -240,6 +240,9 @@ where
         recovery,
     } = fields;
     let state = packet_state::<T, P, EmptyPos>(state, scid, token);
+    let record =
+        <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED && events.active().is_some();
+    let mut recorded_packets = Vec::new();
     let (result, charged) = if let Some(recovery) = recovery {
         let super::conditions_driver::SendRecoveryFields {
             mut congestion,
@@ -279,9 +282,9 @@ where
                 &mut control,
                 amplification,
                 PacketSent {
-                    sink: events,
-                    at,
-                    list: core::marker::PhantomData,
+                    packets: &mut recorded_packets,
+                    record,
+                    marker: core::marker::PhantomData,
                 },
             );
             let sealed = seal::<T, P, _, _, _, Q, Padding>(
@@ -314,9 +317,9 @@ where
             &mut control,
             amplification,
             PacketSent {
-                sink: events,
-                at,
-                list: core::marker::PhantomData,
+                packets: &mut recorded_packets,
+                record,
+                marker: core::marker::PhantomData,
             },
         );
         (
@@ -326,6 +329,9 @@ where
     } else {
         return None;
     };
+    if result.size.is_some() && !recorded_packets.is_empty() {
+        batch.record_last_packets(recorded_packets);
+    }
     let unvalidated = facts.validation == AddressValidation::NotValidated;
     Some(FilledDatagram {
         datagram,

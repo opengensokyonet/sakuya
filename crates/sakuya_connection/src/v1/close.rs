@@ -356,19 +356,17 @@ impl<C> CloseReasonRecord<C> {
     }
 
     /// The end reported to components of an established layer. A rejection
-    /// belongs to the layer. A connection's end carries its recorded reason.
-    /// A dropped driver with no prior reason carries `DriverDropped`.
+    /// belongs to the layer. Otherwise, a recorded close reason is used,
+    /// falling back to `DriverDropped` when no reason was written.
     pub fn established_end(&self, cause: EndCause<'_, EstablishedEnd>) -> Option<LayerEnd<C>> {
         if let EndCause::Reason(EstablishedEnd::ZeroRttRejected) = cause {
             return Some(LayerEnd::ZeroRttRejected);
         }
-        self.reason()
-            .cloned()
-            .or_else(|| {
-                matches!(cause, EndCause::Dropped)
-                    .then_some(CloseReason::Aborted(AbortCause::DriverDropped))
-            })
-            .map(LayerEnd::ConnectionClosed)
+        Some(LayerEnd::ConnectionClosed(
+            self.reason()
+                .cloned()
+                .unwrap_or(CloseReason::Aborted(AbortCause::DriverDropped)),
+        ))
     }
 }
 
@@ -492,5 +490,31 @@ mod tests {
             close.clone(),
         );
         assert_eq!(adjusted, close);
+    }
+
+    #[test]
+    fn established_end_falls_back_when_no_close_reason_was_written() {
+        let mut record = CloseReasonRecord::<Cause>::new();
+        assert_eq!(
+            record.established_end(EndCause::Reason(&EstablishedEnd::ZeroRttRejected)),
+            Some(LayerEnd::ZeroRttRejected)
+        );
+        let fallback = LayerEnd::ConnectionClosed(CloseReason::Aborted(AbortCause::DriverDropped));
+        assert_eq!(
+            record.established_end(EndCause::Reason(&EstablishedEnd::ConnectionClosed)),
+            Some(fallback.clone())
+        );
+        assert_eq!(
+            record.established_end(EndCause::Above),
+            Some(fallback.clone())
+        );
+        assert_eq!(record.established_end(EndCause::Dropped), Some(fallback));
+
+        let recorded = CloseReason::Local(Arc::new(Cause::Connection(Violation)));
+        assert!(record.record(recorded.clone()).is_some());
+        assert_eq!(
+            record.established_end(EndCause::Reason(&EstablishedEnd::ConnectionClosed)),
+            Some(LayerEnd::ConnectionClosed(recorded))
+        );
     }
 }

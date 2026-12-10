@@ -34,7 +34,7 @@ use crate::{
 
 use super::{
     CongestionPartOf, LinkPathCongestionState, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
-    congestion_driver::{CongestionPeer, SelectedCongestion},
+    congestion_driver::{SelectedCongestion, select_congestion},
     driver::{ConnectionRecoveryFactory, RecoveryCongestion, RecoveryRtt},
     max_datagram_size_in_use,
     pacing_driver::CongestionDeadlineChanged,
@@ -242,35 +242,30 @@ where
 {
     use nitori_driver::nitori_hetero::list_pat;
     let list_pat![factory, own_path, own_link, mut members, link, clock] = fields;
-    let mut own = None;
-    let mut peers = Vec::new();
-    for (_, list_pat![path, link, part, rtt, state, losses, pto, ecn, pmtu]) in members.iter_mut() {
-        if *path == own_path && *link == own_link {
-            own = Some((
+    let (congestion, (rtt, state, losses, pto, ecn, pmtu)) = select_congestion::<T, P, _, _, _>(
+        factory,
+        &own_path,
+        &own_link,
+        members.iter_mut(),
+        |list_pat![path, link, _, _, _, _, _, _, _]| (path, link),
+        |list_pat![_, _, part, rtt, state, losses, pto, ecn, pmtu]| {
+            (
                 &mut **part,
-                &**rtt,
-                &mut **state,
-                &mut **losses,
-                &mut **pto,
-                &mut **ecn,
-                &**pmtu,
-            ));
-        } else {
-            peers.push(CongestionPeer {
-                path: path.clone(),
-                link: link.clone(),
-                part,
-                rtt,
-            });
-        }
-    }
-    let (current, rtt, state, losses, pto, ecn, pmtu) = own.expect("the live recovery is a member");
-    let fields = Remove {
-        congestion: SelectedCongestion {
-            factory,
-            current,
-            peers,
+                (
+                    &**rtt,
+                    &mut **state,
+                    &mut **losses,
+                    &mut **pto,
+                    &mut **ecn,
+                    &**pmtu,
+                ),
+            )
         },
+        |list_pat![_, _, part, rtt, _, _, _, _, _]| (&**part, &**rtt),
+    )
+    .expect("the live recovery is a member");
+    let fields = Remove {
+        congestion,
         losses,
         state,
         pto,

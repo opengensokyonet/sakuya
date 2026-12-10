@@ -96,3 +96,46 @@ where
         use_access(self.factory.0.lend(&mut self.current.0, &others))
     }
 }
+
+/// Partition `members` into the current recovery selected by `(own_path, own_link)`
+/// and the remaining peer observations in tree order.
+pub(in crate::v1) fn select_congestion<'a, T, P, K, M, Own>(
+    factory: &'a mut Factory<T, P>,
+    own_path: &PathKey<P>,
+    own_link: &LinkIdOf<T>,
+    members: impl IntoIterator<Item = (K, M)>,
+    identify: impl Fn(&M) -> (&PathKey<P>, &LinkIdOf<T>),
+    mut own_fields: impl FnMut(M) -> (&'a mut Congestion<T, P>, Own),
+    mut peer_fields: impl FnMut(M) -> (&'a Congestion<T, P>, &'a Rtt<T, P>),
+) -> Option<(SelectedCongestion<'a, T, P>, Own)>
+where
+    T: Choices,
+    P: LogicalPathKeys,
+{
+    let mut own = None;
+    let mut peers = Vec::new();
+    for (_, member) in members {
+        let (path, link) = identify(&member);
+        if path == own_path && link == own_link {
+            own = Some(own_fields(member));
+        } else {
+            let (path, link) = (path.clone(), link.clone());
+            let (part, rtt) = peer_fields(member);
+            peers.push(CongestionPeer {
+                path,
+                link,
+                part,
+                rtt,
+            });
+        }
+    }
+    let (current, rest) = own?;
+    Some((
+        SelectedCongestion {
+            factory,
+            current,
+            peers,
+        },
+        rest,
+    ))
+}

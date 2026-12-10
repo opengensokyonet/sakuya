@@ -284,7 +284,12 @@ impl<Q: ConnectionOperations> Future for ConnectionDriver<Q> {
             // An ended connection has nothing to close.
             let _ = Q::close_application(driver, error);
         }
-        Pin::new(driver).poll(cx)
+        let polled = Pin::new(driver).poll(cx);
+        if polled.is_ready() {
+            this.outer = None;
+            this.close.clear_waker();
+        }
+        polled
     }
 }
 
@@ -294,7 +299,15 @@ impl<Q: ConnectionOperations> Future for ConnectionDriver<Q> {
 impl<Q: ConnectionOperations> DrivenFromOutside for ConnectionDriver<Q> {
     fn driving_dropped(&mut self) {
         self.outer = None;
+        self.close.clear_waker();
         drop(self.driver.take());
+    }
+}
+
+impl<Q: ConnectionComposition> Drop for ConnectionDriver<Q> {
+    fn drop(&mut self) {
+        self.outer = None;
+        self.close.clear_waker();
     }
 }
 
