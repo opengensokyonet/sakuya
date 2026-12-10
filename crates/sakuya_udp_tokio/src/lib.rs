@@ -12,9 +12,12 @@
 //! The socket does not fragment and ignores the path MTU the kernel learns,
 //! reads and marks ECN, takes IPv4 on an IPv6 socket bound to the unspecified
 //! address, and batches with GSO and GRO when the kernel can
-//! ([`UdpBinding`]). It stops using GSO or ECN only once a send without it has
-//! gone through, since the kernel refuses a send for these options with an
-//! error that a datagram or a peer can cause as well ([`UdpLink`]).
+//! ([`UdpBinding`]). Because the kernel can refuse a send for ECN or GSO with
+//! an error that a datagram or peer can also cause, the binding stops marking
+//! ECN only once an unmarked send goes through, and a [`UdpLink`] pauses GSO
+//! for itself alone only once a single-datagram send goes through; a paused
+//! link automatically probes GSO again with exponential backoff after its
+//! cooldown and enough successful single-datagram sends.
 //!
 //! Whichever receive or accept of a binding holds the reader's turn reads the
 //! socket for all of them, with the turn handed on when it is done or

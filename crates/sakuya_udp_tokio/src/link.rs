@@ -97,6 +97,13 @@ pub struct LinkEndedError {
 /// polled when woken: while the reader's task is not, no link of the binding
 /// receives. Several receives on one link may be pending at once; each
 /// datagram goes to one of them.
+///
+/// GSO fallback applies per link rather than to the whole binding: if a
+/// multi-datagram GSO send is refused (`EIO` or `EINVAL`) and a
+/// single-datagram send succeeds, GSO is paused only on that link. Once the
+/// cooldown (starting at 30 s and doubling up to 600 s on repeated probe
+/// failures) and 64 successful single-datagram sends have passed, the next
+/// eligible multi-datagram batch probes GSO again.
 pub struct UdpLink<C: MonotonicClock + 'static> {
     entry: Arc<LinkEntry<C::Instant>>,
     shared: Arc<Shared<C>>,
@@ -112,7 +119,7 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
         }
     }
 
-    pub(crate) fn entry(&self) -> &LinkEntry<C::Instant> {
+    pub(crate) fn entry(&self) -> &Arc<LinkEntry<C::Instant>> {
         &self.entry
     }
 
@@ -157,24 +164,35 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
     ) -> Result<SendAcceptance<C::Instant>, SendDatagramError> {
         let peer = entry.id.peer;
         let local_ip = shared.unspecified().then(|| entry.id.local.address.ip());
-        // What this send has left out after the kernel refused it: the
-        // binding stops using an option only once a send without it went
-        // through, since the same refusal can come from the datagram or
-        // its peer instead.
+        // What this send has left out after the kernel refused it: a link
+        // pauses GSO only once a send without it went through, and the
+        // binding stops marking ECN only once a send without it went through,
+        // since the same refusal can come from the datagram or its peer
+        // instead.
         let mut without = Without::Nothing;
+        let mut probe_guard = None;
         loop {
             if let Some(end) = shared.end.get() {
                 return Err(end.clone().into());
             }
             let first = &batch[0];
-            let gso = shared.gso.load(Ordering::Relaxed) && without == Without::Nothing;
             // A GSO batch names its datagrams' size; one too large for that
             // goes alone.
             let size = u16::try_from(first.payload.len()).ok();
-            let count = match size {
-                Some(_) => gso_prefix(batch, gso),
-                None => 1,
+            let max_gso_count = size.map_or(1, |_| gso_prefix(batch));
+            let can_gso_multi = max_gso_count > 1;
+            let use_gso = if without == Without::Nothing {
+                if probe_guard.is_some() {
+                    can_gso_multi
+                } else {
+                    let (allow_gso, guard) = entry.begin_gso_attempt(&shared.clock, can_gso_multi);
+                    probe_guard = guard;
+                    allow_gso
+                }
+            } else {
+                false
             };
+            let count = if use_gso { max_gso_count } else { 1 };
             let segment = size.filter(|_| count > 1);
             let ecn = (shared.may_mark_ecn.load(Ordering::Relaxed)
                 && without != Without::Ecn
@@ -197,16 +215,39 @@ impl<C: MonotonicClock + 'static> UdpLink<C> {
             });
             let errno = match outcome {
                 Ok(()) => {
+                    let at = shared.clock.now();
                     match without {
-                        Without::Nothing => {}
-                        Without::Gso => shared.gso.store(false, Ordering::Relaxed),
-                        Without::Ecn => shared.may_mark_ecn.store(false, Ordering::Relaxed),
+                        Without::Nothing if segment.is_some() => {
+                            if let Some(guard) = probe_guard.take() {
+                                guard.confirm_enabled();
+                            } else {
+                                entry.record_gso_enabled();
+                            }
+                        }
+                        Without::Nothing => {
+                            if probe_guard.is_none() {
+                                entry.record_single_send();
+                            }
+                        }
+                        Without::Gso => {
+                            if let Some(guard) = probe_guard.take() {
+                                guard.record_failure(&shared.clock, at);
+                            } else {
+                                entry.record_gso_fallback(&shared.clock, at);
+                            }
+                        }
+                        Without::Ecn => {
+                            shared.may_mark_ecn.store(false, Ordering::Relaxed);
+                            if probe_guard.is_none() {
+                                entry.record_single_send();
+                            }
+                            // Leaving an armed `probe_guard` in place lets its
+                            // `Drop` restore `Paused`, since ECN caused the
+                            // refusal rather than GSO.
+                        }
                     }
                     let count = NonZeroUsize::new(count).expect("a batch is not empty");
-                    return Ok(SendAcceptance {
-                        count,
-                        at: shared.clock.now(),
-                    });
+                    return Ok(SendAcceptance { count, at });
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                     if let Err(error) = shared.socket.writable().await {
@@ -246,13 +287,13 @@ enum Without {
     Ecn,
 }
 
-/// How many datagrams from the start of `batch` one send carries: with GSO,
+/// How many datagrams from the start of `batch` one GSO send carries:
 /// those of the first one's size and ECN marking, the last of them possibly
 /// shorter, within the kernel's limits.
-fn gso_prefix(batch: &[OutgoingDatagram<'_>], gso: bool) -> usize {
+fn gso_prefix(batch: &[OutgoingDatagram<'_>]) -> usize {
     let first = &batch[0];
     let size = first.payload.len();
-    if !gso || size == 0 {
+    if size == 0 {
         return 1;
     }
     let mut count = 1;
@@ -447,3 +488,6 @@ impl<C: MonotonicClock + 'static> Link for UdpLink<C> {
             .fetch_min(size.max(MIN_DATAGRAM_SIZE), Ordering::Relaxed);
     }
 }
+
+#[cfg(test)]
+mod tests;

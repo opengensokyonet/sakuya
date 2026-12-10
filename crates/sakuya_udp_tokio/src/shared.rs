@@ -75,6 +75,107 @@ impl QueuedPayload {
     }
 }
 
+/// Initial cooldown after a confirmed per-link GSO fallback.
+pub(crate) const GSO_INITIAL_RETRY_DELAY: Duration = Duration::from_secs(30);
+
+/// Maximum cooldown between GSO probes on a link.
+pub(crate) const GSO_MAX_RETRY_DELAY: Duration = Duration::from_secs(600);
+
+/// Minimum successful non-GSO sends required during cooldown before probing
+/// GSO again.
+pub(crate) const GSO_MIN_SINGLE_SENDS_BEFORE_RETRY: u32 = 64;
+
+/// Per-link GSO transmission and backoff-probe state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LinkGsoState<I> {
+    /// GSO batching is enabled for this link.
+    Enabled,
+    /// GSO failed on this link and is paused until both the cooldown expires
+    /// and enough single-datagram sends succeed.
+    Paused {
+        retry_after: Option<I>,
+        single_sends_since_failure: u32,
+        backoff_level: u8,
+    },
+    /// One multi-datagram GSO probe is in flight; concurrent sends on this link
+    /// fall back to single-datagram sends until the probe settles or is
+    /// cancelled.
+    Probing {
+        backoff_level: u8,
+        retry_after: Option<I>,
+        single_sends_since_failure: u32,
+    },
+}
+
+/// Returns the GSO probe cooldown for `backoff_level`, doubling from 30 s up
+/// to 600 s.
+pub(crate) fn gso_backoff_delay(level: u8) -> Duration {
+    let factor = 1u32.checked_shl(u32::from(level)).unwrap_or(u32::MAX);
+    GSO_INITIAL_RETRY_DELAY
+        .saturating_mul(factor)
+        .min(GSO_MAX_RETRY_DELAY)
+}
+
+/// RAII guard restoring [`LinkGsoState::Probing`] back to [`LinkGsoState::Paused`]
+/// if the probing send future is dropped or ends without a GSO outcome.
+pub(crate) struct GsoProbeGuard<I> {
+    entry: Arc<LinkEntry<I>>,
+    armed: bool,
+}
+
+impl<I> GsoProbeGuard<I> {
+    fn new(entry: Arc<LinkEntry<I>>) -> Self {
+        Self { entry, armed: true }
+    }
+
+    /// Marks the probe as succeeded and re-enables GSO on the link.
+    pub(crate) fn confirm_enabled(mut self) {
+        self.armed = false;
+        *lock(&self.entry.gso) = LinkGsoState::Enabled;
+    }
+
+    /// Records a confirmed GSO failure during the probe and enters the next
+    /// exponential backoff cooldown.
+    pub(crate) fn record_failure<C: MonotonicClock<Instant = I>>(mut self, clock: &C, at: I) {
+        self.armed = false;
+        let mut state = lock(&self.entry.gso);
+        let next_level = match *state {
+            LinkGsoState::Probing { backoff_level, .. }
+            | LinkGsoState::Paused { backoff_level, .. } => backoff_level.saturating_add(1),
+            LinkGsoState::Enabled => 0,
+        };
+        *state = LinkGsoState::Paused {
+            retry_after: clock.checked_add(at, gso_backoff_delay(next_level)),
+            single_sends_since_failure: 0,
+            backoff_level: next_level,
+        };
+    }
+}
+
+impl<I> Drop for GsoProbeGuard<I> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let mut state = lock(&self.entry.gso);
+        if matches!(*state, LinkGsoState::Probing { .. }) {
+            let LinkGsoState::Probing {
+                backoff_level,
+                retry_after,
+                single_sends_since_failure,
+            } = core::mem::replace(&mut *state, LinkGsoState::Enabled)
+            else {
+                unreachable!("matched Probing immediately above");
+            };
+            *state = LinkGsoState::Paused {
+                retry_after,
+                single_sends_since_failure,
+                backoff_level,
+            };
+        }
+    }
+}
+
 /// One link: its identity, the datagrams that arrived for it, and how many
 /// clones of it exist.
 pub(crate) struct LinkEntry<I> {
@@ -88,6 +189,7 @@ pub(crate) struct LinkEntry<I> {
     /// or from the table under that lock.
     pub(crate) clones: AtomicUsize,
     pub(crate) conclusion: AtomicUsize,
+    pub(crate) gso: Mutex<LinkGsoState<I>>,
     /// Locked only under the demux lock.
     charge: Mutex<Charge>,
 }
@@ -114,6 +216,73 @@ impl<I> LinkEntry<I> {
 
     fn has_queued(&self) -> bool {
         !lock(&self.queue).is_empty()
+    }
+}
+
+impl<I: Ord + Copy> LinkEntry<I> {
+    /// Decides whether a send with `can_gso_multi` may use GSO, acquiring a
+    /// probe guard when transitioning from [`LinkGsoState::Paused`] to
+    /// [`LinkGsoState::Probing`].
+    pub(crate) fn begin_gso_attempt<C: MonotonicClock<Instant = I>>(
+        self: &Arc<Self>,
+        clock: &C,
+        can_gso_multi: bool,
+    ) -> (bool, Option<GsoProbeGuard<I>>) {
+        if !can_gso_multi {
+            return (false, None);
+        }
+        let mut state = lock(&self.gso);
+        match *state {
+            LinkGsoState::Enabled => (true, None),
+            LinkGsoState::Paused {
+                retry_after: Some(deadline),
+                single_sends_since_failure,
+                backoff_level,
+            } if single_sends_since_failure >= GSO_MIN_SINGLE_SENDS_BEFORE_RETRY
+                && clock.now() >= deadline =>
+            {
+                *state = LinkGsoState::Probing {
+                    backoff_level,
+                    retry_after: Some(deadline),
+                    single_sends_since_failure,
+                };
+                (true, Some(GsoProbeGuard::new(Arc::clone(self))))
+            }
+            LinkGsoState::Paused { .. } | LinkGsoState::Probing { .. } => (false, None),
+        }
+    }
+
+    /// Confirms GSO as enabled when a non-probing multi-datagram GSO send
+    /// succeeds.
+    pub(crate) fn record_gso_enabled(&self) {
+        let mut state = lock(&self.gso);
+        if !matches!(*state, LinkGsoState::Probing { .. }) {
+            *state = LinkGsoState::Enabled;
+        }
+    }
+
+    /// Records a confirmed non-probe GSO fallback to [`LinkGsoState::Paused`].
+    pub(crate) fn record_gso_fallback<C: MonotonicClock<Instant = I>>(&self, clock: &C, at: I) {
+        let mut state = lock(&self.gso);
+        if matches!(*state, LinkGsoState::Enabled) {
+            *state = LinkGsoState::Paused {
+                retry_after: clock.checked_add(at, gso_backoff_delay(0)),
+                single_sends_since_failure: 0,
+                backoff_level: 0,
+            };
+        }
+    }
+
+    /// Counts a successful non-probing single-datagram send while paused.
+    pub(crate) fn record_single_send(&self) {
+        let mut state = lock(&self.gso);
+        if let LinkGsoState::Paused {
+            single_sends_since_failure,
+            ..
+        } = &mut *state
+        {
+            *single_sends_since_failure = single_sends_since_failure.saturating_add(1);
+        }
     }
 }
 
@@ -181,7 +350,6 @@ pub(crate) struct Shared<C: MonotonicClock + 'static> {
     pub(crate) no_fragment_v4: bool,
     pub(crate) no_fragment_v6: bool,
     pub(crate) may_mark_ecn: AtomicBool,
-    pub(crate) gso: AtomicBool,
     /// One permit: whoever holds it reads the socket for everyone.
     pub(crate) reader: Semaphore,
     buffers: Mutex<ReadBuffers>,
@@ -205,7 +373,6 @@ impl<C: MonotonicClock + 'static> Shared<C> {
             no_fragment_v4: opened.no_fragment_v4,
             no_fragment_v6: opened.no_fragment_v6,
             may_mark_ecn: AtomicBool::new(true),
-            gso: AtomicBool::new(true),
             reader: Semaphore::new(1),
             buffers: Mutex::new(ReadBuffers {
                 pool: ReceivePool::new(),
@@ -427,6 +594,7 @@ pub(crate) fn new_entry<C: MonotonicClock + 'static>(
         arrived: Notify::new(),
         clones: AtomicUsize::new(0),
         conclusion: AtomicUsize::new(sakuya_link::MIN_DATAGRAM_SIZE),
+        gso: Mutex::new(LinkGsoState::Enabled),
         charge: Mutex::new(charge),
     })
 }
