@@ -79,6 +79,11 @@ pub trait ServerRole<E: EndpointChoices>: Sized + sealed::Sealed {
     /// How many inputs the role dropped.
     #[doc(hidden)]
     fn dropped_input_counts(kept: &Self::Kept) -> DroppedInputCounts;
+
+    /// How many bytes the late-Initial queue currently holds.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    fn late_initial_held_bytes(kept: &Self::Kept) -> usize;
 }
 
 /// The client role of an endpoint of the choices `E`.
@@ -431,6 +436,11 @@ impl<E: EndpointChoices> ServerRole<E> for NoServer {
     fn dropped_input_counts((): &()) -> DroppedInputCounts {
         DroppedInputCounts::default()
     }
+
+    #[cfg(any(test, feature = "test-util"))]
+    fn late_initial_held_bytes((): &()) -> usize {
+        0
+    }
 }
 
 /// No client role: the endpoint starts no connections.
@@ -515,6 +525,11 @@ where
 
     fn dropped_input_counts(kept: &Self::Kept) -> DroppedInputCounts {
         kept.dropped_input_counts()
+    }
+
+    #[cfg(any(test, feature = "test-util"))]
+    fn late_initial_held_bytes(kept: &Self::Kept) -> usize {
+        kept.late().waiting_held_bytes()
     }
 }
 

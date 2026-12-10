@@ -257,6 +257,12 @@ impl<E: EndpointChoices> LateInitials<E> {
     pub(crate) fn dropped_bytes(&self) -> u64 {
         self.dropped_bytes.load(Ordering::Relaxed)
     }
+
+    /// The bytes currently held in the late-Initial queue.
+    #[cfg(any(test, feature = "test-util"))]
+    pub(crate) fn waiting_held_bytes(&self) -> usize {
+        self.queue.with(|queue| queue.waiting.held_bytes())
+    }
 }
 
 /// The late Initial of a record taken out of the queue.

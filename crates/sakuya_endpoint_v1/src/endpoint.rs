@@ -151,6 +151,19 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         }
     }
 
+    /// Bytes currently reserved in the endpoint's reflow and incoming quotas,
+    /// for tests to verify that counters return to zero.
+    #[cfg(any(test, feature = "test-util"))]
+    #[doc(hidden)]
+    pub fn quota_used_bytes(&self) -> QuotaUsedBytes {
+        let accounts = self.domain.births.accounts();
+        QuotaUsedBytes {
+            unclaimed: accounts.unclaimed().used(),
+            incoming: accounts.incoming().used(),
+            late_initial: S::late_initial_held_bytes(&self.server),
+        }
+    }
+
     /// How many registrations the endpoint's routing holds now: the
     /// connection IDs of its connections, and of the incoming connections
     /// and those handed off for passthrough forwarding.
@@ -400,6 +413,19 @@ impl<B: LinkBinding, E: EndpointChoices, C: ClientRole<E>> fmt::Debug for Bindin
             .field("binding", &self.shared)
             .finish_non_exhaustive()
     }
+}
+
+/// Bytes currently held in each of an endpoint's reflow and incoming quotas.
+#[cfg(any(test, feature = "test-util"))]
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QuotaUsedBytes {
+    /// Bytes reserved in the unclaimed datagram quota.
+    pub unclaimed: usize,
+    /// Bytes reserved in the incoming connection quota.
+    pub incoming: usize,
+    /// Bytes held in the late-Initial queue.
+    pub late_initial: usize,
 }
 
 /// The endpoint has been closed: it makes no new connection.

@@ -1,17 +1,17 @@
 //! What the retention measurements share: a global allocator that counts
 //! the live heap bytes of each thread, and a UDP binding of
-//! \`sakuya_udp_tokio\` that two peers send to over the loopback interface.
+//! `sakuya_udp_tokio` that two peers send to over the loopback interface.
 //!
 //! The binding reads the socket into blocks of 256 KiB
-//! (\`sakuya_udp_tokio/src/receive_pool.rs\`, \`BLOCK_SIZE\`) and lends each
-//! datagram as a slice of its block; the endpoint copies the bytes out once,
-//! into an allocation of their own, before it routes them
-//! (\`sakuya_endpoint_v1/src/binding.rs\`, \`copied\`), and the datagrams here
-//! are copied the same way. One peer, the attacker,
-//! sends small datagrams whose bytes a test keeps; the other sends enough
-//! datagrams in between to use up more than a block, so that each kept
-//! datagram is in a block of its own. The other peer's datagrams are
-//! dropped as soon as they are received.
+//! (`sakuya_udp_tokio/src/receive_pool.rs`, `BLOCK_SIZE`) and lends each
+//! datagram as a `UdpLentPayload` guard over a slice of its block. The
+//! endpoint lends that slice to routing (`sakuya_endpoint_v1/src/binding.rs`,
+//! `lend`), and routing copies each kept datagram once into its destination
+//! (`BlockRecordQueue` or reflow copy) before the guard drops and the block
+//! becomes reclaimable. The `Wire` helper here copies each datagram the same
+//! way and immediately drops the guard. One peer, the attacker, sends small
+//! datagrams whose bytes a test keeps; the other sends enough datagrams in
+//! between to use up more than a block, exercising pool block reclamation.
 
 #![allow(dead_code, reason = "each test program uses a part")]
 
@@ -109,24 +109,24 @@ pub const CARRIER_LEN: usize = 40;
 const FILLER_LEN: usize = 1200;
 const FILLERS: usize = BLOCK / FILLER_LEN + 1;
 
-/// Runs \`test\` on a current-thread runtime, so that the counts of
-/// [\`live\`] see all of it.
+/// Runs `test` on a current-thread runtime inside a `LocalSet`, so that the
+/// counts of [`live`] see all of it and `!Send` endpoint futures can run.
 pub fn run(test: impl Future<Output = ()>) {
-    tokio::runtime::Builder::new_current_thread()
+    let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .expect("a runtime builds")
-        .block_on(test);
+        .expect("a runtime builds");
+    tokio::task::LocalSet::new().block_on(&runtime, test);
 }
 
-async fn within<T>(future: impl Future<Output = T>) -> T {
+pub async fn within<T>(future: impl Future<Output = T>) -> T {
     tokio::time::timeout(Duration::from_secs(5), future)
         .await
         .expect("finishes in time")
 }
 
-/// The link's next datagram, copied out of the payload it lent, as the
-/// endpoint copies it.
+/// The link's next datagram, copied out of the lent `UdpLentPayload` guard,
+/// dropping the guard at once so the UDP receive pool can reclaim its block.
 async fn next(link: &UdpLink<TokioClock>) -> bytes::BytesMut {
     let datagram = within(link.recv()).await.expect("the link has not ended");
     bytes::BytesMut::from(&datagram.payload()[..])

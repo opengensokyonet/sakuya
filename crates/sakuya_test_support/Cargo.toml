@@ -58,10 +58,10 @@ sakuya_connection.workspace = true
 sakuya_connection_datagram.workspace = true
 sakuya_connection_reset_stream_at.workspace = true
 sakuya_datagram_routing_v1.workspace = true
-sakuya_endpoint_v1 = { path = "../sakuya_endpoint_v1" }
+sakuya_endpoint_v1 = { path = "../sakuya_endpoint_v1", features = ["test-util"] }
 sakuya_qlog_v1.workspace = true
+sakuya_receive_buffer_paged.workspace = true
 sakuya_recovery_v1.workspace = true
-sakuya_stream_receive_buffer_fragmented.workspace = true
 sakuya_stream_sets.workspace = true
 sakuya_stream_v1.workspace = true
 sakuya_udp_tokio.workspace = true

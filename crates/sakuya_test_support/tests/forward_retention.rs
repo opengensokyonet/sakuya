@@ -3,21 +3,26 @@
 //! acknowledges all but the last byte of each write.
 //!
 //! The application reads STREAM data from connection A and writes each chunk
-//! it reads to a stream of connection B as it is, a \`Bytes\` that the
-//! stream sender keeps without copying (\`TakePrefix for Bytes\`,
-//! \`sakuya_stream_v1/src/send_buffer/covered_bytes.rs\`). A's data arrives in
-//! order, one small piece per datagram, each datagram copied out of the
-//! receive block of the UDP binding as the endpoint copies it (see
-//! [\`retention\`]); A delivers each at
-//! once, so A holds nothing and its window is released. B's stream sender
-//! has the default composition (\`sakuya_connection\`, \`streams/set_state.rs\`,
-//! \`send_composition\`); its data is selected for sending, and the peer of B
-//! acknowledges every byte of each write but the last.
+//! it reads to a stream of connection B as it is (`PageChunk` -> `Bytes`, via
+//! `Buf::copy_to_bytes`), which the send buffer keeps without copying
+//! (`OffsetMapStreamSendBuffer`, accounting by logical bytes until
+//! acknowledged).
 //!
-//! What the connections do around the stream parts (packets, frames, loss
-//! detection) is not run here.
+//! Connection A uses the default receive composition (`PagedReceiveBuffer`,
+//! `SlidingWindowAdvertisement`, and `FollowingTermination`, matching
+//! `sakuya_connection`'s `streams/set_state.rs`, `new_receiving_end`): each
+//! datagram is read out of the UDP binding's lent `UdpLentPayload` guard,
+//! copied once as routing delivers it, and copied into A's 16 KiB pages.
+//! Because A's chunks are smaller than one 16 KiB page, `read_chunk` copies
+//! each delivered 32-byte chunk into a tight `PageChunk`, which `B.write`
+//! turns into an exact-sized `Bytes` without pinning any 256 KiB UDP receive
+//! block.
 //!
-//! This only measures and prints; it asserts no bound on the ratio.
+//! Bounding how many logical unacknowledged bytes B's send buffer retains when
+//! a peer refuses to acknowledge is left to the send-side budget design; this
+//! test verifies that switching A to `PagedReceiveBuffer` eliminates
+//! cross-connection pinning of 256 KiB UDP receive blocks while preserving
+//! B's logical-byte accounting until acknowledgment.
 
 #![cfg(target_os = "linux")]
 
@@ -28,7 +33,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use retention::{BLOCK, CONNECTION_WINDOW, CloseCause, LiveBytes, STREAM_WINDOW, Wire, live, run};
-use sakuya_stream_receive_buffer_fragmented::FragmentedStreamReceiveBuffer;
+use sakuya_receive_buffer_paged::PagedReceiveBuffer;
 use sakuya_stream_sets::{
     receive::StreamReceiver,
     send::{StreamSender, termination::ResetOnAbandonTermination},
@@ -54,7 +59,7 @@ use sakuya_wire_v1::{
 #[global_allocator]
 static ALLOCATOR: LiveBytes = LiveBytes;
 
-/// The chunks forwarded, one per block.
+/// The chunks forwarded, one per UDP receive block.
 const CHUNKS: u32 = 64;
 
 /// How many times every unacknowledged byte is declared lost.
@@ -64,11 +69,7 @@ const LOSSES: usize = 1000;
 const CHUNK_LEN: usize = 32;
 
 type Receiver = StreamReceiver<
-    ReceiveComposition<
-        FragmentedStreamReceiveBuffer,
-        SlidingWindowAdvertisement,
-        FollowingTermination,
-    >,
+    ReceiveComposition<PagedReceiveBuffer, SlidingWindowAdvertisement, FollowingTermination>,
     CloseCause,
 >;
 
@@ -92,7 +93,7 @@ fn receiver() -> Receiver {
     let window = VarInt::from_u32(STREAM_WINDOW);
     StreamReceiver::new(
         ReceiveComposition::new(
-            FragmentedStreamReceiveBuffer::new(),
+            PagedReceiveBuffer::new(),
             SlidingWindowAdvertisement::new(window),
             FollowingTermination::new(code()),
         ),
@@ -180,6 +181,7 @@ fn partly_acknowledged_forwarded_chunks_pin_whole_receive_blocks() {
         }
 
         let holding = live();
+        let a_pages = a.parts().buffer.held_page_count();
         drop(a);
         let a_freed = holding - live();
         let unacknowledged: usize = b
@@ -195,7 +197,7 @@ fn partly_acknowledged_forwarded_chunks_pin_whole_receive_blocks() {
 
         println!("chunks: {CHUNKS} of {CHUNK_LEN} bytes, one per block of {BLOCK} bytes");
         println!(
-            "A: used {} bytes, released {} bytes; dropping A frees {a_freed} bytes",
+            "A: used {} bytes, released {} bytes, active pages {a_pages}; dropping A frees {a_freed} bytes",
             a_flow.used().get(),
             a_flow.released().get(),
         );
@@ -220,6 +222,23 @@ fn partly_acknowledged_forwarded_chunks_pin_whole_receive_blocks() {
         assert_eq!(
             unacknowledged, CHUNKS as usize,
             "one byte of each write stays"
+        );
+        assert_eq!(
+            a_pages, 1,
+            "A keeps only the single partial 16 KiB page being written"
+        );
+        assert!(
+            (0..=24 * 1024).contains(&a_freed),
+            "dropping A freed {a_freed} bytes, expected at most one partial 16 KiB page + metadata"
+        );
+        assert!(
+            pinned >= 0 && (pinned as usize) < BLOCK,
+            "dropping B freed {pinned} bytes; B must not pin 256 KiB UDP receive blocks"
+        );
+        assert!(
+            holding - before <= 6 * BLOCK as i64,
+            "live heap growth {} exceeded UDP pool bound; blocks were not reclaimed",
+            holding - before
         );
     });
 }
