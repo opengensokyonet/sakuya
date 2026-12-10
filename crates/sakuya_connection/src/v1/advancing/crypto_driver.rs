@@ -10,8 +10,8 @@ use core::{
 use bytes::{Buf, BufMut};
 use kasen_handshake::engine::{CryptoInput, CryptoLevel, CryptoOutput};
 use nitori_call::{
-    AccessPlan, Lent, LentAccess, ProvideAccess, ReceiverFamily, ViewLoan, ViewProjection,
-    project_access,
+    AccessPlan, Lent, LentAccess, ProvideAccess, ReceiverAccess, ReceiverFamily, ViewLoan,
+    ViewProjection, project_access,
 };
 use nitori_driver::call::{CallFamily, CallView, LoanNeeds};
 use nitori_io::{Read, ReadSegment, Write, WriteSegment};
@@ -48,24 +48,24 @@ pub(super) struct HandshakeCrypto<W, T, P, I, Transport>(
 
 impl<W: CallFamily, T, P, I, Transport> HandshakeCrypto<W, T, P, I, Transport> {
     pub(super) fn access(host: &mut impl LentAccess<Family = W>) -> impl LentAccess<Family = Self> {
-        HandshakeCryptoAccess {
+        ProjectedAccess::<_, Self> {
             host,
             state: (),
-            projection: PhantomData::<fn() -> Self>,
+            projection: PhantomData,
         }
     }
 }
 
-/// A handshake engine's access through the current driver loan.
-struct HandshakeCryptoAccess<A, C> {
+/// Adapts a zero-state [`ViewProjection`] into a [`ProvideAccess`] wrapper.
+struct ProjectedAccess<A, C> {
     host: A,
     state: (),
     projection: PhantomData<fn() -> C>,
 }
 
-impl<A, C> ProvideAccess for HandshakeCryptoAccess<A, C>
+impl<A, C> ProvideAccess for ProjectedAccess<A, C>
 where
-    A: LentAccess,
+    A: ReceiverAccess,
     C: ViewProjection<Lent<A::Family>, State = ()>,
 {
     type AccessFamily = C::Family;

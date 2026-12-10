@@ -151,30 +151,12 @@ where
     PublisherOf<T, P>: 'static,
     StreamsOf<T, P>: 'static,
 {
-    type Needs = List![
-        Under<HandshakeConfirmation, Mut<DriverStreamSetOf<T, P>>>,
-        Mut<SendStrategyPublisher<PublisherOf<T, P>>>,
-        List![
-            Mut<PathReceiveJournals<InstantOf<T>>>,
-            Mut<PathAckObligationsOf<T>>,
-            Mut<KeyPhaseNumbers>,
-            List![
-                Mut<TimerTable<<T as ConnectionChoices>::Clock, ConnectionPriority>>,
-                WakerOf<PathAckObligationsOf<T>>,
-            ],
-            Clock<T::Clock>,
-        ],
-        Mut<CryptoSender<CryptoSendBufferOf<T>>>,
-        Ref<LinkPathRole<InstantOf<T>>>,
-        Mut<PendingPathResponse>,
-        Mut<PendingProbePings>,
-        Mut<PendingPmtuProbe>,
-        Ref<PacketProtectionBackend<T::Crypto>>,
-        Mut<PathValidationOf<T>>,
-        Mut<ConnectionIdsOf<T>>,
-        Mut<<T::Side as Side>::Own>,
-        Mut<<T::Side as StateSide>::NewTokens>,
-    ];
+    type Needs = <FormalWriteV1Frames<
+        T,
+        P,
+        <T::Side as Side>::Own,
+        <T::Side as StateSide>::NewTokens,
+    > as Contribute<FrameWriters>>::Needs;
 }
 
 #[doc(hidden)]
@@ -222,54 +204,37 @@ where
     ];
 }
 
-impl<'a, T, P, W, Position, O, N>
+impl<'a, 'packet, T, P, W, Position, O, N>
     DispatchRun<
         FrameWriters,
         FrameSourceItemsOf<'a, Part>,
-        PacketForFrameSource<'_, W, Position>,
+        PacketForFrameSource<'packet, W, Position>,
         Supplied<W, ClassOfSource, Position>,
     > for FormalWriteV1Frames<T, P, O, N>
 where
     O: 'static,
     N: 'static,
     T::Side: Side<Own = O> + StateSide<NewTokens = N>,
-    T: Choices<Clock: 'static, Crypto: Random>,
-    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + PartPosition<Part> + 'static,
+    T: Choices<Clock: 'static>,
+    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
     StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    StreamsOf<T, P>: StreamSet<
-            CloseCauseOf<T, P>,
-            SendTypes<T, P>,
-            StreamResetsOfParts<P>,
-            SendParameters = SendParametersOf<T>,
-        > + 'static,
+    PublisherOf<T, P>: 'static,
+    StreamsOf<T, P>: 'static,
     W: PacketWriting,
     Position: PacketPosition,
-    SummaryOf<W>: InjectSummary<AckSummary<InstantOf<T>>, Slot<P, Ack>>
-        + InjectSummary<ProbePingSummary, Slot<P, ProbePing>>
-        + InjectSummary<RetireConnectionIdSummary, Slot<P, RetireConnectionId>>
-        + InjectSummary<HandshakeDoneSummary, Slot<P, HandshakeDone>>
-        + InjectSummary<CryptoSummary, Slot<P, CryptoFrame>>
-        + InjectSummary<StreamSummary, Slot<P, Stream>>
-        + InjectSummary<ResetStreamSummary, Slot<P, ResetStream>>
-        + InjectSummary<StopSendingSummary, Slot<P, StopSending>>
-        + InjectSummary<MaxDataSummary, Slot<P, MaxData>>
-        + InjectSummary<MaxStreamDataSummary, Slot<P, MaxStreamData>>
-        + InjectSummary<MaxStreamsSummary, Slot<P, MaxStreams>>
-        + InjectSummary<DataBlockedSummary, Slot<P, DataBlocked>>
-        + InjectSummary<StreamDataBlockedSummary, Slot<P, StreamDataBlocked>>
-        + InjectSummary<StreamsBlockedSummary, Slot<P, StreamsBlocked>>
-        + InjectSummary<NewConnectionIdSummary, Slot<P, NewConnectionId>>
-        + InjectSummary<PathResponseSummary, Slot<P, Response>>
-        + InjectSummary<PmtuProbeSummary, Slot<P, PmtuProbe>>
-        + InjectSummary<PathChallengeSummary, Slot<P, Challenge>>
-        + InjectSummary<NewTokenSummary, Slot<P, NewToken>>,
+    WriteV1Frames<T, P>: Contribute<FrameWriters, Needs = Self::Needs>
+        + DispatchRun<
+            FrameWriters,
+            FrameSourceItemsOf<'a, Part>,
+            PacketForFrameSource<'packet, W, Position>,
+            Supplied<W, ClassOfSource, Position>,
+        >,
 {
     fn dispatch_run<I: Pos>(
         view: View<'_, Self::Needs, I>,
         item: FrameSourceItemsOf<'a, Part>,
-        packet: PacketForFrameSource<'_, W, Position>,
+        packet: PacketForFrameSource<'packet, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {
         WriteV1Frames::<T, P>::dispatch_run::<I>(view, item, packet)
     }
@@ -458,8 +423,7 @@ where
     StreamsOf<T, P>: 'static,
     W: PacketWriting,
     Position: PacketPosition,
-    Self: Contribute<FrameWriters, Needs = <WriteV1Frames<T, P> as Contribute<FrameWriters>>::Needs>
-        + DispatchRun<
+    Self: DispatchRun<
             FrameWriters,
             FrameSourceItemsOf<'item, Part>,
             PacketForFrameSource<'packet, W, Position>,
