@@ -56,6 +56,7 @@ use sakuya_stream_v1::{
     receive::stop::StopError,
     send::{
         finish::{CloseError, ResetError},
+        flow_control::SharedSendBufferBudget,
         write::{FlushError, WriteError, WriteOutcome, WriteReport, WriteWait},
     },
     send_buffer::{StreamSendBuffer, offset_map::OffsetMapStreamSendBuffer},
@@ -81,8 +82,8 @@ use sakuya_wire_v1::{
 use snafu::ResultExt;
 
 use super::{
-    FlowControlParameters, OpenWaiterToken, ReceivingPartFrameSnafu, ResetStreamSnafu,
-    SendingPartFrameSnafu, StreamReaderCredential, StreamSet, StreamSetFacts,
+    DEFAULT_MAX_SEND_BUFFER_BYTES, FlowControlParameters, OpenWaiterToken, ReceivingPartFrameSnafu,
+    ResetStreamSnafu, SendingPartFrameSnafu, StreamReaderCredential, StreamSet, StreamSetFacts,
     StreamSetFrameErrorOf, StreamSnafu, StreamWriterCredential,
     feedback::{self, StreamFeedbackHost},
     held_part_gone,
@@ -135,6 +136,7 @@ pub struct OwnedStreamSet<Lc, K, Rs: StreamResets, P = Urgency, E = NoEvents> {
     set: OwnedSetStateOf<Lc, K, Rs, P>,
     connection_receive: ConnectionReceive<K, P>,
     connection_send: Arc<AtomicConnectionSendFlowController>,
+    send_buffer_budget: SharedSendBufferBudget,
     facts: StreamSetFacts<Rs::PeerSupport>,
     config: OwnedStreamSetConfig,
     /// The handle the events of the streams are given through.
@@ -236,8 +238,9 @@ where
 
 /// What [`OwnedStreamSet`] is configured with: the error codes of the
 /// resets and STOP_SENDING frames the default policies of its streams send
-/// by themselves. Each is 0 by default.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// by themselves (each `0` by default), and the connection-wide local send
+/// buffer limit (`8 MiB` by default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OwnedStreamSetConfig {
     /// The code a stream resets with when the application gives up its
     /// stream writer.
@@ -248,6 +251,23 @@ pub struct OwnedStreamSetConfig {
     /// The code a stream asks the peer to stop sending with when the
     /// application drops its stream reader.
     pub receive_abandon_code: ApplicationErrorCode,
+    /// Connection-wide ceiling in bytes on retained, unacknowledged local
+    /// send buffers across all streams, or `None` for no local ceiling
+    /// (bounded only by peer flow control).
+    ///
+    /// Defaults to `Some(DEFAULT_MAX_SEND_BUFFER_BYTES)` (`8 MiB`).
+    pub max_send_buffer_bytes: Option<NonZeroUsize>,
+}
+
+impl Default for OwnedStreamSetConfig {
+    fn default() -> Self {
+        Self {
+            send_abandon_code: ApplicationErrorCode::default(),
+            destination_exhausted_code: ApplicationErrorCode::default(),
+            receive_abandon_code: ApplicationErrorCode::default(),
+            max_send_buffer_bytes: Some(DEFAULT_MAX_SEND_BUFFER_BYTES),
+        }
+    }
 }
 
 impl<Lc, K, Rs: StreamResets, P, E> fmt::Debug for OwnedStreamSet<Lc, K, Rs, P, E> {
@@ -300,6 +320,7 @@ where
             connection_send: Arc::new(AtomicConnectionSendFlowController::new(
                 facts.granted_by_peer.initial_max_data.get(),
             )),
+            send_buffer_budget: SharedSendBufferBudget::new(config.max_send_buffer_bytes),
             facts,
             config,
             events,
@@ -325,13 +346,20 @@ where
     where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
-        let Self { set, events, .. } = self;
-        let end = found(&mut set.senders, &mut set.held_senders, id, find)?;
-        let before = state_before(events, end);
-        let result = change(end, events, publish);
-        end.sync_intents(publish);
-        state_after(events, id, before, end, trigger);
+        let (result, budget_released) = {
+            let Self { set, events, .. } = self;
+            let end = found(&mut set.senders, &mut set.held_senders, id, find)?;
+            let before = state_before(events, end);
+            let result = change(end, events, publish);
+            let budget_released = end.take_budget_wake();
+            end.sync_intents(publish);
+            state_after(events, id, before, end, trigger);
+            (result, budget_released)
+        };
         self.reclaim_if_done(id, publish);
+        if budget_released {
+            self.send_buffer_budget.wake_all();
+        }
         Some(result)
     }
 
@@ -525,6 +553,7 @@ where
             self.config.send_abandon_code,
             self.config.destination_exhausted_code,
             &self.connection_send,
+            &self.send_buffer_budget,
         )
     }
 
@@ -816,6 +845,7 @@ where
         for part in self.set.receivers.values_mut() {
             part.end.layer_ended(end.clone(), publish);
         }
+        self.send_buffer_budget.wake_all();
         wake_all(&mut waiting);
     }
 
@@ -831,6 +861,7 @@ where
         for part in self.set.receivers.values_mut() {
             wake_part_waiters(core::mem::take(&mut part.end.reader));
         }
+        self.send_buffer_budget.wake_all();
     }
 
     // ---- opening, accepting and handing back ----
@@ -910,6 +941,11 @@ where
         }
         if let Some(mut part) = self.set.held_senders.remove(&id) {
             part.end.give_up();
+            let budget_released = part.end.take_budget_wake();
+            drop(part);
+            if budget_released {
+                self.send_buffer_budget.wake_all();
+            }
             return;
         }
         // its part may be reclaimed by giving up, and is then not kept
@@ -983,6 +1019,17 @@ where
                 Ok(WriteOutcome::Written(report)) => return Poll::Ready(Ok(report)),
                 Err(error) => return Poll::Ready(Err(error)),
                 Ok(WriteOutcome::Wait(WriteWait::ConnectionCredit)) => {}
+                Ok(WriteOutcome::Wait(WriteWait::Admission)) => {
+                    let budget = &self.send_buffer_budget;
+                    budget.register_waker(cx.waker());
+                    if let Some(marked) = self.panic_end.as_ref().or(self.set.end.as_ref()) {
+                        return Poll::Ready(Err(LayerEndedError::new(marked.clone()).into()));
+                    }
+                    if !budget.has_room() {
+                        return Poll::Pending;
+                    }
+                    continue;
+                }
                 Ok(WriteOutcome::Wait(_)) => return Poll::Pending,
             }
             // registered before looking again, so that credit given back

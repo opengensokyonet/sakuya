@@ -42,6 +42,12 @@ pub(crate) mod test_resets;
 #[doc(hidden)]
 pub use open_waiters::OpenWaiterToken;
 
+/// Default connection-wide ceiling on retained, unacknowledged local send
+/// buffer bytes (`8 MiB`) used by [`OwnedStreamSetConfig`](owned::OwnedStreamSetConfig)
+/// and [`LockedStreamSetConfig`](locked::LockedStreamSetConfig).
+pub const DEFAULT_MAX_SEND_BUFFER_BYTES: NonZeroUsize =
+    NonZeroUsize::new(8 * 1024 * 1024).expect("8 MiB is non-zero");
+
 use core::{
     num::NonZeroUsize,
     sync::atomic::{AtomicBool, Ordering},

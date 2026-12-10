@@ -15,7 +15,7 @@ use crate::send_options::destination::{
 };
 use crate::send_options::urgency::Urgency;
 use crate::stream_end::{BeyondFinalSizeError, FinalSizeChangeError};
-use bytes::Bytes;
+use bytes::{Buf as _, Bytes};
 use nitori_io::SplitTo;
 use sakuya_wire_v1::stream_id::StreamId;
 
@@ -541,4 +541,59 @@ fn fixing_an_exposed_final_size_keeps_it() {
     assert_eq!(connection.reserved(), VarInt::ZERO);
     assert_eq!(buffer.visibility().exposed_final_size(), Some(v(80)));
     assert_eq!(buffer.visibility().covered(), VarInt::ZERO);
+    assert_eq!(buffer.retained_bytes(), 0);
+}
+
+#[test]
+fn retained_bytes_matches_retained_sum_across_operations() {
+    let assert_consistent = |buffer: &Buffer| {
+        let sum: usize = buffer.retained().map(|(_, b)| b.remaining()).sum();
+        assert_eq!(buffer.retained_bytes(), sum);
+    };
+
+    let connection = AtomicConnectionSendFlowController::new(v(1000));
+    let mut buffer = Buffer::new();
+    assert_consistent(&buffer);
+
+    append(&mut buffer, &connection, 30);
+    assert_eq!(buffer.retained_bytes(), 30);
+    assert_consistent(&buffer);
+
+    append(&mut buffer, &connection, 50);
+    assert_eq!(buffer.retained_bytes(), 80);
+    assert_consistent(&buffer);
+
+    // Selecting does not change retained_bytes.
+    let selected = buffer.select(&Path::Any, 20).unwrap();
+    assert_eq!(selected.bytes.remaining(), 20);
+    assert_eq!(buffer.retained_bytes(), 80);
+    assert_consistent(&buffer);
+
+    // Partial ack across piece boundary (10..35).
+    buffer.on_acknowledged(v(10)..v(35));
+    assert_eq!(buffer.retained_bytes(), 55);
+    assert_consistent(&buffer);
+
+    // Loss keeps retained_bytes intact.
+    buffer.on_lost(v(0)..v(10));
+    assert_eq!(buffer.retained_bytes(), 55);
+    assert_consistent(&buffer);
+
+    // Reliable reset keeping 0..50 drops 50..80 (30 bytes), leaving 0..10 and 35..50 (25 bytes).
+    buffer.apply_reset(retention(80, 50)).unwrap();
+    assert_eq!(buffer.retained_bytes(), 25);
+    assert_consistent(&buffer);
+
+    // Ack remaining prefix.
+    buffer.on_acknowledged(v(0)..v(50));
+    assert_eq!(buffer.retained_bytes(), 0);
+    assert_consistent(&buffer);
+
+    // Plain reset after reliable reset drops everything if reliable_size is 0.
+    let mut buffer2 = Buffer::new();
+    append(&mut buffer2, &connection, 45);
+    assert_eq!(buffer2.retained_bytes(), 45);
+    buffer2.apply_reset(retention(45, 0)).unwrap();
+    assert_eq!(buffer2.retained_bytes(), 0);
+    assert_consistent(&buffer2);
 }

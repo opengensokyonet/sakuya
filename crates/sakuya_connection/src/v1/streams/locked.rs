@@ -122,6 +122,7 @@ use sakuya_stream_v1::{
     receive::stop::StopError,
     send::{
         finish::{CloseError, ResetError},
+        flow_control::SharedSendBufferBudget,
         write::{FlushError, WriteError, WriteReport},
     },
     send_buffer::{StreamSendBuffer, offset_map::OffsetMapStreamSendBuffer},
@@ -151,8 +152,8 @@ use super::set_state::{
     WriteLimitReasonOf, new_receiving_end, new_sending_end, recorded, wake_part_waiters,
 };
 use super::{
-    FlowControlParameters, OpenWaiterToken, ReceivingPartFrameSnafu, ResetStreamSnafu,
-    SendingPartFrameSnafu, StreamReaderCredential, StreamSet, StreamSetFacts,
+    DEFAULT_MAX_SEND_BUFFER_BYTES, FlowControlParameters, OpenWaiterToken, ReceivingPartFrameSnafu,
+    ResetStreamSnafu, SendingPartFrameSnafu, StreamReaderCredential, StreamSet, StreamSetFacts,
     StreamSetFrameErrorOf, StreamSnafu, StreamWriterCredential, held_part_gone,
     open_waiters::OpenWaiter,
     send::{
@@ -321,6 +322,7 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
             let readers = core::mem::take(&mut receiver.lock().reader);
             wake_part_waiters(readers);
         }
+        shared.send_buffer_budget.wake_all();
     }
 }
 
@@ -358,8 +360,9 @@ impl<Lc, K, H, Rs: StreamResets, P, E> fmt::Debug for LockedStreamSet<Lc, K, H, 
 
 /// What [`LockedStreamSet`] is configured with: the error codes of the
 /// resets and STOP_SENDING frames the default policies of its streams send
-/// by themselves. Each is 0 by default.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// by themselves (each `0` by default), and the connection-wide local send
+/// buffer limit (`8 MiB` by default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LockedStreamSetConfig {
     /// The code a stream resets with when the application gives up its
     /// stream writer.
@@ -370,6 +373,23 @@ pub struct LockedStreamSetConfig {
     /// The code a stream asks the peer to stop sending with when the
     /// application drops its stream reader.
     pub receive_abandon_code: ApplicationErrorCode,
+    /// Connection-wide ceiling in bytes on retained, unacknowledged local
+    /// send buffers across all streams, or `None` for no local ceiling
+    /// (bounded only by peer flow control).
+    ///
+    /// Defaults to `Some(DEFAULT_MAX_SEND_BUFFER_BYTES)` (`8 MiB`).
+    pub max_send_buffer_bytes: Option<NonZeroUsize>,
+}
+
+impl Default for LockedStreamSetConfig {
+    fn default() -> Self {
+        Self {
+            send_abandon_code: ApplicationErrorCode::default(),
+            destination_exhausted_code: ApplicationErrorCode::default(),
+            receive_abandon_code: ApplicationErrorCode::default(),
+            max_send_buffer_bytes: Some(DEFAULT_MAX_SEND_BUFFER_BYTES),
+        }
+    }
 }
 
 /// One part of one stream, under a lock of its own; `X` is the sending or
@@ -457,6 +477,7 @@ struct StreamSetShare<Lc, K, H, Rs: StreamResets, P, E> {
     set: Mutex<SetStateOf<Lc, K, Rs, P>>,
     connection_receive: Mutex<ConnectionReceive<K, P>>,
     connection_send: Arc<AtomicConnectionSendFlowController>,
+    send_buffer_budget: SharedSendBufferBudget,
     facts: StreamSetFacts<Rs::PeerSupport>,
     config: LockedStreamSetConfig,
     /// The handle the events of the streams are given through.
@@ -558,6 +579,7 @@ where
                     self.config.send_abandon_code,
                     self.config.destination_exhausted_code,
                     &self.connection_send,
+                    &self.send_buffer_budget,
                 );
                 self.part_made(id, &sending, EventInitiator::Remote);
                 set.senders
@@ -733,15 +755,19 @@ where
         trigger: EventInitiator,
         change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut H) -> R,
     ) -> R {
-        let result = {
+        let (result, budget_released) = {
             let mut end = part.lock();
             let before = self.state_before(&*end);
             let result = change(&mut end, publish);
+            let budget_released = end.take_budget_wake();
             end.sync_intents(publish);
             part.note_done(&end);
             self.state_after(id, before, &*end, trigger);
-            result
+            (result, budget_released)
         };
+        if budget_released {
+            self.send_buffer_budget.wake_all();
+        }
         self.reclaim_if_done(part, id, publish);
         result
     }
@@ -930,6 +956,7 @@ where
                 connection_send: Arc::new(AtomicConnectionSendFlowController::new(
                     facts.granted_by_peer.initial_max_data.get(),
                 )),
+                send_buffer_budget: SharedSendBufferBudget::new(config.max_send_buffer_bytes),
                 facts,
                 config,
                 events,
@@ -1060,16 +1087,22 @@ where
             .shared
             .sending_part(id, SendingPartFrameType::StopSending)?
         {
-            let mut end = part.lock();
-            let before = self.shared.state_before(&*end);
-            end.sender
-                .on_stop_sending(frame.application_error_code().get());
-            end.sync_intents(publish);
-            end.wake_writer();
-            part.note_done(&end);
-            self.shared
-                .state_after(id, before, &*end, EventInitiator::Remote);
-            drop(end);
+            let budget_released = {
+                let mut end = part.lock();
+                let before = self.shared.state_before(&*end);
+                end.sender
+                    .on_stop_sending(frame.application_error_code().get());
+                let budget_released = end.take_budget_wake();
+                end.sync_intents(publish);
+                end.wake_writer();
+                part.note_done(&end);
+                self.shared
+                    .state_after(id, before, &*end, EventInitiator::Remote);
+                budget_released
+            };
+            if budget_released {
+                self.shared.send_buffer_budget.wake_all();
+            }
             self.shared.reclaim_if_done(&part, id, publish);
         }
         Ok(())
@@ -1468,6 +1501,7 @@ where
         for receiver in receivers {
             receiver.lock().layer_ended(end.clone(), publish);
         }
+        self.shared.send_buffer_budget.wake_all();
     }
 
     fn supply_stream<Ij, Kp, W, Q, Idx>(

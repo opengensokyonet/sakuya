@@ -47,7 +47,7 @@ use sakuya_stream_v1::{
         SendEndState, SendStreamState, SendTerminalState, StreamEndFrame, StreamResetError,
         composition::SendComposition,
         finish::CloseError,
-        flow_control::FullCeilingAdmission,
+        flow_control::{BudgetedSendAdmission, SharedSendBufferBudget},
         local_reset::LocalResetTarget,
         termination::SendTerminationPolicy,
         write::{FlushError, WriteError, WriteOutcome},
@@ -103,11 +103,12 @@ use crate::{
 pub(super) type MarkerOf<P> = SendOptions<P, AnyActiveLinkPath>;
 
 /// The composition of a sending part of the default set: the default send
-/// buffer over [`Bytes`] with the marker of the parameters `P`, the default
-/// flow control policy, and the termination policy of the reset kind `Rs`.
+/// buffer over [`Bytes`] with the marker of the parameters `P`, the
+/// connection-budgeted flow control policy, and the termination policy of
+/// the reset kind `Rs`.
 pub(super) type SendCompositionOf<Rs, P> = SendComposition<
     OffsetMapStreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>,
-    FullCeilingAdmission,
+    BudgetedSendAdmission,
     <Rs as StreamResets>::SendTermination,
 >;
 
@@ -137,14 +138,16 @@ pub(super) type ReceiverOf<Lc, Rs> = StreamReceiver<
 >;
 
 /// The composition of a new sending part of the default set: an empty
-/// buffer, and the codes of the resets its policies send by themselves.
+/// buffer, the shared send buffer budget, and the codes of the resets its
+/// policies send by themselves.
 pub(super) fn send_composition<Rs: StreamResets, P>(
     send_abandon_code: ApplicationErrorCode,
     destination_exhausted_code: ApplicationErrorCode,
+    budget: &SharedSendBufferBudget,
 ) -> SendCompositionOf<Rs, P> {
     SendComposition::new(
         OffsetMapStreamSendBuffer::new(),
-        FullCeilingAdmission::new(),
+        BudgetedSendAdmission::new(budget.clone()),
         Rs::send_termination(send_abandon_code, destination_exhausted_code),
     )
 }
@@ -381,6 +384,7 @@ pub(super) struct SendingEnd<Lc, K, Rs: StreamResets, P> {
     pub(super) reset_written: Option<Rs::Local>,
     pub(super) reset_frame: EndFrameDelivery,
     pub(super) writer: PartWaiters,
+    pub(super) budget_wake_pending: bool,
 }
 
 impl<Lc, K, Rs: StreamResets, P> SendingEnd<Lc, K, Rs, P>
@@ -397,7 +401,29 @@ where
             reset_written: None,
             reset_frame: EndFrameDelivery::NotSent,
             writer: PartWaiters::new(),
+            budget_wake_pending: false,
         }
+    }
+
+    /// Reconciles the flow-control policy's charged bytes with the send
+    /// buffer's retained bytes, recording whether any budget was released.
+    pub(super) fn sync_budget(&mut self) -> bool {
+        let retained = self.sender.composition().buffer.retained_bytes();
+        let released = self
+            .sender
+            .composition_mut()
+            .flow_control
+            .sync_retained_bytes_without_wake(retained)
+            > 0;
+        self.budget_wake_pending |= released;
+        released
+    }
+
+    /// Reconciles the budget and returns whether released bytes require waking
+    /// budget waiters once external locks are dropped.
+    pub(super) fn take_budget_wake(&mut self) -> bool {
+        self.sync_budget();
+        core::mem::take(&mut self.budget_wake_pending)
     }
 
     /// Whether frames are still sent: the layer has not ended and the part
@@ -689,6 +715,7 @@ where
         if let Some(range) = data_range(summary.offset, summary.len) {
             let _ = self.sender.on_data_acknowledged(range);
         }
+        self.sync_budget();
         if summary.fin {
             self.fin = EndFrameDelivery::Acknowledged;
         }
@@ -1467,6 +1494,7 @@ where
     /// writer was abandoned, and nobody waits to write any more.
     pub(super) fn give_up(&mut self) {
         self.sender.on_writer_abandoned();
+        self.sync_budget();
         self.writer.clear();
     }
 }
@@ -1640,6 +1668,7 @@ pub(super) fn new_sending_end<Lc, K, Rs: StreamResets, P>(
     send_abandon_code: ApplicationErrorCode,
     destination_exhausted_code: ApplicationErrorCode,
     connection: &Arc<AtomicConnectionSendFlowController>,
+    budget: &SharedSendBufferBudget,
 ) -> SendingEnd<Lc, K, Rs, P>
 where
     P: Clone + PartialEq + Default + SendUrgency,
@@ -1647,7 +1676,7 @@ where
     SendingEnd::new(StreamSender::new(
         id,
         facts.send_limit(granted, id),
-        send_composition::<Rs, P>(send_abandon_code, destination_exhausted_code),
+        send_composition::<Rs, P>(send_abandon_code, destination_exhausted_code, budget),
         Arc::clone(connection),
     ))
 }
@@ -1693,6 +1722,7 @@ where
         H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
     {
         self.sender.on_layer_ended(end);
+        self.sync_budget();
         forget_ticket(&mut self.data, publish);
         forget_ticket(&mut self.reset, publish);
         forget_ticket(&mut self.blocked, publish);

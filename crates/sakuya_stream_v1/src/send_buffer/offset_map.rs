@@ -47,6 +47,8 @@ pub struct OffsetMapStreamSendBuffer<B, R, M: SendMarker> {
     /// The data kept, by offset: not acknowledged and not abandoned by a
     /// reset.
     pieces: BTreeMap<VarInt, Piece<B, M>>,
+    /// The sum of [`Buf::remaining`] over all pieces currently in `pieces`.
+    retained_bytes: usize,
     /// The pieces waiting to be sent, by destination; no group is empty.
     waiting: Vec<WaitingGroup<CurrentDestinationOf<M>>>,
     visibility: VisibilitySettlement<R>,
@@ -95,6 +97,7 @@ impl<B, R, M: SendMarker> Default for OffsetMapStreamSendBuffer<B, R, M> {
         Self {
             written_end: VarInt::ZERO,
             pieces: BTreeMap::new(),
+            retained_bytes: 0,
             waiting: Vec::new(),
             visibility: VisibilitySettlement::default(),
             input: Input::Open,
@@ -113,6 +116,7 @@ where
         f.debug_struct("OffsetMapStreamSendBuffer")
             .field("written_end", &self.written_end)
             .field("pieces", &self.pieces)
+            .field("retained_bytes", &self.retained_bytes)
             .field("waiting", &self.waiting)
             .field("visibility", &self.visibility)
             .field("input", &self.input)
@@ -125,6 +129,12 @@ impl<B, R, M: SendMarker> OffsetMapStreamSendBuffer<B, R, M> {
     /// most, so that one call looks at a bounded part of the order however
     /// small the writes were.
     pub const READY_LEN_PIECES: usize = 64;
+
+    /// Total number of bytes currently retained in the buffer: what has not
+    /// been acknowledged and not abandoned by a reset.
+    pub fn retained_bytes(&self) -> usize {
+        self.retained_bytes
+    }
 }
 
 impl<B, R: ConnectionCreditReservation, M: SendMarker> OffsetMapStreamSendBuffer<B, R, M> {
@@ -283,6 +293,9 @@ where
     /// Drops the pieces from `offset` on.
     fn drop_from(&mut self, offset: VarInt) {
         for (start, piece) in self.pieces.split_off(&offset) {
+            let len = piece.bytes.remaining();
+            debug_assert!(self.retained_bytes >= len, "retained_bytes underflow");
+            self.retained_bytes -= len;
             if piece.state == PieceState::Waiting {
                 unqueue(
                     &mut self.waiting,
@@ -378,6 +391,11 @@ where
         };
         self.written_end = end;
         if bytes.has_remaining() {
+            let len = bytes.remaining();
+            self.retained_bytes = self
+                .retained_bytes
+                .checked_add(len)
+                .expect("retained bytes fit in usize");
             enqueue(
                 &mut self.waiting,
                 marker.destination().current(),
@@ -512,6 +530,9 @@ where
             let Some(piece) = self.pieces.remove(&offset) else {
                 continue;
             };
+            let len = piece.bytes.remaining();
+            debug_assert!(self.retained_bytes >= len, "retained_bytes underflow");
+            self.retained_bytes -= len;
             // Acknowledged, whatever its state: the data may go, and no later
             // loss finds it again.
             if piece.state == PieceState::Waiting {

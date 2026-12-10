@@ -308,6 +308,11 @@ where
     pub fn composition(&self) -> &C {
         &self.composition
     }
+
+    /// Mutable access to the composition of buffer and policies.
+    pub fn composition_mut(&mut self) -> &mut C {
+        &mut self.composition
+    }
 }
 
 impl<C, K, Lc, T, B, M> StreamSender<C, K, Lc, T, B, M>

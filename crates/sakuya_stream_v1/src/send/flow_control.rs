@@ -18,9 +18,14 @@
 //! is always the current peer stream limit.
 use super::local_reset::{LocalReset, LocalResetTarget};
 use super::{EndSource, SendEndState, SendTerminalState};
+use core::fmt;
+use core::num::NonZeroUsize;
+use core::sync::atomic::{AtomicUsize, Ordering};
+use core::task::Waker;
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::stream_id::StreamId;
 use snafu::{ResultExt, Snafu, ensure};
+use std::sync::{Arc, Mutex, PoisonError};
 
 /// The stream send flow-control policy (`SendFlowControlPolicy`).
 ///
@@ -369,5 +374,306 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for FullCeilingAdmission {
 
     fn wants_stream_data_blocked(&self, _: &SendFlowContext<T>) -> bool {
         self.wants_signal
+    }
+}
+
+/// Connection-wide shared byte budget for unacknowledged local send buffers.
+///
+/// Multiple streams of one connection share a single `SharedSendBufferBudget`
+/// via [`BudgetedSendAdmission`] so that buffered, unacknowledged stream data
+/// across all streams stays within an optional local memory ceiling
+/// (`limit`). When `limit` is `None`, no local ceiling is enforced and writes
+/// are bounded only by the peer's flow-control limits.
+#[derive(Clone)]
+pub struct SharedSendBufferBudget {
+    inner: Arc<SharedSendBufferBudgetInner>,
+}
+
+struct SharedSendBufferBudgetInner {
+    limit: Option<NonZeroUsize>,
+    used: AtomicUsize,
+    wakers: Mutex<Vec<Waker>>,
+}
+
+impl fmt::Debug for SharedSendBufferBudget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SharedSendBufferBudget")
+            .field("limit", &self.inner.limit)
+            .field("used", &self.used())
+            .finish()
+    }
+}
+
+impl SharedSendBufferBudget {
+    /// Creates a shared send buffer budget with the optional local ceiling
+    /// `limit`.
+    pub fn new(limit: Option<NonZeroUsize>) -> Self {
+        Self {
+            inner: Arc::new(SharedSendBufferBudgetInner {
+                limit,
+                used: AtomicUsize::new(0),
+                wakers: Mutex::new(Vec::new()),
+            }),
+        }
+    }
+
+    /// The configured local ceiling in bytes, or `None` when unbounded.
+    pub fn limit(&self) -> Option<NonZeroUsize> {
+        self.inner.limit
+    }
+
+    /// Bytes currently reserved against the budget across all streams.
+    pub fn used(&self) -> usize {
+        self.inner.used.load(Ordering::SeqCst)
+    }
+
+    /// Remaining bytes available under the budget, or `None` when unbounded.
+    pub fn available(&self) -> Option<usize> {
+        self.inner
+            .limit
+            .map(|cap| cap.get().saturating_sub(self.used()))
+    }
+
+    /// Whether at least one byte can currently be reserved under the budget.
+    pub fn has_room(&self) -> bool {
+        match self.inner.limit {
+            None => true,
+            Some(cap) => self.inner.used.load(Ordering::SeqCst) < cap.get(),
+        }
+    }
+
+    /// Atomically reserves up to `wanted` bytes from the budget, returning the
+    /// granted byte count (which may be `0` when the budget is full).
+    ///
+    /// When `limit` is `None`, returns `wanted` immediately without accounting
+    /// against `used`.
+    pub fn reserve_up_to(&self, wanted: VarInt) -> VarInt {
+        let Some(cap) = self.inner.limit else {
+            return wanted;
+        };
+        let wanted_usize = usize::try_from(wanted.get()).unwrap_or(usize::MAX);
+        if wanted_usize == 0 {
+            return VarInt::ZERO;
+        }
+        let cap = cap.get();
+        loop {
+            let used = self.inner.used.load(Ordering::SeqCst);
+            let available = cap.saturating_sub(used);
+            let grant = wanted_usize.min(available);
+            if grant == 0 {
+                return VarInt::ZERO;
+            }
+            if self
+                .inner
+                .used
+                .compare_exchange(used, used + grant, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                // invariant: `grant <= wanted_usize <= wanted.get()`, so it fits in `VarInt`.
+                return VarInt::try_from(u64::try_from(grant).unwrap_or(u64::MAX))
+                    .unwrap_or(VarInt::MAX);
+            }
+        }
+    }
+
+    /// Returns `bytes` to the budget and wakes all registered writers outside
+    /// the internal waker lock.
+    pub fn release(&self, bytes: usize) {
+        if self.release_without_wake(bytes) {
+            self.wake_all();
+        }
+    }
+
+    /// Returns `bytes` to the budget without waking registered writers.
+    ///
+    /// Returns `true` if `bytes > 0` were actually returned to a bounded
+    /// budget, in which case the caller should invoke [`wake_all`](Self::wake_all)
+    /// after dropping any external locks.
+    pub fn release_without_wake(&self, bytes: usize) -> bool {
+        if self.inner.limit.is_none() || bytes == 0 {
+            return false;
+        }
+        let previous = self.inner.used.fetch_sub(bytes, Ordering::SeqCst);
+        debug_assert!(previous >= bytes, "send buffer budget underflow");
+        true
+    }
+
+    /// Registers `waker` to be woken when budget room is released or the layer
+    /// ends; deduplicates wakers that wake the same task.
+    pub fn register_waker(&self, waker: &Waker) {
+        let mut wakers = self
+            .inner
+            .wakers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if !wakers.iter().any(|kept| kept.will_wake(waker)) {
+            wakers.push(waker.clone());
+        }
+    }
+
+    /// Wakes all writers waiting on the budget, outside the internal waker
+    /// lock.
+    pub fn wake_all(&self) {
+        let wakers = core::mem::take(
+            &mut *self
+                .inner
+                .wakers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for waker in wakers {
+            waker.wake();
+        }
+    }
+}
+
+/// Flow-control policy that composes [`FullCeilingAdmission`] with a
+/// connection-wide [`SharedSendBufferBudget`].
+///
+/// - Preserves the `STREAM_DATA_BLOCKED` signal state machine of
+///   [`FullCeilingAdmission`], without ever emitting `STREAM_DATA_BLOCKED`
+///   merely because the local send buffer budget is exhausted.
+/// - Reserves local buffer budget before admitting writes and immediately
+///   returns unused or abandoned grants.
+/// - Reconciles `charged` bytes with the stream send buffer's retained bytes
+///   via [`sync_retained_bytes`](Self::sync_retained_bytes) (or
+///   [`sync_retained_bytes_without_wake`](Self::sync_retained_bytes_without_wake)),
+///   and releases any remaining budget on [`Drop`] so no budget can leak.
+#[derive(Debug)]
+pub struct BudgetedSendAdmission {
+    inner: FullCeilingAdmission,
+    budget: SharedSendBufferBudget,
+    charged: usize,
+    pending_grant: usize,
+}
+
+impl BudgetedSendAdmission {
+    /// Creates a policy backed by `budget`.
+    pub fn new(budget: SharedSendBufferBudget) -> Self {
+        Self {
+            inner: FullCeilingAdmission::new(),
+            budget,
+            charged: 0,
+            pending_grant: 0,
+        }
+    }
+
+    /// The shared connection-wide budget this stream charges against.
+    pub fn budget(&self) -> &SharedSendBufferBudget {
+        &self.budget
+    }
+
+    /// Bytes currently charged to the shared budget by this stream's retained
+    /// buffer.
+    pub fn charged(&self) -> usize {
+        self.charged
+    }
+
+    /// Bytes currently reserved for an in-flight admission guard not yet
+    /// settled.
+    pub fn pending_grant(&self) -> usize {
+        self.pending_grant
+    }
+
+    /// Reconciles `charged` with the send buffer's current `retained` bytes,
+    /// releasing `charged - retained` to the shared budget and waking waiting
+    /// writers if any bytes were released.
+    pub fn sync_retained_bytes(&mut self, retained: usize) -> usize {
+        let released = self.sync_retained_bytes_without_wake(retained);
+        if released > 0 {
+            self.budget.wake_all();
+        }
+        released
+    }
+
+    /// Reconciles `charged` with the send buffer's current `retained` bytes,
+    /// releasing `charged - retained` to the shared budget without waking
+    /// waiters.
+    ///
+    /// Returns the number of bytes released; callers holding external locks
+    /// should invoke [`SharedSendBufferBudget::wake_all`] after dropping them
+    /// when this returns a non-zero count.
+    pub fn sync_retained_bytes_without_wake(&mut self, retained: usize) -> usize {
+        if self.budget.limit().is_none() {
+            self.charged = 0;
+            return 0;
+        }
+        if retained < self.charged {
+            let released = self.charged - retained;
+            self.charged = retained;
+            self.budget.release_without_wake(released);
+            released
+        } else {
+            0
+        }
+    }
+}
+
+impl Drop for BudgetedSendAdmission {
+    fn drop(&mut self) {
+        let remaining = self.charged.saturating_add(self.pending_grant);
+        self.charged = 0;
+        self.pending_grant = 0;
+        if remaining > 0 {
+            self.budget.release(remaining);
+        }
+    }
+}
+
+impl<T: LocalResetTarget> SendFlowControlPolicy<T> for BudgetedSendAdmission {
+    fn admit_write(
+        &mut self,
+        attempt: &WriteAttempt,
+        context: &SendFlowContext<T>,
+    ) -> Option<AdmissionGuard> {
+        if self.pending_grant > 0 {
+            let stale = core::mem::take(&mut self.pending_grant);
+            self.budget.release(stale);
+        }
+        let guard = self.inner.admit_write(attempt, context)?;
+        let granted = self.budget.reserve_up_to(guard.granted());
+        if granted == VarInt::ZERO {
+            return None;
+        }
+        if self.budget.limit().is_some() {
+            self.pending_grant = usize::try_from(granted.get()).unwrap_or(usize::MAX);
+        }
+        AdmissionGuard::new(attempt, granted).ok()
+    }
+
+    fn on_admission_used(
+        &mut self,
+        guard: AdmissionGuard,
+        used: VarInt,
+        context: &SendFlowContext<T>,
+    ) {
+        if self.budget.limit().is_some() {
+            let used_usize = usize::try_from(used.get()).unwrap_or(usize::MAX);
+            let pending = core::mem::take(&mut self.pending_grant);
+            self.charged = self.charged.saturating_add(used_usize);
+            let unused = pending.saturating_sub(used_usize);
+            if unused > 0 {
+                self.budget.release(unused);
+            }
+        } else {
+            self.pending_grant = 0;
+        }
+        self.inner.on_admission_used(guard, used, context);
+    }
+
+    fn on_admission_abandoned(&mut self, guard: AdmissionGuard, context: &SendFlowContext<T>) {
+        let pending = core::mem::take(&mut self.pending_grant);
+        if pending > 0 {
+            self.budget.release(pending);
+        }
+        self.inner.on_admission_abandoned(guard, context);
+    }
+
+    fn on_flow_event(&mut self, event: StreamCreditEvent, context: &SendFlowContext<T>) {
+        self.inner.on_flow_event(event, context);
+    }
+
+    fn wants_stream_data_blocked(&self, context: &SendFlowContext<T>) -> bool {
+        self.inner.wants_stream_data_blocked(context)
     }
 }

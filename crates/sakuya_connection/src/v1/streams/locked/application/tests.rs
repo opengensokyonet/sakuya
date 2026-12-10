@@ -1367,3 +1367,193 @@ fn a_set_without_events_reclaims_as_one_with_them() {
 
 mod data_blocked;
 mod read_write;
+
+fn client_with_budget(
+    stream: u32,
+    connection: u32,
+    max_send_buffer_bytes: Option<NonZeroUsize>,
+) -> (Set, Layer, Intake, Publish) {
+    let granted_to_peer = FlowControlParameters {
+        initial_max_data: InitialMaxData::new(v(1000)),
+        initial_max_stream_data_bidi_local: InitialMaxStreamDataBidiLocal::new(v(1000)),
+        initial_max_stream_data_bidi_remote: InitialMaxStreamDataBidiRemote::new(v(1000)),
+        initial_max_stream_data_uni: InitialMaxStreamDataUni::new(v(1000)),
+        initial_max_streams_bidi: InitialMaxStreamsBidi::new(count(3)),
+        initial_max_streams_uni: InitialMaxStreamsUni::new(count(3)),
+    };
+    let granted_by_peer = FlowControlParameters {
+        initial_max_data: InitialMaxData::new(v(connection)),
+        initial_max_stream_data_bidi_local: InitialMaxStreamDataBidiLocal::new(v(stream)),
+        initial_max_stream_data_bidi_remote: InitialMaxStreamDataBidiRemote::new(v(stream)),
+        initial_max_stream_data_uni: InitialMaxStreamDataUni::new(v(stream)),
+        initial_max_streams_bidi: InitialMaxStreamsBidi::new(count(4)),
+        initial_max_streams_uni: InitialMaxStreamsUni::new(count(4)),
+    };
+    let intake = Intake::default();
+    let mut set = <Set as StreamSet<(), TestTypes, Rfc9000StreamResets>>::new(
+        StreamSetFacts {
+            role: Role::Client,
+            granted_to_peer,
+            granted_by_peer,
+            peer_reset_support: (),
+        },
+        LockedStreamSetConfig {
+            max_send_buffer_bytes,
+            ..Default::default()
+        },
+        NoEvents,
+        intake.clone(),
+    );
+    let layer = Layer {
+        set: lent(&mut set).handle(),
+        side: PhantomData,
+    };
+    (set, layer, intake, publisher())
+}
+
+#[test]
+fn default_config_sets_eight_mib_send_buffer_limit() {
+    assert_eq!(
+        LockedStreamSetConfig::default().max_send_buffer_bytes,
+        Some(NonZeroUsize::new(8 * 1024 * 1024).unwrap())
+    );
+}
+
+#[test]
+fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frames() {
+    let (mut set, layer, intake, mut publish) =
+        client_with_budget(10_000, 10_000, NonZeroUsize::new(100));
+    let (writer_a, _) = layer.try_open_bi().expect("stream A");
+    let (writer_b, _) = layer.try_open_bi().expect("stream B");
+    let mut writer_a = writer_a.with_send_options(Urgency::default(), AnyActiveLinkPath);
+    let mut writer_b = writer_b.with_send_options(Urgency::default(), AnyActiveLinkPath);
+
+    let mut input_a = Bytes::from(vec![1; 80]);
+    assert_eq!(
+        poll_write(&mut writer_a, &mut input_a, Waker::noop()),
+        Poll::Ready(80)
+    );
+    let mut input_b = Bytes::from(vec![2; 50]);
+    assert_eq!(
+        poll_write(&mut writer_b, &mut input_b, Waker::noop()),
+        Poll::Ready(20)
+    );
+
+    let (wakes_b, waker_b) = counting();
+    assert_eq!(
+        poll_write(&mut writer_b, &mut input_b, &waker_b),
+        Poll::Pending
+    );
+
+    let published = intake.published();
+    assert!(
+        !published.iter().any(|key| matches!(
+            key,
+            StreamIntentKey::DataBlocked | StreamIntentKey::StreamDataBlocked(_)
+        )),
+        "local budget exhaustion must not emit DATA_BLOCKED or STREAM_DATA_BLOCKED: {published:?}"
+    );
+
+    let read = super::super::tests::written(&mut set, StreamIntentKey::Stream(id(0)), 40, false);
+    let [
+        super::super::tests::Read::Stream {
+            stream,
+            offset,
+            len,
+            fin,
+        },
+    ] = read[..]
+    else {
+        panic!("one STREAM frame written: {read:?}");
+    };
+    assert!(len > 0);
+    lent(&mut set).on_frame_delivered(
+        &mut publish,
+        StreamSetFrameSummary::Stream(StreamSummary {
+            stream_id: stream,
+            offset,
+            len,
+            fin,
+        }),
+    );
+    assert_eq!(wakes_b.count(), 1);
+
+    let mut more_b = Bytes::from(vec![2; 100]);
+    assert_eq!(
+        poll_write(&mut writer_b, &mut more_b, &waker_b),
+        Poll::Ready(len)
+    );
+    assert_eq!(
+        poll_write(&mut writer_b, &mut more_b, &waker_b),
+        Poll::Pending
+    );
+}
+
+#[test]
+fn send_buffer_budget_wakes_blocked_writer_on_reset_and_stop_sending() {
+    let (mut set, layer, _intake, mut publish) =
+        client_with_budget(10_000, 10_000, NonZeroUsize::new(100));
+    let (writer_a, _) = layer.try_open_bi().expect("stream A");
+    let (writer_b, _) = layer.try_open_bi().expect("stream B");
+    let (writer_c, _) = layer.try_open_bi().expect("stream C");
+    let mut writer_a = writer_a.with_send_options(Urgency::default(), AnyActiveLinkPath);
+    let mut writer_b = writer_b.with_send_options(Urgency::default(), AnyActiveLinkPath);
+    let mut writer_c = writer_c.with_send_options(Urgency::default(), AnyActiveLinkPath);
+
+    let mut input_a = Bytes::from(vec![1; 100]);
+    assert_eq!(
+        poll_write(&mut writer_a, &mut input_a, Waker::noop()),
+        Poll::Ready(100)
+    );
+
+    let (wakes_b, waker_b) = counting();
+    let mut input_b = Bytes::from(vec![2; 100]);
+    assert_eq!(
+        poll_write(&mut writer_b, &mut input_b, &waker_b),
+        Poll::Pending
+    );
+
+    writer_a
+        .reset(ApplicationErrorCode::new(v(1)))
+        .expect("reset stream A");
+    assert_eq!(wakes_b.count(), 1);
+    assert_eq!(
+        poll_write(&mut writer_b, &mut input_b, &waker_b),
+        Poll::Ready(100)
+    );
+
+    let (wakes_c, waker_c) = counting();
+    let mut input_c = Bytes::from(vec![3; 50]);
+    assert_eq!(
+        poll_write(&mut writer_c, &mut input_c, &waker_c),
+        Poll::Pending
+    );
+
+    lent(&mut set)
+        .on_stop_sending(
+            &mut publish,
+            sakuya_wire_v1::frame::stop_sending::StopSendingFrame::new(
+                VarIntField::shortest(id(4)),
+                VarIntField::shortest(ApplicationErrorCode::new(v(2))),
+            ),
+        )
+        .expect("STOP_SENDING accepted");
+    assert_eq!(wakes_c.count(), 1);
+    assert_eq!(
+        poll_write(&mut writer_c, &mut input_c, &waker_c),
+        Poll::Ready(50)
+    );
+}
+
+#[test]
+fn none_send_buffer_budget_imposes_no_local_cap() {
+    let nine_mib = 9 * 1024 * 1024;
+    let (_set, layer, _intake, _publish) = client_with_budget(10_000_000, 10_000_000, None);
+    let (writer_a, _) = layer.try_open_bi().expect("stream A");
+    let mut writer_a = writer_a.with_send_options(Urgency::default(), AnyActiveLinkPath);
+    let mut input_a = Bytes::from(vec![1; nine_mib]);
+    assert_eq!(
+        poll_write(&mut writer_a, &mut input_a, Waker::noop()),
+        Poll::Ready(nine_mib)
+    );
+}

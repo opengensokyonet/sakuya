@@ -158,17 +158,24 @@ where
         &mut self,
         change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>) -> R,
     ) -> Result<(R, StreamId), LayerEndedError<Lc>> {
-        let mut end = self.part.lock();
-        if let Some(marked) = self.shared.panic_end() {
-            return Err(LayerEndedError::new(marked.clone()));
+        let (result, id, budget_released) = {
+            let mut end = self.part.lock();
+            if let Some(marked) = self.shared.panic_end() {
+                return Err(LayerEndedError::new(marked.clone()));
+            }
+            let before = self.shared.state_before(&*end);
+            let result = change(&mut end);
+            let budget_released = end.take_budget_wake();
+            end.sync_intents(&mut self.publish);
+            self.part.note_done(&end);
+            let id = end.sender.stream_id();
+            self.shared
+                .state_after(id, before, &*end, EventInitiator::Local);
+            (result, id, budget_released)
+        };
+        if budget_released {
+            self.shared.send_buffer_budget.wake_all();
         }
-        let before = self.shared.state_before(&*end);
-        let result = change(&mut end);
-        end.sync_intents(&mut self.publish);
-        self.part.note_done(&end);
-        let id = end.sender.stream_id();
-        self.shared
-            .state_after(id, before, &*end, EventInitiator::Local);
         Ok((result, id))
     }
 
@@ -221,6 +228,20 @@ where
                 Ok(WriteOutcome::Written(report)) => return Poll::Ready(Ok(report)),
                 Err(error) => return Poll::Ready(Err(error)),
                 Ok(WriteOutcome::Wait(WriteWait::ConnectionCredit)) => {}
+                Ok(WriteOutcome::Wait(WriteWait::Admission)) => {
+                    let budget = &self.shared.send_buffer_budget;
+                    budget.register_waker(cx.waker());
+                    if let Some(marked) = self.shared.panic_end() {
+                        return Poll::Ready(Err(LayerEndedError::new(marked.clone()).into()));
+                    }
+                    if let Some(ended) = lock(&self.shared.set).end.as_ref() {
+                        return Poll::Ready(Err(LayerEndedError::new(ended.clone()).into()));
+                    }
+                    if !budget.has_room() {
+                        return Poll::Pending;
+                    }
+                    continue;
+                }
                 Ok(WriteOutcome::Wait(_)) => return Poll::Pending,
             }
             // registered before looking again, so that credit given back
@@ -993,6 +1014,7 @@ where
             self.config.send_abandon_code,
             self.config.destination_exhausted_code,
             &self.connection_send,
+            &self.send_buffer_budget,
         );
         self.part_made(id, &sending, EventInitiator::Local);
         let sending = Arc::new(LockedStreamEnd::new(sending));

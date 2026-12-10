@@ -929,3 +929,197 @@ fn open_waiters_are_woken_fifo_up_to_credit_and_cancelled_waiters_are_removed() 
     assert_eq!(wakes_3.0.load(Ordering::Relaxed), 1);
     assert_eq!(set.set.open_wakers.bidirectional.len(), 0);
 }
+
+fn client_set_with_budget(
+    send_credit: u32,
+    stream_credit: u32,
+    max_send_buffer_bytes: Option<NonZeroUsize>,
+) -> TestSet {
+    let granted_to_peer = FlowControlParameters {
+        initial_max_data: InitialMaxData::new(v(1000)),
+        initial_max_stream_data_bidi_local: InitialMaxStreamDataBidiLocal::new(v(70)),
+        initial_max_stream_data_bidi_remote: InitialMaxStreamDataBidiRemote::new(v(100)),
+        initial_max_stream_data_uni: InitialMaxStreamDataUni::new(v(60)),
+        initial_max_streams_bidi: InitialMaxStreamsBidi::new(count(3)),
+        initial_max_streams_uni: InitialMaxStreamsUni::new(count(3)),
+    };
+    let granted_by_peer = FlowControlParameters {
+        initial_max_data: InitialMaxData::new(v(send_credit)),
+        initial_max_stream_data_bidi_local: InitialMaxStreamDataBidiLocal::new(v(stream_credit)),
+        initial_max_stream_data_bidi_remote: InitialMaxStreamDataBidiRemote::new(v(stream_credit)),
+        initial_max_stream_data_uni: InitialMaxStreamDataUni::new(v(stream_credit)),
+        initial_max_streams_bidi: InitialMaxStreamsBidi::new(count(4)),
+        initial_max_streams_uni: InitialMaxStreamsUni::new(count(4)),
+    };
+    <TestSet as StreamSet<(), TestTypes, Rfc9000StreamResets>>::new(
+        StreamSetFacts {
+            role: Role::Client,
+            granted_to_peer,
+            granted_by_peer,
+            peer_reset_support: (),
+        },
+        OwnedStreamSetConfig {
+            max_send_buffer_bytes,
+            ..Default::default()
+        },
+        NoEvents,
+        (),
+    )
+}
+
+#[test]
+fn default_config_sets_eight_mib_send_buffer_limit() {
+    assert_eq!(
+        OwnedStreamSetConfig::default().max_send_buffer_bytes,
+        Some(NonZeroUsize::new(8 * 1024 * 1024).unwrap())
+    );
+}
+
+#[test]
+fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frames() {
+    let mut set = client_set_with_budget(10_000, 10_000, NonZeroUsize::new(100));
+    let mut watched = Watched::new();
+    let stream_a = lent(&mut set)
+        .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
+        .expect("stream A");
+    let stream_b = lent(&mut set)
+        .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
+        .expect("stream B");
+    let held_a = StreamWriterCredential::new(stream_a);
+    let held_b = StreamWriterCredential::new(stream_b);
+
+    assert_eq!(
+        write(&mut set, &mut watched, &held_a, 80, Waker::noop()),
+        Poll::Ready(80)
+    );
+    assert_eq!(
+        write(&mut set, &mut watched, &held_b, 50, Waker::noop()),
+        Poll::Ready(20)
+    );
+
+    let (wakes_b, waker_b) = counting();
+    assert_eq!(
+        write(&mut set, &mut watched, &held_b, 40, &waker_b),
+        Poll::Pending
+    );
+
+    let seen = watched.seen();
+    assert!(
+        !seen.iter().any(|s| matches!(
+            s,
+            Seen::Published(
+                StreamIntent::DataBlocked { .. } | StreamIntent::StreamDataBlocked { .. }
+            )
+        )),
+        "local budget exhaustion must not emit DATA_BLOCKED or STREAM_DATA_BLOCKED: {seen:?}"
+    );
+
+    let read = written_through(
+        &mut set,
+        &mut watched.publisher,
+        StreamIntentKey::Stream(stream_a),
+        40,
+        false,
+    );
+    let [
+        Read::Stream {
+            offset, len, fin, ..
+        },
+    ] = read[..]
+    else {
+        panic!("one STREAM frame written: {read:?}");
+    };
+    assert!(len > 0);
+    lent(&mut set).on_frame_delivered(
+        &mut watched.publisher,
+        StreamSetFrameSummary::Stream(StreamSummary {
+            stream_id: stream_a,
+            offset,
+            len,
+            fin,
+        }),
+    );
+    assert_eq!(wakes_b.0.load(Ordering::Relaxed), 1);
+
+    assert_eq!(
+        write(&mut set, &mut watched, &held_b, 100, &waker_b),
+        Poll::Ready(len)
+    );
+    assert_eq!(
+        write(&mut set, &mut watched, &held_b, 10, &waker_b),
+        Poll::Pending
+    );
+}
+
+#[test]
+fn send_buffer_budget_wakes_blocked_writer_on_reset_and_stop_sending() {
+    let mut set = client_set_with_budget(10_000, 10_000, NonZeroUsize::new(100));
+    let mut watched = Watched::new();
+    let stream_a = lent(&mut set)
+        .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
+        .expect("stream A");
+    let stream_b = lent(&mut set)
+        .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
+        .expect("stream B");
+    let held_a = StreamWriterCredential::new(stream_a);
+    let held_b = StreamWriterCredential::new(stream_b);
+
+    assert_eq!(
+        write(&mut set, &mut watched, &held_a, 100, Waker::noop()),
+        Poll::Ready(100)
+    );
+    let (wakes_b, waker_b) = counting();
+    assert_eq!(
+        write(&mut set, &mut watched, &held_b, 100, &waker_b),
+        Poll::Pending
+    );
+
+    lent(&mut set)
+        .reset(&mut watched.publisher, &held_a, code(1))
+        .expect("reset stream A");
+    assert_eq!(wakes_b.0.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        write(&mut set, &mut watched, &held_b, 100, &waker_b),
+        Poll::Ready(100)
+    );
+
+    let stream_c = lent(&mut set)
+        .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
+        .expect("stream C");
+    let held_c = StreamWriterCredential::new(stream_c);
+    let (wakes_c, waker_c) = counting();
+    assert_eq!(
+        write(&mut set, &mut watched, &held_c, 50, &waker_c),
+        Poll::Pending
+    );
+
+    lent(&mut set)
+        .on_stop_sending(
+            &mut watched.publisher,
+            sakuya_wire_v1::frame::stop_sending::StopSendingFrame::new(
+                VarIntField::shortest(stream_b),
+                VarIntField::shortest(code(2)),
+            ),
+        )
+        .expect("STOP_SENDING accepted");
+    assert_eq!(wakes_c.0.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        write(&mut set, &mut watched, &held_c, 50, &waker_c),
+        Poll::Ready(50)
+    );
+}
+
+#[test]
+fn none_send_buffer_budget_imposes_no_local_cap() {
+    let nine_mib = 9 * 1024 * 1024;
+    let mut set = client_set_with_budget(10_000_000, 10_000_000, None);
+    let mut watched = Watched::new();
+    let stream_a = lent(&mut set)
+        .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
+        .expect("stream A");
+    let held_a = StreamWriterCredential::new(stream_a);
+    assert_eq!(
+        write(&mut set, &mut watched, &held_a, nine_mib, Waker::noop()),
+        Poll::Ready(nine_mib)
+    );
+}
