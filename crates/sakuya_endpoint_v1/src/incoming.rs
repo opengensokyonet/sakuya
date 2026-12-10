@@ -4,7 +4,7 @@
 //! stateless checks, routing publishes a receiver for it and the endpoint
 //! puts an incoming connection in a queue: the datagram, its link, the
 //! receiver that already takes the client's later datagrams, the facts of
-//! the attempt and a clone of the server configuration. The application
+//! the attempt and a clone of the server's connection configuration. The application
 //! takes incoming connections from [`Endpoint::incoming`](crate::endpoint::Endpoint::incoming),
 //! may replace parts of their configuration, and accepts, retries, refuses
 //! or drops each; dropping one refuses it silently and revokes its
@@ -73,7 +73,7 @@ use crate::{
         ConnectionDatagramReceiver, DatagramOf, EndpointChoices, LinkOf, PeerOf, SharedStateOf,
         SynchronizationOf, ZeroLengthOccupancyOf, claim_copied,
     },
-    config::thresholds_against_clock,
+    config::{ServerConnectionConfig, thresholds_against_clock},
     connection::{make_connection, register_first_local},
     domain::{Born, Domain},
     dropped_input::DroppedInputCounts,
@@ -133,7 +133,7 @@ pub struct IncomingFacts<Peer> {
 /// receiver, and make no other incoming connection.
 pub struct TerminableIncoming<E: EndpointChoices, S: AcceptingServerRole<E>> {
     domain: Arc<Domain<E>>,
-    config: S::Config,
+    config: ServerConnectionConfig<S::Choices, S::Parts, S::Handshake>,
     receiver: ConnectionDatagramReceiver<E>,
     /// The link the first datagram arrived on.
     link: LinkOf<E>,
@@ -153,8 +153,7 @@ pub struct TerminableIncoming<E: EndpointChoices, S: AcceptingServerRole<E>> {
     late: Arc<LateInitials<E>>,
     /// The endpoint's token component, which issues the token of a Retry
     /// sent for this connection; the endpoint validates the token the
-    /// client returns with the same component, so the one in `config` is
-    /// not used.
+    /// client returns with the same component.
     tokens: S::Tokens,
 }
 
@@ -224,7 +223,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingFlight<E, S> {
 
 impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     /// The incoming connection of what routing published, with a clone of
-    /// the server configuration `config`.
+    /// the server's connection configuration from `config`.
     pub(crate) fn born(
         domain: &Arc<Domain<E>>,
         config: &S::Config,
@@ -243,7 +242,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
         Self {
             transport_validated: domain.transport_validated(&link.binding),
             domain: Arc::clone(domain),
-            config: config.clone(),
+            config: config.connection.clone(),
             receiver: born.receiver,
             client_dcid: *born.initial.dcid(),
             client_scid: *born.initial.scid(),
@@ -267,13 +266,15 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     }
 
     /// The configuration the connection will be made with: a clone of the
-    /// server configuration, which the application may change.
-    pub fn config(&self) -> &S::Config {
+    /// server's connection configuration, which the application may change.
+    pub fn config(&self) -> &ServerConnectionConfig<S::Choices, S::Parts, S::Handshake> {
         &self.config
     }
 
     /// The configuration the connection will be made with, to change.
-    pub fn config_mut(&mut self) -> &mut S::Config {
+    pub fn config_mut(
+        &mut self,
+    ) -> &mut ServerConnectionConfig<S::Choices, S::Parts, S::Handshake> {
         &mut self.config
     }
 
@@ -550,7 +551,7 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> TerminableIncoming<E, S> {
     /// configurations of the parts; `Ie` and `Iv` are found as for
     /// [`read_first_flight`]). What was read goes into the connection when it
     /// is accepted: the ClientHello is not read again. When the
-    /// configuration [keeps a layout](crate::config::ServerConfig::keep_first_flight_layout),
+    /// configuration [keeps a layout](crate::config::ServerConnectionConfig::keep_first_flight_layout),
     /// the reading keeps one for [`into_passthrough_handoff`](Self::into_passthrough_handoff).
     /// Once the ClientHello was read, it is given again at once. How long
     /// to wait is the application's: dropping the future drops the incoming

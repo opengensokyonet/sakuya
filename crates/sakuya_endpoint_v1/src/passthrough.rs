@@ -4,7 +4,7 @@
 //!
 //! A server that may hand connections off reads each first ClientHello
 //! before deciding, with a layout of the first flight kept
-//! ([`keep_first_flight_layout`](crate::config::ServerConfig::keep_first_flight_layout)).
+//! ([`keep_first_flight_layout`](crate::config::ServerConnectionConfig::keep_first_flight_layout)).
 //! Reading opens the Initial packets in place, so the datagrams read are not
 //! kept: [`PassthroughHandoff`] gives what it takes to build them again
 //! instead, and the receiver that takes the client's later datagrams as

@@ -956,7 +956,7 @@ fn a_relay_serves_one_connection_and_forwards_another_on_the_same_socket() {
             name: "a.example",
             seed: 2,
         });
-        relay_config.keep_first_flight_layout = true;
+        relay_config.connection.keep_first_flight_layout = true;
         let (relay_endpoint, relay_reflow) = Endpoint::<Udp, Server, NoClient>::new(
             endpoint_config(relay_config, (), 0xa000_0000_0000_0000),
         )

@@ -509,11 +509,11 @@ where
         queues: ReflowQueues<E>,
     ) -> Result<(Self::Kept, Self::Reflow), InvalidEndpointConfigError> {
         let thresholds = checked_thresholds(
-            config.loss_thresholds(),
+            config.connection.loss_thresholds(),
             domain,
             crate::config::EndpointRole::Server,
         )?;
-        config.set_checked_loss_thresholds(thresholds);
+        config.connection.set_checked_loss_thresholds(thresholds);
         let shared = Arc::new(IncomingShared::new(config, domain));
         let reflow = ServerReflow::new(Arc::clone(&shared), domain, queues);
         Ok((shared, reflow))

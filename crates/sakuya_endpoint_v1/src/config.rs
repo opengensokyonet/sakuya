@@ -85,13 +85,13 @@ pub struct ClientCryptoReceiveCapacities {
     pub one_rtt: usize,
 }
 
-/// The configuration of the server role, for connections of the choices
-/// `T` and the endpoint's list of parts `L`, whose handshakes `H` starts, with the
-/// address validation tokens `Tk` and the stateless Retry policy `Rp`.
+/// The configuration of one server connection, for connections of the
+/// choices `T` and the endpoint's list of parts `L`, whose handshakes `H`
+/// starts.
 ///
-/// Each incoming connection gets a clone, which the application may change
-/// before it accepts.
-pub struct ServerConfig<T, L, H, Tk, Rp>
+/// Each incoming connection gets a clone from the endpoint's
+/// [`ServerConfig`], which the application may change before it accepts.
+pub struct ServerConnectionConfig<T, L, H>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
@@ -102,25 +102,6 @@ where
     loss_thresholds: LossThresholds,
     /// The configuration of each part, in the order of the list of parts.
     pub parts: L::Configs,
-    /// The bounds of the endpoint's own queues. They are not a
-    /// connection's: replacing them in an incoming connection changes
-    /// nothing.
-    pub quotas: ServerQuotas,
-    /// The address validation tokens. They are the endpoint's: it validates
-    /// the tokens clients return with them, and an incoming connection's
-    /// Retry issues its token with them, so replacing them in an incoming
-    /// connection changes nothing.
-    pub tokens: Tk,
-    /// When the endpoint answers a new Initial with a stateless Retry.
-    pub retry_policy: Rp,
-    /// The versions a Version Negotiation packet lists, unless the binding
-    /// it is sent on declares its own.
-    pub offered_versions: Vec<Version>,
-    /// How many bytes the receive area of a connection's datagram receiver
-    /// allocates at most, for the datagrams delivered to it until the
-    /// connection takes them; one that does not fit is dropped. Zero takes
-    /// none.
-    pub receive_queue_byte_capacity: usize,
     /// Whether reading an incoming connection's first ClientHello
     /// ([`read_client_hello`](crate::incoming::TerminableIncoming::read_client_hello))
     /// keeps a layout of the first flight, which an endpoint that hands
@@ -130,17 +111,15 @@ where
     pub keep_first_flight_layout: bool,
 }
 
-impl<T, L, H, Tk, Rp> ServerConfig<T, L, H, Tk, Rp>
+impl<T, L, H> ServerConnectionConfig<T, L, H>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
     H: ServerHandshakeConfig,
 {
-    /// The configuration with the given handshake, CRYPTO capacities, loss
-    /// detection thresholds, configurations of the parts, tokens and Retry
-    /// policy; the default quotas, the versions the endpoint supports to
-    /// offer, a receive queue of 256 KiB, and no layout of the first
-    /// flight kept.
+    /// The connection configuration with the given handshake, CRYPTO
+    /// capacities, loss detection thresholds and configurations of the
+    /// parts, and no layout of the first flight kept.
     ///
     /// # Errors
     ///
@@ -151,8 +130,6 @@ where
         crypto_receive: ServerCryptoReceiveCapacities,
         loss_thresholds: LossThresholds,
         parts: L::Configs,
-        tokens: Tk,
-        retry_policy: Rp,
     ) -> Result<Self, InvalidEndpointConfigError> {
         let checked_crypto_receive = check_server_capacities(&handshake, crypto_receive)?;
         Ok(Self {
@@ -161,11 +138,6 @@ where
             checked_crypto_receive,
             loss_thresholds,
             parts,
-            quotas: ServerQuotas::default(),
-            tokens,
-            retry_policy,
-            offered_versions: vec![VERSION],
-            receive_queue_byte_capacity: DEFAULT_RECEIVE_QUEUE_BYTE_CAPACITY,
             keep_first_flight_layout: false,
         })
     }
@@ -210,7 +182,7 @@ where
     }
 }
 
-impl<T, L, H, Tk, Rp> ServerConfig<T, L, H, Tk, Rp>
+impl<T, L, H> ServerConnectionConfig<T, L, H>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
@@ -218,6 +190,14 @@ where
     /// The thresholds of loss detection.
     pub fn loss_thresholds(&self) -> &LossThresholds {
         &self.loss_thresholds
+    }
+
+    /// Replaces the thresholds of loss detection.
+    ///
+    /// When the endpoint is made or an incoming connection is accepted, its
+    /// timer granularity is checked against the endpoint's clock.
+    pub fn set_loss_thresholds(&mut self, loss_thresholds: LossThresholds) {
+        self.loss_thresholds = loss_thresholds;
     }
 
     /// The configuration of the part `P`.
@@ -245,7 +225,7 @@ where
     }
 }
 
-impl<T, L, H: Clone, Tk: Clone, Rp: Clone> Clone for ServerConfig<T, L, H, Tk, Rp>
+impl<T, L, H: Clone> Clone for ServerConnectionConfig<T, L, H>
 where
     T: connection::Choices,
     L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
@@ -257,12 +237,132 @@ where
             checked_crypto_receive: self.checked_crypto_receive,
             loss_thresholds: self.loss_thresholds,
             parts: self.parts.clone(),
+            keep_first_flight_layout: self.keep_first_flight_layout,
+        }
+    }
+}
+
+impl<T, L, H> fmt::Debug for ServerConnectionConfig<T, L, H>
+where
+    T: connection::Choices,
+    L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerConnectionConfig")
+            .field("crypto_receive", &self.crypto_receive)
+            .field("loss_thresholds", &self.loss_thresholds)
+            .field("keep_first_flight_layout", &self.keep_first_flight_layout)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The configuration of the server role, for connections of the choices
+/// `T` and the endpoint's list of parts `L`, whose handshakes `H` starts, with the
+/// address validation tokens `Tk` and the stateless Retry policy `Rp`.
+///
+/// Each incoming connection gets a clone of [`connection`](Self::connection),
+/// which the application may change before it accepts; the remaining fields
+/// take effect when the endpoint is made.
+pub struct ServerConfig<T, L, H, Tk, Rp>
+where
+    T: connection::Choices,
+    L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+{
+    /// The configuration each incoming connection starts with.
+    pub connection: ServerConnectionConfig<T, L, H>,
+    /// The bounds of the endpoint's own queues. They take effect when the
+    /// endpoint is made and are not a connection's.
+    pub quotas: ServerQuotas,
+    /// The address validation tokens. They take effect when the endpoint is
+    /// made: the endpoint validates the tokens clients return with them,
+    /// and an incoming connection's Retry issues its token with them.
+    pub tokens: Tk,
+    /// When the endpoint answers a new Initial with a stateless Retry. Takes
+    /// effect when the endpoint is made.
+    pub retry_policy: Rp,
+    /// The versions a Version Negotiation packet lists, unless the binding
+    /// it is sent on declares its own. Takes effect when the endpoint is
+    /// made.
+    pub offered_versions: Vec<Version>,
+    /// How many bytes the receive area of a connection's datagram receiver
+    /// allocates at most, for the datagrams delivered to it until the
+    /// connection takes them; one that does not fit is dropped. Zero takes
+    /// none.
+    ///
+    /// Unlike [`ClientConfig::receive_queue_byte_capacity`], this takes
+    /// effect when the endpoint is made: the receive area is made when an
+    /// incoming connection is born in routing, before the application
+    /// takes it, so it cannot be replaced per incoming connection.
+    pub receive_queue_byte_capacity: usize,
+}
+
+impl<T, L, H, Tk, Rp> ServerConfig<T, L, H, Tk, Rp>
+where
+    T: connection::Choices,
+    L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+    H: ServerHandshakeConfig,
+{
+    /// The configuration with the given handshake, CRYPTO capacities, loss
+    /// detection thresholds, configurations of the parts, tokens and Retry
+    /// policy; the default quotas, the versions the endpoint supports to
+    /// offer, a receive queue of 256 KiB, and no layout of the first
+    /// flight kept.
+    ///
+    /// # Errors
+    ///
+    /// [`InvalidEndpointConfigError::CryptoReceiveCapacity`] when a capacity
+    /// is below what the handshake's limits need.
+    pub fn new(
+        handshake: H,
+        crypto_receive: ServerCryptoReceiveCapacities,
+        loss_thresholds: LossThresholds,
+        parts: L::Configs,
+        tokens: Tk,
+        retry_policy: Rp,
+    ) -> Result<Self, InvalidEndpointConfigError> {
+        let connection =
+            ServerConnectionConfig::new(handshake, crypto_receive, loss_thresholds, parts)?;
+        Ok(Self::from_parts(connection, tokens, retry_policy))
+    }
+}
+
+impl<T, L, H, Tk, Rp> ServerConfig<T, L, H, Tk, Rp>
+where
+    T: connection::Choices,
+    L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+{
+    /// The configuration from an already checked [`ServerConnectionConfig`],
+    /// tokens and Retry policy; the default quotas, the versions the endpoint
+    /// supports to offer, and a receive queue of 256 KiB.
+    pub fn from_parts(
+        connection: ServerConnectionConfig<T, L, H>,
+        tokens: Tk,
+        retry_policy: Rp,
+    ) -> Self {
+        Self {
+            connection,
+            quotas: ServerQuotas::default(),
+            tokens,
+            retry_policy,
+            offered_versions: vec![VERSION],
+            receive_queue_byte_capacity: DEFAULT_RECEIVE_QUEUE_BYTE_CAPACITY,
+        }
+    }
+}
+
+impl<T, L, H: Clone, Tk: Clone, Rp: Clone> Clone for ServerConfig<T, L, H, Tk, Rp>
+where
+    T: connection::Choices,
+    L: EndpointMarkers + PartConfigs<T, ConnectionPartsOf<L>>,
+{
+    fn clone(&self) -> Self {
+        Self {
+            connection: self.connection.clone(),
             quotas: self.quotas,
             tokens: self.tokens.clone(),
             retry_policy: self.retry_policy.clone(),
             offered_versions: self.offered_versions.clone(),
             receive_queue_byte_capacity: self.receive_queue_byte_capacity,
-            keep_first_flight_layout: self.keep_first_flight_layout,
         }
     }
 }
@@ -274,15 +374,13 @@ where
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ServerConfig")
-            .field("crypto_receive", &self.crypto_receive)
-            .field("loss_thresholds", &self.loss_thresholds)
+            .field("connection", &self.connection)
             .field("quotas", &self.quotas)
             .field("offered_versions", &self.offered_versions)
             .field(
                 "receive_queue_byte_capacity",
                 &self.receive_queue_byte_capacity,
             )
-            .field("keep_first_flight_layout", &self.keep_first_flight_layout)
             .finish_non_exhaustive()
     }
 }
