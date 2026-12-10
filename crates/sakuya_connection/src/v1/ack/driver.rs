@@ -26,7 +26,7 @@ use crate::{
     clock::InstantOf,
     dispatch::DispatchFacts,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
-    part::position::ParameterPosition,
+    part::TransportParameterPosition,
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::{
         Choices, EventsOf, Part,
@@ -47,7 +47,6 @@ use crate::{
             space_of,
         },
         state_choices::StateMakerChoices,
-        streams::native_set::AckDelayExponentOffset,
         zero_rtt_rejection::ZeroRttRejection,
     },
 };
@@ -108,7 +107,8 @@ where
 
 /// The ACK delay exponent's slot in the composed transport parameters.
 #[doc(hidden)]
-pub type AckDelayExponentIndex<P> = <P as ParameterPosition<Part, AckDelayExponentOffset>>::Index;
+pub type AckDelayExponentIndex<P> =
+    <P as TransportParameterPosition<Part, AckDelayExponent>>::Index;
 
 type Journals<T, P> = Mut<PathSendJournalsOf<T, P>>;
 

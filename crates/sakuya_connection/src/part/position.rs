@@ -4,7 +4,7 @@ use nitori_driver::id::{False, NumberEq, Numbered, True};
 use nitori_hetero::list::{Concat, FullList, NonEmpty};
 use sakuya_wire::parts::{In, List, List0, Next, for_list_shapes};
 use sakuya_wire_v1::{
-    parameters::ParametersOf,
+    parameters::{KeyedParameter, ParameterOffset, ParametersOf},
     transport_parameters::{TransportParameterList, TransportParameterSpace},
 };
 
@@ -94,6 +94,22 @@ for_list_shapes!(first_parameter_position);
 pub trait ParameterPosition<O, Offset: List> {
     /// The position in the normalized wire slots.
     type Index: 'static;
+}
+
+/// The position of transport parameter `P` defined by protocol part `O` in a
+/// list of parts.
+pub trait TransportParameterPosition<O, P> {
+    /// The parameter's slot index in the combined transport parameters.
+    type Index: 'static;
+}
+
+impl<Parts, O, P> TransportParameterPosition<O, P> for Parts
+where
+    P: KeyedParameter<Space = TransportParameterSpace>,
+    O: ParameterOffset<TransportParameterSpace, P>,
+    Parts: ParameterPosition<O, O::Offset>,
+{
+    type Index = <Parts as ParameterPosition<O, O::Offset>>::Index;
 }
 
 impl<O, Parts, Offset> ParameterPosition<O, Offset> for Parts

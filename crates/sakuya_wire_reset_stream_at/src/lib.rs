@@ -75,7 +75,7 @@ use bytes::{Buf, BufMut, BytesMut};
 use core::ops::RangeInclusive;
 use nitori_io::SplitTo;
 use sakuya_var_int::{VarInt, VarIntField};
-use sakuya_wire::parts::List;
+use sakuya_wire::parts::{In, List, List0};
 use sakuya_wire_v1::frame::write::{
     DelimitedFrame, FrameProperties, InFlightClass, ack_eliciting, counts_in_flight,
 };
@@ -91,7 +91,9 @@ use sakuya_wire_v1::{
 };
 use sakuya_wire_v1::{
     frame::{Head, type_var_int},
-    parameters::{KeyedParameter, ParametersPart, TrailingBytesError, ValueSource},
+    parameters::{
+        KeyedParameter, ParameterOffset, ParametersPart, TrailingBytesError, ValueSource,
+    },
 };
 use snafu::Snafu;
 
@@ -109,6 +111,11 @@ pub struct Part;
 
 impl ParametersPart<TransportParameterSpace> for Part {
     type Parameters = List![ResetStreamAt];
+}
+
+impl ParameterOffset<TransportParameterSpace, ResetStreamAt> for Part {
+    type Offset = List0;
+    type LocalIndex = In<0>;
 }
 
 /// `reset_stream_at`, `0x1d`, as specified by the Internet-Draft

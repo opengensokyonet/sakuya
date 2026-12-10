@@ -53,7 +53,6 @@ mod refresh;
 mod send;
 
 use peer_reset_support::{PeerResetReaderLoan, ReadersOf, ReadingOf, read_peer_reset_support};
-pub(in crate::v1) use position::AckDelayExponentOffset;
 pub use position::StreamSetPositions;
 pub use receive::receive_stream_reset_fields;
 #[nitori_driver::reexport_declarations(Reaction)]

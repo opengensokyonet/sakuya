@@ -20,14 +20,20 @@ use crate::{
 use kasen_handshake::{extension::alpn::ProtocolName, schedule::Exporter};
 
 use crate::clock::InstantOf;
-use sakuya_wire::parts::{In, List, Next};
+use sakuya_wire::parts::List;
+use sakuya_wire_v1::{
+    parameters::ParameterLocalIndexOf,
+    transport_parameters::{
+        TransportParameterSpace, disable_active_migration::DisableActiveMigration,
+    },
+};
 
 type Parts = sakuya_wire::parts::List![Part];
 
-// The slots are in v1's transport parameter list, ordered by parameter ID.
 /// The disable_active_migration slot within version 1’s transport parameters.
 #[doc(hidden)]
-pub type DisableActiveMigrationIndex = Next<Next<In<2>>>;
+pub type DisableActiveMigrationIndex =
+    ParameterLocalIndexOf<Part, TransportParameterSpace, DisableActiveMigration>;
 /// Selects the default client handshake for a v1-only protocol list.
 pub trait HandshakeCall<T> {
     /// The root's handshake call.

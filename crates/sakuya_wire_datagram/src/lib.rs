@@ -80,7 +80,7 @@ use core::ops::RangeInclusive;
 use either::Either;
 use nitori_io::SplitTo;
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
-use sakuya_wire::parts::List;
+use sakuya_wire::parts::{In, List, List0};
 use sakuya_wire_v1::frame::write::{
     DelimitedFrame, FrameProperties, InFlightClass, ToPacketEndFrame, ack_eliciting,
     counts_in_flight,
@@ -98,7 +98,7 @@ use sakuya_wire_v1::{
         Head, LengthError, LengthKind, NoLength, length_field_len, length_width,
         max_len_with_length_field, type_var_int,
     },
-    parameters::ParametersPart,
+    parameters::{ParameterOffset, ParametersPart},
 };
 
 /// Frame Type values.
@@ -118,6 +118,11 @@ pub struct Part;
 
 impl ParametersPart<TransportParameterSpace> for Part {
     type Parameters = List![MaxDatagramFrameSize];
+}
+
+impl ParameterOffset<TransportParameterSpace, MaxDatagramFrameSize> for Part {
+    type Offset = List0;
+    type LocalIndex = In<0>;
 }
 
 /// `max_datagram_frame_size`, `0x20` ([RFC 9221 §3]): the largest DATAGRAM

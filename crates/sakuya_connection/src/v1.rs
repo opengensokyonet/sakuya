@@ -137,7 +137,10 @@ use sakuya_wire_v1::transport_parameters::{
 };
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
-    parameters::{ParametersOf, ParametersPart, codec::ReadParametersError},
+    parameters::{
+        KeyedParameter, ParameterLocalIndexOf, ParameterOffset, ParameterOffsetOf, ParametersOf,
+        ParametersPart, codec::ReadParametersError,
+    },
 };
 
 use crate::{
@@ -229,6 +232,15 @@ impl crate::v1::events::SharedEventsPart for Part {
 /// from its list of parts.
 impl ParametersPart<TransportParameterSpace> for Part {
     type Parameters = <sakuya_wire_v1::Part as ParametersPart<TransportParameterSpace>>::Parameters;
+}
+
+impl<P> ParameterOffset<TransportParameterSpace, P> for Part
+where
+    P: KeyedParameter<Space = TransportParameterSpace>,
+    sakuya_wire_v1::Part: ParameterOffset<TransportParameterSpace, P>,
+{
+    type Offset = ParameterOffsetOf<sakuya_wire_v1::Part, TransportParameterSpace, P>;
+    type LocalIndex = ParameterLocalIndexOf<sakuya_wire_v1::Part, TransportParameterSpace, P>;
 }
 
 /// Version 1 finds its own [`ConnectionError`](error::ConnectionError),

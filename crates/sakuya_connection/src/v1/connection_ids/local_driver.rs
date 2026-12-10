@@ -7,7 +7,7 @@ use nitori_driver::{
     nitori_hetero::{List, list_pat},
     react::{NodeStarted, Reaction, ReactionPoint},
 };
-use sakuya_wire::parts::{List as ParameterList, Lookup};
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{
     parameters::ParametersOf,
     transport_parameters::{
@@ -19,7 +19,7 @@ use crate::{
     clock::{InstantOf, LinkIdOf},
     connection_id::local::LocalConnectionIdStrategy,
     kind,
-    part::position::ParameterPosition,
+    part::TransportParameterPosition,
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
@@ -39,10 +39,8 @@ use super::{
     timer::ConnectionIdDeadlinesChanged,
 };
 
-pub(in crate::v1) type ActiveConnectionIdLimitOffset =
-    ParameterList![(), (), (), (), (), (), (), (), (), (), (), (), (), ()];
 type ActiveConnectionIdLimitSlot<P> =
-    <P as ParameterPosition<Part, ActiveConnectionIdLimitOffset>>::Index;
+    <P as TransportParameterPosition<Part, ActiveConnectionIdLimit>>::Index;
 
 type Update<T, P> = SequentialNeeds<
     List![
@@ -78,7 +76,7 @@ impl<T, P, E> Reaction<E> for RefreshLocalConnectionIds<T, P, E>
 where
     T: Choices,
     P: ParametersOf<TransportParameterSpace>
-        + ParameterPosition<Part, ActiveConnectionIdLimitOffset>
+        + TransportParameterPosition<Part, ActiveConnectionIdLimit>
         + 'static,
     TransportParameterSlots<P>:
         Lookup<Option<ActiveConnectionIdLimit>, ActiveConnectionIdLimitSlot<P>> + 'static,
@@ -117,7 +115,7 @@ where
     P: LogicalPathKeys
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
-        + ParameterPosition<Part, ActiveConnectionIdLimitOffset>
+        + TransportParameterPosition<Part, ActiveConnectionIdLimit>
         + 'static,
     TransportParameterSlots<P>:
         Lookup<Option<ActiveConnectionIdLimit>, ActiveConnectionIdLimitSlot<P>> + 'static,
@@ -144,7 +142,7 @@ fn refresh<T, P, I>(update: View<'_, Update<T, P>, I>, rejected: bool)
 where
     T: Choices,
     P: ParametersOf<TransportParameterSpace>
-        + ParameterPosition<Part, ActiveConnectionIdLimitOffset>
+        + TransportParameterPosition<Part, ActiveConnectionIdLimit>
         + 'static,
     TransportParameterSlots<P>:
         Lookup<Option<ActiveConnectionIdLimit>, ActiveConnectionIdLimitSlot<P>> + 'static,

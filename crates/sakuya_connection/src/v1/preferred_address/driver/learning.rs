@@ -21,7 +21,7 @@ use crate::{
     clock::{InstantOf, LinkIdOf},
     connection_id::{DestinationConnectionIdStrategy, NewConnectionId},
     kind,
-    part::position::ParameterPosition,
+    part::TransportParameterPosition,
     share::LogicalPathKeys,
     start::PartStarts,
     v1::{
@@ -36,10 +36,9 @@ use crate::{
     },
 };
 
-use super::{PreferredAddressOffset, PreferredAddressSlot};
-
-type HandshakeResetTokenOffset = List![(), ()];
-type HandshakeResetTokenSlot<P> = <P as ParameterPosition<Part, HandshakeResetTokenOffset>>::Index;
+type PreferredAddressSlot<P> = <P as TransportParameterPosition<Part, PreferredAddress>>::Index;
+type HandshakeResetTokenSlot<P> =
+    <P as TransportParameterPosition<Part, StatelessResetToken>>::Index;
 
 struct PeerIds {
     preferred: Option<PreferredAddress>,
@@ -65,8 +64,8 @@ where
     P: LogicalPathKeys
         + ParametersOf<TransportParameterSpace>
         + PartStarts<T, P>
-        + ParameterPosition<Part, PreferredAddressOffset>
-        + ParameterPosition<Part, HandshakeResetTokenOffset>
+        + TransportParameterPosition<Part, PreferredAddress>
+        + TransportParameterPosition<Part, StatelessResetToken>
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>>
         + Lookup<Option<StatelessResetToken>, HandshakeResetTokenSlot<P>>
@@ -109,8 +108,8 @@ where
     P: LogicalPathKeys
         + ParametersOf<TransportParameterSpace>
         + PartStarts<T, P>
-        + ParameterPosition<Part, PreferredAddressOffset>
-        + ParameterPosition<Part, HandshakeResetTokenOffset>
+        + TransportParameterPosition<Part, PreferredAddress>
+        + TransportParameterPosition<Part, StatelessResetToken>
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>>
         + Lookup<Option<StatelessResetToken>, HandshakeResetTokenSlot<P>>
@@ -151,8 +150,8 @@ fn update_ids<T: Choices, I: Pos>(
 fn peer_ids<P>(peer: &PeerTransportParameters<TransportParameterSlots<P>>) -> Option<PeerIds>
 where
     P: ParametersOf<TransportParameterSpace>
-        + ParameterPosition<Part, PreferredAddressOffset>
-        + ParameterPosition<Part, HandshakeResetTokenOffset>,
+        + TransportParameterPosition<Part, PreferredAddress>
+        + TransportParameterPosition<Part, StatelessResetToken>,
     TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>>
         + Lookup<Option<StatelessResetToken>, HandshakeResetTokenSlot<P>>,
 {

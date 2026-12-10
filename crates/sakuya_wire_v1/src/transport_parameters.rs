@@ -159,8 +159,8 @@
 //! [RFC 9000 §18.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-18.2
 //! [RFC 9000 §7.3]: https://www.rfc-editor.org/rfc/rfc9000.html#section-7.3
 use crate::parameters::{
-    InvalidParametersError, ParameterList, ParameterSpace, Parameters, ParametersOf,
-    ParametersPart, ReservedIds,
+    InvalidParametersError, ParameterList, ParameterOffset, ParameterSpace, Parameters,
+    ParametersOf, ParametersPart, ReservedIds,
 };
 use crate::{role::Role, transport_error::TransportErrorCode};
 use core::num::NonZeroU64;
@@ -304,31 +304,95 @@ pub type InvalidTransportParametersError = InvalidParametersError<ServerOnlyErro
 pub type TransportParameterValueErrors<Ps = List![super::Part]> =
     <TransportParameterList<Ps> as ParameterList<TransportParameterSpace>>::ValueErrors;
 
-/// The 17 transport parameters of [RFC 9000 §18.2], in the order of their
-/// IDs, `0x00` to `0x10`.
-///
-/// [RFC 9000 §18.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-18.2
-impl ParametersPart<TransportParameterSpace> for super::Part {
-    type Parameters = List![
-        connection_id::OriginalDestinationConnectionId,
-        integer::MaxIdleTimeout,
-        stateless_reset_token::StatelessResetToken,
-        integer::MaxUdpPayloadSize,
-        integer::InitialMaxData,
-        integer::InitialMaxStreamDataBidiLocal,
-        integer::InitialMaxStreamDataBidiRemote,
-        integer::InitialMaxStreamDataUni,
-        integer::InitialMaxStreamsBidi,
-        integer::InitialMaxStreamsUni,
-        integer::AckDelayExponent,
-        integer::MaxAckDelay,
-        disable_active_migration::DisableActiveMigration,
-        preferred_address::PreferredAddress,
-        integer::ActiveConnectionIdLimit,
-        connection_id::InitialSourceConnectionId,
-        connection_id::RetrySourceConnectionId,
-    ];
+macro_rules! define_transport_parameters {
+    ($($param:ty),+ $(,)?) => {
+        /// The 17 transport parameters of [RFC 9000 §18.2], in the order of their
+        /// IDs, `0x00` to `0x10`.
+        ///
+        /// [RFC 9000 §18.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-18.2
+        impl ParametersPart<TransportParameterSpace> for super::Part {
+            type Parameters = List![$($param),+];
+        }
+
+        define_transport_parameters!(@head [$(($param))+] $(($param))+);
+    };
+
+    // Strip groups of seven to determine the width of the leading segment (1..=7).
+    (@head $all:tt $a:tt $b:tt $c:tt $d:tt $e:tt $f:tt $g:tt $($tail:tt)*) => {
+        define_transport_parameters!(@head $all $($tail)*);
+    };
+    (@head [$($all:tt)*]) => {
+        define_transport_parameters!(@next_seven [] [] $($all)*);
+    };
+    (@head [$a:tt $($rest:tt)*] $_a:tt) => {
+        define_transport_parameters!(@segment [] [] [0] [$a] [$($rest)*]);
+    };
+    (@head [$a:tt $b:tt $($rest:tt)*] $_a:tt $_b:tt) => {
+        define_transport_parameters!(@segment [] [] [0 1] [$a $b] [$($rest)*]);
+    };
+    (@head [$a:tt $b:tt $c:tt $($rest:tt)*] $_a:tt $_b:tt $_c:tt) => {
+        define_transport_parameters!(@segment [] [] [0 1 2] [$a $b $c] [$($rest)*]);
+    };
+    (@head [$a:tt $b:tt $c:tt $d:tt $($rest:tt)*] $_a:tt $_b:tt $_c:tt $_d:tt) => {
+        define_transport_parameters!(@segment [] [] [0 1 2 3] [$a $b $c $d] [$($rest)*]);
+    };
+    (@head [$a:tt $b:tt $c:tt $d:tt $e:tt $($rest:tt)*] $_a:tt $_b:tt $_c:tt $_d:tt $_e:tt) => {
+        define_transport_parameters!(@segment [] [] [0 1 2 3 4] [$a $b $c $d $e] [$($rest)*]);
+    };
+    (@head [$a:tt $b:tt $c:tt $d:tt $e:tt $f:tt $($rest:tt)*] $_a:tt $_b:tt $_c:tt $_d:tt $_e:tt $_f:tt) => {
+        define_transport_parameters!(@segment [] [] [0 1 2 3 4 5] [$a $b $c $d $e $f] [$($rest)*]);
+    };
+
+    (@next_seven [$($layer:tt)*] $units:tt $a:tt $b:tt $c:tt $d:tt $e:tt $f:tt $g:tt $($rest:tt)*) => {
+        define_transport_parameters!(
+            @segment [$($layer)*] $units [0 1 2 3 4 5 6] [$a $b $c $d $e $f $g] [$($rest)*]
+        );
+    };
+
+    (@segment $layer:tt $units:tt [] [] []) => {};
+    (@segment [$($layer:tt)*] $units:tt [] [] [$($rest:tt)+]) => {
+        define_transport_parameters!(@next_seven [_ $($layer)*] $units $($rest)+);
+    };
+    (@segment [$($layer:tt)*] [$($units:tt)*] [$idx:literal $($idxs:literal)*] [($param:ty) $($seg:tt)*] $rest:tt) => {
+        define_transport_parameters!(
+            @build_index [$($layer)*] sakuya_wire::parts::In<$idx>;
+            $param, [$($units)*], [$($layer)*], [$($idxs)*], [$($seg)*], $rest
+        );
+    };
+
+    (@build_index [] $idx_ty:ty; $param:ty, [$($units:tt)*], $layer:tt, $idxs:tt, $seg:tt, $rest:tt) => {
+        impl ParameterOffset<TransportParameterSpace, $param> for super::Part {
+            type Offset = List![$($units),*];
+            type LocalIndex = $idx_ty;
+        }
+        define_transport_parameters!(@segment $layer [$($units)* ()] $idxs $seg $rest);
+    };
+    (@build_index [_ $($rem:tt)*] $idx_ty:ty; $($rest:tt)*) => {
+        define_transport_parameters!(
+            @build_index [$($rem)*] sakuya_wire::parts::Next<$idx_ty>; $($rest)*
+        );
+    };
 }
+
+define_transport_parameters!(
+    connection_id::OriginalDestinationConnectionId,
+    integer::MaxIdleTimeout,
+    stateless_reset_token::StatelessResetToken,
+    integer::MaxUdpPayloadSize,
+    integer::InitialMaxData,
+    integer::InitialMaxStreamDataBidiLocal,
+    integer::InitialMaxStreamDataBidiRemote,
+    integer::InitialMaxStreamDataUni,
+    integer::InitialMaxStreamsBidi,
+    integer::InitialMaxStreamsUni,
+    integer::AckDelayExponent,
+    integer::MaxAckDelay,
+    disable_active_migration::DisableActiveMigration,
+    preferred_address::PreferredAddress,
+    integer::ActiveConnectionIdLimit,
+    connection_id::InitialSourceConnectionId,
+    connection_id::RetrySourceConnectionId,
+);
 
 crate::assert_parameters_distinct!(
     TransportParameterSpace,

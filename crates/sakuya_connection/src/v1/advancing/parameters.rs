@@ -1,15 +1,21 @@
 //! Version 1's transport parameter positions and connection errors.
 
 use sakuya_stream_sets::resets::StreamResetsOf;
-use sakuya_wire::parts::{Alternative, List, PartsError};
+use sakuya_wire::parts::{Alternative, PartsError};
 use sakuya_wire_v1::{
     parameters::codec::ReadParametersError,
-    transport_parameters::codec::ReadTransportParametersError,
+    transport_parameters::{
+        codec::ReadTransportParametersError,
+        connection_id::{
+            InitialSourceConnectionId, OriginalDestinationConnectionId, RetrySourceConnectionId,
+        },
+        integer::{MaxAckDelay, MaxUdpPayloadSize},
+    },
 };
 
 use crate::{
     error::{ConnectionErrorOf, TransportParameterValueErrorsOf},
-    part::position::ParameterPosition,
+    part::TransportParameterPosition,
     v1::{
         Part,
         error::{ConnectionError, V1ConnectionErrorOf},
@@ -18,27 +24,18 @@ use crate::{
     },
 };
 
-// Offsets in v1's transport parameters, in parameter ID order.
-type OriginalDestinationConnectionIdOffset = List![];
-type MaxUdpPayloadSizeOffset = List![(), (), ()];
-type MaxAckDelayOffset = List![(), (), (), (), (), (), (), (), (), (), ()];
-type InitialSourceConnectionIdOffset =
-    List![(), (), (), (), (), (), (), (), (), (), (), (), (), (), ()];
-
-type RetrySourceConnectionIdOffset = <InitialSourceConnectionIdOffset as List>::Prepended<()>;
-
 pub(super) type OriginalDestinationConnectionIdIndex<P> =
-    <P as ParameterPosition<Part, OriginalDestinationConnectionIdOffset>>::Index;
+    <P as TransportParameterPosition<Part, OriginalDestinationConnectionId>>::Index;
 pub(super) type RetrySourceConnectionIdIndex<P> =
-    <P as ParameterPosition<Part, RetrySourceConnectionIdOffset>>::Index;
+    <P as TransportParameterPosition<Part, RetrySourceConnectionId>>::Index;
 
 // Both handshakes read these v1 fields from the peer's parameter list.
 pub(in crate::v1) type MaxUdpPayloadSizeIndex<P> =
-    <P as ParameterPosition<Part, MaxUdpPayloadSizeOffset>>::Index;
+    <P as TransportParameterPosition<Part, MaxUdpPayloadSize>>::Index;
 pub(in crate::v1) type MaxAckDelayIndex<P> =
-    <P as ParameterPosition<Part, MaxAckDelayOffset>>::Index;
+    <P as TransportParameterPosition<Part, MaxAckDelay>>::Index;
 pub(in crate::v1) type InitialSourceConnectionIdIndex<P> =
-    <P as ParameterPosition<Part, InitialSourceConnectionIdOffset>>::Index;
+    <P as TransportParameterPosition<Part, InitialSourceConnectionId>>::Index;
 
 /// Version 1 checks the seven limits 0-RTT relies on
 /// ([`ZeroRttLimit`](crate::v1::parameters::ZeroRttLimit)). A lowered

@@ -81,7 +81,7 @@ use core::{
     num::{NonZeroU64, NonZeroUsize},
 };
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{ErrorSum, Lookup};
+use sakuya_wire::parts::{ErrorSum, List, Lookup};
 use snafu::Snafu;
 
 pub mod codec;
@@ -457,6 +457,28 @@ pub trait ParametersPart<S: ParameterSpace> {
     /// as `List![InitialMaxData, MaxAckDelay]`.
     type Parameters: ParameterList<S>;
 }
+
+/// The offset of parameter `P` within the parameter list of `Self` in
+/// space `S`: a canonical list of `()` whose length is `P`'s index in
+/// [`ParametersPart::Parameters`].
+pub trait ParameterOffset<S: ParameterSpace, P: KeyedParameter<Space = S>>:
+    ParametersPart<S>
+{
+    /// A canonical list of `()` of length equal to `P`'s position in
+    /// [`ParametersPart::Parameters`].
+    type Offset: List;
+
+    /// The index of `P`'s slot in [`ParameterList::Slots`] for
+    /// [`ParametersPart::Parameters`] alone.
+    type LocalIndex: 'static;
+}
+
+/// The offset of parameter `P` within part `O` in space `S`.
+pub type ParameterOffsetOf<O, S, P> = <O as ParameterOffset<S, P>>::Offset;
+
+/// The slot index of parameter `P` within part `O`'s own parameter slots in
+/// space `S`.
+pub type ParameterLocalIndexOf<O, S, P> = <O as ParameterOffset<S, P>>::LocalIndex;
 
 /// The parameter types of a list of parts in the space `S`: the lists of the
 /// parts ([`ParametersPart::Parameters`]) joined in the order of the parts.

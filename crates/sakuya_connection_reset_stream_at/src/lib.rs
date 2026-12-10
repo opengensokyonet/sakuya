@@ -95,7 +95,10 @@ use sakuya_wire_reset_stream_at::{
     FrameType, ResetStreamAt, ResetStreamAtFrame,
     codec::{self, ReadResetStreamAtFrameError},
 };
-use sakuya_wire_v1::parameters::{ParametersPart, TrailingBytesError};
+use sakuya_wire_v1::parameters::{
+    KeyedParameter, ParameterLocalIndexOf, ParameterOffset, ParameterOffsetOf, ParametersPart,
+    TrailingBytesError,
+};
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode,
     frame::{
@@ -561,6 +564,16 @@ impl sakuya_connection::v1::events::SharedEventsPart for Part {
 impl ParametersPart<TransportParameterSpace> for Part {
     type Parameters =
         <sakuya_wire_reset_stream_at::Part as ParametersPart<TransportParameterSpace>>::Parameters;
+}
+
+impl<P> ParameterOffset<TransportParameterSpace, P> for Part
+where
+    P: KeyedParameter<Space = TransportParameterSpace>,
+    sakuya_wire_reset_stream_at::Part: ParameterOffset<TransportParameterSpace, P>,
+{
+    type Offset = ParameterOffsetOf<sakuya_wire_reset_stream_at::Part, TransportParameterSpace, P>;
+    type LocalIndex =
+        ParameterLocalIndexOf<sakuya_wire_reset_stream_at::Part, TransportParameterSpace, P>;
 }
 
 /// The extension has no intents and no frame sources: version 1's streams

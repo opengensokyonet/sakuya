@@ -7,6 +7,7 @@ use kasen_handshake::engine::CryptoLevel;
 use nitori_driver::{driver::Driver, request::NodeRequest, structure::KeyAddress};
 use sakuya_connection::{
     kind::{Connection, ConnectionPriority, ConnectionRequest},
+    part::TransportParameterPosition,
     share::SoleLogicalPath,
     start::PartStart,
     v1::{
@@ -14,8 +15,11 @@ use sakuya_connection::{
         first_flight::{FirstFlightReadState, read_first_flight},
     },
 };
-use sakuya_wire::parts::{In, Next};
-use sakuya_wire_v1::transport_parameters::connection_id::InitialSourceConnectionId;
+use sakuya_wire::parts::In;
+use sakuya_wire_v1::transport_parameters::{
+    connection_id::InitialSourceConnectionId,
+    integer::{MaxAckDelay, MaxUdpPayloadSize},
+};
 
 use super::*;
 
@@ -33,11 +37,10 @@ impl<Q: nitori_driver::call::Composition>
     fn retain(_: &mut nitori_driver::driver::Driver<Q>) {}
 }
 
-// The 17 v1 slots start with a three-item segment followed by two
-// seven-item segments. The watch part contributes no parameters.
-type MaxUdp = Next<In<0>>;
-type MaxAck = Next<Next<In<1>>>;
-type InitialSource = Next<Next<In<5>>>;
+type ParamIndex<P> = <ProtocolParts as TransportParameterPosition<v1::Part, P>>::Index;
+type MaxUdp = ParamIndex<MaxUdpPayloadSize>;
+type MaxAck = ParamIndex<MaxAckDelay>;
+type InitialSource = ParamIndex<InitialSourceConnectionId>;
 type ServerHello = RunServerHandshake<
     ServerChoices,
     ProtocolParts,

@@ -22,7 +22,11 @@ use sakuya_wire_v1::{
         connection_id::{
             InitialSourceConnectionId, OriginalDestinationConnectionId, RetrySourceConnectionId,
         },
-        integer::{MaxAckDelay, MaxUdpPayloadSize},
+        integer::{
+            ActiveConnectionIdLimit, InitialMaxData, InitialMaxStreamDataBidiLocal,
+            InitialMaxStreamDataBidiRemote, InitialMaxStreamDataUni, InitialMaxStreamsBidi,
+            InitialMaxStreamsUni, MaxAckDelay, MaxUdpPayloadSize,
+        },
     },
 };
 
@@ -30,7 +34,7 @@ use crate::{
     clock::InstantOf,
     error::{ConnectionErrorOf, ConnectionErrorsOf, TransportParameterValueErrorsOf},
     kind,
-    part::{PartPosition, position::ParameterPosition},
+    part::{PartPosition, TransportParameterPosition},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, FindPartStart, part_start},
     v1::{
@@ -38,7 +42,6 @@ use crate::{
         application_handles::connection::ClientHandshakeFacts,
         close::LocalCloseCause,
         common_choices::{CommonSide, V1Choices},
-        connection_ids::local_driver::ActiveConnectionIdLimitOffset,
         error::{ConnectionError, V1ConnectionErrorOf},
         events::{EventInitiator, PacketEvents},
         keys::ZeroRttSending,
@@ -46,11 +49,6 @@ use crate::{
         receive::v1_error,
         recovery::timeout_driver::RecoveryPeerLimits,
         state_choices::StateSide,
-        streams::native_set::position::{
-            InitialMaxDataOffset, InitialMaxStreamDataBidiLocalOffset,
-            InitialMaxStreamDataBidiRemoteOffset, InitialMaxStreamDataUniOffset,
-            InitialMaxStreamsBidiOffset, InitialMaxStreamsUniOffset,
-        },
     },
 };
 
@@ -310,13 +308,13 @@ pub type RunClientHandshakeIn<T, P, Check> = RunClientHandshake<
 /// Version 1's witness for checking the peer's seven 0-RTT limits.
 #[doc(hidden)]
 pub type CheckV1ZeroRtt<P> = ((
-    <P as ParameterPosition<Part, ActiveConnectionIdLimitOffset>>::Index,
-    <P as ParameterPosition<Part, InitialMaxDataOffset>>::Index,
-    <P as ParameterPosition<Part, InitialMaxStreamDataBidiLocalOffset>>::Index,
-    <P as ParameterPosition<Part, InitialMaxStreamDataBidiRemoteOffset>>::Index,
-    <P as ParameterPosition<Part, InitialMaxStreamDataUniOffset>>::Index,
-    <P as ParameterPosition<Part, InitialMaxStreamsBidiOffset>>::Index,
-    <P as ParameterPosition<Part, InitialMaxStreamsUniOffset>>::Index,
+    <P as TransportParameterPosition<Part, ActiveConnectionIdLimit>>::Index,
+    <P as TransportParameterPosition<Part, InitialMaxData>>::Index,
+    <P as TransportParameterPosition<Part, InitialMaxStreamDataBidiLocal>>::Index,
+    <P as TransportParameterPosition<Part, InitialMaxStreamDataBidiRemote>>::Index,
+    <P as TransportParameterPosition<Part, InitialMaxStreamDataUni>>::Index,
+    <P as TransportParameterPosition<Part, InitialMaxStreamsBidi>>::Index,
+    <P as TransportParameterPosition<Part, InitialMaxStreamsUni>>::Index,
 ),);
 
 /// Bind the client handshake to a named call in a declared composition.

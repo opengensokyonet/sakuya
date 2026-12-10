@@ -918,7 +918,7 @@ mod tests {
         error::{
             ConnectionErrorPart, TransportParameterValueErrorPart, TransportParameterValueErrorsOf,
         },
-        part::position::ParameterPosition,
+        part::TransportParameterPosition,
         v1::{
             Part,
             advancing::parameters::read_transport_parameters_error,
@@ -1084,10 +1084,10 @@ mod tests {
     #[test]
     fn the_initial_source_connection_id_states_the_peers() {
         // The sixteenth v1 slot can move within a segment as parts are added.
-        type Offset = List![(), (), (), (), (), (), (), (), (), (), (), (), (), (), ()];
         fn position<P, I>()
         where
-            P: ParametersOf<TransportParameterSpace> + ParameterPosition<Part, Offset, Index = I>,
+            P: ParametersOf<TransportParameterSpace>
+                + TransportParameterPosition<Part, InitialSourceConnectionId, Index = I>,
             TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, I>,
         {
         }

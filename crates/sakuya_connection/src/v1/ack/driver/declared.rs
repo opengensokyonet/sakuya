@@ -25,7 +25,7 @@ use crate::{
     error::ConnectionErrorsOf,
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, SummaryFeedback},
     kind::ConnectionPriority,
-    part::position::{ParameterPosition, PartPosition},
+    part::{PartPosition, TransportParameterPosition},
     role::LinkPathRole,
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::{
@@ -56,11 +56,7 @@ use crate::{
         },
         spaces::{driver::PacketNumbers, send_journals_driver::PathSendJournalsOf},
         state_choices::{StateMakerChoices, StateSide},
-        streams::{
-            StreamSet, StreamsOf,
-            native_set::{AckDelayExponentOffset, StreamSetPositions},
-            send::StreamIntent,
-        },
+        streams::{StreamSet, StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
         zero_rtt_rejection::ZeroRttRejection,
     },
 };
@@ -208,7 +204,7 @@ where
     P: LogicalPathKeys
         + FeedbackSummariesOf
         + ParametersOf<TransportParameterSpace>
-        + ParameterPosition<Part, AckDelayExponentOffset>
+        + TransportParameterPosition<Part, AckDelayExponent>
         + ConnectionErrorsOf
         + StreamResetsOf
         + StreamSetPositions

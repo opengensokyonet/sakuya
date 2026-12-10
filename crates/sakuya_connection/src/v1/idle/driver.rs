@@ -18,7 +18,7 @@ use nitori_driver_timer::TimerTable;
 use nitori_hetero::list::List0;
 use sakuya_recovery_v1::rtt::{RttEstimate, RttEstimator};
 use sakuya_stream_v1::connection::CloseReason;
-use sakuya_wire::parts::{List as ParameterList, Lookup};
+use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{
     parameters::ParametersOf,
     transport_parameters::{
@@ -30,7 +30,7 @@ use crate::{
     clock::{ConnectionChoices, InstantOf},
     error::ConnectionErrorsOf,
     kind::{self, ConnectionPriority, ConnectionRequest},
-    part::{DriverPart, position::ParameterPosition},
+    part::{DriverPart, TransportParameterPosition},
     share::LogicalPathKeys,
     start::{ConnectionStartOf, PartStarts},
     v1::{
@@ -81,8 +81,7 @@ impl ReactionPoint for IdleDeadlineChanged {
     type Timing = nitori_driver::react::Deferred;
 }
 
-type MaxIdleTimeoutOffset = ParameterList![()];
-type MaxIdleTimeoutSlot<P> = <P as ParameterPosition<Part, MaxIdleTimeoutOffset>>::Index;
+type MaxIdleTimeoutSlot<P> = <P as TransportParameterPosition<Part, MaxIdleTimeout>>::Index;
 type IdleInputTypes<T, P, E> = fn() -> (T, P, E);
 
 /// Refresh the idle inputs after a transport parameter or recovery change.
@@ -95,7 +94,7 @@ where
     T: Choices,
     P: LogicalPathKeys
         + ParametersOf<TransportParameterSpace>
-        + ParameterPosition<Part, MaxIdleTimeoutOffset>
+        + TransportParameterPosition<Part, MaxIdleTimeout>
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<MaxIdleTimeout>, MaxIdleTimeoutSlot<P>> + 'static,
     E: Point,
@@ -138,7 +137,7 @@ where
     T: Choices,
     P: LogicalPathKeys
         + ParametersOf<TransportParameterSpace>
-        + ParameterPosition<Part, MaxIdleTimeoutOffset>
+        + TransportParameterPosition<Part, MaxIdleTimeout>
         + PartStarts<T, P>
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<MaxIdleTimeout>, MaxIdleTimeoutSlot<P>> + 'static,

@@ -4,6 +4,7 @@ use sakuya_connection::v1::driver_declarations as decl;
 use sakuya_connection::dispatch::ReceivedProtection;
 use sakuya_connection::{
     kind::{Established, LinkPath},
+    part::TransportParameterPosition,
     start::PartStart,
     v1::{
         advancing::{client_driver::RunClientHandshake, server_driver::RunServerHandshake},
@@ -14,8 +15,20 @@ use sakuya_connection::{
     },
 };
 use sakuya_var_int::{VarIntField, VarIntWidth};
-use sakuya_wire::parts::{In, Next};
-use sakuya_wire_v1::frame::crypto::CryptoFrame;
+use sakuya_wire::parts::In;
+use sakuya_wire_v1::{
+    frame::crypto::CryptoFrame,
+    transport_parameters::{
+        connection_id::{
+            InitialSourceConnectionId, OriginalDestinationConnectionId, RetrySourceConnectionId,
+        },
+        integer::{
+            ActiveConnectionIdLimit, InitialMaxData, InitialMaxStreamDataBidiLocal,
+            InitialMaxStreamDataBidiRemote, InitialMaxStreamDataUni, InitialMaxStreamsBidi,
+            InitialMaxStreamsUni, MaxAckDelay, MaxUdpPayloadSize,
+        },
+    },
+};
 
 use super::*;
 
@@ -54,22 +67,21 @@ impl<Q: nitori_driver::call::Composition>
 {
     fn retain(_: &mut nitori_driver::driver::Driver<Q>) {}
 }
-// The 17 v1 slots start with a three-item segment followed by two
-// seven-item segments. The watch part contributes no parameters.
-type MaxUdp = Next<In<0>>;
-type MaxAck = Next<Next<In<1>>>;
-type Slot14 = Next<Next<In<4>>>;
-type InitialSource = Next<Next<In<5>>>;
-type RetrySource = Next<Next<In<6>>>;
+type ParamIndex<Param> = <P as TransportParameterPosition<v1::Part, Param>>::Index;
+type MaxUdp = ParamIndex<MaxUdpPayloadSize>;
+type MaxAck = ParamIndex<MaxAckDelay>;
+type InitialSource = ParamIndex<InitialSourceConnectionId>;
+type OriginalDestination = ParamIndex<OriginalDestinationConnectionId>;
+type RetrySource = ParamIndex<RetrySourceConnectionId>;
 type Check = sakuya_wire::parts::List![
     ((
-        Slot14,
-        Next<In<1>>,
-        Next<In<2>>,
-        Next<In<3>>,
-        Next<In<4>>,
-        Next<In<5>>,
-        Next<In<6>>,
+        ParamIndex<ActiveConnectionIdLimit>,
+        ParamIndex<InitialMaxData>,
+        ParamIndex<InitialMaxStreamDataBidiLocal>,
+        ParamIndex<InitialMaxStreamDataBidiRemote>,
+        ParamIndex<InitialMaxStreamDataUni>,
+        ParamIndex<InitialMaxStreamsBidi>,
+        ParamIndex<InitialMaxStreamsUni>,
     ),),
     NoParameters
 ];
@@ -78,7 +90,7 @@ type ClientCall = RunClientHandshake<
     P,
     In<0>,
     InitialSource,
-    In<0>,
+    OriginalDestination,
     RetrySource,
     MaxUdp,
     MaxAck,

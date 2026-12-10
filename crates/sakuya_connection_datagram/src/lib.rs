@@ -109,7 +109,9 @@ use sakuya_wire::parts::{List, List0, Lookup, PartsError, Sum, Sum1, list};
 use sakuya_wire_datagram::{
     DatagramFrame, DatagramTypeValue, FrameType, MaxDatagramFrameSize, codec,
 };
-use sakuya_wire_v1::parameters::{KeyedParameter, ParametersPart};
+use sakuya_wire_v1::parameters::{
+    KeyedParameter, ParameterLocalIndexOf, ParameterOffset, ParameterOffsetOf, ParametersPart,
+};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     frame::set::{FrameFieldsError, FrameSetPart, FrameTypeValues},
@@ -896,6 +898,15 @@ impl SharedEventsPart for Part {
 impl ParametersPart<TransportParameterSpace> for Part {
     type Parameters =
         <sakuya_wire_datagram::Part as ParametersPart<TransportParameterSpace>>::Parameters;
+}
+
+impl<P> ParameterOffset<TransportParameterSpace, P> for Part
+where
+    P: KeyedParameter<Space = TransportParameterSpace>,
+    sakuya_wire_datagram::Part: ParameterOffset<TransportParameterSpace, P>,
+{
+    type Offset = ParameterOffsetOf<sakuya_wire_datagram::Part, TransportParameterSpace, P>;
+    type LocalIndex = ParameterLocalIndexOf<sakuya_wire_datagram::Part, TransportParameterSpace, P>;
 }
 
 /// One intent for each datagram, which the DATAGRAM frames write.

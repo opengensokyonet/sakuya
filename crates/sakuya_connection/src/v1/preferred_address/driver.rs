@@ -25,7 +25,7 @@ use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     error::ConnectionErrorsOf,
     kind::{self, ConnectionPriority, ConnectionRequest, LinkPathStart},
-    part::{DriverPart, position::ParameterPosition},
+    part::{DriverPart, TransportParameterPosition},
     role::LinkPathRole,
     share::{LogicalPathKeys, PathKey},
     start::PartStarts,
@@ -161,9 +161,7 @@ impl<T: Choices, P: LogicalPathKeys + 'static> Reaction<NodeStarted<kind::LinkPa
     }
 }
 
-// Offsets of these parameters within the v1 part.
-type PreferredAddressOffset = List![(), (), (), (), (), (), (), (), (), (), (), (), ()];
-type PreferredAddressSlot<P> = <P as ParameterPosition<Part, PreferredAddressOffset>>::Index;
+type PreferredAddressSlot<P> = <P as TransportParameterPosition<Part, PreferredAddress>>::Index;
 
 /// Migrate a logical path using its concrete side state.
 #[doc(hidden)]
@@ -186,7 +184,7 @@ macro_rules! preferred_address_needs {
                 + LogicalPathKeys
                 + PartStarts<T, P>
                 + ParametersOf<TransportParameterSpace>
-                + ParameterPosition<Part, PreferredAddressOffset>
+                + TransportParameterPosition<Part, PreferredAddress>
                 + 'static,
             TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>> + 'static,
             O: OwnLinkConnector<T::Link> + 'static,
@@ -231,7 +229,7 @@ where
         + LogicalPathKeys
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
-        + ParameterPosition<Part, PreferredAddressOffset>
+        + TransportParameterPosition<Part, PreferredAddress>
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>> + 'static,
     O: OwnLinkConnector<T::Link> + 'static,
@@ -254,7 +252,7 @@ where
         + LogicalPathKeys
         + PartStarts<T, P>
         + ParametersOf<TransportParameterSpace>
-        + ParameterPosition<Part, PreferredAddressOffset>
+        + TransportParameterPosition<Part, PreferredAddress>
         + 'static,
     TransportParameterSlots<P>: Lookup<Option<PreferredAddress>, PreferredAddressSlot<P>> + 'static,
     O: OwnLinkConnector<T::Link> + 'static,

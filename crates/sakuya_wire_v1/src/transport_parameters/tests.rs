@@ -1181,3 +1181,65 @@ fn preferred_address_layout() {
     );
     assert!(input.is_empty());
 }
+
+#[test]
+fn derived_parameter_offsets_and_local_indices_match_v1_slots() {
+    use crate::parameters::{ParameterLocalIndexOf, ParameterOffset, ParameterOffsetOf};
+    use sakuya_wire::parts::{In, List, Next};
+
+    fn check<P, ExpectedLocal>(expected_offset_len: usize, value: P)
+    where
+        P: KeyedParameter<Space = TransportParameterSpace> + PartialEq + core::fmt::Debug,
+        v1::Part: ParameterOffset<TransportParameterSpace, P, LocalIndex = ExpectedLocal>,
+        TransportParameterSlots: Lookup<Option<P>, ExpectedLocal>,
+    {
+        assert_eq!(
+            <ParameterOffsetOf<v1::Part, TransportParameterSpace, P> as List>::LEN,
+            expected_offset_len
+        );
+        let mut parameters = TransportParameters::<&[u8]>::new();
+        parameters.set(value);
+        let from_local = Lookup::<
+            Option<P>,
+            ParameterLocalIndexOf<v1::Part, TransportParameterSpace, P>,
+        >::get(&parameters.known);
+        assert_eq!(from_local.as_ref(), parameters.get::<P, _>());
+    }
+
+    let cid = ConnectionId::new(&[0xaa; 8]).unwrap();
+    check::<OriginalDestinationConnectionId, In<0>>(0, OriginalDestinationConnectionId::new(cid));
+    check::<MaxIdleTimeout, In<1>>(1, MaxIdleTimeout::new(vi(10)));
+    check::<stateless_reset_token::StatelessResetToken, In<2>>(
+        2,
+        stateless_reset_token::StatelessResetToken::new(StatelessResetToken::new([0x11; 16])),
+    );
+    check::<MaxUdpPayloadSize, Next<In<0>>>(3, MaxUdpPayloadSize::new(vi(1200)).unwrap());
+    check::<InitialMaxData, Next<In<1>>>(4, InitialMaxData::new(vi(1024)));
+    check::<InitialMaxStreamDataBidiLocal, Next<In<2>>>(
+        5,
+        InitialMaxStreamDataBidiLocal::new(vi(1024)),
+    );
+    check::<InitialMaxStreamDataBidiRemote, Next<In<3>>>(
+        6,
+        InitialMaxStreamDataBidiRemote::new(vi(1024)),
+    );
+    check::<InitialMaxStreamDataUni, Next<In<4>>>(7, InitialMaxStreamDataUni::new(vi(1024)));
+    check::<InitialMaxStreamsBidi, Next<In<5>>>(
+        8,
+        InitialMaxStreamsBidi::new(StreamCount::new(4).unwrap()),
+    );
+    check::<InitialMaxStreamsUni, Next<In<6>>>(
+        9,
+        InitialMaxStreamsUni::new(StreamCount::new(4).unwrap()),
+    );
+    check::<AckDelayExponent, Next<Next<In<0>>>>(10, AckDelayExponent::new(vi(3)).unwrap());
+    check::<MaxAckDelay, Next<Next<In<1>>>>(11, MaxAckDelay::new(vi(25)).unwrap());
+    check::<DisableActiveMigration, Next<Next<In<2>>>>(12, DisableActiveMigration);
+    check::<PreferredAddress, Next<Next<In<3>>>>(13, preferred_address());
+    check::<ActiveConnectionIdLimit, Next<Next<In<4>>>>(
+        14,
+        ActiveConnectionIdLimit::new(vi(2)).unwrap(),
+    );
+    check::<InitialSourceConnectionId, Next<Next<In<5>>>>(15, InitialSourceConnectionId::new(cid));
+    check::<RetrySourceConnectionId, Next<Next<In<6>>>>(16, RetrySourceConnectionId::new(cid));
+}
