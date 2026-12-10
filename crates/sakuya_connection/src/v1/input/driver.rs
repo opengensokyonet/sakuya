@@ -315,14 +315,19 @@ pub use outcome::{ReceiveOutcomePhases, ReceiveProgress, finish_receive};
 
 mod receiving;
 pub(in crate::v1) use receiving::__v1_branch_tree;
+#[doc(hidden)]
+#[nitori_driver::reexport_declarations(CallKind)]
+pub use receiving::ReceiveLogicalPathWithNeeds;
 pub use receiving::validate_received_link;
 #[doc(hidden)]
 pub use receiving::{
-    __nitori_CallKind_ReceiveLogicalPathWithNeeds, __nitori_Capability_ReceiveEarlyRetirement,
-    __nitori_Capability_ReceiveRetryRecovery, __nitori_Capability_V1ReceiveCapability,
-    __nitori_Capability_V1ReceiveMigration, DeclaredMigration, DeclaredReceive,
-    ReceiveEarlyRetirement, ReceiveLogicalPathWithNeeds, ReceivePathPhases, ReceiveRetryRecovery,
-    V1ReceiveCapability, V1ReceiveMigration, count_received_on_link, receive_can_validate_link,
+    DeclaredMigration, DeclaredReceive, ReceivePathPhases, count_received_on_link,
+    receive_can_validate_link,
+};
+#[doc(hidden)]
+#[nitori_driver::reexport_declarations(Capability)]
+pub use receiving::{
+    ReceiveEarlyRetirement, ReceiveRetryRecovery, V1ReceiveCapability, V1ReceiveMigration,
 };
 #[cfg(feature = "test-util")]
 pub use receiving::{ReceivePathExt, receive_path};

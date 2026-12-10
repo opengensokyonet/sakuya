@@ -3,10 +3,9 @@
 use core::{ops::RangeInclusive, time::Duration};
 
 mod declared;
-pub use declared::{
-    __nitori_Capability_SettleAckRecovery, __nitori_Capability_SettleAckSizes, ApplyAckSizes,
-    SettleAckRecovery, SettleAckSizes,
-};
+pub use declared::ApplyAckSizes;
+#[nitori_driver::reexport_declarations(Capability)]
+pub use declared::{SettleAckRecovery, SettleAckSizes};
 
 use nitori_driver::need::{EmptyPos, Mut, View};
 use sakuya_recovery_v1::{

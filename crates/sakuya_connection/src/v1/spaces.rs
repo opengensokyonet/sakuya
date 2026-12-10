@@ -19,11 +19,12 @@ pub use driver::PacketNumbers;
 pub(super) mod receive_journals_driver;
 pub(super) mod retirement_driver;
 #[doc(hidden)]
+#[nitori_driver::reexport_declarations(Reaction)]
 pub use retirement_driver::{
-    __nitori_Reaction_RemovePathSpace, __nitori_Reaction_RetireDiscardedHandshakeSpace,
-    __nitori_Reaction_RetireDiscardedInitialSpace, RemovePathSpace, RetireDiscardedHandshakeSpace,
-    RetireDiscardedInitialSpace, RetirePathSpace, RetiringSpace,
+    RemovePathSpace, RetireDiscardedHandshakeSpace, RetireDiscardedInitialSpace,
 };
+#[doc(hidden)]
+pub use retirement_driver::{RetirePathSpace, RetiringSpace};
 pub(super) mod send_journals_driver;
 #[cfg(feature = "test-util")]
 #[doc(hidden)]

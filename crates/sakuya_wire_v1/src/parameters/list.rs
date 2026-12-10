@@ -6,54 +6,14 @@ use super::{
     item_head, item_len,
 };
 use bytes::{Buf, BufMut};
-use nitori_hetero::list::{
-    Concat, FullList, List, List0, List1, List2, List3, List4, List5, List6, List7, NonEmpty,
+use nitori_hetero::{
+    for_list_sum_shapes,
+    list::{Concat, FullList, List, NonEmpty},
+    sum::FullSum,
 };
-use nitori_hetero::sum::{FullSum, Sum0, Sum1, Sum2, Sum3, Sum4, Sum5, Sum6, Sum7};
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::PartsError;
 use snafu::{IntoError, ResultExt};
-
-impl<S: ParameterSpace> ParameterList<S> for List0 {
-    type Slots = List0;
-    type ValueErrors = Sum0;
-
-    const IDS: &'static ParameterIds = &ParameterIds::EMPTY;
-
-    const DISTINCT_AND_UNRESERVED: bool = true;
-
-    fn empty() -> List0 {
-        List0
-    }
-
-    fn read_into<D: Buf>(
-        _slots: &mut List0,
-        _id: VarInt,
-        value: D,
-        _context: S::Context,
-    ) -> Result<Option<D>, ReadParametersError<S::AdmitError, Sum0>> {
-        Ok(Some(value))
-    }
-
-    fn validate(
-        _slots: &List0,
-        _context: S::Context,
-    ) -> Result<(), InvalidParametersError<S::AdmitError>> {
-        Ok(())
-    }
-
-    fn retain<K: FnMut(&S::Attributes) -> bool>(_slots: &mut List0, _keep: &mut K) {}
-
-    fn encoded_len(_slots: &List0) -> usize {
-        0
-    }
-
-    fn write<B: BufMut>(_slots: &List0, _dst: &mut B) {}
-}
-
-impl<S: ParameterSpace> ParametersOf<S> for List0 {
-    type Parameters = List0;
-}
 
 macro_rules! parameter_ids {
     ($tail:expr;) => { $tail };
@@ -84,27 +44,72 @@ const fn segment_ids_are_distinct_and_unreserved(
 // The slot and error projections keep the widths of the parameter list.
 // Each operation visits the slots of a segment in order before its tail.
 macro_rules! parameter_segment {
-    ($list:ident, $sum:ident; $(($P:ident $slot:ident $variant:ident))+) => {
-        impl<S, $($P,)+ R> ParameterList<S> for $list<$($P,)+ R>
+    (empty $empty_list:path, $empty_sum:path) => {
+        impl<S: ParameterSpace> ParameterList<S> for $empty_list {
+            type Slots = $empty_list;
+            type ValueErrors = $empty_sum;
+
+            const IDS: &'static ParameterIds = &ParameterIds::EMPTY;
+
+            const DISTINCT_AND_UNRESERVED: bool = true;
+
+            fn empty() -> $empty_list {
+                $empty_list
+            }
+
+            fn read_into<D: Buf>(
+                _slots: &mut $empty_list,
+                _id: VarInt,
+                value: D,
+                _context: S::Context,
+            ) -> Result<Option<D>, ReadParametersError<S::AdmitError, $empty_sum>> {
+                Ok(Some(value))
+            }
+
+            fn validate(
+                _slots: &$empty_list,
+                _context: S::Context,
+            ) -> Result<(), InvalidParametersError<S::AdmitError>> {
+                Ok(())
+            }
+
+            fn retain<K: FnMut(&S::Attributes) -> bool>(_slots: &mut $empty_list, _keep: &mut K) {}
+
+            fn encoded_len(_slots: &$empty_list) -> usize {
+                0
+            }
+
+            fn write<B: BufMut>(_slots: &$empty_list, _dst: &mut B) {}
+        }
+
+        impl<S: ParameterSpace> ParametersOf<S> for $empty_list {
+            type Parameters = $empty_list;
+        }
+    };
+    (segment $klist:ident::list::$list:ident, $ksum:ident::sum::$sum:ident;
+        $r:ident $tail:ident, $s:ident $next:ident;
+        $(($P:ident $st:ident $slot:ident $variant:ident $idx:literal))+
+    ) => {
+        impl<S, $($P,)+ $r> ParameterList<S> for $klist::list::$list<$($P,)+ $r>
         where
             S: ParameterSpace,
             $($P: KeyedParameter<Space = S>,)+
-            R: FullList + ParameterList<S, Slots: FullList, ValueErrors: FullSum>,
+            $r: FullList + ParameterList<S, Slots: FullList, ValueErrors: FullSum>,
         {
-            type Slots = $list<$(Option<$P>,)+ R::Slots>;
-            type ValueErrors = $sum<$($P::ValueError,)+ R::ValueErrors>;
+            type Slots = $klist::list::$list<$(Option<$P>,)+ $r::Slots>;
+            type ValueErrors = $ksum::sum::$sum<$($P::ValueError,)+ $r::ValueErrors>;
 
-            const IDS: &'static ParameterIds = parameter_ids!(R::IDS; $($P::ID,)+);
+            const IDS: &'static ParameterIds = parameter_ids!($r::IDS; $($P::ID,)+);
 
-            const DISTINCT_AND_UNRESERVED: bool = R::DISTINCT_AND_UNRESERVED
+            const DISTINCT_AND_UNRESERVED: bool = $r::DISTINCT_AND_UNRESERVED
                 && segment_ids_are_distinct_and_unreserved(
                     <Self as ParameterList<S>>::IDS,
-                    Self::LEN - R::LEN,
+                    Self::LEN - $r::LEN,
                     &S::RESERVED,
                 );
 
             fn empty() -> Self::Slots {
-                $list($(None::<$P>,)+ R::empty())
+                $klist::list::$list($(None::<$P>,)+ $r::empty())
             }
 
             fn read_into<Input: Buf>(
@@ -113,7 +118,7 @@ macro_rules! parameter_segment {
                 value: Input,
                 context: S::Context,
             ) -> Result<Option<Input>, ReadParametersError<S::AdmitError, Self::ValueErrors>> {
-                let $list($($slot,)+ tail) = slots;
+                let $klist::list::$list($($slot,)+ $tail) = slots;
                 $(
                     if id == $P::ID {
                         if $slot.is_some() {
@@ -127,21 +132,22 @@ macro_rules! parameter_segment {
                                 Ok(parameter)
                             })
                             .map_err(|error| {
-                                InvalidValueSnafu { id }.into_error(PartsError($sum::$variant(error)))
+                                InvalidValueSnafu { id }
+                                    .into_error(PartsError($ksum::sum::$sum::$variant(error)))
                             })?;
                         *$slot = Some(parameter);
                         return Ok(None);
                     }
                 )+
-                R::read_into(tail, id, value, context)
-                    .map_err(|error| error.map_value_errors($sum::Next))
+                $r::read_into($tail, id, value, context)
+                    .map_err(|error| error.map_value_errors($ksum::sum::$sum::$next))
             }
 
             fn validate(
                 slots: &Self::Slots,
                 context: S::Context,
             ) -> Result<(), InvalidParametersError<S::AdmitError>> {
-                let $list($($slot,)+ tail) = slots;
+                let $klist::list::$list($($slot,)+ $tail) = slots;
                 $(
                     if let Some(parameter) = $slot {
                         S::admit($P::ID, &$P::ATTRIBUTES, context)
@@ -149,37 +155,37 @@ macro_rules! parameter_segment {
                         ValueLengthError::check($P::ID, parameter.value_len())?;
                     }
                 )+
-                R::validate(tail, context)
+                $r::validate($tail, context)
             }
 
             fn retain<K: FnMut(&S::Attributes) -> bool>(slots: &mut Self::Slots, keep: &mut K) {
-                let $list($($slot,)+ tail) = slots;
+                let $klist::list::$list($($slot,)+ $tail) = slots;
                 $(
                     if !keep(&$P::ATTRIBUTES) {
                         *$slot = None;
                     }
                 )+
-                R::retain(tail, keep);
+                $r::retain($tail, keep);
             }
 
             fn encoded_len(slots: &Self::Slots) -> usize {
-                let $list($($slot,)+ tail) = slots;
+                let $klist::list::$list($($slot,)+ $tail) = slots;
                 let len = 0usize;
                 $(let len = len.saturating_add(parameter_len::<$P>($slot));)+
-                len.saturating_add(R::encoded_len(tail))
+                len.saturating_add($r::encoded_len($tail))
             }
 
             fn write<Output: BufMut>(slots: &Self::Slots, dst: &mut Output) {
-                let $list($($slot,)+ tail) = slots;
+                let $klist::list::$list($($slot,)+ $tail) = slots;
                 $(write_slot::<$P, _>($slot, dst);)+
-                R::write(tail, dst);
+                $r::write($tail, dst);
             }
         }
 
-        impl<S, $($P,)+ R> ParametersOf<S> for $list<$($P,)+ R>
+        impl<S, $($P,)+ $r> ParametersOf<S> for $klist::list::$list<$($P,)+ $r>
         where
             S: ParameterSpace,
-            R: FullList,
+            $r: FullList,
             Self: NonEmpty<Tail: ParametersOf<S, Parameters: List>>,
             <Self as NonEmpty>::Head: ParametersPart<S>,
             FirstParameters<S, Self>: Concat<RemainingParameters<S, Self>, Output: ParameterList<S>>,
@@ -189,13 +195,7 @@ macro_rules! parameter_segment {
     };
 }
 
-parameter_segment!(List1, Sum1; (A a V0));
-parameter_segment!(List2, Sum2; (A a V0) (B b V1));
-parameter_segment!(List3, Sum3; (A a V0) (B b V1) (C c V2));
-parameter_segment!(List4, Sum4; (A a V0) (B b V1) (C c V2) (D d V3));
-parameter_segment!(List5, Sum5; (A a V0) (B b V1) (C c V2) (D d V3) (E e V4));
-parameter_segment!(List6, Sum6; (A a V0) (B b V1) (C c V2) (D d V3) (E e V4) (F f V5));
-parameter_segment!(List7, Sum7; (A a V0) (B b V1) (C c V2) (D d V3) (E e V4) (F f V5) (G g V6));
+for_list_sum_shapes!(parameter_segment);
 
 type FirstParameters<S, L> = <<L as NonEmpty>::Head as ParametersPart<S>>::Parameters;
 type RemainingParameters<S, L> = <<L as NonEmpty>::Tail as ParametersOf<S>>::Parameters;

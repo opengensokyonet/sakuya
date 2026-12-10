@@ -3,18 +3,18 @@
 mod branches;
 pub(in crate::v1) use branches::__v1_branch_tree;
 mod declared;
-pub use declared::{__nitori_Capability_V1ReceiveCapability, DeclaredReceive, V1ReceiveCapability};
+pub use declared::DeclaredReceive;
+#[nitori_driver::reexport_declarations(Capability)]
+pub use declared::V1ReceiveCapability;
 mod migration;
-pub use migration::{
-    __nitori_Capability_V1ReceiveMigration, DeclaredMigration, V1ReceiveMigration,
-};
+pub use migration::DeclaredMigration;
+#[nitori_driver::reexport_declarations(Capability)]
+pub use migration::V1ReceiveMigration;
 mod packet;
 mod queue;
 mod recovery;
-pub use recovery::{
-    __nitori_Capability_ReceiveEarlyRetirement, __nitori_Capability_ReceiveRetryRecovery,
-    ReceiveEarlyRetirement, ReceiveRetryRecovery,
-};
+#[nitori_driver::reexport_declarations(Capability)]
+pub use recovery::{ReceiveEarlyRetirement, ReceiveRetryRecovery};
 
 use nitori_call::{LentAccess, call};
 use nitori_driver::{

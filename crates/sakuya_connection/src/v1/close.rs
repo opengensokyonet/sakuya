@@ -12,13 +12,11 @@
 //! reason, not the frames. The end of a link that leaves the connection no
 //! link path is this endpoint's reason too, and becomes no close: the
 //! connection ends at once, with nothing sent.
-mod driver;
+pub(in crate::v1) mod driver;
 
 #[doc(hidden)]
-pub use driver::{
-    __nitori_Build_CloseReasonRecord, __nitori_Component_CloseReasonRecord,
-    __nitori_Reaction_EndWithLastLinkPath, EndWithLastLinkPath,
-};
+#[nitori_driver::reexport_declarations(Reaction)]
+pub use driver::EndWithLastLinkPath;
 #[doc(hidden)]
 pub mod roles_driver;
 

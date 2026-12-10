@@ -17,6 +17,7 @@ use core::{
 };
 
 pub use nitori_hetero::{
+    for_list_sum_shapes,
     list::{
         FullList, List, List0, List1, List2, List3, List4, List5, List6, List7, Lookup, Sculpt,
         Selection, ToMut, ToRef, for_list_shapes, list, list_pat,

@@ -40,13 +40,7 @@
 //! of each level then keep only their receiving half, once every closing
 //! link path has sealed its own.
 
-mod driver;
-
-#[doc(hidden)]
-pub use driver::{
-    __nitori_Build_ClosePacket, __nitori_Build_ConnectionImmediateClosePolicy,
-    __nitori_Component_ClosePacket, __nitori_Component_ConnectionImmediateClosePolicy,
-};
+pub(in crate::v1) mod driver;
 #[doc(hidden)]
 pub mod seal_driver;
 

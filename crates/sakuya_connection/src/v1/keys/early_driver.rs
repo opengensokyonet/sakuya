@@ -89,11 +89,9 @@ where
 {
 }
 
-type ReceiveKeys<T> = ZeroRttReceiving<<T as StateMakerChoices>::Crypto, InstantOf<T>>;
-
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for ReceiveKeys<T>
+    for ZeroRttReceiving<<T as StateMakerChoices>::Crypto, InstantOf<T>>
 where
     T: Choices<Clock: 'static>,
     P: ConnectionErrorsOf + LogicalPathKeys + PartStarts<T, P> + 'static,

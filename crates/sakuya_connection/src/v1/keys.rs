@@ -22,16 +22,11 @@ pub(super) mod closing_driver;
 pub(super) mod driver;
 #[doc(hidden)]
 pub use driver::discard_initial_fields;
-mod early_driver;
+pub(in crate::v1) mod early_driver;
 pub(super) use early_driver::begin_key_retirement;
 
 #[doc(hidden)]
 pub use early_driver::RetireEarlyKeys;
-#[doc(hidden)]
-pub use early_driver::{
-    __nitori_Build_ZeroRttReceiving, __nitori_Build_ZeroRttSending, __nitori_Component_ReceiveKeys,
-    __nitori_Component_ZeroRttSending,
-};
 pub(super) mod timer;
 #[doc(hidden)]
 pub use timer::{DiscardedPreviousKey, PreviousKeyDiscarded};

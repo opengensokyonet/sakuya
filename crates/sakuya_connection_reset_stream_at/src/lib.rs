@@ -53,11 +53,10 @@ mod driver_part;
 /// Declarations used by formal compositions that include reliable stream reset.
 #[doc(hidden)]
 pub mod driver_declarations {
-    pub use super::driver_part::{
-        __nitori_Contribute_ReadPeerResetStreamAt, __nitori_Contribute_ReceiveResetStreamAt,
-        __nitori_part_ResetStreamAtDriverPart, ReadPeerResetStreamAt, ReceiveResetStreamAt,
-        ResetStreamAtDriverPart,
-    };
+    #[nitori_driver::reexport_declarations(part)]
+    pub use super::driver_part::ResetStreamAtDriverPart;
+    #[nitori_driver::reexport_declarations(Contribute)]
+    pub use super::driver_part::{ReadPeerResetStreamAt, ReceiveResetStreamAt};
 }
 
 use bytes::{Buf, Bytes};

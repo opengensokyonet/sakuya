@@ -74,11 +74,9 @@ impl<I: Copy + 'static> ReactionPoint for PreviousKeyDiscarded<I> {
     type Payload<'a> = DiscardedPreviousKey<I>;
 }
 
-type Keys<T> = OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>;
-
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::Connection<T, P>>
-    for Keys<T>
+    for OneRttKeys<<T as StateMakerChoices>::Crypto, InstantOf<T>>
 where
     T: Choices<Clock: 'static>,
     P: LogicalPathKeys + PartStarts<T, P> + 'static,

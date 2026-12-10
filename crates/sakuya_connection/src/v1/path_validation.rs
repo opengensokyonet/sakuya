@@ -42,9 +42,10 @@
 pub(super) mod driver;
 
 #[doc(hidden)]
-pub use driver::{
-    __nitori_Reaction_UpdateValidationTiming, UpdateValidationTiming, ValidationTimingChanged,
-};
+#[nitori_driver::reexport_declarations(Reaction)]
+pub use driver::UpdateValidationTiming;
+#[doc(hidden)]
+pub use driver::ValidationTimingChanged;
 
 use alloc::collections::VecDeque;
 use core::time::Duration;

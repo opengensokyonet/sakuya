@@ -46,11 +46,12 @@ use sakuya_wire_v1::packet_number::PacketNumber;
 pub(super) mod driver;
 #[doc(hidden)]
 pub use driver::{
-    __nitori_Reaction_RejectEarlyDataOnPaths, __nitori_Reaction_RejectEarlyPacketRecords,
-    __nitori_Reaction_ReturnEarlyPacketFrames, EarlyPacketContentsLost, EarlyPacketFeedback,
-    RejectEarlyDataOnPaths, RejectEarlyPacketRecords, RejectPathEarlyData, RejectedEarlyPackets,
-    ReturnEarlyPacketFrames, take_rejected_early_packets,
+    EarlyPacketContentsLost, EarlyPacketFeedback, RejectPathEarlyData, RejectedEarlyPackets,
+    take_rejected_early_packets,
 };
+#[doc(hidden)]
+#[nitori_driver::reexport_declarations(Reaction)]
+pub use driver::{RejectEarlyDataOnPaths, RejectEarlyPacketRecords, ReturnEarlyPacketFrames};
 
 /// Whether the server rejected this client's 0-RTT, as a logical path
 /// keeps it (`ZeroRttRejection`); see the [module documentation](self).

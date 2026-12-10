@@ -2,10 +2,7 @@
 //! and the shared events of that part are written ([`QlogPart`]), and of
 //! a list of parts ([`QlogParts`]).
 
-use nitori_hetero::{
-    list::{FullList, List0, List1, List2, List3, List4, List5, List6, List7},
-    sum::{FullSum, Sum0, Sum1, Sum2, Sum3, Sum4, Sum5, Sum6, Sum7},
-};
+use nitori_hetero::{for_list_sum_shapes, list::FullList, sum::FullSum};
 use sakuya_connection::v1::events::{PartEventsOf, SharedEventsOfParts, SharedEventsPart};
 use sakuya_wire_v1::{
     frame::set::{FrameSet, FrameSetPart},
@@ -93,85 +90,83 @@ pub trait QlogParts {
     fn write_shared_event(event: &PartEventsOf<Self::Connection>, data: &mut ObjectWriter<'_>);
 }
 
-impl QlogParts for List0 {
-    type Connection = List0;
-
-    fn write_run(run: &Sum0, _: &mut ArrayWriter<'_>) {
-        match *run {}
-    }
-
-    fn carried_data(run: &Sum0) -> Option<CarriedData> {
-        match *run {}
-    }
-
-    fn shared_event_name(event: &Sum0) -> &'static str {
-        match *event {}
-    }
-
-    fn write_shared_event(event: &Sum0, _: &mut ObjectWriter<'_>) {
-        match *event {}
-    }
-}
-
 macro_rules! qlog_parts {
-    ($list:ident, $sum:ident; $(($part:ident, $variant:ident))+) => {
-        impl<$($part: QlogPart,)+ R> QlogParts for $list<$($part,)+ R>
+    (empty $empty_list:path, $empty_sum:path) => {
+        impl QlogParts for $empty_list {
+            type Connection = $empty_list;
+
+            fn write_run(run: &$empty_sum, _: &mut ArrayWriter<'_>) {
+                match *run {}
+            }
+
+            fn carried_data(run: &$empty_sum) -> Option<CarriedData> {
+                match *run {}
+            }
+
+            fn shared_event_name(event: &$empty_sum) -> &'static str {
+                match *event {}
+            }
+
+            fn write_shared_event(event: &$empty_sum, _: &mut ObjectWriter<'_>) {
+                match *event {}
+            }
+        }
+    };
+    (segment $klist:ident::list::$list:ident, $ksum:ident::sum::$sum:ident;
+        $r:ident $tail:ident, $s:ident $next:ident;
+        $(($part:ident $st:ident $val:ident $variant:ident $idx:literal))+
+    ) => {
+        impl<$($part: QlogPart,)+ $r> QlogParts for $klist::list::$list<$($part,)+ $r>
         where
-            R: FullList + QlogParts<Connection: FullList>,
-            for<'a> <R::Connection as FrameSet>::Run<&'a [u8]>: FullSum,
-            PartEventsOf<R::Connection>: FullSum,
-            $list<$($part::Connection,)+ R::Connection>: for<'a> FrameSet<
-                Run<&'a [u8]> = $sum<
+            $r: FullList + QlogParts<Connection: FullList>,
+            for<'a> <$r::Connection as FrameSet>::Run<&'a [u8]>: FullSum,
+            PartEventsOf<$r::Connection>: FullSum,
+            $klist::list::$list<$($part::Connection,)+ $r::Connection>: for<'a> FrameSet<
+                Run<&'a [u8]> = $ksum::sum::$sum<
                     $(<$part::Connection as FrameSetPart>::Run<&'a [u8]>,)+
-                    <R::Connection as FrameSet>::Run<&'a [u8]>,
+                    <$r::Connection as FrameSet>::Run<&'a [u8]>,
                 >,
             > + SharedEventsOfParts<
-                PartEvents = $sum<
+                PartEvents = $ksum::sum::$sum<
                     $(<$part::Connection as SharedEventsPart>::SharedEvent,)+
-                    PartEventsOf<R::Connection>,
+                    PartEventsOf<$r::Connection>,
                 >,
             >,
         {
-            type Connection = $list<$($part::Connection,)+ R::Connection>;
+            type Connection = $klist::list::$list<$($part::Connection,)+ $r::Connection>;
 
             fn write_run(
                 run: &<Self::Connection as FrameSet>::Run<&[u8]>,
                 frames: &mut ArrayWriter<'_>,
             ) {
                 match run {
-                    $($sum::$variant(run) => $part::write_run(run, frames),)+
-                    $sum::Next(run) => R::write_run(run, frames),
+                    $($ksum::sum::$sum::$variant(run) => $part::write_run(run, frames),)+
+                    $ksum::sum::$sum::$next(run) => $r::write_run(run, frames),
                 }
             }
 
             fn carried_data(run: &<Self::Connection as FrameSet>::Run<&[u8]>) -> Option<CarriedData> {
                 match run {
-                    $($sum::$variant(run) => $part::carried_data(run),)+
-                    $sum::Next(run) => R::carried_data(run),
+                    $($ksum::sum::$sum::$variant(run) => $part::carried_data(run),)+
+                    $ksum::sum::$sum::$next(run) => $r::carried_data(run),
                 }
             }
 
             fn shared_event_name(event: &PartEventsOf<Self::Connection>) -> &'static str {
                 match event {
-                    $($sum::$variant(event) => $part::shared_event_name(event),)+
-                    $sum::Next(event) => R::shared_event_name(event),
+                    $($ksum::sum::$sum::$variant(event) => $part::shared_event_name(event),)+
+                    $ksum::sum::$sum::$next(event) => $r::shared_event_name(event),
                 }
             }
 
             fn write_shared_event(event: &PartEventsOf<Self::Connection>, data: &mut ObjectWriter<'_>) {
                 match event {
-                    $($sum::$variant(event) => $part::write_shared_event(event, data),)+
-                    $sum::Next(event) => R::write_shared_event(event, data),
+                    $($ksum::sum::$sum::$variant(event) => $part::write_shared_event(event, data),)+
+                    $ksum::sum::$sum::$next(event) => $r::write_shared_event(event, data),
                 }
             }
         }
     };
 }
 
-qlog_parts!(List1, Sum1; (A, V0));
-qlog_parts!(List2, Sum2; (A, V0) (B, V1));
-qlog_parts!(List3, Sum3; (A, V0) (B, V1) (C, V2));
-qlog_parts!(List4, Sum4; (A, V0) (B, V1) (C, V2) (D, V3));
-qlog_parts!(List5, Sum5; (A, V0) (B, V1) (C, V2) (D, V3) (E, V4));
-qlog_parts!(List6, Sum6; (A, V0) (B, V1) (C, V2) (D, V3) (E, V4) (F, V5));
-qlog_parts!(List7, Sum7; (A, V0) (B, V1) (C, V2) (D, V3) (E, V4) (F, V5) (G, V6));
+for_list_sum_shapes!(qlog_parts);

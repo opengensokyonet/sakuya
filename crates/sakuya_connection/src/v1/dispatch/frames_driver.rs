@@ -40,11 +40,13 @@ use super::frame_type_value;
 
 mod declared;
 #[doc(hidden)]
-pub use declared::{
-    __nitori_Capability_ReceiveCryptoFrame, __nitori_Capability_ReceiveValidationFrame,
-    __nitori_Contribute_ReceiveFrames, ReceiveAck, ReceiveCryptoFrame, ReceiveFrames,
-    ReceiveValidationFrame,
-};
+pub use declared::ReceiveAck;
+#[doc(hidden)]
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use declared::ReceiveFrames;
+#[doc(hidden)]
+#[nitori_driver::reexport_declarations(Capability)]
+pub use declared::{ReceiveCryptoFrame, ReceiveValidationFrame};
 
 type Facts<T, P> = DispatchFacts<InstantOf<T>, LinkPathIdentifierOf<T, P>>;
 

@@ -38,7 +38,8 @@ use sakuya_wire_v1::{
 
 mod receiving;
 
-pub use receiving::{__nitori_Contribute_ReceiveResetStreamAt, ReceiveResetStreamAt};
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use receiving::ReceiveResetStreamAt;
 
 impl<T, P> PartStart<T, P> for Part {}
 

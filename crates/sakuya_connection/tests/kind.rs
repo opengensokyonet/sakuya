@@ -31,29 +31,25 @@ use nitori_driver::{
     structure::{KeyAddress, NodeKind},
 };
 use nitori_hetero::{List, list, list_pat};
+#[nitori_driver::reexport_declarations(HandleRequest)]
+use sakuya_connection::kind::LogicalPath;
+#[nitori_driver::reexport_declarations(Reaction)]
+use sakuya_connection::kind::ReleaseLinkEntry;
 use sakuya_connection::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     kind::{
-        self, __nitori_HandleRequest_LogicalPath, __nitori_Reaction_ReleaseLinkEntry,
-        ConnectionPriority, ConnectionRequest, LinkEntry, LinkPathRequest, LinkPathStart,
-        LogicalPath, LogicalPathRequest, RecoveryBuildStart, RecoveryStart, ReleaseLinkEntry,
+        self, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPathRequest, LinkPathStart,
+        LogicalPathRequest, RecoveryBuildStart, RecoveryStart,
     },
-    role::{__nitori_Build_LinkPathRole, __nitori_Component_LinkPathRole, LinkPathRole},
     share::{LogicalPathKeyShare, PathKey},
     start::PartStart,
+};
+#[nitori_driver::reexport_declarations(Build, Component)]
+use sakuya_connection::{
+    role::LinkPathRole,
     v1::{
-        confirmation::{
-            __nitori_Build_HandshakeConfirmation, __nitori_Component_HandshakeConfirmation,
-            HandshakeConfirmation,
-        },
-        ecn::{
-            __nitori_Build_LinkPathEcnState, __nitori_Component_LinkPathEcnState, LinkPathEcnState,
-        },
-        link::{__nitori_Build_LinkClone, __nitori_Component_LinkClone, LinkClone},
-        recovery::{
-            __nitori_Build_LinkPathCongestionState, __nitori_Component_LinkPathCongestionState,
-            LinkPathCongestionState,
-        },
+        confirmation::HandshakeConfirmation, ecn::LinkPathEcnState, link::LinkClone,
+        recovery::LinkPathCongestionState,
     },
 };
 use sakuya_link::{BindingId, Link, LinkId, OutgoingDatagram, ReceivedDatagram, SendAcceptance};

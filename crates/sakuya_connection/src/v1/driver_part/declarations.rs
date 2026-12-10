@@ -7,15 +7,12 @@ mod contribution;
 mod dispatch;
 mod native_calls;
 mod native_layout;
-pub use contribution::{__nitori_Capability_Contributed, Contributed};
+#[nitori_driver::reexport_declarations(Capability)]
+pub use contribution::Contributed;
 pub use dispatch::{DispatchFeedbackCapability, DispatchFrameCapability};
 
 use crate::v1::SendTypes;
-pub use crate::v1::{
-    keys::timer::PreviousKeyDiscarded,
-    operations::SendIntentsUnfulfilled,
-    spaces::{ack_driver::PathAckObligationsOf, send_journals_driver::PathSendJournalsOf},
-};
+pub use crate::v1::{keys::timer::PreviousKeyDiscarded, operations::SendIntentsUnfulfilled};
 pub use nitori_driver::{
     capability::Contribution,
     component::{ArgsOf, Component, Group, One, PartList},
@@ -38,10 +35,7 @@ pub use crate::{
     feedback::{FeedbackSummariesOf, FeedbackSummaryOf, FrameFeedback},
     frame_source::driver::FrameWriters,
     part::{DriverComposition, DriverPart, position::PartPosition},
-    role::{
-        LinkPathRole, LinkPathRoleChanged,
-        driver::{LinkPathExpiry, UpdateLinkPathExpiry},
-    },
+    role::LinkPathRoleChanged,
     send_strategy::{SendIntentsOf, SendStrategyTypes},
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     start::{ConnectionStartOf, PartStarts},
@@ -50,20 +44,8 @@ pub use crate::{
 pub use crate::v1::{
     Choices, CloseCauseOf, DriverConnectionArgs, EventsOf, ImmediateClosePolicyOf, Part,
     SendParametersOf, Side, StreamSetConfigOf, StreamSetFamilyOf,
-    advancing::{
-        ConnectionExporter,
-        cancel_driver::{CancelHandshake, HandshakeCancellation},
-        exporter_driver::ReleaseExporter,
-    },
-    aead_usage::AeadUsage,
-    amplification::{AntiAmplification, AntiAmplificationFactor},
-    application_handles::connection::{
-        ConnectionHandleStateOf, ExporterOf, driver::UpdateHandleCloseReason,
-        established_driver::EstablishedLifecycle,
-    },
-    close::{CloseReasonRecord, EndWithLastLinkPath, TransportClose},
-    close_packet::{ClosePacket, ConnectionImmediateClosePolicy},
-    close_request::{CloseRequestCell, DatagramAcceptance},
+    application_handles::connection::ExporterOf,
+    close::TransportClose,
     common_choices::{ApplicationErrorOf, ResumedParametersPolicyOf},
     component_events::{
         AckPendingChanged, AmplificationCreditChanged, ClosePacketChanged, CloseReasonWritten,
@@ -75,154 +57,56 @@ pub use crate::v1::{
         SharedSendInputsChanged, ZeroRttRejected,
         level::{Handshake, Initial, OneRtt, ZeroRtt},
     },
-    confirmation::HandshakeConfirmation,
     connection_ids::{
-        ConnectionIdsOf, ConnectionResetTokenRegistry, DestinationConnectionIdConfig,
-        DestinationConnectionIdConfigOf, FirstLocalConnectionId, InitialDestinationConnectionIds,
-        LinkPathResetTokenRegistrar, LocalConnectionIdIssuer, LocalConnectionIdUsedByPeer,
-        PeerHandshakeConnectionId, ResetTokenRegistrarOf,
-        driver::ConfigurePreferredAddress,
-        local_driver::{RefreshLocalConnectionIds, StartLocalConnectionIds},
-        reset_token_driver::{AddLinkPathToConnectionIds, PathResetSignal},
-        timer::{ConnectionIdDeadlinesChanged, ConnectionIdTimer, RefreshConnectionIdTimer},
-    },
-    crypto::{CryptoReceiver, send::CryptoSender},
-    ecn::LinkPathEcnState,
-    events::{
-        ConnectionEventSink,
-        driver::{ReportCloseReason, ReportPreviousKeyDiscarded, ScheduleConnectionStart},
+        DestinationConnectionIdConfigOf, ResetTokenRegistrarOf, timer::ConnectionIdDeadlinesChanged,
     },
     feedback::driver::EarlyFrameFeedback,
-    first_flight::FirstFlightStart,
-    idle::{
-        IdleTimeout,
-        driver::{IdleDeadlineChanged, RefreshIdleTimeout},
-    },
-    input::{
-        InitialPathReceiver, LogicalPathInput, LogicalPathReceivingLimits,
-        driver::{WakeHeldInputs, WakeValidation},
-    },
-    key_phase::KeyPhaseNumbers,
-    keys::{
-        HandshakeKeys, InitialKeys, OneRttKeys, PacketProtectionBackend,
-        timer::{OneRttGenerationChanged, UpdateKeyRetirement},
-    },
-    link::{FirstLinkStart, LinkClone, LinkFacts},
-    loss_detection::{
-        driver::RecoveryLossDetection,
-        timer::{LossTimeChanged, LossTimer, RefreshLossTimer},
-    },
-    migration::{
-        driver::NoteLinkPathStarted,
-        rules::{ConnectionMigrationOf, LinkPathMigrationOf},
-    },
-    parameters::{
-        LocalParameterResumers, LocalParameterWriters, LocalTransportParameters,
-        LocalTransportParametersArgs, PartResumedParametersPolicy, PartSlots,
-        PeerTransportParameters, ResumePartParameters, WritePartParameters,
-    },
-    path_response::PendingPathResponse,
-    path_validation::{
-        PathValidationOf,
-        driver::{UpdateValidationTiming, ValidationTimingChanged},
-    },
-    pmtu_probe::PendingPmtuProbe,
-    preferred_address::driver::{
-        AwaitPreferredAddressValidation, PreferredAddressMigration, WakePreferredAddressMigration,
-    },
-    pto::{
-        ProbeTimeout,
-        driver::{
-            ProbeTimeoutExpired, ProbeTimeoutInputsChanged, RecoveryThresholds, RefreshProbeTimeout,
-        },
-    },
+    idle::driver::IdleDeadlineChanged,
+    keys::timer::OneRttGenerationChanged,
+    loss_detection::timer::LossTimeChanged,
+    parameters::{LocalParameterResumers, LocalParameterWriters, PartSlots},
+    path_validation::driver::ValidationTimingChanged,
+    pto::driver::{ProbeTimeoutExpired, ProbeTimeoutInputsChanged},
     recovery::{
-        BuildRecovery, CongestionPartOf, LinkPathCongestionState, LossStateOf, OthersOf,
-        RecoveryFactoryOf, SentStateOf,
-        driver::ConnectionRecoveryFactory,
-        pacing_driver::{CongestionDeadlineChanged, CongestionTimer, RefreshCongestionTimer},
-        pmtu_driver::{PmtuDeadlineChanged, StartPmtuTimer},
-        retirement_driver::{
-            RemoveRejectedEarlyData, RemoveRejectedRecoveryPackets, RemoveRetiredRecoverySpace,
-            RetireRecoverySpace,
-        },
-        timeout_driver::{
-            LossTimeExpired, ProbeRequested, RecoveryPeerLimits, RefreshTimersFromPeer,
-            TimedPacketsLost,
-        },
+        CongestionPartOf, LossStateOf, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf, SentStateOf,
+        pacing_driver::CongestionDeadlineChanged,
+        pmtu_driver::PmtuDeadlineChanged,
+        retirement_driver::{RemoveRejectedEarlyData, RetireRecoverySpace},
+        timeout_driver::{LossTimeExpired, ProbeRequested, TimedPacketsLost},
     },
-    send::{
-        PendingProbePings, SendIntents,
-        pending_driver::{DriverContents, GatherDriverContent},
-        writer_driver::{__nitori_Contribute_FormalWriteV1Frames, FormalWriteV1Frames},
-    },
+    send::{SendIntents, pending_driver::DriverContents},
     send_planning::{
-        BuildSendStrategy, ComponentPublishing, HostSendStrategyTypes, LinkPathSendPlannerOf,
-        PublisherOf, SendStrategyOf,
-        core_driver::{
-            RefreshSendStrategy, SendKeysChanged, StartSendStrategy, WakeLinkEntryPlanners,
-            WakeLinkPlanner, WakeLinkPlanners, WakeOtherLinkPlanners,
-        },
-        link_path_driver::{DriverLinkPathPlannerOf, UpdatePlannerRole},
+        ComponentPublishing, HostSendStrategyTypes, LinkPathSendPlannerOf, PublisherOf,
+        SendStrategyOf,
+        core_driver::{RefreshSendStrategy, SendKeysChanged, StartSendStrategy},
     },
-    sending::LinkPathSendingLimits,
-    space_retirement::PacketNumberSpaceRetirement,
-    spaces::{
-        ack_driver::StartAckTimer,
-        driver::PacketNumbers,
-        receive_journals_driver::{AckRangeLimit, PathReceiveJournals},
-        retirement_driver::{
-            RemovePathSpace, RetireDiscardedHandshakeSpace, RetireDiscardedInitialSpace,
-            RetirePathSpace,
-        },
-    },
+    spaces::retirement_driver::RetirePathSpace,
     state_choices::{CryptoReceiveBufferOf, CryptoSendBufferOf, StateSide},
-    streams::{
-        StreamSetConfig,
-        native_set::{DriverStreamSetOf, RefreshStreamSetFromPeer, StreamSetPositions},
-        send::StreamIntent,
-    },
-    zero_rtt_rejection::{
-        ZeroRttRejection,
-        driver::{EarlyPacketContentsLost, RejectPathEarlyData},
-    },
+    streams::{native_set::StreamSetPositions, send::StreamIntent},
+    zero_rtt_rejection::driver::{EarlyPacketContentsLost, RejectPathEarlyData},
 };
 
 pub use super::calls::{DisableActiveMigrationIndex, HandshakeCall};
 pub use super::component_declarations::*;
+pub use crate::kind::{self, ConnectionPriority};
+#[nitori_driver::reexport_declarations(HandleRequest)]
+pub use crate::kind::{Connection, LinkPath, LogicalPath};
+#[nitori_driver::reexport_declarations(Reaction)]
+pub use crate::v1::connection_ids::driver::ConfigurePreferredAddress;
+#[nitori_driver::reexport_declarations(Reaction)]
+pub use crate::v1::operations::WakeLinkEntryPlanners;
+#[nitori_driver::reexport_declarations(CallKind)]
 pub use crate::v1::operations::{
-    __nitori_Reaction_RefreshConnectionIdTimer, __nitori_Reaction_UpdateLinkPathExpiry,
-    __nitori_Reaction_WakeHeldInputs, __nitori_Reaction_WakePreferredAddressMigration,
-    __nitori_Reaction_WakeValidation,
+    PreferredAddressMigrationWithNeeds, WatchLinkCeilingWithNeeds, WatchLinkEndWithNeeds,
 };
-pub use crate::v1::parameters::__nitori_Contribute_ResumePartParameters;
-pub use crate::v1::parameters::__nitori_Contribute_WritePartParameters;
-pub use crate::{
-    kind::{
-        self, __nitori_HandleRequest_Connection, __nitori_HandleRequest_LinkPath,
-        __nitori_HandleRequest_LogicalPath, ConnectionPriority,
-    },
-    v1::{
-        MakerChoices,
-        connection_ids::driver::__nitori_Reaction_ConfigurePreferredAddress,
-        handshake_done::{ClientOnlyState, HandshakeDoneSource},
-        keys::{ZeroRttReceiving, ZeroRttSending},
-        new_token::{NewTokenSource, NoNewTokens},
-        operations::{
-            __nitori_CallKind_PreferredAddressMigrationWithNeeds,
-            __nitori_CallKind_WatchLinkCeilingWithNeeds, __nitori_CallKind_WatchLinkEndWithNeeds,
-            __nitori_Reaction_WakeLinkEntryPlanners, PreferredAddressMigrationWithNeeds,
-            WatchLinkCeilingWithNeeds, WatchLinkEndWithNeeds,
-        },
-        recovery::{
-            PmtuOf, RttOf,
-            driver::{RecoveryCongestion, RecoveryRtt},
-            pmtu_driver::RecoveryPmtu,
-        },
-        send_planning::{SendStrategyCore, SendStrategyPublisher},
-        state_choices::StateMakerChoices,
-    },
+#[nitori_driver::reexport_declarations(Reaction)]
+pub use crate::v1::operations::{
+    RefreshConnectionIdTimer, UpdateLinkPathExpiry, WakeHeldInputs, WakePreferredAddressMigration,
+    WakeValidation,
 };
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use crate::v1::parameters::{ResumePartParameters, WritePartParameters};
+pub use crate::v1::{MakerChoices, state_choices::StateMakerChoices};
 pub use nitori_driver::{
     call::{CallKind, ClockOf, RootOf},
     need::{Clock, OwnAddress, OwnKey, Under, WakerOf},
@@ -236,113 +120,87 @@ pub use nitori_driver::{
 };
 pub use nitori_hetero::list::List0;
 
+pub use crate::v1::send::pending_driver::GatherDriverContent;
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use crate::v1::send::writer_driver::FormalWriteV1Frames;
+
+#[nitori_driver::reexport_declarations(Capability)]
+pub use crate::v1::advancing::HandshakeBatch;
+
+#[nitori_driver::reexport_declarations(Capability)]
+pub use crate::v1::feedback::driver::ReturnSurvivingFeedback;
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use crate::v1::feedback::driver::{ReturnEarlyFrameFeedback, ReturnFrameFeedback};
+
+#[nitori_driver::reexport_declarations(Capability)]
+pub use crate::v1::recovery::feedback_driver::{NoAdditionalFeedback, ReturnLostFramesInPlace};
+
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use crate::v1::send::pending_driver::GatherDriverContentWithNeeds;
+
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use crate::v1::send_planning::unfulfilled_driver::ReturnV1EndedIntent;
+
+#[nitori_driver::reexport_declarations(Reaction)]
 pub use crate::v1::{
-    advancing::{
-        __nitori_Capability_HandshakeBatch, HandshakeBatch,
-        cancel_driver::__nitori_Reaction_CancelHandshake,
-        exporter_driver::__nitori_Reaction_ReleaseExporter,
-    },
-    amplification::driver::{
-        __nitori_Reaction_RefreshCreditPtoWithNeeds, RefreshCreditPtoWithNeeds,
-    },
-    application_handles::connection::driver::__nitori_Reaction_UpdateHandleCloseReason,
-    close::__nitori_Reaction_EndWithLastLinkPath,
-    component_events::LocalTransportParametersSent,
+    advancing::{cancel_driver::CancelHandshake, exporter_driver::ReleaseExporter},
+    amplification::driver::RefreshCreditPtoWithNeeds,
+    application_handles::connection::driver::UpdateHandleCloseReason,
+    close::EndWithLastLinkPath,
     connection_ids::{
-        local_driver::{
-            __nitori_Reaction_RefreshLocalConnectionIds, __nitori_Reaction_StartLocalConnectionIds,
-        },
-        reset_token_driver::__nitori_Reaction_AddLinkPathToConnectionIds,
+        local_driver::{RefreshLocalConnectionIds, StartLocalConnectionIds},
+        reset_token_driver::AddLinkPathToConnectionIds,
     },
-    events::driver::{
-        __nitori_Reaction_ReportCloseReason, __nitori_Reaction_ReportPreviousKeyDiscarded,
-        __nitori_Reaction_ScheduleConnectionStart,
-    },
-    feedback::driver::{
-        __nitori_Capability_ReturnSurvivingFeedback, __nitori_Contribute_ReturnEarlyFrameFeedback,
-        __nitori_Contribute_ReturnFrameFeedback, ReturnEarlyFrameFeedback, ReturnFrameFeedback,
-        ReturnSurvivingFeedback,
-    },
-    idle::driver::{
-        __nitori_Reaction_RefreshIdleInputs, __nitori_Reaction_RefreshIdleInputsOnRecoveryEnd,
-        __nitori_Reaction_RefreshIdleTimeout, RefreshIdleInputs, RefreshIdleInputsOnRecoveryEnd,
-    },
-    keys::timer::__nitori_Reaction_UpdateKeyRetirement,
+    events::driver::{ReportCloseReason, ReportPreviousKeyDiscarded, ScheduleConnectionStart},
+    idle::driver::{RefreshIdleInputs, RefreshIdleInputsOnRecoveryEnd, RefreshIdleTimeout},
     keys::{
-        closing_driver::{
-            __nitori_Reaction_ReconcileClosingKeys, __nitori_Reaction_ReconcileKeysOnLinkEnd,
-            ReconcileClosingKeys, ReconcileKeysOnLinkEnd,
-        },
-        driver::{__nitori_Reaction_DiscardHandshakeWithNeeds, DiscardHandshakeWithNeeds},
+        closing_driver::{ReconcileClosingKeys, ReconcileKeysOnLinkEnd},
+        driver::DiscardHandshakeWithNeeds,
+        timer::UpdateKeyRetirement,
     },
-    loss_detection::timer::__nitori_Reaction_RefreshLossTimer,
-    migration::driver::__nitori_Reaction_NoteLinkPathStarted,
-    path_validation::driver::__nitori_Reaction_UpdateValidationTiming,
+    loss_detection::timer::RefreshLossTimer,
+    migration::driver::NoteLinkPathStarted,
+    path_validation::driver::UpdateValidationTiming,
     preferred_address::driver::{
-        __nitori_Reaction_AwaitPreferredAddressValidation,
-        __nitori_Reaction_LearnPeerIdsOnPathStart,
-        __nitori_Reaction_LearnPreferredAddressIdWithNeeds, LearnPeerIdsOnPathStart,
-        LearnPreferredAddressIdWithNeeds,
+        AwaitPreferredAddressValidation, LearnPeerIdsOnPathStart, LearnPreferredAddressIdWithNeeds,
     },
     pto::driver::{
-        __nitori_Reaction_RefreshProbeTimeout,
-        __nitori_Reaction_RefreshProbeTimeoutAfterRoleChange,
-        __nitori_Reaction_StartProbeTimeoutWithNeeds, RefreshProbeTimeoutAfterRoleChange,
-        StartProbeTimeoutWithNeeds,
+        RefreshProbeTimeout, RefreshProbeTimeoutAfterRoleChange, StartProbeTimeoutWithNeeds,
     },
     recovery::{
-        feedback_driver::{
-            __nitori_Capability_NoAdditionalFeedback, __nitori_Capability_ReturnLostFramesInPlace,
-            __nitori_Reaction_FillProbeDatagrams, __nitori_Reaction_ReturnEndingLinkPackets,
-            __nitori_Reaction_ReturnTimedPacketLosses, AdditionalRetainedFeedback,
-            FillProbeDatagrams, NoAdditionalFeedback, ReturnEndingLinkPackets,
-            ReturnLostFramesInPlace, ReturnTimedPacketLosses,
-        },
-        pacing_driver::__nitori_Reaction_RefreshCongestionTimer,
-        pmtu_driver::__nitori_Reaction_StartPmtuTimer,
-        retirement_driver::{
-            __nitori_Reaction_RemoveRejectedRecoveryPackets,
-            __nitori_Reaction_RemoveRetiredRecoverySpace,
-        },
-        timeout_driver::{
-            __nitori_Reaction_HandleLossExpiry, __nitori_Reaction_HandleProbeExpiry,
-            __nitori_Reaction_RefreshTimersFromPeer, HandleLossExpiry, HandleProbeExpiry,
-        },
-    },
-    send::pending_driver::{
-        __nitori_Contribute_GatherDriverContentWithNeeds, GatherDriverContentWithNeeds,
+        feedback_driver::{FillProbeDatagrams, ReturnEndingLinkPackets, ReturnTimedPacketLosses},
+        pacing_driver::RefreshCongestionTimer,
+        pmtu_driver::StartPmtuTimer,
+        retirement_driver::{RemoveRejectedRecoveryPackets, RemoveRetiredRecoverySpace},
+        timeout_driver::{HandleLossExpiry, HandleProbeExpiry, RefreshTimersFromPeer},
     },
     send_planning::{
         core_driver::{
-            __nitori_Reaction_RefreshSendStrategyWithNeeds,
-            __nitori_Reaction_StartSendStrategyWithNeeds, __nitori_Reaction_WakeLinkPlanner,
-            __nitori_Reaction_WakeLinkPlanners, __nitori_Reaction_WakeOtherLinkPlanners,
-            RefreshSendStrategyWithNeeds, StartSendStrategyWithNeeds,
+            RefreshSendStrategyWithNeeds, StartSendStrategyWithNeeds, WakeLinkPlanner,
+            WakeLinkPlanners, WakeOtherLinkPlanners,
         },
         link_path_driver::{
-            __nitori_Reaction_NotifySendIntents,
-            __nitori_Reaction_ObserveDescendantContentsWithNeeds,
-            __nitori_Reaction_UpdatePlannerRole, NotifySendIntents,
-            ObserveDescendantContentsWithNeeds,
+            NotifySendIntents, ObserveDescendantContentsWithNeeds, UpdatePlannerRole,
         },
-        unfulfilled_driver::{
-            __nitori_Contribute_ReturnV1EndedIntent, __nitori_Reaction_ReturnUnfulfilledIntents,
-            EndedIntentFeedback, ReturnEndedIntents, ReturnUnfulfilledIntents, ReturnV1EndedIntent,
-        },
+        unfulfilled_driver::ReturnUnfulfilledIntents,
     },
     spaces::{
-        ack_driver::__nitori_Reaction_StartAckTimer,
+        ack_driver::StartAckTimer,
         retirement_driver::{
-            __nitori_Reaction_RemovePathSpace, __nitori_Reaction_RetireDiscardedHandshakeSpace,
-            __nitori_Reaction_RetireDiscardedInitialSpace,
+            RemovePathSpace, RetireDiscardedHandshakeSpace, RetireDiscardedInitialSpace,
         },
     },
-    streams::native_set::__nitori_Reaction_RefreshStreamSetFromPeer,
+    streams::native_set::RefreshStreamSetFromPeer,
     zero_rtt_rejection::driver::{
-        __nitori_Reaction_RejectEarlyDataOnPaths, __nitori_Reaction_RejectEarlyPacketRecords,
-        __nitori_Reaction_ReturnEarlyPacketFrames, EarlyPacketFeedback, RejectEarlyDataOnPaths,
-        RejectEarlyPacketRecords, ReturnEarlyPacketFrames,
+        RejectEarlyDataOnPaths, RejectEarlyPacketRecords, ReturnEarlyPacketFrames,
     },
+};
+
+pub use crate::v1::{
+    component_events::LocalTransportParametersSent,
+    recovery::feedback_driver::AdditionalRetainedFeedback,
+    send_planning::unfulfilled_driver::{EndedIntentFeedback, ReturnEndedIntents},
+    zero_rtt_rejection::driver::EarlyPacketFeedback,
 };
 
 #[doc(hidden)]
@@ -689,32 +547,31 @@ pub mod manual_calls {
 pub use nitori_driver_timer::TimerTable;
 
 pub use crate::v1::component_events::{PacketsLost, RetryReceived};
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use crate::v1::dispatch::frames_driver::ReceiveFrames;
 pub use crate::v1::{
-    close::roles_driver::{__nitori_Capability_CloseConnection, CloseConnection},
-    dispatch::frames_driver::{
-        __nitori_Capability_ReceiveCryptoFrame, __nitori_Capability_ReceiveValidationFrame,
-        __nitori_Contribute_ReceiveFrames, ReceiveCryptoFrame, ReceiveFrames,
-        ReceiveValidationFrame,
-    },
-    input::driver::{
-        __nitori_CallKind_ReceiveLogicalPathWithNeeds, __nitori_Capability_ReceiveEarlyRetirement,
-        __nitori_Capability_ReceiveRetryRecovery, __nitori_Capability_V1ReceiveCapability,
-        __nitori_Capability_V1ReceiveMigration, DeclaredMigration, DeclaredReceive,
-        ReceiveEarlyRetirement, ReceiveLogicalPathWithNeeds, ReceiveRetryRecovery,
-        V1ReceiveCapability, V1ReceiveMigration,
-    },
+    ack::driver::DeclaredAck,
+    dispatch::frames_driver::ReceiveAck,
+    input::driver::{DeclaredMigration, DeclaredReceive},
     sending::send_path::{
-        __nitori_CallKind_SendLinkPathWithNeeds, __nitori_Capability_V1SendPathCapability,
-        DeclaredSendPathLoan, SendExtraWriter, SendLinkPathWithNeeds, V1DriverContentLoan,
-        V1FrameWriteLoan, V1SendPathCapability,
+        DeclaredSendPathLoan, SendExtraWriter, V1DriverContentLoan, V1FrameWriteLoan,
     },
+};
+#[nitori_driver::reexport_declarations(Capability)]
+pub use crate::v1::{
+    ack::{
+        driver::V1AckCapability,
+        recovery_driver::{SettleAckRecovery, SettleAckSizes},
+    },
+    close::roles_driver::CloseConnection,
+    dispatch::frames_driver::{ReceiveCryptoFrame, ReceiveValidationFrame},
+    input::driver::{
+        ReceiveEarlyRetirement, ReceiveRetryRecovery, V1ReceiveCapability, V1ReceiveMigration,
+    },
+    sending::send_path::V1SendPathCapability,
+};
+#[nitori_driver::reexport_declarations(CallKind)]
+pub use crate::v1::{
+    input::driver::ReceiveLogicalPathWithNeeds, sending::send_path::SendLinkPathWithNeeds,
 };
 pub use nitori_hetero::position::In;
-
-pub use crate::v1::ack::driver::{
-    __nitori_Capability_V1AckCapability, DeclaredAck, V1AckCapability,
-};
-pub use crate::v1::ack::recovery_driver::{
-    __nitori_Capability_SettleAckRecovery, __nitori_Capability_SettleAckSizes, SettleAckRecovery,
-    SettleAckSizes,
-};

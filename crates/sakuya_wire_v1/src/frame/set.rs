@@ -106,8 +106,7 @@ use core::{iter::FusedIterator, marker::PhantomData, ops::RangeInclusive};
 use nitori_io::SplitTo;
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{
-    FullList, FullSum, List0, List1, List2, List3, List4, List5, List6, List7, PartsError, Sum0,
-    Sum1, Sum2, Sum3, Sum4, Sum5, Sum6, Sum7, for_sum_shapes,
+    FullList, FullSum, List0, List7, PartsError, Sum0, for_list_sum_shapes, for_sum_shapes,
 };
 
 pub mod codec;
@@ -325,17 +324,21 @@ mod frame_sets {
             && frame_sets!(@disjoint $rest; $($part),*)
     };
 
-    ($list:ident $sum:ident; $(($part:ident $variant:ident))+) => {
-        impl<$($part: FrameSetPart,)+ R: FrameSetTail> FrameSet for $list<$($part,)+ R> {
-            type Run<P> = $sum<$($part::Run<P>,)+ R::TailRun<P>>;
-            type Kind = $sum<$($part::Kind,)+ R::Kind>;
-            type TypeValue = $sum<$($part::TypeValue,)+ R::TypeValue>;
-            type FieldsError = $sum<$($part::FieldsError,)+ R::FieldsError>;
+    (empty $empty_list:path, $empty_sum:path) => {};
+    (segment $klist:ident::list::$list:ident, $ksum:ident::sum::$sum:ident;
+        $r:ident $tail:ident, $s:ident $next:ident;
+        $(($part:ident $st:ident $val:ident $variant:ident $idx:literal))+
+    ) => {
+        impl<$($part: FrameSetPart,)+ $r: FrameSetTail> FrameSet for $klist::list::$list<$($part,)+ $r> {
+            type Run<P> = $ksum::sum::$sum<$($part::Run<P>,)+ $r::TailRun<P>>;
+            type Kind = $ksum::sum::$sum<$($part::Kind,)+ $r::Kind>;
+            type TypeValue = $ksum::sum::$sum<$($part::TypeValue,)+ $r::TypeValue>;
+            type FieldsError = $ksum::sum::$sum<$($part::FieldsError,)+ $r::FieldsError>;
 
             const FRAME_TYPE_VALUES: &'static FrameTypeValues =
-                frame_sets!(@values R; $($part),+);
+                frame_sets!(@values $r; $($part),+);
 
-            const PARTS_DISJOINT: bool = frame_sets!(@disjoint R; $($part),+);
+            const PARTS_DISJOINT: bool = frame_sets!(@disjoint $r; $($part),+);
 
             fn type_value_of(value: VarInt) -> Option<Self::TypeValue> {
                 const {
@@ -346,23 +349,23 @@ mod frame_sets {
                 }
                 $(
                     if let Some(kind) = $part::type_value_of(value) {
-                        return Some($sum::$variant(kind));
+                        return Some($ksum::sum::$sum::$variant(kind));
                     }
                 )+
-                R::type_value_of(value).map($sum::Next)
+                $r::type_value_of(value).map($ksum::sum::$sum::$next)
             }
 
             fn kind_of(type_value: Self::TypeValue) -> Self::Kind {
                 match type_value {
-                    $($sum::$variant(value) => $sum::$variant($part::kind_of(value)),)+
-                    $sum::Next(value) => $sum::Next(R::kind_of(value)),
+                    $($ksum::sum::$sum::$variant(value) => $ksum::sum::$sum::$variant($part::kind_of(value)),)+
+                    $ksum::sum::$sum::$next(value) => $ksum::sum::$sum::$next($r::kind_of(value)),
                 }
             }
 
             fn run_kind<P>(run: &Self::Run<P>) -> Self::Kind {
                 match run {
-                    $($sum::$variant(run) => $sum::$variant($part::run_kind(run)),)+
-                    $sum::Next(run) => $sum::Next(R::tail_run_kind::<P>(run)),
+                    $($ksum::sum::$sum::$variant(run) => $ksum::sum::$sum::$variant($part::run_kind(run)),)+
+                    $ksum::sum::$sum::$next(run) => $ksum::sum::$sum::$next($r::tail_run_kind::<P>(run)),
                 }
             }
 
@@ -372,26 +375,20 @@ mod frame_sets {
             ) -> Result<Self::Run<S>, Self::FieldsError> {
                 match type_value {
                     $(
-                        $sum::$variant(value) => $part::read_run(source, value)
-                            .map($sum::$variant)
-                            .map_err($sum::$variant),
+                        $ksum::sum::$sum::$variant(value) => $part::read_run(source, value)
+                            .map($ksum::sum::$sum::$variant)
+                            .map_err($ksum::sum::$sum::$variant),
                     )+
-                    $sum::Next(value) => R::read_tail_run(source, value)
-                        .map($sum::Next)
-                        .map_err($sum::Next),
+                    $ksum::sum::$sum::$next(value) => $r::read_tail_run(source, value)
+                        .map($ksum::sum::$sum::$next)
+                        .map_err($ksum::sum::$sum::$next),
                 }
             }
         }
     };
 }
 
-    frame_sets!(List1 Sum1; (A V0));
-    frame_sets!(List2 Sum2; (A V0) (B V1));
-    frame_sets!(List3 Sum3; (A V0) (B V1) (C V2));
-    frame_sets!(List4 Sum4; (A V0) (B V1) (C V2) (D V3));
-    frame_sets!(List5 Sum5; (A V0) (B V1) (C V2) (D V3) (E V4));
-    frame_sets!(List6 Sum6; (A V0) (B V1) (C V2) (D V3) (E V4) (F V5));
-    frame_sets!(List7 Sum7; (A V0) (B V1) (C V2) (D V3) (E V4) (F V5) (G V6));
+    for_list_sum_shapes!(frame_sets);
 
     impl<A, B, C, D, E, F, G, R> FrameSetTail for List7<A, B, C, D, E, F, G, R>
     where
@@ -580,17 +577,17 @@ pub trait OnlyPart {
 }
 
 #[cfg(any(test, feature = "test-util"))]
-impl<F, Er> OnlyPart for Result<Sum1<F>, Er> {
+impl<F, Er> OnlyPart for Result<sakuya_wire::parts::Sum1<F>, Er> {
     type Narrowed = Result<F, Er>;
 
     fn only_part(self) -> Result<F, Er> {
-        self.map(Sum1::extract)
+        self.map(sakuya_wire::parts::Sum1::extract)
     }
 }
 
 /// The item of [`Frames`].
 #[cfg(any(test, feature = "test-util"))]
-impl<F, Er> OnlyPart for Option<Result<Sum1<F>, Er>> {
+impl<F, Er> OnlyPart for Option<Result<sakuya_wire::parts::Sum1<F>, Er>> {
     type Narrowed = Option<Result<F, Er>>;
 
     fn only_part(self) -> Option<Result<F, Er>> {

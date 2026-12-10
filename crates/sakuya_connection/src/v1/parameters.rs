@@ -9,29 +9,20 @@
 //! §7.4.1 allows, and the part holds to the rules of its parameters that
 //! 0-RTT relies on.
 
-mod driver;
-
-#[doc(hidden)]
-pub use driver::{
-    __nitori_Build_LocalTransportParameters, __nitori_Build_PartResumedParametersPolicy,
-    __nitori_Build_PeerTransportParameters, __nitori_Component_LocalTransportParameters,
-    __nitori_Component_PartResumedParametersPolicy, __nitori_Component_PeerTransportParameters,
-};
+pub(in crate::v1) mod driver;
 mod local_driver;
 mod parts;
 
 mod resume_driver;
 pub use driver::LocalTransportParametersArgs;
-#[doc(hidden)]
-pub use local_driver::__nitori_Contribute_WritePartParameters;
-pub use local_driver::{LocalParameterWriters, WritePartParameters};
+pub use local_driver::LocalParameterWriters;
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use local_driver::WritePartParameters;
 #[doc(hidden)]
 pub use local_driver::{ParameterParts, ParameterWriterCoverage, WritingParameters};
-#[doc(hidden)]
-pub use resume_driver::__nitori_Contribute_ResumePartParameters;
-pub use resume_driver::{
-    LocalParameterResumers, RememberedParameterLimits, ResumePartParameters, ResumingParameters,
-};
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use resume_driver::ResumePartParameters;
+pub use resume_driver::{LocalParameterResumers, RememberedParameterLimits, ResumingParameters};
 
 use core::{fmt, marker::PhantomData};
 

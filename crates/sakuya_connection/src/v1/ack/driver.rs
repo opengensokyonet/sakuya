@@ -294,4 +294,6 @@ where
 }
 
 mod declared;
-pub use declared::{__nitori_Capability_V1AckCapability, DeclaredAck, V1AckCapability};
+pub use declared::DeclaredAck;
+#[nitori_driver::reexport_declarations(Capability)]
+pub use declared::V1AckCapability;

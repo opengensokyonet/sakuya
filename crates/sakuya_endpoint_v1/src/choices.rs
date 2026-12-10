@@ -5,9 +5,10 @@ use alloc::sync::Arc;
 use core::fmt;
 
 use nitori_hetero::{
-    list::{FullList, List0, List1, List2, List3, List4, List5, List6, List7},
+    for_list_sum_shapes,
+    list::{FullList, List0, List7},
     position::{In, Next},
-    sum::{FullSum, Sum0, Sum1, Sum2, Sum3, Sum4, Sum5, Sum6, Sum7},
+    sum::{FullSum, Sum0},
 };
 
 use nitori_clock::MonotonicClock;
@@ -152,11 +153,12 @@ where
 }
 
 macro_rules! listed_slots {
-    ($list:ident, $sum:ident; [$($before:ident),*];) => {};
-    ($list:ident, $sum:ident; [$($before:ident),*]; ($current:ident, $variant:ident, $index:literal)
+    ($klist:ident::list::$list:ident, $ksum:ident::sum::$sum:ident; [$($before:ident),*];) => {};
+    ($klist:ident::list::$list:ident, $ksum:ident::sum::$sum:ident; [$($before:ident),*];
+     ($current:ident, $variant:ident, $index:literal)
      $(($after:ident, $later_variant:ident, $later_index:literal))*) => {
         impl<$($before,)* $current, $($after,)* R>
-            ListedBinding<$list<$($before,)* $current, $($after,)* R>, In<$index>> for $current
+            ListedBinding<$klist::list::$list<$($before,)* $current, $($after,)* R>, In<$index>> for $current
         where
             $($before: LinkBinding + 'static,)*
             $current: LinkBinding + 'static,
@@ -165,50 +167,48 @@ macro_rules! listed_slots {
         {
             fn listed<M: LinkSum, Y: EndpointSynchronization>(
                 shared: Arc<BindingShared<Self, M, Y>>,
-            ) -> <$list<$($before,)* $current, $($after,)* R> as BindingList>::Shared<M, Y> {
-                $sum::$variant(shared)
+            ) -> <$klist::list::$list<$($before,)* $current, $($after,)* R> as BindingList>::Shared<M, Y> {
+                $ksum::sum::$sum::$variant(shared)
             }
         }
 
-        listed_slots!($list, $sum; [$($before,)* $current]; $(($after, $later_variant, $later_index))*);
+        listed_slots!($klist::list::$list, $ksum::sum::$sum; [$($before,)* $current]; $(($after, $later_variant, $later_index))*);
     };
 }
 
 macro_rules! binding_segment {
-    ($list:ident, $sum:ident; $(($member:ident, $variant:ident, $index:literal))+) => {
-        impl<$($member,)+ R> BindingList for $list<$($member,)+ R>
+    (empty $empty_list:path, $empty_sum:path) => {};
+    (segment $klist:ident::list::$list:ident, $ksum:ident::sum::$sum:ident;
+        $r:ident $tail:ident, $s:ident $next:ident;
+        $(($member:ident $st:ident $val:ident $variant:ident $index:literal))+
+    ) => {
+        impl<$($member,)+ $r> BindingList for $klist::list::$list<$($member,)+ $r>
         where
             $($member: LinkBinding + 'static,)+
-            R: FullList + FullBindingList + 'static,
+            $r: FullList + FullBindingList + 'static,
         {
             type Shared<M: LinkSum, Y: EndpointSynchronization> =
-                $sum<$(Arc<BindingShared<$member, M, Y>>,)+ R::Shared<M, Y>>;
+                $ksum::sum::$sum<$(Arc<BindingShared<$member, M, Y>>,)+ $r::Shared<M, Y>>;
         }
 
-        impl<B, J, $($member,)+ R> ListedBinding<$list<$($member,)+ R>, Next<J>> for B
+        impl<Target, J, $($member,)+ $r> ListedBinding<$klist::list::$list<$($member,)+ $r>, Next<J>> for Target
         where
             $($member: LinkBinding + 'static,)+
-            R: FullList + FullBindingList + 'static,
-            B: ListedFullBinding<R, J>,
+            $r: FullList + FullBindingList + 'static,
+            Target: ListedFullBinding<$r, J>,
         {
             fn listed<M: LinkSum, Y: EndpointSynchronization>(
                 shared: Arc<BindingShared<Self, M, Y>>,
-            ) -> <$list<$($member,)+ R> as BindingList>::Shared<M, Y> {
-                $sum::Next(B::listed_full(shared))
+            ) -> <$klist::list::$list<$($member,)+ $r> as BindingList>::Shared<M, Y> {
+                $ksum::sum::$sum::$next(Target::listed_full(shared))
             }
         }
 
-        listed_slots!($list, $sum; []; $(($member, $variant, $index))+);
+        listed_slots!($klist::list::$list, $ksum::sum::$sum; []; $(($member, $variant, $index))+);
     };
 }
 
-binding_segment!(List1, Sum1; (A0, V0, 0));
-binding_segment!(List2, Sum2; (A0, V0, 0) (A1, V1, 1));
-binding_segment!(List3, Sum3; (A0, V0, 0) (A1, V1, 1) (A2, V2, 2));
-binding_segment!(List4, Sum4; (A0, V0, 0) (A1, V1, 1) (A2, V2, 2) (A3, V3, 3));
-binding_segment!(List5, Sum5; (A0, V0, 0) (A1, V1, 1) (A2, V2, 2) (A3, V3, 3) (A4, V4, 4));
-binding_segment!(List6, Sum6; (A0, V0, 0) (A1, V1, 1) (A2, V2, 2) (A3, V3, 3) (A4, V4, 4) (A5, V5, 5));
-binding_segment!(List7, Sum7; (A0, V0, 0) (A1, V1, 1) (A2, V2, 2) (A3, V3, 3) (A4, V4, 4) (A5, V5, 5) (A6, V6, 6));
+for_list_sum_shapes!(binding_segment);
 
 impl<A0, A1, A2, A3, A4, A5, A6, R> FullBindingList for List7<A0, A1, A2, A3, A4, A5, A6, R>
 where

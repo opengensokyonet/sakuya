@@ -4,22 +4,20 @@ mod feedback;
 mod receiving;
 mod retained_feedback;
 mod sending;
+#[nitori_driver::reexport_declarations(Contribute)]
 pub use feedback::DatagramFrameFeedback;
 #[doc(hidden)]
-pub use feedback::{
-    __nitori_Contribute_DatagramFrameFeedback, __nitori_Contribute_ReturnDatagramEndedIntent,
-    ReturnDatagramEndedIntent,
-};
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use feedback::ReturnDatagramEndedIntent;
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use receiving::ReceiveDatagram;
+pub use receiving::infer_datagram_receiver;
 #[doc(hidden)]
-pub use receiving::__nitori_Contribute_ReceiveDatagram;
-pub use receiving::{ReceiveDatagram, infer_datagram_receiver};
-#[doc(hidden)]
-pub use retained_feedback::{
-    __nitori_Capability_DatagramRetainedFeedback, DatagramRetainedFeedback,
-};
-#[doc(hidden)]
-pub use sending::__nitori_Contribute_WriteDatagram;
-pub use sending::{DatagramWriter, WriteDatagram, infer_datagram_writer};
+#[nitori_driver::reexport_declarations(Capability)]
+pub use retained_feedback::DatagramRetainedFeedback;
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use sending::WriteDatagram;
+pub use sending::{DatagramWriter, infer_datagram_writer};
 
 use core::marker::PhantomData;
 

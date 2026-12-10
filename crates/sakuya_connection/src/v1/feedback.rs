@@ -4,16 +4,16 @@
 pub(super) mod driver;
 pub use driver::EarlyFrameFeedback;
 #[doc(hidden)]
-pub use driver::{
-    __nitori_Capability_ReturnSurvivingFeedback, __nitori_Contribute_ReturnEarlyFrameFeedback,
-    __nitori_Contribute_ReturnFrameFeedback, ReturnEarlyFrameFeedback, ReturnFrameFeedback,
-    ReturnSurvivingFeedback,
-};
+#[nitori_driver::reexport_declarations(Capability)]
+pub use driver::ReturnSurvivingFeedback;
 #[doc(hidden)]
 pub use driver::{
     FeedbackAction, SurvivingFeedback, V1FeedbackFields, is_stream_feedback, restore_ack_fields,
     return_stream_feedback_fields,
 };
+#[doc(hidden)]
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use driver::{ReturnEarlyFrameFeedback, ReturnFrameFeedback};
 
 use kasen_handshake::engine::CryptoLevel;
 use sakuya_recovery_v1::ack_obligation::AckDue;

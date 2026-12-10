@@ -35,7 +35,9 @@ use crate::{
 };
 
 use super::InitialKeys;
-use super::{HandshakeKeys, OneRttKeys, PacketProtectionBackend};
+#[nitori_driver::reexport_declarations(Component, from = super::timer)]
+pub use super::OneRttKeys;
+use super::{HandshakeKeys, PacketProtectionBackend};
 
 mod numbers {
     use super::Numbered;

@@ -16,13 +16,7 @@
 //! A client sends no NEW_TOKEN frame (§19.7): its [`NoNewTokens`] never has
 //! one waiting, and writes nothing if it is given one.
 
-mod driver;
-
-#[doc(hidden)]
-pub use driver::{
-    __nitori_Build_NewTokenSource, __nitori_Build_NoNewTokens, __nitori_Component_NewTokenSource,
-    __nitori_Component_NoNewTokens,
-};
+pub(in crate::v1) mod driver;
 
 use alloc::collections::VecDeque;
 use core::fmt;

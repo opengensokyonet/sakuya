@@ -59,17 +59,22 @@ extern crate self as sakuya_connection_datagram;
 
 #[doc(hidden)]
 pub mod driver_declarations {
+    #[nitori_driver::reexport_declarations(Build)]
+    pub use crate::driver::BuildDatagramQueues;
+    #[nitori_driver::reexport_declarations(Capability)]
+    pub use crate::driver::DatagramRetainedFeedback;
+    #[nitori_driver::reexport_declarations(Component)]
+    pub use crate::driver::DriverDatagramQueuesOf;
+    #[nitori_driver::reexport_declarations(Reaction)]
+    pub use crate::driver::UpdateDatagramPeer;
+    #[nitori_driver::reexport_declarations(Contribute)]
     pub use crate::driver::{
-        __nitori_Build_BuildDatagramQueues, __nitori_Capability_DatagramRetainedFeedback,
-        __nitori_Component_DriverDatagramQueuesOf, __nitori_Contribute_DatagramFrameFeedback,
-        __nitori_Contribute_ReceiveDatagram, __nitori_Contribute_ReturnDatagramEndedIntent,
-        __nitori_Contribute_WriteDatagram, __nitori_Reaction_UpdateDatagramPeer,
+        DatagramFrameFeedback, ReceiveDatagram, ReturnDatagramEndedIntent, WriteDatagram,
     };
-    pub use crate::driver_part::{
-        __nitori_Build_DatagramQueuesConfig, __nitori_Build_DatagramQueuesRemainsOf,
-        __nitori_Component_DatagramQueuesConfig, __nitori_Component_DatagramQueuesRemainsOf,
-        __nitori_part_DatagramDriverPart, DatagramDriverPart,
-    };
+    #[nitori_driver::reexport_declarations(part)]
+    pub use crate::driver_part::DatagramDriverPart;
+    #[nitori_driver::reexport_declarations(Build, Component, from = crate::driver_part)]
+    pub use crate::{DatagramQueuesConfig, DatagramQueuesRemainsOf};
 }
 
 pub mod locked;

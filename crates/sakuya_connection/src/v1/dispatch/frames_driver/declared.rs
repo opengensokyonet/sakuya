@@ -240,4 +240,6 @@ impl<T: Choices, P: LogicalPathKeys + 'static, I: Pos> ValidationFrameLoan<'_, T
     }
 }
 mod dispatch;
-pub use dispatch::{__nitori_Contribute_ReceiveFrames, ReceiveAck, ReceiveFrames};
+pub use dispatch::ReceiveAck;
+#[nitori_driver::reexport_declarations(Contribute)]
+pub use dispatch::ReceiveFrames;

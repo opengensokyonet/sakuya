@@ -11,13 +11,7 @@
 //! client never has one waiting, and writes nothing if it is given one, as
 //! a client must not send the frame (RFC 9000 §19.20).
 
-mod driver;
-
-#[doc(hidden)]
-pub use driver::{
-    __nitori_Build_ClientOnlyState, __nitori_Build_HandshakeDoneSource,
-    __nitori_Component_ClientOnlyState, __nitori_Component_HandshakeDoneSource,
-};
+pub(in crate::v1) mod driver;
 
 use core::fmt;
 use sakuya_wire_v1::frame::write::InFlightClass;

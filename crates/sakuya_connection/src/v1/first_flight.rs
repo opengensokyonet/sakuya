@@ -33,19 +33,7 @@
 //! as well: the Initial packets are opened in place, so what was read is
 //! what it takes to build them again, not the datagrams as they arrived.
 
-mod driver;
-
-#[doc(hidden)]
-pub use driver::{
-    __nitori_Build_AntiAmplification, __nitori_Build_CryptoReceiver,
-    __nitori_Build_FirstFlightStart, __nitori_Build_FirstLinkStart, __nitori_Build_InitialKeys,
-    __nitori_Build_InitialPathReceiver, __nitori_Build_LinkFacts, __nitori_Build_LogicalPathInput,
-    __nitori_Build_LogicalPathReceivingLimits, __nitori_Component_AntiAmplification,
-    __nitori_Component_CryptoReceiver, __nitori_Component_FirstFlightStart,
-    __nitori_Component_FirstLinkStart, __nitori_Component_InitialKeys,
-    __nitori_Component_InitialPathReceiver, __nitori_Component_LinkFacts,
-    __nitori_Component_LogicalPathInput, __nitori_Component_LogicalPathReceivingLimits,
-};
+pub(in crate::v1) mod driver;
 
 use crate::v1::state_choices::StateSide;
 use core::{

@@ -57,11 +57,10 @@ mod client {
 
     use super::*;
     use crate::common::TestLinkId;
-    use receive::{
-        __nitori_Reaction_ObserveCloseBeforeStream, __nitori_Reaction_ObserveConfirmation,
-        __nitori_part_ObserveReceive, ObserveCloseBeforeStream, ObserveConfirmation,
-        ObserveReceive,
-    };
+    #[nitori_driver::reexport_declarations(part)]
+    use receive::ObserveReceive;
+    #[nitori_driver::reexport_declarations(Reaction)]
+    use receive::{ObserveCloseBeforeStream, ObserveConfirmation};
 
     type Q = ClientDriver;
     type Choices = ClientChoices;
@@ -118,11 +117,10 @@ mod client {
     reason = "composition! generates the constructors and concrete loan types"
 )]
 mod server {
-    use ceilings::{
-        __nitori_Build_SeenCeilings, __nitori_Component_SeenCeilings,
-        __nitori_Reaction_ObserveCeilings, __nitori_part_ObserveCeilings, ObserveCeilings,
-        SeenCeilings,
-    };
+    #[nitori_driver::reexport_declarations(Reaction, part)]
+    use ceilings::ObserveCeilings;
+    #[nitori_driver::reexport_declarations(Build, Component)]
+    use ceilings::SeenCeilings;
     use sakuya_connection::{
         kind,
         v1::{

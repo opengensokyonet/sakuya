@@ -14,10 +14,7 @@ use sakuya_wire_v1::frame::write::FlightClassType;
 
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
-use sakuya_wire::parts::{
-    FullList, FullSum, List0, List1, List2, List3, List4, List5, List6, List7, Sum0, Sum1, Sum2,
-    Sum3, Sum4, Sum5, Sum6, Sum7,
-};
+use sakuya_wire::parts::{FullList, FullSum, List0, List7, Sum0, for_list_sum_shapes};
 
 use crate::{
     feedback::InjectSummary,
@@ -163,25 +160,22 @@ pub type FrameSourceItemsOf<'a, P> =
 use protocol_sources::FullFrameSourceKinds;
 
 macro_rules! frame_source_kinds {
-    ($list:ident, $sum:ident; $(($kind:ident $need:ident $index:ident $variant:ident))+) => {
-        impl<$($kind: FrameSourceKind,)+ R> FrameSourceKinds for $list<$($kind,)+ R>
+    (empty $empty_list:path, $empty_sum:path) => {};
+    (segment $klist:ident::list::$list:ident, $ksum:ident::sum::$sum:ident;
+        $r:ident $tail:ident, $s:ident $next:ident;
+        $(($kind:ident $st:ident $val:ident $variant:ident $idx:literal))+
+    ) => {
+        impl<$($kind: FrameSourceKind,)+ $r> FrameSourceKinds for $klist::list::$list<$($kind,)+ $r>
         where
-            R: FullFrameSourceKinds,
+            $r: FullFrameSourceKinds,
         {
-            type Items<'a> = $sum<$($kind::Item<'a>,)+ R::TailItems<'a>>;
-            type Summaries<I> = $sum<$($kind::Summary<I>,)+ R::TailSummaries<I>>;
+            type Items<'a> = $ksum::sum::$sum<$($kind::Item<'a>,)+ $r::TailItems<'a>>;
+            type Summaries<I> = $ksum::sum::$sum<$($kind::Summary<I>,)+ $r::TailSummaries<I>>;
         }
-
     };
 }
 
-frame_source_kinds!(List1, Sum1; (A NA IA V0));
-frame_source_kinds!(List2, Sum2; (A NA IA V0) (B NB IB V1));
-frame_source_kinds!(List3, Sum3; (A NA IA V0) (B NB IB V1) (C NC IC V2));
-frame_source_kinds!(List4, Sum4; (A NA IA V0) (B NB IB V1) (C NC IC V2) (D ND ID V3));
-frame_source_kinds!(List5, Sum5; (A NA IA V0) (B NB IB V1) (C NC IC V2) (D ND ID V3) (E NE IE V4));
-frame_source_kinds!(List6, Sum6; (A NA IA V0) (B NB IB V1) (C NC IC V2) (D ND ID V3) (E NE IE V4) (F NF IF V5));
-frame_source_kinds!(List7, Sum7; (A NA IA V0) (B NB IB V1) (C NC IC V2) (D ND ID V3) (E NE IE V4) (F NF IF V5) (G NG IG V6));
+for_list_sum_shapes!(frame_source_kinds);
 
 // ---- what the driver's own components have to send ----
 

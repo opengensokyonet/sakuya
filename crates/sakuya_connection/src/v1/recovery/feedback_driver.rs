@@ -1,13 +1,11 @@
 //! Update the send journals and return the contents of lost packets.
 
 mod declared;
-pub use declared::{
-    __nitori_Capability_NoAdditionalFeedback, __nitori_Capability_ReturnLostFramesInPlace,
-    __nitori_Reaction_FillProbeDatagrams, __nitori_Reaction_ReturnEndingLinkPackets,
-    __nitori_Reaction_ReturnTimedPacketLosses, AdditionalRetainedFeedback, FillProbeDatagrams,
-    NoAdditionalFeedback, ReturnEndingLinkPackets, ReturnLostFramesInPlace,
-    ReturnTimedPacketLosses,
-};
+pub use declared::AdditionalRetainedFeedback;
+#[nitori_driver::reexport_declarations(Reaction)]
+pub use declared::{FillProbeDatagrams, ReturnEndingLinkPackets, ReturnTimedPacketLosses};
+#[nitori_driver::reexport_declarations(Capability)]
+pub use declared::{NoAdditionalFeedback, ReturnLostFramesInPlace};
 
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},

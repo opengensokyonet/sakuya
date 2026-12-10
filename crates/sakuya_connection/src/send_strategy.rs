@@ -51,10 +51,7 @@ use core::{
     marker::PhantomData,
     task::{Context, Poll},
 };
-use sakuya_wire::parts::{
-    FullList, FullSum, List0, List1, List2, List3, List4, List5, List6, List7, Sum0, Sum1, Sum2,
-    Sum3, Sum4, Sum5, Sum6, Sum7,
-};
+use sakuya_wire::parts::{FullList, FullSum, List0, Sum0, for_list_sum_shapes};
 use sakuya_wire_v1::frame::write::{FlightClass, FlightClassType};
 
 use nitori_hetero::{
@@ -747,60 +744,58 @@ impl SendIntentsOf for List0 {
 }
 
 macro_rules! send_intents_of {
-    ($list:ident, $sum:ident; $(($part:ident $binding:ident $variant:ident $slot:literal))+) => {
-        impl<$($part: SendIntentPart,)+ R> SendIntentsOf for $list<$($part,)+ R>
+    (empty $empty_list:path, $empty_sum:path) => {};
+    (segment $klist:ident::list::$list:ident, $ksum:ident::sum::$sum:ident;
+        $r:ident $tail:ident, $s:ident $next:ident;
+        $(($part:ident $st:ident $binding:ident $variant:ident $slot:literal))+
+    ) => {
+        impl<$($part: SendIntentPart,)+ $r> SendIntentsOf for $klist::list::$list<$($part,)+ $r>
         where
-            R: FullList + SendIntentsOf<SendIntents: FullSum, FrameSourceIds: FullSum>,
+            $r: FullList + SendIntentsOf<SendIntents: FullSum, FrameSourceIds: FullSum>,
         {
             type FrameSourceIds =
-                $sum<$(<$part::SendIntents as PartSendIntents>::SourceKeys,)+ R::FrameSourceIds>;
-            type SendIntents = $sum<$($part::SendIntents,)+ R::SendIntents>;
+                $ksum::sum::$sum<$(<$part::SendIntents as PartSendIntents>::SourceKeys,)+ $r::FrameSourceIds>;
+            type SendIntents = $ksum::sum::$sum<$($part::SendIntents,)+ $r::SendIntents>;
 
             fn frame_source(intent: &Self::SendIntents) -> Self::FrameSourceIds {
                 match intent {
-                    $($sum::$variant($binding) => $sum::$variant($binding.source_key()),)+
-                    $sum::Next(rest) => $sum::Next(R::frame_source(rest)),
+                    $($ksum::sum::$sum::$variant($binding) => $ksum::sum::$sum::$variant($binding.source_key()),)+
+                    $ksum::sum::$sum::$next(rest) => $ksum::sum::$sum::$next($r::frame_source(rest)),
                 }
             }
 
             fn min_lengths(intent: &Self::SendIntents) -> MinimumLengths {
                 match intent {
-                    $($sum::$variant($binding) => $binding.min_lengths(),)+
-                    $sum::Next(rest) => R::min_lengths(rest),
+                    $($ksum::sum::$sum::$variant($binding) => $binding.min_lengths(),)+
+                    $ksum::sum::$sum::$next(rest) => $r::min_lengths(rest),
                 }
             }
 
             fn flight_class(intent: &Self::SendIntents) -> FlightClass {
                 match intent {
-                    $($sum::$variant($binding) => $binding.flight_class(),)+
-                    $sum::Next(rest) => R::flight_class(rest),
+                    $($ksum::sum::$sum::$variant($binding) => $binding.flight_class(),)+
+                    $ksum::sum::$sum::$next(rest) => $r::flight_class(rest),
                 }
             }
 
             fn leads_probe(intent: &Self::SendIntents) -> bool {
                 match intent {
-                    $($sum::$variant($binding) => $binding.leads_probe(),)+
-                    $sum::Next(rest) => R::leads_probe(rest),
+                    $($ksum::sum::$sum::$variant($binding) => $binding.leads_probe(),)+
+                    $ksum::sum::$sum::$next(rest) => $r::leads_probe(rest),
                 }
             }
 
             fn only_piggybacks(intent: &Self::SendIntents) -> bool {
                 match intent {
-                    $($sum::$variant($binding) => $binding.only_piggybacks(),)+
-                    $sum::Next(rest) => R::only_piggybacks(rest),
+                    $($ksum::sum::$sum::$variant($binding) => $binding.only_piggybacks(),)+
+                    $ksum::sum::$sum::$next(rest) => $r::only_piggybacks(rest),
                 }
             }
         }
     };
 }
 
-send_intents_of!(List1, Sum1; (A a V0 0));
-send_intents_of!(List2, Sum2; (A a V0 0) (B b V1 1));
-send_intents_of!(List3, Sum3; (A a V0 0) (B b V1 1) (C c V2 2));
-send_intents_of!(List4, Sum4; (A a V0 0) (B b V1 1) (C c V2 2) (D d V3 3));
-send_intents_of!(List5, Sum5; (A a V0 0) (B b V1 1) (C c V2 2) (D d V3 3) (E e V4 4));
-send_intents_of!(List6, Sum6; (A a V0 0) (B b V1 1) (C c V2 2) (D d V3 3) (E e V4 4) (F f V5 5));
-send_intents_of!(List7, Sum7; (A a V0 0) (B b V1 1) (C c V2 2) (D d V3 3) (E e V4 4) (F f V5 5) (G g V6 6));
+for_list_sum_shapes!(send_intents_of);
 
 /// Putting an intent `J` into a sum of the parts' intents `Self`: into its
 /// part's sum, then at that part's position. `Idx` is the pair of places;

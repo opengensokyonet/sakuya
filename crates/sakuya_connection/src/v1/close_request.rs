@@ -26,13 +26,7 @@
 //!   known. A server always closes so: what the client sent before the
 //!   server accepted it shows the client knows of the connection.
 
-mod driver;
-
-#[doc(hidden)]
-pub use driver::{
-    __nitori_Build_CloseRequestCell, __nitori_Build_DatagramAcceptance,
-    __nitori_Component_CloseRequestCell, __nitori_Component_DatagramAcceptance,
-};
+pub(in crate::v1) mod driver;
 
 use alloc::sync::Arc;
 use core::{

@@ -59,10 +59,8 @@ use sakuya_wire_v1::{
 mod learning;
 
 #[doc(hidden)]
-pub use learning::{
-    __nitori_Reaction_LearnPeerIdsOnPathStart, __nitori_Reaction_LearnPreferredAddressIdWithNeeds,
-    LearnPeerIdsOnPathStart, LearnPreferredAddressIdWithNeeds,
-};
+#[nitori_driver::reexport_declarations(Reaction)]
+pub use learning::{LearnPeerIdsOnPathStart, LearnPreferredAddressIdWithNeeds};
 
 mod number {
     #[derive(nitori_driver::id::Numbered)]
@@ -82,11 +80,9 @@ impl<Id> Numbered for PreferredAddressMigration<Id> {
     type Number = <number::PreferredAddressMigration as Numbered>::Number;
 }
 
-type Migration<T> = PreferredAddressMigration<LinkIdOf<T>>;
-
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout> Build<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
-    for Migration<T>
+    for PreferredAddressMigration<LinkIdOf<T>>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,
@@ -106,7 +102,7 @@ where
 
 #[nitori_driver::export_needs(export)]
 impl<T, P, L, Layout> Component<DriverPart<Part, T, P, Layout>, L, kind::LogicalPath<T, P>>
-    for Migration<T>
+    for PreferredAddressMigration<LinkIdOf<T>>
 where
     T: Choices,
     P: LogicalPathKeys + 'static,

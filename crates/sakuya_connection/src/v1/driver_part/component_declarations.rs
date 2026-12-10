@@ -1,165 +1,134 @@
 //! Build and lifecycle declarations for the v1 driver part.
 
-pub use crate::role::__nitori_Build_LinkPathRole;
-pub use crate::role::__nitori_Component_LinkPathRole;
-pub use crate::role::driver::__nitori_Build_LinkPathExpiry;
-pub use crate::role::driver::__nitori_Component_LinkPathExpiry;
-pub use crate::v1::advancing::cancel_driver::__nitori_Build_HandshakeCancellation;
-pub use crate::v1::advancing::cancel_driver::__nitori_Component_HandshakeCancellation;
-pub use crate::v1::advancing::exporter_driver::__nitori_Build_ConnectionExporter;
-pub use crate::v1::advancing::exporter_driver::__nitori_Component_ConnectionExporter;
-pub use crate::v1::application_handles::connection::driver::__nitori_Build_ConnectionHandleStateOf;
-pub use crate::v1::application_handles::connection::driver::__nitori_Component_ConnectionHandleStateOf;
-pub use crate::v1::application_handles::connection::established_driver::__nitori_Build_EstablishedLifecycle;
-pub use crate::v1::application_handles::connection::established_driver::__nitori_Component_EstablishedLifecycle;
-pub use crate::v1::close::__nitori_Build_CloseReasonRecord;
-pub use crate::v1::close::__nitori_Component_CloseReasonRecord;
-pub use crate::v1::close_packet::__nitori_Build_ClosePacket;
-pub use crate::v1::close_packet::__nitori_Build_ConnectionImmediateClosePolicy;
-pub use crate::v1::close_packet::__nitori_Component_ClosePacket;
-pub use crate::v1::close_packet::__nitori_Component_ConnectionImmediateClosePolicy;
-pub use crate::v1::close_request::__nitori_Build_CloseRequestCell;
-pub use crate::v1::close_request::__nitori_Build_DatagramAcceptance;
-pub use crate::v1::close_request::__nitori_Component_CloseRequestCell;
-pub use crate::v1::close_request::__nitori_Component_DatagramAcceptance;
-pub use crate::v1::confirmation::__nitori_Build_HandshakeConfirmation;
-pub use crate::v1::confirmation::__nitori_Component_HandshakeConfirmation;
-pub use crate::v1::connection_ids::driver::__nitori_Build_ConnectionIdsOf;
-pub use crate::v1::connection_ids::driver::__nitori_Build_DestinationConnectionIdConfig;
-pub use crate::v1::connection_ids::driver::__nitori_Build_FirstLocalConnectionId;
-pub use crate::v1::connection_ids::driver::__nitori_Build_InitialDestinationConnectionIds;
-pub use crate::v1::connection_ids::driver::__nitori_Build_LocalConnectionIdIssuer;
-pub use crate::v1::connection_ids::driver::__nitori_Build_PeerHandshakeConnectionId;
-pub use crate::v1::connection_ids::driver::__nitori_Component_ConnectionIdsOf;
-pub use crate::v1::connection_ids::driver::__nitori_Component_DestinationConnectionIdConfig;
-pub use crate::v1::connection_ids::driver::__nitori_Component_FirstLocalConnectionId;
-pub use crate::v1::connection_ids::driver::__nitori_Component_InitialDestinationConnectionIds;
-pub use crate::v1::connection_ids::driver::__nitori_Component_LocalConnectionIdIssuer;
-pub use crate::v1::connection_ids::driver::__nitori_Component_PeerHandshakeConnectionId;
-pub use crate::v1::connection_ids::reset_token_driver::__nitori_Build_ConnectionResetTokenRegistry;
-pub use crate::v1::connection_ids::reset_token_driver::__nitori_Build_LinkPathResetTokenRegistrar;
-pub use crate::v1::connection_ids::reset_token_driver::__nitori_Build_PathResetSignal;
-pub use crate::v1::connection_ids::reset_token_driver::__nitori_Component_ConnectionResetTokenRegistry;
-pub use crate::v1::connection_ids::reset_token_driver::__nitori_Component_LinkPathResetTokenRegistrar;
-pub use crate::v1::connection_ids::reset_token_driver::__nitori_Component_PathResetSignal;
-pub use crate::v1::connection_ids::timer::__nitori_Build_ConnectionIdTimer;
-pub use crate::v1::connection_ids::timer::__nitori_Component_ConnectionIdTimer;
-pub use crate::v1::crypto::send::__nitori_Build_CryptoSender;
-pub use crate::v1::crypto::send::__nitori_Component_CryptoSender;
-pub use crate::v1::driver_part::__nitori_Build_AntiAmplificationFactor;
-pub use crate::v1::driver_part::__nitori_Build_LinkPathSendingLimits;
-pub use crate::v1::driver_part::__nitori_Component_AntiAmplificationFactor;
-pub use crate::v1::driver_part::__nitori_Component_LinkPathSendingLimits;
-pub use crate::v1::ecn::__nitori_Build_LinkPathEcnState;
-pub use crate::v1::ecn::__nitori_Component_LinkPathEcnState;
-pub use crate::v1::events::driver::__nitori_Build_ConnectionEventSink;
-pub use crate::v1::events::driver::__nitori_Component_ConnectionEventSink;
-pub use crate::v1::first_flight::__nitori_Build_AntiAmplification;
-pub use crate::v1::first_flight::__nitori_Build_CryptoReceiver;
-pub use crate::v1::first_flight::__nitori_Build_FirstFlightStart;
-pub use crate::v1::first_flight::__nitori_Build_FirstLinkStart;
-pub use crate::v1::first_flight::__nitori_Build_InitialKeys;
-pub use crate::v1::first_flight::__nitori_Build_InitialPathReceiver;
-pub use crate::v1::first_flight::__nitori_Build_LinkFacts;
-pub use crate::v1::first_flight::__nitori_Build_LogicalPathInput;
-pub use crate::v1::first_flight::__nitori_Build_LogicalPathReceivingLimits;
-pub use crate::v1::first_flight::__nitori_Component_AntiAmplification;
-pub use crate::v1::first_flight::__nitori_Component_CryptoReceiver;
-pub use crate::v1::first_flight::__nitori_Component_FirstFlightStart;
-pub use crate::v1::first_flight::__nitori_Component_FirstLinkStart;
-pub use crate::v1::first_flight::__nitori_Component_InitialKeys;
-pub use crate::v1::first_flight::__nitori_Component_InitialPathReceiver;
-pub use crate::v1::first_flight::__nitori_Component_LinkFacts;
-pub use crate::v1::first_flight::__nitori_Component_LogicalPathInput;
-pub use crate::v1::first_flight::__nitori_Component_LogicalPathReceivingLimits;
-pub use crate::v1::handshake_done::__nitori_Build_ClientOnlyState;
-pub use crate::v1::handshake_done::__nitori_Build_HandshakeDoneSource;
-pub use crate::v1::handshake_done::__nitori_Component_ClientOnlyState;
-pub use crate::v1::handshake_done::__nitori_Component_HandshakeDoneSource;
-pub use crate::v1::idle::driver::__nitori_Build_IdleTimeout;
-pub use crate::v1::idle::driver::__nitori_Component_IdleTimeout;
-pub use crate::v1::keys::__nitori_Build_ZeroRttReceiving;
-pub use crate::v1::keys::__nitori_Build_ZeroRttSending;
-pub use crate::v1::keys::__nitori_Component_ReceiveKeys as __nitori_Component_ZeroRttReceiving;
-pub use crate::v1::keys::__nitori_Component_ZeroRttSending;
-pub use crate::v1::keys::driver::__nitori_Build_AeadUsage;
-pub use crate::v1::keys::driver::__nitori_Build_HandshakeKeys;
-pub use crate::v1::keys::driver::__nitori_Build_KeyPhaseNumbers;
-pub use crate::v1::keys::driver::__nitori_Build_OneRttKeys;
-pub use crate::v1::keys::driver::__nitori_Build_PacketProtectionBackend;
-pub use crate::v1::keys::driver::__nitori_Component_AeadUsage;
-pub use crate::v1::keys::driver::__nitori_Component_HandshakeKeys;
-pub use crate::v1::keys::driver::__nitori_Component_KeyPhaseNumbers;
-pub use crate::v1::keys::driver::__nitori_Component_PacketProtectionBackend;
-pub use crate::v1::keys::timer::__nitori_Component_Keys as __nitori_Component_OneRttKeys;
-pub use crate::v1::link::__nitori_Build_LinkClone;
-pub use crate::v1::link::__nitori_Component_LinkClone;
-pub use crate::v1::loss_detection::driver::__nitori_Build_RecoveryLossDetection;
-pub use crate::v1::loss_detection::driver::__nitori_Component_RecoveryLossDetection;
-pub use crate::v1::loss_detection::timer::__nitori_Build_LossTimer;
-pub use crate::v1::loss_detection::timer::__nitori_Component_LossTimer;
-pub use crate::v1::migration::driver::__nitori_Build_LinkPathMigrationOf;
-pub use crate::v1::migration::driver::__nitori_Component_LinkPathMigrationOf;
-pub use crate::v1::new_token::__nitori_Build_NewTokenSource;
-pub use crate::v1::new_token::__nitori_Build_NoNewTokens;
-pub use crate::v1::new_token::__nitori_Component_NewTokenSource;
-pub use crate::v1::new_token::__nitori_Component_NoNewTokens;
-pub use crate::v1::parameters::__nitori_Build_LocalTransportParameters;
-pub use crate::v1::parameters::__nitori_Build_PartResumedParametersPolicy;
-pub use crate::v1::parameters::__nitori_Build_PeerTransportParameters;
-pub use crate::v1::parameters::__nitori_Component_LocalTransportParameters;
-pub use crate::v1::parameters::__nitori_Component_PartResumedParametersPolicy;
-pub use crate::v1::parameters::__nitori_Component_PeerTransportParameters;
-pub use crate::v1::path_send_state::__nitori_Build_LocalConnectionIdUsedByPeer;
-pub use crate::v1::path_send_state::__nitori_Build_PendingPathResponse;
-pub use crate::v1::path_send_state::__nitori_Build_PendingPmtuProbe;
-pub use crate::v1::path_send_state::__nitori_Component_LocalConnectionIdUsedByPeer;
-pub use crate::v1::path_send_state::__nitori_Component_PendingPathResponse;
-pub use crate::v1::path_send_state::__nitori_Component_PendingPmtuProbe;
-pub use crate::v1::path_validation::driver::__nitori_Build_ConnectionMigrationOf;
-pub use crate::v1::path_validation::driver::__nitori_Build_PathValidationOf;
-pub use crate::v1::path_validation::driver::__nitori_Component_ConnectionMigrationOf;
-pub use crate::v1::path_validation::driver::__nitori_Component_PathValidationOf;
-pub use crate::v1::preferred_address::driver::__nitori_Build_Migration as __nitori_Build_PreferredAddressMigration;
-pub use crate::v1::preferred_address::driver::__nitori_Component_Migration as __nitori_Component_PreferredAddressMigration;
-pub use crate::v1::pto::driver::__nitori_Build_ProbeTimeout;
-pub use crate::v1::pto::driver::__nitori_Build_RecoveryThresholds;
-pub use crate::v1::pto::driver::__nitori_Component_ProbeTimeout;
-pub use crate::v1::pto::driver::__nitori_Component_RecoveryThresholds;
-pub use crate::v1::recovery::__nitori_Build_LinkPathCongestionState;
-pub use crate::v1::recovery::__nitori_Component_LinkPathCongestionState;
-pub use crate::v1::recovery::driver::__nitori_Build_BuildRecovery;
-pub use crate::v1::recovery::driver::__nitori_Build_ConnectionRecoveryFactory;
-pub use crate::v1::recovery::driver::__nitori_Component_ConnectionRecoveryFactory;
-pub use crate::v1::recovery::driver::__nitori_Component_RecoveryCongestion;
-pub use crate::v1::recovery::driver::__nitori_Component_RecoveryRtt;
-pub use crate::v1::recovery::feedback_driver::__nitori_Build_PendingProbePings;
-pub use crate::v1::recovery::feedback_driver::__nitori_Component_PendingProbePings;
-pub use crate::v1::recovery::pacing_driver::__nitori_Build_CongestionTimer;
-pub use crate::v1::recovery::pacing_driver::__nitori_Component_CongestionTimer;
-pub use crate::v1::recovery::pmtu_driver::__nitori_Component_RecoveryPmtu;
-pub use crate::v1::recovery::timeout_driver::__nitori_Build_RecoveryPeerLimits;
-pub use crate::v1::recovery::timeout_driver::__nitori_Component_RecoveryPeerLimits;
-pub use crate::v1::send_planning::driver::__nitori_Build_BuildSendStrategy;
-pub use crate::v1::send_planning::driver::__nitori_Component_SendStrategyCore;
-pub use crate::v1::send_planning::driver::__nitori_Component_SendStrategyPublisher;
-pub use crate::v1::send_planning::link_path_driver::__nitori_Build_DriverLinkPathPlannerOf;
-pub use crate::v1::send_planning::link_path_driver::__nitori_Component_DriverLinkPathPlannerOf;
-pub use crate::v1::spaces::ack_driver::__nitori_Build_PathAckObligationsOf;
-pub use crate::v1::spaces::ack_driver::__nitori_Component_PathAckObligationsOf;
-pub use crate::v1::spaces::driver::__nitori_Build_PacketNumbers;
-pub use crate::v1::spaces::driver::__nitori_Component_PacketNumbers;
-pub use crate::v1::spaces::receive_journals_driver::__nitori_Build_AckRangeLimit;
-pub use crate::v1::spaces::receive_journals_driver::__nitori_Build_PathReceiveJournals;
-pub use crate::v1::spaces::receive_journals_driver::__nitori_Component_AckRangeLimit;
-pub use crate::v1::spaces::receive_journals_driver::__nitori_Component_PathReceiveJournals;
-pub use crate::v1::spaces::retirement_driver::__nitori_Build_PacketNumberSpaceRetirement;
-pub use crate::v1::spaces::retirement_driver::__nitori_Build_ZeroRttRejection;
-pub use crate::v1::spaces::retirement_driver::__nitori_Component_PacketNumberSpaceRetirement;
-pub use crate::v1::spaces::retirement_driver::__nitori_Component_ZeroRttRejection;
-pub use crate::v1::spaces::send_journals_driver::__nitori_Build_PathSendJournalsOf;
-pub use crate::v1::spaces::send_journals_driver::__nitori_Component_PathSendJournalsOf;
-pub use crate::v1::streams::__nitori_Build_StreamSetConfig;
-pub use crate::v1::streams::__nitori_Component_StreamSetConfig;
-pub use crate::v1::streams::native_set::__nitori_Build_DriverStreamSet as __nitori_Build_DriverStreamSetOf;
-pub use crate::v1::streams::native_set::__nitori_Component_DriverStreamSet as __nitori_Component_DriverStreamSetOf;
+#[nitori_driver::reexport_declarations(Build, Component)]
+pub use crate::{
+    role::{LinkPathRole, driver::LinkPathExpiry},
+    v1::{
+        advancing::cancel_driver::HandshakeCancellation,
+        application_handles::connection::established_driver::EstablishedLifecycle,
+        confirmation::HandshakeConfirmation,
+        connection_ids::{reset_token_driver::PathResetSignal, timer::ConnectionIdTimer},
+        ecn::LinkPathEcnState,
+        link::LinkClone,
+        loss_detection::{driver::RecoveryLossDetection, timer::LossTimer},
+        preferred_address::driver::PreferredAddressMigration,
+        pto::driver::RecoveryThresholds,
+        recovery::{
+            LinkPathCongestionState, driver::ConnectionRecoveryFactory,
+            pacing_driver::CongestionTimer, timeout_driver::RecoveryPeerLimits,
+        },
+        send_planning::link_path_driver::DriverLinkPathPlannerOf,
+        spaces::{
+            ack_driver::PathAckObligationsOf,
+            driver::PacketNumbers,
+            receive_journals_driver::{AckRangeLimit, PathReceiveJournals},
+            send_journals_driver::PathSendJournalsOf,
+        },
+        streams::native_set::DriverStreamSetOf,
+    },
+};
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::advancing::exporter_driver)]
+pub use crate::v1::advancing::ConnectionExporter;
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::application_handles::connection::driver)]
+pub use crate::v1::application_handles::connection::ConnectionHandleStateOf;
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::close::driver)]
+pub use crate::v1::close::CloseReasonRecord;
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::close_packet::driver)]
+pub use crate::v1::close_packet::{ClosePacket, ConnectionImmediateClosePolicy};
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::close_request::driver)]
+pub use crate::v1::close_request::{CloseRequestCell, DatagramAcceptance};
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::connection_ids::driver)]
+pub use crate::v1::connection_ids::{
+    ConnectionIdsOf, DestinationConnectionIdConfig, FirstLocalConnectionId,
+    InitialDestinationConnectionIds, LocalConnectionIdIssuer, PeerHandshakeConnectionId,
+};
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::connection_ids::reset_token_driver)]
+pub use crate::v1::connection_ids::{ConnectionResetTokenRegistry, LinkPathResetTokenRegistrar};
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::crypto::send::driver)]
+pub use crate::v1::crypto::send::CryptoSender;
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::driver_part)]
+pub use crate::v1::{amplification::AntiAmplificationFactor, sending::LinkPathSendingLimits};
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::events::driver)]
+pub use crate::v1::events::ConnectionEventSink;
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::first_flight::driver)]
+pub use crate::v1::{
+    amplification::AntiAmplification,
+    crypto::CryptoReceiver,
+    first_flight::FirstFlightStart,
+    input::{InitialPathReceiver, LogicalPathInput, LogicalPathReceivingLimits},
+    keys::InitialKeys,
+    link::{FirstLinkStart, LinkFacts},
+};
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::handshake_done::driver)]
+pub use crate::v1::handshake_done::{ClientOnlyState, HandshakeDoneSource};
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::idle::driver)]
+pub use crate::v1::idle::IdleTimeout;
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::keys::early_driver)]
+pub use crate::v1::keys::{ZeroRttReceiving, ZeroRttSending};
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::keys::driver)]
+pub use crate::v1::{
+    aead_usage::AeadUsage,
+    key_phase::KeyPhaseNumbers,
+    keys::{HandshakeKeys, OneRttKeys, PacketProtectionBackend},
+};
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::migration::driver)]
+pub use crate::v1::migration::rules::LinkPathMigrationOf;
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::new_token::driver)]
+pub use crate::v1::new_token::{NewTokenSource, NoNewTokens};
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::parameters::driver)]
+pub use crate::v1::parameters::{
+    LocalTransportParameters, PartResumedParametersPolicy, PeerTransportParameters,
+};
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::path_send_state)]
+pub use crate::v1::{
+    connection_ids::LocalConnectionIdUsedByPeer, path_response::PendingPathResponse,
+    pmtu_probe::PendingPmtuProbe,
+};
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::path_validation::driver)]
+pub use crate::v1::{migration::rules::ConnectionMigrationOf, path_validation::PathValidationOf};
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::pto::driver)]
+pub use crate::v1::pto::ProbeTimeout;
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::recovery::feedback_driver)]
+pub use crate::v1::send::PendingProbePings;
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::spaces::retirement_driver)]
+pub use crate::v1::{
+    space_retirement::PacketNumberSpaceRetirement, zero_rtt_rejection::ZeroRttRejection,
+};
+
+#[nitori_driver::reexport_declarations(Build, Component, from = crate::v1::streams::driver)]
+pub use crate::v1::streams::StreamSetConfig;
+
+#[nitori_driver::reexport_declarations(Build)]
+pub use crate::v1::{recovery::driver::BuildRecovery, send_planning::driver::BuildSendStrategy};
+
+#[nitori_driver::reexport_declarations(Component)]
+pub use crate::v1::recovery::{
+    driver::{RecoveryCongestion, RecoveryRtt},
+    pmtu_driver::RecoveryPmtu,
+};
+
+#[nitori_driver::reexport_declarations(Component, from = crate::v1::send_planning::driver)]
+pub use crate::v1::send_planning::{SendStrategyCore, SendStrategyPublisher};
