@@ -17,7 +17,6 @@ use sakuya_connection::{
     kind,
     part::FirstParameterPosition,
     share::LogicalPathKeys,
-    start::PartStart,
     v1::{
         Choices,
         parameters::{
@@ -40,8 +39,6 @@ mod receiving;
 
 #[nitori_driver::reexport_declarations(Contribute)]
 pub use receiving::ReceiveResetStreamAt;
-
-impl<T, P> PartStart<T, P> for Part {}
 
 /// The extension keeps nothing outside the connection's tree.
 impl<T, P> PartKeeps<T, P> for Part {

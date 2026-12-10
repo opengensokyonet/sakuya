@@ -29,7 +29,7 @@ mod active {
         clock::{ConnectionChoices, LinkIdOf},
         connection_driver::ConnectionDriver,
         kind,
-        share::ConnectionArgsOf,
+        start::{ConnectionArgsOf, PartStarts},
         v1::{
             common_choices::{ServerSideTypes, V1Choices},
             component_events::CryptoOutputChanged,
@@ -111,11 +111,8 @@ mod active {
         path: PathKey<Protocol>,
         link: <Choices as ConnectionChoices>::Link,
     ) -> ConnectionDriver<Composition<Choices>> {
-        let HeadTail { head, tail: rest } = connection.pop_head();
-        let (start, head) = head.into_driver_inputs();
-        let List0 = rest;
-        let starts = List0.append(start);
-        let args = List0.append(head).append(());
+        let (starts, args) = <Protocol as PartStarts<Choices, Protocol>>::split_inputs(connection);
+        let args = args.append(());
         ConnectionDriver::<Composition<Choices>>::new(clock, starts, args, path, link)
     }
 }

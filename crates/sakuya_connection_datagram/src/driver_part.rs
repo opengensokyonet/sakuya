@@ -20,7 +20,7 @@ use sakuya_connection::{
     kind,
     part::{DriverComposition, PartPosition},
     share::LogicalPathKeys,
-    start::{ConnectionStartOf, PartStart, PartStarts},
+    start::{ConnectionStartOf, PartStarts},
     v1::{
         Choices,
         component_events::PeerTransportParametersKnown,
@@ -32,8 +32,6 @@ use sakuya_connection::{
         },
     },
 };
-
-impl<T, P> PartStart<T, P> for Part {}
 
 /// The extension keeps what the queues of the layers that ended left
 /// outside the connection's tree, so that the capabilities through the

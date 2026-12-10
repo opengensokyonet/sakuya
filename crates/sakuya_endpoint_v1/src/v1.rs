@@ -9,8 +9,8 @@ use sakuya_connection::v1::{
     aead_usage::KeyUpdateThreshold,
 };
 use sakuya_connection::{
-    layer,
-    share::{LayerShare, LogicalPathKeys},
+    share::LogicalPathKeys,
+    start::PartStart,
     v1::{
         self as connection, ConnectionArgs, amplification::AntiAmplificationFactor,
         connection_ids::DestinationConnectionIdConfigOf, recovery::RecoveryConfigOf,
@@ -218,7 +218,7 @@ impl<T, L> EndpointPart<T, L> for connection::Part
 where
     T: connection::Choices,
     L: LogicalPathKeys,
-    Self: LayerShare<T, L, layer::Connection, Args = ConnectionArgs<T, L>>,
+    Self: PartStart<T, L, Input = ConnectionArgs<T, L>>,
     RecoveryConfigOf<T, L>: Clone,
     DestinationConnectionIdConfigOf<T>: Clone,
 {

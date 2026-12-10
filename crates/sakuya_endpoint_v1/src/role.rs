@@ -15,8 +15,8 @@ use core::{fmt, marker::PhantomData, num::NonZeroUsize};
 use sakuya_connection::{
     clock::ConnectionChoices,
     connection_driver::NativeComposition,
-    layer::Connection,
-    share::{LayerShares, LogicalPathKeys, SoleLogicalPath},
+    share::{LogicalPathKeys, SoleLogicalPath},
+    start::PartStarts,
     v1,
 };
 use sakuya_recovery_v1::loss::LossThresholds;
@@ -275,14 +275,14 @@ impl<T: v1::Choices, L> EndpointPartList<T> for L where
 /// has one logical path.
 pub trait ConnectionPartList<T: v1::Choices, EL: PartConfigs<T, Self>>:
     Sized
-    + LayerShares<T, Self, Connection, Args = <EL as PartConfigs<T, Self>>::Args>
+    + PartStarts<T, Self, Inputs = <EL as PartConfigs<T, Self>>::Args>
     + LogicalPathKeys<Key = SoleLogicalPath>
     + 'static
 {
 }
 
 impl<T: v1::Choices, EL: PartConfigs<T, L>, L> ConnectionPartList<T, EL> for L where
-    L: LayerShares<T, L, Connection, Args = <EL as PartConfigs<T, L>>::Args>
+    L: PartStarts<T, L, Inputs = <EL as PartConfigs<T, L>>::Args>
         + LogicalPathKeys<Key = SoleLogicalPath>
         + 'static
 {

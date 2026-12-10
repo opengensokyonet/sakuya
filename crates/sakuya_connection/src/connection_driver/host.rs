@@ -12,8 +12,8 @@
 
 use crate::{
     clock::ConnectionChoices,
-    layer,
-    share::{ConnectionArgsOf, LayerShares, LogicalPathKeys, PathKey},
+    share::{LogicalPathKeys, PathKey},
+    start::{ConnectionArgsOf, PartStarts},
     v1,
 };
 
@@ -23,11 +23,7 @@ use super::{ConnectionDriver, ConnectionOperations};
 /// protocol parts `L` on the nitori driver (`NativeComposition`):
 /// `composition!(impl for Mine: server Choices, [parts])` implements it
 /// for `Mine`.
-pub trait NativeComposition<
-    T: v1::Choices,
-    L: LogicalPathKeys + LayerShares<T, L, layer::Connection>,
->
-{
+pub trait NativeComposition<T: v1::Choices, L: LogicalPathKeys + PartStarts<T, L>> {
     /// The composition the line generates.
     #[doc(hidden)]
     type Composition: ConnectionOperations<Choices = T, Protocol = L>;
@@ -175,36 +171,18 @@ macro_rules! __native_composition {
                 /// `NativeComposition::connection`.
                 pub(super) fn connection(
                     clock: CompositionClock,
-                    connection: $crate::share::ConnectionArgsOf<Choices, Protocol>,
+                    connection: $crate::start::ConnectionArgsOf<Choices, Protocol>,
                     path: $crate::share::PathKey<Protocol>,
                     link: <Choices as $crate::clock::ConnectionChoices>::Link,
                 ) -> $crate::connection_driver::ConnectionDriver<Q> {
-                    use $crate::composition::__private::nitori_driver::nitori_hetero::list::{
-                        Append as _, HeadTail, List0, NonEmpty as _,
-                    };
-                    // The parts' arguments, in protocol order, split into
-                    // the root's start and the driver parts' arguments;
-                    // the timer part takes none.
-                    let rest = connection;
-                    let starts = List0;
-                    let args = List0;
-                    $(
-                        let _: ::core::marker::PhantomData<$($bpath)+> = ::core::marker::PhantomData;
-                        let HeadTail { head, tail: rest } = rest.pop_head();
-                        let starts = starts.append(());
-                        let args = args.append(head);
-                    )*
-                    let HeadTail { head, tail: rest } = rest.pop_head();
-                    let (start, head) = head.into_driver_inputs();
-                    let starts = starts.append(start);
-                    let args = args.append(head);
-                    $(
-                        let _: ::core::marker::PhantomData<$($apath)+> = ::core::marker::PhantomData;
-                        let HeadTail { head, tail: rest } = rest.pop_head();
-                        let starts = starts.append(());
-                        let args = args.append(head);
-                    )*
-                    let List0 = rest;
+                    use $crate::composition::__private::nitori_driver::nitori_hetero::list::Append as _;
+                    // The parts' inputs, in protocol order, split into the
+                    // root's start and the driver parts' arguments; the
+                    // timer part takes none.
+                    let (starts, args) =
+                        <Protocol as $crate::start::PartStarts<Choices, Protocol>>::split_inputs(
+                            connection,
+                        );
                     let args = args.append(());
                     $crate::connection_driver::ConnectionDriver::<Q>::new(
                         clock, starts, args, path, link,
@@ -220,7 +198,7 @@ macro_rules! __native_composition {
 
                 fn connection(
                     clock: <composition::Choices as $crate::clock::ConnectionChoices>::Clock,
-                    connection: $crate::share::ConnectionArgsOf<
+                    connection: $crate::start::ConnectionArgsOf<
                         composition::Choices,
                         composition::Protocol,
                     >,
@@ -283,7 +261,7 @@ macro_rules! __native_composition {
 
             fn connection(
                 clock: <$t as $crate::clock::ConnectionChoices>::Clock,
-                connection: $crate::share::ConnectionArgsOf<$t, $($family)+::Protocol>,
+                connection: $crate::start::ConnectionArgsOf<$t, $($family)+::Protocol>,
                 path: $crate::share::PathKey<$($family)+::Protocol>,
                 link: <$t as $crate::clock::ConnectionChoices>::Link,
             ) -> $crate::connection_driver::ConnectionDriver<Self::Composition> {

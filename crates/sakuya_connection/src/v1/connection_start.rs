@@ -8,7 +8,7 @@ use nitori_driver::{call::Composition, driver::Driver};
 use crate::{
     connection_driver::{PartKeeps, RetainPart},
     share::LogicalPathKeys,
-    start::PartStart,
+    start::{IntoDriverInputs, PartStart},
 };
 
 use super::{
@@ -35,8 +35,10 @@ pub struct ConnectionStart<T: Choices> {
     pub(super) initial_receiver: InitialPathReceiver<T::Receiver>,
 }
 
-impl<T: Choices, P> PartStart<T, P> for Part {
+impl<T: Choices, P: LogicalPathKeys> PartStart<T, P> for Part {
+    type Input = ConnectionArgs<T, P>;
     type Start = ConnectionStart<T>;
+    type DriverArgs = DriverConnectionArgs<T, P>;
 }
 
 /// Version 1 keeps nothing outside the tree of its own: the connection's
@@ -130,5 +132,13 @@ impl<T: Choices, P: LogicalPathKeys> ConnectionArgs<T, P> {
             immediate_close_policy,
         };
         (start, args)
+    }
+}
+
+impl<T: Choices, P: LogicalPathKeys>
+    IntoDriverInputs<ConnectionStart<T>, DriverConnectionArgs<T, P>> for ConnectionArgs<T, P>
+{
+    fn into_driver_inputs(self) -> (ConnectionStart<T>, DriverConnectionArgs<T, P>) {
+        Self::into_driver_inputs(self)
     }
 }

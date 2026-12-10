@@ -6,7 +6,7 @@
 //! connections follows from it ([`ConnectionPartsOf`]). A connection is
 //! built from what each of its parts declares it needs in the connection
 //! node, a list in the order of the list of parts
-//! ([`ConnectionArgsOf`](sakuya_connection::share::ConnectionArgsOf)). The
+//! ([`ConnectionArgsOf`](sakuya_connection::start::ConnectionArgsOf)). The
 //! configuration of a role holds one value for each part of the endpoint,
 //! found from its list, which the application may replace in an incoming
 //! or outgoing connection; when the connection is made, each part makes
@@ -20,8 +20,7 @@ use core::{fmt, marker::PhantomData};
 use nitori_hetero::list::{FullList, List0, for_list_shapes};
 use sakuya_connection::v1::ApplicationErrorOf;
 use sakuya_connection::{
-    layer,
-    share::LayerShare,
+    start::PartStart,
     v1::{
         self, Side,
         advancing::HandshakeStart,
@@ -54,9 +53,7 @@ pub trait EndpointMarker {
 ///
 /// `T` is the connection's choices and `L` its whole list of parts. Every
 /// part of a list an endpoint makes connections of implements it.
-pub trait EndpointPart<T: v1::Choices, L>:
-    EndpointMarker<Connection: LayerShare<T, L, layer::Connection>>
-{
+pub trait EndpointPart<T: v1::Choices, L>: EndpointMarker<Connection: PartStart<T, L>> {
     /// The part's configuration, one in the configuration of each role and
     /// one in each incoming or outgoing connection.
     type Config: Clone;
@@ -73,7 +70,7 @@ pub trait EndpointPart<T: v1::Choices, L>:
 /// What the part of the connection that the endpoint's part `P` stands
 /// for needs given when the connection node is built.
 pub type PartConnectionArgsOf<P, T, L> =
-    <<P as EndpointMarker>::Connection as LayerShare<T, L, layer::Connection>>::Args;
+    <<P as EndpointMarker>::Connection as PartStart<T, L>>::Input;
 
 /// The part of the endpoint for the part of a connection `P` that is
 /// configured with what it is given when the connection node is built, as
@@ -94,11 +91,11 @@ impl<P> EndpointMarker for PassThroughPart<P> {
 impl<T, L, P> EndpointPart<T, L> for PassThroughPart<P>
 where
     T: v1::Choices,
-    P: LayerShare<T, L, layer::Connection, Args: Clone>,
+    P: PartStart<T, L, Input: Clone>,
 {
-    type Config = P::Args;
+    type Config = P::Input;
 
-    fn connection_args(config: Self::Config, _: &mut ConnectionFacts<T>) -> P::Args {
+    fn connection_args(config: Self::Config, _: &mut ConnectionFacts<T>) -> P::Input {
         config
     }
 }

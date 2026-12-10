@@ -90,7 +90,7 @@ use sakuya_stream_v1::{
     stream_id_ledger::ReceivingPartFrameType,
 };
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{List, List0, Lookup, PartsError, Sum, Sum0};
+use sakuya_wire::parts::{List0, Lookup, PartsError, Sum, Sum0};
 use sakuya_wire_reset_stream_at::{
     FrameType, ResetStreamAt, ResetStreamAtFrame,
     codec::{self, ReadResetStreamAtFrameError},
@@ -117,11 +117,10 @@ use sakuya_connection::{
     dispatch::FrameFieldsErrorPart,
     error::{ConnectionErrorPart, ConnectionErrorsOf, TransportParameterValueErrorPart},
     frame_source::{FrameSourcePart, PacketKind},
-    layer::{self},
     send_strategy::{AnyActiveLinkPath, IntentPublisher, SendIntentPart},
-    share::{LayerShare, LogicalPathKeyShare},
+    share::LogicalPathKeyShare,
     shared::SharedConnection,
-    start::PartStarts,
+    start::{PartStart, PartStarts},
     v1::{
         Choices, CloseCauseOf, HostOf, StreamSetFamilyOf,
         application_handles::{
@@ -132,8 +131,8 @@ use sakuya_connection::{
         close::TransportClose,
         events::SharedEvents,
         parameters::{
-            AcceptedZeroRttParametersPart, LocalTransportParameters, PartResumedParametersPolicy,
-            PartSlots, ResumedParametersPolicy, UseConfiguredParameters,
+            AcceptedZeroRttParametersPart, LocalTransportParameters, PartSlots,
+            ResumedParametersPolicy, UseConfiguredParameters,
         },
         send::SendTypes,
         send_planning::{
@@ -593,28 +592,11 @@ impl<K: PacketKind> FrameSourcePart<K> for Part {
     }
 }
 
-/// The connection node keeps the extension's transport parameters as this
-/// side sends them and their policy on resumption, made from the part's
-/// `Args`.
-impl<T: Choices<Host: ResetStreamAtChoices>, L> LayerShare<T, L, layer::Connection> for Part {
-    type Data = List![
-        LocalTransportParameters<Part>,
-        PartResumedParametersPolicy<Part, ResetStreamAtResumedParametersPolicyOf<T>>
-    ];
-    type Calls = List0;
-    type Args = ResetStreamAtConnectionArgs<ResetStreamAtResumedParametersPolicyOf<T>>;
+/// The extension takes [`ResetStreamAtConnectionArgs`] when a connection is
+/// constructed.
+impl<T: Choices<Host: ResetStreamAtChoices>, P> PartStart<T, P> for Part {
+    type Input = ResetStreamAtConnectionArgs<ResetStreamAtResumedParametersPolicyOf<T>>;
 }
-
-macro_rules! no_share {
-    ($($lv:ident),*) => {$(
-        /// The extension keeps nothing in this layer.
-        impl<T: Choices, L> LayerShare<T, L, layer::$lv> for Part {
-            type Data = List0;
-            type Calls = List0;
-        }
-    )*};
-}
-no_share!(LinkEntry, LogicalPath, LinkPath, Established, Recovery);
 
 /// Whether `sent` keeps `reset_stream_at` when it is `remembered`: a
 /// server that accepts 0-RTT must not leave it out (§3).

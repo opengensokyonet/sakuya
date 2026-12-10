@@ -129,20 +129,20 @@ use self::{
 };
 use sakuya_connection::{
     dispatch::FrameFieldsErrorPart,
-    error::{ConnectionErrorPart, ConnectionErrorsOf, TransportParameterValueErrorPart},
+    error::{ConnectionErrorPart, TransportParameterValueErrorPart},
     feedback::InjectSummary,
     frame_source::{FrameSourceItemsOf, FrameSourcePart, PacketKind},
-    layer::{self},
     send_strategy::{IntentTicketChanges, PlannedPacketKind, PublishOutcome, SendIntentPart},
-    share::{LayerShare, LogicalPathKeyShare},
+    share::LogicalPathKeyShare,
+    start::PartStart,
     v1::{
         Choices, Client, CloseCauseOf, HostOf, Server, SharedEventsOf, Side,
         application_handles::connection::LayerId,
         close::TransportClose,
         events::{DataLocation, PartEventSum, SharedEvents, SharedEventsPart, give_part_event},
         parameters::{
-            AcceptedZeroRttParametersPart, LocalTransportParameters, PartResumedParametersPolicy,
-            PartSlots, ResumedParametersPolicy, UseConfiguredParameters,
+            AcceptedZeroRttParametersPart, LocalTransportParameters, PartSlots,
+            ResumedParametersPolicy, UseConfiguredParameters,
         },
         send::SendTypes,
         send_planning::{
@@ -971,46 +971,12 @@ impl<C: Default, R: Default> Default for DatagramConnectionArgs<C, R> {
 #[derive(Debug)]
 pub struct DatagramQueuesConfig<C>(pub C);
 
-/// The connection node keeps the extension's transport parameters as this
-/// side sends them, and the configuration of the queues, both from the
-/// part's `Args`, and what the queues of each layer that ended leave; so do
-/// what the parts keep after the connection's end.
-impl<T: Choices<Side: DatagramSide, Host: DatagramChoices>, L> LayerShare<T, L, layer::Connection>
-    for Part
-{
-    type Data = List![
-        LocalTransportParameters<Part>,
-        PartResumedParametersPolicy<Part, DatagramResumedParametersPolicyOf<T>>,
-        DatagramQueuesConfig<DatagramQueuesConfigOf<T>>,
-        DatagramQueuesRemainsOf<T>
-    ];
-    type Calls = List0;
-    type Args =
+/// The DATAGRAM extension takes [`DatagramConnectionArgs`] when a
+/// connection is constructed.
+impl<T: Choices<Side: DatagramSide, Host: DatagramChoices>, P> PartStart<T, P> for Part {
+    type Input =
         DatagramConnectionArgs<DatagramQueuesConfigOf<T>, DatagramResumedParametersPolicyOf<T>>;
-    type Remains = DatagramQueuesRemainsOf<T>;
 }
-
-/// The established layer holds the queues.
-impl<T: Choices<Side: DatagramSide, Host: DatagramChoices>, L: ConnectionErrorsOf>
-    LayerShare<T, L, layer::Established> for Part
-where
-    SendTypes<T, L>: HostSendStrategyTypes,
-    DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, L>, DatagramIntent<Urgency>>,
-{
-    type Data = List![DatagramQueuesOf<T, L>];
-    type Calls = List0;
-}
-
-macro_rules! no_share {
-    ($($lv:ident),*) => {$(
-        /// The extension keeps nothing in this layer.
-        impl<T: Choices, L> LayerShare<T, L, layer::$lv> for Part {
-            type Data = List0;
-            type Calls = List0;
-        }
-    )*};
-}
-no_share!(LinkEntry, LogicalPath, LinkPath, Recovery);
 
 /// Whether the `max_datagram_frame_size` in `sent` is not lower than the
 /// `remembered` one, each 0 when absent: a server that accepts 0-RTT must

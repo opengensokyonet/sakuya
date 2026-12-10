@@ -125,96 +125,46 @@ use self::state_args::StateConnectionArgs;
 use self::state_choices::{StateChoices, StateHostChoices, StateMakerChoices, StateSide};
 
 pub use connection_start::{ConnectionStart, DriverConnectionArgs};
-use core::{fmt::Debug, num::NonZeroUsize, time::Duration};
-use nitori_hetero::list::{List, List0};
+use core::{num::NonZeroUsize, time::Duration};
+use nitori_hetero::list::List0;
 use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsPart};
 
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{Lookup, PartsError};
 use sakuya_wire_v1::transport_parameters::{
-    TransportParameterSlots, TransportParameterSpace, TransportParameterValueErrors,
-    integer::MaxIdleTimeout,
+    TransportParameterSpace, TransportParameterValueErrors, integer::MaxIdleTimeout,
 };
 use sakuya_wire_v1::{
     connection_id::ConnectionId,
     parameters::{
-        KeyedParameter, ParameterLocalIndexOf, ParameterOffset, ParameterOffsetOf, ParametersOf,
-        ParametersPart, codec::ReadParametersError,
+        KeyedParameter, ParameterLocalIndexOf, ParameterOffset, ParameterOffsetOf, ParametersPart,
+        codec::ReadParametersError,
     },
 };
 
 use crate::{
-    clock::{ConnectionChoices, InstantOf},
-    error::{ConnectionErrorPart, ConnectionErrorsOf, TransportParameterValueErrorPart},
-    feedback::FeedbackSummariesOf,
+    clock::ConnectionChoices,
+    error::{ConnectionErrorPart, TransportParameterValueErrorPart},
     frame_source::FrameSource,
-    layer::{self},
-    share::{LayerShare, LogicalPathKeyShare, LogicalPathKeys},
+    share::{LogicalPathKeyShare, LogicalPathKeys},
 };
 
-use std::sync::Arc;
-
-use self::path_response::PendingPathResponse;
-use self::pmtu_probe::PendingPmtuProbe;
 use self::{
     address_token::AddressTokenSink,
-    advancing::{ClientAdvancingKind, ConnectionExporter, HandshakeStart, ServerAdvancingKind},
-    aead_usage::AeadUsage,
-    amplification::{AntiAmplification, AntiAmplificationFactor},
-    application_handles::connection::{ConnectionHandleRemainsOf, ConnectionHandleStateOf},
-    close::{ApplicationClose, CloseReasonRecord, LocalCloseCause},
-    close_packet::{ClosePacket, ConnectionImmediateClosePolicy},
-    close_request::CloseRequestCell,
-    confirmation::HandshakeConfirmation,
-    connection_ids::{
-        ConnectionIdsOf, ConnectionResetTokenRegistry, DestinationConnectionIdConfig,
-        DestinationConnectionIdConfigOf, FirstLocalConnectionId, InitialDestinationConnectionIds,
-        LinkPathResetTokenRegistrar, LocalConnectionIdIssuer, LocalConnectionIdRegistrationOf,
-        PeerHandshakeConnectionId, ResetTokenRegistrarOf,
-    },
-    crypto::{CryptoReceiver, send::CryptoSender},
-    ecn::LinkPathEcnState,
+    advancing::{ClientAdvancingKind, HandshakeStart, ServerAdvancingKind},
+    close::{ApplicationClose, LocalCloseCause},
+    connection_ids::LocalConnectionIdRegistrationOf,
     feedback::HandshakeDoneSummary,
-    first_flight::{FirstFlight, FirstFlightStart},
+    first_flight::FirstFlight,
     handshake_done::{ClientOnlyStart, ClientOnlyState, HandshakeDoneSource},
-    idle::IdleTimeout,
-    input::{
-        InitialPathReceiver, LogicalPathDatagramReceiver, LogicalPathInput,
-        LogicalPathReceivingKind, LogicalPathReceivingLimits,
-    },
-    key_phase::KeyPhaseNumbers,
-    keys::{HandshakeKeys, InitialKeys, OneRttKeys, PacketProtectionBackend},
-    link::{FirstLinkStart, LinkClone, LinkFacts},
-    link_ceiling::LinkCeilingWatchingKind,
-    link_end::LinkEndWatchingKind,
-    loss_detection::LossDetectionOf,
+    input::{InitialPathReceiver, LogicalPathDatagramReceiver},
     new_token::ServerOnlyStart,
-    parameters::{LocalTransportParameters, PartResumedParametersPolicy, PeerTransportParameters},
-    pto::ProbeTimeout,
-    recovery::{
-        CongestionPartOf, LinkPathCongestionState, OthersOf, PmtuOf, RecoveryFactoryOf, RttOf,
-    },
     retry::{ClientRetryPolicy, ReceivedRetry, RetryDecision},
-    send::{PendingProbePings, SendTypes},
-    send_planning::{
-        HostSendStrategyTypes, LinkPathPlannerOf, PublisherOf, SendStrategyCore, SendStrategyOf,
-        SendStrategyPublisher,
-    },
-    sending::{DatagramAcceptance, LinkPathSendingKind, LinkPathSendingLimits},
-    space_retirement::PacketNumberSpaceRetirement,
-    spaces::{AckObligationsOf, SendJournalsOf},
-    stateless_reset::StatelessResetSignal,
-    streams::{StreamSetConfig, StreamsOf},
+    send::SendTypes,
+    spaces::AckObligationsOf,
 };
-use crate::role::LinkPathRole;
 use bytes::Bytes;
 use kasen_handshake::{client::engine::ClientHandshakeSteps, server::engine::ServerHandshakeSteps};
-use sakuya_recovery_v1::{
-    factory::LendCongestion,
-    loss::LossThresholds,
-    packet_number_space::{PacketNumberSpaceState, PacketNumberSpaces},
-    receive_journals::{MaxAckRanges, ReceiveJournals},
-};
 use sakuya_stream_v1::connection::CloseReason;
 
 /// Version 1 has one logical path and adds nothing to its key.
@@ -507,195 +457,6 @@ pub struct ConnectionArgs<T: Choices, L: LogicalPathKeys> {
     pub max_datagrams_per_send: NonZeroUsize,
     /// What adjusts the close this endpoint sends at each encryption level.
     pub immediate_close_policy: ImmediateClosePolicyOf<T>,
-}
-
-impl<T: Choices, L: ParametersOf<TransportParameterSpace> + LogicalPathKeys + ConnectionErrorsOf>
-    LayerShare<T, L, layer::Connection> for Part
-where
-    SendTypes<T, L>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: send_planning::ComponentPublishing<
-            SendTypes<T, L>,
-            streams::send::StreamIntent<SendParametersOf<T>>,
-        >,
-{
-    type Data = List![
-        InitialKeys<T::Crypto>,
-        HandshakeKeys<T::Crypto>,
-        OneRttKeys<T::Crypto, InstantOf<T>>,
-        OwnZeroRttKeysOf<T>,
-        AeadUsage,
-        CryptoReceiver<CryptoReceiveBufferOf<T>>,
-        CryptoSender<CryptoSendBufferOf<T>>,
-        AntiAmplificationFactor,
-        FirstLinkStart,
-        IdleTimeout<InstantOf<T>>,
-        LocalConnectionIdIssuer<T::ConnectionIdIssuer>,
-        LocalTransportParameters<Part>,
-        PartResumedParametersPolicy<Part, ResumedParametersPolicyOf<T>>,
-        PeerTransportParameters<TransportParameterSlots<L>>,
-        RecoveryFactoryOf<T, L>,
-        LossThresholds,
-        MaxAckRanges,
-        HandshakeConfirmation,
-        CloseReasonRecord<CloseCauseOf<T, L>>,
-        ConnectionHandleStateOf<T, L>,
-        CloseRequestCell<ApplicationErrorOf<T>>,
-        DatagramAcceptance,
-        InitialPathReceiver<T::Receiver>,
-        LogicalPathReceivingLimits,
-        FirstFlightStart<T>,
-        SendStrategyCore<SendStrategyOf<T, L>>,
-        SendStrategyPublisher<PublisherOf<T, L>>,
-        DestinationConnectionIdConfig<DestinationConnectionIdConfigOf<T>>,
-        ConnectionResetTokenRegistry<T::ResetTokenRegistry>,
-        FirstLocalConnectionId,
-        InitialDestinationConnectionIds,
-        PeerHandshakeConnectionId,
-        PacketProtectionBackend<T::Crypto>,
-        LinkPathSendingLimits,
-        ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>,
-        <T::Side as Side>::Own,
-        <T::Side as StateSide>::NewTokens,
-        ConnectionExporter<<T::Side as CommonSide>::Exporter>,
-        StreamSetConfig<StreamSetConfigOf<T>>,
-        events::ConnectionEventSink<EventsOf<T, L>>,
-    ];
-    /// The core of the send strategy and its publisher are made together, and
-    /// so are the record of why the connection closed and the state of the
-    /// connection handle.
-    type Units = List![
-        List![InitialKeys<T::Crypto>],
-        List![HandshakeKeys<T::Crypto>],
-        List![OneRttKeys<T::Crypto, InstantOf<T>>],
-        List![OwnZeroRttKeysOf<T>],
-        List![AeadUsage],
-        List![CryptoReceiver<CryptoReceiveBufferOf<T>>],
-        List![CryptoSender<CryptoSendBufferOf<T>>],
-        List![AntiAmplificationFactor],
-        List![FirstLinkStart],
-        List![IdleTimeout<InstantOf<T>>],
-        // it settles the preferred address of the parameters this side
-        // sends, which the next takes
-        List![LocalConnectionIdIssuer<T::ConnectionIdIssuer>],
-        List![LocalTransportParameters<Part>],
-        List![PartResumedParametersPolicy<
-            Part,
-            ResumedParametersPolicyOf<T>,
-        >],
-        List![PeerTransportParameters<TransportParameterSlots<L>>],
-        List![RecoveryFactoryOf<T, L>],
-        List![LossThresholds],
-        List![MaxAckRanges],
-        List![HandshakeConfirmation],
-        List![CloseReasonRecord<CloseCauseOf<T, L>>, ConnectionHandleStateOf<T, L>],
-        List![CloseRequestCell<ApplicationErrorOf<T>>],
-        List![DatagramAcceptance],
-        List![InitialPathReceiver<T::Receiver>],
-        List![LogicalPathReceivingLimits],
-        List![FirstFlightStart<T>],
-        List![
-            SendStrategyCore<SendStrategyOf<T, L>>,
-            SendStrategyPublisher<PublisherOf<T, L>>
-        ],
-        List![DestinationConnectionIdConfig<DestinationConnectionIdConfigOf<T>>],
-        List![ConnectionResetTokenRegistry<T::ResetTokenRegistry>],
-        List![FirstLocalConnectionId],
-        List![InitialDestinationConnectionIds],
-        List![PeerHandshakeConnectionId],
-        List![PacketProtectionBackend<T::Crypto>],
-        List![LinkPathSendingLimits],
-        List![ConnectionImmediateClosePolicy<ImmediateClosePolicyOf<T>>],
-        List![<T::Side as Side>::Own],
-        List![<T::Side as StateSide>::NewTokens],
-        List![ConnectionExporter<<T::Side as CommonSide>::Exporter>],
-        List![StreamSetConfig<StreamSetConfigOf<T>>],
-        List![events::ConnectionEventSink<EventsOf<T, L>>],
-    ];
-    type Calls = List![<T::Side as Side>::Advancing];
-    type Args = ConnectionArgs<T, L>;
-    /// What the connection handle's state keeps.
-    type Remains = ConnectionHandleRemainsOf<T, L>;
-}
-impl<T: Choices, L> LayerShare<T, L, layer::LinkEntry> for Part {
-    type Data = List![LinkClone<T::Link>, LinkFacts, AntiAmplification];
-    type Calls = List![LinkCeilingWatchingKind, LinkEndWatchingKind];
-}
-impl<T: Choices, L: FeedbackSummariesOf + LogicalPathKeys + 'static>
-    LayerShare<T, L, layer::LogicalPath> for Part
-{
-    type Data = List![
-        PacketNumberSpaces<PacketNumberSpaceState>,
-        PacketNumberSpaces<ReceiveJournals<InstantOf<T>>>,
-        AckObligationsOf<T>,
-        SendJournalsOf<T, L>,
-        LogicalPathInput<T::Link, T::Receiver>,
-        KeyPhaseNumbers,
-        Arc<StatelessResetSignal>,
-        ConnectionIdsOf<T>,
-        PacketNumberSpaceRetirement,
-        zero_rtt_rejection::ZeroRttRejection,
-        migration::rules::ConnectionMigrationOf<T>,
-    ];
-    type Calls = List![
-        LogicalPathReceivingKind,
-        preferred_address::PreferredAddressMigratingKind
-    ];
-}
-impl<T: Choices, L> LayerShare<T, L, layer::LinkPath> for Part
-where
-    SendTypes<T, L>: HostSendStrategyTypes,
-{
-    type Data = List![
-        LinkPathPlannerOf<T, L>,
-        LinkPathResetTokenRegistrar<ResetTokenRegistrarOf<T>>,
-        LinkPathRole<InstantOf<T>>,
-        ClosePacket,
-        PendingPathResponse,
-        PendingProbePings,
-        PendingPmtuProbe,
-        migration::rules::LinkPathMigrationOf<T>,
-        connection_ids::LocalConnectionIdUsedByPeer,
-        path_validation::PathValidationOf<T>,
-    ];
-    type Calls = List![LinkPathSendingKind];
-}
-/// The established layer holds the stream set.
-impl<T: Choices, L: ConnectionErrorsOf> LayerShare<T, L, layer::Established> for Part
-where
-    SendTypes<T, L>: send_planning::HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: send_planning::ComponentPublishing<
-            SendTypes<T, L>,
-            streams::send::StreamIntent<SendParametersOf<T>>,
-        >,
-{
-    type Data = List![StreamsOf<T, L>];
-    type Calls = List0;
-}
-
-/// The loss detection state comes before the probe timeout: its time
-/// threshold is dispatched first (RFC 9002 §6.2.1, Appendix A.8).
-impl<T: Choices, L: LogicalPathKeys> LayerShare<T, L, layer::Recovery> for Part
-where
-    RecoveryFactoryOf<T, L>: for<'s> LendCongestion<InstantOf<T>, OthersOf<'s, T, L>>,
-{
-    type Data = List![
-        RttOf<T, L>,
-        CongestionPartOf<T, L>,
-        PmtuOf<T, L>,
-        LinkPathCongestionState<InstantOf<T>>,
-        LinkPathEcnState<InstantOf<T>>,
-        LossDetectionOf<T, L>,
-        ProbeTimeout<InstantOf<T>>,
-    ];
-    /// The factory makes the first three together.
-    type Units = List![
-        List![RttOf<T, L>, CongestionPartOf<T, L>, PmtuOf<T, L>],
-        List![LinkPathCongestionState<InstantOf<T>>],
-        List![LinkPathEcnState<InstantOf<T>>],
-        List![LossDetectionOf<T, L>],
-        List![ProbeTimeout<InstantOf<T>>],
-    ];
-    type Calls = List0;
 }
 
 /// The maximum idle timeout among version 1's transport parameters:

@@ -5,14 +5,14 @@
 //! path are its link paths. Two kinds of child nodes come and go with what
 //! the connection has reached: the established layer under the connection
 //! and the recovery layer under a link path. Every node of one layer holds
-//! the same kinds of components and calls: each part of the composition has
-//! a share in every layer ([`LayerShare`](crate::share::LayerShare)).
+//! the same kinds of components and calls.
 use core::{fmt::Debug, time::Duration};
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
     role::LinkPathRole,
-    share::{ConnectionArgsOf, PartList, PathKey},
+    share::{LogicalPathKeys, PathKey},
+    start::{ConnectionArgsOf, PartStarts},
 };
 
 /// The connection: one node.
@@ -54,37 +54,39 @@ pub trait Layer: sealed::Sealed + 'static {
     /// and the list of parts `L`.
     ///
     /// The connection node is built from what each part declares it needs
-    /// ([`LayerShare::Args`](crate::share::LayerShare::Args)); the other
+    /// ([`ConnectionArgsOf`]); the other
     /// layers are built from structural facts only, and their components
     /// read what else they need from the nodes above.
-    type Args<T: ConnectionChoices, L: PartList<T>>;
+    type Args<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L>>;
     /// The index of the layer, for the driver's tables.
     #[doc(hidden)]
     const INDEX: usize;
 }
 impl Layer for Connection {
-    type Args<T: ConnectionChoices, L: PartList<T>> = ConnectionArgsOf<T, L>;
+    type Args<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L>> = ConnectionArgsOf<T, L>;
     const INDEX: usize = 0;
 }
 impl Layer for LinkEntry {
-    type Args<T: ConnectionChoices, L: PartList<T>> = LinkEntryArgs<T::Link>;
+    type Args<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L>> = LinkEntryArgs<T::Link>;
     const INDEX: usize = 1;
 }
 impl Layer for LogicalPath {
-    type Args<T: ConnectionChoices, L: PartList<T>> = LogicalPathArgs<PathKey<L>>;
+    type Args<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L>> =
+        LogicalPathArgs<PathKey<L>>;
     const INDEX: usize = 2;
 }
 impl Layer for LinkPath {
-    type Args<T: ConnectionChoices, L: PartList<T>> =
+    type Args<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L>> =
         LinkPathArgs<PathKey<L>, LinkIdOf<T>, InstantOf<T>>;
     const INDEX: usize = 3;
 }
 impl Layer for Established {
-    type Args<T: ConnectionChoices, L: PartList<T>> = EstablishedArgs;
+    type Args<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L>> = EstablishedArgs;
     const INDEX: usize = 4;
 }
 impl Layer for Recovery {
-    type Args<T: ConnectionChoices, L: PartList<T>> = RecoveryArgs<PathKey<L>, LinkIdOf<T>>;
+    type Args<T: ConnectionChoices, L: LogicalPathKeys + PartStarts<T, L>> =
+        RecoveryArgs<PathKey<L>, LinkIdOf<T>>;
     const INDEX: usize = 5;
 }
 
