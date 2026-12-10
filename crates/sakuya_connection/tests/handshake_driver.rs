@@ -20,6 +20,9 @@ include!("handshake/fixtures.rs");
 mod native_composition;
 
 #[cfg(feature = "test-util")]
+#[path = "handshake/driver_client_early_discard.rs"]
+mod driver_client_early_discard;
+#[cfg(feature = "test-util")]
 #[path = "handshake/driver_client_hello.rs"]
 mod driver_client_hello;
 #[path = "handshake/driver_part.rs"]

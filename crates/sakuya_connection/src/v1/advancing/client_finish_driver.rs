@@ -2,7 +2,9 @@
 
 use bytes::Bytes;
 use kasen_handshake::{
-    client::engine::{ClientHandshakeCompleted, ClientHandshakeSteps, EarlyDataOutcome},
+    client::engine::{
+        ClientHandshakeSteps, EarlyDataOutcome, EncryptedExtensionsRead, ServerFinishedRead,
+    },
     extension::alpn::ProtocolName,
     schedule::Exporter,
 };
@@ -30,18 +32,18 @@ use crate::{
         common_choices::CommonSide,
         events::{ConnectionEvents, ConnectionState, KeyChange},
         keys::ZeroRttSending,
-        parameters::AcceptedZeroRttParameters,
-        recovery::timeout_driver::RecoveryPeerLimits,
+        parameters::{AcceptedZeroRttParameters, PeerTransportParameters},
         state_choices::StateSide,
     },
 };
 
-use super::{EarlyLayerFate, keys_installed, phases::HandshakeInputs};
+use super::{EarlyLayerFate, keys_installed, phases::HandshakeInputs, refresh_peer_parameters};
 
 pub(super) fn complete_client<T, P, E, Check, Iu, Ia>(
     phases: &mut impl HandshakeInputs<T, P>,
     aead: AeadAlgorithm,
-    completed: ClientHandshakeCompleted<E::Crypto>,
+    ee: EncryptedExtensionsRead,
+    finished: ServerFinishedRead<E::Crypto>,
 ) -> Result<bool, ConnectionErrorOf<P>>
 where
     T: Choices<
@@ -58,13 +60,15 @@ where
         Lookup<Option<MaxUdpPayloadSize>, Iu> + Lookup<Option<MaxAckDelay>, Ia> + 'static,
     EventsOf<T, P>: 'static,
 {
-    let ClientHandshakeCompleted {
+    let EncryptedExtensionsRead {
+        application_protocol,
+        early_data,
+    } = ee;
+    let ServerFinishedRead {
         secrets,
         exporter,
         identity,
-        application_protocol,
-        early_data,
-    } = completed;
+    } = finished;
     let early = phases.with_peer_parameters(|fields| {
         Ok(
             match (fields.parameters.remembered_and_received(), early_data) {
@@ -97,19 +101,11 @@ where
     if early == Some(EarlyLayerFate::Rejected) {
         phases.notify_early_rejected();
     }
-    if phases.with_peer_parameters(|fields| {
-        if fields.parameters.settle_received().is_none() {
-            return false;
-        }
-        *fields.limits = RecoveryPeerLimits::read::<P, Iu, Ia>(fields.parameters);
-        true
-    }) {
-        phases.notify_peer_parameters();
-    }
+    refresh_peer_parameters::<T, P, Iu, Ia>(phases, PeerTransportParameters::settle_received);
     phases.with_events(|fields| {
         if let Some(events) = fields.events.active() {
             let now = fields.clock.now();
-            if early.is_some() {
+            if closed_early {
                 events.key_discarded(now, KeyChange::new(EncryptionLevel::ZeroRtt, Role::Client));
             }
             keys_installed(events, now, EncryptionLevel::OneRtt);

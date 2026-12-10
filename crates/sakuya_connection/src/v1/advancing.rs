@@ -59,7 +59,7 @@ use kasen_handshake::{
 
 use nitori_crypto::AeadAlgorithm;
 
-use sakuya_wire::parts::Alternative;
+use sakuya_wire::parts::{Alternative, Lookup};
 use sakuya_wire_v1::parameters::ParametersOf;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
@@ -70,22 +70,28 @@ use sakuya_wire_v1::{
         connection_id::{
             InitialSourceConnectionId, OriginalDestinationConnectionId, RetrySourceConnectionId,
         },
+        integer::{MaxAckDelay, MaxUdpPayloadSize},
         preferred_address::PreferredAddress,
         stateless_reset_token::StatelessResetToken,
     },
 };
 
 use super::{
-    component_events::LocalTransportParametersSent,
+    Choices, EventsOf,
+    component_events::{LocalTransportParametersSent, PeerTransportParametersKnown},
     connection_ids::{FirstLocalConnectionId, InitialDestinationConnectionIds},
     error::V1ConnectionErrorOf,
-    events::{ConnectionEvents, KeyChange},
+    events::{ConnectionEvents, EventInitiator, KeyChange, PacketEvents},
     keys::{DirectionKeys, LevelKeys},
-    parameters::LocalTransportParameters,
+    parameters::{LocalTransportParameters, PeerTransportParameters},
+    recovery::timeout_driver::RecoveryPeerLimits,
 };
 use crate::{
+    clock::InstantOf,
     component_event::Happened,
-    error::{ConnectionErrorOf, TransportParameterValueErrorsOf},
+    error::{ConnectionErrorOf, ConnectionErrorsOf, TransportParameterValueErrorsOf},
+    share::LogicalPathKeys,
+    start::PartStarts,
 };
 
 #[cfg(not(feature = "test-util"))]
@@ -306,6 +312,59 @@ fn send_local(
         return None;
     }
     local.send_with(settle)
+}
+
+/// Record the peer's transport parameters in events, install them in
+/// `PeerTransportParameters`, and refresh derived state and notify
+/// subscribers when the active parameters changed.
+fn accept_peer_parameters<T, P, Iu, Ia>(
+    phases: &mut impl phases::HandshakeInputs<T, P>,
+    slots: TransportParameterSlots<P>,
+) where
+    T: Choices,
+    P: LogicalPathKeys
+        + ConnectionErrorsOf
+        + PartStarts<T, P>
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
+    TransportParameterSlots<P>:
+        Lookup<Option<MaxUdpPayloadSize>, Iu> + Lookup<Option<MaxAckDelay>, Ia> + 'static,
+    EventsOf<T, P>: PacketEvents<InstantOf<T>, P> + 'static,
+{
+    phases.with_events(|fields| {
+        if let Some(events) = fields.events.active() {
+            events.parameters_set(fields.clock.now(), EventInitiator::Remote, &slots);
+        }
+    });
+    refresh_peer_parameters::<T, P, Iu, Ia>(phases, |parameters| parameters.receive(slots));
+}
+
+/// Apply `transition` to `PeerTransportParameters`; when it reports that the
+/// active parameters changed, refresh derived limits and notify subscribers.
+fn refresh_peer_parameters<T, P, Iu, Ia>(
+    phases: &mut impl phases::HandshakeInputs<T, P>,
+    transition: impl FnOnce(
+        &mut PeerTransportParameters<TransportParameterSlots<P>>,
+    ) -> Option<Happened<PeerTransportParametersKnown>>,
+) where
+    T: Choices,
+    P: LogicalPathKeys
+        + ConnectionErrorsOf
+        + PartStarts<T, P>
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
+    TransportParameterSlots<P>:
+        Lookup<Option<MaxUdpPayloadSize>, Iu> + Lookup<Option<MaxAckDelay>, Ia> + 'static,
+    EventsOf<T, P>: 'static,
+{
+    let changed = phases.with_peer_parameters(|fields| {
+        let happened = transition(fields.parameters)?;
+        *fields.limits = RecoveryPeerLimits::read::<P, Iu, Ia>(fields.parameters);
+        Some(happened)
+    });
+    if let Some(_happened) = changed {
+        phases.notify_peer_parameters();
+    }
 }
 
 /// Both directions of the keys of `level` were installed.

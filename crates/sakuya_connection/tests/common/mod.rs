@@ -19,14 +19,15 @@ use std::{
 use bytes::Bytes;
 use kasen_handshake::{
     client::engine::{
-        ClientHandshakeCapability, ClientHandshakeCompleted, ClientHandshakeSteps, ClientTransport,
-        EarlyDataOffered, ServerHelloRead,
+        ClientHandshakeCapability, ClientHandshakeSteps, ClientTransport, EarlyDataOffered,
+        EncryptedExtensionsRead, ServerFinishedRead, ServerHelloRead, ServerHelloReadOutcome,
     },
     engine::HandshakeError,
     schedule::OneRttSendTrafficSecret,
     server::engine::{
         FirstClientHello, ReadFirstClientHelloError, ServerHandshakeCapability,
-        ServerHandshakeCompleted, ServerHandshakeSteps, ServerHelloWritten, ServerTransport,
+        ServerHandshakeCompleted, ServerHandshakeSteps, ServerHelloWriteOutcome,
+        ServerHelloWritten, ServerTransport, TicketWriteOutcome,
     },
 };
 use nitori_call::LentAccess;
@@ -470,6 +471,9 @@ impl ServerHandshakeSteps for PendingServerEngine {
     type Crypto = AwsLcBackend;
     type Target = ();
     type AlertError = ReadFirstClientHelloError;
+    type TicketIssueError = !;
+    type HelloRetryRequestWrittenState = ();
+    type RetriedClientHelloReadState = ();
     type ServerHelloWrittenState = ();
     type ServerFinishedWrittenState = ();
     type ServerHandshakeCompletedState = ();
@@ -477,6 +481,24 @@ impl ServerHandshakeSteps for PendingServerEngine {
     async fn write_server_hello<W: ServerHandshakeCapability<()>>(
         self,
         _: FirstClientHello,
+        _: &mut impl LentAccess<Family = W>,
+    ) -> Result<
+        ServerHelloWriteOutcome<(), (), ()>,
+        HandshakeError<ReadFirstClientHelloError, <W as ServerTransport<()>>::Error>,
+    > {
+        core::future::pending().await
+    }
+
+    async fn read_retried_client_hello<W: ServerHandshakeCapability<()>>(
+        (): (),
+        _: &mut impl LentAccess<Family = W>,
+    ) -> Result<(), HandshakeError<ReadFirstClientHelloError, <W as ServerTransport<()>>::Error>>
+    {
+        core::future::pending().await
+    }
+
+    async fn write_retried_server_hello<W: ServerHandshakeCapability<()>>(
+        (): (),
         _: &mut impl LentAccess<Family = W>,
     ) -> Result<
         (ServerHelloWritten<()>, ()),
@@ -505,11 +527,13 @@ impl ServerHandshakeSteps for PendingServerEngine {
         core::future::pending().await
     }
 
-    async fn write_tickets<W: ServerHandshakeCapability<()>>(
+    async fn write_next_ticket<W: ServerHandshakeCapability<()>>(
         (): (),
         _: &mut impl LentAccess<Family = W>,
-    ) -> Result<(), HandshakeError<ReadFirstClientHelloError, <W as ServerTransport<()>>::Error>>
-    {
+    ) -> Result<
+        Option<(TicketWriteOutcome<!>, ())>,
+        HandshakeError<ReadFirstClientHelloError, <W as ServerTransport<()>>::Error>,
+    > {
         core::future::pending().await
     }
 }
@@ -520,28 +544,50 @@ pub struct PendingClientEngine;
 
 impl ClientHandshakeSteps for PendingClientEngine {
     type Crypto = AwsLcBackend;
-    type AlertError = core::convert::Infallible;
+    type AlertError = !;
     type ClientHelloWrittenState = ();
+    type HelloRetryRequestReadState = ();
+    type RetriedClientHelloWrittenState = ();
     type ServerHelloReadState = ();
+    type EncryptedExtensionsReadState = ();
+    type ServerFinishedReadState = ();
     type ClientHandshakeCompletedState = ();
 
     async fn write_client_hello<W: ClientHandshakeCapability>(
         self,
         _: &mut impl LentAccess<Family = W>,
-    ) -> Result<
-        (Option<EarlyDataOffered>, ()),
-        HandshakeError<core::convert::Infallible, <W as ClientTransport>::Error>,
-    > {
+    ) -> Result<(Option<EarlyDataOffered>, ()), HandshakeError<!, <W as ClientTransport>::Error>>
+    {
         core::future::pending().await
     }
 
     async fn read_server_hello<W: ClientHandshakeCapability>(
         (): (),
         _: &mut impl LentAccess<Family = W>,
-    ) -> Result<
-        (ServerHelloRead, ()),
-        HandshakeError<core::convert::Infallible, <W as ClientTransport>::Error>,
-    > {
+    ) -> Result<ServerHelloReadOutcome<(), ()>, HandshakeError<!, <W as ClientTransport>::Error>>
+    {
+        core::future::pending().await
+    }
+
+    async fn write_retry_client_hello<W: ClientHandshakeCapability>(
+        (): (),
+        _: &mut impl LentAccess<Family = W>,
+    ) -> Result<(), HandshakeError<!, <W as ClientTransport>::Error>> {
+        core::future::pending().await
+    }
+
+    async fn read_retried_server_hello<W: ClientHandshakeCapability>(
+        (): (),
+        _: &mut impl LentAccess<Family = W>,
+    ) -> Result<(ServerHelloRead, ()), HandshakeError<!, <W as ClientTransport>::Error>> {
+        core::future::pending().await
+    }
+
+    async fn read_encrypted_extensions<W: ClientHandshakeCapability>(
+        (): (),
+        _: &mut impl LentAccess<Family = W>,
+    ) -> Result<(EncryptedExtensionsRead, ()), HandshakeError<!, <W as ClientTransport>::Error>>
+    {
         core::future::pending().await
     }
 
@@ -549,19 +595,23 @@ impl ClientHandshakeSteps for PendingClientEngine {
         (): (),
         _: &mut impl LentAccess<Family = W>,
     ) -> Result<
-        (ClientHandshakeCompleted<AwsLcBackend>, ()),
-        HandshakeError<core::convert::Infallible, <W as ClientTransport>::Error>,
+        (ServerFinishedRead<AwsLcBackend>, ()),
+        HandshakeError<!, <W as ClientTransport>::Error>,
     > {
+        core::future::pending().await
+    }
+
+    async fn write_client_finished<W: ClientHandshakeCapability>(
+        (): (),
+        _: &mut impl LentAccess<Family = W>,
+    ) -> Result<(), HandshakeError<!, <W as ClientTransport>::Error>> {
         core::future::pending().await
     }
 
     async fn read_tickets<W: ClientHandshakeCapability>(
         (): (),
         _: &mut impl LentAccess<Family = W>,
-    ) -> Result<
-        core::convert::Infallible,
-        HandshakeError<core::convert::Infallible, <W as ClientTransport>::Error>,
-    > {
+    ) -> Result<!, HandshakeError<!, <W as ClientTransport>::Error>> {
         core::future::pending().await
     }
 }

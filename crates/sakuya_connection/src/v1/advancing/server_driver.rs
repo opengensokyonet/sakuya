@@ -10,7 +10,7 @@ use kasen_handshake::{
     server::{
         engine::{
             FirstClientHello, Negotiated, ReadFirstClientHelloError, ServerHandshakeSteps,
-            ServerTransport, read_first_client_hello,
+            ServerHelloWriteOutcome, ServerTransport, TicketWriteOutcome, read_first_client_hello,
         },
         targets::SelectedTarget,
         ticket::TicketState,
@@ -48,13 +48,12 @@ use crate::{
         common_choices::{CommonSide, V1Choices},
         connection_ids::PeerOf,
         error::{ConnectionError, V1ConnectionErrorOf},
-        events::{EventInitiator, PacketEvents},
+        events::{ConnectionEvents, EventInitiator, PacketEvents},
         handshake_done::HandshakeDoneSource,
         keys::ZeroRttReceiving,
         new_token::NewTokenSource,
         parameters::{ResumingParameters, check_initial_source},
         receive::v1_error,
-        recovery::timeout_driver::RecoveryPeerLimits,
         state_choices::StateSide,
     },
 };
@@ -65,7 +64,7 @@ use super::one_rtt_driver::install_one_rtt_send;
 use super::parameters::{InitialSourceConnectionIdIndex, MaxAckDelayIndex, MaxUdpPayloadSizeIndex};
 use super::phases::{HandshakeInputs, ParameterInputs, ResumptionInputs};
 use super::server_finish_driver::complete_server;
-use super::{encode, read_peer, send_local, server_parameters};
+use super::{accept_peer_parameters, encode, read_peer, send_local, server_parameters};
 
 type Tls<T> = <<T as V1Choices>::Side as Side>::Tls;
 impl<W, T, P, I, Ja, Iu, Ia, Target> ServerTransport<Target>
@@ -105,20 +104,7 @@ where
                     v1_error::<P, I>(ConnectionError::PeerTransportParameters { source })
                 })
             })?;
-            phases.with_events(|fields| {
-                if let Some(events) = fields.events.active() {
-                    events.parameters_set(fields.clock.now(), EventInitiator::Remote, &slots);
-                }
-            });
-            if phases.with_peer_parameters(|fields| {
-                if fields.parameters.receive(slots).is_none() {
-                    return false;
-                }
-                *fields.limits = RecoveryPeerLimits::read::<P, Iu, Ia>(fields.parameters);
-                true
-            }) {
-                phases.notify_peer_parameters();
-            }
+            accept_peer_parameters::<T, P, Iu, Ia>(phases, slots);
             let early_data = resumed.is_some_and(|resumed| {
                 let mut resuming = ResumingParameters::new(
                     &resumed.resumable.transport_parameters,
@@ -169,6 +155,7 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
     T: Choices,
     Tls<T>: ServerHandshakeSteps<
             AlertError = <T::Side as CommonSide>::AlertError,
+            TicketIssueError: core::error::Error + 'static,
             Crypto: 'static,
             Target: 'static,
         > + 'static,
@@ -199,7 +186,7 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
 {
     type Engine<W, T, P, I, Ja, Iu, Ia> = HandshakeCrypto<W, T, P, I, (Ja, Iu, Ia)>;
     let advancing = async {
-        let (written, state) = {
+        let outcome = {
             let mut engine = Engine::<W, T, P, I, Ja, Iu, Ia>::access(host);
             let first = match first {
                 Some(first) => first,
@@ -208,6 +195,21 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
                     .map_err(|error| error.map(Into::into, core::convert::identity))?,
             };
             tls.write_server_hello(first, &mut engine).await?
+        };
+        let (written, state) = match outcome {
+            ServerHelloWriteOutcome::ServerHello(written, state) => (written, state),
+            ServerHelloWriteOutcome::HelloRetryRequest(_, state) => {
+                let state = Tls::<T>::read_retried_client_hello(
+                    state,
+                    &mut Engine::<W, T, P, I, Ja, Iu, Ia>::access(host),
+                )
+                .await?;
+                Tls::<T>::write_retried_server_hello(
+                    state,
+                    &mut Engine::<W, T, P, I, Ja, Iu, Ia>::access(host),
+                )
+                .await?
+            }
         };
         let aead = written.aead;
         let established = host.with(|mut driver| {
@@ -241,7 +243,31 @@ pub async fn run_server_handshake<W, T, P, I, Ja, Ti, Iu, Ia>(
         host.with(|mut driver| {
             complete_server::<T, P, Ti, Tls<T>>(driver.needs(), completed);
         });
-        Tls::<T>::write_tickets(state, &mut Engine::<W, T, P, I, Ja, Iu, Ia>::access(host)).await
+        let mut state = state;
+        loop {
+            let next_ticket = Tls::<T>::write_next_ticket(
+                state,
+                &mut Engine::<W, T, P, I, Ja, Iu, Ia>::access(host),
+            )
+            .await?;
+            let Some((outcome, next)) = next_ticket else {
+                break;
+            };
+            if let TicketWriteOutcome::Failed(error) = outcome
+                && <EventsOf<T, P> as ConnectionEvents<InstantOf<T>>>::ENABLED
+            {
+                host.with(|mut driver| {
+                    let phases = driver.needs();
+                    phases.with_events(|fields| {
+                        if let Some(events) = fields.events.active() {
+                            events.session_ticket_issue_failed(fields.clock.now(), &error);
+                        }
+                    });
+                });
+            }
+            state = next;
+        }
+        Ok(())
     };
 
     let Ok(result) = Abortable::new(advancing, cancellation).await else {
@@ -261,6 +287,7 @@ where
     T: Choices,
     Tls<T>: ServerHandshakeSteps<
             AlertError = <T::Side as CommonSide>::AlertError,
+            TicketIssueError: core::error::Error + 'static,
             Crypto: 'static,
             Target: 'static,
         > + 'static,

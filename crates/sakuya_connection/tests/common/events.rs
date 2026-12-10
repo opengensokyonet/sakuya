@@ -66,6 +66,9 @@ pub enum Recorded {
         address: std::net::SocketAddr,
         reason: String,
     },
+    SessionTicketIssueFailed {
+        reason: String,
+    },
 }
 
 /// One event of the streams and of the parts, which the application's
@@ -301,6 +304,16 @@ impl<I, P: fmt::Debug + 'static> ConnectionEvents<I> for RecordingEvents<P> {
             address,
             reason: reason.to_string(),
         });
+    }
+    fn session_ticket_issue_failed(&mut self, _: I, reason: &(dyn core::error::Error + 'static)) {
+        let mut chain = reason.to_string();
+        let mut source = reason.source();
+        while let Some(cause) = source {
+            chain.push_str(": ");
+            chain.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        self.push(Recorded::SessionTicketIssueFailed { reason: chain });
     }
 }
 

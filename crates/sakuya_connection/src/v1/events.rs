@@ -129,6 +129,9 @@ pub trait ConnectionEvents<I>: Sized {
         address: SocketAddr,
         reason: &dyn fmt::Display,
     );
+
+    /// Issuing a session ticket failed without closing the connection.
+    fn session_ticket_issue_failed(&mut self, at: I, reason: &(dyn core::error::Error + 'static));
 }
 
 /// What receives the events of one connection that carry packets, whose
@@ -577,6 +580,8 @@ impl<I> ConnectionEvents<I> for NoEvents {
     fn alpn_information(&mut self, _: I, _: Option<&[u8]>) {}
     #[inline(always)]
     fn preferred_address_connect_failed(&mut self, _: I, _: SocketAddr, _: &dyn fmt::Display) {}
+    #[inline(always)]
+    fn session_ticket_issue_failed(&mut self, _: I, _: &(dyn core::error::Error + 'static)) {}
 }
 
 impl<I, L> PacketEvents<I, L> for NoEvents {

@@ -331,17 +331,42 @@ fn with_native_drivers_with_idle_timeouts(
         &Outer,
     ),
 ) {
+    let clock = tls_clock();
+    with_native_drivers_with_engines(
+        server_first_flight,
+        client_engine(&clock, client_root_seed),
+        server_engine(&clock),
+        idle_timeouts,
+        body,
+    );
+}
+
+fn with_native_drivers_with_engines(
+    server_first_flight: ServerFirstFlight,
+    client_tls: ClientEngine,
+    server_tls: ServerEngine,
+    idle_timeouts: Option<[u32; 2]>,
+    body: impl FnOnce(
+        &mut ConnectionDriver<ClientDriver>,
+        &Outer,
+        &Routing,
+        &TestLinkId,
+        &mut ConnectionDriver<ServerDriver>,
+        &Routing,
+        &TestLinkId,
+        &Outer,
+    ),
+) {
     common::reset_links();
     events::reset();
     advance_to(ms(0));
-    let clock = tls_clock();
     let limits = MessageLimits::default();
     let client_dcid = cid(&CLIENT_DCID);
     let client_link = link();
     let server_link = link();
     let (client_routing, client_receiver) = Routing::new(&[cid(&CLIENT_CID)]);
     let mut client_args = args::<ClientChoices, Parts>(
-        HandshakeStart::new(client_engine(&clock, client_root_seed), limits),
+        HandshakeStart::new(client_tls, limits),
         ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
         AddressValidation::Validated,
         client_capacities(),
@@ -397,7 +422,7 @@ fn with_native_drivers_with_idle_timeouts(
         ServerFirstFlight::Datagrams => FirstFlight::Datagrams(datagrams.collect()),
     };
     let mut server_args = args::<ServerChoices, Parts>(
-        HandshakeStart::new(server_engine(&clock), limits),
+        HandshakeStart::new(server_tls, limits),
         ServerOnlyStart::new(common::TestNewTokenIssuer),
         AddressValidation::NotValidated,
         server_capacities(),

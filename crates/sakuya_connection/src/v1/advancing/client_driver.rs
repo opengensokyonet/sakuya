@@ -6,7 +6,9 @@ use std::sync::Arc;
 use bytes::Bytes;
 use futures_util::future::{AbortRegistration, Abortable};
 use kasen_handshake::{
-    client::engine::{ClientHandshakeSteps, ClientTransport},
+    client::engine::{
+        ClientHandshakeSteps, ClientTransport, EarlyDataOutcome, ServerHelloReadOutcome,
+    },
     engine::HandshakeError,
     extension::{OpaqueData, alpn::ProtocolName},
     schedule::Exporter,
@@ -16,9 +18,11 @@ use nitori_driver::call::{CallFamily, Composition, LoanHost, LoanNeeds};
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire::parts::{Alternative, Lookup};
 use sakuya_wire_v1::{
+    encryption_level::EncryptionLevel,
+    parameters::ParametersOf,
     role::Role,
     transport_parameters::{
-        TransportParameterSlots,
+        TransportParameterSlots, TransportParameterSpace,
         connection_id::{
             InitialSourceConnectionId, OriginalDestinationConnectionId, RetrySourceConnectionId,
         },
@@ -36,18 +40,17 @@ use crate::{
     kind,
     part::{PartPosition, TransportParameterPosition},
     share::LogicalPathKeys,
-    start::{ConnectionStartOf, FindPartStart, part_start},
+    start::{ConnectionStartOf, FindPartStart, PartStarts, part_start},
     v1::{
         Choices, EventsOf, Part, Side,
         application_handles::connection::ClientHandshakeFacts,
         close::LocalCloseCause,
         common_choices::{CommonSide, V1Choices},
         error::{ConnectionError, V1ConnectionErrorOf},
-        events::{EventInitiator, PacketEvents},
+        events::{ConnectionEvents, EventInitiator, KeyChange, PacketEvents},
         keys::ZeroRttSending,
         parameters::{AcceptedZeroRttParameters, check_initial_source, check_server_destination},
         receive::v1_error,
-        recovery::timeout_driver::RecoveryPeerLimits,
         state_choices::StateSide,
     },
 };
@@ -61,7 +64,7 @@ use super::parameters::{
     OriginalDestinationConnectionIdIndex, RetrySourceConnectionIdIndex,
 };
 use super::phases::{HandshakeInputs, ParameterInputs};
-use super::{client_parameters, encode, read_peer, send_local};
+use super::{accept_peer_parameters, client_parameters, encode, read_peer, send_local};
 
 type Tls<T> = <<T as V1Choices>::Side as Side>::Tls;
 impl<W, T, P, I, Ja, Jo, Jr, Iu, Ia> ClientTransport
@@ -133,22 +136,36 @@ where
                     v1_error::<P, I>(ConnectionError::PeerTransportParameters { source })
                 })
             })?;
-            phases.with_events(|fields| {
-                if let Some(events) = fields.events.active() {
-                    events.parameters_set(fields.clock.now(), EventInitiator::Remote, &slots);
-                }
-            });
-            if phases.with_peer_parameters(|fields| {
-                if fields.parameters.receive(slots).is_none() {
-                    return false;
-                }
-                *fields.limits = RecoveryPeerLimits::read::<P, Iu, Ia>(fields.parameters);
-                true
-            }) {
-                phases.notify_peer_parameters();
-            }
+            accept_peer_parameters::<T, P, Iu, Ia>(phases, slots);
             Ok(())
         })
+    }
+}
+
+fn discard_zero_rtt_send_keys<T, P>(phases: &mut impl HandshakeInputs<T, P>)
+where
+    T: Choices,
+    T::Side: StateSide<OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttSending<T::Crypto>>,
+    P: LogicalPathKeys
+        + ConnectionErrorsOf
+        + PartStarts<T, P>
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
+    EventsOf<T, P>: 'static,
+{
+    let closed = phases.with_early_keys(|fields| {
+        let closed = fields.keys.close().is_some();
+        if closed && let Some(events) = fields.events.active() {
+            events.key_discarded(
+                fields.clock.now(),
+                KeyChange::new(EncryptionLevel::ZeroRtt, Role::Client),
+            );
+        }
+        closed
+    });
+    if closed {
+        phases.notify_early_keys_discarded();
+        phases.notify_send_keys();
     }
 }
 
@@ -206,24 +223,55 @@ pub async fn run_client_handshake<W, T, P, I, Ja, Jo, Jr, Iu, Ia, Check>(
             established.await;
         }
 
-        let (read, state) = Box::pin(Tls::<T>::read_server_hello(
+        let outcome = Box::pin(Tls::<T>::read_server_hello(
             state,
             &mut Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::access(host),
         ))
         .await?;
+        let (read, state) = match outcome {
+            ServerHelloReadOutcome::ServerHello(read, state) => (read, state),
+            ServerHelloReadOutcome::HelloRetryRequest(_, state) => {
+                // RFC 9001 §5.6: receiving HelloRetryRequest ends any 0-RTT transmission.
+                host.with(|mut driver| discard_zero_rtt_send_keys::<T, P>(driver.needs()));
+                let state = Box::pin(Tls::<T>::write_retry_client_hello(
+                    state,
+                    &mut Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::access(host),
+                ))
+                .await?;
+                Box::pin(Tls::<T>::read_retried_server_hello(
+                    state,
+                    &mut Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::access(host),
+                ))
+                .await?
+            }
+        };
         let aead = read.aead;
         host.with(|mut driver| {
             install_handshake::<T, P>(driver.needs(), aead, &read.secrets);
         });
 
-        let (completed, state) = Box::pin(Tls::<T>::read_server_finished(
+        let (ee, state) = Box::pin(Tls::<T>::read_encrypted_extensions(
+            state,
+            &mut Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::access(host),
+        ))
+        .await?;
+        if ee.early_data == EarlyDataOutcome::Rejected {
+            host.with(|mut driver| discard_zero_rtt_send_keys::<T, P>(driver.needs()));
+        }
+
+        let (finished, state) = Box::pin(Tls::<T>::read_server_finished(
+            state,
+            &mut Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::access(host),
+        ))
+        .await?;
+        let state = Box::pin(Tls::<T>::write_client_finished(
             state,
             &mut Engine::<W, T, P, I, Ja, Jo, Jr, Iu, Ia>::access(host),
         ))
         .await?;
         let established = host
             .with(|mut driver| {
-                complete_client::<T, P, Tls<T>, Check, Iu, Ia>(driver.needs(), aead, completed)
+                complete_client::<T, P, Tls<T>, Check, Iu, Ia>(driver.needs(), aead, ee, finished)
                     .map(|changed| changed.then(|| driver.settle(kind::ConnectionPriority::Normal)))
             })
             .map_err(|source| HandshakeError::Transport { source })?;

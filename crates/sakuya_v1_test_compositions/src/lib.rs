@@ -340,6 +340,7 @@ pub trait ServerFamily:
     /// The server handshake step implementation.
     type Tls: ServerHandshakeSteps<
             AlertError: From<ReadFirstClientHelloError> + 'static,
+            TicketIssueError: core::error::Error + 'static,
             Crypto: 'static,
             Target: 'static,
         > + 'static;
@@ -351,6 +352,7 @@ impl<T, Tls, Ti> ServerFamily for T
 where
     Tls: ServerHandshakeSteps<
             AlertError: From<ReadFirstClientHelloError> + 'static,
+            TicketIssueError: core::error::Error + 'static,
             Crypto: 'static,
             Target: 'static,
         > + 'static,
