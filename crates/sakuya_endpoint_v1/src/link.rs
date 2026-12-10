@@ -21,7 +21,6 @@ use core::{
     fmt,
     future::{Future, poll_fn},
     ops::{Deref, DerefMut},
-    task::Poll,
 };
 use std::sync::{
     Arc,
@@ -97,15 +96,7 @@ impl<M: LinkSum> LinkCore<M> {
     /// the set.
     pub(crate) fn unused(&self) -> impl Future<Output = ()> + '_ {
         poll_fn(|cx| {
-            if self.uses() == 0 {
-                return Poll::Ready(());
-            }
-            self.shared.unused.register(cx.waker());
-            if self.uses() == 0 {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
+            crate::poll_after_register(&self.shared.unused, cx, || (self.uses() == 0).then_some(()))
         })
     }
 

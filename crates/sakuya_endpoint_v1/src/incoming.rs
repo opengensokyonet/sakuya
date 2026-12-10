@@ -1281,17 +1281,24 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> IncomingShared<E, S> {
     }
 
     fn deregister_receiver(&self, id: u64) {
-        let removed = self.state.with(|state| {
+        let (removed, dropped_queue) = self.state.with(|state| {
             state.receivers -= 1;
             let removed = state
                 .wakers
                 .iter()
                 .position(|(receiver, _)| *receiver == id)
                 .map(|position| state.wakers.swap_remove(position));
+            let dropped_queue = if state.receivers == 0 {
+                state.waiting_born_from_zero_rtt = 0;
+                core::mem::take(&mut state.queue)
+            } else {
+                VecDeque::new()
+            };
             self.refresh_offering(state);
-            removed
+            (removed, dropped_queue)
         });
         drop(removed);
+        drop(dropped_queue);
     }
 
     fn poll_next(&self, id: u64, cx: &mut Context<'_>) -> Poll<Option<TerminableIncoming<E, S>>> {
@@ -1384,8 +1391,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>> fmt::Debug for IncomingShare
 ///
 /// Each incoming connection goes to one receiver; with several, whichever
 /// polls first takes the next. While no receiver exists, the endpoint offers
-/// no new connection. The stream ends once the endpoint is closed or its
-/// reflow driver is dropped.
+/// no new connection, and when the last receiver is dropped any queued
+/// incoming connections not taken yet are dropped. The stream ends once the
+/// endpoint is closed or its reflow driver is dropped.
 pub struct IncomingStream<E: EndpointChoices, S: AcceptingServerRole<E>> {
     shared: Arc<IncomingShared<E, S>>,
     id: u64,

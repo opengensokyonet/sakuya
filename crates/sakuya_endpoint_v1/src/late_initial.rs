@@ -25,6 +25,7 @@ use sakuya_link::{
 
 use crate::{
     choices::{DatagramOf, EndpointChoices, LinkOf, SharedStateOf, SynchronizationOf},
+    poll_after_register,
     stateless_check::ReturnedToken,
 };
 
@@ -118,14 +119,7 @@ impl<E: EndpointChoices> LateReply<E> {
     }
 
     fn poll_answer(&self, cx: &mut Context<'_>) -> Poll<Answer<E>> {
-        if let Some(answer) = self.slot.with(Option::take) {
-            return Poll::Ready(answer);
-        }
-        self.waker.register(cx.waker());
-        match self.slot.with(Option::take) {
-            Some(answer) => Poll::Ready(answer),
-            None => Poll::Pending,
-        }
+        poll_after_register(&self.waker, cx, || self.slot.with(Option::take))
     }
 }
 
@@ -193,14 +187,11 @@ impl<E: EndpointChoices> LateInitials<E> {
 
     /// The oldest late Initial, or `Pending` until one is queued.
     pub(crate) fn poll_pop(&self, cx: &mut Context<'_>) -> Poll<LateInitial<E>> {
-        if let Some(record) = self.queue.with(|queue| queue.waiting.pop_front()) {
-            return Poll::Ready(late_initial(record));
-        }
-        self.waker.register(cx.waker());
-        match self.queue.with(|queue| queue.waiting.pop_front()) {
-            Some(record) => Poll::Ready(late_initial(record)),
-            None => Poll::Pending,
-        }
+        poll_after_register(&self.waker, cx, || {
+            self.queue
+                .with(|queue| queue.waiting.pop_front())
+                .map(late_initial)
+        })
     }
 
     /// Ready once the reflow driver is gone; otherwise arranges for the

@@ -11,6 +11,7 @@ use sakuya_link::{Link, LinkBinding};
 
 use super::EndpointLinkId;
 use crate::{
+    domain::DeclarationGuard,
     link::{EndpointLink, LinkCore, sum::LinkSum},
     synchronization::EndpointSynchronization,
 };
@@ -26,13 +27,13 @@ pub struct BindingShared<B: LinkBinding, M: LinkSum, Y: EndpointSynchronization>
     inject: fn(B::Link) -> M,
     /// The inbox, the dispatched set and the driver's waker, in the wrapper
     /// the host chose; one for each binding.
-    links: Y::SharedState<BindingLinks<M, Y::HashBuilder>>,
+    links: Y::SharedState<BindingLinks<M, Y::HashBuilder, Y>>,
 }
 
 /// The links of one binding that its driver and its handle share; `S`
 /// builds the hashers of the dispatched set, whose keys hold the peers' ends
 /// of the links.
-pub(crate) struct BindingLinks<M: LinkSum, S> {
+pub(crate) struct BindingLinks<M: LinkSum, S, Y: EndpointSynchronization> {
     /// The links admitted whose receive loops the driver has not started.
     inbox: Vec<NewLink<M>>,
     /// The links with a receive loop, each with a clone of its core, by
@@ -43,6 +44,9 @@ pub(crate) struct BindingLinks<M: LinkSum, S> {
     /// Whether the driver let go of every link: it starts no receive loop
     /// any more, so no link is admitted.
     ended: bool,
+    /// Removes the binding's declarations from the endpoint's domain when
+    /// released.
+    declaration: Option<DeclarationGuard<Y>>,
 }
 
 /// The driver of the binding let go of every link, so no link is admitted
@@ -53,7 +57,26 @@ pub(crate) struct DriverEnded;
 impl<B: LinkBinding, M: LinkSum, Y: EndpointSynchronization> BindingShared<B, M, Y> {
     /// The shared state of `binding`, whose links are the member of `M` at
     /// `I`.
+    #[cfg(test)]
     pub(crate) fn new<I>(binding: B) -> Self
+    where
+        M: Alternative<B::Link, I>,
+        M::Local: Alternative<<B::Link as Link>::Local, I>,
+    {
+        Self::new_with_declaration::<I>(binding, None)
+    }
+
+    /// The shared state of `binding`, whose links are the member of `M` at
+    /// `I`, keeping `declaration` until the binding is released.
+    pub(crate) fn with_declaration<I>(binding: B, declaration: DeclarationGuard<Y>) -> Self
+    where
+        M: Alternative<B::Link, I>,
+        M::Local: Alternative<<B::Link as Link>::Local, I>,
+    {
+        Self::new_with_declaration::<I>(binding, Some(declaration))
+    }
+
+    fn new_with_declaration<I>(binding: B, declaration: Option<DeclarationGuard<Y>>) -> Self
     where
         M: Alternative<B::Link, I>,
         M::Local: Alternative<<B::Link as Link>::Local, I>,
@@ -68,6 +91,7 @@ impl<B: LinkBinding, M: LinkSum, Y: EndpointSynchronization> BindingShared<B, M,
                 dispatched: HashMap::with_hasher(Y::HashBuilder::default()),
                 driver_waker: None,
                 ended: false,
+                declaration,
             }),
         }
     }
@@ -203,6 +227,7 @@ impl<B: LinkBinding, M: LinkSum, Y: EndpointSynchronization> BindingShared<B, M,
             (
                 core::mem::take(&mut links.inbox),
                 core::mem::take(&mut links.dispatched),
+                links.declaration.take(),
             )
         });
         drop(released);

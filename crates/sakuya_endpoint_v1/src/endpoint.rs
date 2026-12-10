@@ -175,6 +175,11 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         self.domain.router.index().registration_count()
     }
 
+    #[cfg(test)]
+    pub(crate) fn domain(&self) -> &Arc<Domain<E>> {
+        &self.domain
+    }
+
     /// Adds `binding`, whose new links the endpoint takes, with what the
     /// host declares about it; gives its handle, and its driver, which the
     /// host spawns. The binding's type is one of the endpoint's
@@ -261,8 +266,11 @@ impl<E: EndpointChoices, S: ServerRole<E>, C: ClientRole<E>> Endpoint<E, S, C> {
         if let Some(offered) = &declarations.offered_versions {
             check_offered_versions(offered).context(BindingOfferedVersionsSnafu)?;
         }
-        self.domain.declare(binding.id().clone(), declarations);
-        Ok(Arc::new(BindingShared::new::<I>(binding)))
+        let declaration = self.domain.declare(binding.id().clone(), declarations);
+        Ok(Arc::new(BindingShared::with_declaration::<I>(
+            binding,
+            declaration,
+        )))
     }
 
     fn handle<B: LinkBinding>(
@@ -283,7 +291,9 @@ impl<E: EndpointChoices, S: AcceptingServerRole<E>, C: ClientRole<E>> Endpoint<E
     /// The incoming connections, for one receiver: each call registers one
     /// more.
     ///
-    /// While no receiver exists, the endpoint offers no new connection.
+    /// While no receiver exists, the endpoint offers no new connection, and
+    /// when the last receiver is dropped any queued incoming connections not
+    /// taken yet are dropped.
     pub fn incoming(&self) -> IncomingStream<E, S> {
         IncomingStream::new(Arc::clone(&self.server))
     }

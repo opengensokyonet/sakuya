@@ -203,3 +203,53 @@ fn the_rest_of_a_first_flight_goes_to_its_incoming_connection_without_a_retry() 
         drop(half);
     });
 }
+
+#[test]
+fn dropping_the_last_incoming_stream_clears_queued_halves_and_zero_rtt_count() {
+    run(async {
+        let mut config = server_config();
+        config.quotas.zero_rtt_incoming_limit = 1;
+        let server = server_on(config);
+        let incoming = server.endpoint.incoming();
+
+        let peer = bind();
+        let link = within("a link to the server", peer.connect(server.address))
+            .await
+            .unwrap();
+        let scid = [0x5c; 4];
+        send_on(&link, long_packet(true, &[0x11; 8], &scid, 1200)).await;
+        send_on(&link, long_packet(false, &[0x22; 8], &scid, 100)).await;
+
+        // Wait until both halves are queued without polling `incoming`.
+        within("both halves are queued", async {
+            while server.endpoint.quota_used_bytes().incoming < 1300 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+
+        drop(incoming);
+        assert_eq!(server.endpoint.quota_used_bytes().incoming, 0);
+
+        // Re-subscribing must not yield the stale queued halves, and the
+        // cleared 0-RTT counter must admit a fresh 0-RTT attempt.
+        let mut incoming = server.endpoint.incoming();
+        quiet("no stale queued half is delivered", incoming.next()).await;
+
+        send_on(&link, long_packet(false, &[0x33; 8], &scid, 100)).await;
+        let Some(Incoming::Terminable(half)) =
+            within("fresh 0-RTT attempt arrives", incoming.next()).await
+        else {
+            panic!("the server endpoint ends before the fresh 0-RTT attempt");
+        };
+        assert!(half.facts().born_from_zero_rtt);
+        assert_eq!(
+            server
+                .endpoint
+                .dropped_input_counts()
+                .zero_rtt_incoming_limit_reached,
+            0
+        );
+        drop(half);
+    });
+}

@@ -154,6 +154,7 @@ where
             return Poll::Ready(());
         }
         this.shared.register_driver(cx.waker());
+        let mut drained_after_pending = false;
         loop {
             for NewLink { core, admitted } in this.shared.take_inbox() {
                 let first = match admitted {
@@ -165,11 +166,18 @@ where
             }
             match this.loops.poll_next_unpin(cx) {
                 Poll::Ready(Some(end)) => this.loop_ended(end),
-                // The accept loop of this very poll may have admitted links.
+                // The accept loop of this very poll may have admitted links;
+                // drain the inbox at most once more per poll so a continuously
+                // ready accept loop cannot keep this poll looping without end.
                 Poll::Ready(None) | Poll::Pending => {
                     if this.shared.inbox_is_empty() {
                         return Poll::Pending;
                     }
+                    if drained_after_pending {
+                        cx.waker().wake_by_ref();
+                        return Poll::Pending;
+                    }
+                    drained_after_pending = true;
                 }
             }
         }
@@ -204,6 +212,11 @@ where
     }
 }
 
+/// How many links an accept loop admits in a row before it lets the other
+/// loops of its driver run: a binding that always has a link ready would
+/// otherwise keep the driver's task to itself.
+const ACCEPTS_PER_TURN: usize = 32;
+
 /// The accept loop: admits each link the binding gives, until it gives no
 /// more.
 async fn accept_loop<B, M, Y>(shared: Arc<BindingShared<B, M, Y>>) -> LoopEnd<M>
@@ -212,10 +225,18 @@ where
     M: LinkSum,
     Y: EndpointSynchronization,
 {
-    while let Ok(member) = shared.binding().accept().await {
+    let mut accepted = 0;
+    loop {
+        if accepted == ACCEPTS_PER_TURN {
+            accepted = 0;
+            yield_once().await;
+        }
+        let Ok(member) = shared.binding().accept().await else {
+            return LoopEnd::AcceptEnded;
+        };
         shared.admit_accepted(member);
+        accepted += 1;
     }
-    LoopEnd::AcceptEnded
 }
 
 /// The receive loop of `link`, its datagram dispatcher: receives on it and

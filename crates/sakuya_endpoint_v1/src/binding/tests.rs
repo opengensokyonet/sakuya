@@ -464,3 +464,92 @@ fn a_link_that_always_has_a_datagram_lets_the_driver_yield() {
     }
     drop(far);
 }
+
+#[test]
+fn an_always_ready_accept_binding_yields_after_quota_and_wakes_itself() {
+    use core::future::ready;
+    use sakuya_link::{AcceptingLinkBinding, BindingId};
+    use std::sync::atomic::AtomicUsize;
+
+    struct AlwaysReadyBinding {
+        id: BindingId,
+        accepts: Arc<AtomicUsize>,
+        peers: Arc<Mutex<Vec<crate::memory_link::MemoryPeer>>>,
+    }
+
+    impl AlwaysReadyBinding {
+        fn new() -> Self {
+            Self {
+                id: BindingId::new(),
+                accepts: Arc::new(AtomicUsize::new(0)),
+                peers: Arc::new(Mutex::new(Vec::new())),
+            }
+        }
+    }
+
+    impl LinkBinding for AlwaysReadyBinding {
+        type Link = MemoryLink;
+
+        fn id(&self) -> &BindingId {
+            &self.id
+        }
+
+        fn local(&self) -> &u16 {
+            &0
+        }
+    }
+
+    impl AcceptingLinkBinding for AlwaysReadyBinding {
+        type AcceptError = !;
+        type Accept<'a> = impl Future<Output = Result<MemoryLink, Self::AcceptError>> + 'a;
+
+        fn accept(&self) -> Self::Accept<'_> {
+            let n = self.accepts.fetch_add(1, Ordering::SeqCst);
+            let port = u16::try_from(10000 + n).expect("test port fits in u16");
+            let peer_addr = SocketAddr::from(([192, 0, 2, 7], port));
+            let (link, far) = MemoryLink::new(4433, peer_addr, &self.id);
+            self.peers
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(far);
+            ready(Ok(link))
+        }
+    }
+
+    let binding = AlwaysReadyBinding::new();
+    let accepts = Arc::clone(&binding.accepts);
+    let peers = Arc::clone(&binding.peers);
+    let mut harness = Harness::<_, Accepting>::new(binding);
+
+    assert_eq!(harness.poll(), Poll::Pending);
+    let first_poll = accepts.load(Ordering::SeqCst);
+    assert!(first_poll >= super::ACCEPTS_PER_TURN);
+    assert!(
+        first_poll <= 4 * super::ACCEPTS_PER_TURN,
+        "one poll admitted {first_poll} links without yielding"
+    );
+    assert!(harness.woken(), "the driver wakes itself to keep accepting");
+
+    // Send a datagram on the first accepted link to verify receive loops still
+    // make progress while accept stays continuously ready.
+    peers.lock().unwrap_or_else(PoisonError::into_inner)[0].send(b"hello");
+
+    assert_eq!(harness.poll(), Poll::Pending);
+    let second_poll = accepts.load(Ordering::SeqCst);
+    assert!(second_poll > first_poll);
+    assert!(
+        second_poll - first_poll <= 4 * super::ACCEPTS_PER_TURN,
+        "second poll admitted too many links: {first_poll} -> {second_poll}"
+    );
+    assert!(harness.woken(), "the driver keeps waking itself");
+
+    assert_eq!(harness.poll(), Poll::Pending);
+    let third_poll = accepts.load(Ordering::SeqCst);
+    assert!(third_poll > second_poll);
+    assert!(
+        third_poll - second_poll <= 4 * super::ACCEPTS_PER_TURN,
+        "third poll admitted too many links: {second_poll} -> {third_poll}"
+    );
+    assert!(harness.woken(), "the driver keeps waking itself");
+    assert_eq!(harness.routed.len(), 1);
+}

@@ -127,3 +127,25 @@ pub mod zero_length;
 mod memory_link;
 #[cfg(test)]
 mod test_link;
+
+use core::task::{Context, Poll};
+use futures_util::task::AtomicWaker;
+
+/// Attempts `try_take`; if `None`, registers `cx.waker()` on `waker` and
+/// checks once more so an item published before registration is not missed.
+pub(crate) fn poll_after_register<T>(
+    waker: &AtomicWaker,
+    cx: &mut Context<'_>,
+    mut try_take: impl FnMut() -> Option<T>,
+) -> Poll<T> {
+    if let Some(item) = try_take() {
+        return Poll::Ready(item);
+    }
+    waker.register(cx.waker());
+    // An item published between the first look and registration woke no one;
+    // look again.
+    match try_take() {
+        Some(item) => Poll::Ready(item),
+        None => Poll::Pending,
+    }
+}

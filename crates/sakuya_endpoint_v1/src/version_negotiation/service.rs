@@ -14,7 +14,7 @@ use sakuya_wire::{
     connection_id::RawConnectionId, header::codec::read_long_header, version::Version,
 };
 
-use crate::synchronization::EndpointSynchronization;
+use crate::{poll_after_register, synchronization::EndpointSynchronization};
 
 /// What the endpoint keeps of a datagram of an unsupported version to answer
 /// it with a Version Negotiation packet.
@@ -113,16 +113,7 @@ impl<P: AsRef<[u8]>, L: Link, Y: EndpointSynchronization> VersionService<P, L>
 impl<L, Y: EndpointSynchronization> VersionNegotiationQueue<L, Y> {
     /// The oldest queued response, or `Pending` until one is queued.
     pub fn poll_pop(&self, cx: &mut Context<'_>) -> Poll<PendingVersionNegotiation<L>> {
-        if let Some(pending) = self.shared.pop() {
-            return Poll::Ready(pending);
-        }
-        self.shared.waker.register(cx.waker());
-        // A response queued between the first look and the registration
-        // woke no one; look again.
-        match self.shared.pop() {
-            Some(pending) => Poll::Ready(pending),
-            None => Poll::Pending,
-        }
+        poll_after_register(&self.shared.waker, cx, || self.shared.pop())
     }
 
     /// How many responses are queued.

@@ -38,6 +38,7 @@ use crate::{
         ResetTokensOf, RouteIndexOf, SharedStateOf, SynchronizationOf, ZeroLengthLocalsOf,
     },
     config::BindingDeclarations,
+    synchronization::EndpointSynchronization,
     version_negotiation::NegotiatingVersionService,
     zero_length::ZeroLengthLocalRecognizer,
 };
@@ -117,6 +118,33 @@ pub struct Domain<E: EndpointChoices> {
 struct DomainState<S> {
     close_wakers: Vec<Waker>,
     declarations: HashMap<BindingId, BindingDeclarations, S>,
+}
+
+/// Removes a binding's declarations from the domain when its binding is
+/// released.
+pub(crate) struct DeclarationGuard<Y: EndpointSynchronization> {
+    id: BindingId,
+    shared: Y::SharedState<DomainState<Y::HashBuilder>>,
+}
+
+impl<Y: EndpointSynchronization> Drop for DeclarationGuard<Y> {
+    fn drop(&mut self) {
+        let removed = self.shared.with(|state| {
+            let removed = state.declarations.remove(&self.id);
+            shrink_declarations(&mut state.declarations);
+            removed
+        });
+        drop(removed);
+    }
+}
+
+fn shrink_declarations<S: core::hash::BuildHasher>(
+    declarations: &mut HashMap<BindingId, BindingDeclarations, S>,
+) {
+    let capacity = declarations.capacity();
+    if capacity >= 64 && declarations.len().saturating_mul(4) <= capacity {
+        declarations.shrink_to(capacity / 2);
+    }
 }
 
 /// The parts of a domain other than its router and its births.
@@ -208,12 +236,28 @@ impl<E: EndpointChoices> Domain<E> {
         }
     }
 
-    /// Records the declarations of the binding `id`.
-    pub(crate) fn declare(&self, id: BindingId, declarations: BindingDeclarations) {
+    /// Records the declarations of the binding `id`, returning a guard that
+    /// removes them when dropped.
+    pub(crate) fn declare(
+        &self,
+        id: BindingId,
+        declarations: BindingDeclarations,
+    ) -> DeclarationGuard<E::Synchronization> {
         let replaced = self
             .shared
-            .with(|state| state.declarations.insert(id, declarations));
+            .with(|state| state.declarations.insert(id.clone(), declarations));
         drop(replaced);
+        DeclarationGuard {
+            id,
+            shared: self.shared.clone(),
+        }
+    }
+
+    /// Length and capacity of `declarations`, for regression tests.
+    #[cfg(test)]
+    pub(crate) fn declarations_len_and_capacity(&self) -> (usize, usize) {
+        self.shared
+            .with(|state| (state.declarations.len(), state.declarations.capacity()))
     }
 
     /// Whether the binding `id` declared that its transport validates the
@@ -489,5 +533,130 @@ impl<E: EndpointChoices> InitialDatagramReceiver<CopiedPayload, LinkOf<E>, Route
         // dropped outside the wrapper.
         let earlier = self.births.born.with(|slot| slot.replace(born));
         drop(earlier);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::{future::Pending, time::Duration};
+
+    use kasen_handshake::clock::SystemClock;
+    use nitori_clock::MonotonicClock;
+    use nitori_crypto_aws_lc::AwsLcBackend;
+    use nitori_hetero::{List, Sum};
+    use sakuya_datagram_routing_v1::route::recognizer::{
+        ConnectionIdGenerator, ConnectionIdLengths,
+    };
+    use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength, StatelessResetToken};
+
+    use crate::{
+        choices::EndpointChoices,
+        config::{BindingDeclarations, EndpointConfig},
+        endpoint::Endpoint,
+        memory_link::{MemoryBinding, MemoryLink},
+        role::{NoClient, NoServer},
+        synchronization::RefCellEndpointSynchronization,
+    };
+
+    #[derive(Clone)]
+    struct ZeroClock;
+
+    impl MonotonicClock for ZeroClock {
+        type Instant = Duration;
+        type Sleep = Pending<()>;
+
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn checked_add(&self, at: Duration, by: Duration) -> Option<Duration> {
+            at.checked_add(by)
+        }
+
+        fn sleep_until(&self, _: Duration) -> Self::Sleep {
+            core::future::pending()
+        }
+
+        fn timer_granularity(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    #[derive(Clone)]
+    struct FixedGenerator;
+
+    impl ConnectionIdGenerator for FixedGenerator {
+        type Config = Self;
+
+        fn new(_: &Self) -> Self {
+            Self
+        }
+
+        fn generate(&mut self) -> (ConnectionId, StatelessResetToken) {
+            (
+                ConnectionId::new(&[1; 8]).unwrap(),
+                StatelessResetToken::new([2; 16]),
+            )
+        }
+
+        fn stateless_reset_token(_: &Self, _: &ConnectionId) -> Option<StatelessResetToken> {
+            None
+        }
+    }
+
+    struct TestChoices;
+
+    impl EndpointChoices for TestChoices {
+        type Links = Sum![MemoryLink];
+        type Bindings = List![MemoryBinding];
+        type Clock = ZeroClock;
+        type Crypto = AwsLcBackend;
+        type Random = AwsLcBackend;
+        type WallClock = SystemClock;
+        type ConnectionIds = FixedGenerator;
+        type Recognizer = ConnectionIdLengths;
+        type Synchronization = RefCellEndpointSynchronization<std::hash::RandomState>;
+    }
+
+    #[test]
+    fn releasing_bindings_removes_declarations_and_shrinks_capacity() {
+        let (endpoint, _reflow) =
+            Endpoint::<TestChoices, NoServer, NoClient>::new(EndpointConfig {
+                server: (),
+                client: (),
+                clock: ZeroClock,
+                crypto: AwsLcBackend,
+                random: AwsLcBackend,
+                wall_clock: SystemClock,
+                connection_ids: FixedGenerator,
+                recognizer: ConnectionIdLengths::new([ConnectionIdLength::try_from(8).unwrap()]),
+            })
+            .unwrap();
+
+        let mut peak_capacity = 0;
+        for _round in 0..3 {
+            let mut active = Vec::new();
+            for _ in 0..200 {
+                let binding = MemoryBinding::new();
+                let decl = BindingDeclarations {
+                    transport_validated: true,
+                    ..Default::default()
+                };
+                active.push(endpoint.add_accepting_binding(binding, decl).unwrap());
+            }
+            let (len, capacity) = endpoint.domain().declarations_len_and_capacity();
+            assert_eq!(len, 200);
+            peak_capacity = peak_capacity.max(capacity);
+            assert!(peak_capacity >= 200);
+
+            drop(active);
+
+            let (len_after, capacity_after) = endpoint.domain().declarations_len_and_capacity();
+            assert_eq!(len_after, 0);
+            assert!(
+                capacity_after < 64,
+                "declarations capacity remained at {capacity_after} after releasing all bindings (peak {peak_capacity})"
+            );
+        }
     }
 }
