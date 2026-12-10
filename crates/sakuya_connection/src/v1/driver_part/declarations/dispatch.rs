@@ -269,3 +269,110 @@ macro_rules! __v1_part_loans {
         }
     };
 }
+
+#[cfg(test)]
+mod tests {
+    use nitori_driver::{
+        capability::{Capability, Contribute, DispatchRun},
+        need::{BranchList, Cap, EmptyPos, Pos, Sequential, View},
+    };
+    use nitori_hetero::{
+        List, Sum,
+        list::List0,
+        sum::{Sum1, Sum7},
+    };
+
+    use super::DispatchParts;
+    use crate::v1::driver_declarations::Contributed;
+
+    struct TestFamily;
+    struct PartHandler<const N: usize>;
+
+    impl<const N: usize> Contribute<TestFamily> for PartHandler<N> {
+        type Needs = List0;
+    }
+
+    impl<const N: usize> DispatchRun<TestFamily, u8, usize, (usize, u8, usize)> for PartHandler<N> {
+        fn dispatch_run<I: Pos>(_: View<'_, List0, I>, item: u8, arg: usize) -> (usize, u8, usize) {
+            (N, item, arg)
+        }
+    }
+
+    type EightContributions = List![
+        PartHandler<0>,
+        PartHandler<1>,
+        PartHandler<2>,
+        PartHandler<3>,
+        PartHandler<4>,
+        PartHandler<5>,
+        PartHandler<6>,
+        PartHandler<7>,
+    ];
+    type EightNeeds = List![
+        Cap<Contributed<List0>>,
+        Cap<Contributed<List0>>,
+        Cap<Contributed<List0>>,
+        Cap<Contributed<List0>>,
+        Cap<Contributed<List0>>,
+        Cap<Contributed<List0>>,
+        Cap<Contributed<List0>>,
+        Cap<Contributed<List0>>,
+    ];
+    type EightItems = Sum![u8, u8, u8, u8, u8, u8, u8, u8];
+
+    fn empty_loan(_: &mut ()) -> View<'_, Cap<Contributed<List0>>, EmptyPos> {
+        Contributed::<List0>::assemble::<EmptyPos>(List0)
+    }
+
+    static TABLE: <EightNeeds as BranchList>::Table<EmptyPos, EmptyPos> = (
+        empty_loan,
+        (
+            empty_loan,
+            (
+                empty_loan,
+                (
+                    empty_loan,
+                    (empty_loan, (empty_loan, (empty_loan, (empty_loan, ())))),
+                ),
+            ),
+        ),
+    );
+
+    #[test]
+    fn dispatch_parts_crosses_seven_item_segment_boundary() {
+        let lead: EightItems = Sum1::V0(10);
+        let first_tail: EightItems = Sum1::Next(Sum7::V0(20));
+        let last_tail: EightItems = Sum1::Next(Sum7::V6(70));
+
+        assert_eq!(
+            <Sequential<'_, EightNeeds, EmptyPos, EmptyPos> as DispatchParts<
+                EightContributions,
+                TestFamily,
+                _,
+                _,
+                _,
+            >>::dispatch_parts(Sequential::new((), &TABLE), lead, 100),
+            (0, 10, 100)
+        );
+        assert_eq!(
+            <Sequential<'_, EightNeeds, EmptyPos, EmptyPos> as DispatchParts<
+                EightContributions,
+                TestFamily,
+                _,
+                _,
+                _,
+            >>::dispatch_parts(Sequential::new((), &TABLE), first_tail, 200),
+            (1, 20, 200)
+        );
+        assert_eq!(
+            <Sequential<'_, EightNeeds, EmptyPos, EmptyPos> as DispatchParts<
+                EightContributions,
+                TestFamily,
+                _,
+                _,
+                _,
+            >>::dispatch_parts(Sequential::new((), &TABLE), last_tail, 300),
+            (7, 70, 300)
+        );
+    }
+}

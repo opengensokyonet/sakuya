@@ -65,6 +65,13 @@ macro_rules! __v1_link_sender {
     (@with_extra_need [] { $($rest:tt)* }) => {
         $crate::__v1_link_sender! { $($rest)* extra_need [List0]; indices []; }
     };
+    (@with_extra_need [
+        $w0:tt $w1:tt $w2:tt $w3:tt $w4:tt $w5:tt $w6:tt
+        $w7:tt $w8:tt $w9:tt $w10:tt $w11:tt $w12:tt $w13:tt
+        $w14:tt $($extra:tt)*
+    ] { $($rest:tt)* }) => {
+        ::core::compile_error!("__v1_link_sender!: at most 14 extension writers are supported");
+    };
     (@with_extra_need [$([$owner:tt [$need:ty]])+] { $($rest:tt)* }) => {
         $crate::__v1_link_sender! {
             @head [$($rest)* extra_need [List![$($need),*]];] [$(($need))+] $(($need))+
@@ -367,14 +374,16 @@ macro_rules! __v1_link_sender {
         pub struct Gather<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
     };
     (@check_extra_writers [[$($g_decl_trail:tt)*]] [$q:ty] [$([[$($owner:tt)+] [$need:ty]])+]) => {
-        fn check_writer_needs<W, N>()
-        where
-            W: $crate::composition::__private::nitori_driver::capability::Contribute<
-                FrameWriters,
-                Needs = N,
-            >,
-        {}
         const _: () = {
+            #[allow(dead_code)]
+            fn check_writer_needs<W, N>()
+            where
+                W: $crate::composition::__private::nitori_driver::capability::Contribute<
+                    FrameWriters,
+                    Needs = N,
+                >,
+            {}
+
             #[allow(dead_code)]
             fn __check_writers<$($g_decl_trail)*>() {
                 $(

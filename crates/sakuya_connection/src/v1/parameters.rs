@@ -616,6 +616,14 @@ where
 /// parameters; `I` is where the part's are among them, or
 /// [`NoParameters`] for a part that defines none, which has nothing to
 /// check. The compiler infers it.
+///
+/// For a part with one or more parameters, [`PartZeroRttCheck`] resolves `I`
+/// to the one-element tuple `(FirstParameterPosition::Index,)`, where
+/// [`FirstParameterPosition`](crate::part::FirstParameterPosition) locates the
+/// part's first parameter slot in `Full`. A multi-parameter extension can
+/// implement `AcceptedZeroRttParametersPart<Full, S, (FirstIndex,)>` and use
+/// [`TransportParameterPosition`](crate::part::TransportParameterPosition) on
+/// `Full` to look up its remaining parameter slots.
 pub trait AcceptedZeroRttParametersPart<Full, S, I>: ConnectionErrorPart<Full> {
     /// Check `received`, the server's slots of this handshake, against
     /// `remembered`, those of the ticket.
@@ -688,6 +696,11 @@ where
 }
 
 /// Maps a protocol part's parameter list to its accepted-0-RTT witness in `Parts`.
+///
+/// Gives [`NoParameters`] when `Part` defines `List0` parameters, and
+/// `(<Parts as FirstParameterPosition<Part>>::Index,)` otherwise so
+/// multi-parameter extensions can also resolve further slots with
+/// [`TransportParameterPosition`](crate::part::TransportParameterPosition).
 #[doc(hidden)]
 pub trait PartZeroRttCheck<Parts> {
     type Check: 'static;
@@ -1474,5 +1487,145 @@ mod tests {
             assert!(accepted);
             assert_eq!(asked.expect("asked").0, limits(10).known);
         }
+    }
+
+    #[test]
+    fn part_zero_rtt_check_handles_empty_and_multi_parameter_parts() {
+        use core::any::TypeId;
+
+        use super::{
+            AcceptedZeroRttParameters, AcceptedZeroRttParametersPart, NoParameters,
+            PartZeroRttCheck,
+        };
+        use crate::part::{FirstParameterPosition, TransportParameterPosition};
+
+        const SECOND_EXTENSION_ID: u32 = 0x2b;
+
+        #[derive(Debug, Clone, PartialEq)]
+        struct SecondFlag;
+
+        impl KeyedParameter for SecondFlag {
+            type Space = TransportParameterSpace;
+            type ValueError = TrailingBytesError;
+
+            const ID: VarInt = VarInt::from_u32(SECOND_EXTENSION_ID);
+            const ATTRIBUTES: TransportParameterAttributes = TransportParameterAttributes {
+                sent_by: SentBy::Either,
+                remembered_for_zero_rtt: RememberedForZeroRtt::Prohibited,
+            };
+
+            fn read_value<D: Buf>(_: &mut ValueSource<D>) -> Result<Self, TrailingBytesError> {
+                Ok(Self)
+            }
+
+            fn value_len(&self) -> usize {
+                0
+            }
+
+            fn write_value<B: BufMut>(&self, _: &mut B) {}
+        }
+
+        #[derive(nitori_driver::id::Numbered)]
+        struct EmptyParamPart;
+
+        impl<L> ConnectionErrorPart<L> for EmptyParamPart {
+            type ConnectionError = !;
+        }
+
+        impl StreamResetsPart for EmptyParamPart {
+            type Fold<Prev: StreamResets> = Prev;
+        }
+
+        impl ParametersPart<TransportParameterSpace> for EmptyParamPart {
+            type Parameters = List0;
+        }
+
+        #[derive(nitori_driver::id::Numbered)]
+        struct MultiParamPart;
+
+        #[derive(Debug, PartialEq, Eq)]
+        enum MultiParamError {
+            LoweredFirst,
+            LoweredSecond,
+        }
+
+        impl<L> ConnectionErrorPart<L> for MultiParamPart {
+            type ConnectionError = MultiParamError;
+        }
+
+        impl StreamResetsPart for MultiParamPart {
+            type Fold<Prev: StreamResets> = Prev;
+        }
+
+        impl ParametersPart<TransportParameterSpace> for MultiParamPart {
+            type Parameters = List![Flag, SecondFlag];
+        }
+
+        impl sakuya_wire_v1::parameters::ParameterOffset<TransportParameterSpace, Flag> for MultiParamPart {
+            type Offset = List0;
+            type LocalIndex = In<0>;
+        }
+
+        impl sakuya_wire_v1::parameters::ParameterOffset<TransportParameterSpace, SecondFlag>
+            for MultiParamPart
+        {
+            type Offset = List![()];
+            type LocalIndex = In<1>;
+        }
+
+        impl<Full, I1, I2> AcceptedZeroRttParametersPart<Full, TransportParameterSlots<Full>, (I1,)>
+            for MultiParamPart
+        where
+            Full: ParametersOf<TransportParameterSpace>
+                + TransportParameterPosition<Self, Flag, Index = I1>
+                + TransportParameterPosition<Self, SecondFlag, Index = I2>,
+            TransportParameterSlots<Full>:
+                Lookup<Option<Flag>, I1> + Lookup<Option<SecondFlag>, I2>,
+        {
+            fn check_accepted(
+                remembered: &TransportParameterSlots<Full>,
+                received: &TransportParameterSlots<Full>,
+            ) -> Result<(), Self::ConnectionError> {
+                if Lookup::<Option<Flag>, I1>::get(remembered).is_some()
+                    && Lookup::<Option<Flag>, I1>::get(received).is_none()
+                {
+                    return Err(MultiParamError::LoweredFirst);
+                }
+                if Lookup::<Option<SecondFlag>, I2>::get(remembered).is_some()
+                    && Lookup::<Option<SecondFlag>, I2>::get(received).is_none()
+                {
+                    return Err(MultiParamError::LoweredSecond);
+                }
+                Ok(())
+            }
+        }
+
+        type Parts = List![EmptyParamPart, MultiParamPart];
+        assert_eq!(
+            TypeId::of::<<EmptyParamPart as PartZeroRttCheck<Parts>>::Check>(),
+            TypeId::of::<NoParameters>()
+        );
+        assert_eq!(
+            TypeId::of::<<MultiParamPart as PartZeroRttCheck<Parts>>::Check>(),
+            TypeId::of::<(<Parts as FirstParameterPosition<MultiParamPart>>::Index,)>()
+        );
+
+        type Checks = List![
+            <EmptyParamPart as PartZeroRttCheck<Parts>>::Check,
+            <MultiParamPart as PartZeroRttCheck<Parts>>::Check,
+        ];
+        let both = list![Some(Flag), Some(SecondFlag)];
+        let missing_second = list![Some(Flag), None];
+        let missing_first = list![None, Some(SecondFlag)];
+
+        assert!(<Parts as AcceptedZeroRttParameters<Checks>>::check_accepted(&both, &both).is_ok());
+        assert!(matches!(
+            <Parts as AcceptedZeroRttParameters<Checks>>::check_accepted(&both, &missing_first),
+            Err(PartsError(Sum2::V1(MultiParamError::LoweredFirst)))
+        ));
+        assert!(matches!(
+            <Parts as AcceptedZeroRttParameters<Checks>>::check_accepted(&both, &missing_second),
+            Err(PartsError(Sum2::V1(MultiParamError::LoweredSecond)))
+        ));
     }
 }

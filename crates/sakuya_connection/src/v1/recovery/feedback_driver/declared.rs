@@ -90,8 +90,18 @@ impl Capability for NoAdditionalFeedback {
     fn assemble<'a, I: Pos>(_: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {}
 }
 
-// Every part without retained feedback contributes an empty summary sum.
-trait EmptyFeedbackSlots {}
+/// Feedback summaries contributed by parts without a retained-feedback handler.
+#[doc(hidden)]
+pub trait EmptyFeedbackSlots {}
+
+/// Asserts that a part declaring no retained-feedback capability has no frame-source summaries.
+#[doc(hidden)]
+pub fn assert_empty_retained_feedback_part<T: Choices, Part: crate::send_strategy::SendIntentPart>()
+where
+    <Part::FrameSources as crate::frame_source::FrameSourceKinds>::Summaries<InstantOf<T>>:
+        EmptyFeedbackSlots,
+{
+}
 
 macro_rules! empty_feedback_slots {
     (empty $sum:path) => {
@@ -563,4 +573,352 @@ macro_rules! __v1_check_in_place_loss_feedback {
             }
         };
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use core::{cell::RefCell, future::Pending, time::Duration};
+    use std::{hash::RandomState, rc::Rc, sync::Arc};
+
+    use bytes::Bytes;
+    use kasen_handshake::extension::alpn::ProtocolName;
+    use nitori_clock::MonotonicClock;
+    use nitori_crypto_aws_lc::AwsLcBackend;
+    use nitori_driver::{
+        capability::Capability,
+        need::{EmptyPos, Pos, View},
+    };
+    use nitori_hetero::{
+        Sum,
+        list::{List0, list},
+        sum::{Sum0, Sum1, Sum7},
+    };
+    use sakuya_datagram_routing_v1::{
+        claim::{finish::ReleaseUnclaimed, queue::RefCellDatagramDeliveryQueue},
+        route::reset::HashMapStatelessResetTokens,
+    };
+    use sakuya_link::{
+        Link, LinkId, MIN_DATAGRAM_SIZE, OutgoingDatagram, ReceivedDatagram, SendAcceptance,
+    };
+    use sakuya_var_int::VarInt;
+    use sakuya_wire_v1::{
+        application_error::ApplicationErrorCode, connection_id::ConnectionId, role::Role,
+    };
+
+    use super::{
+        AdditionalRetainedFeedback, CombinedRetainedFeedback, EmptyFeedbackSlots,
+        assert_empty_retained_feedback_part,
+    };
+    use crate::{
+        clock::ConnectionChoices,
+        connection_id::local::{ConnectionIdIssuer, IssuedConnectionId},
+        feedback::{FeedbackSummariesOf, FeedbackSummaryOf},
+        send_strategy::SendIntentPart,
+        v1::{
+            HandshakeDoneSource, MakerChoices, Side,
+            amplification::AddressValidation,
+            close::ApplicationClose,
+            common_choices::{CommonHostChoices, CommonSide, V1Choices},
+            component_events,
+            keys::{DirectionKeys, ZeroRttReceiveKeys},
+            new_token::{NewTokenIntent, NoNewTokens},
+            retry::{ReceivedRetry, RetryDecision},
+            state_choices::{StateHostChoices, StateMakerChoices, StateSide},
+            stateless_reset::StatelessResetSignal,
+        },
+    };
+
+    #[derive(Clone)]
+    struct TestClock;
+
+    impl MonotonicClock for TestClock {
+        type Instant = Duration;
+        type Sleep = Pending<()>;
+
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn checked_add(&self, at: Duration, by: Duration) -> Option<Duration> {
+            at.checked_add(by)
+        }
+
+        fn sleep_until(&self, _: Duration) -> Self::Sleep {
+            core::future::pending()
+        }
+
+        fn timer_granularity(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    #[derive(Clone, Debug)]
+    struct TestLink(LinkId<(), ()>);
+
+    impl Link for TestLink {
+        type Local = ();
+        type Peer = ();
+        type LentPayload<'a> = Box<[u8]>;
+        type Instant = Duration;
+        type MaxDatagramSizeError = !;
+        type SendError = !;
+        type RecvError = !;
+        type Recv<'a> = Pending<Result<ReceivedDatagram<Box<[u8]>, Self>, !>>;
+        type Ended = Pending<!>;
+        type Send<'a> = Pending<Result<SendAcceptance<Duration>, !>>;
+        type MaxDatagramSizeChanged = Pending<()>;
+
+        fn id(&self) -> &LinkId<(), ()> {
+            &self.0
+        }
+
+        fn may_mark_ecn(&self) -> bool {
+            false
+        }
+
+        fn max_datagram_size(&self) -> Result<usize, !> {
+            Ok(MIN_DATAGRAM_SIZE)
+        }
+
+        fn recv(&self) -> Self::Recv<'_> {
+            core::future::pending()
+        }
+
+        fn ended(&self) -> Self::Ended {
+            core::future::pending()
+        }
+
+        fn send<'a>(&self, _: &'a [OutgoingDatagram<'a>]) -> Self::Send<'a> {
+            core::future::pending()
+        }
+
+        fn max_datagram_size_changed(&self) -> Pending<()> {
+            core::future::pending()
+        }
+    }
+
+    struct TestIssuer;
+
+    impl ConnectionIdIssuer for TestIssuer {
+        type Registration = ();
+
+        fn issue(&mut self) -> IssuedConnectionId<()> {
+            unreachable!("not used in feedback driver unit tests")
+        }
+    }
+
+    #[derive(Debug)]
+    struct TestAppError;
+
+    impl ApplicationClose for TestAppError {
+        fn code(&self) -> ApplicationErrorCode {
+            ApplicationErrorCode::new(VarInt::from_u32(0))
+        }
+    }
+
+    struct TestSide;
+
+    impl CommonSide for TestSide {
+        const ROLE: Role = Role::Client;
+        type Exporter = ();
+        type HandshakeFacts = ();
+        type LayerSelection = Option<ProtocolName<Bytes>>;
+        type AlertError = !;
+    }
+
+    impl StateSide for TestSide {
+        type NewTokens = NoNewTokens;
+        type OwnZeroRttKeys<
+            B: sakuya_packet_protection_v1::backend::CryptoBackend + 'static,
+            I: Copy + Ord + 'static,
+        > = ();
+
+        fn zero_rtt_receive_keys<
+            B: sakuya_packet_protection_v1::backend::CryptoBackend + 'static,
+            I: Copy + Ord + 'static,
+        >(
+            _: &(),
+        ) -> ZeroRttReceiveKeys<'_, B> {
+            ZeroRttReceiveKeys::Gone
+        }
+
+        fn zero_rtt_send_keys<
+            B: sakuya_packet_protection_v1::backend::CryptoBackend + 'static,
+            I: Copy + Ord + 'static,
+        >(
+            _: &(),
+        ) -> Option<&DirectionKeys<B>> {
+            None
+        }
+
+        fn zero_rtt_awaits_retirement<
+            B: sakuya_packet_protection_v1::backend::CryptoBackend + 'static,
+            I: Copy + Ord + 'static,
+        >(
+            _: &(),
+        ) -> bool {
+            false
+        }
+
+        fn retire_zero_rtt<
+            B: sakuya_packet_protection_v1::backend::CryptoBackend + 'static,
+            I: Copy + Ord + 'static,
+        >(
+            _: &mut (),
+        ) -> Option<
+            crate::component_event::Happened<
+                component_events::KeysRetiring<component_events::level::ZeroRtt>,
+            >,
+        > {
+            None
+        }
+
+        fn new_token_waiting(_: &NoNewTokens) -> Option<NewTokenIntent> {
+            None
+        }
+
+        fn split_initial_secrets(
+            _: sakuya_packet_protection_v1::initial::InitialSecrets,
+        ) -> (
+            kasen_handshake::schedule::TrafficSecret,
+            kasen_handshake::schedule::TrafficSecret,
+        ) {
+            unreachable!("not used in feedback driver unit tests")
+        }
+
+        fn later_link_validation() -> AddressValidation {
+            AddressValidation::Validated
+        }
+
+        fn peer_validates_address_implicitly() -> bool {
+            false
+        }
+    }
+
+    impl Side for TestSide {
+        type Tls = ();
+        type Advancing = ();
+        type Start = ();
+        type Own = HandshakeDoneSource;
+
+        fn handshake_done_waiting(_: &Self::Own) -> bool {
+            false
+        }
+
+        fn initial_token(_: &Self::Own) -> Bytes {
+            Bytes::new()
+        }
+
+        fn on_new_token(_: &mut Self::Own, _: Bytes) {}
+
+        fn on_retry(_: &mut Self::Own, _: &ReceivedRetry, _: Bytes) -> RetryDecision {
+            RetryDecision::Abandon
+        }
+
+        fn initial_destination_connection_id(_: ConnectionId) -> Option<ConnectionId> {
+            None
+        }
+    }
+
+    struct TestChoices;
+
+    impl ConnectionChoices for TestChoices {
+        type Clock = TestClock;
+        type Link = TestLink;
+    }
+
+    impl V1Choices for TestChoices {
+        type Side = TestSide;
+        type Host = Self;
+    }
+
+    impl StateMakerChoices for TestChoices {
+        type Crypto = AwsLcBackend;
+        type ResetTokenRegistry =
+            HashMapStatelessResetTokens<(), Arc<StatelessResetSignal>, RandomState>;
+        type ConnectionIdIssuer = TestIssuer;
+    }
+
+    impl MakerChoices for TestChoices {
+        type Receiver = RefCellDatagramDeliveryQueue<
+            ReceivedDatagram<bytes::BytesMut, TestLink>,
+            TestLink,
+            ReleaseUnclaimed,
+        >;
+    }
+
+    impl CommonHostChoices<Self> for TestChoices {
+        type ApplicationError = TestAppError;
+    }
+
+    impl StateHostChoices<Self> for TestChoices {}
+
+    struct EmptyPart;
+
+    impl SendIntentPart for EmptyPart {
+        type SendIntents = Sum0;
+        type FrameSources = List0;
+
+        fn intent_item(intent: &Sum0) -> Sum0 {
+            match *intent {}
+        }
+    }
+
+    #[test]
+    fn empty_feedback_slots_crosses_seven_item_segment_boundary() {
+        fn assert_empty<S: EmptyFeedbackSlots>() {}
+
+        assert_empty::<Sum0>();
+        assert_empty::<Sum1<Sum0, Sum7<Sum0, Sum0, Sum0, Sum0, Sum0, Sum0, Sum0, Sum0>>>();
+        assert_empty::<Sum![Sum0, Sum0, Sum0, Sum0, Sum0, Sum0, Sum0, Sum0]>();
+        assert_empty_retained_feedback_part::<TestChoices, EmptyPart>();
+    }
+
+    struct DummyFeedbackParts;
+
+    impl FeedbackSummariesOf for DummyFeedbackParts {
+        type FeedbackSummaries<I> = Sum1<(), Sum0>;
+    }
+
+    struct TagFeedback<const TAG: u8>;
+
+    impl<const TAG: u8> Capability for TagFeedback<TAG> {
+        type Needs = List0;
+        type Object<'a, I: Pos> = Rc<RefCell<Vec<u8>>>;
+
+        fn assemble<'a, I: Pos>(_: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
+            unreachable!("assembled directly in test")
+        }
+    }
+
+    impl<const TAG: u8> AdditionalRetainedFeedback<TestChoices, DummyFeedbackParts>
+        for TagFeedback<TAG>
+    {
+        fn report<I: Pos>(
+            loan: &mut Self::Object<'_, I>,
+            _: &FeedbackSummaryOf<TestChoices, DummyFeedbackParts>,
+        ) {
+            loan.borrow_mut().push(TAG);
+        }
+    }
+
+    #[test]
+    fn combined_retained_feedback_folds_three_extensions_to_the_right() {
+        type Folded = CombinedRetainedFeedback<
+            TagFeedback<1>,
+            CombinedRetainedFeedback<TagFeedback<2>, TagFeedback<3>>,
+        >;
+
+        let seen = Rc::new(RefCell::new(Vec::new()));
+        let inner = CombinedRetainedFeedback::<TagFeedback<2>, TagFeedback<3>>::assemble::<EmptyPos>(
+            list![Rc::clone(&seen), Rc::clone(&seen)],
+        );
+        let mut loan = Folded::assemble::<EmptyPos>(list![Rc::clone(&seen), inner]);
+        <Folded as AdditionalRetainedFeedback<TestChoices, DummyFeedbackParts>>::report::<EmptyPos>(
+            &mut loan,
+            &Sum1::V0(()),
+        );
+
+        assert_eq!(*seen.borrow(), [1, 2, 3]);
+    }
 }

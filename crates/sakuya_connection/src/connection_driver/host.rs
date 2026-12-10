@@ -93,41 +93,55 @@ macro_rules! __native_composition {
     };
 
     // The summaries the extensions keep of sent packets: right-folded into
-    // `CombinedRetainedFeedback` when multiple extensions keep any.
+    // `CombinedRetainedFeedback` when multiple extensions keep any. Extensions
+    // with `[]` are recorded so their empty summary sum is checked symmetrically.
     (@retained $h:tt [
-        [$([$bpath:tt $bdecl:tt $bdriver:tt $bwriter:tt [$($bkept:tt)*]])*]
+        [$([$bpath:tt $bdecl:tt $bdriver:tt $bwriter:tt $bkept:tt])*]
         $v1:tt
-        [$([$apath:tt $adecl:tt $adriver:tt $awriter:tt [$($akept:tt)*]])*]
+        [$([$apath:tt $adecl:tt $adriver:tt $awriter:tt $akept:tt])*]
     ]) => {
         $crate::__native_composition! {
-            @emit $h [
+            @partition_retained $h [
                 [$([$bpath $bdecl $bdriver $bwriter])*] $v1 [$([$apath $adecl $adriver $awriter])*]
-            ] [$($($bkept)*)* $($($akept)*)*]
+            ] [] [] [$([$bpath $bkept])* $([$apath $akept])*]
+        }
+    };
+    (@partition_retained $h:tt $acc:tt $empty_paths:tt $kept:tt []) => {
+        $crate::__native_composition! { @emit $h $acc $empty_paths $kept }
+    };
+    (@partition_retained $h:tt $acc:tt [$($empty_paths:tt)*] $kept:tt [[$path:tt []] $($rest:tt)*]) => {
+        $crate::__native_composition! {
+            @partition_retained $h $acc [$($empty_paths)* $path] $kept [$($rest)*]
+        }
+    };
+    (@partition_retained $h:tt $acc:tt $empty_paths:tt [$($kept:tt)*] [[$path:tt [$($cap:tt)+]] $($rest:tt)*]) => {
+        $crate::__native_composition! {
+            @partition_retained $h $acc $empty_paths [$($kept)* $($cap)+] [$($rest)*]
         }
     };
 
-    (@emit $h:tt $acc:tt []) => {
-        $crate::__native_composition! { @write $h $acc [NoAdditionalFeedback] }
+    (@emit $h:tt $acc:tt $empty_paths:tt []) => {
+        $crate::__native_composition! { @write $h $acc $empty_paths [NoAdditionalFeedback] }
     };
-    (@emit $h:tt $acc:tt [[$($kept:tt)+]]) => {
-        $crate::__native_composition! { @write $h $acc [$($kept)+] }
+    (@emit $h:tt $acc:tt $empty_paths:tt [[$($kept:tt)+]]) => {
+        $crate::__native_composition! { @write $h $acc $empty_paths [$($kept)+] }
     };
-    (@emit $h:tt $acc:tt [$($kept:tt)+]) => {
-        $crate::__native_composition! { @reverse_retained $h $acc [$($kept)+] [] }
+    (@emit $h:tt $acc:tt $empty_paths:tt [$($kept:tt)+]) => {
+        $crate::__native_composition! { @reverse_retained $h $acc $empty_paths [$($kept)+] [] }
     };
-    (@reverse_retained $h:tt $acc:tt [$first:tt $($rest:tt)*] [$($rev:tt)*]) => {
-        $crate::__native_composition! { @reverse_retained $h $acc [$($rest)*] [$first $($rev)*] }
+    (@reverse_retained $h:tt $acc:tt $empty_paths:tt [$first:tt $($rest:tt)*] [$($rev:tt)*]) => {
+        $crate::__native_composition! { @reverse_retained $h $acc $empty_paths [$($rest)*] [$first $($rev)*] }
     };
-    (@reverse_retained $h:tt $acc:tt [] [[$($last:tt)+] $($rest:tt)*]) => {
-        $crate::__native_composition! { @fold_retained $h $acc [$($last)+] [$($rest)*] }
+    (@reverse_retained $h:tt $acc:tt $empty_paths:tt [] [[$($last:tt)+] $($rest:tt)*]) => {
+        $crate::__native_composition! { @fold_retained $h $acc $empty_paths [$($last)+] [$($rest)*] }
     };
-    (@fold_retained $h:tt $acc:tt [$($folded:tt)+] [[$($next:tt)+] $($rest:tt)*]) => {
+    (@fold_retained $h:tt $acc:tt $empty_paths:tt [$($folded:tt)+] [[$($next:tt)+] $($rest:tt)*]) => {
         $crate::__native_composition! {
-            @fold_retained $h $acc [CombinedRetainedFeedback<$($next)+, $($folded)+>] [$($rest)*]
+            @fold_retained $h $acc $empty_paths [CombinedRetainedFeedback<$($next)+, $($folded)+>] [$($rest)*]
         }
     };
-    (@fold_retained $h:tt $acc:tt [$($folded:tt)+] []) => {
-        $crate::__native_composition! { @write $h $acc [$($folded)+] }
+    (@fold_retained $h:tt $acc:tt $empty_paths:tt [$($folded:tt)+] []) => {
+        $crate::__native_composition! { @write $h $acc $empty_paths [$($folded)+] }
     };
 
     (
@@ -135,7 +149,7 @@ macro_rules! __native_composition {
             [$([[$($bpath:tt)+] {$($bdecl:tt)*} [$($bdriver:tt)+] $bwriter:tt])*]
             [[$($v1:tt)+]]
             [$([[$($apath:tt)+] {$($adecl:tt)*} [$($adriver:tt)+] $awriter:tt])*]
-        ] [$($kept:tt)+]
+        ] [$([$($empty_path:tt)+])*] [$($kept:tt)+]
     ) => {
         const _: () = {
             #[allow(
@@ -178,6 +192,15 @@ macro_rules! __native_composition {
                     after [$([$($adriver)+] [$($apath)+] $awriter),*];
                     retained [$($kept)+];
                 }
+
+                const _: () = {
+                    #[allow(dead_code)]
+                    fn __check_empty_retained() {
+                        $(
+                            assert_empty_retained_feedback_part::<Choices, $($empty_path)+>();
+                        )*
+                    }
+                };
 
                 /// The driver of a new connection; see
                 /// `NativeComposition::connection`.

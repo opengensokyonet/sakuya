@@ -199,6 +199,8 @@ pub use crate::v1::{
     },
 };
 
+#[doc(hidden)]
+pub use crate::v1::recovery::feedback_driver::assert_empty_retained_feedback_part;
 pub use crate::v1::{
     component_events::LocalTransportParametersSent,
     recovery::feedback_driver::AdditionalRetainedFeedback,

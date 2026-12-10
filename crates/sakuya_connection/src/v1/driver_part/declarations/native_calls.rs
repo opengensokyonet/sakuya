@@ -4,8 +4,10 @@
 /// v1. Each entry supplies a driver part, its protocol part, and either
 /// `[empty]` for a part without a writer or `[write Need]` for the part whose
 /// `FrameWriters` contribution borrows that `Need` (for example
-/// `Under<HandshakeConfirmation, Mut<Queues>>` or `Mut<Queues>`). Each extension's 0-RTT check
-/// uses its first transport parameter slot.
+/// `Under<HandshakeConfirmation, Mut<Queues>>` or `Mut<Queues>`). At most 14
+/// extensions may declare `[write Need]` (two 7-item segments, bounded by the
+/// underlying `nitori_driver` list tail recursion boundary). Each extension's
+/// 0-RTT check uses its first transport parameter slot.
 /// `retained` handles the non-v1 packet summaries. Use
 /// `NoAdditionalFeedback` when every such slot is empty.
 /// `contributions` holds extra contributions beyond the parts' declarations.

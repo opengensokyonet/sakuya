@@ -2,6 +2,8 @@
 
 mod declared;
 pub use declared::AdditionalRetainedFeedback;
+#[doc(hidden)]
+pub use declared::assert_empty_retained_feedback_part;
 #[nitori_driver::reexport_declarations(Capability)]
 pub use declared::{CombinedRetainedFeedback, NoAdditionalFeedback, ReturnLostFramesInPlace};
 #[nitori_driver::reexport_declarations(Reaction)]
