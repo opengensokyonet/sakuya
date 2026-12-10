@@ -92,8 +92,8 @@ macro_rules! __native_composition {
         }
     };
 
-    // The summaries the extensions keep of sent packets: at most one
-    // extension keeps any.
+    // The summaries the extensions keep of sent packets: right-folded into
+    // `CombinedRetainedFeedback` when multiple extensions keep any.
     (@retained $h:tt [
         [$([$bpath:tt $bdecl:tt $bdriver:tt $bwriter:tt [$($bkept:tt)*]])*]
         $v1:tt
@@ -113,9 +113,21 @@ macro_rules! __native_composition {
         $crate::__native_composition! { @write $h $acc [$($kept)+] }
     };
     (@emit $h:tt $acc:tt [$($kept:tt)+]) => {
-        ::core::compile_error!(
-            "composition!: more than one extension keeps summaries of sent packets"
-        );
+        $crate::__native_composition! { @reverse_retained $h $acc [$($kept)+] [] }
+    };
+    (@reverse_retained $h:tt $acc:tt [$first:tt $($rest:tt)*] [$($rev:tt)*]) => {
+        $crate::__native_composition! { @reverse_retained $h $acc [$($rest)*] [$first $($rev)*] }
+    };
+    (@reverse_retained $h:tt $acc:tt [] [[$($last:tt)+] $($rest:tt)*]) => {
+        $crate::__native_composition! { @fold_retained $h $acc [$($last)+] [$($rest)*] }
+    };
+    (@fold_retained $h:tt $acc:tt [$($folded:tt)+] [[$($next:tt)+] $($rest:tt)*]) => {
+        $crate::__native_composition! {
+            @fold_retained $h $acc [CombinedRetainedFeedback<$($next)+, $($folded)+>] [$($rest)*]
+        }
+    };
+    (@fold_retained $h:tt $acc:tt [$($folded:tt)+] []) => {
+        $crate::__native_composition! { @write $h $acc [$($folded)+] }
     };
 
     (

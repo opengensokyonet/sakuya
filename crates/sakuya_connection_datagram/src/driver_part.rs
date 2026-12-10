@@ -316,7 +316,7 @@ macro_rules! __datagram_part_entry {
             #[define_opaque(QueueBinding)]
             const _: QueueBinding = infer_queue_binding::<Choices, Protocol, _, _, _>();
         } [DatagramDriverPart<Choices, Protocol, Q, QueueBinding>]
-          [write DriverDatagramQueuesOf<Choices, Protocol>]
+          [write Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<Choices, Protocol>>>]
           [[DatagramRetainedFeedback<Choices, Protocol>]]] }
     };
 }

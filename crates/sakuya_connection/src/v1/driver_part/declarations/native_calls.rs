@@ -2,9 +2,9 @@
 ///
 /// In the extension form, `before` and `after` give the protocol order around
 /// v1. Each entry supplies a driver part, its protocol part, and either
-/// `[empty]` for a part without a writer or `[write Queues]` for the part that
-/// borrows its established-layer queues. Spell `Queues` as in the component
-/// declaration so the layout can locate it. Each extension's 0-RTT check
+/// `[empty]` for a part without a writer or `[write Need]` for the part whose
+/// `FrameWriters` contribution borrows that `Need` (for example
+/// `Under<HandshakeConfirmation, Mut<Queues>>` or `Mut<Queues>`). Each extension's 0-RTT check
 /// uses its first transport parameter slot.
 /// `retained` handles the non-v1 packet summaries. Use
 /// `NoAdditionalFeedback` when every such slot is empty.
@@ -233,9 +233,9 @@ macro_rules! __v1_native_calls {
             side $side; for [$q, $choices, $protocol];
             own [$($own)+]; tokens [$($tokens)+];
             check [::sakuya_wire::parts::List![
-                $((<$protocol as $crate::part::FirstParameterPosition<$before_part>>::Index,),)*
+                $(<$before_part as $crate::v1::parameters::PartZeroRttCheck<$protocol>>::Check,)*
                 $crate::v1::advancing::client_driver::CheckV1ZeroRtt<$protocol>,
-                $((<$protocol as $crate::part::FirstParameterPosition<$after_part>>::Index,),)*
+                $(<$after_part as $crate::v1::parameters::PartZeroRttCheck<$protocol>>::Check,)*
             ]];
         }
         $crate::__v1_part_loans! {

@@ -15,7 +15,7 @@ use nitori_hetero::{
     List,
     list::List0,
     list_pat,
-    sum::{Alternative, Sum0, Sum1, Uninject},
+    sum::{Alternative, FullSum, Uninject},
 };
 use sakuya_link::EcnMarking;
 use sakuya_recovery_v1::{
@@ -90,10 +90,23 @@ impl Capability for NoAdditionalFeedback {
     fn assemble<'a, I: Pos>(_: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {}
 }
 
-// The native dispatcher supports one or two protocol parts.
+// Every part without retained feedback contributes an empty summary sum.
 trait EmptyFeedbackSlots {}
-impl EmptyFeedbackSlots for Sum0 {}
-impl EmptyFeedbackSlots for Sum1<Sum0> {}
+
+macro_rules! empty_feedback_slots {
+    (empty $sum:path) => {
+        impl EmptyFeedbackSlots for $sum {}
+    };
+    (segment $krate:ident::sum::$shape:ident; $r:ident $next:ident;
+        $(($item:ident $value:ident $variant:ident))+
+    ) => {
+        impl<$($item: EmptyFeedbackSlots,)+ $r: FullSum + EmptyFeedbackSlots>
+            EmptyFeedbackSlots for $krate::sum::$shape<$($item,)+ $r>
+        {}
+    };
+}
+
+sakuya_wire::parts::for_sum_shapes!(empty_feedback_slots);
 
 impl<T, P> AdditionalRetainedFeedback<T, P> for NoAdditionalFeedback
 where
@@ -108,6 +121,34 @@ where
         >,
 {
     fn report<I: Pos>(_: &mut Self::Object<'_, I>, _: &FeedbackSummaryOf<T, P>) {}
+}
+
+/// Combines two retained-feedback capabilities so multiple extensions handle lost packet summaries.
+#[doc(hidden)]
+pub struct CombinedRetainedFeedback<A, B>(PhantomData<fn() -> (A, B)>);
+
+#[nitori_driver::export_needs(export)]
+impl<A: Capability, B: Capability> Capability for CombinedRetainedFeedback<A, B> {
+    type Needs = List![Cap<A>, Cap<B>];
+    type Object<'a, I: Pos> = View<'a, Self::Needs, I>;
+
+    fn assemble<'a, I: Pos>(view: View<'a, Self::Needs, I>) -> Self::Object<'a, I> {
+        view
+    }
+}
+
+impl<T, P, A, B> AdditionalRetainedFeedback<T, P> for CombinedRetainedFeedback<A, B>
+where
+    T: Choices,
+    P: FeedbackSummariesOf,
+    A: AdditionalRetainedFeedback<T, P>,
+    B: AdditionalRetainedFeedback<T, P>,
+{
+    fn report<I: Pos>(loan: &mut Self::Object<'_, I>, summary: &FeedbackSummaryOf<T, P>) {
+        let list_pat![a, b] = loan;
+        A::report::<<I::Head as Pos>::Inner>(a, summary);
+        B::report::<<<I::Tail as Pos>::Head as Pos>::Inner>(b, summary);
+    }
 }
 
 type FeedbackTypes<T, P, Q, Own, Tokens, Extra> = fn() -> (T, P, Q, Own, Tokens, Extra);

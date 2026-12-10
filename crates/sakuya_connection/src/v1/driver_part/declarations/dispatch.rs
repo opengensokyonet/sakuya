@@ -1,6 +1,14 @@
 //! Short loans for passing an item to its protocol part's contribution.
 
-use nitori_driver::{capability::Capability, need::Pos};
+use nitori_driver::{
+    capability::{Capability, Contribute, DispatchRun},
+    need::{BranchList, BranchSource, Cap, Pos, Sequential},
+};
+use nitori_hetero::{
+    for_list_sum_shapes,
+    list::{FullList, List0},
+    sum::{FullSum, Sum0},
+};
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_wire_v1::frame::set::FrameSet;
 
@@ -10,7 +18,7 @@ use crate::{
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     feedback::{FeedbackRunOf, FeedbackSummariesOf, FeedbackSummaryOf},
     share::{LinkPathIdentifierOf, LogicalPathKeys},
-    v1::Choices,
+    v1::{Choices, driver_declarations::Contributed},
 };
 
 /// Dispatches one decoded frame through a composition's frame capability.
@@ -42,9 +50,111 @@ where
     );
 }
 
+/// Dispatches a segmented sum item to the matching protocol part's sequential loan step.
+#[doc(hidden)]
+pub trait DispatchParts<Contributions, Family, Item, Arg, R> {
+    fn dispatch_parts(self, item: Item, arg: Arg) -> R;
+}
+
+impl<Family, P: Pos, S: BranchSource, Arg, R> DispatchParts<List0, Family, Sum0, Arg, R>
+    for Sequential<'_, List0, P, S>
+{
+    fn dispatch_parts(self, item: Sum0, _: Arg) -> R {
+        match item {}
+    }
+}
+
+macro_rules! dispatch_parts_segment {
+    (empty $empty_list:path, $empty_sum:path) => {};
+    (
+        segment $klist:ident::list::$list:ident, $ksum:ident::sum::$sum:ident;
+        $crest:ident $tail:ident, $srest:ident $next:ident;
+        $(($contrib:ident $item:ident $val:ident $variant:ident $idx:literal))+
+    ) => {
+        dispatch_parts_segment! {
+            @accum
+            $klist, $list, $ksum, $sum, $crest, $srest, $next;
+            [];
+            P;
+            [$(($contrib, $item, $val, $variant))+];
+            []
+        }
+    };
+    (
+        @accum $klist:ident, $list:ident, $ksum:ident, $sum:ident, $crest:ident, $srest:ident, $next:ident;
+        [$($skips:ident)*];
+        $tail_pos:ty;
+        [($contrib:ident, $item:ident, $val:ident, $variant:ident) $($rest:tt)*];
+        [$($done:tt)*]
+    ) => {
+        dispatch_parts_segment! {
+            @accum $klist, $list, $ksum, $sum, $crest, $srest, $next;
+            [$($skips)* skip];
+            <$tail_pos as Pos>::Tail;
+            [$($rest)*];
+            [$($done)* ($contrib, $item, $val, $variant, [$($skips)*])]
+        }
+    };
+    (
+        @accum $klist:ident, $list:ident, $ksum:ident, $sum:ident, $crest:ident, $srest:ident, $next:ident;
+        [$($total_skip:ident)+];
+        $tail_pos:ty;
+        [];
+        [$(($contrib:ident, $item:ident, $val:ident, $variant:ident, [$($skip:ident)*]))+]
+    ) => {
+        impl<
+            't,
+            Family,
+            P: Pos,
+            Src: BranchSource,
+            Arg,
+            Ret,
+            $($item,)+
+            $srest: FullSum,
+            $($contrib,)+
+            $crest: FullList,
+            LRest: FullList + BranchList + 'static,
+        >
+            DispatchParts<
+                $klist::list::$list<$($contrib,)+ $crest>,
+                Family,
+                $ksum::sum::$sum<$($item,)+ $srest>,
+                Arg,
+                Ret,
+            >
+            for Sequential<
+                't,
+                $klist::list::$list<$(Cap<Contributed<<$contrib as Contribute<Family>>::Needs>>,)+ LRest>,
+                P,
+                Src,
+            >
+        where
+            $(
+                $contrib: Contribute<Family> + DispatchRun<Family, $item, Arg, Ret>,
+                <$contrib as Contribute<Family>>::Needs: 'static,
+            )+
+            Sequential<'t, LRest, $tail_pos, Src>:
+                DispatchParts<$crest, Family, $srest, Arg, Ret>,
+        {
+            fn dispatch_parts(self, item: $ksum::sum::$sum<$($item,)+ $srest>, arg: Arg) -> Ret {
+                match item {
+                    $(
+                        $ksum::sum::$sum::$variant($val) => self$(.$skip())*.next(|view| {
+                            view.dispatch::<Family, $contrib, _, _, _>($val, arg)
+                        }).0,
+                    )+
+                    $ksum::sum::$sum::$next(rest) => self$(.$total_skip())*.dispatch_parts(rest, arg),
+                }
+            }
+        }
+    };
+}
+
+for_list_sum_shapes!(dispatch_parts_segment);
+
 /// Declares one non-overlapping loan per protocol part in protocol order.
 /// The family name matches the registration; the macro imports it from the
-/// path supplied after `from`. Dispatch supports sums of up to three parts.
+/// path supplied after `from`.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __v1_part_loans {
@@ -100,70 +210,41 @@ macro_rules! __v1_part_loans {
         #[doc(hidden)]
         pub struct $capability<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
     };
-    (@dispatch [[$($g_decl_lead:tt)*] [$($g_args_lead:tt)*]] $loan:ident, $q:ty; [$family:ident]; [$($first:tt)+]) => {
-        impl<I: $crate::composition::__private::nitori_driver::need::Pos $($g_decl_lead)*> $loan<'_, I $($g_args_lead)*> {
-            /// Give a frame or summary to its contributing part.
-            pub fn dispatch<A, Arg, R>(
-                &mut self,
-                item: $crate::composition::__private::nitori_driver::nitori_hetero::sum::Sum1<A>,
-                arg: Arg,
-            ) -> R
-            where
-                $crate::composition::__private::nitori_driver::capability::ContributionOf<$($first)+, $family, $q>:
-                    $crate::composition::__private::nitori_driver::capability::DispatchRun<$family, A, Arg, R>,
-            {
-                self.steps.reborrow().next(|view| {
-                    view.dispatch::<
-                        $family,
-                        $crate::composition::__private::nitori_driver::capability::ContributionOf<$($first)+, $family, $q>,
-                        _, _, _,
-                    >(item.extract(), arg)
-                }).0
-            }
-        }
-    };
-    (@dispatch $gen:tt $loan:ident, $q:ty; [$family:ident]; [$($first:tt)+], [$($second:tt)+]) => {
-        $crate::__v1_part_loans! {
-            @sum_dispatch $gen $loan, $q; [$family]; Sum2;
-            A V0 [] [$($first)+], B V1 [.skip()] [$($second)+]
-        }
-    };
-    (@dispatch $gen:tt $loan:ident, $q:ty; [$family:ident];
-        [$($first:tt)+], [$($second:tt)+], [$($third:tt)+]
-    ) => {
-        $crate::__v1_part_loans! {
-            @sum_dispatch $gen $loan, $q; [$family]; Sum3;
-            A V0 [] [$($first)+], B V1 [.skip()] [$($second)+], C V2 [.skip().skip()] [$($third)+]
-        }
-    };
-    (@sum_dispatch [[$($g_decl_lead:tt)*] [$($g_args_lead:tt)*]] $loan:ident, $q:ty; [$family:ident]; $sum:ident;
-        $($item:ident $variant:ident [$($skip:tt)*] [$($owner:tt)+]),+
-    ) => {
-        impl<I: $crate::composition::__private::nitori_driver::need::Pos $($g_decl_lead)*> $loan<'_, I $($g_args_lead)*> {
+    (@dispatch [[$($g_decl_lead:tt)*] [$($g_args_lead:tt)*]] $loan:ident, $q:ty; [$family:ident]; $([$($owner:tt)+]),+) => {
+        impl<'loan, I: $crate::composition::__private::nitori_driver::need::Pos $($g_decl_lead)*>
+            $loan<'loan, I $($g_args_lead)*>
+        {
             /// Give a frame or summary to its contributing part.
             #[doc(hidden)]
-            pub fn dispatch<$($item,)+ Arg, R>(
-                &mut self,
-                item: $crate::composition::__private::nitori_driver::nitori_hetero::sum::$sum<$($item),+>,
+            pub fn dispatch<'call, Item, Arg, R>(
+                &'call mut self,
+                item: Item,
                 arg: Arg,
             ) -> R
             where
-                $($crate::composition::__private::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>:
-                    $crate::composition::__private::nitori_driver::capability::DispatchRun<$family, $item, Arg, R>,)+
+                $crate::composition::__private::nitori_driver::need::Sequential<
+                    'call,
+                    $crate::composition::__private::nitori_driver::nitori_hetero::List![
+                        $($crate::composition::__private::nitori_driver::need::Cap<$crate::v1::driver_declarations::Contributed<
+                            $crate::composition::__private::nitori_driver::capability::PartNeeds<$family, $q, $($owner)+>>>),+
+                    ],
+                    I::Inner,
+                    I::Branches,
+                >: $crate::v1::driver_declarations::DispatchParts<
+                    $crate::composition::__private::nitori_driver::nitori_hetero::List![
+                        $($crate::composition::__private::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>),+
+                    ],
+                    $family,
+                    Item,
+                    Arg,
+                    R,
+                >,
             {
-                let steps = self.steps.reborrow();
-                match item {
-                    $($crate::composition::__private::nitori_driver::nitori_hetero::sum::$sum::$variant(item) => {
-                        steps$($skip)*.next(|view| {
-                            view.dispatch::<
-                                $family,
-                                $crate::composition::__private::nitori_driver::capability::ContributionOf<$($owner)+, $family, $q>,
-                                _, _, _,
-                            >(item, arg)
-                        }).0
-                    },)+
-                    $crate::composition::__private::nitori_driver::nitori_hetero::sum::$sum::Next(never) => match never {},
-                }
+                $crate::v1::driver_declarations::DispatchParts::dispatch_parts(
+                    self.steps.reborrow(),
+                    item,
+                    arg,
+                )
             }
         }
     };

@@ -231,7 +231,7 @@ macro_rules! formal_pair {
             @entries
             before [$($before)* (datagram [
                 [DatagramDriverPart<Choices, Protocol, Q, QueueBinding>]
-                [sakuya_connection_datagram::Part] [write DriverDatagramQueuesOf<Choices, Protocol>]
+                [sakuya_connection_datagram::Part] [write Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<Choices, Protocol>>>]
             ])]; after [$($after)*];
             before [$($remaining),*]; $($tail)*
         );
@@ -257,7 +257,7 @@ macro_rules! formal_pair {
             @entries before [$($before)*];
             after [$($after)* (datagram [
                 [DatagramDriverPart<Choices, Protocol, Q, QueueBinding>]
-                [sakuya_connection_datagram::Part] [write DriverDatagramQueuesOf<Choices, Protocol>]
+                [sakuya_connection_datagram::Part] [write Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<Choices, Protocol>>>]
             ])];
             before []; after [$($remaining),*]; $($tail)*
         );

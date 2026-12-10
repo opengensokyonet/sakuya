@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use nitori_crypto::Random;
 use nitori_driver::{
-    capability::{Contribute, DispatchBranch, DispatchRun},
+    capability::{BranchOwner, Contribute, DispatchBranch, DispatchRun},
     need::{Clock, EmptyPos, Members, Mut, Optional, Pos, Ref, TreePosition, Under, View, WakerOf},
 };
 use nitori_driver_timer::TimerTable;
@@ -69,6 +69,48 @@ use super::{PendingProbePings, RetireConnectionIdSummary, SendTypes};
 
 /// The v1 frame writer for one planned item at a time.
 struct WriteV1Frames<T, P>(PhantomData<fn() -> (T, P)>);
+
+/// The extension's borrowed writer slot and shared send-strategy publisher.
+#[doc(hidden)]
+pub struct ExtensionWriterLoan<'a, Pub, Slot> {
+    pub slot: &'a mut Slot,
+    pub publisher: &'a mut SendStrategyPublisher<Pub>,
+}
+
+/// Dispatches an extension's frame writer from its slot in [`V1FrameWriterLoan::extension`].
+#[doc(hidden)]
+pub struct ExtensionFrameWriterBranch<B, Index>(PhantomData<fn() -> (B, Index)>);
+
+impl<B: BranchOwner, Index> BranchOwner for ExtensionFrameWriterBranch<B, Index> {
+    type Part = B::Part;
+}
+
+impl<'loan, T, P, E, B, Index, Slot, Item, Packet, Output>
+    DispatchBranch<V1FrameWriterLoan<'loan, T, P, E>, Item, Packet, Output>
+    for ExtensionFrameWriterBranch<B, Index>
+where
+    T: Choices<Clock: 'static>,
+    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: 'static,
+    StreamsOf<T, P>: 'static,
+    E: nitori_hetero::list::At<Index, Item = Slot>,
+    B: for<'a> DispatchBranch<
+            ExtensionWriterLoan<'a, PublisherOf<T, P>, Slot>,
+            Item,
+            Packet,
+            Output,
+        >,
+{
+    fn run(loan: &mut V1FrameWriterLoan<'loan, T, P, E>, item: Item, packet: Packet) -> Output {
+        let mut extension_loan = ExtensionWriterLoan {
+            slot: loan.extension.at_mut(),
+            publisher: loan.publisher,
+        };
+        B::run(&mut extension_loan, item, packet)
+    }
+}
 
 /// The version 1 columns shared by the packet writers on one link path.
 #[doc(hidden)]
@@ -400,7 +442,7 @@ where
     }
 }
 
-impl<T, P, O, N> nitori_driver::capability::BranchOwner for FormalWriteV1Frames<T, P, O, N> {
+impl<T, P, O, N> BranchOwner for FormalWriteV1Frames<T, P, O, N> {
     type Part = Part;
 }
 

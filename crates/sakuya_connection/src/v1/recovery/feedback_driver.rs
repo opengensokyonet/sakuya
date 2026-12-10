@@ -2,10 +2,10 @@
 
 mod declared;
 pub use declared::AdditionalRetainedFeedback;
+#[nitori_driver::reexport_declarations(Capability)]
+pub use declared::{CombinedRetainedFeedback, NoAdditionalFeedback, ReturnLostFramesInPlace};
 #[nitori_driver::reexport_declarations(Reaction)]
 pub use declared::{FillProbeDatagrams, ReturnEndingLinkPackets, ReturnTimedPacketLosses};
-#[nitori_driver::reexport_declarations(Capability)]
-pub use declared::{NoAdditionalFeedback, ReturnLostFramesInPlace};
 
 use nitori_driver::{
     component::{ArgsOf, Build, Component, PartList},

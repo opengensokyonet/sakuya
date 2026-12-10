@@ -16,8 +16,8 @@ macro_rules! __v1_link_sender {
         retained [$($retained:tt)+];
     ) => {
         $crate::__v1_link_sender! {
-            @find_writer $gen [];
-            $(([$($before)+] $before_writer))* $(([$($after)+] $after_writer))*;
+            @collect_writers $gen [];
+            $([$($before)+] $before_writer)* $([$($after)+] $after_writer)*;
             [$q], [$($t)+], [$($p)+], [$($owner)+],
             [$($own)+], [$($tokens)+], [$($early)+];
             empty_content_before [$([$($empty_before)+]),*];
@@ -28,14 +28,16 @@ macro_rules! __v1_link_sender {
             retained [$($retained)+];
         }
     };
-    (@find_writer $gen:tt $writer:tt; ($owner:tt [empty]) $($rest:tt)*) => {
-        $crate::__v1_link_sender! { @find_writer $gen $writer; $($rest)* }
+    (@collect_writers $gen:tt $writers:tt; [$($owner:tt)+] [empty] $($rest:tt)*) => {
+        $crate::__v1_link_sender! { @collect_writers $gen $writers; $($rest)* }
     };
-    (@find_writer $gen:tt []; ($owner:tt [write $queues:ty]) $($rest:tt)*) => {
-        $crate::__v1_link_sender! { @find_writer $gen [$owner [$queues]]; $($rest)* }
+    (@collect_writers $gen:tt [$($writers:tt)*]; [$($owner:tt)+] [write $need:ty] $($rest:tt)*) => {
+        $crate::__v1_link_sender! {
+            @collect_writers $gen [$($writers)* [[$($owner)+] [$need]]]; $($rest)*
+        }
     };
     (
-        @find_writer $gen:tt $extension_writer:tt; ;
+        @collect_writers $gen:tt $writers:tt; ;
         [$q:ty], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
         [$($own:tt)+], [$($tokens:tt)+], [$($early:tt)+];
         empty_content_before $empty_before:tt;
@@ -46,40 +48,177 @@ macro_rules! __v1_link_sender {
         retained [$($retained:tt)+];
     ) => {
         $crate::__v1_link_sender! {
-            @with_extra_need $extension_writer {
+            @with_extra_need $writers {
                 @emit $gen [$q], [$($t)+], [$($p)+], [$($owner)+], [$($own)+], [$($tokens)+], [$($early)+];
                 empty_content_before $empty_before;
                 empty_content_after $empty_after;
                 empty_writers $empty_writers;
                 writer_before $writer_before; writer_after $writer_after;
-                writer_extension $extension_writer;
+                writers $writers;
                 retained [$($retained)+];
             }
         }
     };
     // `#[export_needs]` reads the need tokens literally, so the extra writer
-    // need is resolved to concrete tokens before `@emit` instead of being
+    // needs are resolved to concrete tokens before `@emit` instead of being
     // left as a nested macro call.
     (@with_extra_need [] { $($rest:tt)* }) => {
-        $crate::__v1_link_sender! { $($rest)* extra_need [List0]; }
+        $crate::__v1_link_sender! { $($rest)* extra_need [List0]; indices []; }
     };
-    (@with_extra_need [$extra_owner:tt [$queues:ty]] { $($rest:tt)* }) => {
+    (@with_extra_need [$([$owner:tt [$need:ty]])+] { $($rest:tt)* }) => {
         $crate::__v1_link_sender! {
-            $($rest)* extra_need [List![Under<HandshakeConfirmation, Mut<$queues>>]];
+            @head [$($rest)* extra_need [List![$($need),*]];] [$(($need))+] $(($need))+
+        }
+    };
+    // Strip groups of seven to match `List!` segment widths and assign `In`/`Next` indices.
+    (@head $ctx:tt $all:tt $a:tt $b:tt $c:tt $d:tt $e:tt $f:tt $g:tt $($tail:tt)*) => {
+        $crate::__v1_link_sender! { @head $ctx $all $($tail)* }
+    };
+    (@head $ctx:tt [$($all:tt)*]) => {
+        $crate::__v1_link_sender! { @next_seven $ctx [] [] $($all)* }
+    };
+    (@head $ctx:tt [$a:tt $($rest:tt)*] $_a:tt) => {
+        $crate::__v1_link_sender! { @segment $ctx [] [] [0] [$a] [$($rest)*] }
+    };
+    (@head $ctx:tt [$a:tt $b:tt $($rest:tt)*] $_a:tt $_b:tt) => {
+        $crate::__v1_link_sender! { @segment $ctx [] [] [0 1] [$a $b] [$($rest)*] }
+    };
+    (@head $ctx:tt [$a:tt $b:tt $c:tt $($rest:tt)*] $_a:tt $_b:tt $_c:tt) => {
+        $crate::__v1_link_sender! { @segment $ctx [] [] [0 1 2] [$a $b $c] [$($rest)*] }
+    };
+    (@head $ctx:tt [$a:tt $b:tt $c:tt $d:tt $($rest:tt)*] $_a:tt $_b:tt $_c:tt $_d:tt) => {
+        $crate::__v1_link_sender! { @segment $ctx [] [] [0 1 2 3] [$a $b $c $d] [$($rest)*] }
+    };
+    (@head $ctx:tt [$a:tt $b:tt $c:tt $d:tt $e:tt $($rest:tt)*] $_a:tt $_b:tt $_c:tt $_d:tt $_e:tt) => {
+        $crate::__v1_link_sender! { @segment $ctx [] [] [0 1 2 3 4] [$a $b $c $d $e] [$($rest)*] }
+    };
+    (@head $ctx:tt [$a:tt $b:tt $c:tt $d:tt $e:tt $f:tt $($rest:tt)*] $_a:tt $_b:tt $_c:tt $_d:tt $_e:tt $_f:tt) => {
+        $crate::__v1_link_sender! { @segment $ctx [] [] [0 1 2 3 4 5] [$a $b $c $d $e $f] [$($rest)*] }
+    };
+    (@next_seven $ctx:tt [$($layer:tt)*] $acc:tt $a:tt $b:tt $c:tt $d:tt $e:tt $f:tt $g:tt $($rest:tt)*) => {
+        $crate::__v1_link_sender! {
+            @segment $ctx [$($layer)*] $acc [0 1 2 3 4 5 6] [$a $b $c $d $e $f $g] [$($rest)*]
+        }
+    };
+    (@segment [$($ctx:tt)*] $layer:tt [$($acc:tt)*] [] [] []) => {
+        $crate::__v1_link_sender! { $($ctx)* indices [$($acc)*]; }
+    };
+    (@segment $ctx:tt [$($layer:tt)*] $acc:tt [] [] [$($rest:tt)+]) => {
+        $crate::__v1_link_sender! { @next_seven $ctx [_ $($layer)*] $acc $($rest)+ }
+    };
+    (@segment $ctx:tt [$($layer:tt)*] $acc:tt [$idx:literal $($idxs:literal)*] [$w:tt $($seg:tt)*] $rest:tt) => {
+        $crate::__v1_link_sender! {
+            @build_index $ctx [$($layer)*]
+            $crate::composition::__private::nitori_driver::nitori_hetero::position::In<$idx>;
+            $acc, [$($layer)*], [$($idxs)*], [$($seg)*], $rest
+        }
+    };
+    (@build_index $ctx:tt [] $idx_ty:ty; [$($acc:tt)*], $layer:tt, $idxs:tt, $seg:tt, $rest:tt) => {
+        $crate::__v1_link_sender! {
+            @segment $ctx $layer [$($acc)* [$idx_ty]] $idxs $seg $rest
+        }
+    };
+    (@build_index $ctx:tt [_ $($rem:tt)*] $idx_ty:ty; $($rest:tt)*) => {
+        $crate::__v1_link_sender! {
+            @build_index $ctx [$($rem)*]
+            $crate::composition::__private::nitori_driver::nitori_hetero::position::Next<$idx_ty>;
+            $($rest)*
         }
     };
     (
-        @emit [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]]
+        @emit $gen:tt
+        [$q:ty], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
+        [$($own:tt)+], [$($tokens:tt)+], [$($early:tt)+];
+        empty_content_before $empty_before:tt;
+        empty_content_after $empty_after:tt;
+        empty_writers $empty_writers:tt;
+        writer_before $writer_before:tt;
+        writer_after $writer_after:tt;
+        writers $writers:tt;
+        retained [$($retained:tt)+];
+        extra_need [$($extra_need:tt)+];
+        indices [$($indices:tt)*];
+    ) => {
+        $crate::__v1_link_sender! {
+            @pair_before [] [$($indices)*] $writer_before
+            {
+                @emit_with_before $gen [$q], [$($t)+], [$($p)+], [$($owner)+],
+                [$($own)+], [$($tokens)+], [$($early)+];
+                empty_content_before $empty_before;
+                empty_content_after $empty_after;
+                empty_writers $empty_writers;
+                writer_after $writer_after;
+                writers $writers;
+                retained [$($retained)+];
+                extra_need [$($extra_need)+];
+            }
+        }
+    };
+    (@pair_before [$($out:tt)*] $indices:tt [[$($owner:tt)+] [$part:ty] [empty] $(, $($rest:tt)*)?] $cont:tt) => {
+        $crate::__v1_link_sender! {
+            @pair_before [$($out)* [empty [$part]]] $indices [$($($rest)*)?] $cont
+        }
+    };
+    (@pair_before [$($out:tt)*] [$idx:tt $($indices:tt)*] [[$($owner:tt)+] [$part:ty] [write $need:ty] $(, $($rest:tt)*)?] $cont:tt) => {
+        $crate::__v1_link_sender! {
+            @pair_before [$($out)* [write [$($owner)+] $idx]] [$($indices)*] [$($($rest)*)?] $cont
+        }
+    };
+    (@pair_before $before_out:tt $indices:tt [] {
+        @emit_with_before $gen:tt [$q:ty], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
+        [$($own:tt)+], [$($tokens:tt)+], [$($early:tt)+];
+        empty_content_before $empty_before:tt;
+        empty_content_after $empty_after:tt;
+        empty_writers $empty_writers:tt;
+        writer_after $writer_after:tt;
+        writers $writers:tt;
+        retained $retained:tt;
+        extra_need $extra_need:tt;
+    }) => {
+        $crate::__v1_link_sender! {
+            @pair_after [] $indices $writer_after
+            {
+                @emit_final $gen [$q], [$($t)+], [$($p)+], [$($owner)+],
+                [$($own)+], [$($tokens)+], [$($early)+];
+                empty_content_before $empty_before;
+                empty_content_after $empty_after;
+                empty_writers $empty_writers;
+                before_branches $before_out;
+                writers $writers;
+                retained $retained;
+                extra_need $extra_need;
+            }
+        }
+    };
+    (@pair_after [$($out:tt)*] $indices:tt [[$($owner:tt)+] [$part:ty] [empty] $(, $($rest:tt)*)?] $cont:tt) => {
+        $crate::__v1_link_sender! {
+            @pair_after [$($out)* [empty [$part]]] $indices [$($($rest)*)?] $cont
+        }
+    };
+    (@pair_after [$($out:tt)*] [$idx:tt $($indices:tt)*] [[$($owner:tt)+] [$part:ty] [write $need:ty] $(, $($rest:tt)*)?] $cont:tt) => {
+        $crate::__v1_link_sender! {
+            @pair_after [$($out)* [write [$($owner)+] $idx]] [$($indices)*] [$($($rest)*)?] $cont
+        }
+    };
+    (@pair_after $after_out:tt [] [] {
+        @emit_final $($rest:tt)*
+    }) => {
+        $crate::__v1_link_sender! {
+            @emit_final $($rest)* after_branches $after_out;
+        }
+    };
+    (
+        @emit_final [[$($g_decl_trail:tt)*] [$($g_decl_lead:tt)*] [$($g_args:tt)*] [$($g_args_lead:tt)*]]
         [$q:ty], [$($t:tt)+], [$($p:tt)+], [$($owner:tt)+],
         [$($own:tt)+], [$($tokens:tt)+], [$($early:tt)+];
         empty_content_before [$([$($empty_before:tt)+]),*];
         empty_content_after [$([$($empty_after:tt)+]),*];
         empty_writers [$($empty_writers:ty),*];
-        writer_before [$([$($before:tt)+] [$before_part:ty] $before_writer:tt),*];
-        writer_after [$([$($after:tt)+] [$after_part:ty] $after_writer:tt),*];
-        writer_extension [$([$($extra_owner:tt)+] [$queues:ty])?];
+        before_branches [$($before_branch:tt)*];
+        writers $writers:tt;
         retained [$($retained:tt)+];
         extra_need [$($extra_need:tt)+];
+        after_branches [$($after_branch:tt)*];
     ) => {
         $crate::__v1_link_sender! { @marker [[$($g_decl_trail)*]] [$q] }
 
@@ -119,7 +258,10 @@ macro_rules! __v1_link_sender {
                 frame_source::driver::FrameWritePlans,
                 send_strategy::{DriverContent, SendStrategyTypes},
                 v1::{
-                    driver_declarations::{V1DriverContentLoan, V1FrameWriteLoan},
+                    driver_declarations::{
+                        ExtensionFrameWriterBranch, SendExtraWriter, V1DriverContentLoan,
+                        V1FrameWriteLoan,
+                    },
                     send::{
                         SendTypes, V1FrameWriterLoan,
                         pending_driver::{DriverContentPlans, DriverContents, GatherV1Content},
@@ -170,18 +312,18 @@ macro_rules! __v1_link_sender {
             }
 
             $crate::__v1_link_sender! {
-                @check_extra_writer [[$($g_decl_trail)*]] [$q] $([$($extra_owner)+] [$queues])?
+                @check_extra_writers [[$($g_decl_trail)*]] [$q] $writers
             }
 
             impl<$($g_decl_trail)*> FrameWritePlans<$($p)+> for $q {
                 type Loan<'t> = V1FrameWriterLoan<
                     't, $($t)+, $($p)+,
-                    $crate::__v1_link_sender!(@extra_type ['t] $([$queues])?),
+                    <$($extra_need)+ as SendExtraWriter>::Loan<'t>,
                 >;
                 type Branches = List![
-                    $($crate::__v1_link_sender!(@branch [$q] [$($before)+] [$before_part] $before_writer),)*
+                    $($crate::__v1_link_sender!(@branch [$q] $before_branch),)*
                     ContributionOf<$($owner)+, FrameWriters, $q>,
-                    $($crate::__v1_link_sender!(@branch [$q] [$($after)+] [$after_part] $after_writer),)*
+                    $($crate::__v1_link_sender!(@branch [$q] $after_branch),)*
                     $(EmptyBranch<$empty_writers>),*
                 ];
             }
@@ -196,7 +338,7 @@ macro_rules! __v1_link_sender {
                         'a,
                         $($t)+,
                         $($p)+,
-                        $crate::__v1_link_sender!(@extra_type ['a] $([$queues])?),
+                        <$($extra_need)+ as SendExtraWriter>::Loan<'a>,
                     >,
                 ) -> Self::Loan<'a> {
                     writer
@@ -224,29 +366,26 @@ macro_rules! __v1_link_sender {
         #[doc(hidden)]
         pub struct Gather<$($g_decl_trail)+>(::core::marker::PhantomData<fn() -> Choices>);
     };
-    (@extra_type [$loan:lifetime] [$queues:ty]) => { Option<&$loan mut $queues> };
-    (@extra_type [$loan:lifetime]) => { () };
-    (@check_extra_writer [[$($g_decl_trail:tt)*]] [$q:ty] [$($owner:tt)+] [$queues:ty]) => {
-        fn check_writer_needs<W>()
+    (@check_extra_writers [[$($g_decl_trail:tt)*]] [$q:ty] [$([[$($owner:tt)+] [$need:ty]])+]) => {
+        fn check_writer_needs<W, N>()
         where
             W: $crate::composition::__private::nitori_driver::capability::Contribute<
                 FrameWriters,
-                Needs = $crate::composition::__private::nitori_driver::need::Under<
-                    $crate::v1::confirmation::HandshakeConfirmation,
-                    $crate::composition::__private::nitori_driver::need::Mut<$queues>,
-                >,
+                Needs = N,
             >,
         {}
         const _: () = {
             #[allow(dead_code)]
-            fn __check_writer<$($g_decl_trail)*>() {
-                check_writer_needs::<ContributionOf<$($owner)+, FrameWriters, $q>>();
+            fn __check_writers<$($g_decl_trail)*>() {
+                $(
+                    check_writer_needs::<ContributionOf<$($owner)+, FrameWriters, $q>, $need>();
+                )+
             }
         };
     };
-    (@check_extra_writer $gen:tt [$q:ty]) => {};
-    (@branch [$q:ty] $owner:tt [$part:ty] [empty]) => { EmptyBranch<$part> };
-    (@branch [$q:ty] [$($owner:tt)+] [$part:ty] [write $queues:ty]) => {
-        ContributionOf<$($owner)+, FrameWriters, $q>
+    (@check_extra_writers $gen:tt [$q:ty] []) => {};
+    (@branch [$q:ty] [empty [$part:ty]]) => { EmptyBranch<$part> };
+    (@branch [$q:ty] [write [$($owner:tt)+] [$idx:ty]]) => {
+        ExtensionFrameWriterBranch<ContributionOf<$($owner)+, FrameWriters, $q>, $idx>
     };
 }

@@ -14,19 +14,17 @@ use sakuya_connection::{
         driver::{FrameWriters, PacketForFrameSource},
     },
     v1::{
-        Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
+        Choices, CloseCauseOf,
         confirmation::HandshakeConfirmation,
-        send::{SendTypes, V1FrameWriterLoan},
+        send::{ExtensionWriterLoan, SendTypes},
         send_planning::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, SendStrategyPublisher,
             StrategyPublisherFor,
         },
-        streams::{StreamsOf, native_set::StreamSetPositions, send::StreamIntent},
     },
     write::{ClassOfSource, OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire::parts::Sum1;
 use sakuya_wire_v1::frame::write::InFlightClass;
@@ -83,7 +81,7 @@ where
 {
     // Both writers use the publisher from the v1 contribution. Nitori accepts
     // one contribution per loan, so the native sender borrows this queue directly
-    // through its writer_extension instead of borrowing a second contribution.
+    // through its `[write ...]` need instead of borrowing a second contribution.
     type Needs = Under<HandshakeConfirmation, Mut<DriverDatagramQueuesOf<T, P>>>;
 }
 
@@ -147,19 +145,17 @@ impl<T, P, I, S> BranchOwner for WriteDatagram<T, P, I, S> {
     type Part = Part;
 }
 
-impl<'loan, 'item, 'packet, T, P, I, S, W, Position>
+impl<'loan, 'slot, 'item, 'packet, T, P, I, S, W, Position>
     DispatchBranch<
-        V1FrameWriterLoan<'loan, T, P, Option<&'loan mut LayerQueues<T, P>>>,
+        ExtensionWriterLoan<'loan, PublisherOf<T, P>, Option<&'slot mut LayerQueues<T, P>>>,
         FrameSourceItemsOf<'item, Part>,
         PacketForFrameSource<'packet, W, Position>,
         Supplied<W, ClassOfSource, Position>,
     > for WriteDatagram<T, P, I, S>
 where
-    T: Choices<Side: DatagramSide, Host: DatagramChoices, Clock: 'static>,
-    P: ConnectionErrorsOf + StreamResetsOf + StreamSetPositions + 'static,
+    T: Choices<Side: DatagramSide, Host: DatagramChoices>,
+    P: ConnectionErrorsOf + 'static,
     SendTypes<T, P>: HostSendStrategyTypes,
-    StreamSetFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
-    StreamsOf<T, P>: 'static,
     DatagramQueuesFamilyOf<T>: ComponentPublishing<SendTypes<T, P>, DatagramIntent<Urgency>>,
     Queues<T, P>: DatagramQueues<CloseCauseOf<T, P>, SendTypes<T, P>> + 'static,
     PublisherOf<T, P>: StrategyPublisherFor<DatagramIntent<Urgency>, I> + 'static,
@@ -168,7 +164,11 @@ where
     Position: PacketPosition,
 {
     fn run(
-        loan: &mut V1FrameWriterLoan<'loan, T, P, Option<&'loan mut LayerQueues<T, P>>>,
+        loan: &mut ExtensionWriterLoan<
+            'loan,
+            PublisherOf<T, P>,
+            Option<&'slot mut LayerQueues<T, P>>,
+        >,
         item: FrameSourceItemsOf<'item, Part>,
         packet: PacketForFrameSource<'packet, W, Position>,
     ) -> Supplied<W, ClassOfSource, Position> {
@@ -176,7 +176,7 @@ where
             Sum1::V0(intent) => packet.supply::<_, S>(
                 &mut DatagramWriter::<T, P, I, S> {
                     // Established is optional and has at most one queue.
-                    queues: loan.extension.as_deref_mut(),
+                    queues: loan.slot.as_deref_mut(),
                     publisher: loan.publisher,
                     positions: PhantomData,
                 },

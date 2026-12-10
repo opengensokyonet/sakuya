@@ -29,7 +29,7 @@ use core::{fmt, marker::PhantomData};
 use bytes::Bytes;
 use kasen_handshake::extension::alpn::ProtocolName;
 use sakuya_var_int::VarInt;
-use sakuya_wire::parts::{List, List0, Lookup, PartsError};
+use sakuya_wire::parts::{FullList, List, List0, Lookup, PartsError, for_list_shapes};
 use sakuya_wire_v1::transport_parameters::{
     TransportParameterSlots, TransportParameterSpace,
     codec::read_remembered_transport_parameters,
@@ -686,6 +686,46 @@ where
         .map_err(PartsError)
     }
 }
+
+/// Maps a protocol part's parameter list to its accepted-0-RTT witness in `Parts`.
+#[doc(hidden)]
+pub trait PartZeroRttCheck<Parts> {
+    type Check: 'static;
+}
+
+impl<Parts, Part, Params> PartZeroRttCheck<Parts> for Part
+where
+    Part: ParametersPart<TransportParameterSpace, Parameters = Params>,
+    Params: ParameterCheckWitness<Parts, Part>,
+{
+    type Check = Params::Check;
+}
+
+/// Selects [`NoParameters`] for empty parameter lists and the part's first parameter index otherwise.
+#[doc(hidden)]
+pub trait ParameterCheckWitness<Parts, Part> {
+    type Check: 'static;
+}
+
+impl<Parts, Part> ParameterCheckWitness<Parts, Part> for List0 {
+    type Check = NoParameters;
+}
+
+macro_rules! parameter_check_witness {
+    (empty $list:path) => {};
+    (segment $krate:tt::list::$list:ident; $rest:ident $tail:ident; $(($item:ident $slot:ident))+) => {
+        impl<Parts, Part, $($item,)+ $rest: FullList> ParameterCheckWitness<Parts, Part>
+            for $krate::list::$list<$($item,)+ $rest>
+        where
+            Parts: crate::part::FirstParameterPosition<Part>,
+            <Parts as crate::part::FirstParameterPosition<Part>>::Index: 'static,
+        {
+            type Check = (<Parts as crate::part::FirstParameterPosition<Part>>::Index,);
+        }
+    };
+}
+
+for_list_shapes!(parameter_check_witness);
 
 /// How the peer's transport parameters, once read, fail the checks of
 /// version 1 on the connection IDs: each closes the connection with

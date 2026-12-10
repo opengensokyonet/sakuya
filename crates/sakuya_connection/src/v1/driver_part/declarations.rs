@@ -9,7 +9,7 @@ mod native_calls;
 mod native_layout;
 #[nitori_driver::reexport_declarations(Capability)]
 pub use contribution::Contributed;
-pub use dispatch::{DispatchFeedbackCapability, DispatchFrameCapability};
+pub use dispatch::{DispatchFeedbackCapability, DispatchFrameCapability, DispatchParts};
 
 use crate::v1::SendTypes;
 pub use crate::v1::{keys::timer::PreviousKeyDiscarded, operations::SendIntentsUnfulfilled};
@@ -123,6 +123,7 @@ pub use nitori_hetero::list::List0;
 pub use crate::v1::send::pending_driver::GatherDriverContent;
 #[nitori_driver::reexport_declarations(Contribute)]
 pub use crate::v1::send::writer_driver::FormalWriteV1Frames;
+pub use crate::v1::send::writer_driver::{ExtensionFrameWriterBranch, ExtensionWriterLoan};
 
 #[nitori_driver::reexport_declarations(Capability)]
 pub use crate::v1::advancing::HandshakeBatch;
@@ -133,7 +134,9 @@ pub use crate::v1::feedback::driver::ReturnSurvivingFeedback;
 pub use crate::v1::feedback::driver::{ReturnEarlyFrameFeedback, ReturnFrameFeedback};
 
 #[nitori_driver::reexport_declarations(Capability)]
-pub use crate::v1::recovery::feedback_driver::{NoAdditionalFeedback, ReturnLostFramesInPlace};
+pub use crate::v1::recovery::feedback_driver::{
+    CombinedRetainedFeedback, NoAdditionalFeedback, ReturnLostFramesInPlace,
+};
 
 #[nitori_driver::reexport_declarations(Contribute)]
 pub use crate::v1::send::pending_driver::GatherDriverContentWithNeeds;
