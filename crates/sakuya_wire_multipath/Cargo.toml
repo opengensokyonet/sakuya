@@ -1,0 +1,20 @@
+[package]
+name = "sakuya_wire_multipath"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Multipath extension for QUIC (RFC 10069) wire formats: initial_max_path_id, path identifiers, path abandon error codes, and multipath frames"
+
+[dependencies]
+bytes.workspace = true
+nitori_io.workspace = true
+sakuya_var_int.workspace = true
+sakuya_wire.workspace = true
+sakuya_wire_v1.workspace = true
+snafu.workspace = true
+
+[dev-dependencies]
+sakuya_wire_v1 = { workspace = true, features = ["test-util"] }
+sakuya_wire_datagram.workspace = true
+sakuya_wire_reset_stream_at.workspace = true

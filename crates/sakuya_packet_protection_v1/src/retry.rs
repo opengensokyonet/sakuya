@@ -2,20 +2,22 @@
 
 use nitori_crypto::AeadAlgorithm;
 use sakuya_wire_v1::connection_id::ConnectionId;
+use sakuya_wire_v1::header::V1;
 use snafu::{IntoError, OptionExt, ResultExt, Snafu};
 
 use crate::backend::{
     AEAD_NONCE_LEN, AEAD_TAG_LEN, AeadAuthenticationError, AeadKey, AeadOpenError, CryptoBackend,
     UnsupportedAlgorithmError, supported_aead,
 };
+use crate::version::VersionCryptoLabels;
 
 /// The QUIC version 1 key of the Retry integrity tag.
-const RETRY_KEY: [u8; 16] = [
+pub(crate) const RETRY_KEY: [u8; 16] = [
     0xbe, 0x0c, 0x69, 0x0b, 0x9f, 0x66, 0x57, 0x5a, 0x1d, 0x76, 0x6b, 0x54, 0xe3, 0x68, 0xc8, 0x4e,
 ];
 
 /// The QUIC version 1 nonce of the Retry integrity tag.
-const RETRY_NONCE: [u8; AEAD_NONCE_LEN] = [
+pub(crate) const RETRY_NONCE: [u8; AEAD_NONCE_LEN] = [
     0x46, 0x15, 0x99, 0xd3, 0x5d, 0x63, 0x2b, 0xf2, 0x23, 0x98, 0x25, 0xbb,
 ];
 
@@ -36,11 +38,26 @@ pub fn compute_retry_integrity_tag<B: CryptoBackend>(
     odcid: &ConnectionId,
     retry_without_tag: &[u8],
 ) -> Result<[u8; AEAD_TAG_LEN], UnsupportedAlgorithmError> {
-    let key = retry_key(backend)?;
+    compute_retry_integrity_tag_for(V1, backend, odcid, retry_without_tag)
+}
+
+/// Computes the Retry Integrity Tag of a Retry packet for `version`.
+///
+/// # Errors
+///
+/// - [`UnsupportedAlgorithmError::Aead`] when `backend` does not support
+///   AES-128-GCM.
+pub fn compute_retry_integrity_tag_for<B: CryptoBackend, V: VersionCryptoLabels>(
+    version: V,
+    backend: &B,
+    odcid: &ConnectionId,
+    retry_without_tag: &[u8],
+) -> Result<[u8; AEAD_TAG_LEN], UnsupportedAlgorithmError> {
+    let key = retry_key(version, backend)?;
     // invariant: the plaintext is empty, within the limit of every AEAD.
     let tag = key
         .seal_in_place(
-            &RETRY_NONCE,
+            version.retry_nonce(),
             &pseudo_packet(odcid, retry_without_tag),
             &mut [],
         )
@@ -68,8 +85,27 @@ pub fn verify_retry_integrity_tag<B: CryptoBackend>(
     odcid: &ConnectionId,
     retry_packet: &[u8],
 ) -> Result<(), VerifyRetryIntegrityError> {
-    let key =
-        retry_key(backend).context(verify_retry_integrity_error::UnsupportedAlgorithmSnafu)?;
+    verify_retry_integrity_tag_for(V1, backend, odcid, retry_packet)
+}
+
+/// Checks the Retry Integrity Tag at the end of a Retry packet for `version`.
+///
+/// # Errors
+///
+/// - [`VerifyRetryIntegrityError::UnsupportedAlgorithm`] when `backend` does
+///   not support AES-128-GCM.
+/// - [`VerifyRetryIntegrityError::PacketTooShort`] when `retry_packet` is
+///   shorter than the tag.
+/// - [`VerifyRetryIntegrityError::Authentication`] when the tag does not
+///   match; the client discards such a Retry.
+pub fn verify_retry_integrity_tag_for<B: CryptoBackend, V: VersionCryptoLabels>(
+    version: V,
+    backend: &B,
+    odcid: &ConnectionId,
+    retry_packet: &[u8],
+) -> Result<(), VerifyRetryIntegrityError> {
+    let key = retry_key(version, backend)
+        .context(verify_retry_integrity_error::UnsupportedAlgorithmSnafu)?;
     let (retry_without_tag, tag) = retry_packet
         .split_last_chunk::<AEAD_TAG_LEN>()
         .context(RetryPacketTooShortSnafu {
@@ -77,7 +113,7 @@ pub fn verify_retry_integrity_tag<B: CryptoBackend>(
         })
         .context(verify_retry_integrity_error::PacketTooShortSnafu)?;
     match key.open_in_place(
-        &RETRY_NONCE,
+        version.retry_nonce(),
         &pseudo_packet(odcid, retry_without_tag),
         &mut [],
         tag,
@@ -95,12 +131,15 @@ pub fn verify_retry_integrity_tag<B: CryptoBackend>(
     }
 }
 
-fn retry_key<B: CryptoBackend>(backend: &B) -> Result<B::Key, UnsupportedAlgorithmError> {
+fn retry_key<B: CryptoBackend, V: VersionCryptoLabels>(
+    version: V,
+    backend: &B,
+) -> Result<B::Key, UnsupportedAlgorithmError> {
     let aead = supported_aead(backend, AeadAlgorithm::Aes128Gcm)?;
-    // invariant: `RETRY_KEY` is the 16 bytes AES-128-GCM takes, the only
+    // invariant: `retry_key()` is the 16 bytes AES-128-GCM takes, the only
     // length a backend accepts and the only one it may refuse.
     Ok(backend
-        .aead_key(aead, &RETRY_KEY)
+        .aead_key(aead, version.retry_key())
         .expect("the 16-byte Retry key is accepted"))
 }
 

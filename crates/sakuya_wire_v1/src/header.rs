@@ -125,19 +125,82 @@ pub const RETRY_INTEGRITY_TAG_LEN: usize = 16;
 /// [RFC 9000 §17.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2
 pub const FIXED_BIT: u8 = 0x40;
 
+/// A QUIC long-header version in the v1 family: its 32-bit wire version and
+/// how it maps the two Long Packet Type bits of the first header byte
+/// ([RFC 9000 §17.2], [RFC 9369 §3.2]).
+///
+/// [RFC 9000 §17.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2
+/// [RFC 9369 §3.2]: https://www.rfc-editor.org/rfc/rfc9369.html#section-3.2
+pub trait LongHeaderVersion: Copy + Eq + core::fmt::Debug + 'static {
+    /// The 32-bit Version field value on the wire.
+    fn version(self) -> Version;
+
+    /// The two-bit Long Packet Type value (`0b00..=0b11`) for `packet_type`.
+    fn encode_long_packet_type(self, packet_type: LongPacketType) -> u8;
+
+    /// The [`LongPacketType`] encoded by the low two bits (`type_bits & 0b11`).
+    fn decode_long_packet_type(self, type_bits: u8) -> LongPacketType;
+}
+
+/// Marker type for QUIC version 1 ([`VERSION`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct V1;
+
+impl LongHeaderVersion for V1 {
+    fn version(self) -> Version {
+        VERSION
+    }
+
+    fn encode_long_packet_type(self, packet_type: LongPacketType) -> u8 {
+        match packet_type {
+            LongPacketType::Initial => 0b00,
+            LongPacketType::ZeroRtt => 0b01,
+            LongPacketType::Handshake => 0b10,
+            LongPacketType::Retry => 0b11,
+        }
+    }
+
+    fn decode_long_packet_type(self, type_bits: u8) -> LongPacketType {
+        match type_bits & 0b11 {
+            0b00 => LongPacketType::Initial,
+            0b01 => LongPacketType::ZeroRtt,
+            0b10 => LongPacketType::Handshake,
+            _ => LongPacketType::Retry,
+        }
+    }
+}
+
+/// Recognizes supported QUIC versions from the 32-bit Version field of a
+/// version-independent long header.
+pub trait VersionRecognizer {
+    /// The recognized version tag type.
+    type Version: LongHeaderVersion;
+
+    /// Returns the version tag for `version` if supported, or `None`.
+    fn recognize(&self, version: Version) -> Option<Self::Version>;
+}
+
+impl VersionRecognizer for V1 {
+    type Version = V1;
+
+    fn recognize(&self, version: Version) -> Option<Self::Version> {
+        (version == VERSION).then_some(V1)
+    }
+}
+
 /// The Long Packet Type: bits `0x30` of the first byte of a version 1 long
 /// header ([RFC 9000 §17.2]).
 ///
 /// [RFC 9000 §17.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum LongPacketType {
-    /// `0b00`: an Initial packet.
+    /// `0b00` in v1: an Initial packet.
     Initial,
-    /// `0b01`: a 0-RTT packet.
+    /// `0b01` in v1: a 0-RTT packet.
     ZeroRtt,
-    /// `0b10`: a Handshake packet.
+    /// `0b10` in v1: a Handshake packet.
     Handshake,
-    /// `0b11`: a Retry packet.
+    /// `0b11` in v1: a Retry packet.
     Retry,
 }
 
@@ -152,17 +215,23 @@ impl LongPacketType {
             _ => Self::Retry,
         }
     }
+
+    /// The packet type that `first_byte` announces under `version`.
+    pub fn from_first_byte_for<V: LongHeaderVersion>(version: V, first_byte: u8) -> Self {
+        version.decode_long_packet_type(first_byte >> 4)
+    }
 }
 
 /// The packet type and source connection ID read from the unencrypted start
-/// of a QUIC version 1 long header whose Fixed Bit is set.
+/// of a QUIC long header whose Fixed Bit is set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LongHeaderIdentity {
+pub struct LongHeaderIdentity<V = V1> {
+    version: V,
     packet_type: LongPacketType,
     scid: ConnectionId,
 }
 
-impl LongHeaderIdentity {
+impl<V> LongHeaderIdentity<V> {
     /// The Long Packet Type.
     pub const fn packet_type(&self) -> LongPacketType {
         self.packet_type
@@ -171,6 +240,18 @@ impl LongHeaderIdentity {
     /// The source connection ID.
     pub const fn scid(&self) -> ConnectionId {
         self.scid
+    }
+}
+
+impl<V: LongHeaderVersion> LongHeaderIdentity<V> {
+    /// The 32-bit wire version.
+    pub fn version(&self) -> Version {
+        self.version.version()
+    }
+
+    /// The version tag.
+    pub const fn version_tag(&self) -> V {
+        self.version
     }
 }
 
@@ -196,7 +277,8 @@ impl LongHeaderIdentity {
 ///
 /// [RFC 9000 §17.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LongPacketHeader {
+pub struct LongPacketHeader<V = V1> {
+    version: V,
     pn_length: PacketNumberLength,
     dcid: ConnectionId,
     scid: ConnectionId,
@@ -220,8 +302,8 @@ struct InitialToken {
     token: Bytes,
 }
 
-impl LongPacketHeader {
-    /// The header of an Initial packet.
+impl LongPacketHeader<V1> {
+    /// The header of a QUIC version 1 Initial packet.
     ///
     /// `pn_length` is the length of the Packet Number field that follows the
     /// header. The token may be empty; the Token Length field is written at
@@ -239,8 +321,49 @@ impl LongPacketHeader {
         pn_length: PacketNumberLength,
         length: VarIntField<VarInt>,
     ) -> Result<Self, LengthError> {
+        Self::initial_for(V1, dcid, scid, token_length_width, token, pn_length, length)
+    }
+
+    /// The header of a QUIC version 1 0-RTT packet.
+    pub fn zero_rtt(
+        dcid: ConnectionId,
+        scid: ConnectionId,
+        pn_length: PacketNumberLength,
+        length: VarIntField<VarInt>,
+    ) -> Self {
+        Self::zero_rtt_for(V1, dcid, scid, pn_length, length)
+    }
+
+    /// The header of a QUIC version 1 Handshake packet.
+    pub fn handshake(
+        dcid: ConnectionId,
+        scid: ConnectionId,
+        pn_length: PacketNumberLength,
+        length: VarIntField<VarInt>,
+    ) -> Self {
+        Self::handshake_for(V1, dcid, scid, pn_length, length)
+    }
+}
+
+impl<V: LongHeaderVersion> LongPacketHeader<V> {
+    /// The header of an Initial packet for `version`.
+    ///
+    /// # Errors
+    ///
+    /// [`LengthError`] if the Token Length field is too narrow for the length
+    /// of the token.
+    pub fn initial_for(
+        version: V,
+        dcid: ConnectionId,
+        scid: ConnectionId,
+        token_length_width: VarIntWidth,
+        token: Bytes,
+        pn_length: PacketNumberLength,
+        length: VarIntField<VarInt>,
+    ) -> Result<Self, LengthError> {
         LengthError::check(token.len(), token_length_width)?;
         Ok(Self {
+            version,
             pn_length,
             dcid,
             scid,
@@ -252,27 +375,37 @@ impl LongPacketHeader {
         })
     }
 
-    /// The header of a 0-RTT packet.
-    pub fn zero_rtt(
+    /// The header of a 0-RTT packet for `version`.
+    pub fn zero_rtt_for(
+        version: V,
         dcid: ConnectionId,
         scid: ConnectionId,
         pn_length: PacketNumberLength,
         length: VarIntField<VarInt>,
     ) -> Self {
-        Self::without_token(WrittenKind::ZeroRtt, dcid, scid, pn_length, length)
+        Self::without_token(version, WrittenKind::ZeroRtt, dcid, scid, pn_length, length)
     }
 
-    /// The header of a Handshake packet.
-    pub fn handshake(
+    /// The header of a Handshake packet for `version`.
+    pub fn handshake_for(
+        version: V,
         dcid: ConnectionId,
         scid: ConnectionId,
         pn_length: PacketNumberLength,
         length: VarIntField<VarInt>,
     ) -> Self {
-        Self::without_token(WrittenKind::Handshake, dcid, scid, pn_length, length)
+        Self::without_token(
+            version,
+            WrittenKind::Handshake,
+            dcid,
+            scid,
+            pn_length,
+            length,
+        )
     }
 
     fn without_token(
+        version: V,
         kind: WrittenKind,
         dcid: ConnectionId,
         scid: ConnectionId,
@@ -280,6 +413,7 @@ impl LongPacketHeader {
         length: VarIntField<VarInt>,
     ) -> Self {
         Self {
+            version,
             pn_length,
             dcid,
             scid,
@@ -288,6 +422,26 @@ impl LongPacketHeader {
         }
     }
 
+    /// The version tag.
+    pub const fn version_tag(&self) -> V {
+        self.version
+    }
+
+    /// The 32-bit wire version.
+    pub fn version(&self) -> Version {
+        self.version.version()
+    }
+
+    /// The first byte of the packet: the form, the Fixed Bit, the packet type
+    /// encoded by [`LongHeaderVersion::encode_long_packet_type`], zero
+    /// reserved bits and the packet number length.
+    pub fn first_byte(&self) -> u8 {
+        let type_bits = self.version.encode_long_packet_type(self.packet_type()) & 0b11;
+        FORM_BIT | FIXED_BIT | (type_bits << 4) | self.pn_length.first_byte_bits()
+    }
+}
+
+impl<V> LongPacketHeader<V> {
     /// The Long Packet Type: never [`LongPacketType::Retry`].
     pub fn packet_type(&self) -> LongPacketType {
         match self.kind {
@@ -295,17 +449,6 @@ impl LongPacketHeader {
             WrittenKind::ZeroRtt => LongPacketType::ZeroRtt,
             WrittenKind::Handshake => LongPacketType::Handshake,
         }
-    }
-
-    /// The first byte of the packet: the form, the Fixed Bit, the packet type,
-    /// zero reserved bits and the packet number length.
-    pub fn first_byte(&self) -> u8 {
-        let type_bits = match self.kind {
-            WrittenKind::Initial(_) => 0b00,
-            WrittenKind::ZeroRtt => 0b01,
-            WrittenKind::Handshake => 0b10,
-        };
-        FORM_BIT | FIXED_BIT | (type_bits << 4) | self.pn_length.first_byte_bits()
     }
 
     /// The length of the Packet Number field that follows the header.
@@ -379,22 +522,30 @@ const fn long_header_len(dcid: &ConnectionId, scid: &ConnectionId) -> usize {
 ///
 /// [RFC 9000 §17.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LongPacket<D> {
+pub struct LongPacket<D, V = V1> {
+    version: V,
     first_byte: u8,
     dcid: ConnectionId,
     scid: ConnectionId,
     fields: TypeFields<D>,
 }
 
-impl<D> LongPacket<D> {
+impl<D, V: LongHeaderVersion> LongPacket<D, V> {
+    /// The 32-bit wire version.
+    pub fn version(&self) -> Version {
+        self.version.version()
+    }
+
+    /// The version tag.
+    pub const fn version_tag(&self) -> V {
+        self.version
+    }
+}
+
+impl<D, V> LongPacket<D, V> {
     /// The first byte of the packet.
     pub fn first_byte(&self) -> u8 {
         self.first_byte
-    }
-
-    /// The version field, always [`VERSION`].
-    pub fn version(&self) -> Version {
-        VERSION
     }
 
     /// The destination connection ID.
@@ -449,13 +600,13 @@ impl<D> LongPacket<D> {
     }
 }
 
-impl<D: Buf> LongPacket<D> {
+impl<D: Buf, V> LongPacket<D, V> {
     /// The packet with the token and the protected bytes replaced by their
     /// ranges within `bytes`, the packet as it was read.
     ///
     /// The ranges let the packet outlive the borrow of `bytes` that reading
     /// it needed. A Retry packet keeps its integrity tag.
-    pub(crate) fn into_ranges(self, bytes: &[u8]) -> LongPacket<Range<usize>> {
+    pub(crate) fn into_ranges(self, bytes: &[u8]) -> LongPacket<Range<usize>, V> {
         let offset = long_header_len(&self.dcid, &self.scid);
         let fields = match self.fields {
             TypeFields::Initial {
@@ -500,6 +651,7 @@ impl<D: Buf> LongPacket<D> {
             }
         };
         LongPacket {
+            version: self.version,
             first_byte: self.first_byte,
             dcid: self.dcid,
             scid: self.scid,
@@ -826,5 +978,122 @@ mod tests {
         };
         assert!(!without_fixed.fixed_bit());
         assert_eq!(without_fixed.packet_number_offset(), 1);
+    }
+
+    #[test]
+    fn versioned_header_and_packet_helpers_work_for_custom_version() {
+        use super::{
+            LongHeaderVersion, LongPacketHeader, LongPacketType, TypeFields, VersionRecognizer,
+            codec::{
+                ReadVersionedLongPacketError, read_long_header_identity_for, read_long_packet_for,
+                write_long_packet_header, write_retry_packet_without_tag_for,
+            },
+        };
+        use crate::connection_id::ConnectionIdLength;
+        use crate::packet_number::PacketNumberLength;
+        use crate::protected_packet::{Packet, PacketCursor, ProtectedPacket, into_packets_with};
+        use bytes::Bytes;
+        use sakuya_var_int::{VarInt, VarIntField, VarIntWidth};
+        use sakuya_wire::header::codec::read_long_header;
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        struct TestVer;
+        const TEST_VER: Version = Version::new(0x1234_5678);
+
+        impl LongHeaderVersion for TestVer {
+            fn version(self) -> Version {
+                TEST_VER
+            }
+
+            fn encode_long_packet_type(self, packet_type: LongPacketType) -> u8 {
+                match packet_type {
+                    LongPacketType::Retry => 0b00,
+                    LongPacketType::Initial => 0b01,
+                    LongPacketType::ZeroRtt => 0b10,
+                    LongPacketType::Handshake => 0b11,
+                }
+            }
+
+            fn decode_long_packet_type(self, type_bits: u8) -> LongPacketType {
+                match type_bits & 0b11 {
+                    0b00 => LongPacketType::Retry,
+                    0b01 => LongPacketType::Initial,
+                    0b10 => LongPacketType::ZeroRtt,
+                    _ => LongPacketType::Handshake,
+                }
+            }
+        }
+
+        impl VersionRecognizer for TestVer {
+            type Version = TestVer;
+
+            fn recognize(&self, version: Version) -> Option<Self::Version> {
+                (version == TEST_VER).then_some(TestVer)
+            }
+        }
+
+        let dcid = ConnectionId::new(&[1, 2]).unwrap();
+        let scid = ConnectionId::new(&[3, 4]).unwrap();
+        let len = VarIntField::new(VarInt::from(2u8), VarIntWidth::One).unwrap();
+
+        let init = LongPacketHeader::initial_for(
+            TestVer,
+            dcid,
+            scid,
+            VarIntWidth::One,
+            Bytes::from_static(b"tk"),
+            PacketNumberLength::One,
+            len,
+        )
+        .unwrap();
+        assert_eq!(init.version_tag(), TestVer);
+        assert_eq!(init.version(), TEST_VER);
+        let z = LongPacketHeader::zero_rtt_for(TestVer, dcid, scid, PacketNumberLength::One, len);
+        let hs = LongPacketHeader::handshake_for(TestVer, dcid, scid, PacketNumberLength::One, len);
+
+        let mut datagram = Vec::new();
+        write_long_packet_header(&mut datagram, init);
+        datagram.extend_from_slice(&[0xaa, 0xbb]);
+        write_long_packet_header(&mut datagram, z);
+        datagram.extend_from_slice(&[0xcc, 0xdd]);
+        write_long_packet_header(&mut datagram, hs);
+        datagram.extend_from_slice(&[0xee, 0xff]);
+
+        let id = read_long_header_identity_for(&datagram, &TestVer).unwrap();
+        assert_eq!(id.version_tag(), TestVer);
+        assert_eq!(id.version(), TEST_VER);
+        assert_eq!(id.packet_type(), LongPacketType::Initial);
+
+        let packets: Vec<_> = into_packets_with(
+            datagram.as_slice(),
+            ConnectionIdLength::new(2).unwrap(),
+            TestVer,
+        )
+        .collect::<Result<_, _>>()
+        .unwrap();
+        assert_eq!(packets.len(), 3);
+        assert!(matches!(
+            &packets[0],
+            Packet::Protected(ProtectedPacket::Initial(long, _)) if long.version_tag() == TestVer
+        ));
+
+        let mut mut_dg = datagram.clone();
+        let mut cursor = PacketCursor::with_versions(ConnectionIdLength::new(2).unwrap(), TestVer);
+        assert!(cursor.next_packet(&mut mut_dg).is_some());
+
+        let mut retry = Vec::new();
+        write_retry_packet_without_tag_for(&mut retry, TestVer, 0x03, dcid, scid, b"rt");
+        retry.extend_from_slice(&[0x99; 16]);
+        let mut input = retry.as_slice();
+        let long = read_long_header(&mut input).unwrap();
+        let pkt = read_long_packet_for(&mut input, long, &TestVer).unwrap();
+        assert_eq!(pkt.version_tag(), TestVer);
+        assert!(matches!(pkt.fields(), TypeFields::Retry { .. }));
+
+        // Unsupported version returns UnsupportedVersionError
+        let mut bad_input = &[0xc0, 0xde, 0xad, 0xbe, 0xef, 0, 0][..];
+        let bad_long = read_long_header(&mut bad_input).unwrap();
+        let err = read_long_packet_for(&mut bad_input, bad_long, &TestVer).unwrap_err();
+        assert!(matches!(err, ReadVersionedLongPacketError::Version { .. }));
     }
 }

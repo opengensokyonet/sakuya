@@ -3,8 +3,10 @@
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::{AeadAlgorithm, ExpandLength, HashAlgorithm, Secret, Supported};
 use sakuya_wire_v1::connection_id::ConnectionId;
+use sakuya_wire_v1::header::V1;
 
 use crate::backend::{CryptoBackend, UnsupportedAlgorithmError, hkdf_expand_label, supported_hash};
+use crate::version::VersionCryptoLabels;
 
 /// The QUIC version 1 salt from which Initial secrets are extracted.
 pub const INITIAL_SALT: [u8; 20] = [
@@ -48,8 +50,23 @@ impl InitialSecrets {
         backend: &B,
         client_dcid: &ConnectionId,
     ) -> Result<Self, UnsupportedAlgorithmError> {
+        Self::derive_for(V1, backend, client_dcid)
+    }
+
+    /// Derives both Initial secrets from `client_dcid` for `version`, using
+    /// [`VersionCryptoLabels::initial_salt`].
+    ///
+    /// # Errors
+    ///
+    /// - [`UnsupportedAlgorithmError::Hash`] when `backend` does not support
+    ///   SHA-256.
+    pub fn derive_for<B: CryptoBackend, V: VersionCryptoLabels>(
+        version: V,
+        backend: &B,
+        client_dcid: &ConnectionId,
+    ) -> Result<Self, UnsupportedAlgorithmError> {
         let hash = supported_hash(backend, INITIAL_HASH)?;
-        let initial_secret = backend.extract(hash, &INITIAL_SALT, client_dcid.as_bytes());
+        let initial_secret = backend.extract(hash, version.initial_salt(), client_dcid.as_bytes());
         let client = expand(backend, hash, &initial_secret, b"client in");
         let server = expand(backend, hash, &initial_secret, b"server in");
         Ok(Self { client, server })

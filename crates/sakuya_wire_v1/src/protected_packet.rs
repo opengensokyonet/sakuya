@@ -43,8 +43,11 @@ use crate::connection_id::{ConnectionId, ConnectionIdLength};
 use crate::{
     encryption_level::EncryptionLevel,
     header::{
-        FIXED_BIT, LongPacket, LongPacketType, ShortPacket,
-        codec::{ReadLongPacketError, read_long_packet, read_short_packet},
+        FIXED_BIT, LongPacket, LongPacketType, ShortPacket, V1, VersionRecognizer,
+        codec::{
+            ReadLongPacketError, ReadVersionedLongPacketError, read_long_packet_for,
+            read_short_packet,
+        },
     },
 };
 use alloc::boxed::Box;
@@ -77,18 +80,18 @@ use snafu::Snafu;
 /// [RFC 9001 §5.3]: https://www.rfc-editor.org/rfc/rfc9001.html#section-5.3
 /// [RFC 9001 §5.4]: https://www.rfc-editor.org/rfc/rfc9001.html#section-5.4
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum ProtectedPacket<P> {
+pub enum ProtectedPacket<P, V = V1> {
     /// An Initial packet.
-    Initial(LongPacket<Range<usize>>, P),
+    Initial(LongPacket<Range<usize>, V>, P),
     /// A 0-RTT packet.
-    ZeroRtt(LongPacket<Range<usize>>, P),
+    ZeroRtt(LongPacket<Range<usize>, V>, P),
     /// A Handshake packet.
-    Handshake(LongPacket<Range<usize>>, P),
+    Handshake(LongPacket<Range<usize>, V>, P),
     /// A 1-RTT packet, which extends to the end of the datagram.
     OneRtt(ShortPacket<Range<usize>>, P),
 }
 
-impl<P> ProtectedPacket<P> {
+impl<P, V> ProtectedPacket<P, V> {
     /// The level the packet is protected at.
     pub fn level(&self) -> EncryptionLevel {
         match self {
@@ -133,18 +136,18 @@ impl<P> ProtectedPacket<P> {
 /// [RFC 9000 §12.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-12.2
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[allow(clippy::large_enum_variant)] // VersionNegotiation retains LongHeader (up to 255-byte CIDs)
-pub enum Packet<P> {
+pub enum Packet<P, V = V1> {
     /// A protected packet.
-    Protected(ProtectedPacket<P>),
+    Protected(ProtectedPacket<P, V>),
     /// A Retry packet, whose fields are those of
     /// [`TypeFields::Retry`](crate::header::TypeFields::Retry).
-    Retry(LongPacket<Range<usize>>, P),
+    Retry(LongPacket<Range<usize>, V>, P),
     /// A Version Negotiation packet, whose supported version list is the
     /// range of the packet it fills.
     VersionNegotiation(VersionNegotiation<Range<usize>>, P),
 }
 
-impl<P> Packet<P> {
+impl<P, V> Packet<P, V> {
     /// The bytes of the whole packet.
     pub fn bytes(&self) -> &P {
         match self {
@@ -192,17 +195,30 @@ pub fn into_packets<P: SplitTo + AsRef<[u8]>>(
     }
 }
 
-/// The iterator [`into_packets`] returns.
+/// Cuts the packets out of `datagram`, recognizing long header versions with
+/// `recognizer`.
+pub fn into_packets_with<P: SplitTo + AsRef<[u8]>, R: VersionRecognizer>(
+    datagram: P,
+    short_dcid_len: ConnectionIdLength,
+    recognizer: R,
+) -> IntoPackets<P, R> {
+    IntoPackets {
+        rest: datagram,
+        cut: PacketCuts::with_versions(short_dcid_len, recognizer),
+    }
+}
+
+/// The iterator [`into_packets`] or [`into_packets_with`] returns.
 ///
 /// It takes a parameter, so it is not made with `IntoIterator`.
 #[derive(Clone, Debug)]
-pub struct IntoPackets<P> {
+pub struct IntoPackets<P, R = V1> {
     rest: P,
-    cut: PacketCuts,
+    cut: PacketCuts<R>,
 }
 
-impl<P: SplitTo + AsRef<[u8]>> Iterator for IntoPackets<P> {
-    type Item = Result<Packet<P>, IntoPacketsError>;
+impl<P: SplitTo + AsRef<[u8]>, R: VersionRecognizer> Iterator for IntoPackets<P, R> {
+    type Item = Result<Packet<P, R::Version>, IntoPacketsError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let end = match self.cut.next_end(self.rest.as_ref())? {
@@ -220,7 +236,7 @@ impl<P: SplitTo + AsRef<[u8]>> Iterator for IntoPackets<P> {
     }
 }
 
-impl<P: SplitTo + AsRef<[u8]>> FusedIterator for IntoPackets<P> {}
+impl<P: SplitTo + AsRef<[u8]>, R: VersionRecognizer> FusedIterator for IntoPackets<P, R> {}
 
 /// Where cutting a datagram into packets stands, kept apart from the
 /// datagram (`PacketCursor`): the packets are cut from bytes borrowed anew
@@ -256,13 +272,13 @@ impl<P: SplitTo + AsRef<[u8]>> FusedIterator for IntoPackets<P> {}
 /// assert!(cursor.next_packet(&mut datagram).is_none());
 /// ```
 #[derive(Clone, Debug)]
-pub struct PacketCursor {
+pub struct PacketCursor<R = V1> {
     /// Where the packets not cut yet start.
     offset: usize,
-    cut: PacketCuts,
+    cut: PacketCuts<R>,
 }
 
-impl PacketCursor {
+impl PacketCursor<V1> {
     /// A cursor at the start of a datagram, which cuts a short header with
     /// `short_dcid_len` as the length of its destination connection ID, as
     /// [`into_packets`] does.
@@ -272,14 +288,26 @@ impl PacketCursor {
             cut: PacketCuts::new(short_dcid_len),
         }
     }
+}
+
+impl<R: VersionRecognizer> PacketCursor<R> {
+    /// A cursor at the start of a datagram, recognizing long header versions
+    /// with `recognizer`, as [`into_packets_with`] does.
+    pub fn with_versions(short_dcid_len: ConnectionIdLength, recognizer: R) -> Self {
+        Self {
+            offset: 0,
+            cut: PacketCuts::with_versions(short_dcid_len, recognizer),
+        }
+    }
 
     /// Cuts the next packet from `datagram`, the whole datagram the cursor
     /// is cutting, and moves past it; what [`IntoPackets`] gives next, or
     /// `None` once the datagram has no more.
+    #[allow(clippy::type_complexity)]
     pub fn next_packet<'a>(
         &mut self,
         datagram: &'a mut [u8],
-    ) -> Option<Result<Packet<&'a mut [u8]>, IntoPacketsError>> {
+    ) -> Option<Result<Packet<&'a mut [u8], R::Version>, IntoPacketsError>> {
         // a datagram shorter than what was cut has no more
         let rest = datagram.get_mut(self.offset..)?;
         let end = match self.cut.next_end(rest)? {
@@ -303,8 +331,10 @@ impl PacketCursor {
 /// first packet's destination connection ID, and whether a boundary could
 /// not be read.
 #[derive(Clone, Debug)]
-struct PacketCuts {
+struct PacketCuts<R = V1> {
     short_dcid_len: ConnectionIdLength,
+    recognizer: R,
+    legacy_v1_error: bool,
     first_dcid: Option<FirstDcid>,
     finished: bool,
 }
@@ -334,7 +364,7 @@ impl FirstDcid {
     }
 }
 
-fn dcid_bytes<P>(packet: &Packet<P>) -> &[u8] {
+fn dcid_bytes<P, V>(packet: &Packet<P, V>) -> &[u8] {
     match packet {
         Packet::Protected(ProtectedPacket::Initial(long, _))
         | Packet::Protected(ProtectedPacket::ZeroRtt(long, _))
@@ -347,9 +377,9 @@ fn dcid_bytes<P>(packet: &Packet<P>) -> &[u8] {
 
 /// Where the packet at the start of the rest ends, and what it is, before
 /// its bytes are cut off.
-struct PacketEnd {
+struct PacketEnd<V = V1> {
     /// The packet, its bytes not cut yet.
-    packet: Packet<()>,
+    packet: Packet<(), V>,
     /// The length of the packet.
     end: usize,
     /// What the checks after the boundary found: the packet goes, or is to
@@ -357,9 +387,9 @@ struct PacketEnd {
     admitted: Result<(), IntoPacketsError>,
 }
 
-impl PacketEnd {
+impl<V> PacketEnd<V> {
     /// The item for the packet whose bytes are `bytes`.
-    fn attach<P>(self, bytes: P) -> Result<Packet<P>, IntoPacketsError> {
+    fn attach<P>(self, bytes: P) -> Result<Packet<P, V>, IntoPacketsError> {
         self.admitted?;
         Ok(match self.packet {
             Packet::Protected(ProtectedPacket::Initial(header, ())) => {
@@ -380,10 +410,24 @@ impl PacketEnd {
     }
 }
 
-impl PacketCuts {
+impl PacketCuts<V1> {
     fn new(short_dcid_len: ConnectionIdLength) -> Self {
         Self {
             short_dcid_len,
+            recognizer: V1,
+            legacy_v1_error: true,
+            first_dcid: None,
+            finished: false,
+        }
+    }
+}
+
+impl<R: VersionRecognizer> PacketCuts<R> {
+    fn with_versions(short_dcid_len: ConnectionIdLength, recognizer: R) -> Self {
+        Self {
+            short_dcid_len,
+            recognizer,
+            legacy_v1_error: false,
             first_dcid: None,
             finished: false,
         }
@@ -392,7 +436,7 @@ impl PacketCuts {
     /// Reads where the packet at the start of `rest` ends; `None` when no
     /// more packets come, and the failure when its boundary is unreadable,
     /// after which none come.
-    fn next_end(&mut self, rest: &[u8]) -> Option<Result<PacketEnd, IntoPacketsError>> {
+    fn next_end(&mut self, rest: &[u8]) -> Option<Result<PacketEnd<R::Version>, IntoPacketsError>> {
         if self.finished || rest.is_empty() {
             return None;
         }
@@ -431,7 +475,7 @@ impl PacketCuts {
 
     /// Reads the header of the packet at the start of `bytes`: the packet and
     /// where it ends.
-    fn read(&self, bytes: &[u8]) -> Result<(Packet<()>, usize), IntoPacketsError> {
+    fn read(&self, bytes: &[u8]) -> Result<(Packet<(), R::Version>, usize), IntoPacketsError> {
         match HeaderForm::of(bytes[0]) {
             HeaderForm::Short => {
                 let mut input = bytes;
@@ -455,8 +499,16 @@ impl PacketCuts {
                     let packet = packet.map_versions(|_| versions_start..end);
                     return Ok((Packet::VersionNegotiation(packet, ()), end));
                 }
-                let packet = read_long_packet(&mut input, long)
-                    .map_err(|source| PacketBoundaryError::LongPacket { source })?;
+                let packet =
+                    read_long_packet_for(&mut input, long, &self.recognizer).map_err(|source| {
+                        if self.legacy_v1_error {
+                            PacketBoundaryError::LongPacket {
+                                source: source.into_v1_error(),
+                            }
+                        } else {
+                            PacketBoundaryError::VersionedLongPacket { source }
+                        }
+                    })?;
                 let kind = packet.packet_type();
                 let end = packet.end();
                 let packet = packet.into_ranges(bytes);
@@ -522,6 +574,12 @@ pub enum PacketBoundaryError {
     LongPacket {
         /// The failure of reading the fields.
         source: ReadLongPacketError,
+    },
+    /// The version-specific fields of a long header packet could not be read.
+    #[snafu(display("long header packet read failed"))]
+    VersionedLongPacket {
+        /// The failure of reading the fields.
+        source: ReadVersionedLongPacketError,
     },
     /// The supported version list of a Version Negotiation packet could not
     /// be read.

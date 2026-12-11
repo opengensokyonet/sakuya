@@ -1,0 +1,20 @@
+[package]
+name = "sakuya_packet_protection_v2"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "QUIC version 2 packet protection primitives (RFC 9369) for sakuya"
+
+[dependencies]
+kasen_handshake.workspace = true
+nitori_crypto.workspace = true
+sakuya_packet_protection_v1.workspace = true
+sakuya_wire.workspace = true
+sakuya_wire_v1.workspace = true
+sakuya_wire_v2.workspace = true
+
+[dev-dependencies]
+nitori_crypto_aws_lc.workspace = true
+nitori_crypto_ring.workspace = true
+sakuya_var_int.workspace = true

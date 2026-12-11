@@ -58,6 +58,11 @@ impl TransportErrorCode {
         Self(VarInt::from_u32(value))
     }
 
+    /// A transport error code with the numeric value `value`.
+    pub const fn new(value: VarInt) -> Self {
+        Self(value)
+    }
+
     /// `0x0100` plus `alert`: the cryptographic handshake failed with a TLS
     /// alert.
     pub const fn crypto_error(alert: u8) -> Self {
@@ -149,5 +154,7 @@ mod tests {
             TransportErrorCode::from(sakuya_var_int::VarInt::from(0x11u8)).to_string(),
             "0x11"
         );
+        let custom = TransportErrorCode::new(sakuya_var_int::VarInt::from(0x3eu8));
+        assert_eq!(custom.get().get(), 0x3e);
     }
 }

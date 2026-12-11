@@ -55,7 +55,12 @@ pub enum UnsupportedAlgorithmError {
 }
 
 /// Queries `backend` for support of `algorithm`.
-pub(crate) fn supported_hash<B: CryptoBackend + ?Sized>(
+///
+/// # Errors
+///
+/// Returns [`UnsupportedAlgorithmError::Hash`] when `backend` does not support
+/// `algorithm`.
+pub fn supported_hash<B: CryptoBackend + ?Sized>(
     backend: &B,
     algorithm: HashAlgorithm,
 ) -> Result<Supported<B, HashAlgorithm>, UnsupportedAlgorithmError> {
@@ -65,7 +70,12 @@ pub(crate) fn supported_hash<B: CryptoBackend + ?Sized>(
 }
 
 /// Queries `backend` for support of `algorithm`.
-pub(crate) fn supported_aead<B: CryptoBackend + ?Sized>(
+///
+/// # Errors
+///
+/// Returns [`UnsupportedAlgorithmError::Aead`] when `backend` does not support
+/// `algorithm`.
+pub fn supported_aead<B: CryptoBackend + ?Sized>(
     backend: &B,
     algorithm: AeadAlgorithm,
 ) -> Result<Supported<B, AeadAlgorithm>, UnsupportedAlgorithmError> {
@@ -77,9 +87,9 @@ pub(crate) fn supported_aead<B: CryptoBackend + ?Sized>(
 /// Expands `prk` with RFC 8446 §7.1 `HkdfLabel` (`label` prefixed with
 /// `"tls13 "`, empty context) to `len` bytes.
 ///
-/// Callers pass a fixed RFC 9001 label (`"client in"`, `"server in"`,
-/// `"quic ku"`, `"quic key"`, `"quic iv"`, or `"quic hp"`), so the prefixed
-/// label fits in one byte.
+/// Callers pass a fixed QUIC HKDF label (such as `"client in"`, `"server in"`,
+/// `"quic ku"`, `"quic key"`, `"quic iv"`, `"quic hp"`, or the v2 labels), so
+/// the prefixed label fits in one byte.
 pub(crate) fn hkdf_expand_label<B: CryptoBackend + ?Sized>(
     backend: &B,
     hash: Supported<B, HashAlgorithm>,
@@ -88,9 +98,9 @@ pub(crate) fn hkdf_expand_label<B: CryptoBackend + ?Sized>(
     len: ExpandLength,
 ) -> Secret {
     let length = u16::from(len.get()).to_be_bytes();
-    // invariant: every RFC 9001 HKDF label with `"tls13 "` is at most 15 bytes.
+    // invariant: every QUIC HKDF label with `"tls13 "` fits in one byte.
     let label_len = u8::try_from(EXPAND_LABEL_PREFIX.len() + label.len())
-        .expect("RFC 9001 HKDF label fits in one byte");
+        .expect("QUIC HKDF label fits in one byte");
     backend.expand(
         hash,
         prk,

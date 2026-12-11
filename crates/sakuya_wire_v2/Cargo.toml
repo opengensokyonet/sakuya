@@ -1,0 +1,15 @@
+[package]
+name = "sakuya_wire_v2"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "QUIC version 2 wire header definitions (RFC 9369) for sakuya"
+
+[dependencies]
+sakuya_wire.workspace = true
+sakuya_wire_v1.workspace = true
+
+[dev-dependencies]
+bytes.workspace = true
+sakuya_var_int.workspace = true

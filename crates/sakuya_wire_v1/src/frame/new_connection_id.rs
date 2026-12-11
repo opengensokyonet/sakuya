@@ -125,7 +125,11 @@ impl RetirePriorToError {
     }
 
     /// Checks that `retire_prior_to` is at most `sequence_number`.
-    fn check(sequence_number: VarInt, retire_prior_to: VarInt) -> Result<(), Self> {
+    ///
+    /// # Errors
+    ///
+    /// [`RetirePriorToError`] if `retire_prior_to` exceeds `sequence_number`.
+    pub fn check(sequence_number: VarInt, retire_prior_to: VarInt) -> Result<(), Self> {
         if retire_prior_to > sequence_number {
             return Err(Self {
                 sequence_number,

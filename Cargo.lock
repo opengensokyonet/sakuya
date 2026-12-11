@@ -1025,6 +1025,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "sakuya_packet_protection_multipath"
+version = "0.0.0"
+dependencies = [
+ "kasen_handshake",
+ "nitori_crypto",
+ "nitori_crypto_aws_lc",
+ "nitori_crypto_ring",
+ "sakuya_packet_protection_v1",
+ "sakuya_packet_protection_v2",
+ "sakuya_wire_multipath",
+ "sakuya_wire_v1",
+ "sakuya_wire_v2",
+]
+
+[[package]]
 name = "sakuya_packet_protection_v1"
 version = "0.0.0"
 dependencies = [
@@ -1036,6 +1051,21 @@ dependencies = [
  "sakuya_wire",
  "sakuya_wire_v1",
  "snafu",
+]
+
+[[package]]
+name = "sakuya_packet_protection_v2"
+version = "0.0.0"
+dependencies = [
+ "kasen_handshake",
+ "nitori_crypto",
+ "nitori_crypto_aws_lc",
+ "nitori_crypto_ring",
+ "sakuya_packet_protection_v1",
+ "sakuya_var_int",
+ "sakuya_wire",
+ "sakuya_wire_v1",
+ "sakuya_wire_v2",
 ]
 
 [[package]]
@@ -1311,6 +1341,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "sakuya_wire_multipath"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "nitori_io",
+ "sakuya_var_int",
+ "sakuya_wire",
+ "sakuya_wire_datagram",
+ "sakuya_wire_reset_stream_at",
+ "sakuya_wire_v1",
+ "snafu",
+]
+
+[[package]]
 name = "sakuya_wire_reset_stream_at"
 version = "0.0.0"
 dependencies = [
@@ -1334,6 +1378,28 @@ dependencies = [
  "sakuya_wire",
  "snafu",
  "subtle",
+]
+
+[[package]]
+name = "sakuya_wire_v2"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "sakuya_var_int",
+ "sakuya_wire",
+ "sakuya_wire_v1",
+]
+
+[[package]]
+name = "sakuya_wire_version_negotiation"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "nitori_io",
+ "sakuya_var_int",
+ "sakuya_wire",
+ "sakuya_wire_v1",
+ "snafu",
 ]
 
 [[package]]

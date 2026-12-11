@@ -88,4 +88,5 @@ pub mod packet_key;
 pub mod packet_number;
 pub mod retry;
 pub mod secret;
-mod wipe;
+pub mod version;
+pub mod wipe;

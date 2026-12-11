@@ -2,6 +2,7 @@
 
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::{AeadAlgorithm, ExpandLength};
+use sakuya_wire_v1::header::V1;
 use snafu::{OptionExt, Snafu, ensure};
 
 use crate::backend::{
@@ -10,21 +11,64 @@ use crate::backend::{
 };
 use crate::packet_number::{PacketNumberLength, TruncatedPacketNumber};
 use crate::secret::expand_traffic_label;
+use crate::version::VersionCryptoLabels;
 
 /// Offset of the ciphertext sample from the start of the Packet Number
 /// field, which is sampled as if it were 4 bytes long.
 const SAMPLE_OFFSET_FROM_PN: usize = 4;
+
+/// Header protection key operations parameterized by QUIC version `V`.
+pub trait HeaderProtection<B: CryptoBackend, V>: Sized {
+    /// Derives the header protection key from `secret` under `version`'s HKDF
+    /// label.
+    ///
+    /// # Errors
+    ///
+    /// - [`UnsupportedAlgorithmError::Hash`] when `backend` does not support
+    ///   `secret.hash()`.
+    /// - [`UnsupportedAlgorithmError::Aead`] when `backend` does not support
+    ///   `aead`.
+    fn derive(
+        version: V,
+        backend: &B,
+        aead: AeadAlgorithm,
+        secret: &TrafficSecret,
+    ) -> Result<Self, UnsupportedAlgorithmError>;
+
+    /// The version tag associated with this key.
+    fn version(&self) -> V;
+
+    /// Removes header protection from `packet` in place and returns the Packet
+    /// Number field.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `pn_offset` is zero or `packet` lacks the 16-byte sample.
+    fn remove(
+        &self,
+        packet: &mut [u8],
+        pn_offset: usize,
+    ) -> Result<TruncatedPacketNumber, HeaderProtectionError>;
+
+    /// Applies header protection to `packet` in place.
+    ///
+    /// # Errors
+    ///
+    /// Fails when `pn_offset` is zero or `packet` lacks the 16-byte sample.
+    fn apply(&self, packet: &mut [u8], pn_offset: usize) -> Result<(), HeaderProtectionError>;
+}
 
 /// The header protection key of one traffic secret, for removing or applying
 /// header protection.
 ///
 /// It is derived once per encryption level and direction; a key update does
 /// not change it.
-pub struct HeaderProtectionKey<B: CryptoBackend> {
+pub struct HeaderProtectionKey<B: CryptoBackend, V = V1> {
     cipher: B::Cipher,
+    version: V,
 }
 
-impl<B: CryptoBackend> HeaderProtectionKey<B> {
+impl<B: CryptoBackend> HeaderProtectionKey<B, V1> {
     /// Derives the header protection key (`"quic hp"`, `aead.key_len()`
     /// bytes) from `secret` (RFC 9001 §5.1), for the cipher that `aead`
     /// selects.
@@ -40,18 +84,45 @@ impl<B: CryptoBackend> HeaderProtectionKey<B> {
         aead: AeadAlgorithm,
         secret: &TrafficSecret,
     ) -> Result<Self, UnsupportedAlgorithmError> {
+        Self::derive_for(V1, backend, aead, secret)
+    }
+}
+
+impl<B: CryptoBackend, V: VersionCryptoLabels> HeaderProtectionKey<B, V> {
+    /// Derives the header protection key from `secret` using `version`'s HKDF
+    /// label (`hp_label`).
+    ///
+    /// # Errors
+    ///
+    /// - [`UnsupportedAlgorithmError::Hash`] when `backend` does not support
+    ///   `secret.hash()`.
+    /// - [`UnsupportedAlgorithmError::Aead`] when `backend` does not support
+    ///   `aead`.
+    pub fn derive_for(
+        version: V,
+        backend: &B,
+        aead: AeadAlgorithm,
+        secret: &TrafficSecret,
+    ) -> Result<Self, UnsupportedAlgorithmError> {
         let hash = supported_hash(backend, secret.hash())?;
         let supported_aead = supported_aead(backend, aead)?;
         // invariant: AEAD key length (16 or 32) fits in `ExpandLength`.
         let key_len = ExpandLength::new(aead.key_len() as u8)
             .expect("AEAD key length is within ExpandLength bounds");
-        let key = expand_traffic_label(backend, hash, secret, b"quic hp", key_len);
+        let key = expand_traffic_label(backend, hash, secret, version.hp_label(), key_len);
         // invariant: `key` is `aead.key_len()` bytes, the only length a
         // backend accepts and the only one it may refuse.
         let cipher = backend
             .header_protection_cipher(supported_aead, key.as_bytes())
             .expect("a key of the AEAD's own length is accepted");
-        Ok(Self { cipher })
+        Ok(Self { cipher, version })
+    }
+}
+
+impl<B: CryptoBackend, V: Copy> HeaderProtectionKey<B, V> {
+    /// The version tag associated with this key.
+    pub const fn version(&self) -> V {
+        self.version
     }
 
     /// Removes header protection from `packet` in place and returns the
@@ -143,7 +214,36 @@ impl<B: CryptoBackend> HeaderProtectionKey<B> {
     }
 }
 
-impl<B: CryptoBackend> core::fmt::Debug for HeaderProtectionKey<B> {
+impl<B: CryptoBackend, V: VersionCryptoLabels> HeaderProtection<B, V>
+    for HeaderProtectionKey<B, V>
+{
+    fn derive(
+        version: V,
+        backend: &B,
+        aead: AeadAlgorithm,
+        secret: &TrafficSecret,
+    ) -> Result<Self, UnsupportedAlgorithmError> {
+        Self::derive_for(version, backend, aead, secret)
+    }
+
+    fn version(&self) -> V {
+        self.version
+    }
+
+    fn remove(
+        &self,
+        packet: &mut [u8],
+        pn_offset: usize,
+    ) -> Result<TruncatedPacketNumber, HeaderProtectionError> {
+        Self::remove(self, packet, pn_offset)
+    }
+
+    fn apply(&self, packet: &mut [u8], pn_offset: usize) -> Result<(), HeaderProtectionError> {
+        Self::apply(self, packet, pn_offset)
+    }
+}
+
+impl<B: CryptoBackend, V> core::fmt::Debug for HeaderProtectionKey<B, V> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("HeaderProtectionKey")
             .finish_non_exhaustive()

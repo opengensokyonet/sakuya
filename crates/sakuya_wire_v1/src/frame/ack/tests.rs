@@ -5,7 +5,10 @@
 use super::{
     AckBelowZeroError, AckFrame, AckRange, AckRanges, EcnCounts, InvalidAckError,
     PacketRangesError, RangeCountError,
-    codec::{ReadAckFrameEcnError, ReadAckFrameError, write_ack_frame},
+    codec::{
+        ReadAckFrameEcnError, ReadAckFrameError, read_ack_ecn_fields, read_ack_fields,
+        write_ack_fields, write_ack_frame,
+    },
 };
 use crate::frame::codec::ReadFieldsError;
 use crate::frame::set::codec::ReadFrameError;
@@ -469,4 +472,39 @@ fn built_frames_use_the_shortest_widths() {
         assert_eq!(*read, ack);
         assert_round_trip(frame);
     }
+}
+
+#[test]
+fn ack_field_level_helpers_round_trip_and_report_incompleteness() {
+    let plain = ack(10, 2, vec![ack_range(1, 1)]).unwrap();
+    let mut plain_bytes = Vec::new();
+    write_ack_fields(&mut plain_bytes, &plain);
+    assert_eq!(plain_bytes.len(), plain.fields_encoded_len());
+    assert_eq!(plain_bytes.len() + 1, plain.encoded_len());
+    assert_eq!(read_ack_fields(&mut plain_bytes.as_slice()).unwrap(), plain);
+
+    let trunc_err = read_ack_fields(&mut &plain_bytes[..plain_bytes.len() - 1]).unwrap_err();
+    assert!(trunc_err.is_incomplete());
+    let below_zero = read_ack_fields(&mut &[0x01, 0x00, 0x00, 0x05][..]).unwrap_err();
+    assert!(!below_zero.is_incomplete());
+
+    let with_ecn = AckFrame::from_packet_ranges(
+        ranges(&[8..=10]),
+        short(VarInt::ZERO),
+        Some(EcnCounts {
+            ect0: short(vi(1)),
+            ect1: short(vi(2)),
+            ce: short(vi(3)),
+        }),
+    )
+    .unwrap();
+    let mut ecn_bytes = Vec::new();
+    write_ack_fields(&mut ecn_bytes, &with_ecn);
+    assert_eq!(ecn_bytes.len(), with_ecn.fields_encoded_len());
+    assert_eq!(
+        read_ack_ecn_fields(&mut ecn_bytes.as_slice()).unwrap(),
+        with_ecn
+    );
+    let ecn_trunc = read_ack_ecn_fields(&mut &ecn_bytes[..ecn_bytes.len() - 1]).unwrap_err();
+    assert!(ecn_trunc.is_incomplete());
 }

@@ -73,8 +73,9 @@
 //! [`read_long_header`]: sakuya_wire::header::codec::read_long_header
 //! [RFC 9001 §5.8]: https://www.rfc-editor.org/rfc/rfc9001.html#section-5.8
 use super::{
-    FIXED_BIT, LongHeaderIdentity, LongPacket, LongPacketHeader, LongPacketType, PacketBounds,
-    RETRY_INTEGRITY_TAG_LEN, ShortPacket, ShortPacketHeader, TypeFields, VERSION, WrittenKind,
+    FIXED_BIT, LongHeaderIdentity, LongHeaderVersion, LongPacket, LongPacketHeader, LongPacketType,
+    PacketBounds, RETRY_INTEGRITY_TAG_LEN, ShortPacket, ShortPacketHeader, TypeFields, V1, VERSION,
+    VersionRecognizer, WrittenKind,
 };
 use crate::connection_id::{ConnectionId, ConnectionIdLength, ConnectionIdLengthError};
 use bytes::{Buf, BufMut};
@@ -102,18 +103,31 @@ use snafu::{ResultExt, Snafu};
 /// a source connection ID longer than [`ConnectionId::MAX_LEN`].
 ///
 /// [RFC 9000 §17.2]: https://www.rfc-editor.org/rfc/rfc9000.html#section-17.2
-pub fn read_long_header_identity(mut src: &[u8]) -> Option<LongHeaderIdentity> {
+pub fn read_long_header_identity(src: &[u8]) -> Option<LongHeaderIdentity> {
+    read_long_header_identity_for(src, &V1)
+}
+
+/// Reads the version tag, packet type and source connection ID of the first
+/// packet of `src` when it is a long header with the Fixed Bit set whose
+/// version `recognizer` recognizes.
+///
+/// Returns `None` if `src` is empty, does not begin with a long header, has
+/// its Fixed Bit clear, has a malformed or unrecognized long header, or has
+/// a source connection ID longer than [`ConnectionId::MAX_LEN`].
+pub fn read_long_header_identity_for<R: VersionRecognizer>(
+    mut src: &[u8],
+    recognizer: &R,
+) -> Option<LongHeaderIdentity<R::Version>> {
     let &first = src.first()?;
     if HeaderForm::of(first) != HeaderForm::Long || first & FIXED_BIT == 0 {
         return None;
     }
     let header = read_long_header(&mut src).ok()?;
-    if header.version() != VERSION {
-        return None;
-    }
+    let version = recognizer.recognize(header.version())?;
     let scid = ConnectionId::try_from(*header.scid()).ok()?;
     Some(LongHeaderIdentity {
-        packet_type: LongPacketType::of(header.first_byte()),
+        version,
+        packet_type: LongPacketType::from_first_byte_for(version, header.first_byte()),
         scid,
     })
 }
@@ -142,17 +156,51 @@ pub fn read_long_packet<S: Buf + SplitTo>(
     header: LongHeader,
 ) -> Result<LongPacket<S>, ReadLongPacketError> {
     NotV1VersionError::check(header.version())?;
-    let dcid = ConnectionId::new(header.dcid().as_bytes())
-        .context(read_long_packet_error::DcidLengthSnafu)?;
-    let scid = ConnectionId::new(header.scid().as_bytes())
-        .context(read_long_packet_error::ScidLengthSnafu)?;
+    read_long_packet_fields(src, header, V1).map_err(ReadVersionedLongPacketError::into_v1_error)
+}
+
+/// Reads the version-specific fields that follow the version-independent
+/// fields of `header` for any version recognized by `recognizer`.
+///
+/// # Errors
+///
+/// - [`ReadVersionedLongPacketError::Version`] if `recognizer` does not
+///   recognize `header.version()`, and
+///   [`ReadVersionedLongPacketError::DcidLength`] or
+///   [`ReadVersionedLongPacketError::ScidLength`] if a connection ID exceeds
+///   [`ConnectionId::MAX_LEN`], without reading;
+/// - [`ReadVersionedLongPacketError::TokenLength`] or
+///   [`ReadVersionedLongPacketError::Token`] if the token of an Initial packet
+///   cannot be read;
+/// - [`ReadVersionedLongPacketError::Length`] if the Length field cannot be
+///   read, and [`ReadVersionedLongPacketError::Protected`] if the source ends
+///   before the end of its range;
+/// - [`ReadVersionedLongPacketError::RetryIntegrityTag`] if the rest of a
+///   Retry packet is too short for its integrity tag.
+pub fn read_long_packet_for<S: Buf + SplitTo, R: VersionRecognizer>(
+    src: &mut S,
+    header: LongHeader,
+    recognizer: &R,
+) -> Result<LongPacket<S, R::Version>, ReadVersionedLongPacketError> {
+    let version = UnsupportedVersionError::check(recognizer, header.version())?;
+    read_long_packet_fields(src, header, version)
+}
+
+fn read_long_packet_fields<S: Buf + SplitTo, V: LongHeaderVersion>(
+    src: &mut S,
+    header: LongHeader,
+    version: V,
+) -> Result<LongPacket<S, V>, ReadVersionedLongPacketError> {
+    use read_versioned_long_packet_error::*;
+    let dcid = ConnectionId::new(header.dcid().as_bytes()).context(DcidLengthSnafu)?;
+    let scid = ConnectionId::new(header.scid().as_bytes()).context(ScidLengthSnafu)?;
     let offset = header.version_specific_offset();
-    let fields = match LongPacketType::of(header.first_byte()) {
+    let fields = match LongPacketType::from_first_byte_for(version, header.first_byte()) {
         LongPacketType::Initial => {
             let (token_len, token_len_width) =
-                read_var_int_and_width(src).context(read_long_packet_error::TokenLengthSnafu)?;
+                read_var_int_and_width(src).context(TokenLengthSnafu)?;
             let token_len = saturating_usize(token_len);
-            let token = read_payload(src, token_len).context(read_long_packet_error::TokenSnafu)?;
+            let token = read_payload(src, token_len).context(TokenSnafu)?;
             let (bounds, protected) =
                 read_bounded(src, offset + token_len_width.encoded_len() + token_len)?;
             TypeFields::Initial {
@@ -185,6 +233,7 @@ pub fn read_long_packet<S: Buf + SplitTo>(
         }
     };
     Ok(LongPacket {
+        version,
         first_byte: header.first_byte(),
         dcid,
         scid,
@@ -221,11 +270,11 @@ fn read_var_int_and_width(src: &mut impl Buf) -> Result<(VarInt, VarIntWidth), I
 fn read_bounded<S: Buf + SplitTo>(
     src: &mut S,
     offset: usize,
-) -> Result<(PacketBounds, S), ReadLongPacketError> {
-    let (length, length_width) =
-        read_var_int_and_width(src).context(read_long_packet_error::LengthSnafu)?;
-    let protected = read_payload(src, saturating_usize(length))
-        .context(read_long_packet_error::ProtectedSnafu { length })?;
+) -> Result<(PacketBounds, S), ReadVersionedLongPacketError> {
+    use read_versioned_long_packet_error::*;
+    let (length, length_width) = read_var_int_and_width(src).context(LengthSnafu)?;
+    let protected =
+        read_payload(src, saturating_usize(length)).context(ProtectedSnafu { length })?;
     let packet_number_offset = offset + length_width.encoded_len();
     let bounds = PacketBounds {
         length,
@@ -241,9 +290,116 @@ fn saturating_usize(value: VarInt) -> usize {
     usize::try_from(value.get()).unwrap_or(usize::MAX)
 }
 
+/// Failures that [`read_long_packet_for`] can produce.
+#[derive(Debug, Snafu)]
+#[snafu(module(read_versioned_long_packet_error), visibility(pub(crate)))]
+pub enum ReadVersionedLongPacketError {
+    /// The version is not recognized.
+    #[snafu(transparent)]
+    Version {
+        /// The broken rule.
+        source: UnsupportedVersionError,
+    },
+    /// The destination connection ID is longer than version 1 allows.
+    #[snafu(display("invalid destination connection ID"))]
+    DcidLength {
+        /// The rejected length.
+        source: ConnectionIdLengthError,
+    },
+    /// The source connection ID is longer than version 1 allows.
+    #[snafu(display("invalid source connection ID"))]
+    ScidLength {
+        /// The rejected length.
+        source: ConnectionIdLengthError,
+    },
+    /// The Token Length field of an Initial packet could not be read.
+    #[snafu(display("the Token Length field read failed"))]
+    TokenLength {
+        /// The failure of reading the field.
+        source: IncompleteError,
+    },
+    /// The token of an Initial packet could not be read.
+    #[snafu(display("token read failed"))]
+    Token {
+        /// The failure of reading the token.
+        source: IncompleteError,
+    },
+    /// The Length field could not be read.
+    #[snafu(display("the Length field read failed"))]
+    Length {
+        /// The failure of reading the field.
+        source: IncompleteError,
+    },
+    /// The range of the Length field could not be read: the source ended
+    /// within it, so the packet's boundary is unknown.
+    #[snafu(display("the Length field range of {length} bytes read failed"))]
+    Protected {
+        /// The value of the Length field.
+        length: VarInt,
+        /// The failure of reading the range.
+        source: IncompleteError,
+    },
+    /// A Retry packet is too short for its integrity tag.
+    #[snafu(transparent)]
+    RetryIntegrityTag {
+        /// The broken rule.
+        source: RetryIntegrityTagError,
+    },
+}
+
+impl ReadVersionedLongPacketError {
+    /// Whether the source ended within the packet.
+    pub fn is_incomplete(&self) -> bool {
+        match self {
+            Self::TokenLength { .. }
+            | Self::Length { .. }
+            | Self::Token { .. }
+            | Self::Protected { .. }
+            | Self::RetryIntegrityTag { .. } => true,
+            Self::Version { .. } | Self::DcidLength { .. } | Self::ScidLength { .. } => false,
+        }
+    }
+
+    pub(crate) fn into_v1_error(self) -> ReadLongPacketError {
+        match self {
+            Self::Version { source } => ReadLongPacketError::Version {
+                source: NotV1VersionError {
+                    version: source.version(),
+                },
+            },
+            Self::DcidLength { source } => ReadLongPacketError::DcidLength { source },
+            Self::ScidLength { source } => ReadLongPacketError::ScidLength { source },
+            Self::TokenLength { source } => ReadLongPacketError::TokenLength { source },
+            Self::Token { source } => ReadLongPacketError::Token { source },
+            Self::Length { source } => ReadLongPacketError::Length { source },
+            Self::Protected { length, source } => ReadLongPacketError::Protected { length, source },
+            Self::RetryIntegrityTag { source } => ReadLongPacketError::RetryIntegrityTag { source },
+        }
+    }
+}
+
+/// The Version field of a long header is not recognized by the caller's
+/// [`VersionRecognizer`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
+#[snafu(display("version {version} is not supported"))]
+pub struct UnsupportedVersionError {
+    version: Version,
+}
+
+impl UnsupportedVersionError {
+    /// The unrecognized version field.
+    pub const fn version(self) -> Version {
+        self.version
+    }
+
+    /// Checks that `recognizer` recognizes `version`.
+    fn check<R: VersionRecognizer>(recognizer: &R, version: Version) -> Result<R::Version, Self> {
+        recognizer.recognize(version).ok_or(Self { version })
+    }
+}
+
 /// Failures that [`read_long_packet`] can produce.
 #[derive(Debug, Snafu)]
-#[snafu(module(read_long_packet_error), visibility(pub(crate)))]
 pub enum ReadLongPacketError {
     /// The version is not QUIC version 1.
     #[snafu(transparent)]
@@ -374,9 +530,12 @@ impl ReadLongPacketError {
 /// # Panics
 ///
 /// If `dst` has no room for the header, as [`BufMut`] does.
-pub fn write_long_packet_header(dst: &mut impl BufMut, header: LongPacketHeader) {
+pub fn write_long_packet_header<V: LongHeaderVersion>(
+    dst: &mut impl BufMut,
+    header: LongPacketHeader<V>,
+) {
     dst.put_u8(header.first_byte());
-    dst.put_slice(&VERSION.to_be_bytes());
+    dst.put_slice(&header.version().to_be_bytes());
     dst.put_u8(u8::from(header.dcid.length()));
     dst.put_slice(header.dcid.as_bytes());
     dst.put_u8(u8::from(header.scid.length()));
@@ -404,15 +563,11 @@ pub fn write_short_packet_header(dst: &mut impl BufMut, header: ShortPacketHeade
     dst.put_slice(header.dcid().as_bytes());
 }
 
-/// The Long Packet Type bits of a Retry packet, `0b11`, in place in the
-/// first byte.
-const RETRY_TYPE_BITS: u8 = 0b11 << 4;
-
 /// The bits of the first byte of a Retry packet that form its Unused field.
 const RETRY_UNUSED_MASK: u8 = 0x0f;
 
-/// Writes a Retry packet ([RFC 9000 §17.2.5]) from the first byte to the end
-/// of the Retry Token, up to the Retry Integrity Tag.
+/// Writes a QUIC version 1 Retry packet ([RFC 9000 §17.2.5]) from the first
+/// byte to the end of the Retry Token, up to the Retry Integrity Tag.
 ///
 /// The first byte has the form, the Fixed Bit and the Retry packet type set,
 /// and its Unused field holds the low four bits of `unused`, the high four
@@ -444,8 +599,29 @@ pub fn write_retry_packet_without_tag(
     scid: ConnectionId,
     token: &[u8],
 ) {
-    dst.put_u8(FORM_BIT | FIXED_BIT | RETRY_TYPE_BITS | (unused & RETRY_UNUSED_MASK));
-    dst.put_slice(&VERSION.to_be_bytes());
+    write_retry_packet_without_tag_for(dst, V1, unused, dcid, scid, token);
+}
+
+/// Writes a Retry packet for `version` from the first byte to the end of the
+/// Retry Token, up to the Retry Integrity Tag.
+///
+/// The Long Packet Type bits are encoded by `version` via
+/// [`LongHeaderVersion::encode_long_packet_type`].
+///
+/// # Panics
+///
+/// If `dst` has no room for the packet, as [`BufMut`] does.
+pub fn write_retry_packet_without_tag_for<V: LongHeaderVersion>(
+    dst: &mut impl BufMut,
+    version: V,
+    unused: u8,
+    dcid: ConnectionId,
+    scid: ConnectionId,
+    token: &[u8],
+) {
+    let type_bits = (version.encode_long_packet_type(LongPacketType::Retry) & 0b11) << 4;
+    dst.put_u8(FORM_BIT | FIXED_BIT | type_bits | (unused & RETRY_UNUSED_MASK));
+    dst.put_slice(&version.version().to_be_bytes());
     dst.put_u8(u8::from(dcid.length()));
     dst.put_slice(dcid.as_bytes());
     dst.put_u8(u8::from(scid.length()));

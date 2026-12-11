@@ -3,9 +3,14 @@ members = [
     "crates/sakuya_var_int",
     "crates/sakuya_wire",
     "crates/sakuya_wire_v1",
+    "crates/sakuya_wire_v2",
+    "crates/sakuya_wire_version_negotiation",
     "crates/sakuya_wire_datagram",
     "crates/sakuya_wire_reset_stream_at",
+    "crates/sakuya_wire_multipath",
     "crates/sakuya_packet_protection_v1",
+    "crates/sakuya_packet_protection_v2",
+    "crates/sakuya_packet_protection_multipath",
     "crates/sakuya_link",
     "crates/sakuya_datagram_routing_v1",
     "crates/sakuya_stream_v1",
@@ -66,9 +71,12 @@ rustls-webpki = { version = "0.103.16", default-features = false, features = ["s
 sakuya_var_int = { path = "crates/sakuya_var_int" }
 sakuya_wire = { path = "crates/sakuya_wire" }
 sakuya_wire_v1 = { path = "crates/sakuya_wire_v1" }
+sakuya_wire_v2 = { path = "crates/sakuya_wire_v2" }
 sakuya_wire_datagram = { path = "crates/sakuya_wire_datagram" }
 sakuya_wire_reset_stream_at = { path = "crates/sakuya_wire_reset_stream_at" }
+sakuya_wire_multipath = { path = "crates/sakuya_wire_multipath" }
 sakuya_packet_protection_v1 = { path = "crates/sakuya_packet_protection_v1" }
+sakuya_packet_protection_v2 = { path = "crates/sakuya_packet_protection_v2" }
 sakuya_link = { path = "crates/sakuya_link" }
 sakuya_datagram_routing_v1 = { path = "crates/sakuya_datagram_routing_v1" }
 sakuya_stream_v1 = { path = "crates/sakuya_stream_v1" }

@@ -1,0 +1,20 @@
+[package]
+name = "sakuya_packet_protection_multipath"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Multipath QUIC (RFC 10069 §2.4) AEAD packet protection primitives for sakuya"
+
+[dependencies]
+kasen_handshake.workspace = true
+nitori_crypto.workspace = true
+sakuya_packet_protection_v1.workspace = true
+sakuya_wire_multipath.workspace = true
+sakuya_wire_v1.workspace = true
+
+[dev-dependencies]
+nitori_crypto_aws_lc.workspace = true
+nitori_crypto_ring.workspace = true
+sakuya_packet_protection_v2.workspace = true
+sakuya_wire_v2.workspace = true

@@ -11,6 +11,8 @@ use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::{ExpandLength, HashAlgorithm, Secret, Supported};
 
 use crate::backend::{CryptoBackend, UnsupportedAlgorithmError, hkdf_expand_label, supported_hash};
+use crate::version::VersionCryptoLabels;
+use sakuya_wire_v1::header::V1;
 
 /// Derives the traffic secret of the next key phase from `secret` with the
 /// `"quic ku"` label (RFC 9001 §6.1).
@@ -26,12 +28,27 @@ pub fn next_traffic_secret<B: CryptoBackend>(
     backend: &B,
     secret: &TrafficSecret,
 ) -> Result<TrafficSecret, UnsupportedAlgorithmError> {
+    next_traffic_secret_for(V1, backend, secret)
+}
+
+/// Derives the traffic secret of the next key phase from `secret` for `version`,
+/// using [`VersionCryptoLabels::ku_label`].
+///
+/// # Errors
+///
+/// - [`UnsupportedAlgorithmError::Hash`] when `backend` does not support
+///   `secret.hash()`.
+pub fn next_traffic_secret_for<B: CryptoBackend, V: VersionCryptoLabels>(
+    version: V,
+    backend: &B,
+    secret: &TrafficSecret,
+) -> Result<TrafficSecret, UnsupportedAlgorithmError> {
     let hash = supported_hash(backend, secret.hash())?;
     let next = expand_traffic_label(
         backend,
         hash,
         secret,
-        b"quic ku",
+        version.ku_label(),
         ExpandLength::hash_len(secret.hash()),
     );
     // invariant: `ExpandLength::hash_len(secret.hash())` matches
@@ -42,7 +59,7 @@ pub fn next_traffic_secret<B: CryptoBackend>(
 
 /// Expands `secret` with `label` to `len` bytes using HKDF-Expand-Label
 /// (empty context), returning an automatically zeroized [`Secret`].
-pub(crate) fn expand_traffic_label<B: CryptoBackend>(
+pub fn expand_traffic_label<B: CryptoBackend>(
     backend: &B,
     hash: Supported<B, HashAlgorithm>,
     secret: &TrafficSecret,

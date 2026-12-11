@@ -251,11 +251,26 @@ impl AckFrame {
         self.fields().map(|field| field.encoded_len()).sum()
     }
 
+    /// The number of bytes [`codec::write_ack_fields`] writes for the fields
+    /// after the Frame Type.
+    pub fn fields_encoded_len(&self) -> usize {
+        self.fields_without_type()
+            .map(|field| field.encoded_len())
+            .sum()
+    }
+
     /// The fields of the encoding, in order, each as a variable-length
     /// integer with its width: Frame Type, Largest Acknowledged, ACK Delay,
     /// ACK Range Count, First ACK Range, the Gap and ACK Range Length of each
     /// ACK Range, and the ECN counts.
     pub(crate) fn fields(&self) -> impl Iterator<Item = VarIntField<VarInt>> {
+        core::iter::once(VarIntField::shortest(self.type_value())).chain(self.fields_without_type())
+    }
+
+    /// The fields after the Frame Type, in order: Largest Acknowledged,
+    /// ACK Delay, ACK Range Count, First ACK Range, the Gap and ACK Range
+    /// Length of each ACK Range, and the ECN counts.
+    pub(crate) fn fields_without_type(&self) -> impl Iterator<Item = VarIntField<VarInt>> {
         fn pair<T: Copy + Into<VarInt> + TryFrom<VarInt>>(
             field: VarIntField<T>,
         ) -> VarIntField<VarInt> {
@@ -269,7 +284,6 @@ impl AckFrame {
         let count = VarIntField::new(count, self.ack_range_count_width)
             .expect("construction checked that the width holds the count");
         let prefix = [
-            VarIntField::shortest(self.type_value()),
             pair(self.largest_acknowledged),
             pair(self.ack_delay),
             count,
@@ -544,13 +558,13 @@ pub mod codec {
     ///
     /// Each range is checked as soon as its fields are read, so a range that
     /// extends below packet number 0 is reported before the rest is read.
-    pub(crate) fn read_ack_frame(src: &mut impl Buf) -> Result<AckFrame, ReadAckFrameError> {
+    pub fn read_ack_fields(src: &mut impl Buf) -> Result<AckFrame, ReadAckFrameError> {
         Ok(read_ack_frame_fields(src)?.into_ack(None))
     }
 
     /// Reads the fields that follow the Frame Type of an ACK frame of type
-    /// `0x03`, with ECN counts; ranges are checked as [`read_ack_frame`] does.
-    pub(crate) fn read_ack_frame_ecn(src: &mut impl Buf) -> Result<AckFrame, ReadAckFrameEcnError> {
+    /// `0x03`, with ECN counts; ranges are checked as [`read_ack_fields`] does.
+    pub fn read_ack_ecn_fields(src: &mut impl Buf) -> Result<AckFrame, ReadAckFrameEcnError> {
         use read_ack_ecn_error::*;
         let fields = read_ack_frame_fields(src)?;
         let ecn_counts = EcnCounts {
@@ -559,6 +573,18 @@ pub mod codec {
             ce: read_field(src).context(EcnCeCountSnafu)?,
         };
         Ok(fields.into_ack(Some(ecn_counts)))
+    }
+
+    /// Reads the fields that follow the Frame Type of an ACK frame of type
+    /// `0x02`, without ECN counts.
+    pub(crate) fn read_ack_frame(src: &mut impl Buf) -> Result<AckFrame, ReadAckFrameError> {
+        read_ack_fields(src)
+    }
+
+    /// Reads the fields that follow the Frame Type of an ACK frame of type
+    /// `0x03`, with ECN counts; ranges are checked as [`read_ack_frame`] does.
+    pub(crate) fn read_ack_frame_ecn(src: &mut impl Buf) -> Result<AckFrame, ReadAckFrameEcnError> {
+        read_ack_ecn_fields(src)
     }
 
     /// The fields that both ACK frame types have, as they were read.
@@ -680,7 +706,7 @@ pub mod codec {
 
     impl ReadAckFrameError {
         /// Whether the source ended within the frame.
-        pub(crate) fn is_incomplete(&self) -> bool {
+        pub fn is_incomplete(&self) -> bool {
             match self {
                 Self::LargestAcknowledged { .. }
                 | Self::AckDelay { .. }
@@ -726,7 +752,7 @@ pub mod codec {
 
     impl ReadAckFrameEcnError {
         /// Whether the source ended within the frame.
-        pub(crate) fn is_incomplete(&self) -> bool {
+        pub fn is_incomplete(&self) -> bool {
             match self {
                 Self::Ack { source } => source.is_incomplete(),
                 Self::Ect0Count { .. } | Self::Ect1Count { .. } | Self::EcnCeCount { .. } => true,
@@ -741,6 +767,18 @@ pub mod codec {
     /// If `dst` has no room for the frame, as [`BufMut`] does.
     pub fn write_ack_frame(dst: &mut impl BufMut, frame: AckFrame) {
         for field in frame.fields() {
+            write_var_int_field(dst, field);
+        }
+    }
+
+    /// Writes the fields of `frame` that follow the Frame Type;
+    /// [`AckFrame::new`] checked its rules.
+    ///
+    /// # Panics
+    ///
+    /// If `dst` has no room for the fields, as [`BufMut`] does.
+    pub fn write_ack_fields(dst: &mut impl BufMut, frame: &AckFrame) {
+        for field in frame.fields_without_type() {
             write_var_int_field(dst, field);
         }
     }
