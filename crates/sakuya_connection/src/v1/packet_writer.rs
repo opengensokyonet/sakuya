@@ -29,13 +29,17 @@ use bytes::{BufMut as _, Bytes, BytesMut};
 use sakuya_link::MIN_DATAGRAM_SIZE;
 use sakuya_packet_protection_v1::{
     backend::{AEAD_TAG_LEN, CryptoBackend},
-    header_protection::HeaderProtectionKey,
-    packet_key::PacketKey,
+    header_protection::HeaderProtection,
+    packet_key::{SealPacketError, SingleSpacePacketKey},
     packet_number::{EncodePacketNumberError, TruncatedPacketNumber},
+    version::VersionProtection,
 };
 use sakuya_recovery_v1::send_journals::PacketSendAttempt;
 use sakuya_var_int::{VarInt, VarIntField, VarIntWidth, codec::write_var_int_field};
-use sakuya_wire_v1::{connection_id::ConnectionId, header::SAMPLE_DISTANCE};
+use sakuya_wire_v1::{
+    connection_id::ConnectionId,
+    header::{SAMPLE_DISTANCE, V1},
+};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     frame::padding::{PaddingRun, codec::write_padding_run},
@@ -51,9 +55,12 @@ use super::events::{PlainPacket, SealObserver};
 use super::{
     aead_usage::AeadUsage,
     datagram_batch::{DatagramState, SealedInDatagram},
-    keys::{DirectionKeys, OneRttSendKeys},
+    keys::{DirectionKeys, OneRttProtection, OneRttSendKeys, SingleSpaceOneRtt},
 };
-use crate::write::{NotLast, OpenPacket, PacketWriting, SummaryOf};
+use crate::{
+    share::SoleLogicalPath,
+    write::{NotLast, OpenPacket, PacketWriting, SummaryOf},
+};
 
 /// Permission to fill and conclude one of version 1's packets.
 pub struct FillToken {
@@ -75,50 +82,72 @@ const BEYOND_LOCAL_ID: usize = 22;
 
 /// What a packet starts with: its level, the keys it is protected with and
 /// what its header carries besides the datagram's connection ID.
-pub(super) enum PacketStart<'d, B: CryptoBackend> {
+pub(super) enum PacketStart<
+    'd,
+    B: CryptoBackend,
+    V: VersionProtection<B> = V1,
+    K = SingleSpaceOneRtt<B, V>,
+    PathKey = SoleLogicalPath,
+> {
     /// An Initial packet.
     Initial {
-        keys: &'d DirectionKeys<B>,
+        keys: &'d DirectionKeys<B, V>,
         scid: ConnectionId,
         token: Bytes,
     },
     /// A 0-RTT packet.
     ZeroRtt {
-        keys: &'d DirectionKeys<B>,
+        keys: &'d DirectionKeys<B, V>,
         scid: ConnectionId,
     },
     /// A Handshake packet.
     Handshake {
-        keys: &'d DirectionKeys<B>,
+        keys: &'d DirectionKeys<B, V>,
         scid: ConnectionId,
     },
     /// A 1-RTT packet.
     OneRtt {
-        keys: &'d OneRttSendKeys<B>,
+        keys: &'d OneRttSendKeys<B, V, K>,
         usage: &'d mut AeadUsage,
+        path: PathKey,
     },
 }
 
 /// The keys a packet is protected with.
-enum SealingKeys<'d, B: CryptoBackend> {
+enum SealingKeys<
+    'd,
+    B: CryptoBackend,
+    V: VersionProtection<B> = V1,
+    K = SingleSpaceOneRtt<B, V>,
+    PathKey = SoleLogicalPath,
+> {
     /// Those of Initial, 0-RTT or Handshake.
-    Level(&'d DirectionKeys<B>),
+    Level(&'d DirectionKeys<B, V>),
     /// The current sending generation of 1-RTT, whose use is counted.
     OneRtt {
-        keys: &'d OneRttSendKeys<B>,
+        keys: &'d OneRttSendKeys<B, V, K>,
         usage: &'d mut AeadUsage,
+        path: PathKey,
     },
 }
 
-impl<B: CryptoBackend> SealingKeys<'_, B> {
-    fn packet(&self) -> &PacketKey<B> {
+impl<B: CryptoBackend, V: VersionProtection<B>, K, PathKey> SealingKeys<'_, B, V, K, PathKey>
+where
+    K: OneRttProtection<B, V, PathKey>,
+{
+    fn seal(
+        &self,
+        number: PacketNumber,
+        packet: &mut [u8],
+        header_len: usize,
+    ) -> Result<(), SealPacketError> {
         match self {
-            Self::Level(keys) => &keys.packet,
-            Self::OneRtt { keys, .. } => keys.packet(),
+            Self::Level(keys) => keys.packet.seal(number, packet, header_len),
+            Self::OneRtt { keys, path, .. } => keys.packet().seal(path, number, packet, header_len),
         }
     }
 
-    fn header(&self) -> &HeaderProtectionKey<B> {
+    fn header(&self) -> &V::HeaderKey {
         match self {
             Self::Level(keys) => &keys.header,
             Self::OneRtt { keys, .. } => keys.header(),
@@ -150,19 +179,30 @@ struct Written {
 
 /// One packet being written into a datagram.
 ///
-/// `A` is its send attempt, `B` the crypto backend of its keys.
-pub struct PacketWriter<'d, A, B, O = ()>
-where
+/// `A` is its send attempt, `B` the crypto backend of its keys, `V` the QUIC
+/// version tag, `K` the 1-RTT protection key, and `PathKey` the logical path
+/// key for 1-RTT nonces.
+pub struct PacketWriter<
+    'd,
+    A,
+    B,
+    O = (),
+    V = V1,
+    K = SingleSpaceOneRtt<B, V>,
+    PathKey = SoleLogicalPath,
+> where
     A: PacketSendAttempt,
     B: CryptoBackend,
     O: SealObserver,
+    V: VersionProtection<B>,
+    K: OneRttProtection<B, V, PathKey>,
 {
     buffer: &'d mut BytesMut,
     datagram: &'d mut DatagramState,
     slot: &'d mut Option<SealedInDatagram<A::Sealed>>,
     /// Kept until the packet is sealed or taken back.
     attempt: Option<A>,
-    keys: SealingKeys<'d, B>,
+    keys: SealingKeys<'d, B, V, K, PathKey>,
     level: EncryptionLevel,
     number: PacketNumber,
     form: HeaderForm,
@@ -182,11 +222,13 @@ where
     observer: &'d mut O,
 }
 
-impl<A, B, O> fmt::Debug for PacketWriter<'_, A, B, O>
+impl<A, B, O, V, K, PathKey> fmt::Debug for PacketWriter<'_, A, B, O, V, K, PathKey>
 where
     A: PacketSendAttempt,
     B: CryptoBackend,
     O: SealObserver,
+    V: VersionProtection<B>,
+    K: OneRttProtection<B, V, PathKey>,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PacketWriter")
@@ -200,11 +242,13 @@ where
     }
 }
 
-impl<'d, A, B, O> PacketWriter<'d, A, B, O>
+impl<'d, A, B, O, V, K, PathKey> PacketWriter<'d, A, B, O, V, K, PathKey>
 where
     A: PacketSendAttempt,
     B: CryptoBackend,
     O: SealObserver,
+    V: VersionProtection<B>,
+    K: OneRttProtection<B, V, PathKey>,
 {
     /// Write the header of the packet `start` describes at the end of
     /// `buffer`, in the datagram of `datagram`, for `attempt`, whose sealed
@@ -216,7 +260,7 @@ where
         datagram: &'d mut DatagramState,
         slot: &'d mut Option<SealedInDatagram<A::Sealed>>,
         attempt: A,
-        start: PacketStart<'d, B>,
+        start: PacketStart<'d, B, V, K, PathKey>,
         largest_acked: Option<PacketNumber>,
         padding: fn() -> A::Summary,
         observer: &'d mut O,
@@ -234,7 +278,7 @@ where
         let reserved = VarIntField::new(VarInt::ZERO, width);
         // invariant: zero fits in every width
         let reserved = reserved.expect("zero fits in every width");
-        let long = |header: LongPacketHeader, buffer: &mut BytesMut| {
+        let long = |header: LongPacketHeader<V>, buffer: &mut BytesMut| {
             let form = HeaderForm::Long {
                 length_offset: header.length_offset(),
                 width,
@@ -248,7 +292,8 @@ where
                 // invariant: a token is far shorter than 2^62 bytes
                 let token_len =
                     VarInt::try_from(token.len()).expect("a token is shorter than 2^62");
-                let header = LongPacketHeader::initial(
+                let header = LongPacketHeader::initial_for(
+                    keys.version(),
                     dcid,
                     scid,
                     VarIntWidth::shortest(token_len),
@@ -265,7 +310,8 @@ where
                 )
             }
             PacketStart::ZeroRtt { keys, scid } => {
-                let header = LongPacketHeader::zero_rtt(dcid, scid, pn_length, reserved);
+                let header =
+                    LongPacketHeader::zero_rtt_for(keys.version(), dcid, scid, pn_length, reserved);
                 (
                     EncryptionLevel::ZeroRtt,
                     SealingKeys::Level(keys),
@@ -273,20 +319,26 @@ where
                 )
             }
             PacketStart::Handshake { keys, scid } => {
-                let header = LongPacketHeader::handshake(dcid, scid, pn_length, reserved);
+                let header = LongPacketHeader::handshake_for(
+                    keys.version(),
+                    dcid,
+                    scid,
+                    pn_length,
+                    reserved,
+                );
                 (
                     EncryptionLevel::Handshake,
                     SealingKeys::Level(keys),
                     long(header, buffer),
                 )
             }
-            PacketStart::OneRtt { keys, usage } => {
+            PacketStart::OneRtt { keys, usage, path } => {
                 let header = ShortPacketHeader::new(SPIN, keys.key_phase(), pn_length, dcid);
                 let pn_offset = header.packet_number_offset();
                 write_short_packet_header(buffer, header);
                 (
                     EncryptionLevel::OneRtt,
-                    SealingKeys::OneRtt { keys, usage },
+                    SealingKeys::OneRtt { keys, usage, path },
                     (HeaderForm::Short, pn_offset),
                 )
             }
@@ -433,7 +485,6 @@ where
         // invariant: the tag has its room, and the payload is long enough
         // to sample
         self.keys
-            .packet()
             .seal(self.number, packet, self.header_len)
             .expect("the packet has room for its tag");
         self.keys
@@ -462,11 +513,13 @@ where
     }
 }
 
-impl<A, B, O> PacketWriting for PacketWriter<'_, A, B, O>
+impl<A, B, O, V, K, PathKey> PacketWriting for PacketWriter<'_, A, B, O, V, K, PathKey>
 where
     A: PacketSendAttempt,
     B: CryptoBackend,
     O: SealObserver,
+    V: VersionProtection<B>,
+    K: OneRttProtection<B, V, PathKey>,
 {
     type Attempt = A;
     type FillToken = FillToken;
@@ -532,11 +585,13 @@ where
     }
 }
 
-impl<A, B, O> Drop for PacketWriter<'_, A, B, O>
+impl<A, B, O, V, K, PathKey> Drop for PacketWriter<'_, A, B, O, V, K, PathKey>
 where
     A: PacketSendAttempt,
     B: CryptoBackend,
     O: SealObserver,
+    V: VersionProtection<B>,
+    K: OneRttProtection<B, V, PathKey>,
 {
     fn drop(&mut self) {
         // a panic ends the whole connection: no packet number is used

@@ -2,8 +2,8 @@
 
 use core::marker::PhantomData;
 
+use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire_v1::frame::write::InFlightClass;
 

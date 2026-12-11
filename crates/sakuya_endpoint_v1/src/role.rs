@@ -13,11 +13,8 @@ use alloc::sync::Arc;
 use core::{fmt, marker::PhantomData, num::NonZeroUsize};
 
 use sakuya_connection::{
-    clock::ConnectionChoices,
-    connection_driver::NativeComposition,
-    share::{LogicalPathKeys, SoleLogicalPath},
-    start::PartStarts,
-    v1,
+    clock::ConnectionChoices, connection_driver::NativeComposition, share::InitialLogicalPathKey,
+    start::PartStarts, v1,
 };
 use sakuya_recovery_v1::loss::LossThresholds;
 use sakuya_wire::version::Version;
@@ -253,7 +250,7 @@ impl<E: EndpointChoices, T> EndpointConnectionChoices<E> for T where
 /// A list of parts of an endpoint that it makes connections of the choices
 /// `T` with: each part has its configuration, each part of the connection
 /// it stands for its share of the connection node
-/// ([`ConnectionPartsOf`]), and the connection has one logical path.
+/// ([`ConnectionPartsOf`]), and the connection has an initial logical path key.
 pub trait EndpointPartList<T: v1::Choices>:
     Sized
     + EndpointMarkers<Connection: ConnectionPartList<T, Self>>
@@ -272,19 +269,17 @@ impl<T: v1::Choices, L> EndpointPartList<T> for L where
 /// The list of parts of the connections of the choices `T` an endpoint
 /// with the list of parts `EL` makes: each part has the share of the
 /// connection node that `EL` makes the start values of, and the connection
-/// has one logical path.
+/// has an initial logical path key.
 pub trait ConnectionPartList<T: v1::Choices, EL: PartConfigs<T, Self>>:
     Sized
     + PartStarts<T, Self, Inputs = <EL as PartConfigs<T, Self>>::Args>
-    + LogicalPathKeys<Key = SoleLogicalPath>
+    + InitialLogicalPathKey
     + 'static
 {
 }
 
 impl<T: v1::Choices, EL: PartConfigs<T, L>, L> ConnectionPartList<T, EL> for L where
-    L: PartStarts<T, L, Inputs = <EL as PartConfigs<T, L>>::Args>
-        + LogicalPathKeys<Key = SoleLogicalPath>
-        + 'static
+    L: PartStarts<T, L, Inputs = <EL as PartConfigs<T, L>>::Args> + InitialLogicalPathKey + 'static
 {
 }
 

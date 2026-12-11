@@ -17,7 +17,7 @@ use core::{
     pin::Pin,
     task::{Context, Poll, Waker},
 };
-use sakuya_stream_sets::resets::StreamResetsOf;
+use sakuya_connection::protocol::StreamResetsOf;
 use std::{
     collections::VecDeque,
     sync::{

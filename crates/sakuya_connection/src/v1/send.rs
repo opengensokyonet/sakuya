@@ -9,8 +9,8 @@
 //! write them.
 
 use crate::v1::state_choices::StateChoices;
-use core::{marker::PhantomData, time::Duration};
-use sakuya_wire_v1::frame::write::{AckOnlyClass, FlightClass, InFlightClass};
+use core::{fmt, marker::PhantomData, time::Duration};
+use sakuya_wire_v1::frame::write::{AckOnlyClass, DelimitedFrame, FlightClass, InFlightClass};
 
 use kasen_handshake::engine::CryptoLevel;
 use nitori_hetero::{
@@ -702,6 +702,107 @@ impl<A, I> AckFrameSource<A, I> {
     }
 }
 
+/// How 1-RTT application acknowledgments of a composition are formatted and
+/// tracked, starting from RFC 9000's ([`Rfc9000ApplicationAck`]).
+pub trait ApplicationAckSpec: 'static {
+    /// What the peer's transport parameters allow beyond RFC 9000's ACK
+    /// frames. The default is what a peer with unknown transport parameters
+    /// allows.
+    type PeerSupport: Copy + Default + fmt::Debug + Send + Sync + 'static;
+}
+
+/// The baseline RFC 9000 1-RTT application acknowledgment specification.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rfc9000ApplicationAck;
+
+impl ApplicationAckSpec for Rfc9000ApplicationAck {
+    type PeerSupport = ();
+}
+
+/// Computes the ACK Delay, trims packet ranges from oldest to newest so the
+/// frame built by `build` fits in `room`, and falls back to the single largest
+/// range with zero delay if even the first range with delay exceeds `room`.
+///
+/// Returns `None` when `journals` has recorded no packets or no ACK frame fits
+/// in `room`.
+pub fn build_ack_for_room<I, F>(
+    journals: &ReceiveJournals<I>,
+    now: I,
+    room: usize,
+    mut build: impl FnMut(AckFrame) -> F,
+) -> Option<(PacketNumber, F)>
+where
+    I: Copy + Ord + core::ops::Sub<Output = Duration>,
+    F: DelimitedFrame<Class = AckOnlyClass>,
+{
+    let (largest, arrived) = journals.largest()?;
+    // The ACK Delay runs from the arrival of the packet with the largest
+    // packet number, in every packet number space: it includes the time
+    // a packet waited for its keys (RFC 9000 §13.2.5, SHOULD), which
+    // Handshake packets in particular do, and the peer may ignore it in
+    // the Initial space (RFC 9002 §5.3). `arrived` is not after `now`.
+    let delay = if now > arrived {
+        let micros = u64::try_from((now - arrived).as_micros()).unwrap_or(u64::MAX);
+        micros >> ACK_DELAY_EXPONENT
+    } else {
+        0
+    };
+    let ecn = ecn_counts(journals);
+    // An ACK frame that cannot hold every range leaves out the last
+    // ones (the smallest packet numbers); one that cannot hold even the
+    // first with its ACK Delay reports no delay, which the peer reads
+    // as a longer round trip, never a shorter one.
+    let ranges = journals.ranges();
+    let frame = (1..=ranges.len())
+        .rev()
+        .find_map(|count| {
+            AckFrame::from_packet_ranges(ranges[..count].iter().cloned(), var_int(delay), ecn)
+                .ok()
+                .map(&mut build)
+                .filter(|frame| frame.encoded_len() <= room)
+        })
+        .or_else(|| {
+            shortest_frame(journals)
+                .map(&mut build)
+                .filter(|frame| frame.encoded_len() <= room)
+        })?;
+    Some((largest, frame))
+}
+
+/// Builds an ACK frame for `space` at `now` from `state` using `build` and
+/// writes it into `packet` with the summary produced by `summarize` if it fits.
+pub fn supply_ack_with<A, I, F, W, P, S, Idx>(
+    state: &mut A,
+    now: I,
+    space: PacketNumberSpaceKind,
+    mut packet: OpenPacket<W, AckOnlyClass, P>,
+    build: impl FnMut(AckFrame) -> F,
+    summarize: impl FnOnce(PacketNumber, AckDue<I>) -> S,
+) -> Supplied<W, AckOnlyClass, P>
+where
+    A: AckFrameState<I>,
+    I: Copy + Ord + core::ops::Sub<Output = Duration>,
+    F: DelimitedFrame<Class = AckOnlyClass>,
+    W: PacketWriting,
+    SummaryOf<W>: InjectSummary<S, Idx>,
+    P: PacketPosition,
+{
+    let Some(journals) = state.journals(space) else {
+        return Supplied::Open(packet);
+    };
+    let room = packet.remaining();
+    let Some((largest, frame)) = build_ack_for_room(journals, now, room, build) else {
+        return Supplied::Open(packet);
+    };
+    let before = state.ack_written(space, largest);
+    let written = packet.write_frame(
+        frame,
+        <SummaryOf<W>>::inject_summary(summarize(largest, before)),
+    );
+    debug_assert!(written.is_ok(), "the frame was measured against the room");
+    Supplied::Open(packet)
+}
+
 fn var_int(value: u64) -> VarIntField<VarInt> {
     VarIntField::shortest(VarInt::try_from(value).unwrap_or(VarInt::MAX))
 }
@@ -718,55 +819,21 @@ where
     fn supply<W, P, Idx>(
         &mut self,
         space: PacketNumberSpaceKind,
-        mut packet: OpenPacket<W, AckOnlyClass, P>,
+        packet: OpenPacket<W, AckOnlyClass, P>,
     ) -> Supplied<W, AckOnlyClass, P>
     where
         W: PacketWriting,
         SummaryOf<W>: InjectSummary<AckSummary<I>, Idx>,
         P: PacketPosition,
     {
-        let Some(journals) = self.state.journals(space) else {
-            return Supplied::Open(packet);
-        };
-        let Some((largest, arrived)) = journals.largest() else {
-            return Supplied::Open(packet);
-        };
-        // The ACK Delay runs from the arrival of the packet with the largest
-        // packet number, in every packet number space: it includes the time
-        // a packet waited for its keys (RFC 9000 §13.2.5, SHOULD), which
-        // Handshake packets in particular do, and the peer may ignore it in
-        // the Initial space (RFC 9002 §5.3). `arrived` is not after `now`.
-        let delay = if self.now > arrived {
-            let micros = u64::try_from((self.now - arrived).as_micros()).unwrap_or(u64::MAX);
-            micros >> ACK_DELAY_EXPONENT
-        } else {
-            0
-        };
-        let ecn = ecn_counts(journals);
-        // An ACK frame that cannot hold every range leaves out the last
-        // ones (the smallest packet numbers); one that cannot hold even the
-        // first with its ACK Delay reports no delay, which the peer reads
-        // as a longer round trip, never a shorter one.
-        let ranges = journals.ranges();
-        let room = packet.remaining();
-        let frame = (1..=ranges.len())
-            .rev()
-            .find_map(|count| {
-                AckFrame::from_packet_ranges(ranges[..count].iter().cloned(), var_int(delay), ecn)
-                    .ok()
-                    .filter(|frame| frame.encoded_len() <= room)
-            })
-            .or_else(|| shortest_frame(journals).filter(|frame| frame.encoded_len() <= room));
-        let Some(frame) = frame else {
-            return Supplied::Open(packet);
-        };
-        let before = self.state.ack_written(space, largest);
-        let written = packet.write_frame(
-            frame,
-            <SummaryOf<W>>::inject_summary(AckSummary { largest, before }),
-        );
-        debug_assert!(written.is_ok(), "the frame was measured against the room");
-        Supplied::Open(packet)
+        supply_ack_with(
+            &mut self.state,
+            self.now,
+            space,
+            packet,
+            |ack| ack,
+            |largest, before| AckSummary { largest, before },
+        )
     }
 
     fn delivered(&mut self, space: PacketNumberSpaceKind, ack: AckSummary<I>) {

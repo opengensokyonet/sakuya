@@ -16,6 +16,7 @@ mod recovery;
 #[nitori_driver::reexport_declarations(Capability)]
 pub use recovery::{ReceiveEarlyRetirement, ReceiveRetryRecovery};
 
+use crate::protocol::StreamResetsOf;
 use nitori_call::{LentAccess, call};
 use nitori_driver::{
     call::{CallFamily, CallKind, CallView, Composition, Declared, LoanHost, LoanNeeds},
@@ -24,7 +25,6 @@ use nitori_driver::{
 };
 use nitori_hetero::sum::Alternative;
 use sakuya_link::Link;
-use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_stream_v1::connection::{AbortCause, CloseReason};
 use sakuya_wire_v1::{
     connection_id::ConnectionId, encryption_level::EncryptionLevel, frame::FrameType,

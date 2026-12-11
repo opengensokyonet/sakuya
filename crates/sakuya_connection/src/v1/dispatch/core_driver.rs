@@ -1,8 +1,8 @@
 //! Receive the frames that advance the handshake through the driver.
 
+use crate::protocol::StreamResetsOf;
 use bytes::Bytes;
 use kasen_handshake::engine::CryptoLevel;
-use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::frame::{

@@ -1,8 +1,8 @@
 //! Offer each frame of an opened packet to the part that read it.
 
+use crate::protocol::StreamResetsOf;
 use nitori_hetero::sum::Alternative;
 use sakuya_link::Link;
-use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_wire_v1::frame::{FrameType, set::FrameSet};
 
 use crate::{

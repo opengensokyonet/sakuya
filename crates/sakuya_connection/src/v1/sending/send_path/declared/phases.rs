@@ -5,6 +5,7 @@ use core::{
     task::{Context, Poll, Waker},
 };
 
+use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use nitori_driver::{
     driver::child_key_step,
     id::Numbered,
@@ -17,7 +18,6 @@ use nitori_driver::{
 };
 use sakuya_link::SendAcceptance;
 use sakuya_recovery_v1::factory::LendCongestion;
-use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire_v1::connection_id::ConnectionId;
 

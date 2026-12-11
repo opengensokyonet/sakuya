@@ -193,13 +193,13 @@ fn the_root_transfers_its_first_close_reason_to_the_retained_handle_state() {
 #[cfg(feature = "test-util")]
 mod stream_set {
     use super::*;
+    use sakuya_connection::protocol::StreamResetsOfParts;
     use sakuya_connection::v1::{
         application_handles::established_layer::TryOpenStreamError,
         send::SendTypes,
         send_planning::{PublisherOf, SendStrategyPublisher},
         streams::{StreamSet, StreamsOf, native_set::DriverStreamSetOf},
     };
-    use sakuya_stream_sets::resets::StreamResetsOfParts;
     use sakuya_wire_v1::stream_id::{Directionality, StreamId};
 
     type Layer = Established<ServerChoices, ProtocolParts>;

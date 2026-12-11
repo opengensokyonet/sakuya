@@ -50,11 +50,11 @@ use sakuya_wire_v1::{
 use snafu::{Snafu, ensure};
 
 use super::component_events::{LocalTransportParametersSent, PeerTransportParametersKnown};
+use crate::protocol::StreamResetsOf;
 use crate::{
     component_event::Happened,
     error::{ConnectionErrorOf, ConnectionErrorPart, ConnectionErrorsIn, ConnectionErrorsOf},
 };
-use sakuya_stream_sets::resets::StreamResetsOf;
 
 /// The peer's transport parameters: one component of the connection node,
 /// read by whoever uses them.
@@ -802,7 +802,7 @@ impl PeerTransportParametersError {
 /// Check that the peer's `initial_source_connection_id` among `slots`
 /// states `chosen`, the Source Connection ID of the first Initial packet
 /// that opened from it; `None` when none opened, which none matches.
-pub(super) fn check_initial_source<S, I>(
+pub fn check_initial_source<S, I>(
     slots: &S,
     chosen: Option<ConnectionId>,
 ) -> Result<(), PeerTransportParametersError>
@@ -824,7 +824,7 @@ where
 /// client's first Initial packet, and that its `retry_source_connection_id`
 /// states `retry_source`, the Source Connection ID of the Retry the client
 /// received: absent when it received none (RFC 9000 §7.3).
-pub(super) fn check_server_destination<S, Io, Ir>(
+pub fn check_server_destination<S, Io, Ir>(
     slots: &S,
     original: ConnectionId,
     retry_source: Option<ConnectionId>,
@@ -964,7 +964,7 @@ mod tests {
         },
     };
 
-    use sakuya_stream_sets::resets::{StreamResets, StreamResetsPart};
+    use crate::protocol::{Empty, Protocol, ProtocolStep};
 
     use super::*;
     use crate::{
@@ -1029,8 +1029,8 @@ mod tests {
         type ConnectionError = ExtensionValueError;
     }
 
-    impl StreamResetsPart for Extension {
-        type Fold<Prev: StreamResets> = Prev;
+    impl<Prev: Protocol> ProtocolStep<Prev> for Extension {
+        type Output = Prev;
     }
 
     impl ParametersPart<TransportParameterSpace> for Extension {
@@ -1528,12 +1528,22 @@ mod tests {
         #[derive(nitori_driver::id::Numbered)]
         struct EmptyParamPart;
 
-        impl<L> ConnectionErrorPart<L> for EmptyParamPart {
-            type ConnectionError = !;
+        struct EmptyParamProtocol;
+
+        impl Protocol for EmptyParamProtocol {
+            type StreamResets = sakuya_stream_sets::resets::Rfc9000StreamResets;
+            type LogicalPath = crate::share::SingleLogicalPath;
+            type OneRttProtection = crate::v1::keys::SingleSpaceOneRttSpec;
+            type ApplicationAck = crate::v1::send::Rfc9000ApplicationAck;
+            type ConnectionIdFrames = crate::connection_id::Rfc9000ConnectionIdFrames;
         }
 
-        impl StreamResetsPart for EmptyParamPart {
-            type Fold<Prev: StreamResets> = Prev;
+        impl ProtocolStep<Empty> for EmptyParamPart {
+            type Output = EmptyParamProtocol;
+        }
+
+        impl<L> ConnectionErrorPart<L> for EmptyParamPart {
+            type ConnectionError = !;
         }
 
         impl ParametersPart<TransportParameterSpace> for EmptyParamPart {
@@ -1553,8 +1563,8 @@ mod tests {
             type ConnectionError = MultiParamError;
         }
 
-        impl StreamResetsPart for MultiParamPart {
-            type Fold<Prev: StreamResets> = Prev;
+        impl<Prev: Protocol> ProtocolStep<Prev> for MultiParamPart {
+            type Output = Prev;
         }
 
         impl ParametersPart<TransportParameterSpace> for MultiParamPart {

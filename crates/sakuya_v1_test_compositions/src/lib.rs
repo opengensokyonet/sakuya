@@ -16,6 +16,7 @@ use nitori_crypto::Random;
 use nitori_hetero::List;
 use sakuya_connection::{
     clock::{ConnectionChoices, InstantOf},
+    protocol::StreamResetsOfParts,
     send_strategy::{DatagramLimits, Observe, PacketOverheads, SendStrategy, SendStrategyTypes},
     share::{LinkPathIdentifierOf, SoleLogicalPath},
     v1::{
@@ -42,7 +43,6 @@ use sakuya_connection::{
 };
 use sakuya_link::Link;
 use sakuya_recovery_v1::factory::{LendCongestion, RecoveryFactory};
-use sakuya_stream_sets::resets::StreamResetsOfParts;
 
 /// The protocol part list shared by ordinary QUIC version 1 test compositions.
 pub type Protocol = List![v1::Part];

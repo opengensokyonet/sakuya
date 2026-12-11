@@ -109,12 +109,13 @@ use super::{
         ComponentPublishing, HostSendStrategyTypes, StrategyPublisherForTicket, StrategyPublisherOf,
     },
 };
+use crate::protocol::StreamResetsOfParts;
 use crate::v1::{SharedEventsOf, StreamSetFamilyOf};
 use crate::{
     feedback::InjectSummary,
     write::{OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
-use sakuya_stream_sets::resets::{StreamResets, StreamResetsOfParts};
+use sakuya_stream_sets::resets::StreamResets;
 
 /// A kind of stream set: one stream set type for each `Lc`, `I`, `X` and `E`
 /// ([`StreamSet`]), which all take the same configuration and send with the

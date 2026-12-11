@@ -2,7 +2,7 @@
 //! IDs in a map keyed by sequence number and binds each to the link paths
 //! it was used on.
 
-use sakuya_wire_v1::frame::write::InFlightClass;
+use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass};
 use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
@@ -216,6 +216,119 @@ impl<Id, R: ResetTokenRegistrar> SequenceMapDestinationConnectionIdStrategy<Id, 
     fn retirement_frame(&mut self, sequence: u64) -> Option<&mut RetirementFrame> {
         self.retirements()?.unacknowledged.get_mut(&sequence)
     }
+
+    /// Returns the pending retirement for `sequence` if it waits to be sent.
+    pub fn peek_pending(&self, sequence: u64) -> Option<PendingRetireConnectionId> {
+        let Issuance::Sequenced(retirements) = &self.issuance else {
+            return None;
+        };
+        (retirements.unacknowledged.get(&sequence) == Some(&RetirementFrame::Waiting))
+            .then_some(PendingRetireConnectionId { sequence })
+    }
+
+    /// Marks the retirement of `sequence` as in flight when it was waiting.
+    pub fn mark_written(&mut self, sequence: u64) -> bool {
+        let Some(frame) = self
+            .retirement_frame(sequence)
+            .filter(|frame| **frame == RetirementFrame::Waiting)
+        else {
+            return false;
+        };
+        *frame = RetirementFrame::InFlight;
+        true
+    }
+
+    /// Records that a retirement frame for `sequence` was delivered.
+    pub fn on_delivered(&mut self, sequence: u64) {
+        if let Some(retirements) = self.retirements() {
+            retirements.unacknowledged.remove(&sequence);
+        }
+    }
+
+    /// Records that a retirement frame for `sequence` was lost; if still
+    /// unacknowledged, it waits to be sent again.
+    pub fn on_lost(&mut self, sequence: u64) {
+        if let Some(frame) = self.retirement_frame(sequence) {
+            *frame = RetirementFrame::Waiting;
+        }
+    }
+}
+
+/// A pending peer connection ID retirement record, decoupled from any specific
+/// wire frame format (`RETIRE_CONNECTION_ID` vs `PATH_RETIRE_CONNECTION_ID`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PendingRetireConnectionId {
+    /// The sequence number of the peer connection ID to retire.
+    pub sequence: u64,
+}
+
+/// Domain retirement state and acknowledgment feedback for a destination
+/// connection ID strategy, independent of any wire frame format.
+pub trait PendingRetireConnectionIds {
+    /// Returns the pending retirement for `sequence` if it is waiting to be
+    /// written.
+    fn peek_pending(&self, sequence: u64) -> Option<PendingRetireConnectionId>;
+
+    /// Marks the retirement for `sequence` as in flight after its frame was
+    /// written; returns `true` when it transitioned from waiting.
+    fn mark_written(&mut self, sequence: u64) -> bool;
+
+    /// Records that a retirement frame for `sequence` was delivered.
+    fn on_delivered(&mut self, sequence: u64);
+
+    /// Records that a retirement frame for `sequence` was lost; if still
+    /// unacknowledged, it waits to be sent again.
+    fn on_lost(&mut self, sequence: u64);
+}
+
+impl<Id, R: ResetTokenRegistrar> PendingRetireConnectionIds
+    for SequenceMapDestinationConnectionIdStrategy<Id, R>
+{
+    fn peek_pending(&self, sequence: u64) -> Option<PendingRetireConnectionId> {
+        Self::peek_pending(self, sequence)
+    }
+
+    fn mark_written(&mut self, sequence: u64) -> bool {
+        Self::mark_written(self, sequence)
+    }
+
+    fn on_delivered(&mut self, sequence: u64) {
+        Self::on_delivered(self, sequence);
+    }
+
+    fn on_lost(&mut self, sequence: u64) {
+        Self::on_lost(self, sequence);
+    }
+}
+
+/// Writes a retirement frame for `sequence` from `source` into `packet` using
+/// `build` and `summarize`, marking the retirement in flight when written.
+pub fn supply_retire_connection_id_with<D, F, S, W, P, Idx>(
+    source: &mut D,
+    sequence: u64,
+    mut packet: OpenPacket<W, InFlightClass, P>,
+    build: impl FnOnce(PendingRetireConnectionId) -> F,
+    summarize: impl FnOnce(PendingRetireConnectionId) -> S,
+) -> Supplied<W, InFlightClass, P>
+where
+    D: PendingRetireConnectionIds + ?Sized,
+    F: DelimitedFrame<Class = InFlightClass>,
+    W: PacketWriting,
+    SummaryOf<W>: InjectSummary<S, Idx>,
+    P: PacketPosition,
+{
+    let Some(pending) = source.peek_pending(sequence) else {
+        return Supplied::Open(packet);
+    };
+    let frame = build(pending);
+    let summary = summarize(pending);
+    if packet
+        .write_frame(frame, <SummaryOf<W>>::inject_summary(summary))
+        .is_ok()
+    {
+        source.mark_written(sequence);
+    }
+    Supplied::Open(packet)
 }
 
 /// The strategy writes the RETIRE_CONNECTION_ID frames of version 1.
@@ -229,41 +342,32 @@ impl<Id, R: ResetTokenRegistrar> FrameSource for SequenceMapDestinationConnectio
     fn supply<W, P, Idx>(
         &mut self,
         sequence: u64,
-        mut packet: OpenPacket<W, InFlightClass, P>,
+        packet: OpenPacket<W, InFlightClass, P>,
     ) -> Supplied<W, InFlightClass, P>
     where
         W: PacketWriting,
         SummaryOf<W>: InjectSummary<RetireConnectionIdSummary, Idx>,
         P: PacketPosition,
     {
-        let Some(frame) = self
-            .retirement_frame(sequence)
-            .filter(|frame| **frame == RetirementFrame::Waiting)
-        else {
-            return Supplied::Open(packet);
-        };
-        let written = packet.write_frame(
-            RetireConnectionIdIntent::new(sequence).frame(),
-            <SummaryOf<W>>::inject_summary(RetireConnectionIdSummary { sequence }),
-        );
-        if written.is_ok() {
-            *frame = RetirementFrame::InFlight;
-        }
-        Supplied::Open(packet)
+        supply_retire_connection_id_with(
+            self,
+            sequence,
+            packet,
+            |pending| RetireConnectionIdIntent::new(pending.sequence).frame(),
+            |pending| RetireConnectionIdSummary {
+                sequence: pending.sequence,
+            },
+        )
     }
 
     fn delivered(&mut self, _: PacketNumberSpaceKind, summary: RetireConnectionIdSummary) {
-        if let Some(retirements) = self.retirements() {
-            retirements.unacknowledged.remove(&summary.sequence);
-        }
+        PendingRetireConnectionIds::on_delivered(self, summary.sequence);
     }
 
     /// A frame lost while its retirement waits for acknowledgment waits to
     /// be sent again.
     fn lost(&mut self, _: PacketNumberSpaceKind, summary: &RetireConnectionIdSummary) {
-        if let Some(frame) = self.retirement_frame(summary.sequence) {
-            *frame = RetirementFrame::Waiting;
-        }
+        PendingRetireConnectionIds::on_lost(self, summary.sequence);
     }
 
     /// A retirement is the driver's content, which no strategy ends.

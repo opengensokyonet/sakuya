@@ -7,6 +7,7 @@ use std::{
 };
 
 use nitori_driver::{driver::ViewField, need::Mut};
+use sakuya_connection::protocol::StreamResetsOfParts;
 use sakuya_connection::{
     kind::{LinkEntry, LinkPath, LogicalPath},
     role::LinkPathRole,
@@ -21,7 +22,6 @@ use sakuya_connection::{
         streams::{StreamSet, StreamsOf, native_set::DriverStreamSetOf},
     },
 };
-use sakuya_stream_sets::resets::StreamResetsOfParts;
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 use sakuya_wire_v1::{role::Role, stream_id::Directionality};
 

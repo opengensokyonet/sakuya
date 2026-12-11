@@ -304,6 +304,7 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
     assert_eq!(datagram[0] & 0x80, 0, "the CID is sent in a 1-RTT packet");
     driver
         .operate(&root, |view| {
+            use sakuya_connection::v1::keys::OneRttProtection;
             use sakuya_var_int::codec::read_var_int;
             use sakuya_wire_v1::frame::{Frame, FrameTypeValue, codec::read_fields};
 
@@ -315,7 +316,7 @@ fn the_native_send_call_protects_initial_crypto_and_records_link_acceptance() {
             let header_len = pn_offset + number.encoded_len().get();
             let mut payload: &[u8] = keys
                 .packet()
-                .open(number.decode(None), &mut wire, header_len)
+                .open(&SoleLogicalPath, number.decode(None), &mut wire, header_len)
                 .unwrap();
             while !payload.is_empty() {
                 let kind = FrameTypeValue::of(read_var_int(&mut payload).unwrap()).unwrap();

@@ -34,12 +34,13 @@ use sakuya_connection::{
     },
     kind,
     part::PartPosition,
+    protocol::{Protocol, ProtocolStep},
     send_strategy::{
         AnyActiveLinkPath, IntentPublisher, MinimumLengths, PlacedPublisher, PlannedPacketKind,
         SendIntent, SendIntentPart, SendIntentsOf,
         ranked::{RankedIntent, SendPriority, SendRank},
     },
-    share::{LinkPathIdentifierOf, LogicalPathKeyShare, LogicalPathKeys},
+    share::{LinkPathIdentifierOf, LogicalPathKeys},
     start::{ConnectionStartOf, PartStart, PartStarts},
     v1::{
         Choices,
@@ -52,7 +53,6 @@ use sakuya_connection::{
     write::{ClassOfSource, OpenPacket, PacketPosition, PacketWriting, SummaryOf, Supplied},
 };
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
-use sakuya_stream_sets::resets::{StreamResets, StreamResetsPart};
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::In;
@@ -111,12 +111,8 @@ macro_rules! define_empty_extension {
                 type ConnectionError = EmptyError;
             }
 
-            impl StreamResetsPart for Part {
-                type Fold<Prev: StreamResets> = Prev;
-            }
-
-            impl LogicalPathKeyShare for Part {
-                type Fields = List0;
+            impl<Prev: Protocol> ProtocolStep<Prev> for Part {
+                type Output = Prev;
             }
 
             impl SharedEventsPart for Part {
@@ -416,12 +412,8 @@ pub mod custom_ext {
         type ConnectionError = CustomError;
     }
 
-    impl StreamResetsPart for Part {
-        type Fold<Prev: StreamResets> = Prev;
-    }
-
-    impl LogicalPathKeyShare for Part {
-        type Fields = List0;
+    impl<Prev: Protocol> ProtocolStep<Prev> for Part {
+        type Output = Prev;
     }
 
     impl SharedEventsPart for Part {

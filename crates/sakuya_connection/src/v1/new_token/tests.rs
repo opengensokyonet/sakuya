@@ -76,8 +76,15 @@ where
         return (Vec::new(), summaries);
     };
     let mut packet = BytesMut::from(datagram);
-    let (opened, _) =
-        open_one_rtt(receiver.receive().unwrap(), None, &mut packet, 9, None).unwrap();
+    let (opened, _) = open_one_rtt(
+        receiver.receive().unwrap(),
+        &crate::share::SoleLogicalPath,
+        None,
+        &mut packet,
+        9,
+        None,
+    )
+    .unwrap();
     let payload = &packet[opened.payload.clone()];
     let tokens = Frames::new(
         payload,

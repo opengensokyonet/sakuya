@@ -1,7 +1,7 @@
 //! Version 1's contribution to frame receiving.
 
+use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use nitori_hetero::sum::Alternative;
-use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 use sakuya_wire_v1::frame::{
     FrameRun, ack::AckFrame, connection_close::ConnectionCloseFrame, crypto::CryptoFrame,
     new_token::NewTokenFrame, path_challenge::PathChallengeFrame, path_response::PathResponseFrame,

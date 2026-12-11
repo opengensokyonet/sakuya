@@ -18,6 +18,7 @@ use nitori_driver::call::{CallFamily, Composition, LoanHost, LoanNeeds};
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire::parts::{Alternative, Lookup};
 use sakuya_wire_v1::{
+    connection_id::ConnectionId,
     encryption_level::EncryptionLevel,
     parameters::ParametersOf,
     role::Role,
@@ -64,7 +65,35 @@ use super::parameters::{
     OriginalDestinationConnectionIdIndex, RetrySourceConnectionIdIndex,
 };
 use super::phases::{HandshakeInputs, ParameterInputs};
-use super::{accept_peer_parameters, client_parameters, encode, read_peer, send_local};
+use super::{
+    accept_peer_parameters, client_parameters, encode_transport_parameters,
+    read_peer_transport_parameters, send_local_parameters,
+};
+
+/// Check, as a client, the server's connection ID transport parameters in
+/// `slots` against `original`, `retry_source`, and `chosen`.
+///
+/// # Errors
+///
+/// Returns `P`'s `PeerTransportParameters` error if any required connection ID
+/// parameter is missing or mismatched.
+pub fn check_server_connection_ids<P, Ja, Jo, Jr, Ie>(
+    slots: &TransportParameterSlots<P>,
+    original: ConnectionId,
+    retry_source: Option<ConnectionId>,
+    chosen: Option<ConnectionId>,
+) -> Result<(), ConnectionErrorOf<P>>
+where
+    P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
+    TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>
+        + Lookup<Option<OriginalDestinationConnectionId>, Jo>
+        + Lookup<Option<RetrySourceConnectionId>, Jr>,
+{
+    check_server_destination::<_, Jo, Jr>(slots, original, retry_source)
+        .and_then(|()| check_initial_source::<_, Ja>(slots, chosen))
+        .map_err(|source| v1_error::<P, Ie>(ConnectionError::PeerTransportParameters { source }))
+}
 
 type Tls<T> = <<T as V1Choices>::Side as Side>::Tls;
 impl<W, T, P, I, Ja, Jo, Jr, Iu, Ia> ClientTransport
@@ -94,7 +123,7 @@ where
         view.get_mut().with(|mut driver| {
             let phases = driver.needs();
             let sent_v1 = phases.with_local_parameters(|fields| {
-                send_local(fields.parameters, |configured| {
+                send_local_parameters(fields.parameters, |configured| {
                     client_parameters(configured, *fields.first)
                 })
                 .is_some()
@@ -114,7 +143,7 @@ where
                     }
                 });
             }
-            encode::<P>(written.slots, Role::Client)
+            encode_transport_parameters::<P>(written.slots, Role::Client)
         })
     }
 
@@ -122,19 +151,16 @@ where
     where
         Self: 'v,
     {
-        let slots = read_peer::<P, I>(peer, Role::Server)?;
+        let slots = read_peer_transport_parameters::<P, I>(peer, Role::Server)?;
         view.get_mut().with(|mut driver| {
             let phases = driver.needs();
             phases.with_peer_ids(|fields| {
-                check_server_destination::<_, Jo, Jr>(
+                check_server_connection_ids::<P, Ja, Jo, Jr, I>(
                     &slots,
                     fields.initial.original(),
                     fields.initial.retry_source(),
+                    fields.chosen.get(),
                 )
-                .and_then(|()| check_initial_source::<_, Ja>(&slots, fields.chosen.get()))
-                .map_err(|source| {
-                    v1_error::<P, I>(ConnectionError::PeerTransportParameters { source })
-                })
             })?;
             accept_peer_parameters::<T, P, Iu, Ia>(phases, slots);
             Ok(())
@@ -142,7 +168,9 @@ where
     }
 }
 
-fn discard_zero_rtt_send_keys<T, P>(phases: &mut impl HandshakeInputs<T, P>)
+/// Discard the client's 0-RTT sending keys and notify subscribers when they
+/// were open.
+pub fn discard_zero_rtt_send_keys<T, P>(phases: &mut impl HandshakeInputs<T, P>)
 where
     T: Choices,
     T::Side: StateSide<OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttSending<T::Crypto>>,

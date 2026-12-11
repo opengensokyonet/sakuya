@@ -3,8 +3,10 @@
 use core::pin::Pin;
 use std::sync::Arc;
 
+use bytes::Bytes;
 use futures_util::future::{AbortRegistration, Abortable};
 use kasen_handshake::{
+    extension::alpn::ProtocolName,
     message::MessageLimits,
     schedule::Exporter,
     server::{
@@ -25,9 +27,11 @@ use nitori_driver::{
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire::parts::{Alternative, Lookup};
 use sakuya_wire_v1::{
+    connection_id::ConnectionId,
+    parameters::ParametersOf,
     role::Role,
     transport_parameters::{
-        TransportParameterSlots,
+        TransportParameterSlots, TransportParameterSpace,
         connection_id::InitialSourceConnectionId,
         integer::{MaxAckDelay, MaxUdpPayloadSize},
     },
@@ -64,7 +68,42 @@ use super::one_rtt_driver::install_one_rtt_send;
 use super::parameters::{InitialSourceConnectionIdIndex, MaxAckDelayIndex, MaxUdpPayloadSizeIndex};
 use super::phases::{HandshakeInputs, ParameterInputs, ResumptionInputs};
 use super::server_finish_driver::complete_server;
-use super::{accept_peer_parameters, encode, read_peer, send_local, server_parameters};
+use super::{
+    accept_peer_parameters, encode_transport_parameters, read_peer_transport_parameters,
+    send_local_parameters, server_parameters,
+};
+
+/// Check that the client's `initial_source_connection_id` in `slots` matches
+/// `chosen`, mapping any mismatch to `P`'s connection error.
+///
+/// # Errors
+///
+/// Returns `P`'s `PeerTransportParameters` error if `initial_source_connection_id`
+/// is missing or does not match `chosen`.
+pub fn check_client_initial_source<P, Ja, Ie>(
+    slots: &TransportParameterSlots<P>,
+    chosen: Option<ConnectionId>,
+) -> Result<(), ConnectionErrorOf<P>>
+where
+    P: ConnectionErrorsOf + ParametersOf<TransportParameterSpace>,
+    <P as ConnectionErrorsOf>::ConnectionErrors: Alternative<V1ConnectionErrorOf<P>, Ie>,
+    TransportParameterSlots<P>: Lookup<Option<InitialSourceConnectionId>, Ja>,
+{
+    check_initial_source::<_, Ja>(slots, chosen)
+        .map_err(|source| v1_error::<P, Ie>(ConnectionError::PeerTransportParameters { source }))
+}
+
+/// Settle resumed transport parameters for a server session ticket and return
+/// whether every part kept its 0-RTT invariants.
+pub fn check_resumed_early_data(
+    resumer: &mut impl ResumptionInputs,
+    ticket_parameters: &Bytes,
+    application_protocol: Option<&ProtocolName<Bytes>>,
+) -> bool {
+    let mut resuming = ResumingParameters::new(ticket_parameters, application_protocol);
+    resumer.resume_parameters(&mut resuming);
+    resuming.accepted()
+}
 
 type Tls<T> = <<T as V1Choices>::Side as Side>::Tls;
 impl<W, T, P, I, Ja, Iu, Ia, Target> ServerTransport<Target>
@@ -96,25 +135,22 @@ where
     where
         Self: 'v,
     {
-        let slots = read_peer::<P, I>(peer, Role::Client)?;
+        let slots = read_peer_transport_parameters::<P, I>(peer, Role::Client)?;
         view.get_mut().with(|mut driver| {
             let phases = driver.needs();
             phases.with_peer_ids(|fields| {
-                check_initial_source::<_, Ja>(&slots, fields.chosen.get()).map_err(|source| {
-                    v1_error::<P, I>(ConnectionError::PeerTransportParameters { source })
-                })
+                check_client_initial_source::<P, Ja, I>(&slots, fields.chosen.get())
             })?;
             accept_peer_parameters::<T, P, Iu, Ia>(phases, slots);
             let early_data = resumed.is_some_and(|resumed| {
-                let mut resuming = ResumingParameters::new(
+                check_resumed_early_data(
+                    phases,
                     &resumed.resumable.transport_parameters,
                     selected.application_protocol.as_ref(),
-                );
-                phases.resume_parameters(&mut resuming);
-                resuming.accepted()
+                )
             });
             let sent_v1 = phases.with_local_parameters(|fields| {
-                send_local(fields.parameters, |settled| {
+                send_local_parameters(fields.parameters, |settled| {
                     server_parameters(settled, *fields.first, *fields.destination)
                 })
                 .is_some()
@@ -133,7 +169,7 @@ where
                 }
             });
             Ok(Negotiated {
-                local: encode::<P>(written.slots, Role::Server),
+                local: encode_transport_parameters::<P>(written.slots, Role::Server),
                 early_data,
             })
         })

@@ -7,7 +7,7 @@ use nitori_driver::{
 };
 use nitori_driver_timer::TimerTable;
 use nitori_hetero::{List, list::List0, list_pat};
-use sakuya_packet_protection_v1::backend::CryptoBackend;
+use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
 use sakuya_recovery_v1::rtt::RttEstimator;
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
 
@@ -43,11 +43,11 @@ mod number {
     pub struct ZeroRttSending;
 }
 
-impl<B: CryptoBackend, I> Numbered for ZeroRttReceiving<B, I> {
+impl<B: CryptoBackend, I, V: VersionProtection<B>> Numbered for ZeroRttReceiving<B, I, V> {
     type Number = <number::ZeroRttReceiving as Numbered>::Number;
 }
 
-impl<B: CryptoBackend> Numbered for ZeroRttSending<B> {
+impl<B: CryptoBackend, V: VersionProtection<B>> Numbered for ZeroRttSending<B, V> {
     type Number = <number::ZeroRttSending as Numbered>::Number;
 }
 
@@ -146,7 +146,9 @@ pub trait RetireEarlyKeys<I> {
     fn begin_retirement(&mut self, deadline: impl FnOnce() -> I) -> Option<I>;
 }
 
-impl<B: CryptoBackend, I: Copy + Ord> RetireEarlyKeys<I> for ZeroRttReceiving<B, I> {
+impl<B: CryptoBackend, V: VersionProtection<B>, I: Copy + Ord> RetireEarlyKeys<I>
+    for ZeroRttReceiving<B, I, V>
+{
     fn begin_retirement(&mut self, deadline: impl FnOnce() -> I) -> Option<I> {
         let _ = self.retire()?;
         let at = deadline();
@@ -155,7 +157,7 @@ impl<B: CryptoBackend, I: Copy + Ord> RetireEarlyKeys<I> for ZeroRttReceiving<B,
     }
 }
 
-impl<B: CryptoBackend, I> RetireEarlyKeys<I> for ZeroRttSending<B> {
+impl<B: CryptoBackend, V: VersionProtection<B>, I> RetireEarlyKeys<I> for ZeroRttSending<B, V> {
     fn begin_retirement(&mut self, _: impl FnOnce() -> I) -> Option<I> {
         None
     }

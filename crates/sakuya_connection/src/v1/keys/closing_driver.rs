@@ -11,7 +11,7 @@ use nitori_driver::{
     react::{NodeEnding, Point, Reaction},
 };
 use nitori_driver_timer::TimerTable;
-use sakuya_packet_protection_v1::backend::CryptoBackend;
+use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
 
 use super::{HandshakeKeys, InitialKeys, OneRttKeys, ZeroRttReceiving, ZeroRttSending};
@@ -180,7 +180,7 @@ struct EarlyKeyChange {
     client_key_gone: bool,
 }
 
-impl<B: CryptoBackend> ClosingEarlyKeys for ZeroRttSending<B> {
+impl<B: CryptoBackend, V: VersionProtection<B>> ClosingEarlyKeys for ZeroRttSending<B, V> {
     fn apply_close(&mut self, _: bool, disposition: ClosingKeys) -> EarlyKeyChange {
         let changed = disposition != ClosingKeys::Kept && self.close().is_some();
         EarlyKeyChange {
@@ -190,7 +190,9 @@ impl<B: CryptoBackend> ClosingEarlyKeys for ZeroRttSending<B> {
     }
 }
 
-impl<B: CryptoBackend, I: Copy + Ord> ClosingEarlyKeys for ZeroRttReceiving<B, I> {
+impl<B: CryptoBackend, V: VersionProtection<B>, I: Copy + Ord> ClosingEarlyKeys
+    for ZeroRttReceiving<B, I, V>
+{
     fn apply_close(&mut self, written: bool, disposition: ClosingKeys) -> EarlyKeyChange {
         let had_keys = matches!(self, Self::Open(_) | Self::Retiring(..));
         let changed = if disposition == ClosingKeys::Discarded {

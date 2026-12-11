@@ -1,10 +1,10 @@
+use crate::protocol::StreamResetsOf;
 use nitori_driver::{
     need::{EmptyPos, Members as _, Pos},
     nitori_hetero::{list, list_pat},
 };
 use sakuya_link::Link;
 use sakuya_recovery_v1::{factory::LendCongestion, receive_journals::Admission};
-use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_wire_v1::frame::set::FrameSet;
 
 use crate::{

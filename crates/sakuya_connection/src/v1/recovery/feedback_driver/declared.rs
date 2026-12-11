@@ -2,6 +2,7 @@
 
 use core::marker::PhantomData;
 
+use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use nitori_driver::{
     call::Composition,
     capability::Capability,
@@ -22,7 +23,6 @@ use sakuya_recovery_v1::{
     factory::LendCongestion, packet_number_space::PacketNumberSpaceKind, pmtu::PmtuPolicy,
     send_journals::SendJournals,
 };
-use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 
 use crate::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},

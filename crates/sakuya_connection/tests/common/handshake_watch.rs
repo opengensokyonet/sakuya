@@ -6,7 +6,7 @@
 use sakuya_connection::{
     dispatch::FrameFieldsErrorPart,
     frame_source::{FrameSourcePart, PacketKind},
-    share::LogicalPathKeyShare,
+    protocol::{Protocol, ProtocolStep},
 };
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{List0, Sum0};
@@ -18,14 +18,12 @@ use sakuya_wire_v1::{
 
 /// The part that notes what the tests look at; it has nothing else.
 pub struct Part<F = List0>(core::marker::PhantomData<fn() -> F>);
-impl<F: sakuya_wire::parts::list::List> LogicalPathKeyShare for Part<F> {
-    type Fields = F;
+impl<Prev: Protocol> ProtocolStep<Prev> for Part<List0> {
+    type Output = Prev;
 }
+
 impl<L, F> sakuya_connection::error::ConnectionErrorPart<L> for Part<F> {
-    type ConnectionError = core::convert::Infallible;
-}
-impl<F> sakuya_stream_sets::resets::StreamResetsPart for Part<F> {
-    type Fold<Prev: sakuya_stream_sets::resets::StreamResets> = Prev;
+    type ConnectionError = !;
 }
 impl<F> ParametersPart<TransportParameterSpace> for Part<F> {
     type Parameters = List0;

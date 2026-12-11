@@ -1,5 +1,6 @@
 //! Dispatch the v1 alternatives from their own short loans.
 
+use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use core::marker::PhantomData;
 use nitori_driver::{
     capability::{Capability, Contribute, DispatchRun},
@@ -8,7 +9,6 @@ use nitori_driver::{
 };
 use nitori_hetero::sum::Alternative;
 use sakuya_recovery_v1::factory::LendCongestion;
-use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 use sakuya_wire_v1::frame::{
     FrameRun, ack::AckFrame, connection_close::ConnectionCloseFrame, crypto::CryptoFrame,
     new_token::NewTokenFrame, path_challenge::PathChallengeFrame, path_response::PathResponseFrame,

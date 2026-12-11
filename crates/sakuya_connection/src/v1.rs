@@ -126,8 +126,7 @@ use self::state_choices::{StateChoices, StateHostChoices, StateMakerChoices, Sta
 
 pub use connection_start::{ConnectionStart, DriverConnectionArgs};
 use core::{num::NonZeroUsize, time::Duration};
-use nitori_hetero::list::List0;
-use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsPart};
+use sakuya_stream_sets::resets::Rfc9000StreamResets;
 
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::{Lookup, PartsError};
@@ -144,9 +143,11 @@ use sakuya_wire_v1::{
 
 use crate::{
     clock::ConnectionChoices,
+    connection_id::Rfc9000ConnectionIdFrames,
     error::{ConnectionErrorPart, TransportParameterValueErrorPart},
     frame_source::FrameSource,
-    share::{LogicalPathKeyShare, LogicalPathKeys},
+    protocol::{Empty, Protocol, ProtocolStep, StreamResetsOf},
+    share::{LogicalPathKeys, SingleLogicalPath},
 };
 
 use self::{
@@ -167,9 +168,22 @@ use bytes::Bytes;
 use kasen_handshake::{client::engine::ClientHandshakeSteps, server::engine::ServerHandshakeSteps};
 use sakuya_stream_v1::connection::CloseReason;
 
-/// Version 1 has one logical path and adds nothing to its key.
-impl LogicalPathKeyShare for Part {
-    type Fields = List0;
+/// The protocol capabilities of QUIC version 1 alone: RFC 9000 stream resets
+/// and a single logical path.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct V1Protocol;
+
+impl Protocol for V1Protocol {
+    type StreamResets = Rfc9000StreamResets;
+    type LogicalPath = SingleLogicalPath;
+    type OneRttProtection = keys::SingleSpaceOneRttSpec;
+    type ApplicationAck = send::Rfc9000ApplicationAck;
+    type ConnectionIdFrames = Rfc9000ConnectionIdFrames;
+}
+
+/// Version 1 starts a composition from [`Empty`] and produces [`V1Protocol`].
+impl ProtocolStep<Empty> for Part {
+    type Output = V1Protocol;
 }
 
 /// The part has no events of its own besides those of the streams.
@@ -198,11 +212,6 @@ where
 /// resets streams.
 impl<L: StreamResetsOf> ConnectionErrorPart<L> for Part {
     type ConnectionError = error::V1ConnectionErrorOf<L>;
-}
-
-/// Version 1 passes the reset kind on: it starts as RFC 9000's.
-impl StreamResetsPart for Part {
-    type Fold<Prev: StreamResets> = Prev;
 }
 
 /// A value of a transport parameter of version 1 that breaks a rule of its

@@ -6,7 +6,7 @@ use nitori_driver::{
     need::{Mut, Pos, Ref, View},
 };
 use sakuya_link::Link;
-use sakuya_packet_protection_v1::backend::CryptoBackend;
+use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
 
 use crate::{
     kind,
@@ -45,7 +45,7 @@ mod number {
 }
 
 // The choices fix one type of each of these components in the composition.
-impl<B: CryptoBackend> Numbered for InitialKeys<B> {
+impl<B: CryptoBackend, V: VersionProtection<B>> Numbered for InitialKeys<B, V> {
     type Number = <number::InitialKeys as Numbered>::Number;
 }
 impl<B> Numbered for CryptoReceiver<B> {

@@ -91,18 +91,8 @@ path = "../sakuya_connection/tests/native_extensions/v1_datagram.rs"
 required-features = ["handshake-state"]
 
 [[test]]
-name = "native_datagram_v1"
-path = "../sakuya_connection/tests/native_extensions/datagram_v1.rs"
-required-features = ["handshake-state"]
-
-[[test]]
 name = "native_v1_reset"
 path = "../sakuya_connection/tests/native_extensions/v1_reset.rs"
-required-features = ["handshake-state"]
-
-[[test]]
-name = "native_reset_v1"
-path = "../sakuya_connection/tests/native_extensions/reset_v1.rs"
 required-features = ["handshake-state"]
 
 [[test]]
@@ -113,24 +103,4 @@ required-features = ["handshake-state"]
 [[test]]
 name = "native_v1_reset_datagram"
 path = "../sakuya_connection/tests/native_extensions/v1_reset_datagram.rs"
-required-features = ["handshake-state"]
-
-[[test]]
-name = "native_datagram_v1_reset"
-path = "../sakuya_connection/tests/native_extensions/datagram_v1_reset.rs"
-required-features = ["handshake-state"]
-
-[[test]]
-name = "native_reset_v1_datagram"
-path = "../sakuya_connection/tests/native_extensions/reset_v1_datagram.rs"
-required-features = ["handshake-state"]
-
-[[test]]
-name = "native_datagram_reset_v1"
-path = "../sakuya_connection/tests/native_extensions/datagram_reset_v1.rs"
-required-features = ["handshake-state"]
-
-[[test]]
-name = "native_reset_datagram_v1"
-path = "../sakuya_connection/tests/native_extensions/reset_datagram_v1.rs"
 required-features = ["handshake-state"]

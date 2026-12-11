@@ -10,7 +10,7 @@ use nitori_driver::{
     nitori_hetero::{List, list_pat},
     react::{Reaction, ReactionPoint},
 };
-use sakuya_packet_protection_v1::backend::CryptoBackend;
+use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
 use sakuya_wire_v1::{encryption_level::EncryptionLevel, role::Role};
 
 use crate::{
@@ -131,10 +131,10 @@ impl ReactionPoint for KeysDiscarded<OneRtt> {
 }
 
 // The composition's choices determine the backend and clock instant.
-impl<B: CryptoBackend> Numbered for HandshakeKeys<B> {
+impl<B: CryptoBackend, V: VersionProtection<B>> Numbered for HandshakeKeys<B, V> {
     type Number = <numbers::HandshakeKeys as Numbered>::Number;
 }
-impl<B: CryptoBackend, I> Numbered for OneRttKeys<B, I> {
+impl<B: CryptoBackend, I, V: VersionProtection<B>, K> Numbered for OneRttKeys<B, I, V, K> {
     type Number = <numbers::OneRttKeys as Numbered>::Number;
 }
 impl<B> Numbered for PacketProtectionBackend<B> {

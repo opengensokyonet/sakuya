@@ -9,9 +9,12 @@ use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_wire_v1::header::KeyPhase;
 
 use super::*;
-use crate::v1::{
-    keys::OneRttSendKeys,
-    receive::{ReceiveGeneration, open_one_rtt},
+use crate::{
+    share::SoleLogicalPath,
+    v1::{
+        keys::{OneRttProtection, OneRttSendKeys},
+        receive::{ReceiveGeneration, open_one_rtt},
+    },
 };
 
 const AEAD: AeadAlgorithm = AeadAlgorithm::Aes128Gcm;
@@ -134,7 +137,9 @@ fn sealed(keys: &OneRttSendKeys<AwsLcBackend>, number: u64) -> Vec<u8> {
     packet.extend_from_slice(&u16::try_from(number).unwrap().to_be_bytes());
     packet.extend_from_slice(&[0x01; 20]);
     packet.extend_from_slice(&[0; 16]);
-    keys.packet().seal(pn(number), &mut packet, 4).unwrap();
+    keys.packet()
+        .seal(&SoleLogicalPath, pn(number), &mut packet, 4)
+        .unwrap();
     keys.header().apply(&mut packet, 2).unwrap();
     packet
 }
@@ -183,11 +188,19 @@ fn at_three_quarters_the_first_update_is_initiated_and_the_peer_opens_it() {
     // the update with the next one, by Key Phase and packet number alone
     let receive = peer.receive().unwrap();
     let mut packet = before;
-    let (_, generation) = open_one_rtt(receive, None, &mut packet, 2, None).unwrap();
+    let (_, generation) =
+        open_one_rtt(receive, &SoleLogicalPath, None, &mut packet, 2, None).unwrap();
     assert_eq!(generation, ReceiveGeneration::Current);
     let mut packet = sealed(sending.send(), 4);
-    let (opened, generation) =
-        open_one_rtt(receive, Some(pn(3)), &mut packet, 2, Some(pn(3))).unwrap();
+    let (opened, generation) = open_one_rtt(
+        receive,
+        &SoleLogicalPath,
+        Some(pn(3)),
+        &mut packet,
+        2,
+        Some(pn(3)),
+    )
+    .unwrap();
     assert_eq!(
         (opened.number, generation),
         (pn(4), ReceiveGeneration::Next)

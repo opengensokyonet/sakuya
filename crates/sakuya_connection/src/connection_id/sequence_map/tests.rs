@@ -684,3 +684,82 @@ fn the_events_report_whether_the_queries_changed() {
         )
     );
 }
+
+#[test]
+fn domain_pending_retirement_lifecycle_and_generic_supply_work() {
+    use nitori_hetero::sum::Sum1;
+    use sakuya_recovery_v1::send_journals::PacketSendAttempt;
+    use sakuya_wire_v1::packet_number::PacketNumber;
+
+    #[derive(Default)]
+    struct Writer {
+        buf: bytes::BytesMut,
+        written: Vec<u64>,
+    }
+
+    enum NeverAttempt {}
+    impl PacketSendAttempt for NeverAttempt {
+        type Summary = Sum1<Sum1<RetireConnectionIdSummary>>;
+        type Sealed = ();
+        fn packet_number(&self) -> PacketNumber {
+            match *self {}
+        }
+        fn record_frame(&mut self, _: Self::Summary, _: bool, _: bool) {
+            match *self {}
+        }
+        fn seal(self, _: usize, _: bool, _: sakuya_link::EcnMarking) -> Option<()> {
+            match self {}
+        }
+    }
+
+    impl PacketWriting for &mut Writer {
+        type Attempt = NeverAttempt;
+        type FillToken = ();
+        fn room(&self, _: sakuya_wire_v1::frame::write::FlightClass) -> usize {
+            usize::MAX
+        }
+        fn buffer(&mut self) -> &mut bytes::BytesMut {
+            &mut self.buf
+        }
+        fn buffer_len(&self) -> usize {
+            self.buf.len()
+        }
+        fn frame_written(&mut self, summary: SummaryOf<Self>, _: bool, _: bool, _: bool) {
+            self.written.push(summary.extract().extract().sequence);
+        }
+        fn close(&mut self) {}
+        fn conclude(&mut self, _: bool) {}
+    }
+
+    let mut strategy = strategy(4, 4);
+    receive(&mut strategy, frame(1, 1)).unwrap();
+
+    assert_eq!(
+        PendingRetireConnectionIds::peek_pending(&strategy, 0),
+        Some(PendingRetireConnectionId { sequence: 0 })
+    );
+    let mut writer = Writer::default();
+    let packet: OpenPacket<_, sakuya_wire_v1::frame::write::InFlightClass, crate::write::NotLast> =
+        OpenPacket::new(&mut writer, &());
+    let _ = supply_retire_connection_id_with(
+        &mut strategy,
+        0,
+        packet,
+        |p| RetireConnectionIdIntent::new(p.sequence).frame(),
+        |p| RetireConnectionIdSummary {
+            sequence: p.sequence,
+        },
+    );
+    assert_eq!(writer.written, [0]);
+    assert!(PendingRetireConnectionIds::peek_pending(&strategy, 0).is_none());
+
+    PendingRetireConnectionIds::on_lost(&mut strategy, 0);
+    assert_eq!(
+        PendingRetireConnectionIds::peek_pending(&strategy, 0),
+        Some(PendingRetireConnectionId { sequence: 0 })
+    );
+    assert!(PendingRetireConnectionIds::mark_written(&mut strategy, 0));
+    PendingRetireConnectionIds::on_delivered(&mut strategy, 0);
+    PendingRetireConnectionIds::on_lost(&mut strategy, 0);
+    assert!(PendingRetireConnectionIds::peek_pending(&strategy, 0).is_none());
+}

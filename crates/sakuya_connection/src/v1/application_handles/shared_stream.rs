@@ -20,6 +20,7 @@
 //! the set by lending it the credential, and the set does it ([`StreamSet::poll_write`] and the
 //! others), lent the send strategy's publisher.
 
+use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use crate::v1::confirmation::HandshakeConfirmation;
 use core::{
     fmt,
@@ -29,7 +30,7 @@ use core::{
     pin::Pin,
     task::{Context, Poll},
 };
-use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsOfParts};
+use sakuya_stream_sets::resets::StreamResets;
 
 use bytes::{Buf, BufMut};
 use kasen_handshake::role;

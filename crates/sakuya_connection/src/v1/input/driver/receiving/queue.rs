@@ -1,11 +1,11 @@
 use core::task::{Context, Poll, Waker};
 
+use crate::protocol::StreamResetsOf;
 use nitori_driver::{
     need::{EmptyPos, Members as _, Pos},
     nitori_hetero::list_pat,
 };
 use sakuya_recovery_v1::factory::LendCongestion;
-use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_stream_v1::connection::CloseReason;
 use sakuya_wire_v1::encryption_level::EncryptionLevel;
 

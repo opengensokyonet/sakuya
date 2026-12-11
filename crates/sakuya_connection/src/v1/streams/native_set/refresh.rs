@@ -2,13 +2,13 @@
 
 use core::marker::PhantomData;
 
+use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use nitori_driver::{
     capability::{CompositionContributions, ContributionsOf, EachByPart},
     need::{Fire, Members, Mut, Pos, Ref, SequentialNeeds, Under, View},
     nitori_hetero::{List, list_pat},
     react::Reaction,
 };
-use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 use sakuya_wire_v1::{
     parameters::ParametersOf,
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},

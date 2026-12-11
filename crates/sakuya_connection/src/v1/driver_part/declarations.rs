@@ -21,8 +21,8 @@ pub use nitori_driver::{
 };
 pub use nitori_hetero::List;
 
+use crate::protocol::StreamResetsOf;
 use sakuya_recovery_v1::factory::LendCongestion;
-use sakuya_stream_sets::resets::StreamResetsOf;
 pub use sakuya_wire_v1::{
     parameters::ParametersOf,
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},

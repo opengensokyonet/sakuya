@@ -62,6 +62,8 @@
 //! [RFC 9000 §13.3]: https://www.rfc-editor.org/rfc/rfc9000.html#section-13.3
 //! [RFC 9000 §19.16]: https://www.rfc-editor.org/rfc/rfc9000.html#section-19.16
 
+use core::fmt;
+
 use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken};
 use sakuya_wire_v1::{
     frame::new_connection_id::NewConnectionIdFrame,
@@ -77,6 +79,24 @@ pub mod sequence_map;
 #[cfg(feature = "connection_id_strategy_checks")]
 pub mod strategy_checks;
 pub mod violation;
+
+/// How connection ID disclosure and retirement frames of a composition are
+/// formatted and tracked, starting from RFC 9000's
+/// ([`Rfc9000ConnectionIdFrames`]).
+pub trait ConnectionIdFramesSpec: 'static {
+    /// What the peer's transport parameters allow beyond RFC 9000's
+    /// NEW_CONNECTION_ID and RETIRE_CONNECTION_ID frames. The default is
+    /// what a peer with unknown transport parameters allows.
+    type PeerSupport: Copy + Default + fmt::Debug + Send + Sync + 'static;
+}
+
+/// The baseline RFC 9000 connection ID frame specification.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Rfc9000ConnectionIdFrames;
+
+impl ConnectionIdFramesSpec for Rfc9000ConnectionIdFrames {
+    type PeerSupport = ();
+}
 
 use reset_token::ResetTokenRegistrar;
 use violation::NewConnectionIdViolationError;

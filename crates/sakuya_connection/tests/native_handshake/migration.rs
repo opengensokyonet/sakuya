@@ -2,7 +2,8 @@
 
 use sakuya_connection::{
     connection_id::DestinationConnectionIdStrategy,
-    v1::{connection_ids::ConnectionIdsOf, migration::SwitchTiming},
+    share::SoleLogicalPath,
+    v1::{connection_ids::ConnectionIdsOf, keys::OneRttProtection, migration::SwitchTiming},
 };
 use sakuya_var_int::codec::read_var_int;
 use sakuya_wire_v1::{
@@ -40,6 +41,7 @@ pub(super) fn seal(
             keys.current()
                 .packet()
                 .seal(
+                    &SoleLogicalPath,
                     PacketNumber::new(u64::from(number)).unwrap(),
                     &mut wire,
                     payload_at,
@@ -70,6 +72,7 @@ fn read_challenge(
             let mut payload: &[u8] = keys
                 .packet()
                 .open(
+                    &SoleLogicalPath,
                     truncated.decode(None),
                     &mut wire,
                     pn_offset + truncated.encoded_len().get(),

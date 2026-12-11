@@ -11,7 +11,9 @@ use sakuya_connection::{
     v1::{
         amplification::AddressValidation::Validated,
         close::CloseReasonRecord,
-        keys::{DirectionKeys, HandshakeKeys, KeyGeneration, LevelKeys, OneRttKeys},
+        keys::{
+            DirectionKeys, HandshakeKeys, KeyGeneration, LevelKeys, OneRttKeys, OneRttProtection,
+        },
         send_planning::{SendStrategyCore, SendStrategyOf},
     },
 };
@@ -99,6 +101,7 @@ pub(super) fn client_one_rtt(generation: u64, number: u32, content: &[u8]) -> By
     let offset = write_payload(&mut wire, number, content, 0);
     keys.packet()
         .seal(
+            &SoleLogicalPath,
             PacketNumber::new(u64::from(number)).unwrap(),
             &mut wire,
             offset + 4,
@@ -219,7 +222,12 @@ pub(super) fn take_one_rtt(generation: u64) -> Vec<SentOneRtt> {
             let number = truncated.decode(None);
             let mut payload = Bytes::copy_from_slice(
                 keys.packet()
-                    .open(number, &mut wire, offset + truncated.encoded_len().get())
+                    .open(
+                        &SoleLogicalPath,
+                        number,
+                        &mut wire,
+                        offset + truncated.encoded_len().get(),
+                    )
                     .unwrap(),
             );
             let mut frames = Vec::new();

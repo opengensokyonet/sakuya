@@ -879,8 +879,15 @@ where
         return Vec::new();
     };
     let mut packet = BytesMut::from(datagram);
-    let (opened, _) =
-        open_one_rtt(receiver.receive().unwrap(), None, &mut packet, 9, None).unwrap();
+    let (opened, _) = open_one_rtt(
+        receiver.receive().unwrap(),
+        &crate::share::SoleLogicalPath,
+        None,
+        &mut packet,
+        9,
+        None,
+    )
+    .unwrap();
     let payload = &packet[opened.payload.clone()];
     let mut frames = Frames::new(payload, PhantomData::<TestFrameSet>).peekable();
     let mut summaries = summaries.iter();

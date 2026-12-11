@@ -37,12 +37,18 @@ use sakuya_connection::kind::LogicalPath;
 use sakuya_connection::kind::ReleaseLinkEntry;
 use sakuya_connection::{
     clock::{ConnectionChoices, InstantOf, LinkIdOf},
+    connection_id::Rfc9000ConnectionIdFrames,
     kind::{
         self, ConnectionPriority, ConnectionRequest, LinkEntry, LinkPathRequest, LinkPathStart,
         LogicalPathRequest, RecoveryBuildStart, RecoveryStart,
     },
-    share::{LogicalPathKeyShare, PathKey},
+    protocol::{Empty, Protocol, ProtocolStep},
+    share::{LogicalPathSpec, PathKey, SoleLogicalPath},
     start::PartStart,
+    v1::{
+        keys::{OneRttProtection, OneRttProtectionSpec, SingleSpaceOneRtt},
+        send::Rfc9000ApplicationAck,
+    },
 };
 #[nitori_driver::reexport_declarations(Build, Component)]
 use sakuya_connection::{
@@ -53,6 +59,7 @@ use sakuya_connection::{
     },
 };
 use sakuya_link::{BindingId, Link, LinkId, OutgoingDatagram, ReceivedDatagram, SendAcceptance};
+use sakuya_stream_sets::resets::Rfc9000StreamResets;
 
 #[path = "kind/request_delivery.rs"]
 mod request_delivery;
@@ -401,8 +408,94 @@ part! {
     }
 }
 /// The key of a logical path is one number.
-impl LogicalPathKeyShare for Base {
-    type Fields = List![u32];
+pub struct NumberedLogicalPath;
+
+impl LogicalPathSpec for NumberedLogicalPath {
+    type Key = List![u32];
+    type LinkPathIdentifier<Id: Clone + Eq + Debug + 'static> = (Self::Key, Id);
+
+    fn initial_key() -> Self::Key {
+        list![0]
+    }
+
+    fn link_path_identifier<Id: Clone + Eq + Debug + 'static>(
+        path: &Self::Key,
+        link: &Id,
+    ) -> Self::LinkPathIdentifier<Id> {
+        (*path, link.clone())
+    }
+}
+
+pub struct NumberedOneRttKey<
+    B: sakuya_packet_protection_v1::backend::CryptoBackend,
+    V: sakuya_packet_protection_v1::version::VersionProtection<B>,
+>(SingleSpaceOneRtt<B, V>);
+
+impl<
+    B: sakuya_packet_protection_v1::backend::CryptoBackend,
+    V: sakuya_packet_protection_v1::version::VersionProtection<B>,
+> OneRttProtection<B, V, List![u32]> for NumberedOneRttKey<B, V>
+{
+    fn derive(
+        version: V,
+        backend: &B,
+        aead: nitori_crypto::AeadAlgorithm,
+        secret: &kasen_handshake::schedule::TrafficSecret,
+    ) -> Result<Self, sakuya_packet_protection_v1::backend::UnsupportedAlgorithmError> {
+        <SingleSpaceOneRtt<B, V> as OneRttProtection<B, V, SoleLogicalPath>>::derive(
+            version, backend, aead, secret,
+        )
+        .map(Self)
+    }
+
+    fn version(&self) -> V {
+        <SingleSpaceOneRtt<B, V> as OneRttProtection<B, V, SoleLogicalPath>>::version(&self.0)
+    }
+
+    fn open<'p>(
+        &self,
+        _: &List![u32],
+        packet_number: sakuya_wire_v1::packet_number::PacketNumber,
+        packet: &'p mut [u8],
+        header_len: usize,
+    ) -> Result<&'p mut [u8], sakuya_packet_protection_v1::packet_key::OpenPacketError> {
+        self.0
+            .open(&SoleLogicalPath, packet_number, packet, header_len)
+    }
+
+    fn seal(
+        &self,
+        _: &List![u32],
+        packet_number: sakuya_wire_v1::packet_number::PacketNumber,
+        packet: &mut [u8],
+        header_len: usize,
+    ) -> Result<(), sakuya_packet_protection_v1::packet_key::SealPacketError> {
+        self.0
+            .seal(&SoleLogicalPath, packet_number, packet, header_len)
+    }
+}
+
+pub struct NumberedOneRttProtectionSpec;
+
+impl OneRttProtectionSpec<List![u32]> for NumberedOneRttProtectionSpec {
+    type Key<
+        B: sakuya_packet_protection_v1::backend::CryptoBackend,
+        V: sakuya_packet_protection_v1::version::VersionProtection<B>,
+    > = NumberedOneRttKey<B, V>;
+}
+
+pub struct BaseProtocol;
+
+impl Protocol for BaseProtocol {
+    type StreamResets = Rfc9000StreamResets;
+    type LogicalPath = NumberedLogicalPath;
+    type OneRttProtection = NumberedOneRttProtectionSpec;
+    type ApplicationAck = Rfc9000ApplicationAck;
+    type ConnectionIdFrames = Rfc9000ConnectionIdFrames;
+}
+
+impl ProtocolStep<Empty> for Base {
+    type Output = BaseProtocol;
 }
 
 struct Q;

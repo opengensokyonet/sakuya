@@ -2,6 +2,7 @@
 
 use core::marker::PhantomData;
 
+use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use nitori_driver::{
     call::Composition,
     capability::Capability,
@@ -9,7 +10,6 @@ use nitori_driver::{
 };
 use nitori_hetero::{List, list_pat, sum::Alternative};
 use sakuya_recovery_v1::{factory::LendCongestion, packet_number_space::PacketNumberSpaceKind};
-use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{
     frame::ack::AckFrame,

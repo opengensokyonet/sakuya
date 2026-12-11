@@ -871,6 +871,27 @@ impl sakuya_connection::frame_source::FrameSource for TestLocalConnectionIds {
     }
 }
 
+impl sakuya_connection::connection_id::local::PendingNewConnectionIds for TestLocalConnectionIds {
+    fn peek_pending(
+        &self,
+        sequence: u64,
+    ) -> Option<sakuya_connection::connection_id::local::PendingNewConnectionId> {
+        self.0.peek_pending(sequence)
+    }
+
+    fn mark_written(&mut self, sequence: u64) -> bool {
+        self.0.mark_written(sequence)
+    }
+
+    fn on_delivered(&mut self, sequence: u64) {
+        self.0.on_delivered(sequence);
+    }
+
+    fn on_lost(&mut self, sequence: u64) {
+        self.0.on_lost(sequence);
+    }
+}
+
 impl TestLocalConnectionIds {
     /// sakuya's strategy, which this one notes the switches of.
     pub fn inner(

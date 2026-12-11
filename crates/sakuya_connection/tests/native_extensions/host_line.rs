@@ -1,5 +1,5 @@
-//! The host's line composes both roles from the parts it lists, with
-//! version 1 between the extensions; the drivers it makes negotiate both
+//! The host's line composes both roles from the parts it lists, starting
+//! with version 1 before the extensions; the drivers it makes negotiate both
 //! extensions over the link and exchange datagrams.
 #![feature(impl_trait_in_assoc_type)]
 #![recursion_limit = "1024"]
@@ -14,18 +14,18 @@
 
 include!("fixtures.rs");
 
-type Protocol = sakuya_wire::parts::List![reset::Part, v1::Part, datagram::Part];
+type Protocol = sakuya_wire::parts::List![v1::Part, reset::Part, datagram::Part];
 
 /// The host, whose line composes its connections.
 struct Mine;
 
-sakuya_connection::composition!(impl for Mine: server super::ServerChoices, [reset::Part, v1::Part, datagram::Part]);
+sakuya_connection::composition!(impl for Mine: server super::ServerChoices, [v1::Part, reset::Part, datagram::Part]);
 mod client_host {
     use super::{ClientChoices, Mine, datagram, reset, v1};
 
     type Choices = ClientChoices;
 
-    sakuya_connection::composition!(impl for Mine: client Choices, [reset::Part, v1::Part, datagram::Part]);
+    sakuya_connection::composition!(impl for Mine: client Choices, [v1::Part, reset::Part, datagram::Part]);
 }
 
 macro_rules! host_side {
@@ -46,8 +46,8 @@ macro_rules! host_side {
                 <Mine as NativeComposition<Choices, Protocol>>::connection(
                     TestClock,
                     ::nitori_driver::nitori_hetero::list![
-                        extension_args!(reset),
                         args,
+                        extension_args!(reset),
                         extension_args!(datagram),
                     ],
                     SoleLogicalPath,

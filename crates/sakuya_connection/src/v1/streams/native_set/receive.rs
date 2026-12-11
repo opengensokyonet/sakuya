@@ -1,6 +1,7 @@
 //! Lend the stream set and its publisher for a frame.
 
-use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsOfParts};
+use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
+use sakuya_stream_sets::resets::StreamResets;
 
 use crate::{
     error::ConnectionErrorsOf,

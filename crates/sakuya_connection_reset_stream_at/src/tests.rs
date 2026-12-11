@@ -23,7 +23,6 @@ type WithExtension = List![v1::Part, Part];
 #[test]
 fn a_composition_with_the_extension_resets_reliably() {
     same_type::<StreamResetsOfParts<WithExtension>, ReliableStreamResets>();
-    same_type::<StreamResetsOfParts<List![Part, v1::Part]>, ReliableStreamResets>();
 }
 
 /// Without `reset_stream_at` among the parameters this side sent, a

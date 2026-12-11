@@ -50,7 +50,7 @@ use sakuya_wire_v1::frame::write::AckOnlyClass;
 use bytes::{Bytes, BytesMut};
 
 use sakuya_link::EcnMarking;
-use sakuya_packet_protection_v1::backend::CryptoBackend;
+use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
 use sakuya_recovery_v1::{
     packet_number_space::PacketNumberSpaceKind, send_journals::PacketSendAttempt,
 };
@@ -60,6 +60,7 @@ use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     frame::connection_close::{CloseErrorCode, ConnectionCloseFrame},
+    header::V1,
     packet_number::PacketNumber,
     role::Role,
     transport_error::TransportErrorCode,
@@ -70,11 +71,14 @@ use super::{
     component_events::ClosePacketChanged,
     datagram_batch::{DatagramState, SealedInDatagram},
     events::{ConnectionEvents, PlainPacket, PlainPacketSnapshot, SealObserver},
-    keys::{DirectionKeys, OneRttSendKeys},
+    keys::{DirectionKeys, OneRttProtection, OneRttSendKeys, SingleSpaceOneRtt},
     packet_writer::{FILL_TOKEN, PacketStart, PacketWriter},
     send_planning::{NextPacketNumber, packet_overheads},
 };
-use crate::{component_event::Happened, send_strategy::PlannedPacketKind, write::PaddingSummary};
+use crate::{
+    component_event::Happened, send_strategy::PlannedPacketKind, share::SoleLogicalPath,
+    write::PaddingSummary,
+};
 
 /// The close packet of a link path, in the link path's node.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -303,18 +307,23 @@ impl PacketSendAttempt for ClosePacketAttempt {
 
 /// The keys one level of the close packet is sealed with.
 #[derive(Debug)]
-enum ClosePacketKeys<'k, B: CryptoBackend> {
+enum ClosePacketKeys<
+    'k,
+    B: CryptoBackend,
+    V: VersionProtection<B> = V1,
+    K = SingleSpaceOneRtt<B, V>,
+> {
     /// An Initial packet's.
-    Initial(&'k DirectionKeys<B>),
+    Initial(&'k DirectionKeys<B, V>),
     /// A 0-RTT packet's.
-    ZeroRtt(&'k DirectionKeys<B>),
+    ZeroRtt(&'k DirectionKeys<B, V>),
     /// A Handshake packet's.
-    Handshake(&'k DirectionKeys<B>),
+    Handshake(&'k DirectionKeys<B, V>),
     /// A 1-RTT packet's, of the current sending generation.
-    OneRtt(&'k OneRttSendKeys<B>),
+    OneRtt(&'k OneRttSendKeys<B, V, K>),
 }
 
-impl<B: CryptoBackend> ClosePacketKeys<'_, B> {
+impl<B: CryptoBackend, V: VersionProtection<B>, K> ClosePacketKeys<'_, B, V, K> {
     fn space(&self) -> PacketNumberSpaceKind {
         match self {
             Self::Initial(_) => PacketNumberSpaceKind::Initial,
@@ -336,26 +345,31 @@ impl<B: CryptoBackend> ClosePacketKeys<'_, B> {
 /// One level of the close packet: the keys of its packet, its packet
 /// number and the largest acknowledged in its space, and its close.
 #[derive(Debug)]
-struct ClosePacketLevel<'k, B: CryptoBackend> {
-    keys: ClosePacketKeys<'k, B>,
+struct ClosePacketLevel<
+    'k,
+    B: CryptoBackend,
+    V: VersionProtection<B> = V1,
+    K = SingleSpaceOneRtt<B, V>,
+> {
+    keys: ClosePacketKeys<'k, B, V, K>,
     number: PacketNumber,
     largest_acked: Option<PacketNumber>,
     close: ImmediateClose,
 }
 
-struct CloseKeys<'k, B: CryptoBackend> {
-    initial: Option<&'k DirectionKeys<B>>,
-    early: Option<&'k DirectionKeys<B>>,
-    handshake: Option<&'k DirectionKeys<B>>,
-    one_rtt: Option<&'k OneRttSendKeys<B>>,
+struct CloseKeys<'k, B: CryptoBackend, V: VersionProtection<B> = V1, K = SingleSpaceOneRtt<B, V>> {
+    initial: Option<&'k DirectionKeys<B, V>>,
+    early: Option<&'k DirectionKeys<B, V>>,
+    handshake: Option<&'k DirectionKeys<B, V>>,
+    one_rtt: Option<&'k OneRttSendKeys<B, V, K>>,
 }
 
-impl<'k, B: CryptoBackend> CloseKeys<'k, B> {
+impl<'k, B: CryptoBackend, V: VersionProtection<B>, K> CloseKeys<'k, B, V, K> {
     fn levels(
         self,
         mut numbers: impl FnMut(PacketNumberSpaceKind) -> Option<(PacketNumber, Option<PacketNumber>)>,
         mut close: impl FnMut(EncryptionLevel) -> ImmediateClose,
-    ) -> Vec<ClosePacketLevel<'k, B>> {
+    ) -> Vec<ClosePacketLevel<'k, B, V, K>> {
         let keys = [
             self.initial
                 .map(|keys| (ClosePacketKeys::Initial(keys), EncryptionLevel::Initial)),
@@ -425,6 +439,31 @@ fn write_close_datagram<B: CryptoBackend, O: SealObserver>(
     usage: &mut AeadUsage,
     observer: &mut O,
 ) -> Option<SealedClosePacket> {
+    write_close_datagram_for::<B, O, V1, SingleSpaceOneRtt<B, V1>, SoleLogicalPath>(
+        levels,
+        shape,
+        SoleLogicalPath,
+        usage,
+        observer,
+    )
+}
+
+/// Write `levels` for version `V`, 1-RTT protection key `K`, and logical path
+/// key `path`.
+fn write_close_datagram_for<B, O, V, K, PathKey>(
+    levels: Vec<ClosePacketLevel<'_, B, V, K>>,
+    shape: ClosePacketShape,
+    path: PathKey,
+    usage: &mut AeadUsage,
+    observer: &mut O,
+) -> Option<SealedClosePacket>
+where
+    B: CryptoBackend,
+    O: SealObserver,
+    V: VersionProtection<B>,
+    K: OneRttProtection<B, V, PathKey>,
+    PathKey: Clone,
+{
     let next = |kind| {
         levels
             .iter()
@@ -494,6 +533,7 @@ fn write_close_datagram<B: CryptoBackend, O: SealObserver>(
             ClosePacketKeys::OneRtt(keys) => PacketStart::OneRtt {
                 keys,
                 usage: &mut *usage,
+                path: path.clone(),
             },
         };
         let mut slot: Option<SealedInDatagram<PacketNumber>> = None;
@@ -501,7 +541,7 @@ fn write_close_datagram<B: CryptoBackend, O: SealObserver>(
             number: level.number,
             framed: false,
         };
-        let Ok(writer) = PacketWriter::start(
+        let Ok(writer) = PacketWriter::<_, B, O, V, K, PathKey>::start(
             &mut buffer,
             &mut state,
             &mut slot,

@@ -26,7 +26,8 @@ use crate::{
 
 use super::{one_rtt_driver::install_one_rtt_receive, phases::HandshakeInputs};
 
-pub(super) fn complete_server<T, P, Ti, E>(
+/// Install the server's 1-RTT receive keys and complete the server handshake.
+pub fn complete_server<T, P, Ti, E>(
     phases: &mut impl HandshakeInputs<T, P>,
     completed: ServerHandshakeCompleted<E::Crypto, E::Target>,
 ) where
@@ -53,6 +54,34 @@ pub(super) fn complete_server<T, P, Ti, E>(
         resumed,
     } = completed;
     install_one_rtt_receive::<T, P>(phases, one_rtt_receive);
+    finish_server_handshake::<T, P, Ti, E>(phases, exporter, selected, resumed);
+}
+
+/// Record server handshake completion events, confirm the handshake, notify
+/// `HANDSHAKE_DONE`, issue a `NEW_TOKEN` if an active peer exists, and install
+/// the exporter and handshake facts.
+pub fn finish_server_handshake<T, P, Ti, E>(
+    phases: &mut impl HandshakeInputs<T, P>,
+    exporter: Exporter<E::Crypto>,
+    selected: kasen_handshake::server::targets::SelectedTarget<E::Target>,
+    resumed: bool,
+) where
+    T: Choices<
+        Side: CommonSide<
+            Exporter = Exporter<E::Crypto>,
+            HandshakeFacts = ServerHandshakeFacts<E::Target>,
+        > + Side<Own = HandshakeDoneSource>
+                  + StateSide<NewTokens = NewTokenSource<Ti>>,
+    >,
+    P: LogicalPathKeys
+        + PartStarts<T, P>
+        + ConnectionErrorsOf
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
+    E: ServerHandshakeSteps<Crypto: 'static, Target: 'static>,
+    Ti: ConnectionNewTokenIssuer<PeerOf<T>> + 'static,
+    EventsOf<T, P>: 'static,
+{
     phases.with_events(|fields| {
         if let Some(events) = fields.events.active() {
             let now = fields.clock.now();

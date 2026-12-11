@@ -3,6 +3,7 @@
 use crate::v1::confirmation::HandshakeConfirmation;
 use core::marker::PhantomData;
 
+use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use nitori_driver::{
     capability::{CompositionContributions, ContributionsOf, EachByPart},
     component::{ArgsOf, Build, Component, EndCause, Part as DriverPart, PartList},
@@ -10,7 +11,7 @@ use nitori_driver::{
     need::{At, Fire, Mut, Pos, Ref, SequentialNeeds, View},
     nitori_hetero::{List, list_pat},
 };
-use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsOfParts};
+use sakuya_stream_sets::resets::StreamResets;
 use sakuya_wire_v1::{
     parameters::ParametersOf,
     transport_parameters::{TransportParameterSlots, TransportParameterSpace},

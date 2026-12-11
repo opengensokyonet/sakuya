@@ -1,6 +1,6 @@
 //! Version 1's transport parameter positions and connection errors.
 
-use sakuya_stream_sets::resets::StreamResetsOf;
+use crate::protocol::StreamResetsOf;
 use sakuya_wire::parts::{Alternative, PartsError};
 use sakuya_wire_v1::{
     parameters::codec::ReadParametersError,
@@ -57,7 +57,7 @@ where
 /// not be read into the slots of the parts `L`: version 1's for a failure
 /// of the encoding as a whole, the error of the part whose type claims the
 /// parameter for a value that breaks a rule of the type.
-pub(in crate::v1) fn read_transport_parameters_error<L, Iv>(
+pub fn read_transport_parameters_error<L, Iv>(
     error: ReadTransportParametersError<L>,
 ) -> ConnectionErrorOf<L>
 where

@@ -65,17 +65,18 @@
 //! highest packet number of its space, for the caller to act on
 //! ([`migration`](super::migration)).
 
+use crate::protocol::StreamResetsOf;
 use crate::v1::state_choices::StateSide;
 use core::{fmt, marker::PhantomData, ops::Range};
-use sakuya_stream_sets::resets::StreamResetsOf;
 
 use nitori_crypto::AeadAlgorithm;
 use nitori_hetero::sum::{Alternative, inject};
 use sakuya_link::{ArrivalFacts, EcnCodepoint, Link};
 use sakuya_packet_protection_v1::{
     backend::CryptoBackend,
-    header_protection::HeaderProtectionKey,
-    packet_key::{OpenPacketError, PacketKey},
+    header_protection::HeaderProtection,
+    packet_key::{OpenPacketError, SingleSpacePacketKey},
+    version::VersionProtection,
 };
 use sakuya_recovery_v1::{
     ack_obligation::AckObligation,
@@ -103,7 +104,7 @@ use super::{
     events::{ConnectionEventSink, ConnectionEvents, PacketEvents, PlainPacket},
     key_phase::KeyPhaseNumbers,
     keys::{
-        DirectionKeys, HandshakeKeys, InitialKeys, OneRttKeys, OneRttReceiveKeys,
+        DirectionKeys, HandshakeKeys, InitialKeys, OneRttKeys, OneRttProtection, OneRttReceiveKeys,
         ZeroRttReceiveKeys,
     },
 };
@@ -112,6 +113,7 @@ use crate::{
     clock::InstantOf,
     dispatch::{FrameFieldsErrors, PacketFacts, ReceivedProtection},
     error::{ConnectionErrorOf, ConnectionErrorsOf},
+    share::SoleLogicalPath,
 };
 
 #[doc(hidden)]
@@ -380,9 +382,15 @@ where
         ReceiveKeys::OneRtt(keys) => {
             let current = keys.current().generation();
             let lowest = phases().lowest_received(current);
-            let (opened, generation) =
-                open_one_rtt(keys, lowest, bytes.as_mut(), pn_offset, largest)
-                    .map_err(|reason| (reason, keys.current().aead()))?;
+            let (opened, generation) = open_one_rtt(
+                keys,
+                &SoleLogicalPath,
+                lowest,
+                bytes.as_mut(),
+                pn_offset,
+                largest,
+            )
+            .map_err(|reason| (reason, keys.current().aead()))?;
             (opened, Some((generation, current, lowest)))
         }
     };
@@ -667,18 +675,18 @@ pub(super) fn packet_number_offset<P>(packet: &ProtectedPacket<P>) -> Option<usi
 
 /// A packet with both layers of protection removed.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Opened {
+pub(crate) struct Opened {
     /// The packet number.
-    pub(super) number: PacketNumber,
+    pub(crate) number: PacketNumber,
     /// The first byte, unprotected.
-    pub(super) first_byte: u8,
+    pub(crate) first_byte: u8,
     /// Where the plaintext payload lies in the packet.
-    pub(super) payload: Range<usize>,
+    pub(crate) payload: Range<usize>,
 }
 
 /// Which receiving generation of the 1-RTT keys opened a packet.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ReceiveGeneration {
+pub(crate) enum ReceiveGeneration {
     /// The one before the current generation: the packet was delayed.
     Previous,
     /// The current generation.
@@ -690,19 +698,19 @@ pub(super) enum ReceiveGeneration {
 /// Remove header protection and the AEAD from `packet` in place, with the
 /// Packet Number field at `pn_offset`, decoding the packet number against
 /// `largest`, the largest one processed in its space.
-pub(super) fn open<B: CryptoBackend>(
-    keys: &DirectionKeys<B>,
+pub(crate) fn open<B: CryptoBackend, V: VersionProtection<B>>(
+    keys: &DirectionKeys<B, V>,
     packet: &mut [u8],
     pn_offset: usize,
     largest: Option<PacketNumber>,
 ) -> Result<Opened, DropReason> {
-    let header = remove_header(&keys.header, packet, pn_offset, largest)?;
-    open_payload(&keys.packet, packet, &header)
+    let header = remove_header::<B, V, _>(&keys.header, packet, pn_offset, largest)?;
+    open_payload::<B, V, _>(&keys.packet, packet, &header)
 }
 
-/// Remove header protection and the AEAD from the 1-RTT `packet` in place,
-/// as [`open`] does, with the one receiving generation its Key Phase and
-/// packet number select (RFC 9001 §6.5): the current one for the current
+/// Remove header protection and the AEAD from the 1-RTT `packet` for `path`
+/// in place, as [`open`] does, with the one receiving generation its Key Phase
+/// and packet number select (RFC 9001 §6.5): the current one for the current
 /// Key Phase; for the other, the previous one when it is kept and the
 /// packet number is lower than `lowest`, the lowest one this logical path
 /// received with the current generation, or `lowest` is `None`; the next
@@ -712,14 +720,21 @@ pub(super) fn open<B: CryptoBackend>(
 /// # Errors
 ///
 /// The packet does not open with the selected generation.
-pub(super) fn open_one_rtt<B: CryptoBackend, I: Copy>(
-    keys: &OneRttReceiveKeys<B, I>,
+pub(crate) fn open_one_rtt<B, I, V, PathKey, K>(
+    keys: &OneRttReceiveKeys<B, I, V, K>,
+    path: &PathKey,
     lowest: Option<PacketNumber>,
     packet: &mut [u8],
     pn_offset: usize,
     largest: Option<PacketNumber>,
-) -> Result<(Opened, ReceiveGeneration), DropReason> {
-    let header = remove_header(keys.header(), packet, pn_offset, largest)?;
+) -> Result<(Opened, ReceiveGeneration), DropReason>
+where
+    B: CryptoBackend,
+    I: Copy,
+    V: VersionProtection<B>,
+    K: OneRttProtection<B, V, PathKey>,
+{
+    let header = remove_header::<B, V, _>(keys.header(), packet, pn_offset, largest)?;
     let number = header.number;
     let key_phase = if packet[0] & KEY_PHASE_BIT == 0 {
         KeyPhase::Zero
@@ -739,7 +754,7 @@ pub(super) fn open_one_rtt<B: CryptoBackend, I: Copy>(
             _ => (keys.next().packet(), ReceiveGeneration::Next),
         }
     };
-    open_payload(packet_key, packet, &header).map(|opened| (opened, generation))
+    open_one_rtt_payload(packet_key, path, packet, &header).map(|opened| (opened, generation))
 }
 
 /// The Key Phase bit of the unprotected first byte of a short header (RFC
@@ -756,8 +771,8 @@ struct Unprotected {
 
 /// Remove header protection from `packet` in place with `header`, as
 /// [`open`] says.
-fn remove_header<B: CryptoBackend>(
-    header: &HeaderProtectionKey<B>,
+fn remove_header<B: CryptoBackend, V: VersionProtection<B>, H: HeaderProtection<B, V>>(
+    header: &H,
     packet: &mut [u8],
     pn_offset: usize,
     largest: Option<PacketNumber>,
@@ -773,13 +788,36 @@ fn remove_header<B: CryptoBackend>(
 
 /// Remove the AEAD from `packet`, whose header protection is removed, in
 /// place with `key`.
-fn open_payload<B: CryptoBackend>(
-    key: &PacketKey<B>,
+fn open_payload<B: CryptoBackend, V: VersionProtection<B>, P: SingleSpacePacketKey<B, V>>(
+    key: &P,
     packet: &mut [u8],
     header: &Unprotected,
 ) -> Result<Opened, DropReason> {
     let payload_len = key
         .open(header.number, packet, header.len)
+        .map_err(|source| DropReason::PayloadNotOpened { source })?
+        .len();
+    Ok(Opened {
+        number: header.number,
+        first_byte: packet[0],
+        payload: header.len..header.len + payload_len,
+    })
+}
+
+/// Remove the AEAD from a 1-RTT `packet` for `path` with `key`.
+fn open_one_rtt_payload<
+    B: CryptoBackend,
+    V: VersionProtection<B>,
+    PathKey,
+    K: OneRttProtection<B, V, PathKey>,
+>(
+    key: &K,
+    path: &PathKey,
+    packet: &mut [u8],
+    header: &Unprotected,
+) -> Result<Opened, DropReason> {
+    let payload_len = key
+        .open(path, header.number, packet, header.len)
         .map_err(|source| DropReason::PayloadNotOpened { source })?
         .len();
     Ok(Opened {
@@ -876,12 +914,14 @@ mod tests {
     use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
     use nitori_crypto_aws_lc::AwsLcBackend;
     use sakuya_packet_protection_v1::{
+        header_protection::HeaderProtectionKey,
         initial::{INITIAL_AEAD, InitialSecrets},
         packet_number::{PacketNumberLength, TruncatedPacketNumber},
     };
-    use sakuya_wire_v1::connection_id::ConnectionId;
+    use sakuya_wire_v1::{connection_id::ConnectionId, header::V1};
 
     use super::*;
+    use crate::v1::keys::SingleSpaceOneRtt;
 
     fn keys() -> DirectionKeys<AwsLcBackend> {
         let cid = ConnectionId::new(&[0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08]).unwrap();
@@ -899,12 +939,21 @@ mod tests {
         number: u64,
         payload: &[u8],
     ) -> Vec<u8> {
-        sealed_with(&keys.packet, &keys.header, first_byte, number, payload)
+        let pn_len = PacketNumberLength::new(2).unwrap();
+        let truncated = TruncatedPacketNumber::new(u32::try_from(number).unwrap(), pn_len).unwrap();
+        let number = PacketNumber::new(number).unwrap();
+        let mut packet = vec![first_byte | 0x01, 0x07];
+        packet.extend_from_slice(truncated.as_bytes());
+        packet.extend_from_slice(payload);
+        packet.extend_from_slice(&[0; 16]);
+        keys.packet.seal(number, &mut packet, 4).unwrap();
+        keys.header.apply(&mut packet, 2).unwrap();
+        packet
     }
 
     /// The packet [`sealed`] makes, protected with `packet` and `header`.
     fn sealed_with(
-        packet_key: &PacketKey<AwsLcBackend>,
+        packet_key: &SingleSpaceOneRtt<AwsLcBackend, V1>,
         header: &HeaderProtectionKey<AwsLcBackend>,
         first_byte: u8,
         number: u64,
@@ -917,7 +966,9 @@ mod tests {
         packet.extend_from_slice(truncated.as_bytes());
         packet.extend_from_slice(payload);
         packet.extend_from_slice(&[0; 16]);
-        packet_key.seal(number, &mut packet, 4).unwrap();
+        packet_key
+            .seal(&SoleLogicalPath, number, &mut packet, 4)
+            .unwrap();
         header.apply(&mut packet, 2).unwrap();
         packet
     }
@@ -952,8 +1003,15 @@ mod tests {
         let next = sealed_with(receive.next().packet(), receive.header(), 0x40, 9, &[1; 20]);
         let old = |number| sealed_with(previous, receive.header(), 0x40, number, &[1; 20]);
         let open = |mut packet: Vec<u8>, lowest| {
-            open_one_rtt(receive, lowest, &mut packet, 2, Some(pn(5)))
-                .map(|(opened, generation)| (opened.number.get(), generation))
+            open_one_rtt(
+                receive,
+                &SoleLogicalPath,
+                lowest,
+                &mut packet,
+                2,
+                Some(pn(5)),
+            )
+            .map(|(opened, generation)| (opened.number.get(), generation))
         };
         assert!(matches!(
             open(current, Some(pn(6))),
@@ -1007,7 +1065,14 @@ mod tests {
         let receive = keys.receive().unwrap();
         let mut packet = old;
         assert!(matches!(
-            open_one_rtt(receive, Some(pn(6)), &mut packet, 2, Some(pn(5))),
+            open_one_rtt(
+                receive,
+                &SoleLogicalPath,
+                Some(pn(6)),
+                &mut packet,
+                2,
+                Some(pn(5))
+            ),
             Err(DropReason::PayloadNotOpened {
                 source: OpenPacketError::Authentication { .. }
             })
@@ -1033,7 +1098,14 @@ mod tests {
             &[1; 20],
         );
         assert!(matches!(
-            open_one_rtt(receive, lowest, &mut packet, 2, Some(pn(5))),
+            open_one_rtt(
+                receive,
+                &SoleLogicalPath,
+                lowest,
+                &mut packet,
+                2,
+                Some(pn(5))
+            ),
             Ok((opened, ReceiveGeneration::Previous)) if opened.number == pn(8)
         ));
         // the first packet of generation 1 starts its numbers afresh

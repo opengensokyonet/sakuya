@@ -1,13 +1,9 @@
 //! How the streams of a composition are reset: the reset kind
-//! ([`StreamResets`]), which the list of parts folds from RFC 9000's
-//! ([`StreamResetsOf`]).
+//! ([`StreamResets`]), starting from RFC 9000's ([`Rfc9000StreamResets`]).
 //!
-//! The fold starts from [`Rfc9000StreamResets`] at the end of the list and
-//! lets each part, from the last to the first, replace the kind it is given
-//! ([`StreamResetsPart`]); a part that changes nothing passes it on. Every
-//! stream set of the composition sends and receives resets of the kind the
-//! fold gives, and the failures of a RESET_STREAM frame are of that kind
-//! too.
+//! Every stream set of a composition sends and receives resets of the
+//! [`StreamResets`] kind chosen by the composition, and the failures of a
+//! RESET_STREAM frame are of that kind too.
 
 use core::{convert::Infallible, fmt};
 use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass};
@@ -36,7 +32,6 @@ use sakuya_stream_v1::{
     send_buffer::{SendMarker, StreamSendBuffer},
     stream_id_ledger::ReceivingPartFrameType,
 };
-use sakuya_wire::parts::{FullList, for_list_shapes};
 use sakuya_wire_v1::{
     application_error::ApplicationErrorCode, frame::reset_stream::ResetStreamFrame,
     stream_id::StreamId,
@@ -246,47 +241,3 @@ impl StreamResets for Rfc9000StreamResets {
         match request {}
     }
 }
-
-/// How a part changes the reset kind of the parts after it.
-///
-/// It is implemented by the marker type of each part; a part that changes
-/// nothing passes `Prev` on.
-pub trait StreamResetsPart {
-    /// The reset kind with this part, from `Prev`, that of the parts after
-    /// it.
-    type Fold<Prev: StreamResets>: StreamResets;
-}
-
-/// The reset kind of a list of parts: RFC 9000's, as each part of the list
-/// changes it, the last part first ([`StreamResetsPart`]).
-pub trait StreamResetsOf {
-    /// The reset kind.
-    type StreamResets: StreamResets;
-}
-
-macro_rules! stream_resets_of {
-    (empty $list:path) => {
-        impl StreamResetsOf for $list {
-            type StreamResets = Rfc9000StreamResets;
-        }
-    };
-    (segment $root:tt::list::$list:ident; $rest:ident $tail:ident; $(($item:ident $value:ident))+) => {
-        impl<$($item: StreamResetsPart,)+ $rest: FullList + StreamResetsOf> StreamResetsOf
-            for $root::list::$list<$($item,)+ $rest>
-        {
-            type StreamResets = stream_resets_of!(@fold $rest::StreamResets; $($item),+);
-        }
-    };
-    (@fold $rest:ty;) => { $rest };
-    (@fold $rest:ty; $head:ident $(, $item:ident)*) => {
-        $head::Fold<stream_resets_of!(@fold $rest; $($item),*)>
-    };
-}
-
-for_list_shapes!(stream_resets_of);
-
-/// The reset kind of the list of parts `L`.
-pub type StreamResetsOfParts<L> = <L as StreamResetsOf>::StreamResets;
-
-/// The failure of a RESET_STREAM frame of the list of parts `L`.
-pub type OnResetStreamErrorOf<L> = <StreamResetsOfParts<L> as StreamResets>::OnResetStreamError;

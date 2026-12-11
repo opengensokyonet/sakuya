@@ -90,7 +90,6 @@ use core::{
 };
 
 use sakuya_connection::v1::common_choices::V1Choices;
-use sakuya_stream_sets::resets::{StreamResets, StreamResetsPart};
 use sakuya_wire_v1::frame::write::InFlightClass;
 use std::{collections::VecDeque, sync::Mutex};
 
@@ -105,7 +104,7 @@ use sakuya_stream_v1::{
     },
 };
 use sakuya_var_int::{VarInt, VarIntWidth};
-use sakuya_wire::parts::{List, List0, Lookup, PartsError, Sum, Sum1, list};
+use sakuya_wire::parts::{List, Lookup, PartsError, Sum, Sum1, list};
 use sakuya_wire_datagram::{
     DatagramFrame, DatagramTypeValue, FrameType, MaxDatagramFrameSize, codec,
 };
@@ -132,8 +131,8 @@ use sakuya_connection::{
     error::{ConnectionErrorPart, TransportParameterValueErrorPart},
     feedback::InjectSummary,
     frame_source::{FrameSourceItemsOf, FrameSourcePart, PacketKind},
+    protocol::{Protocol, ProtocolStep},
     send_strategy::{IntentTicketChanges, PlannedPacketKind, PublishOutcome, SendIntentPart},
-    share::LogicalPathKeyShare,
     start::PartStart,
     v1::{
         Choices, Client, CloseCauseOf, HostOf, Server, SharedEventsOf, Side,
@@ -878,14 +877,9 @@ impl<L> TransportParameterValueErrorPart<ParameterValueErrors, L> for Part {
 
 // ---- the part's shares ----
 
-/// The extension leaves how streams are reset as it is.
-impl StreamResetsPart for Part {
-    type Fold<Prev: StreamResets> = Prev;
-}
-
-/// The extension adds nothing to the key of a logical path.
-impl LogicalPathKeyShare for Part {
-    type Fields = List0;
+/// The extension preserves the accumulated protocol capabilities unchanged.
+impl<Prev: Protocol> ProtocolStep<Prev> for Part {
+    type Output = Prev;
 }
 
 /// The extension's events are those of its datagrams.

@@ -35,7 +35,7 @@
 //! [RFC 9000 §19.16]: https://www.rfc-editor.org/rfc/rfc9000.html#section-19.16
 
 use core::{ops::Add, time::Duration};
-use sakuya_wire_v1::frame::write::InFlightClass;
+use sakuya_wire_v1::frame::write::{DelimitedFrame, InFlightClass};
 use std::collections::BTreeMap;
 
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
@@ -105,6 +105,82 @@ impl NewConnectionIdIntent {
 pub struct NewConnectionIdSummary {
     /// The sequence number of the connection ID it discloses.
     pub sequence: u64,
+}
+
+/// A pending local connection ID disclosure record, decoupled from any
+/// specific wire frame format (`NEW_CONNECTION_ID` vs `PATH_NEW_CONNECTION_ID`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PendingNewConnectionId {
+    /// The sequence number assigned to the connection ID.
+    pub sequence: u64,
+    /// The Retire Prior To value (`0` when the strategy does not retire).
+    pub retire_prior_to: u64,
+    /// The non-empty connection ID to disclose.
+    pub id: NonEmptyCid,
+    /// The stateless reset token for `id`.
+    pub reset_token: StatelessResetToken,
+}
+
+impl PendingNewConnectionId {
+    /// Builds the RFC 9000 `NEW_CONNECTION_ID` frame for this disclosure.
+    pub fn new_connection_id_frame(&self) -> NewConnectionIdFrame {
+        new_connection_id_frame_with_retire(
+            self.sequence,
+            self.retire_prior_to,
+            self.id,
+            self.reset_token,
+        )
+    }
+}
+
+/// Domain disclosure state and acknowledgment feedback for a local connection ID
+/// strategy, independent of any wire frame format.
+pub trait PendingNewConnectionIds {
+    /// Returns the pending disclosure for `sequence` if it is waiting to be
+    /// written and has not been retired by the peer.
+    fn peek_pending(&self, sequence: u64) -> Option<PendingNewConnectionId>;
+
+    /// Marks the disclosure for `sequence` as in flight after its frame was
+    /// written; returns `true` when it transitioned from waiting.
+    fn mark_written(&mut self, sequence: u64) -> bool;
+
+    /// Records that a disclosure frame for `sequence` was delivered.
+    fn on_delivered(&mut self, sequence: u64);
+
+    /// Records that a disclosure frame for `sequence` was lost; if still in
+    /// flight and unretired, it waits to be sent again.
+    fn on_lost(&mut self, sequence: u64);
+}
+
+/// Writes a connection ID disclosure frame for `sequence` from `source` into
+/// `packet` using `build` and `summarize`, marking the disclosure in flight
+/// when written.
+pub fn supply_new_connection_id_with<D, F, S, W, P, Idx>(
+    source: &mut D,
+    sequence: u64,
+    mut packet: OpenPacket<W, InFlightClass, P>,
+    build: impl FnOnce(PendingNewConnectionId) -> F,
+    summarize: impl FnOnce(PendingNewConnectionId) -> S,
+) -> Supplied<W, InFlightClass, P>
+where
+    D: PendingNewConnectionIds + ?Sized,
+    F: DelimitedFrame<Class = InFlightClass>,
+    W: PacketWriting,
+    SummaryOf<W>: InjectSummary<S, Idx>,
+    P: PacketPosition,
+{
+    let Some(pending) = source.peek_pending(sequence) else {
+        return Supplied::Open(packet);
+    };
+    let frame = build(pending);
+    let summary = summarize(pending);
+    if packet
+        .write_frame(frame, <SummaryOf<W>>::inject_summary(summary))
+        .is_ok()
+    {
+        source.mark_written(sequence);
+    }
+    Supplied::Open(packet)
 }
 
 /// How a RETIRE_CONNECTION_ID frame breaks the protocol (RFC 9000 §19.16);
@@ -499,6 +575,86 @@ where
     }
 }
 
+/// Domain disclosure methods decoupled from frame encoding.
+impl<R, I> SequenceMapLocalConnectionIdStrategy<R, I> {
+    /// Returns the pending disclosure for `sequence` if it waits to be sent
+    /// and has not been retired by the peer.
+    pub fn peek_pending(&self, sequence: u64) -> Option<PendingNewConnectionId> {
+        self.issued
+            .as_ref()
+            .and_then(|issued| issued.get(&sequence))
+            .filter(|issued| {
+                issued.disclosure == Disclosure::Waiting && issued.deregister_at.is_none()
+            })
+            .map(|issued| PendingNewConnectionId {
+                sequence,
+                retire_prior_to: 0,
+                id: issued.id,
+                reset_token: issued.token,
+            })
+    }
+
+    /// Marks `sequence` as in flight if it is currently waiting and unretired.
+    pub fn mark_written(&mut self, sequence: u64) -> bool {
+        let Some(issued) = self
+            .issued
+            .as_mut()
+            .and_then(|issued| issued.get_mut(&sequence))
+            .filter(|issued| {
+                issued.disclosure == Disclosure::Waiting && issued.deregister_at.is_none()
+            })
+        else {
+            return false;
+        };
+        issued.disclosure = Disclosure::InFlight;
+        true
+    }
+
+    /// Records that a disclosure frame for `sequence` was delivered.
+    pub fn on_delivered(&mut self, sequence: u64) {
+        if let Some(issued) = self
+            .issued
+            .as_mut()
+            .and_then(|issued| issued.get_mut(&sequence))
+        {
+            issued.disclosure = Disclosure::Acknowledged;
+        }
+    }
+
+    /// Records that a disclosure frame for `sequence` was lost; if still in
+    /// flight and unretired, it waits to be sent again.
+    pub fn on_lost(&mut self, sequence: u64) {
+        if let Some(issued) = self
+            .issued
+            .as_mut()
+            .and_then(|issued| issued.get_mut(&sequence))
+            .filter(|issued| {
+                issued.disclosure == Disclosure::InFlight && issued.deregister_at.is_none()
+            })
+        {
+            issued.disclosure = Disclosure::Waiting;
+        }
+    }
+}
+
+impl<R, I> PendingNewConnectionIds for SequenceMapLocalConnectionIdStrategy<R, I> {
+    fn peek_pending(&self, sequence: u64) -> Option<PendingNewConnectionId> {
+        Self::peek_pending(self, sequence)
+    }
+
+    fn mark_written(&mut self, sequence: u64) -> bool {
+        Self::mark_written(self, sequence)
+    }
+
+    fn on_delivered(&mut self, sequence: u64) {
+        Self::on_delivered(self, sequence);
+    }
+
+    fn on_lost(&mut self, sequence: u64) {
+        Self::on_lost(self, sequence);
+    }
+}
+
 /// The strategy writes the NEW_CONNECTION_ID frames of version 1, with
 /// Retire Prior To 0.
 impl<R, I> FrameSource for SequenceMapLocalConnectionIdStrategy<R, I> {
@@ -511,61 +667,53 @@ impl<R, I> FrameSource for SequenceMapLocalConnectionIdStrategy<R, I> {
     fn supply<W, P, Idx>(
         &mut self,
         sequence: u64,
-        mut packet: OpenPacket<W, InFlightClass, P>,
+        packet: OpenPacket<W, InFlightClass, P>,
     ) -> Supplied<W, InFlightClass, P>
     where
         W: PacketWriting,
         SummaryOf<W>: InjectSummary<NewConnectionIdSummary, Idx>,
         P: PacketPosition,
     {
-        let Some(issued) = self
-            .issued
-            .as_mut()
-            .and_then(|issued| issued.get_mut(&sequence))
-            .filter(|issued| {
-                issued.disclosure == Disclosure::Waiting && issued.deregister_at.is_none()
-            })
-        else {
-            return Supplied::Open(packet);
-        };
-        let frame = new_connection_id_frame(sequence, issued.id, issued.token);
-        let written = packet.write_frame(
-            frame,
-            <SummaryOf<W>>::inject_summary(NewConnectionIdSummary { sequence }),
-        );
-        if written.is_ok() {
-            issued.disclosure = Disclosure::InFlight;
-        }
-        Supplied::Open(packet)
+        supply_new_connection_id_with(
+            self,
+            sequence,
+            packet,
+            |pending| pending.new_connection_id_frame(),
+            |pending| NewConnectionIdSummary {
+                sequence: pending.sequence,
+            },
+        )
     }
 
     fn delivered(&mut self, _: PacketNumberSpaceKind, summary: NewConnectionIdSummary) {
-        if let Some(issued) = self
-            .issued
-            .as_mut()
-            .and_then(|issued| issued.get_mut(&summary.sequence))
-        {
-            issued.disclosure = Disclosure::Acknowledged;
-        }
+        PendingNewConnectionIds::on_delivered(self, summary.sequence);
     }
 
     /// A frame lost while its connection ID is neither acknowledged nor
     /// retired waits to be sent again.
     fn lost(&mut self, _: PacketNumberSpaceKind, summary: &NewConnectionIdSummary) {
-        if let Some(issued) = self
-            .issued
-            .as_mut()
-            .and_then(|issued| issued.get_mut(&summary.sequence))
-            .filter(|issued| {
-                issued.disclosure == Disclosure::InFlight && issued.deregister_at.is_none()
-            })
-        {
-            issued.disclosure = Disclosure::Waiting;
-        }
+        PendingNewConnectionIds::on_lost(self, summary.sequence);
     }
 
     /// A disclosure is the driver's content, which no strategy ends.
     fn unfulfilled(&mut self, _: u64, _: Unfulfilled) {}
+}
+
+/// The NEW_CONNECTION_ID frame of the connection ID numbered `sequence`,
+/// with `retire_prior_to`.
+fn new_connection_id_frame_with_retire(
+    sequence: u64,
+    retire_prior_to: u64,
+    id: NonEmptyCid,
+    token: StatelessResetToken,
+) -> NewConnectionIdFrame {
+    let field = |value: u64| {
+        // invariant: sequence numbers stay far below 2^62
+        VarIntField::shortest(VarInt::try_from(value).expect("a sequence number below 2^62"))
+    };
+    // invariant: Retire Prior To from a valid pending disclosure never exceeds sequence
+    NewConnectionIdFrame::new(field(sequence), field(retire_prior_to), id, token)
+        .expect("Retire Prior To is at most the sequence number")
 }
 
 /// The NEW_CONNECTION_ID frame of the connection ID numbered `sequence`,
@@ -575,13 +723,7 @@ pub fn new_connection_id_frame(
     id: NonEmptyCid,
     token: StatelessResetToken,
 ) -> NewConnectionIdFrame {
-    let field = |value: u64| {
-        // invariant: sequence numbers stay far below 2^62
-        VarIntField::shortest(VarInt::try_from(value).expect("a sequence number below 2^62"))
-    };
-    // invariant: Retire Prior To 0 is never above the sequence number
-    NewConnectionIdFrame::new(field(sequence), field(0), id, token)
-        .expect("Retire Prior To 0 is at most any sequence number")
+    new_connection_id_frame_with_retire(sequence, 0, id, token)
 }
 
 #[cfg(test)]

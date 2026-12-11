@@ -154,9 +154,9 @@ impl StreamResets for ExtensionTestResets {
 
 #[cfg(test)]
 mod tests {
-    use sakuya_stream_sets::resets::{Rfc9000StreamResets, StreamResetsOfParts};
+    use sakuya_stream_sets::resets::Rfc9000StreamResets;
 
-    use crate::v1;
+    use crate::{protocol::StreamResetsOfParts, v1};
 
     /// Compiles only when `A` and `B` are the same type.
     fn same_type<A, B>()

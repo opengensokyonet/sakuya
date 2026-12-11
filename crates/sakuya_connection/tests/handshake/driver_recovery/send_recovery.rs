@@ -4,11 +4,104 @@ use nitori_driver::driver::ViewField;
 use sakuya_connection::v1::driver_declarations as decl;
 
 use nitori_hetero::List;
-use sakuya_connection::{share::PathKey, start::PartStart};
+use sakuya_connection::{
+    protocol::{Protocol, ProtocolStep},
+    share::{LogicalPathSpec, PathKey, SoleLogicalPath},
+    start::PartStart,
+    v1::keys::{OneRttProtection, OneRttProtectionSpec, SingleSpaceOneRtt},
+};
 use sakuya_link::EcnMarking;
+use sakuya_packet_protection_v1::{
+    backend::{CryptoBackend, UnsupportedAlgorithmError},
+    packet_key::{OpenPacketError, SealPacketError},
+    version::VersionProtection,
+};
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind::Initial;
+use sakuya_wire_v1::packet_number::PacketNumber;
 
 use super::*;
+
+pub struct U32LogicalPath;
+
+impl LogicalPathSpec for U32LogicalPath {
+    type Key = List![u32];
+    type LinkPathIdentifier<Id: Clone + Eq + core::fmt::Debug + 'static> = (Self::Key, Id);
+
+    fn initial_key() -> Self::Key {
+        sakuya_wire::parts::list![0]
+    }
+
+    fn link_path_identifier<Id: Clone + Eq + core::fmt::Debug + 'static>(
+        path: &Self::Key,
+        link: &Id,
+    ) -> Self::LinkPathIdentifier<Id> {
+        (*path, link.clone())
+    }
+}
+
+pub struct U32OneRttKey<B: CryptoBackend, V: VersionProtection<B>>(SingleSpaceOneRtt<B, V>);
+
+impl<B: CryptoBackend, V: VersionProtection<B>> OneRttProtection<B, V, List![u32]>
+    for U32OneRttKey<B, V>
+{
+    fn derive(
+        version: V,
+        backend: &B,
+        aead: nitori_crypto::AeadAlgorithm,
+        secret: &kasen_handshake::schedule::TrafficSecret,
+    ) -> Result<Self, UnsupportedAlgorithmError> {
+        <SingleSpaceOneRtt<B, V> as OneRttProtection<B, V, SoleLogicalPath>>::derive(
+            version, backend, aead, secret,
+        )
+        .map(Self)
+    }
+
+    fn version(&self) -> V {
+        <SingleSpaceOneRtt<B, V> as OneRttProtection<B, V, SoleLogicalPath>>::version(&self.0)
+    }
+
+    fn open<'p>(
+        &self,
+        _: &List![u32],
+        packet_number: PacketNumber,
+        packet: &'p mut [u8],
+        header_len: usize,
+    ) -> Result<&'p mut [u8], OpenPacketError> {
+        self.0
+            .open(&SoleLogicalPath, packet_number, packet, header_len)
+    }
+
+    fn seal(
+        &self,
+        _: &List![u32],
+        packet_number: PacketNumber,
+        packet: &mut [u8],
+        header_len: usize,
+    ) -> Result<(), SealPacketError> {
+        self.0
+            .seal(&SoleLogicalPath, packet_number, packet, header_len)
+    }
+}
+
+pub struct U32OneRttProtectionSpec;
+
+impl OneRttProtectionSpec<List![u32]> for U32OneRttProtectionSpec {
+    type Key<B: CryptoBackend, V: VersionProtection<B>> = U32OneRttKey<B, V>;
+}
+
+pub struct WithU32LogicalPath<Prev>(core::marker::PhantomData<fn() -> Prev>);
+
+impl<Prev: Protocol> Protocol for WithU32LogicalPath<Prev> {
+    type StreamResets = Prev::StreamResets;
+    type LogicalPath = U32LogicalPath;
+    type OneRttProtection = U32OneRttProtectionSpec;
+    type ApplicationAck = Prev::ApplicationAck;
+    type ConnectionIdFrames = Prev::ConnectionIdFrames;
+}
+
+impl<Prev: Protocol> ProtocolStep<Prev> for crate::watch::Part<List![u32]> {
+    type Output = WithU32LogicalPath<Prev>;
+}
 
 type Watch = crate::watch::Part<List![u32]>;
 type ProtocolParts = List![v1::Part, Watch];

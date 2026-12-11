@@ -14,11 +14,11 @@
 //! a sum over the joined list of the parameter types of all the parts,
 //! which [`TransportParameterValueErrorsOf`] takes apart by the length of
 //! each part's list.
+use crate::protocol::StreamResetsOf;
 use nitori_hetero::{
     list::{FullList, NonEmpty, for_list_shapes},
     sum::{Sum, Sum0},
 };
-use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_var_int::VarInt;
 use sakuya_wire::parts::PartsError;
 use sakuya_wire_v1::parameters::{KeyedParameter, ParameterList, ParametersOf, ParametersPart};

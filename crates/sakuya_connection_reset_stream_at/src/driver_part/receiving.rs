@@ -12,6 +12,7 @@ use sakuya_connection::{
     dispatch::{DispatchFacts, FrameReceivers},
     error::{ConnectionErrorOf, ConnectionErrorsOf},
     part::{FirstParameterPosition, PartPosition},
+    protocol::{StreamResetsOf, StreamResetsOfParts},
     share::{LinkPathIdentifierOf, LogicalPathKeys},
     v1::{
         Choices, CloseCauseOf, SendParametersOf, StreamSetFamilyOf,
@@ -30,7 +31,7 @@ use sakuya_connection::{
         },
     },
 };
-use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsOfParts};
+use sakuya_stream_sets::resets::StreamResets;
 use sakuya_wire::parts::{Alternative, Lookup, PartsError};
 use sakuya_wire_v1::{
     parameters::ParametersOf,

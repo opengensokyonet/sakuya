@@ -2,6 +2,7 @@
 
 use core::marker::PhantomData;
 
+use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use nitori_crypto::Random;
 use nitori_driver::{
     capability::{BranchOwner, Contribute, DispatchBranch, DispatchRun},
@@ -13,7 +14,6 @@ use nitori_hetero::{
     position::{In, Next},
     sum::{Sum6, Sum7},
 };
-use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 use sakuya_wire_v1::frame::PATH_DATA_LEN;
 
 use crate::{

@@ -75,19 +75,19 @@ impl DatagramChoices for ServerChoices {}
 mod three_parts_handshake {
     use super::*;
 
-    pub type Parts = sakuya_wire::parts::List![empty_a::Part, v1::Part, empty_b::Part];
+    pub type Parts = sakuya_wire::parts::List![v1::Part, empty_a::Part, empty_b::Part];
     pub struct Host;
 
     mod server_side {
         use super::*;
         sakuya_connection::composition!(
-            impl for Host: server ServerChoices, [empty_a::Part, v1::Part, empty_b::Part]
+            impl for Host: server ServerChoices, [v1::Part, empty_a::Part, empty_b::Part]
         );
     }
     mod client_side {
         use super::*;
         sakuya_connection::composition!(
-            impl for Host: client ClientChoices, [empty_a::Part, v1::Part, empty_b::Part]
+            impl for Host: client ClientChoices, [v1::Part, empty_a::Part, empty_b::Part]
         );
     }
 }
@@ -110,7 +110,6 @@ fn three_parts_with_no_retained_feedback_handshake() {
     >>::connection(
         TestClock,
         list![
-            (),
             fixtures::args::<ClientChoices, Parts>(
                 HandshakeStart::new(client_engine(&clock, 1), limits),
                 ClientOnlyStart::new(Bytes::new(), common::TestTokenSink, ContinueOnRetry, ()),
@@ -121,6 +120,7 @@ fn three_parts_with_no_retained_feedback_handshake() {
                 &client_routing,
                 first_local(&CLIENT_CID, 0xc1),
             ),
+            (),
             ()
         ],
         SoleLogicalPath,
@@ -140,7 +140,6 @@ fn three_parts_with_no_retained_feedback_handshake() {
     >>::connection(
         TestClock,
         list![
-            (),
             fixtures::args::<ServerChoices, Parts>(
                 HandshakeStart::new(server_engine(&clock), limits),
                 ServerOnlyStart::new(common::TestNewTokenIssuer),
@@ -156,6 +155,7 @@ fn three_parts_with_no_retained_feedback_handshake() {
                 &server_routing,
                 first_local(&SERVER_CID, 0x5e),
             ),
+            (),
             ()
         ],
         SoleLogicalPath,
@@ -589,19 +589,19 @@ macro_rules! multi_extension_suite {
 }
 
 multi_extension_suite!(
-    custom_first;
-    [custom_ext::Part, v1::Part, datagram::Part];
-    |v1, datagram| list![(), v1, datagram]
+    custom_before_datagram;
+    [v1::Part, custom_ext::Part, datagram::Part];
+    |v1, datagram| list![v1, (), datagram]
 );
 
 multi_extension_suite!(
-    datagram_first;
-    [datagram::Part, v1::Part, custom_ext::Part];
-    |v1, datagram| list![datagram, v1, ()]
+    datagram_before_custom;
+    [v1::Part, datagram::Part, custom_ext::Part];
+    |v1, datagram| list![v1, datagram, ()]
 );
 
 multi_extension_suite!(
     four_parts_with_empty_and_two_writers_and_two_retained;
-    [custom_ext::Part, empty_a::Part, v1::Part, datagram::Part];
-    |v1, datagram| list![(), (), v1, datagram]
+    [v1::Part, custom_ext::Part, empty_a::Part, datagram::Part];
+    |v1, datagram| list![v1, (), (), datagram]
 );

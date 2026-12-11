@@ -2,11 +2,12 @@
 
 use core::marker::PhantomData;
 
+use crate::protocol::StreamResetsOfParts;
 use nitori_driver::{
     capability::{CompositionContributions, ContributionsOf, EachByPart},
     id::Numbered,
 };
-use sakuya_stream_sets::resets::{StreamResets, StreamResetsOfParts};
+use sakuya_stream_sets::resets::StreamResets;
 use sakuya_wire_v1::transport_parameters::TransportParameterSlots;
 
 /// The contributions that read the peer's reset support from parameter slots `S`.

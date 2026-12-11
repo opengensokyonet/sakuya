@@ -58,11 +58,13 @@ use kasen_handshake::{
 };
 
 use nitori_crypto::AeadAlgorithm;
+use sakuya_packet_protection_v1::{backend::CryptoBackend, version::VersionProtection};
 
 use sakuya_wire::parts::{Alternative, Lookup};
-use sakuya_wire_v1::parameters::ParametersOf;
+use sakuya_wire_v1::parameters::{ParametersOf, ParametersPart};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
+    header::V1,
     role::Role,
     transport_parameters::{
         TransportParameterSlots, TransportParameterSpace, TransportParameters,
@@ -83,7 +85,7 @@ use super::{
     error::V1ConnectionErrorOf,
     events::{ConnectionEvents, EventInitiator, KeyChange, PacketEvents},
     keys::{DirectionKeys, LevelKeys},
-    parameters::{LocalTransportParameters, PeerTransportParameters},
+    parameters::{LocalTransportParameters, PartSlots, PeerTransportParameters},
     recovery::timeout_driver::RecoveryPeerLimits,
 };
 use crate::{
@@ -112,13 +114,18 @@ pub use handshake_batch::HandshakeBatch;
 pub use handshake_batch::{HandshakeParameterResumer, HandshakeParameterWriter};
 mod keys_driver;
 mod one_rtt_driver;
-pub(super) mod parameters;
+pub mod parameters;
 #[doc(hidden)]
 pub mod phases;
 #[doc(hidden)]
 pub mod server_driver;
 mod server_finish_driver;
-use parameters::read_transport_parameters_error;
+
+pub use client_driver::{check_server_connection_ids, discard_zero_rtt_send_keys};
+pub use client_finish_driver::{apply_client_completion, complete_client, decide_early_layer_fate};
+pub use parameters::read_transport_parameters_error;
+pub use server_driver::{check_client_initial_source, check_resumed_early_data};
+pub use server_finish_driver::{complete_server, finish_server_handshake};
 
 // ---- what the call starts from ----
 
@@ -215,7 +222,7 @@ impl<X> fmt::Debug for ConnectionExporter<X> {
 ///
 /// They could not be read: version 1's error, or for the value of a
 /// parameter of another part, that part's.
-fn read_peer<L, Iv>(
+pub fn read_peer_transport_parameters<L, Iv>(
     peer: &[u8],
     sender: Role,
 ) -> Result<TransportParameterSlots<L>, ConnectionErrorOf<L>>
@@ -236,7 +243,7 @@ where
 /// Source Connection ID as `retry_source_connection_id` (RFC 9000 §7.3);
 /// the stateless reset token of its first connection ID, and, for a
 /// zero-length one, neither a token nor a preferred address (§18.2).
-fn server_parameters(
+pub fn server_parameters(
     configured: &TransportParameterSlots,
     local: FirstLocalConnectionId,
     destination: InitialDestinationConnectionIds,
@@ -265,7 +272,7 @@ fn server_parameters(
 /// The transport parameters of version 1 a client sends, from those
 /// configured: its first connection ID as `initial_source_connection_id`
 /// (RFC 9000 §7.3), and none of those only a server sends (§18.2).
-fn client_parameters(
+pub fn client_parameters(
     configured: &TransportParameterSlots,
     local: FirstLocalConnectionId,
 ) -> TransportParameterSlots {
@@ -282,7 +289,10 @@ fn client_parameters(
 
 /// `slots`, of every part of `L`, as an endpoint in the role `sender`
 /// sends them.
-fn encode<L>(slots: TransportParameterSlots<L>, sender: Role) -> OpaqueData<Bytes>
+pub fn encode_transport_parameters<L>(
+    slots: TransportParameterSlots<L>,
+    sender: Role,
+) -> OpaqueData<Bytes>
 where
     L: ParametersOf<TransportParameterSpace>,
 {
@@ -299,14 +309,14 @@ where
     OpaqueData::new(Bytes::from(encoded)).expect("transport parameters fit their extension")
 }
 
-/// Settle the parameters of version 1 this side sends from those
-/// configured with `settle`, the first time; afterwards they stay as sent,
-/// as a ClientHello written again after a HelloRetryRequest sends them (RFC
+/// Settle the parameters of part `P` this side sends from those configured
+/// with `settle`, the first time; afterwards they stay as sent, as a
+/// ClientHello written again after a HelloRetryRequest sends them (RFC
 /// 9846 §4.1.2). Every part's, these among them, are then joined
 /// ([`WritePartParameters`](super::parameters::WritePartParameters)).
-fn send_local(
-    local: &mut LocalTransportParameters<crate::v1::Part>,
-    settle: impl FnOnce(&TransportParameterSlots) -> TransportParameterSlots,
+pub fn send_local_parameters<P: ParametersPart<TransportParameterSpace>>(
+    local: &mut LocalTransportParameters<P>,
+    settle: impl FnOnce(&PartSlots<P>) -> PartSlots<P>,
 ) -> Option<Happened<LocalTransportParametersSent>> {
     if local.sent().is_some() {
         return None;
@@ -317,7 +327,7 @@ fn send_local(
 /// Record the peer's transport parameters in events, install them in
 /// `PeerTransportParameters`, and refresh derived state and notify
 /// subscribers when the active parameters changed.
-fn accept_peer_parameters<T, P, Iu, Ia>(
+pub fn accept_peer_parameters<T, P, Iu, Ia>(
     phases: &mut impl phases::HandshakeInputs<T, P>,
     slots: TransportParameterSlots<P>,
 ) where
@@ -341,7 +351,7 @@ fn accept_peer_parameters<T, P, Iu, Ia>(
 
 /// Apply `transition` to `PeerTransportParameters`; when it reports that the
 /// active parameters changed, refresh derived limits and notify subscribers.
-fn refresh_peer_parameters<T, P, Iu, Ia>(
+pub fn refresh_peer_parameters<T, P, Iu, Ia>(
     phases: &mut impl phases::HandshakeInputs<T, P>,
     transition: impl FnOnce(
         &mut PeerTransportParameters<TransportParameterSlots<P>>,
@@ -368,7 +378,11 @@ fn refresh_peer_parameters<T, P, Iu, Ia>(
 }
 
 /// Both directions of the keys of `level` were installed.
-fn keys_installed<X: ConnectionEvents<I>, I: Copy>(events: &mut X, at: I, level: EncryptionLevel) {
+pub fn keys_installed<X: ConnectionEvents<I>, I: Copy>(
+    events: &mut X,
+    at: I,
+    level: EncryptionLevel,
+) {
     for sender in [Role::Client, Role::Server] {
         events.key_updated(at, KeyChange::new(level, sender));
     }
@@ -376,17 +390,28 @@ fn keys_installed<X: ConnectionEvents<I>, I: Copy>(events: &mut X, at: I, level:
 
 // ---- the server ----
 
+/// Both directions of level keys derived for `version` with `backend` from
+/// `secrets` for `aead`.
+pub fn level_keys_for<C: CryptoBackend, V: VersionProtection<C>>(
+    version: V,
+    backend: &C,
+    aead: AeadAlgorithm,
+    secrets: &HandshakeTrafficSecrets,
+) -> LevelKeys<C, V> {
+    LevelKeys {
+        send: DirectionKeys::derive_for(version, backend, aead, &secrets.send),
+        receive: DirectionKeys::derive_for(version, backend, aead, &secrets.receive),
+    }
+}
+
 /// The Handshake keys, both directions derived with `backend` from
 /// `secrets` for `aead`.
-fn level_keys<C: sakuya_packet_protection_v1::backend::CryptoBackend>(
+fn level_keys<C: CryptoBackend>(
     backend: &C,
     aead: AeadAlgorithm,
     secrets: &HandshakeTrafficSecrets,
 ) -> LevelKeys<C> {
-    LevelKeys {
-        send: DirectionKeys::derive(backend, aead, &secrets.send),
-        receive: DirectionKeys::derive(backend, aead, &secrets.receive),
-    }
+    level_keys_for(V1, backend, aead, secrets)
 }
 
 /// The kind of a server's advancing call, whose engine starts as `Tls`. It
@@ -416,7 +441,7 @@ impl<Tls> fmt::Debug for ClientAdvancingKind<Tls> {
 /// What becomes of a client's early established layer as its handshake
 /// completes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum EarlyLayerFate {
+pub enum EarlyLayerFate {
     /// The server accepted 0-RTT: the layer stays.
     Kept,
     /// The server rejected 0-RTT: the layer is built anew.

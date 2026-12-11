@@ -5,7 +5,7 @@
 use sakuya_connection::{
     connection_driver::{ConnectionDriver, NativeComposition, PartsKeep},
     error::ConnectionErrorsOf,
-    share::SoleLogicalPath,
+    share::InitialLogicalPathKey,
     start::PartStarts,
     v1::{
         self,
@@ -147,5 +147,10 @@ where
 {
     let mut facts = ConnectionFacts::new(core);
     let args = EL::connection_args(configs, &mut facts);
-    C::connection(clock, args, SoleLogicalPath, link)
+    C::connection(
+        clock,
+        args,
+        <ConnectionPartsOf<EL> as InitialLogicalPathKey>::initial_key(),
+        link,
+    )
 }

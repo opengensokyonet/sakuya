@@ -31,19 +31,22 @@ pub(super) mod timer;
 #[doc(hidden)]
 pub use timer::{DiscardedPreviousKey, PreviousKeyDiscarded};
 
+pub mod protection;
+pub use protection::{
+    InitialKeyStore, OneRttProtection, OneRttProtectionSpec, SingleSpaceOneRtt,
+    SingleSpaceOneRttSpec,
+};
+
 use core::fmt;
 
 use kasen_handshake::schedule::TrafficSecret;
 use nitori_crypto::AeadAlgorithm;
 use sakuya_packet_protection_v1::{
-    backend::CryptoBackend,
-    header_protection::HeaderProtectionKey,
-    initial::{INITIAL_AEAD, InitialSecrets},
-    packet_key::PacketKey,
-    secret::next_traffic_secret,
+    backend::CryptoBackend, header_protection::HeaderProtection, initial::INITIAL_AEAD,
+    packet_key::SingleSpacePacketKey, version::VersionProtection,
 };
 use sakuya_wire_v1::connection_id::ConnectionId;
-use sakuya_wire_v1::header::KeyPhase;
+use sakuya_wire_v1::header::{KeyPhase, V1};
 
 use super::{
     component_events::{
@@ -52,21 +55,31 @@ use super::{
     },
     state_choices::{StateChoices, StateSide},
 };
-use crate::component_event::Happened;
+use crate::{component_event::Happened, share::SoleLogicalPath};
+
+/// Derive the keys for the first Initial space of a new connection for `version`.
+pub fn initial_keys_for<T: StateChoices, V: VersionProtection<T::Crypto>>(
+    version: V,
+    crypto: &T::Crypto,
+    dcid: &ConnectionId,
+) -> InitialKeys<T::Crypto, V> {
+    // invariant: the Initial cipher suite (SHA-256 and AES-128-GCM) is required by QUIC v1.
+    let secrets = version
+        .initial_secrets(crypto, dcid)
+        .expect("QUIC Initial cipher suite is supported by the crypto backend");
+    let (send, receive) = T::Side::split_initial_secrets(secrets);
+    InitialKeys::Live(Box::new(LevelKeys {
+        send: DirectionKeys::derive_for(version, crypto, INITIAL_AEAD, &send),
+        receive: DirectionKeys::derive_for(version, crypto, INITIAL_AEAD, &receive),
+    }))
+}
 
 /// Derive the keys for the first Initial space of a new connection.
 pub(super) fn initial_keys<T: StateChoices>(
     crypto: &T::Crypto,
     dcid: &ConnectionId,
 ) -> InitialKeys<T::Crypto> {
-    // invariant: the Initial cipher suite (SHA-256 and AES-128-GCM) is required by QUIC v1.
-    let secrets = InitialSecrets::derive(crypto, dcid)
-        .expect("QUIC Initial cipher suite is supported by the crypto backend");
-    let (send, receive) = T::Side::split_initial_secrets(secrets);
-    InitialKeys::Live(Box::new(LevelKeys {
-        send: DirectionKeys::derive(crypto, INITIAL_AEAD, &send),
-        receive: DirectionKeys::derive(crypto, INITIAL_AEAD, &receive),
-    }))
+    initial_keys_for::<T, V1>(V1, crypto, dcid)
 }
 
 /// The backend the packet protection keys of the levels after Initial are
@@ -78,15 +91,15 @@ pub struct PacketProtectionBackend<B>(pub B);
 /// The keys that protect the packets of one direction at one encryption
 /// level: the packet key and the header protection key, derived from one
 /// traffic secret, and the AEAD they are for.
-pub struct DirectionKeys<B: CryptoBackend> {
+pub struct DirectionKeys<B: CryptoBackend, V: VersionProtection<B> = V1> {
     /// Encrypts or decrypts the payload.
-    pub packet: PacketKey<B>,
+    pub packet: V::PacketKey,
     /// Applies or removes header protection.
-    pub header: HeaderProtectionKey<B>,
+    pub header: V::HeaderKey,
     aead: AeadAlgorithm,
 }
 
-impl<B: CryptoBackend> DirectionKeys<B> {
+impl<B: CryptoBackend> DirectionKeys<B, V1> {
     /// Derives both keys from `secret` (RFC 9001 §5.1), for the AEAD of the
     /// cipher suite that produced it.
     ///
@@ -94,15 +107,37 @@ impl<B: CryptoBackend> DirectionKeys<B> {
     ///
     /// Panics if `backend` does not support `aead` or `secret.hash()`.
     pub fn derive(backend: &B, aead: AeadAlgorithm, secret: &TrafficSecret) -> Self {
+        Self::derive_for(V1, backend, aead, secret)
+    }
+}
+
+impl<B: CryptoBackend, V: VersionProtection<B>> DirectionKeys<B, V> {
+    /// Derives both keys from `secret` for `version`, for the AEAD of the
+    /// cipher suite that produced it.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `backend` does not support `aead` or `secret.hash()`.
+    pub fn derive_for(
+        version: V,
+        backend: &B,
+        aead: AeadAlgorithm,
+        secret: &TrafficSecret,
+    ) -> Self {
         // invariant: `aead` and `secret.hash()` come from the negotiated cipher suite
         // or QUIC Initial parameters, which the crypto backend supports.
         Self {
-            packet: PacketKey::derive(backend, aead, secret)
+            packet: V::PacketKey::derive(version, backend, aead, secret)
                 .expect("cipher suite algorithms are supported by the crypto backend"),
-            header: HeaderProtectionKey::derive(backend, aead, secret)
+            header: V::HeaderKey::derive(version, backend, aead, secret)
                 .expect("cipher suite algorithms are supported by the crypto backend"),
             aead,
         }
+    }
+
+    /// The QUIC version tag these keys were derived for.
+    pub fn version(&self) -> V {
+        self.packet.version()
     }
 
     /// The AEAD the keys are for, whose limits their use counts toward
@@ -112,21 +147,21 @@ impl<B: CryptoBackend> DirectionKeys<B> {
     }
 }
 
-impl<B: CryptoBackend> fmt::Debug for DirectionKeys<B> {
+impl<B: CryptoBackend, V: VersionProtection<B>> fmt::Debug for DirectionKeys<B, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DirectionKeys").finish_non_exhaustive()
     }
 }
 
 /// The keys of both directions at one encryption level.
-pub struct LevelKeys<B: CryptoBackend> {
+pub struct LevelKeys<B: CryptoBackend, V: VersionProtection<B> = V1> {
     /// Protects the packets this side sends.
-    pub send: DirectionKeys<B>,
+    pub send: DirectionKeys<B, V>,
     /// Removes the protection of the packets this side receives.
-    pub receive: DirectionKeys<B>,
+    pub receive: DirectionKeys<B, V>,
 }
 
-impl<B: CryptoBackend> fmt::Debug for LevelKeys<B> {
+impl<B: CryptoBackend, V: VersionProtection<B>> fmt::Debug for LevelKeys<B, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LevelKeys").finish_non_exhaustive()
     }
@@ -137,6 +172,7 @@ macro_rules! state_debug {
         impl<$($p),*> fmt::Debug for $ty<$($p),*>
         where
             B: CryptoBackend,
+            V: VersionProtection<B>,
         {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(match self {
@@ -153,21 +189,21 @@ macro_rules! state_debug {
 /// Destination Connection ID of the client's first Initial packet. The
 /// keys are boxed, so that the connection node does not keep their room
 /// once they are gone.
-pub enum InitialKeys<B: CryptoBackend> {
+pub enum InitialKeys<B: CryptoBackend, V: VersionProtection<B> = V1> {
     /// Both directions.
-    Live(Box<LevelKeys<B>>),
+    Live(Box<LevelKeys<B, V>>),
     /// The connection is closing: only packets from the peer are read, to
     /// see whether it closes too.
-    ReceiveOnly(Box<DirectionKeys<B>>),
+    ReceiveOnly(Box<DirectionKeys<B, V>>),
     /// Gone: a server has processed a Handshake packet, a client has sent
     /// one (RFC 9001 §4.9.1), or the connection is draining.
     Discarded,
 }
-state_debug!(InitialKeys<B> { Live(_), ReceiveOnly(_), Discarded });
+state_debug!(InitialKeys<B, V> { Live(_), ReceiveOnly(_), Discarded });
 
-impl<B: CryptoBackend> InitialKeys<B> {
+impl<B: CryptoBackend, V: VersionProtection<B>> InitialKeys<B, V> {
     /// The keys to send with, while there are any.
-    pub fn send(&self) -> Option<&DirectionKeys<B>> {
+    pub fn send(&self) -> Option<&DirectionKeys<B, V>> {
         match self {
             Self::Live(keys) => Some(&keys.send),
             Self::ReceiveOnly(_) | Self::Discarded => None,
@@ -175,7 +211,7 @@ impl<B: CryptoBackend> InitialKeys<B> {
     }
 
     /// The keys to receive with, while there are any.
-    pub fn receive(&self) -> Option<&DirectionKeys<B>> {
+    pub fn receive(&self) -> Option<&DirectionKeys<B, V>> {
         match self {
             Self::Live(keys) => Some(&keys.receive),
             Self::ReceiveOnly(keys) => Some(keys),
@@ -187,7 +223,7 @@ impl<B: CryptoBackend> InitialKeys<B> {
     /// the Source Connection ID of a Retry (RFC 9000 §17.2.5.2).
     ///
     /// The level must still be live.
-    pub fn replace(&mut self, keys: LevelKeys<B>) -> Happened<KeysInstalled<Initial>> {
+    pub fn replace(&mut self, keys: LevelKeys<B, V>) -> Happened<KeysInstalled<Initial>> {
         debug_assert!(
             matches!(self, Self::Live(_)),
             "replacing Initial keys that are {self:?}"
@@ -221,22 +257,22 @@ impl<B: CryptoBackend> InitialKeys<B> {
 
 /// The keys of the Handshake level. The keys are boxed, as the Initial
 /// keys are.
-pub enum HandshakeKeys<B: CryptoBackend> {
+pub enum HandshakeKeys<B: CryptoBackend, V: VersionProtection<B> = V1> {
     /// The handshake has not produced them yet.
     NotYet,
     /// Both directions.
-    Live(Box<LevelKeys<B>>),
+    Live(Box<LevelKeys<B, V>>),
     /// The connection is closing: only packets from the peer are read.
-    ReceiveOnly(Box<DirectionKeys<B>>),
+    ReceiveOnly(Box<DirectionKeys<B, V>>),
     /// Gone: the handshake is confirmed (RFC 9001 §4.9.2), or the
     /// connection is draining or closed before they came.
     Discarded,
 }
-state_debug!(HandshakeKeys<B> { NotYet, Live(_), ReceiveOnly(_), Discarded });
+state_debug!(HandshakeKeys<B, V> { NotYet, Live(_), ReceiveOnly(_), Discarded });
 
-impl<B: CryptoBackend> HandshakeKeys<B> {
+impl<B: CryptoBackend, V: VersionProtection<B>> HandshakeKeys<B, V> {
     /// The keys to send with, while there are any.
-    pub fn send(&self) -> Option<&DirectionKeys<B>> {
+    pub fn send(&self) -> Option<&DirectionKeys<B, V>> {
         match self {
             Self::Live(keys) => Some(&keys.send),
             Self::NotYet | Self::ReceiveOnly(_) | Self::Discarded => None,
@@ -244,7 +280,7 @@ impl<B: CryptoBackend> HandshakeKeys<B> {
     }
 
     /// The keys to receive with, while there are any.
-    pub fn receive(&self) -> Option<&DirectionKeys<B>> {
+    pub fn receive(&self) -> Option<&DirectionKeys<B, V>> {
         match self {
             Self::Live(keys) => Some(&keys.receive),
             Self::ReceiveOnly(keys) => Some(keys),
@@ -255,7 +291,7 @@ impl<B: CryptoBackend> HandshakeKeys<B> {
     /// Install both directions, as the handshake produced them.
     ///
     /// They must not have come before.
-    pub fn install(&mut self, keys: LevelKeys<B>) -> Happened<KeysInstalled<Handshake>> {
+    pub fn install(&mut self, keys: LevelKeys<B, V>) -> Happened<KeysInstalled<Handshake>> {
         debug_assert!(
             matches!(self, Self::NotYet),
             "installing Handshake keys that are {self:?}"
@@ -300,14 +336,19 @@ impl<B: CryptoBackend> HandshakeKeys<B> {
 /// key update derives the next one from the secret with the "quic ku" label
 /// (RFC 9001 §6.1). The header protection key is not part of a generation:
 /// a key update does not change it.
-pub struct KeyGeneration<B: CryptoBackend> {
+pub struct KeyGeneration<
+    B: CryptoBackend,
+    V: VersionProtection<B> = V1,
+    K = SingleSpaceOneRtt<B, V>,
+> {
     generation: u64,
     aead: AeadAlgorithm,
     secret: TrafficSecret,
-    packet: PacketKey<B>,
+    packet: K,
+    _version: core::marker::PhantomData<fn() -> (B, V)>,
 }
 
-impl<B: CryptoBackend> KeyGeneration<B> {
+impl<B: CryptoBackend> KeyGeneration<B, V1, SingleSpaceOneRtt<B, V1>> {
     /// Generation 0, from `secret`, which the handshake produced with the
     /// cipher suite of `aead`.
     ///
@@ -315,28 +356,55 @@ impl<B: CryptoBackend> KeyGeneration<B> {
     ///
     /// Panics if `backend` does not support `aead` or `secret.hash()`.
     pub fn first(backend: &B, aead: AeadAlgorithm, secret: TrafficSecret) -> Self {
+        Self::first_for(V1, backend, aead, secret)
+    }
+}
+
+impl<B: CryptoBackend, V: VersionProtection<B>, K> KeyGeneration<B, V, K> {
+    /// Generation 0 for `version`, from `secret`, which the handshake produced
+    /// with the cipher suite of `aead`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `backend` does not support `aead` or `secret.hash()`.
+    pub fn first_for<PathKey>(
+        version: V,
+        backend: &B,
+        aead: AeadAlgorithm,
+        secret: TrafficSecret,
+    ) -> Self
+    where
+        K: OneRttProtection<B, V, PathKey>,
+    {
         // invariant: `aead` and `secret.hash()` come from the negotiated cipher suite,
         // which the crypto backend supports.
         Self {
             generation: 0,
             aead,
-            packet: PacketKey::derive(backend, aead, &secret)
+            packet: K::derive(version, backend, aead, &secret)
                 .expect("cipher suite algorithms are supported by the crypto backend"),
             secret,
+            _version: core::marker::PhantomData,
         }
     }
 
     /// The generation after this one: its secret is derived from this one's
-    /// with the "quic ku" label, and its packet key from that secret.
+    /// using the version's key-update label, and its packet key from that
+    /// secret.
     ///
     /// # Panics
     ///
     /// Panics if `backend` does not support this generation's AEAD or hash
     /// algorithm.
-    pub fn next(&self, backend: &B) -> Self {
+    pub fn next_for<PathKey>(&self, backend: &B) -> Self
+    where
+        K: OneRttProtection<B, V, PathKey>,
+    {
         // invariant: `self.aead` and `self.secret.hash()` were already accepted when
         // generation 0 was derived by `backend`.
-        let secret = next_traffic_secret(backend, &self.secret)
+        let version = self.packet.version();
+        let secret = version
+            .next_traffic_secret(backend, &self.secret)
             .expect("cipher suite hash algorithm is supported by the crypto backend");
         Self {
             // invariant: each generation is derived from one a packet was
@@ -344,10 +412,24 @@ impl<B: CryptoBackend> KeyGeneration<B> {
             // 2^62
             generation: self.generation + 1,
             aead: self.aead,
-            packet: PacketKey::derive(backend, self.aead, &secret)
+            packet: K::derive(version, backend, self.aead, &secret)
                 .expect("cipher suite algorithms are supported by the crypto backend"),
             secret,
+            _version: core::marker::PhantomData,
         }
+    }
+
+    /// The generation after this one for a single-path 1-RTT key.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `backend` does not support this generation's AEAD or hash
+    /// algorithm.
+    pub fn next(&self, backend: &B) -> Self
+    where
+        K: OneRttProtection<B, V, SoleLogicalPath>,
+    {
+        self.next_for::<SoleLogicalPath>(backend)
     }
 
     /// How many key updates lie between generation 0 and this one.
@@ -371,18 +453,18 @@ impl<B: CryptoBackend> KeyGeneration<B> {
     }
 
     /// The packet key of the generation.
-    pub fn packet(&self) -> &PacketKey<B> {
+    pub fn packet(&self) -> &K {
         &self.packet
     }
 
     /// The packet key alone; the secret is dropped, and with it the means
     /// to derive later generations.
-    fn into_packet(self) -> PacketKey<B> {
+    fn into_packet(self) -> K {
         self.packet
     }
 }
 
-impl<B: CryptoBackend> fmt::Debug for KeyGeneration<B> {
+impl<B: CryptoBackend, V: VersionProtection<B>, K> fmt::Debug for KeyGeneration<B, V, K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KeyGeneration")
             .field("generation", &self.generation)
@@ -393,40 +475,64 @@ impl<B: CryptoBackend> fmt::Debug for KeyGeneration<B> {
 
 /// The keys this side protects its 1-RTT packets with: the current
 /// generation of the sending direction and the header protection key.
-pub struct OneRttSendKeys<B: CryptoBackend> {
-    generation: KeyGeneration<B>,
-    header: HeaderProtectionKey<B>,
+pub struct OneRttSendKeys<
+    B: CryptoBackend,
+    V: VersionProtection<B> = V1,
+    K = SingleSpaceOneRtt<B, V>,
+> {
+    generation: KeyGeneration<B, V, K>,
+    header: V::HeaderKey,
 }
 
-impl<B: CryptoBackend> OneRttSendKeys<B> {
+impl<B: CryptoBackend> OneRttSendKeys<B, V1, SingleSpaceOneRtt<B, V1>> {
     /// Generation 0 and the header protection key, from the sending
     /// `secret` the handshake produced with the cipher suite of `aead`.
     ///
     /// # Panics
     ///
     /// Panics if `backend` does not support `aead` or `secret.hash()`.
-    fn derive(backend: &B, aead: AeadAlgorithm, secret: TrafficSecret) -> Self {
+    pub fn derive(backend: &B, aead: AeadAlgorithm, secret: TrafficSecret) -> Self {
+        Self::derive_for::<SoleLogicalPath>(V1, backend, aead, secret)
+    }
+}
+
+impl<B: CryptoBackend, V: VersionProtection<B>, K> OneRttSendKeys<B, V, K> {
+    /// Generation 0 and the header protection key for `version`, from the
+    /// sending `secret` the handshake produced with the cipher suite of `aead`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `backend` does not support `aead` or `secret.hash()`.
+    pub fn derive_for<PathKey>(
+        version: V,
+        backend: &B,
+        aead: AeadAlgorithm,
+        secret: TrafficSecret,
+    ) -> Self
+    where
+        K: OneRttProtection<B, V, PathKey>,
+    {
         // invariant: `aead` and `secret.hash()` come from the negotiated cipher suite,
         // which the crypto backend supports.
         Self {
-            header: HeaderProtectionKey::derive(backend, aead, &secret)
+            header: V::HeaderKey::derive(version, backend, aead, &secret)
                 .expect("cipher suite algorithms are supported by the crypto backend"),
-            generation: KeyGeneration::first(backend, aead, secret),
+            generation: KeyGeneration::first_for(version, backend, aead, secret),
         }
     }
 
     /// The generation packets are sealed with.
-    pub fn generation(&self) -> &KeyGeneration<B> {
+    pub fn generation(&self) -> &KeyGeneration<B, V, K> {
         &self.generation
     }
 
     /// The packet key of the generation packets are sealed with.
-    pub fn packet(&self) -> &PacketKey<B> {
+    pub fn packet(&self) -> &K {
         self.generation.packet()
     }
 
     /// The header protection key.
-    pub fn header(&self) -> &HeaderProtectionKey<B> {
+    pub fn header(&self) -> &V::HeaderKey {
         &self.header
     }
 
@@ -436,12 +542,15 @@ impl<B: CryptoBackend> OneRttSendKeys<B> {
     }
 
     /// Seal with the next generation from now on.
-    fn update(&mut self, backend: &B) {
-        self.generation = self.generation.next(backend);
+    pub fn update_for<PathKey>(&mut self, backend: &B)
+    where
+        K: OneRttProtection<B, V, PathKey>,
+    {
+        self.generation = self.generation.next_for(backend);
     }
 }
 
-impl<B: CryptoBackend> fmt::Debug for OneRttSendKeys<B> {
+impl<B: CryptoBackend, V: VersionProtection<B>, K> fmt::Debug for OneRttSendKeys<B, V, K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OneRttSendKeys")
             .field("generation", &self.generation)
@@ -463,16 +572,21 @@ impl<B: CryptoBackend> fmt::Debug for OneRttSendKeys<B> {
 /// §9.5).
 ///
 /// `I` is the instant of the connection's clock.
-pub struct OneRttReceiveKeys<B: CryptoBackend, I> {
+pub struct OneRttReceiveKeys<
+    B: CryptoBackend,
+    I,
+    V: VersionProtection<B> = V1,
+    K = SingleSpaceOneRtt<B, V>,
+> {
     /// The previous generation's packet key and the instant it is dropped,
     /// which is set after it became previous (RFC 9001 §6.5).
-    previous: Option<(PacketKey<B>, Option<I>)>,
-    current: KeyGeneration<B>,
-    next: KeyGeneration<B>,
-    header: HeaderProtectionKey<B>,
+    previous: Option<(K, Option<I>)>,
+    current: KeyGeneration<B, V, K>,
+    next: KeyGeneration<B, V, K>,
+    header: V::HeaderKey,
 }
 
-impl<B: CryptoBackend, I: Copy> OneRttReceiveKeys<B, I> {
+impl<B: CryptoBackend, I: Copy> OneRttReceiveKeys<B, I, V1, SingleSpaceOneRtt<B, V1>> {
     /// Generation 0, generation 1 and the header protection key, from the
     /// receiving `secret` the handshake produced with the cipher suite of
     /// `aead`.
@@ -480,15 +594,36 @@ impl<B: CryptoBackend, I: Copy> OneRttReceiveKeys<B, I> {
     /// # Panics
     ///
     /// Panics if `backend` does not support `aead` or `secret.hash()`.
-    fn derive(backend: &B, aead: AeadAlgorithm, secret: TrafficSecret) -> Self {
+    pub fn derive(backend: &B, aead: AeadAlgorithm, secret: TrafficSecret) -> Self {
+        Self::derive_for::<SoleLogicalPath>(V1, backend, aead, secret)
+    }
+}
+
+impl<B: CryptoBackend, I: Copy, V: VersionProtection<B>, K> OneRttReceiveKeys<B, I, V, K> {
+    /// Generation 0, generation 1 and the header protection key for `version`,
+    /// from the receiving `secret` the handshake produced with the cipher suite
+    /// of `aead`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `backend` does not support `aead` or `secret.hash()`.
+    pub fn derive_for<PathKey>(
+        version: V,
+        backend: &B,
+        aead: AeadAlgorithm,
+        secret: TrafficSecret,
+    ) -> Self
+    where
+        K: OneRttProtection<B, V, PathKey>,
+    {
         // invariant: `aead` and `secret.hash()` come from the negotiated cipher suite,
         // which the crypto backend supports.
-        let header = HeaderProtectionKey::derive(backend, aead, &secret)
+        let header = V::HeaderKey::derive(version, backend, aead, &secret)
             .expect("cipher suite algorithms are supported by the crypto backend");
-        let current = KeyGeneration::first(backend, aead, secret);
+        let current = KeyGeneration::first_for(version, backend, aead, secret);
         Self {
             previous: None,
-            next: current.next(backend),
+            next: current.next_for(backend),
             current,
             header,
         }
@@ -496,19 +631,19 @@ impl<B: CryptoBackend, I: Copy> OneRttReceiveKeys<B, I> {
 
     /// The generation the peer protects its packets with, as far as this
     /// side has seen.
-    pub fn current(&self) -> &KeyGeneration<B> {
+    pub fn current(&self) -> &KeyGeneration<B, V, K> {
         &self.current
     }
 
     /// The generation after the current one, which the peer's next key
     /// update moves to.
-    pub fn next(&self) -> &KeyGeneration<B> {
+    pub fn next(&self) -> &KeyGeneration<B, V, K> {
         &self.next
     }
 
     /// The packet key of the generation before the current one, while it is
     /// kept.
-    pub fn previous(&self) -> Option<&PacketKey<B>> {
+    pub fn previous(&self) -> Option<&K> {
         self.previous.as_ref().map(|(packet, _)| packet)
     }
 
@@ -518,15 +653,18 @@ impl<B: CryptoBackend, I: Copy> OneRttReceiveKeys<B, I> {
     }
 
     /// The header protection key.
-    pub fn header(&self) -> &HeaderProtectionKey<B> {
+    pub fn header(&self) -> &V::HeaderKey {
         &self.header
     }
 
     /// The next generation becomes current, the current one previous, until
     /// an instant still to be set, and the generation after the new current
     /// one is derived.
-    fn promote(&mut self, backend: &B) {
-        let following = self.next.next(backend);
+    pub fn promote_for<PathKey>(&mut self, backend: &B)
+    where
+        K: OneRttProtection<B, V, PathKey>,
+    {
+        let following = self.next.next_for(backend);
         let next = core::mem::replace(&mut self.next, following);
         let current = core::mem::replace(&mut self.current, next);
         self.previous = Some((current.into_packet(), None));
@@ -552,7 +690,9 @@ impl<B: CryptoBackend, I: Copy> OneRttReceiveKeys<B, I> {
     }
 }
 
-impl<B: CryptoBackend, I: fmt::Debug> fmt::Debug for OneRttReceiveKeys<B, I> {
+impl<B: CryptoBackend, I: fmt::Debug, V: VersionProtection<B>, K> fmt::Debug
+    for OneRttReceiveKeys<B, I, V, K>
+{
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OneRttReceiveKeys")
             .field(
@@ -572,21 +712,26 @@ impl<B: CryptoBackend, I: fmt::Debug> fmt::Debug for OneRttReceiveKeys<B, I> {
 /// this side initiated a key update the peer has not answered yet.
 ///
 /// `I` is the instant of the connection's clock.
-pub struct OneRttKeyGenerations<B: CryptoBackend, I> {
+pub struct OneRttKeyGenerations<
+    B: CryptoBackend,
+    I,
+    V: VersionProtection<B> = V1,
+    K = SingleSpaceOneRtt<B, V>,
+> {
     backend: B,
-    send: OneRttSendKeys<B>,
-    receive: OneRttReceiveKeys<B, I>,
+    send: OneRttSendKeys<B, V, K>,
+    receive: OneRttReceiveKeys<B, I, V, K>,
     send_confirmed_at: Option<I>,
 }
 
-impl<B: CryptoBackend, I: Copy> OneRttKeyGenerations<B, I> {
+impl<B: CryptoBackend, I: Copy, V: VersionProtection<B>, K> OneRttKeyGenerations<B, I, V, K> {
     /// The keys packets are sealed with.
-    pub fn send(&self) -> &OneRttSendKeys<B> {
+    pub fn send(&self) -> &OneRttSendKeys<B, V, K> {
         &self.send
     }
 
     /// The keys packets are opened with.
-    pub fn receive(&self) -> &OneRttReceiveKeys<B, I> {
+    pub fn receive(&self) -> &OneRttReceiveKeys<B, I, V, K> {
         &self.receive
     }
 
@@ -603,13 +748,18 @@ impl<B: CryptoBackend, I: Copy> OneRttKeyGenerations<B, I> {
     }
 
     /// Seal with the next sending generation from now on.
-    fn update_send(&mut self) {
-        self.send.update(&self.backend);
+    fn update_send<PathKey>(&mut self)
+    where
+        K: OneRttProtection<B, V, PathKey>,
+    {
+        self.send.update_for(&self.backend);
         self.send_confirmed_at = None;
     }
 }
 
-impl<B: CryptoBackend, I: fmt::Debug> fmt::Debug for OneRttKeyGenerations<B, I> {
+impl<B: CryptoBackend, I: fmt::Debug, V: VersionProtection<B>, K> fmt::Debug
+    for OneRttKeyGenerations<B, I, V, K>
+{
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OneRttKeyGenerations")
             .field("send", &self.send)
@@ -637,21 +787,22 @@ pub(crate) struct Promotion {
 /// key updates (RFC 9001 §6).
 ///
 /// `I` is the instant of the connection's clock.
-pub enum OneRttKeys<B: CryptoBackend, I> {
+pub enum OneRttKeys<B: CryptoBackend, I, V: VersionProtection<B> = V1, K = SingleSpaceOneRtt<B, V>>
+{
     /// The handshake has not produced them yet.
     NotYet,
     /// A server that has written its Finished and not yet verified the
     /// client's, with the backend the receiving half will be derived with.
-    SendOnly(OneRttSendKeys<B>, B),
+    SendOnly(OneRttSendKeys<B, V, K>, B),
     /// Both directions.
-    Live(OneRttKeyGenerations<B, I>),
+    Live(OneRttKeyGenerations<B, I, V, K>),
     /// The connection is closing: only packets from the peer are read.
-    ReceiveOnly(OneRttReceiveKeys<B, I>),
+    ReceiveOnly(OneRttReceiveKeys<B, I, V, K>),
     /// Gone: the connection is draining, or closed before they came.
     Discarded,
 }
 
-impl<B: CryptoBackend, I> fmt::Debug for OneRttKeys<B, I> {
+impl<B: CryptoBackend, I, V: VersionProtection<B>, K> fmt::Debug for OneRttKeys<B, I, V, K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NotYet => "NotYet",
@@ -663,25 +814,7 @@ impl<B: CryptoBackend, I> fmt::Debug for OneRttKeys<B, I> {
     }
 }
 
-impl<B: CryptoBackend, I: Copy> OneRttKeys<B, I> {
-    /// The keys to send with, while there are any.
-    pub fn send(&self) -> Option<&OneRttSendKeys<B>> {
-        match self {
-            Self::SendOnly(keys, _) => Some(keys),
-            Self::Live(keys) => Some(&keys.send),
-            Self::NotYet | Self::ReceiveOnly(_) | Self::Discarded => None,
-        }
-    }
-
-    /// The keys to receive with, while there are any.
-    pub fn receive(&self) -> Option<&OneRttReceiveKeys<B, I>> {
-        match self {
-            Self::Live(keys) => Some(&keys.receive),
-            Self::ReceiveOnly(keys) => Some(keys),
-            Self::NotYet | Self::SendOnly(..) | Self::Discarded => None,
-        }
-    }
-
+impl<B: CryptoBackend, I: Copy> OneRttKeys<B, I, V1, SingleSpaceOneRtt<B, V1>> {
     /// Install the sending half, derived with `backend` from `secret`, which
     /// the handshake produced with the cipher suite of `aead`, as a server
     /// does when it has written its Finished. The backend is kept to derive
@@ -694,13 +827,7 @@ impl<B: CryptoBackend, I: Copy> OneRttKeys<B, I> {
         aead: AeadAlgorithm,
         secret: TrafficSecret,
     ) -> Happened<KeysInstalled<OneRtt>> {
-        debug_assert!(
-            matches!(self, Self::NotYet),
-            "installing 1-RTT send keys that are {self:?}"
-        );
-        let send = OneRttSendKeys::derive(&backend, aead, secret);
-        *self = Self::SendOnly(send, backend);
-        Happened::new()
+        self.install_send_for::<SoleLogicalPath>(V1, backend, aead, secret)
     }
 
     /// Install the receiving half next to the sending half, derived from
@@ -710,22 +837,7 @@ impl<B: CryptoBackend, I: Copy> OneRttKeys<B, I> {
     ///
     /// The sending half must be there alone.
     pub fn install_receive(&mut self, secret: TrafficSecret) -> Happened<KeysInstalled<OneRtt>> {
-        match core::mem::replace(self, Self::Discarded) {
-            Self::SendOnly(send, backend) => {
-                let receive = OneRttReceiveKeys::derive(&backend, send.generation.aead(), secret);
-                *self = Self::Live(OneRttKeyGenerations {
-                    backend,
-                    send,
-                    receive,
-                    send_confirmed_at: None,
-                });
-            }
-            other => {
-                debug_assert!(false, "installing 1-RTT receive keys that are {other:?}");
-                *self = other;
-            }
-        }
-        Happened::new()
+        self.install_receive_for::<SoleLogicalPath>(secret)
     }
 
     /// Install both directions, derived with `backend` from the sending and
@@ -741,13 +853,109 @@ impl<B: CryptoBackend, I: Copy> OneRttKeys<B, I> {
         send: TrafficSecret,
         receive: TrafficSecret,
     ) -> Happened<KeysInstalled<OneRtt>> {
+        self.install_for::<SoleLogicalPath>(V1, backend, aead, send, receive)
+    }
+}
+
+impl<B: CryptoBackend, I: Copy, V: VersionProtection<B>, K> OneRttKeys<B, I, V, K> {
+    /// The keys to send with, while there are any.
+    pub fn send(&self) -> Option<&OneRttSendKeys<B, V, K>> {
+        match self {
+            Self::SendOnly(keys, _) => Some(keys),
+            Self::Live(keys) => Some(&keys.send),
+            Self::NotYet | Self::ReceiveOnly(_) | Self::Discarded => None,
+        }
+    }
+
+    /// The keys to receive with, while there are any.
+    pub fn receive(&self) -> Option<&OneRttReceiveKeys<B, I, V, K>> {
+        match self {
+            Self::Live(keys) => Some(&keys.receive),
+            Self::ReceiveOnly(keys) => Some(keys),
+            Self::NotYet | Self::SendOnly(..) | Self::Discarded => None,
+        }
+    }
+
+    /// Install the sending half for `version`, derived with `backend` from
+    /// `secret` and `aead`.
+    ///
+    /// No key of the level may have come before.
+    pub fn install_send_for<PathKey>(
+        &mut self,
+        version: V,
+        backend: B,
+        aead: AeadAlgorithm,
+        secret: TrafficSecret,
+    ) -> Happened<KeysInstalled<OneRtt>>
+    where
+        K: OneRttProtection<B, V, PathKey>,
+    {
+        debug_assert!(
+            matches!(self, Self::NotYet),
+            "installing 1-RTT send keys that are {self:?}"
+        );
+        let send = OneRttSendKeys::derive_for(version, &backend, aead, secret);
+        *self = Self::SendOnly(send, backend);
+        Happened::new()
+    }
+
+    /// Install the receiving half next to the sending half, derived from
+    /// `secret` with the version, backend, and AEAD of the sending half.
+    ///
+    /// The sending half must be there alone.
+    pub fn install_receive_for<PathKey>(
+        &mut self,
+        secret: TrafficSecret,
+    ) -> Happened<KeysInstalled<OneRtt>>
+    where
+        K: OneRttProtection<B, V, PathKey>,
+    {
+        match core::mem::replace(self, Self::Discarded) {
+            Self::SendOnly(send, backend) => {
+                let version = send.generation.packet.version();
+                let receive = OneRttReceiveKeys::derive_for(
+                    version,
+                    &backend,
+                    send.generation.aead(),
+                    secret,
+                );
+                *self = Self::Live(OneRttKeyGenerations {
+                    backend,
+                    send,
+                    receive,
+                    send_confirmed_at: None,
+                });
+            }
+            other => {
+                debug_assert!(false, "installing 1-RTT receive keys that are {other:?}");
+                *self = other;
+            }
+        }
+        Happened::new()
+    }
+
+    /// Install both directions for `version`, derived with `backend` from
+    /// `send` and `receive` for `aead`.
+    ///
+    /// No key of the level may have come before.
+    pub fn install_for<PathKey>(
+        &mut self,
+        version: V,
+        backend: B,
+        aead: AeadAlgorithm,
+        send: TrafficSecret,
+        receive: TrafficSecret,
+    ) -> Happened<KeysInstalled<OneRtt>>
+    where
+        K: OneRttProtection<B, V, PathKey>,
+    {
         debug_assert!(
             matches!(self, Self::NotYet),
             "installing 1-RTT keys that are {self:?}"
         );
         *self = Self::Live(OneRttKeyGenerations {
-            send: OneRttSendKeys::derive(&backend, aead, send),
-            receive: OneRttReceiveKeys::derive(&backend, aead, receive),
+            send: OneRttSendKeys::derive_for(version, &backend, aead, send),
+            receive: OneRttReceiveKeys::derive_for(version, &backend, aead, receive),
             backend,
             send_confirmed_at: None,
         });
@@ -824,17 +1032,18 @@ impl<B: CryptoBackend, I: Copy> OneRttKeys<B, I> {
     }
 
     /// A packet opened with the next receiving generation: it becomes
-    /// current and the one after it is derived (RFC 9001 §6.3). When the
-    /// sending generation is behind it, the peer updated first, and the
-    /// sending generation moves to it too (§6.2). `None` when the level
-    /// has no backend to derive with: it only receives, or has no receiving
-    /// half. What happened comes with the promotion.
+    /// current and the one after it is derived (RFC 9001 §6.3).
     #[must_use = "what happened is to be published in the lend"]
-    pub(crate) fn promote_next(&mut self) -> Option<(Promotion, Happened<KeyPhaseChanged>)> {
+    pub(crate) fn promote_next_for<PathKey>(
+        &mut self,
+    ) -> Option<(Promotion, Happened<KeyPhaseChanged>)>
+    where
+        K: OneRttProtection<B, V, PathKey>,
+    {
         let Self::Live(keys) = self else {
             return None;
         };
-        keys.receive.promote(&keys.backend);
+        keys.receive.promote_for(&keys.backend);
         let generation = keys.receive.current.generation;
         let send_updated = keys.send.generation.generation < generation;
         if send_updated {
@@ -849,14 +1058,22 @@ impl<B: CryptoBackend, I: Copy> OneRttKeys<B, I> {
         ))
     }
 
-    /// Initiate a key update: seal with the next sending generation from
-    /// now on (RFC 9001 §6.1). The caller counts the packets sealed with it
-    /// from zero in [`AeadUsage`](super::aead_usage::AeadUsage) (§6.6).
-    ///
-    /// Whoever calls it checks first that a key update may be initiated
-    /// (§6.1); both directions must be there. What happened, when they are.
+    /// A packet opened with the next receiving generation for a single-path key.
     #[must_use = "what happened is to be published in the lend"]
-    pub(crate) fn initiate_update(&mut self) -> Option<Happened<KeyPhaseChanged>> {
+    pub(crate) fn promote_next(&mut self) -> Option<(Promotion, Happened<KeyPhaseChanged>)>
+    where
+        K: OneRttProtection<B, V, SoleLogicalPath>,
+    {
+        self.promote_next_for::<SoleLogicalPath>()
+    }
+
+    /// Initiate a key update: seal with the next sending generation from
+    /// now on (RFC 9001 §6.1).
+    #[must_use = "what happened is to be published in the lend"]
+    pub(crate) fn initiate_update_for<PathKey>(&mut self) -> Option<Happened<KeyPhaseChanged>>
+    where
+        K: OneRttProtection<B, V, PathKey>,
+    {
         let Self::Live(keys) = self else {
             debug_assert!(
                 false,
@@ -867,21 +1084,30 @@ impl<B: CryptoBackend, I: Copy> OneRttKeys<B, I> {
         keys.update_send();
         Some(Happened::new())
     }
+
+    /// Initiate a key update for a single-path key.
+    #[must_use = "what happened is to be published in the lend"]
+    pub(crate) fn initiate_update(&mut self) -> Option<Happened<KeyPhaseChanged>>
+    where
+        K: OneRttProtection<B, V, SoleLogicalPath>,
+    {
+        self.initiate_update_for::<SoleLogicalPath>()
+    }
 }
 
 /// The 0-RTT keys a server reads with, as far as there are any.
-pub enum ZeroRttReceiveKeys<'k, B: CryptoBackend> {
+pub enum ZeroRttReceiveKeys<'k, B: CryptoBackend, V: VersionProtection<B> = V1> {
     /// Whether 0-RTT is accepted is not decided yet: a 0-RTT packet waits.
     NotYet,
     /// The keys to read a 0-RTT packet with.
-    Ready(&'k DirectionKeys<B>),
+    Ready(&'k DirectionKeys<B, V>),
     /// None are to come: 0-RTT was not accepted, the keys were dropped, or
     /// this side is a client, which drops every 0-RTT packet (RFC 9001
     /// §5.6).
     Gone,
 }
 
-impl<B: CryptoBackend> fmt::Debug for ZeroRttReceiveKeys<'_, B> {
+impl<B: CryptoBackend, V: VersionProtection<B>> fmt::Debug for ZeroRttReceiveKeys<'_, B, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NotYet => "NotYet",
@@ -900,22 +1126,22 @@ impl<B: CryptoBackend> fmt::Debug for ZeroRttReceiveKeys<'_, B> {
 /// boxed, as the Initial keys are.
 ///
 /// `I` is the instant of the connection's clock.
-pub enum ZeroRttReceiving<B: CryptoBackend, I> {
+pub enum ZeroRttReceiving<B: CryptoBackend, I, V: VersionProtection<B> = V1> {
     /// Not decided yet: the connection is made, and the ServerHello is not
     /// written.
     NotYet,
     /// 0-RTT was accepted and its packets are read.
-    Open(Box<DirectionKeys<B>>),
+    Open(Box<DirectionKeys<B, V>>),
     /// A 1-RTT packet has arrived: 0-RTT packets are still read until the
     /// instant, `None` while it is not set yet, then the keys are dropped
     /// (RFC 9001 §4.9.3).
-    Retiring(Box<DirectionKeys<B>>, Option<I>),
+    Retiring(Box<DirectionKeys<B, V>>, Option<I>),
     /// No 0-RTT packets are read: the client offered none, the server
     /// rejected it, or the keys are gone.
     None,
 }
 
-impl<B: CryptoBackend, I> fmt::Debug for ZeroRttReceiving<B, I> {
+impl<B: CryptoBackend, I, V: VersionProtection<B>> fmt::Debug for ZeroRttReceiving<B, I, V> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::NotYet => "NotYet",
@@ -926,10 +1152,10 @@ impl<B: CryptoBackend, I> fmt::Debug for ZeroRttReceiving<B, I> {
     }
 }
 
-impl<B: CryptoBackend, I: Copy + Ord> ZeroRttReceiving<B, I> {
+impl<B: CryptoBackend, I: Copy + Ord, V: VersionProtection<B>> ZeroRttReceiving<B, I, V> {
     /// The keys to read a 0-RTT packet with: not decided yet before the
     /// ServerHello is written, then the keys while they are kept.
-    pub fn receive_keys(&self) -> ZeroRttReceiveKeys<'_, B> {
+    pub fn receive_keys(&self) -> ZeroRttReceiveKeys<'_, B, V> {
         match self {
             Self::NotYet => ZeroRttReceiveKeys::NotYet,
             Self::Open(keys) | Self::Retiring(keys, _) => ZeroRttReceiveKeys::Ready(keys),
@@ -943,7 +1169,7 @@ impl<B: CryptoBackend, I: Copy + Ord> ZeroRttReceiving<B, I> {
     /// when the connection closed before the ServerHello was written, stays
     /// refused. What happened, when the level opened.
     #[must_use = "what happened is to be published in the lend"]
-    pub fn open(&mut self, keys: DirectionKeys<B>) -> Option<Happened<KeysInstalled<ZeroRtt>>> {
+    pub fn open(&mut self, keys: DirectionKeys<B, V>) -> Option<Happened<KeysInstalled<ZeroRtt>>> {
         match self {
             Self::NotYet => {
                 *self = Self::Open(Box::new(keys));
@@ -1017,20 +1243,20 @@ impl<B: CryptoBackend, I: Copy + Ord> ZeroRttReceiving<B, I> {
 
 /// A client's keys to send 0-RTT packets. The keys are boxed, as the
 /// Initial keys are.
-pub enum ZeroRttSending<B: CryptoBackend> {
+pub enum ZeroRttSending<B: CryptoBackend, V: VersionProtection<B> = V1> {
     /// The client offered no 0-RTT.
     None,
     /// 0-RTT is offered and its packets are sent.
-    Open(Box<DirectionKeys<B>>),
+    Open(Box<DirectionKeys<B, V>>),
     /// No more 0-RTT packets are sent: the handshake has completed (RFC
     /// 9001 §4.9.3), the server rejected 0-RTT, or the connection closes.
     Closed,
 }
-state_debug!(ZeroRttSending<B> { None, Open(_), Closed });
+state_debug!(ZeroRttSending<B, V> { None, Open(_), Closed });
 
-impl<B: CryptoBackend> ZeroRttSending<B> {
+impl<B: CryptoBackend, V: VersionProtection<B>> ZeroRttSending<B, V> {
     /// The keys to send a 0-RTT packet with, while there are any.
-    pub fn send(&self) -> Option<&DirectionKeys<B>> {
+    pub fn send(&self) -> Option<&DirectionKeys<B, V>> {
         match self {
             Self::Open(keys) => Some(keys),
             Self::None | Self::Closed => None,
@@ -1040,7 +1266,7 @@ impl<B: CryptoBackend> ZeroRttSending<B> {
     /// Open the level with the keys of the offered 0-RTT.
     ///
     /// It must not have been open before.
-    pub fn open(&mut self, keys: DirectionKeys<B>) -> Happened<KeysInstalled<ZeroRtt>> {
+    pub fn open(&mut self, keys: DirectionKeys<B, V>) -> Happened<KeysInstalled<ZeroRtt>> {
         debug_assert!(
             matches!(self, Self::None),
             "opening 0-RTT keys that are {self:?}"

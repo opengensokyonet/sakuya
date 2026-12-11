@@ -5,10 +5,9 @@ use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use sakuya_packet_protection_v1::{
     initial::{INITIAL_AEAD, InitialSecrets},
-    packet_key::PacketKey,
     secret::next_traffic_secret,
 };
-use sakuya_wire_v1::connection_id::ConnectionId;
+use sakuya_wire_v1::{connection_id::ConnectionId, header::V1};
 use sakuya_wire_v1::{header::KeyPhase, packet_number::PacketNumber};
 
 use super::{
@@ -16,11 +15,11 @@ use super::{
     idle::IdleTimeout,
     keys::{
         DirectionKeys, HandshakeKeys, InitialKeys, KeyGeneration, LevelKeys, OneRttKeys,
-        ZeroRttReceiveKeys, ZeroRttReceiving, ZeroRttSending,
+        OneRttProtection, SingleSpaceOneRtt, ZeroRttReceiveKeys, ZeroRttReceiving, ZeroRttSending,
     },
     parameters::PeerTransportParameters,
 };
-use crate::role::LinkPathRole;
+use crate::{role::LinkPathRole, share::SoleLogicalPath};
 
 fn level_keys() -> LevelKeys<AwsLcBackend> {
     let cid = ConnectionId::new(&[0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08]).unwrap();
@@ -43,10 +42,15 @@ fn secret(byte: u8) -> TrafficSecret {
 const AEAD: AeadAlgorithm = AeadAlgorithm::Aes128Gcm;
 
 /// The ciphertext of a fixed packet sealed with `key`: equal for equal keys.
-fn sealed_with(key: &PacketKey<AwsLcBackend>) -> Vec<u8> {
+fn sealed_with(key: &SingleSpaceOneRtt<AwsLcBackend, V1>) -> Vec<u8> {
     let mut packet = [&[0x40, 0x00][..], &[0x01; 20], &[0; 16]].concat();
-    key.seal(PacketNumber::new(0).unwrap(), &mut packet, 2)
-        .unwrap();
+    key.seal(
+        &SoleLogicalPath,
+        PacketNumber::new(0).unwrap(),
+        &mut packet,
+        2,
+    )
+    .unwrap();
     packet
 }
 

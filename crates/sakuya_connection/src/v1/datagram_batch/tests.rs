@@ -471,8 +471,15 @@ fn a_short_packet_is_padded_for_the_header_protection_sample() {
     // first byte, DCID, a one-byte packet number, PING and two PADDING, tag
     assert_eq!(bytes.len(), 1 + 8 + 1 + 3 + 16);
     let mut packet = BytesMut::from(&bytes[..]);
-    let (opened, _) =
-        open_one_rtt(receiver.receive().unwrap(), None, &mut packet, 9, None).unwrap();
+    let (opened, _) = open_one_rtt(
+        receiver.receive().unwrap(),
+        &crate::share::SoleLogicalPath,
+        None,
+        &mut packet,
+        9,
+        None,
+    )
+    .unwrap();
     assert_eq!(packet[opened.payload.clone()], [0x01, 0x00, 0x00]);
     assert_eq!(opened.first_byte & 0x24, 0, "spin bit and Key Phase 0");
     assert_eq!(usage.sealed_with_current(), 1);
@@ -548,8 +555,15 @@ fn a_datagram_is_22_bytes_longer_than_the_local_connection_ids() {
     // this side asks for and 22 (RFC 9000 §10.3)
     assert_eq!(bytes.len(), 8 + 22);
     let mut packet = BytesMut::from(&bytes[..]);
-    let (opened, _) =
-        open_one_rtt(receiver.receive().unwrap(), None, &mut packet, 9, None).unwrap();
+    let (opened, _) = open_one_rtt(
+        receiver.receive().unwrap(),
+        &crate::share::SoleLogicalPath,
+        None,
+        &mut packet,
+        9,
+        None,
+    )
+    .unwrap();
     assert_eq!(packet[opened.payload.clone()], [0x01, 0x00, 0x00, 0x00]);
 }
 
@@ -576,8 +590,15 @@ fn a_packet_after_a_key_update_has_the_next_key_phase() {
     }
     let mut packet = BytesMut::from(batch.datagrams().next().unwrap());
     // the receiver, still at generation 0, opens it with the next one
-    let (opened, generation) =
-        open_one_rtt(receiver.receive().unwrap(), None, &mut packet, 9, None).unwrap();
+    let (opened, generation) = open_one_rtt(
+        receiver.receive().unwrap(),
+        &crate::share::SoleLogicalPath,
+        None,
+        &mut packet,
+        9,
+        None,
+    )
+    .unwrap();
     assert_eq!(generation, ReceiveGeneration::Next);
     assert_eq!(opened.first_byte & 0x04, 0x04, "Key Phase 1");
     assert_eq!(usage.sealed_with_current(), 1);
@@ -615,8 +636,15 @@ fn padding_goes_before_the_frames_of_a_closed_packet() {
     // PATH_RESPONSE expands the datagram (RFC 9000 §8.2.2)
     assert_eq!(bytes.len(), 1200);
     let mut packet = BytesMut::from(&bytes[..]);
-    let (opened, _) =
-        open_one_rtt(receiver.receive().unwrap(), None, &mut packet, 9, None).unwrap();
+    let (opened, _) = open_one_rtt(
+        receiver.receive().unwrap(),
+        &crate::share::SoleLogicalPath,
+        None,
+        &mut packet,
+        9,
+        None,
+    )
+    .unwrap();
     let payload = &packet[opened.payload.clone()];
     let frames = 9 + stream_len;
     let padding = payload.len() - frames;

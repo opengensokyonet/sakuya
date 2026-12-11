@@ -301,3 +301,93 @@ fn a_rejected_0rtt_keeps_what_the_peer_acknowledged() {
     assert!(!local(&mut strategy).on_zero_rtt_rejected(&mut issuer, 4));
     assert_eq!(active(&strategy), [0, 1, 2, 3]);
 }
+
+#[test]
+fn domain_pending_disclosure_lifecycle_works_without_frame_encoding() {
+    let (mut strategy, _issuer) = confirmed(3);
+    let pending = PendingNewConnectionIds::peek_pending(&strategy, 1).unwrap();
+    assert_eq!(pending.sequence, 1);
+    assert_eq!(pending.retire_prior_to, 0);
+    assert!(PendingNewConnectionIds::mark_written(&mut strategy, 1));
+    assert!(
+        PendingNewConnectionIds::peek_pending(&strategy, 1).is_none(),
+        "in-flight disclosure is no longer waiting"
+    );
+    assert!(!PendingNewConnectionIds::mark_written(&mut strategy, 1));
+
+    // Lost returns it to waiting; delivered marks it acknowledged.
+    PendingNewConnectionIds::on_lost(&mut strategy, 1);
+    assert_eq!(
+        PendingNewConnectionIds::peek_pending(&strategy, 1).unwrap(),
+        pending
+    );
+    assert!(PendingNewConnectionIds::mark_written(&mut strategy, 1));
+    PendingNewConnectionIds::on_delivered(&mut strategy, 1);
+    PendingNewConnectionIds::on_lost(&mut strategy, 1);
+    assert!(PendingNewConnectionIds::peek_pending(&strategy, 1).is_none());
+
+    // Generic supply helper writes a caller-chosen frame and marks written.
+    use nitori_hetero::sum::Sum1;
+    use sakuya_recovery_v1::send_journals::PacketSendAttempt;
+    use sakuya_wire_v1::packet_number::PacketNumber;
+
+    #[derive(Default)]
+    struct Writer {
+        buf: bytes::BytesMut,
+        written: Vec<u64>,
+    }
+
+    enum NeverAttempt {}
+    impl PacketSendAttempt for NeverAttempt {
+        type Summary = Sum1<Sum1<NewConnectionIdSummary>>;
+        type Sealed = ();
+        fn packet_number(&self) -> PacketNumber {
+            match *self {}
+        }
+        fn record_frame(&mut self, _: Self::Summary, _: bool, _: bool) {
+            match *self {}
+        }
+        fn seal(self, _: usize, _: bool, _: sakuya_link::EcnMarking) -> Option<()> {
+            match self {}
+        }
+    }
+
+    impl PacketWriting for &mut Writer {
+        type Attempt = NeverAttempt;
+        type FillToken = ();
+        fn room(&self, _: sakuya_wire_v1::frame::write::FlightClass) -> usize {
+            usize::MAX
+        }
+        fn buffer(&mut self) -> &mut bytes::BytesMut {
+            &mut self.buf
+        }
+        fn buffer_len(&self) -> usize {
+            self.buf.len()
+        }
+        fn frame_written(&mut self, summary: SummaryOf<Self>, _: bool, _: bool, _: bool) {
+            self.written.push(summary.extract().extract().sequence);
+        }
+        fn close(&mut self) {}
+        fn conclude(&mut self, _: bool) {}
+    }
+
+    let mut writer = Writer::default();
+    {
+        let packet: OpenPacket<
+            _,
+            sakuya_wire_v1::frame::write::InFlightClass,
+            crate::write::NotLast,
+        > = OpenPacket::new(&mut writer, &());
+        let _ = supply_new_connection_id_with(
+            &mut strategy,
+            2,
+            packet,
+            |p| p.new_connection_id_frame(),
+            |p| NewConnectionIdSummary {
+                sequence: p.sequence,
+            },
+        );
+    }
+    assert_eq!(writer.written, [2]);
+    assert!(PendingNewConnectionIds::peek_pending(&strategy, 2).is_none());
+}

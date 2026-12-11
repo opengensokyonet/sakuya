@@ -209,13 +209,3 @@ macro_rules! assert_datagram_handshake_limit {
     }};
 }
 use assert_datagram_handshake_limit;
-
-type DatagramFirst = List![datagram::Part, v1::Part];
-
-#[allow(
-    clippy::type_complexity,
-    clippy::too_many_arguments,
-    reason = "composition! generates the constructors and concrete loan types"
-)]
-#[path = "handshake/driver_frames.rs"]
-mod driver_frames;

@@ -1,9 +1,9 @@
 //! Apply an opened packet on a logical path, in wire order.
 
+use crate::protocol::StreamResetsOf;
 use nitori_hetero::sum::Alternative;
 use sakuya_link::Link as _;
 use sakuya_recovery_v1::receive_journals::Admission;
-use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     frame::{FrameType, set::FrameSet},

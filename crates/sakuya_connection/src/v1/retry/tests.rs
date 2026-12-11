@@ -1,5 +1,6 @@
 use bytes::Bytes;
 use nitori_crypto_aws_lc::AwsLcBackend;
+use sakuya_packet_protection_v1::initial::InitialSecrets;
 use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength};
 use sakuya_wire_v1::protected_packet::{Packet, into_packets};
 

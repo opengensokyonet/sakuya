@@ -1,9 +1,9 @@
 //! Seal a link path’s close packet from the declared send batch.
 
+use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use nitori_driver::{call::Composition, need::EmptyPos};
 use nitori_hetero::{list_pat, sum::Alternative};
 use sakuya_recovery_v1::factory::LendCongestion;
-use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 
 use crate::{
     clock::InstantOf,

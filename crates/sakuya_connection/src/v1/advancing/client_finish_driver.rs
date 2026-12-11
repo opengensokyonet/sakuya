@@ -4,6 +4,7 @@ use bytes::Bytes;
 use kasen_handshake::{
     client::engine::{
         ClientHandshakeSteps, EarlyDataOutcome, EncryptedExtensionsRead, ServerFinishedRead,
+        ServerIdentity,
     },
     extension::alpn::ProtocolName,
     schedule::Exporter,
@@ -13,16 +14,17 @@ use nitori_driver::{request::NodeRequest, structure::KeyAddress};
 use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
+    parameters::ParametersOf,
     role::Role,
     transport_parameters::{
-        TransportParameterSlots,
+        TransportParameterSlots, TransportParameterSpace,
         integer::{MaxAckDelay, MaxUdpPayloadSize},
     },
 };
 
 use crate::{
     clock::InstantOf,
-    error::ConnectionErrorOf,
+    error::{ConnectionErrorOf, ConnectionErrorsOf},
     kind,
     share::LogicalPathKeys,
     start::PartStarts,
@@ -39,7 +41,41 @@ use crate::{
 
 use super::{EarlyLayerFate, keys_installed, phases::HandshakeInputs, refresh_peer_parameters};
 
-pub(super) fn complete_client<T, P, E, Check, Iu, Ia>(
+/// Check whether remembered 0-RTT parameters are preserved by the server's
+/// handshake parameters when 0-RTT is accepted, returning the fate of the
+/// client's early established layer.
+///
+/// # Errors
+///
+/// Returns `L`'s error if 0-RTT was accepted and any part's 0-RTT invariant
+/// check fails.
+pub fn decide_early_layer_fate<L, Check>(
+    parameters: &PeerTransportParameters<TransportParameterSlots<L>>,
+    early_data: EarlyDataOutcome,
+) -> Result<Option<EarlyLayerFate>, ConnectionErrorOf<L>>
+where
+    L: AcceptedZeroRttParameters<Check>,
+{
+    match (parameters.remembered_and_received(), early_data) {
+        (None, _) => Ok(None),
+        (Some((remembered, received)), EarlyDataOutcome::Accepted) => {
+            L::check_accepted(remembered, received)?;
+            Ok(Some(EarlyLayerFate::Kept))
+        }
+        (Some(_), EarlyDataOutcome::Rejected | EarlyDataOutcome::NotOffered) => {
+            Ok(Some(EarlyLayerFate::Rejected))
+        }
+    }
+}
+
+/// Complete the client's handshake, settling 0-RTT keys, peer parameters,
+/// events, exporter, and established-layer requests.
+///
+/// # Errors
+///
+/// Returns `P`'s error if accepted 0-RTT parameters violate any part's
+/// 0-RTT check.
+pub fn complete_client<T, P, E, Check, Iu, Ia>(
     phases: &mut impl HandshakeInputs<T, P>,
     aead: AeadAlgorithm,
     ee: EncryptedExtensionsRead,
@@ -70,18 +106,7 @@ where
         identity,
     } = finished;
     let early = phases.with_peer_parameters(|fields| {
-        Ok(
-            match (fields.parameters.remembered_and_received(), early_data) {
-                (None, _) => None,
-                (Some((remembered, received)), EarlyDataOutcome::Accepted) => {
-                    P::check_accepted(remembered, received)?;
-                    Some(EarlyLayerFate::Kept)
-                }
-                (Some(_), EarlyDataOutcome::Rejected | EarlyDataOutcome::NotOffered) => {
-                    Some(EarlyLayerFate::Rejected)
-                }
-            },
-        )
+        decide_early_layer_fate::<P, Check>(fields.parameters, early_data)
     })?;
 
     let closed_early = phases.with_client_keys(|fields| {
@@ -98,6 +123,50 @@ where
         phases.notify_early_keys_discarded();
     }
     phases.notify_send_keys();
+    Ok(apply_client_completion::<T, P, E, Iu, Ia>(
+        phases,
+        closed_early,
+        early,
+        application_protocol,
+        early_data,
+        exporter,
+        identity,
+    ))
+}
+
+/// Apply post-key-install client completion steps: notify early rejection if
+/// needed, settle received peer parameters, emit handshake completion events,
+/// install the exporter and facts, and enqueue `AddEstablished` or
+/// `RebuildEstablished`.
+///
+/// Returns `true` when an established-layer request was enqueued.
+pub fn apply_client_completion<T, P, E, Iu, Ia>(
+    phases: &mut impl HandshakeInputs<T, P>,
+    closed_early: bool,
+    early: Option<EarlyLayerFate>,
+    application_protocol: Option<ProtocolName<Bytes>>,
+    early_data: EarlyDataOutcome,
+    exporter: Exporter<E::Crypto>,
+    identity: ServerIdentity,
+) -> bool
+where
+    T: Choices<
+        Side: CommonSide<
+            HandshakeFacts = ClientHandshakeFacts,
+            LayerSelection = Option<ProtocolName<Bytes>>,
+            Exporter = Exporter<E::Crypto>,
+        >,
+    >,
+    P: LogicalPathKeys
+        + PartStarts<T, P>
+        + ConnectionErrorsOf
+        + ParametersOf<TransportParameterSpace>
+        + 'static,
+    E: ClientHandshakeSteps<Crypto: 'static>,
+    TransportParameterSlots<P>:
+        Lookup<Option<MaxUdpPayloadSize>, Iu> + Lookup<Option<MaxAckDelay>, Ia> + 'static,
+    EventsOf<T, P>: 'static,
+{
     if early == Some(EarlyLayerFate::Rejected) {
         phases.notify_early_rejected();
     }
@@ -135,8 +204,8 @@ where
         {
             kind::ConnectionRequest::RebuildEstablished
         }
-        Some(EarlyLayerFate::Kept | EarlyLayerFate::Rejected) => return Ok(false),
+        Some(EarlyLayerFate::Kept | EarlyLayerFate::Rejected) => return false,
     };
     phases.with_requests(|requests| requests.push(NodeRequest::new(KeyAddress::here(), request)));
-    Ok(true)
+    true
 }

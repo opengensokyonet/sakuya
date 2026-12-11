@@ -83,8 +83,15 @@ fn ack_frame_written(received: Received, max_len: usize) -> (AckFrame, usize) {
         let _ = source.supply(PacketNumberSpaceKind::ApplicationData, open);
     }
     let mut packet = BytesMut::from(batch.datagrams().next().unwrap());
-    let (opened, _) =
-        open_one_rtt(receiver.receive().unwrap(), None, &mut packet, 9, None).unwrap();
+    let (opened, _) = open_one_rtt(
+        receiver.receive().unwrap(),
+        &crate::share::SoleLogicalPath,
+        None,
+        &mut packet,
+        9,
+        None,
+    )
+    .unwrap();
     let payload = &packet[opened.payload.clone()];
     let mut frames = Frames::new(
         payload,
@@ -259,4 +266,161 @@ fn new_token_goes_in_1_rtt_packets_of_the_active_link_path_only() {
         carried_by_each(intent),
         [None, None, None, Some(FrameSourceId::NewToken), None, None]
     );
+}
+
+#[test]
+fn build_ack_for_room_measures_custom_frame_and_falls_back_to_zero_delay() {
+    use bytes::BytesMut;
+    use sakuya_wire_v1::frame::write::{DelimitedFrame, FrameProperties};
+
+    struct WrappedAck {
+        inner: AckFrame,
+        extra_bytes: usize,
+    }
+
+    impl FrameProperties for WrappedAck {
+        type Class = AckOnlyClass;
+        const ACK_ELICITING: bool = false;
+    }
+
+    impl DelimitedFrame for WrappedAck {
+        fn encoded_len(&self) -> usize {
+            self.inner.encoded_len() + self.extra_bytes
+        }
+
+        fn write_to(self, buffer: &mut BytesMut) {
+            self.inner.write_to(buffer);
+        }
+    }
+
+    // Two disjoint ranges so trimming drops the older one (0), plus a long delay
+    // so zero-delay fallback shrinks the encoded length when room is tight.
+    let mut journals = ReceiveJournals::new();
+    for number in [0, 500_000] {
+        let admission = journals.admit(pn(number)).unwrap();
+        journals.record(admission, Instant::from_millis(10), None);
+    }
+    let now = Instant::from_millis(200);
+    let extra = 4;
+
+    let (largest_full, full) = build_ack_for_room(&journals, now, 128, |inner| WrappedAck {
+        inner,
+        extra_bytes: extra,
+    })
+    .unwrap();
+    assert_eq!(largest_full, pn(500_000));
+    assert_eq!(ranges_of(&full.inner), [(500_000, 500_000), (0, 0)]);
+
+    // Leave room for one range with delay, not two.
+    let one_range_with_delay =
+        AckFrame::from_packet_ranges([pn(500_000)..=pn(500_000)], var_int(23_750), None)
+            .unwrap()
+            .encoded_len()
+            + extra;
+    let (_, trimmed) =
+        build_ack_for_room(&journals, now, one_range_with_delay, |inner| WrappedAck {
+            inner,
+            extra_bytes: extra,
+        })
+        .unwrap();
+    assert_eq!(ranges_of(&trimmed.inner), [(500_000, 500_000)]);
+    assert_ne!(trimmed.inner.ack_delay().get().get(), 0);
+
+    // Leave room for the shortest (zero-delay) wrapped frame, less than with delay.
+    let shortest_wrapped = shortest_ack_frame(&journals).unwrap() + extra;
+    assert!(shortest_wrapped < one_range_with_delay);
+    let (_, fallback) = build_ack_for_room(&journals, now, shortest_wrapped, |inner| WrappedAck {
+        inner,
+        extra_bytes: extra,
+    })
+    .unwrap();
+    assert_eq!(ranges_of(&fallback.inner), [(500_000, 500_000)]);
+    assert_eq!(fallback.inner.ack_delay().get().get(), 0);
+
+    // One byte short of the shortest wrapped frame fits nothing.
+    assert!(
+        build_ack_for_room(&journals, now, shortest_wrapped - 1, |inner| WrappedAck {
+            inner,
+            extra_bytes: extra,
+        })
+        .is_none()
+    );
+}
+
+#[test]
+fn supply_ack_with_writes_frame_and_updates_state() {
+    use core::num::NonZeroUsize;
+    use sakuya_recovery_v1::send_journals::{DequeSendJournals, SendJournals as _};
+    use sakuya_wire_v1::role::Role;
+
+    use crate::v1::{
+        aead_usage::AeadUsage,
+        datagram_batch::tests::{Accounts, Batch, one_rtt_keys},
+    };
+
+    struct TrackedAckState {
+        journals: ReceiveJournals<Instant>,
+        written: Option<PacketNumber>,
+    }
+
+    impl AckFrameState<Instant> for TrackedAckState {
+        fn journals(&self, space: PacketNumberSpaceKind) -> Option<&ReceiveJournals<Instant>> {
+            (space == PacketNumberSpaceKind::ApplicationData).then_some(&self.journals)
+        }
+
+        fn ack_written(
+            &mut self,
+            _: PacketNumberSpaceKind,
+            largest: PacketNumber,
+        ) -> AckDue<Instant> {
+            self.written = Some(largest);
+            AckDue::NotDue
+        }
+
+        fn ack_delivered(&mut self, _: PacketNumberSpaceKind, _: PacketNumber) {}
+        fn ack_lost(&mut self, _: PacketNumberSpaceKind, _: AckDue<Instant>) {}
+    }
+
+    let mut journals = ReceiveJournals::new();
+    let admission = journals.admit(pn(9)).unwrap();
+    journals.record(admission, Instant::from_millis(10), None);
+    let mut state = TrackedAckState {
+        journals,
+        written: None,
+    };
+
+    let (sender, _) = one_rtt_keys();
+    let mut send_journals = DequeSendJournals::<u64, Sum1<FeedbackSummary<Instant>>, ()>::new();
+    let mut usage = AeadUsage::new();
+    let mut accounts = Accounts::new();
+    let mut batch = Batch::new(NonZeroUsize::MIN);
+    {
+        let mut datagram = accounts.start(&mut batch, Role::Server, 1200, 1200, false);
+        let packet = datagram
+            .start_one_rtt_packet(
+                send_journals.start_attempt(()),
+                sender.send().unwrap(),
+                &mut usage,
+                None,
+            )
+            .unwrap();
+        let _ = supply_ack_with(
+            &mut state,
+            Instant::from_millis(12),
+            PacketNumberSpaceKind::ApplicationData,
+            packet.open::<AckOnlyClass>(),
+            |ack| ack,
+            |largest, before| AckSummary { largest, before },
+        );
+    }
+    assert_eq!(state.written, Some(pn(9)));
+    let summaries: Vec<_> = send_journals
+        .take_link_path(&())
+        .flat_map(|record| record.summaries)
+        .collect();
+    assert_eq!(summaries.len(), 1);
+    assert!(matches!(
+        nitori_hetero::sum::get::<AckSummary<Instant>, _, _>(&summaries[0].extract()),
+        Some(AckSummary { largest, .. }) if *largest == pn(9)
+    ));
 }

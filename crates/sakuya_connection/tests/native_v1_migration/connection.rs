@@ -22,7 +22,7 @@ use sakuya_connection::{
         driver_declarations::{RecoveryRtt, RttOf},
         first_flight::FirstFlight,
         handshake_done::ClientOnlyStart,
-        keys::{DirectionKeys, InitialKeys, LevelKeys, OneRttKeys},
+        keys::{DirectionKeys, InitialKeys, LevelKeys, OneRttKeys, OneRttProtection},
         new_token::ServerOnlyStart,
         path_validation::PathValidationOf,
         retry::ContinueOnRetry,
@@ -268,7 +268,12 @@ impl Peer {
                         let mut payload = Bytes::copy_from_slice(
                             keys.current()
                                 .packet()
-                                .open(number, &mut wire, offset + truncated.encoded_len().get())
+                                .open(
+                                    &SoleLogicalPath,
+                                    number,
+                                    &mut wire,
+                                    offset + truncated.encoded_len().get(),
+                                )
                                 .unwrap(),
                         );
                         let mut frames = Vec::new();
@@ -380,6 +385,7 @@ fn seal(
     keys.current()
         .packet()
         .seal(
+            &SoleLogicalPath,
             PacketNumber::new(u64::from(number)).unwrap(),
             &mut wire,
             payload_at,

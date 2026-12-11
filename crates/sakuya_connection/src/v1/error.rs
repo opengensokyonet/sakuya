@@ -1,7 +1,7 @@
 //! The error QUIC version 1 finds in a connection.
+use crate::protocol::OnResetStreamErrorOf;
 use bytes::Bytes;
 use nitori_hetero::sum::Sum0;
-use sakuya_stream_sets::resets::OnResetStreamErrorOf;
 use sakuya_stream_v1::receive::violation::OnResetStreamError;
 use sakuya_stream_v1::receive::violation::ResetStreamViolation;
 use sakuya_var_int::VarInt;

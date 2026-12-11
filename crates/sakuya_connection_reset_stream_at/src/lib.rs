@@ -59,9 +59,14 @@ pub mod driver_declarations {
     pub use super::driver_part::{ReadPeerResetStreamAt, ReceiveResetStreamAt};
 }
 
+use core::marker::PhantomData;
+
 use bytes::{Buf, Bytes};
 use nitori_io::SplitTo;
-use sakuya_connection::share::LogicalPathKeys;
+use sakuya_connection::{
+    protocol::{OnResetStreamErrorOf, Protocol, ProtocolStep, StreamResetsOf, StreamResetsOfParts},
+    share::LogicalPathKeys,
+};
 use sakuya_stream_reset_stream_at::{
     receive::{OnResetStreamError, RemoteResetAt},
     send::{self, LocalResetAt, PeerResetStreamAtSupport},
@@ -70,9 +75,7 @@ use sakuya_stream_sets::receive::StreamReceiver;
 use sakuya_stream_sets::reset_stream_at::{
     receive::ResetStreamAtReceiver, send::ResetStreamAtSender,
 };
-use sakuya_stream_sets::resets::{
-    OnResetStreamErrorOf, StreamResets, StreamResetsOf, StreamResetsOfParts, StreamResetsPart,
-};
+use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_sets::send::StreamSender;
 use sakuya_stream_sets::send::termination::ResetOnAbandonTermination;
 use sakuya_stream_v1::receive::violation::ResetStreamViolation;
@@ -118,7 +121,6 @@ use sakuya_connection::{
     error::{ConnectionErrorPart, ConnectionErrorsOf, TransportParameterValueErrorPart},
     frame_source::{FrameSourcePart, PacketKind},
     send_strategy::{AnyActiveLinkPath, IntentPublisher, SendIntentPart},
-    share::LogicalPathKeyShare,
     shared::SharedConnection,
     start::{PartStart, PartStarts},
     v1::{
@@ -301,9 +303,20 @@ pub struct ResetStreamAtRequest {
     pub reliable_size: VarInt,
 }
 
+/// The protocol capabilities with reliable stream resets enabled.
+pub struct WithReliableStreamResets<Prev>(PhantomData<fn() -> Prev>);
+
+impl<Prev: Protocol> Protocol for WithReliableStreamResets<Prev> {
+    type StreamResets = ReliableStreamResets;
+    type LogicalPath = Prev::LogicalPath;
+    type OneRttProtection = Prev::OneRttProtection;
+    type ApplicationAck = Prev::ApplicationAck;
+    type ConnectionIdFrames = Prev::ConnectionIdFrames;
+}
+
 /// The streams of the composition reset reliably.
-impl StreamResetsPart for Part {
-    type Fold<Prev: StreamResets> = ReliableStreamResets;
+impl<Prev: Protocol> ProtocolStep<Prev> for Part {
+    type Output = WithReliableStreamResets<Prev>;
 }
 
 // ---- the frames written ----
@@ -551,11 +564,6 @@ impl<L: StreamResetsOf> TransportParameterValueErrorPart<Sum![TrailingBytesError
 }
 
 // ---- the part's shares ----
-
-/// The extension adds nothing to the key of a logical path.
-impl LogicalPathKeyShare for Part {
-    type Fields = List0;
-}
 
 /// The part has no events of its own besides those of the streams.
 impl sakuya_connection::v1::events::SharedEventsPart for Part {

@@ -2,6 +2,7 @@
 
 use core::marker::PhantomData;
 
+use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use nitori_driver::{
     capability::{Capability, Contribute, EachRun},
     id::Numbered,
@@ -12,7 +13,6 @@ use nitori_driver::{
     },
     react::Reaction,
 };
-use sakuya_stream_sets::resets::{StreamResetsOf, StreamResetsOfParts};
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
 use sakuya_wire::parts::{Alternative, get};
 

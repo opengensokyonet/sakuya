@@ -5,6 +5,7 @@ use std::{
     time::Duration,
 };
 
+use sakuya_connection::protocol::StreamResetsOfParts;
 use sakuya_connection::v1::{
     CloseCauseOf,
     component_events::SendIntentsChanged,
@@ -16,7 +17,6 @@ use sakuya_connection::v1::{
         native_set::{DriverStreamSetOf, StreamSetPositions},
     },
 };
-use sakuya_stream_sets::resets::StreamResetsOfParts;
 use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
 use sakuya_wire_v1::stream_id::Directionality;
 

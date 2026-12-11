@@ -2,6 +2,7 @@
 
 use core::marker::PhantomData;
 
+use crate::protocol::StreamResetsOf;
 use nitori_driver::{
     capability::Capability,
     id::Numbered,
@@ -17,7 +18,6 @@ use sakuya_recovery_v1::{
     factory::LendCongestion, packet_number_space::PacketNumberSpaceKind,
     send_journals::SentPacketState,
 };
-use sakuya_stream_sets::resets::StreamResetsOf;
 use sakuya_wire::parts::Lookup;
 use sakuya_wire_v1::{
     connection_id::ConnectionId,

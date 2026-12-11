@@ -25,13 +25,12 @@ use core::{ops::Range, time::Duration};
 
 use bytes::Bytes;
 use sakuya_packet_protection_v1::{
-    backend::CryptoBackend,
-    initial::{INITIAL_AEAD, InitialSecrets},
-    retry::{VerifyRetryIntegrityError, verify_retry_integrity_tag},
+    backend::CryptoBackend, initial::INITIAL_AEAD, retry::VerifyRetryIntegrityError,
+    version::VersionProtection,
 };
 
 use sakuya_wire_v1::connection_id::ConnectionId;
-use sakuya_wire_v1::header::{LongPacket, TypeFields};
+use sakuya_wire_v1::header::{LongPacket, TypeFields, V1};
 use snafu::Snafu;
 
 use super::keys::{DirectionKeys, LevelKeys};
@@ -184,6 +183,34 @@ pub fn check_retry<B: CryptoBackend>(
     first_destination: &ConnectionId,
     answered: bool,
 ) -> Result<ValidRetry, RetryDropReason> {
+    check_retry_for(
+        V1,
+        backend,
+        packet,
+        packet_bytes,
+        first_destination,
+        answered,
+    )
+}
+
+/// Check, as a client, a Retry packet for QUIC version `V`.
+///
+/// # Errors
+///
+/// The [`RetryDropReason`] the Retry is dropped for.
+///
+/// # Panics
+///
+/// If `packet` was not read from `packet_bytes` and its token lies outside
+/// them.
+pub fn check_retry_for<B: CryptoBackend, V: VersionProtection<B>>(
+    version: V,
+    backend: &B,
+    packet: &LongPacket<Range<usize>, V>,
+    packet_bytes: &[u8],
+    first_destination: &ConnectionId,
+    answered: bool,
+) -> Result<ValidRetry, RetryDropReason> {
     if answered {
         return Err(RetryDropReason::AfterServerPacket);
     }
@@ -196,7 +223,8 @@ pub fn check_retry<B: CryptoBackend>(
     if packet.scid() == first_destination {
         return Err(RetryDropReason::SourceIsFirstDestination);
     }
-    verify_retry_integrity_tag(backend, first_destination, packet_bytes)
+    version
+        .verify_retry_integrity_tag(backend, first_destination, packet_bytes)
         .map_err(|source| RetryDropReason::IntegrityTag { source })?;
     Ok(ValidRetry {
         source: *packet.scid(),
@@ -215,12 +243,28 @@ pub fn check_retry<B: CryptoBackend>(
 /// Panics if `backend` does not support the QUIC v1 Initial cipher suite
 /// (SHA-256 and AES-128-GCM).
 pub fn retry_initial_keys<B: CryptoBackend>(backend: &B, source: &ConnectionId) -> LevelKeys<B> {
+    retry_initial_keys_for(V1, backend, source)
+}
+
+/// The client's Initial keys for `version` after a Retry whose Source
+/// Connection ID is `source`.
+///
+/// # Panics
+///
+/// Panics if `backend` does not support the Initial cipher suite (SHA-256 and
+/// AES-128-GCM).
+pub fn retry_initial_keys_for<B: CryptoBackend, V: VersionProtection<B>>(
+    version: V,
+    backend: &B,
+    source: &ConnectionId,
+) -> LevelKeys<B, V> {
     // invariant: the Initial cipher suite (SHA-256 and AES-128-GCM) is required by QUIC v1.
-    let secrets = InitialSecrets::derive(backend, source)
+    let secrets = version
+        .initial_secrets(backend, source)
         .expect("QUIC Initial cipher suite is supported by the crypto backend");
     LevelKeys {
-        send: DirectionKeys::derive(backend, INITIAL_AEAD, &secrets.client),
-        receive: DirectionKeys::derive(backend, INITIAL_AEAD, &secrets.server),
+        send: DirectionKeys::derive_for(version, backend, INITIAL_AEAD, &secrets.client),
+        receive: DirectionKeys::derive_for(version, backend, INITIAL_AEAD, &secrets.server),
     }
 }
 

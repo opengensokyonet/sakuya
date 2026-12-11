@@ -85,6 +85,7 @@ pub mod layer;
 
 pub mod part;
 pub mod prelude;
+pub mod protocol;
 
 pub mod role;
 pub mod send_strategy;

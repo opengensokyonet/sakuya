@@ -56,6 +56,7 @@
 //! part keeps only its last result — a reader returns the same end or
 //! error again, a writer reports that the stream was closed or reset.
 
+use crate::protocol::{StreamResetsOf, StreamResetsOfParts};
 use alloc::sync::Arc;
 use core::{
     future::{Future, poll_fn, ready},
@@ -64,7 +65,7 @@ use core::{
     pin::Pin,
     task::{Context, Poll, Waker},
 };
-use sakuya_stream_sets::resets::{StreamResets, StreamResetsOf, StreamResetsOfParts};
+use sakuya_stream_sets::resets::StreamResets;
 
 use bytes::{Buf, BufMut};
 use kasen_handshake::role;

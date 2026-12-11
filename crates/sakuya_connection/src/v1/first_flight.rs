@@ -35,7 +35,8 @@
 
 pub(in crate::v1) mod driver;
 
-use crate::v1::state_choices::StateSide;
+use crate::protocol::StreamResetsOf;
+use bytes::Bytes;
 use core::{
     convert::Infallible,
     fmt,
@@ -45,9 +46,6 @@ use core::{
     pin::{Pin, pin},
     task::Poll,
 };
-use sakuya_stream_sets::resets::StreamResetsOf;
-
-use bytes::Bytes;
 use kasen_handshake::{
     engine::{CryptoLevel, HandshakeError},
     message::MessageLimits,
@@ -56,7 +54,6 @@ use kasen_handshake::{
 use nitori_call::{LentCall, Receiver};
 use sakuya_datagram_routing_v1::claim::queue::TakenDatagramDeliveries;
 use sakuya_link::{ArrivalFacts, CopiedPayload, Link, MIN_DATAGRAM_SIZE, ReceivedDatagram};
-use sakuya_packet_protection_v1::initial::{INITIAL_AEAD, InitialSecrets};
 use sakuya_recovery_v1::{
     ack_obligation::AckObligation,
     receive_journals::{MaxAckRanges, ReceiveJournals},
@@ -67,7 +64,7 @@ use sakuya_wire_v1::connection_id::{ConnectionId, ConnectionIdLength};
 use sakuya_wire_v1::{
     encryption_level::EncryptionLevel,
     frame::{FrameRun, set::FrameSet},
-    header::{LongPacketType, TypeFields, codec::read_long_header_identity},
+    header::{LongPacketType, TypeFields, V1, codec::read_long_header_identity},
     packet_number::{PacketNumber, PacketNumberLength},
     protected_packet::{IntoPacketsError, Packet, PacketCursor, ProtectedPacket},
 };
@@ -80,7 +77,7 @@ use super::{
     error::{ConnectionError, V1ConnectionErrorOf},
     events::ConnectionEvents,
     input::{HeldInput, LogicalPathDatagramReceiver, short_dcid_len},
-    keys::{DirectionKeys, InitialKeys, LevelKeys},
+    keys::{InitialKeys, initial_keys_for},
     receive::{
         ReceivedPacket, open, owe_ack, packet_number_offset, read_frames, record_received,
         reserved_bits_set, v1_error,
@@ -229,16 +226,10 @@ where
         max_held_inputs: usize,
         max_held_input_bytes: usize,
     ) -> Self {
-        // invariant: the Initial cipher suite (SHA-256 and AES-128-GCM) is required by QUIC v1.
-        let secrets = InitialSecrets::derive(crypto, client_dcid)
-            .expect("QUIC Initial cipher suite is supported by the crypto backend");
-        let (send, receive) = <T::Side as StateSide>::split_initial_secrets(secrets);
+        let keys = initial_keys_for::<T, V1>(V1, crypto, client_dcid);
         Self {
             crypto: Some(CryptoReceiver::new(capacities)),
-            keys: Some(InitialKeys::Live(Box::new(LevelKeys {
-                send: DirectionKeys::derive(crypto, INITIAL_AEAD, &send),
-                receive: DirectionKeys::derive(crypto, INITIAL_AEAD, &receive),
-            }))),
+            keys: Some(keys),
             start: FirstFlightStart {
                 journals: Some(ReceiveJournals::new()),
                 // the Initial space acknowledges at once (RFC 9000 §13.2.1)
