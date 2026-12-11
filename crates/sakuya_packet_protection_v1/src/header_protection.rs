@@ -109,7 +109,8 @@ impl<B: CryptoBackend, V: VersionCryptoLabels> HeaderProtectionKey<B, V> {
         // invariant: AEAD key length (16 or 32) fits in `ExpandLength`.
         let key_len = ExpandLength::new(aead.key_len() as u8)
             .expect("AEAD key length is within ExpandLength bounds");
-        let key = expand_traffic_label(backend, hash, secret, version.hp_label(), key_len);
+        let key = expand_traffic_label(backend, hash, secret, version.hp_label(), key_len)
+            .expect("RFC QUIC HKDF label is at most 249 bytes");
         // invariant: `key` is `aead.key_len()` bytes, the only length a
         // backend accepts and the only one it may refuse.
         let cipher = backend

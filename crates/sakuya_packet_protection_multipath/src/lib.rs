@@ -138,8 +138,10 @@ impl<B: CryptoBackend, V: VersionCryptoLabels> MultipathKey<B, V> {
             .expect("AEAD key length is within ExpandLength bounds");
         let iv_len = ExpandLength::new(AEAD_NONCE_LEN as u8)
             .expect("AEAD nonce length is within ExpandLength bounds");
-        let key = expand_traffic_label(backend, hash, secret, version.key_label(), key_len);
-        let iv_secret = expand_traffic_label(backend, hash, secret, version.iv_label(), iv_len);
+        let key = expand_traffic_label(backend, hash, secret, version.key_label(), key_len)
+            .expect("RFC QUIC HKDF label is at most 249 bytes");
+        let iv_secret = expand_traffic_label(backend, hash, secret, version.iv_label(), iv_len)
+            .expect("RFC QUIC HKDF label is at most 249 bytes");
         // invariant: `key` has `aead.key_len()` bytes, which the backend accepts.
         let aead_key = backend
             .aead_key(supported_aead, key.as_bytes())

@@ -306,8 +306,8 @@ fn a_rejected_0rtt_keeps_what_the_peer_acknowledged() {
 fn domain_pending_disclosure_lifecycle_works_without_frame_encoding() {
     let (mut strategy, _issuer) = confirmed(3);
     let pending = PendingNewConnectionIds::peek_pending(&strategy, 1).unwrap();
-    assert_eq!(pending.sequence, 1);
-    assert_eq!(pending.retire_prior_to, 0);
+    assert_eq!(pending.sequence(), VarInt::from(1u8));
+    assert_eq!(pending.retire_prior_to(), VarInt::ZERO);
     assert!(PendingNewConnectionIds::mark_written(&mut strategy, 1));
     assert!(
         PendingNewConnectionIds::peek_pending(&strategy, 1).is_none(),
@@ -384,10 +384,30 @@ fn domain_pending_disclosure_lifecycle_works_without_frame_encoding() {
             packet,
             |p| p.new_connection_id_frame(),
             |p| NewConnectionIdSummary {
-                sequence: p.sequence,
+                sequence: p.sequence().get(),
             },
         );
     }
     assert_eq!(writer.written, [2]);
     assert!(PendingNewConnectionIds::peek_pending(&strategy, 2).is_none());
+}
+
+#[test]
+fn pending_new_connection_id_rejects_retire_prior_to_above_sequence() {
+    let id = NonEmptyCid::new(ConnectionId::new(&[1; 8]).unwrap()).unwrap();
+    let token = StatelessResetToken::new([2; 16]);
+    let seq = VarInt::from(1u8);
+    let rpt = VarInt::from(2u8);
+
+    let err = PendingNewConnectionId::new(seq, rpt, id, token).unwrap_err();
+    assert_eq!(err, RetirePriorToError::check(seq, rpt).unwrap_err());
+
+    let ok = PendingNewConnectionId::new(rpt, rpt, id, token).unwrap();
+    assert_eq!(ok.sequence(), rpt);
+    assert_eq!(ok.retire_prior_to(), rpt);
+    assert_eq!(ok.id(), id);
+    assert_eq!(ok.reset_token(), token);
+    let frame = ok.new_connection_id_frame();
+    assert_eq!(frame.sequence_number().get(), rpt);
+    assert_eq!(frame.retire_prior_to().get(), rpt);
 }

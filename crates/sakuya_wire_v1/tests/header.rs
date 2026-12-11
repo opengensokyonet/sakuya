@@ -349,10 +349,7 @@ fn unsupported_version_keeps_version_independent_fields() {
         panic!()
     };
     assert_eq!(source.version(), Version::new(0x6b33_43cf));
-    assert_eq!(
-        source.to_string(),
-        "version 0x6b3343cf is not QUIC version 1"
-    );
+    assert_eq!(source.to_string(), "version 0x6b3343cf is not supported");
     let Err(ReadVersionNegotiationError::Version { source }) =
         read_version_negotiation(&mut input, header)
     else {

@@ -42,7 +42,8 @@ use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire_v1::connection_id::{ConnectionId, NonEmptyCid, StatelessResetToken};
 use sakuya_wire_v1::{
-    frame::new_connection_id::NewConnectionIdFrame, transport_error::TransportErrorCode,
+    frame::new_connection_id::{NewConnectionIdFrame, RetirePriorToError},
+    transport_error::TransportErrorCode,
 };
 use snafu::Snafu;
 
@@ -111,25 +112,64 @@ pub struct NewConnectionIdSummary {
 /// specific wire frame format (`NEW_CONNECTION_ID` vs `PATH_NEW_CONNECTION_ID`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PendingNewConnectionId {
-    /// The sequence number assigned to the connection ID.
-    pub sequence: u64,
-    /// The Retire Prior To value (`0` when the strategy does not retire).
-    pub retire_prior_to: u64,
-    /// The non-empty connection ID to disclose.
-    pub id: NonEmptyCid,
-    /// The stateless reset token for `id`.
-    pub reset_token: StatelessResetToken,
+    sequence: VarInt,
+    retire_prior_to: VarInt,
+    id: NonEmptyCid,
+    reset_token: StatelessResetToken,
 }
 
 impl PendingNewConnectionId {
+    /// Creates a pending local connection ID disclosure record after checking
+    /// that `retire_prior_to` does not exceed `sequence`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RetirePriorToError`] if `retire_prior_to > sequence`.
+    pub fn new(
+        sequence: VarInt,
+        retire_prior_to: VarInt,
+        id: NonEmptyCid,
+        reset_token: StatelessResetToken,
+    ) -> Result<Self, RetirePriorToError> {
+        RetirePriorToError::check(sequence, retire_prior_to)?;
+        Ok(Self {
+            sequence,
+            retire_prior_to,
+            id,
+            reset_token,
+        })
+    }
+
+    /// The sequence number assigned to the connection ID.
+    pub const fn sequence(&self) -> VarInt {
+        self.sequence
+    }
+
+    /// The Retire Prior To value (`0` when the strategy does not retire).
+    pub const fn retire_prior_to(&self) -> VarInt {
+        self.retire_prior_to
+    }
+
+    /// The non-empty connection ID to disclose.
+    pub const fn id(&self) -> NonEmptyCid {
+        self.id
+    }
+
+    /// The stateless reset token for [`id`](Self::id).
+    pub const fn reset_token(&self) -> StatelessResetToken {
+        self.reset_token
+    }
+
     /// Builds the RFC 9000 `NEW_CONNECTION_ID` frame for this disclosure.
     pub fn new_connection_id_frame(&self) -> NewConnectionIdFrame {
-        new_connection_id_frame_with_retire(
-            self.sequence,
-            self.retire_prior_to,
+        // invariant: `Self::new` checked that `retire_prior_to <= sequence`.
+        NewConnectionIdFrame::new(
+            VarIntField::shortest(self.sequence),
+            VarIntField::shortest(self.retire_prior_to),
             self.id,
             self.reset_token,
         )
+        .expect("Retire Prior To is at most the sequence number")
     }
 }
 
@@ -580,17 +620,17 @@ impl<R, I> SequenceMapLocalConnectionIdStrategy<R, I> {
     /// Returns the pending disclosure for `sequence` if it waits to be sent
     /// and has not been retired by the peer.
     pub fn peek_pending(&self, sequence: u64) -> Option<PendingNewConnectionId> {
+        let seq = VarInt::try_from(sequence).ok()?;
         self.issued
             .as_ref()
             .and_then(|issued| issued.get(&sequence))
             .filter(|issued| {
                 issued.disclosure == Disclosure::Waiting && issued.deregister_at.is_none()
             })
-            .map(|issued| PendingNewConnectionId {
-                sequence,
-                retire_prior_to: 0,
-                id: issued.id,
-                reset_token: issued.token,
+            .map(|issued| {
+                // invariant: `VarInt::ZERO` never exceeds `seq`.
+                PendingNewConnectionId::new(seq, VarInt::ZERO, issued.id, issued.token)
+                    .expect("Retire Prior To zero is at most sequence")
             })
     }
 
@@ -680,7 +720,7 @@ impl<R, I> FrameSource for SequenceMapLocalConnectionIdStrategy<R, I> {
             packet,
             |pending| pending.new_connection_id_frame(),
             |pending| NewConnectionIdSummary {
-                sequence: pending.sequence,
+                sequence: pending.sequence().get(),
             },
         )
     }

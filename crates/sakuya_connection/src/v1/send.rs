@@ -719,6 +719,16 @@ impl ApplicationAckSpec for Rfc9000ApplicationAck {
     type PeerSupport = ();
 }
 
+/// An ACK frame built to fit a packet's remaining room, with the largest
+/// packet number it acknowledges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuiltAck<F> {
+    /// The largest packet number acknowledged by `frame`.
+    pub largest: PacketNumber,
+    /// The built ACK frame.
+    pub frame: F,
+}
+
 /// Computes the ACK Delay, trims packet ranges from oldest to newest so the
 /// frame built by `build` fits in `room`, and falls back to the single largest
 /// range with zero delay if even the first range with delay exceeds `room`.
@@ -730,7 +740,7 @@ pub fn build_ack_for_room<I, F>(
     now: I,
     room: usize,
     mut build: impl FnMut(AckFrame) -> F,
-) -> Option<(PacketNumber, F)>
+) -> Option<BuiltAck<F>>
 where
     I: Copy + Ord + core::ops::Sub<Output = Duration>,
     F: DelimitedFrame<Class = AckOnlyClass>,
@@ -766,7 +776,7 @@ where
                 .map(&mut build)
                 .filter(|frame| frame.encoded_len() <= room)
         })?;
-    Some((largest, frame))
+    Some(BuiltAck { largest, frame })
 }
 
 /// Builds an ACK frame for `space` at `now` from `state` using `build` and
@@ -791,7 +801,7 @@ where
         return Supplied::Open(packet);
     };
     let room = packet.remaining();
-    let Some((largest, frame)) = build_ack_for_room(journals, now, room, build) else {
+    let Some(BuiltAck { largest, frame }) = build_ack_for_room(journals, now, room, build) else {
         return Supplied::Open(packet);
     };
     let before = state.ack_written(space, largest);

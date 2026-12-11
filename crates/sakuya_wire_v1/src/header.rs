@@ -985,7 +985,7 @@ mod tests {
         use super::{
             LongHeaderVersion, LongPacketHeader, LongPacketType, TypeFields, VersionRecognizer,
             codec::{
-                ReadVersionedLongPacketError, read_long_header_identity_for, read_long_packet_for,
+                ReadLongPacketError, read_long_header_identity_for, read_long_packet_for,
                 write_long_packet_header, write_retry_packet_without_tag_for,
             },
         };
@@ -1094,6 +1094,6 @@ mod tests {
         let mut bad_input = &[0xc0, 0xde, 0xad, 0xbe, 0xef, 0, 0][..];
         let bad_long = read_long_header(&mut bad_input).unwrap();
         let err = read_long_packet_for(&mut bad_input, bad_long, &TestVer).unwrap_err();
-        assert!(matches!(err, ReadVersionedLongPacketError::Version { .. }));
+        assert!(matches!(err, ReadLongPacketError::Version { .. }));
     }
 }

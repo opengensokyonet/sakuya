@@ -303,7 +303,10 @@ fn build_ack_for_room_measures_custom_frame_and_falls_back_to_zero_delay() {
     let now = Instant::from_millis(200);
     let extra = 4;
 
-    let (largest_full, full) = build_ack_for_room(&journals, now, 128, |inner| WrappedAck {
+    let BuiltAck {
+        largest: largest_full,
+        frame: full,
+    } = build_ack_for_room(&journals, now, 128, |inner| WrappedAck {
         inner,
         extra_bytes: extra,
     })
@@ -317,7 +320,7 @@ fn build_ack_for_room_measures_custom_frame_and_falls_back_to_zero_delay() {
             .unwrap()
             .encoded_len()
             + extra;
-    let (_, trimmed) =
+    let BuiltAck { frame: trimmed, .. } =
         build_ack_for_room(&journals, now, one_range_with_delay, |inner| WrappedAck {
             inner,
             extra_bytes: extra,
@@ -329,7 +332,9 @@ fn build_ack_for_room_measures_custom_frame_and_falls_back_to_zero_delay() {
     // Leave room for the shortest (zero-delay) wrapped frame, less than with delay.
     let shortest_wrapped = shortest_ack_frame(&journals).unwrap() + extra;
     assert!(shortest_wrapped < one_range_with_delay);
-    let (_, fallback) = build_ack_for_room(&journals, now, shortest_wrapped, |inner| WrappedAck {
+    let BuiltAck {
+        frame: fallback, ..
+    } = build_ack_for_room(&journals, now, shortest_wrapped, |inner| WrappedAck {
         inner,
         extra_bytes: extra,
     })

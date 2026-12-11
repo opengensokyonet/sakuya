@@ -114,18 +114,17 @@ pub use handshake_batch::HandshakeBatch;
 pub use handshake_batch::{HandshakeParameterResumer, HandshakeParameterWriter};
 mod keys_driver;
 mod one_rtt_driver;
-pub mod parameters;
+pub(in crate::v1) mod parameters;
 #[doc(hidden)]
 pub mod phases;
 #[doc(hidden)]
 pub mod server_driver;
 mod server_finish_driver;
 
-pub use client_driver::{check_server_connection_ids, discard_zero_rtt_send_keys};
-pub use client_finish_driver::{apply_client_completion, complete_client, decide_early_layer_fate};
+pub use client_driver::check_server_connection_ids;
+pub use client_finish_driver::decide_early_layer_fate;
 pub use parameters::read_transport_parameters_error;
 pub use server_driver::{check_client_initial_source, check_resumed_early_data};
-pub use server_finish_driver::{complete_server, finish_server_handshake};
 
 // ---- what the call starts from ----
 
@@ -327,7 +326,7 @@ pub fn send_local_parameters<P: ParametersPart<TransportParameterSpace>>(
 /// Record the peer's transport parameters in events, install them in
 /// `PeerTransportParameters`, and refresh derived state and notify
 /// subscribers when the active parameters changed.
-pub fn accept_peer_parameters<T, P, Iu, Ia>(
+pub(crate) fn accept_peer_parameters<T, P, Iu, Ia>(
     phases: &mut impl phases::HandshakeInputs<T, P>,
     slots: TransportParameterSlots<P>,
 ) where
@@ -351,7 +350,7 @@ pub fn accept_peer_parameters<T, P, Iu, Ia>(
 
 /// Apply `transition` to `PeerTransportParameters`; when it reports that the
 /// active parameters changed, refresh derived limits and notify subscribers.
-pub fn refresh_peer_parameters<T, P, Iu, Ia>(
+pub(crate) fn refresh_peer_parameters<T, P, Iu, Ia>(
     phases: &mut impl phases::HandshakeInputs<T, P>,
     transition: impl FnOnce(
         &mut PeerTransportParameters<TransportParameterSlots<P>>,
@@ -378,7 +377,7 @@ pub fn refresh_peer_parameters<T, P, Iu, Ia>(
 }
 
 /// Both directions of the keys of `level` were installed.
-pub fn keys_installed<X: ConnectionEvents<I>, I: Copy>(
+pub(crate) fn keys_installed<X: ConnectionEvents<I>, I: Copy>(
     events: &mut X,
     at: I,
     level: EncryptionLevel,

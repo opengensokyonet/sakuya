@@ -27,7 +27,7 @@ use crate::{
 use super::{one_rtt_driver::install_one_rtt_receive, phases::HandshakeInputs};
 
 /// Install the server's 1-RTT receive keys and complete the server handshake.
-pub fn complete_server<T, P, Ti, E>(
+pub(crate) fn complete_server<T, P, Ti, E>(
     phases: &mut impl HandshakeInputs<T, P>,
     completed: ServerHandshakeCompleted<E::Crypto, E::Target>,
 ) where
@@ -60,7 +60,7 @@ pub fn complete_server<T, P, Ti, E>(
 /// Record server handshake completion events, confirm the handshake, notify
 /// `HANDSHAKE_DONE`, issue a `NEW_TOKEN` if an active peer exists, and install
 /// the exporter and handshake facts.
-pub fn finish_server_handshake<T, P, Ti, E>(
+pub(crate) fn finish_server_handshake<T, P, Ti, E>(
     phases: &mut impl HandshakeInputs<T, P>,
     exporter: Exporter<E::Crypto>,
     selected: kasen_handshake::server::targets::SelectedTarget<E::Target>,

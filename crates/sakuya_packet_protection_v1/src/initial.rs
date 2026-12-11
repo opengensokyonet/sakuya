@@ -85,7 +85,8 @@ fn expand<B: CryptoBackend>(
         initial_secret,
         label,
         ExpandLength::hash_len(INITIAL_HASH),
-    );
+    )
+    .expect("RFC QUIC Initial HKDF label is at most 249 bytes");
     // invariant: `ExpandLength::hash_len(INITIAL_HASH)` matches
     // `INITIAL_HASH.output_len()`.
     TrafficSecret::new(INITIAL_HASH, expanded.as_bytes())

@@ -44,10 +44,7 @@ use crate::{
     encryption_level::EncryptionLevel,
     header::{
         FIXED_BIT, LongPacket, LongPacketType, ShortPacket, V1, VersionRecognizer,
-        codec::{
-            ReadLongPacketError, ReadVersionedLongPacketError, read_long_packet_for,
-            read_short_packet,
-        },
+        codec::{ReadLongPacketError, read_long_packet_for, read_short_packet},
     },
 };
 use alloc::boxed::Box;
@@ -334,7 +331,6 @@ impl<R: VersionRecognizer> PacketCursor<R> {
 struct PacketCuts<R = V1> {
     short_dcid_len: ConnectionIdLength,
     recognizer: R,
-    legacy_v1_error: bool,
     first_dcid: Option<FirstDcid>,
     finished: bool,
 }
@@ -415,7 +411,6 @@ impl PacketCuts<V1> {
         Self {
             short_dcid_len,
             recognizer: V1,
-            legacy_v1_error: true,
             first_dcid: None,
             finished: false,
         }
@@ -427,7 +422,6 @@ impl<R: VersionRecognizer> PacketCuts<R> {
         Self {
             short_dcid_len,
             recognizer,
-            legacy_v1_error: false,
             first_dcid: None,
             finished: false,
         }
@@ -499,16 +493,8 @@ impl<R: VersionRecognizer> PacketCuts<R> {
                     let packet = packet.map_versions(|_| versions_start..end);
                     return Ok((Packet::VersionNegotiation(packet, ()), end));
                 }
-                let packet =
-                    read_long_packet_for(&mut input, long, &self.recognizer).map_err(|source| {
-                        if self.legacy_v1_error {
-                            PacketBoundaryError::LongPacket {
-                                source: source.into_v1_error(),
-                            }
-                        } else {
-                            PacketBoundaryError::VersionedLongPacket { source }
-                        }
-                    })?;
+                let packet = read_long_packet_for(&mut input, long, &self.recognizer)
+                    .map_err(|source| PacketBoundaryError::LongPacket { source })?;
                 let kind = packet.packet_type();
                 let end = packet.end();
                 let packet = packet.into_ranges(bytes);
@@ -569,17 +555,11 @@ pub enum PacketBoundaryError {
         /// The failure of reading the fields.
         source: ReadLongHeaderError,
     },
-    /// The version 1 fields of a long header packet could not be read.
+    /// The version-specific fields of a long header packet could not be read.
     #[snafu(display("long header packet read failed"))]
     LongPacket {
         /// The failure of reading the fields.
         source: ReadLongPacketError,
-    },
-    /// The version-specific fields of a long header packet could not be read.
-    #[snafu(display("long header packet read failed"))]
-    VersionedLongPacket {
-        /// The failure of reading the fields.
-        source: ReadVersionedLongPacketError,
     },
     /// The supported version list of a Version Negotiation packet could not
     /// be read.

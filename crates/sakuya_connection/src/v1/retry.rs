@@ -29,6 +29,7 @@ use sakuya_packet_protection_v1::{
     version::VersionProtection,
 };
 
+use sakuya_wire::version::Version;
 use sakuya_wire_v1::connection_id::ConnectionId;
 use sakuya_wire_v1::header::{LongPacket, TypeFields, V1};
 use snafu::Snafu;
@@ -160,6 +161,15 @@ pub enum RetryDropReason {
         /// The failure.
         source: VerifyRetryIntegrityError,
     },
+    /// The Retry packet's version does not match the connection's version
+    /// (RFC 9369 §4.1).
+    #[snafu(display("Retry packet version {actual} does not match expected {expected}"))]
+    VersionMismatch {
+        /// The expected QUIC version.
+        expected: Version,
+        /// The Retry packet's version.
+        actual: Version,
+    },
 }
 
 /// Check, as a client, the Retry packet `packet`, whose bytes are
@@ -222,6 +232,12 @@ pub fn check_retry_for<B: CryptoBackend, V: VersionProtection<B>>(
     }
     if packet.scid() == first_destination {
         return Err(RetryDropReason::SourceIsFirstDestination);
+    }
+    if packet.version_tag() != version {
+        return Err(RetryDropReason::VersionMismatch {
+            expected: version.version(),
+            actual: packet.version(),
+        });
     }
     version
         .verify_retry_integrity_tag(backend, first_destination, packet_bytes)

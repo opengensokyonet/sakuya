@@ -59,7 +59,7 @@ use super::{
     aead_usage::AeadUsage,
     amplification::AntiAmplification,
     events::{PlainPacketSnapshot, SealObserver},
-    keys::{DirectionKeys, OneRttProtection, OneRttSendKeys, SingleSpaceOneRtt},
+    keys::{DirectionKeys, OneRttProtection, OneRttSendKeys},
     packet_writer::{PacketStart, PacketWriter},
     recovery::LinkPathCongestionState,
 };
@@ -815,16 +815,10 @@ where
         A::Summary: InjectSummary<PaddingSummary, Ipd>,
         B: CryptoBackend,
     {
-        self.start_initial_packet_for::<A, B, Ipd, V1, SingleSpaceOneRtt<B, V1>, SoleLogicalPath>(
-            attempt,
-            keys,
-            largest_acked,
-            scid,
-            token,
-        )
+        self.start_initial_packet_for::<A, B, Ipd, V1>(attempt, keys, largest_acked, scid, token)
     }
 
-    /// Start an Initial packet for version `V` and path key `PathKey`.
+    /// Start an Initial packet for version `V`.
     ///
     /// # Errors
     ///
@@ -834,21 +828,20 @@ where
     ///
     /// The datagram already has an Initial packet, or a packet with a short
     /// header.
-    pub fn start_initial_packet_for<'d, A, B, Ipd, V, K, PathKey>(
+    pub fn start_initial_packet_for<'d, A, B, Ipd, V>(
         &'d mut self,
         attempt: A,
         keys: &'d DirectionKeys<B, V>,
         largest_acked: Option<PacketNumber>,
         scid: ConnectionId,
         token: Bytes,
-    ) -> Result<PacketWriter<'d, A, B, O, V, K, PathKey>, EncodePacketNumberError>
+    ) -> Result<PacketWriter<'d, A, B, O, V>, EncodePacketNumberError>
     where
         O: SealObserver,
         A: PacketSendAttempt<Sealed = Si>,
         A::Summary: InjectSummary<PaddingSummary, Ipd>,
         B: CryptoBackend,
         V: VersionProtection<B>,
-        K: OneRttProtection<B, V, PathKey>,
     {
         open_slot(&self.state, &self.initial);
         PacketWriter::start(
@@ -887,15 +880,10 @@ where
         A::Summary: InjectSummary<PaddingSummary, Ipd>,
         B: CryptoBackend,
     {
-        self.start_handshake_packet_for::<A, B, Ipd, V1, SingleSpaceOneRtt<B, V1>, SoleLogicalPath>(
-            attempt,
-            keys,
-            largest_acked,
-            scid,
-        )
+        self.start_handshake_packet_for::<A, B, Ipd, V1>(attempt, keys, largest_acked, scid)
     }
 
-    /// Start a Handshake packet for version `V` and path key `PathKey`.
+    /// Start a Handshake packet for version `V`.
     ///
     /// # Errors
     ///
@@ -905,20 +893,19 @@ where
     ///
     /// The datagram already has a Handshake packet, or a packet with a
     /// short header.
-    pub fn start_handshake_packet_for<'d, A, B, Ipd, V, K, PathKey>(
+    pub fn start_handshake_packet_for<'d, A, B, Ipd, V>(
         &'d mut self,
         attempt: A,
         keys: &'d DirectionKeys<B, V>,
         largest_acked: Option<PacketNumber>,
         scid: ConnectionId,
-    ) -> Result<PacketWriter<'d, A, B, O, V, K, PathKey>, EncodePacketNumberError>
+    ) -> Result<PacketWriter<'d, A, B, O, V>, EncodePacketNumberError>
     where
         O: SealObserver,
         A: PacketSendAttempt<Sealed = Sh>,
         A::Summary: InjectSummary<PaddingSummary, Ipd>,
         B: CryptoBackend,
         V: VersionProtection<B>,
-        K: OneRttProtection<B, V, PathKey>,
     {
         open_slot(&self.state, &self.handshake);
         PacketWriter::start(
@@ -956,15 +943,10 @@ where
         A::Summary: InjectSummary<PaddingSummary, Ipd>,
         B: CryptoBackend,
     {
-        self.start_zero_rtt_packet_for::<A, B, Ipd, V1, SingleSpaceOneRtt<B, V1>, SoleLogicalPath>(
-            attempt,
-            keys,
-            largest_acked,
-            scid,
-        )
+        self.start_zero_rtt_packet_for::<A, B, Ipd, V1>(attempt, keys, largest_acked, scid)
     }
 
-    /// Start a 0-RTT packet for version `V` and path key `PathKey`.
+    /// Start a 0-RTT packet for version `V`.
     ///
     /// # Errors
     ///
@@ -973,20 +955,19 @@ where
     /// # Panics
     ///
     /// The datagram already has a 0-RTT or 1-RTT packet.
-    pub fn start_zero_rtt_packet_for<'d, A, B, Ipd, V, K, PathKey>(
+    pub fn start_zero_rtt_packet_for<'d, A, B, Ipd, V>(
         &'d mut self,
         attempt: A,
         keys: &'d DirectionKeys<B, V>,
         largest_acked: Option<PacketNumber>,
         scid: ConnectionId,
-    ) -> Result<PacketWriter<'d, A, B, O, V, K, PathKey>, EncodePacketNumberError>
+    ) -> Result<PacketWriter<'d, A, B, O, V>, EncodePacketNumberError>
     where
         O: SealObserver,
         A: PacketSendAttempt<Sealed = Sa>,
         A::Summary: InjectSummary<PaddingSummary, Ipd>,
         B: CryptoBackend,
         V: VersionProtection<B>,
-        K: OneRttProtection<B, V, PathKey>,
     {
         open_slot(&self.state, &self.application_data);
         self.zero_rtt = true;

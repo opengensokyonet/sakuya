@@ -31,7 +31,7 @@ pub(super) mod timer;
 #[doc(hidden)]
 pub use timer::{DiscardedPreviousKey, PreviousKeyDiscarded};
 
-pub mod protection;
+mod protection;
 pub use protection::{
     InitialKeyStore, OneRttProtection, OneRttProtectionSpec, SingleSpaceOneRtt,
     SingleSpaceOneRttSpec,

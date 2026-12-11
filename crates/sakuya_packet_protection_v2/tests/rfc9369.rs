@@ -234,59 +234,72 @@ fn a1_keys_and_labels<B: CryptoBackend + Clone>(backend: &B) {
         hex("0263db1782731bf4588e7e4d93b7463907cb8cd8200b5da55a8bd488eafc37c1").as_slice()
     );
 
-    let _client_key = PacketKey::derive_for(version, &rec, INITIAL_AEAD, &secrets.client).unwrap();
+    let client_key = PacketKey::derive_for(version, &rec, INITIAL_AEAD, &secrets.client).unwrap();
     let _client_hp =
         HeaderProtectionKey::derive_for(version, &rec, INITIAL_AEAD, &secrets.client).unwrap();
 
-    let _server_key = PacketKey::derive_for(V2, &rec, INITIAL_AEAD, &secrets.server).unwrap();
+    let server_key = PacketKey::derive_for(V2, &rec, INITIAL_AEAD, &secrets.server).unwrap();
     let _server_hp =
         HeaderProtectionKey::derive_for(V2, &rec, INITIAL_AEAD, &secrets.server).unwrap();
 
-    let log = rec.log.borrow();
-    // Initial expansion labels: client in, server in (for V1OrV2::V2 and V2)
-    assert_eq!(
-        log.expand_infos[0],
-        hex("00200f746c73313320636c69656e7420696e00")
-    );
-    assert_eq!(
-        log.expand_infos[1],
-        hex("00200f746c7331332073657276657220696e00")
-    );
-    assert_eq!(log.expand_infos[2], log.expand_infos[0]);
-    assert_eq!(log.expand_infos[3], log.expand_infos[1]);
-    // quicv2 key, quicv2 iv, quicv2 hp (client)
-    assert_eq!(
-        log.expand_infos[4],
-        hex("001010746c73313320717569637632206b657900")
-    );
-    assert_eq!(
-        log.expand_infos[5],
-        hex("000c0f746c7331332071756963763220697600")
-    );
-    assert_eq!(
-        log.expand_infos[6],
-        hex("00100f746c7331332071756963763220687000")
-    );
+    {
+        let log = rec.log.borrow();
+        // Initial expansion labels: client in, server in (for V1OrV2::V2 and V2)
+        assert_eq!(
+            log.expand_infos[0],
+            hex("00200f746c73313320636c69656e7420696e00")
+        );
+        assert_eq!(
+            log.expand_infos[1],
+            hex("00200f746c7331332073657276657220696e00")
+        );
+        assert_eq!(log.expand_infos[2], log.expand_infos[0]);
+        assert_eq!(log.expand_infos[3], log.expand_infos[1]);
+        // quicv2 key, quicv2 iv, quicv2 hp (client)
+        assert_eq!(
+            log.expand_infos[4],
+            hex("001010746c73313320717569637632206b657900")
+        );
+        assert_eq!(
+            log.expand_infos[5],
+            hex("000c0f746c7331332071756963763220697600")
+        );
+        assert_eq!(
+            log.expand_infos[6],
+            hex("00100f746c7331332071756963763220687000")
+        );
 
-    // Client key & hp
-    assert_eq!(log.aead_keys[0], hex("8b1a0bc121284290a29e0971b5cd045d"));
-    assert_eq!(
-        log.header_protection_keys[0],
-        hex("45b95e15235d6f45a6b19cbcb0294ba9")
-    );
-    // Server key & hp
-    assert_eq!(log.aead_keys[1], hex("82db637861d55e1d011f19ea71d5d2a7"));
-    assert_eq!(
-        log.header_protection_keys[1],
-        hex("edf6d05c83121201b436e16877593c3a")
-    );
+        // Client key & hp
+        assert_eq!(log.aead_keys[0], hex("8b1a0bc121284290a29e0971b5cd045d"));
+        assert_eq!(
+            log.header_protection_keys[0],
+            hex("45b95e15235d6f45a6b19cbcb0294ba9")
+        );
+        // Server key & hp
+        assert_eq!(log.aead_keys[1], hex("82db637861d55e1d011f19ea71d5d2a7"));
+        assert_eq!(
+            log.header_protection_keys[1],
+            hex("edf6d05c83121201b436e16877593c3a")
+        );
+    }
+
+    // Verify client and server IVs from RFC 9369 Appendix A.1 via pn(0) AEAD nonces
+    let mut probe = vec![0u8; AEAD_TAG_LEN];
+    client_key.seal(pn(0), &mut probe, 0).unwrap();
+    server_key.seal(pn(0), &mut probe, 0).unwrap();
+    {
+        let log = rec.log.borrow();
+        assert_eq!(log.nonces[0], hex("91f73e2351d8fa91660e909f").as_slice());
+        assert_eq!(log.nonces[1], hex("dd13c276499c0249d3310652").as_slice());
+    }
 
     // Also verify raw initial secret via HKDF-Extract(INITIAL_SALT, cid)
     let sha256 = rec.hash_algorithm(HashAlgorithm::Sha256).unwrap();
     let initial_secret = rec.extract(sha256, &INITIAL_SALT, client_dcid.as_bytes());
-    let rec2 = Recording::new(backend.clone());
-    let _ = V2.initial_secrets(&rec2, &client_dcid).unwrap();
-    drop(initial_secret);
+    assert_eq!(
+        initial_secret.as_bytes(),
+        hex("2062e8b3cd8d52092614b8071d0aa1fb7c2e3ac193f78b280e72d8f5751f6aba").as_slice()
+    );
 }
 
 fn a2_client_initial<B: CryptoBackend>(backend: &B) {

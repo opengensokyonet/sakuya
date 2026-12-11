@@ -75,7 +75,7 @@ where
 ///
 /// Returns `P`'s error if accepted 0-RTT parameters violate any part's
 /// 0-RTT check.
-pub fn complete_client<T, P, E, Check, Iu, Ia>(
+pub(crate) fn complete_client<T, P, E, Check, Iu, Ia>(
     phases: &mut impl HandshakeInputs<T, P>,
     aead: AeadAlgorithm,
     ee: EncryptedExtensionsRead,
@@ -140,7 +140,7 @@ where
 /// `RebuildEstablished`.
 ///
 /// Returns `true` when an established-layer request was enqueued.
-pub fn apply_client_completion<T, P, E, Iu, Ia>(
+pub(crate) fn apply_client_completion<T, P, E, Iu, Ia>(
     phases: &mut impl HandshakeInputs<T, P>,
     closed_early: bool,
     early: Option<EarlyLayerFate>,

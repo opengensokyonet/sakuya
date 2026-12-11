@@ -7,7 +7,9 @@ use std::collections::{BTreeMap, BTreeSet, btree_map};
 
 use sakuya_recovery_v1::packet_number_space::PacketNumberSpaceKind;
 use sakuya_stream_v1::send_options::destination::Unfulfilled;
+use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire_v1::connection_id::{ConnectionId, StatelessResetToken};
+use sakuya_wire_v1::frame::retire_connection_id::RetireConnectionIdFrame;
 use sakuya_wire_v1::transport_parameters::integer::ActiveConnectionIdLimit;
 
 use crate::{
@@ -222,8 +224,9 @@ impl<Id, R: ResetTokenRegistrar> SequenceMapDestinationConnectionIdStrategy<Id, 
         let Issuance::Sequenced(retirements) = &self.issuance else {
             return None;
         };
+        let seq = VarInt::try_from(sequence).ok()?;
         (retirements.unacknowledged.get(&sequence) == Some(&RetirementFrame::Waiting))
-            .then_some(PendingRetireConnectionId { sequence })
+            .then_some(PendingRetireConnectionId::new(seq))
     }
 
     /// Marks the retirement of `sequence` as in flight when it was waiting.
@@ -258,8 +261,24 @@ impl<Id, R: ResetTokenRegistrar> SequenceMapDestinationConnectionIdStrategy<Id, 
 /// wire frame format (`RETIRE_CONNECTION_ID` vs `PATH_RETIRE_CONNECTION_ID`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct PendingRetireConnectionId {
+    sequence: VarInt,
+}
+
+impl PendingRetireConnectionId {
+    /// Creates a pending retirement record for `sequence`.
+    pub const fn new(sequence: VarInt) -> Self {
+        Self { sequence }
+    }
+
     /// The sequence number of the peer connection ID to retire.
-    pub sequence: u64,
+    pub const fn sequence(self) -> VarInt {
+        self.sequence
+    }
+
+    /// Builds the RFC 9000 `RETIRE_CONNECTION_ID` frame for this retirement.
+    pub fn retire_connection_id_frame(self) -> RetireConnectionIdFrame {
+        RetireConnectionIdFrame::new(VarIntField::shortest(self.sequence))
+    }
 }
 
 /// Domain retirement state and acknowledgment feedback for a destination
@@ -353,9 +372,9 @@ impl<Id, R: ResetTokenRegistrar> FrameSource for SequenceMapDestinationConnectio
             self,
             sequence,
             packet,
-            |pending| RetireConnectionIdIntent::new(pending.sequence).frame(),
+            PendingRetireConnectionId::retire_connection_id_frame,
             |pending| RetireConnectionIdSummary {
-                sequence: pending.sequence,
+                sequence: pending.sequence().get(),
             },
         )
     }

@@ -151,8 +151,8 @@ impl OneRttProtectionSpec<SoleLogicalPath> for SingleSpaceOneRttSpec {
 /// Minimal Initial key store interface shared by single-version and
 /// version-negotiating connection states.
 pub trait InitialKeyStore<B: CryptoBackend, V: VersionProtection<B>> {
-    /// The Initial keys to send with and their version, while there are any.
-    fn send_keys(&self) -> Option<(V, &DirectionKeys<B, V>)>;
+    /// The Initial keys to send with, while there are any.
+    fn send_keys(&self) -> Option<&DirectionKeys<B, V>>;
 
     /// The Initial keys to receive packets of `version` with, while there are
     /// any.
@@ -168,8 +168,8 @@ pub trait InitialKeyStore<B: CryptoBackend, V: VersionProtection<B>> {
 }
 
 impl<B: CryptoBackend, V: VersionProtection<B>> InitialKeyStore<B, V> for InitialKeys<B, V> {
-    fn send_keys(&self) -> Option<(V, &DirectionKeys<B, V>)> {
-        self.send().map(|keys| (keys.version(), keys))
+    fn send_keys(&self) -> Option<&DirectionKeys<B, V>> {
+        self.send()
     }
 
     fn receive_keys_for(&self, version: V) -> Option<&DirectionKeys<B, V>> {
@@ -266,8 +266,7 @@ mod tests {
             receive: DirectionKeys::derive_for(V1, &AwsLcBackend, INITIAL_AEAD, &secrets.server),
         }));
 
-        let (send_ver, send_keys) = InitialKeyStore::send_keys(&store).unwrap();
-        assert_eq!(send_ver, V1);
+        let send_keys = InitialKeyStore::send_keys(&store).unwrap();
         assert_eq!(send_keys.version(), V1);
         assert!(InitialKeyStore::receive_keys_for(&store, V1).is_some());
 

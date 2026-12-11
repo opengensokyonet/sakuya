@@ -736,7 +736,7 @@ fn domain_pending_retirement_lifecycle_and_generic_supply_work() {
 
     assert_eq!(
         PendingRetireConnectionIds::peek_pending(&strategy, 0),
-        Some(PendingRetireConnectionId { sequence: 0 })
+        Some(PendingRetireConnectionId::new(VarInt::ZERO))
     );
     let mut writer = Writer::default();
     let packet: OpenPacket<_, sakuya_wire_v1::frame::write::InFlightClass, crate::write::NotLast> =
@@ -745,9 +745,9 @@ fn domain_pending_retirement_lifecycle_and_generic_supply_work() {
         &mut strategy,
         0,
         packet,
-        |p| RetireConnectionIdIntent::new(p.sequence).frame(),
+        PendingRetireConnectionId::retire_connection_id_frame,
         |p| RetireConnectionIdSummary {
-            sequence: p.sequence,
+            sequence: p.sequence().get(),
         },
     );
     assert_eq!(writer.written, [0]);
@@ -756,7 +756,7 @@ fn domain_pending_retirement_lifecycle_and_generic_supply_work() {
     PendingRetireConnectionIds::on_lost(&mut strategy, 0);
     assert_eq!(
         PendingRetireConnectionIds::peek_pending(&strategy, 0),
-        Some(PendingRetireConnectionId { sequence: 0 })
+        Some(PendingRetireConnectionId::new(VarInt::ZERO))
     );
     assert!(PendingRetireConnectionIds::mark_written(&mut strategy, 0));
     PendingRetireConnectionIds::on_delivered(&mut strategy, 0);

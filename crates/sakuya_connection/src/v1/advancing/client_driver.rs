@@ -170,7 +170,7 @@ where
 
 /// Discard the client's 0-RTT sending keys and notify subscribers when they
 /// were open.
-pub fn discard_zero_rtt_send_keys<T, P>(phases: &mut impl HandshakeInputs<T, P>)
+pub(crate) fn discard_zero_rtt_send_keys<T, P>(phases: &mut impl HandshakeInputs<T, P>)
 where
     T: Choices,
     T::Side: StateSide<OwnZeroRttKeys<T::Crypto, InstantOf<T>> = ZeroRttSending<T::Crypto>>,
