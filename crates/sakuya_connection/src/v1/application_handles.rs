@@ -2,10 +2,9 @@
 //! the connection handle ([`connection`]), the handle of an established
 //! layer ([`established_layer`]), the stream writers and readers
 //! ([`stream`]), what a stream set gives the application of its streams
-//! ([`stream_layer`]) and the calls that run on a layer ([`layer_call`]), what
-//! they borrow of it ([`shared_stream`]), and the credential a capability of
-//! another component holds ([`credential`]); the two entries through which
-//! they borrow the connection ([`entry`]).
+//! ([`stream_layer`]), the calls that run on a layer ([`layer_call`]) and
+//! what they borrow of it ([`shared_stream`]); the two entries through
+//! which they borrow the connection ([`entry`]).
 //!
 //! The connection handle and the handles of the established layers hold
 //! the connection in the wrapper the host chose
@@ -33,7 +32,6 @@
 pub mod atomic_caps;
 pub mod capabilities;
 pub mod connection;
-pub mod credential;
 pub mod entry;
 pub mod established_layer;
 pub mod layer_call;
