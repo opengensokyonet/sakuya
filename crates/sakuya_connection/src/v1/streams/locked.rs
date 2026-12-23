@@ -820,7 +820,9 @@ where
     /// changes that may run at once, whichever of the two takes the set's
     /// lock later finds both done: each part's mark is set before its
     /// changer takes the set's lock, and the set's lock orders the two.
-    /// Once the driver panicked, nothing is reclaimed.
+    /// Once the driver panicked, nothing is reclaimed: that is looked at
+    /// under the set's lock too, as the panic may be marked before it is
+    /// taken.
     ///
     /// The parts taken out of the tables come back here: once the set's lock
     /// is let go, each gives its last state under its own lock, when the
@@ -829,7 +831,12 @@ where
         if !changed.is_done() || self.panic_end().is_some() {
             return;
         }
-        let reclaimed = self.with_set(publish, |set, _| set.reclaim_if_done(id));
+        let reclaimed = self.with_set(publish, |set, _| {
+            if self.panic_end().is_some() {
+                return None;
+            }
+            set.reclaim_if_done(id)
+        });
         if let Some((sending, receiving)) = reclaimed {
             if let Some(part) = sending {
                 self.part_reclaimed(id, &part);

@@ -467,6 +467,52 @@ fn a_write_whose_input_panics_wakes_who_waits_for_the_budget_it_took() {
     a_write_whose_input_panics_wakes_the_other(&layer);
 }
 
+/// The driver's panic is marked after a write found that it must wait and
+/// before it keeps its waker: it keeps none, and tries again to get the end.
+#[test]
+fn a_write_the_driver_panics_for_before_it_waits_keeps_no_waker() {
+    for wait in [WriteWait::ConnectionCredit, WriteWait::Admission] {
+        let (mut set, layer, _intake, _publish) = client_with_budget(1000, 10, fixed(10));
+        let mut writer = open_writer(&layer);
+        let mut input = Bytes::from(vec![1; 10]);
+        assert_eq!(
+            poll_write(&mut writer, &mut input, Waker::noop()),
+            Poll::Ready(10)
+        );
+        lent(&mut set).driver_panicked(idle_end());
+        let (wakes, waker) = counting();
+        assert!(!writer.share.access().wait_for_shared(wait, &waker));
+        drop(waker);
+        assert_eq!(Arc::strong_count(&wakes), 1, "no waker is kept");
+    }
+}
+
+/// The driver's panic is marked after the reader found its part done and
+/// before it takes the set's lock: the set is not changed any more.
+#[test]
+fn a_stream_is_not_reclaimed_for_a_driver_that_panicked_meanwhile() {
+    let (mut set, layer, intake, mut publish) = client(100, 1000);
+    lent(&mut set)
+        .on_stream_frame(&mut publish, EncryptionLevel::OneRtt, fin_frame(1, 0, 5))
+        .expect("taken");
+    let (mut writer, reader) = now(layer.accept_bi()).expect("stream 1");
+    writer.close().expect("open");
+    send_and_acknowledge(&mut set, &mut publish, &writer);
+    intake.published();
+
+    std::thread::scope(|scope| {
+        let locked = lock(&set.shared.set);
+        scope.spawn(move || drop(reader));
+        // Should the reader take longer, it finds the panic marked before it
+        // changes anything, which passes too.
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(set.shared.panic_end.set(idle_end()).is_ok());
+        drop(locked);
+    });
+    assert!(!is_reclaimed(&set, 1));
+    assert_eq!(intake.published(), []);
+}
+
 /// A part leaves the tables with whatever it still holds, here a waker: that
 /// is dropped once the set's lock is let go.
 #[test]

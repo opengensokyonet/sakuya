@@ -215,17 +215,23 @@ where
     }
 
     /// The write that keeps `waker` waits for `wait`, under the part's lock
-    /// ([`SendingEnd::wait_for_shared`]).
+    /// ([`SendingEnd::wait_for_shared`]). Once the driver panicked it keeps
+    /// nothing and waits no more: nobody would take the waker out again.
     fn wait_for_shared(&self, wait: WriteWait, waker: &Waker) -> bool {
         let budget = &self.shared.send_buffer_budget;
         let mut wakes = WriterWakes::default();
-        let waits = self.part.lock().wait_for_shared(
+        let mut end = self.part.lock();
+        if self.shared.panic_end().is_some() {
+            return false;
+        }
+        let waits = end.wait_for_shared(
             wait,
             waker,
             &self.shared.connection_send,
             budget,
             &mut wakes,
         );
+        drop(end);
         wakes.settle(budget, &self.shared.connection_send);
         waits
     }
