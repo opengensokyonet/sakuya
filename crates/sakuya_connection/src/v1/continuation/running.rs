@@ -1,9 +1,6 @@
 //! Moving a live transport between the components selected for its layers.
 
-use super::{
-    Attachment, Change, ContinueFrom, DriverOwner, Layer, Participant, Selection, Start,
-    shared::Kept,
-};
+use super::{Attachment, Change, ContinueFrom, DriverOwner, Layer, Participant, Selection, Start};
 use crate::{
     connection_driver::{ConnectionComposition, ConnectionDriver, EndedNodesOf},
     kind,
@@ -166,31 +163,39 @@ where
     }
 
     /// Run `op` with this owner borrowed from other storage. The nodes that
-    /// ended meanwhile are returned, for the caller to drop once the storage
-    /// is let go too: a drop may use an application handle, which borrows it.
-    /// They have ended, so the components were told all they hear from them.
+    /// ended meanwhile are added to `ended`, also when `op` unwinds, for the
+    /// caller to drop once the storage is let go too: a drop may use an
+    /// application handle, which borrows it. They have ended, so the
+    /// components were told all they hear from them.
     pub(super) fn keeping_ended<O>(
         &mut self,
+        ended: &mut EndedNodesOf<R::Composition>,
         op: impl FnOnce(&mut Self) -> O,
-    ) -> Kept<O, EndedNodesOf<R::Composition>> {
-        struct Keeping<'a, R: DriverOwner, S, D>(&'a mut Running<R, S, D>)
+    ) -> O {
+        struct Keeping<'a, R: DriverOwner, S, D>
         where
-            Application<S, D>: Layer<R::Composition>;
+            Application<S, D>: Layer<R::Composition>,
+        {
+            running: &'a mut Running<R, S, D>,
+            ended: &'a mut EndedNodesOf<R::Composition>,
+        }
 
         impl<R: DriverOwner, S, D> Drop for Keeping<'_, R, S, D>
         where
             Application<S, D>: Layer<R::Composition>,
         {
             fn drop(&mut self) {
-                self.0.keeping = false;
+                self.running.keeping = false;
+                self.ended.append(&mut self.running.ended);
             }
         }
 
         self.keeping = true;
-        let kept = Keeping(self);
-        let out = op(&mut *kept.0);
-        let ended = core::mem::take(&mut kept.0.ended);
-        Kept { out, ended }
+        let keeping = Keeping {
+            running: self,
+            ended,
+        };
+        op(&mut *keeping.running)
     }
 
     /// Drop the nodes that ended, unless whoever borrowed this owner does.
@@ -203,8 +208,8 @@ where
     /// Run `op` on the connection and its components, with the
     /// notifications of the layer applied before and after it. Once the
     /// layer's publisher is gone, the components are told the end after the
-    /// connection is let go: a tree that was given up is dropped only then,
-    /// and tells the end as it drops.
+    /// connection is let go: a tree that was given up tells the end only
+    /// then, as it is ended or, after a panic in it, dropped.
     fn with_layer<O>(
         &mut self,
         op: impl FnOnce(&mut ConnectionDriver<R::Composition>, &mut Attached<Application<S, D>>) -> O,

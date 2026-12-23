@@ -303,10 +303,7 @@ fn clones_exchange_stream_halves_and_driver_drop_ends_all_access() {
 /// Polls the closing `driver` until it ends. It drives only on a wake: a poll
 /// can enqueue another closing action before the driver waits solely for its
 /// deadline.
-fn drive_to_the_end(
-    owner: &Outer,
-    driver: &mut Driver,
-) -> CloseReason<CloseCauseOf<ClientChoices, Parts>> {
+fn drive_to_the_end<D: Future + Unpin>(owner: &Outer, driver: &mut D) -> D::Output {
     let mut elapsed = false;
     (0..32)
         .find_map(|_| {
@@ -352,9 +349,36 @@ fn closing_from_the_original_handle_finishes_the_shared_driver() {
     assert!(driver.with_driver(|_| ()).is_none());
 }
 
-/// Runs `end`, which ends the connection, on a client whose driver and handles
-/// stay, and checks that its tree is dropped with the slot let go.
-fn check_tree_drops_with_the_slot_let_go(end: impl FnOnce(&Handle, &Outer, &mut Driver)) {
+/// Runs `run`, and checks that it drops the tree of a connection whose
+/// application driver is in `storage`, with `storage` let go.
+fn check_storage_is_free_as_the_tree_drops<S: 'static, O>(
+    storage: Rc<RefCell<S>>,
+    run: impl FnOnce() -> O,
+) -> O {
+    // Whether the storage could be borrowed at each drop of the link's wait.
+    let found = Rc::new(RefCell::new(Vec::new()));
+    common::on_link_wait_drop(Some(Rc::new({
+        let found = Rc::clone(&found);
+        move || found.borrow_mut().push(storage.try_borrow_mut().is_ok())
+    })));
+    let out = run();
+    let found = found.take();
+    common::on_link_wait_drop(None);
+
+    assert!(
+        !found.is_empty(),
+        "the tree is dropped as the connection ends"
+    );
+    assert!(found.iter().all(|&free| free), "{found:?}");
+    out
+}
+
+/// Runs `end`, which ends the connection, on a client whose handles stay, and
+/// checks that its tree is dropped with the slot let go. The driver `end`
+/// returns is kept until then.
+fn check_tree_drops_with_the_slot_let_go(
+    end: impl FnOnce(&Handle, &Outer, Driver) -> Option<Driver>,
+) {
     let (client, observer, network, _server) = connected();
     let mut storage = None;
     let SharedApplication { handle, mut driver } = client
@@ -367,34 +391,33 @@ fn check_tree_drops_with_the_slot_let_go(end: impl FnOnce(&Handle, &Outer, &mut 
     let storage = storage.expect("the slot was wrapped");
     assert!(network.client_outer.poll(&mut driver).is_pending());
 
-    // Whether the storage could be borrowed at each drop of the link's wait.
-    let found = Rc::new(RefCell::new(Vec::new()));
-    common::on_link_wait_drop(Some(Rc::new({
-        let found = Rc::clone(&found);
-        move || found.borrow_mut().push(storage.try_borrow_mut().is_ok())
-    })));
-    end(&observer, &network.client_outer, &mut driver);
-    let found = found.take();
-    common::on_link_wait_drop(None);
-
-    assert!(
-        !found.is_empty(),
-        "the tree is dropped as the connection ends"
-    );
-    assert!(found.iter().all(|&free| free), "{found:?}");
+    let driver = check_storage_is_free_as_the_tree_drops(storage, || {
+        end(&observer, &network.client_outer, driver)
+    });
     drop((driver, handle));
 }
 
 #[test]
 fn a_finished_shared_application_drops_its_tree_once_its_storage_is_let_go() {
-    check_tree_drops_with_the_slot_let_go(|observer, outer, driver| {
+    check_tree_drops_with_the_slot_let_go(|observer, outer, mut driver| {
         observer.close(common::AppClose(87));
-        drive_to_the_end(outer, driver);
+        drive_to_the_end(outer, &mut driver);
+        Some(driver)
     });
 }
 
+/// As a task that is cancelled drops its future: the connection has not
+/// ended, and the tree is ended for it.
 #[test]
-fn a_transport_operation_that_ends_the_connection_drops_its_tree_once_the_slot_is_let_go() {
+fn a_dropped_application_driver_drops_its_tree_once_its_storage_is_let_go() {
+    check_tree_drops_with_the_slot_let_go(|_, _, driver| {
+        drop(driver);
+        None
+    });
+}
+
+/// Ends the tree of `transport` in an entry of its driver.
+fn end_tree(transport: &mut ConnectionDriver<Client>) {
     use nitori_driver::{
         need::{Mut, Requests},
         request::NodeRequest,
@@ -412,21 +435,47 @@ fn a_transport_operation_that_ends_the_connection_drops_its_tree_once_the_slot_i
         Requests<NodeRequest<Root, Root>>,
     ];
 
-    check_tree_drops_with_the_slot_let_go(|_, _, driver| {
+    transport
+        .lend::<_, EndNeeds, _>(&KeyAddress::here(), |list_pat![record, requests]| {
+            assert!(record.record(CloseReason::IdleTimeout).is_some());
+            requests.push(NodeRequest::new(
+                KeyAddress::here(),
+                ConnectionRequest::test_end_connection(),
+            ));
+        })
+        .expect("the driver is live")
+        .expect("the root exists");
+}
+
+#[test]
+fn a_transport_operation_that_ends_the_connection_drops_its_tree_once_the_slot_is_let_go() {
+    check_tree_drops_with_the_slot_let_go(|_, _, mut driver| {
         driver
-            .with_driver(|transport| {
-                transport
-                    .lend::<_, EndNeeds, _>(&KeyAddress::here(), |list_pat![record, requests]| {
-                        assert!(record.record(CloseReason::IdleTimeout).is_some());
-                        requests.push(NodeRequest::new(
-                            KeyAddress::here(),
-                            ConnectionRequest::test_end_connection(),
-                        ));
-                    })
-                    .expect("the driver is live")
-                    .expect("the root exists");
-            })
+            .with_driver(end_tree)
             .expect("the application is live");
+        Some(driver)
+    });
+}
+
+/// The waker is dropped with the storage still borrowed. The nodes that ended
+/// in the same operation are dropped as its panic leaves the storage.
+#[test]
+fn a_waker_that_panics_as_it_is_dropped_leaves_the_ended_tree_until_the_slot_is_let_go() {
+    check_tree_drops_with_the_slot_let_go(|_, _, mut driver| {
+        let unwound = catch_unwind(AssertUnwindSafe(|| {
+            driver.with_driver(|transport| {
+                end_tree(transport);
+                // Its driver gives the waker up at once, as the tree ended.
+                let waker = RunsOnDrop::waker();
+                let polled = std::pin::Pin::new(transport).poll(&mut Context::from_waker(&waker));
+                assert!(polled.is_ready());
+                drop(waker);
+                common::on_waker_drop(Some(Rc::new(|| std::panic::panic_any(Interrupted))));
+            })
+        }));
+        common::on_waker_drop(None);
+        assert!(unwound.is_err_and(|payload| payload.is::<Interrupted>()));
+        Some(driver)
     });
 }
 
@@ -437,6 +486,7 @@ struct Interrupted;
 #[derive(Default)]
 struct Extension {
     panics_at_polls: bool,
+    panics_at_its_end: bool,
 }
 
 impl ExternalAuthority for Extension {
@@ -449,6 +499,12 @@ impl Participant<ClientChoices, Parts> for Extension {
         if self.panics_at_polls {
             std::panic::panic_any(Interrupted);
         }
+    }
+    fn take_retained(&mut self) -> Option<()> {
+        if std::mem::take(&mut self.panics_at_its_end) {
+            std::panic::panic_any(Interrupted);
+        }
+        None
     }
     fn synchronize(&mut self, _: Option<&mut PublisherOf<ClientChoices, Parts>>) {}
 }
@@ -492,9 +548,15 @@ fn check_an_interrupted_extension_ends_the_connection(
             Extension::default(),
         )
         .expect("the handshake completed");
+    let mut storage = None;
     let SharedApplication { handle, mut driver } = client
-        .share_established(|slot| Rc::new(RefCell::new(slot)))
+        .share_established(|slot| {
+            let slot = Rc::new(RefCell::new(slot));
+            storage = Some(Rc::clone(&slot));
+            slot
+        })
         .unwrap();
+    let storage = storage.expect("the slot was wrapped");
     let owner = &network.client_outer;
     assert!(owner.poll(&mut driver).is_pending());
     let mut closed = Waiting::new(observer.closed());
@@ -513,7 +575,8 @@ fn check_an_interrupted_extension_ends_the_connection(
 
     assert!(owner.wakes() > wakes, "the driving task is to end it");
     // The component may be half changed: nobody is lent it again.
-    assert!(with_extension(&handle, |_| ()).is_none());
+    let lent = check_storage_is_free_as_the_tree_drops(storage, || with_extension(&handle, |_| ()));
+    assert!(lent.is_none());
     for end in [writer.end(), reader.end()] {
         assert!(matches!(
             end,
@@ -548,4 +611,39 @@ fn a_panic_of_an_extension_as_it_takes_the_driving_waker_ends_the_shared_applica
         with_extension(handle, |extension| extension.panics_at_polls = true);
         let _ = owner.poll(driver);
     });
+}
+
+/// The connection ends in the poll that asks the extension for its records.
+#[test]
+fn a_panic_of_an_extension_as_it_ends_drops_the_tree_once_the_storage_is_let_go() {
+    let (client, observer, network, _server) = at_selection();
+    let extension = Extension {
+        panics_at_its_end: true,
+        ..Extension::default()
+    };
+    let client = client
+        .select(
+            UseStreams::<LockedStreamSetFamily>::new(Default::default()),
+            extension,
+        )
+        .expect("the handshake completed");
+    let mut storage = None;
+    let SharedApplication { handle, mut driver } = client
+        .share_established(|slot| {
+            let slot = Rc::new(RefCell::new(slot));
+            storage = Some(Rc::clone(&slot));
+            slot
+        })
+        .unwrap();
+    let storage = storage.expect("the slot was wrapped");
+    assert!(network.client_outer.poll(&mut driver).is_pending());
+
+    observer.close(common::AppClose(88));
+    let unwound = check_storage_is_free_as_the_tree_drops(storage, || {
+        catch_unwind(AssertUnwindSafe(|| {
+            drive_to_the_end(&network.client_outer, &mut driver)
+        }))
+    });
+    assert!(unwound.is_err_and(|payload| payload.is::<Interrupted>()));
+    drop((driver, handle));
 }

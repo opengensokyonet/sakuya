@@ -21,9 +21,10 @@ pub trait DriverOwner: sealed::Owner {
     ) -> O;
     /// As [`with_driver`](Self::with_driver), with the nodes that ended
     /// meanwhile added to `ended`, for a caller that borrows this owner too.
-    /// A tree given up before its root ended is dropped here all the same,
-    /// with the connection let go: the application's components hear the end
-    /// from its drop, and are read right after.
+    /// A tree given up before its root ended is ended here, with the
+    /// connection let go: the application's components hear the end from it,
+    /// and are read right after. After a panic through an entry of the tree's
+    /// own driver it is dropped here instead.
     #[doc(hidden)]
     fn with_driver_keeping<O>(
         &mut self,
@@ -44,7 +45,7 @@ impl<C: ConnectionComposition> DriverOwner for ConnectionDriver<C> {
         op: impl FnOnce(&mut ConnectionDriver<C>) -> O,
     ) -> O {
         let (out, mut discarded) = self.deferring(op);
-        ended.append(&mut discarded.take_ended());
+        discarded.take_ended(ended);
         out
     }
 }
@@ -61,7 +62,7 @@ impl<S: SharedConnection> DriverOwner for SharedConnectionDriver<S> {
         op: impl FnOnce(&mut ConnectionDriver<S::Composition>) -> O,
     ) -> O {
         let (out, mut discarded) = self.connection().with(|driver| driver.deferring(op));
-        ended.append(&mut discarded.take_ended());
+        discarded.take_ended(ended);
         out
     }
 }

@@ -614,11 +614,21 @@ pub(crate) struct Discarded<C: ConnectionComposition> {
 }
 
 impl<C: ConnectionComposition> Discarded<C> {
-    /// The nodes that ended, for a caller that borrows other state as well
-    /// and drops them once that is let go too. The rest goes before that: a
-    /// tree given up before its root ended still tells its end as it drops.
-    pub(crate) fn take_ended(&mut self) -> EndedNodesOf<C> {
-        core::mem::take(&mut self.ended)
+    /// Move the nodes that ended to `ended`, for a caller that borrows other
+    /// state as well and drops them once that is let go too. A tree given up
+    /// before its root ended is ended here, as its end is told before that;
+    /// its nodes follow. After a panic through an entry of [`Driver`] it
+    /// cannot be ended: it stays, and tells its end as it drops with the rest.
+    pub(crate) fn take_ended(&mut self, ended: &mut EndedNodesOf<C>) {
+        // First: they are the caller's also if a waker panics below.
+        ended.append(&mut self.ended);
+        // Before the tree, as when all of it is dropped.
+        self.handshake_watch = None;
+        self.outer.clear();
+        if let Some(driver) = &mut self.tree.0 {
+            driver.end();
+            ended.extend(EndedInEntry::take_from(driver));
+        }
     }
 }
 

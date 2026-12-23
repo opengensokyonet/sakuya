@@ -100,7 +100,9 @@ impl<S: SharedConnection> Future for SharedConnectionDriver<S> {
     ///
     /// # Panics
     ///
-    /// When polled again after it completed.
+    /// When polled again after it completed, or after the poll that was to
+    /// complete it unwound as the tree was dropped. The connection's handles
+    /// still give its close reason.
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         borrow(&self.connection, |driver| Pin::new(driver).poll(cx))
     }
