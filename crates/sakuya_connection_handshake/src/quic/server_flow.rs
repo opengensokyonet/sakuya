@@ -69,9 +69,9 @@ where
     /// when the client did not send early data.
     ///
     /// The first poll checks the windows against `limits`: Initial for a
-    /// ClientHello and Handshake for the client's Finished. An open Handshake
-    /// window that is too small [cannot be corrected](super#receive-windows)
-    /// on this connection.
+    /// ClientHello and Handshake for the client's Finished. After it found one
+    /// too small, [`Self::set_windows`] can [raise it](super#receive-windows)
+    /// on the same connection.
     ///
     /// The engine does not tell here whether it asks for a client
     /// certificate, so nothing checks the room for one. If it does, give the
@@ -86,9 +86,9 @@ where
     ///
     /// The first poll checks the later grants against the live connection
     /// before growing Initial or advancing TLS. A Handshake level the
-    /// connection has already opened keeps its window, and the poll fails if
-    /// that is smaller than the grant. [`Self::set_windows`] corrects the
-    /// [other grants](super#receive-windows) on the same connection.
+    /// connection has already opened has its window
+    /// [raised](super#receive-windows) to the grant, and keeps a larger one.
+    /// [`Self::set_windows`] corrects the grants on the same connection.
     ///
     /// As for [`Self::new`], `handshake_window` is not checked for a client
     /// certificate: if the engine asks for one, give
@@ -117,11 +117,9 @@ where
     /// This also works if a flow built by [`Self::new`] lacks a window. The next
     /// poll checks the replacement against the same connection.
     ///
-    /// It can only enlarge Initial and give a Handshake window while that
-    /// level is not open yet. A Handshake window that is already open but too
-    /// small makes every later poll fail, whatever is given here: make
-    /// another connection with
-    /// [larger windows](super#receive-windows) in its configuration.
+    /// They open the Handshake level if it is not open yet and
+    /// [raise the windows](super#receive-windows) that are, never lowering
+    /// one.
     ///
     /// As for [`Self::new`], `handshake_window` is not checked for a client
     /// certificate: if the engine asks for one, give
@@ -169,13 +167,14 @@ where
         settings: &Option<Windows>,
         limits: &MessageLimits,
     ) -> Result<ServerData, Failure<C>> {
-        let (handshake, early) = match settings {
-            Some(w) => (w.handshake.capacity(), w.early),
-            None => (
-                capacity(transport, CryptoLevel::Handshake)?,
-                ServerEarlyLayer::Enable,
-            ),
-        };
+        let handshake = raised(
+            transport,
+            CryptoLevel::Handshake,
+            settings.as_ref().map(|w| w.handshake.capacity()),
+        )?;
+        let early = settings
+            .as_ref()
+            .map_or(ServerEarlyLayer::Enable, |w| w.early);
         let handshake = HandshakeWindow::check(
             handshake,
             HandshakeWindow::server_message_requirement(limits, false),

@@ -107,6 +107,17 @@ where
         }
         self.fields.ensure_receive_queue_byte_capacity(bytes)
     }
+    fn ensure_handshake_window(
+        &mut self,
+        window: HandshakeWindow,
+    ) -> Result<bool, CryptoWindowError> {
+        self.fields
+            .with_crypto_input(|receiver| receiver.raise_handshake_window(window))
+    }
+    fn ensure_one_rtt_window(&mut self, window: OneRttWindow) -> Result<bool, CryptoWindowError> {
+        self.fields
+            .with_crypto_input(|receiver| receiver.raise_one_rtt_window(window))
+    }
     fn ensure_initial_window(&mut self, window: InitialWindow) -> Result<bool, CryptoWindowError> {
         self.fields
             .with_crypto_input(|receiver| receiver.ensure_initial_window(window))

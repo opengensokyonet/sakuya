@@ -12,10 +12,9 @@
 //! to supply checked windows when only Initial is open. Poll with the
 //! driver directly or use `run_shared` with a matching connection handle.
 //! Before advancing the engine the flow checks that the CRYPTO windows hold
-//! the messages it reads. A window that is too small can be corrected on the
-//! same flow while its level is not open, and at Initial also afterwards. A
-//! Handshake or 1-RTT window that is already open cannot:
-//! [the module](quic#receive-windows) tells how to choose the sizes.
+//! the messages it reads. A window that is too small can be raised on the same
+//! flow, which then goes on: [the module](quic#receive-windows) tells how to
+//! choose the sizes.
 //!
 //! For a custom transport, each side has two
 //! operations. Start with [`client::Handshake`] or

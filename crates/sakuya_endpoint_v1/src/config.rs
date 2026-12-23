@@ -131,9 +131,8 @@ where
     /// The connection opens the windows of both levels as it starts. This
     /// checks them against QUIC's minimum only. The flow that runs the
     /// handshake checks them against the messages its engine reads when it is
-    /// first polled, and by then the Handshake window cannot be enlarged: if
-    /// it is too small, only another connection helps. Choose the sizes with
-    /// [`InitialWindow::server_message_requirement`] and
+    /// first polled; one that is too small can be raised then. Choose the
+    /// sizes with [`InitialWindow::server_message_requirement`] and
     /// [`HandshakeWindow::server_message_requirement`], the latter also for
     /// whether the engine asks for a client certificate, which nothing
     /// checks. [`Self::new_initial`] leaves the Handshake window for the
@@ -338,9 +337,8 @@ where
     /// The connection opens the windows of all three levels as it starts.
     /// This checks them against QUIC's minimum only. The flow that runs the
     /// handshake checks them against the messages its engine reads when it is
-    /// first polled, and by then the Handshake and 1-RTT windows cannot be
-    /// enlarged: if one is too small, only another connection helps. Choose
-    /// the sizes with [`InitialWindow::client_message_requirement`],
+    /// first polled; one that is too small can be raised then. Choose the
+    /// sizes with [`InitialWindow::client_message_requirement`],
     /// [`HandshakeWindow::client_message_requirement`] and
     /// [`OneRttWindow::client_message_requirement`]. [`Self::new_initial`]
     /// leaves the later windows for the handshake to give.

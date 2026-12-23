@@ -1,7 +1,23 @@
 //! The same receiver across prereading, handover and later activation.
 
+use core::{
+    sync::atomic::{AtomicUsize, Ordering},
+    task::{Context, Waker},
+};
+use std::{sync::Arc, task::Wake};
+
 use super::*;
 use crate::v1::crypto::FirstFlightCrypto;
+
+/// Counts its wakes.
+#[derive(Default)]
+struct Signal(AtomicUsize);
+
+impl Wake for Signal {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
 
 #[test]
 fn preread_growth_keeps_the_same_initial_and_defers_the_next_buffer() {
@@ -43,20 +59,6 @@ fn preread_growth_keeps_the_same_initial_and_defers_the_next_buffer() {
 #[test]
 fn installing_a_later_window_and_growing_initial_preserve_the_reader() {
     use CryptoLevel::{Handshake, Initial, OneRtt};
-    use core::{
-        sync::atomic::{AtomicUsize, Ordering},
-        task::{Context, Waker},
-    };
-    use std::{sync::Arc, task::Wake};
-
-    #[derive(Default)]
-    struct Signal(AtomicUsize);
-    impl Wake for Signal {
-        fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, Ordering::Relaxed);
-        }
-    }
-
     BUILT.with(|count| count.set(0));
     let initial = InitialWindow::check(4096, 0).unwrap();
     let limits = CryptoReceiveCapacities::server_initial(initial);
@@ -145,16 +147,6 @@ fn all_at_once_windows_can_be_reused_but_not_replaced_or_reopened() {
     assert_eq!(
         r.window_state(OneRtt),
         CryptoWindowState::Open { capacity: 7000 }
-    );
-    assert_eq!(
-        r.enable_handshake(HandshakeWindow::check(7000, 6001).unwrap()),
-        Err(CryptoWindowError::Insufficient {
-            source: CryptoCapacityError {
-                level: Handshake,
-                capacity: 6000,
-                minimum: 7000,
-            }
-        })
     );
     let mut out = Vec::new();
     r.move_input_to(Handshake).unwrap();
@@ -343,18 +335,65 @@ fn checking_later_grants_does_not_open_buffers_or_waive_activation_order() {
     r.enable_handshake(handshake).unwrap();
     r.enable_one_rtt(tickets).unwrap();
     let larger = OneRttWindow::check(8001, 0).unwrap();
-    assert_eq!(
-        r.check_one_rtt_window(larger),
-        Err(CryptoWindowError::Insufficient {
-            source: CryptoCapacityError {
-                level: OneRtt,
-                capacity: 8000,
-                minimum: 8001,
-            },
-        })
-    );
+    // A larger grant is accepted, and the check itself raises nothing.
+    r.check_one_rtt_window(larger).unwrap();
     assert_eq!(
         r.window_state(OneRtt),
         CryptoWindowState::Open { capacity: 8000 }
     );
+}
+
+/// A later window is raised with data in it: what lies ahead of a gap stays,
+/// the read position too, and frames up to the new bound are taken.
+#[test]
+fn a_later_window_is_raised_with_data_and_a_gap_in_it() {
+    use CryptoLevel::{Handshake, OneRtt};
+    BUILT.with(|count| count.set(0));
+    let limits = CryptoReceiveCapacities::client_windows(
+        InitialWindow::check(4096, 0).unwrap(),
+        HandshakeWindow::check(4096, 0).unwrap(),
+        OneRttWindow::check(4096, 0).unwrap(),
+    );
+    let mut r = CryptoReceiver::<Counted>::new(&limits);
+    let built = BUILT.with(Cell::get);
+    let mut out = Vec::new();
+    for level in [Handshake, OneRtt] {
+        let signal = Arc::<Signal>::default();
+        let task = Waker::from(Arc::clone(&signal));
+        out.clear();
+        r.move_input_to(level).unwrap();
+        r.receive_frame(level, v(0), b"ab").unwrap();
+        assert_eq!(r.read_into(&mut out), 2);
+        let mut cx = Context::from_waker(&task);
+        r.receive_frame(level, v(4096), b"xy").unwrap();
+        assert_eq!(
+            r.receive_frame(level, v(8000), b"z"),
+            Err(CryptoFrameError::BufferExceeded { level })
+        );
+        assert!(r.poll_read(&mut cx, &mut out).is_pending());
+        match level {
+            Handshake => r.enable_handshake(HandshakeWindow::check(8192, 0).unwrap()),
+            _ => r.enable_one_rtt(OneRttWindow::check(8192, 0).unwrap()),
+        }
+        .unwrap();
+        assert_eq!(
+            r.window_state(level),
+            CryptoWindowState::Open { capacity: 8192 }
+        );
+        assert_eq!(signal.0.load(Ordering::Relaxed), 0);
+        r.receive_frame(level, v(8000), b"z").unwrap();
+        assert_eq!(signal.0.load(Ordering::Relaxed), 1, "the reader waits on");
+        r.receive_frame(level, v(2), &[b'-'; 4094]).unwrap();
+        r.receive_frame(level, v(4098), &[b'-'; 3902]).unwrap();
+        assert_eq!(r.read_into(&mut out), 7999);
+        assert_eq!(
+            (&out[..3], &out[4095..4099], out[8000]),
+            (&b"ab-"[..], &b"-xy-"[..], b'z')
+        );
+        assert_eq!(
+            r.receive_frame(level, v(8001 + 8191), b"zz"),
+            Err(CryptoFrameError::BufferExceeded { level })
+        );
+    }
+    assert_eq!(BUILT.with(Cell::get), built, "the buffers are the same");
 }

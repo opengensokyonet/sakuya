@@ -280,6 +280,11 @@ fn the_owner_exchanges_authenticated_crypto_and_receives_a_ticket() {
                 quic.window_state(CryptoLevel::OneRtt),
                 CryptoWindowState::Pending
             );
+            assert!(matches!(
+                quic.ensure_one_rtt_window(OneRttWindow::check(post, post).unwrap()),
+                Err(CryptoWindowError::NotEnabled { source })
+                    if source.level() == CryptoLevel::Handshake
+            ));
             quic.resumption_scope()
         })
         .unwrap();
@@ -398,6 +403,14 @@ fn the_owner_exchanges_authenticated_crypto_and_receives_a_ticket() {
                 quic.window_state(CryptoLevel::Handshake),
                 CryptoWindowState::Open { capacity: hs }
             );
+            // The level is in use: it is raised, and never lowered.
+            let raised = HandshakeWindow::check(hs * 2, 0).unwrap();
+            assert_eq!(quic.ensure_handshake_window(raised), Ok(true));
+            assert_eq!(quic.ensure_handshake_window(grant), Ok(false));
+            assert_eq!(
+                quic.window_state(CryptoLevel::Handshake),
+                CryptoWindowState::Open { capacity: hs * 2 }
+            );
         })
         .unwrap();
 
@@ -438,6 +451,14 @@ fn the_owner_exchanges_authenticated_crypto_and_receives_a_ticket() {
                 quic.window_state(CryptoLevel::OneRtt),
                 CryptoWindowState::Pending
             );
+            assert_eq!(quic.ensure_one_rtt_window(grant), Ok(true));
+            assert_eq!(
+                quic.window_state(CryptoLevel::OneRtt),
+                CryptoWindowState::Open { capacity: post }
+            );
+            let raised = OneRttWindow::check(post * 2, 0).unwrap();
+            assert_eq!(quic.ensure_one_rtt_window(raised), Ok(true));
+            // The window given on completion is smaller, and lowers nothing.
             quic.complete_client(
                 grant,
                 finished.secrets,
@@ -445,9 +466,10 @@ fn the_owner_exchanges_authenticated_crypto_and_receives_a_ticket() {
                 facts.clone(),
             )
             .unwrap();
+            assert_eq!(quic.ensure_one_rtt_window(grant), Ok(false));
             assert_eq!(
                 quic.window_state(CryptoLevel::OneRtt),
-                CryptoWindowState::Open { capacity: post }
+                CryptoWindowState::Open { capacity: post * 2 }
             );
         })
         .unwrap();
@@ -464,6 +486,18 @@ fn the_owner_exchanges_authenticated_crypto_and_receives_a_ticket() {
     ));
     let mut before = engine_task.wakes();
     assert!(poll_step!(reader).is_pending());
+    // Reading tickets begins with leaving Handshake.
+    handshake
+        .interact_shared(&handle, |quic| {
+            let late = HandshakeWindow::check(hs * 4, 0).unwrap();
+            assert_eq!(
+                quic.ensure_handshake_window(late),
+                Err(CryptoWindowError::Left {
+                    level: CryptoLevel::Handshake
+                })
+            );
+        })
+        .unwrap();
     for _ in 0..100 {
         exchange();
         if engine_task.wakes() == before {

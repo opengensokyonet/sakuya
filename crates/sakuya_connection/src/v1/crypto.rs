@@ -36,7 +36,10 @@
 //! reader's declared requirement. Supply all [`CryptoReceiveCapacities`]
 //! together or start with [`InitialWindow`] and give the later windows to
 //! [`CryptoReceiver::enable_handshake`] and [`CryptoReceiver::enable_one_rtt`].
-//! A peer cannot enlarge a window by sending a frame that exceeds it.
+//! Until the engine leaves a level, its window can be raised, never lowered.
+//! What was received stays in the same buffer. QUIC does not tell the peer how
+//! large a window is, and a frame that exceeds one closes the connection, so
+//! raise a window before the peer sends more than it holds.
 //!
 //! The component keeps no packet protection state and does not decide when
 //! the engine moves to a level.

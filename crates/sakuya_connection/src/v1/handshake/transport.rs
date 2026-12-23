@@ -95,16 +95,16 @@ pub trait Transport {
     ///
     /// # Errors
     ///
-    /// Returns [`CryptoWindowError`] if Handshake was left, the grant falls
-    /// short of the declared requirement or the open window is too small.
+    /// Returns [`CryptoWindowError`] if Handshake was left, or the level is
+    /// not open and the grant falls short of the declared requirement.
     fn check_handshake_window(&mut self, window: HandshakeWindow) -> Result<(), CryptoWindowError>;
     /// Check a client's 1-RTT grant even before Handshake is enabled.
     /// This neither installs a window nor changes the activation order.
     ///
     /// # Errors
     ///
-    /// Returns [`CryptoWindowError`] for a server, a grant below the declared
-    /// requirement or an open window too small for the grant.
+    /// Returns [`CryptoWindowError`] for a server, or for a grant below the
+    /// declared requirement while the level is not open.
     fn check_one_rtt_window(&mut self, window: OneRttWindow) -> Result<(), CryptoWindowError>;
     /// Grow the initial path's datagram queue before handshake completion.
     /// New paths inherit the increased limit. Existing additional paths are
@@ -117,7 +117,39 @@ pub trait Transport {
         &mut self,
         bytes: usize,
     ) -> Result<bool, ReceiveQueueGrowthError>;
-    /// Extend the Initial window without resetting input.
+    /// Raise the Handshake window without resetting input, or open the level
+    /// with `window` if it is not open: whether the limit increased. A smaller
+    /// window has no effect.
+    ///
+    /// Raise a window before the peer sends more than it holds, since that
+    /// closes the connection. No Handshake or 1-RTT data comes before the
+    /// keys of its level are installed, so until then it is not too late.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoWindowError`] if Handshake was left, or the level is
+    /// not open and the window falls short of the declared requirement.
+    fn ensure_handshake_window(
+        &mut self,
+        window: HandshakeWindow,
+    ) -> Result<bool, CryptoWindowError>;
+    /// Raise a client's 1-RTT window, or open the level, as
+    /// [`Self::ensure_handshake_window`] does for Handshake. The client reads
+    /// at this level until the connection ends, so its window can be raised
+    /// until then.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoWindowError`] for a server, while Handshake is not
+    /// open, or for a window below the declared requirement while the level is
+    /// not open.
+    fn ensure_one_rtt_window(&mut self, window: OneRttWindow) -> Result<bool, CryptoWindowError>;
+    /// Raise the Initial window without resetting input: whether the limit
+    /// increased. A smaller window has no effect.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoWindowError::Left`] once Initial was left.
     fn ensure_initial_window(&mut self, window: InitialWindow) -> Result<bool, CryptoWindowError>;
     /// Report an engine or protocol failure immediately, preserving a
     /// previously written reason.

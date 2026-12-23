@@ -20,12 +20,12 @@
 //!   [`HandshakeWindow::server_message_requirement`];
 //! - 1-RTT, for a client: [`OneRttWindow::client_message_requirement`].
 //!
-//! After the check failed, `set_windows` can enlarge the Initial window, and
-//! give another one for a level that is not open yet: one that the
-//! connection was not given a window for when it was made. A Handshake or
-//! 1-RTT window that is already open keeps its size. If it is too small, the
-//! flow fails again whatever `set_windows` gives: the host closes the
-//! connection and makes another one with larger windows.
+//! After the check failed, give larger windows with `set_windows` and poll the
+//! same flow again. This holds for a level that is not open yet and for one
+//! the connection opened as it was made. A window is only ever raised: where
+//! the connection has a larger one than the flow is given, it stays. The flow
+//! raises Initial at once, and a later level as it installs the keys of that
+//! level.
 //!
 //! A server's flow cannot tell whether its engine asks for a client
 //! certificate, and checks the Handshake window for the client's Finished
@@ -120,8 +120,9 @@ pub enum HandshakeRunError<E> {
         state: CryptoWindowState,
     },
     /// A receive window cannot hold the messages the engine reads within its
-    /// limits. Nothing was read or written. Whether the window can still be
-    /// corrected depends on [its level](self#receive-windows).
+    /// limits. Nothing was read or written. `set_windows` can still
+    /// [raise it](self#receive-windows), unless the host already read past
+    /// its level.
     #[snafu(display("a CRYPTO receive window is too small for the handshake"))]
     Capacity {
         /// The level with its window and what it needs.
@@ -144,13 +145,17 @@ pub enum HandshakeRunError<E> {
     Reported,
 }
 
-fn capacity<E>(
+/// The window the level `level` will have: the larger of the one it is open
+/// with and `grant`.
+fn raised<E>(
     transport: &mut impl Transport,
     level: CryptoLevel,
+    grant: Option<usize>,
 ) -> Result<usize, HandshakeRunError<E>> {
-    match transport.window_state(level) {
-        CryptoWindowState::Open { capacity } => Ok(capacity),
-        state => Err(HandshakeRunError::MissingWindow { level, state }),
+    match (transport.window_state(level), grant) {
+        (CryptoWindowState::Open { capacity }, grant) => Ok(capacity.max(grant.unwrap_or(0))),
+        (_, Some(grant)) => Ok(grant),
+        (state, None) => Err(HandshakeRunError::MissingWindow { level, state }),
     }
 }
 
@@ -167,9 +172,9 @@ fn initial<E>(
     grant: Option<InitialWindow>,
     minimum: usize,
 ) -> Result<(), HandshakeRunError<E>> {
-    let current = capacity(transport, CryptoLevel::Initial)?;
-    let granted = grant.map_or(0, |window| window.capacity());
-    InitialWindow::check(current.max(granted), minimum).context(run_error::CapacitySnafu)?;
+    let granted = grant.map(InitialWindow::capacity);
+    let window = raised(transport, CryptoLevel::Initial, granted)?;
+    InitialWindow::check(window, minimum).context(run_error::CapacitySnafu)?;
     if let Some(window) = grant {
         transport
             .ensure_initial_window(window)
@@ -302,9 +307,9 @@ macro_rules! drive {
         /// Advance alongside a directly held driver until stopped, or until
         /// the server has issued its tickets. The first poll checks that the
         /// receive windows hold the messages the engine reads, before it
-        /// reads or writes anything. After an error of that check, correct
-        /// the window with [`Self::set_windows`] before retrying this flow,
-        /// if it [still can be](super#receive-windows). Otherwise stop
+        /// reads or writes anything. After an error of that check,
+        /// [raise the window](super#receive-windows) with
+        /// [`Self::set_windows`] before retrying this flow. Otherwise stop
         /// polling on readiness.
         ///
         /// # Errors

@@ -154,6 +154,19 @@ pub fn server_tickets(clock: &TlsClock) -> ServerTickets {
 
 /// A server using the supplied ticket store.
 pub fn server_engine_with_tickets(clock: &TlsClock, tickets: ServerTickets) -> ServerEngine {
+    server_engine_with_chain(clock, tickets, Vec::new())
+}
+
+/// A server using the supplied ticket store that sends `intermediates` after
+/// its certificate. The test root issued the certificate itself, so a client
+/// need not read them.
+pub fn server_engine_with_chain(
+    clock: &TlsClock,
+    tickets: ServerTickets,
+    intermediates: Vec<Bytes>,
+) -> ServerEngine {
+    let mut chain = vec![Bytes::from(pki::leaf())];
+    chain.extend(intermediates);
     let mut targets = SniTargets::new();
     targets.insert("example.com", "web", vec![h3()]);
     ServerHandshake::new(
@@ -169,7 +182,7 @@ pub fn server_engine_with_tickets(clock: &TlsClock, tickets: ServerTickets) -> S
         tickets,
         PassThroughLayers,
         targets,
-        CertifiedKey::new(vec![Bytes::from(pki::leaf())], pki::key(2)).unwrap(),
+        CertifiedKey::new(chain, pki::key(2)).unwrap(),
         NoCertificateRequest,
         Arc::clone(clock),
         (),

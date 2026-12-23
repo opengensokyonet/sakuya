@@ -59,10 +59,9 @@ where
     for<'a, 'v> C::Interaction<'a, 'v>: ClientQuic<Exporter = Exporter<E::Crypto>>,
 {
     /// Run `engine`, which reads messages within `limits`, with the windows
-    /// the receiver has. The first poll checks each against `limits`.
-    ///
-    /// An open Handshake or 1-RTT window that is too small
-    /// [cannot be corrected](super#receive-windows) on this connection.
+    /// the receiver has. The first poll checks each against `limits`. After it
+    /// found one too small, [`Self::set_windows`] can
+    /// [raise it](super#receive-windows) on the same connection.
     pub fn new(handshake: Handshake<C>, engine: E, limits: MessageLimits) -> Self {
         Self::start(handshake, engine, limits, None)
     }
@@ -72,9 +71,9 @@ where
     ///
     /// The first poll checks the later grants against the live connection
     /// before growing Initial or advancing TLS. A level the connection has
-    /// already opened keeps its window, and the poll fails if that is smaller
-    /// than the grant. [`Self::set_windows`] corrects the
-    /// [other grants](super#receive-windows) on the same connection.
+    /// already opened has its window [raised](super#receive-windows) to the
+    /// grant, and keeps a larger one. [`Self::set_windows`] corrects the
+    /// grants on the same connection.
     pub fn with_windows(
         handshake: Handshake<C>,
         engine: E,
@@ -99,11 +98,9 @@ where
     /// This also works if a flow built by [`Self::new`] lacks a window. The next
     /// poll checks the replacement against the same connection.
     ///
-    /// It can only enlarge Initial and give the windows of levels that are
-    /// not open yet. A Handshake or 1-RTT window that is already open but too
-    /// small makes every later poll fail, whatever is given here: make
-    /// another connection with
-    /// [larger windows](super#receive-windows) in its configuration.
+    /// They open the levels that are not open yet and
+    /// [raise the windows](super#receive-windows) of those that are, never
+    /// lowering one.
     ///
     /// # Errors
     ///
@@ -147,13 +144,16 @@ where
         settings: &Option<Windows>,
         limits: &MessageLimits,
     ) -> Result<ClientData, Failure<C>> {
-        let (handshake, tickets) = match settings {
-            Some(w) => (w.handshake.capacity(), w.tickets.capacity()),
-            None => (
-                capacity(transport, CryptoLevel::Handshake)?,
-                capacity(transport, CryptoLevel::OneRtt)?,
-            ),
-        };
+        let handshake = raised(
+            transport,
+            CryptoLevel::Handshake,
+            settings.as_ref().map(|w| w.handshake.capacity()),
+        )?;
+        let tickets = raised(
+            transport,
+            CryptoLevel::OneRtt,
+            settings.as_ref().map(|w| w.tickets.capacity()),
+        )?;
         let handshake = HandshakeWindow::check(
             handshake,
             HandshakeWindow::client_message_requirement(limits),

@@ -8,15 +8,14 @@ use sakuya_connection::{
     shared::SharedConnectionDriver,
     v1::{
         crypto::{
-            CryptoCapacityError, CryptoWindowError,
-            CryptoWindowState::{Pending, Refused},
+            CryptoCapacityError,
+            CryptoWindowState::{Open, Pending, Refused},
             HandshakeWindow, OneRttWindow,
         },
-        handshake::transport::{HandshakeOperationError, ServerEarlyLayer},
+        handshake::transport::ServerEarlyLayer,
     },
 };
 use sakuya_connection_handshake::quic;
-use sakuya_endpoint_v1::config::EndpointRole;
 
 use super::*;
 
@@ -34,6 +33,24 @@ fn staged_client(
             ContinueOnRetry,
         )
         .unwrap(),
+    )
+}
+
+/// A client whose connection opens all the `windows` as it is made.
+fn opened_client(
+    starts: ClientStarts,
+    windows: ClientCryptoReceiveCapacities,
+) -> Configured<ClientConfig<ClientChoices, Parts, ClientTokens, ContinueOnRetry>, ClientStarts> {
+    Configured::new(
+        starts,
+        ClientConfig::new(
+            windows,
+            thresholds(),
+            list![v1_config!(ClientChoices)],
+            ClientTokens::new(),
+            ContinueOnRetry,
+        )
+        .expect("the configuration holds to QUIC's minimum"),
     )
 }
 
@@ -56,18 +73,47 @@ macro_rules! run_with_windows {
 
 #[test]
 fn initial_only_connections_complete_the_handshake_and_receive_a_ticket() {
-    initial_only(None);
+    complete_after(Short::Nothing);
 }
 
 #[test]
 fn a_client_can_correct_both_later_grants_before_sending_its_hello() {
-    initial_only(Some(EndpointRole::Client));
+    complete_after(Short::ClientGrants);
 }
 
 #[test]
 fn a_server_can_correct_its_initial_grant_before_reading_the_hello() {
-    initial_only(Some(EndpointRole::Server));
+    complete_after(Short::ServerInitial);
 }
+
+#[test]
+fn a_client_can_raise_both_later_windows_its_connection_opened() {
+    complete_after(Short::ClientOpenWindows);
+}
+
+#[test]
+fn a_server_can_raise_the_handshake_window_its_connection_opened() {
+    complete_after(Short::ServerOpenHandshake);
+}
+
+/// What is smaller at first than the engine needs or its flow is given, and
+/// is then corrected on the same connection.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Short {
+    Nothing,
+    /// The later windows the client's flow is given, each in turn.
+    ClientGrants,
+    /// The later windows the client's connection opens as it is made.
+    ClientOpenWindows,
+    /// The server's Initial window.
+    ServerInitial,
+    /// The Handshake window the server's connection opens as it is made. The
+    /// flow is given more, as for an engine that asks for a certificate.
+    ServerOpenHandshake,
+}
+
+/// QUIC's minimum, which is less than an engine needs.
+const MINIMUM: usize = 4096;
 
 fn assert_short<E>(
     result: Poll<Result<(), quic::HandshakeRunError<E>>>,
@@ -79,27 +125,46 @@ fn assert_short<E>(
     assert_eq!(source, expected);
 }
 
-fn initial_only(retry: Option<EndpointRole>) {
+/// Complete a handshake that starts with `short`, and receive a ticket.
+fn complete_after(short: Short) {
     run(async {
         let starts = ServerStarts::new(false);
         let server_need = InitialWindow::server_message_requirement(&starts.limits());
         // The configuration holds to QUIC's minimum, not to the engine's.
-        let server_initial = if retry == Some(EndpointRole::Server) {
+        let server_initial = if short == Short::ServerInitial {
             server_need - 1
         } else {
             server_need
         };
         let connection = Configured::new(
             starts,
-            ServerConnectionConfig::new_initial(
-                server_initial,
-                thresholds(),
-                list![v1_config!(ServerChoices)],
-            )
+            if short == Short::ServerOpenHandshake {
+                ServerConnectionConfig::new(
+                    ServerCryptoReceiveCapacities {
+                        initial: server_initial,
+                        handshake: MINIMUM,
+                    },
+                    thresholds(),
+                    list![v1_config!(ServerChoices)],
+                )
+            } else {
+                ServerConnectionConfig::new_initial(
+                    server_initial,
+                    thresholds(),
+                    list![v1_config!(ServerChoices)],
+                )
+            }
             .unwrap(),
         );
         let server_windows = connection.checked_crypto_receive();
-        assert_eq!(server_windows.window_state(Handshake), Pending);
+        assert_eq!(
+            server_windows.window_state(Handshake),
+            if short == Short::ServerOpenHandshake {
+                Open { capacity: MINIMUM }
+            } else {
+                Pending
+            }
+        );
         assert_eq!(server_windows.window_state(OneRtt), Refused);
         let mut server = server_on(HostPlan::new(
             connection,
@@ -111,10 +176,27 @@ fn initial_only(retry: Option<EndpointRole>) {
 
         let starts = ClientStarts::new(&Arc::default());
         let mut stored = starts.tickets.stored.subscribe();
-        let settings = staged_client(starts);
+        let settings = if short == Short::ClientOpenWindows {
+            let initial = InitialWindow::client_message_requirement(&starts.limits());
+            opened_client(
+                starts,
+                ClientCryptoReceiveCapacities {
+                    initial,
+                    handshake: MINIMUM,
+                    one_rtt: MINIMUM,
+                },
+            )
+        } else {
+            staged_client(starts)
+        };
         let client_windows = settings.checked_crypto_receive();
-        assert_eq!(client_windows.window_state(Handshake), Pending);
-        assert_eq!(client_windows.window_state(OneRtt), Pending);
+        let later = if short == Short::ClientOpenWindows {
+            Open { capacity: MINIMUM }
+        } else {
+            Pending
+        };
+        assert_eq!(client_windows.window_state(Handshake), later);
+        assert_eq!(client_windows.window_state(OneRtt), later);
         let engine = settings
             .handshake()
             .start(&ServerTarget::from_host_name("example.com").unwrap());
@@ -140,25 +222,32 @@ fn initial_only(retry: Option<EndpointRole>) {
         let initial = client_windows.initial_window();
         let handshake = HandshakeWindow::check(need.handshake, need.handshake).unwrap();
         let tickets = OneRttWindow::check(need.one_rtt, need.one_rtt).unwrap();
-        let mut client_flow = quic::ClientHandshake::with_windows(
-            started.handshake,
-            engine,
-            limits,
-            initial,
-            if retry == Some(EndpointRole::Client) {
-                HandshakeWindow::check(need.handshake - 1, 0).unwrap()
-            } else {
-                handshake
-            },
-            tickets,
-        );
-        if retry == Some(EndpointRole::Client) {
+        let mut client_flow = if short == Short::ClientOpenWindows {
+            quic::ClientHandshake::new(started.handshake, engine, limits)
+        } else {
+            quic::ClientHandshake::with_windows(
+                started.handshake,
+                engine,
+                limits,
+                initial,
+                if short == Short::ClientGrants {
+                    HandshakeWindow::check(need.handshake - 1, 0).unwrap()
+                } else {
+                    handshake
+                },
+                tickets,
+            )
+        };
+        if matches!(short, Short::ClientGrants | Short::ClientOpenWindows) {
             let mut cx = Context::from_waker(Waker::noop());
             assert_short(
                 client_flow.poll(&mut started.driver, &mut cx),
                 CryptoCapacityError {
                     level: Handshake,
-                    capacity: need.handshake - 1,
+                    capacity: match later {
+                        Open { capacity } => capacity,
+                        _ => need.handshake - 1,
+                    },
                     minimum: need.handshake,
                 },
             );
@@ -188,7 +277,11 @@ fn initial_only(retry: Option<EndpointRole>) {
             .start::<Server>(server.connection.clone())
             .unwrap();
         let initial = server_windows.initial_window();
-        let handshake = HandshakeWindow::check(4096, 0).unwrap();
+        let handshake = if short == Short::ServerOpenHandshake {
+            HandshakeWindow::check(2 * MINIMUM, 0).unwrap()
+        } else {
+            HandshakeWindow::check(MINIMUM, 0).unwrap()
+        };
         let starts = server.connection.handshake();
         let mut server_flow = quic::ServerHandshake::with_windows(
             started.handshake,
@@ -198,7 +291,7 @@ fn initial_only(retry: Option<EndpointRole>) {
             handshake,
             ServerEarlyLayer::Enable,
         );
-        if retry == Some(EndpointRole::Server) {
+        if short == Short::ServerInitial {
             let mut cx = Context::from_waker(Waker::noop());
             assert_short(
                 server_flow.poll(&mut started.driver, &mut cx),
@@ -245,30 +338,42 @@ fn initial_only(retry: Option<EndpointRole>) {
 }
 
 #[test]
-fn an_open_handshake_window_that_is_too_small_cannot_be_corrected() {
-    short_client_window(Handshake, true);
-}
-
-#[test]
-fn an_open_ticket_window_that_is_too_small_cannot_be_corrected() {
-    short_client_window(OneRtt, true);
-}
-
-#[test]
 fn a_later_window_that_is_not_open_can_be_corrected() {
-    short_client_window(Handshake, false);
-    short_client_window(OneRtt, false);
+    first_flight(Handshake, ShortWindow::Grant);
+    first_flight(OneRtt, ShortWindow::Grant);
 }
 
-/// Start a client whose window for `level` holds QUIC's minimum but not its
-/// engine's messages. When `open`, the connection has the window from its
-/// configuration, and no other grant lets the flow start. Otherwise only the
-/// flow has it, and a larger grant sends the first flight. The peer is a
-/// plain socket, so it shows whatever the client sends.
-fn short_client_window(level: CryptoLevel, open: bool) {
-    use futures_util::future::{Either, select};
+#[test]
+fn an_open_later_window_that_is_too_small_can_be_raised() {
+    first_flight(Handshake, ShortWindow::Open);
+    first_flight(OneRtt, ShortWindow::Open);
+}
 
-    const SHORT: usize = 4096;
+/// A window is only raised: a grant smaller than the open one is no error.
+#[test]
+fn an_open_later_window_is_kept_when_the_flow_is_given_a_smaller_one() {
+    first_flight(Handshake, ShortWindow::GrantBelowOpen);
+    first_flight(OneRtt, ShortWindow::GrantBelowOpen);
+}
+
+/// Where the window is that holds QUIC's minimum but not what the engine
+/// reads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShortWindow {
+    /// The connection opened it as it was made.
+    Open,
+    /// The flow is given it for a level that is not open.
+    Grant,
+    /// The flow is given it for a level the connection opened with enough.
+    GrantBelowOpen,
+}
+
+/// Start a client with a window for `level` that is short as `short` says.
+/// Unless the connection has enough, the flow fails until it is given more.
+/// Then it sends the first flight. The peer is a plain socket, so it shows
+/// whatever the client sends.
+fn first_flight(level: CryptoLevel, short: ShortWindow) {
+    use futures_util::future::{Either, select};
 
     run(async move {
         let starts = ClientStarts::new(&Arc::default());
@@ -278,32 +383,17 @@ fn short_client_window(level: CryptoLevel, open: bool) {
             handshake: HandshakeWindow::client_message_requirement(&limits),
             one_rtt: OneRttWindow::client_message_requirement(&limits),
         };
-        let mut short = need;
+        let mut windows = need;
         let (window, minimum) = match level {
-            Handshake => (&mut short.handshake, need.handshake),
-            OneRtt => (&mut short.one_rtt, need.one_rtt),
-            Initial => unreachable!("an open Initial window can be enlarged"),
+            Handshake => (&mut windows.handshake, need.handshake),
+            OneRtt => (&mut windows.one_rtt, need.one_rtt),
+            Initial => unreachable!("every connection opens Initial"),
         };
-        *window = SHORT;
-        let expected = CryptoCapacityError {
-            level,
-            capacity: SHORT,
-            minimum,
-        };
-        let settings = if open {
-            Configured::new(
-                starts,
-                ClientConfig::<ClientChoices, Parts, _, _>::new(
-                    short,
-                    thresholds(),
-                    list![v1_config!(ClientChoices)],
-                    ClientTokens::new(),
-                    ContinueOnRetry,
-                )
-                .expect("the configuration holds to QUIC's minimum"),
-            )
-        } else {
-            staged_client(starts)
+        *window = MINIMUM;
+        let settings = match short {
+            ShortWindow::Open => opened_client(starts, windows),
+            ShortWindow::Grant => staged_client(starts),
+            ShortWindow::GrantBelowOpen => opened_client(starts, need),
         };
         let target = ServerTarget::from_host_name("example.com").unwrap();
         let engine = settings.handshake().start(&target);
@@ -327,56 +417,49 @@ fn short_client_window(level: CryptoLevel, open: bool) {
         .start()
         .unwrap();
 
-        let mut flow: quic::ClientHandshake<ClientComposition, _> = if open {
-            quic::ClientHandshake::new(started.handshake, engine, limits)
-        } else {
-            quic::ClientHandshake::with_windows(
-                started.handshake,
-                engine,
-                limits,
-                initial,
-                HandshakeWindow::check(short.handshake, 0).unwrap(),
-                OneRttWindow::check(short.one_rtt, 0).unwrap(),
-            )
+        let mut flow: quic::ClientHandshake<ClientComposition, _> = match short {
+            ShortWindow::Open => quic::ClientHandshake::new(started.handshake, engine, limits),
+            ShortWindow::Grant | ShortWindow::GrantBelowOpen => {
+                quic::ClientHandshake::with_windows(
+                    started.handshake,
+                    engine,
+                    limits,
+                    initial,
+                    HandshakeWindow::check(windows.handshake, 0).unwrap(),
+                    OneRttWindow::check(windows.one_rtt, 0).unwrap(),
+                )
+            }
         };
         let mut cx = Context::from_waker(Waker::noop());
-        assert_short(flow.poll(&mut started.driver, &mut cx), expected);
-
         let mut packet = [0; 2048];
-        for _ in 0..2 {
+        if short != ShortWindow::GrantBelowOpen {
+            assert_short(
+                flow.poll(&mut started.driver, &mut cx),
+                CryptoCapacityError {
+                    level,
+                    capacity: MINIMUM,
+                    minimum,
+                },
+            );
+            // Nothing was written, so there is nothing to send.
+            let received = pin!(peer.recv_from(&mut packet));
+            let sent = select(&mut started.driver, received);
+            let quiet = tokio::time::timeout(Duration::from_millis(200), sent).await;
+            assert!(quiet.is_err(), "the client sent something or stopped");
             flow.set_windows(
                 initial,
                 HandshakeWindow::check(need.handshake, need.handshake).unwrap(),
                 OneRttWindow::check(need.one_rtt, need.one_rtt).unwrap(),
             )
             .unwrap();
-            let result = flow.poll(&mut started.driver, &mut cx);
-            if !open {
-                assert!(result.is_pending());
-                break;
-            }
-            let Poll::Ready(Err(quic::HandshakeRunError::Operation {
-                source:
-                    HandshakeOperationError::Window {
-                        source: CryptoWindowError::Insufficient { source },
-                    },
-            })) = result
-            else {
-                panic!("the open window took a larger grant");
-            };
-            assert_eq!(source, expected);
         }
+        assert!(flow.poll(&mut started.driver, &mut cx).is_pending());
         let received = pin!(peer.recv_from(&mut packet));
         let sent = select(&mut started.driver, received);
-        if open {
-            let quiet = tokio::time::timeout(Duration::from_millis(200), sent).await;
-            assert!(quiet.is_err(), "the client sent something or stopped");
-        } else {
-            let Either::Right((received, _)) = within("the first flight", sent).await else {
-                panic!("the client stopped before it sent its first flight");
-            };
-            received.unwrap();
-        }
+        let Either::Right((received, _)) = within("the first flight", sent).await else {
+            panic!("the client stopped before it sent its first flight");
+        };
+        received.unwrap();
 
         drop((flow, started.driver));
         client.close();

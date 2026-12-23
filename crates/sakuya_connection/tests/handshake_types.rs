@@ -7,6 +7,8 @@ use sakuya_test_support::common;
 mod external;
 #[path = "common/handshake_native.rs"]
 mod fixtures;
+#[path = "handshake_types/raised_window.rs"]
+mod raised_window;
 
 use kasen_handshake::server::targets::SelectedTarget;
 use sakuya_connection::v1::{

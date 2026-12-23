@@ -95,7 +95,7 @@ impl CryptoWindowNotEnabledError {
     }
 }
 
-/// Why an operation could not install or reuse a receive window.
+/// Why an operation could not open or raise a receive window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Snafu)]
 #[snafu(module)]
 pub enum CryptoWindowError {
@@ -105,8 +105,8 @@ pub enum CryptoWindowError {
         /// The missing window.
         source: CryptoWindowNotEnabledError,
     },
-    /// The grant is below the reader's requirement, or the active window
-    /// is smaller than the requested grant.
+    /// The level is not open yet and the grant is below the requirement
+    /// declared for it.
     #[snafu(transparent)]
     Insufficient {
         /// The available capacity and required minimum.
@@ -340,16 +340,20 @@ impl<B: Default> LevelInput<B> {
         }
     }
 
-    fn enable(
+    /// Open the level with `requested`, or raise its window to that, with
+    /// the buffer left as it is: whether the limit increased.
+    fn raise(
         &mut self,
         level: CryptoLevel,
         requested: NonZeroUsize,
-    ) -> Result<(), CryptoWindowError> {
+    ) -> Result<bool, CryptoWindowError> {
         self.check_window(level, requested)?;
-        if matches!(self, Self::Pending { .. }) {
-            *self = Self::open(requested);
+        match self {
+            Self::Open { capacity, .. } if *capacity >= requested => return Ok(false),
+            Self::Open { capacity, .. } => *capacity = requested,
+            _ => *self = Self::open(requested),
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -366,14 +370,7 @@ impl<B> LevelInput<B> {
                 minimum: *minimum,
             }
             .into()),
-            Self::Pending { .. } => Ok(()),
-            Self::Open { capacity, .. } if *capacity >= requested => Ok(()),
-            Self::Open { capacity, .. } => Err(CryptoCapacityError {
-                level,
-                capacity: capacity.get(),
-                minimum: requested.get(),
-            }
-            .into()),
+            Self::Pending { .. } | Self::Open { .. } => Ok(()),
             Self::Left { .. } => Err(CryptoWindowError::Left { level }),
             Self::Refused => Err(CryptoWindowError::Refused),
         }
@@ -429,36 +426,61 @@ impl<B: CryptoReceiveBuffer> CryptoReceiver<B> {
     ///
     /// # Errors
     ///
-    /// Returns [`CryptoWindowError`] for a server, a grant below the declared
-    /// requirement or a grant larger than the open window.
+    /// Returns [`CryptoWindowError`] for a server, or for a grant below the
+    /// declared requirement while the level is not open.
     pub fn check_one_rtt_window(&self, window: OneRttWindow) -> Result<(), CryptoWindowError> {
         self.one_rtt.check_window(CryptoLevel::OneRtt, window.0)
     }
 
-    /// Install a Handshake window or reuse one at least as large. Do this
-    /// before opening Handshake packets, independently of the reader's level.
+    /// Open the Handshake level with `window`, or raise the window it has: a
+    /// smaller grant has no effect, and the data received and the read
+    /// position stay. Open it before opening Handshake packets, independently
+    /// of the reader's level.
     ///
     /// # Errors
     ///
-    /// [`CryptoWindowError`] if the reader left Handshake, the grant
-    /// falls short of the declared requirement, or the active window is
-    /// too small. The original input stays intact.
+    /// [`CryptoWindowError`] if the reader left Handshake, or the level is
+    /// not open and the grant falls short of the declared requirement. The
+    /// original input stays intact.
     pub fn enable_handshake(&mut self, window: HandshakeWindow) -> Result<(), CryptoWindowError>
     where
         B: Default,
     {
-        self.handshake.enable(CryptoLevel::Handshake, window.0)
+        self.raise_handshake_window(window).map(drop)
     }
 
-    /// Install a client's 1-RTT window or reuse one at least as large.
-    /// The reader can still be processing earlier levels.
+    /// Open a client's 1-RTT level with `window`, or raise the window it has,
+    /// as [`Self::enable_handshake`] does. The reader can still be processing
+    /// earlier levels.
     ///
     /// # Errors
     ///
-    /// [`CryptoWindowError`] for a server, a missing Handshake window,
-    /// a grant below the declared requirement, or an active 1-RTT window
-    /// that is too small. The original input stays intact.
+    /// [`CryptoWindowError`] for a server, a missing Handshake window, or a
+    /// grant below the declared requirement while the level is not open. The
+    /// original input stays intact.
     pub fn enable_one_rtt(&mut self, window: OneRttWindow) -> Result<(), CryptoWindowError>
+    where
+        B: Default,
+    {
+        self.raise_one_rtt_window(window).map(drop)
+    }
+
+    /// [`Self::enable_handshake`], telling whether the limit increased.
+    pub(crate) fn raise_handshake_window(
+        &mut self,
+        window: HandshakeWindow,
+    ) -> Result<bool, CryptoWindowError>
+    where
+        B: Default,
+    {
+        self.handshake.raise(CryptoLevel::Handshake, window.0)
+    }
+
+    /// [`Self::enable_one_rtt`], telling whether the limit increased.
+    pub(crate) fn raise_one_rtt_window(
+        &mut self,
+        window: OneRttWindow,
+    ) -> Result<bool, CryptoWindowError>
     where
         B: Default,
     {
@@ -471,6 +493,6 @@ impl<B: CryptoReceiveBuffer> CryptoReceiver<B> {
             }
             .into());
         }
-        self.one_rtt.enable(CryptoLevel::OneRtt, window.0)
+        self.one_rtt.raise(CryptoLevel::OneRtt, window.0)
     }
 }
