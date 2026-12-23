@@ -63,10 +63,7 @@ struct HandleOf<E> {
     queues: LockedDatagramQueuesHandle<(), Ticket, TestSide, Publish, E>,
 }
 type Handle = HandleOf<NoEvents>;
-type WriterOf<E> = DatagramWriter<
-    LockedDatagramSendShare<(), Ticket, TestSide, Publish, E>,
-    sakuya_stream_v1::send_options::NoSendOptions,
->;
+type WriterOf<E> = DatagramWriter<LockedDatagramSendShare<(), Ticket, TestSide, Publish, E>>;
 type Writer = WriterOf<NoEvents>;
 
 /// The queues `queues` as the driver lends them: queues over the test

@@ -1,5 +1,5 @@
 //! The options a write carries: the send parameters and the destination
-//! ([`SendOptions`]), or none yet ([`NoSendOptions`]).
+//! ([`SendOptions`]).
 //!
 //! A write copies its options onto the data it hands over, so that a later
 //! change of options leaves that data as it was written. The send buffer
@@ -56,12 +56,6 @@ impl<P, D> SendOptions<P, D> {
         (self.parameters, self.destination)
     }
 }
-
-/// No send parameters and no destination set yet (`NoSendOptions`): the
-/// state of a stream writer before the application chooses where and in
-/// what order its data goes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub struct NoSendOptions;
 
 #[cfg(test)]
 mod tests;

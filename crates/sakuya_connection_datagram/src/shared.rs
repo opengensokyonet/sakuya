@@ -51,7 +51,7 @@ use nitori_driver::{
 };
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
-    send_options::{NoSendOptions, urgency::Urgency},
+    send_options::urgency::Urgency,
 };
 use sakuya_wire::parts::In;
 
@@ -351,7 +351,7 @@ where
     where
         Self: 'a;
 
-    fn datagram_writer(&self) -> DatagramWriter<Self::SendCapability, NoSendOptions> {
+    fn datagram_writer(&self) -> DatagramWriter<Self::SendCapability> {
         DatagramWriter::new(SharedDatagramSend {
             layer: self.reach().clone(),
             places: PhantomData,

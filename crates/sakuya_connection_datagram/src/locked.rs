@@ -78,7 +78,6 @@ use bytes::{Buf, Bytes};
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     send_options::{
-        NoSendOptions,
         destination::{AnyActiveLinkPath, SendDestination, Unfulfilled},
         urgency::Urgency,
     },
@@ -1039,7 +1038,7 @@ where
         SendDestinationOf<ChoicesOf<S>, ProtocolOf<S>>,
     >;
 
-    fn datagram_writer_detached(&self) -> DatagramWriter<Self::SendShare, NoSendOptions> {
+    fn datagram_writer_detached(&self) -> DatagramWriter<Self::SendShare> {
         let queue = self
             .reach()
             .lend_layer_with::<DetachedQueuesNeeds<ChoicesOf<S>, ProtocolOf<S>>, (), _>(

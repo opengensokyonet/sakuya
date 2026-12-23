@@ -13,16 +13,20 @@
 //! follows from where the part is in the composition's parts; the writer
 //! keeps it in its type, so that it need not be named.
 //!
-//! A writer carries the send parameters and destination its datagrams are
-//! sent with: [`NoSendOptions`] as made, a [`SendOptions`] once set
-//! ([`DatagramWriter::with_send_options`]), as a stream writer does.
+//! A writer always has send parameters and a destination, which its
+//! datagrams are sent with, as a stream writer does: as taken from the
+//! handle, the default parameters, to any active link path.
 
 use core::{fmt, future::Future};
 
 use bytes::{Buf, Bytes};
 use sakuya_stream_v1::{
     connection::LayerEndedError,
-    send_options::{NoSendOptions, SendOptions, destination::AnyActiveLinkPath},
+    send_options::{
+        SendOptions,
+        destination::AnyActiveLinkPath,
+        urgency::{SetSendUrgency, Urgency},
+    },
 };
 use snafu::Snafu;
 
@@ -167,38 +171,43 @@ impl<E: WatchDatagramPayloadSize + ?Sized> WatchDatagramPayloadSize for &E {
 /// datagrams with.
 ///
 /// `E` is what it sends through ([`DatagramSend`]), or a borrow of it
-/// ([`borrow_with_send_options`](Self::borrow_with_send_options)); `O` the
-/// send parameters and destination its datagrams are sent with,
-/// [`NoSendOptions`] until set. A clone sends to the same queue, with the
-/// same options.
-#[derive(Clone)]
-pub struct DatagramWriter<E, O> {
+/// ([`borrow_with_send_options`](Self::borrow_with_send_options)). The
+/// writer always has the send parameters and destination its datagrams are
+/// sent with: the default parameters, to any active link path, until the
+/// application changes them. A clone sends to the same queue, with options
+/// of its own that start as this one's.
+pub struct DatagramWriter<E: DatagramSend> {
     share: E,
-    options: O,
+    options: SendOptions<E::Parameters, E::Destination>,
 }
 
-impl<E> DatagramWriter<E, NoSendOptions> {
-    /// The writer of the share `share`, with no send options.
-    pub(crate) fn new(share: E) -> Self {
+impl<E: DatagramSend> DatagramWriter<E> {
+    /// The writer of the share `share`, with the default parameters, to any
+    /// active link path.
+    pub(crate) fn new(share: E) -> Self
+    where
+        E::Parameters: Default,
+        E::Destination: From<AnyActiveLinkPath>,
+    {
         Self {
             share,
-            options: NoSendOptions,
+            options: SendOptions::new(E::Parameters::default(), AnyActiveLinkPath.into()),
         }
     }
-}
 
-impl<E: DatagramSend, O> DatagramWriter<E, O> {
     /// This writer with `parameters` and `destination` for its datagrams
     /// from now on.
-    pub fn with_send_options(
-        self,
-        parameters: E::Parameters,
-        destination: E::Destination,
-    ) -> DatagramWriter<E, SendOptions<E::Parameters, E::Destination>> {
-        DatagramWriter {
+    pub fn with_send_options(self, parameters: E::Parameters, destination: E::Destination) -> Self {
+        Self {
             share: self.share,
             options: SendOptions::new(parameters, destination),
         }
+    }
+
+    /// The send parameters and destination of the datagrams from now on;
+    /// those sent keep the ones they were sent with.
+    pub fn send_options_mut(&mut self) -> &mut SendOptions<E::Parameters, E::Destination> {
+        &mut self.options
     }
 
     /// A writer of the same share with `parameters` and `destination`, for
@@ -207,11 +216,19 @@ impl<E: DatagramSend, O> DatagramWriter<E, O> {
         &self,
         parameters: E::Parameters,
         destination: E::Destination,
-    ) -> DatagramWriter<&E, SendOptions<E::Parameters, E::Destination>> {
+    ) -> DatagramWriter<&E> {
         DatagramWriter {
             share: &self.share,
             options: SendOptions::new(parameters, destination),
         }
+    }
+
+    /// The datagrams from now on have `urgency`; those sent keep their own.
+    pub fn set_urgency(&mut self, urgency: Urgency)
+    where
+        E::Parameters: SetSendUrgency,
+    {
+        self.options.parameters_mut().set_urgency(urgency);
     }
 
     /// What a datagram may hold: what fits any link path in use, and the
@@ -219,20 +236,7 @@ impl<E: DatagramSend, O> DatagramWriter<E, O> {
     pub fn datagram_limits(&self) -> DatagramFrameLimits {
         self.share.datagram_limits()
     }
-}
 
-impl<E, P, D> DatagramWriter<E, SendOptions<P, D>> {
-    /// The send parameters and destination of the datagrams from now on;
-    /// those sent keep the ones they were sent with.
-    pub fn send_options_mut(&mut self) -> &mut SendOptions<P, D> {
-        &mut self.options
-    }
-}
-
-impl<E, P, D> DatagramWriter<E, SendOptions<P, D>>
-where
-    E: DatagramSend<Parameters = P, Destination = D>,
-{
     /// Send `payload` as one datagram, with the writer's options.
     ///
     /// # Errors
@@ -247,26 +251,19 @@ where
     }
 }
 
-impl<E> DatagramWriter<E, NoSendOptions>
+impl<E> Clone for DatagramWriter<E>
 where
-    E: DatagramSend<Parameters: Default, Destination: From<AnyActiveLinkPath>>,
+    E: DatagramSend<Parameters: Clone, Destination: Clone> + Clone,
 {
-    /// Send `payload` as one datagram, with the default parameters, to any
-    /// active link path.
-    ///
-    /// # Errors
-    ///
-    /// As [`DatagramSend::send_with`].
-    pub fn send(&self, payload: Bytes) -> Result<E::Ticket, SendDatagramError<E::CloseCause>> {
-        self.share.send_with(
-            payload,
-            &E::Parameters::default(),
-            &AnyActiveLinkPath.into(),
-        )
+    fn clone(&self) -> Self {
+        Self {
+            share: self.share.clone(),
+            options: self.options.clone(),
+        }
     }
 }
 
-impl<E: WatchDatagramPayloadSize, O> DatagramWriter<E, O> {
+impl<E: WatchDatagramPayloadSize> DatagramWriter<E> {
     /// Wait until the largest payload may have changed, or the layer
     /// ends. Make the wait **before** reading the size, then await it
     /// and read again. Even a change before the first poll ends the
@@ -276,10 +273,7 @@ impl<E: WatchDatagramPayloadSize, O> DatagramWriter<E, O> {
     }
 }
 
-impl<E, P, D> DatagramWriter<E, SendOptions<P, D>>
-where
-    E: DatagramPayloadSize<Parameters = P, Destination = D>,
-{
+impl<E: DatagramPayloadSize> DatagramWriter<E> {
     /// The largest payload in bytes for the writer's current destination
     /// in a 1-RTT packet now, capped by [`DatagramFrameLimits::peer`].
     /// The size can change before sending. It is zero if the peer takes
@@ -290,20 +284,10 @@ where
     }
 }
 
-impl<E> DatagramWriter<E, NoSendOptions>
+impl<E> fmt::Debug for DatagramWriter<E>
 where
-    E: DatagramPayloadSize<Destination: From<AnyActiveLinkPath>>,
+    E: DatagramSend<Parameters: fmt::Debug, Destination: fmt::Debug>,
 {
-    /// The largest payload in bytes for any active link path in a 1-RTT
-    /// packet now, capped by [`DatagramFrameLimits::peer`]. It is zero
-    /// if the peer takes no DATAGRAM frames, and `None` if no active
-    /// link path can carry a frame or the layer ended.
-    pub fn max_datagram_payload(&self) -> Option<usize> {
-        self.share.max_payload_for(&AnyActiveLinkPath.into())
-    }
-}
-
-impl<E, O: fmt::Debug> fmt::Debug for DatagramWriter<E, O> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DatagramWriter")
             .field("options", &self.options)
@@ -337,8 +321,9 @@ pub trait Datagrams<I> {
     where
         Self: 'a;
 
-    /// A writer that sends on the layer, with no send options.
-    fn datagram_writer(&self) -> DatagramWriter<Self::SendCapability, NoSendOptions>;
+    /// A writer that sends on the layer, with the default parameters, to any
+    /// active link path.
+    fn datagram_writer(&self) -> DatagramWriter<Self::SendCapability>;
 
     /// The next datagram received, in the order they arrived.
     ///
@@ -396,7 +381,11 @@ pub trait DetachedDatagrams<I> {
     /// This side's share of the send queue, which a writer holds.
     type SendShare: DatagramSend;
 
-    /// A writer that sends on the layer with an independent share, with no
-    /// send options; one taken once the layer ended reports the end.
-    fn datagram_writer_detached(&self) -> DatagramWriter<Self::SendShare, NoSendOptions>;
+    /// A writer that sends on the layer with an independent share, with the
+    /// default parameters, to any active link path; one taken once the layer
+    /// ended reports the end.
+    fn datagram_writer_detached(&self) -> DatagramWriter<Self::SendShare>;
 }
+
+#[cfg(test)]
+mod tests;

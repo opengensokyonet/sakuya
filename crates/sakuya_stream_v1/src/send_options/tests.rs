@@ -1,8 +1,8 @@
+use super::SendOptions;
 use super::destination::{
     AnyActiveLinkPath, DestinationFallback, SendDestination, StreamSendDestination, Unfulfilled,
 };
 use super::urgency::{SendUrgency, SetSendUrgency, Urgency, UrgencyOutOfRangeError};
-use super::{NoSendOptions, SendOptions};
 
 #[test]
 fn urgency_takes_zero_to_seven_and_defaults_to_three() {
@@ -62,5 +62,4 @@ fn send_options_hold_parameters_and_destination() {
         options.into_parts(),
         (Urgency::new(0).unwrap(), AnyActiveLinkPath)
     );
-    assert_eq!(NoSendOptions, NoSendOptions);
 }
