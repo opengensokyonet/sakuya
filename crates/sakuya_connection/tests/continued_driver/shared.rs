@@ -14,6 +14,7 @@ use sakuya_connection::{
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
 
 use super::*;
+use common::RunsOnDrop;
 
 type Shared = Rc<RefCell<ConnectionDriver<Client>>>;
 type Handle = ConnectionHandle<Shared>;
@@ -189,6 +190,35 @@ fn a_shared_handle_can_close_at_the_selection_before_any_streams_exist() {
     );
     assert!(!matches!(client.poll_step(&mut cx), Poll::Ready(Ok(_))));
     assert!(client.with_driver(|driver| driver.selection()).is_none());
+}
+
+#[test]
+fn a_replaced_waker_at_a_selection_is_dropped_once_the_connection_is_let_go() {
+    let (mut client, handle, _network, _server) = at_selection();
+    let first = RunsOnDrop::waker();
+    assert!(matches!(
+        client.poll_step(&mut Context::from_waker(&first)),
+        Poll::Ready(Ok(Selection::Established))
+    ));
+    drop(first);
+
+    let free = Rc::new(RefCell::new(Vec::new()));
+    common::on_waker_drop(Some(Rc::new({
+        let free = Rc::clone(&free);
+        // A handle panics when it finds the connection borrowed.
+        move || {
+            let entered = catch_unwind(AssertUnwindSafe(|| {
+                assert!(Waiting::new(handle.closed()).poll().is_pending());
+            }));
+            free.borrow_mut().push(entered.is_ok());
+        }
+    })));
+    let next = Outer::new();
+    let step = client.poll_step(&mut Context::from_waker(next.waker()));
+    common::on_waker_drop(None);
+
+    assert!(matches!(step, Poll::Ready(Ok(Selection::Established))));
+    assert_eq!(*free.borrow(), [true]);
 }
 
 #[test]

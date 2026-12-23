@@ -308,11 +308,25 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
     /// Give up what the driving future waited with.
     fn give_up_waits(&mut self) {
         self.give_up_handshake();
-        if let Some(outer) = self.outer.take() {
-            self.discarded.outer = Some(outer);
+        self.discarded.outer.extend(self.outer.take());
+        self.discarded
+            .selection_wait
+            .extend(self.selection_wait.take());
+    }
+
+    /// Wake the driving future through `waker` from now on. The waker it
+    /// replaces is given up: it may be the last one of its task.
+    fn keep_outer(&mut self, waker: &Waker) {
+        if self
+            .outer
+            .as_ref()
+            .is_some_and(|outer| outer.will_wake(waker))
+        {
+            return;
         }
-        if let Some(wait) = self.selection_wait.take() {
-            self.discarded.selection_wait = Some(wait);
+        if let Some(replaced) = self.outer.replace(waker.clone()) {
+            self.discarded.outer.push(replaced);
+            self.drop_discarded();
         }
     }
 
@@ -501,21 +515,20 @@ impl<C: ConnectionComposition> ConnectionDriver<C> {
                 |mut close| close.wait_at_selection(cx.waker()),
             );
             if let Ok(Some(wait @ Some(_))) = waiting {
-                this.selection_wait = wait;
-                this.outer = Some(cx.waker().clone());
+                let replaced = core::mem::replace(&mut this.selection_wait, wait);
+                this.discarded.selection_wait.extend(replaced);
+                this.keep_outer(cx.waker());
+                this.drop_discarded();
                 return Poll::Pending;
             }
             this.attachment = Attachment::Transport;
         }
         this.give_up_after_panic();
+        this.keep_outer(cx.waker());
         let driver = match &mut this.tree {
             Tree::Running(driver) => &mut **driver,
             Tree::Dropped(_) => return Poll::Ready(this.complete()),
         };
-        match &mut this.outer {
-            Some(outer) => outer.clone_from(cx.waker()),
-            outer @ None => *outer = Some(cx.waker().clone()),
-        }
         this.entered = true;
         let polled = poll(driver, cx);
         let ended = EndedInEntry::take_from(driver);
@@ -568,10 +581,10 @@ pub(crate) struct Discarded<C: ConnectionComposition> {
     // first: a drop below that uses the handshake's owner finds the
     // connection closed.
     handshake_watch: Option<handshake_watch::Watch>,
-    outer: Option<Waker>,
+    outer: Vec<Waker>,
     ended: EndedNodesOf<C>,
     tree: GivenUpTree<C>,
-    selection_wait: Option<WakerRegistration>,
+    selection_wait: Vec<WakerRegistration>,
 }
 
 impl<C: ConnectionComposition> Discarded<C> {
@@ -588,10 +601,10 @@ impl<C: ConnectionComposition> Default for Discarded<C> {
     fn default() -> Self {
         Self {
             handshake_watch: None,
-            outer: None,
+            outer: Vec::new(),
             ended: Vec::new(),
             tree: GivenUpTree(None),
-            selection_wait: None,
+            selection_wait: Vec::new(),
         }
     }
 }

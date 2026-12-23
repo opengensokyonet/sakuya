@@ -63,6 +63,7 @@ thread_local! {
     static NEW_TOKENS_ISSUED: RefCell<Vec<Bytes>> = const { RefCell::new(Vec::new()) };
     static TOKENS_KEPT: RefCell<Vec<Bytes>> = const { RefCell::new(Vec::new()) };
     static ON_LINK_WAIT_DROP: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
+    static ON_WAKER_DROP: RefCell<Option<Rc<dyn Fn()>>> = const { RefCell::new(None) };
 }
 
 /// The test's clock: time moves only when the test says so.
@@ -526,6 +527,57 @@ pub fn end_link(link: &TestLinkId) {
     });
     for waker in waiting {
         waker.wake();
+    }
+}
+
+/// Let the test's clock and links keep none of the wakers they were given, as
+/// if each kept only the one of the last poll. What waits with them has to be
+/// polled again.
+pub fn drop_kept_wakers() {
+    drop(SLEEPERS.take());
+    let ceilings = CEILINGS.with_borrow_mut(|ceilings| {
+        let kept = ceilings.iter_mut();
+        kept.flat_map(|(_, ceiling)| std::mem::take(&mut ceiling.waiting))
+            .collect::<Vec<_>>()
+    });
+    let ends = ENDS.with_borrow_mut(|ends| {
+        let kept = ends.iter_mut();
+        kept.flat_map(|(_, end)| std::mem::take(&mut end.waiting))
+            .collect::<Vec<_>>()
+    });
+    drop((ceilings, ends));
+}
+
+/// Run `run` from now on, on this thread, as the last waker of each
+/// [`RunsOnDrop`] is dropped, and return what ran before; nothing if `None`.
+pub fn on_waker_drop(run: Option<Rc<dyn Fn()>>) -> Option<Rc<dyn Fn()>> {
+    ON_WAKER_DROP.replace(run)
+}
+
+/// A task whose last waker runs what [`on_waker_drop`] was given.
+pub struct RunsOnDrop;
+
+impl RunsOnDrop {
+    pub fn waker() -> Waker {
+        Waker::from(Arc::new(Self))
+    }
+}
+
+#[expect(
+    clippy::manual_noop_waker,
+    reason = "the no-op waker keeps nothing whose drop could be seen"
+)]
+impl Wake for RunsOnDrop {
+    fn wake(self: Arc<Self>) {}
+}
+
+impl Drop for RunsOnDrop {
+    fn drop(&mut self) {
+        // What the thread itself keeps may hold the waker until it ends.
+        let run = ON_WAKER_DROP.try_with(|run| run.borrow().clone());
+        if let Ok(Some(run)) = run {
+            run();
+        }
     }
 }
 
