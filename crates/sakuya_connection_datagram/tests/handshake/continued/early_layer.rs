@@ -12,7 +12,10 @@ use sakuya_wire_v1::encryption_level::EncryptionLevel;
 use super::*;
 use crate::{
     ClientDriver,
-    datagram::application::{DatagramPayloadSize, SendDatagramError, WatchDatagramPayloadSize},
+    datagram::application::{
+        DatagramPayloadSize, DatagramPayloadSizeWatcher, SendDatagramError,
+        WatchDatagramPayloadSize,
+    },
     fixtures::Waiting,
     hooked::Hooked,
     new_client,

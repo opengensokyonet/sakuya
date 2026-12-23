@@ -48,7 +48,7 @@ use sakuya_stream_v1::{
 use crate::{
     DATAGRAM_AUTH, DatagramChoices, DatagramQueues, DatagramQueuesFamilyOf, DatagramQueuesOf,
     DatagramSide,
-    application::{DatagramPayloadSize, WatchDatagramPayloadSize},
+    application::{DatagramPayloadSize, DatagramPayloadSizeWatcher, WatchDatagramPayloadSize},
     driver::DriverDatagramQueuesOf,
     send::DatagramIntent,
 };
@@ -302,15 +302,13 @@ where
 
 /// Watches how much a datagram to one destination can hold on a layer
 /// (`DatagramPayloadSizeWatch`), as
-/// [`WatchDatagramPayloadSize`] gives it.
+/// [`WatchDatagramPayloadSize`] gives it; [`DatagramPayloadSizeWatcher`] has
+/// what it does.
 ///
 /// It holds the connection in its wrapper, the layer's identity and the
 /// destination, so it may go to another task. It keeps no copy of the size: a
 /// read borrows the connection twice, and tells a change between the two
-/// again; each poll of a wait borrows it once. It
-/// remembers which change it last read, so a change between a read and the
-/// wait after it is not missed, nor is one while a wait was dropped. A clone
-/// starts from the change this one last read, and then remembers its own.
+/// again; each poll of a wait borrows it once.
 pub struct DatagramPayloadSizeWatch<S: AnswersPayloadSize> {
     layer: SharedEstablishedLayer<S>,
     destination: S::Destination,
@@ -319,36 +317,24 @@ pub struct DatagramPayloadSizeWatch<S: AnswersPayloadSize> {
     seen: Option<PayloadSizeGeneration>,
 }
 
-impl<S: WatchesPayloadSize> DatagramPayloadSizeWatch<S> {
-    /// The size now, as
-    /// [`datagram_payload_size`](DatagramPayloadSize::datagram_payload_size)
-    /// gives it; [`changed`](Self::changed) then waits for a change after
-    /// it.
-    ///
-    /// `None` says only that no such datagram can be sent now: `changed`
-    /// tells a layer that ended from one that has no link path for it at
-    /// the moment.
-    pub fn read(&mut self) -> Option<usize> {
+impl<S> DatagramPayloadSizeWatcher for DatagramPayloadSizeWatch<S>
+where
+    S: WatchesPayloadSize<Destination: Clone>,
+{
+    type CloseCause = S::CloseCause;
+    type Changed<'a>
+        = impl Future<Output = Result<(), LayerEndedError<S::CloseCause>>> + 'a
+    where
+        Self: 'a;
+
+    fn read(&mut self) -> Option<usize> {
         // The change first: one between the two loans is then told again,
         // not missed.
         self.seen = S::payload_size_generation(&self.layer);
         S::payload_size(&self.layer, &self.destination)
     }
 
-    /// Waits until the size may have changed since the last
-    /// [`read`](Self::read), or since the watch was taken when nothing was
-    /// read: read it again then, which may give the same. After a change,
-    /// every wait is ready at once until the size is read.
-    ///
-    /// Dropping the wait takes the task's waker back, and misses no change.
-    ///
-    /// # Errors
-    ///
-    /// [`LayerEndedError`] once the layer ended, at once and every time,
-    /// also when a change was not read yet.
-    pub fn changed(
-        &self,
-    ) -> impl Future<Output = Result<(), LayerEndedError<S::CloseCause>>> + use<'_, S> {
+    fn changed(&self) -> Self::Changed<'_> {
         let mut wait = None;
         poll_fn(move |cx| {
             let changed = S::poll_payload_size_changed(&self.layer, self.seen, &mut wait, cx);

@@ -5,7 +5,10 @@ use bytes::Bytes;
 use nitori_sync::{IntoShared, LocalShare};
 use sakuya_connection_datagram::{
     ServerReceivedDatagram,
-    application::{DatagramPayloadSize, DatagramReader, Datagrams, WatchDatagramPayloadSize},
+    application::{
+        DatagramPayloadSize, DatagramPayloadSizeWatcher, DatagramReader, Datagrams,
+        WatchDatagramPayloadSize,
+    },
     send::{DatagramSettlement, DatagramState},
 };
 

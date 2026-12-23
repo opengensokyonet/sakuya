@@ -3,7 +3,8 @@
 //! writer that sends ([`DatagramWriter`]), what it sends through
 //! ([`DatagramSend`]) and the reader that receives ([`DatagramReader`]);
 //! and, on the same handle, how much one datagram can hold now
-//! ([`DatagramPayloadSize`], [`WatchDatagramPayloadSize`]).
+//! ([`DatagramPayloadSize`], [`WatchDatagramPayloadSize`]) and the wait for
+//! its changes ([`DatagramPayloadSizeWatcher`]).
 //!
 //! Every implementation of the queues gives the same capability, so that
 //! the application's code does not change with the implementation; an
@@ -301,11 +302,50 @@ pub trait DatagramPayloadSize {
 pub trait WatchDatagramPayloadSize: DatagramPayloadSize {
     /// The handle that reads the size and waits for its changes, such as
     /// [`DatagramPayloadSizeWatch`](crate::shared::DatagramPayloadSizeWatch).
-    type Watch: Clone;
+    type Watch: DatagramPayloadSizeWatcher;
 
     /// Watch how much a datagram to `destination` can hold, from now on:
     /// until the first read, a wait is for a change after this call.
     fn watch_datagram_payload_size(&self, destination: Self::Destination) -> Self::Watch;
+}
+
+/// Reading how much a datagram to one destination can hold on a layer, and
+/// waiting for its changes (`DatagramPayloadSizeWatcher`).
+///
+/// It remembers which change it last read, so a change between a read and
+/// the wait after it is not missed, nor is one while a wait was dropped. A
+/// clone starts from the change this one last read, and then remembers its
+/// own.
+pub trait DatagramPayloadSizeWatcher: Clone {
+    /// This endpoint's reason for closing, which the layer's end carries.
+    type CloseCause;
+    /// The future of [`changed`](Self::changed).
+    type Changed<'a>: Future<Output = Result<(), LayerEndedError<Self::CloseCause>>> + 'a
+    where
+        Self: 'a;
+
+    /// The size now, as
+    /// [`datagram_payload_size`](DatagramPayloadSize::datagram_payload_size)
+    /// gives it; [`changed`](Self::changed) then waits for a change after
+    /// it.
+    ///
+    /// `None` says only that no such datagram can be sent now: `changed`
+    /// tells a layer that ended from one that has no link path for it at
+    /// the moment.
+    fn read(&mut self) -> Option<usize>;
+
+    /// Waits until the size may have changed since the last
+    /// [`read`](Self::read), or since the watch was taken when nothing was
+    /// read: read it again then, which may give the same. After a change,
+    /// every wait is ready at once until the size is read.
+    ///
+    /// Dropping the wait takes the task's waker back, and misses no change.
+    ///
+    /// # Errors
+    ///
+    /// [`LayerEndedError`] once the layer ended, at once and every time,
+    /// also when a change was not read yet.
+    fn changed(&self) -> Self::Changed<'_>;
 }
 
 // ---- the capability ----

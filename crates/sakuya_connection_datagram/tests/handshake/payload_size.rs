@@ -2,7 +2,7 @@
 //! its changes are watched there: a watch misses no change, whatever is
 //! read, waited for or dropped in between, and fails once the layer ended.
 
-use std::{sync::Arc, task::Poll};
+use std::{cell::RefCell, sync::Arc, task::Poll};
 
 use sakuya_connection::{
     prelude::*,
@@ -14,7 +14,8 @@ use sakuya_connection::{
 use sakuya_connection_datagram::{
     DatagramConnectionArgs,
     application::{
-        DatagramPayloadSize, DatagramReader, Datagrams, DroppedDatagrams, WatchDatagramPayloadSize,
+        DatagramPayloadSize, DatagramPayloadSizeWatcher, DatagramReader, Datagrams,
+        DroppedDatagrams, WatchDatagramPayloadSize,
     },
     driver::test_queue_constructions,
 };
@@ -103,6 +104,43 @@ fn a_link_ceiling_change_wakes_a_watch_of_an_idle_layer() {
         assert!(matches!(poll_now(before_first_poll), Poll::Ready(Ok(()))));
         drop(waiting);
         assert_eq!(watch.read(), Some(1170));
+    });
+}
+
+/// Code that knows only that a layer tells how much a datagram can hold
+/// follows the size until the layer ends, and is told the end.
+#[test]
+fn code_generic_over_the_layer_follows_the_size() {
+    async fn follow<L: WatchDatagramPayloadSize>(
+        layer: &L,
+        destination: L::Destination,
+        sizes: &RefCell<Vec<Option<usize>>>,
+    ) -> LayerEndedError<<L::Watch as DatagramPayloadSizeWatcher>::CloseCause> {
+        let mut watch = layer.watch_datagram_payload_size(destination);
+        loop {
+            let size = watch.read();
+            sizes.borrow_mut().push(size);
+            if let Err(ended) = watch.changed().await {
+                return ended;
+            }
+        }
+    }
+
+    on_the_clients_layer(65535, |run, client| {
+        let sizes = RefCell::new(Vec::new());
+        let mut following = Waiting::new(follow(client, AnyActiveLinkPath, &sizes));
+        assert!(following.poll().is_pending());
+        assert_eq!(*sizes.borrow(), [Some(1170)]);
+
+        change_ceiling(run, 1400);
+        assert!(following.wakes() > 0, "the ceiling report wakes the wait");
+        assert!(following.poll().is_pending());
+        assert_eq!(*sizes.borrow(), [Some(1170), Some(1170)]);
+
+        run.client_handle.close(common::AppClose(7));
+        run.poll_client();
+        assert!(closed_by_the_application(following.poll().map(Err)));
+        assert_eq!(sizes.borrow().len(), 2, "the end is no change to read");
     });
 }
 
