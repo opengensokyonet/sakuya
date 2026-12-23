@@ -101,10 +101,9 @@
 //! The events of the streams keep the same order. A part's state is read
 //! under its own lock before and after each change, and its change given
 //! there; a part made is given under the set's lock, before anyone else
-//! has it. A reclaim that records events takes the parts out of the tables
-//! under the set's lock and gives each one's last state once that lock is
-//! let go, under the part's lock; one that records none lets them go under
-//! the set's lock, as before.
+//! has it. A reclaim takes the parts out of the tables under the set's lock
+//! and drops them once that lock is let go; one that records events gives
+//! each one's last state before, under the part's lock.
 
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_wire_v1::frame::write::InFlightClass;

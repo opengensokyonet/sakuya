@@ -107,7 +107,8 @@
 //! may have been what blocked them. A planner that gives out a plan leaves
 //! its waker there as well, as one that something blocks: a sending call
 //! that could not fill the plan waits without asking again, and what is
-//! published after the plan wakes it.
+//! published after the plan wakes it. What changed there while the plan was
+//! made found no waker, so the call is woken for it at once.
 //!
 //! A planner is woken once the zone's lock is let go; while a component
 //! that publishes under a lock of its own holds the wakes
