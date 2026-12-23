@@ -98,9 +98,12 @@ impl Waiters {
 
     pub(super) fn wake(&mut self) {
         for slot in &mut self.0 {
-            if let Slot::Waiting(waker) = slot {
-                waker.wake_by_ref();
-                *slot = Slot::Notified;
+            // taken first: a waker that panics is not woken again as the
+            // waits end
+            if matches!(slot, Slot::Waiting(_))
+                && let Some(waker) = mem::replace(slot, Slot::Notified).into_waker()
+            {
+                waker.wake();
             }
         }
     }
