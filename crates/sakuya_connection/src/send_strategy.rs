@@ -143,14 +143,62 @@ pub trait SharedPublishTo<J: SendIntent, D, Idx>: PublishOutcome<J, D> {
     fn publish_to(&self, intent: J, destination: D) -> <Self as PublishOutcome<J, D>>::Outcome;
 }
 
+/// `R: HoldWakes`: the wakes that publishing through `R`, a strategy's intake
+/// or a handle of it, causes can be put off, and those its tickets cause as
+/// they are resized, withdrawn or dropped.
+///
+/// A component that publishes, or changes a ticket, under a lock of its own
+/// holds the wakes until it let the lock go, so that the driver it wakes finds
+/// the lock free even where its waker runs it at once:
+///
+/// ```
+/// # use sakuya_connection::send_strategy::HoldWakes;
+/// # use std::sync::Mutex;
+/// fn change<R: HoldWakes, X>(intake: &R, state: &Mutex<X>, change: impl FnOnce(&mut X)) {
+///     // declared first, so dropped last, also when `change` panics
+///     let _hold = intake.hold_wakes();
+///     let mut state = state.lock().unwrap();
+///     change(&mut state);
+/// }
+/// ```
+///
+/// While any hold of a strategy lives, the wakes caused are kept, whichever
+/// thread causes them. Whichever hold is dropped first makes all that are kept
+/// then, on the thread that drops it: a wake never waits for the other holds.
+/// So a hold must not be dropped while its thread holds such a lock under
+/// another hold.
+///
+/// - **The connection.** Only the locks of the component are let go. A hold
+///   dropped while its thread borrows the connection, as when a stream is
+///   opened through the connection's handle, wakes under that borrow; the
+///   rule that a waker only queues its task stays for that
+///   ([`layer_call`](crate::v1::application_handles::layer_call)).
+/// - **Panics.** A hold dropped as a panic unwinds makes the wakes as any
+///   other does. A waker must not panic itself: the others may then not be
+///   woken, and the process aborts if a panic unwinds already.
+/// - **Leaks.** Dropping is what makes the wakes. If a hold is leaked, as
+///   [`mem::forget`](core::mem::forget) does, wakes are kept from then on
+///   until another hold is dropped; if none is, the driver may wait forever
+///   with something to send. The components of this crate leak none.
+pub trait HoldWakes {
+    /// The wakes are put off while it lives; `()` for a strategy that wakes
+    /// nobody as an intent is published or a ticket changes.
+    type Hold;
+
+    /// Put the wakes off until the hold is dropped.
+    #[must_use = "the wakes are put off only until it is dropped"]
+    fn hold_wakes(&self) -> Self::Hold;
+}
+
 /// The intake of a send strategy (`SendIntentIntake`): what publishes
 /// intents for the destinations `D` from outside the driver's borrows,
 /// cloned to every holder.
 ///
 /// A holder gets a handle for the one kind of intent it publishes; the
 /// place `Idx` of that kind stays in the handle's type, inferred where the
-/// handle is taken.
-pub trait SendIntentIntake<D>: Clone {
+/// handle is taken. The wakes that publishing causes can be put off
+/// ([`HoldWakes`]).
+pub trait SendIntentIntake<D>: Clone + HoldWakes {
     /// The handle that publishes intents `J` at the place `Idx`.
     type Handle<J: SendIntent, Idx>: SendIntentHandle<J, D, Outcome = <Self as PublishOutcome<J, D>>::Outcome>
     where
@@ -202,6 +250,14 @@ impl<K: fmt::Debug, J, Idx> fmt::Debug for IntakeSendIntentHandle<K, J, Idx> {
         f.debug_struct("IntakeSendIntentHandle")
             .field("intake", &self.intake)
             .finish()
+    }
+}
+
+impl<K: HoldWakes, J, Idx> HoldWakes for IntakeSendIntentHandle<K, J, Idx> {
+    type Hold = K::Hold;
+
+    fn hold_wakes(&self) -> Self::Hold {
+        self.intake.hold_wakes()
     }
 }
 

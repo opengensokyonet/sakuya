@@ -38,6 +38,12 @@ struct Strategy {
     withdrawing_panics: Arc<AtomicBool>,
 }
 
+impl HoldWakes for Strategy {
+    type Hold = ();
+
+    fn hold_wakes(&self) {}
+}
+
 impl SendIntentHandle<DatagramIntent<Urgency>, Nowhere> for Strategy {
     type Outcome = StrategyTicket;
 
@@ -66,7 +72,10 @@ impl IntentTicketState for StrategyTicket {
     }
 }
 
-type Shared = QueuesShare<(), StrategyTicket, TestSide, Strategy, NoEvents, Nowhere>;
+/// What the queues share that publish through `H` for the destination `D`, with
+/// the tickets `K`.
+type SharedOf<K, H, D> = QueuesShare<(), K, TestSide, H, NoEvents, D>;
+type Shared = SharedOf<StrategyTicket, Strategy, Nowhere>;
 type Ticket = DatagramTicket<StrategyTicket, Nowhere, Urgency>;
 
 /// Queues whose send queue holds one datagram.
@@ -101,10 +110,23 @@ fn shared(strategy: Strategy) -> Arc<Shared> {
 
 /// What a [`Probe`] saw.
 #[derive(Default)]
-struct Seen {
+pub(super) struct Seen {
     wakes: AtomicUsize,
     /// How often it was woken or dropped while a lock of the queues was held.
     under_a_lock: AtomicUsize,
+}
+
+impl Seen {
+    /// Its task was woken, and no lock was held whenever its waker ran.
+    #[track_caller]
+    pub(super) fn assert_woken_outside(&self) {
+        assert!(self.wakes.load(Ordering::SeqCst) > 0, "nobody was woken");
+        assert_eq!(
+            self.under_a_lock.load(Ordering::SeqCst),
+            0,
+            "a waker ran under a lock of the queues"
+        );
+    }
 }
 
 /// A wait that goes on, with what its [`Probe`] saw.
@@ -117,33 +139,19 @@ impl Wait {
     /// Its task was woken, and no lock was held whenever its waker ran.
     #[track_caller]
     fn assert_woken_outside(&self) {
-        assert!(
-            self.seen.wakes.load(Ordering::SeqCst) > 0,
-            "nobody was woken"
-        );
-        self.assert_let_go_outside();
-    }
-
-    /// No lock was held whenever its waker ran.
-    #[track_caller]
-    fn assert_let_go_outside(&self) {
-        assert_eq!(
-            self.seen.under_a_lock.load(Ordering::SeqCst),
-            0,
-            "a waker ran under a lock of the queues"
-        );
+        self.seen.assert_woken_outside();
     }
 }
 
 /// A waker that tries the locks of the queues, and of one datagram, when it is
 /// woken and when it is dropped.
-struct Probe {
-    queues: Weak<Shared>,
-    datagram: Weak<SendCell<StrategyTicket, Nowhere>>,
+struct Probe<K, H, D> {
+    queues: Weak<SharedOf<K, H, D>>,
+    datagram: Weak<SendCell<K, D>>,
     seen: Arc<Seen>,
 }
 
-impl Probe {
+impl<K, H, D> Probe<K, H, D> {
     fn look(&self) {
         let queues_free = self
             .queues
@@ -159,23 +167,27 @@ impl Probe {
     }
 }
 
-impl Wake for Probe {
+impl<K, H, D> Wake for Probe<K, H, D> {
     fn wake(self: Arc<Self>) {
         self.seen.wakes.fetch_add(1, Ordering::SeqCst);
         self.look();
     }
 }
 
-impl Drop for Probe {
+impl<K, H, D> Drop for Probe<K, H, D> {
     fn drop(&mut self) {
         self.look();
     }
 }
 
-fn probe(
-    queues: &Arc<Shared>,
-    datagram: Weak<SendCell<StrategyTicket, Nowhere>>,
-) -> (Arc<Seen>, Waker) {
+pub(super) fn probe<K, H, D>(
+    queues: &Arc<SharedOf<K, H, D>>,
+    datagram: Weak<SendCell<K, D>>,
+) -> (Arc<Seen>, Waker)
+where
+    SharedOf<K, H, D>: Send + Sync + 'static,
+    SendCell<K, D>: Send + Sync + 'static,
+{
     let seen = Arc::new(Seen::default());
     let waker = Waker::from(Arc::new(Probe {
         queues: Arc::downgrade(queues),

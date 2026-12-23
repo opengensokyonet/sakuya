@@ -85,6 +85,12 @@ impl Intake {
     }
 }
 
+impl HoldWakes for Intake {
+    type Hold = ();
+
+    fn hold_wakes(&self) {}
+}
+
 impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for Intake {
     type Ticket = Ticket;
 
@@ -1356,6 +1362,7 @@ mod abort_reading;
 mod accepting;
 mod acknowledged;
 mod data_blocked;
+mod driver_wakes;
 mod local_end;
 mod read_write;
 mod send_buffer_limit;

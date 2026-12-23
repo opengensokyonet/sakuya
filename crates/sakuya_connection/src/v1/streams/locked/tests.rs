@@ -207,6 +207,12 @@ impl IntentTicketWithdraw for TestTicket {
 #[derive(Debug, Clone)]
 struct TestPublish;
 
+impl HoldWakes for TestPublish {
+    type Hold = ();
+
+    fn hold_wakes(&self) {}
+}
+
 impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for TestPublish {
     type Ticket = TestTicket;
 

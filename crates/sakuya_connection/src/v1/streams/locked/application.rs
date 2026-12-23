@@ -91,7 +91,7 @@ use crate::v1::streams::set_state::{
     WriterWakes, new_receiving_end, new_sending_end, read_block, read_count,
 };
 use crate::{
-    send_strategy::IntentPublisher,
+    send_strategy::{HoldWakes, IntentPublisher},
     v1::{
         application_handles::stream::{
             AbortReading, AllAcknowledgedError, ResetStream, StopStream, StreamWrite, StreamWriter,
@@ -134,7 +134,7 @@ impl<F: FnMut()> Drop for OnPanic<F> {
 impl<Lc, K, Rs: StreamResets, P, H, E> SendingAccess<'_, Lc, K, Rs, P, H, E>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
 {
     /// What [`with_part`](Self::with_part) does under the part's lock: the
@@ -182,12 +182,14 @@ where
     /// Change the part with `change` under its lock, and bring its intents
     /// to what is due then; with the lock let go, reclaim the stream if it
     /// is done (`StreamSetShare::reclaim_if_done`), and then wake whom
-    /// `change` had woken through what it is given last. Once the driver
+    /// `change` had woken through what it is given last, and the driver if
+    /// the intents published are what it waits for. Once the driver
     /// panicked, the end it marked, and nothing changes.
     pub(super) fn with_part<R>(
         &mut self,
         change: impl FnOnce(&mut SendingEnd<Lc, K, Rs, P>, &mut WriterWakes) -> R,
     ) -> Result<R, LayerEndedError<Lc>> {
+        let _hold = self.publish.hold_wakes();
         let (result, id, wakes) = self.change_part(change)?;
         self.shared
             .reclaim_if_done(self.part, id, &mut self.publish);
@@ -202,6 +204,7 @@ where
     /// writer was abandoned, the part is no longer held, and the stream is
     /// reclaimed if it is done. Once the driver panicked, nothing changes.
     pub(super) fn give_up(&mut self) {
+        let _hold = self.publish.hold_wakes();
         let Ok(((), id, wakes)) = self.change_part(SendingEnd::give_up) else {
             return;
         };
@@ -293,6 +296,7 @@ where
             // nothing is registered, one after it clears what is. A panic of
             // the driver marked after this wakes the writer's waker; once
             // one is marked, the set is not changed any more
+            let _hold = self.publish.hold_wakes();
             let mut set = lock(&self.shared.set);
             if let Some(ended) = self.shared.panic_end().or(set.end.as_ref()) {
                 return Poll::Ready(Err(LayerEndedError::new(ended.clone()).into()));
@@ -383,7 +387,7 @@ pub(super) struct ReceivingAccess<'a, Lc, K, Rs: StreamResets, P, H, E> {
 impl<Lc, K, Rs: StreamResets, P, H, E> ReceivingAccess<'_, Lc, K, Rs, P, H, E>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
 {
     /// Change the part with `change` under its lock; then, with the receive
@@ -396,6 +400,7 @@ where
         &mut self,
         change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>) -> R,
     ) -> Result<R, LayerEndedError<Lc>> {
+        let _hold = self.publish.hold_wakes();
         let result = self.change_part(change)?;
         self.shared
             .reclaim_if_done(self.part, self.stream_id, &mut self.publish);
@@ -438,6 +443,7 @@ where
     /// reader was dropped, the part is no longer held, and the stream is
     /// reclaimed if it is done. Once the driver panicked, nothing changes.
     pub(super) fn give_up(&mut self) {
+        let _hold = self.publish.hold_wakes();
         let Ok(readers) = self.change_part(ReceivingEnd::give_up) else {
             return;
         };
@@ -560,7 +566,7 @@ pub struct LockedStreamSendShare<
     C: StreamHolder = Exclusive,
 > where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
 {
     part: SendingPart<Lc, K, Rs, P>,
@@ -590,7 +596,7 @@ pub struct LockedStreamReceiveShare<
     C: StreamHolder = Exclusive,
 > where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
 {
     part: ReceivingPart<Lc, K, Rs, P>,
@@ -604,7 +610,7 @@ pub struct LockedStreamReceiveShare<
 impl<Lc, K, Rs: StreamResets, P, H, E, C> Unpin for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -615,7 +621,7 @@ impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> Unpin
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -625,7 +631,7 @@ where
 impl<Lc, K, Rs: StreamResets, P, H, E, C> Clone for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder + Clone,
 {
@@ -644,7 +650,7 @@ impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> Clone
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder + Clone,
 {
@@ -663,7 +669,7 @@ impl<Lc, K, Rs: StreamResets, P, H, E, C> core::fmt::Debug
     for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -677,7 +683,7 @@ impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> core::fmt::Debug
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -691,7 +697,7 @@ where
 impl<Lc, K, Rs: StreamResets, P, H, E, C> LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -743,7 +749,7 @@ where
 impl<Lc, K, Rs: StreamResets, P, H, E, C> Drop for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -762,7 +768,7 @@ impl<Lc, K, Rs: StreamResets, P, H, E, C> StreamWrite
     for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -818,7 +824,7 @@ impl<Lc, K, Rs: StreamResets, P, H, E, C> ResetStream
     for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -832,7 +838,7 @@ where
 impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -847,7 +853,7 @@ impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> Drop
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -865,7 +871,7 @@ impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> StopStream
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -880,7 +886,7 @@ impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> AbortReading
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -895,7 +901,7 @@ nitori_call::family_receiver!(
         K,
         Rs: StreamResets,
         P: Clone + PartialEq + Default + SendUrgency,
-        H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+        H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
         Ro,
         E: SharedEvents,
         C: StreamHolder
@@ -907,7 +913,7 @@ impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> Read
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -941,7 +947,7 @@ impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> ReadChunk
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -987,7 +993,8 @@ where
 ///             sakuya_connection::v1::streams::send::StreamIntent<P>,
 ///             sakuya_connection::send_strategy::AnyActiveLinkPath,
 ///             Ticket = K,
-///         > + Clone,
+///         > + sakuya_connection::send_strategy::HoldWakes
+///         + Clone,
 /// {
 ///     reader.received_zero_rtt()
 /// }
@@ -996,7 +1003,7 @@ impl<Lc, K, Rs: StreamResets, P, H, E, C>
     LockedStreamReceiveShare<Lc, K, Rs, P, H, role::Server, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -1036,7 +1043,7 @@ pub(super) enum OpenRefused<Lc> {
 impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes,
     E: SharedEvents,
 {
     /// Make the parts of `id`, a stream this side opens: a bidirectional
@@ -1104,12 +1111,15 @@ where
     /// ended; `None` at the limit.
     pub(super) fn open_in(
         &self,
-        mut set: MutexGuard<'_, SetStateOf<Lc, K, Rs, P>>,
+        set: MutexGuard<'_, SetStateOf<Lc, K, Rs, P>>,
         directionality: Directionality,
         publish: &mut H,
         waiter: Option<StreamWaiter<'_>>,
         held: bool,
     ) -> Option<FoundStream<Lc, K, Rs, P>> {
+        let _hold = publish.hold_wakes();
+        // let go before the hold, also when what follows panics
+        let mut set = set;
         let (opened, let_go) = set.open_local(directionality, waiter);
         let opened = opened.map(|id| (id, self.create_local_stream(&mut set, id, held)));
         set.sync_intents(publish);
@@ -1198,7 +1208,7 @@ fn handles<Lc, K, Rs: StreamResets, P, H, Ro, E>(
 )
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
 {
     let (sending, receiving) = parts;

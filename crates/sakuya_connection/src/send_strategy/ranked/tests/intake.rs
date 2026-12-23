@@ -755,3 +755,5 @@ fn a_publish_after_a_plan_that_was_not_filled_wakes_the_call() {
     let _third = publish(&handle, data(4, 3));
     assert_eq!(wakes(&count), 1, "woken once");
 }
+
+mod held_wakes;

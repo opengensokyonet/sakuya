@@ -18,7 +18,7 @@ use super::{
     WriterOf, expect_part, handles, lock,
 };
 use crate::{
-    send_strategy::IntentPublisher,
+    send_strategy::{HoldWakes, IntentPublisher},
     v1::{
         application_handles::{
             established_layer::TryOpenStreamError,
@@ -44,7 +44,7 @@ where
     Ij: 'static,
     Ro: 'static,
     A: LayerLender<Set = Self, CloseCause = Lc>,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     Rs: StreamResets,
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
@@ -103,7 +103,7 @@ fn open<Lc, K, H, Rs, P, E>(
     waiter: Option<StreamWaiter<'_>>,
 ) -> Option<(StreamId, FoundParts<Lc, K, Rs, P>)>
 where
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     Rs: StreamResets,
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
@@ -124,7 +124,7 @@ fn writer<Lc, K, H, Rs, P, E>(
     parts: FoundParts<Lc, K, Rs, P>,
 ) -> WriterOf<Lc, K, Rs, P, H, E>
 where
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     Rs: StreamResets,
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
@@ -140,7 +140,7 @@ fn reader<Lc, K, H, Rs, P, E, Ro>(
     parts: FoundParts<Lc, K, Rs, P>,
 ) -> ReaderOf<Lc, K, Rs, P, H, Ro, E>
 where
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     Rs: StreamResets,
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
@@ -156,7 +156,7 @@ fn both_ends<Lc, K, H, Rs, P, E, Ro>(
     parts: FoundParts<Lc, K, Rs, P>,
 ) -> BothEnds<Lc, K, H, Rs, P, E, Ro>
 where
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     Rs: StreamResets,
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
@@ -179,7 +179,7 @@ impl<Ro> fmt::Debug for OpenBi<Ro> {
 impl<A, Lc, K, H, Rs, P, E, Ro> LayerOperation<A> for OpenBi<Ro>
 where
     A: LayerLender<Set = LockedStreamSet<Lc, K, H, Rs, P, E>, CloseCause = Lc>,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     Rs: StreamResets,
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
@@ -227,7 +227,7 @@ impl fmt::Debug for OpenUni {
 impl<A, Lc, K, H, Rs, P, E> LayerOperation<A> for OpenUni
 where
     A: LayerLender<Set = LockedStreamSet<Lc, K, H, Rs, P, E>, CloseCause = Lc>,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     Rs: StreamResets,
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
@@ -275,7 +275,7 @@ impl<Ro> fmt::Debug for AcceptBi<Ro> {
 impl<A, Lc, K, H, Rs, P, E, Ro> LayerOperation<A> for AcceptBi<Ro>
 where
     A: LayerLender<Set = LockedStreamSet<Lc, K, H, Rs, P, E>, CloseCause = Lc>,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     Rs: StreamResets,
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
@@ -320,7 +320,7 @@ impl<Ro> fmt::Debug for AcceptUni<Ro> {
 impl<A, Lc, K, H, Rs, P, E, Ro> LayerOperation<A> for AcceptUni<Ro>
 where
     A: LayerLender<Set = LockedStreamSet<Lc, K, H, Rs, P, E>, CloseCause = Lc>,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     Rs: StreamResets,
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,

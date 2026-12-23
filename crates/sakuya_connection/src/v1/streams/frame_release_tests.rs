@@ -40,7 +40,7 @@ use super::{
 };
 use crate::{
     send_strategy::{
-        IntentPublisher, IntentTicketResize, IntentTicketWithdraw, MinimumLengths,
+        HoldWakes, IntentPublisher, IntentTicketResize, IntentTicketWithdraw, MinimumLengths,
         ranked::{KeyIntentTicket, PublisherChange, RankedSendPublisher},
     },
     v1::events::NoEvents,
@@ -244,6 +244,12 @@ impl Intake {
     fn published(&self) -> Vec<StreamIntentKey> {
         core::mem::take(&mut *self.published.lock().expect("not poisoned"))
     }
+}
+
+impl HoldWakes for Intake {
+    type Hold = ();
+
+    fn hold_wakes(&self) {}
 }
 
 impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for Intake {

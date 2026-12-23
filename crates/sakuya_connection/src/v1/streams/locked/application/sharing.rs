@@ -11,7 +11,7 @@ use sakuya_wire_v1::stream_id::StreamId;
 
 use super::{LockedStreamReceiveShare, LockedStreamSendShare};
 use crate::{
-    send_strategy::IntentPublisher,
+    send_strategy::{HoldWakes, IntentPublisher},
     v1::{
         application_handles::stream::{
             StreamIdAccess,
@@ -25,7 +25,7 @@ use crate::{
 impl<Lc, K, Rs: StreamResets, P, H, E> LockedStreamSendShare<Lc, K, Rs, P, H, E>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
 {
     /// The same share, held as `C` says.
@@ -47,7 +47,7 @@ impl<Lc, K, Rs: StreamResets, P, H, E> IntoShared<LocalShare>
     for LockedStreamSendShare<Lc, K, Rs, P, H, E>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
 {
     type Shared = LockedStreamSendShare<Lc, K, Rs, P, H, E, RcCounted>;
@@ -62,7 +62,7 @@ impl<Lc, K, Rs: StreamResets, P, H, E> IntoShared<SendShare>
     for LockedStreamSendShare<Lc, K, Rs, P, H, E>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     LockedStreamSendShare<Lc, K, Rs, P, H, E, ArcCounted>: SatisfiesShare<SendShare>,
 {
@@ -78,7 +78,7 @@ impl<Lc, K, Rs: StreamResets, P, H, E> IntoShared<SyncShare>
     for LockedStreamSendShare<Lc, K, Rs, P, H, E>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     LockedStreamSendShare<Lc, K, Rs, P, H, E, ArcCounted>: SatisfiesShare<SyncShare>,
 {
@@ -93,7 +93,7 @@ impl<Lc, K, Rs: StreamResets, P, H, E, C> IsExclusive
     for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -106,7 +106,7 @@ impl<Lc, K, Rs: StreamResets, P, H, E, C> StreamIdAccess
     for LockedStreamSendShare<Lc, K, Rs, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -118,7 +118,7 @@ where
 impl<Lc, K, Rs: StreamResets, P, H, Ro, E> LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
 {
     /// The same share, held as `C` says.
@@ -141,7 +141,7 @@ impl<Lc, K, Rs: StreamResets, P, H, Ro, E> IntoShared<LocalShare>
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
 {
     type Shared = LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, RcCounted>;
@@ -156,7 +156,7 @@ impl<Lc, K, Rs: StreamResets, P, H, Ro, E> IntoShared<SendShare>
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, ArcCounted>: SatisfiesShare<SendShare>,
 {
@@ -172,7 +172,7 @@ impl<Lc, K, Rs: StreamResets, P, H, Ro, E> IntoShared<SyncShare>
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, ArcCounted>: SatisfiesShare<SyncShare>,
 {
@@ -187,7 +187,7 @@ impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> IsExclusive
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {
@@ -200,7 +200,7 @@ impl<Lc, K, Rs: StreamResets, P, H, Ro, E, C> StreamIdAccess
     for LockedStreamReceiveShare<Lc, K, Rs, P, H, Ro, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {

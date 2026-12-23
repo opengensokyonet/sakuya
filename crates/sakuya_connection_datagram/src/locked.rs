@@ -56,6 +56,12 @@
 //! the next time it looks. The events of the datagrams are given under the
 //! queues' lock. Who waits to receive registers under it.
 //!
+//! What is published and withdrawn under the queues' lock may wake the driver,
+//! which takes that lock to write a datagram: whoever does either holds the
+//! strategy's wakes
+//! ([`HoldWakes`]) until it let the lock go. The connection may still be
+//! borrowed then.
+//!
 //! Who waits to receive or for a datagram to be settled is woken, and its
 //! waker dropped, with all of these locks let go: a waker may run its task at
 //! once, which may use the queues or a ticket, or drop one. Until then the
@@ -102,7 +108,7 @@ use super::{
 use sakuya_connection::{
     feedback::InjectSummary,
     send_strategy::{
-        IntentTicketChanges, IntentTicketState, IntentTicketWithdraw, PublishOutcome,
+        HoldWakes, IntentTicketChanges, IntentTicketState, IntentTicketWithdraw, PublishOutcome,
         SendIntentHandle, SharedPublishTo, SharedSendStrategy,
     },
     v1::{
@@ -276,7 +282,7 @@ where
     K: IntentTicketWithdraw,
     S: DatagramSide,
     D: SendDestination<Current = D>,
-    H: SendIntentHandle<DatagramIntent<Urgency>, D, Outcome = K>,
+    H: SendIntentHandle<DatagramIntent<Urgency>, D, Outcome = K> + HoldWakes,
     E: SharedEvents,
 {
     /// A datagram of `level` and `frame` arrived: kept, or dropped as the
@@ -343,6 +349,7 @@ where
         // dropped once the lock is let go, as each may be the last to hold
         // its datagram
         let mut lost = Vec::new();
+        let _hold = self.intake.hold_wakes();
         {
             let mut state = lock(&self.state);
             if state.end.is_some() {
@@ -433,6 +440,7 @@ where
         destination: D,
         taken: impl FnOnce(&mut QueuesState<Lc, K, D>, &Arc<SendCell<K, D>>),
     ) -> Result<Arc<SendCell<K, D>>, SendDatagramError<Lc>> {
+        let _hold = self.intake.hold_wakes();
         // dropped once the lock is let go
         let mut let_go = Vec::new();
         let mut guard = lock(&self.state);
@@ -589,6 +597,7 @@ where
     /// The intent of the datagram of `key` was not fulfilled for `cause`:
     /// its destination falls back at once, through the intake.
     fn unfulfilled(&self, key: DatagramKey, cause: Unfulfilled) {
+        let _hold = self.intake.hold_wakes();
         let mut state = lock(&self.state);
         let Some(cell) = state.waiting.get(&key).cloned() else {
             return;
@@ -707,7 +716,7 @@ where
     StrategyDestinationOf<I>: SendDestination<Current = StrategyDestinationOf<I>> + Clone,
     K: IntentTicketWithdraw + IntentTicketState,
     S: DatagramSide,
-    H: SendIntentHandle<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = K>,
+    H: SendIntentHandle<DatagramIntent<Urgency>, StrategyDestinationOf<I>, Outcome = K> + HoldWakes,
     E: SharedEvents,
 {
     type Config = LockedDatagramQueuesConfig;

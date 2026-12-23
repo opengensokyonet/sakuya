@@ -41,8 +41,8 @@ use crate::{
     connection_id::DestinationConnectionIdStrategy,
     feedback::FeedbackSummariesOf,
     send_strategy::{
-        AnyActiveLinkPath, DatagramLimits, DriverContent, FrameSourceSet, IntentPublisher,
-        IntentState, IntentTicketChanges, IntentTicketRelease, IntentTicketResize,
+        AnyActiveLinkPath, DatagramLimits, DriverContent, FrameSourceSet, HoldWakes,
+        IntentPublisher, IntentState, IntentTicketChanges, IntentTicketRelease, IntentTicketResize,
         IntentTicketState, IntentTicketWithdraw, LinkPathRoleKind, MinimumLengths, Observe,
         PacketOverheads, PlacedPublisher, PlanChange, PlannedPacketKind, PublishOutcome, PublishTo,
         SendIntent, SendIntentHandle, SendIntentPublisher, SendStrategy, SendStrategyTypes,
@@ -236,6 +236,14 @@ impl<K: Clone, J, D, T> Clone for PlacedIntakeHandle<K, J, D, T> {
 impl<K, J, D, T> fmt::Debug for PlacedIntakeHandle<K, J, D, T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PlacedIntakeHandle").finish_non_exhaustive()
+    }
+}
+
+impl<K: HoldWakes, J, D, T> HoldWakes for PlacedIntakeHandle<K, J, D, T> {
+    type Hold = K::Hold;
+
+    fn hold_wakes(&self) -> Self::Hold {
+        self.intake.hold_wakes()
     }
 }
 

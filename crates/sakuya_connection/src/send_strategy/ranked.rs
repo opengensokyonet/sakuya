@@ -108,6 +108,10 @@
 //! its waker there as well, as one that something blocks: a sending call
 //! that could not fill the plan waits without asking again, and what is
 //! published after the plan wakes it.
+//!
+//! A planner is woken once the zone's lock is let go; while a component
+//! that publishes under a lock of its own holds the wakes
+//! ([`RankedWakeHold`]), they are kept until it let its lock go too.
 
 use core::{
     fmt,
@@ -127,8 +131,8 @@ use sakuya_wire_v1::encryption_level::EncryptionLevel;
 
 use super::{
     AnyActiveLinkPath, CloseResendFacts, DatagramFillPlan, DatagramLimits, DriverContent,
-    FrameSourceCursor, FrameSourceSet, InjectSendIntent, IntakeSendIntentHandle, IntentState,
-    IntentTicketChanges, IntentTicketRelease, IntentTicketResize, IntentTicketState,
+    FrameSourceCursor, FrameSourceSet, HoldWakes, InjectSendIntent, IntakeSendIntentHandle,
+    IntentState, IntentTicketChanges, IntentTicketRelease, IntentTicketResize, IntentTicketState,
     IntentTicketWithdraw, IntentWithdrawReport, LeadingContent, LinkPathPreference,
     LinkPathRoleKind, LinkPathSendPlanner, MinimumLengths, Observe, PacketOverheads, PlanChange,
     PlannedDatagram, PlannedItem, PlannedPacket, PlannedPacketKind, PublishOutcome, PublishTo,
@@ -141,7 +145,10 @@ use sakuya_wire_v1::frame::write::FlightClass;
 
 mod carrying;
 mod congestion_window;
+mod held_wakes;
 mod room_watch;
+use held_wakes::HeldWakes;
+pub use held_wakes::RankedWakeHold;
 use room_watch::RoomWatch;
 
 // ---- ranks ----
@@ -594,6 +601,7 @@ enum ContentChange {
 struct SyncZone<C> {
     closed: OnceLock<CloseReason<C>>,
     waits: Mutex<Waits>,
+    held_wakes: HeldWakes,
 }
 
 impl<C> SyncZone<C> {
@@ -604,11 +612,13 @@ impl<C> SyncZone<C> {
                 changes: 0,
                 link_paths,
             }),
+            held_wakes: HeldWakes::default(),
         })
     }
 
     /// Count `change`, and wake the waiting planners it may let send: the
-    /// zone is let go before they are woken.
+    /// zone is let go before they are woken, and while a hold lives they are
+    /// kept for it.
     fn content_changed(&self, change: ContentChange) {
         let mut woken = Vec::new();
         {
@@ -623,9 +633,7 @@ impl<C> SyncZone<C> {
                 }
             }
         }
-        for waker in woken {
-            waker.wake();
-        }
+        self.held_wakes.wake(woken);
     }
 }
 
@@ -1271,6 +1279,14 @@ where
             cell: Some(cell),
             zone: Arc::clone(&self.zone),
         }
+    }
+}
+
+impl<I: SendStrategyTypes> HoldWakes for RankedSendIntake<I> {
+    type Hold = RankedWakeHold<I::CloseCause>;
+
+    fn hold_wakes(&self) -> Self::Hold {
+        RankedWakeHold::new(&self.zone)
     }
 }
 

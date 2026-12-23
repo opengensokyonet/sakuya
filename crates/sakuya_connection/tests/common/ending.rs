@@ -13,10 +13,10 @@ use std::{
 };
 
 use sakuya_connection::send_strategy::{
-    AnyActiveLinkPath, DatagramLimits, DriverContent, InjectSendIntent, IntakeSendIntentHandle,
-    LinkPathRoleKind, LinkPathSendPlanner, Observe, PacketOverheads, PlanChange, PlannedDatagram,
-    PublishOutcome, SendIntent, SendIntentIntake, SendStrategy, SendStrategyTypes, SharedPublishTo,
-    SharedSendStrategy,
+    AnyActiveLinkPath, DatagramLimits, DriverContent, HoldWakes, InjectSendIntent,
+    IntakeSendIntentHandle, LinkPathRoleKind, LinkPathSendPlanner, Observe, PacketOverheads,
+    PlanChange, PlannedDatagram, PublishOutcome, SendIntent, SendIntentIntake, SendStrategy,
+    SendStrategyTypes, SharedPublishTo, SharedSendStrategy,
     congestion_window::{AnswerCongestionWindow, LinkPathCongestionWindow},
     ranked::{
         CellIntentTicket, RankedIntent, RankedLinkPathSendPlanner, RankedSendIntake,
@@ -116,6 +116,14 @@ where
             intent,
             destination,
         )
+    }
+}
+
+impl<I: SendStrategyTypes> HoldWakes for KeepingSendIntake<I> {
+    type Hold = <RankedSendIntake<I> as HoldWakes>::Hold;
+
+    fn hold_wakes(&self) -> Self::Hold {
+        self.inner.hold_wakes()
     }
 }
 

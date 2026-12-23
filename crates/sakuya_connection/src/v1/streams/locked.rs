@@ -28,6 +28,11 @@
 //! the send strategy's locks for it, which take none of these. So a frame of
 //! one stream waits neither for a write on another stream nor for a read.
 //!
+//! What is published may wake the driver, whose waker may run it at once, and
+//! it takes these locks. So whoever brings intents to what is due under one
+//! holds the strategy's wakes ([`HoldWakes`]) until it let the lock go. The
+//! connection may still be borrowed then.
+//!
 //! The application's side keeps the same order ([`application`]): a write
 //! or a read takes the part's lock, and a read the receive flow
 //! controller's under it; a write held back by the connection's credit or
@@ -159,7 +164,8 @@ use super::{
 use crate::{
     feedback::InjectSummary,
     send_strategy::{
-        IntentPublisher, IntentTicketWithdraw, PublishOutcome, SharedPublishTo, SharedSendStrategy,
+        HoldWakes, IntentPublisher, IntentTicketWithdraw, PublishOutcome, SharedPublishTo,
+        SharedSendStrategy,
     },
     v1::{
         application_handles::connection::wake_all,
@@ -526,7 +532,7 @@ type ReclaimedParts<Lc, K, Rs, P> = (
 impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes,
     E: SharedEvents,
 {
     /// Make the parts of `id`, a stream the peer opened, as a frame just
@@ -733,6 +739,7 @@ where
             &mut WriterWakes,
         ) -> R,
     ) -> R {
+        let _hold = publish.hold_wakes();
         let mut wakes = WriterWakes::default();
         let result = {
             let mut end = part.lock();
@@ -760,6 +767,7 @@ where
         trigger: EventInitiator,
         change: impl FnOnce(&mut ReceivingEnd<Lc, K, Rs, P>, &mut H) -> R,
     ) -> R {
+        let _hold = publish.hold_wakes();
         let result = {
             let mut end = part.lock();
             let before = self.state_before(&*end);
@@ -790,6 +798,7 @@ where
             &mut ConnectionReceiveFlowController,
         ) -> Result<(), Er>,
     ) -> Result<(), Er> {
+        let _hold = publish.hold_wakes();
         let readers = {
             let mut end = part.lock();
             let before = self.state_before(&*end);
@@ -899,6 +908,7 @@ where
         publish: &mut H,
         change: impl FnOnce(&mut SetStateOf<Lc, K, Rs, P>, &mut H) -> R,
     ) -> R {
+        let _hold = publish.hold_wakes();
         let mut set = lock(&self.set);
         let result = change(&mut set, publish);
         set.sync_intents(publish);
@@ -913,6 +923,7 @@ where
         publish: &mut H,
         change: impl FnOnce(&mut ConnectionReceive<K, P>, &mut H) -> R,
     ) -> R {
+        let _hold = publish.hold_wakes();
         let mut connection = lock(&self.connection_receive);
         let result = change(&mut connection, publish);
         connection.sync_intents(publish);
@@ -932,7 +943,7 @@ impl<Lc, K, H, I, Rs: StreamResets, P, E> StreamSet<Lc, I, Rs>
 where
     I: HostSendStrategyTypes,
     K: IntentTicketWithdraw,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
     OffsetMapStreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>:
@@ -1233,6 +1244,7 @@ where
     /// is sent any more.
     fn layer_ended<Ij, Kp>(&mut self, _: &mut StrategyPublisherOf<I>, end: LayerEnd<Lc>) {
         let publish = &mut self.intake;
+        let _hold = publish.hold_wakes();
         let (mut waiting, senders, receivers) = {
             let mut set = lock(&self.shared.set);
             let Some(waiting) = set.layer_ended(end.clone(), publish) else {
@@ -1509,7 +1521,7 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamFeedbackHost<Lc, K, Rs, P, H>
     for LockedFeedback<'_, Lc, K, H, Rs, P, E>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K>,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes,
     E: SharedEvents,
 {
     fn on_sending_end(

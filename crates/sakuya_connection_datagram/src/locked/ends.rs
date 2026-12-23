@@ -13,7 +13,7 @@ use core::{
 
 use bytes::Bytes;
 use sakuya_connection::{
-    send_strategy::{IntentTicketWithdraw, SendIntentHandle},
+    send_strategy::{HoldWakes, IntentTicketWithdraw, SendIntentHandle},
     v1::events::{NoEvents, SharedEvents},
 };
 use sakuya_stream_v1::{
@@ -87,7 +87,7 @@ where
     S: DatagramSide,
     E: SharedEvents,
     D: SendDestination<Current = D> + Clone,
-    H: SendIntentHandle<DatagramIntent<Urgency>, D, Outcome = K>,
+    H: SendIntentHandle<DatagramIntent<Urgency>, D, Outcome = K> + HoldWakes,
 {
     type Parameters = Urgency;
     type Destination = D;
@@ -199,7 +199,7 @@ where
     S: DatagramSide,
     E: SharedEvents,
     D: SendDestination<Current = D>,
-    H: SendIntentHandle<DatagramIntent<Urgency>, D, Outcome = K>,
+    H: SendIntentHandle<DatagramIntent<Urgency>, D, Outcome = K> + HoldWakes,
 {
     type Received = S::Received;
     type CloseCause = Lc;

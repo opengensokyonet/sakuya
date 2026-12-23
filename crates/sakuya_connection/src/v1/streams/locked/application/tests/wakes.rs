@@ -8,11 +8,13 @@ use sakuya_wire_v1::frame::{reset_stream::ResetStreamFrame, stop_sending::StopSe
 
 use super::*;
 
-type Shared = StreamSetShare<(), Ticket, Intake, Rfc9000StreamResets, Urgency, NoEvents>;
+/// The shared state of a set whose intents are published through `H`, with
+/// the tickets `K`.
+type SharedOf<K, H> = StreamSetShare<(), K, H, Rfc9000StreamResets, Urgency, NoEvents>;
 
 /// What a [`Probe`] saw.
 #[derive(Default)]
-struct Seen {
+pub(super) struct Seen {
     wakes: AtomicUsize,
     /// How often it was woken or dropped while a lock of the set was held.
     under_a_lock: AtomicUsize,
@@ -21,7 +23,7 @@ struct Seen {
 impl Seen {
     /// Its task was woken, and no lock was held whenever its waker ran.
     #[track_caller]
-    fn assert_woken_outside(&self) {
+    pub(super) fn assert_woken_outside(&self) {
         assert!(self.wakes.load(Ordering::SeqCst) > 0, "nobody was woken");
         self.assert_outside();
     }
@@ -38,12 +40,12 @@ impl Seen {
 
 /// A waker that tries every lock of the set when it is woken and when it is
 /// dropped.
-struct Probe {
-    set: Weak<Shared>,
+struct Probe<K, H> {
+    set: Weak<SharedOf<K, H>>,
     seen: Arc<Seen>,
 }
 
-impl Probe {
+impl<K, H> Probe<K, H> {
     fn look(&self) {
         if let Some(set) = self.set.upgrade()
             && !every_lock_is_free(&set)
@@ -53,14 +55,14 @@ impl Probe {
     }
 }
 
-impl Wake for Probe {
+impl<K, H> Wake for Probe<K, H> {
     fn wake(self: Arc<Self>) {
         self.seen.wakes.fetch_add(1, Ordering::SeqCst);
         self.look();
     }
 }
 
-impl Drop for Probe {
+impl<K, H> Drop for Probe<K, H> {
     fn drop(&mut self) {
         self.look();
     }
@@ -71,7 +73,7 @@ fn is_free<X>(taken: &std::sync::TryLockResult<X>) -> bool {
     !matches!(taken, Err(std::sync::TryLockError::WouldBlock))
 }
 
-fn every_lock_is_free(set: &Shared) -> bool {
+fn every_lock_is_free<K, H>(set: &SharedOf<K, H>) -> bool {
     let Ok(state) = set.set.try_lock() else {
         return false;
     };
@@ -84,9 +86,17 @@ fn every_lock_is_free(set: &Shared) -> bool {
 }
 
 fn probe(layer: &Layer) -> (Arc<Seen>, Waker) {
+    probe_of(&layer.shared)
+}
+
+/// A waker that looks at the locks of `set`, and what it saw.
+pub(super) fn probe_of<K, H>(set: &Arc<SharedOf<K, H>>) -> (Arc<Seen>, Waker)
+where
+    SharedOf<K, H>: Send + Sync + 'static,
+{
     let seen = Arc::new(Seen::default());
     let waker = Waker::from(Arc::new(Probe {
-        set: Arc::downgrade(&layer.shared),
+        set: Arc::downgrade(set),
         seen: Arc::clone(&seen),
     }));
     (seen, waker)

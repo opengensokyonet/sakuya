@@ -27,7 +27,7 @@ use sakuya_wire_v1::{
 
 use super::{LockedStreamSet, application::OpenRefused};
 use crate::{
-    send_strategy::{IntentPublisher, IntentTicketWithdraw},
+    send_strategy::{HoldWakes, IntentPublisher, IntentTicketWithdraw},
     v1::{
         application_handles::{
             established_layer::TryOpenStreamError, stream::AllAcknowledgedError,
@@ -55,7 +55,7 @@ impl<Lc, K, H, I, Rs: StreamResets, P, E> HeldEnds<Lc, I, Rs>
 where
     I: HostSendStrategyTypes,
     K: IntentTicketWithdraw,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     P: Clone + PartialEq + Default + SendUrgency,
     E: SharedEvents,
     OffsetMapStreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>:

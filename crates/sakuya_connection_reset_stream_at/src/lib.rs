@@ -122,7 +122,7 @@ use sakuya_connection::{
     dispatch::FrameFieldsErrorPart,
     error::{ConnectionErrorPart, TransportParameterValueErrorPart},
     frame_source::{FrameSourcePart, PacketKind},
-    send_strategy::{AnyActiveLinkPath, IntentPublisher, SendIntentPart},
+    send_strategy::{AnyActiveLinkPath, HoldWakes, IntentPublisher, SendIntentPart},
     shared::SharedConnection,
     start::PartStart,
     v1::{
@@ -485,7 +485,7 @@ impl<Lc, K, P, H, E, C> ResetStreamAt
     for LockedStreamSendShare<Lc, K, ReliableStreamResets, P, H, E, C>
 where
     P: Clone + PartialEq + Default + SendUrgency,
-    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + HoldWakes + Clone,
     E: SharedEvents,
     C: StreamHolder,
 {

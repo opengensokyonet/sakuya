@@ -21,7 +21,7 @@ use kasen_handshake::role;
 use sakuya_connection::{
     prelude::*,
     send_strategy::{
-        AnyActiveLinkPath, FrameSourceSet, IntentPublisher, IntentTicketResize,
+        AnyActiveLinkPath, FrameSourceSet, HoldWakes, IntentPublisher, IntentTicketResize,
         IntentTicketWithdraw, MinimumLengths, SendIntent as _, SendStrategyTypes,
         ranked::{RankedSendPublisher, RankedSendStrategy},
     },
@@ -166,6 +166,12 @@ impl IntentTicketWithdraw for TestTicket {
 /// The handle of the strategy's intake the set publishes through.
 #[derive(Debug, Clone)]
 struct TestPublish;
+
+impl HoldWakes for TestPublish {
+    type Hold = ();
+
+    fn hold_wakes(&self) {}
+}
 
 impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for TestPublish {
     type Ticket = TestTicket;

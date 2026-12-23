@@ -26,6 +26,12 @@ enum Told {
 #[derive(Clone, Default)]
 struct Strategy(Arc<Mutex<Vec<Told>>>);
 
+impl HoldWakes for Strategy {
+    type Hold = ();
+
+    fn hold_wakes(&self) {}
+}
+
 impl SendIntentHandle<DatagramIntent<Urgency>, Preferred> for Strategy {
     type Outcome = StrategyTicket;
 

@@ -17,6 +17,7 @@ use sakuya_wire::parts::{In, Sum1};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::frame::NoLength;
 
+mod driver_wakes;
 mod readers;
 mod released;
 mod unread;
@@ -723,6 +724,12 @@ fn a_panic_withdrawing_a_ticket_at_layer_end_wakes_the_remaining_waiters() {
 
     #[derive(Clone)]
     struct Intake;
+
+    impl HoldWakes for Intake {
+        type Hold = ();
+
+        fn hold_wakes(&self) {}
+    }
 
     impl SendIntentHandle<DatagramIntent<Urgency>, AnyActiveLinkPath> for Intake {
         type Outcome = StrategyTicket;
