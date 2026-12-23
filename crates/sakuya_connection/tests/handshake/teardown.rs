@@ -9,9 +9,13 @@ use std::{
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind, panic_any},
     pin::{Pin, pin},
+    ptr,
     rc::Rc,
-    sync::{Arc, Mutex},
-    task::{Context, Poll, Wake, Waker},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    task::{Context, Poll, RawWaker, RawWakerVTable, Wake, Waker},
 };
 
 use bytes::Bytes;
@@ -505,4 +509,68 @@ fn a_panic_as_a_dropped_driver_wakes_the_handshake_still_drops_its_tree() {
     assert!(unwound.is_err_and(|payload| payload.is::<InjectedPanic>()));
     assert!(drops.get() > 0, "the tree is dropped all the same");
     drop(started.handshake);
+}
+
+thread_local! {
+    /// Whether the next drop of a [`panicking_waker`] panics.
+    static PANICS: Cell<bool> = const { Cell::new(false) };
+}
+
+/// A waker that does nothing, and panics the first time one is dropped once
+/// [`PANICS`] is set.
+fn panicking_waker() -> Waker {
+    const VTABLE: RawWakerVTable = RawWakerVTable::new(
+        |_| RawWaker::new(ptr::null(), &VTABLE),
+        |_| (),
+        |_| (),
+        |_| {
+            if PANICS.replace(false) {
+                panic_any("the waker is dropped");
+            }
+        },
+    );
+    // SAFETY: the functions ignore the data and keep nothing.
+    unsafe { Waker::from_raw(RawWaker::new(ptr::null(), &VTABLE)) }
+}
+
+struct Woken(AtomicBool);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The tree is dropped all the same, which ends the waits in it.
+#[test]
+fn a_driving_future_whose_waker_panics_as_it_is_dropped_ends_the_waits() {
+    common::reset_links();
+    let (routing, receiver) = Routing::new(&[cid(&CLIENT_CID)]);
+    let started = make_client(Bytes::new(), &routing, receiver, &link(), None);
+    let shared = sakuya_test_support::driving::share(
+        started,
+        client_configuration(&tls_clock(), 1),
+        |driver| Rc::new(RefCell::new(driver)),
+    );
+    let handle = ConnectionHandle::new(shared.connection.clone());
+    let mut driving = shared.driver;
+    {
+        let waker = panicking_waker();
+        let polled = Pin::new(&mut driving).poll(&mut Context::from_waker(&waker));
+        assert!(polled.is_pending());
+    }
+    let woken = Arc::new(Woken(AtomicBool::new(false)));
+    let mut closed = pin!(handle.closed());
+    let waker = Waker::from(Arc::clone(&woken));
+    let mut cx = Context::from_waker(&waker);
+    assert!(closed.as_mut().poll(&mut cx).is_pending());
+
+    PANICS.set(true);
+    let dropped = catch_unwind(AssertUnwindSafe(|| drop(driving)));
+    assert!(dropped.is_err(), "the waker panicked");
+    assert!(woken.0.load(Ordering::Relaxed), "the wait is woken");
+    assert!(matches!(
+        closed.poll(&mut cx),
+        Poll::Ready(CloseReason::Aborted(AbortCause::DriverDropped))
+    ));
 }
