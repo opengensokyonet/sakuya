@@ -163,10 +163,15 @@ impl EarlyClient {
 }
 
 /// The server accepts the 0-RTT data and announces a higher limit than the
-/// client remembers: the size grows on the same layer. The watch is asked
-/// after every borrow of the connection, so that no other change that comes
-/// with the handshake stands in for this one: whenever it has nothing to
-/// tell, the size is the one last read.
+/// client remembers: the size grows on the same layer, and the wait that
+/// began before ends. The watch is asked after every borrow of the
+/// connection: whenever it has nothing to tell, the size is the one last
+/// read.
+///
+/// This does not tell which report ends the wait. The client completes the
+/// handshake in one borrow, in which the send strategy reports a change for
+/// the 1-RTT keys and for the peer's transport parameters, and the layer
+/// reports one for the limit: any one of them is enough here.
 #[test]
 fn a_higher_limit_of_the_peer_ends_the_wait_on_the_early_layer() {
     let mut pair = EarlyClient::new(100, 200);
