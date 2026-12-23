@@ -20,6 +20,7 @@
 use core::{fmt, future::Future};
 
 use bytes::{Buf, Bytes};
+use sakuya_connection::v1::application_handles::capabilities::ConnectionCloseCause;
 use sakuya_stream_v1::{
     connection::LayerEndedError,
     send_options::{
@@ -80,13 +81,11 @@ pub enum SendDatagramError<C> {
 
 /// What a datagram writer sends through (`DatagramSend`): the capability
 /// of the send queue, as the queues give it.
-pub trait DatagramSend {
+pub trait DatagramSend: ConnectionCloseCause {
     /// The parameters a datagram is sent with.
     type Parameters;
     /// Where a datagram is sent.
     type Destination;
-    /// This endpoint's reason for closing, which the layer's end carries.
-    type CloseCause;
     /// What a datagram taken gives back: its ticket.
     type Ticket;
 
@@ -126,7 +125,6 @@ pub trait DatagramSend {
 impl<E: DatagramSend + ?Sized> DatagramSend for &E {
     type Parameters = E::Parameters;
     type Destination = E::Destination;
-    type CloseCause = E::CloseCause;
     type Ticket = E::Ticket;
 
     fn send_with(
@@ -299,10 +297,10 @@ pub trait DatagramPayloadSize {
 /// Waiting for a possible change to how much one datagram can hold on a
 /// layer (`WatchDatagramPayloadSize`), when the strategy also tells of a
 /// change to its answers (`WatchDatagramRoom`).
-pub trait WatchDatagramPayloadSize: DatagramPayloadSize {
+pub trait WatchDatagramPayloadSize: ConnectionCloseCause + DatagramPayloadSize {
     /// The handle that reads the size and waits for its changes, such as
     /// [`DatagramPayloadSizeWatch`](crate::shared::DatagramPayloadSizeWatch).
-    type Watch: DatagramPayloadSizeWatcher;
+    type Watch: DatagramPayloadSizeWatcher<CloseCause = Self::CloseCause>;
 
     /// Watch how much a datagram to `destination` can hold, from now on:
     /// until the first read, a wait is for a change after this call.
@@ -316,9 +314,7 @@ pub trait WatchDatagramPayloadSize: DatagramPayloadSize {
 /// the wait after it is not missed, nor is one while a wait was dropped. A
 /// clone starts from the change this one last read, and then remembers its
 /// own.
-pub trait DatagramPayloadSizeWatcher: Clone {
-    /// This endpoint's reason for closing, which the layer's end carries.
-    type CloseCause;
+pub trait DatagramPayloadSizeWatcher: ConnectionCloseCause + Clone {
     /// The future of [`changed`](Self::changed).
     type Changed<'a>: Future<Output = Result<(), LayerEndedError<Self::CloseCause>>> + 'a
     where
@@ -354,11 +350,11 @@ pub trait DatagramPayloadSizeWatcher: Clone {
 /// DATAGRAM extension gives the handle of an established layer, for the
 /// layer's queues. Taking a writer or a reader borrows the connection once;
 /// whether using it does is up to the queues.
-pub trait Datagrams {
+pub trait Datagrams: ConnectionCloseCause {
     /// What a writer sends through, as the layer's queues give it.
-    type SendCapability: DatagramSend;
+    type SendCapability: DatagramSend<CloseCause = Self::CloseCause>;
     /// The reader the layer's queues give.
-    type Reader: DatagramReader + Clone;
+    type Reader: DatagramReader<CloseCause = Self::CloseCause> + Clone;
 
     /// A writer that sends on the layer, with the default parameters, to any
     /// active link path; one taken once the layer ended reports the end.
@@ -373,11 +369,9 @@ pub trait Datagrams {
 ///
 /// Several readers of one layer may wait at once: each datagram goes to one
 /// of them. Dropping a reader means nothing to the protocol.
-pub trait DatagramReader {
+pub trait DatagramReader: ConnectionCloseCause {
     /// What the application reads of one datagram received.
     type Received: Buf;
-    /// This endpoint's reason for closing, which the layer's end carries.
-    type CloseCause;
     /// The future of [`recv`](Self::recv).
     type Recv<'a>: Future<Output = Result<Self::Received, LayerEndedError<Self::CloseCause>>> + 'a
     where

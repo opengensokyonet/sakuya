@@ -28,6 +28,7 @@ use sakuya_connection::{
         Choices, CloseCauseOf,
         application_handles::{
             atomic_caps::WatchDatagramRoomCap,
+            capabilities::ConnectionCloseCause,
             connection::ConnectionAccess,
             entry::{LayerEnded, LayerLoan},
             established_layer::{EstablishedLayerHandle, SharedEstablishedLayer},
@@ -145,13 +146,14 @@ pub struct PayloadSizeGeneration {
     peer: u64,
 }
 
+/// How a wait for a change of the size ends: with how the layer ended, once
+/// it did.
+type ChangedResult<S> = Result<(), LayerEndedError<CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>>>;
+
 /// A shared connection whose layers tell of a possible change to how much a
 /// datagram can hold (`WatchesPayloadSize`): what
 /// [`WatchDatagramPayloadSize`] asks of `S`, said once.
 pub trait WatchesPayloadSize: AnswersPayloadSize {
-    /// This endpoint's reason for closing, which the layer's end carries.
-    type CloseCause;
-
     /// The change the size is at on `layer`; `None` once the layer ended.
     /// From the first call on, the strategy counts the changes to the link
     /// paths too.
@@ -167,7 +169,7 @@ pub trait WatchesPayloadSize: AnswersPayloadSize {
         seen: Option<PayloadSizeGeneration>,
         wait: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), LayerEndedError<Self::CloseCause>>>;
+    ) -> Poll<ChangedResult<Self>>;
 }
 
 impl<S> WatchesPayloadSize for S
@@ -201,8 +203,6 @@ where
             crate::control::PlacementOf<ChoicesOf<S>>,
         > + 'static,
 {
-    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
-
     fn payload_size_generation(layer: &SharedEstablishedLayer<S>) -> Option<PayloadSizeGeneration> {
         layer.lend_layer_with::<WatchRoom<ChoicesOf<S>, ProtocolOf<S>>, (), _>(
             list![DATAGRAM_AUTH, ()],
@@ -227,7 +227,7 @@ where
         seen: Option<PayloadSizeGeneration>,
         wait: &mut Option<WakerRegistration>,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), LayerEndedError<Self::CloseCause>>> {
+    ) -> Poll<ChangedResult<S>> {
         // The registration this poll replaces is dropped after the loan: its
         // waker may run the application's code.
         let replaced = wait.take();
@@ -317,13 +317,16 @@ pub struct DatagramPayloadSizeWatch<S: AnswersPayloadSize> {
     seen: Option<PayloadSizeGeneration>,
 }
 
+impl<S: WatchesPayloadSize> ConnectionCloseCause for DatagramPayloadSizeWatch<S> {
+    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
+}
+
 impl<S> DatagramPayloadSizeWatcher for DatagramPayloadSizeWatch<S>
 where
     S: WatchesPayloadSize<Destination: Clone>,
 {
-    type CloseCause = S::CloseCause;
     type Changed<'a>
-        = impl Future<Output = Result<(), LayerEndedError<S::CloseCause>>> + 'a
+        = impl Future<Output = ChangedResult<S>> + 'a
     where
         Self: 'a;
 

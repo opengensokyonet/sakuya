@@ -14,7 +14,10 @@ use core::{
 
 use bytes::Bytes;
 use nitori_sync::{IntoShared, IsExclusive, LocalShare, SendShare, SyncShare};
-use sakuya_connection::v1::{application_handles::layer_call::LayerLender, events::SharedEvents};
+use sakuya_connection::v1::{
+    application_handles::{capabilities::ConnectionCloseCause, layer_call::LayerLender},
+    events::SharedEvents,
+};
 use sakuya_stream_v1::{
     connection::LayerEndedError,
     send_options::{destination::SendDestination, urgency::Urgency},
@@ -53,6 +56,10 @@ impl<A> fmt::Debug for LentDatagramSend<A> {
     }
 }
 
+impl<A: LayerLender> ConnectionCloseCause for LentDatagramSend<A> {
+    type CloseCause = A::CloseCause;
+}
+
 /// Datagrams use an urgency and the send strategy's destination; each send
 /// borrows the layer once. Who waited for a datagram dropped to make room is
 /// woken once the layer is let go.
@@ -70,7 +77,6 @@ where
 {
     type Parameters = Urgency;
     type Destination = D;
-    type CloseCause = Lc;
     type Ticket = LentDatagramTicket<A>;
 
     fn send_with(
@@ -174,6 +180,10 @@ impl<A, S> fmt::Debug for LentDatagramReader<A, S> {
     }
 }
 
+impl<A: LayerLender, S> ConnectionCloseCause for LentDatagramReader<A, S> {
+    type CloseCause = A::CloseCause;
+}
+
 /// Once the layer ended, what the queues left is read first.
 impl<A, Lc, K, S, E, D> DatagramReader for LentDatagramReader<A, S>
 where
@@ -182,7 +192,6 @@ where
     E: SharedEvents,
 {
     type Received = S::Received;
-    type CloseCause = Lc;
     type Recv<'a>
         = impl Future<Output = Result<S::Received, LayerEndedError<Lc>>> + 'a
     where

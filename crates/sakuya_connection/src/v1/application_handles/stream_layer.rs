@@ -167,7 +167,6 @@ where
         PlaceOf<S>,
         RoleOf<S>,
     >>::ReceiveStream;
-    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
     type OpenBi = LayerCall<
         StreamLayerLender<S>,
         <SetOf<S> as ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>>::OpenBi,
@@ -216,7 +215,6 @@ where
         PlaceOf<S>,
         RoleOf<S>,
     >>::ReceiveStream;
-    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
     type AcceptBi = LayerCall<
         StreamLayerLender<S>,
         <SetOf<S> as ApplicationStreams<StreamLayerLender<S>, PlaceOf<S>, RoleOf<S>>>::AcceptBi,

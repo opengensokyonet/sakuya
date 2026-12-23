@@ -8,10 +8,14 @@ use std::{num::NonZeroUsize, task::Poll};
 use bytes::Bytes;
 use nitori_io::{ReadChunkHostExt as _, calls::WriteAllHostExt as _};
 use nitori_sync::{IntoShared, LocalShare};
-use sakuya_connection::{prelude::*, send_strategy::AnyActiveLinkPath};
-use sakuya_connection_datagram::application::{
-    DatagramPayloadSize, DatagramReader, Datagrams, DroppedDatagrams,
+use sakuya_connection::{
+    prelude::*, send_strategy::AnyActiveLinkPath,
+    v1::application_handles::established_layer::TryOpenStreamError,
 };
+use sakuya_connection_datagram::application::{
+    DatagramPayloadSize, DatagramReader, DatagramSend, Datagrams, DroppedDatagrams,
+};
+use sakuya_stream_v1::connection::LayerEndedError;
 use sakuya_var_int::VarInt;
 use sakuya_wire_v1::role::Role;
 
@@ -200,10 +204,30 @@ fn a_panic_in_the_clients_poll_ends_the_waits_on_its_datagrams() {
     );
     ticket.release();
     let layer = layer.expect("the client's layer");
-    assert!(matches!(
-        layer.datagram_writer().send(Bytes::from_static(b"late")),
-        Err(SendDatagramError::LayerEnded { source }) if panicked(source.end())
-    ));
+    for told in ends_of(&layer) {
+        assert!(panicked(told.expect("the layer ended").end()));
+    }
+}
+
+/// How `layer` ended, as opening a stream and sending a datagram on it tell
+/// code generic over the handle: the two errors are of one type, with no bound
+/// that says so.
+fn ends_of<L>(layer: &L) -> [Option<LayerEndedError<L::CloseCause>>; 2]
+where
+    L: OpenStreams
+        + Datagrams<
+            SendCapability: DatagramSend<Parameters: Default, Destination: From<AnyActiveLinkPath>>,
+        >,
+{
+    let opened = match layer.try_open_uni() {
+        Err(TryOpenStreamError::LayerEnded { source }) => Some(source),
+        _ => None,
+    };
+    let sent = match layer.datagram_writer().send(Bytes::from_static(b"late")) {
+        Err(SendDatagramError::LayerEnded { source }) => Some(source),
+        _ => None,
+    };
+    [opened, sent]
 }
 
 /// A datagram written into a packet whose acknowledgment has not come

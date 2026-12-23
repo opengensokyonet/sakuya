@@ -115,7 +115,7 @@ fn code_generic_over_the_layer_follows_the_size() {
         layer: &L,
         destination: L::Destination,
         sizes: &RefCell<Vec<Option<usize>>>,
-    ) -> LayerEndedError<<L::Watch as DatagramPayloadSizeWatcher>::CloseCause> {
+    ) -> LayerEndedError<L::CloseCause> {
         let mut watch = layer.watch_datagram_payload_size(destination);
         loop {
             let size = watch.read();
@@ -298,4 +298,55 @@ fn the_layers_end_fails_every_wait() {
             Poll::Ready(Err(_))
         ));
     });
+}
+
+/// Code generic over `Datagrams + WatchDatagramPayloadSize` handles layer end
+/// errors from both the datagram reader and the payload-size watch under one
+/// `L::CloseCause`, without an extra associated-type equality bound.
+#[test]
+fn datagrams_and_payload_size_watch_unify_close_cause() {
+    async fn observe_end<L>(
+        layer: &L,
+        destination: L::Destination,
+    ) -> (
+        LayerEndedError<L::CloseCause>,
+        LayerEndedError<L::CloseCause>,
+    )
+    where
+        L: Datagrams + WatchDatagramPayloadSize,
+    {
+        let watch = layer.watch_datagram_payload_size(destination);
+        let reader = layer.datagram_reader();
+        let watch_end = watch.changed().await.expect_err("layer ended");
+        let Err(reader_end) = reader.recv().await else {
+            panic!("layer ended");
+        };
+        (watch_end, reader_end)
+    }
+
+    handshake(
+        |_| DatagramConnectionArgs {
+            transport_parameters: sakuya_wire::parts::list![Some(MaxDatagramFrameSize::new(
+                VarInt::from_u32(65535),
+            ))],
+            queues: QueueConfig::default(),
+            resumed_parameters_policy: Default::default(),
+        },
+        |run| {
+            let Poll::Ready(Ok(client)) = poll_now(run.client_handle.established()) else {
+                return false;
+            };
+            let mut observing = Waiting::new(observe_end(&client, AnyActiveLinkPath));
+            assert!(observing.poll().is_pending());
+
+            run.client_handle.close(common::AppClose(7));
+            run.poll_client();
+            let Poll::Ready((watch_end, reader_end)) = observing.poll() else {
+                panic!("both waits end with the layer");
+            };
+            assert!(closed_by_the_application(Poll::Ready(Err(watch_end))));
+            assert!(closed_by_the_application(Poll::Ready(Err(reader_end))));
+            true
+        },
+    );
 }

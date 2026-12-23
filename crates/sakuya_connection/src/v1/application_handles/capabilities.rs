@@ -9,12 +9,13 @@
 //!   before the handshake completed or once it did;
 //! - [`AwaitLayerEnd`]: wait for the end of an established layer.
 //!
-//! The first three are implemented on [`ConnectionHandle`], and share the
-//! type of the reason the connection closed for ([`ConnectionCloseCause`]),
-//! so that a bound on several of them names it once. The futures they give
-//! are associated types, named for the method that gives them, as the
-//! futures of [`Link`](sakuya_link::Link) are; each borrows the handle and
-//! nothing else, and every task that waits gets the same result.
+//! The first three are implemented on [`ConnectionHandle`]. They, and what
+//! an established layer can do, share the type of the reason the connection
+//! closed for ([`ConnectionCloseCause`]), so that a bound on several of them
+//! names it once. The futures they give are associated types, named for the
+//! method that gives them, as the futures of [`Link`](sakuya_link::Link)
+//! are; each borrows the handle and nothing else, and every task that waits
+//! gets the same result.
 
 mod waits;
 
@@ -42,10 +43,19 @@ use crate::{
 };
 
 /// The type of the reason a connection closed for (`ConnectionCloseCause`),
-/// which the capabilities of the connection handle share.
+/// which the capabilities of the handles of a connection and of its
+/// established layers share: a capability whose errors tell why the
+/// connection closed, or how the layer ended, has this as a supertrait and
+/// declares no such type of its own.
 pub trait ConnectionCloseCause {
-    /// The cause the connection's close reason carries.
+    /// This endpoint's reason for closing, which the connection's close
+    /// reason and the end of its layers carry.
     type CloseCause;
+}
+
+/// A borrowed handle is of the same connection.
+impl<H: ConnectionCloseCause + ?Sized> ConnectionCloseCause for &H {
+    type CloseCause = H::CloseCause;
 }
 
 /// Ask for a connection to close, and wait for the reason it closed for
@@ -126,7 +136,7 @@ pub trait AwaitHandshake: ConnectionCloseCause {
 /// (`TakeEstablishedLayers`).
 pub trait TakeEstablishedLayers: ConnectionCloseCause {
     /// The handle of an established layer.
-    type Layer;
+    type Layer: ConnectionCloseCause<CloseCause = Self::CloseCause>;
     /// The future of [`early`](Self::early).
     type Early<'a>: Future<Output = Result<Option<Self::Layer>, ConnectionClosedError<Self::CloseCause>>>
         + 'a
@@ -164,9 +174,7 @@ pub trait TakeEstablishedLayers: ConnectionCloseCause {
 }
 
 /// Wait for the end of an established layer (`AwaitLayerEnd`).
-pub trait AwaitLayerEnd {
-    /// The cause the connection's close reason carries.
-    type CloseCause;
+pub trait AwaitLayerEnd: ConnectionCloseCause {
     /// The future of [`ended`](Self::ended).
     type Ended<'a>: Future<Output = LayerEnd<Self::CloseCause>> + 'a
     where
@@ -181,6 +189,13 @@ type ChoicesOf<S> = <<S as SharedConnection>::Composition as ConnectionCompositi
 type ProtocolOf<S> = <<S as SharedConnection>::Composition as ConnectionComposition>::Protocol;
 
 impl<S> ConnectionCloseCause for ConnectionHandle<S>
+where
+    S: SharedConnection,
+{
+    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
+}
+
+impl<S> ConnectionCloseCause for EstablishedLayerHandle<S>
 where
     S: SharedConnection,
 {
@@ -267,7 +282,6 @@ impl<S> AwaitLayerEnd for EstablishedLayerHandle<S>
 where
     S: SharedConnection<Composition: ConnectionAccess>,
 {
-    type CloseCause = CloseCauseOf<ChoicesOf<S>, ProtocolOf<S>>;
     type Ended<'a>
         = EndedFuture<'a, S>
     where

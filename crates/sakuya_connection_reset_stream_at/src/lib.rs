@@ -130,6 +130,7 @@ use sakuya_connection::{
     v1::{
         Choices, HostOf,
         application_handles::{
+            capabilities::ConnectionCloseCause,
             established_layer::EstablishedLayerHandle,
             layer_call::LayerLender,
             stream::{StreamWrite, StreamWriter, holder::StreamHolder},
@@ -576,10 +577,7 @@ where
 /// (`PeerResetStreamAt`), before any stream is reset at a reliable size: a
 /// protocol that cannot do without such resets asks before it relies on
 /// them.
-pub trait PeerResetStreamAt {
-    /// This endpoint's reason for closing, which the layer's end carries.
-    type CloseCause;
-
+pub trait PeerResetStreamAt: ConnectionCloseCause {
     /// Whether the peer announced `reset_stream_at`, so that
     /// [`ResetStreamAt::reset_at`] does not fail with
     /// [`ResetAtError::NotSupportedByPeer`]. On a client's early layer it is
@@ -591,7 +589,8 @@ pub trait PeerResetStreamAt {
     ///
     /// # Errors
     ///
-    /// How the layer ended, once it did.
+    /// [`LayerEndedError`] once the layer ended: it tells how it did, and
+    /// why the connection closed if that is how.
     fn peer_supports_reset_stream_at(&self) -> Result<bool, LayerEndedError<Self::CloseCause>>;
 }
 
@@ -599,11 +598,11 @@ pub trait PeerResetStreamAt {
 impl<S> PeerResetStreamAt for EstablishedLayerHandle<S>
 where
     S: SharedConnection,
-    StreamLayerLender<S>:
-        LayerLender<Set: PeerResetSupport<Support = Option<PeerResetStreamAtSupport>>>,
+    StreamLayerLender<S>: LayerLender<
+            Set: PeerResetSupport<Support = Option<PeerResetStreamAtSupport>>,
+            CloseCause = <Self as ConnectionCloseCause>::CloseCause,
+        >,
 {
-    type CloseCause = <StreamLayerLender<S> as LayerLender>::CloseCause;
-
     fn peer_supports_reset_stream_at(&self) -> Result<bool, LayerEndedError<Self::CloseCause>> {
         StreamLayerLender::new(self.reach().clone())
             .with(|set, _| set.peer_reset_support().is_some())

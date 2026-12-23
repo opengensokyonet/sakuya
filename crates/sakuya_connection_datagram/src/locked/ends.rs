@@ -14,7 +14,10 @@ use core::{
 use bytes::Bytes;
 use sakuya_connection::{
     send_strategy::{HoldWakes, IntentTicketWithdraw, SendIntentHandle},
-    v1::events::{NoEvents, SharedEvents},
+    v1::{
+        application_handles::capabilities::ConnectionCloseCause,
+        events::{NoEvents, SharedEvents},
+    },
 };
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
@@ -80,6 +83,12 @@ impl<Lc, K, S: DatagramSide, H, E, D> fmt::Debug for LockedDatagramSendShare<Lc,
     }
 }
 
+impl<Lc, K, S: DatagramSide, H, E, D> ConnectionCloseCause
+    for LockedDatagramSendShare<Lc, K, S, H, E, D>
+{
+    type CloseCause = Lc;
+}
+
 /// Datagrams are sent with an urgency, to the send strategy's destination `D`.
 impl<Lc, K, S, H, E, D> DatagramSend for LockedDatagramSendShare<Lc, K, S, H, E, D>
 where
@@ -91,7 +100,6 @@ where
 {
     type Parameters = Urgency;
     type Destination = D;
-    type CloseCause = Lc;
     type Ticket = DatagramTicket<K, D, Urgency>;
 
     fn send_with(
@@ -192,6 +200,12 @@ impl<Lc, K, S: DatagramSide, H, E, D> fmt::Debug for LockedDatagramReader<Lc, K,
     }
 }
 
+impl<Lc, K, S: DatagramSide, H, E, D> ConnectionCloseCause
+    for LockedDatagramReader<Lc, K, S, H, E, D>
+{
+    type CloseCause = Lc;
+}
+
 /// Each poll takes the queues' lock.
 impl<Lc, K, S, H, E, D> DatagramReader for LockedDatagramReader<Lc, K, S, H, E, D>
 where
@@ -202,7 +216,6 @@ where
     H: SendIntentHandle<DatagramIntent<Urgency>, D, Outcome = K> + HoldWakes,
 {
     type Received = S::Received;
-    type CloseCause = Lc;
     type Recv<'a>
         = impl Future<Output = Result<S::Received, LayerEndedError<Lc>>> + 'a
     where

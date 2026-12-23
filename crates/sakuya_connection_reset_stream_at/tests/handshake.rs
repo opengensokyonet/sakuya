@@ -57,7 +57,7 @@ use sakuya_connection::{
     },
 };
 use sakuya_connection_reset_stream_at::{
-    self as reset_stream_at, PeerResetStreamAt as _, ResetAtError, ResetStreamAt as ResetsAt,
+    self as reset_stream_at, PeerResetStreamAt, ResetAtError, ResetStreamAt as ResetsAt,
     ResetStreamAtChoices,
 };
 use sakuya_stream_reset_stream_at::send::ResetAtError as SendResetAtError;
@@ -439,6 +439,19 @@ fn a_reset_at_a_reliable_size_needs_the_peers_parameter() {
     );
 }
 
+/// What code generic over the handles asks of the layer of `connection`: its
+/// error carries the connection's own reason for closing, with no bound that
+/// says so.
+fn peer_support<C>(
+    _connection: &C,
+    layer: &C::Layer,
+) -> Result<bool, LayerEndedError<C::CloseCause>>
+where
+    C: TakeEstablishedLayers<Layer: PeerResetStreamAt>,
+{
+    layer.peer_supports_reset_stream_at()
+}
+
 /// A layer tells before any reset whether the peer announced
 /// `reset_stream_at`.
 #[test]
@@ -451,7 +464,7 @@ fn a_layer_tells_whether_its_peer_takes_reset_stream_at() {
                 return false;
             };
             let layer = layer.expect("the client's handshake completed");
-            let supports = layer.peer_supports_reset_stream_at();
+            let supports = peer_support(&run.client_handle, &layer);
             told = Some(supports.expect("the connection is open"));
             true
         });
@@ -673,7 +686,15 @@ macro_rules! writers_agree_on_the_layer_end {
                     Err(sakuya_stream_v1::send::finish::CloseError::LayerEnded { .. })
                 )
             {
-                assert!(layer.peer_supports_reset_stream_at().is_err());
+                let ended = peer_support(&client_handle, layer)
+                    .expect_err("the layer ended with the connection");
+                assert!(
+                    matches!(
+                        ended.end(),
+                        LayerEnd::ConnectionClosed(CloseReason::Local(_))
+                    ),
+                    "the query itself tells why: {ended:?}"
+                );
                 let first_err = first
                     .reset_at(code(7), VarInt::ZERO)
                     .expect_err("the first writer must report layer end");

@@ -21,10 +21,13 @@ impl From<AnyActiveLinkPath> for Destination {
 #[derive(Debug, Default)]
 struct Sent(RefCell<Vec<(Urgency, Destination)>>);
 
+impl ConnectionCloseCause for Sent {
+    type CloseCause = ();
+}
+
 impl DatagramSend for Sent {
     type Parameters = Urgency;
     type Destination = Destination;
-    type CloseCause = ();
     type Ticket = ();
 
     fn send_with(

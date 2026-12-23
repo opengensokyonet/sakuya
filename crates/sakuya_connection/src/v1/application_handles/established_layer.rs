@@ -23,6 +23,7 @@ use snafu::Snafu;
 
 use super::{
     atomic_caps::RecordCloseCap,
+    capabilities::ConnectionCloseCause,
     connection::{ConnectionAccess, LayerId, LayerSelectionOf},
     entry::{ConnectionLoan, lend_connection_of},
     stream::{StreamWrite, StreamWriter},
@@ -269,13 +270,11 @@ where
 /// one for each stream the peer newly allows. Nobody holds the place of one
 /// that was woken: until it is polled, a try to open, or the first poll of
 /// another open, may take its stream. It then waits again, behind the others.
-pub trait OpenStreams {
+pub trait OpenStreams: ConnectionCloseCause {
     /// The share of a stream's sending part, which its writer holds.
     type SendStream: StreamWrite<CloseCause = Self::CloseCause>;
     /// The reader of a stream, which holds its receiving part.
     type ReceiveStream;
-    /// This endpoint's reason for closing, which the layer's end carries.
-    type CloseCause;
     /// The future of [`open_bi`](Self::open_bi).
     #[allow(clippy::type_complexity)] // a writer and a reader
     type OpenBi: Future<
@@ -340,13 +339,11 @@ pub trait OpenStreams {
 /// once: they are woken in the order they began to wait, one task for each
 /// stream that opens. One that finds its stream taken by another try waits
 /// again, behind the others, and a wait dropped leaves nothing behind.
-pub trait AcceptStreams {
+pub trait AcceptStreams: ConnectionCloseCause {
     /// The share of a stream's sending part, which its writer holds.
     type SendStream: StreamWrite<CloseCause = Self::CloseCause>;
     /// The reader of a stream, which holds its receiving part.
     type ReceiveStream;
-    /// This endpoint's reason for closing, which the layer's end carries.
-    type CloseCause;
     /// The future of [`accept_bi`](Self::accept_bi).
     #[allow(clippy::type_complexity)] // a writer and a reader
     type AcceptBi: Future<
