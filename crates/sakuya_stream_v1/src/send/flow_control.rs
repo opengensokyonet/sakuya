@@ -685,7 +685,8 @@ impl BudgetedSendAdmission {
     /// split pieces, charges the rest, past the ceiling if need be.
     ///
     /// It is called between writes: what an admission still holds then is of
-    /// a write that panicked, as its input may, and is released too.
+    /// a write that panicked, as its input may, and is released too. One used
+    /// after all is charged again then, past the ceiling if need be.
     ///
     /// Returns the number of bytes released; callers holding external locks
     /// should invoke [`SharedSendBufferBudget::wake_all`] after dropping them
@@ -787,9 +788,12 @@ impl<T: LocalResetTarget> SendFlowControlPolicy<T> for BudgetedSendAdmission {
             let pending = core::mem::take(&mut self.pending_grant);
             let charge = SharedSendBufferBudget::reserved_for(used_usize);
             self.charged = self.charged.saturating_add(charge);
-            let unused = pending.saturating_sub(charge);
-            if unused > 0 {
+            if let Some(unused) = pending.checked_sub(charge) {
                 self.release_without_wake(unused);
+            } else {
+                // reconciled since it was admitted, which gave back what it
+                // held; the data is kept nevertheless
+                self.budget.reserve_kept(charge - pending);
             }
         } else {
             self.pending_grant = 0;
