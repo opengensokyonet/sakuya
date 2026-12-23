@@ -13,8 +13,9 @@ use crate::{
             SendStrategyOf, StrategyPublisherFor,
         },
         streams::{
-            StreamSet, StreamSetFamily,
+            StreamSetFamily,
             access::InDriver,
+            held_ends::HeldEnds,
             native_set::StreamSetPositions,
             owner::{SelectedSetOf, SelectedStreams},
             send::StreamIntent,
@@ -90,7 +91,7 @@ where
     F: StreamSetFamily<SendParameters = SendParametersOf<T>>
         + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    SelectedSetOf<T, P, F>: StreamSet<
+    SelectedSetOf<T, P, F>: HeldEnds<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,

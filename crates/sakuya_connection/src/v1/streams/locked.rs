@@ -89,11 +89,9 @@
 //! it by the stream's ID whenever it acts, is reclaimed as any other once
 //! it is done, but its last result stays for its holder: a second mark
 //! beside its lock says it is held, set when the part is handed out, under
-//! the set's lock, and cleared once the capability's credential comes back
-//! ([`StreamSet::reclaim_writer`], [`StreamSet::reclaim_reader`]). A part
-//! reclaimed while it is held leaves its table for a table of the held
-//! parts, where such a capability finds it until its credential comes
-//! back.
+//! the set's lock, and cleared once the capability gives the part back. A
+//! part reclaimed while it is held leaves its table for a table of the held
+//! parts, where such a capability finds it until then.
 //!
 //! The events of the streams keep the same order. A part's state is read
 //! under its own lock before and after each change, and its change given
@@ -103,13 +101,7 @@
 //! let go, under the part's lock; one that records none lets them go under
 //! the set's lock, as before.
 
-use core::{
-    num::NonZeroUsize,
-    task::{Context, Poll, Waker},
-};
 use sakuya_stream_sets::resets::StreamResets;
-use sakuya_stream_v1::waker_registration::WakerRegistration;
-use sakuya_var_int::VarInt;
 use sakuya_wire_v1::frame::write::InFlightClass;
 use std::{
     fmt,
@@ -119,7 +111,7 @@ use std::{
     },
 };
 
-use bytes::{Buf, BufMut, Bytes};
+use bytes::Bytes;
 use sakuya_stream_v1::{
     connection::{LayerEnd, LayerEndedError},
     connection_receive_flow::ConnectionReceiveFlowController,
@@ -127,12 +119,7 @@ use sakuya_stream_v1::{
         AtomicConnectionCreditReservation, AtomicConnectionSendFlowController,
         ConnectionSendFlowController,
     },
-    receive::stop::StopError,
-    send::{
-        finish::{CloseError, ResetError},
-        flow_control::SharedSendBufferBudget,
-        write::{FlushError, WriteError, WriteReport},
-    },
+    send::flow_control::SharedSendBufferBudget,
     send_buffer::{StreamSendBuffer, offset_map::OffsetMapStreamSendBuffer},
     send_options::{
         destination::{AnyActiveLinkPath, Unfulfilled},
@@ -155,16 +142,13 @@ use snafu::ResultExt;
 
 use super::feedback::{self, StreamFeedbackHost};
 use super::set_state::{
-    self, ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, PartDone,
-    PartState, ReadErrorOf, ReceiveTerminationReasonOf, ReceivingEnd, SendingEnd, SetState,
-    WriteLimitReasonOf, WriterWakes, new_receiving_end, new_sending_end, recorded,
+    self, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, PartDone, PartState,
+    ReceivingEnd, SendingEnd, SetState, WriterWakes, new_receiving_end, new_sending_end, recorded,
     wake_part_waiters,
 };
 use super::{
     FlowControlParameters, ReceivingPartFrameSnafu, ResetStreamSnafu, SendBufferLimit,
-    SendingPartFrameSnafu, StreamReaderCredential, StreamSet, StreamSetFacts,
-    StreamSetFrameErrorOf, StreamSnafu, StreamWaiter, StreamWaiterToken, StreamWriterCredential,
-    held_part_gone,
+    SendingPartFrameSnafu, StreamSet, StreamSetFacts, StreamSetFrameErrorOf, StreamSnafu,
     native_set::peer_reset_support::PeerResetSupport,
     send::{
         DataBlockedSummary, MaxDataSummary, MaxStreamDataSummary, MaxStreamsSummary,
@@ -178,10 +162,7 @@ use crate::{
         IntentPublisher, IntentTicketWithdraw, PublishOutcome, SharedPublishTo, SharedSendStrategy,
     },
     v1::{
-        application_handles::{
-            connection::wake_all, established_layer::TryOpenStreamError,
-            stream::AllAcknowledgedError,
-        },
+        application_handles::connection::wake_all,
         events::{EventInitiator, NoEvents, SharedEvents},
         send_planning::{
             ComponentIntake, ComponentPublishing, HostSendStrategyTypes, IntakeOf, IntakeTicketOf,
@@ -192,7 +173,7 @@ use crate::{
 };
 
 pub mod application;
-use application::OpenRefused;
+mod held_ends;
 #[cfg(test)]
 pub(super) mod tests;
 
@@ -292,19 +273,6 @@ where
     }
 }
 
-/// The handle of a [`LockedStreamSet`]: it shares the set's state.
-pub struct LockedStreamSetHandle<Lc, K, H, Rs: StreamResets, P = Urgency, E = NoEvents> {
-    shared: Arc<StreamSetShare<Lc, K, H, Rs, P, E>>,
-}
-
-impl<Lc, K, H, Rs: StreamResets, P, E> Clone for LockedStreamSetHandle<Lc, K, H, Rs, P, E> {
-    fn clone(&self) -> Self {
-        Self {
-            shared: Arc::clone(&self.shared),
-        }
-    }
-}
-
 impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
     /// The driver panicked: mark the end in what the set shares with its
     /// handles and wake who waits to open, accept, write or read; the
@@ -356,13 +324,6 @@ impl<Lc, K, H, Rs: StreamResets, P, E> StreamSetShare<Lc, K, H, Rs, P, E> {
     }
 }
 
-impl<Lc, K, H, Rs: StreamResets, P, E> fmt::Debug for LockedStreamSetHandle<Lc, K, H, Rs, P, E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LockedStreamSetHandle")
-            .finish_non_exhaustive()
-    }
-}
-
 /// Under the set's lock.
 impl<Lc, K, H, Rs: StreamResets, P, E> PeerResetSupport for LockedStreamSet<Lc, K, H, Rs, P, E> {
     type Support = Rs::PeerSupport;
@@ -409,7 +370,7 @@ pub struct LockedStreamSetConfig {
 /// the part's lock, and the set reads it under the set's lock without
 /// taking the part's. It also keeps whether the part is held through the
 /// shared connection: such a part, once reclaimed, is kept for its holder
-/// until the holder's credential comes back.
+/// until the holder gives it back.
 pub struct LockedStreamEnd<X> {
     end: Mutex<X>,
     done: AtomicBool,
@@ -431,8 +392,7 @@ impl<X> LockedStreamEnd<X> {
         self.held.store(true, Ordering::Release);
     }
 
-    /// The holder's credential came back: the part is not kept for it once
-    /// reclaimed.
+    /// The holder gave the part back: it is not kept once reclaimed.
     fn let_go(&self) {
         self.held.store(false, Ordering::Release);
     }
@@ -705,7 +665,7 @@ where
 
     /// The sending part of `id` for an operation of its holder through the
     /// shared connection ([`held_sender_of`](Self::held_sender_of)), while
-    /// it is held: `None` once the holder's credential came back.
+    /// it is held: `None` once the holder gave it back.
     fn held_sending(&self, id: StreamId) -> Option<SendingPart<Lc, K, Rs, P>> {
         self.held_sender_of(id, false).filter(|part| part.is_held())
     }
@@ -978,14 +938,10 @@ where
     OffsetMapStreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>:
         StreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>,
 {
-    type Handle = LockedStreamSetHandle<Lc, K, H, Rs, P, E>;
     type Config = LockedStreamSetConfig;
     type SendParameters = P;
     type Events = E;
     type Intake = H;
-    type WriteLimitReason = WriteLimitReasonOf<Rs, P>;
-    type ReceiveTerminationReason = ReceiveTerminationReasonOf<Rs>;
-    type Chunk = ChunkOf;
 
     fn new(
         facts: StreamSetFacts<Rs::PeerSupport>,
@@ -1018,12 +974,6 @@ where
                 intake: intake.clone(),
             }),
             intake,
-        }
-    }
-
-    fn handle(&self) -> LockedStreamSetHandle<Lc, K, H, Rs, P, E> {
-        LockedStreamSetHandle {
-            shared: Arc::clone(&self.shared),
         }
     }
 
@@ -1230,230 +1180,6 @@ where
             .config
             .send_buffer_limit
             .follow_congestion_window(&shared.send_buffer_budget, window);
-    }
-
-    fn open_held<Ij, Kp>(
-        &mut self,
-        _: &mut StrategyPublisherOf<I>,
-        directionality: Directionality,
-        waiter: Option<StreamWaiter<'_>>,
-    ) -> Result<StreamId, TryOpenStreamError<Lc>> {
-        let publish = &mut self.intake;
-        match self
-            .shared
-            .open_local(directionality, publish, waiter, true)
-        {
-            Ok((id, _)) => Ok(id),
-            Err(OpenRefused::AtLimit) => Err(TryOpenStreamError::AtLimit),
-            Err(OpenRefused::Ended(end)) => Err(LayerEndedError::new(end).into()),
-        }
-    }
-
-    fn cancel_wait(&mut self, wait: StreamWaiterToken) -> Option<Waker> {
-        self.shared.cancel_wait(wait)
-    }
-
-    fn poll_accept_held(
-        &mut self,
-        directionality: Directionality,
-        waiter: StreamWaiter<'_>,
-    ) -> Poll<Result<StreamId, LayerEndedError<Lc>>> {
-        self.shared
-            .poll_accept(directionality, waiter, true)
-            .map(|accepted| match accepted {
-                Ok((id, _)) => Ok(id),
-                Err(end) => Err(LayerEndedError::new(end)),
-            })
-    }
-
-    /// The credential names the stream whose writer is let go now.
-    fn reclaim_writer<Ij, Kp>(
-        &mut self,
-        _: &mut StrategyPublisherOf<I>,
-        credential: StreamWriterCredential,
-    ) {
-        if let Some(part) = self.shared.held_sender_of(credential.stream_id(), true) {
-            self.shared.sending_access(&part).give_up();
-        }
-    }
-
-    /// As [`reclaim_writer`](Self::reclaim_writer) for the reader.
-    fn reclaim_reader<Ij, Kp>(
-        &mut self,
-        _: &mut StrategyPublisherOf<I>,
-        credential: StreamReaderCredential,
-    ) {
-        let id = credential.stream_id();
-        if let Some(part) = self.shared.held_receiver_of(id, true) {
-            self.shared.receiving_access(&part, id).give_up();
-        }
-    }
-
-    /// The part is found by its ID, while it is held: in its table, or in
-    /// the table of the held parts once the stream was reclaimed. It
-    /// publishes through its intake.
-    fn poll_write<Ij, Kp, B: Buf + ?Sized>(
-        &mut self,
-        _: &mut StrategyPublisherOf<I>,
-        held: &StreamWriterCredential,
-        cx: &mut Context<'_>,
-        input: &mut B,
-        parameters: &P,
-        destination: &AnyActiveLinkPath,
-    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
-        match self.shared.held_sending(held.stream_id()) {
-            Some(part) => self.shared.sending_access(&part).poll_write_with(
-                cx,
-                input,
-                parameters,
-                destination,
-            ),
-            None => Poll::Ready(Err(held_part_gone(Some(held.stream_id())).into())),
-        }
-    }
-
-    fn close<Ij, Kp>(
-        &mut self,
-        _: &mut StrategyPublisherOf<I>,
-        held: &StreamWriterCredential,
-    ) -> Result<(), CloseError<Lc>> {
-        match self.shared.held_sending(held.stream_id()) {
-            Some(part) => self.shared.sending_access(&part).close(),
-            None => Err(held_part_gone(Some(held.stream_id())).into()),
-        }
-    }
-
-    fn reset<Ij, Kp>(
-        &mut self,
-        _: &mut StrategyPublisherOf<I>,
-        held: &StreamWriterCredential,
-        code: ApplicationErrorCode,
-    ) -> Result<(), ResetError<Lc>> {
-        match self.shared.held_sending(held.stream_id()) {
-            Some(part) => self.shared.sending_access(&part).reset(code),
-            None => Err(held_part_gone(Some(held.stream_id())).into()),
-        }
-    }
-
-    fn reset_with<Ij, Kp>(
-        &mut self,
-        _: &mut StrategyPublisherOf<I>,
-        held: &StreamWriterCredential,
-        request: Rs::ResetRequest,
-    ) -> Result<(), Rs::ResetRequestError<Lc>> {
-        match self.shared.held_sending(held.stream_id()) {
-            Some(part) => self.shared.sending_access(&part).reset_with(request),
-            None => Err(held_part_gone(Some(held.stream_id())).into()),
-        }
-    }
-
-    /// Writes go into the send buffer at once: nothing is held back, and it
-    /// is ready at once.
-    fn poll_flushed(
-        &mut self,
-        held: &StreamWriterCredential,
-        _: &mut Context<'_>,
-    ) -> Poll<Result<(), FlushError<Lc>>> {
-        Poll::Ready(match self.shared.held_sending(held.stream_id()) {
-            Some(part) => self.shared.sending_access(&part).flush(),
-            None => Err(held_part_gone(Some(held.stream_id())).into()),
-        })
-    }
-
-    fn poll_all_acknowledged(
-        &mut self,
-        held: &StreamWriterCredential,
-        registration: &mut Option<WakerRegistration>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
-        match self.shared.held_sending(held.stream_id()) {
-            Some(part) => self
-                .shared
-                .sending_access(&part)
-                .poll_all_acknowledged(registration, cx),
-            None => Poll::Ready(Err(held_part_gone(Some(held.stream_id())).into())),
-        }
-    }
-
-    fn poll_reliable_acknowledged(
-        &mut self,
-        held: &StreamWriterCredential,
-        registration: &mut Option<WakerRegistration>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
-        match self.shared.held_sending(held.stream_id()) {
-            Some(part) => self
-                .shared
-                .sending_access(&part)
-                .poll_reliable_acknowledged(registration, cx),
-            None => Poll::Ready(Err(held_part_gone(Some(held.stream_id())))),
-        }
-    }
-
-    fn poll_read_into<Ij, Kp, O: BufMut + ?Sized>(
-        &mut self,
-        _: &mut StrategyPublisherOf<I>,
-        held: &StreamReaderCredential,
-        cx: &mut Context<'_>,
-        destination: &mut O,
-    ) -> Poll<Result<usize, ReadErrorOf<Lc, Rs>>> {
-        let id = held.stream_id();
-        match self.shared.held_receiving(id) {
-            Some(part) => self
-                .shared
-                .receiving_access(&part, id)
-                .poll_read_into(cx, destination),
-            None => Poll::Ready(Err(held_part_gone(Some(id)).into())),
-        }
-    }
-
-    fn poll_read_chunk<Ij, Kp>(
-        &mut self,
-        _: &mut StrategyPublisherOf<I>,
-        held: &StreamReaderCredential,
-        cx: &mut Context<'_>,
-        maximum: NonZeroUsize,
-    ) -> Poll<Result<Option<ChunkOf>, ReadErrorOf<Lc, Rs>>> {
-        let id = held.stream_id();
-        match self.shared.held_receiving(id) {
-            Some(part) => self
-                .shared
-                .receiving_access(&part, id)
-                .poll_read_chunk(cx, maximum),
-            None => Poll::Ready(Err(held_part_gone(Some(id)).into())),
-        }
-    }
-
-    fn stop<Ij, Kp>(
-        &mut self,
-        _: &mut StrategyPublisherOf<I>,
-        held: &StreamReaderCredential,
-        code: ApplicationErrorCode,
-    ) -> Result<(), StopError<Lc>> {
-        let id = held.stream_id();
-        match self.shared.held_receiving(id) {
-            Some(part) => self.shared.receiving_access(&part, id).stop(code),
-            None => Err(held_part_gone(Some(id)).into()),
-        }
-    }
-
-    fn abort_reading<Ij, Kp>(
-        &mut self,
-        _: &mut StrategyPublisherOf<I>,
-        held: &StreamReaderCredential,
-        code: ApplicationErrorCode,
-    ) {
-        let id = held.stream_id();
-        if let Some(part) = self.shared.held_receiving(id) {
-            self.shared.receiving_access(&part, id).abort_reading(code);
-        }
-    }
-
-    fn received_zero_rtt(&self, held: &StreamReaderCredential) -> bool {
-        let id = held.stream_id();
-        self.shared
-            .held_receiving(id)
-            .is_some_and(|part| self.shared.receiving_access(&part, id).received_zero_rtt())
     }
 
     /// Under the set's lock, then each part's; the limits grow as

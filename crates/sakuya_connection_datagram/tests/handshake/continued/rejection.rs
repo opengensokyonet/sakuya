@@ -4,13 +4,10 @@ use super::*;
 use kasen_handshake::client::engine::EarlyDataOutcome;
 use nitori_io::ReadChunkHostExt as _;
 use sakuya_connection::{
-    protocol::StreamResetsOfParts,
     shared::SharedConnectionDriver,
     v1::{
         continuation::{ContinueFrom, Start},
-        send_planning::PublisherOf,
         streams::{
-            StreamSet, StreamWriterCredential,
             locked::LockedStreamSetFamily,
             native_set::StreamSetPositions,
             owner::{HeldReader, HeldStream, HeldWriter, SelectedStreams, StreamStart},
@@ -24,8 +21,6 @@ use std::num::NonZeroUsize;
 
 type Early = SelectedStreams<LateChoices, Parts, OwnedStreamSetFamily>;
 type Intent = <Parts as StreamSetPositions>::Intent;
-type Publisher = PublisherOf<LateChoices, Parts>;
-type Resets = StreamResetsOfParts<Parts>;
 
 struct Keep {
     used: bool,
@@ -93,30 +88,19 @@ fn first_stream(stream: HeldStream<LateChoices, Parts>) -> Held {
     Held { writer, reader }
 }
 
-fn write<S>(
-    set: &mut S,
-    publish: &mut Publisher,
-    writer: &StreamWriterCredential,
+fn write(
+    writer: &mut impl StreamWrite<Parameters = Urgency, Destination = AnyActiveLinkPath>,
     mut bytes: &[u8],
     finish: bool,
-) where
-    S: StreamSet<Cause, Strategy, Resets, SendParameters = Urgency>,
-{
+) {
     let mut cx = Context::from_waker(std::task::Waker::noop());
     assert!(matches!(
-        set.poll_write::<Intent, _, _>(
-            publish,
-            writer,
-            &mut cx,
-            &mut bytes,
-            &Urgency::default(),
-            &AnyActiveLinkPath,
-        ),
+        writer.poll_write_with(&mut cx, &mut bytes, &Urgency::default(), &AnyActiveLinkPath,),
         Poll::Ready(Ok(_))
     ));
     assert!(bytes.is_empty());
     if finish {
-        assert!(set.close::<Intent, _>(publish, writer).is_ok());
+        assert!(writer.close().is_ok());
     }
 }
 
@@ -214,11 +198,10 @@ fn resume(expected: EarlyDataOutcome, write_early: bool) {
                         .open_held(Directionality::Bidirectional, None)
                         .unwrap(),
                 );
-                access
-                    .with_writer(&held.writer, |set, publish, writer| {
-                        write(set, publish, writer, b"early/", false);
-                    })
+                let mut writer = access
+                    .writer(&held.writer)
                     .expect("the original writer belongs to the early set");
+                write(&mut writer, b"early/", false);
                 held
             })
             .expect("the early layer can write");
@@ -353,14 +336,11 @@ fn resume(expected: EarlyDataOutcome, write_early: bool) {
                                 .unwrap(),
                         )
                     });
-                    assert!(access.with_reader(&live.reader, |_, _, _| ()).is_some());
-                    access
-                        .with_writer(&live.writer, |set, publish, writer| {
-                            write(set, publish, writer, b"later", true);
-                        })
-                        .expect(
-                            "map must preserve both the active set and the credential identity",
-                        );
+                    assert!(access.reader(&live.reader).is_some());
+                    let mut writer = access
+                        .writer(&live.writer)
+                        .expect("map must preserve both the active set and its layer's identity");
+                    write(&mut writer, b"later", true);
                     live
                 })
                 .expect("the selected stream set");
@@ -401,12 +381,12 @@ fn resume(expected: EarlyDataOutcome, write_early: bool) {
                     );
                     assert_eq!(new.writer.stream_id(), rejected.writer.stream_id());
                     assert_eq!(new.reader.stream_id(), rejected.reader.stream_id());
-                    assert!(access.with_writer(&rejected.writer, |_, _, _| ()).is_none());
-                    assert!(access.with_reader(&rejected.reader, |_, _, _| ()).is_none());
+                    assert!(access.writer(&rejected.writer).is_none());
+                    assert!(access.reader(&rejected.reader).is_none());
                     new
                 })
                 .expect("a fresh locked set after rejection");
-            // Dropping both old credentials must not reclaim the new stream
+            // Dropping both old halves must not reclaim the new stream
             // with the same number. Borrow again to flush any pending returns.
             assert!(matches!(
                 rejected.writer.end(),
@@ -419,12 +399,11 @@ fn resume(expected: EarlyDataOutcome, write_early: bool) {
             drop(rejected);
             client
                 .with_stream_access(|access| {
-                    assert!(access.with_reader(&fresh.reader, |_, _, _| ()).is_some());
-                    access
-                        .with_writer(&fresh.writer, |set, publish, writer| {
-                            write(set, publish, writer, b"fresh", true);
-                        })
+                    assert!(access.reader(&fresh.reader).is_some());
+                    let mut writer = access
+                        .writer(&fresh.writer)
                         .expect("the new writer is still live");
+                    write(&mut writer, b"fresh", true);
                 })
                 .expect("the new layer remains accessible");
             check_peer!(client, b"fresh");

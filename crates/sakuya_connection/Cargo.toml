@@ -7,9 +7,9 @@ license.workspace = true
 description = "QUIC connections for sakuya: the tree of a connection's state and the driver of its calls"
 
 [features]
-# What only tests use: making stream credentials, publishers and
-# open packets of their own, packet writers of their own, reading what a
-# publisher was given, and what the tests of settling on resumption share.
+# What only tests use: making publishers and open packets of their own,
+# packet writers of their own, reading what a publisher was given, and what
+# the tests of settling on resumption share.
 test-util = []
 
 [dependencies]

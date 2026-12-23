@@ -1,26 +1,28 @@
 //! Send 1-RTT stream data again after the original datagram was lost.
 
 use std::{
+    cell::RefCell,
     sync::atomic::Ordering,
     task::{Context, Waker},
     time::Duration,
 };
 
-use sakuya_connection::protocol::StreamResetsOfParts;
+use kasen_handshake::role;
+use nitori_io::ReadChunkHostExt as _;
+use sakuya_connection::prelude::*;
 use sakuya_connection::v1::{
     CloseCauseOf,
     close_request::DatagramAcceptance,
     component_events::SendIntentsChanged,
     pto::ProbeTimeout,
-    send::SendTypes,
     send_planning::{DriverLinkPathPlannerOf, PublisherOf, SendStrategyPublisher},
     streams::{
-        StreamReaderCredential, StreamSet, StreamWaiter, StreamWriterCredential, StreamsOf,
+        StreamsOf,
         native_set::{DriverStreamSetOf, StreamSetPositions},
     },
 };
 use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
-use sakuya_wire_v1::stream_id::Directionality;
+use sakuya_test_support::lent_layer::LentLayer;
 
 use super::*;
 
@@ -32,13 +34,22 @@ type ClientLayer = Established<ClientChoices, Parts>;
 type ServerLayer = Established<ServerChoices, Parts>;
 type Publisher<T> = SendStrategyPublisher<PublisherOf<T, Parts>>;
 
-macro_rules! stream_set {
-    ($choices:ty, $method:ident [$($parameters:tt)*]; $($arg:expr),+ $(,)?) => {
-        <StreamsOf<$choices, Parts> as StreamSet<
-            CloseCauseOf<$choices, Parts>,
-            SendTypes<$choices, Parts>,
-            StreamResetsOfParts<Parts>,
-        >>::$method $($parameters)* ($($arg),+)
+type Streams<'a, T> =
+    LentLayer<'a, StreamsOf<T, Parts>, PublisherOf<T, Parts>, CloseCauseOf<T, Parts>>;
+
+/// The entry to the established layer of `$driver`, a connection of the
+/// choices `$choices` in a cell.
+macro_rules! streams_of {
+    ($driver:expr, $choices:ty) => {
+        Streams::<$choices>::new(|op| {
+            let _ = $driver
+                .borrow_mut()
+                .operate(&Established::<$choices, Parts>::at(), |view| {
+                    let list_pat![set, publisher] = view
+                        .into_fields::<List![DriverStreamSetOf<$choices, Parts>, Publisher<$choices>]>();
+                    op(set.streams_mut(), publisher.publisher_mut());
+                });
+        })
     };
 }
 
@@ -85,39 +96,34 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
             ),
         );
         let mut cx = Context::from_waker(Waker::noop());
-        let writer = client
+        let client = RefCell::new(client);
+        let server = RefCell::new(server);
+        let client_streams = streams_of!(client, ClientChoices);
+        let server_streams = streams_of!(server, ServerChoices);
+
+        let (mut writer, _reader) = client_streams
+            .try_open_bi::<Intent, role::Client>()
+            .expect("the server grants streams");
+        let mut input = Bytes::from_static(DATA);
+        assert!(matches!(
+            writer.poll_write_with(&mut cx, &mut input, &Default::default(), &AnyActiveLinkPath,),
+            Poll::Ready(Ok(_))
+        ));
+        assert!(input.is_empty());
+        writer.close().unwrap();
+        let stream = writer.stream_id();
+        client
+            .borrow_mut()
             .operate(&client_layer, |view| {
-                let list_pat![set, publisher] =
-                    view.into_fields::<List![DriverStreamSetOf<ClientChoices, Parts>, Publisher<ClientChoices>]>();
-                let set = set.streams_mut();
-                let publish = publisher.publisher_mut();
-                let stream = stream_set!(ClientChoices, open_held [::<Intent, _>];
-                    set, publish, Directionality::Bidirectional, None,
-                )
-                    .expect("the server grants streams");
-                let writer = StreamWriterCredential::new(stream);
-                let mut input = Bytes::from_static(DATA);
-                assert!(matches!(
-                    stream_set!(ClientChoices, poll_write [::<Intent, _, _>];
-                        set, publish,
-                        &writer,
-                        &mut cx,
-                        &mut input,
-                        &Default::default(),
-                        &AnyActiveLinkPath,
-                    ),
-                    Poll::Ready(Ok(_))
-                ));
-                assert!(input.is_empty());
-                stream_set!(ClientChoices, close [::<Intent, _>]; set, publish, &writer).unwrap();
+                let publisher = ViewField::<Publisher<ClientChoices>>::into_field(view);
                 assert!(publisher.take_changed().is_some());
-                writer
             })
             .unwrap()
             .expect("the client has an established layer");
         assert_eq!(client_count.load(Ordering::Relaxed), 1);
         assert_eq!(server_count.load(Ordering::Relaxed), 0);
         client
+            .borrow_mut()
             .operate(&client_link, |view| {
                 let planner =
                     ViewField::<DriverLinkPathPlannerOf<ClientChoices, Parts>>::into_field(view);
@@ -131,93 +137,71 @@ fn a_lost_one_rtt_stream_is_retransmitted_after_pto_and_acknowledged() {
             .unwrap()
             .expect("the client has a sending path");
 
-        let backoff = |client: &mut ConnectionDriver<ClientDriver>| {
+        let backoff = || {
             client
+                .borrow_mut()
                 .operate(&recovery, |view| {
                     ViewField::<ProbeTimeout<Duration>>::field(&view).backoff()
                 })
                 .unwrap()
                 .expect("the client has recovery state")
         };
-        let acknowledged = |client: &mut ConnectionDriver<ClientDriver>, cx: &mut Context<'_>| {
-            client
-                .operate(&client_layer, |view| {
-                    let set =
-                        ViewField::<DriverStreamSetOf<ClientChoices, Parts>>::into_field(view)
-                            .streams_mut();
-                    stream_set!(ClientChoices, poll_all_acknowledged []; set, &writer, &mut None, cx)
-                })
-                .unwrap()
-                .expect("the client has an established layer")
-        };
+        let mut acknowledged = || poll_now(writer.all_acknowledged());
 
         let sent_at = common::now() + ms(1);
         advance_to(sent_at);
-        assert!(co.poll(client).is_pending());
+        assert!(co.poll(&mut **client.borrow_mut()).is_pending());
         let original = common::take_sent();
         assert_eq!(original.len(), 1);
         assert_eq!(original[0].1[0] & 0x80, 0, "the lost packet was 1-RTT");
-        assert_eq!(backoff(client), 0);
-        assert!(acknowledged(client, &mut cx).is_pending());
+        assert_eq!(backoff(), 0);
+        assert!(acknowledged().is_pending());
 
         let mut received = None;
-        let mut waiting = None;
+        let mut accepting = server_streams.accept_bi::<Intent, role::Server>();
         for elapsed in 1..=3_000 {
             advance_to(sent_at + ms(elapsed));
-            assert!(co.poll(client).is_pending());
+            assert!(co.poll(&mut **client.borrow_mut()).is_pending());
             let sent = common::take_sent();
-            if backoff(client) == 0 {
+            if backoff() == 0 {
                 assert!(sent.is_empty(), "the stream cannot be resent before PTO");
             }
             for (_, datagram) in sent {
                 assert_eq!(datagram[0] & 0x80, 0, "the retransmission was 1-RTT");
                 sr.deliver(datagram, sl);
             }
-            poll_and_deliver(so, server, cr, cl);
+            poll_and_deliver(so, &mut **server.borrow_mut(), cr, cl);
             // Wait for the incoming frame to construct the receiving set.
             // Calling accept before that would construct it ourselves.
-            if received.is_none() && server_count.load(Ordering::Relaxed) != 0 {
-                received = server
-                    .operate(&server_layer, |view| {
-                        let list_pat![set, publisher] = view.into_fields::<
-                            List![DriverStreamSetOf<ServerChoices, Parts>, Publisher<ServerChoices>],
-                        >();
-                        let set = set.streams_mut();
-                        let stream = match stream_set!(ServerChoices, poll_accept_held []; set, Directionality::Bidirectional, StreamWaiter::new(&mut waiting, cx.waker())) {
-                            Poll::Ready(stream) => stream.expect("the server is still connected"),
-                            Poll::Pending => return None,
-                        };
-                        assert_eq!(stream, writer.stream_id());
-                        let reader = StreamReaderCredential::new(stream);
-                        let publish = publisher.publisher_mut();
-                        let Poll::Ready(Ok(Some(data))) = stream_set!(ServerChoices, poll_read_chunk [::<Intent, _>];
-                            set, publish, &reader, &mut cx, NonZeroUsize::new(DATA.len()).unwrap(),
-                        ) else {
-                            panic!("the server received the retransmitted stream");
-                        };
-                        assert!(matches!(
-                            stream_set!(ServerChoices, poll_read_chunk [::<Intent, _>];
-                                set, publish, &reader, &mut cx, NonZeroUsize::MIN,
-                            ),
-                            Poll::Ready(Ok(None))
-                        ));
-                        Some(data)
-                    })
-                    .unwrap()
-                    .expect("the server has an established layer");
-                if received.is_some() {
-                    assert!(backoff(client) > 0, "PTO preceded stream delivery");
-                }
+            if received.is_none()
+                && server_count.load(Ordering::Relaxed) != 0
+                && let Poll::Ready(accepted) = poll_now(&mut accepting)
+            {
+                let (reply, mut reader) = accepted.expect("the server is still connected");
+                assert_eq!(reply.stream_id(), stream);
+                let Poll::Ready(Ok(Some(data))) =
+                    poll_now(reader.read_chunk_unpin(NonZeroUsize::new(DATA.len()).unwrap()))
+                else {
+                    panic!("the server received the retransmitted stream");
+                };
+                assert!(matches!(
+                    poll_now(reader.read_chunk_unpin(NonZeroUsize::MIN)),
+                    Poll::Ready(Ok(None))
+                ));
+                assert!(backoff() > 0, "PTO preceded stream delivery");
+                // Both halves stay held, so that the server sends nothing on
+                // the stream.
+                received = Some((data, reply, reader));
             }
-            if matches!(acknowledged(client, &mut cx), Poll::Ready(Ok(()))) {
+            if matches!(acknowledged(), Poll::Ready(Ok(()))) {
                 break;
             }
         }
-        let data = received.expect("the server received the stream after PTO");
-        assert_eq!(bytes::Buf::chunk(&data), DATA);
+        let (data, _reply, _reader) = received.expect("the server received the stream after PTO");
+        assert_eq!(bytes::Buf::chunk(&data.chunk), DATA);
         assert_eq!(client_count.load(Ordering::Relaxed), 1);
         assert_eq!(server_count.load(Ordering::Relaxed), 1);
-        assert!(matches!(acknowledged(client, &mut cx), Poll::Ready(Ok(()))));
-        assert_eq!(backoff(client), 0, "the ACK reset the sending path's PTO");
+        assert!(matches!(acknowledged(), Poll::Ready(Ok(()))));
+        assert_eq!(backoff(), 0, "the ACK reset the sending path's PTO");
     });
 }

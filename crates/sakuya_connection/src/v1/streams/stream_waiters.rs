@@ -9,7 +9,7 @@ use sakuya_wire_v1::stream_id::Directionality;
 
 /// The registration of a task that waits to open or to accept a stream
 /// (`StreamWaiterToken`), which withdraws it
-/// ([`StreamSet::cancel_wait`](super::StreamSet::cancel_wait)).
+/// ([`SelectedStreamAccess::cancel_wait`](super::owner::SelectedStreamAccess::cancel_wait)).
 ///
 /// It stays with the wait after the wait was woken: a woken wait that is
 /// given up passes its wake on.
@@ -40,7 +40,7 @@ pub struct StreamWaiter<'a> {
 impl<'a> StreamWaiter<'a> {
     /// A wait with `waker` whose registration is kept in `token`, `None` at
     /// first. The same `token` goes with every try of one wait, and is
-    /// handed to [`StreamSet::cancel_wait`](super::StreamSet::cancel_wait)
+    /// handed to [`SelectedStreamAccess::cancel_wait`](super::owner::SelectedStreamAccess::cancel_wait)
     /// if the wait is given up.
     ///
     /// A wait is for one operation and one directionality. A `token` is not

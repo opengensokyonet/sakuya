@@ -1,16 +1,17 @@
 //! Build and update the reliable stream set through the driver's tree.
 
-use core::{marker::PhantomData, task::Context};
+use core::{marker::PhantomData, num::NonZeroUsize};
 use std::task::Poll;
 
 use bytes::Bytes;
-use kasen_handshake::message::MessageLimits;
+use kasen_handshake::{message::MessageLimits, role};
 use nitori_crypto_aws_lc::AwsLcBackend;
 use nitori_driver::{
     driver::{Driver, ViewField},
     request::NodeRequest,
     structure::KeyAddress,
 };
+use nitori_io::ReadChunkHostExt as _;
 use sakuya_connection::{
     clock::ConnectionChoices,
     dispatch::{DispatchFacts, ReceivedProtection},
@@ -18,10 +19,13 @@ use sakuya_connection::{
     kind::{Connection, ConnectionPriority, ConnectionRequest},
     share::SoleLogicalPath,
     v1::{
-        self, CloseCauseOf, SendParametersOf,
+        self, CloseCauseOf,
         advancing::phases::{ParameterInputs, ResumptionInputs},
         amplification::AddressValidation,
-        application_handles::established_layer::TryOpenStreamError,
+        application_handles::{
+            established_layer::TryOpenStreamError, stream::StreamWriter,
+            stream_layer::ApplicationStreams,
+        },
         close::CloseReasonRecord,
         first_flight::{FirstFlight, FirstFlightReadState},
         new_token::ServerOnlyStart,
@@ -29,18 +33,20 @@ use sakuya_connection::{
         send::SendTypes,
         send_planning::PublisherOf,
         streams::{
-            StreamReaderCredential, StreamSet, StreamWaiter, StreamWriterCredential, StreamsOf,
-            locked::LockedStreamSetFamily, native_set::peer_reset_support::PeerResetSupport as _,
+            StreamSet, StreamsOf,
+            locked::LockedStreamSetFamily,
+            native_set::{StreamSetPositions, peer_reset_support::PeerResetSupport as _},
         },
     },
 };
 use sakuya_connection_handshake::first_flight::read_first_flight;
 use sakuya_connection_reset_stream_at::{
-    self as reset_stream_at, ReliableStreamResets, ResetAtError, ResetStreamAtChoices,
-    ResetStreamAtRequest,
+    self as reset_stream_at, ReliableStreamResets, ResetAtError, ResetStreamAt as _,
+    ResetStreamAtChoices,
 };
 use sakuya_recovery_v1::receive_journals::MaxAckRanges;
 use sakuya_stream_v1::receive::read::ReadError;
+use sakuya_test_support::lent_layer::LentLayer;
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire::parts::{List, list, uninject};
 use sakuya_wire_reset_stream_at::{
@@ -55,7 +61,7 @@ use sakuya_wire_v1::{
     },
     role::Role,
     stream_count::StreamCount,
-    stream_id::{Directionality, StreamId},
+    stream_id::StreamId,
     transport_parameters::{
         TransportParameterSlots, TransportParameters, codec::write_transport_parameters,
         integer::InitialMaxStreamsBidi,
@@ -108,6 +114,19 @@ macro_rules! native_stream_set {
             type Layer = kind::Established<ServerChoices, Parts>;
             type Path = kind::LogicalPath<ServerChoices, Parts>;
             type Peer = PeerTransportParameters<TransportParameterSlots<Parts>>;
+            type Lent<'a> = LentLayer<
+                'a,
+                StreamsOf<ServerChoices, Parts>,
+                PublisherOf<ServerChoices, Parts>,
+                CloseCauseOf<ServerChoices, Parts>,
+            >;
+            type Intent = <Parts as StreamSetPositions>::Intent;
+            type Streams = StreamsOf<ServerChoices, Parts>;
+            type Writer = StreamWriter<
+                <Streams as ApplicationStreams<Lent<'static>, Intent, role::Server>>::SendStream,
+            >;
+            type Reader =
+                <Streams as ApplicationStreams<Lent<'static>, Intent, role::Server>>::ReceiveStream;
 
             pub struct DriverChoices;
             native_reset_composition!(ServerChoices, Parts, $name);
@@ -268,61 +287,54 @@ macro_rules! native_stream_set {
                         .unwrap()
                 }
 
-                fn accept_peer_bidi(&mut self) -> StreamWriterCredential {
+                /// Accept the peer's stream 0, which has arrived.
+                fn accept_bidi(&mut self) -> (Writer, Reader) {
+                    self.with_streams(|streams, publisher| {
+                        let Poll::Ready(Ok(stream)) = poll_now(
+                            Lent::over(streams, publisher).accept_bi::<Intent, role::Server>(),
+                        ) else {
+                            panic!("the peer opened a stream");
+                        };
+                        assert_eq!(stream.0.stream_id(), StreamId::from(VarInt::ZERO));
+                        stream
+                    })
+                }
+
+                fn accept_peer_bidi(&mut self) -> (Writer, Reader) {
                     self.with_streams(|streams, publisher| {
                         let id = StreamId::from(VarInt::from_u32(0));
                         let frame = StreamFrame::new(
                             sakuya_var_int::VarIntField::shortest(id), None, &b"x"[..], false,
                         ).unwrap().into_without_length();
-                        Self::lent(streams)
-                            .on_stream_frame(publisher, EncryptionLevel::OneRtt, frame.into())
-                            .unwrap();
-                        let waiter = &mut None;
-                        assert!(matches!(
-                            Self::lent(streams).poll_accept_held(
-                                Directionality::Bidirectional,
-                                StreamWaiter::new(waiter, core::task::Waker::noop()),
-                            ),
-                            Poll::Ready(Ok(accepted)) if accepted == id
-                        ));
-                        StreamWriterCredential::new(id)
-                    })
-                }
-
-                fn open_bidi(&mut self) -> Result<StreamId, TryOpenStreamError<CloseCauseOf<ServerChoices, Parts>>> {
-                    self.with_streams(|streams, publisher| {
-                        Self::lent(streams).open_held(publisher, Directionality::Bidirectional, None)
-                    })
-                }
-
-                fn reset_at(
-                    &mut self,
-                    writer: &StreamWriterCredential,
-                ) -> Result<(), ResetAtError<CloseCauseOf<ServerChoices, Parts>>> {
-                    self.with_streams(|streams, publisher| {
-                        Self::lent(streams).reset_with(
-                            publisher,
-                            writer,
-                            ResetStreamAtRequest {
-                                code: ApplicationErrorCode::new(VarInt::from_u32(7)),
-                                reliable_size: VarInt::from_u32(0),
-                            },
+                        StreamSet::<
+                            CloseCauseOf<ServerChoices, Parts>,
+                            SendTypes<ServerChoices, Parts>,
+                            ReliableStreamResets,
+                        >::on_stream_frame(
+                            streams, publisher, EncryptionLevel::OneRtt, frame.into(),
                         )
-                    })
+                        .unwrap();
+                    });
+                    self.accept_bidi()
                 }
 
                 fn peer_supports_reset_stream_at(&mut self) -> bool {
                     self.with_streams(|streams, _| streams.peer_reset_support().is_some())
                 }
 
-                fn lent(streams: &mut StreamsOf<ServerChoices, Parts>) -> &mut impl StreamSet<
-                    CloseCauseOf<ServerChoices, Parts>,
-                    SendTypes<ServerChoices, Parts>,
-                    ReliableStreamResets,
-                    SendParameters = SendParametersOf<ServerChoices>,
-                > {
-                    streams
+                fn open_bidi(
+                    &mut self,
+                ) -> Result<(Writer, Reader), TryOpenStreamError<CloseCauseOf<ServerChoices, Parts>>> {
+                    self.with_streams(|streams, publisher| {
+                        Lent::over(streams, publisher).try_open_bi::<Intent, role::Server>()
+                    })
                 }
+            }
+
+            fn reset_at(
+                writer: &mut Writer,
+            ) -> Result<(), ResetAtError<CloseCauseOf<ServerChoices, Parts>>> {
+                writer.reset_at(ApplicationErrorCode::new(VarInt::from_u32(7)), VarInt::ZERO)
             }
 
             #[test]
@@ -469,32 +481,20 @@ macro_rules! native_stream_set {
                 write_stream_frame(&mut bytes, data);
                 dispatch(&mut fixture, &bytes, false).unwrap();
 
-                fixture.with_streams(|streams, publisher| {
-                    let streams = Fixture::lent(streams);
-                    let mut cx = Context::from_waker(core::task::Waker::noop());
-                    assert!(matches!(
-                        streams.poll_accept_held(
-                            Directionality::Bidirectional,
-                            StreamWaiter::new(&mut None, cx.waker()),
-                        ),
-                        Poll::Ready(Ok(accepted)) if accepted == stream
-                    ));
-                    let reader = StreamReaderCredential::new(stream);
-                    let mut bytes = Vec::new();
-                    assert!(matches!(
-                        streams.poll_read_into(publisher, &reader, &mut cx, &mut bytes),
-                        Poll::Ready(Ok(2))
-                    ));
-                    assert_eq!(bytes.as_slice(), prefix);
-                    let Poll::Ready(Err(ReadError::Reset { reset, .. })) =
-                        streams.poll_read_into(publisher, &reader, &mut cx, &mut bytes)
-                    else {
-                        panic!("the stream did not report its reliable reset");
-                    };
-                    assert_eq!(reset.code(), code);
-                    assert_eq!(reset.reliable_size(), reliable_size);
-                    assert_eq!(reset.final_size(), final_size);
-                });
+                let (_writer, mut reader) = fixture.accept_bidi();
+                let maximum = NonZeroUsize::new(64).unwrap();
+                let Poll::Ready(Ok(Some(read))) = poll_now(reader.read_chunk_unpin(maximum)) else {
+                    panic!("the data below the reliable size is read");
+                };
+                assert_eq!(&read.chunk[..], prefix);
+                let Poll::Ready(Err(ReadError::Reset { reset, .. })) =
+                    poll_now(reader.read_chunk_unpin(maximum))
+                else {
+                    panic!("the stream did not report its reliable reset");
+                };
+                assert_eq!(reset.code(), code);
+                assert_eq!(reset.reliable_size(), reliable_size);
+                assert_eq!(reset.final_size(), final_size);
             }
 
             build_cases!();

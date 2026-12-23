@@ -7,8 +7,7 @@
 //! A share holds the part of the stream it is of and the set's shared
 //! state, where the handle of the strategy's intake the set publishes
 //! through is; for an operation that names a stream by its ID, the set finds
-//! the two itself ([`StreamSet::poll_write`](crate::v1::streams::StreamSet::poll_write)
-//! and the others).
+//! the two itself.
 //! Both reach the part the same way (`SendingAccess`, `ReceivingAccess`),
 //! and every operation is written once for both.
 //! Every operation changes the part under its

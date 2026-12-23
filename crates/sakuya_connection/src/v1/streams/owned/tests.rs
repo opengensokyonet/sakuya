@@ -32,6 +32,7 @@ use crate::{
     send_strategy::ranked::{KeyIntentTicket, PublisherChange},
     v1::streams::{
         CongestionScaledSendBufferLimit, FlowControlParameters, StreamSetFrameError,
+        held_ends::HeldEnds,
         locked::tests::{
             Read, TestPublisher, TestTypes, lent, publisher, sent_stream, written_through,
         },
@@ -173,7 +174,7 @@ fn counting() -> (Arc<Wakes>, Waker) {
 fn write(
     set: &mut TestSet,
     watched: &mut Watched,
-    held: &StreamWriterCredential,
+    held: StreamId,
     len: usize,
     waker: &Waker,
 ) -> Poll<usize> {
@@ -196,7 +197,7 @@ fn write(
 fn read(
     set: &mut TestSet,
     watched: &mut Watched,
-    held: &StreamReaderCredential,
+    held: StreamId,
     into: &mut Vec<u8>,
 ) -> Poll<usize> {
     match lent(set).poll_read_into(
@@ -310,7 +311,7 @@ fn a_stream_frame_of_the_peer_is_accepted_and_read_through_the_set() {
         accept(&mut set, &mut None, Waker::noop()),
         Poll::Ready(Ok(accepted)) if accepted == id(1)
     ));
-    let held = &StreamReaderCredential::new(id(1));
+    let held = id(1);
     let mut into = Vec::new();
     assert_eq!(
         read(&mut set, &mut watched, held, &mut into),
@@ -321,7 +322,7 @@ fn a_stream_frame_of_the_peer_is_accepted_and_read_through_the_set() {
         read(&mut set, &mut watched, held, &mut into),
         Poll::Ready(0)
     );
-    assert!(!lent(&mut set).received_zero_rtt(held));
+    assert!(!set.held_received_zero_rtt(held));
 }
 
 #[test]
@@ -357,9 +358,8 @@ fn a_write_publishes_its_intent_and_a_partial_frame_resizes_it() {
         .expect("the peer allows two");
     assert_eq!(opened, id(0));
     assert!(watched.seen().is_empty());
-    let held = &StreamWriterCredential::new(opened);
     assert_eq!(
-        write(&mut set, &mut watched, held, 30, Waker::noop()),
+        write(&mut set, &mut watched, opened, 30, Waker::noop()),
         Poll::Ready(30)
     );
     assert_eq!(
@@ -402,10 +402,9 @@ fn writes_add_to_the_ready_length_through_the_same_ticket() {
     let opened = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
         .expect("the peer allows two");
-    let held = &StreamWriterCredential::new(opened);
     let key = StreamIntentKey::Stream(opened);
     assert_eq!(
-        write(&mut set, &mut watched, held, 10, Waker::noop()),
+        write(&mut set, &mut watched, opened, 10, Waker::noop()),
         Poll::Ready(10)
     );
     assert!(matches!(
@@ -413,12 +412,12 @@ fn writes_add_to_the_ready_length_through_the_same_ticket() {
         [Seen::Published(StreamIntent::Stream { ready_len: 10, .. })]
     ));
     assert_eq!(
-        write(&mut set, &mut watched, held, 5, Waker::noop()),
+        write(&mut set, &mut watched, opened, 5, Waker::noop()),
         Poll::Ready(5)
     );
     assert_eq!(watched.seen(), [Seen::ReadyLenSet(key, 15)]);
     assert_eq!(
-        write(&mut set, &mut watched, held, 5, Waker::noop()),
+        write(&mut set, &mut watched, opened, 5, Waker::noop()),
         Poll::Ready(5)
     );
     assert_eq!(watched.seen(), [Seen::ReadyLenSet(key, 20)]);
@@ -455,10 +454,9 @@ fn a_late_ack_removes_only_one_owned_retransmission() {
     let stream = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
         .unwrap();
-    let held = StreamWriterCredential::new(stream);
     let key = StreamIntentKey::Stream(stream);
     assert_eq!(
-        write(&mut set, &mut watched, &held, 30, Waker::noop()),
+        write(&mut set, &mut watched, stream, 30, Waker::noop()),
         Poll::Ready(30),
     );
     watched.seen();
@@ -505,16 +503,15 @@ fn a_reset_withdraws_the_data_intent_and_publishes_its_frame() {
     let opened = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Unidirectional, None)
         .expect("the peer allows two");
-    let held = &StreamWriterCredential::new(opened);
     assert_eq!(
-        write(&mut set, &mut watched, held, 10, Waker::noop()),
+        write(&mut set, &mut watched, opened, 10, Waker::noop()),
         Poll::Ready(10)
     );
     let sent = sent_stream(&mut set, &mut watched.publisher, opened, 12, false);
     assert_eq!((sent.offset, sent.len), (v(0), 9));
     watched.seen();
     lent(&mut set)
-        .reset(&mut watched.publisher, held, code(3))
+        .reset(&mut watched.publisher, opened, code(3))
         .expect("open");
     let seen = watched.seen();
     assert!(seen.contains(&Seen::Withdrawn(StreamIntentKey::Stream(opened))));
@@ -552,11 +549,7 @@ fn a_stop_sending_written_is_let_go_and_not_withdrawn() {
         .expect("within the limits");
     watched.seen();
     lent(&mut set)
-        .stop(
-            &mut watched.publisher,
-            &StreamReaderCredential::new(id(1)),
-            code(4),
-        )
+        .stop(&mut watched.publisher, id(1), code(4))
         .expect("open");
     assert!(matches!(
         &watched.seen()[..],
@@ -596,7 +589,7 @@ fn writing_the_stop_sending_of_an_ended_stream_with_a_gap_reclaims_it() {
             end.into_without_length().into(),
         )
         .expect("within the limits");
-    lent(&mut set).reclaim_reader(&mut watched.publisher, StreamReaderCredential::new(id(3)));
+    lent(&mut set).reclaim_reader(&mut watched.publisher, id(3));
     assert!(!set.set.ledger.is_reclaimed(id(3)));
     watched.seen();
     let read = written_through(
@@ -622,13 +615,12 @@ fn a_write_at_the_stream_limit_waits_for_max_stream_data() {
     let opened = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
         .expect("the peer allows two");
-    let held = &StreamWriterCredential::new(opened);
     let (wakes, waker) = counting();
     assert_eq!(
-        write(&mut set, &mut watched, held, 100, &waker),
+        write(&mut set, &mut watched, opened, 100, &waker),
         Poll::Ready(40)
     );
-    assert!(write(&mut set, &mut watched, held, 60, &waker).is_pending());
+    assert!(write(&mut set, &mut watched, opened, 60, &waker).is_pending());
     assert!(watched.seen().iter().any(|seen| matches!(
         seen,
         Seen::Published(intent)
@@ -642,7 +634,7 @@ fn a_write_at_the_stream_limit_waits_for_max_stream_data() {
         .expect("taken");
     assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
     assert_eq!(
-        write(&mut set, &mut watched, held, 60, &waker),
+        write(&mut set, &mut watched, opened, 60, &waker),
         Poll::Ready(60)
     );
 }
@@ -654,14 +646,13 @@ fn a_write_without_connection_credit_waits_for_max_data() {
     let opened = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
         .expect("the peer allows two");
-    let held = &StreamWriterCredential::new(opened);
     let (wakes, waker) = counting();
     assert_eq!(
-        write(&mut set, &mut watched, held, 50, &waker),
+        write(&mut set, &mut watched, opened, 50, &waker),
         Poll::Ready(30)
     );
     watched.seen();
-    assert!(write(&mut set, &mut watched, held, 20, &waker).is_pending());
+    assert!(write(&mut set, &mut watched, opened, 20, &waker).is_pending());
     assert!(watched.seen().iter().any(|seen| matches!(
         seen,
         Seen::Published(intent) if intent.key() == StreamIntentKey::DataBlocked
@@ -674,7 +665,7 @@ fn a_write_without_connection_credit_waits_for_max_data() {
         .expect("taken");
     assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
     assert_eq!(
-        write(&mut set, &mut watched, held, 20, &waker),
+        write(&mut set, &mut watched, opened, 20, &waker),
         Poll::Ready(10),
         "the stream's own limit of 40 holds the rest back"
     );
@@ -682,7 +673,7 @@ fn a_write_without_connection_credit_waits_for_max_data() {
 
 /// The peer's stream 1 is read to its end and answered, and the answer
 /// acknowledged: the stream is reclaimed, but its reader and writer keep
-/// their last results until their credentials come back.
+/// their last results until they are given back.
 fn reclaimed_peer_stream(set: &mut TestSet, watched: &mut Watched) {
     lent(set)
         .on_stream_frame(
@@ -692,10 +683,10 @@ fn reclaimed_peer_stream(set: &mut TestSet, watched: &mut Watched) {
         )
         .expect("within the limits");
     let mut into = Vec::new();
-    let receive = &StreamReaderCredential::new(id(1));
+    let receive = id(1);
     assert_eq!(read(set, watched, receive, &mut into), Poll::Ready(4));
     assert_eq!(read(set, watched, receive, &mut into), Poll::Ready(0));
-    let send = &StreamWriterCredential::new(id(1));
+    let send = id(1);
     assert_eq!(write(set, watched, send, 3, Waker::noop()), Poll::Ready(3));
     lent(set).close(&mut watched.publisher, send).expect("open");
     let read = written_through(
@@ -734,19 +725,14 @@ fn a_reclaimed_stream_keeps_its_last_results_for_its_holders() {
     reclaimed_peer_stream(&mut set, &mut watched);
     let mut into = Vec::new();
     assert_eq!(
-        read(
-            &mut set,
-            &mut watched,
-            &StreamReaderCredential::new(id(1)),
-            &mut into
-        ),
+        read(&mut set, &mut watched, id(1), &mut into),
         Poll::Ready(0),
         "the reader reads the end again"
     );
     assert!(matches!(
         lent(&mut set).poll_write(
             &mut watched.publisher,
-            &StreamWriterCredential::new(id(1)),
+            id(1),
             &mut Context::from_waker(Waker::noop()),
             &mut Bytes::from_static(b"late"),
             &Urgency::default(),
@@ -756,7 +742,7 @@ fn a_reclaimed_stream_keeps_its_last_results_for_its_holders() {
     ));
     assert!(matches!(
         lent(&mut set).poll_all_acknowledged(
-            &StreamWriterCredential::new(id(1)),
+            id(1),
             &mut None,
             &mut Context::from_waker(Waker::noop()),
         ),
@@ -766,18 +752,18 @@ fn a_reclaimed_stream_keeps_its_last_results_for_its_holders() {
 
 #[test]
 #[cfg_attr(debug_assertions, should_panic(expected = "is gone"))]
-fn once_its_credential_is_back_a_part_is_forgotten() {
+fn once_it_is_given_back_a_part_is_forgotten() {
     let mut set = client_set(500, 1000);
     let mut watched = Watched::new();
     reclaimed_peer_stream(&mut set, &mut watched);
-    lent(&mut set).reclaim_writer(&mut watched.publisher, StreamWriterCredential::new(id(1)));
-    lent(&mut set).reclaim_reader(&mut watched.publisher, StreamReaderCredential::new(id(1)));
+    lent(&mut set).reclaim_writer(&mut watched.publisher, id(1));
+    lent(&mut set).reclaim_reader(&mut watched.publisher, id(1));
     assert!(set.set.held_senders.is_empty() && set.set.held_receivers.is_empty());
-    // a capability cannot name it any more; a borrowed credential made here
-    // stands for one that would
+    // no holder names it any more; the ID given here stands for one that
+    // would
     let read = lent(&mut set).poll_read_into(
         &mut watched.publisher,
-        &StreamReaderCredential::new(id(1)),
+        id(1),
         &mut Context::from_waker(Waker::noop()),
         &mut Vec::new(),
     );
@@ -788,16 +774,16 @@ fn once_its_credential_is_back_a_part_is_forgotten() {
 }
 
 #[test]
-fn a_stream_whose_credentials_came_back_before_it_was_done_is_not_kept() {
+fn a_stream_given_back_before_it_was_done_is_not_kept() {
     let mut set = client_set(500, 1000);
     let mut watched = Watched::new();
     let opened = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Unidirectional, None)
         .expect("the peer allows two");
     lent(&mut set)
-        .close(&mut watched.publisher, &StreamWriterCredential::new(opened))
+        .close(&mut watched.publisher, opened)
         .expect("open");
-    lent(&mut set).reclaim_writer(&mut watched.publisher, StreamWriterCredential::new(opened));
+    lent(&mut set).reclaim_writer(&mut watched.publisher, opened);
     let read = written_through(
         &mut set,
         &mut watched.publisher,
@@ -832,7 +818,7 @@ fn the_end_of_the_layer_ends_every_wait_and_withdraws_nothing_more() {
         lent(&mut set)
             .poll_read_into(
                 &mut watched.publisher,
-                &StreamReaderCredential::new(opened),
+                opened,
                 &mut Context::from_waker(&waker),
                 &mut into,
             )
@@ -846,7 +832,7 @@ fn the_end_of_the_layer_ends_every_wait_and_withdraws_nothing_more() {
     assert!(matches!(
         lent(&mut set).poll_read_into(
             &mut watched.publisher,
-            &StreamReaderCredential::new(opened),
+            opened,
             &mut Context::from_waker(&waker),
             &mut into,
         ),
@@ -876,13 +862,7 @@ fn the_end_of_the_layer_withdraws_the_intents_of_the_set() {
         Err(TryOpenStreamError::AtLimit)
     ));
     assert_eq!(
-        write(
-            &mut set,
-            &mut watched,
-            &StreamWriterCredential::new(first),
-            10,
-            Waker::noop()
-        ),
+        write(&mut set, &mut watched, first, 10, Waker::noop()),
         Poll::Ready(10)
     );
     watched.seen();
@@ -922,13 +902,12 @@ fn the_peers_parameters_of_this_handshake_raise_the_limits() {
         lent(&mut set).open_held(&mut watched.publisher, Directionality::Bidirectional, None),
         Err(TryOpenStreamError::AtLimit)
     ));
-    let held = &StreamWriterCredential::new(first);
     let (wakes, waker) = counting();
     assert_eq!(
-        write(&mut set, &mut watched, held, 50, &waker),
+        write(&mut set, &mut watched, first, 50, &waker),
         Poll::Ready(30)
     );
-    assert!(write(&mut set, &mut watched, held, 20, &waker).is_pending());
+    assert!(write(&mut set, &mut watched, first, 20, &waker).is_pending());
     watched.seen();
     lent(&mut set).peer_transport_parameters_known(
         &mut watched.publisher,
@@ -951,7 +930,7 @@ fn the_peers_parameters_of_this_handshake_raise_the_limits() {
         "{seen:?}"
     );
     assert_eq!(
-        write(&mut set, &mut watched, held, 80, &waker),
+        write(&mut set, &mut watched, first, 80, &waker),
         Poll::Ready(70),
         "the stream's new limit of 100 holds the rest back"
     );
@@ -959,13 +938,7 @@ fn the_peers_parameters_of_this_handshake_raise_the_limits() {
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
         .expect("the peer allows three now");
     assert_eq!(
-        write(
-            &mut set,
-            &mut watched,
-            &StreamWriterCredential::new(third),
-            150,
-            &waker
-        ),
+        write(&mut set, &mut watched, third, 150, &waker),
         Poll::Ready(100),
         "a stream opened after gets the new limit"
     );
@@ -979,13 +952,7 @@ fn an_intent_the_strategy_ends_is_withdrawn_and_published_again() {
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
         .expect("the peer allows two");
     assert_eq!(
-        write(
-            &mut set,
-            &mut watched,
-            &StreamWriterCredential::new(opened),
-            10,
-            Waker::noop()
-        ),
+        write(&mut set, &mut watched, opened, 10, Waker::noop()),
         Poll::Ready(10)
     );
     watched.seen();
@@ -1019,7 +986,7 @@ mod extension_resets {
     /// The set `set` as the driver lends it, with the kind's resets.
     fn lent(
         set: &mut ExtensionSet,
-    ) -> &mut impl StreamSet<(), TestTypes, ExtensionTestResets, SendParameters = Urgency> {
+    ) -> &mut impl HeldEnds<(), TestTypes, ExtensionTestResets, SendParameters = Urgency> {
         set
     }
 
@@ -1053,9 +1020,9 @@ mod extension_resets {
             .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
             .expect("the peer allows three");
         let reset = |set: &mut ExtensionSet, watched: &mut Watched| {
-            lent(set).reset_with(
-                &mut watched.publisher,
-                &StreamWriterCredential::new(opened),
+            set.reset_with_through(
+                &mut placed::<_, Urgency, _>(&mut watched.publisher),
+                opened,
                 TestResetRequest { code: code(3) },
             )
         };
@@ -1205,21 +1172,19 @@ fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frame
     let stream_b = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
         .expect("stream B");
-    let held_a = StreamWriterCredential::new(stream_a);
-    let held_b = StreamWriterCredential::new(stream_b);
 
     assert_eq!(
-        write(&mut set, &mut watched, &held_a, 80, Waker::noop()),
+        write(&mut set, &mut watched, stream_a, 80, Waker::noop()),
         Poll::Ready(80)
     );
     assert_eq!(
-        write(&mut set, &mut watched, &held_b, 50, Waker::noop()),
+        write(&mut set, &mut watched, stream_b, 50, Waker::noop()),
         Poll::Ready(20)
     );
 
     let (wakes_b, waker_b) = counting();
     assert_eq!(
-        write(&mut set, &mut watched, &held_b, 40, &waker_b),
+        write(&mut set, &mut watched, stream_b, 40, &waker_b),
         Poll::Pending
     );
 
@@ -1267,7 +1232,7 @@ fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frame
     // sending split what stream A keeps, and what is left of it is a piece
     // with its own overhead: one more write has no room yet
     assert_eq!(
-        write(&mut set, &mut watched, &held_b, 100, &waker_b),
+        write(&mut set, &mut watched, stream_b, 100, &waker_b),
         Poll::Pending
     );
     let rest = sent_stream(&mut set, &mut watched.publisher, stream_a, 100, true);
@@ -1283,11 +1248,11 @@ fn send_buffer_budget_caps_across_streams_and_wakes_on_ack_without_blocked_frame
     lent(&mut set).on_frame_delivered(&mut watched.publisher, StreamSetFrameSummary::Stream(rest));
     assert_eq!(wakes_b.0.load(Ordering::Relaxed), 2);
     assert_eq!(
-        write(&mut set, &mut watched, &held_b, 100, &waker_b),
+        write(&mut set, &mut watched, stream_b, 100, &waker_b),
         Poll::Ready(80)
     );
     assert_eq!(
-        write(&mut set, &mut watched, &held_b, 10, &waker_b),
+        write(&mut set, &mut watched, stream_b, 10, &waker_b),
         Poll::Pending
     );
 }
@@ -1302,35 +1267,32 @@ fn send_buffer_budget_wakes_blocked_writer_on_reset_and_stop_sending() {
     let stream_b = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
         .expect("stream B");
-    let held_a = StreamWriterCredential::new(stream_a);
-    let held_b = StreamWriterCredential::new(stream_b);
 
     assert_eq!(
-        write(&mut set, &mut watched, &held_a, 100, Waker::noop()),
+        write(&mut set, &mut watched, stream_a, 100, Waker::noop()),
         Poll::Ready(100)
     );
     let (wakes_b, waker_b) = counting();
     assert_eq!(
-        write(&mut set, &mut watched, &held_b, 100, &waker_b),
+        write(&mut set, &mut watched, stream_b, 100, &waker_b),
         Poll::Pending
     );
 
     lent(&mut set)
-        .reset(&mut watched.publisher, &held_a, code(1))
+        .reset(&mut watched.publisher, stream_a, code(1))
         .expect("reset stream A");
     assert_eq!(wakes_b.0.load(Ordering::Relaxed), 1);
     assert_eq!(
-        write(&mut set, &mut watched, &held_b, 100, &waker_b),
+        write(&mut set, &mut watched, stream_b, 100, &waker_b),
         Poll::Ready(100)
     );
 
     let stream_c = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
         .expect("stream C");
-    let held_c = StreamWriterCredential::new(stream_c);
     let (wakes_c, waker_c) = counting();
     assert_eq!(
-        write(&mut set, &mut watched, &held_c, 50, &waker_c),
+        write(&mut set, &mut watched, stream_c, 50, &waker_c),
         Poll::Pending
     );
 
@@ -1345,7 +1307,7 @@ fn send_buffer_budget_wakes_blocked_writer_on_reset_and_stop_sending() {
         .expect("STOP_SENDING accepted");
     assert_eq!(wakes_c.0.load(Ordering::Relaxed), 1);
     assert_eq!(
-        write(&mut set, &mut watched, &held_c, 50, &waker_c),
+        write(&mut set, &mut watched, stream_c, 50, &waker_c),
         Poll::Ready(50)
     );
 }
@@ -1358,9 +1320,8 @@ fn none_send_buffer_budget_imposes_no_local_cap() {
     let stream_a = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
         .expect("stream A");
-    let held_a = StreamWriterCredential::new(stream_a);
     assert_eq!(
-        write(&mut set, &mut watched, &held_a, nine_mib, Waker::noop()),
+        write(&mut set, &mut watched, stream_a, nine_mib, Waker::noop()),
         Poll::Ready(nine_mib)
     );
 }
@@ -1383,19 +1344,17 @@ fn exhausted_sets() -> [(TestSet, Watched); 2] {
         let mut watched = Watched::new();
         let full = open(&mut set, &mut watched);
         assert_eq!(
-            write(&mut set, &mut watched, &full, 100, Waker::noop()),
+            write(&mut set, &mut watched, full, 100, Waker::noop()),
             Poll::Ready(100)
         );
         (set, watched)
     })
 }
 
-fn open(set: &mut TestSet, watched: &mut Watched) -> StreamWriterCredential {
-    StreamWriterCredential::new(
-        lent(set)
-            .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
-            .expect("the peer allows four"),
-    )
+fn open(set: &mut TestSet, watched: &mut Watched) -> StreamId {
+    lent(set)
+        .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
+        .expect("the peer allows four")
 }
 
 /// The peer stops a stream whose write waits for what the streams share: the
@@ -1405,10 +1364,10 @@ fn a_stopped_stream_keeps_no_waker_of_its_waiting_write() {
     for (mut set, mut watched) in exhausted_sets() {
         let held = open(&mut set, &mut watched);
         let (wakes, waker) = counting();
-        assert!(write(&mut set, &mut watched, &held, 10, &waker).is_pending());
+        assert!(write(&mut set, &mut watched, held, 10, &waker).is_pending());
         drop(waker);
         lent(&mut set)
-            .on_stop_sending(&mut watched.publisher, stop_sending(held.stream_id()))
+            .on_stop_sending(&mut watched.publisher, stop_sending(held))
             .expect("taken");
         assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
         assert_eq!(Arc::strong_count(&wakes), 1, "no waker is kept");
@@ -1430,14 +1389,14 @@ fn an_ended_stream_keeps_no_waker_of_its_waiting_write() {
         for (mut set, mut watched) in exhausted_sets() {
             let held = open(&mut set, &mut watched);
             let (wakes, waker) = counting();
-            assert!(write(&mut set, &mut watched, &held, 10, &waker).is_pending());
+            assert!(write(&mut set, &mut watched, held, 10, &waker).is_pending());
             drop(waker);
             match end {
                 End::Close => lent(&mut set)
-                    .close(&mut watched.publisher, &held)
+                    .close(&mut watched.publisher, held)
                     .expect("open"),
                 End::Reset => lent(&mut set)
-                    .reset(&mut watched.publisher, &held, code(3))
+                    .reset(&mut watched.publisher, held, code(3))
                     .expect("open"),
                 End::GiveUp => {}
             }
@@ -1460,18 +1419,18 @@ fn the_end_of_a_stream_wakes_a_write_waiting_for_its_own_limit() {
         let mut watched = Watched::new();
         let held = open(&mut set, &mut watched);
         assert_eq!(
-            write(&mut set, &mut watched, &held, 100, Waker::noop()),
+            write(&mut set, &mut watched, held, 100, Waker::noop()),
             Poll::Ready(50)
         );
         let (wakes, waker) = counting();
-        assert!(write(&mut set, &mut watched, &held, 10, &waker).is_pending());
+        assert!(write(&mut set, &mut watched, held, 10, &waker).is_pending());
         if reset {
             lent(&mut set)
-                .reset(&mut watched.publisher, &held, code(3))
+                .reset(&mut watched.publisher, held, code(3))
                 .expect("open");
         } else {
             lent(&mut set)
-                .close(&mut watched.publisher, &held)
+                .close(&mut watched.publisher, held)
                 .expect("open");
         }
         assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
@@ -1485,14 +1444,11 @@ fn a_write_registers_nothing_once_its_stream_ended() {
     for (mut set, mut watched) in exhausted_sets() {
         let held = open(&mut set, &mut watched);
         lent(&mut set)
-            .reset(&mut watched.publisher, &held, code(3))
+            .reset(&mut watched.publisher, held, code(3))
             .expect("open");
         let (wakes, waker) = counting();
         for wait in [WriteWait::ConnectionCredit, WriteWait::Admission] {
-            assert!(matches!(
-                set.wait_for_shared(held.stream_id(), wait, &waker),
-                Ok(false)
-            ));
+            assert!(matches!(set.wait_for_shared(held, wait, &waker), Ok(false)));
         }
         drop(waker);
         assert_eq!(Arc::strong_count(&wakes), 1, "no waker is kept");
@@ -1506,17 +1462,17 @@ fn a_write_tried_again_waits_once() {
     for (mut set, mut watched) in exhausted_sets() {
         let held = open(&mut set, &mut watched);
         let (wakes, waker) = counting();
-        assert!(write(&mut set, &mut watched, &held, 10, &waker).is_pending());
+        assert!(write(&mut set, &mut watched, held, 10, &waker).is_pending());
         let kept = Arc::strong_count(&wakes);
         for _ in 0..10 {
-            assert!(write(&mut set, &mut watched, &held, 10, &waker).is_pending());
+            assert!(write(&mut set, &mut watched, held, 10, &waker).is_pending());
         }
         assert_eq!(Arc::strong_count(&wakes), kept);
         assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
         grant(&mut set, &mut watched);
         assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
         assert_eq!(
-            write(&mut set, &mut watched, &held, 10, &waker),
+            write(&mut set, &mut watched, held, 10, &waker),
             Poll::Ready(10)
         );
         assert_eq!(
@@ -1549,8 +1505,8 @@ fn every_writer_of_a_stream_that_waits_for_shared_credit_is_woken() {
         let held = open(&mut set, &mut watched);
         let (first, first_waker) = counting();
         let (second, second_waker) = counting();
-        assert!(write(&mut set, &mut watched, &held, 10, &first_waker).is_pending());
-        assert!(write(&mut set, &mut watched, &held, 10, &second_waker).is_pending());
+        assert!(write(&mut set, &mut watched, held, 10, &first_waker).is_pending());
+        assert!(write(&mut set, &mut watched, held, 10, &second_waker).is_pending());
         grant(&mut set, &mut watched);
         assert_eq!(first.0.load(Ordering::Relaxed), 1);
         assert_eq!(second.0.load(Ordering::Relaxed), 1);
@@ -1567,17 +1523,17 @@ fn a_result_wakes_the_other_write_of_its_task() {
     let held = open(&mut set, &mut watched);
     assert_eq!(set.send_buffer_budget.reserve_up_to(v(100)), v(100));
     let (wakes, waker) = counting();
-    assert!(write(&mut set, &mut watched, &held, 10, &waker).is_pending());
+    assert!(write(&mut set, &mut watched, held, 10, &waker).is_pending());
     // nothing was taken: the other write waits as before
     assert_eq!(
-        write(&mut set, &mut watched, &held, 0, &waker),
+        write(&mut set, &mut watched, held, 0, &waker),
         Poll::Ready(0)
     );
     assert_eq!(wakes.0.load(Ordering::Relaxed), 0);
     let used = set.send_buffer_budget.used();
     assert!(set.send_buffer_budget.release_without_wake(used));
     assert_eq!(
-        write(&mut set, &mut watched, &held, 10, &waker),
+        write(&mut set, &mut watched, held, 10, &waker),
         Poll::Ready(10)
     );
     assert_eq!(wakes.0.load(Ordering::Relaxed), 1);

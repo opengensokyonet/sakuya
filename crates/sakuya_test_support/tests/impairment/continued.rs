@@ -3,18 +3,13 @@
 use std::{future::poll_fn, pin::Pin, task::Poll};
 
 use sakuya_connection::{
-    protocol::StreamResetsOfParts,
     shared::SharedConnectionDriver,
     v1::{
-        CloseCauseOf,
         common_choices::V1Choices,
         continuation::{ApplicationHandle, ApplicationSlot, Running, Selection, UseStreams},
         preferred_address::probe::PreferredAddressOutcome,
-        send::SendTypes,
         streams::{
-            StreamSet,
             access::InDriver,
-            native_set::StreamSetPositions,
             owned::OwnedStreamSetFamily,
             owner::{DeferredStreams, HeldStream, SelectedStreams},
         },
@@ -121,11 +116,6 @@ fn start(link: OutgoingLink<InMemory>) -> ClientTask<impl Future<Output = Connec
 }
 
 async fn send_request(app: &App) -> HeldStream<Choices, Parts> {
-    type Cause = CloseCauseOf<Choices, Parts>;
-    type Strategy = SendTypes<Choices, Parts>;
-    type Resets = StreamResetsOfParts<Parts>;
-    type Intent = <Parts as StreamSetPositions>::Intent;
-
     let stream = app
         .with_stream_access(|access| access.open_held(Directionality::Bidirectional, None))
         .unwrap()
@@ -138,19 +128,12 @@ async fn send_request(app: &App) -> HeldStream<Choices, Parts> {
         let before = bytes.len();
         poll_fn(|cx| {
             app.with_stream_access(|access| {
-                access
-                    .with_writer(writer, |set, publish, credential| {
-                        StreamSet::<Cause, Strategy, Resets>::poll_write::<Intent, _, _>(
-                            set,
-                            publish,
-                            credential,
-                            cx,
-                            &mut bytes,
-                            &Default::default(),
-                            &AnyActiveLinkPath,
-                        )
-                    })
-                    .unwrap()
+                access.writer(writer).unwrap().poll_write_with(
+                    cx,
+                    &mut bytes,
+                    &Default::default(),
+                    &AnyActiveLinkPath,
+                )
             })
             .unwrap()
         })
@@ -158,15 +141,9 @@ async fn send_request(app: &App) -> HeldStream<Choices, Parts> {
         .expect("write on the selected stream set");
         assert!(bytes.len() < before);
     }
-    app.with_stream_access(|access| {
-        access
-            .with_writer(writer, |set, publish, credential| {
-                StreamSet::<Cause, Strategy, Resets>::close::<Intent, _>(set, publish, credential)
-            })
-            .unwrap()
-    })
-    .unwrap()
-    .expect("request FIN");
+    app.with_stream_access(|access| access.writer(writer).unwrap().close())
+        .unwrap()
+        .expect("request FIN");
     stream
 }
 

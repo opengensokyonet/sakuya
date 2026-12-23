@@ -1,16 +1,18 @@
 //! Waiting for the acknowledgment of what a stream sent.
 
+use sakuya_stream_v1::waker_registration::WakerRegistration;
+
 use super::*;
 
 /// One poll of a wait for the reliable part of the stream of `held`.
 fn poll_reliable(
     set: &mut TestSet,
-    held: &StreamWriterCredential,
+    held: StreamId,
     registration: &mut Option<WakerRegistration>,
     waker: &Waker,
 ) -> Poll<Result<VarInt, LayerEndedError<()>>> {
     *registration = None;
-    lent(set).poll_reliable_acknowledged(held, registration, &mut Context::from_waker(waker))
+    set.poll_held_reliable_acknowledged(held, registration, waker)
 }
 
 /// The set reclaimed what it keeps of the stream; its writer still gets the
@@ -21,12 +23,7 @@ fn a_reclaimed_stream_keeps_its_reliable_size() {
     let mut watched = Watched::new();
     reclaimed_peer_stream(&mut set, &mut watched);
     assert_eq!(
-        poll_reliable(
-            &mut set,
-            &StreamWriterCredential::new(id(1)),
-            &mut None,
-            Waker::noop()
-        ),
+        poll_reliable(&mut set, id(1), &mut None, Waker::noop()),
         Poll::Ready(Ok(v(3)))
     );
 }
@@ -46,14 +43,14 @@ fn the_end_of_the_layer_ends_the_waits_of_every_stream() {
             let held = open(&mut set, &mut watched);
             let (wakes, waker) = counting();
             let mut registration = None;
-            assert!(poll_reliable(&mut set, &held, &mut registration, &waker).is_pending());
+            assert!(poll_reliable(&mut set, held, &mut registration, &waker).is_pending());
             (held, wakes, waker, registration)
         });
         end(&mut set, &mut watched);
         for (held, wakes, waker, registration) in &mut waits {
             assert_eq!(wakes.0.load(Ordering::Relaxed), 1);
             assert_eq!(
-                poll_reliable(&mut set, held, registration, waker),
+                poll_reliable(&mut set, *held, registration, waker),
                 Poll::Ready(Err(LayerEndedError::new(LayerEnd::ZeroRttRejected)))
             );
         }

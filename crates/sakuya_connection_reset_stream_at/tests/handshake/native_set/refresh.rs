@@ -5,10 +5,10 @@ macro_rules! refresh_cases {
             let mut fixture = Fixture::new();
             fixture.remember(false, 0);
             fixture.establish();
-            let writer = fixture.accept_peer_bidi();
+            let (mut writer, _reader) = fixture.accept_peer_bidi();
             assert!(!fixture.peer_supports_reset_stream_at());
             assert!(matches!(
-                fixture.reset_at(&writer),
+                reset_at(&mut writer),
                 Err(ResetAtError::NotSupportedByPeer)
             ));
             assert!(matches!(
@@ -19,7 +19,7 @@ macro_rules! refresh_cases {
             fixture.receive(true, 2, false);
             assert!(!fixture.peer_supports_reset_stream_at());
             assert!(matches!(
-                fixture.reset_at(&writer),
+                reset_at(&mut writer),
                 Err(ResetAtError::NotSupportedByPeer)
             ));
             assert!(matches!(
@@ -29,7 +29,7 @@ macro_rules! refresh_cases {
             fixture.settle_received();
 
             assert!(fixture.peer_supports_reset_stream_at());
-            fixture.reset_at(&writer).unwrap();
+            reset_at(&mut writer).unwrap();
             assert!(fixture.open_bidi().is_ok());
             assert!(fixture.open_bidi().is_ok());
             assert!(matches!(

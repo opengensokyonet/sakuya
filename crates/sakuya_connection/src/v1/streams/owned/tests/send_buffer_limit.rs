@@ -16,7 +16,7 @@ fn scaled() -> SendBufferLimit {
 
 /// A set with `limit` whose first stream filled 100 bytes of the budget,
 /// and whose second stream's writer waits on it.
-fn filled(limit: SendBufferLimit) -> (TestSet, Watched, StreamWriterCredential, Arc<Wakes>) {
+fn filled(limit: SendBufferLimit) -> (TestSet, Watched, StreamId, Arc<Wakes>) {
     let mut set = client_set_with_budget(10_000, 10_000, limit);
     let mut watched = Watched::new();
     let stream_a = lent(&mut set)
@@ -25,23 +25,21 @@ fn filled(limit: SendBufferLimit) -> (TestSet, Watched, StreamWriterCredential, 
     let stream_b = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
         .expect("stream B");
-    let held_a = StreamWriterCredential::new(stream_a);
-    let held_b = StreamWriterCredential::new(stream_b);
     assert_eq!(
-        write(&mut set, &mut watched, &held_a, 100, Waker::noop()),
+        write(&mut set, &mut watched, stream_a, 100, Waker::noop()),
         Poll::Ready(100)
     );
     let (wakes_b, waker_b) = counting();
     assert_eq!(
-        write(&mut set, &mut watched, &held_b, 50, &waker_b),
+        write(&mut set, &mut watched, stream_b, 50, &waker_b),
         Poll::Pending
     );
-    (set, watched, held_b, wakes_b)
+    (set, watched, stream_b, wakes_b)
 }
 
 #[test]
 fn a_larger_congestion_window_raises_the_limit_and_wakes_the_writer_held_back() {
-    let (mut set, mut watched, held_b, wakes_b) = filled(scaled());
+    let (mut set, mut watched, stream_b, wakes_b) = filled(scaled());
     assert_eq!(wakes_b.0.load(Ordering::Relaxed), 0);
     assert_eq!(set.send_buffer_budget.limit(), NonZeroUsize::new(100));
 
@@ -49,7 +47,7 @@ fn a_larger_congestion_window_raises_the_limit_and_wakes_the_writer_held_back() 
     assert_eq!(set.send_buffer_budget.limit(), NonZeroUsize::new(600));
     assert_eq!(wakes_b.0.load(Ordering::Relaxed), 1);
     assert_eq!(
-        write(&mut set, &mut watched, &held_b, 50, Waker::noop()),
+        write(&mut set, &mut watched, stream_b, 50, Waker::noop()),
         Poll::Ready(50)
     );
 }
@@ -63,9 +61,8 @@ fn writes_of_one_byte_fill_the_limit_by_what_they_take() {
     let stream = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
         .expect("a stream");
-    let held = StreamWriterCredential::new(stream);
     let mut writes = 0;
-    while write(&mut set, &mut watched, &held, 1, Waker::noop()).is_ready() {
+    while write(&mut set, &mut watched, stream, 1, Waker::noop()).is_ready() {
         writes += 1;
     }
     let taken = 1 + SharedSendBufferBudget::PIECE_OVERHEAD;
@@ -75,12 +72,12 @@ fn writes_of_one_byte_fill_the_limit_by_what_they_take() {
 
 #[test]
 fn fixed_and_unbounded_limits_ignore_the_congestion_window() {
-    let (mut set, mut watched, held_b, wakes_b) = filled(fixed(100));
+    let (mut set, mut watched, stream_b, wakes_b) = filled(fixed(100));
     lent(&mut set).update_congestion_window(10_000);
     assert_eq!(set.send_buffer_budget.limit(), NonZeroUsize::new(100));
     assert_eq!(wakes_b.0.load(Ordering::Relaxed), 0);
     assert_eq!(
-        write(&mut set, &mut watched, &held_b, 50, Waker::noop()),
+        write(&mut set, &mut watched, stream_b, 50, Waker::noop()),
         Poll::Pending
     );
 
@@ -113,14 +110,12 @@ fn a_smaller_congestion_window_holds_writers_until_acks_bring_use_below_the_limi
     let stream_b = lent(&mut set)
         .open_held(&mut watched.publisher, Directionality::Bidirectional, None)
         .expect("stream B");
-    let held_a = StreamWriterCredential::new(stream_a);
-    let held_b = StreamWriterCredential::new(stream_b);
 
     // A window of 300 allows 600 bytes; stream A buffers 500 of them.
     lent(&mut set).update_congestion_window(300);
     assert_eq!(set.send_buffer_budget.limit(), NonZeroUsize::new(600));
     assert_eq!(
-        write(&mut set, &mut watched, &held_a, 500, Waker::noop()),
+        write(&mut set, &mut watched, stream_a, 500, Waker::noop()),
         Poll::Ready(500)
     );
     assert_eq!(
@@ -138,7 +133,7 @@ fn a_smaller_congestion_window_holds_writers_until_acks_bring_use_below_the_limi
     );
     let (wakes_b, waker_b) = counting();
     assert_eq!(
-        write(&mut set, &mut watched, &held_b, 50, &waker_b),
+        write(&mut set, &mut watched, stream_b, 50, &waker_b),
         Poll::Pending
     );
     assert_eq!(wakes_b.0.load(Ordering::Relaxed), 0);
@@ -162,7 +157,7 @@ fn a_smaller_congestion_window_holds_writers_until_acks_bring_use_below_the_limi
     assert!(used + SharedSendBufferBudget::PIECE_OVERHEAD >= 500);
     assert_eq!(set.send_buffer_budget.used(), used);
     assert_eq!(
-        write(&mut set, &mut watched, &held_b, 50, &waker_b),
+        write(&mut set, &mut watched, stream_b, 50, &waker_b),
         Poll::Pending
     );
     let woken = wakes_b.0.load(Ordering::Relaxed);
@@ -180,11 +175,11 @@ fn a_smaller_congestion_window_holds_writers_until_acks_bring_use_below_the_limi
     assert_eq!(set.send_buffer_budget.used(), used);
     assert_eq!(wakes_b.0.load(Ordering::Relaxed), woken + 1);
     assert_eq!(
-        write(&mut set, &mut watched, &held_b, 100, &waker_b),
+        write(&mut set, &mut watched, stream_b, 100, &waker_b),
         Poll::Ready(500 - SharedSendBufferBudget::PIECE_OVERHEAD - used)
     );
     assert_eq!(
-        write(&mut set, &mut watched, &held_b, 10, &waker_b),
+        write(&mut set, &mut watched, stream_b, 10, &waker_b),
         Poll::Pending
     );
     assert_no_blocked(&watched.seen());

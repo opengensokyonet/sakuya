@@ -7,7 +7,7 @@ use std::{
 };
 
 use nitori_driver::{driver::ViewField, need::Mut};
-use sakuya_connection::protocol::StreamResetsOfParts;
+use nitori_hetero::{List, list_pat};
 use sakuya_connection::{
     kind::{LinkEntry, LinkPath, LogicalPath},
     prelude::*,
@@ -19,12 +19,16 @@ use sakuya_connection::{
             established_layer::EstablishedLayerHandle,
         },
         close::LocalCloseCause,
-        send::SendTypes,
-        streams::{StreamSet, StreamWaiter, StreamsOf, native_set::DriverStreamSetOf},
+        send_planning::{PublisherOf, SendStrategyPublisher},
+        streams::{
+            StreamsOf,
+            native_set::{DriverStreamSetOf, StreamSetPositions},
+        },
     },
 };
 use sakuya_stream_v1::connection::{AbortCause, CloseReason, LayerEnd};
-use sakuya_wire_v1::{role::Role, stream_id::Directionality};
+use sakuya_test_support::lent_layer::LentLayer;
+use sakuya_wire_v1::role::Role;
 
 use super::*;
 
@@ -115,25 +119,28 @@ fn rebuilding_ends_the_old_layer_as_rejected_and_assigns_a_fresh_identity() {
     let (replacement, retained) = server.with(|server| {
         let replacement = latest_layer(server).expect("the replacement was built");
         assert_ne!(replacement, id);
-        // The handshake has already given its layer selection away. Wait on
-        // the replacement's own stream set without issuing another layer handle.
-        let accept = server
-            .lend::<_, Mut<DriverStreamSetOf<ServerChoices, Parts>>, _>(&layer(), |set| {
-                <StreamsOf<ServerChoices, Parts> as StreamSet<
-                    Cause,
-                    SendTypes<ServerChoices, Parts>,
-                    StreamResetsOfParts<Parts>,
-                >>::poll_accept_held(
-                    set.streams_mut(),
-                    Directionality::Bidirectional,
-                    StreamWaiter::new(&mut None, replacement_waiter.waker()),
-                )
-            })
-            .unwrap()
-            .expect("the replacement exists");
-        assert!(accept.is_pending());
         (replacement, retained(server))
     });
+    // The handshake has already given its layer selection away. Wait on
+    // the replacement's own stream set without issuing another layer handle.
+    let streams = LentLayer::<
+        StreamsOf<ServerChoices, Parts>,
+        PublisherOf<ServerChoices, Parts>,
+        Cause,
+    >::new(|op| {
+        let _ = server.with(|server| {
+            server.operate(&layer(), |view| {
+                let list_pat![set, publisher] = view.into_fields::<List![
+                    DriverStreamSetOf<ServerChoices, Parts>,
+                    SendStrategyPublisher<PublisherOf<ServerChoices, Parts>>,
+                ]>();
+                op(set.streams_mut(), publisher.publisher_mut());
+            })
+        });
+    });
+    let mut accept =
+        streams.accept_bi::<<Parts as StreamSetPositions>::Intent, kasen_handshake::role::Server>();
+    assert!(replacement_waiter.poll(&mut accept).is_pending());
 
     #[cfg(feature = "test-util")]
     assert_eq!(
@@ -374,22 +381,9 @@ fn ending_established_without_close_reason_notifies_layer_and_streams() {
     assert!(layer_waiter.poll(&mut layer_ended).is_pending());
 
     let stream_waiter = Outer::new();
+    let mut accept = pin!(live_layer.accept_bi());
+    assert!(stream_waiter.poll(&mut accept).is_pending());
     server.with(|server| {
-        let accept = server
-            .lend::<_, Mut<DriverStreamSetOf<ServerChoices, Parts>>, _>(&layer(), |set| {
-                <StreamsOf<ServerChoices, Parts> as StreamSet<
-                    Cause,
-                    SendTypes<ServerChoices, Parts>,
-                    StreamResetsOfParts<Parts>,
-                >>::poll_accept_held(
-                    set.streams_mut(),
-                    Directionality::Bidirectional,
-                    StreamWaiter::new(&mut None, stream_waiter.waker()),
-                )
-            })
-            .unwrap()
-            .expect("the established layer exists");
-        assert!(accept.is_pending());
         assert!(ended::closed(server).is_none());
         request(server, ConnectionRequest::test_end_established());
     });

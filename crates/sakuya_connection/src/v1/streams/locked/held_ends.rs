@@ -1,0 +1,233 @@
+//! What the set does for holders that reach it through its owner outside
+//! the connection ([`HeldEnds`]).
+
+use core::{
+    num::NonZeroUsize,
+    task::{Context, Poll, Waker},
+};
+
+use bytes::{Buf, BufMut, Bytes};
+use sakuya_stream_sets::resets::StreamResets;
+use sakuya_stream_v1::{
+    connection::LayerEndedError,
+    connection_send_credit::AtomicConnectionCreditReservation,
+    receive::stop::StopError,
+    send::{
+        finish::{CloseError, ResetError},
+        write::{FlushError, WriteError, WriteReport},
+    },
+    send_buffer::{StreamSendBuffer, offset_map::OffsetMapStreamSendBuffer},
+    send_options::{destination::AnyActiveLinkPath, urgency::SendUrgency},
+    waker_registration::WakerRegistration,
+};
+use sakuya_wire_v1::{
+    application_error::ApplicationErrorCode,
+    stream_id::{Directionality, StreamId},
+};
+
+use super::{LockedStreamSet, application::OpenRefused};
+use crate::{
+    send_strategy::{IntentPublisher, IntentTicketWithdraw},
+    v1::{
+        application_handles::{
+            established_layer::TryOpenStreamError, stream::AllAcknowledgedError,
+        },
+        events::SharedEvents,
+        send_planning::{HostSendStrategyTypes, StrategyPublisherOf},
+        streams::{
+            StreamWaiter, StreamWaiterToken,
+            held_ends::HeldEnds,
+            held_part_gone,
+            send::StreamIntent,
+            set_state::{
+                ChunkOf, MarkerOf, ReadErrorOf, ReceiveTerminationReasonOf, WriteLimitReasonOf,
+            },
+        },
+    },
+};
+
+/// A part is found by its ID, while it is held: in its table, or in the
+/// table of the held parts once the stream was reclaimed. Everything is
+/// published through the set's intake, `H`; the strategy's publisher stays
+/// as it is.
+impl<Lc, K, H, I, Rs: StreamResets, P, E> HeldEnds<Lc, I, Rs>
+    for LockedStreamSet<Lc, K, H, Rs, P, E>
+where
+    I: HostSendStrategyTypes,
+    K: IntentTicketWithdraw,
+    H: IntentPublisher<StreamIntent<P>, AnyActiveLinkPath, Ticket = K> + Clone,
+    P: Clone + PartialEq + Default + SendUrgency,
+    E: SharedEvents,
+    OffsetMapStreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>:
+        StreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>,
+{
+    type WriteLimitReason = WriteLimitReasonOf<Rs, P>;
+    type ReceiveTerminationReason = ReceiveTerminationReasonOf<Rs>;
+    type Chunk = ChunkOf;
+
+    fn open_held<Ij, Kp>(
+        &mut self,
+        _: &mut StrategyPublisherOf<I>,
+        directionality: Directionality,
+        waiter: Option<StreamWaiter<'_>>,
+    ) -> Result<StreamId, TryOpenStreamError<Lc>> {
+        let publish = &mut self.intake;
+        match self
+            .shared
+            .open_local(directionality, publish, waiter, true)
+        {
+            Ok((id, _)) => Ok(id),
+            Err(OpenRefused::AtLimit) => Err(TryOpenStreamError::AtLimit),
+            Err(OpenRefused::Ended(end)) => Err(LayerEndedError::new(end).into()),
+        }
+    }
+
+    fn cancel_wait(&mut self, wait: StreamWaiterToken) -> Option<Waker> {
+        self.shared.cancel_wait(wait)
+    }
+
+    fn poll_accept_held(
+        &mut self,
+        directionality: Directionality,
+        waiter: StreamWaiter<'_>,
+    ) -> Poll<Result<StreamId, LayerEndedError<Lc>>> {
+        self.shared
+            .poll_accept(directionality, waiter, true)
+            .map(|accepted| match accepted {
+                Ok((id, _)) => Ok(id),
+                Err(end) => Err(LayerEndedError::new(end)),
+            })
+    }
+
+    fn reclaim_writer<Ij, Kp>(&mut self, _: &mut StrategyPublisherOf<I>, id: StreamId) {
+        if let Some(part) = self.shared.held_sender_of(id, true) {
+            self.shared.sending_access(&part).give_up();
+        }
+    }
+
+    fn reclaim_reader<Ij, Kp>(&mut self, _: &mut StrategyPublisherOf<I>, id: StreamId) {
+        if let Some(part) = self.shared.held_receiver_of(id, true) {
+            self.shared.receiving_access(&part, id).give_up();
+        }
+    }
+
+    fn poll_write<Ij, Kp, B: Buf + ?Sized>(
+        &mut self,
+        _: &mut StrategyPublisherOf<I>,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        input: &mut B,
+        parameters: &P,
+        destination: &AnyActiveLinkPath,
+    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>> {
+        match self.shared.held_sending(id) {
+            Some(part) => self.shared.sending_access(&part).poll_write_with(
+                cx,
+                input,
+                parameters,
+                destination,
+            ),
+            None => Poll::Ready(Err(held_part_gone(id).into())),
+        }
+    }
+
+    fn close<Ij, Kp>(
+        &mut self,
+        _: &mut StrategyPublisherOf<I>,
+        id: StreamId,
+    ) -> Result<(), CloseError<Lc>> {
+        match self.shared.held_sending(id) {
+            Some(part) => self.shared.sending_access(&part).close(),
+            None => Err(held_part_gone(id).into()),
+        }
+    }
+
+    fn reset<Ij, Kp>(
+        &mut self,
+        _: &mut StrategyPublisherOf<I>,
+        id: StreamId,
+        code: ApplicationErrorCode,
+    ) -> Result<(), ResetError<Lc>> {
+        match self.shared.held_sending(id) {
+            Some(part) => self.shared.sending_access(&part).reset(code),
+            None => Err(held_part_gone(id).into()),
+        }
+    }
+
+    fn flush(&mut self, id: StreamId) -> Result<(), FlushError<Lc>> {
+        match self.shared.held_sending(id) {
+            Some(part) => self.shared.sending_access(&part).flush(),
+            None => Err(held_part_gone(id).into()),
+        }
+    }
+
+    fn poll_all_acknowledged(
+        &mut self,
+        id: StreamId,
+        registration: &mut Option<WakerRegistration>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
+        match self.shared.held_sending(id) {
+            Some(part) => self
+                .shared
+                .sending_access(&part)
+                .poll_all_acknowledged(registration, cx),
+            None => Poll::Ready(Err(held_part_gone(id).into())),
+        }
+    }
+
+    fn poll_read_into<Ij, Kp, O: BufMut + ?Sized>(
+        &mut self,
+        _: &mut StrategyPublisherOf<I>,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        destination: &mut O,
+    ) -> Poll<Result<usize, ReadErrorOf<Lc, Rs>>> {
+        match self.shared.held_receiving(id) {
+            Some(part) => self
+                .shared
+                .receiving_access(&part, id)
+                .poll_read_into(cx, destination),
+            None => Poll::Ready(Err(held_part_gone(id).into())),
+        }
+    }
+
+    fn poll_read_chunk<Ij, Kp>(
+        &mut self,
+        _: &mut StrategyPublisherOf<I>,
+        id: StreamId,
+        cx: &mut Context<'_>,
+        maximum: NonZeroUsize,
+    ) -> Poll<Result<Option<ChunkOf>, ReadErrorOf<Lc, Rs>>> {
+        match self.shared.held_receiving(id) {
+            Some(part) => self
+                .shared
+                .receiving_access(&part, id)
+                .poll_read_chunk(cx, maximum),
+            None => Poll::Ready(Err(held_part_gone(id).into())),
+        }
+    }
+
+    fn stop<Ij, Kp>(
+        &mut self,
+        _: &mut StrategyPublisherOf<I>,
+        id: StreamId,
+        code: ApplicationErrorCode,
+    ) -> Result<(), StopError<Lc>> {
+        match self.shared.held_receiving(id) {
+            Some(part) => self.shared.receiving_access(&part, id).stop(code),
+            None => Err(held_part_gone(id).into()),
+        }
+    }
+
+    fn abort_reading<Ij, Kp>(
+        &mut self,
+        _: &mut StrategyPublisherOf<I>,
+        id: StreamId,
+        code: ApplicationErrorCode,
+    ) {
+        if let Some(part) = self.shared.held_receiving(id) {
+            self.shared.receiving_access(&part, id).abort_reading(code);
+        }
+    }
+}

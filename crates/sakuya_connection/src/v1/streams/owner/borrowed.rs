@@ -1,0 +1,311 @@
+//! The halves of a selected set's streams, borrowed for their operations.
+
+use core::{
+    fmt,
+    future::{Future, poll_fn},
+    num::NonZeroUsize,
+    task::{Context, Poll},
+};
+
+use bytes::{Buf, BufMut};
+use sakuya_stream_sets::resets::StreamResets;
+use sakuya_stream_v1::{
+    receive::{read::ReadError, stop::StopError},
+    send::{
+        finish::{CloseError, ResetError},
+        write::{FlushError, WriteError, WriteReport},
+    },
+    send_options::destination::AnyActiveLinkPath,
+};
+use sakuya_wire_v1::{application_error::ApplicationErrorCode, stream_id::StreamId};
+
+use super::SelectedSetOf;
+use crate::{
+    error::ConnectionErrorsOf,
+    protocol::StreamResetsOfParts,
+    v1::{
+        Choices, CloseCauseOf, SendParametersOf,
+        application_handles::stream::{
+            AbortReading, AllAcknowledgedError, ResetStream, StopStream, StreamWrite,
+        },
+        send::SendTypes,
+        send_planning::{
+            ComponentPublishing, HostSendStrategyTypes, PublisherOf, StrategyPublisherFor,
+        },
+        streams::{
+            StreamSetFamily, held_ends::HeldEnds, native_set::StreamSetPositions,
+            send::StreamIntent,
+        },
+    },
+};
+
+type WriteLimitReasonOf<T, P, F> = <SelectedSetOf<T, P, F> as HeldEnds<
+    CloseCauseOf<T, P>,
+    SendTypes<T, P>,
+    StreamResetsOfParts<P>,
+>>::WriteLimitReason;
+
+type ReadErrorOf<T, P, F> = ReadError<
+    <SelectedSetOf<T, P, F> as HeldEnds<
+        CloseCauseOf<T, P>,
+        SendTypes<T, P>,
+        StreamResetsOfParts<P>,
+    >>::ReceiveTerminationReason,
+    CloseCauseOf<T, P>,
+    <StreamResetsOfParts<P> as StreamResets>::Remote,
+>;
+
+type ChunkOf<T, P, F> = <SelectedSetOf<T, P, F> as HeldEnds<
+    CloseCauseOf<T, P>,
+    SendTypes<T, P>,
+    StreamResetsOfParts<P>,
+>>::Chunk;
+
+macro_rules! borrowed_half {
+    ($name:ident, $doc:literal) => {
+        #[doc = $doc]
+        ///
+        /// It borrows the set and the layer's publisher, and does not end
+        /// the hold on the half when it is dropped.
+        pub struct $name<'a, T, P, F>
+        where
+            T: Choices,
+            P: ConnectionErrorsOf,
+            SendTypes<T, P>: HostSendStrategyTypes,
+            F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+                + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+        {
+            streams: &'a mut SelectedSetOf<T, P, F>,
+            publisher: &'a mut PublisherOf<T, P>,
+            id: StreamId,
+        }
+
+        impl<'a, T, P, F> $name<'a, T, P, F>
+        where
+            T: Choices,
+            P: ConnectionErrorsOf,
+            SendTypes<T, P>: HostSendStrategyTypes,
+            F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+                + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+        {
+            /// The half of `id`, which its holder holds in `streams`.
+            pub(super) fn new(
+                streams: &'a mut SelectedSetOf<T, P, F>,
+                publisher: &'a mut PublisherOf<T, P>,
+                id: StreamId,
+            ) -> Self {
+                Self {
+                    streams,
+                    publisher,
+                    id,
+                }
+            }
+        }
+
+        impl<T, P, F> fmt::Debug for $name<'_, T, P, F>
+        where
+            T: Choices,
+            P: ConnectionErrorsOf,
+            SendTypes<T, P>: HostSendStrategyTypes,
+            F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+                + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+        {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($name))
+                    .field("stream_id", &self.id)
+                    .finish_non_exhaustive()
+            }
+        }
+    };
+}
+
+borrowed_half!(
+    SelectedWriter,
+    "The sending half of a [`HeldWriter`](super::HeldWriter), borrowed for its operations."
+);
+borrowed_half!(
+    SelectedReader,
+    "The receiving half of a [`HeldReader`](super::HeldReader), borrowed for its operations."
+);
+
+/// A wait of [`all_acknowledged`](StreamWrite::all_acknowledged) lasts no
+/// longer than the borrow, as dropping its future withdraws it.
+impl<T, P, F> StreamWrite for SelectedWriter<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type Parameters = SendParametersOf<T>;
+    type Destination = AnyActiveLinkPath;
+    type CloseCause = CloseCauseOf<T, P>;
+    type WriteLimitReason = WriteLimitReasonOf<T, P, F>;
+    type Flush<'a>
+        = impl Future<Output = Result<(), FlushError<CloseCauseOf<T, P>>>> + 'a
+    where
+        Self: 'a;
+    type AllAcknowledged<'a>
+        = impl Future<Output = Result<(), AllAcknowledgedError<CloseCauseOf<T, P>>>> + 'a
+    where
+        Self: 'a;
+
+    fn poll_write_with<B: Buf + ?Sized>(
+        &mut self,
+        cx: &mut Context<'_>,
+        input: &mut B,
+        parameters: &SendParametersOf<T>,
+        destination: &AnyActiveLinkPath,
+    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<T, P, F>, CloseCauseOf<T, P>>>>
+    {
+        self.streams.poll_write::<P::Intent, _, _>(
+            self.publisher,
+            self.id,
+            cx,
+            input,
+            parameters,
+            destination,
+        )
+    }
+
+    fn close(&mut self) -> Result<(), CloseError<CloseCauseOf<T, P>>> {
+        self.streams.close::<P::Intent, _>(self.publisher, self.id)
+    }
+
+    fn flush(&mut self) -> Self::Flush<'_> {
+        poll_fn(move |_| Poll::Ready(self.streams.flush(self.id)))
+    }
+
+    fn all_acknowledged(&mut self) -> Self::AllAcknowledged<'_> {
+        let mut registration = None;
+        poll_fn(move |cx| {
+            drop(registration.take());
+            self.streams
+                .poll_all_acknowledged(self.id, &mut registration, cx)
+        })
+    }
+}
+
+impl<T, P, F> ResetStream for SelectedWriter<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type CloseCause = CloseCauseOf<T, P>;
+
+    fn reset(&mut self, code: ApplicationErrorCode) -> Result<(), ResetError<CloseCauseOf<T, P>>> {
+        self.streams
+            .reset::<P::Intent, _>(self.publisher, self.id, code)
+    }
+}
+
+impl<T, P, F> SelectedReader<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    /// Reads into `destination`; `Ok(0)` at the end of the stream or for no
+    /// room, and `Pending` with the waker of `cx` kept while nothing is
+    /// there to read.
+    ///
+    /// # Errors
+    ///
+    /// The receiving part's [`ReadError`].
+    #[allow(clippy::type_complexity)] // the read's result
+    pub fn poll_read_into<O: BufMut + ?Sized>(
+        &mut self,
+        cx: &mut Context<'_>,
+        destination: &mut O,
+    ) -> Poll<Result<usize, ReadErrorOf<T, P, F>>> {
+        self.streams
+            .poll_read_into::<P::Intent, _, _>(self.publisher, self.id, cx, destination)
+    }
+
+    /// Reads a block of at most `maximum` bytes; `None` at the end of the
+    /// stream, and otherwise as [`poll_read_into`](Self::poll_read_into).
+    ///
+    /// # Errors
+    ///
+    /// As [`poll_read_into`](Self::poll_read_into).
+    #[allow(clippy::type_complexity)] // the read's result
+    pub fn poll_read_chunk(
+        &mut self,
+        cx: &mut Context<'_>,
+        maximum: NonZeroUsize,
+    ) -> Poll<Result<Option<ChunkOf<T, P, F>>, ReadErrorOf<T, P, F>>> {
+        self.streams
+            .poll_read_chunk::<P::Intent, _>(self.publisher, self.id, cx, maximum)
+    }
+}
+
+impl<T, P, F> StopStream for SelectedReader<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    type CloseCause = CloseCauseOf<T, P>;
+
+    fn stop(&mut self, code: ApplicationErrorCode) -> Result<(), StopError<CloseCauseOf<T, P>>> {
+        self.streams
+            .stop::<P::Intent, _>(self.publisher, self.id, code)
+    }
+}
+
+impl<T, P, F> AbortReading for SelectedReader<'_, T, P, F>
+where
+    T: Choices,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
+    fn abort_reading(&mut self, code: ApplicationErrorCode) {
+        self.streams
+            .abort_reading::<P::Intent, _>(self.publisher, self.id, code);
+    }
+}

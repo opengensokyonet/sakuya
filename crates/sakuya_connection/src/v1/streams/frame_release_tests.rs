@@ -31,7 +31,8 @@ use sakuya_wire_v1::{
 };
 
 use super::{
-    FlowControlParameters, StreamReaderCredential, StreamSet, StreamSetFacts, StreamWaiter,
+    FlowControlParameters, StreamSet, StreamSetFacts, StreamWaiter,
+    held_ends::HeldEnds,
     locked::{LockedStreamSet, LockedStreamSetConfig, tests::TestTypes},
     owned::{OwnedStreamSet, OwnedStreamSetConfig},
     send::{StreamIntent, StreamIntentKey},
@@ -122,7 +123,7 @@ fn run<X, Rs>(
     reset_frame: impl FnOnce(ResetStreamFrame) -> Option<Rs::ResetFrame>,
     clear: impl FnOnce(&mut RankedSendPublisher<TestTypes>),
 ) where
-    X: StreamSet<(), TestTypes, Rs, SendParameters = Urgency>,
+    X: HeldEnds<(), TestTypes, Rs, SendParameters = Urgency>,
     Rs: StreamResets,
 {
     set.on_stream_frame(publish, EncryptionLevel::OneRtt, stream_frame(0, 10))
@@ -134,7 +135,7 @@ fn run<X, Rs>(
         ),
         Poll::Ready(Ok(accepted)) if accepted == stream()
     ));
-    set.reclaim_reader(publish, StreamReaderCredential::new(stream()));
+    set.reclaim_reader(publish, stream());
     clear(publish);
     match then {
         Then::Data => set.on_stream_frame(publish, EncryptionLevel::OneRtt, stream_frame(10, 50)),

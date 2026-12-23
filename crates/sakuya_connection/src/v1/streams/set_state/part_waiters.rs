@@ -21,8 +21,8 @@ use sakuya_stream_v1::{
 use smallvec::SmallVec;
 
 /// The wakers of those who wait on one part of a stream (`PartWaiters`):
-/// one task most often, and several when the holders of a shared
-/// credential wait at once, each of which is woken.
+/// one task most often, and several when the holders of a shared part wait
+/// at once, each of which is woken.
 pub(in crate::v1::streams) type PartWaiters = SmallVec<[Waker; 1]>;
 
 /// Keep `waker` among `waiters`, unless one there wakes the same task.

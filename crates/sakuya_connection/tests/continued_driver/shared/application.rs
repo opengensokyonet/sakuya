@@ -1,16 +1,12 @@
 //! Application tasks borrow the selected streams without owning the driver.
 use super::*;
 use nitori_io::ReadChunkHostExt as _;
-use sakuya_connection::v1::{
-    continuation::{ApplicationDriver, ApplicationSlot, SharedApplication},
-    streams::native_set::StreamSetPositions,
-};
+use sakuya_connection::v1::continuation::{ApplicationDriver, ApplicationSlot, SharedApplication};
 use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
 use std::{future::poll_fn, num::NonZeroUsize};
 
 type Storage = Rc<RefCell<ApplicationSlot<Live>>>;
 type Driver = ApplicationDriver<Storage, Live>;
-type Intent = <Parts as StreamSetPositions>::Intent;
 
 fn tick(network: &mut Network, driver: &mut Driver, server: &mut (impl Future + Unpin)) {
     advance_to(common::now() + ms(1));
@@ -102,7 +98,7 @@ fn max_streams_starts_the_selected_set_before_the_first_open() {
 }
 
 #[test]
-fn clones_exchange_stream_credentials_and_driver_drop_ends_all_access() {
+fn clones_exchange_stream_halves_and_driver_drop_ends_all_access() {
     let (client, observer, mut network, mut server) = at_selection();
     let Err(not_ready) = client.share_established(|slot| Rc::new(RefCell::new(slot))) else {
         panic!("handshake completion alone cannot grant application access")
@@ -184,26 +180,21 @@ fn clones_exchange_stream_credentials_and_driver_drop_ends_all_access() {
     });
     assert!(request.poll().is_pending());
 
-    // Send through the original handle using the opener’s credentials.
+    // Send through the original handle using the opener’s halves.
     let task = Outer::new();
     let mut cx = Context::from_waker(task.waker());
     handle
         .with_stream_access(|access| {
-            access
-                .with_writer(&writer, |set, publish, credential| {
-                    let mut data = &b"shared"[..];
-                    assert!(matches!(
-                        locked_stream!(poll_write [::<Intent, _, _>];
-                            set, publish, credential, &mut cx, &mut data,
-                            &Default::default(), &AnyActiveLinkPath,
-                        ),
-                        Poll::Ready(Ok(_))
-                    ));
-                    assert!(data.is_empty());
-                    locked_stream!(close [::<Intent, _>]; set, publish, credential).unwrap();
-                })
-                .unwrap();
-            assert!(access.with_reader(&reader, |_, _, _| ()).is_some());
+            let mut writer = access.writer(&writer).unwrap();
+            let mut data = &b"shared"[..];
+            assert!(matches!(
+                writer
+                    .poll_write_with(&mut cx, &mut data, &Default::default(), &AnyActiveLinkPath,),
+                Poll::Ready(Ok(_))
+            ));
+            assert!(data.is_empty());
+            writer.close().unwrap();
+            assert!(access.reader(&reader).is_some());
         })
         .unwrap();
 
@@ -248,19 +239,16 @@ fn clones_exchange_stream_credentials_and_driver_drop_ends_all_access() {
     assert_eq!(peer_receive.stream_id().initiator(), Initiator::Server);
     handle
         .with_stream_access(|access| {
-            access
-                .with_reader(&peer_receive, |set, publish, credential| {
-                    let mut data = Vec::new();
-                    assert!(matches!(
-                        locked_stream!(poll_read_into [::<Intent, _, _>];
-                            set, publish, credential, &mut cx, &mut data,
-                        ),
-                        Poll::Ready(Ok(4))
-                    ));
-                    assert_eq!(data, b"peer");
-                })
-                .unwrap();
-            assert!(access.with_writer(&peer_send, |_, _, _| ()).is_some());
+            let mut data = Vec::new();
+            assert!(matches!(
+                access
+                    .reader(&peer_receive)
+                    .unwrap()
+                    .poll_read_into(&mut cx, &mut data),
+                Poll::Ready(Ok(4))
+            ));
+            assert_eq!(data, b"peer");
+            assert!(access.writer(&peer_send).is_some());
         })
         .unwrap();
 

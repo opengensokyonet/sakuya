@@ -197,14 +197,13 @@ fn the_root_transfers_its_first_close_reason_to_the_retained_handle_state() {
 #[cfg(feature = "test-util")]
 mod stream_set {
     use super::*;
-    use sakuya_connection::protocol::StreamResetsOfParts;
     use sakuya_connection::v1::{
         application_handles::established_layer::TryOpenStreamError,
-        send::SendTypes,
         send_planning::{PublisherOf, SendStrategyPublisher},
-        streams::{StreamSet, StreamsOf, native_set::DriverStreamSetOf},
+        streams::native_set::{DriverStreamSetOf, StreamSetPositions},
     };
-    use sakuya_wire_v1::stream_id::{Directionality, StreamId};
+    use sakuya_test_support::lent_layer::LentLayer;
+    use sakuya_wire_v1::stream_id::StreamId;
 
     type Layer = Established<ServerChoices, ProtocolParts>;
     fn receive_bidirectional_limit(driver: &mut Driver<DriverChoices>, limit: u64) {
@@ -240,6 +239,7 @@ mod stream_set {
             .unwrap();
     }
 
+    /// Open a stream and give it up again; it still counts against the limit.
     fn open_bidi(
         driver: &mut Driver<DriverChoices>,
     ) -> Result<StreamId, TryOpenStreamError<CloseCauseOf<ServerChoices, ProtocolParts>>> {
@@ -251,16 +251,9 @@ mod stream_set {
                         DriverStreamSetOf<ServerChoices, ProtocolParts>,
                         SendStrategyPublisher<PublisherOf<ServerChoices, ProtocolParts>>,
                     ]>();
-                <StreamsOf<ServerChoices, ProtocolParts> as StreamSet<
-                    CloseCauseOf<ServerChoices, ProtocolParts>,
-                    SendTypes<ServerChoices, ProtocolParts>,
-                    StreamResetsOfParts<ProtocolParts>,
-                >>::open_held(
-                    streams.streams_mut(),
-                    publisher.publisher_mut(),
-                    Directionality::Bidirectional,
-                    None,
-                )
+                LentLayer::over(streams.streams_mut(), publisher.publisher_mut())
+                    .try_open_bi::<<ProtocolParts as StreamSetPositions>::Intent, kasen_handshake::role::Server>()
+                    .map(|(writer, _reader)| writer.stream_id())
             })
             .unwrap()
             .unwrap()

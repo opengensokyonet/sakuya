@@ -23,16 +23,16 @@
 //! A stream is reclaimed once each part it has is done, by whoever changed
 //! the part that made it so; a part held through the shared connection
 //! goes into the table of the held parts with its last result, until its
-//! holder's credential comes back ([`StreamSet::reclaim_writer`],
-//! [`StreamSet::reclaim_reader`]). Every part is held so, as nothing else
-//! reaches it; once its credential came back, the set forgets it, and an
-//! operation that names it reports an end of the layer it does not know.
+//! holder gives it back. Every part is held so, as nothing else reaches it;
+//! once it was given back, the set forgets it, and an operation that names
+//! it reports an end of the layer it does not know.
 //!
 //! When the driver panicked, the layer's end is only marked
 //! ([`StreamSet::driver_panicked`]): who waits is woken, and every
 //! operation of the application reports the end without changing anything.
 
 pub mod ends;
+mod held_ends;
 #[cfg(test)]
 mod tests;
 
@@ -44,7 +44,6 @@ use core::{
     task::{Context, Poll, Waker},
 };
 use sakuya_stream_sets::resets::StreamResets;
-use sakuya_stream_v1::waker_registration::WakerRegistration;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
 use bytes::{Buf, BufMut, Bytes};
@@ -55,11 +54,9 @@ use sakuya_stream_v1::{
         AtomicConnectionCreditReservation, AtomicConnectionSendFlowController,
         ConnectionSendFlowController,
     },
-    receive::stop::StopError,
     send::{
-        finish::{CloseError, ResetError},
         flow_control::SharedSendBufferBudget,
-        write::{FlushError, WriteError, WriteOutcome, WriteReport, WriteWait},
+        write::{WriteError, WriteOutcome, WriteReport, WriteWait},
     },
     send_buffer::{StreamSendBuffer, offset_map::OffsetMapStreamSendBuffer},
     send_options::{
@@ -85,8 +82,8 @@ use snafu::ResultExt;
 
 use super::{
     FlowControlParameters, ReceivingPartFrameSnafu, ResetStreamSnafu, SendBufferLimit,
-    SendingPartFrameSnafu, StreamReaderCredential, StreamSet, StreamSetFacts,
-    StreamSetFrameErrorOf, StreamSnafu, StreamWaiter, StreamWaiterToken, StreamWriterCredential,
+    SendingPartFrameSnafu, StreamSet, StreamSetFacts, StreamSetFrameErrorOf, StreamSnafu,
+    StreamWaiter, StreamWaiterToken,
     feedback::{self, StreamFeedbackHost},
     held_part_gone,
     native_set::peer_reset_support::PeerResetSupport,
@@ -97,20 +94,16 @@ use super::{
     },
     set_state::{
         ChunkOf, ConnectionIntents, ConnectionReceive, DataIntentSync, MarkerOf, PartDone,
-        PartWaiters, ReadErrorOf, ReceiveTerminationReasonOf, ReceivingEnd, SendingEnd, SetState,
-        WriteLimitReasonOf, WriterWakes, max_data_frame, new_receiving_end, new_sending_end,
-        part_made, part_reclaimed, read_block, read_count, state_after, state_before,
-        wake_part_waiters,
+        PartWaiters, ReadErrorOf, ReceivingEnd, SendingEnd, SetState, WriteLimitReasonOf,
+        WriterWakes, max_data_frame, new_receiving_end, new_sending_end, part_made, part_reclaimed,
+        read_block, read_count, state_after, state_before, wake_part_waiters,
     },
 };
 use crate::{
     feedback::InjectSummary,
     send_strategy::{IntentPublisher, PlacedPublisher, PublishOutcome, PublishTo, SendIntent},
     v1::{
-        application_handles::{
-            connection::wake_all, established_layer::TryOpenStreamError,
-            stream::AllAcknowledgedError,
-        },
+        application_handles::{connection::wake_all, established_layer::TryOpenStreamError},
         events::{EventInitiator, NoEvents, SharedEvents},
         send_planning::{
             ComponentIntake, ComponentPublishing, HostSendStrategyTypes, PublishedTicketOf,
@@ -150,8 +143,7 @@ pub struct OwnedStreamSet<Lc, K, Rs: StreamResets, P = Urgency, E = NoEvents> {
 
 /// One part of one stream as the set holds it: the sending or the
 /// receiving part `X`, and whether it is held through the shared
-/// connection, from when it is handed out until its holder's credential
-/// comes back.
+/// connection, from when it is handed out until its holder gives it back.
 struct OwnedStreamEnd<X> {
     end: X,
     held: bool,
@@ -427,8 +419,7 @@ where
     /// Change the sending part of `held` for an operation of its holder, as
     /// [`change_sending`](Self::change_sending) does, on this side's action.
     /// Once the driver panicked, the end it marked, and nothing changes;
-    /// once the credential came back, an end of the layer it does not
-    /// know.
+    /// once the part was given back, an end of the layer it does not know.
     fn change_held_sending<H, R>(
         &mut self,
         id: StreamId,
@@ -446,7 +437,7 @@ where
             EventInitiator::Local,
             |end, events, _, _, wakes| change(end, events, wakes),
         )
-        .ok_or_else(|| held_part_gone(Some(id)))
+        .ok_or_else(|| held_part_gone(id))
     }
 
     /// Change the receiving part of `held` for an operation of its holder,
@@ -463,7 +454,7 @@ where
     {
         self.panicked()?;
         self.change_receiving(id, Find::Held, true, publish, EventInitiator::Local, change)
-            .ok_or_else(|| held_part_gone(Some(id)))
+            .ok_or_else(|| held_part_gone(id))
     }
 
     /// Reclaim the stream `id` if each part it has is done: its parts leave
@@ -962,7 +953,7 @@ where
         accepted.map_or(Poll::Pending, Poll::Ready)
     }
 
-    /// The holder of the sending part of `id` gave its credential back:
+    /// The holder of the sending part of `id` gave it back:
     /// the writer gives the stream up, the part is no longer held, and the
     /// stream is reclaimed if it is done; a part reclaimed already leaves
     /// the table of the held parts. Once the driver panicked, nothing
@@ -995,8 +986,8 @@ where
         );
     }
 
-    /// The holder of the receiving part of `id` gave its credential back,
-    /// as [`reclaim_writer_through`](Self::reclaim_writer_through) for the
+    /// The holder of the receiving part of `id` gave it back, as
+    /// [`reclaim_writer_through`](Self::reclaim_writer_through) for the
     /// sending part.
     fn reclaim_reader_through<H>(&mut self, publish: &mut H, id: StreamId)
     where
@@ -1038,7 +1029,7 @@ where
         self.panicked()?;
         let set = &mut self.set;
         let end = found(&mut set.senders, &mut set.held_senders, id, Find::Held)
-            .ok_or_else(|| held_part_gone(Some(id)))?;
+            .ok_or_else(|| held_part_gone(id))?;
         let budget = &self.send_buffer_budget;
         let mut wakes = WriterWakes::default();
         let waits = end.wait_for_shared(wait, waker, &self.connection_send, budget, &mut wakes);
@@ -1150,7 +1141,7 @@ where
 
     /// The sending part of `id` for an operation of its holder that changes
     /// nothing but the wakers kept: once the driver panicked, the end it
-    /// marked; once the credential came back, an end it does not know.
+    /// marked; once the part was given back, an end it does not know.
     fn held_sending(
         &mut self,
         id: StreamId,
@@ -1162,7 +1153,7 @@ where
             id,
             Find::Held,
         )
-        .ok_or_else(|| held_part_gone(Some(id)))
+        .ok_or_else(|| held_part_gone(id))
     }
 
     // ---- the frames written, and what becomes of them ----
@@ -1315,15 +1306,10 @@ where
     OffsetMapStreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>:
         StreamSendBuffer<Bytes, AtomicConnectionCreditReservation, MarkerOf<P>>,
 {
-    /// Nothing of it is held apart from the connection.
-    type Handle = ();
     type Config = OwnedStreamSetConfig;
     type SendParameters = P;
     type Events = E;
     type Intake = ();
-    type WriteLimitReason = WriteLimitReasonOf<Rs, P>;
-    type ReceiveTerminationReason = ReceiveTerminationReasonOf<Rs>;
-    type Chunk = ChunkOf;
 
     fn new(
         facts: StreamSetFacts<Rs::PeerSupport>,
@@ -1333,8 +1319,6 @@ where
     ) -> Self {
         Self::made(facts, config, events)
     }
-
-    fn handle(&self) {}
 
     /// A STREAM frame in a 0-RTT packet marks its stream once the stream
     /// took it.
@@ -1491,201 +1475,6 @@ where
         self.config
             .send_buffer_limit
             .follow_congestion_window(&self.send_buffer_budget, window);
-    }
-
-    fn open_held<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        directionality: Directionality,
-        waiter: Option<StreamWaiter<'_>>,
-    ) -> Result<StreamId, TryOpenStreamError<Lc>>
-    where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
-    {
-        self.open_held_through(&mut placed::<_, P, Ij>(publish), directionality, waiter)
-    }
-
-    fn cancel_wait(&mut self, wait: StreamWaiterToken) -> Option<Waker> {
-        if self.panic_end.is_some() {
-            return None;
-        }
-        self.withdraw_wait(wait)
-    }
-
-    fn poll_accept_held(
-        &mut self,
-        directionality: Directionality,
-        waiter: StreamWaiter<'_>,
-    ) -> Poll<Result<StreamId, LayerEndedError<Lc>>> {
-        self.poll_accept_now(directionality, waiter)
-    }
-
-    /// The credential names the stream whose writer is let go now.
-    fn reclaim_writer<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        credential: StreamWriterCredential,
-    ) where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
-    {
-        self.reclaim_writer_through(&mut placed::<_, P, Ij>(publish), credential.stream_id());
-    }
-
-    /// As [`reclaim_writer`](Self::reclaim_writer) for the reader.
-    fn reclaim_reader<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        credential: StreamReaderCredential,
-    ) where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
-    {
-        self.reclaim_reader_through(&mut placed::<_, P, Ij>(publish), credential.stream_id());
-    }
-
-    fn poll_write<Ij, Kp, B: Buf + ?Sized>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamWriterCredential,
-        cx: &mut Context<'_>,
-        input: &mut B,
-        parameters: &P,
-        destination: &AnyActiveLinkPath,
-    ) -> Poll<Result<WriteReport, WriteError<WriteLimitReasonOf<Rs, P>, Lc>>>
-    where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
-    {
-        self.poll_write_through(
-            &mut placed::<_, P, Ij>(publish),
-            held.stream_id(),
-            cx,
-            input,
-            parameters,
-            destination,
-        )
-    }
-
-    fn close<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamWriterCredential,
-    ) -> Result<(), CloseError<Lc>>
-    where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
-    {
-        self.close_through(&mut placed::<_, P, Ij>(publish), held.stream_id())
-    }
-
-    fn reset<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamWriterCredential,
-        code: ApplicationErrorCode,
-    ) -> Result<(), ResetError<Lc>>
-    where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
-    {
-        self.reset_through(&mut placed::<_, P, Ij>(publish), held.stream_id(), code)
-    }
-
-    fn reset_with<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamWriterCredential,
-        request: Rs::ResetRequest,
-    ) -> Result<(), Rs::ResetRequestError<Lc>>
-    where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
-    {
-        self.reset_with_through(&mut placed::<_, P, Ij>(publish), held.stream_id(), request)
-    }
-
-    fn poll_flushed(
-        &mut self,
-        held: &StreamWriterCredential,
-        _: &mut Context<'_>,
-    ) -> Poll<Result<(), FlushError<Lc>>> {
-        Poll::Ready(self.flush_held(held.stream_id()))
-    }
-
-    fn poll_all_acknowledged(
-        &mut self,
-        held: &StreamWriterCredential,
-        registration: &mut Option<WakerRegistration>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), AllAcknowledgedError<Lc>>> {
-        self.poll_held_all_acknowledged(held.stream_id(), registration, cx.waker())
-    }
-
-    fn poll_reliable_acknowledged(
-        &mut self,
-        held: &StreamWriterCredential,
-        registration: &mut Option<WakerRegistration>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>> {
-        self.poll_held_reliable_acknowledged(held.stream_id(), registration, cx.waker())
-    }
-
-    fn poll_read_into<Ij, Kp, O: BufMut + ?Sized>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamReaderCredential,
-        cx: &mut Context<'_>,
-        destination: &mut O,
-    ) -> Poll<Result<usize, ReadErrorOf<Lc, Rs>>>
-    where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
-    {
-        self.poll_read_into_through(
-            &mut placed::<_, P, Ij>(publish),
-            held.stream_id(),
-            cx,
-            destination,
-        )
-    }
-
-    fn poll_read_chunk<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamReaderCredential,
-        cx: &mut Context<'_>,
-        maximum: NonZeroUsize,
-    ) -> Poll<Result<Option<ChunkOf>, ReadErrorOf<Lc, Rs>>>
-    where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
-    {
-        self.poll_read_chunk_through(
-            &mut placed::<_, P, Ij>(publish),
-            held.stream_id(),
-            cx,
-            maximum,
-        )
-    }
-
-    fn stop<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamReaderCredential,
-        code: ApplicationErrorCode,
-    ) -> Result<(), StopError<Lc>>
-    where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
-    {
-        self.stop_through(&mut placed::<_, P, Ij>(publish), held.stream_id(), code)
-    }
-
-    fn abort_reading<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamReaderCredential,
-        code: ApplicationErrorCode,
-    ) where
-        StrategyPublisherOf<I>: StrategyPublisherForTicket<StreamIntent<P>, Ij, Kp>,
-    {
-        self.abort_reading_through(&mut placed::<_, P, Ij>(publish), held.stream_id(), code);
-    }
-
-    fn received_zero_rtt(&self, held: &StreamReaderCredential) -> bool {
-        self.held_received_zero_rtt(held.stream_id())
     }
 
     fn supply_stream<Ij, Kp, W, Q, Idx>(

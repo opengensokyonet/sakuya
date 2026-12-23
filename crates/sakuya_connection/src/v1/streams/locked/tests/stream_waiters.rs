@@ -6,11 +6,14 @@
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::AtomicUsize;
-use std::task::{Context, Poll, Wake};
+use std::task::Wake;
 
 use super::share_lender::ShareLender;
 use super::*;
-use crate::v1::application_handles::layer_call::{LayerCall, LayerOperation};
+use crate::v1::application_handles::{
+    established_layer::TryOpenStreamError,
+    layer_call::{LayerCall, LayerOperation},
+};
 
 /// The share of the tests' set.
 type Share = StreamSetShare<(), TestTicket, TestPublish, Rfc9000StreamResets, Urgency, NoEvents>;

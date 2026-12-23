@@ -1,5 +1,9 @@
 use crate::v1::streams::set_state::DATA_DUE_CALLS;
 use bytes::Bytes;
+use core::{
+    num::NonZeroUsize,
+    task::{Context, Poll, Waker},
+};
 use sakuya_stream_sets::resets::Rfc9000StreamResets;
 use sakuya_stream_v1::{
     connection::{CloseReason, LayerEnd},
@@ -35,7 +39,9 @@ use sakuya_wire_v1::{
 
 use super::*;
 use crate::send_strategy::SendIntent;
-use crate::v1::streams::FlowControlParameters;
+use crate::v1::streams::{
+    FlowControlParameters, StreamWaiter, StreamWaiterToken, held_ends::HeldEnds,
+};
 use crate::v1::streams::{send::shortest_stream_frame, set_state::max_streams_frame};
 use sakuya_stream_v1::{send::SendTerminalState, send_options::SendOptions};
 
@@ -134,9 +140,9 @@ where
 /// strategy types, so that its methods know them.
 pub(in crate::v1::streams) fn lent<X, Rs>(
     set: &mut X,
-) -> &mut impl StreamSet<(), TestTypes, Rs, SendParameters = Urgency, Handle = X::Handle>
+) -> &mut impl HeldEnds<(), TestTypes, Rs, SendParameters = Urgency>
 where
-    X: StreamSet<(), TestTypes, Rs, SendParameters = Urgency>,
+    X: HeldEnds<(), TestTypes, Rs, SendParameters = Urgency>,
     Rs: StreamResets,
 {
     set
@@ -826,7 +832,7 @@ where
     X: StreamSet<(), TestTypes, Rs, SendParameters = Urgency>,
     Rs: StreamResets,
 {
-    use core::{marker::PhantomData, num::NonZeroUsize};
+    use core::marker::PhantomData;
 
     use bytes::BytesMut;
     use sakuya_recovery_v1::send_journals::{DequeSendJournals, SendJournals as _};
@@ -1416,7 +1422,6 @@ fn acknowledging_a_prefix_preserves_the_locked_intent_and_releases_budget_once()
     write(&set, 0, 30);
     events();
 
-    let held = StreamWriterCredential::new(other);
     let wakes = Arc::new(Wakes::default());
     let waker = Waker::from(Arc::clone(&wakes));
     let mut input = Bytes::from_static(b"twenty bytes to send");
@@ -1424,7 +1429,7 @@ fn acknowledging_a_prefix_preserves_the_locked_intent_and_releases_budget_once()
         lent(set)
             .poll_write(
                 publish,
-                &held,
+                other,
                 &mut Context::from_waker(&waker),
                 &mut input,
                 &Urgency::default(),
@@ -2108,6 +2113,11 @@ mod extension_resets {
     use crate::v1::streams::test_resets::{
         ExtensionTestResets, TestResetError, TestResetFrame, TestResetRequest,
     };
+    use crate::v1::{
+        application_handles::{layer_call::LayerLender, stream_layer::ApplicationStreams},
+        streams::locked::tests::share_lender::ShareLender,
+    };
+    use kasen_handshake::role;
 
     type ExtensionSet = LockedStreamSet<(), TestTicket, TestPublish, ExtensionTestResets>;
 
@@ -2115,13 +2125,7 @@ mod extension_resets {
     /// with the kind's frame too.
     fn lent(
         set: &mut ExtensionSet,
-    ) -> &mut impl StreamSet<
-        (),
-        TestTypes,
-        ExtensionTestResets,
-        SendParameters = Urgency,
-        Handle = LockedStreamSetHandle<(), TestTicket, TestPublish, ExtensionTestResets>,
-    > {
+    ) -> &mut impl StreamSet<(), TestTypes, ExtensionTestResets, SendParameters = Urgency> {
         set
     }
 
@@ -2165,25 +2169,24 @@ mod extension_resets {
     #[test]
     fn the_peers_parameters_of_this_handshake_allow_the_kinds_reset() {
         let mut set = extension_client_set(false);
-        let opened = lent(&mut set)
-            .open_held(&mut publisher(), Directionality::Bidirectional, None)
+        let lender = ShareLender(Arc::clone(&set.shared));
+        let (mut writer, _reader) = lender
+            .with(|set, publish| {
+                <ExtensionSet as ApplicationStreams<_, (), role::Client>>::try_open_bi(
+                    set, publish, &lender,
+                )
+            })
+            .expect("the layer has not ended")
             .expect("the peer allows three");
-        let reset = |set: &mut ExtensionSet| {
-            lent(set).reset_with(
-                &mut publisher(),
-                &StreamWriterCredential::new(opened),
-                TestResetRequest {
-                    code: ApplicationErrorCode::new(v(3)),
-                },
-            )
+        let mut reset = || {
+            writer.share.reset_with(TestResetRequest {
+                code: ApplicationErrorCode::new(v(3)),
+            })
         };
-        assert!(matches!(
-            reset(&mut set),
-            Err(TestResetError::NotSupportedByPeer)
-        ));
+        assert!(matches!(reset(), Err(TestResetError::NotSupportedByPeer)));
         let granted = set.shared.facts.granted_by_peer;
         lent(&mut set).peer_transport_parameters_known(&mut publisher(), granted, true);
-        reset(&mut set).expect("the peer allows it now");
+        reset().expect("the peer allows it now");
         events();
     }
 

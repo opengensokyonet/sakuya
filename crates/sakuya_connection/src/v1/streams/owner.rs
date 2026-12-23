@@ -2,8 +2,10 @@
 //! The driver keeps the initial facts until the first operation needs a
 //! set. Afterwards it owns only a record of control notifications.
 
+mod borrowed;
 mod held;
 mod notices;
+pub use borrowed::{SelectedReader, SelectedWriter};
 pub use held::{HeldReader, HeldStream, HeldWriter, SelectedStreamAccess};
 pub use notices::StreamNotices;
 use notices::{Delivery, Notice};
@@ -16,6 +18,7 @@ use super::{
     StreamSet, StreamSetFamily, StreamSetFrameErrorOf,
     access::{Access, Receive},
     control::ByOwner,
+    held_ends::HeldEnds,
     native_set::{DriverStreamSetOf, StreamSetPositions, supply_stream_frame},
     send::{StreamFrameKind, StreamIntent},
 };
@@ -134,7 +137,7 @@ where
         }
     }
 
-    /// Route future credential returns to the latest driving task.
+    /// Route the return of held halves to the latest driving task.
     pub(in crate::v1) fn register(&mut self, waker: &Waker) {
         match &mut self.state {
             Some(Selection::Dormant { driver, .. }) => match driver {
@@ -184,7 +187,7 @@ where
     F: StreamSetFamily<SendParameters = SendParametersOf<T>>
         + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    SelectedSetOf<T, P, F>: StreamSet<
+    SelectedSetOf<T, P, F>: HeldEnds<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
@@ -227,11 +230,11 @@ where
                                 publish, granted, support,
                             ),
                         Notice::Window(window) => streams.update_congestion_window(window),
-                        Notice::ReclaimWriter(writer) => {
-                            streams.reclaim_writer::<P::Intent, _>(publish, writer);
+                        Notice::ReclaimWriter(id) => {
+                            streams.reclaim_writer::<P::Intent, _>(publish, id);
                         }
-                        Notice::ReclaimReader(reader) => {
-                            streams.reclaim_reader::<P::Intent, _>(publish, reader);
+                        Notice::ReclaimReader(id) => {
+                            streams.reclaim_reader::<P::Intent, _>(publish, id);
                         }
                         Notice::Delivered(summary) => {
                             streams.on_frame_delivered::<P::Intent, _>(publish, summary);
@@ -259,7 +262,7 @@ where
     F: StreamSetFamily<SendParameters = Params>
         + ComponentPublishing<SendTypes<T, P>, StreamIntent<Params>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<Params>, P::Intent> + 'static,
-    SelectedSetOf<T, P, F>: StreamSet<
+    SelectedSetOf<T, P, F>: HeldEnds<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
@@ -345,7 +348,7 @@ where
     F: StreamSetFamily<SendParameters = Params>
         + ComponentPublishing<SendTypes<T, P>, StreamIntent<Params>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<Params>, P::Intent> + 'static,
-    SelectedSetOf<T, P, F>: StreamSet<
+    SelectedSetOf<T, P, F>: HeldEnds<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,

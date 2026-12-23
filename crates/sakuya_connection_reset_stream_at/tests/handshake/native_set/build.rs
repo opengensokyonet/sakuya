@@ -4,9 +4,9 @@ macro_rules! build_cases {
         fn absent_peer_parameters_do_not_allow_reliable_reset() {
             let mut fixture = Fixture::new();
             fixture.establish();
-            let writer = fixture.accept_peer_bidi();
+            let (mut writer, _reader) = fixture.accept_peer_bidi();
             assert!(matches!(
-                fixture.reset_at(&writer),
+                reset_at(&mut writer),
                 Err(ResetAtError::NotSupportedByPeer)
             ));
         }
@@ -16,8 +16,8 @@ macro_rules! build_cases {
             let mut fixture = Fixture::new();
             fixture.receive(true, 1, true);
             fixture.establish();
-            let writer = StreamWriterCredential::new(fixture.open_bidi().unwrap());
-            fixture.reset_at(&writer).unwrap();
+            let (mut writer, _reader) = fixture.open_bidi().unwrap();
+            reset_at(&mut writer).unwrap();
         }
 
         #[test]
@@ -25,8 +25,8 @@ macro_rules! build_cases {
             let mut fixture = Fixture::new();
             fixture.remember(true, 1);
             fixture.establish();
-            let writer = StreamWriterCredential::new(fixture.open_bidi().unwrap());
-            fixture.reset_at(&writer).unwrap();
+            let (mut writer, _reader) = fixture.open_bidi().unwrap();
+            reset_at(&mut writer).unwrap();
         }
     };
 }

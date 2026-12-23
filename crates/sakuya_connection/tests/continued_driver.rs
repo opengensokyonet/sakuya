@@ -96,9 +96,7 @@ use sakuya_connection::{
     connection_driver::ConnectionDriver,
     kind::Connection,
     prelude::*,
-    protocol::StreamResetsOfParts,
     v1::{
-        CloseCauseOf,
         advancing::ConnectionExporter,
         application_handles::connection::{ConnectionHandle, ExporterOf},
         close::CloseReasonRecord,
@@ -106,11 +104,7 @@ use sakuya_connection::{
         continuation::{Running, Selection, UseStreams},
         keys::OneRttKeys,
         new_token::ServerOnlyStart,
-        send::SendTypes,
-        streams::{
-            StreamSet, StreamWaiter,
-            owner::{HeldStream, SelectedSetOf},
-        },
+        streams::{StreamWaiter, owner::HeldStream},
     },
 };
 use sakuya_connection_handshake::quic::ClientHandshake;
@@ -127,7 +121,6 @@ use sakuya_wire_v1::{
 
 type ClientRoot = Connection<ClientChoices, Parts>;
 type ServerRoot = Connection<ServerChoices, Parts>;
-type ClientSet = SelectedSetOf<ClientChoices, Parts, OwnedStreamSetFamily>;
 
 fn start_server(
     clock: &TlsClock,
@@ -179,16 +172,6 @@ fn deliver_to_server(routing: &Routing, link: &TestLinkId) {
     for (_, payload) in common::take_sent() {
         routing.deliver(payload, link);
     }
-}
-
-macro_rules! client_stream {
-    ($method:ident [$($parameters:tt)*]; $($arg:expr),+ $(,)?) => {
-        <ClientSet as StreamSet<
-            CloseCauseOf<ClientChoices, Parts>,
-            SendTypes<ClientChoices, Parts>,
-            StreamResetsOfParts<Parts>,
-        >>::$method $($parameters)* ($($arg),+)
-    };
 }
 
 #[path = "continued_driver/in_flight.rs"]
@@ -325,9 +308,7 @@ fn a_direct_client_selects_owned_streams_and_receives_the_servers_first_stream()
     assert_eq!(count.load(std::sync::atomic::Ordering::Relaxed), 1);
     client
         .with_stream_access(|access| {
-            use sakuya_connection::v1::streams::native_set::StreamSetPositions;
             use std::num::NonZeroUsize;
-            type Intent = <Parts as StreamSetPositions>::Intent;
             let Poll::Ready(Ok(HeldStream::Bidirectional { writer, reader })) = access
                 .poll_accept_held(
                     Directionality::Bidirectional,
@@ -339,20 +320,19 @@ fn a_direct_client_selects_owned_streams_and_receives_the_servers_first_stream()
             assert_eq!(writer.stream_id(), reader.stream_id());
             assert_eq!(reader.stream_id().initiator(), Initiator::Server);
             assert_eq!(reader.stream_id().index(), 0);
-            access.with_reader(&reader, |set, publisher, credential| {
-                let Poll::Ready(Ok(Some(data))) = client_stream!(poll_read_chunk [::<Intent, _>];
-                    set, publisher, credential, &mut cx, NonZeroUsize::new(DATA.len()).unwrap(),
-                ) else {
-                    panic!("the client must have the acknowledged bytes");
-                };
-                assert_eq!(bytes::Buf::chunk(&data), DATA);
-                assert!(matches!(
-                    client_stream!(poll_read_chunk [::<Intent, _>];
-                        set, publisher, credential, &mut cx, NonZeroUsize::MIN,
-                    ),
-                    Poll::Ready(Ok(None))
-                ));
-            }).expect("the reader belongs to this layer");
+            let mut reader = access
+                .reader(&reader)
+                .expect("the reader belongs to this layer");
+            let Poll::Ready(Ok(Some(data))) =
+                reader.poll_read_chunk(&mut cx, NonZeroUsize::new(DATA.len()).unwrap())
+            else {
+                panic!("the client must have the acknowledged bytes");
+            };
+            assert_eq!(bytes::Buf::chunk(&data), DATA);
+            assert!(matches!(
+                reader.poll_read_chunk(&mut cx, NonZeroUsize::MIN),
+                Poll::Ready(Ok(None))
+            ));
         })
         .expect("the selected layer is still active");
     #[cfg(feature = "test-util")]

@@ -17,7 +17,8 @@ use crate::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, StrategyPublisherFor,
         },
         streams::{
-            StreamSet, StreamSetFamily,
+            StreamSetFamily,
+            held_ends::HeldEnds,
             native_set::StreamSetPositions,
             owner::{
                 DeferredStreams, SelectedIntakeOf, SelectedSetOf, SelectedStreamAccess,
@@ -43,7 +44,7 @@ where
     F: StreamSetFamily<SendParameters = Params>
         + ComponentPublishing<SendTypes<T, P>, StreamIntent<Params>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<Params>, P::Intent> + 'static,
-    SelectedSetOf<T, P, F>: StreamSet<
+    SelectedSetOf<T, P, F>: HeldEnds<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
@@ -109,7 +110,7 @@ where
     F: StreamSetFamily<SendParameters = Params>
         + ComponentPublishing<SendTypes<T, P>, StreamIntent<Params>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<Params>, P::Intent> + 'static,
-    SelectedSetOf<T, P, F>: StreamSet<
+    SelectedSetOf<T, P, F>: HeldEnds<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
@@ -120,7 +121,7 @@ where
         >,
 {
     /// Work with this connection's selected stream set. A clone of the
-    /// handle can return or use credentials obtained through another clone.
+    /// handle can use or give back halves obtained through another clone.
     /// The driver may no longer exist, in which case the callback is skipped.
     pub fn with_stream_access<O>(
         &self,

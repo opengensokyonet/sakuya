@@ -19,17 +19,6 @@ type Shared = Rc<RefCell<ConnectionDriver<Client>>>;
 type Handle = ConnectionHandle<Shared>;
 type Owner = SharedConnectionDriver<Shared>;
 type Live = Running<Owner, SelectedStreams<ClientChoices, Parts, LockedStreamSetFamily>>;
-type Locked = SelectedSetOf<ClientChoices, Parts, LockedStreamSetFamily>;
-
-macro_rules! locked_stream {
-    ($method:ident [$($parameters:tt)*]; $($arg:expr),+ $(,)?) => {
-        <Locked as StreamSet<
-            CloseCauseOf<ClientChoices, Parts>,
-            SendTypes<ClientChoices, Parts>,
-            StreamResetsOfParts<Parts>,
-        >>::$method $($parameters)* ($($arg),+)
-    };
-}
 
 struct Network {
     flow: Option<ClientHandshake<Client, ClientEngine>>,
@@ -315,45 +304,35 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
     assert!(local_reader.end().is_none());
     {
         use nitori_io::ReadChunkHostExt as _;
-        use sakuya_connection::v1::streams::native_set::StreamSetPositions;
         use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
-        use std::num::NonZeroUsize;
-        type Intent = <Parts as StreamSetPositions>::Intent;
+        use std::{num::NonZeroUsize, pin::pin};
         const REPLY: &[u8] = b"locked reply";
         client
             .with_stream_access(|access| {
-                access
-                    .with_reader(&local_reader, |set, publish, credential| {
-                        let mut received = Vec::new();
-                        assert!(matches!(
-                            locked_stream!(poll_read_into [::<Intent, _, _>];
-                                set, publish, credential, &mut cx, &mut received,
-                            ),
-                            Poll::Ready(Ok(n)) if n == REQUEST.len()
-                        ));
-                        assert_eq!(received, REQUEST);
-                        assert!(matches!(
-                            locked_stream!(poll_read_into [::<Intent, _, _>];
-                                set, publish, credential, &mut cx, &mut received,
-                            ),
-                            Poll::Ready(Ok(0))
-                        ));
-                    })
-                    .unwrap();
-                access
-                    .with_writer(&local_writer, |set, publish, credential| {
-                        let mut reply = REPLY;
-                        assert!(matches!(
-                            locked_stream!(poll_write [::<Intent, _, _>];
-                                set, publish, credential, &mut cx, &mut reply,
-                                &Default::default(), &AnyActiveLinkPath,
-                            ),
-                            Poll::Ready(Ok(_))
-                        ));
-                        assert!(reply.is_empty());
-                        locked_stream!(close [::<Intent, _>]; set, publish, credential).unwrap();
-                    })
-                    .unwrap();
+                let mut reader = access.reader(&local_reader).unwrap();
+                let mut received = Vec::new();
+                assert!(matches!(
+                    reader.poll_read_into(&mut cx, &mut received),
+                    Poll::Ready(Ok(n)) if n == REQUEST.len()
+                ));
+                assert_eq!(received, REQUEST);
+                assert!(matches!(
+                    reader.poll_read_into(&mut cx, &mut received),
+                    Poll::Ready(Ok(0))
+                ));
+                let mut writer = access.writer(&local_writer).unwrap();
+                let mut reply = REPLY;
+                assert!(matches!(
+                    writer.poll_write_with(
+                        &mut cx,
+                        &mut reply,
+                        &Default::default(),
+                        &AnyActiveLinkPath,
+                    ),
+                    Poll::Ready(Ok(_))
+                ));
+                assert!(reply.is_empty());
+                writer.close().unwrap();
             })
             .unwrap();
         let before = network.client_outer.wakes();
@@ -377,9 +356,8 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
             }
             let ack = client
                 .with_stream_access(|access| {
-                    access.with_writer(&local_writer, |set, _, credential| {
-                    locked_stream!(poll_all_acknowledged []; set, credential, &mut None, &mut cx)
-                }).unwrap()
+                    let mut writer = access.writer(&local_writer).unwrap();
+                    pin!(writer.all_acknowledged()).poll(&mut cx)
                 })
                 .unwrap();
             if finished && matches!(ack, Poll::Ready(Ok(()))) {
@@ -446,7 +424,7 @@ fn abandoning_the_unstarted_handshake_reports_the_real_cause() {
 }
 
 #[test]
-fn the_same_stream_id_on_a_new_connection_does_not_authorize_old_credentials() {
+fn the_same_stream_id_on_a_new_connection_does_not_authorize_old_halves() {
     fn first(client: &mut Live) -> HeldStream<ClientChoices, Parts> {
         client
             .with_stream_access(|access| {
@@ -478,10 +456,70 @@ fn the_same_stream_id_on_a_new_connection_does_not_authorize_old_credentials() {
     assert_eq!(reader.stream_id(), old_reader.stream_id());
     client
         .with_stream_access(|access| {
-            assert!(access.with_writer(&old_writer, |_, _, _| ()).is_none());
-            assert!(access.with_reader(&old_reader, |_, _, _| ()).is_none());
-            assert!(access.with_writer(&writer, |_, _, _| ()).is_some());
-            assert!(access.with_reader(&reader, |_, _, _| ()).is_some());
+            assert!(access.writer(&old_writer).is_none());
+            assert!(access.reader(&old_reader).is_none());
+            assert!(access.writer(&writer).is_some());
+            assert!(access.reader(&reader).is_some());
+        })
+        .unwrap();
+}
+
+#[test]
+fn the_borrowed_halves_reset_stop_and_abandon_a_stream() {
+    use sakuya_connection::v1::application_handles::stream::AllAcknowledgedError;
+    use sakuya_stream_v1::{
+        receive::read::ReadError, send::write::WriteError,
+        send_options::destination::AnyActiveLinkPath,
+    };
+    use sakuya_var_int::VarInt;
+    use sakuya_wire_v1::application_error::ApplicationErrorCode;
+    use std::pin::pin;
+
+    let code = |value| ApplicationErrorCode::new(VarInt::from_u32(value));
+    let (mut client, _handle, network, _server) = connected();
+    let mut cx = Context::from_waker(network.client_outer.waker());
+    client
+        .with_stream_access(|access| {
+            let HeldStream::Bidirectional { writer, reader } = access
+                .open_held(Directionality::Bidirectional, None)
+                .unwrap()
+            else {
+                panic!("a local bidirectional stream gives both halves");
+            };
+            let mut write = access.writer(&writer).unwrap();
+            let mut data = &b"given up"[..];
+            assert!(matches!(
+                write.poll_write_with(&mut cx, &mut data, &Default::default(), &AnyActiveLinkPath,),
+                Poll::Ready(Ok(_))
+            ));
+            assert!(matches!(
+                pin!(write.flush()).poll(&mut cx),
+                Poll::Ready(Ok(()))
+            ));
+            assert!(pin!(write.all_acknowledged()).poll(&mut cx).is_pending());
+            write.reset(code(5)).unwrap();
+            assert!(matches!(
+                pin!(write.all_acknowledged()).poll(&mut cx),
+                Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
+            ));
+            assert!(matches!(
+                write.poll_write_with(
+                    &mut cx,
+                    &mut &b"late"[..],
+                    &Default::default(),
+                    &AnyActiveLinkPath,
+                ),
+                Poll::Ready(Err(WriteError::Reset { .. }))
+            ));
+
+            let mut read = access.reader(&reader).unwrap();
+            assert!(read.poll_read_into(&mut cx, &mut Vec::new()).is_pending());
+            read.stop(code(6)).unwrap();
+            read.abort_reading(code(7));
+            assert!(matches!(
+                read.poll_read_into(&mut cx, &mut Vec::new()),
+                Poll::Ready(Err(ReadError::Abandoned { code: given })) if given == code(7)
+            ));
         })
         .unwrap();
 }

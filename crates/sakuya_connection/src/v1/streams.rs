@@ -17,9 +17,14 @@
 //! initiator, the directionality, a stream of this side not opened yet and
 //! the limit on the peer's streams. The default stream set is
 //! [`OwnedStreamSet`](owned::OwnedStreamSet), which the connection holds
-//! and only the capabilities through the shared connection reach;
-//! [`LockedStreamSet`](locked::LockedStreamSet) also gives capabilities
-//! held apart from the connection.
+//! and only an entry to its layer reaches;
+//! [`LockedStreamSet`](locked::LockedStreamSet) gives stream writers and
+//! readers held apart from the connection.
+//!
+//! [`StreamSet`] has what the connection asks of a set. The application
+//! opens and accepts streams through the
+//! [`ApplicationStreams`](super::application_handles::stream_layer::ApplicationStreams)
+//! its set implements.
 //!
 //! [`DeferredStreams`](owner::DeferredStreams) leaves the choice of set to
 //! the [driver's owner](super::continuation). A stream or flow-control
@@ -36,6 +41,7 @@ pub(in crate::v1) mod driver;
 mod feedback;
 #[cfg(test)]
 mod frame_release_tests;
+pub(in crate::v1) mod held_ends;
 pub mod locked;
 #[doc(hidden)]
 pub mod native_set;
@@ -53,37 +59,18 @@ pub use send_buffer_limit::{
 };
 pub use stream_waiters::{StreamWaiter, StreamWaiterToken};
 
-use core::{
-    num::NonZeroUsize,
-    task::{Context, Poll, Waker},
-};
 use sakuya_stream_v1::receive::violation::ResetStreamViolation;
-use sakuya_stream_v1::waker_registration::WakerRegistration;
-use sakuya_var_int::VarInt;
 use sakuya_wire_v1::frame::write::InFlightClass;
 
-use bytes::{Buf, BufMut};
 use sakuya_stream_v1::{
     connection::{AbortCause, CloseReason, LayerEnd, LayerEndedError},
-    receive::{
-        read::ReadError,
-        stop::StopError,
-        violation::{OnResetStreamError, OnStreamFrameError},
-    },
-    send::{
-        finish::{CloseError, ResetError},
-        write::{FlushError, WriteError, WriteReport},
-    },
-    send_options::{
-        destination::{AnyActiveLinkPath, Unfulfilled},
-        urgency::Urgency,
-    },
+    receive::violation::{OnResetStreamError, OnStreamFrameError},
+    send_options::{destination::Unfulfilled, urgency::Urgency},
     stream_id_ledger::{ReceivingPartFrameError, SendingPartFrameError},
 };
 use sakuya_wire::parts::Lookup;
 
 use sakuya_wire_v1::{
-    application_error::ApplicationErrorCode,
     encryption_level::EncryptionLevel,
     frame::{
         data_blocked::DataBlockedFrame, max_data::MaxDataFrame,
@@ -108,7 +95,6 @@ use self::send::{
 };
 use super::{
     CloseCauseOf,
-    application_handles::{established_layer::TryOpenStreamError, stream::AllAcknowledgedError},
     events::SharedEvents,
     send::SendTypes,
     send_planning::{
@@ -158,7 +144,7 @@ pub trait StreamSetFamily: 'static {
 /// failure of a RESET_STREAM frame. The driver hands it the frames of
 /// streams and flow control, one method for each of the nine frames, and
 /// the end of the layer; the application opens and accepts streams through
-/// its [`Handle`](Self::Handle).
+/// [`ApplicationStreams`](super::application_handles::stream_layer::ApplicationStreams).
 ///
 /// A frame that names a stream passes the checks of the streams' identity
 /// before it reaches the part of the stream it concerns. A frame that fails
@@ -176,11 +162,6 @@ pub trait StreamSetFamily: 'static {
 /// that instead, and leaves the publisher as it is; whoever lent the
 /// publisher hands on what changed there either way.
 pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
-    /// What the set gives that can be held apart from it: the capabilities
-    /// of a set that has one, lent the set from the established layer's
-    /// handle, take it to open and accept streams.
-    type Handle: Clone;
-
     /// What the composition configures the stream set with; the connection
     /// node keeps it from the connection's making until the established
     /// layer is built. Its default is what a composition that sets nothing
@@ -201,18 +182,6 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
     /// publisher.
     type Intake;
 
-    /// The reason the termination policy of a sending part gives for a
-    /// write limit ([`WriteError`]).
-    type WriteLimitReason;
-
-    /// The reason the termination policy of a receiving part gives for a
-    /// receive buffer it destroyed ([`ReadError`]).
-    type ReceiveTerminationReason;
-
-    /// A block a read of a receiving part gives
-    /// ([`poll_read_chunk`](Self::poll_read_chunk)).
-    type Chunk: Buf;
-
     /// The stream set of an established layer, from the facts of the
     /// connection, with what the peer allows the resets of the kind `X`,
     /// the configuration, the handle for the events of its streams, and
@@ -223,9 +192,6 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
         events: Self::Events,
         intake: Self::Intake,
     ) -> Self;
-
-    /// A handle for the application.
-    fn handle(&self) -> Self::Handle;
 
     /// Takes a STREAM frame, which arrived in a packet protected at `level`.
     ///
@@ -432,285 +398,6 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
     /// other limit ignores it.
     fn update_congestion_window(&mut self, window: usize);
 
-    /// Opens the next stream of `directionality` of this side for holders
-    /// through the shared connection, which find its parts by its ID: the
-    /// set keeps each part for its holder until the holder's credential
-    /// comes back ([`reclaim_writer`](Self::reclaim_writer),
-    /// [`reclaim_reader`](Self::reclaim_reader)), with its last result once
-    /// the stream was reclaimed, which does not wait for the credentials
-    /// (RFC 9000 §4.6 counts the stream's state, not its holders). At the
-    /// peer's limit it
-    /// has `waiter` wait, if one is given, until the limit allows it a
-    /// stream, and has the peer told that this side is blocked
-    /// (STREAMS_BLOCKED, RFC 9000 §4.6). Those who wait are woken in the order
-    /// they began to; one that finds the stream taken by another try waits
-    /// again, behind the others.
-    ///
-    /// # Errors
-    ///
-    /// [`TryOpenStreamError::AtLimit`] at the limit,
-    /// [`TryOpenStreamError::LayerEnded`] once the layer ended.
-    fn open_held<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        directionality: Directionality,
-        waiter: Option<StreamWaiter<'_>>,
-    ) -> Result<StreamId, TryOpenStreamError<Lc>>
-    where
-        StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
-
-    /// The next stream of `directionality` the peer opened, in the order of
-    /// their IDs, which is the order they open in, its parts kept for their
-    /// holders as [`open_held`](Self::open_held) keeps them. A stream that
-    /// opened with a higher one (RFC 9000 §3.2) is given before any frame
-    /// names it. `Pending` with `waiter` waiting while none is there. One
-    /// task is woken for each stream that opens, in the order as for
-    /// [`open_held`](Self::open_held).
-    ///
-    /// # Errors
-    ///
-    /// [`LayerEndedError`] once the layer ended.
-    fn poll_accept_held(
-        &mut self,
-        directionality: Directionality,
-        waiter: StreamWaiter<'_>,
-    ) -> Poll<Result<StreamId, LayerEndedError<Lc>>>;
-
-    /// The wait to open or to accept a stream that `wait` is the
-    /// registration of is given up before it got one. If it was woken
-    /// already and what it was woken for is still there, the waker of the
-    /// next task that waits is given, to be woken in its place with no lock
-    /// held.
-    fn cancel_wait(&mut self, wait: StreamWaiterToken) -> Option<Waker>;
-
-    /// The holder of the sending part `credential` names gave it back:
-    /// the stream's writer is abandoned, as dropping a writer abandons it,
-    /// and the part is reclaimed once it is done. Nothing once the part is
-    /// not there.
-    fn reclaim_writer<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        credential: StreamWriterCredential,
-    ) where
-        StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
-
-    /// The holder of the receiving part `credential` names gave it back:
-    /// the stream's reader is dropped, and the part is reclaimed once it is
-    /// done, as [`reclaim_writer`](Self::reclaim_writer) does the sending
-    /// part.
-    fn reclaim_reader<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        credential: StreamReaderCredential,
-    ) where
-        StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
-
-    /// Writes from `input` into the sending part of `held`, with the
-    /// parameters `parameters` for `destination`, as
-    /// [`StreamWrite::poll_write_with`] does; `Pending` with the waker of
-    /// `cx` kept while the stream's limit, its policy or the connection's
-    /// credit holds it back.
-    ///
-    /// # Errors
-    ///
-    /// As [`StreamWrite::poll_write_with`]; once the credential of `held`
-    /// came back, the end of a layer whose end is not known.
-    ///
-    /// [`StreamWrite::poll_write_with`]: super::application_handles::stream::StreamWrite::poll_write_with
-    #[allow(clippy::too_many_arguments)] // the write's own, and the publisher
-    #[allow(clippy::type_complexity)] // the write's result
-    fn poll_write<Ij, Kp, B: Buf + ?Sized>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamWriterCredential,
-        cx: &mut Context<'_>,
-        input: &mut B,
-        parameters: &Self::SendParameters,
-        destination: &AnyActiveLinkPath,
-    ) -> Poll<Result<WriteReport, WriteError<Self::WriteLimitReason, Lc>>>
-    where
-        StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
-
-    /// Closes the sending part of `held`.
-    ///
-    /// # Errors
-    ///
-    /// As [`StreamWrite::close`](super::application_handles::stream::StreamWrite::close),
-    /// and as [`poll_write`](Self::poll_write) for a credential that came
-    /// back.
-    fn close<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamWriterCredential,
-    ) -> Result<(), CloseError<Lc>>
-    where
-        StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
-
-    /// Resets the sending part of `held` with `code`.
-    ///
-    /// # Errors
-    ///
-    /// As [`ResetStream::reset`](super::application_handles::stream::ResetStream::reset),
-    /// and as [`poll_write`](Self::poll_write) for a credential that came
-    /// back.
-    fn reset<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamWriterCredential,
-        code: ApplicationErrorCode,
-    ) -> Result<(), ResetError<Lc>>
-    where
-        StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
-
-    /// Resets the sending part of `held` as `request` asks, a request of
-    /// the reset kind ([`StreamResets::ResetRequest`]), with what the
-    /// peer's parameters allow: those of this handshake once they are
-    /// known ([`peer_transport_parameters_known`](Self::peer_transport_parameters_known)).
-    ///
-    /// # Errors
-    ///
-    /// As [`StreamResets::reset_with`], and as [`reset`](Self::reset) for a
-    /// credential that came back.
-    fn reset_with<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamWriterCredential,
-        request: X::ResetRequest,
-    ) -> Result<(), X::ResetRequestError<Lc>>
-    where
-        StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
-
-    /// Whether what was written into the sending part of `held` is handed
-    /// to the transport; `Pending` with the waker of `cx` kept while it is
-    /// not. It changes no intent.
-    ///
-    /// # Errors
-    ///
-    /// As [`StreamWrite::flush`](super::application_handles::stream::StreamWrite::flush),
-    /// and as [`poll_write`](Self::poll_write) for a credential that came
-    /// back.
-    fn poll_flushed(
-        &mut self,
-        held: &StreamWriterCredential,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), FlushError<Lc>>>;
-
-    /// Whether every byte and the FIN of the sending part of `held` were
-    /// acknowledged; `Pending` while they are not, with the waker of `cx`
-    /// registered in `registration`, which is empty when this is called. It
-    /// changes no intent.
-    ///
-    /// # Errors
-    ///
-    /// As [`StreamWrite::all_acknowledged`](super::application_handles::stream::StreamWrite::all_acknowledged),
-    /// and as [`poll_write`](Self::poll_write) for a credential that came
-    /// back.
-    fn poll_all_acknowledged(
-        &mut self,
-        held: &StreamWriterCredential,
-        registration: &mut Option<WakerRegistration>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), AllAcknowledgedError<Lc>>>;
-
-    /// Whether the reliable part of the sending part of `held`, and the frame
-    /// that ends the stream, were acknowledged: the reliable size then.
-    /// `Pending` while they are not, with the waker of `cx` registered in
-    /// `registration`, which is empty when this is called. It changes no
-    /// intent.
-    ///
-    /// # Errors
-    ///
-    /// How the layer ended, if it did before, and as
-    /// [`poll_write`](Self::poll_write) for a credential that came back.
-    fn poll_reliable_acknowledged(
-        &mut self,
-        held: &StreamWriterCredential,
-        registration: &mut Option<WakerRegistration>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<VarInt, LayerEndedError<Lc>>>;
-
-    /// Reads from the receiving part of `held` into `destination`; `Ok(0)`
-    /// at the end of the stream or for no room, as nitori_io's `Read` has
-    /// it, and `Pending` with the waker of `cx` kept while nothing is there
-    /// to read. What it reads may raise the limits the peer is given.
-    ///
-    /// # Errors
-    ///
-    /// The receiving part's [`ReadError`]; once the credential of `held`
-    /// came back, the end of a layer whose end is not known.
-    #[allow(clippy::type_complexity)] // the read's result
-    fn poll_read_into<Ij, Kp, O: BufMut + ?Sized>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamReaderCredential,
-        cx: &mut Context<'_>,
-        destination: &mut O,
-    ) -> Poll<Result<usize, ReadError<Self::ReceiveTerminationReason, Lc, X::Remote>>>
-    where
-        StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
-
-    /// Reads a block of at most `maximum` bytes from the receiving part of
-    /// `held`; `None` at the end of the stream, and otherwise as
-    /// [`poll_read_into`](Self::poll_read_into).
-    ///
-    /// # Errors
-    ///
-    /// As [`poll_read_into`](Self::poll_read_into).
-    #[allow(clippy::type_complexity)] // the read's result
-    fn poll_read_chunk<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamReaderCredential,
-        cx: &mut Context<'_>,
-        maximum: NonZeroUsize,
-    ) -> Poll<Result<Option<Self::Chunk>, ReadError<Self::ReceiveTerminationReason, Lc, X::Remote>>>
-    where
-        StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
-
-    /// Asks the peer to stop sending on the receiving part of `held`, with
-    /// `code`.
-    ///
-    /// # Errors
-    ///
-    /// As [`StopStream::stop`](super::application_handles::stream::StopStream::stop),
-    /// and as [`poll_read_into`](Self::poll_read_into) for a credential
-    /// that came back.
-    fn stop<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamReaderCredential,
-        code: ApplicationErrorCode,
-    ) -> Result<(), StopError<Lc>>
-    where
-        StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
-
-    /// Abandons reading the receiving part of `held`, with `code`, as
-    /// [`AbortReading::abort_reading`](super::application_handles::stream::AbortReading::abort_reading)
-    /// says; nothing happens for a credential that came back.
-    fn abort_reading<Ij, Kp>(
-        &mut self,
-        publish: &mut StrategyPublisherOf<I>,
-        held: &StreamReaderCredential,
-        code: ApplicationErrorCode,
-    ) where
-        StrategyPublisherOf<I>:
-            StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
-
-    /// Whether a STREAM frame of the receiving part of `held` arrived in a
-    /// 0-RTT packet and was taken (RFC 9001 §9.2); `false` once the
-    /// credential of `held` came back.
-    fn received_zero_rtt(&self, held: &StreamReaderCredential) -> bool;
-
     /// Writes STREAM frames of the stream `stream_id`: its data, its FIN,
     /// matching the planned urgency and send parameters, and first exposes
     /// what they use before it returns.
@@ -901,68 +588,13 @@ pub trait StreamSet<Lc, I: HostSendStrategyTypes, X: StreamResets>: Sized {
             StrategyPublisherForTicket<StreamIntent<Self::SendParameters>, Ij, Kp>;
 }
 
-/// The credential of a stream's writer (`StreamWriterCredential`): that
-/// the sending part of the stream it names is still held. The stream set's
-/// opening and accepting through the shared connection, and the locked
-/// set, make it; nothing outside this crate can, but tests with the
-/// feature `test-util`. It cannot be cloned: its
-/// holder hands it back to the set ([`StreamSet::reclaim_writer`]) once,
-/// and lends it to the set ([`StreamSet::poll_write`] and the others) to
-/// name the part it holds.
-#[derive(Debug)]
-pub struct StreamWriterCredential {
-    stream_id: StreamId,
-}
-
-impl StreamWriterCredential {
-    test_util_pub! {
-        /// The credential of the writer of `stream_id` just given out.
-        ///
-        /// Public only for tests: with the feature `test-util`.
-        pub fn new(stream_id: StreamId) -> Self {
-            Self { stream_id }
-        }
-    }
-
-    /// The stream's ID.
-    pub fn stream_id(&self) -> StreamId {
-        self.stream_id
-    }
-}
-
-/// The credential of a stream's reader (`StreamReaderCredential`): that
-/// the receiving part of the stream it names is still held, as
-/// [`StreamWriterCredential`] is of a sending part; its holder hands it
-/// back through [`StreamSet::reclaim_reader`].
-#[derive(Debug)]
-pub struct StreamReaderCredential {
-    stream_id: StreamId,
-}
-
-impl StreamReaderCredential {
-    test_util_pub! {
-        /// The credential of the reader of `stream_id` just given out.
-        ///
-        /// Public only for tests: with the feature `test-util`.
-        pub fn new(stream_id: StreamId) -> Self {
-            Self { stream_id }
-        }
-    }
-
-    /// The stream's ID.
-    pub fn stream_id(&self) -> StreamId {
-        self.stream_id
-    }
-}
-
 /// What an operation on `id` through the shared connection gets once the
-/// part it names is gone, or, with `None`, once the capability's credential
-/// is: the end of a layer whose end is not known.
-pub(crate) fn held_part_gone<Lc>(id: Option<StreamId>) -> LayerEndedError<Lc> {
+/// part it names is gone: the end of a layer whose end is not known.
+pub(crate) fn held_part_gone<Lc>(id: StreamId) -> LayerEndedError<Lc> {
     // invariant: a held part stays in its table, or in the table of the
-    // held parts, until its credential comes back, and no operation names
-    // it after that, as it borrows the credential; a capability's
-    // credential leaves it only when it is dropped or turned into another
+    // held parts, until its holder gives it back, and no operation names it
+    // after that, as it borrows the holder; a holder gives it back only when
+    // it is dropped
     debug_assert!(false, "the held part of {id:?} is gone");
     LayerEndedError::new(LayerEnd::ConnectionClosed(CloseReason::Aborted(
         AbortCause::DriverDropped,

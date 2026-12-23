@@ -1,10 +1,14 @@
-//! Credentials for the stream halves of a selected set.
+//! Holding the stream halves of a selected set.
 
 use core::task::{Poll, Waker};
 use sakuya_stream_v1::connection::{LayerEnd, LayerEndedError};
 use sakuya_wire_v1::stream_id::{Directionality, StreamId};
 
-use super::{NoticesOf, SelectedSetOf, notices::Notice};
+use super::{
+    NoticesOf, SelectedSetOf,
+    borrowed::{SelectedReader, SelectedWriter},
+    notices::Notice,
+};
 use crate::{
     error::ConnectionErrorsOf,
     protocol::StreamResetsOfParts,
@@ -16,8 +20,8 @@ use crate::{
             ComponentPublishing, HostSendStrategyTypes, PublisherOf, StrategyPublisherFor,
         },
         streams::{
-            StreamReaderCredential, StreamSet, StreamSetFamily, StreamWaiter, StreamWaiterToken,
-            StreamWriterCredential, native_set::StreamSetPositions, send::StreamIntent,
+            StreamSetFamily, StreamWaiter, StreamWaiterToken, held_ends::HeldEnds,
+            native_set::StreamSetPositions, send::StreamIntent,
         },
     },
 };
@@ -25,7 +29,7 @@ use crate::{
 type Accepted<T, P> = Result<HeldStream<T, P>, LayerEndedError<CloseCauseOf<T, P>>>;
 
 /// The halves held for an opened or accepted stream. Each half may be
-/// handed to its own task. Dropping it returns that credential to the set.
+/// handed to its own task. Dropping it gives that half back to the set.
 pub enum HeldStream<T: Choices, P: ConnectionErrorsOf> {
     /// A bidirectional stream opened by either side.
     Bidirectional {
@@ -41,28 +45,24 @@ pub enum HeldStream<T: Choices, P: ConnectionErrorsOf> {
 }
 
 macro_rules! held_half {
-    ($name:ident, $credential:ident, $notice:ident, $doc:literal) => {
+    ($name:ident, $notice:ident, $doc:literal) => {
         #[doc = $doc]
         pub struct $name<T: Choices, P: ConnectionErrorsOf> {
             notices: NoticesOf<T, P>,
-            // Taken exactly once, on drop.
-            credential: Option<$credential>,
+            id: StreamId,
         }
 
         impl<T: Choices, P: ConnectionErrorsOf> $name<T, P> {
             fn new(notices: &NoticesOf<T, P>, id: StreamId) -> Self {
                 Self {
                     notices: notices.share(),
-                    credential: Some($credential::new(id)),
+                    id,
                 }
             }
 
             /// The stream identifier within the originating layer.
             pub fn stream_id(&self) -> StreamId {
-                self.credential
-                    .as_ref()
-                    .expect("the half is still held")
-                    .stream_id()
+                self.id
             }
 
             /// The original layer's end, including rejection of early data.
@@ -74,9 +74,7 @@ macro_rules! held_half {
 
         impl<T: Choices, P: ConnectionErrorsOf> Drop for $name<T, P> {
             fn drop(&mut self) {
-                if let Some(credential) = self.credential.take() {
-                    self.notices.reclaim(Notice::$notice(credential));
-                }
+                self.notices.reclaim(Notice::$notice(self.id));
             }
         }
     };
@@ -84,18 +82,16 @@ macro_rules! held_half {
 
 held_half!(
     HeldWriter,
-    StreamWriterCredential,
     ReclaimWriter,
     "A sending half, usable through the originating layer's stream access."
 );
 held_half!(
     HeldReader,
-    StreamReaderCredential,
     ReclaimReader,
     "A receiving half, usable through the originating layer's stream access."
 );
 
-/// A short borrow of the active stream set and its publisher. Credentials
+/// A short borrow of the active stream set and its publisher. Held halves
 /// follow the layer through a representation change, but cannot be used
 /// through a different connection or a replacement layer.
 pub struct SelectedStreamAccess<'a, T, P, F>
@@ -119,7 +115,7 @@ where
     F: StreamSetFamily<SendParameters = SendParametersOf<T>>
         + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
     PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
-    SelectedSetOf<T, P, F>: StreamSet<
+    SelectedSetOf<T, P, F>: HeldEnds<
             CloseCauseOf<T, P>,
             SendTypes<T, P>,
             StreamResetsOfParts<P>,
@@ -189,47 +185,19 @@ where
         self.streams.cancel_wait(wait)
     }
 
-    /// Lend a writer to an operation on this set. Returns `None` for a
-    /// writer from another activation. The borrowed raw credential must
-    /// only be passed to the set supplied to this callback.
-    pub fn with_writer<O>(
-        &mut self,
-        writer: &HeldWriter<T, P>,
-        op: impl FnOnce(
-            &mut SelectedSetOf<T, P, F>,
-            &mut PublisherOf<T, P>,
-            &StreamWriterCredential,
-        ) -> O,
-    ) -> Option<O> {
-        if !self.notices.same_layer(&writer.notices) {
-            return None;
-        }
-        Some(op(
-            self.streams,
-            self.publisher,
-            writer.credential.as_ref()?,
-        ))
+    /// Borrow a sending half for its operations. Returns `None` for a
+    /// writer from another activation.
+    pub fn writer(&mut self, writer: &HeldWriter<T, P>) -> Option<SelectedWriter<'_, T, P, F>> {
+        self.notices
+            .same_layer(&writer.notices)
+            .then(|| SelectedWriter::new(self.streams, self.publisher, writer.id))
     }
 
-    /// Lend a reader to an operation on this set. Returns `None` for a
-    /// reader from another activation. The borrowed raw credential must
-    /// only be passed to the set supplied to this callback.
-    pub fn with_reader<O>(
-        &mut self,
-        reader: &HeldReader<T, P>,
-        op: impl FnOnce(
-            &mut SelectedSetOf<T, P, F>,
-            &mut PublisherOf<T, P>,
-            &StreamReaderCredential,
-        ) -> O,
-    ) -> Option<O> {
-        if !self.notices.same_layer(&reader.notices) {
-            return None;
-        }
-        Some(op(
-            self.streams,
-            self.publisher,
-            reader.credential.as_ref()?,
-        ))
+    /// Borrow a receiving half for its operations. Returns `None` for a
+    /// reader from another activation.
+    pub fn reader(&mut self, reader: &HeldReader<T, P>) -> Option<SelectedReader<'_, T, P, F>> {
+        self.notices
+            .same_layer(&reader.notices)
+            .then(|| SelectedReader::new(self.streams, self.publisher, reader.id))
     }
 }

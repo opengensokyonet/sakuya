@@ -86,7 +86,7 @@ fn every_lock_is_free(set: &Shared) -> bool {
 fn probe(layer: &Layer) -> (Arc<Seen>, Waker) {
     let seen = Arc::new(Seen::default());
     let waker = Waker::from(Arc::new(Probe {
-        set: Arc::downgrade(&layer.set.shared),
+        set: Arc::downgrade(&layer.shared),
         seen: Arc::clone(&seen),
     }));
     (seen, waker)
@@ -315,7 +315,7 @@ fn the_applications_operations_wake_outside_the_locks() {
 
     let (_set, layer, _intake, _publish) = client_with_budget(10_000, 10_000, fixed(100));
     let mut writer = open_writer(&layer);
-    let budget = &layer.set.shared.send_buffer_budget;
+    let budget = &layer.shared.send_buffer_budget;
     assert_eq!(budget.reserve_up_to(v(100)), v(100));
     let (seen, waker) = probe(&layer);
     let mut input = Bytes::from(vec![1; 10]);

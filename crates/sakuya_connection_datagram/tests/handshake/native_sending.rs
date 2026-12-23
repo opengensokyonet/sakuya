@@ -1,7 +1,7 @@
 //! Supply planned frames through the native v1 and DATAGRAM writers.
 
 use core::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     num::NonZeroUsize,
     slice,
     task::{Context, Waker},
@@ -14,7 +14,7 @@ use datagram::{
     driver::infer_datagram_writer,
     send::{DatagramKey, DatagramSummary},
 };
-use kasen_handshake::{engine::CryptoLevel, schedule::TrafficSecret};
+use kasen_handshake::{engine::CryptoLevel, role, schedule::TrafficSecret};
 use nitori_crypto::{AeadAlgorithm, HashAlgorithm};
 use nitori_driver::{
     capability::ContributionOf,
@@ -32,6 +32,7 @@ use sakuya_connection::{
         Connection, ConnectionPriority, ConnectionRequest, Established, LinkPath, LogicalPath,
         start_initial_path,
     },
+    prelude::*,
     send_strategy::{
         FrameSourceCursor, FrameSourceSet, PlannedItem, SendStrategyTypes, SupplyFeedback,
         ranked::PublisherChange,
@@ -48,9 +49,7 @@ use sakuya_connection::{
             fill_packet_driver::{PacketItems, fill_contributed_packet},
             send_path::SendPathPhases as _,
         },
-        streams::{
-            StreamSet, StreamWriterCredential, native_set::StreamSetPositions, send::StreamSummary,
-        },
+        streams::{StreamsOf, native_set::StreamSetPositions, send::StreamSummary},
     },
     write::{OpenPacket, PacketWriting, Supplied},
 };
@@ -59,13 +58,13 @@ use sakuya_recovery_v1::{
     send_journals::{PacketSendAttempt, SendJournals},
 };
 use sakuya_stream_v1::send_options::destination::AnyActiveLinkPath;
+use sakuya_test_support::lent_layer::LentLayer;
 use sakuya_wire::parts::{In, Sum1, Sum2, get};
 use sakuya_wire_datagram::MaxDatagramFrameSize;
 use sakuya_wire_v1::{
     frame::write::FlightClass,
     packet_number::PacketNumber,
     stream_count::StreamCount,
-    stream_id::Directionality,
     transport_parameters::integer::{
         InitialMaxData, InitialMaxStreamDataBidiRemote, InitialMaxStreamsBidi,
     },
@@ -377,44 +376,48 @@ fn datagram_and_stream_writers_take_turns_borrowing_the_publisher() {
     let (mut driver, active) = server(true);
     let layer = Layer::at();
     let (first_key, first) = enqueue_datagram(&mut driver, b"data", take_published_intent);
-    let (stream_id, stream) = driver
-        .operate(&layer, |view| {
+    let driver = RefCell::new(driver);
+    let streams = LentLayer::<
+        StreamsOf<ServerChoices, Parts>,
+        PublisherOf<ServerChoices, Parts>,
+        CloseCauseOf<ServerChoices, Parts>,
+    >::new(|op| {
+        let _ = driver.borrow_mut().operate(&layer, |view| {
             let list_pat![streams, publisher] =
                 view.into_fields::<List![DriverStreamSetOf<ServerChoices, Parts>, Publisher]>();
-            let streams = streams.streams_mut();
-            let stream_id = StreamSet::<_, Types, _>::open_held::<StreamPosition, _>(
-                streams,
-                publisher.publisher_mut(),
-                Directionality::Bidirectional,
-                None,
-            )
-            .expect("the peer grants a bidirectional stream");
-            let mut input = &b"stream"[..];
-            let mut cx = Context::from_waker(Waker::noop());
-            let Poll::Ready(Ok(report)) =
-                StreamSet::<_, Types, _>::poll_write::<StreamPosition, _, _>(
-                    streams,
-                    publisher.publisher_mut(),
-                    &StreamWriterCredential::new(stream_id),
-                    &mut cx,
-                    &mut input,
-                    &Default::default(),
-                    &AnyActiveLinkPath,
-                )
-            else {
-                panic!("the peer grants credit for the stream data");
-            };
-            assert_eq!(report.new_bytes, VarInt::from_u32(6));
-            (stream_id, take_published_intent(publisher))
+            op(streams.streams_mut(), publisher.publisher_mut());
+        });
+    });
+    let (mut writer, _reader) = streams
+        .try_open_bi::<StreamPosition, role::Server>()
+        .expect("the peer grants a bidirectional stream");
+    let mut input = &b"stream"[..];
+    let mut cx = Context::from_waker(Waker::noop());
+    let Poll::Ready(Ok(report)) =
+        writer.poll_write_with(&mut cx, &mut input, &Default::default(), &AnyActiveLinkPath)
+    else {
+        panic!("the peer grants credit for the stream data");
+    };
+    assert_eq!(report.new_bytes, VarInt::from_u32(6));
+    let stream_id = writer.stream_id();
+    let stream = driver
+        .borrow_mut()
+        .operate(&layer, |view| {
+            take_published_intent(ViewField::<Publisher>::into_field(view))
         })
         .unwrap()
         .unwrap();
-    let (last_key, last) = enqueue_datagram(&mut driver, b"tail", take_published_intent);
+    let (last_key, last) =
+        enqueue_datagram(&mut driver.borrow_mut(), b"tail", take_published_intent);
 
     // The STREAM and DATAGRAM sources both need the connection's mutable
     // publisher. The packet loop lends it to the selected part for each item.
-    let (bytes, summaries, written, closed) =
-        fill(&mut driver, &active, &[first, stream, last], 64);
+    let (bytes, summaries, written, closed) = fill(
+        &mut driver.borrow_mut(),
+        &active,
+        &[first, stream, last],
+        64,
+    );
     assert!(!closed);
     assert_eq!(
         &bytes[..],

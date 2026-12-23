@@ -181,7 +181,7 @@ fn a_stream_accepted_without_a_frame_is_reclaimed_once_both_are_done_with_it() {
     let (mut set, layer, _intake, mut publish) = client(100, 1000);
     let uni = Directionality::Unidirectional;
     data(&mut set, &mut publish, 7, 0, 1);
-    let ledger = || lock(&layer.set.shared.set).ledger.clone();
+    let ledger = || lock(&layer.shared.set).ledger.clone();
 
     let reader = now(layer.accept_uni()).expect("stream 3");
     assert_eq!(reader.stream_id, id(3));
@@ -204,7 +204,7 @@ fn a_stream_ended_before_it_is_accepted_is_kept() {
     let (mut set, layer, _intake, mut publish) = client(100, 1000);
     let uni = Directionality::Unidirectional;
     reset(&mut set, &mut publish, 3, 0);
-    let ledger = || lock(&layer.set.shared.set).ledger.clone();
+    let ledger = || lock(&layer.shared.set).ledger.clone();
     assert!(!ledger().is_reclaimed(id(3)));
     assert_eq!(ledger().max_streams(uni), None);
 

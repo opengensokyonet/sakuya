@@ -1,7 +1,6 @@
-//! The locked stream set with the reliable stream reset extension, through
-//! the set's own entries: the frames it takes, the operations on the
-//! credential of a stream's writer, the frames it writes into a packet,
-//! and the acknowledgment of those frames.
+//! The locked stream set with the reliable stream reset extension: the
+//! frames the set takes, the operations of a stream's writer, the frames
+//! the set writes into a packet, and the acknowledgment of those frames.
 
 #[path = "locked_set/reliable_acknowledged.rs"]
 mod reliable_acknowledged;
@@ -9,6 +8,7 @@ mod reliable_acknowledged;
 use core::{
     cell::RefCell,
     marker::PhantomData,
+    pin::pin,
     task::{Context, Poll, Waker},
 };
 use std::{
@@ -17,20 +17,24 @@ use std::{
 };
 
 use bytes::{Bytes, BytesMut};
+use kasen_handshake::role;
 use sakuya_connection::{
+    prelude::*,
     send_strategy::{
         AnyActiveLinkPath, FrameSourceSet, IntentPublisher, IntentTicketResize,
         IntentTicketWithdraw, MinimumLengths, SendIntent as _, SendStrategyTypes,
         ranked::{RankedSendPublisher, RankedSendStrategy},
     },
     v1::{
-        application_handles::stream::AllAcknowledgedError,
+        application_handles::stream::{AllAcknowledgedError, StreamWriter},
         events::{EventInitiator, NoPartEvents, SharedEvents, StreamDataMoved, StreamStateChange},
         send_planning::HostSendStrategyTypes,
         streams::{
-            FlowControlParameters, StreamSet, StreamSetFacts, StreamSetFrameError, StreamWaiter,
-            StreamWriterCredential,
-            locked::{LockedStreamSet, LockedStreamSetConfig, LockedStreamSetHandle},
+            FlowControlParameters, StreamSet, StreamSetFacts, StreamSetFrameError,
+            locked::{
+                LockedStreamSet, LockedStreamSetConfig,
+                application::{LockedStreamReceiveShare, LockedStreamSendShare},
+            },
             native_set::peer_reset_support::PeerResetSupport as _,
             send::{
                 ResetStreamSummary, StreamIntent, StreamIntentKey, StreamSetFrameSummary,
@@ -40,7 +44,7 @@ use sakuya_connection::{
     },
     write::{NotLast, OpenPacket, PacketWriting},
 };
-use sakuya_connection_reset_stream_at::{ReliableStreamResets, ResetAtError, ResetStreamAtRequest};
+use sakuya_connection_reset_stream_at::{ReliableStreamResets, ResetAtError, ResetStreamAt as _};
 use sakuya_stream_reset_stream_at::{
     receive::OnResetStreamError,
     send::{PeerResetStreamAtSupport, ResetAtError as SendResetAtError},
@@ -51,6 +55,7 @@ use sakuya_stream_v1::{
     send_options::urgency::Urgency,
     stream_end::ResetCodeChangeError,
 };
+use sakuya_test_support::lent_layer::LentLayer;
 use sakuya_var_int::{VarInt, VarIntField};
 use sakuya_wire::parts::{List, Sum1, Sum2, uninject};
 use sakuya_wire_reset_stream_at::{ResetStreamAt, ResetStreamAtFrame};
@@ -68,7 +73,7 @@ use sakuya_wire_v1::{
     packet_number::PacketNumber,
     role::Role,
     stream_count::StreamCount,
-    stream_id::{Directionality, StreamId},
+    stream_id::StreamId,
     transport_error::TransportErrorCode,
     transport_parameters::integer::{
         InitialMaxData, InitialMaxStreamDataBidiLocal, InitialMaxStreamDataBidiRemote,
@@ -189,6 +194,22 @@ impl IntentPublisher<StreamIntent<Urgency>, AnyActiveLinkPath> for TestPublish {
 type ReliableSet =
     LockedStreamSet<(), TestTicket, TestPublish, ReliableStreamResets, Urgency, SendingState>;
 
+/// The writer of a stream of the set.
+type Writer = StreamWriter<
+    LockedStreamSendShare<(), TestTicket, ReliableStreamResets, Urgency, TestPublish, SendingState>,
+>;
+
+/// The reader of a stream of the set.
+type Reader = LockedStreamReceiveShare<
+    (),
+    TestTicket,
+    ReliableStreamResets,
+    Urgency,
+    TestPublish,
+    role::Client,
+    SendingState,
+>;
+
 /// The state the sending part of a stream reached last, as the set reports
 /// it.
 #[derive(Debug, Clone, Default)]
@@ -226,20 +247,7 @@ impl SharedEvents for SendingState {
 /// strategy types, so that its methods know them.
 fn lent(
     set: &mut ReliableSet,
-) -> &mut impl StreamSet<
-    (),
-    TestTypes,
-    ReliableStreamResets,
-    SendParameters = Urgency,
-    Handle = LockedStreamSetHandle<
-        (),
-        TestTicket,
-        TestPublish,
-        ReliableStreamResets,
-        Urgency,
-        SendingState,
-    >,
-> {
+) -> &mut impl StreamSet<(), TestTypes, ReliableStreamResets, SendParameters = Urgency> {
     set
 }
 
@@ -546,9 +554,9 @@ fn a_reset_that_changes_the_code_of_a_reset_stream_at_is_a_stream_state_error() 
         .expect("the same code");
 }
 
-/// Accept the peer's stream 1 for a holder of its writer and write `len`
-/// bytes into its sending part: the credential of the writer.
-fn written_peer_stream(set: &mut ReliableSet, len: usize) -> StreamWriterCredential {
+/// Accept the peer's stream 1 and write `len` bytes into its sending part:
+/// its writer, and its reader to keep the receiving part held.
+fn written_peer_stream(set: &mut ReliableSet, len: usize) -> (Writer, Reader) {
     lent(set)
         .on_stream_frame(
             &mut publisher(),
@@ -556,22 +564,22 @@ fn written_peer_stream(set: &mut ReliableSet, len: usize) -> StreamWriterCredent
             stream_frame(1, 1, false),
         )
         .expect("stream 1");
-    let accepted = lent(set).poll_accept_held(
-        Directionality::Bidirectional,
-        StreamWaiter::new(&mut None, context().waker()),
-    );
-    assert_eq!(accepted, Poll::Ready(Ok(id(1))));
-    let writer = StreamWriterCredential::new(id(1));
-    let wrote = lent(set).poll_write(
-        &mut publisher(),
-        &writer,
+    let mut publisher = publisher();
+    let layer = LentLayer::<_, _, ()>::over(set, &mut publisher);
+    let Poll::Ready(Ok((mut writer, reader))) =
+        pin!(layer.accept_bi::<(), role::Client>()).poll(&mut context())
+    else {
+        panic!("the peer opened stream 1");
+    };
+    assert_eq!(writer.stream_id(), id(1));
+    let wrote = writer.poll_write_with(
         &mut context(),
         &mut Bytes::from(vec![9; len]),
         &Urgency::default(),
         &AnyActiveLinkPath,
     );
     assert!(matches!(wrote, Poll::Ready(Ok(_))));
-    writer
+    (writer, reader)
 }
 
 /// A reset at a reliable size writes RESET_STREAM_AT; its acknowledgment
@@ -582,18 +590,9 @@ fn written_peer_stream(set: &mut ReliableSet, len: usize) -> StreamWriterCredent
 fn a_reset_at_a_reliable_size_ends_once_its_frame_and_prefix_are_acknowledged() {
     let sending = SendingState::default();
     let mut set = reliable_client_set_reporting(true, sending.clone());
-    let writer = written_peer_stream(&mut set, 10);
-    let reset_at = |set: &mut ReliableSet, reliable: u32| {
-        lent(set).reset_with(
-            &mut publisher(),
-            &writer,
-            ResetStreamAtRequest {
-                code: ApplicationErrorCode::new(v(3)),
-                reliable_size: v(reliable),
-            },
-        )
-    };
-    reset_at(&mut set, 6).expect("not done");
+    let (mut writer, _reader) = written_peer_stream(&mut set, 10);
+    let code = ApplicationErrorCode::new(v(3));
+    writer.reset_at(code, v(6)).expect("not done");
     let reset = StreamIntentKey::ResetStream(id(1));
     let data = StreamIntentKey::Stream(id(1));
     assert_eq!(
@@ -615,7 +614,7 @@ fn a_reset_at_a_reliable_size_ends_once_its_frame_and_prefix_are_acknowledged() 
     );
     // the reliable size is lowered before anything is acknowledged: its
     // frame is due again
-    reset_at(&mut set, 2).expect("lower");
+    writer.reset_at(code, v(2)).expect("lower");
     let summary = |reliable: u32| {
         StreamSetFrameSummary::ResetStream(ResetStreamSummary {
             stream_id: id(1),
@@ -637,7 +636,7 @@ fn a_reset_at_a_reliable_size_ends_once_its_frame_and_prefix_are_acknowledged() 
     lent(&mut set).on_frame_delivered(&mut publisher(), summary(6));
     assert_eq!(sending.get(), Some(SendStreamState::DataSent));
     assert!(matches!(
-        lent(&mut set).poll_all_acknowledged(&writer, &mut None, &mut context()),
+        pin!(writer.all_acknowledged()).poll(&mut context()),
         Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
     ));
     assert_eq!(
@@ -653,7 +652,7 @@ fn a_reset_at_a_reliable_size_ends_once_its_frame_and_prefix_are_acknowledged() 
     // all that was written
     assert_eq!(sending.get(), Some(SendStreamState::DataRecvd));
     assert!(matches!(
-        lent(&mut set).poll_all_acknowledged(&writer, &mut None, &mut context()),
+        pin!(writer.all_acknowledged()).poll(&mut context()),
         Poll::Ready(Err(AllAcknowledgedError::Reset { .. }))
     ));
 }
@@ -671,23 +670,16 @@ fn the_set_tells_what_the_peer_allows_the_resets() {
     assert_eq!(set.peer_reset_support(), Some(support));
 }
 
-/// `StreamSet::reset_with` reports `LayerEnded` rather than
+/// A reset at a reliable size reports `LayerEnded` rather than
 /// `NotSupportedByPeer` once the layer ended normally.
 #[test]
-fn stream_set_reset_with_reports_layer_ended_before_not_supported() {
+fn a_reset_at_a_reliable_size_reports_layer_ended_before_not_supported() {
     let mut set = reliable_client_set(false);
-    let writer = written_peer_stream(&mut set, 4);
+    let (mut writer, _reader) = written_peer_stream(&mut set, 4);
     lent(&mut set).layer_ended(&mut publisher(), LayerEnd::ZeroRttRejected);
 
-    let err = lent(&mut set)
-        .reset_with(
-            &mut publisher(),
-            &writer,
-            ResetStreamAtRequest {
-                code: ApplicationErrorCode::new(v(7)),
-                reliable_size: v(0),
-            },
-        )
+    let err = writer
+        .reset_at(ApplicationErrorCode::new(v(7)), v(0))
         .expect_err("layer ended before peer support check");
     assert_eq!(
         err,

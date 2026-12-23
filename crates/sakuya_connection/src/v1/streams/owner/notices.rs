@@ -9,11 +9,12 @@ use std::{
 
 use sakuya_stream_sets::resets::StreamResets;
 use sakuya_stream_v1::{connection::LayerEnd, send_options::destination::Unfulfilled};
+use sakuya_wire_v1::stream_id::StreamId;
 
 use crate::v1::{
     send_planning::{HostSendStrategyTypes, StrategyPublisherForTicket, StrategyPublisherOf},
     streams::{
-        FlowControlParameters, StreamReaderCredential, StreamWriterCredential,
+        FlowControlParameters,
         control::{ByOwner, Control},
         send::{StreamIntent, StreamIntentKey, StreamSetFrameSummary},
     },
@@ -25,8 +26,8 @@ pub(super) enum Notice<Support> {
     Delivered(StreamSetFrameSummary),
     Lost(StreamSetFrameSummary),
     Unfulfilled(StreamIntentKey, Unfulfilled),
-    ReclaimWriter(StreamWriterCredential),
-    ReclaimReader(StreamReaderCredential),
+    ReclaimWriter(StreamId),
+    ReclaimReader(StreamId),
 }
 
 enum End<Lc> {
@@ -345,7 +346,7 @@ mod tests {
     }
 
     #[test]
-    fn returning_credentials_wakes_the_latest_owner_outside_the_lock_until_rejection() {
+    fn returning_halves_wakes_the_latest_owner_outside_the_lock_until_rejection() {
         use sakuya_wire_v1::stream_id::{Directionality, Initiator, StreamId};
         use std::{
             sync::atomic::{AtomicUsize, Ordering},
@@ -376,16 +377,12 @@ mod tests {
         owner.register(&Waker::from(first.clone()));
         owner.register(&Waker::from(current.clone()));
         let id = StreamId::new(Initiator::Client, Directionality::Bidirectional, 0).unwrap();
-        owner.reclaim(Notice::ReclaimWriter(StreamWriterCredential::new(id)));
-        owner.reclaim(Notice::ReclaimReader(StreamReaderCredential::new(id)));
+        owner.reclaim(Notice::ReclaimWriter(id));
+        owner.reclaim(Notice::ReclaimReader(id));
         assert_eq!(first.wakes.load(Ordering::Relaxed), 0);
         assert!(current.wakes.load(Ordering::Relaxed) > 0);
-        assert!(
-            matches!(owner.take(true), Delivery::Next(Notice::ReclaimWriter(w)) if w.stream_id() == id)
-        );
-        assert!(
-            matches!(owner.take(true), Delivery::Next(Notice::ReclaimReader(r)) if r.stream_id() == id)
-        );
+        assert!(matches!(owner.take(true), Delivery::Next(Notice::ReclaimWriter(w)) if w == id));
+        assert!(matches!(owner.take(true), Delivery::Next(Notice::ReclaimReader(r)) if r == id));
         assert!(matches!(owner.take(true), Delivery::Idle));
         owner.finish(End::Normal(LayerEnd::ZeroRttRejected));
         assert!(matches!(owner.end(), Some(LayerEnd::ZeroRttRejected)));
@@ -398,7 +395,7 @@ mod tests {
         )));
         assert!(matches!(owner.end(), Some(LayerEnd::ZeroRttRejected)));
         let wakes = current.wakes.load(Ordering::Relaxed);
-        owner.reclaim(Notice::ReclaimWriter(StreamWriterCredential::new(id)));
+        owner.reclaim(Notice::ReclaimWriter(id));
         assert!(owner.lock().queue.is_empty());
         assert_eq!(current.wakes.load(Ordering::Relaxed), wakes);
         assert_eq!(Arc::strong_count(&current), 1);

@@ -35,18 +35,11 @@ struct Waiting {
 }
 
 impl Waiting {
-    fn poll(
-        &mut self,
-        set: &mut ReliableSet,
-        writer: &StreamWriterCredential,
-    ) -> Poll<Result<VarInt, LayerEndedError<()>>> {
-        self.registration = None;
+    fn poll(&mut self, writer: &mut Writer) -> Poll<Result<VarInt, LayerEndedError<()>>> {
         let waker = Waker::from(Arc::clone(&self.wakes));
-        lent(set).poll_reliable_acknowledged(
-            writer,
-            &mut self.registration,
-            &mut Context::from_waker(&waker),
-        )
+        writer
+            .share
+            .poll_reliable_acknowledged(&mut self.registration, &mut Context::from_waker(&waker))
     }
 
     /// Whether it was woken since this was last asked.
@@ -59,16 +52,9 @@ fn code() -> ApplicationErrorCode {
     ApplicationErrorCode::new(v(3))
 }
 
-fn reset_at(set: &mut ReliableSet, writer: &StreamWriterCredential, reliable: u32) {
-    lent(set)
-        .reset_with(
-            &mut publisher(),
-            writer,
-            ResetStreamAtRequest {
-                code: code(),
-                reliable_size: v(reliable),
-            },
-        )
+fn reset_at(writer: &mut Writer, reliable: u32) {
+    writer
+        .reset_at(code(), v(reliable))
         .expect("the reset is taken");
 }
 
@@ -97,25 +83,23 @@ fn reset_delivered(set: &mut ReliableSet, reliable: u32) {
 
 /// A stream whose ten bytes are in flight, with a wait that began while it was
 /// open.
-fn in_flight() -> (ReliableSet, StreamWriterCredential, Waiting) {
+fn in_flight() -> (ReliableSet, (Writer, Reader), Waiting) {
     let mut set = reliable_client_set(true);
-    let writer = written_peer_stream(&mut set, 10);
+    let (mut writer, reader) = written_peer_stream(&mut set, 10);
     written(&mut set, DATA, 100);
     let mut waiting = Waiting::default();
-    assert!(waiting.poll(&mut set, &writer).is_pending());
-    (set, writer, waiting)
+    assert!(waiting.poll(&mut writer).is_pending());
+    (set, (writer, reader), waiting)
 }
 
 #[test]
 fn a_closed_stream_gives_its_final_size() {
-    let (mut set, writer, mut waiting) = in_flight();
+    let (mut set, (mut writer, _reader), mut waiting) = in_flight();
     data_delivered(&mut set, 10, false);
-    assert!(waiting.poll(&mut set, &writer).is_pending(), "still open");
-    lent(&mut set)
-        .close(&mut publisher(), &writer)
-        .expect("open");
+    assert!(waiting.poll(&mut writer).is_pending(), "still open");
+    writer.close().expect("open");
     written(&mut set, DATA, 100);
-    assert!(waiting.poll(&mut set, &writer).is_pending());
+    assert!(waiting.poll(&mut writer).is_pending());
     waiting.woken();
     lent(&mut set).on_frame_delivered(
         &mut publisher(),
@@ -130,46 +114,44 @@ fn a_closed_stream_gives_its_final_size() {
     // the set reclaimed what it keeps of the direction, and the writer is
     // still held
     for _ in 0..2 {
-        assert_eq!(waiting.poll(&mut set, &writer), Poll::Ready(Ok(v(10))));
+        assert_eq!(waiting.poll(&mut writer), Poll::Ready(Ok(v(10))));
     }
 }
 
 #[test]
 fn a_plain_reset_gives_zero() {
-    let (mut set, writer, mut waiting) = in_flight();
-    lent(&mut set)
-        .reset(&mut publisher(), &writer, code())
-        .expect("open");
+    let (mut set, (mut writer, _reader), mut waiting) = in_flight();
+    writer.reset(code()).expect("open");
     written(&mut set, RESET, 100);
-    assert!(waiting.poll(&mut set, &writer).is_pending());
+    assert!(waiting.poll(&mut writer).is_pending());
     waiting.woken();
     reset_delivered(&mut set, 0);
     assert!(waiting.woken());
-    assert_eq!(waiting.poll(&mut set, &writer), Poll::Ready(Ok(v(0))));
+    assert_eq!(waiting.poll(&mut writer), Poll::Ready(Ok(v(0))));
 }
 
 #[test]
 fn a_reliable_reset_waits_for_its_frame_and_the_data_below_it() {
-    let (mut set, writer, mut waiting) = in_flight();
-    reset_at(&mut set, &writer, 6);
+    let (mut set, (mut writer, _reader), mut waiting) = in_flight();
+    reset_at(&mut writer, 6);
     written(&mut set, RESET, 100);
     reset_delivered(&mut set, 6);
-    assert!(waiting.poll(&mut set, &writer).is_pending(), "the data");
+    assert!(waiting.poll(&mut writer).is_pending(), "the data");
     waiting.woken();
     data_delivered(&mut set, 10, false);
     assert!(waiting.woken());
-    assert_eq!(waiting.poll(&mut set, &writer), Poll::Ready(Ok(v(6))));
+    assert_eq!(waiting.poll(&mut writer), Poll::Ready(Ok(v(6))));
 }
 
 /// The size is the one in effect at the end, whether the application lowered
 /// it or the answer to STOP_SENDING did.
 #[test]
 fn a_lowered_reliable_size_is_waited_for_instead() {
-    let by_the_application: fn(&mut ReliableSet, &StreamWriterCredential) -> u32 = |set, writer| {
-        reset_at(set, writer, 2);
+    let by_the_application: fn(&mut ReliableSet, &mut Writer) -> u32 = |_, writer| {
+        reset_at(writer, 2);
         2
     };
-    let by_stop_sending: fn(&mut ReliableSet, &StreamWriterCredential) -> u32 = |set, _| {
+    let by_stop_sending: fn(&mut ReliableSet, &mut Writer) -> u32 = |set, _| {
         let stop = StopSendingFrame::new(field(1), VarIntField::shortest(code()));
         lent(set)
             .on_stop_sending(&mut publisher(), stop)
@@ -177,21 +159,21 @@ fn a_lowered_reliable_size_is_waited_for_instead() {
         0
     };
     for lower in [by_the_application, by_stop_sending] {
-        let (mut set, writer, mut waiting) = in_flight();
-        reset_at(&mut set, &writer, 6);
+        let (mut set, (mut writer, _reader), mut waiting) = in_flight();
+        reset_at(&mut writer, 6);
         written(&mut set, RESET, 100);
-        assert!(waiting.poll(&mut set, &writer).is_pending());
+        assert!(waiting.poll(&mut writer).is_pending());
         waiting.woken();
-        let lowered = lower(&mut set, &writer);
+        let lowered = lower(&mut set, &mut writer);
         written(&mut set, RESET, 100);
         data_delivered(&mut set, 10, false);
         // the frame with the earlier size settles nothing
         reset_delivered(&mut set, 6);
-        assert!(waiting.poll(&mut set, &writer).is_pending());
+        assert!(waiting.poll(&mut writer).is_pending());
         waiting.woken();
         reset_delivered(&mut set, lowered);
         assert!(waiting.woken());
-        assert_eq!(waiting.poll(&mut set, &writer), Poll::Ready(Ok(v(lowered))));
+        assert_eq!(waiting.poll(&mut writer), Poll::Ready(Ok(v(lowered))));
     }
 }
 
@@ -204,25 +186,22 @@ fn the_end_of_the_layer_ends_the_wait() {
     let panicked: fn(&mut ReliableSet) = |set| lent(set).driver_panicked(LayerEnd::ZeroRttRejected);
     for end in [ended, panicked] {
         for reset in [false, true] {
-            let (mut set, writer, mut waiting) = in_flight();
+            let (mut set, (mut writer, _reader), mut waiting) = in_flight();
             if reset {
-                reset_at(&mut set, &writer, 6);
-                assert!(waiting.poll(&mut set, &writer).is_pending());
+                reset_at(&mut writer, 6);
+                assert!(waiting.poll(&mut writer).is_pending());
             }
             waiting.woken();
             end(&mut set);
             assert!(waiting.woken(), "reset: {reset}");
-            assert!(matches!(
-                waiting.poll(&mut set, &writer),
-                Poll::Ready(Err(_))
-            ));
+            assert!(matches!(waiting.poll(&mut writer), Poll::Ready(Err(_))));
         }
     }
 }
 
 #[test]
 fn dropping_the_wait_withdraws_it() {
-    let (_set, _writer, waiting) = in_flight();
+    let (_set, _stream, waiting) = in_flight();
     let Waiting {
         wakes,
         registration,

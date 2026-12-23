@@ -1262,8 +1262,8 @@ pub(super) struct SetState<Lc, K, P, S, R, Ps> {
     pub(super) senders: BTreeMap<StreamId, S>,
     pub(super) receivers: BTreeMap<StreamId, R>,
     /// The sending parts reclaimed while they were held through the shared
-    /// connection, with their last result, until their holders'
-    /// credentials come back.
+    /// connection, with their last result, until their holders give them
+    /// back.
     pub(super) held_senders: BTreeMap<StreamId, S>,
     /// The receiving parts reclaimed while they were held, as the sending.
     pub(super) held_receivers: BTreeMap<StreamId, R>,

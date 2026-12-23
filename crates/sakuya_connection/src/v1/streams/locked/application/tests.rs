@@ -45,7 +45,7 @@ use crate::{
     send_strategy::{IntentTicketResize, IntentTicketWithdraw, MinimumLengths},
     v1::streams::{
         FlowControlParameters, StreamSet, StreamSetFacts,
-        locked::{LockedStreamSet, LockedStreamSetConfig, LockedStreamSetHandle},
+        locked::{LockedStreamSet, LockedStreamSetConfig},
         send::{StreamIntentKey, StreamSetFrameSummary, StreamSummary},
     },
 };
@@ -116,9 +116,9 @@ type SetOf<E> = LockedStreamSet<(), Ticket, Intake, Rfc9000StreamResets, Urgency
 type Set = SetOf<NoEvents>;
 /// What opens and accepts the streams of a set that gives its events
 /// through `E`, as the handle of its layer does once it is lent the set:
-/// the set's handle, on the side of the selection `A`.
+/// the set's shared state, on the side of the selection `A`.
 struct LayerWith<A, E> {
-    set: LockedStreamSetHandle<(), Ticket, Intake, Rfc9000StreamResets, Urgency, E>,
+    shared: Arc<StreamSetShare<(), Ticket, Intake, Rfc9000StreamResets, Urgency, E>>,
     side: PhantomData<fn() -> A>,
 }
 /// What opens and accepts the streams of a set that gives no events.
@@ -142,7 +142,7 @@ type Lender<E> = ShareLender<(), Ticket, Intake, Rfc9000StreamResets, Urgency, E
 #[allow(clippy::type_complexity)] // a writer and a reader
 impl<A: LayerSelection, E: SharedEvents> LayerWith<A, E> {
     fn lender(&self) -> Lender<E> {
-        ShareLender(Arc::clone(&self.set.shared))
+        ShareLender(Arc::clone(&self.shared))
     }
 
     fn open_bi(&self) -> LayerCall<Lender<E>, operations::OpenBi<A::Role>> {
@@ -244,7 +244,7 @@ fn made_with<A, E: SharedEvents + Clone + 'static>(
         initial_max_streams_uni: InitialMaxStreamsUni::new(count(2)),
     };
     let intake = Intake::default();
-    let mut set = <SetOf<E> as StreamSet<(), TestTypes, Rfc9000StreamResets>>::new(
+    let set = <SetOf<E> as StreamSet<(), TestTypes, Rfc9000StreamResets>>::new(
         StreamSetFacts {
             role,
             granted_to_peer,
@@ -257,7 +257,7 @@ fn made_with<A, E: SharedEvents + Clone + 'static>(
     );
     let _ = selection;
     let layer = LayerWith {
-        set: lent(&mut set).handle(),
+        shared: Arc::clone(&set.shared),
         side: PhantomData,
     };
     (set, layer, intake, publisher())
@@ -478,7 +478,7 @@ fn a_write_without_connection_credit_waits_for_max_data() {
     assert_eq!(poll_write(&mut writer, &mut input, &waker), Poll::Ready(20));
 }
 
-/// Two readers of one stream, holders of a shared credential, wait for
+/// Two readers of one stream, holders of one shared part, wait for
 /// data at once: the data wakes both, not only the one that waited last.
 #[test]
 fn every_holder_that_waits_is_woken() {
@@ -1390,7 +1390,7 @@ fn client_with_budget(
         initial_max_streams_uni: InitialMaxStreamsUni::new(count(4)),
     };
     let intake = Intake::default();
-    let mut set = <Set as StreamSet<(), TestTypes, Rfc9000StreamResets>>::new(
+    let set = <Set as StreamSet<(), TestTypes, Rfc9000StreamResets>>::new(
         StreamSetFacts {
             role: Role::Client,
             granted_to_peer,
@@ -1405,7 +1405,7 @@ fn client_with_budget(
         intake.clone(),
     );
     let layer = Layer {
-        set: lent(&mut set).handle(),
+        shared: Arc::clone(&set.shared),
         side: PhantomData,
     };
     (set, layer, intake, publisher())

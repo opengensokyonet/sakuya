@@ -1,23 +1,18 @@
 //! What a capability holds the credential of a handle through
 //! ([`CredentialPointer`]).
 //!
-//! A capability of a stream's end, or of a datagram's ticket, is the way it
-//! reaches the component it acts on together with a pointer to the
-//! credential of what it holds. The credential is a type of the component
-//! that gives it out, and is made by that component: nothing else can make
-//! one. It names the stream's end or the datagram's ticket that is still
-//! held, as a stream's writer
-//! ([`StreamWriterCredential`](crate::v1::streams::StreamWriterCredential))
-//! or reader
-//! ([`StreamReaderCredential`](crate::v1::streams::StreamReaderCredential))
-//! does; holding it is what says that the end or the ticket is still held.
+//! A capability of a datagram's ticket is the way it reaches the component
+//! it acts on together with a pointer to the credential of what it holds.
+//! The credential is a type of the component that gives it out, and is made
+//! by that component: nothing else can make one. It names the ticket that
+//! is still held; holding it is what says that the ticket is still held.
 //! The component hears that it is not once the last holder hands the
 //! credential back through the capability's way, as its drop does; it then
 //! reclaims what the credential names.
 //!
-//! An end is opened or accepted with the credential itself, by value; the
+//! A ticket is given out with the credential itself, by value; the
 //! application turns it into a shared one ([`Arc`] or [`Rc`]) where it
-//! wants several capabilities of the same end, and those can then be
+//! wants several capabilities of the same ticket, and those can then be
 //! cloned. Whatever the pointer, exactly one holder gets the credential
 //! back.
 
