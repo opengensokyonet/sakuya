@@ -25,7 +25,7 @@ use crate::{
     error::ConnectionErrorsOf,
     protocol::StreamResetsOfParts,
     v1::{
-        Choices, CloseCauseOf, SendParametersOf,
+        Choices, CloseCauseOf, SendParametersOf, ServerSide,
         application_handles::stream::{
             AbortReading, AllAcknowledgedError, ResetStream, StopStream, StreamWrite,
         },
@@ -308,10 +308,28 @@ where
         self.streams
             .poll_read_chunk::<P::Intent, _>(self.publisher, self.id, cx, maximum)
     }
+}
 
+/// Only a server receives data in 0-RTT packets (RFC 9001 §5.6): the reader
+/// of a client has no such method.
+impl<T, P, F> SelectedReader<'_, T, P, F>
+where
+    T: Choices<Side: ServerSide>,
+    P: ConnectionErrorsOf + StreamSetPositions,
+    SendTypes<T, P>: HostSendStrategyTypes,
+    F: StreamSetFamily<SendParameters = SendParametersOf<T>>
+        + ComponentPublishing<SendTypes<T, P>, StreamIntent<SendParametersOf<T>>>,
+    PublisherOf<T, P>: StrategyPublisherFor<StreamIntent<SendParametersOf<T>>, P::Intent> + 'static,
+    SelectedSetOf<T, P, F>: HeldEnds<
+            CloseCauseOf<T, P>,
+            SendTypes<T, P>,
+            StreamResetsOfParts<P>,
+            SendParameters = SendParametersOf<T>,
+        >,
+{
     /// Whether a STREAM frame of the stream arrived in a 0-RTT packet and was
     /// taken: data the client sent in 0-RTT, which an attacker may replay
-    /// (RFC 9001 §9.2). Always `false` at a client, which receives none.
+    /// (RFC 9001 §9.2).
     pub fn received_zero_rtt(&self) -> bool {
         self.streams.received_zero_rtt(self.id)
     }

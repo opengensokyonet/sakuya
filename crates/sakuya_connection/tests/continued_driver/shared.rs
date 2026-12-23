@@ -248,6 +248,27 @@ fn a_panicking_operation_wakes_the_selected_sets_waiter_and_the_shared_handle() 
     ));
 }
 
+/// What a reader without a `received_zero_rtt` of its own gives.
+#[derive(Debug, PartialEq)]
+struct NoSuchMethod;
+
+/// Taken where a reader has no method of this name itself.
+trait WithoutZeroRtt {
+    fn received_zero_rtt(&self) -> NoSuchMethod {
+        NoSuchMethod
+    }
+}
+
+impl<R> WithoutZeroRtt for R {}
+
+/// The reader of a server has the method: this compiles with it only.
+#[expect(dead_code, reason = "it is compiled, and no server selects a set here")]
+fn a_server_asks_for_zero_rtt(
+    reader: &SelectedReader<'_, ServerChoices, Parts, LockedStreamSetFamily>,
+) -> bool {
+    reader.received_zero_rtt()
+}
+
 #[test]
 fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
     const REQUEST: &[u8] = b"locked request";
@@ -316,7 +337,7 @@ fn the_selected_locked_set_accepts_a_stream_and_wakes_on_application_close() {
                     Poll::Ready(Ok(n)) if n == REQUEST.len()
                 ));
                 assert_eq!(received, REQUEST);
-                assert!(!reader.received_zero_rtt(), "none reaches a client");
+                assert_eq!(reader.received_zero_rtt(), NoSuchMethod);
                 assert!(matches!(
                     reader.poll_read_into(&mut cx, &mut received),
                     Poll::Ready(Ok(0))

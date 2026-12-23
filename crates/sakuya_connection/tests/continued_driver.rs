@@ -22,7 +22,7 @@ use sakuya_connection::{
             access::InDriver,
             locked::LockedStreamSetFamily,
             owned::OwnedStreamSetFamily,
-            owner::{DeferredStreams, SelectedStreams},
+            owner::{DeferredStreams, SelectedReader, SelectedStreams},
         },
     },
 };
