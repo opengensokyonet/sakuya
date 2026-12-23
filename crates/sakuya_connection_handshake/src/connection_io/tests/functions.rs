@@ -1,7 +1,7 @@
 //! The functions of kasen on two connections: the handshakes they complete,
 //! and how they end when the connection closes or they fail.
 
-use std::{num::NonZeroUsize, sync::Arc, task::Poll};
+use std::{cell::Cell, num::NonZeroUsize, rc::Rc, sync::Arc, task::Poll};
 
 use bytes::Bytes;
 use kasen_handshake::{
@@ -38,7 +38,7 @@ use super::{
     },
     host::{
         ClientCause, ClientEnd, FirstRead, Gate, HostClient, Peer, ServerCause, ServerEnd,
-        ServerStart, Shared, Task, World, client_configuration, server_configuration,
+        ServerStart, Shared, Task, World, at_signature, client_configuration, server_configuration,
     },
 };
 use crate::common::{self, AppClose};
@@ -335,6 +335,8 @@ fn a_function_handed_to_another_task_reads_the_tickets_there() {
     assert!(!tickets.client_has_one());
 
     let former = world.client_task.hand_over();
+    // The connection keeps no waker of the former task.
+    assert_eq!(Arc::strong_count(&former), 1);
     let wakes = former.count();
     world.until("the client has a ticket", |_| tickets.client_has_one());
     assert_eq!(former.count(), wakes, "the former task is left alone");
@@ -435,6 +437,29 @@ fn a_server_layer_begins_when_the_host_says() {
         };
         assert_eq!(layer.is_some(), begun);
     }
+}
+
+/// The connection is not borrowed while a service outside it is asked, nor
+/// while that answers.
+#[test]
+fn a_key_may_use_the_connection_while_it_signs() {
+    let gate = Gate::shut();
+    let mut world = world(&gate, ServerEarlyLayer::Enable);
+    let asked = Rc::new(Cell::new(0));
+    let (server, count) = (Rc::clone(&world.server.shared), Rc::clone(&asked));
+    at_signature(move || {
+        assert!(server.try_borrow_mut().is_ok(), "the connection is let go");
+        count.set(count.get() + 1);
+    });
+    world.until("the server signs", |_| gate.has_waiter());
+    let before = asked.get();
+    assert!(before >= 2, "asked, and polled for the answer");
+    gate.open();
+    world.until("the server's function ends", |world| {
+        world.server_task.output.is_some()
+    });
+    assert!(matches!(world.server_task.output, Some(Ok(()))));
+    assert!(asked.get() > before);
 }
 
 #[test]

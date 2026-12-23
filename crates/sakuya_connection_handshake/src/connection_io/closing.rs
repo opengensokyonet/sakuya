@@ -38,6 +38,12 @@ impl ClosingTasks {
             _ => this.clone(),
         }
     }
+
+    /// The waker to keep once no read waits, if one did.
+    pub(super) fn end_read(&mut self) -> Option<Waker> {
+        self.read.take()?;
+        Some(self.closing.as_ref().unwrap_or(Waker::noop()).clone())
+    }
 }
 
 struct BothTasks(Waker, Waker);

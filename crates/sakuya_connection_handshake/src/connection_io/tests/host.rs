@@ -190,6 +190,24 @@ impl Gate {
     }
 }
 
+thread_local! {
+    static AT_SIGNATURE: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` whenever a [`GatedKey`] is asked for a signature, and whenever
+/// that is polled. This ends with the next [`reset`].
+pub(crate) fn at_signature(f: impl Fn() + 'static) {
+    AT_SIGNATURE.set(Some(Box::new(f)));
+}
+
+fn signature_asked() {
+    AT_SIGNATURE.with_borrow(|f| {
+        if let Some(f) = f {
+            f();
+        }
+    });
+}
+
 /// A key somewhere else, which answers when its gate is open.
 pub(crate) struct GatedKey {
     key: Ed25519SigningKey,
@@ -205,8 +223,10 @@ impl SigningKey for GatedKey {
     }
 
     fn sign<'a>(&'a self, scheme: SignatureScheme, message: &'a [u8]) -> Self::Signing<'a> {
+        signature_asked();
         Box::pin(async move {
             poll_fn(|cx| {
+                signature_asked();
                 let mut state = self.gate.0.lock().unwrap();
                 if state.shut {
                     state.waiter = Some(cx.waker().clone());
@@ -561,6 +581,7 @@ pub(crate) fn reset() {
     common::reset_links();
     common::reset_close_policy();
     common::events::reset();
+    AT_SIGNATURE.set(None);
     advance_to(ms(0));
 }
 

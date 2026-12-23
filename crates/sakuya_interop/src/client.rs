@@ -295,15 +295,19 @@ async fn fetch_all(
         crate::assert_send(&connection);
         let migration = sakuya_connection_migration::migrate_to_preferred_address(handle.clone());
         let io = SharedHandshakeIo::new(HandshakeIo::new(started.handshake), handle.clone());
-        let handshake = kasen_handshake::client::handshake(io, configuration);
+        let handshake = async move {
+            let run = kasen_handshake::client::handshake(io, configuration);
+            // giving up drops the handshake, which closes the connection
+            run.await
+                .err()
+                .and_then(|error| crate::handshake_failure(&error))
+        };
         crate::assert_send(&handshake);
         let mut connection = tokio::task::spawn_local(async move {
-            let (_, tls, migration) =
+            let (_, failure, migration) =
                 futures_util::future::join3(connection, handshake, migration).await;
             let mut success = true;
-            if let Err(error) = tls
-                && let Some(failure) = crate::handshake_failure(&error)
-            {
+            if let Some(failure) = failure {
                 eprintln!("sakuya client: handshake on connection {number} failed: {failure}");
                 success = false;
             }

@@ -2,6 +2,7 @@
 //! on a shared one.
 
 use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
     pin::Pin,
     sync::Arc,
     task::{Context, Poll, Waker},
@@ -27,21 +28,23 @@ use sakuya_connection::{
         handshake::{HandshakeAccessError, HandshakeConnection},
     },
 };
-use sakuya_stream_v1::connection::CloseReason;
+use sakuya_stream_v1::connection::{AbortCause, CloseReason};
 
 use super::{
     super::{
         ConnectionFamily, HandshakeConnectionError, HandshakeConnectionErrorOf, HandshakeIo,
-        HandshakeView, ReceiveWindowError, ReceiveWindowOperationError, closing::ClosingWait,
+        HandshakeView, ReceiveWindowError, ReceiveWindowOperationError,
     },
     fixtures::{Wakes, client_capacities, poll_now, server_capacities},
     host::{
-        ClientAlert, ClientCause, HostClient, Peer, ServerStart, reset, start_client, start_server,
+        ClientAlert, ClientCause, HostClient, HostServer, Peer, ServerStart, reset, start_client,
+        start_server,
     },
 };
 use crate::common::{AppClose, Outer};
 
 type Client = ConnectionFamily<HostClient>;
+type Server = ConnectionFamily<HostServer>;
 type ClientError = HandshakeConnectionErrorOf<HostClient>;
 
 /// How a view reaches its connection.
@@ -213,7 +216,6 @@ fn a_server_has_no_window_for_1_rtt_and_reads_its_first_message_itself() {
             Err(ReceiveWindowError::from(CryptoWindowError::Refused).into())
         );
         visit(&mut io, &server, reach, |mut view| {
-            type Server = ConnectionFamily<super::host::HostServer>;
             assert!(!Server::first_message_read_elsewhere(view.as_mut()));
             assert_eq!(Server::take_first_message(view), FirstMessage::NotRead);
         });
@@ -258,6 +260,55 @@ fn another_connection_is_told_and_left_alone() {
         };
         assert!(matches!(*cause, LocalCloseCause::HandshakeAbandoned));
         assert!(poll_now(other.handle.closed()).is_pending());
+    }
+}
+
+/// The failure cannot be the reason to close of a connection the view does not
+/// reach, so the handshake is given up.
+#[test]
+fn a_failure_reported_with_another_connection_gives_the_handshake_up() {
+    for reach in EVERY_REACH {
+        reset();
+        let (mut client, mut io) = start_client(client_capacities());
+        let (other, _other_io) = start_client(client_capacities());
+        visit(&mut io, &other, reach, |view| {
+            <Client as ClientConnection<AwsLcBackend, ClientAlert>>::fail(
+                view,
+                &HandshakeError::ProtocolViolation {
+                    source: ProtocolViolationError::PostHandshakeCertificateRequest,
+                },
+            );
+        });
+        client.poll();
+        let CloseReason::Local(cause) =
+            reason(visit(&mut io, &client, reach, |mut view| view.closed()))
+        else {
+            panic!("this endpoint gave its handshake up");
+        };
+        assert!(matches!(*cause, LocalCloseCause::HandshakeAbandoned));
+        assert!(poll_now(other.handle.closed()).is_pending());
+    }
+}
+
+/// The host cannot correct a window for a connection that has closed. The
+/// function goes on, and its next operation reports the close.
+#[test]
+fn a_connection_that_closed_has_no_window_to_correct() {
+    for reach in EVERY_REACH {
+        reset();
+        let (client, mut io) = start_client(client_capacities());
+        let (other, _other_io) = start_client(client_capacities());
+        client.handle.close(AppClose(4));
+        for peer in [&client, &other] {
+            assert_eq!(
+                check(&mut io, peer, reach, CryptoLevel::Handshake, usize::MAX),
+                Ok(())
+            );
+            let CloseReason::Local(cause) = reason(visit(&mut io, peer, reach, write).err()) else {
+                panic!("the application closed the connection");
+            };
+            assert!(matches!(*cause, LocalCloseCause::Application(AppClose(4))));
+        }
     }
 }
 
@@ -393,6 +444,153 @@ fn a_close_wakes_the_task_of_a_read_and_that_of_another_wait() {
     }
 }
 
+fn closed(view: Pin<&mut HandshakeView<'_, HostClient>>) -> Option<ClientError> {
+    <Client as ClientConnection<AwsLcBackend, ClientAlert>>::closed(view)
+}
+
+/// A reason to close is there before the driver's next poll, which stops the
+/// connection for it. A wait that begins in between is over at once.
+#[test]
+fn a_wait_for_the_close_is_ready_before_the_driver_stops_the_connection() {
+    let mut cx = Context::from_waker(Waker::noop());
+    for reach in EVERY_REACH {
+        reset();
+        let (client, mut io) = start_client(client_capacities());
+        client.handle.close(AppClose(5));
+        let Poll::Ready(error) = visit(&mut io, &client, reach, |view| poll_closing(view, &mut cx))
+        else {
+            panic!("the connection has a reason to close");
+        };
+        for error in [Some(error), visit(&mut io, &client, reach, closed)] {
+            let CloseReason::Local(cause) = reason(error) else {
+                panic!("the application closed the connection");
+            };
+            assert!(matches!(*cause, LocalCloseCause::Application(AppClose(5))));
+        }
+
+        // The driver is still to write the reason for a handshake given up.
+        reset();
+        let (client, mut io) = start_client(client_capacities());
+        visit(&mut io, &client, reach, |view| {
+            <Client as ClientConnection<AwsLcBackend, ClientAlert>>::fail(
+                view,
+                &HandshakeError::Transport {
+                    source: HandshakeConnectionError::OutOfOrder,
+                },
+            );
+        });
+        let Poll::Ready(error) = visit(&mut io, &client, reach, |view| poll_closing(view, &mut cx))
+        else {
+            panic!("the handshake was given up");
+        };
+        for error in [Some(error), visit(&mut io, &client, reach, closed)] {
+            assert!(matches!(
+                error,
+                Some(HandshakeConnectionError::Access {
+                    source: HandshakeAccessError::Closed
+                })
+            ));
+        }
+    }
+}
+
+/// The driver finds an earlier panic at the next entry, whichever that is.
+#[test]
+fn a_panic_in_the_driver_is_the_reason_from_the_first_question() {
+    let mut cx = Context::from_waker(Waker::noop());
+    for reach in EVERY_REACH {
+        for wait_first in [false, true] {
+            reset();
+            let (client, mut io) = start_client(client_capacities());
+            let panicked = catch_unwind(AssertUnwindSafe(|| {
+                visit(&mut io, &client, reach, |view| {
+                    view.get_mut().interact(|_| panic!("an operation panics"))
+                })
+            }));
+            assert!(panicked.is_err());
+            let error = if wait_first {
+                match visit(&mut io, &client, reach, |view| poll_closing(view, &mut cx)) {
+                    Poll::Ready(error) => Some(error),
+                    Poll::Pending => None,
+                }
+            } else {
+                visit(&mut io, &client, reach, closed)
+            };
+            for error in [error, visit(&mut io, &client, reach, closed)] {
+                assert!(matches!(
+                    reason(error),
+                    CloseReason::Aborted(AbortCause::Panicked)
+                ));
+            }
+        }
+    }
+}
+
+/// A read that is ready does not wait, so its task is not kept: neither in
+/// place of one that waits, nor beside another wait.
+#[test]
+fn a_close_wakes_no_task_whose_read_was_ready() {
+    for reach in EVERY_REACH {
+        reset();
+        let (mut client, mut io) = start_client(client_capacities());
+        let [waiting, ready] = [Outer::new(), Outer::new()];
+        let mut cx = Context::from_waker(waiting.waker());
+        assert!(visit(&mut io, &client, reach, |view| read(view, &mut cx)).is_pending());
+        let (other, _other_io) = start_client(client_capacities());
+        let mut cx = Context::from_waker(ready.waker());
+        let Poll::Ready(error) = visit(&mut io, &other, reach, |view| read(view, &mut cx)) else {
+            panic!("a read of another connection fails");
+        };
+        assert!(matches!(
+            error,
+            HandshakeConnectionError::Access {
+                source: HandshakeAccessError::DifferentConnection
+            }
+        ));
+        let before = [waiting.wakes(), ready.wakes()];
+        client.handle.close(AppClose(6));
+        client.poll();
+        assert!(waiting.wakes() > before[0], "the read that waits is woken");
+        assert_eq!(ready.wakes(), before[1]);
+
+        // The server's read waits, and then gets the client's second message.
+        reset();
+        let (mut client, mut client_io) = start_client(client_capacities());
+        assert!(visit(&mut client_io, &client, reach, write).is_ok());
+        let first = client.poll();
+        let (mut server, mut io) = start_server(server_capacities(), first, ServerStart::default());
+        server.poll();
+        let [reading, closing] = [Outer::new(), Outer::new()];
+        let read = |io: &mut HandshakeIo<HostServer>, server: &Peer<HostServer>| {
+            let mut cx = Context::from_waker(reading.waker());
+            visit(io, server, reach, |view| {
+                <Server as Read>::poll_read(view, &mut cx, &mut Vec::new())
+            })
+        };
+        assert!(matches!(read(&mut io, &server), Poll::Ready(Ok(Some(_)))));
+        assert!(read(&mut io, &server).is_pending());
+        assert!(visit(&mut client_io, &client, reach, write).is_ok());
+        server.deliver(client.poll());
+        server.poll();
+        assert!(matches!(read(&mut io, &server), Poll::Ready(Ok(Some(_)))));
+        let mut cx = Context::from_waker(closing.waker());
+        assert!(
+            visit(&mut io, &server, reach, |view| view
+                .get_mut()
+                .poll_closing(&mut cx))
+            .is_pending()
+        );
+        let before = [reading.wakes(), closing.wakes()];
+        server.handle.close(AppClose(7));
+        server.poll();
+        assert_eq!(reading.wakes(), before[0]);
+        assert!(
+            closing.wakes() > before[1],
+            "the wait for the close is woken"
+        );
+    }
+}
+
 /// What a function that waits for something else is ended by.
 #[test]
 fn a_stopped_connection_wakes_whoever_asked() {
@@ -405,7 +603,7 @@ fn a_stopped_connection_wakes_whoever_asked() {
         assert!(
             visit(&mut io, &client, reach, |view| view
                 .get_mut()
-                .poll_closing(ClosingWait::Closing, &mut cx))
+                .poll_closing(&mut cx))
             .is_pending()
         );
         let held = Arc::strong_count(&wakes);
@@ -413,7 +611,7 @@ fn a_stopped_connection_wakes_whoever_asked() {
         client.poll();
         assert!(Arc::strong_count(&wakes) < held, "the wait was woken");
         let Poll::Ready(error) = visit(&mut io, &client, reach, |view| {
-            view.get_mut().poll_closing(ClosingWait::Closing, &mut cx)
+            view.get_mut().poll_closing(&mut cx)
         }) else {
             panic!("the connection stopped");
         };

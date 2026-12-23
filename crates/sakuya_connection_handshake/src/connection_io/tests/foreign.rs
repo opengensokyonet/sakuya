@@ -22,7 +22,7 @@ use sakuya_connection::{
 use sakuya_stream_v1::connection::{AbortCause, CloseReason};
 
 use super::{
-    super::{HandshakeConnectionError, HandshakeIo, HandshakeView, closing::ClosingWait},
+    super::{HandshakeConnectionError, HandshakeIo, HandshakeView},
     access::{HostAccess, LendHandshake},
     capabilities::{EVERY_REACH, Reach, read, reason, visit, write},
     fixtures::{client_capacities, client_tickets, poll_now, tls_clock},
@@ -58,7 +58,7 @@ fn another_connection_that_closed_is_told_apart_while_the_own_driver_runs() {
         assert!(
             visit(&mut io, &other, reach, |view| view
                 .get_mut()
-                .poll_closing(ClosingWait::Closing, &mut cx))
+                .poll_closing(&mut cx))
             .is_pending()
         );
         let Poll::Ready(read) = visit(&mut io, &other, reach, |view| read(view, &mut cx)) else {
@@ -94,7 +94,7 @@ fn reasons_seen_with(
         visit(io, other, reach, |view| write(view).err()),
         ended(visit(io, other, reach, |view| read(view, &mut cx))),
         ended(visit(io, other, reach, |view| {
-            view.get_mut().poll_closing(ClosingWait::Closing, &mut cx)
+            view.get_mut().poll_closing(&mut cx)
         })),
     ]
     .map(reason)

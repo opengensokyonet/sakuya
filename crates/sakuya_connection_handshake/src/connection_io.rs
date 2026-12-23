@@ -37,7 +37,8 @@
 //! something else, such as a signature. A function of the host's own waits for
 //! the close beside it, with `poll_closing` of
 //! [`ServerConnection`](kasen_handshake::server::handshake::ServerConnection)
-//! or [`ClientConnection`](kasen_handshake::client::handshake::ClientConnection).
+//! or [`ClientConnection`](kasen_handshake::client::handshake::ClientConnection),
+//! or of [`HandshakeView`] where those are not implemented.
 
 use core::marker::PhantomData;
 

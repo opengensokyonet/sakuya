@@ -34,7 +34,9 @@ use super::{
 ///
 /// A handshake function uses it through the capabilities of
 /// [`ConnectionFamily`]. [`interact`](Self::interact) is for what those do not
-/// provide, such as completing with an exporter that is not of kasen.
+/// provide, such as completing with an exporter that is not of kasen. Such a
+/// function asks [`closed`](Self::closed) and
+/// [`poll_closing`](Self::poll_closing) for the connection's close.
 ///
 /// The connection is not borrowed for as long as the view lasts. An operation
 /// borrows it while it runs, so what a function calls with a view of a shared
@@ -136,11 +138,12 @@ impl<'v, C: HandshakeConnection> HandshakeView<'v, C> {
     ///
     /// The reason is read from the handshake, so it is that of the handshake's
     /// own connection also when the view was made with another one.
-    pub(crate) fn closed(&mut self) -> Option<HandshakeConnectionErrorOf<C>> {
-        self.close_reason().or_else(|| {
-            let access = self.interact(|_| ());
-            (access == Err(HandshakeAccessError::Closed))
-                .then(|| self.access_error(HandshakeAccessError::Closed))
+    pub fn closed(&mut self) -> Option<HandshakeConnectionErrorOf<C>> {
+        self.close_reason().or_else(|| match self.interact(|_| ()) {
+            // Another connection tells nothing about this one.
+            Ok(()) | Err(HandshakeAccessError::DifferentConnection) => None,
+            // A driver that panicked writes its reason as it is asked.
+            Err(source) => Some(self.access_error(source)),
         })
     }
 
@@ -154,9 +157,20 @@ impl<'v, C: HandshakeConnection> HandshakeView<'v, C> {
             })
     }
 
+    /// The error of [`closed`](Self::closed) once there is one. Until then the
+    /// task of the latest call is woken when the connection stops, which its
+    /// driver sees to once there is a reason to close. A read that waits in
+    /// another task is woken as well.
+    pub fn poll_closing(&mut self, cx: &mut Context<'_>) -> Poll<HandshakeConnectionErrorOf<C>> {
+        if let Some(error) = self.closed() {
+            return Poll::Ready(error);
+        }
+        self.poll_stopped(ClosingWait::Closing, cx)
+    }
+
     /// The connection's error once it has stopped. Until then the task that
     /// `wait`s is woken when it does, and that of the other wait as well.
-    pub(super) fn poll_closing(
+    fn poll_stopped(
         &mut self,
         wait: ClosingWait,
         cx: &mut Context<'_>,
@@ -169,6 +183,18 @@ impl<'v, C: HandshakeConnection> HandshakeView<'v, C> {
         );
         self.io.closing = ClosingTasks::default();
         Poll::Ready(self.access_error(HandshakeAccessError::Closed))
+    }
+
+    /// Lets go of the task of a read, which waits no more.
+    fn end_read_wait(&mut self) {
+        if let Some(waker) = self.io.closing.end_read() {
+            // What the connection keeps for the read is replaced. If it
+            // stopped meanwhile, the next operation tells.
+            let _ = self
+                .io
+                .handshake
+                .poll_stopped(&mut Context::from_waker(&waker));
+        }
     }
 
     /// The error of a connection that cannot be used for `source`: the reason
@@ -265,17 +291,17 @@ impl<C: HandshakeConnection> Read for ConnectionFamily<C> {
         Self: 'v,
     {
         let view = view.get_mut();
-        // A wait for CRYPTO bytes ends with the connection.
-        if let Poll::Ready(error) = view.poll_closing(ClosingWait::Read, cx) {
-            return Poll::Ready(Err(error));
-        }
-        view.apply(|transport| Ok(transport.poll_read(cx, output)))?
-            .map(|count| {
-                Ok(NonZeroUsize::new(count).map(|count| ReadSegment {
+        match view.apply(|transport| Ok(transport.poll_read(cx, output)))? {
+            Poll::Ready(count) => {
+                view.end_read_wait();
+                Poll::Ready(Ok(NonZeroUsize::new(count).map(|count| ReadSegment {
                     count,
                     metadata: (),
-                }))
-            })
+                })))
+            }
+            // A wait for CRYPTO bytes ends with the connection.
+            Poll::Pending => view.poll_stopped(ClosingWait::Read, cx).map(Err),
+        }
     }
 }
 

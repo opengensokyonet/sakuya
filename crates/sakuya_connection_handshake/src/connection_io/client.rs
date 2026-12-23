@@ -27,7 +27,6 @@ use sakuya_connection::v1::{
 
 use super::{
     AlertOf, ConnectionFamily, HandshakeConnectionErrorOf, HandshakeView,
-    closing::ClosingWait,
     window::{handshake_window, one_rtt_window},
 };
 
@@ -153,7 +152,7 @@ where
     where
         Self: 'v,
     {
-        view.get_mut().poll_closing(ClosingWait::Closing, cx)
+        view.get_mut().poll_closing(cx)
     }
 
     fn fail<'v>(view: View<'_, 'v, C>, error: &HandshakeError<F, HandshakeConnectionErrorOf<C>>)
