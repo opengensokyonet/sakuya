@@ -152,8 +152,8 @@ where
         Ok(Self::with_windows(windows, loss_thresholds, parts))
     }
 
-    /// Start with only the Initial receive budget, in bytes. Supply the
-    /// checked later windows when enabling reception at their levels.
+    /// Start with only the Initial receive budget, in bytes. Give the later
+    /// windows to the handshake before its function starts.
     ///
     /// # Errors
     ///
@@ -366,8 +366,8 @@ where
         ))
     }
 
-    /// Start with only the Initial receive budget, in bytes. Supply the
-    /// checked later windows when enabling reception at their levels.
+    /// Start with only the Initial receive budget, in bytes. Give the later
+    /// windows to the handshake before its function starts.
     ///
     /// # Errors
     ///

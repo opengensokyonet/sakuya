@@ -131,6 +131,13 @@ impl<C: HandshakeConnection> HandshakeIo<C> {
     /// The window to open the Handshake level with. A connection that was made
     /// with a window for that level has it raised to this one, and keeps a
     /// larger one.
+    ///
+    /// The function checks it before it starts. Choose the size with
+    /// [`HandshakeWindow::client_message_requirement`] or
+    /// [`HandshakeWindow::server_message_requirement`], the latter also for
+    /// whether the handshake asks for a client certificate, which the check
+    /// leaves out: a certificate that does not fit closes the connection with
+    /// CRYPTO_BUFFER_EXCEEDED during the handshake.
     pub fn set_handshake_window(&mut self, window: HandshakeWindow) {
         self.handshake_window = Some(window);
     }
@@ -138,6 +145,9 @@ impl<C: HandshakeConnection> HandshakeIo<C> {
     /// The window to open a client's 1-RTT level with. A connection that was
     /// made with a window for that level has it raised to this one, and keeps a
     /// larger one.
+    ///
+    /// The function checks it before it starts. Choose the size with
+    /// [`OneRttWindow::client_message_requirement`].
     pub fn set_one_rtt_window(&mut self, window: OneRttWindow) {
         self.one_rtt_window = Some(window);
     }

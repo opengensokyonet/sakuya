@@ -1,4 +1,4 @@
-//! What goes wrong once a server's handshake completed. Its function returns
+//! What goes wrong once a side's handshake completed. Its function returns
 //! `Ok(())`.
 
 use std::{cell::RefCell, rc::Rc, sync::Arc, task::Poll};

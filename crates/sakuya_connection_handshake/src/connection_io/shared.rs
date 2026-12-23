@@ -52,8 +52,10 @@ pub struct SharedHandshakeIoParts<S: SharedConnection<Composition: HandshakeConn
 impl<S: SharedConnection<Composition: HandshakeConnection>> SharedHandshakeIo<S> {
     /// `io` on its connection, which `handle` is a handle of.
     ///
-    /// With a handle of another connection every operation fails, with
-    /// [`HandshakeAccessError::DifferentConnection`](sakuya_connection::v1::handshake::HandshakeAccessError::DifferentConnection).
+    /// With a handle of another connection every operation that reaches the
+    /// connection fails, with
+    /// [`HandshakeAccessError::DifferentConnection`](sakuya_connection::v1::handshake::HandshakeAccessError::DifferentConnection),
+    /// or the close reason once the own connection has closed.
     pub fn new(io: HandshakeIo<CompositionOf<S>>, handle: ConnectionHandle<S>) -> Self {
         Self {
             anchor: DirectAccess(()),

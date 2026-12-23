@@ -8,6 +8,10 @@ use core::task::Waker;
 /// A handshake keeps one waker for its connection's stop. A function waits for
 /// that in two ways, though, with a read and beside a service of its own, and
 /// may do both at once in tasks of their own.
+///
+/// Nothing says that a wait beside a service has ended, so its task is kept
+/// until another waits so, or the connection has closed. A close wakes that task
+/// once more if the function went on in another.
 #[derive(Default)]
 pub(super) struct ClosingTasks {
     read: Option<Waker>,

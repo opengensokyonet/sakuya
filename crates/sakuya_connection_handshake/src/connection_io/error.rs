@@ -14,7 +14,9 @@ use super::ReceiveWindowError;
 /// finds, such as TRANSPORT_PARAMETER_ERROR, closes it, and is in the reason
 /// of [`Closed`](Self::Closed), shared with every other reader of the reason.
 /// The other variants are mistakes of the host, which no close reason
-/// describes: the connection closes for them as for a handshake given up.
+/// describes: the connection closes for them as for a handshake given up. Once
+/// the server's handshake completed there is none to give up, and the
+/// connection stays open.
 #[derive(Debug, Snafu)]
 #[snafu(module)]
 pub enum HandshakeConnectionError<C> {
