@@ -4,22 +4,30 @@ Reads the output of `cargo metadata --locked --format-version 1` (with
 dependencies) from standard input (or from the file named by the first
 argument), and runs from the repository root.
 
-Every `[workspace.dependencies]` entry with `git` and `rev` declares a source
-URL and a revision. Every package in the metadata whose source starts with
-`git+<URL>` of such an entry (transitive packages such as `snafu-derive`
-included) must have the source `git+<URL>?rev=<rev>#<rev>`, and every declared
-Git dependency must appear in the metadata.
+Every `[workspace.dependencies]` entry with `git` declares a repository and,
+with `rev`, its revision, the same one for all entries of a repository. Every
+package in the metadata from such a repository (transitive packages such as
+`snafu-derive` included) must have the source `git+<URL>?rev=<rev>#<rev>`, and
+every declared Git dependency must appear in the metadata.
 
 The packages under `verification/` are not in the workspace, so the metadata does
-not have them. Every dependency in their manifests that has one of the declared
-source URLs must have the declared revision too.
+not have them. Every Git dependency in their manifests must have the declared
+revision if its repository is declared, and a full commit hash as `rev` if not.
+
+A URL names the same repository with and without a final `/` or `.git`.
 """
 
 import json
 import os
+import re
 import sys
 import tomllib
 from pathlib import Path
+
+
+def repository(url):
+    """The URL without the endings that do not change which repository it names."""
+    return url.rstrip("/").removesuffix(".git")
 
 
 def git_dependencies(table):
@@ -45,32 +53,44 @@ def main():
     text = Path(sys.argv[1]).read_text() if len(sys.argv) > 1 else sys.stdin.read()
     packages = json.loads(text)["packages"]
 
-    declared = {
-        spec.get("package", key): spec
-        for key, spec in dependencies.items()
-        if isinstance(spec, dict) and "git" in spec and "rev" in spec
-    }
-    expected = {spec["git"]: f'git+{spec["git"]}?rev={spec["rev"]}#{spec["rev"]}' for spec in declared.values()}
     errors = []
-    for url, source in expected.items():
-        for package in packages:
-            package_source = package.get("source") or ""
-            if package_source.startswith(f"git+{url}") and package_source != source:
-                errors.append(f'{package["name"]}: source {package_source}, expected {source}')
+    declared = dict(git_dependencies(dependencies))
+    # The first entry of each repository; the others must agree with it.
+    sources = {}
     for name, spec in declared.items():
-        if not any(package["name"] == name for package in packages):
+        if "rev" not in spec:
+            errors.append(f"{name}: declared Git dependency has no rev")
+            continue
+        first = sources.setdefault(repository(spec["git"]), spec)
+        if (spec["git"], spec["rev"]) != (first["git"], first["rev"]):
+            errors.append(f'{name}: {spec["git"]} at {spec["rev"]}, another entry has {first["git"]} at {first["rev"]}')
+    for package in packages:
+        source = package.get("source") or ""
+        if not source.startswith("git+"):
+            continue
+        spec = sources.get(repository(re.split("[?#]", source.removeprefix("git+"))[0]))
+        if spec is None:
+            continue
+        expected = f'git+{spec["git"]}?rev={spec["rev"]}#{spec["rev"]}'
+        if source != expected:
+            errors.append(f'{package["name"]}: source {source}, expected {expected}')
+    names = {package["name"] for package in packages}
+    for name in declared:
+        if name not in names:
             errors.append(f"{name}: declared Git dependency is not in the metadata")
-    revisions = {spec["git"]: spec["rev"] for spec in declared.values()}
     for manifest in verification_manifests():
-        for name, spec in git_dependencies(tomllib.loads(Path(manifest).read_text())):
-            revision = revisions.get(spec["git"])
-            if revision is not None and spec.get("rev") != revision:
-                errors.append(f'{manifest}: {name} has revision {spec.get("rev")}, expected {revision}')
+        for name, spec in git_dependencies(tomllib.loads(manifest.read_text())):
+            revision = spec.get("rev")
+            source = sources.get(repository(spec["git"]))
+            if source is not None and revision != source["rev"]:
+                errors.append(f'{manifest}: {name} has revision {revision}, expected {source["rev"]}')
+            elif source is None and not re.fullmatch("[0-9a-f]{40}", revision or ""):
+                errors.append(f"{manifest}: {name} has revision {revision}, expected a full commit hash")
     for error in errors:
         print(error)
     if errors:
         sys.exit(1)
-    print(f"{len(declared)} Git dependencies from {len(expected)} sources checked")
+    print(f"{len(declared)} Git dependencies from {len(sources)} sources checked")
 
 
 main()
